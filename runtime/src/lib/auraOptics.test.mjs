@@ -35,7 +35,10 @@ test('only exact authored skin, eye and oral materials are eligible for optical 
 test('the face is lit softly from a moderate height with a low frontal fill',()=>{
   const {key,fill,front,positions}=STUDIO_LIGHT;
   assert.ok(key/(fill+front)<=1.4,'key to fill ratio');
-  const [x,y,z]=positions.key,elevation=Math.atan2(y-1.55,Math.hypot(x,z))*180/Math.PI;
-  assert.ok(elevation>10&&elevation<=32,'key elevation above the face: '+elevation.toFixed(1));
-  const [,fy,fz]=positions.front;assert.ok(fy<1.6&&fz>1,'frontal fill comes from about eye height, in front');
+  // Directional lights shine from their position toward the origin: the position is a direction, not a place.
+  const elevation=([x,y,z])=>Math.atan2(y,Math.hypot(x,z))*180/Math.PI;
+  assert.ok(elevation(positions.key)>10&&elevation(positions.key)<=30,'key elevation: '+elevation(positions.key).toFixed(1));
+  assert.ok(elevation(positions.fill)<20,'fill comes from the side at a low angle');
+  assert.ok(elevation(positions.front)<12&&positions.front[2]>1,'frontal light is nearly level, in front');
+  assert.ok(Math.sign(positions.key[0])!==Math.sign(positions.fill[0]),'key and fill from opposite sides');
 });

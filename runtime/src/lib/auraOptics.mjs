@@ -26,7 +26,9 @@ export function materialRole(name){
   if(name==='Human.tongue01')return 'tongue';
   return 'authored';
 }
-// The key comes from a moderate height so brows, cheekbones and chin do not cast hard hollows; a low frontal fill
-// lifts the eyes and the underside of the chin (operator 2026-11-28). Positions are metres around the figure.
-export const STUDIO_LIGHT=Object.freeze({key:1.6,fill:1.1,front:1.0,rim:1.1,ambient:1.0,environment:.72,exposure:1.0,lightProxy:.5,
-  positions:Object.freeze({key:Object.freeze([-.8,2.55,2.1]),fill:Object.freeze([1.3,1.75,1.4]),front:Object.freeze([0,1.45,2.4]),rim:Object.freeze([-.65,2.1,-.8])})});
+// Directional lights shine from their position toward the origin, so a position sets a direction. The key had a
+// 47-degree elevation and carved a shadow under the cheekbones (operator 2026-11-28: "the shadow bothers me").
+// Key now about 19 degrees up and off to her right, a stronger fill from her left at about 11 degrees and a near-level
+// frontal light, so the cheeks are lit from the front and the sides.
+export const STUDIO_LIGHT=Object.freeze({key:1.5,fill:1.25,front:1.05,rim:1.1,ambient:1.0,environment:.72,exposure:1.0,lightProxy:.5,
+  positions:Object.freeze({key:Object.freeze([-1.2,1.0,2.6]),fill:Object.freeze([1.6,.5,2.0]),front:Object.freeze([0,.3,3.0]),rim:Object.freeze([-.65,2.1,-.8])})});
