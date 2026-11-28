@@ -74,7 +74,7 @@ export function createV31OpticalRig(scene,model,renderer){
   direct(0xb9d6ff,STUDIO_LIGHT.rim,...at.rim);
   // Soft cheek fill (operator 2026-11-28: "softer and lighter on the cheeks"): two weak point lights beside the face.
   // Their falloff keeps them on the head; the cheeks no longer drop into half-shadow when they turn from the front.
-  for(const side of [-1,1]){const p=new THREE.PointLight(0xfff1e8,.40,1.1,2);p.position.set(side*.32,1.60,.42);lights.push(p);scene.add(p);}
+  for(const side of [-1,1]){const p=new THREE.PointLight(0xfff1e8,.32,1.1,2);p.position.set(side*.32,1.60,.42);lights.push(p);scene.add(p);}
   try{environment=makeStudioEnvironment(renderer);scene.environment=environment.texture;scene.environmentIntensity=STUDIO_LIGHT.environment;}
   catch(error){console.warn('Aura optical environment unavailable',error);}
   renderer.outputColorSpace=THREE.SRGBColorSpace;
