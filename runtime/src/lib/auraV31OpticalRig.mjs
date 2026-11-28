@@ -117,7 +117,7 @@ export function createV31OpticalRig(scene,model,renderer){
     // Eyebrows (operator 2026-11-28: "eyebrows are needed"). The model ships the brow mesh with a fully transparent
     // 2x2 texture; it gets a soft blonde-brown material of its own.
     if(!Array.isArray(o.material)&&/eyebrows/i.test(o.material.name)&&!o.userData.auraBrows){
-      o.material=new THREE.MeshStandardMaterial({name:o.material.name,color:new THREE.Color(.33,.24,.16),roughness:.85,transparent:true,opacity:1,depthWrite:false,side:THREE.DoubleSide});
+      o.material=new THREE.MeshStandardMaterial({name:o.material.name,color:new THREE.Color(.62,.50,.36),roughness:.85,transparent:true,opacity:.55,depthWrite:false,side:THREE.DoubleSide});
       o.visible=true;o.userData.auraBrows=true;owned.add(o.material);return;
     }
     if(!Array.isArray(o.material)&&materialRole(o.material.name)==='skin'&&!o.geometry.userData.auraCheeks){
