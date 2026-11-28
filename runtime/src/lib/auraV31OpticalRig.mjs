@@ -72,6 +72,9 @@ export function createV31OpticalRig(scene,model,renderer){
   direct(0xd0e3ff,STUDIO_LIGHT.fill,...at.fill);
   direct(0xfff6ee,STUDIO_LIGHT.front,...at.front);
   direct(0xb9d6ff,STUDIO_LIGHT.rim,...at.rim);
+  // Soft cheek fill (operator 2026-11-28: "softer and lighter on the cheeks"): two weak point lights beside the face.
+  // Their falloff keeps them on the head; the cheeks no longer drop into half-shadow when they turn from the front.
+  for(const side of [-1,1]){const p=new THREE.PointLight(0xfff1e8,.40,1.1,2);p.position.set(side*.32,1.60,.42);lights.push(p);scene.add(p);}
   try{environment=makeStudioEnvironment(renderer);scene.environment=environment.texture;scene.environmentIntensity=STUDIO_LIGHT.environment;}
   catch(error){console.warn('Aura optical environment unavailable',error);}
   renderer.outputColorSpace=THREE.SRGBColorSpace;
@@ -111,6 +114,12 @@ export function createV31OpticalRig(scene,model,renderer){
   };
   model.traverse(o=>{
     if(!o.isMesh||!o.material)return;
+    // Eyebrows (operator 2026-11-28: "eyebrows are needed"). The model ships the brow mesh with a fully transparent
+    // 2x2 texture; it gets a soft blonde-brown material of its own.
+    if(!Array.isArray(o.material)&&/eyebrows/i.test(o.material.name)&&!o.userData.auraBrows){
+      o.material=new THREE.MeshStandardMaterial({name:o.material.name,color:new THREE.Color(.33,.24,.16),roughness:.85,transparent:true,opacity:1,depthWrite:false,side:THREE.DoubleSide});
+      o.visible=true;o.userData.auraBrows=true;owned.add(o.material);return;
+    }
     if(!Array.isArray(o.material)&&materialRole(o.material.name)==='skin'&&!o.geometry.userData.auraCheeks){
       const g=o.geometry;
       narrowJaw(g.attributes.position?.array);
