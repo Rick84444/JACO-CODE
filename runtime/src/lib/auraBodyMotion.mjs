@@ -1,4 +1,4 @@
-import {COUNT_ACTIONS,fingerCount,parseMotionIntent} from './auraBodyLanguage.mjs';
+import {COUNT_ACTIONS,fingerCount,parseMotionIntent,normalizeMotionStyle} from './auraBodyLanguage.mjs';
 // Presentation-only motion. Distances are metres in V31's authored Y-up stage.
 export const BODY_ACTIONS=Object.freeze(['present-left','present-right','explain','advance','return',...COUNT_ACTIONS]);
 export const WALK_DISTANCE=.48;
@@ -67,7 +67,7 @@ export function dampVector(current,target,dt,tau){
   return current;
 }
 export function createBodyMotion(){
-  let action=null,elapsed=0,position=0,wide=0,queue=[];
+  let action=null,elapsed=0,position=0,wide=0,queue=[],style=normalizeMotionStyle();
   function finish(){action=queue.shift()||null;elapsed=0;}
   return {
     request(kind){
@@ -77,10 +77,11 @@ export function createBodyMotion(){
       if(!steps.length)return false;
       action=steps[0];queue=steps.slice(1);elapsed=0;return true;
     },
+    setStyle(next){style=normalizeMotionStyle(next);},
     reset(){action=null;queue=[];elapsed=0;position=wide=0;},
     update(dt,reduced=false){
       if(reduced){this.reset();}
-      elapsed+=Number.isFinite(dt)?clamp(dt,0,.1):0;
+      elapsed+=(Number.isFinite(dt)?clamp(dt,0,.1):0)*(['advance','return'].includes(action)?1:style.pace);
       let pose={action,rootZ:position,leftZ:position,rightZ:position,leftLift:0,rightLift:0,hipDrop:0,weightX:0,swing:0,gesture:0,side:0,fingerCount:null,wide};
       if(action==='advance'||action==='return'){
         const target=action==='advance'?WALK_DISTANCE:0;

@@ -1,3 +1,4 @@
+import {normalizeMotionStyle} from './auraBodyLanguage.mjs';
 // Presentation director: one clock, bounded cues, no authority or tool execution.
 // All channels describe animation, never claims about the runtime's actual reasoning.
 const clamp=(v,a=0,b=1)=>Number.isFinite(v)?Math.max(a,Math.min(b,v)):0;
@@ -9,10 +10,11 @@ export function createHumanBehavior(seed=0xa031){
   const random=()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};
   let time=0,mode='idle',age=0,attentionX=0,attentionY=0,nextGlance=3.5,glanceUntil=0,glanceX=0,glanceY=0;
   let cue=null,priorLevel=0,accent=0,accentPeak=0,nextAccent=0,accentAt=-10,breathPhase=0,headX=0,headY=0,oldHeadX=0,oldHeadY=0,hairX=0,hairY=0,weight=0,nextWeight=4,weightTarget=0;
-  let brow=0,smile=0,cheek=0,roll=0,nodPose=0;
+  let brow=0,smile=0,cheek=0,roll=0,nodPose=0,style=normalizeMotionStyle();
   const out={mode:'idle',headYaw:0,headPitch:0,headRoll:0,eyeX:0,eyeY:0,brow:0,smile:0,cheek:0,breath:0,handBeat:0,weight:0,hairYaw:0,hairPitch:0,accent:0};
   function neutral(){for(const key of Object.keys(out))if(key!=='mode')out[key]=0;out.mode='idle';return out;}
   return {
+    setStyle(next){style=normalizeMotionStyle(next);},
     cue(action){
       if(!['present-left','present-right','explain','advance','return'].includes(action))return false;
       cue={action,until:time+2.7};return true;
@@ -66,7 +68,7 @@ export function createHumanBehavior(seed=0xa031){
       const browTarget=clamp((mode==='decision'?.075:mode==='listening'?.035:0)+accent*.065+((tone==='focused'||tone==='concerned')?.025:0),0,.15);
       // A friendly resting expression with smiling eyes (operator 2026-11-28); concern still reads as serious.
       const smileTarget=mode==='listening'?.36:mode==='speaking'?(tone==='warm'?.30:tone==='concerned'?.03:.20)+accent*.04:mode==='decision'?.12:.32;
-      brow=damp(brow,browTarget,dt,.17);smile=damp(smile,smileTarget,dt,.45);
+      brow=damp(brow,clamp(browTarget*style.expressiveness,0,.15),dt,.17/style.pace);smile=damp(smile,clamp(smileTarget*style.expressiveness,0,.45),dt,.45/style.pace);
       cheek=damp(cheek,clamp(smile*.62+accent*.027,0,.24),dt,.19);
       out.brow=brow;out.smile=smile;out.cheek=cheek;
       out.breath=breath;out.handBeat=mode==='speaking'?pulse(time,accentAt+.07,.65)*accentPeak:0;

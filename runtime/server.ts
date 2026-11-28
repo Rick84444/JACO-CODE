@@ -1,3 +1,4 @@
+import {readMotionStyle,learnMotionStyle} from './src/server/auraMotionStyleMemory.mjs';
 import { createNeuralFaceHost } from './src/server/auraNeuralFaceHost.mjs';
 import { readRecordedMotionFile } from './src/server/auraRecordedMotionHost.mjs';
 import { readAuraServiceHealth } from '../agents/lib/aura-service-health.mjs';
@@ -1057,6 +1058,19 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // (sv-SE-SofieNeural through the voiceChannel edge engine). The operator chose it knowing the spoken text is sent
   // to Microsoft. Local Piper Alma (2026-11-19, CC-BY-4.0) stays as the fallback, so she still speaks offline.
   // JACO_AURA_VOICE=piper puts the local voice first again.
+  // Style is a bounded local preference in the canonical Continuum KnowledgeStore.
+  // Never treat model-generated text or playback frequency as approval.
+  app.get('/api/aura/motion/style',requireLocalUiSameOrigin,(_req,res)=>{
+    res.set('Cache-Control','no-store');
+    try{return res.json({style:readMotionStyle(continuumSurface.runtime.knowledge)});}catch{return res.status(503).json({error:'STYLE_UNAVAILABLE'});}
+  });
+  app.post('/api/aura/motion/style',requireLocalUiSameOrigin,(req,res)=>{
+    res.set('Cache-Control','no-store');
+    const origin=String(req.headers.origin||''),host=String(req.headers.host||'');
+    if(!origin||origin.replace(/^https?:\/\//,'')!==host||!req.is('application/json'))return res.status(403).json({error:'LOCAL_OPERATOR_FEEDBACK_ONLY'});
+    try{const style=learnMotionStyle(continuumSurface.runtime.knowledge,req.body?.feedback);if(!style)return res.status(400).json({error:'STYLE_FEEDBACK_INVALID'});return res.json({style});}
+    catch{return res.status(503).json({error:'STYLE_UNAVAILABLE'});}
+  });
   app.get('/api/aura/motion/recorded',requireLocalUiSameOrigin,async (_req,res)=>{
     res.set('Cache-Control','no-store');
     const data=await readRecordedMotionFile();

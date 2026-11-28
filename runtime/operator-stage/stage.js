@@ -32,6 +32,7 @@ const aura = (() => {
     voice(stream,playing=Boolean(stream)) { state.speaking=playing; rig?.setState({audioSource:stream||null,speaking:playing,...(!playing?{speechPlayback:null}:{})});fallback?.pulse(playing?.4:0); },
     speechPlayback(audio,timeline){rig?.setState({speechPlayback:timeline?{audio,timeline}:null});},
     motion(action){return rig?.requestMotion(action)===true;},
+    async motionStyle(feedback){return (await rig?.motionStyleFeedback(feedback))===true;},
     expression(value){rig?.setState({presentationTone:value});},
     clearPresentation(){speechGaze=false;clearTimeout(gazeTimer);rig?.setState({x:0,y:0,presentationTone:'neutral'});},
     present(el){if(!el)return false;const a=$('orb').getBoundingClientRect(),b=el.getBoundingClientRect();return rig?.requestMotion(b.left+b.width/2<a.left+a.width/2?'present-left':'present-right')===true;},
@@ -386,7 +387,7 @@ async function send(text) {
   $('auraLine').textContent = 'Thinking…';
   let answer='',plan=null;
   const perform=cue=>{
-    if(cue.type==='focus'){focus([cue.value],{speech:true});aura.present(holos.get(cue.value)?.el);}
+    if(cue.type==='focus'){focus([cue.value],{speech:true});if(!plan?.parts.some(p=>p.cues.some(c=>c.type==='motion')))aura.present(holos.get(cue.value)?.el);}
     else if(cue.type==='motion')aura.motion(cue.value);
     else if(cue.type==='expression')aura.expression(cue.value);
   };
@@ -414,9 +415,13 @@ async function send(text) {
     if (!$('input').value) $('input').value = text;
   } finally { busy = false; $('send').disabled = false; aura.hold(false); $('auraLine').textContent = 'Here with you'; }
   // She answers aloud, then listens again when the operator is talking with her.
-  if(answer&&plan){if(voice.on)await voice.speak(plan,perform);else for(const cue of plan.parts[0]?.cues||[])perform(cue);}
+  if(answer&&plan){if(voice.on)await voice.speak(plan,perform);else for(const cue of (plan.parts.find(p=>p.cues.some(c=>c.type==='motion'))||plan.parts[0])?.cues||[])perform(cue);}
   listen();
 }
+for(const button of document.querySelectorAll('[data-motion-feedback]'))button.addEventListener('click',async()=>{
+  const status=$('motionStyleStatus');button.disabled=true;
+  try{status.textContent=await aura.motionStyle(button.dataset.motionFeedback)?'Style saved':'Style unavailable';}finally{button.disabled=false;}
+});
 $('composer').addEventListener('submit', e => {
   e.preventDefault();
   const text = $('input').value.trim(); if (!text || busy) return;

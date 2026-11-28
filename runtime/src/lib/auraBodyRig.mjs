@@ -1,4 +1,4 @@
-import {digitExtended,parseMotionIntent,fingerCount} from './auraBodyLanguage.mjs';
+import {digitExtended,parseMotionIntent,fingerCount,normalizeMotionStyle} from './auraBodyLanguage.mjs';
 import * as THREE from 'three';
 import {createBodyMotion,relaxedHandTarget,createIdleLife,dampVector} from './auraBodyMotion.mjs';
 const NAMES=['Hips','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand','LeftUpLeg','LeftLeg','LeftFoot','RightUpLeg','RightLeg','RightFoot'];
@@ -47,6 +47,7 @@ export function createAuraBodyRig(model,bones){
   }
   const fingerDelta=new THREE.Quaternion();
   const motion=createBodyMotion();
+  let style=normalizeMotionStyle();
   const life=createIdleLife();
   const idleTarget=new THREE.Vector3();
   // Smoothed hand target and elbow direction per arm: whatever drives the arm, it cannot snap.
@@ -80,6 +81,7 @@ export function createAuraBodyRig(model,bones){
   const hipWorld=new THREE.Vector3();
   let wasActive=false;
   return {
+    setStyle(next){style=normalizeMotionStyle(next);motion.setStyle(style);},
     request(kind){const plan=parseMotionIntent(kind,{internal:true});if(!plan)return false;
       if(plan.some(a=>fingerCount(a)!==null)&&(!palms.Right||fingers.filter(f=>f.side==='Right').length!==15))return false;
       return motion.request(kind);
@@ -119,7 +121,7 @@ export function createAuraBodyRig(model,bones){
         target.copy(leg.rest);target.z+=left?p.leftZ:p.rightZ;target.y+=left?p.leftLift:p.rightLift;
         solve(leg,target,0,0,1,true);
         const counting=p.fingerCount!==null;
-        const strength=p.gesture*(p.side===0?1:p.side===sign?1:counting?0:.15);
+        const strength=p.gesture*(counting?1:style.expressiveness)*(p.side===0?1:p.side===sign?1:counting?0:.15);
         // An open-hand presentation remains within the measured arm reach; at rest the hand hangs beside the thigh.
         const lift=Math.min(1,strength);
         // Showing something: the upper arm hangs, the forearm comes up level in front, the elbow stays by her side;
@@ -128,9 +130,9 @@ export function createAuraBodyRig(model,bones){
         gestureTarget.x+=sign*(.11+(p.side===sign?.07:0));gestureTarget.y-=arm.l1*.96-.03;gestureTarget.z+=arm.l2*.90;
         if(counting&&!left){arm.a.getWorldPosition(gestureTarget);gestureTarget.x+=sign*.15;gestureTarget.y-=arm.l1*.35;gestureTarget.z+=arm.l2*.95;}
         const drift=left?l.handL:l.handR;
-        target.copy(arm.relaxed);target.x+=drift[0]+l.swayX;target.y+=drift[1];target.z+=drift[2]+l.swayZ;
+        target.copy(arm.relaxed);target.x+=drift[0]*style.expressiveness+l.swayX;target.y+=drift[1]*style.expressiveness;target.z+=drift[2]*style.expressiveness+l.swayZ+p.rootZ;
         let px=sign*.25,py=0,pz=-1;
-        target.lerp(gestureTarget,lift);target.z+=p.rootZ+sign*p.swing;
+        target.lerp(gestureTarget,lift);target.z+=sign*p.swing;
         px+=(sign*.30-px)*lift;py+=(-.35-py)*lift;pz+=(-1-pz)*lift;
         const sm=smoothed[side];
         wantTarget[0]=target.x;wantTarget[1]=target.y;wantTarget[2]=target.z;wantPole[0]=px;wantPole[1]=py;wantPole[2]=pz;

@@ -1,3 +1,4 @@
+import {normalizeMotionStyle,STYLE_FEEDBACK} from './auraBodyLanguage.mjs';
 import {RECORDED_CHANNELS,createRecordedMotion,loadRecordedMotion} from './auraRecordedMotion.mjs';
 import {FACE_CHANNELS,createNeuralMixer} from './auraNeuralFace.mjs';
 import {createSecondaryRig} from './auraSecondaryRig.mjs';
@@ -1124,6 +1125,9 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     behaviorEngine=createBehaviorEngine();
     const bodyRig=anatomical?createAuraBodyRig(model,bones):null;
     const human=anatomical?createHumanBehavior():null;
+    function applyMotionStyle(next){const style=normalizeMotionStyle(next);bodyRig?.setStyle(style);human?.setStyle(style);canvas.dataset.motionStyleFeedback=String(style.feedbackCount);}
+    let styleBusy=false,styleRevision=0;
+    if(anatomical){const rev=styleRevision;void fetch('/api/aura/motion/style',{signal,cache:'no-store'}).then(r=>r.ok?r.json():null).then(data=>{if(!disposed&&data&&rev===styleRevision)applyMotionStyle(data.style);}).catch(()=>{});}
     const recorded=anatomical?createRecordedMotion():null;
     if(recorded)void loadRecordedMotion(signal).then(clips=>{if(!disposed&&clips)recorded.setLibrary(clips);});
     secondaryRig=anatomical?createSecondaryRig(scene,model,bones,renderer,isMobile):null;
@@ -1524,6 +1528,11 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         }
         state={...state,...next};
         if(motion.matches)render(0);
+      },
+      async motionStyleFeedback(feedback){
+        if(disposed||document.hidden||!bodyRig||styleBusy||!STYLE_FEEDBACK.includes(feedback))return false;
+        styleBusy=true;styleRevision++;
+        try{const r=await fetch('/api/aura/motion/style',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({feedback}),signal});if(!r.ok||disposed)return false;const data=await r.json();if(!disposed&&data.style){applyMotionStyle(data.style);return true;}return false;}catch{return false;}finally{styleBusy=false;}
       },
       requestMotion(action){if(disposed||document.hidden||motion.matches||!bodyRig?.request(action))return false;human?.cue(action);return true;},
       attachAudio(audioSource){return voiceTracker.attach(audioSource);},

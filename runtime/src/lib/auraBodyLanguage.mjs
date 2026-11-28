@@ -14,3 +14,18 @@ export function digitExtended(digit,count){
  const i=['Index','Middle','Ring','Pinky','Thumb'].indexOf(digit);
  return Number.isInteger(count)&&count>=1&&count<=5&&i>=0&&i<count;
 }
+
+export const STYLE_FEEDBACK=Object.freeze(['calmer','livelier','keep','reset']);
+const finite=(v,min,max,def)=>typeof v==='number'&&Number.isFinite(v)?Math.max(min,Math.min(max,v)):def;
+export function normalizeMotionStyle(raw={}){
+ return {pace:finite(raw?.pace,.8,1.2,1),expressiveness:finite(raw?.expressiveness,.7,1.15,1),
+ feedbackCount:Math.floor(finite(raw?.feedbackCount,0,100000,0))};
+}
+export function adaptMotionStyle(raw,feedback){
+ if(!STYLE_FEEDBACK.includes(feedback))return null;
+ const s=normalizeMotionStyle(raw);
+ if(feedback==='reset')return normalizeMotionStyle();
+ const step=.08/(1+.08*Math.min(20,s.feedbackCount));
+ const dir=feedback==='calmer'?-1:feedback==='livelier'?1:0;
+ return normalizeMotionStyle({pace:s.pace+dir*step,expressiveness:s.expressiveness+dir*step,feedbackCount:s.feedbackCount+1});
+}
