@@ -285,3 +285,10 @@ body { background:
 .holo-body .t-prompt { color: #fff; text-shadow: 0 0 8px rgba(255,255,255,.8); }
 .holo-body li { text-shadow: 0 0 5px rgba(255,255,255,.18); }
 .holo-body li::before { text-shadow: 0 0 6px currentColor; }
+
+/* Optional local movement preference, tucked into the header rather than the scene. */
+.motion-style-box{position:relative;font-size:12px;color:inherit;white-space:nowrap;}
+.motion-style-box summary{cursor:pointer;}
+.motion-style-box[open]{z-index:20;}
+.motion-style-box[open] button{display:block;width:100%;margin:4px 0;cursor:pointer;}
+.motion-style-box [role=status]{display:block;font-size:11px;}

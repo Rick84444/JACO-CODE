@@ -1396,6 +1396,18 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
 
       const bodyPose=bodyRig?.update(dt,still,humanPose);
       if(bodyPose){
+        // Semantic smile follows the actual gesture envelope, even after TTS ends.
+        // Speech keeps ownership of lips/jaw; eyes can accompany the smile.
+        if(bodyPose.smileCue>0&&!still){
+          for(const name of ['eyeSquintLeft','eyeSquintRight','mouthSmileLeft','mouthSmileRight','cheekSquintLeft','cheekSquintRight']){
+            if((state.speaking||mediaPlaying)&&!name.startsWith('eye'))continue;
+            const index=face.morphTargetDictionary[name];if(index===undefined)continue;
+            const base=face.morphTargetInfluences[index]||0,target=name.startsWith('mouth')?.40:.22;
+            assign(name,base+(Math.max(base,target)-base)*bodyPose.smileCue);
+          }
+        }
+        canvas.dataset.fingerCount=bodyPose.fingerCount===null?'':String(bodyPose.fingerCount);
+        canvas.dataset.semanticSmile=bodyPose.smileCue.toFixed(3);
         // On the Operator Stage she is always seen whole (fullFigure); the portrait widens only while she moves.
         const wide=fullFigure?1:bodyPose.wide,offset=bodyPose.rootZ;
         // On the stage the camera comes a little closer (operator 2026-11-28: "zoom in a little") but keeps her boots in view.

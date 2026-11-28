@@ -85,3 +85,11 @@ test('one semantic cue approaches then shows four fingers and never queues arbit
  assert.ok(shown&&walked);assert.equal(p.action,null);
  assert.equal(b.request('advance+show-five'),true);assert.equal(b.update(.05).fingerCount,5);assert.equal(b.update(.05,true).fingerCount,null);
 });
+
+test('a smile can be shown independently or accompany a counted gesture after the approach',()=>{
+ const b=createBodyMotion();assert.equal(b.request('advance+show-four+smile'),true);
+ let shown=false;for(let i=0;i<500;i++){const p=b.update(1/60);if(p.action==='advance')assert.equal(p.smileCue,0);if(p.fingerCount===4&&p.gesture>.99){assert.ok(p.smileCue>.99);shown=true;}}
+ assert.ok(shown);assert.equal(b.request('smile'),true);
+ for(let i=0;i<60;i++){const p=b.update(1/60);assert.equal(p.gesture,0);if(i===59)assert.ok(p.smileCue>.95);}
+ assert.equal(b.update(.03,true).smileCue,0);
+});
