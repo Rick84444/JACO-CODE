@@ -70,7 +70,7 @@ export function createAuraBodyRig(model,bones){
       const p=motion.update(dt,reduced);
       const idleWeight=reduced?0:behavior?.weight||0;
       const beat=reduced||p.action?0:behavior?.handBeat||0;
-      const l=life.update(dt,{mode:behavior?.mode||'idle',busy:Boolean(p.action)||p.rootZ>0},reduced);
+      const l=life.update(dt,{busy:Boolean(p.action)},reduced);
       p.life=l;
       // The arms rest at her sides, so the arms are solved every frame (two short chains).
       const active=true;
@@ -89,31 +89,24 @@ export function createAuraBodyRig(model,bones){
       hip.position.copy(hipBase);
       model.updateMatrixWorld(true);
       // Hip offsets are metres in stage coordinates, not arbitrary local bone axes.
-      hip.getWorldPosition(hipWorld);hipWorld.x+=p.weightX+(p.action?0:idleWeight+.032*l.shift);hipWorld.y-=p.hipDrop+.010*Math.abs(l.shift);
+      hip.getWorldPosition(hipWorld);hipWorld.x+=p.weightX+(p.action?0:idleWeight+.018*l.shift);hipWorld.y-=p.hipDrop+.006*Math.abs(l.shift);
       hip.position.copy(hip.parent.worldToLocal(hipWorld));hip.updateMatrixWorld(true);
       for(const side of ['Left','Right']){
         const left=side==='Left',sign=left?1:-1,leg=chains[side+'leg'],arm=chains[side+'arm'];
         target.copy(leg.rest);target.z+=left?p.leftZ:p.rightZ;target.y+=left?p.leftLift:p.rightLift;
         solve(leg,target,0,0,1,true);
-        const strength=p.gesture*(p.side===0?.60:p.side===sign?1:0)+(left?beat*.20:beat*.35);
+        const strength=p.gesture*(p.side===0?1:p.side===sign?1:.15);
         // An open-hand presentation remains within the measured arm reach; at rest the hand hangs beside the thigh.
         const lift=Math.min(1,strength);
-        gestureTarget.copy(arm.rest);gestureTarget.x+=sign*.10*strength;gestureTarget.y+=.20*strength;gestureTarget.z+=.13*strength;
+        // Showing something: the upper arm hangs, the forearm comes up level in front, the elbow stays by her side;
+        // toward the side she presents to, the hand opens a little outward.
+        arm.a.getWorldPosition(gestureTarget);
+        gestureTarget.x+=sign*(.11+(p.side===sign?.07:0));gestureTarget.y-=arm.l1*.96-.03;gestureTarget.z+=arm.l2*.90;
         const drift=left?l.handL:l.handR;
         target.copy(arm.relaxed);target.x+=drift[0]+l.swayX;target.y+=drift[1];target.z+=drift[2]+l.swayZ;
         let px=sign*.25,py=0,pz=-1;
-        // Idle activities, in world space around her own hips and head.
-        if(l.clasp>0){
-          idleTarget.copy(hipWorld);idleTarget.x+=sign*.045;idleTarget.y-=.02;idleTarget.z+=.17;
-          target.lerp(idleTarget,l.clasp);px+=(sign*.70-px)*l.clasp;pz+=(-.45-pz)*l.clasp;
-        }
-        if(l.behind>0){
-          // Hands clasped behind the back; the hands are hidden, so wrist rotation does not matter.
-          idleTarget.copy(hipWorld);idleTarget.x+=sign*.06;idleTarget.y-=.035;idleTarget.z-=.18;
-          target.lerp(idleTarget,l.behind);px+=(sign*.85-px)*l.behind;pz+=(-.55-pz)*l.behind;
-        }
         target.lerp(gestureTarget,lift);target.z+=p.rootZ+sign*p.swing;
-        px+=(sign*(.25+.30*lift)-px)*lift;py+=(-lift-py)*lift;pz+=((-1+1.15*lift)-pz)*lift;
+        px+=(sign*.30-px)*lift;py+=(-.35-py)*lift;pz+=(-1-pz)*lift;
         const sm=smoothed[side];
         wantTarget[0]=target.x;wantTarget[1]=target.y;wantTarget[2]=target.z;wantPole[0]=px;wantPole[1]=py;wantPole[2]=pz;
         if(!sm.target||reduced){sm.target=[...wantTarget];sm.pole=[...wantPole];}

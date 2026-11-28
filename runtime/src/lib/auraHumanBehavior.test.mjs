@@ -45,3 +45,13 @@ test('facial expression and head roll ease across rapid mode changes',()=>{
  for(let i=0;i<100;i++)before={...b.update({listening:true},.016)};
  assert.ok(before.smile>.048);assert.ok(before.headRoll>.017);
 });
+
+test('her resting expression is friendly with smiling eyes, and concern still reads as serious',async()=>{
+  const {createHumanBehavior}=await import('./auraHumanBehavior.mjs');
+  const b=createHumanBehavior();let o;
+  for(let i=0;i<120;i++)o=b.update({},1/30);
+  assert.ok(o.smile>.25,'idle smile '+o.smile);assert.ok(o.cheek>.15,'smiling eyes '+o.cheek);
+  const idle=o.smile;
+  for(let i=0;i<120;i++)o=b.update({speaking:true,presentationTone:'concerned',level:.2},1/30);
+  assert.ok(o.smile<idle/3,'concerned speech smiles far less');
+});

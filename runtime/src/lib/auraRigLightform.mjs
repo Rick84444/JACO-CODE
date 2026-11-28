@@ -1027,10 +1027,13 @@ function disposeModel(model){
   geometries.forEach(g=>g.dispose());materials.forEach(m=>{for(const value of Object.values(m))if(value?.isTexture)textures.add(value);m.dispose();});textures.forEach(t=>t.dispose());skeletons.forEach(s=>s.dispose());
 }
 
+// She holds her chin a little higher; the low camera and a level head made the jaw look heavy (operator 2026-11-28).
+export const CHIN_UP=-.11;
+export const SHOULDER_DROP=-.32;
 /**
  * GPU point drawing; exact zero-allocation CPU interpolation of vertices after real morph and skin transforms.
  * @param {HTMLCanvasElement} canvas
- * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean, stars?: boolean}} [options]
+ * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean, stars?: boolean, fullFigure?: boolean}} [options]
  */
 export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false}={}){
   const {gltf,anatomical}=await loadAvatar(signal);
@@ -1271,9 +1274,12 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       const breath=still?0:humanPose?humanPose.breath:Math.sin(breathPhase)+.24*Math.sin(breathPhase*2.0-.55);
       rotate('Spine2',still?0:.021*breath,yaw*.16,roll*.24);
       rotate('Neck',pitch*.36-.008*breath,yaw*.28,roll*.34);
-      rotate('Head',pitch*.72+(!anatomical&&state.speaking&&!still?.018*Math.sin(t*3.9)*clamp(smoothJaw*2.5,0.2,1.0):0),yaw*.76,roll*.64);
-      rotate('LeftShoulder',still?0:.016*breath,0,-.009*breath);
-      rotate('RightShoulder',still?0:.016*breath+.003,0,.009*breath);
+      rotate('Head',pitch*.72+(anatomical&&!still?CHIN_UP:0)+(!anatomical&&state.speaking&&!still?.018*Math.sin(t*3.9)*clamp(smoothJaw*2.5,0.2,1.0):0),yaw*.76,roll*.64);
+      // The model is authored in an A-pose; with the arms lowered the collarbones stayed raised and the upper arm
+      // bowed out from the shoulder like a U (operator 2026-11-28). The collarbones are lowered to follow the arms.
+      const drop=anatomical?SHOULDER_DROP:0;
+      rotate('LeftShoulder',still?0:.016*breath,0,-.009*breath+drop);
+      rotate('RightShoulder',still?0:.016*breath+.003,0,.009*breath-drop);
 
       if(!secondaryRig)for(let j=0;j<4;j++){
         const lag=j*.46;
@@ -1374,7 +1380,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         const wide=fullFigure?1:bodyPose.wide,offset=bodyPose.rootZ;
         // On the stage the camera comes a little closer (operator 2026-11-28: "zoom in a little") but keeps her boots in view.
         const far=fullFigure?Math.max(3.45,1.02/(2*Math.tan(camera.fov*Math.PI/360)*camera.aspect)):4.0/Math.min(1,camera.aspect);
-        const eyeY=fullFigure?1.30:.89,aimY=fullFigure?.87:.87;
+        const eyeY=fullFigure?1.50:.89,aimY=fullFigure?.87:.87;
         camera.position.set(camX*(1-wide),1.570+camY+(eyeY-1.570-camY)*wide,1.05+(far-1.05)*wide);
         camera.lookAt(0,1.540+(aimY-1.540)*wide,.03+.18*wide);
         canvas.dataset.bodyAction=bodyPose.action||'idle';

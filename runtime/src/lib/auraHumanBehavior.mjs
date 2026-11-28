@@ -64,9 +64,10 @@ export function createHumanBehavior(seed=0xa031){
       out.eyeX=clamp((attentionX-headX)*1.6,-.38,.38);out.eyeY=clamp((attentionY-headY)*1.5,-.22,.22);
       const tone=mode==='speaking'?input.presentationTone:'neutral';
       const browTarget=clamp((mode==='decision'?.075:mode==='listening'?.035:0)+accent*.065+((tone==='focused'||tone==='concerned')?.025:0),0,.15);
-      const smileTarget=mode==='listening'?.05:mode==='speaking'?(tone==='warm'?.055:tone==='concerned'?.009:.018)+accent*.018:.028;
-      brow=damp(brow,browTarget,dt,.17);smile=damp(smile,smileTarget,dt,.24);
-      cheek=damp(cheek,clamp(smile*.4+accent*.027,0,.085),dt,.19);
+      // A friendly resting expression with smiling eyes (operator 2026-11-28); concern still reads as serious.
+      const smileTarget=mode==='listening'?.36:mode==='speaking'?(tone==='warm'?.30:tone==='concerned'?.03:.20)+accent*.04:mode==='decision'?.12:.32;
+      brow=damp(brow,browTarget,dt,.17);smile=damp(smile,smileTarget,dt,.45);
+      cheek=damp(cheek,clamp(smile*.62+accent*.027,0,.24),dt,.19);
       out.brow=brow;out.smile=smile;out.cheek=cheek;
       out.breath=breath;out.handBeat=mode==='speaking'?pulse(time,accentAt+.07,.65)*accentPeak:0;
       out.weight=weight;out.hairYaw=hairX;out.hairPitch=hairY;out.accent=accent;

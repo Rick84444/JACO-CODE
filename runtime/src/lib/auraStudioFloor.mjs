@@ -36,7 +36,7 @@ const SHADER={
       vec2 d=vec2(0.005,0.005);
       vec3 r=texture2D(tDiffuse,uv).rgb*.40;
       r+=(texture2D(tDiffuse,uv+vec2(d.x,0.0)).rgb+texture2D(tDiffuse,uv-vec2(d.x,0.0)).rgb+texture2D(tDiffuse,uv+vec2(0.0,d.y)).rgb+texture2D(tDiffuse,uv-vec2(0.0,d.y)).rgb)*.15;
-      float edge=1.0-smoothstep(.35,1.0,length(vAuraLocal)/2.0);
+      float edge=1.0-smoothstep(.08,.50,length(vAuraLocal)/2.0);
       gl_FragColor=vec4(color+r*.23,uOpacity*edge);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -50,7 +50,7 @@ export function createStudioReflection(scene,renderer,mobile){
     update(wide,quality,dt=1/30){
       const on=gate.update({wide,quality,mobile,capable},dt);
       if(on&&!floor){
-        floor=new Reflector(new THREE.PlaneGeometry(4,4),{textureWidth:256,textureHeight:256,multisample:0,clipBias:.001,color:0x10141b,shader:SHADER});
+        floor=new Reflector(new THREE.PlaneGeometry(4,4),{textureWidth:256,textureHeight:256,multisample:0,clipBias:.001,color:0x020408,shader:SHADER});
         floor.rotation.x=-Math.PI/2;floor.position.y=.008;
         floor.material.transparent=true;floor.material.depthWrite=true;scene.add(floor);
       }

@@ -1,4 +1,4 @@
-import {HAIR_CUTOFF,isPhotoHair,patchSkinLighting,patchHairMap,shaderPatch,patchLipCoat,alignWindingToNormals,fillCheeks} from './auraSurfaceDetail.mjs';
+import {HAIR_CUTOFF,isPhotoHair,patchSkinLighting,patchHairMap,shaderPatch,patchLipCoat,alignWindingToNormals,fillCheeks,narrowJaw,patchFaceSkin} from './auraSurfaceDetail.mjs';
 import * as THREE from 'three';
 import {EYE_ATLAS,STUDIO_LIGHT,approachPupil,pupilScaleForLight,materialRole} from './auraOptics.mjs';
 
@@ -90,10 +90,13 @@ export function createV31OpticalRig(scene,model,renderer){
       m.clearcoatNormalScale.copy(source.normalScale).multiplyScalar(.45);
       const chunk=patchSkinLighting(THREE.ShaderChunk.lights_physical_pars_fragment);
       const lip=patchLipCoat(THREE.ShaderChunk.lights_physical_fragment);
-      if(chunk){m.onBeforeCompile=shader=>{const patched=shaderPatch(shader.fragmentShader,'lights_physical_pars_fragment',chunk);if(patched){shader.fragmentShader=patched;skinDetailReady=true;}const wet=shaderPatch(shader.fragmentShader,'lights_physical_fragment',lip);if(wet)shader.fragmentShader=wet;};m.customProgramCacheKey=()=> 'aura-v31-skin-wrap-lips-v2';}
+      const even=source.map?patchFaceSkin(THREE.ShaderChunk.map_fragment):null;
+      if(chunk){m.onBeforeCompile=shader=>{const patched=shaderPatch(shader.fragmentShader,'lights_physical_pars_fragment',chunk);if(patched){shader.fragmentShader=patched;skinDetailReady=true;}const wet=shaderPatch(shader.fragmentShader,'lights_physical_fragment',lip);if(wet)shader.fragmentShader=wet;const face=shaderPatch(shader.fragmentShader,'map_fragment',even);if(face)shader.fragmentShader=face;};m.customProgramCacheKey=()=> 'aura-v31-skin-wrap-lips-face-v3';}
     }else if(photoHair){
       m.alphaTest=HAIR_CUTOFF;m.alphaToCoverage=antialias;m.transparent=false;m.depthWrite=true;
-      m.roughness=Math.min(m.roughness,.85);m.specularIntensity=.56;
+      // The crown faced the sky light and the environment and burned out to white, so she looked almost bald
+      // (operator 2026-11-28). Less sheen and environment on the hair, and the albedo slightly toned down.
+      m.roughness=Math.min(m.roughness,.85);m.specularIntensity=.22;m.envMapIntensity=.35;m.color.setRGB(.98,.87,.66);/* platinum blonde, warmer than white (operator 2026-11-28) */
       const chunk=patchHairMap(THREE.ShaderChunk.map_fragment);
       if(chunk&&m.map){m.onBeforeCompile=shader=>{const patched=shaderPatch(shader.fragmentShader,'map_fragment',chunk);if(patched){shader.fragmentShader=patched;hairDetailReady=true;}};m.customProgramCacheKey=()=> 'aura-v31-hair-fibers-v1';}
     }else if(role==='teeth'){
@@ -110,6 +113,7 @@ export function createV31OpticalRig(scene,model,renderer){
     if(!o.isMesh||!o.material)return;
     if(!Array.isArray(o.material)&&materialRole(o.material.name)==='skin'&&!o.geometry.userData.auraCheeks){
       const g=o.geometry;
+      narrowJaw(g.attributes.position?.array);
       if(fillCheeks(g.attributes.position?.array,g.attributes.normal?.array)){g.attributes.position.needsUpdate=true;g.computeBoundingSphere();g.userData.auraCheeks=true;}
     }
     if(!Array.isArray(o.material)&&isPhotoHair(o.material.name)){

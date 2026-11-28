@@ -225,3 +225,63 @@ body.full-body.split .rail .holo.focus { display: block; transform: none; pointe
   body.full-body .composer { grid-column: 1; grid-row: 3; }
   body.full-body .voice-note { grid-column: 1; grid-row: 4; }
 }
+
+/* Living stage (operator 2026-11-28: "more life", "black, titanium grey and white glow", "titanium grey terminals
+   with a glass look", "like Claude Code"). Styling only: every terminal line is still a real mission event or tool call. */
+:root { --bg: #000; --ti: #8a9099; --ti-hi: #c4c9cf; --ti-dim: #5d636b; --white-glow: rgba(255,255,255,.55); }
+html { background: #000; }
+body { background:
+    radial-gradient(circle 34vmax at 30% 38%, rgba(200,205,212,.10), transparent 70%),
+    radial-gradient(circle 28vmax at 72% 62%, rgba(150,156,164,.09), transparent 70%),
+    radial-gradient(circle 22vmax at 52% 12%, rgba(255,255,255,.06), transparent 70%),
+    #000;
+  background-size: 160% 160%, 150% 150%, 140% 140%, auto;
+  animation: aurora-drift 36s ease-in-out infinite alternate; }
+@keyframes aurora-drift {
+  0% { background-position: 0% 0%, 100% 100%, 50% 0%, 0 0; }
+  50% { background-position: 60% 30%, 30% 70%, 20% 40%, 0 0; }
+  100% { background-position: 100% 70%, 0% 20%, 80% 20%, 0 0; } }
+/* Titanium glass: brushed grey, frosted, a fine white edge and a soft white glow that breathes. */
+.holo { background:
+    linear-gradient(160deg, rgba(196,201,207,.16), rgba(70,75,82,.30) 40%, rgba(28,30,34,.55) 100%),
+    repeating-linear-gradient(90deg, rgba(255,255,255,.018) 0 1px, transparent 1px 3px);
+  border: 1px solid rgba(220,225,230,.28); backdrop-filter: blur(10px) saturate(1.1);
+  box-shadow: 0 0 18px rgba(255,255,255,.08), inset 0 1px 0 rgba(255,255,255,.22), inset 0 0 0 1px rgba(255,255,255,.04);
+  animation: materialize .8s ease, term-breathe 5.5s ease-in-out .8s infinite; }
+@keyframes term-breathe {
+  0%,100% { box-shadow: 0 0 12px rgba(255,255,255,.06), inset 0 1px 0 rgba(255,255,255,.20), inset 0 0 0 1px rgba(255,255,255,.04); }
+  50% { box-shadow: 0 0 28px rgba(255,255,255,.16), inset 0 1px 0 rgba(255,255,255,.30), inset 0 0 0 1px rgba(255,255,255,.08); } }
+.holo::after { background: linear-gradient(115deg, transparent 35%, rgba(255,255,255,.07) 48%, transparent 60%) 0 0 / 250% 100%; animation: sheen 9s linear infinite; }
+.holo::before { background: radial-gradient(closest-side, rgba(255,255,255,.30), rgba(255,255,255,.08) 55%, transparent 100%); }
+.holo.live { border-color: rgba(240,244,248,.55); }
+.holo.focus { border-color: rgba(255,255,255,.75); box-shadow: 0 0 30px rgba(255,255,255,.22), inset 0 1px 0 rgba(255,255,255,.35); }
+.holo-head { color: var(--ti-hi); border-bottom-color: rgba(220,225,230,.14); text-transform: none; letter-spacing: .02em; font-size: 12px; }
+.holo-head .grow::before { content: "✻ "; color: #fff; text-shadow: 0 0 8px var(--white-glow); }
+.holo.live .holo-head .light, .holo.focus .holo-head .light { background: #fff; box-shadow: 0 0 10px var(--white-glow); }
+.holo-body { color: #d9dde2; text-shadow: none; }
+.holo-body li { position: relative; padding-left: 16px; }
+.holo-body li::before { content: "⏺"; position: absolute; left: 0; color: var(--ti-hi); font-size: 10px; line-height: 1.9; }
+.holo-body li.ok::before { color: var(--ok); } .holo-body li.fail::before { color: var(--fail); }
+.holo-body li.ok, .holo-body li.fail { color: #d9dde2; }
+.holo-body li.new { animation: type-in .9s steps(36) both; }
+.holo-body ol::after { content: ""; display: block; width: 7px; height: 13px; margin: 4px 0 0 16px; background: #e8ecf0; box-shadow: 0 0 6px var(--white-glow); opacity: .85; animation: term-cursor 1.06s steps(1) infinite; }
+.holo-body .none { padding-left: 16px; color: var(--ti-dim); }
+@keyframes term-cursor { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { body, .holo, .holo::after, .holo-body ol::after { animation: none; } }
+/* Chat, composer and top bar in the same titanium and white. */
+.msg.user { background: linear-gradient(160deg, rgba(196,201,207,.20), rgba(90,95,102,.24)); border-color: rgba(220,225,230,.30); }
+.msg.assistant { background: linear-gradient(160deg, rgba(120,126,134,.14), rgba(20,22,26,.60)); border-color: rgba(220,225,230,.16); backdrop-filter: blur(8px); }
+.composer { background: linear-gradient(160deg, rgba(150,156,164,.14), rgba(20,22,26,.70)); border-color: rgba(220,225,230,.28); box-shadow: 0 0 18px rgba(255,255,255,.06); }
+.composer button, .model-row button { background: rgba(196,201,207,.14); border-color: rgba(220,225,230,.38); }
+.composer button:hover { box-shadow: 0 0 12px rgba(255,255,255,.18); }
+.top button, button.ide, .pill, header button { border-color: rgba(220,225,230,.30) !important; color: #d9dde2; }
+/* Token colours with a soft glow of their own colour. */
+.holo-body .t-ident { color: #7fd8ff; text-shadow: 0 0 6px rgba(127,216,255,.55); }
+.holo-body .t-num { color: #ffc46b; text-shadow: 0 0 6px rgba(255,196,107,.5); }
+.holo-body .t-str { color: #ff9e6b; text-shadow: 0 0 6px rgba(255,158,107,.45); }
+.holo-body .t-url { color: #8fb8ff; text-decoration: underline; text-decoration-color: rgba(143,184,255,.4); }
+.holo-body .t-good { color: #7cf2a2; text-shadow: 0 0 7px rgba(124,242,162,.6); }
+.holo-body .t-bad { color: #ff7a7a; text-shadow: 0 0 7px rgba(255,122,122,.6); }
+.holo-body .t-prompt { color: #fff; text-shadow: 0 0 8px rgba(255,255,255,.8); }
+.holo-body li { text-shadow: 0 0 5px rgba(255,255,255,.18); }
+.holo-body li::before { text-shadow: 0 0 6px currentColor; }

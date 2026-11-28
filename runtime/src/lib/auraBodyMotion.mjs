@@ -32,55 +32,28 @@ export function sampleWalk(seconds,from=0,to=WALK_DISTANCE){
   return {rootZ,leftZ:l,rightZ:r,leftLift:next[0]!==old[0]?height:0,rightLift:next[1]!==old[1]?height:0,
     hipDrop:.045*Math.sin(Math.PI*clamp(u/4))**2,weightX:seconds<INTRO?preparation:shift,swing:Math.sin(Math.PI*u)*.12*Math.sin(Math.PI*u/4),wide:ease(seconds/INTRO),done:u>=4};
 }
-export function samplePresentation(seconds){
-  return ease(seconds/.7)*(1-ease((seconds-2.25)/.8));
+// When she shows something: the forearms come up over 0.9 s, hold for 1.3 s and go back down over 0.9 s.
+export const PRESENT_TIMING=Object.freeze({raise:.9,hold:1.3,lower:.9});
+export function samplePresentation(seconds,t=PRESENT_TIMING){
+  return ease(seconds/t.raise)*(1-ease((seconds-t.raise-t.hold)/t.lower));
 }
-// Idle life (operator 2026-11-28: "she looks like a doll if she just stands there"). While nobody talks to her she
-// does small everyday things on her own: clasps her hands in front or behind her back and shifts her weight; while
-// she is thinking she clasps her hands in front. Always a postural sway and breathing in the hands. Animation only.
-// Gestures that show the hand near the face are left out: the rig does not drive wrist rotation.
-export const IDLE_ACTIVITIES=Object.freeze(['clasp','behind','shift']);
-const IDLE_SPAN={clasp:[5,8],behind:[5,9],shift:[6,9]};
-export function idleEnvelope(age,duration,fade=.85){
-  if(!(duration>0))return 0;
-  return ease(age/fade)*(1-ease((age-(duration-fade))/fade));
-}
-export function createIdleLife(seed=0x1d1e){
-  let s=seed>>>0;
-  const random=()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};
-  let time=0,activity=null,side=1,age=0,duration=0,nextAt=2.5+random()*2,last=null,thinkFor=0,queue=[];
-  const out={activity:'rest',clasp:0,behind:0,shift:0,side:1,swayX:0,swayZ:0,handL:[0,0,0],handR:[0,0,0],hair:0};
-  function start(kind){activity=kind;age=0;side=random()<.5?-1:1;const [a,b]=IDLE_SPAN[kind];duration=a+random()*(b-a);last=kind;}
+// Idle life (operator 2026-11-28: "she looks like a doll if she just stands there"): a centimetre of postural sway,
+// a slow weight shift, breathing in the hands and a drift of the hair. Arm gestures belong to moments when she shows
+// something (see samplePresentation), not to a loop while she stands. Animation only.
+export function createIdleLife(){
+  let time=0;
+  const out={activity:'rest',shift:0,swayX:0,swayZ:0,handL:[0,0,0],handR:[0,0,0],hair:0};
   return {
-    update(dt,{mode='idle',busy=false}={},reduced=false){
+    update(dt,_state={},reduced=false){
       dt=Number.isFinite(dt)?clamp(dt,0,.1):0;
-      if(reduced){activity=null;for(const k of ['clasp','behind','shift','swayX','swayZ','hair'])out[k]=0;out.handL.fill(0);out.handR.fill(0);out.activity='rest';return out;}
+      if(reduced){for(const k of ['shift','swayX','swayZ','hair'])out[k]=0;out.handL.fill(0);out.handR.fill(0);return out;}
       time+=dt;
-      const free=!busy&&(mode==='idle'||mode==='thinking');
-      thinkFor=mode==='thinking'?thinkFor+dt:0;
-      if(activity){
-        age+=dt;
-        // Speaking, listening or a body action ends an activity early, through its fade-out.
-        if(!free&&age<duration-.85)age=duration-.85;
-        if(activity==='clasp'&&mode==='thinking'&&age>duration-1)age=duration-1;
-        if(age>=duration){activity=null;nextAt=time+(free?3+random()*6:4);}
-      }else if(free&&thinkFor>1.2){start('clasp');}
-      else if(free&&time>=nextAt){
-        // Every activity comes round once per cycle, in a fresh order, never the same one twice in a row.
-        if(!queue.length){queue=[...IDLE_ACTIVITIES];for(let i=queue.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[queue[i],queue[j]]=[queue[j],queue[i]];}if(queue[0]===last)queue.push(queue.shift());}
-        start(queue.shift());
-      }
-      const e=activity?idleEnvelope(age,duration):0;
-      out.activity=activity||'rest';out.side=side;
-      out.clasp=activity==='clasp'?e:0;out.behind=activity==='behind'?e:0;
-      out.shift=activity==='shift'?e*side:0;
-      // Quiet stance: the body sways about a centimetre, the hands drift with the breath.
+      out.shift=Math.sin(time*.21)*.7;
       out.swayX=.006*Math.sin(time*.83)+.004*Math.sin(time*.31+1.1);
       out.swayZ=.008*Math.sin(time*.57+.4)+.004*Math.sin(time*1.13);
       const bl=Math.sin(time*1.05),br=Math.sin(time*1.05+.7);
-      out.handL[0]=.006*bl;out.handL[1]=.004*Math.sin(time*2.1);out.handL[2]=.012*Math.sin(time*.61+.3);
-      out.handR[0]=-.006*br;out.handR[1]=.004*Math.sin(time*2.1+.5);out.handR[2]=.012*Math.sin(time*.67+1.9);
-      // A slow drift of the hair.
+      out.handL[0]=.006*bl;out.handL[1]=.004*Math.sin(time*2.1);out.handL[2]=.010*Math.sin(time*.61+.3);
+      out.handR[0]=-.006*br;out.handR[1]=.004*Math.sin(time*2.1+.5);out.handR[2]=.010*Math.sin(time*.67+1.9);
       out.hair=.05*Math.sin(time*.47)+.025*Math.sin(time*1.21+.6);
       return out;
     }
@@ -115,7 +88,7 @@ export function createBodyMotion(){
       }else if(action){
         pose.gesture=samplePresentation(elapsed);
         pose.side=action==='present-left'?-1:action==='present-right'?1:0;
-        if(elapsed>=3.05)action=null;
+        if(elapsed>=PRESENT_TIMING.raise+PRESENT_TIMING.hold+PRESENT_TIMING.lower+.05)action=null;
       }
       const targetWide=action||position>0?1:0;
       wide=mix(wide,targetWide,1-Math.exp(-clamp(dt||0,0,.1)*7));

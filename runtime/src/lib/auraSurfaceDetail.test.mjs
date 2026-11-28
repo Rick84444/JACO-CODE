@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PHOTO_HAIR,HAIR_CUTOFF,SKIN_WRAP,isPhotoHair,wrappedDiffuse,fiberDetail,patchSkinLighting,patchHairMap,shaderPatch,alignWindingToNormals,fillCheeks,cheekFillWeight,CHEEK_FILL,HAIR_DEPTH} from './auraSurfaceDetail.mjs';
+import {PHOTO_HAIR,HAIR_CUTOFF,SKIN_WRAP,isPhotoHair,wrappedDiffuse,fiberDetail,patchSkinLighting,patchHairMap,shaderPatch,alignWindingToNormals,fillCheeks,cheekFillWeight,CHEEK_FILL,HAIR_DEPTH,narrowJaw,jawNarrowWeight,JAW_NARROW,evenFaceSkin,patchFaceSkin,FACE_TONE} from './auraSurfaceDetail.mjs';
 test('only visible V31 photo hair is changed; legacy hidden cards remain untouched',()=>{
   assert.equal(isPhotoHair(PHOTO_HAIR),true);
   for(const name of ['Human.ponytail01','Aura platinum hair cards','Human.mindfront_eyebrows_02','Human.high-poly'])assert.equal(isPhotoHair(name),false);
@@ -53,4 +53,27 @@ test('cheeks are filled outward by a few millimetres; nose, eyes and mouth stay 
   assert.ok(Math.hypot(position[0]-CHEEK_FILL.x,position[2]-CHEEK_FILL.z)<=CHEEK_FILL.amount+1e-6);
   assert.equal(position[8],Math.fround(.1),'body untouched');
   assert.ok(CHEEK_FILL.amount<=.01&&HAIR_DEPTH>0&&HAIR_DEPTH<1);
+});
+
+test('the jaw and the ears come in a little; the cheekbones, the eyes and the back of the head stay',()=>{
+  assert.ok(JAW_NARROW>0&&JAW_NARROW<=.08);
+  assert.equal(jawNarrowWeight(.05,1.57,.06),1,'jaw');
+  assert.equal(jawNarrowWeight(.075,1.63,.0),1,'ear');
+  assert.equal(jawNarrowWeight(.04,1.66,.12),0,'eyes and cheekbones');
+  assert.equal(jawNarrowWeight(.05,1.57,-.12),0,'back of the head');
+  const p=new Float32Array([.05,1.57,.06, -.05,1.57,.06, .05,1.20,.06]);
+  assert.equal(narrowJaw(p),2);
+  assert.ok(Math.abs(p[0]-.05*(1-JAW_NARROW))<1e-6&&Math.abs(p[3]+.05*(1-JAW_NARROW))<1e-6,'symmetric');
+  assert.equal(p[6],Math.fround(.05),'body untouched');
+});
+test('grey cheek shading on the face is evened toward her own tone; lips and the body stay as authored',()=>{
+  const L=c=>.2126*c[0]+.7152*c[1]+.0722*c[2];
+  const grey=[.17,.15,.15],face=evenFaceSkin(grey,.8);
+  assert.ok(L(face)>L(grey)*1.5&&face[0]-face[2]>grey[0]-grey[2],'lifted and warmer on the face');
+  assert.deepEqual(evenFaceSkin(grey,.3),grey,'body part of the atlas untouched');
+  assert.deepEqual(evenFaceSkin([.6,.08,.07],.8),[.6,.08,.07],'saturated lips untouched');
+  const tone=evenFaceSkin([...FACE_TONE],.8);for(let i=0;i<3;i++)assert.ok(Math.abs(tone[i]-FACE_TONE[i])<1e-9);
+  assert.equal(patchFaceSkin('no anchor'),null);
+  const glsl=patchFaceSkin('a\ndiffuseColor *= sampledDiffuseColor;\nb');
+  assert.match(glsl,/auraLift/);assert.match(glsl,/vec2\(0\.909,0\.515\)/,'lip mask present');
 });

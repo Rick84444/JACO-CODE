@@ -91,6 +91,60 @@ export function fillCheeks(position,normal,c=CHEEK_FILL){
   }
   return moved;
 }
+// A slightly narrower jaw (operator 2026-11-28: "reduce the width a little between the jaws and take the ears
+// along"). Bind-space x is scaled toward the midline by up to JAW_NARROW across the lower face and the ears, fading
+// out above the cheekbones, into the neck and toward the back of the skull, so there is no seam.
+export const JAW_NARROW=.08;
+const band=(v,a,b,c,d)=>v<=a||v>=d?0:v<b?smooth01((v-a)/(b-a)):v<=c?1:1-smooth01((v-c)/(d-c));
+function smooth01(t){t=clamp(t,0,1);return t*t*(3-2*t);}
+export function jawNarrowWeight(x,y,z){
+  if(![x,y,z].every(Number.isFinite))return 0;
+  const lower=band(y,1.49,1.53,1.60,1.645);
+  const ear=Math.abs(x)>.055?band(y,1.57,1.59,1.665,1.69):0;
+  const front=smooth01((z+.085)/.06);
+  return Math.max(lower,ear)*front;
+}
+export function narrowJaw(position,amount=JAW_NARROW){
+  if(!position)return 0;
+  let moved=0;
+  for(let i=0;i<position.length;i+=3){
+    const w=jawNarrowWeight(position[i],position[i+1],position[i+2]);
+    if(w<.01)continue;
+    position[i]*=1-amount*w;moved++;
+  }
+  return moved;
+}
+// Even skin on the face (operator 2026-11-28: "redo the skin on the cheeks, the shading ruins the realism"). The
+// MakeHuman atlas paints grey-brown shading on the cheeks and jaw. On the face part of the atlas (u > FACE_U), dark
+// texels are lifted toward her own median face tone; saturated texels (lips) and normally lit skin stay as authored.
+// Values are linear RGB, as the texture is after sRGB decoding.
+export const FACE_U=.62;
+export const FACE_TONE=Object.freeze([.597,.381,.337]);
+export const FACE_EVEN=.8;
+const lumOf=c=>.2126*c[0]+.7152*c[1]+.0722*c[2];
+export function evenFaceSkin(c,u){
+  const l=lumOf(c),tone=lumOf(FACE_TONE),hi=Math.max(...c),sat=hi>0?(hi-Math.min(...c))/hi:0;
+  const lift=FACE_EVEN*smooth01((u-FACE_U)/.02)*(1-smooth01((l-tone*.62)/(tone*.38)))*(1-smooth01((sat-.68)/.12));
+  const scale=Math.max(l,tone*.9)/tone;
+  return c.map((v,i)=>v+(FACE_TONE[i]*scale-v)*lift);
+}
+export function patchFaceSkin(source){
+  const anchor='diffuseColor *= sampledDiffuseColor;';
+  if(typeof source!=='string'||source.split(anchor).length!==2)return null;
+  const tone=FACE_TONE.map(v=>v.toFixed(3)).join(',');
+  return source.replace(anchor,[
+    `vec3 auraTone=vec3(${tone});`,
+    'float auraToneL=dot(auraTone,vec3(.2126,.7152,.0722));',
+    'float auraL=dot(sampledDiffuseColor.rgb,vec3(.2126,.7152,.0722));',
+    'float auraHi=max(sampledDiffuseColor.r,max(sampledDiffuseColor.g,sampledDiffuseColor.b));',
+    'float auraSat=auraHi>0.0?(auraHi-min(sampledDiffuseColor.r,min(sampledDiffuseColor.g,sampledDiffuseColor.b)))/auraHi:0.0;',
+    `float auraLift=${FACE_EVEN.toFixed(2)}*smoothstep(${FACE_U.toFixed(3)},${(FACE_U+.02).toFixed(3)},vMapUv.x)*(1.0-smoothstep(auraToneL*.62,auraToneL,auraL))*(1.0-smoothstep(.68,.80,auraSat));`,
+    // The lips keep their own colour.
+    `auraLift*=smoothstep(.9,1.6,length((vMapUv-vec2(${LIP_UV.x},${LIP_UV.y}))/vec2(${LIP_UV.rx*1.5},${LIP_UV.ry*1.5})));`,
+    'sampledDiffuseColor.rgb=mix(sampledDiffuseColor.rgb,auraTone*(max(auraL,auraToneL*.9)/auraToneL),auraLift);',
+    anchor
+  ].join('\n  '));
+}
 export function shaderPatch(fragment,include,replacement){
   const anchor='#include <'+include+'>';
   return typeof replacement==='string'&&fragment.split(anchor).length===2?fragment.replace(anchor,replacement):null;

@@ -20,7 +20,12 @@ export function createSecondaryRig(scene,model,bones,renderer,mobile){
     const mesh=new THREE.Mesh(geo,mat);mesh.rotation.x=-Math.PI/2;mesh.visible=false;scene.add(mesh);
     return {entry:bones.get(name),mesh,mat};
   });
-  const floor=new THREE.Mesh(new THREE.PlaneGeometry(4,4),new THREE.MeshStandardMaterial({color:0x10141b,metalness:.18,roughness:.72,transparent:true,opacity:.0,depthWrite:false}));
+  // The fallback floor (used when the planar reflection is off, e.g. on the adaptive quality tier) fades out radially;
+  // as a plain 4 m square it showed as a dark rectangle behind her legs (operator 2026-11-28).
+  const fade=new Uint8Array(64*64*4);
+  for(let y=0;y<64;y++)for(let x=0;x<64;x++){const r=Math.hypot(x-31.5,y-31.5)/31.5,a=Math.max(0,1-Math.min(1,Math.max(0,(r-.08)/.42)));const i=(y*64+x)*4;fade[i]=fade[i+1]=fade[i+2]=Math.round(255*a*a*(3-2*a));fade[i+3]=255;}
+  const fadeMap=new THREE.DataTexture(fade,64,64);fadeMap.needsUpdate=true;fadeMap.magFilter=THREE.LinearFilter;
+  const floor=new THREE.Mesh(new THREE.PlaneGeometry(4,4),new THREE.MeshStandardMaterial({color:0x020408,metalness:.18,roughness:.72,transparent:true,opacity:.0,depthWrite:false,alphaMap:fadeMap}));
   floor.rotation.x=-Math.PI/2;floor.position.y=.008;floor.visible=false;scene.add(floor);
   const position=new THREE.Vector3(),euler=new THREE.Euler(),q=new THREE.Quaternion();
   return {update(input,dt,reduced){

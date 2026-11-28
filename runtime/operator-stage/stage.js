@@ -114,9 +114,33 @@ function activate(id, { look = true } = {}) {
   h.el.classList.add('live'); clearTimeout(h.liveTimer); h.liveTimer = setTimeout(() => h.el.classList.remove('live'), 2200);
   if (look) aura.lookAt(h.el);
 }
+// Terminal colouring (operator 2026-11-28: "more glow and colours on the code"). The real line is split into
+// tokens and each token is a text node in a span, so nothing from a mission or tool is ever parsed as HTML.
+const TOKENS = [
+  ['url', /https?:\/\/[^\s)]+/y],
+  ['str', /"[^"]*"|'[^']*'|`[^`]*`/y],
+  ['good', /\b(?:ok|done|completed?|verified|success(?:ful)?|passed|ready|klar)\b/iy],
+  ['bad', /\b(?:fail(?:ed|ure)?|error|blocked|refused|denied|timeout|unhealthy)\b/iy],
+  ['ident', /\b[A-Za-z_][\w-]*(?:\.[\w-]+)+/y],
+  ['num', /\b\d+(?:\.\d+)?(?:ms|s|%|MB|KB)?\b/y],
+  ['prompt', /^[>$❯]/y],
+];
+function colourLine(li, text) {
+  let i = 0, plain = '';
+  const flush = () => { if (plain) { li.append(plain); plain = ''; } };
+  while (i < text.length) {
+    let hit = null;
+    for (const [kind, re] of TOKENS) { re.lastIndex = i; const m = re.exec(text); if (m && m[0]) { hit = [kind, m[0]]; break; } }
+    if (!hit) { plain += text[i++]; continue; }
+    flush();
+    const span = document.createElement('span'); span.className = 't-' + hit[0]; span.textContent = hit[1];
+    li.append(span); i += hit[1].length;
+  }
+  flush();
+}
 function addLine(id, text, tone = '', { max = 9, quiet = false } = {}) {
   const h = holo(id);
-  const li = document.createElement('li'); li.textContent = text; li.title = text;
+  const li = document.createElement('li'); colourLine(li, String(text)); li.title = text;
   li.className = [tone, quiet ? '' : 'new'].filter(Boolean).join(' ');
   h.list.appendChild(li); while (h.list.children.length > max) h.list.firstElementChild.remove();
   h.none.hidden = true;
