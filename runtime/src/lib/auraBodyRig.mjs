@@ -1,3 +1,4 @@
+import {digitExtended,parseMotionIntent,fingerCount} from './auraBodyLanguage.mjs';
 import * as THREE from 'three';
 import {createBodyMotion,relaxedHandTarget,createIdleLife,dampVector} from './auraBodyMotion.mjs';
 const NAMES=['Hips','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand','LeftUpLeg','LeftLeg','LeftFoot','RightUpLeg','RightLeg','RightFoot'];
@@ -17,6 +18,20 @@ export function createAuraBodyRig(model,bones){
     }
   }
   const fingers=[];
+  const palms={};
+  // Measure the actual hand basis from authored joint geometry rather than assuming bone axes.
+  for(const side of ['Left','Right']){
+    const names=[side+'HandIndex1',side+'HandMiddle1',side+'HandPinky1'];
+    if(names.some(n=>!bones.has(n)))continue;
+    const wrist=bone(side+'Hand'),inv=wrist.getWorldQuaternion(new THREE.Quaternion()).invert();
+    const up=get(names[1]).sub(get(side+'Hand')).applyQuaternion(inv).normalize();
+    const across=get(names[0]).sub(get(names[2])).applyQuaternion(inv).normalize();
+    const normal=new THREE.Vector3().crossVectors(across,up).multiplyScalar(side==='Right'?1:-1).normalize();
+    const x=new THREE.Vector3().crossVectors(up,normal).normalize();
+    if(x.lengthSq()<.5||normal.lengthSq()<.5)continue;
+    const basis=new THREE.Matrix4().makeBasis(x,up,normal);
+    palms[side]=new THREE.Quaternion().setFromRotationMatrix(basis).invert();
+  }
   for(const side of ['Left','Right'])for(const digit of ['Index','Middle','Ring','Pinky','Thumb']){
     const names=[1,2,3].map(i=>side+'Hand'+digit+i);
     if(names.some(n=>!bones.has(n)))continue;
@@ -27,7 +42,7 @@ export function createAuraBodyRig(model,bones){
     for(let i=0;i<names.length;i++){
       const entry=bones.get(names[i]);
       const localAxis=axis.clone().applyQuaternion(entry.bone.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize();
-      fingers.push({entry,axis:localAxis,side,digit,index:i});
+      fingers.push({entry,axis:localAxis,side,digit,index:i,bend:Math.acos(Math.max(-1,Math.min(1,v.dot(w))))});
     }
   }
   const fingerDelta=new THREE.Quaternion();
@@ -65,7 +80,10 @@ export function createAuraBodyRig(model,bones){
   const hipWorld=new THREE.Vector3();
   let wasActive=false;
   return {
-    request:kind=>motion.request(kind),
+    request(kind){const plan=parseMotionIntent(kind,{internal:true});if(!plan)return false;
+      if(plan.some(a=>fingerCount(a)!==null)&&(!palms.Right||fingers.filter(f=>f.side==='Right').length!==15))return false;
+      return motion.request(kind);
+    },
     update(dt,reduced,behavior=null){
       const p=motion.update(dt,reduced);
       const idleWeight=reduced?0:behavior?.weight||0;
@@ -78,7 +96,12 @@ export function createAuraBodyRig(model,bones){
       for(const f of fingers){
         const sign=f.side==='Left'?1:-1;
         const open=p.gesture*(p.side===0?.60:p.side===sign?1:0);
-        const curl=reduced?0:(.045-.10*open+.035*beat)*(f.digit==='Thumb'?.45:1)*(f.index===2?.55:1);
+        let curl=reduced?0:(.045-.10*open+.035*beat)*(f.digit==='Thumb'?.45:1)*(f.index===2?.55:1);
+        if(!reduced&&p.fingerCount!==null&&f.side==='Right'){
+          const extended=digitExtended(f.digit,p.fingerCount);
+          const goal=extended?(f.index===1?-f.bend:0):f.digit==='Thumb'?[.40,.65,.25][f.index]:[.75,.95,.45][f.index];
+          curl+=(goal-curl)*p.gesture;
+        }
         f.entry.bone.quaternion.copy(f.entry.base).multiply(fingerDelta.setFromAxisAngle(f.axis,curl));
       }
       if(!active&&!wasActive)return p;
@@ -95,13 +118,15 @@ export function createAuraBodyRig(model,bones){
         const left=side==='Left',sign=left?1:-1,leg=chains[side+'leg'],arm=chains[side+'arm'];
         target.copy(leg.rest);target.z+=left?p.leftZ:p.rightZ;target.y+=left?p.leftLift:p.rightLift;
         solve(leg,target,0,0,1,true);
-        const strength=p.gesture*(p.side===0?1:p.side===sign?1:.15);
+        const counting=p.fingerCount!==null;
+        const strength=p.gesture*(p.side===0?1:p.side===sign?1:counting?0:.15);
         // An open-hand presentation remains within the measured arm reach; at rest the hand hangs beside the thigh.
         const lift=Math.min(1,strength);
         // Showing something: the upper arm hangs, the forearm comes up level in front, the elbow stays by her side;
         // toward the side she presents to, the hand opens a little outward.
         arm.a.getWorldPosition(gestureTarget);
         gestureTarget.x+=sign*(.11+(p.side===sign?.07:0));gestureTarget.y-=arm.l1*.96-.03;gestureTarget.z+=arm.l2*.90;
+        if(counting&&!left){arm.a.getWorldPosition(gestureTarget);gestureTarget.x+=sign*.15;gestureTarget.y-=arm.l1*.35;gestureTarget.z+=arm.l2*.95;}
         const drift=left?l.handL:l.handR;
         target.copy(arm.relaxed);target.x+=drift[0]+l.swayX;target.y+=drift[1];target.z+=drift[2]+l.swayZ;
         let px=sign*.25,py=0,pz=-1;
@@ -115,6 +140,12 @@ export function createAuraBodyRig(model,bones){
         dampVector(sm.pole,wantPole,dt,.16);
         target.set(sm.target[0],sm.target[1],sm.target[2]);
         solve(arm,target,sm.pole[0],sm.pole[1],sm.pole[2]);
+        if(counting&&!left&&palms[side]){
+          // Palm faces the viewer, fingers up. Blend the measured local hand basis into stage orientation.
+          arm.c.parent.getWorldQuaternion(parent).invert();
+          delta.copy(parent).multiply(palms[side]);
+          arm.c.quaternion.slerp(delta,Math.min(.9,p.gesture*.9));arm.c.updateMatrixWorld(true);
+        }
       }
       model.updateMatrixWorld(true);
       return p;

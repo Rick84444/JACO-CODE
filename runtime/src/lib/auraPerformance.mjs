@@ -1,7 +1,7 @@
 import {speechParts} from './speechParts.mjs';
-import {extractWorkspaceActions,workspaceReplyText,STAGE_PANELS,STAGE_MOTIONS} from './workspaceActions.mjs';
+import {extractWorkspaceActions,workspaceReplyText,STAGE_PANELS,isStageMotion} from './workspaceActions.mjs';
 export const PRESENTATION_TONES=Object.freeze(['neutral','warm','focused','concerned']);
-export const PERFORMANCE_INSTRUCTION='For natural presentation, put an optional [[jaco:expression warm|focused|concerned|neutral]] on its own line immediately before the sentence it describes (choose one value, not the list). Put focus and motion directives immediately before the relevant spoken sentence. Use at most three cues total, including at most one motion per answer, only when useful. Never use these inside examples or code. These cues describe presentation only, not feelings, facts, tool permissions or completion.';
+export const PERFORMANCE_INSTRUCTION='Body language: optionally put [[jaco:expression warm]] (smile), focused, concerned or neutral on its own line before a sentence. Motion uses [[jaco:motion show-four]] (one to five fingers), advance, return, explain, or advance+show-four (walk then gesture). Combine a warm expression with a motion if useful. One motion cue, at most three total; no joint coordinates, extra tools or extra calls. Never use directives inside examples or code. These are presentation only, not facts, permissions or completion.';
 // A speech plan is transient. A directive is a cue for the next spoken segment,
 // never a shell action, free-form animation or permission to operate the device.
 export function createPerformancePlan(raw,{allowStage=true,enabled=true}={}){
@@ -18,14 +18,14 @@ export function createPerformancePlan(raw,{allowStage=true,enabled=true}={}){
   }
   for(const line of source.split(/\r?\n/)){
     if(/^\s*```/.test(line)){fence=!fence;buffer.push(line);continue;}
-    const match=!fence&&/^\s*\[\[jaco:(focus|motion|expression)\s+([a-z-]+)\]\]\s*$/i.exec(line);
+    const match=!fence&&/^\s*\[\[jaco:(focus|motion|expression)\s+([a-z+-]+)\]\]\s*$/i.exec(line);
     if(!match){buffer.push(line);continue;}
     flush();
     if(!enabled||total>=3)continue;
     const kind=match[1].toLowerCase(),value=match[2].toLowerCase();
     let cue=null;
     if(kind==='focus'&&allowStage&&STAGE_PANELS.includes(value)&&focusCount<2){focusCount++;cue={type:'focus',value};}
-    if(kind==='motion'&&STAGE_MOTIONS.includes(value)&&motionCount<1){motionCount++;cue={type:'motion',value};}
+    if(kind==='motion'&&isStageMotion(value)&&motionCount<1){motionCount++;cue={type:'motion',value};}
     if(kind==='expression'&&PRESENTATION_TONES.includes(value)&&toneCount<2){toneCount++;cue={type:'expression',value};}
     if(cue){pending.push(cue);total++;}
   }

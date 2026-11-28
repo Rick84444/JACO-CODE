@@ -18,6 +18,7 @@ export const AURA_STAGE_FILES=Object.freeze({
   "vendor/auraNeuralFaceClient.mjs": "src/lib/auraNeuralFaceClient.mjs",
   "vendor/auraSpeechWorker.mjs": "src/lib/auraSpeechWorker.mjs",
   "vendor/auraSpeechClassifier.mjs": "src/lib/auraSpeechClassifier.mjs",
+  "vendor/auraBodyLanguage.mjs": "src/lib/auraBodyLanguage.mjs",
   "vendor/auraBodyMotion.mjs": "src/lib/auraBodyMotion.mjs",
   "vendor/auraBodyRig.mjs": "src/lib/auraBodyRig.mjs",
   "vendor/auraHumanBehavior.mjs": "src/lib/auraHumanBehavior.mjs",

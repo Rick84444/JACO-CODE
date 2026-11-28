@@ -31,3 +31,9 @@ test('cue gate rejects duplicate playback and stale generations',()=>{
   g.cancel();assert.equal(g.play(a,1,['late']),false);
   const b=g.begin();assert.equal(g.play(b,0,['new']),true);assert.deepEqual(seen,['first','new']);
 });
+
+test('one compact body-language cue composes approach and counting with a smile',()=>{
+ const p=createPerformancePlan('[[jaco:motion advance+show-four]]\n[[jaco:expression warm]]\nFyra.');
+ assert.deepEqual(p.parts[0].cues,[{type:'motion',value:'advance+show-four'},{type:'expression',value:'warm'}]);assert.equal(p.text,'Fyra.');
+ assert.ok(createPerformancePlan('[[jaco:motion advance+shell]]\nHej.').parts.every(p=>!p.cues.length));
+});

@@ -1,3 +1,4 @@
+import {SPEAKABLE_MOTIONS,parseMotionIntent} from './auraBodyLanguage.mjs';
 // Aura can steer what the operator's workspace shows while she talks. She writes a directive on its own line,
 // the GUI performs it and removes it from the visible and spoken reply. Directives only change what is shown;
 // they never run commands, write files or bypass any authority gate.
@@ -15,13 +16,14 @@ export const WORKSPACE_CONTROL_INSTRUCTION = [
 
 // The Operator Stage: Aura in the middle, panels beside her that she lights up while she talks about them.
 export const STAGE_PANELS = Object.freeze(['mission', 'browser', 'tools']);
-export const STAGE_MOTIONS=Object.freeze(['advance','return','explain']);
+export const STAGE_MOTIONS=SPEAKABLE_MOTIONS;
+export const isStageMotion=value=>Boolean(parseMotionIntent(value));
 export const STAGE_CONTROL_INSTRUCTION = [
   'You are on the operator\'s stage: you stand in the middle and panels sit beside you.',
   'When you talk about one of them, light it up by writing a directive on its own line; the stage enlarges it with a glow and hides the directive:',
   `[[jaco:focus PANEL]] where PANEL is mission (the work running now, its plan and steps), browser (the page your browser shows) or tools (the tool calls you made).`,
   'Use it when the panel helps the operator see what you mean, at most two per reply. It only changes what is shown.',
-  'Use [[jaco:motion advance]] to take a few steps forward, [[jaco:motion return]] to return, or [[jaco:motion explain]] for a modest explanatory hand gesture. Only when useful or requested, at most one per reply. These animate the avatar only; they never move the computer or execute tools.',
+  'Body language: [[jaco:motion advance]] approaches the viewer; return goes back; explain gestures; show-one through show-five raise that many fingers. For a sequence use advance+show-four or return+explain in one motion cue. Only when useful or requested; one motion cue per reply. Animation only, never device movement or tools.',
 ].join(' ');
 
 const DIRECTIVE = /\[\[jaco:(open|terminal|file|focus|motion)(?:\s+([^\]\r\n]{1,300}))?\]\]/gi;
@@ -38,7 +40,7 @@ export function extractWorkspaceActions(reply) {
     else if (kind === 'open' && WORKSPACE_VIEWS.includes(value.toLowerCase())) actions.push({ type: 'open', view: value.toLowerCase() });
     else if (kind === 'file' && SAFE_PATH.test(value)) actions.push({ type: 'file', path: value.replace(/\\/g, '/') });
     else if (kind === 'focus' && STAGE_PANELS.includes(value.toLowerCase())) actions.push({ type: 'focus', panel: value.toLowerCase() });
-    else if(kind==='motion'&&STAGE_MOTIONS.includes(value.toLowerCase())&&!actions.some(a=>a.type==='motion'))actions.push({type:'motion',motion:value.toLowerCase()});
+    else if(kind==='motion'&&isStageMotion(value.toLowerCase())&&!actions.some(a=>a.type==='motion'))actions.push({type:'motion',motion:value.toLowerCase()});
     return '';
   })
     // A directive with a verb the GUI does not know ([[jaco:browser]]) is still a directive, never reply text.

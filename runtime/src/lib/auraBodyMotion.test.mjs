@@ -75,3 +75,13 @@ test('showing something: forearms up over 0.9 s, held 1.3 s, down over 0.9 s',as
   for(let i=0;i<30*3.5;i++){p=b.update(1/30);maxStep=Math.max(maxStep,Math.abs(p.gesture-prev));prev=p.gesture;}
   assert.ok(maxStep<.1,'smooth: '+maxStep);assert.equal(p.action,null);
 });
+
+test('one semantic cue approaches then shows four fingers and never queues arbitrary actions',async()=>{
+ const {digitExtended,parseMotionIntent}=await import('./auraBodyLanguage.mjs');
+ assert.deepEqual(['Index','Middle','Ring','Pinky','Thumb'].map(d=>digitExtended(d,4)),[true,true,true,true,false]);
+ assert.equal(parseMotionIntent('advance+shell'),null);assert.equal(parseMotionIntent('advance+return'),null);
+ const b=createBodyMotion();assert.equal(b.request('advance+show-four'),true);assert.equal(b.request('show-two'),false);
+ let shown=false,walked=false,p;for(let i=0;i<500;i++){p=b.update(1/60);if(p.action==='advance')walked=true;if(p.fingerCount===4&&p.gesture>.99){shown=true;assert.equal(p.rootZ,WALK_DISTANCE);assert.equal(p.side,-1);}}
+ assert.ok(shown&&walked);assert.equal(p.action,null);
+ assert.equal(b.request('advance+show-five'),true);assert.equal(b.update(.05).fingerCount,5);assert.equal(b.update(.05,true).fingerCount,null);
+});

@@ -1,5 +1,6 @@
+import {COUNT_ACTIONS,fingerCount,parseMotionIntent} from './auraBodyLanguage.mjs';
 // Presentation-only motion. Distances are metres in V31's authored Y-up stage.
-export const BODY_ACTIONS=Object.freeze(['present-left','present-right','explain','advance','return']);
+export const BODY_ACTIONS=Object.freeze(['present-left','present-right','explain','advance','return',...COUNT_ACTIONS]);
 export const WALK_DISTANCE=.48;
 // Where a hand rests when she stands still: hanging a little out from the thigh and slightly forward, within the
 // measured arm reach. The model's own rest pose holds the arms out like a mannequin (operator 2026-11-28).
@@ -66,29 +67,33 @@ export function dampVector(current,target,dt,tau){
   return current;
 }
 export function createBodyMotion(){
-  let action=null,elapsed=0,position=0,wide=0;
+  let action=null,elapsed=0,position=0,wide=0,queue=[];
+  function finish(){action=queue.shift()||null;elapsed=0;}
   return {
     request(kind){
-      if(!BODY_ACTIONS.includes(kind))return false;
-      if(action&&(action==='advance'||action==='return'))return false;
-      if(kind==='advance'&&position===WALK_DISTANCE||kind==='return'&&position===0)return false;
-      action=kind;elapsed=0;return true;
+      const plan=parseMotionIntent(kind,{internal:true});if(!plan||action)return false;
+      const skip=plan[0]==='advance'&&position===WALK_DISTANCE||plan[0]==='return'&&position===0;
+      const steps=skip?plan.slice(1):plan;
+      if(!steps.length)return false;
+      action=steps[0];queue=steps.slice(1);elapsed=0;return true;
     },
-    reset(){action=null;elapsed=0;position=wide=0;},
+    reset(){action=null;queue=[];elapsed=0;position=wide=0;},
     update(dt,reduced=false){
       if(reduced){this.reset();}
       elapsed+=Number.isFinite(dt)?clamp(dt,0,.1):0;
-      let pose={action,rootZ:position,leftZ:position,rightZ:position,leftLift:0,rightLift:0,hipDrop:0,weightX:0,swing:0,gesture:0,side:0,wide};
+      let pose={action,rootZ:position,leftZ:position,rightZ:position,leftLift:0,rightLift:0,hipDrop:0,weightX:0,swing:0,gesture:0,side:0,fingerCount:null,wide};
       if(action==='advance'||action==='return'){
         const target=action==='advance'?WALK_DISTANCE:0;
         const walk=sampleWalk(elapsed,position,target);
         pose={...pose,...walk};
         wide=Math.max(wide,walk.wide);
-        if(walk.done){position=target;action=null;}
+        if(walk.done){position=target;finish();}
       }else if(action){
-        pose.gesture=samplePresentation(elapsed);
-        pose.side=action==='present-left'?-1:action==='present-right'?1:0;
-        if(elapsed>=PRESENT_TIMING.raise+PRESENT_TIMING.hold+PRESENT_TIMING.lower+.05)action=null;
+        pose.fingerCount=fingerCount(action);
+        const timing=pose.fingerCount===null?PRESENT_TIMING:{raise:.85,hold:2.1,lower:.85};
+        pose.gesture=samplePresentation(elapsed,timing);
+        pose.side=pose.fingerCount!==null?-1:action==='present-left'?-1:action==='present-right'?1:0;
+        if(elapsed>=timing.raise+timing.hold+timing.lower+.05)finish();
       }
       const targetWide=action||position>0?1:0;
       wide=mix(wide,targetWide,1-Math.exp(-clamp(dt||0,0,.1)*7));
