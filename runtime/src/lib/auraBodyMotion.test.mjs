@@ -57,3 +57,31 @@ test('pelvis does not stop at each foot change; support transfer is continuous',
  }
  for(const boundary of [.65,2.65])assert.ok(Math.abs(sampleWalk(boundary+.001).weightX-sampleWalk(boundary-.001).weightX)<.001);
 });
+test('idle life: she does something on her own within seconds, and stops while she talks or walks',async()=>{
+  const {createIdleLife,IDLE_ACTIVITIES,idleEnvelope,dampVector}=await import('./auraBodyMotion.mjs');
+  const life=createIdleLife(7),dt=1/30,seen=new Set();
+  let prev=null,maxStep=0;
+  for(let i=0;i<30*40;i++){
+    const o=life.update(dt,{mode:'idle'});
+    seen.add(o.activity);
+    for(const k of ['clasp','behind','shift'])assert.ok(Math.abs(o[k])<=1);
+    if(prev)maxStep=Math.max(maxStep,Math.abs(o.clasp-prev.clasp),Math.abs(o.behind-prev.behind),Math.abs(o.shift-prev.shift));
+    prev={clasp:o.clasp,behind:o.behind,shift:o.shift};
+  }
+  for(const k of IDLE_ACTIVITIES)assert.ok(seen.has(k),k+' happens within 40 s');
+  assert.ok(maxStep<.06,'activities fade in and out, no snaps: '+maxStep);
+  // Speaking fades the current activity out within a second and starts no new one.
+  for(let i=0;i<30*2;i++)life.update(dt,{mode:'speaking'});
+  for(let i=0;i<30*8;i++){const o=life.update(dt,{mode:'speaking'});assert.equal(o.activity,'rest');}
+  // A walk or gesture blocks activities as well.
+  for(let i=0;i<30*8;i++){const o=life.update(dt,{mode:'idle',busy:true});assert.equal(o.activity,'rest');}
+  // Thinking soon brings her hands together.
+  let clasped=false;for(let i=0;i<30*3;i++)clasped||=life.update(dt,{mode:'thinking'}).activity==='clasp';
+  assert.ok(clasped);
+  // Hair is never frozen while she stands still.
+  const h=new Set();for(let i=0;i<30;i++)h.add(life.update(dt,{mode:'idle'}).hair.toFixed(4));
+  assert.ok(h.size>20);
+  const r=life.update(dt,{mode:'idle'},true);assert.equal(r.activity,'rest');assert.equal(r.hair,0);
+  assert.equal(idleEnvelope(0,5),0);assert.equal(idleEnvelope(2.5,5),1);assert.ok(idleEnvelope(5,5)<1e-9);
+  const v=[0,0,0];dampVector(v,[1,1,1],.1,.11);assert.ok(v[0]>0&&v[0]<1,'damped, not jumped');
+});

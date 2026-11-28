@@ -39,8 +39,10 @@ export function createSecondaryMotion(){
       pitch=out.pitch[i]*1.12;yaw=out.yaw[i]*1.12;
     }
     out.front=advance(front,clamp(-vZ*.28-vPitch*.12,-.25,.25),dt,82,12,.28);
-    out.back=advance(back,clamp(-vZ*.40-vPitch*.16,-.35,.35),dt,55,9,.38);
-    out.side=advance(side,clamp(-vYaw*.23,-.35,.35),dt,70,10,.38);
+    out.back=advance(back,clamp(-vZ*.40-vPitch*.16+Math.abs(clamp(input.drift||0,-.2,.2))*.5,-.35,.35),dt,55,9,.38);
+    // Idle drift (operator 2026-11-28): the hair is never frozen while she stands still.
+    const drift=clamp(input.drift||0,-.2,.2);
+    out.side=advance(side,clamp(-vYaw*.23+drift,-.35,.35),dt,70,10,.38);
     const flex=clamp(Math.abs(input.flex||0),0,1);
     out.fabric=advance(fabric,flex*.75,dt,105,19,.8);
     return out;

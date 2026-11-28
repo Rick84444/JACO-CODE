@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {createBodyMotion,relaxedHandTarget} from './auraBodyMotion.mjs';
+import {createBodyMotion,relaxedHandTarget,createIdleLife,dampVector} from './auraBodyMotion.mjs';
 const NAMES=['Hips','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand','LeftUpLeg','LeftLeg','LeftFoot','RightUpLeg','RightLeg','RightFoot'];
 // Solve the measured two-bone chains in world space; preserve authored bone axes.
 export function createAuraBodyRig(model,bones){
@@ -32,6 +32,11 @@ export function createAuraBodyRig(model,bones){
   }
   const fingerDelta=new THREE.Quaternion();
   const motion=createBodyMotion();
+  const life=createIdleLife();
+  const idleTarget=new THREE.Vector3();
+  // Smoothed hand target and elbow direction per arm: whatever drives the arm, it cannot snap.
+  const smoothed={Left:{target:null,pole:[0,0,0]},Right:{target:null,pole:[0,0,0]}};
+  const wantPole=[0,0,0],wantTarget=[0,0,0];
   const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3(),direction=new THREE.Vector3(),pole=new THREE.Vector3(),mid=new THREE.Vector3(),target=new THREE.Vector3(),gestureTarget=new THREE.Vector3(),end=new THREE.Vector3(),delta=new THREE.Quaternion(),world=new THREE.Quaternion(),parent=new THREE.Quaternion();
   function orient(joint,child,destination){
     joint.getWorldPosition(a);child.getWorldPosition(b);
@@ -65,6 +70,8 @@ export function createAuraBodyRig(model,bones){
       const p=motion.update(dt,reduced);
       const idleWeight=reduced?0:behavior?.weight||0;
       const beat=reduced||p.action?0:behavior?.handBeat||0;
+      const l=life.update(dt,{mode:behavior?.mode||'idle',busy:Boolean(p.action)||p.rootZ>0},reduced);
+      p.life=l;
       // The arms rest at her sides, so the arms are solved every frame (two short chains).
       const active=true;
       // Small variations around the authored finger pose; inferred bend axis comes from existing curvature.
@@ -78,11 +85,11 @@ export function createAuraBodyRig(model,bones){
       wasActive=active;
       // The base pose is restored every frame; no accumulated quaternion drift.
       for(const n of NAMES)bone(n).quaternion.copy(bones.get(n).base);
-      model.position.copy(root);model.position.z+=p.rootZ;
+      model.position.copy(root);model.position.z+=p.rootZ+l.swayZ;model.position.x+=l.swayX;
       hip.position.copy(hipBase);
       model.updateMatrixWorld(true);
       // Hip offsets are metres in stage coordinates, not arbitrary local bone axes.
-      hip.getWorldPosition(hipWorld);hipWorld.x+=p.weightX+(p.action?0:idleWeight);hipWorld.y-=p.hipDrop;
+      hip.getWorldPosition(hipWorld);hipWorld.x+=p.weightX+(p.action?0:idleWeight+.032*l.shift);hipWorld.y-=p.hipDrop+.010*Math.abs(l.shift);
       hip.position.copy(hip.parent.worldToLocal(hipWorld));hip.updateMatrixWorld(true);
       for(const side of ['Left','Right']){
         const left=side==='Left',sign=left?1:-1,leg=chains[side+'leg'],arm=chains[side+'arm'];
@@ -92,8 +99,29 @@ export function createAuraBodyRig(model,bones){
         // An open-hand presentation remains within the measured arm reach; at rest the hand hangs beside the thigh.
         const lift=Math.min(1,strength);
         gestureTarget.copy(arm.rest);gestureTarget.x+=sign*.10*strength;gestureTarget.y+=.20*strength;gestureTarget.z+=.13*strength;
-        target.copy(arm.relaxed).lerp(gestureTarget,lift);target.z+=p.rootZ+sign*p.swing;
-        solve(arm,target,sign*(.25+.30*lift),-lift,-1+1.15*lift);
+        const drift=left?l.handL:l.handR;
+        target.copy(arm.relaxed);target.x+=drift[0]+l.swayX;target.y+=drift[1];target.z+=drift[2]+l.swayZ;
+        let px=sign*.25,py=0,pz=-1;
+        // Idle activities, in world space around her own hips and head.
+        if(l.clasp>0){
+          idleTarget.copy(hipWorld);idleTarget.x+=sign*.045;idleTarget.y-=.02;idleTarget.z+=.17;
+          target.lerp(idleTarget,l.clasp);px+=(sign*.70-px)*l.clasp;pz+=(-.45-pz)*l.clasp;
+        }
+        if(l.behind>0){
+          // Hands clasped behind the back; the hands are hidden, so wrist rotation does not matter.
+          idleTarget.copy(hipWorld);idleTarget.x+=sign*.06;idleTarget.y-=.035;idleTarget.z-=.18;
+          target.lerp(idleTarget,l.behind);px+=(sign*.85-px)*l.behind;pz+=(-.55-pz)*l.behind;
+        }
+        target.lerp(gestureTarget,lift);target.z+=p.rootZ+sign*p.swing;
+        px+=(sign*(.25+.30*lift)-px)*lift;py+=(-lift-py)*lift;pz+=((-1+1.15*lift)-pz)*lift;
+        const sm=smoothed[side];
+        wantTarget[0]=target.x;wantTarget[1]=target.y;wantTarget[2]=target.z;wantPole[0]=px;wantPole[1]=py;wantPole[2]=pz;
+        if(!sm.target||reduced){sm.target=[...wantTarget];sm.pole=[...wantPole];}
+        // Walking moves the target with the body; only the hand's own motion is smoothed.
+        dampVector(sm.target,wantTarget,dt,p.action==='advance'||p.action==='return'?.035:.11);
+        dampVector(sm.pole,wantPole,dt,.16);
+        target.set(sm.target[0],sm.target[1],sm.target[2]);
+        solve(arm,target,sm.pole[0],sm.pole[1],sm.pole[2]);
       }
       model.updateMatrixWorld(true);
       return p;

@@ -23,3 +23,12 @@ test('airborne contact shadow fades and broadens',()=>{
   assert.ok(contactShadow(.06).opacity<contactShadow(0).opacity);
   assert.ok(contactShadow(.06).scale>contactShadow(0).scale);
 });
+test('idle drift moves the hair while the head is still',async()=>{
+  const {createSecondaryMotion}=await import('./auraSecondaryMotion.mjs');
+  const m=createSecondaryMotion();let side=0;
+  for(let i=0;i<60;i++)side=m.update({yaw:0,pitch:0,z:0,drift:.06},1/30).side;
+  assert.ok(Math.abs(side)>.02);
+  const still=createSecondaryMotion();let s2=0;
+  for(let i=0;i<60;i++)s2=still.update({yaw:0,pitch:0,z:0},1/30).side;
+  assert.equal(s2,0);
+});
