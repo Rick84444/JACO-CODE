@@ -1,6 +1,6 @@
-import {COUNT_ACTIONS,fingerCount,parseMotionIntent,normalizeMotionStyle} from './auraBodyLanguage.mjs';
+import {COUNT_ACTIONS,SOCIAL_MOTIONS,fingerCount,parseMotionIntent,normalizeMotionStyle} from './auraBodyLanguage.mjs';
 // Presentation-only motion. Distances are metres in V31's authored Y-up stage.
-export const BODY_ACTIONS=Object.freeze(['present-left','present-right','explain','advance','return','smile',...COUNT_ACTIONS]);
+export const BODY_ACTIONS=Object.freeze(['present-left','present-right','explain','advance','return','smile',...COUNT_ACTIONS,...SOCIAL_MOTIONS]);
 export const WALK_DISTANCE=.48;
 // Where a hand rests when she stands still: hanging a little out from the thigh and slightly forward, within the
 // measured arm reach. The model's own rest pose holds the arms out like a mannequin (operator 2026-11-28).
@@ -83,7 +83,7 @@ export function createBodyMotion(){
     update(dt,reduced=false){
       if(reduced){this.reset();}
       elapsed+=(Number.isFinite(dt)?clamp(dt,0,.1):0)*(['advance','return'].includes(action)?1:style.pace);
-      let pose={action,rootZ:position,leftZ:position,rightZ:position,leftLift:0,rightLift:0,hipDrop:0,weightX:0,swing:0,gesture:0,side:0,fingerCount:null,smileCue:0,wide};
+      let pose={action,rootZ:position,leftZ:position,rightZ:position,leftLift:0,rightLift:0,hipDrop:0,weightX:0,swing:0,gesture:0,side:0,fingerCount:null,smileCue:0,headNod:0,headShake:0,wave:0,point:0,shrug:0,wide};
       if(action==='advance'||action==='return'){
         const target=action==='advance'?WALK_DISTANCE:0;
         const walk=sampleWalk(elapsed,position,target);
@@ -92,14 +92,21 @@ export function createBodyMotion(){
         if(walk.done){position=target;finish();}
       }else if(action){
         pose.fingerCount=fingerCount(action);
-        const timing=pose.fingerCount===null?PRESENT_TIMING:{raise:.85,hold:2.1,lower:.85};
+        const timing=pose.fingerCount!==null?{raise:.85,hold:2.1,lower:.85}:action==='nod'||action==='shake-head'?{raise:.18,hold:.85,lower:.32}:action==='wave'?{raise:.65,hold:1.55,lower:.65}:PRESENT_TIMING;
         const envelope=samplePresentation(elapsed,timing);
-        pose.gesture=action==='smile'?0:envelope;
+        const headOnly=['smile','nod','shake-head'].includes(action);
+        pose.gesture=headOnly?0:envelope;
+        const local=Math.max(0,elapsed-timing.raise);
+        if(action==='nod')pose.headNod=.10*envelope*Math.sin(Math.PI*Math.min(1,local/timing.hold))**2;
+        if(action==='shake-head')pose.headShake=.12*envelope*Math.sin(2*Math.PI*local/.78);
+        if(action==='wave')pose.wave=envelope*Math.sin(2*Math.PI*local/.64);
+        if(action==='point')pose.point=envelope;
+        if(action==='shrug')pose.shrug=envelope;
         pose.smileCue=action==='smile'||smileRequested?envelope:0;
-        pose.side=pose.fingerCount!==null?-1:action==='present-left'?-1:action==='present-right'?1:0;
+        pose.side=pose.fingerCount!==null||action==='wave'||action==='point'?-1:action==='present-left'?-1:action==='present-right'?1:0;
         if(elapsed>=timing.raise+timing.hold+timing.lower+.05)finish();
       }
-      const targetWide=(action&&action!=='smile')||position>0?1:0;
+      const targetWide=(action&&!['smile','nod','shake-head'].includes(action))||position>0?1:0;
       wide=mix(wide,targetWide,1-Math.exp(-clamp(dt||0,0,.1)*7));
       if(Math.abs(wide-targetWide)<.001)wide=targetWide;
       pose.wide=wide;return pose;

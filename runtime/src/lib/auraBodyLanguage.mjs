@@ -1,6 +1,7 @@
 // Small, presentation-only semantic vocabulary. Never interprets executable instructions.
 export const COUNT_ACTIONS=Object.freeze(['show-one','show-two','show-three','show-four','show-five']);
-export const SPEAKABLE_MOTIONS=Object.freeze(['advance','return','explain','smile',...COUNT_ACTIONS]);
+export const SOCIAL_MOTIONS=Object.freeze(['wave','nod','shake-head','point','shrug']);
+export const SPEAKABLE_MOTIONS=Object.freeze(['advance','return','explain','smile',...COUNT_ACTIONS,...SOCIAL_MOTIONS]);
 export function fingerCount(action){const i=COUNT_ACTIONS.indexOf(action);return i<0?null:i+1;}
 export function parseMotionIntent(value,{internal=false}={}){
  if(typeof value!=='string'||value.length>48)return null;
@@ -8,7 +9,7 @@ export function parseMotionIntent(value,{internal=false}={}){
  if(parts.length===1)return SPEAKABLE_MOTIONS.includes(value)||internal&&['present-left','present-right'].includes(value)?parts:null;
  // One small sequence: walk, then gesture, optionally smile during the gesture.
  const smile=parts.at(-1)==='smile',actions=smile?parts.slice(0,-1):parts;
- const gesture=['explain',...COUNT_ACTIONS].includes(actions.at(-1));
+ const gesture=['explain',...COUNT_ACTIONS,...SOCIAL_MOTIONS].includes(actions.at(-1));
  if(gesture&&(actions.length===1&&smile||actions.length===2&&['advance','return'].includes(actions[0])))return parts;
  return null;
 }

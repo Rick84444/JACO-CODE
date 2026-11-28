@@ -1396,6 +1396,15 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
 
       const bodyPose=bodyRig?.update(dt,still,humanPose);
       if(bodyPose){
+        // Semantic head actions are evaluated on the same body clock, before the hair physics.
+        if(bodyPose.headNod||bodyPose.headShake){
+          rotate('Neck',pitch*.36-.008*breath+bodyPose.headNod*.28,yaw*.28+bodyPose.headShake*.28,roll*.34);
+          rotate('Head',pitch*.72+CHIN_UP+bodyPose.headNod*.72,yaw*.76+bodyPose.headShake*.72,roll*.64);
+        }
+        if(bodyPose.shrug>0&&!still){
+          const idx=face.morphTargetDictionary.browInnerUp;
+          if(idx!==undefined)assign('browInnerUp',Math.max(face.morphTargetInfluences[idx]||0,.20*bodyPose.shrug));
+        }
         // Semantic smile follows the actual gesture envelope, even after TTS ends.
         // Speech keeps ownership of lips/jaw; eyes can accompany the smile.
         if(bodyPose.smileCue>0&&!still){
@@ -1421,7 +1430,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         canvas.dataset.bodyFrame=wide.toFixed(3);
       }
       if(secondaryRig){
-        const secondary=secondaryRig.update({yaw,pitch,z:bodyPose?.rootZ||0,flex:Math.max(bodyPose?.gesture||0,Math.abs(bodyPose?.swing||0)*3),wide:fullFigure?1:bodyPose?.wide||0,quality:qualityTier,leftLift:bodyPose?.leftLift||0,rightLift:bodyPose?.rightLift||0,drift:bodyPose?.life?.hair||0},rawDt/1000,still);
+        const secondary=secondaryRig.update({yaw:yaw+(bodyPose?.headShake||0),pitch:pitch+(bodyPose?.headNod||0),z:bodyPose?.rootZ||0,flex:Math.max(bodyPose?.gesture||0,Math.abs(bodyPose?.swing||0)*3),wide:fullFigure?1:bodyPose?.wide||0,quality:qualityTier,leftLift:bodyPose?.leftLift||0,rightLift:bodyPose?.rightLift||0,drift:bodyPose?.life?.hair||0},rawDt/1000,still);
         canvas.dataset.hairSway=[secondary.front,secondary.back,secondary.side].map(x=>x.toFixed(3)).join(',');
         canvas.dataset.hairMorphMeshes=String(secondary.hairMeshes);
         canvas.dataset.textileResponseMaterials=String(secondary.textileMaterials);

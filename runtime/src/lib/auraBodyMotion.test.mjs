@@ -93,3 +93,17 @@ test('a smile can be shown independently or accompany a counted gesture after th
  for(let i=0;i<60;i++){const p=b.update(1/60);assert.equal(p.gesture,0);if(i===59)assert.ok(p.smileCue>.95);}
  assert.equal(b.update(.03,true).smileCue,0);
 });
+
+test('social motions are bounded, distinct and return to rest',async()=>{
+ const {SOCIAL_MOTIONS,parseMotionIntent}=await import('./auraBodyLanguage.mjs');
+ for(const action of SOCIAL_MOTIONS){
+  const b=createBodyMotion();assert.ok(b.request(action),action);
+  let peak=0,arm=0;const key={wave:'wave',nod:'headNod','shake-head':'headShake',point:'point',shrug:'shrug'}[action];
+  for(let i=0;i<300;i++){const p=b.update(1/60);assert.ok(Number.isFinite(p[key]));peak=Math.max(peak,Math.abs(p[key]));arm=Math.max(arm,p.gesture);}
+  assert.ok(peak>.03,action);assert.equal(b.update(.03)[key],0);assert.equal(b.update(.03).action,null);
+  if(['nod','shake-head'].includes(action))assert.equal(arm,0);
+  assert.ok(parseMotionIntent('advance+'+action+'+smile'));
+ }
+ assert.equal(parseMotionIntent('wave+point'),null);
+ assert.equal(parseMotionIntent('wave+smile+shell'),null);
+});

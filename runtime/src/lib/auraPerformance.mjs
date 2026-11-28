@@ -1,7 +1,7 @@
 import {speechParts} from './speechParts.mjs';
 import {extractWorkspaceActions,workspaceReplyText,STAGE_PANELS,isStageMotion} from './workspaceActions.mjs';
 export const PRESENTATION_TONES=Object.freeze(['neutral','warm','focused','concerned']);
-export const PERFORMANCE_INSTRUCTION='Body language: optionally put [[jaco:expression warm]] (smile), focused, concerned or neutral on its own line before a sentence. Motion uses [[jaco:motion show-four]] (one to five fingers), advance, return, explain, smile, or advance+show-four+smile (walk, then show four fingers while smiling). The smile suffix follows the gesture even after speech ends. One motion cue, at most three total; no joint coordinates, extra tools or extra calls. Never use directives inside examples or code. These are presentation only, not facts, permissions or completion.';
+export const PERFORMANCE_INSTRUCTION='Body language: optionally put [[jaco:expression warm]] (smile), focused, concerned or neutral on its own line before a sentence. Motion uses [[jaco:motion show-four]] (one to five fingers), advance, return, explain, smile, wave, nod, shake-head, point, shrug, or advance+show-four+smile (walk, then show four fingers while smiling). The smile suffix follows the gesture even after speech ends. One motion cue, at most three total; no joint coordinates, extra tools or extra calls. Never use directives inside examples or code. These are presentation only, not facts, permissions or completion.';
 // A speech plan is transient. A directive is a cue for the next spoken segment,
 // never a shell action, free-form animation or permission to operate the device.
 export function createPerformancePlan(raw,{allowStage=true,enabled=true}={}){
