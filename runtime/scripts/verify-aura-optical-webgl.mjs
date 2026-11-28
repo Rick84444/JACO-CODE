@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 const three=resolve(process.argv[2]||'runtime/node_modules/three');
 const lib=fileURLToPath(new URL('../src/lib/',import.meta.url));
-const modules=['auraV31OpticalRig.mjs','auraOptics.mjs','auraSurfaceDetail.mjs','auraStudioFloor.mjs'];
+const modules=['auraV31OpticalRig.mjs','auraOptics.mjs','auraSurfaceDetail.mjs','auraStudioFloor.mjs','auraReflectionGate.mjs'];
 const assets=new Map([['/three.module.js',resolve(three,'build/three.module.js')],['/three.core.js',resolve(three,'build/three.core.js')],['/Reflector.js',resolve(three,'examples/jsm/objects/Reflector.js')],...modules.map(n=>['/'+n,resolve(lib,n)])]);
 const html='<!doctype html><meta charset="utf-8"><body data-result="pending"><canvas></canvas><script type="importmap">{"imports":{"three":"/three.module.js","three/addons/objects/Reflector.js":"/Reflector.js"}}</script><script type="module" src="/probe.mjs"></script>';
 const probe=`
@@ -32,13 +32,15 @@ try{
  const optics=createV31OpticalRig(scene,model,renderer);
  const floor=createStudioReflection(scene,renderer,false);
  if(reflectionAllowed(.8,1,true,true)||reflectionAllowed(.8,0,false,true))throw Error('FLOOR_BUDGET_GATE');
- const active=floor.update(1,1);
+ let active=false;for(let i=0;i<46;i++)active=floor.update(1,1,1/30);
  if(!active||!floor.renderTarget)throw Error('FLOOR_REFLECTION_UNAVAILABLE');
  renderer.compile(scene,camera);renderer.render(scene,camera);
  const pixels=new Uint16Array(256*256*4);
  renderer.readRenderTargetPixels(floor.renderTarget,0,0,256,256,pixels);
  if(!pixels.some((v,i)=>i%4!==3&&v>0))throw Error('FLOOR_REFLECTION_EMPTY');
- if(floor.update(1,0))throw Error('FLOOR_FALLBACK_FAILED');
+ if(!floor.update(1,0,1/30))throw Error('FLOOR_HYSTERESIS_FAILED');
+ for(let i=0;i<92;i++)active=floor.update(1,0,1/30);
+ if(active)throw Error('FLOOR_FALLBACK_FAILED');
  const status=optics.update(.033,false);
  const gl=renderer.getContext();const code=gl.getError();
  if(errors.length||code!==gl.NO_ERROR||!status.skinDetailReady||!status.hairDetailReady||!status.pupilReady||!status.environmentReady||status.surfaceCount!==5)throw Error(JSON.stringify({errors,code,status}));

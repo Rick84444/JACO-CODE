@@ -1,7 +1,7 @@
 // 2026-11-28: the planar floor reflection switched on and off with every quality-tier flicker while she walked.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createReflectionGate } from '../../runtime/src/lib/auraStudioFloor.mjs';
+import { createReflectionGate } from '../../runtime/src/lib/auraReflectionGate.mjs';
 
 test('a short quality dip keeps the reflection; a lasting one or leaving the wide view turns it off', () => {
   const gate = createReflectionGate({ hold: 3 });

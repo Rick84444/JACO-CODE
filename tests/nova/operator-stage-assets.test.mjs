@@ -159,6 +159,8 @@ test('the reflecting floor fades out toward its edge', async () => {
   const floor = fs.readFileSync(path.join(runtimeRoot, 'src/lib/auraStudioFloor.mjs'), 'utf8');
   assert.match(floor, /vAuraLocal = position\.xy/);
   assert.match(floor, /uOpacity\*edge/);
-  const reflector = fs.readFileSync(path.join(runtimeRoot, 'node_modules/three/examples/jsm/objects/Reflector.js'), 'utf8');
-  assert.ok(reflector.includes('void main() {'), 'the pinned Reflector shader still has the anchor the fade is inserted at');
+  // The actual upstream shader compiles in the dedicated pinned-Three Chromium probe.
+  // This suite checks the local injection contract without requiring runtime/node_modules.
+  assert.match(floor, /Reflector\.ReflectorShader\.vertexShader\.replace\('void main\(\) \{'/);
+  assert.ok(assets.resolve('/vendor/auraReflectionGate.mjs'));
 });
