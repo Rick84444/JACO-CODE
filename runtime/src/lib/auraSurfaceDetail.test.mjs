@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PHOTO_HAIR,HAIR_CUTOFF,SKIN_WRAP,isPhotoHair,wrappedDiffuse,fiberDetail,patchSkinLighting,patchHairMap,shaderPatch} from './auraSurfaceDetail.mjs';
+import {PHOTO_HAIR,HAIR_CUTOFF,SKIN_WRAP,isPhotoHair,wrappedDiffuse,fiberDetail,patchSkinLighting,patchHairMap,shaderPatch,alignWindingToNormals,fillCheeks,cheekFillWeight,CHEEK_FILL,HAIR_DEPTH} from './auraSurfaceDetail.mjs';
 test('only visible V31 photo hair is changed; legacy hidden cards remain untouched',()=>{
   assert.equal(isPhotoHair(PHOTO_HAIR),true);
   for(const name of ['Human.ponytail01','Aura platinum hair cards','Human.mindfront_eyebrows_02','Human.high-poly'])assert.equal(isPhotoHair(name),false);
@@ -28,4 +28,29 @@ test('shader replacement is exact and fails closed on upstream anchor changes',(
   assert.equal(patchHairMap(hair+hair),null);
   assert.equal(shaderPatch('#include <map_fragment>','map_fragment',patchHairMap(hair)),patchHairMap(hair));
   assert.equal(shaderPatch('no include','map_fragment',patchHairMap(hair)),null);
+});
+test('winding that contradicts the authored normals is reversed, so double-sided hair is lit from the front',()=>{
+  // One triangle in the z=0 plane whose winding faces -z while its normals face +z (toward the camera).
+  const position=new Float32Array([0,0,0, 0,1,0, 1,0,0]);
+  const normal=new Float32Array([0,0,1, 0,0,1, 0,0,1]);
+  const index=new Uint16Array([0,1,2]);
+  assert.equal(alignWindingToNormals(index,position,normal),true);
+  assert.deepEqual([...index],[0,2,1]);
+  // Already consistent: left alone.
+  assert.equal(alignWindingToNormals(index,position,normal),false);
+  assert.deepEqual([...index],[0,2,1]);
+  assert.equal(alignWindingToNormals(null,position,normal),false);
+});
+test('cheeks are filled outward by a few millimetres; nose, eyes and mouth stay put',()=>{
+  assert.ok(Math.abs(cheekFillWeight(CHEEK_FILL.x,CHEEK_FILL.y,CHEEK_FILL.z)-1)<1e-9);
+  assert.ok(cheekFillWeight(0,1.61,.177)*CHEEK_FILL.amount<.0005,'nose tip moves under half a millimetre');
+  assert.ok(cheekFillWeight(.03,1.65,.15)<.25,'eye');
+  assert.equal(cheekFillWeight(CHEEK_FILL.x,CHEEK_FILL.y,-.05),0,'back of the head');
+  const position=new Float32Array([CHEEK_FILL.x,CHEEK_FILL.y,CHEEK_FILL.z, -CHEEK_FILL.x,CHEEK_FILL.y,CHEEK_FILL.z, 0,1.2,.1]);
+  const normal=new Float32Array([.6,0,.8, -.6,0,.8, 0,0,1]);
+  assert.equal(fillCheeks(position,normal),2);
+  assert.ok(position[0]>CHEEK_FILL.x&&position[3]<-CHEEK_FILL.x,'both cheeks move outward');
+  assert.ok(Math.hypot(position[0]-CHEEK_FILL.x,position[2]-CHEEK_FILL.z)<=CHEEK_FILL.amount+1e-6);
+  assert.equal(position[8],Math.fround(.1),'body untouched');
+  assert.ok(CHEEK_FILL.amount<=.01&&HAIR_DEPTH>0&&HAIR_DEPTH<1);
 });

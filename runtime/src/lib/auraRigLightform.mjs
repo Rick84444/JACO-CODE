@@ -1372,9 +1372,11 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       if(bodyPose){
         // On the Operator Stage she is always seen whole (fullFigure); the portrait widens only while she moves.
         const wide=fullFigure?1:bodyPose.wide,offset=bodyPose.rootZ;
-        const far=fullFigure?Math.max(3.55,1.05/(2*Math.tan(camera.fov*Math.PI/360)*camera.aspect)):4.0/Math.min(1,camera.aspect);
-        camera.position.set(camX*(1-wide),1.570+camY+(0.89-1.570-camY)*wide,1.05+(far-1.05)*wide);
-        camera.lookAt(0,1.540+(.87-1.540)*wide,.03+.18*wide);
+        // On the stage the camera comes a little closer (operator 2026-11-28: "zoom in a little") but keeps her boots in view.
+        const far=fullFigure?Math.max(3.45,1.02/(2*Math.tan(camera.fov*Math.PI/360)*camera.aspect)):4.0/Math.min(1,camera.aspect);
+        const eyeY=fullFigure?1.30:.89,aimY=fullFigure?.87:.87;
+        camera.position.set(camX*(1-wide),1.570+camY+(eyeY-1.570-camY)*wide,1.05+(far-1.05)*wide);
+        camera.lookAt(0,1.540+(aimY-1.540)*wide,.03+.18*wide);
         canvas.dataset.bodyAction=bodyPose.action||'idle';
         canvas.dataset.bodyTravel=offset.toFixed(3);
         canvas.dataset.bodyFrame=wide.toFixed(3);

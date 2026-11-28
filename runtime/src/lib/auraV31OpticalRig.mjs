@@ -1,4 +1,4 @@
-import {HAIR_CUTOFF,isPhotoHair,patchSkinLighting,patchHairMap,shaderPatch,patchLipCoat} from './auraSurfaceDetail.mjs';
+import {HAIR_CUTOFF,isPhotoHair,patchSkinLighting,patchHairMap,shaderPatch,patchLipCoat,alignWindingToNormals,fillCheeks} from './auraSurfaceDetail.mjs';
 import * as THREE from 'three';
 import {EYE_ATLAS,STUDIO_LIGHT,approachPupil,pupilScaleForLight,materialRole} from './auraOptics.mjs';
 
@@ -106,7 +106,18 @@ export function createV31OpticalRig(scene,model,renderer){
     }
     replaced.set(source,m);owned.add(m);return m;
   };
-  model.traverse(o=>{if(o.isMesh&&o.material)o.material=Array.isArray(o.material)?o.material.map(convert):convert(o.material);});
+  model.traverse(o=>{
+    if(!o.isMesh||!o.material)return;
+    if(!Array.isArray(o.material)&&materialRole(o.material.name)==='skin'&&!o.geometry.userData.auraCheeks){
+      const g=o.geometry;
+      if(fillCheeks(g.attributes.position?.array,g.attributes.normal?.array)){g.attributes.position.needsUpdate=true;g.computeBoundingSphere();g.userData.auraCheeks=true;}
+    }
+    if(!Array.isArray(o.material)&&isPhotoHair(o.material.name)){
+      const g=o.geometry,idx=g.index;
+      if(idx&&alignWindingToNormals(idx.array,g.attributes.position?.array,g.attributes.normal?.array))idx.needsUpdate=true;
+    }
+    o.material=Array.isArray(o.material)?o.material.map(convert):convert(o.material);
+  });
   // Old materials are detached but their shared textures remain owned by the model.
   for(const old of replaced.keys())old.dispose();
   return {
