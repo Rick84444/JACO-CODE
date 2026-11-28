@@ -61,7 +61,7 @@ export function createRecordedMotion(clips=[]){
 }
 export async function loadRecordedMotion(signal){
  try{
-  const r=await fetch('/branding/aura-recorded-motion.json',{signal,cache:'no-store'});
+  const r=await fetch('/api/aura/motion/recorded',{signal,cache:'no-store'});
   if(!r.ok||!r.body||Number(r.headers.get('content-length'))>MAX_BYTES)return null;
   const reader=r.body.getReader(),decoder=new TextDecoder();let size=0,body='';
   try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>MAX_BYTES){await reader.cancel();return null;}body+=decoder.decode(value,{stream:true});}body+=decoder.decode();}

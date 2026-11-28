@@ -1,4 +1,5 @@
 import { createNeuralFaceHost } from './src/server/auraNeuralFaceHost.mjs';
+import { readRecordedMotionFile } from './src/server/auraRecordedMotionHost.mjs';
 import { readAuraServiceHealth } from '../agents/lib/aura-service-health.mjs';
 import { readAuraDesktopLiveFrame } from '../agents/lib/aura-desktop-live-view.mjs';
 import { missionScreenshotPath } from '../agents/lib/mission-screen-frame.mjs';
@@ -1056,6 +1057,12 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // (sv-SE-SofieNeural through the voiceChannel edge engine). The operator chose it knowing the spoken text is sent
   // to Microsoft. Local Piper Alma (2026-11-19, CC-BY-4.0) stays as the fallback, so she still speaks offline.
   // JACO_AURA_VOICE=piper puts the local voice first again.
+  app.get('/api/aura/motion/recorded',requireLocalUiSameOrigin,async (_req,res)=>{
+    res.set('Cache-Control','no-store');
+    const data=await readRecordedMotionFile();
+    if(data)return res.json(data);
+    return res.status(404).json({error:'RECORDED_MOTION_UNAVAILABLE'});
+  });
   const neuralFaceHost=createNeuralFaceHost();
   app.get('/api/aura/face/health',requireLocalUiSameOrigin,async (_req,res)=>{
     res.set('Cache-Control','no-store').json({available:await neuralFaceHost.available(),engine:'audio2face-local'});
