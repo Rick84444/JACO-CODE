@@ -117,7 +117,11 @@ export function createV31OpticalRig(scene,model,renderer){
     // Eyebrows (operator 2026-11-28: "eyebrows are needed"). The model ships the brow mesh with a fully transparent
     // 2x2 texture; it gets a soft blonde-brown material of its own.
     if(!Array.isArray(o.material)&&/eyebrows/i.test(o.material.name)&&!o.userData.auraBrows){
-      o.material=new THREE.MeshStandardMaterial({name:o.material.name,color:new THREE.Color(.62,.50,.36),roughness:.85,transparent:true,opacity:.55,depthWrite:false,side:THREE.DoubleSide});
+      // Finer strands: each triangle of the brow cards shrinks toward its own centre, so every stroke is thinner.
+      const g=o.geometry.index?o.geometry.toNonIndexed():o.geometry,pos=g.attributes.position.array;
+      for(let i=0;i<pos.length;i+=9)for(let c=0;c<3;c++){const m=(pos[i+c]+pos[i+3+c]+pos[i+6+c])/3;for(let k=0;k<3;k++)pos[i+3*k+c]=m+(pos[i+3*k+c]-m)*.55;}
+      g.attributes.position.needsUpdate=true;if(g!==o.geometry){o.geometry.dispose();o.geometry=g;}
+      o.material=new THREE.MeshStandardMaterial({name:o.material.name,color:new THREE.Color(.78,.66,.50),roughness:.85,transparent:true,opacity:.6,depthWrite:false,side:THREE.DoubleSide});
       o.visible=true;o.userData.auraBrows=true;owned.add(o.material);return;
     }
     if(!Array.isArray(o.material)&&materialRole(o.material.name)==='skin'&&!o.geometry.userData.auraCheeks){
