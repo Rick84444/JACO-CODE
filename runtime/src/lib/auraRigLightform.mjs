@@ -1,3 +1,4 @@
+import {RECORDED_CHANNELS,createRecordedMotion,loadRecordedMotion} from './auraRecordedMotion.mjs';
 import {FACE_CHANNELS,createNeuralMixer} from './auraNeuralFace.mjs';
 import {createSecondaryRig} from './auraSecondaryRig.mjs';
 import {createV31OpticalRig} from './auraV31OpticalRig.mjs';
@@ -1123,6 +1124,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     behaviorEngine=createBehaviorEngine();
     const bodyRig=anatomical?createAuraBodyRig(model,bones):null;
     const human=anatomical?createHumanBehavior():null;
+    const recorded=anatomical?createRecordedMotion():null;
+    if(recorded)void loadRecordedMotion(signal).then(clips=>{if(!disposed&&clips)recorded.setLibrary(clips);});
     secondaryRig=anatomical?createSecondaryRig(scene,model,bones,renderer,isMobile):null;
 
     // Pre-allocated spring state objects (zero array allocations per frame)
@@ -1342,6 +1345,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         canvas.dataset.humanBehavior=humanPose?.mode||'idle';
         canvas.dataset.speechAccent=(humanPose?.accent||0).toFixed(3);
         assign('noseSneerLeft',0);assign('noseSneerRight',0);
+        assign('browDownLeft',0);assign('browDownRight',0);
         // One owner for speech channels: crossfade the local viseme pose into the
         // named SDK pose. Non-speech gaze/eyelid/brow ownership stays unchanged.
         const mix=neural.blend;
@@ -1357,6 +1361,18 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
           if(n==='jawOpen')target*=1-.65*neural.pose[4];
           assign(n,base*(1-mix)+target*mix);
         }
+        // Recorded upper-face performance is a separate layer. Never override
+        // spoken mouth, jaw, visemes or the explicit operator gaze controller.
+        const capture=recorded.update(state.listening?'listening':state.speaking?'speaking':'idle',dt,still);
+        for(let i=0;i<RECORDED_CHANNELS.length;i++){
+          const name=RECORDED_CHANNELS[i];
+          if((state.speaking||mediaPlaying)&&(/^(mouth|cheek)/.test(name)))continue;
+          const index=face.morphTargetDictionary[name];if(index===undefined)continue;
+          const base=face.morphTargetInfluences[index]||0;
+          assign(name,base*(1-capture.blend)+capture.weights[i]*capture.blend);
+        }
+        canvas.dataset.recordedMotion=capture.active?'recorded-video':'procedural-fallback';
+        canvas.dataset.recordedClip=capture.id||'';
         canvas.dataset.speechMotion=neural.active?'nvidia-a2f-local':timed?'pcm-viseme-experimental':liveFormants?'audio-formant-fallback':hasExternalLevel||state.phonemes?'explicit-input':'no-audio-analysis';
       }else{
         assign('viseme_aa',smoothAA);
