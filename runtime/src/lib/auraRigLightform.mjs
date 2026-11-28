@@ -1,3 +1,4 @@
+import {loadBodyCapture} from './auraBodyCapture.mjs';
 import {normalizeMotionStyle,STYLE_FEEDBACK} from './auraBodyLanguage.mjs';
 import {RECORDED_CHANNELS,createRecordedMotion,loadRecordedMotion} from './auraRecordedMotion.mjs';
 import {FACE_CHANNELS,createNeuralMixer} from './auraNeuralFace.mjs';
@@ -1124,6 +1125,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     qualityGovernor=createQualityGovernor(isMobile);
     behaviorEngine=createBehaviorEngine();
     const bodyRig=anatomical?createAuraBodyRig(model,bones):null;
+    if(bodyRig)void loadBodyCapture(signal).then(clips=>{if(!disposed&&clips)bodyRig.setCapture(clips);});
     const human=anatomical?createHumanBehavior():null;
     function applyMotionStyle(next){const style=normalizeMotionStyle(next);bodyRig?.setStyle(style);human?.setStyle(style);canvas.dataset.motionStyleFeedback=String(style.feedbackCount);}
     let styleBusy=false,styleRevision=0;
@@ -1425,6 +1427,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         camera.position.set(camX*(1-wide),1.570+camY+(eyeY-1.570-camY)*wide,1.05+(far-1.05)*wide);
         camera.lookAt(0,1.540+(aimY-1.540)*wide,.03+.18*wide);
         canvas.dataset.bodyAction=bodyPose.action||'idle';
+        canvas.dataset.bodyCaptureClip=bodyPose.captureId||'';
+        canvas.dataset.bodyCaptureBlend=bodyPose.captureBlend.toFixed(3);
         canvas.dataset.idleActivity=bodyPose.life?.activity||'rest';
         canvas.dataset.bodyTravel=offset.toFixed(3);
         canvas.dataset.bodyFrame=wide.toFixed(3);

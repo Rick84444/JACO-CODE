@@ -21,6 +21,7 @@ export const AURA_STAGE_FILES=Object.freeze({
   "vendor/auraBodyLanguage.mjs": "src/lib/auraBodyLanguage.mjs",
   "vendor/auraBodyMotion.mjs": "src/lib/auraBodyMotion.mjs",
   "vendor/auraBodyRig.mjs": "src/lib/auraBodyRig.mjs",
+  "vendor/auraBodyCapture.mjs": "src/lib/auraBodyCapture.mjs",
   "vendor/auraHumanBehavior.mjs": "src/lib/auraHumanBehavior.mjs",
   "vendor/auraRecordedMotion.mjs": "src/lib/auraRecordedMotion.mjs",
   "vendor/auraPerformance.mjs": "src/lib/auraPerformance.mjs",

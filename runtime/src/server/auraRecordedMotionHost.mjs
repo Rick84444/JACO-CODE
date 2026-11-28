@@ -1,11 +1,11 @@
+import {parseBodyCapture} from '../lib/auraBodyCapture.mjs';
 import {open} from 'node:fs/promises';
 import {isAbsolute} from 'node:path';
 import {parseRecordedMotion} from '../lib/auraRecordedMotion.mjs';
 const LIMIT=2*1024*1024;
 // Operator-selected absolute local file only. Never read arbitrary request paths.
 // Bound reads even if the file is modified while it is open.
-export async function readRecordedMotionFile(env=process.env){
- const file=env.JACO_RECORDED_MOTION_FILE;
+async function readMotionFile(file,parse){
  if(typeof file!=='string'||!isAbsolute(file))return null;
  let fd;
  try{
@@ -20,8 +20,11 @@ export async function readRecordedMotionFile(env=process.env){
   }
   if(length!==st.size)return null;
   const raw=JSON.parse(buf.subarray(0,length).toString('utf8'));
-  if(!parseRecordedMotion(raw))return null;
+  if(!parse(raw))return null;
   // Do not return extra keys, metadata, source paths or unvalidated content.
   return {schema:raw.schema,source:raw.source,channels:raw.channels,clips:raw.clips.map(c=>({id:c.id,mode:c.mode,frames:c.frames}))};
  }catch{return null;}finally{await fd?.close().catch(()=>{});}
 }
+
+export function readRecordedMotionFile(env=process.env){return readMotionFile(env.JACO_RECORDED_MOTION_FILE,parseRecordedMotion);}
+export function readRecordedBodyFile(env=process.env){return readMotionFile(env.JACO_RECORDED_BODY_FILE,parseBodyCapture);}

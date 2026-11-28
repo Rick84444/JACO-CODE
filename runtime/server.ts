@@ -1,6 +1,6 @@
 import {readMotionStyle,learnMotionStyle} from './src/server/auraMotionStyleMemory.mjs';
 import { createNeuralFaceHost } from './src/server/auraNeuralFaceHost.mjs';
-import { readRecordedMotionFile } from './src/server/auraRecordedMotionHost.mjs';
+import { readRecordedMotionFile, readRecordedBodyFile } from './src/server/auraRecordedMotionHost.mjs';
 import { readAuraServiceHealth } from '../agents/lib/aura-service-health.mjs';
 import { readAuraDesktopLiveFrame } from '../agents/lib/aura-desktop-live-view.mjs';
 import { missionScreenshotPath } from '../agents/lib/mission-screen-frame.mjs';
@@ -1077,6 +1077,12 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
     const data=await readRecordedMotionFile();
     if(data)return res.json(data);
     return res.status(404).json({error:'RECORDED_MOTION_UNAVAILABLE'});
+  });
+  app.get('/api/aura/motion/body-capture',requireLocalUiSameOrigin,async (_req,res)=>{
+    res.set('Cache-Control','no-store');
+    const data=await readRecordedBodyFile();
+    if(data)return res.json(data);
+    return res.status(404).json({error:'RECORDED_BODY_UNAVAILABLE'});
   });
   const neuralFaceHost=createNeuralFaceHost();
   app.get('/api/aura/face/health',requireLocalUiSameOrigin,async (_req,res)=>{

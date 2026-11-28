@@ -1,3 +1,4 @@
+import {capturedArmTarget,createBodyCapture} from './auraBodyCapture.mjs';
 import {digitExtended,parseMotionIntent,fingerCount,normalizeMotionStyle} from './auraBodyLanguage.mjs';
 import * as THREE from 'three';
 import {createBodyMotion,relaxedHandTarget,createIdleLife,dampVector} from './auraBodyMotion.mjs';
@@ -49,6 +50,7 @@ export function createAuraBodyRig(model,bones){
   const motion=createBodyMotion();
   let style=normalizeMotionStyle();
   const life=createIdleLife();
+  const capture=createBodyCapture();
   const idleTarget=new THREE.Vector3();
   // Smoothed hand target and elbow direction per arm: whatever drives the arm, it cannot snap.
   const smoothed={Left:{target:null,pole:[0,0,0]},Right:{target:null,pole:[0,0,0]}};
@@ -81,6 +83,7 @@ export function createAuraBodyRig(model,bones){
   const hipWorld=new THREE.Vector3();
   let wasActive=false;
   return {
+    setCapture(clips){capture.setLibrary(clips);},
     setStyle(next){style=normalizeMotionStyle(next);motion.setStyle(style);},
     request(kind){const plan=parseMotionIntent(kind,{internal:true});if(!plan)return false;
       if(plan.some(a=>fingerCount(a)!==null||a==='wave'||a==='point')&&(!palms.Right||fingers.filter(f=>f.side==='Right').length!==15))return false;
@@ -88,6 +91,9 @@ export function createAuraBodyRig(model,bones){
     },
     update(dt,reduced,behavior=null){
       const p=motion.update(dt,reduced);
+      const mode=['listening','speaking'].includes(behavior?.mode)?behavior.mode:'idle';
+      const captured=capture.update(mode,dt*style.pace,reduced,Boolean(p.action));
+      p.captureId=captured.id;p.captureBlend=captured.blend;
       const idleWeight=reduced?0:behavior?.weight||0;
       const beat=reduced||p.action?0:behavior?.handBeat||0;
       const l=life.update(dt,{busy:Boolean(p.action)},reduced);
@@ -135,6 +141,13 @@ export function createAuraBodyRig(model,bones){
         let px=sign*.25,py=0,pz=-1;
         target.lerp(gestureTarget,lift);target.z+=sign*p.swing;
         px+=(sign*.30-px)*lift;py+=(-.35-py)*lift;pz+=(-1-pz)*lift;
+        // Measured wrist and elbow trajectories replace only the free arm targets.
+        // Explicit gestures and walking retain priority; the existing target damping handles transitions.
+        if(captured.blend>0&&!p.action){
+          arm.a.getWorldPosition(gestureTarget);
+          const hand=capturedArmTarget(captured.weights,side,arm.l1+arm.l2,[gestureTarget.x,gestureTarget.y,gestureTarget.z]);
+          if(hand){const w=captured.blend;target.lerp(gestureTarget.fromArray(hand.target),w);px+=(hand.pole[0]-px)*w;py+=(hand.pole[1]-py)*w;pz+=(hand.pole[2]-pz)*w;}
+        }
         const sm=smoothed[side];
         wantTarget[0]=target.x;wantTarget[1]=target.y;wantTarget[2]=target.z;wantPole[0]=px;wantPole[1]=py;wantPole[2]=pz;
         if(!sm.target||reduced){sm.target=[...wantTarget];sm.pole=[...wantPole];}

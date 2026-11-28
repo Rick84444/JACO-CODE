@@ -24,11 +24,11 @@ function sample(c,t,out){
  const frames=c.frames;let a=0,b=frames.length-1;
  while(b-a>1){const m=(a+b)>>1;if(frames[m][0]<=t)a=m;else b=m;}
  const u=clamp((t-frames[a][0])/(frames[b][0]-frames[a][0]),0,1);
- for(let i=0;i<N;i++)out[i]=frames[a][i+1]+(frames[b][i+1]-frames[a][i+1])*u;
+ for(let i=0;i<out.length;i++)out[i]=frames[a][i+1]+(frames[b][i+1]-frames[a][i+1])*u;
 }
-export function createRecordedMotion(clips=[]){
+export function createRecordedMotion(clips=[],channels=N){
  let library=clips,mode=null,clip=null,nextClip=null,time=0,blend=0,sequence=0;
- const weights=new Float32Array(N),a=new Float32Array(N),b=new Float32Array(N),prior=new Float32Array(N);
+ const weights=new Float32Array(channels),a=new Float32Array(channels),b=new Float32Array(channels),prior=new Float32Array(channels);
  let transition=1;
  const out={weights,blend:0,active:false,id:null};
  const fade=.65;
@@ -48,10 +48,10 @@ export function createRecordedMotion(clips=[]){
      nextClip=nextClip||choose(mode,clip);
      const overlap=time-(clip.duration-fade);
      sample(nextClip,overlap,b);
-     const u=ease(overlap/fade);for(let i=0;i<N;i++)a[i]+=(b[i]-a[i])*u;
+     const u=ease(overlap/fade);for(let i=0;i<channels;i++)a[i]+=(b[i]-a[i])*u;
     }
     transition=clamp(transition+dt/fade,0,1);
-    const u=ease(transition);for(let i=0;i<N;i++)weights[i]=prior[i]+(a[i]-prior[i])*u;
+    const u=ease(transition);for(let i=0;i<channels;i++)weights[i]=prior[i]+(a[i]-prior[i])*u;
    }
    blend+=(Number(Boolean(clip))-blend)*(-Math.expm1(-dt/.22));
    if(!clip&&blend<.001){blend=0;weights.fill(0);}
@@ -59,13 +59,15 @@ export function createRecordedMotion(clips=[]){
   }
  };
 }
-export async function loadRecordedMotion(signal){
+export async function loadMotionLibrary(url,parser,signal){
  try{
-  const r=await fetch('/api/aura/motion/recorded',{signal,cache:'no-store'});
+  const r=await fetch(url,{signal,cache:'no-store'});
   if(!r.ok||!r.body||Number(r.headers.get('content-length'))>MAX_BYTES)return null;
   const reader=r.body.getReader(),decoder=new TextDecoder();let size=0,body='';
   try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>MAX_BYTES){await reader.cancel();return null;}body+=decoder.decode(value,{stream:true});}body+=decoder.decode();}
   finally{reader.releaseLock();}
-  return parseRecordedMotion(JSON.parse(body));
+  return parser(JSON.parse(body));
  }catch{return null;}
 }
+
+export function loadRecordedMotion(signal){return loadMotionLibrary('/api/aura/motion/recorded',parseRecordedMotion,signal);}
