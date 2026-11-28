@@ -30,5 +30,5 @@ export function materialRole(name){
 // 47-degree elevation and carved a shadow under the cheekbones (operator 2026-11-28: "the shadow bothers me").
 // Key now about 19 degrees up and off to her right, a stronger fill from her left at about 11 degrees and a near-level
 // frontal light, so the cheeks are lit from the front and the sides.
-export const STUDIO_LIGHT=Object.freeze({key:1.5,fill:1.25,front:1.05,rim:1.1,ambient:1.0,environment:.72,exposure:1.0,lightProxy:.5,
+export const STUDIO_LIGHT=Object.freeze({key:.85,fill:.70,front:.55,rim:.8,ambient:.5,environment:.45,exposure:.85,lightProxy:.5,
   positions:Object.freeze({key:Object.freeze([-1.2,1.0,2.6]),fill:Object.freeze([1.6,.5,2.0]),front:Object.freeze([0,.3,3.0]),rim:Object.freeze([-.65,2.1,-.8])})});
