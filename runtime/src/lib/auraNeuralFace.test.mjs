@@ -20,3 +20,11 @@ test('neural mixer blends in gradually and resets on cancellation',()=>{
  assert.ok(m.update(t,.5,.016,true).blend>.99);
  assert.equal(m.update(t,.5,.016,false).blend,0);
 });
+
+test('partial named timelines expose which channels are actually supplied',()=>{
+ const t=parseNeuralTimeline(fixture(),1),m=createNeuralMixer();
+ assert.equal(t.channelMask[FACE_CHANNELS.indexOf('mouthSmileLeft')],1);
+ assert.equal(t.channelMask[FACE_CHANNELS.indexOf('cheekSquintLeft')],0);
+ assert.equal(m.update(t,.5,.033,true).channelMask[28],0);
+ assert.ok(m.update(t,.5,.033,false).channelMask.every(x=>x===0));
+});

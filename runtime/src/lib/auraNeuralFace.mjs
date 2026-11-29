@@ -20,7 +20,8 @@ export function parseNeuralTimeline(raw,duration){
     }
   }
   if(times[0]>.15||prior<duration-.16)return null;
-  return {times,weights,duration};
+  const channelMask=Uint8Array.from(FACE_CHANNELS,(_,i)=>Number(known.includes(i)));
+  return {times,weights,duration,channelMask};
 }
 export function sampleNeuralFace(t,seconds,out){
   out.fill(0);
@@ -32,14 +33,16 @@ export function sampleNeuralFace(t,seconds,out){
   return true;
 }
 export function createNeuralMixer(){
-  const target=new Float32Array(FACE_CHANNELS.length),pose=new Float32Array(FACE_CHANNELS.length);let blend=0;
+  const target=new Float32Array(FACE_CHANNELS.length),pose=new Float32Array(FACE_CHANNELS.length);let blend=0;const channelMask=new Uint8Array(FACE_CHANNELS.length);
   return {update(t,seconds,dt,enabled){
     const ready=enabled&&sampleNeuralFace(t,seconds,target);
     if(!ready)target.fill(0);
+    else if(t.channelMask)channelMask.set(t.channelMask);
+    else channelMask.fill(1);
     const step=1-Math.exp(-clamp(Number.isFinite(dt)?dt:0,0,.1)/.07);
     blend+=(Number(ready)-blend)*step;
     for(let i=0;i<pose.length;i++)pose[i]+=(target[i]-pose[i])*step;
-    if(!enabled){pose.fill(0);blend=0;}
-    return {pose,blend:blend<.001?0:blend,active:ready};
+    if(!enabled){pose.fill(0);channelMask.fill(0);blend=0;}
+    return {pose,channelMask,blend:blend<.001?0:blend,active:ready};
   }};
 }

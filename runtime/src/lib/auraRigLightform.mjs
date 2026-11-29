@@ -1,3 +1,4 @@
+import {createFaceCoordination,COORDINATED_CHANNELS} from './auraFaceCoordination.mjs';
 import {loadBodyCapture} from './auraBodyCapture.mjs';
 import {normalizeMotionStyle,STYLE_FEEDBACK} from './auraBodyLanguage.mjs';
 import {RECORDED_CHANNELS,createRecordedMotion,loadRecordedMotion} from './auraRecordedMotion.mjs';
@@ -1148,6 +1149,9 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     let energy=0,gazeX=0,gazeY=0,smoothJaw=0;
     const speechPose=emptySpeechPose(),speechTarget=emptySpeechPose(),naturalBlink=createNaturalBlink();
     const neuralMixer=createNeuralMixer();let neuralPlayback=null;
+    const faceCoordinator=anatomical?createFaceCoordination():null;
+    const faceBase=Object.fromEntries(COORDINATED_CHANNELS.map(n=>[n,0]));
+    let capturedFaceBlend=0;
     let speechAccent=0,previousSpeechLevel=0;
     let listeningSince=0, previousYaw=0;
     let smoothAA=0,smoothO=0,smoothE=0,smoothU=0,decisionBlend=0,pupilSize=0.31;
@@ -1361,7 +1365,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         }
         for(let i=0;i<FACE_CHANNELS.length;i++){
           const n=FACE_CHANNELS[i],idx=face.morphTargetDictionary[n];
-          if(idx===undefined)continue;
+          if(idx===undefined||!neural.channelMask[i])continue;
           const base=n==='jawOpen'?smoothJaw:n==='mouthClose'?(timed?speechPose.close:0):n.startsWith('mouthPress')?(timed?speechPose.press:0):n==='mouthSmileLeft'?smile:n==='mouthSmileRight'?smile*.88:n.startsWith('cheekSquint')?squint*.7:0;
           let target=neural.pose[i]*(n==='jawOpen'?.35:n==='mouthClose'?.35:.60);
           if(n==='jawOpen')target*=1-.65*neural.pose[4];
@@ -1370,6 +1374,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         // Recorded upper-face performance is a separate layer. Never override
         // spoken mouth, jaw, visemes or the explicit operator gaze controller.
         const capture=recorded.update(state.listening?'listening':state.speaking?'speaking':'idle',dt,still);
+        capturedFaceBlend=capture.blend;
         for(let i=0;i<RECORDED_CHANNELS.length;i++){
           const name=RECORDED_CHANNELS[i];
           if((state.speaking||mediaPlaying)&&(/^(mouth|cheek)/.test(name)))continue;
@@ -1407,16 +1412,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
           const idx=face.morphTargetDictionary.browInnerUp;
           if(idx!==undefined)assign('browInnerUp',Math.max(face.morphTargetInfluences[idx]||0,.20*bodyPose.shrug));
         }
-        // Semantic smile follows the actual gesture envelope, even after TTS ends.
-        // Speech keeps ownership of lips/jaw; eyes can accompany the smile.
-        if(bodyPose.smileCue>0&&!still){
-          for(const name of ['eyeSquintLeft','eyeSquintRight','mouthSmileLeft','mouthSmileRight','cheekSquintLeft','cheekSquintRight']){
-            if((state.speaking||mediaPlaying)&&!name.startsWith('eye'))continue;
-            const index=face.morphTargetDictionary[name];if(index===undefined)continue;
-            const base=face.morphTargetInfluences[index]||0,target=name.startsWith('mouth')?.40:.22;
-            assign(name,base+(Math.max(base,target)-base)*bodyPose.smileCue);
-          }
-        }
+        // Semantic smiles are resolved below by the final facial coordinator.
         canvas.dataset.fingerCount=bodyPose.fingerCount===null?'':String(bodyPose.fingerCount);
         canvas.dataset.semanticSmile=bodyPose.smileCue.toFixed(3);
         // On the Operator Stage she is always seen whole (fullFigure); the portrait widens only while she moves.
@@ -1432,6 +1428,13 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         canvas.dataset.idleActivity=bodyPose.life?.activity||'rest';
         canvas.dataset.bodyTravel=offset.toFixed(3);
         canvas.dataset.bodyFrame=wide.toFixed(3);
+      }
+      if(faceCoordinator){
+        const getWeight=name=>{const idx=face.morphTargetDictionary[name];return idx===undefined?0:face.morphTargetInfluences[idx]||0;};
+        for(const n of COORDINATED_CHANNELS)faceBase[n]=getWeight(n);
+        const coordinated=faceCoordinator.update(faceBase,{mode:humanPose?.mode,speaking:state.speaking||mediaPlaying,close:getWeight('mouthClose'),press:Math.max(getWeight('mouthPressLeft'),getWeight('mouthPressRight')),smileCue:bodyPose?.smileCue||0,capturedBlend:capturedFaceBlend,neuralBlend:neural.blend},dt,still);
+        for(const n of COORDINATED_CHANNELS)assign(n,coordinated[n]);
+        canvas.dataset.faceCoordination='v1';
       }
       if(secondaryRig){
         const secondary=secondaryRig.update({yaw:yaw+(bodyPose?.headShake||0),pitch:pitch+(bodyPose?.headNod||0),z:bodyPose?.rootZ||0,flex:Math.max(bodyPose?.gesture||0,Math.abs(bodyPose?.swing||0)*3),wide:fullFigure?1:bodyPose?.wide||0,quality:qualityTier,leftLift:bodyPose?.leftLift||0,rightLift:bodyPose?.rightLift||0,drift:bodyPose?.life?.hair||0},rawDt/1000,still);
