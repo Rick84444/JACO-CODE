@@ -16,8 +16,14 @@ export function createPerformancePlan(raw,{allowStage=true,enabled=true}={}){
     for(let i=0;i<spoken.length;i++)parts.push({text:spoken[i],cues:i===0?pending:[]});
     pending=[];
   }
-  for(const line of source.split(/\r?\n/)){
+  const lines=source.split(/\r?\n/);
+  for(let n=0;n<lines.length;n++){
+    const line=lines[n];
     if(/^\s*```/.test(line)){fence=!fence;buffer.push(line);continue;}
+    // Models often open a spoken line with the cue. It is read as the cue followed by that text; a cue that is
+    // quoted, indented as code or placed inside a sentence stays text.
+    const lead=!fence&&/^ {0,3}(\[\[jaco:(?:focus|motion|expression)\s+[a-z+-]+\]\])[ \t]*(?=\S)/i.exec(line);
+    if(lead){lines.splice(n,1,lead[1],line.slice(lead[0].length));n--;continue;}
     const match=!fence&&/^\s*\[\[jaco:(focus|motion|expression|open)\s+([a-z+-]+)\]\]\s*$/i.exec(line);
     if(!match){buffer.push(line);continue;}
     flush();

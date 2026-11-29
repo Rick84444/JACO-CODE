@@ -8,6 +8,7 @@ import {createSecondaryRig} from './auraSecondaryRig.mjs';
 import {createV31OpticalRig} from './auraV31OpticalRig.mjs';
 import {createHumanBehavior} from './auraHumanBehavior.mjs';
 import {createAuraBodyRig} from './auraBodyRig.mjs';
+import {createStageFraming} from './auraBodyMotion.mjs';
 import {VISEMES,emptySpeechPose,sampleSpeechPose,approachSpeechPose,createNaturalBlink,validSpeechTimeline} from './auraSpeechTimeline.mjs';
 import * as THREE from 'three';
 // Embedded textures load as image elements: the default loader fetches blob: URLs, which the page's
@@ -1120,6 +1121,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
           canvas.dataset.skinDetailShader=status.skinDetailReady?'configured':'unavailable';
           canvas.dataset.hairDetailShader=status.hairDetailReady?'configured':'unavailable';
         },
+        view(viewCamera){return optics.view(viewCamera);},
         dispose(){optics.dispose();}
       };
       if(operatorStudio)await optics.ready;
@@ -1166,6 +1168,11 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     let smoothAA=0,smoothO=0,smoothE=0,smoothU=0,decisionBlend=0,pupilSize=0.31;
     let pointerX=0,pointerY=0,camX=0,camY=0,busPhase=null;
     let last=-Infinity,lastStepTime=0;
+    // On the stage the camera comes closer during a conversation, so her face has the pixels for its detail.
+    const framing=operatorStudio&&fullFigure?createStageFraming():null,headPoint=new THREE.Vector3();
+    // Seen close on the stage, the full opening looked like a puppet's jaw.
+    const mouthGain=operatorStudio?.62:1;
+    let closeness=0;
     let state={
       active:false,speaking:false,listening:false,
       cognitivePhase:null,presentationTone:'neutral',
@@ -1345,13 +1352,14 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       assign('eyeBlinkLeft',lid);assign('eyeBlinkRight',lid);
       assign('eyeSquintLeft',squint);assign('eyeSquintRight',squint);
       assign('cheekSquintLeft',squint*.7);assign('cheekSquintRight',squint*.7);
-      assign('jawOpen',smoothJaw);
+      assign('jawOpen',smoothJaw*mouthGain);
       if(anatomical){
         // The GLB has the full Oculus set, including teeth/tongue morphs.
         for(let i=0;i<VISEMES.length;i++){
           let value=timed?speechPose.weights[i]:0;
           if(!timed){if(i===0)value=smoothAA*.65;else if(i===1)value=smoothE*.65;else if(i===3)value=smoothO*.65;else if(i===4)value=smoothU*.65;}
-          assign(VISEMES[i],value);
+          // The mouth shapes open the jaw too; they are scaled with it, so the opening never shows the mouth's back.
+          assign(VISEMES[i],value*mouthGain);
         }
         assign('mouthClose',timed?speechPose.close:0);
         assign('mouthPressLeft',timed?speechPose.press:0);assign('mouthPressRight',timed?speechPose.press:0);
@@ -1413,6 +1421,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
 
       const bodyPose=bodyRig?.update(dt,still,humanPose);
       if(bodyPose){
+        rotate('Spine2',still?0:.021*breath+(bodyPose.life?.chestPitch||0)+(bodyPose.torsoPitch||0),
+          yaw*.16+(bodyPose.torsoYaw||0),roll*.24+(bodyPose.life?.chestRoll||0)+(bodyPose.torsoRoll||0));
         // Semantic head actions are evaluated on the same body clock, before the hair physics.
         if(bodyPose.headNod||bodyPose.headShake){
           rotate('Neck',pitch*.36-.008*breath+bodyPose.headNod*.28,yaw*.28+bodyPose.headShake*.28,roll*.34);
@@ -1432,6 +1442,17 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         const eyeY=fullFigure?1.50:.89,aimY=fullFigure?.87:.87;
         camera.position.set(camX*(1-wide),1.570+camY+(eyeY-1.570-camY)*wide,1.05+(far-1.05)*wide);
         camera.lookAt(0,1.540+(aimY-1.540)*wide,.03+.18*wide);
+        closeness=framing?.update(dt,{conversing:Boolean(state.conversation||state.speaking||state.listening||mediaPlaying),
+          moving:bodyPose.action==='advance'||bodyPose.action==='return'},still)||0;
+        if(closeness){
+          // Waist up, or farther back when the canvas is too narrow for her shoulders.
+          // After she has walked forward the camera follows part of the way, so she is nearer without losing her crown.
+          const near=.03+.6*Math.max(0,offset)+Math.max(1.95,.72/(2*Math.tan(camera.fov*Math.PI/360)*camera.aspect));
+          const mix=(a,b)=>a+(b-a)*closeness;
+          // At eye level, as the portrait was taken: from below, the underside of the chin showed.
+          camera.position.set(camera.position.x*(1-closeness),mix(camera.position.y,1.64),mix(camera.position.z,Math.min(far,near)));
+          camera.lookAt(0,mix(1.540+(aimY-1.540)*wide,1.36),mix(.03+.18*wide,.03));
+        }
         canvas.dataset.bodyAction=bodyPose.action||'idle';
         canvas.dataset.bodyCaptureClip=bodyPose.captureId||'';
         canvas.dataset.bodyCaptureBlend=bodyPose.captureBlend.toFixed(3);
@@ -1443,7 +1464,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         const getWeight=name=>{const idx=face.morphTargetDictionary[name];return idx===undefined?0:face.morphTargetInfluences[idx]||0;};
         for(const n of COORDINATED_CHANNELS)faceBase[n]=getWeight(n);
         const coordinated=faceCoordinator.update(faceBase,{mode:humanPose?.mode,speaking:state.speaking||mediaPlaying,close:getWeight('mouthClose'),press:Math.max(getWeight('mouthPressLeft'),getWeight('mouthPressRight')),smileCue:bodyPose?.smileCue||0,capturedBlend:capturedFaceBlend,neuralBlend:neural.blend},dt,still);
-        for(const n of COORDINATED_CHANNELS)assign(n,coordinated[n]);
+        for(const n of COORDINATED_CHANNELS)assign(n,n==='jawOpen'?coordinated[n]*mouthGain:coordinated[n]);
         canvas.dataset.faceCoordination='v1';
       }
       if(secondaryRig){
@@ -1494,6 +1515,14 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       geometry.attributes.position.needsUpdate=true;geometry.attributes.aNormal.needsUpdate=true;
       material.uniforms.uTime.value=t;material.uniforms.uEnergy.value=energy;
       lightBody.update(t,energy,blink,finiteClamp(smoothJaw*2.0,0,1,0),qualityTier,decisionBlend,pupilSize,dt,still);
+      if(anatomical&&framing){
+        camera.updateMatrixWorld();
+        canvas.dataset.photoHair=(lightBody.view?.(camera)||0).toFixed(2);
+        canvas.dataset.stageFraming=closeness.toFixed(2);
+        // Where her head is on the canvas (fractions of its height), for the still portrait beside the IDE.
+        const z=Number(canvas.dataset.bodyTravel)||0,top=(1-headPoint.set(0,1.80,z).project(camera).y)/2,bottom=(1-headPoint.set(0,1.47,z).project(camera).y)/2;
+        canvas.dataset.headTop=top.toFixed(4);canvas.dataset.headSize=(bottom-top).toFixed(4);
+      }else if(anatomical)lightBody.view?.(camera);
 
       let signature=0;for(let j=0;j<Math.min(positions.length,6000);j+=31)signature+=positions[j]*(j+1);
       canvas.dataset.renderedPoints=String(total);canvas.dataset.renderer=anatomical?'rigged-anatomical-v31':'rigged-particle-field';
@@ -1517,11 +1546,11 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       canvas.dataset.audioConnected=String(voiceTracker.isConnected());
     };
 
-    let suspended=false;
+    let suspended=false, economy=false;
     const render=time=>{if(disposed||suspended||document.hidden)return;pose(time);renderer.render(scene,camera);};
     const tick=time=>{
       if(disposed||suspended||document.hidden||motion.matches)return;
-      if(time-last>=FRAME_TIME-1){render(time);last=time;}
+      if(time-last>=FRAME_TIME*(economy?2:1)-1){render(time);last=time;}
       raf=requestAnimationFrame(tick);
     };
     const refresh=()=>{
@@ -1532,7 +1561,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     const resize=()=>{
       if(disposed||suspended)return;
       const width=Math.max(1,canvas.clientWidth||360),height=Math.max(1,canvas.clientHeight||width);
-      const dpr=Math.min(window.devicePixelRatio||1,1.5);
+      const dpr=Math.min(window.devicePixelRatio||1,economy?1:1.5);
       renderer.setPixelRatio(dpr);renderer.setSize(width,height,false);
       camera.aspect=width/height;
       if(anatomical&&operatorStudio&&canvas.parentElement){
@@ -1580,6 +1609,12 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         if(disposed||document.hidden||!bodyRig||styleBusy||!STYLE_FEEDBACK.includes(feedback))return false;
         styleBusy=true;styleRevision++;
         try{const r=await fetch('/api/aura/motion/style',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({feedback}),signal});if(!r.ok||disposed)return false;const data=await r.json();if(!disposed&&data.style){applyMotionStyle(data.style);return true;}return false;}catch{return false;}finally{styleBusy=false;}
+      },
+      setEconomy(value){
+        if(disposed||economy===value)return;
+        economy=value;
+        canvas.dataset.renderBudget=economy?'15fps':'30fps';
+        resize();
       },
       setSuspended(value){
         if(disposed||suspended===value)return;

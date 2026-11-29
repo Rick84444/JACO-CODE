@@ -28,22 +28,64 @@ export function createOperatorStudio(scene, onReady) {
     room.add(mesh);
     return mesh;
   };
-  const floorMaterial = new THREE.MeshStandardMaterial({color: 0x3c3e43, vertexColors: true, roughness: .86, metalness: .03});
-  const pulse = {value: .68};
+  const floorMaterial = new THREE.MeshPhysicalMaterial({
+    color: 0x32353b, vertexColors: true, roughness: .34, metalness: .14,
+    clearcoat: .6, clearcoatRoughness: .26, envMapIntensity: .42,
+  });
+  const floorHeight = .008;
+  const pulse = {value: .64};
+  const highlight = {value: .34};
+  const reflectedLogo = {
+    uLogoMap: {value: null},
+    uLogoVisible: {value: 0},
+    uLogoHighlight: highlight,
+    uLogoMirror: {value: new THREE.Vector3()},
+    uLogoFrame: {value: new THREE.Vector4(0, 1, .74, .247)},
+    uStudioFloorHeight: {value: floorHeight},
+  };
   floorMaterial.onBeforeCompile = shader => {
     shader.uniforms.uStudioPulse = pulse;
+    Object.assign(shader.uniforms, reflectedLogo);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec2 vStudioFloor;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStudioFloor = vec2(position.x, -position.y);');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vStudioFloor;\nuniform float uStudioPulse;')
+      .replace('#include <common>', `#include <common>
+        varying vec2 vStudioFloor;
+        uniform float uStudioPulse;
+        uniform sampler2D uLogoMap;
+        uniform float uLogoVisible, uLogoHighlight, uStudioFloorHeight;
+        uniform vec3 uLogoMirror;
+        uniform vec4 uLogoFrame;`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         vec2 left = (vStudioFloor - vec2(-1.32, -1.72)) / vec2(.14, .71);
         vec2 right = (vStudioFloor - vec2(1.08, -1.78)) / vec2(.14, .71);
         float reflection = exp(-dot(left,left)) + exp(-dot(right,right));
-        totalEmissiveRadiance += vec3(.052,.092,.15) * reflection * uStudioPulse;`);
+        totalEmissiveRadiance += vec3(.065,.082,.112) * reflection * uStudioPulse;
+        vec3 floorPoint = vec3(vStudioFloor.x, uStudioFloorHeight, vStudioFloor.y);
+        vec3 ray = floorPoint - cameraPosition;
+        vec3 logoNormal = vec3(uLogoFrame.x, 0., uLogoFrame.y);
+        float planeRate = dot(ray, logoNormal);
+        if (uLogoVisible > .5 && abs(planeRate) > .001) {
+          float distanceBeyondFloor = dot(uLogoMirror - floorPoint, logoNormal) / planeRate;
+          vec3 offset = floorPoint + ray * distanceBeyondFloor - uLogoMirror;
+          vec3 logoAcross = vec3(uLogoFrame.y, 0., -uLogoFrame.x);
+          vec2 uv = vec2(dot(offset,logoAcross), -offset.y) / uLogoFrame.zw + .5;
+          if (distanceBeyondFloor > 0. && all(greaterThan(uv,vec2(0.))) && all(lessThan(uv,vec2(1.)))) {
+            vec4 center = texture2D(uLogoMap, uv);
+            vec4 a = texture2D(uLogoMap, uv + vec2(-.016,.055));
+            vec4 b = texture2D(uLogoMap, uv + vec2(.016,-.055));
+            vec3 color = center.rgb * center.a * .5 + (a.rgb*a.a+b.rgb*b.a)*.25;
+            float gleam = 1. - smoothstep(.02,.19,abs(uv.x + .18*(uv.y-.5) - uLogoHighlight));
+            float edge = smoothstep(0.,.09,min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y)));
+            totalEmissiveRadiance += color * (.13 + .07 * gleam) * edge;
+          }
+        }
+        #ifdef USE_COLOR
+          totalEmissiveRadiance += vec3(.019,.023,.031) * vColor.rgb;
+        #endif`);
   };
-  floorMaterial.customProgramCacheKey = () => 'operator-studio-light-reflections';
+  floorMaterial.customProgramCacheKey = () => 'operator-studio-light-and-logo-reflections';
   const floorGeometry = new THREE.PlaneGeometry(12, 12, 40, 40);
   const positions = floorGeometry.attributes.position;
   const floorColors = new Float32Array(positions.count * 3);
@@ -55,7 +97,7 @@ export function createOperatorStudio(scene, onReady) {
     floorColors.fill(value, i * 3, i * 3 + 3);
   }
   floorGeometry.setAttribute('color', new THREE.BufferAttribute(floorColors, 3));
-  const floor = surface(floorGeometry, floorMaterial, 0, .008, 0);
+  const floor = surface(floorGeometry, floorMaterial, 0, floorHeight, 0);
   floor.rotation.x = -Math.PI / 2;
   const wallMaterial = new THREE.MeshStandardMaterial({color: 0x34383e, roughness: .95, side: THREE.BackSide});
   const wall = new THREE.CylinderGeometry(5, 5, 3.6, 32, 1, true, Math.PI - 1.5, 3);
@@ -75,7 +117,7 @@ export function createOperatorStudio(scene, onReady) {
         float ends = smoothstep(0.,.08,vStrip.y) * smoothstep(0.,.08,1.-vStrip.y);
         float core = 1.-smoothstep(.013,.068,across);
         float halo = exp(-across*12.) * (1.-smoothstep(.30,.50,across));
-        vec3 color = mix(vec3(.16,.43,.85),vec3(.76,.88,1.),core);
+        vec3 color = mix(vec3(.48,.64,.89),vec3(.91,.95,1.),core);
         gl_FragColor=vec4(color,(core*.68+halo*.29)*ends*uStudioPulse);
       }`,
   });
@@ -83,8 +125,7 @@ export function createOperatorStudio(scene, onReady) {
     const strip = surface(new THREE.PlaneGeometry(.22, 1.58), stripMaterial, x, 1.15, z);
     strip.rotation.y = angle;
   }
-  const highlight = {value: .34};
-  const emblem = new THREE.MeshBasicMaterial({color: 0xc4cbd5, transparent: true, alphaTest: .05, depthWrite: false});
+  const emblem = new THREE.MeshBasicMaterial({color: 0xe0e7ef, transparent: true, alphaTest: .05, depthWrite: false});
   emblem.onBeforeCompile = shader => {
     shader.uniforms.uLogoHighlight = highlight;
     shader.fragmentShader = shader.fragmentShader
@@ -101,29 +142,38 @@ export function createOperatorStudio(scene, onReady) {
   logo.name = 'JACO Studio Logo';
   logo.rotation.y = .18;
   logo.visible = false;
-  texture('/branding/jaco-logo.png', emblem, () => { logo.visible = true; });
+  texture('/branding/jaco-logo.png', emblem, () => {
+    logo.visible = true;
+    reflectedLogo.uLogoMap.value = emblem.map;
+  });
   let seconds = 0;
   const anchor = new THREE.Vector3();
   scene.add(room);
   return {
     update(dt, reduced, camera) {
       if (!reduced && Number.isFinite(dt)) seconds += Math.min(.1, Math.max(0, dt));
-      pulse.value = reduced ? .68 : .68 + .10 * Math.sin(seconds * Math.PI / 3.4);
+      pulse.value = reduced ? .64 : .64 + .075 * Math.sin(seconds * Math.PI / 4.3);
       if (!logo.visible) return false;
       const travel = reduced ? 0 : .5 - .5 * Math.cos(seconds * Math.PI / 10);
+      // The sign keeps its size on screen when the camera comes closer (4.05 m is the whole-figure distance).
+      const near = camera ? Math.min(1, Math.max(.3, (camera.position.z + 1.68) / 5.73)) : 1;
       if (camera) {
         camera.updateMatrixWorld();
         const compact = camera.aspect < 1;
-        anchor.set(compact ? -.71 : -.82, .81, .5).unproject(camera).sub(camera.position);
+        anchor.set(compact ? -.71 : -.82, .89, .5).unproject(camera).sub(camera.position);
         anchor.multiplyScalar((-1.68 - camera.position.z) / anchor.z).add(camera.position);
         logo.position.copy(anchor);
-        logo.scale.setScalar(compact ? .66 : 1);
+        logo.scale.setScalar((compact ? .66 : 1) * near);
       } else {
         logo.position.z = -2.58;
       }
-      logo.position.z += .40 * travel;
+      logo.position.z += .40 * travel * near;
       logo.rotation.y = .18 - .30 * travel;
       highlight.value = .34 + .52 * travel;
+      reflectedLogo.uLogoMirror.value.copy(logo.position);
+      reflectedLogo.uLogoMirror.value.y = 2 * floorHeight - logo.position.y;
+      reflectedLogo.uLogoFrame.value.set(Math.sin(logo.rotation.y), Math.cos(logo.rotation.y), .74 * logo.scale.x, .247 * logo.scale.y);
+      reflectedLogo.uLogoVisible.value = camera ? 1 : 0;
       return true;
     },
     dispose() {

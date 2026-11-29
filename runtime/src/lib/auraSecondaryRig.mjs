@@ -21,6 +21,16 @@ export function createSecondaryRig(scene,model,bones,renderer,mobile,{operatorSt
     const mesh=new THREE.Mesh(geo,mat);mesh.rotation.x=-Math.PI/2;mesh.visible=false;scene.add(mesh);
     return {entry:bones.get(name),mesh,mat};
   });
+  const bodyShadow=studio&&shadows.some(shadow=>shadow.entry) ? shadows[0].mesh.clone() : null;
+  if(bodyShadow){
+    bodyShadow.name='Aura Floor Shadow';
+    bodyShadow.material=shadows[0].mat.clone();
+    bodyShadow.material.uniforms.opacity.value=.59;
+    bodyShadow.scale.set(2.8,2.35,1);
+    bodyShadow.renderOrder=-1;
+    bodyShadow.visible=true;
+    scene.add(bodyShadow);
+  }
   // The fallback floor (used when the planar reflection is off, e.g. on the adaptive quality tier) fades out radially;
   // as a plain 4 m square it showed as a dark rectangle behind her legs (operator 2026-11-28).
   const fade=new Uint8Array(64*64*4);
@@ -43,6 +53,10 @@ export function createSecondaryRig(scene,model,bones,renderer,mobile,{operatorSt
     const reflected=reflection?.update(wide,input.quality||0,dt)??false;
     floor.visible=!studio&&wide>.01&&!reflected;floor.material.opacity=wide*.86;
     model.updateMatrixWorld(true);
+    if(bodyShadow){
+      model.getWorldPosition(position);
+      bodyShadow.position.set(position.x+.19,.009,position.z-.34);
+    }
     shadows.forEach(({entry,mesh,mat},i)=>{
       if(!entry||wide<.01){mesh.visible=false;return;}
       entry.bone.getWorldPosition(position);
@@ -55,6 +69,7 @@ export function createSecondaryRig(scene,model,bones,renderer,mobile,{operatorSt
     for(const {m,roughness} of bases)m.roughness=roughness;
     studio?.dispose();
     reflection?.dispose();
+    if(bodyShadow){scene.remove(bodyShadow);bodyShadow.material.dispose();}
     scene.remove(floor,...shadows.map(x=>x.mesh));floor.geometry.dispose();floor.material.dispose();geo.dispose();for(const x of shadows)x.mat.dispose();
   }};
 }
