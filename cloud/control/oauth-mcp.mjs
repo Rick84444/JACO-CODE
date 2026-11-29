@@ -34,7 +34,7 @@ export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now()})
   if(!config)return async request=>['/mcp',metadataPath].includes(new URL(request.url).pathname)?response({error:'MCP_NOT_CONFIGURED'},503):null;
   if(!link||typeof link.mcpRpc!=='function'||typeof link.mcpHosts!=='function')throw Error('MCP_LINK_REQUIRED');
   let active=0,windowStart=0,used=0;
-  const challenge=(status=401,error='invalid_token',scope)=>response({error},status,{'www-authenticate':'Bearer resource_metadata="'+config.origin+metadataPath+'", error="'+error+'"'+(scope?', scope="'+scope+'"':'')});
+  const challenge=(status=401,error='invalid_token',scope=READ)=>response({error},status,{'www-authenticate':'Bearer resource_metadata="'+config.origin+metadataPath+'", error="'+error+'"'+(scope?', scope="'+scope+'"':'')});
   async function authenticate(request){
     const value=request.headers.get('authorization')||'';
     const match=/^Bearer ([A-Za-z0-9._~+\/=-]{1,8192})$/i.exec(value);
