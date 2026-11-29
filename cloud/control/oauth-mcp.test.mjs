@@ -159,3 +159,21 @@ test('issuer discovery rejects malformed, oversized and mismatched metadata with
   const invalid=await preflightIssuer({...preflightConfig,issuer:'http://issuer.example.test'},{fetchImpl:async()=>{assert.fail('must not fetch');}});
   assert.deepEqual(invalid,{status:'BLOCKED',codes:['CONFIGURATION_INVALID']});
 });
+
+test('RFC8414 default token authentication is Basic only when omitted',()=>{
+  const metadata={...issuerMetadata,token_endpoint_auth_methods_supported:undefined};
+  const basic={...preflightConfig,clientAuthMethod:'client_secret_basic'};
+  assert.equal(checkIssuerMetadata(metadata,basic).status,'METADATA_COMPATIBLE');
+  assert.equal(checkIssuerMetadata(metadata,preflightConfig).status,'BLOCKED');
+  for(const methods of [null,[],['none'],'client_secret_basic']){
+    assert.ok(checkIssuerMetadata({...metadata,token_endpoint_auth_methods_supported:methods},basic).codes.includes('CLIENT_AUTH_METHOD_NOT_ADVERTISED'));
+  }
+});
+test('introspection authentication metadata matches gateway Basic independently of token endpoint auth',()=>{
+  for(const methods of [undefined,['client_secret_basic'],['private_key_jwt','client_secret_basic']]){
+    assert.equal(checkIssuerMetadata({...issuerMetadata,introspection_endpoint_auth_methods_supported:methods},preflightConfig).status,'METADATA_COMPATIBLE');
+  }
+  for(const methods of [['private_key_jwt'],['none'],[],null,'client_secret_basic']){
+    assert.deepEqual(checkIssuerMetadata({...issuerMetadata,introspection_endpoint_auth_methods_supported:methods},preflightConfig),{status:'BLOCKED',codes:['INTROSPECTION_AUTH_METHOD_UNSUPPORTED']});
+  }
+});
