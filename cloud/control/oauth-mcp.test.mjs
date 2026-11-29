@@ -35,6 +35,19 @@ test('OAuth metadata and missing token challenge bind exact resource',async()=>{
   const denied=await handle(req('tools/list',{}, {authorization:''}));
   assert.equal(denied.status,401);assert.match(denied.headers.get('www-authenticate'),/resource_metadata=/);assert.equal(calls.length,0);
 });
+test('initial OAuth challenge requests only read scope even when goal capability is enabled',async()=>{
+  for(const goals of [false,true]){
+    const {handle,calls}=setup({goals,claims:{active:false}});
+    const metadata=await (await handle(new Request(origin+'/.well-known/oauth-protected-resource/mcp'))).json();
+    assert.deepEqual(metadata.scopes_supported,goals?['jaco.read','jaco.goal']:['jaco.read']);
+    for(const authorization of ['', 'Bearer test-token']){
+      const denied=await handle(req('tools/list',{}, {authorization}));
+      assert.equal(denied.status,401);
+      assert.equal(denied.headers.get('www-authenticate'),'Bearer resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp", error="invalid_token", scope="jaco.read"');
+    }
+    assert.equal(calls.length,0);
+  }
+});
 for(const [name,claims] of Object.entries({inactive:{active:false},issuer:{iss:'https://wrong.test'},audience:{aud:'https://wrong.test/mcp'},owner:{sub:'foreign'},client:{client_id:'foreign'},expired:{exp:now/1000},future:{nbf:now/1000+1}})){
   test('reject '+name+' token before tenant access',async()=>{
     const {handle,calls}=setup({claims});assert.equal((await handle(req('tools/call',{name:'jaco_identity'}))).status,401);assert.equal(calls.length,0);
