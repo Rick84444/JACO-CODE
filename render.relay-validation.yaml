@@ -5,7 +5,7 @@ services:
   - type: web
     name: jaco-cloud-relay-validation
     runtime: node
-    branch: fix/render-adopt-relay-validation
+    branch: main
     region: frankfurt
     plan: free
     autoDeployTrigger: "off"
