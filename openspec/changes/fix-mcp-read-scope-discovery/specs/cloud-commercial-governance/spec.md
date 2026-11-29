@@ -11,3 +11,9 @@ The server SHALL declare OAuth scopes matching each tool's existing authorizatio
 #### Scenario: An authorized read client discovers tools
 - **WHEN** a client with only read scope lists tools
 - **THEN** only read tools SHALL be listed with `jaco.read` OAuth metadata, and the goal descriptor SHALL remain unavailable.
+
+### Requirement: Credential-free authorization server preflight
+An operator SHALL be able to check the advertised authorization server metadata without sending credentials or enabling a remote execution capability. Missing metadata SHALL be reported as unverified, not successful login.
+#### Scenario: An incompatible issuer is configured
+- **WHEN** discovery metadata identifies another issuer, lacks S256, or advertises a different introspection endpoint
+- **THEN** the preflight SHALL report a fixed failure code without printing secrets, dispatching host operations or changing deployment settings.
