@@ -23,6 +23,7 @@ class TestSocket extends EventEmitter {
 function fakePool(){
   const data=new Map();
   let failRead=false;
+  const admissions=new Set();
   return {
     setFailRead(value){failRead=value;},
     async query(sql,args=[]){
@@ -47,18 +48,24 @@ function fakePool(){
         data.delete(JSON.stringify([args[0],args[1]]));
         return {rowCount:1};
       }
+      if(sql.startsWith('INSERT INTO jaco_link_rpc_admission')){
+        const key=JSON.stringify(args.slice(0,3));
+        if(admissions.has(key))return {rowCount:0};
+        admissions.add(key);return {rowCount:1};
+      }
+      if(sql.startsWith('UPDATE jaco_link_rpc_admission'))return {rowCount:1};
       throw Error('UNEXPECTED_SQL: '+sql);
     },
   };
 }
 
-async function upgrade(room){
+async function upgrade(room,deviceId=DEVICE){
   const tokenExpiry=Math.floor(Date.now()/1000)+3600;
   const response=await room.fetch(new Request('https://internal/ws',{
     headers:{
       upgrade:'websocket',
       'x-jaco-link-role':'host',
-      'x-jaco-link-device':DEVICE,
+      'x-jaco-link-device':deviceId,
       'x-jaco-link-token-exp':String(tokenExpiry),
     },
   }));
@@ -157,5 +164,56 @@ test('host credential expiring between authorization and admission is rejected',
     await settle(()=>socket.closeCode!==null);
     assert.equal(socket.closeCode,4003);
     assert.equal(accepted.room.sockets.has(socket),false);
+  }finally{link.close();}
+});
+
+test('MCP reuses authenticated host room, isolates accounts and disallows arbitrary paths',async()=>{
+  const link=createRenderLink(fakePool(),Buffer.alloc(32,16));
+  const sent=[];
+  class ReplySocket extends TestSocket {
+    send(raw){
+      const rpc=JSON.parse(raw);sent.push(rpc);
+      this.emit('message',Buffer.from(JSON.stringify({type:'rpc_result',id:rpc.id,status:200,body:{success:true,product:'JACO'}})),false);
+    }
+  }
+  try{
+    const room=link.LINK_ROOMS.get(ACCOUNT),accepted=await upgrade(room),socket=new ReplySocket();
+    accepted.room.accept(socket,accepted.attachment);
+    await settle(()=>accepted.room.sockets.has(socket));
+    assert.deepEqual(await link.mcpHosts('upgrade-race'),[{deviceId:DEVICE,online:true}]);
+    assert.deepEqual(await link.mcpHosts('different-owner'),[]);
+    const rpc={type:'rpc',id:'read-request-123456',method:'GET',path:'/api/runtime/identity',target:DEVICE};
+    assert.equal((await link.mcpRpc('different-owner',rpc,Date.now()+60000)).status,503);
+    assert.equal(sent.length,0);
+    await assert.rejects(link.mcpRpc('upgrade-race',{...rpc,path:'/api/shell'},Date.now()+60000),/MCP_RPC_NOT_PERMITTED/);
+    await assert.rejects(link.mcpRpc('upgrade-race',rpc,Date.now()-1),/MCP_AUTH_EXPIRED/);
+    assert.equal((await link.mcpRpc('upgrade-race',rpc,Date.now()+60000)).body.product,'JACO');
+    assert.equal(sent.length,1);
+    assert.equal(accepted.room.sockets.size,1);
+  }finally{link.close();}
+});
+test('MCP goal admission is durable across device replacement and never redispatched',async()=>{
+  const link=createRenderLink(fakePool(),Buffer.alloc(32,17));
+  let dispatches=0;
+  class ReplySocket extends TestSocket {
+    send(raw){
+      const rpc=JSON.parse(raw);dispatches++;
+      this.emit('message',Buffer.from(JSON.stringify({type:'rpc_result',id:rpc.id,status:200,body:{success:true}})),false);
+    }
+  }
+  try{
+    const room=link.LINK_ROOMS.get(ACCOUNT),accepted=await upgrade(room),socket=new ReplySocket();
+    accepted.room.accept(socket,accepted.attachment);
+    await settle(()=>accepted.room.sockets.has(socket));
+    const rpc={type:'rpc',id:'same-goal-request-123456',method:'POST',path:'/api/aura/workbench/start-goal',target:DEVICE,body:{goal:'Review health',horizon:'short'}};
+    assert.equal((await link.mcpRpc('upgrade-race',rpc,Date.now()+60000)).status,200);
+    assert.equal((await link.mcpRpc('upgrade-race',rpc,Date.now()+60000)).status,409);
+    socket.close(1000,'Test replacement');
+    const device2='device_123456789012346';
+    const second=await upgrade(room,device2),socket2=new ReplySocket();
+    second.room.accept(socket2,second.attachment);
+    await settle(()=>second.room.sockets.has(socket2));
+    assert.equal((await link.mcpRpc('upgrade-race',{...rpc,target:device2},Date.now()+60000)).status,409);
+    assert.equal(dispatches,1);
   }finally{link.close();}
 });
