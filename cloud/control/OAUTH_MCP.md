@@ -30,3 +30,6 @@ Existing Link device-level admission and a separate account-wide reservation in 
 6. Only after verified read-only connectivity and explicit operator consent, test a harmless goal and inspect the real local mission receipt. No new public shell, file, approval or spending tools.
 
 No live authorization, end-to-end mission, production deployment, or merge is claimed. The free PostgreSQL instance is temporary; it cannot be the sole durable record for production replay protection.
+
+## Credential-free issuer discovery diagnostic
+Run `node cloud/control/oauth-preflight.mjs` in the review checkout with the intended public `MCP_OAUTH_ISSUER`, `MCP_OAUTH_INTROSPECTION_URL` and `MCP_OAUTH_CLIENT_AUTH_METHOD` (`none`, `private_key_jwt`, `client_secret_basic` or `client_secret_post`, selected for the actual client registration). No token, client secret or user identity is required by this diagnostic. It performs only HTTPS GET discovery requests, with no redirects, fixed output codes and a bounded response. `METADATA_COMPATIBLE` means discovery metadata passed the selected checks, not that login, resource binding, token revocation or host dispatch works. `UNVERIFIED` means missing or unavailable evidence, and `BLOCKED` means a detected mismatch. Do not enable Link/MCP or goals based on this check alone.
