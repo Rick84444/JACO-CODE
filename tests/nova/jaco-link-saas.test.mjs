@@ -312,3 +312,20 @@ test('only a paired host can queue a per-account durable call, never falsely cla
   assert.equal(host.sent.at(-1).state,'CONFLICT');
   assert.equal(host.sent.at(-1).error,'AURA_CALL_EVENT_ID_CONFLICT');
 });
+
+
+test('canonical Render validation origin is exact and pairing tickets remain origin-bound',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-origin-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'host.json');
+  const origin='https://jaco-cloud-relay-validation.onrender.com';
+  const host=createJacoLinkHost({file,origin,fetchImpl:async()=>{assert.fail('unexpected network request');}});
+  assert.equal(host.status().remoteUrl,origin+'/link/remote.html');
+  assert.equal(host.status().configured,false);
+  host.stop();
+  for(const other of ['https://jaco-cloud-validation.onrender.com',origin+'.evil.example',origin+'/',origin.replace('https:','http:')]){
+    assert.throws(()=>createJacoLinkHost({file,origin:other}),/LINK_ORIGIN_NOT_TRUSTED/);
+  }
+  fs.writeFileSync(file,JSON.stringify({origin:'https://jacocode.com',hostToken:'a'.repeat(90)}));
+  assert.throws(()=>createJacoLinkHost({file,origin}),/LINK_PAIRING_ORIGIN_MISMATCH/);
+});
