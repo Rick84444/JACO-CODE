@@ -4,3 +4,6 @@ Baseline: `55ecd464cfb3bc07abf29b857eb010c1b7559ede`. The canonical resource ser
 
 ## ChatGPT tool descriptors
 Explicit OAuth security schemes declare read on status/identity and read plus goal on goal submission; mirror in `_meta` for client compatibility. Existing HTTP challenge and all server-side gates remain authoritative. Source: https://developers.openai.com/plugins/build/auth . Tool-level reauthorization UI is not claimed by this metadata alone.
+
+## Provider metadata preflight
+A standalone operator-run diagnostic (not a runtime gate) validates OAuth authorization-server discovery against the existing configured issuer and introspection URL. It sends no secrets, never follows redirects, requires HTTPS, exact issuer, S256, authorization code support and a compatible configured token endpoint auth method, and reports only fixed diagnostic codes. Missing published introspection metadata is unverified, not proof the provider cannot support introspection. RFC 8414 path insertion and OIDC discovery fallback are supported. Live client registration, token claims, audience, pairing and revocation remain separate acceptance checks. No external provider is provisioned or enabled. Sources: https://developers.openai.com/plugins/build/auth and https://www.rfc-editor.org/rfc/rfc8414.
