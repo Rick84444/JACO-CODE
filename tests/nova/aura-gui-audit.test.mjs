@@ -37,7 +37,7 @@ test('active GUI keeps one conversation controller while contextual workspaces c
   const read = path => fs.readFileSync(new URL(path, root), 'utf8');
   const ide = read('components/JacoAuraComputeIDE.tsx');
   assert.match(ide, /session=\{chatSession\}/);
-  assert.match(ide, /useState<CognitiveCanvas>\('conversation'\)/);
+  assert.match(ide, /useState<CognitiveCanvas>\(\(\)\s*=>\s*typeof window !== 'undefined' && new URLSearchParams\(window\.location\.search\)\.get\('view'\) === 'code' \? 'code' : 'conversation'/);
   assert.match(ide, /conversation=\{renderChatContent\(\)\}/);
   const workspace = read('components/CognitiveWorkspace.tsx');
   assert.match(workspace, /className="cognitive-conversation"/);
