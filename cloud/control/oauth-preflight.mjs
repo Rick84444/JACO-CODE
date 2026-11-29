@@ -24,12 +24,14 @@ export function checkIssuerMetadata(metadata,{issuer,introspection,clientAuthMet
   try{https(metadata.authorization_endpoint,{query:true});https(metadata.token_endpoint,{query:true});}catch{failures.push('AUTHORIZATION_ENDPOINT_INVALID');}
   if(!has(metadata.code_challenge_methods_supported,'S256'))failures.push('PKCE_S256_MISSING');
   if(!has(metadata.response_types_supported,'code')||(metadata.grant_types_supported!==undefined&&!has(metadata.grant_types_supported,'authorization_code')))failures.push('AUTHORIZATION_CODE_UNSUPPORTED');
-  if(!has(metadata.token_endpoint_auth_methods_supported,clientAuthMethod))failures.push('CLIENT_AUTH_METHOD_NOT_ADVERTISED');
+  const tokenMethods=metadata.token_endpoint_auth_methods_supported===undefined?['client_secret_basic']:metadata.token_endpoint_auth_methods_supported;
+  if(!has(tokenMethods,clientAuthMethod))failures.push('CLIENT_AUTH_METHOD_NOT_ADVERTISED');
   if(metadata.scopes_supported!==undefined&&(!has(metadata.scopes_supported,'jaco.read')||(goals&&!has(metadata.scopes_supported,'jaco.goal'))))failures.push('REQUIRED_SCOPE_NOT_ADVERTISED');
   if(metadata.introspection_endpoint!==undefined){
     try{if(https(metadata.introspection_endpoint).href!==expected)failures.push('INTROSPECTION_MISMATCH');}
     catch{failures.push('INTROSPECTION_INVALID');}
   }
+  if(metadata.introspection_endpoint_auth_methods_supported!==undefined&&!has(metadata.introspection_endpoint_auth_methods_supported,'client_secret_basic'))failures.push('INTROSPECTION_AUTH_METHOD_UNSUPPORTED');
   if(failures.length)return result('BLOCKED',...failures);
   if(metadata.introspection_endpoint===undefined)return result('UNVERIFIED','INTROSPECTION_NOT_ADVERTISED');
   return result('METADATA_COMPATIBLE','LIVE_OAUTH_NOT_VERIFIED');
