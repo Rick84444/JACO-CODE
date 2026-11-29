@@ -99,7 +99,7 @@ export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now()})
         const rpc=goal?{type:'rpc',id:hash(JSON.stringify([auth.tenant,args.requestId])),method:'POST',path:'/api/aura/workbench/start-goal',target,body:{goal:args.goal.trim(),horizon:'short'}}:
           {type:'rpc',id:crypto.randomUUID(),method:'GET',path:'/api/runtime/identity',target};
         const result=await link.mcpRpc(auth.tenant,rpc,auth.expiresAt);
-        if(result?.status<200||result?.status>=300||!object(result?.body))return content(id,{error:'HOST_CALL_NOT_VERIFIED',...(goal?{execution:'UNKNOWN_DO_NOT_RETRY'}:{})},true);
+        if(!Number.isInteger(result?.status)||result.status<200||result.status>=300||!object(result?.body))return content(id,{error:'HOST_CALL_NOT_VERIFIED',...(goal?{execution:'UNKNOWN_DO_NOT_RETRY'}:{})},true);
         const b=result.body;
         if(!goal){
           if(b.success!==true)return content(id,{error:'IDENTITY_UNVERIFIED'},true);
@@ -109,7 +109,7 @@ export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now()})
         const missionId=b.lite===true?safeString(b.mission?.id):null;
         if(b.success!==true||(!goalId&&!missionId))return content(id,{error:'GOAL_ADMISSION_UNVERIFIED',execution:'UNKNOWN_DO_NOT_RETRY'},true);
         return content(id,{status:'ACCEPTED',goalId,missionId,execution:'NOT_VERIFIED'});
-      }catch{return content(id,{error:'LINK_CALL_UNAVAILABLE',execution:'NOT_VERIFIED'},true);}
+      }catch{return content(id,{error:'LINK_CALL_UNAVAILABLE',execution:p.name===tools[2].name?'UNKNOWN_DO_NOT_RETRY':'NOT_VERIFIED'},true);}
     }finally{active--;}
   };
 }
