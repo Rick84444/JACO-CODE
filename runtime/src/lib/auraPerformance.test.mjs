@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createPerformancePlan,rememberPerformancePlan,takePerformancePlan,createCueGate} from './auraPerformance.mjs';
+test('only a live stage directive on its own line can request the code view', () => {
+  const message = '[[jaco:open code]]\nJag börjar med koden.';
+  assert.deepEqual(createPerformancePlan(message).parts[0].cues, [{type:'open', value:'code'}]);
+  assert.deepEqual(createPerformancePlan(message, {allowStage:false}).parts[0].cues, []);
+  assert.deepEqual(createPerformancePlan(message, {enabled:false}).parts[0].cues, []);
+  for (const part of createPerformancePlan('\x60\x60\x60\n' + message + '\n\x60\x60\x60').parts) {
+    assert.deepEqual(part.cues, []);
+  }
+});
 test('directives attach to the next spoken segment, not the first audio part',()=>{
   const p=createPerformancePlan('Hej.\n[[jaco:focus browser]]\n[[jaco:expression warm]]\nHär är sidan.\n[[jaco:motion explain]]\nSå fungerar det.');
   assert.equal(p.parts[0].text,'Hej.');assert.deepEqual(p.parts[0].cues,[]);

@@ -29,6 +29,7 @@ export function materialRole(name){
 // Directional lights shine from their position toward the origin, so a position sets a direction. The key had a
 // 47-degree elevation and carved a shadow under the cheekbones (operator 2026-11-28: "the shadow bothers me").
 // Key now about 19 degrees up and off to her right, a stronger fill from her left at about 11 degrees and a near-level
-// frontal light, so the cheeks are lit from the front and the sides.
-export const STUDIO_LIGHT=Object.freeze({key:.85,fill:.70,front:.55,rim:.8,ambient:.5,environment:.40,exposure:.70,lightProxy:.5,
+// frontal light, so the cheeks are lit from the front and the sides. 2026-11-29 ("lower the light so she does not
+// look pasted on"): less exposure, frontal light and rim, so she sits in the dark room instead of glowing in front of it.
+export const STUDIO_LIGHT=Object.freeze({key:.85,fill:.70,front:.42,rim:.5,ambient:.5,environment:.40,exposure:.58,lightProxy:.5,
   positions:Object.freeze({key:Object.freeze([-1.2,1.0,2.6]),fill:Object.freeze([1.6,.5,2.0]),front:Object.freeze([0,.3,3.0]),rim:Object.freeze([-.65,2.1,-.8])})});

@@ -18,12 +18,13 @@ export function createPerformancePlan(raw,{allowStage=true,enabled=true}={}){
   }
   for(const line of source.split(/\r?\n/)){
     if(/^\s*```/.test(line)){fence=!fence;buffer.push(line);continue;}
-    const match=!fence&&/^\s*\[\[jaco:(focus|motion|expression)\s+([a-z+-]+)\]\]\s*$/i.exec(line);
+    const match=!fence&&/^\s*\[\[jaco:(focus|motion|expression|open)\s+([a-z+-]+)\]\]\s*$/i.exec(line);
     if(!match){buffer.push(line);continue;}
     flush();
     if(!enabled||total>=3)continue;
     const kind=match[1].toLowerCase(),value=match[2].toLowerCase();
     let cue=null;
+    if(kind==='open'&&allowStage&&value==='code')cue={type:'open',value};
     if(kind==='focus'&&allowStage&&STAGE_PANELS.includes(value)&&focusCount<2){focusCount++;cue={type:'focus',value};}
     if(kind==='motion'&&isStageMotion(value)&&motionCount<1){motionCount++;cue={type:'motion',value};}
     if(kind==='expression'&&PRESENTATION_TONES.includes(value)&&toneCount<2){toneCount++;cue={type:'expression',value};}

@@ -336,8 +336,10 @@ export const JacoAuraComputeIDE: React.FC = () => {
   }, []);
   const needsModel = Boolean(activation.report && !activation.report.providers?.some(p => p.active));
   const cognitiveLive = useCognitiveLive();
-  const [workspaceView, setWorkspaceView] = useState<CognitiveCanvas>('conversation');
-  const [workspacePinned, setWorkspacePinned] = useState(false);
+  const [workspaceView, setWorkspaceView] = useState<CognitiveCanvas>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('view') === 'code' ? 'code' : 'conversation'
+  );
+  const [workspacePinned, setWorkspacePinned] = useState(workspaceView === 'code');
   const [focusedEvent, setFocusedEvent] = useState<CognitiveEvent|null>(null);
   const [fileReadError,setFileReadError]=useState<{path:string;message:string}|null>(null);
   const [fileReadRevision,setFileReadRevision]=useState(0);

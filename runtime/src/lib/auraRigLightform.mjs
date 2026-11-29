@@ -1038,9 +1038,9 @@ export const SHOULDER_DROP=-.32;
 /**
  * GPU point drawing; exact zero-allocation CPU interpolation of vertices after real morph and skin transforms.
  * @param {HTMLCanvasElement} canvas
- * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean, stars?: boolean, fullFigure?: boolean}} [options]
+ * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean, stars?: boolean, fullFigure?: boolean, operatorStudio?: boolean}} [options]
  */
-export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false}={}){
+export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false,operatorStudio=false}={}){
   const {gltf,anatomical}=await loadAvatar(signal);
   const model=gltf.scene;
   let renderer,geometry,material,observer,domTelemetryObserver,lightBody,voiceTracker,qualityGovernor,behaviorEngine,secondaryRig,raf=0,disposed=false;
@@ -1107,11 +1107,13 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       // Reuse the existing pose, morph, voice and cognitive-state logic below.
       model.traverse(o=>{if(o.isSkinnedMesh)o.frustumCulled=false;});
       scene.add(model);
-      const optics=createV31OpticalRig(scene,model,renderer);
+      const optics=createV31OpticalRig(scene,model,renderer,{operatorStudio});
       lightBody={
         update(_t,_e,_b,_s,_q,_d,_p,dt,reduced){
           const status=optics.update(dt,reduced);
           canvas.dataset.eyePupilScale=status.pupilScale.toFixed(3);
+          canvas.dataset.outfit=status.outfit;
+          canvas.dataset.photoLikeness=status.photo;
           canvas.dataset.eyePupilShader=status.pupilReady?'configured':'unavailable';
           canvas.dataset.studioEnvironment=status.environmentReady?'configured':'unavailable';
           canvas.dataset.opticalSurfaceCount=String(status.surfaceCount);
@@ -1120,6 +1122,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         },
         dispose(){optics.dispose();}
       };
+      if(operatorStudio)await optics.ready;
+      if(signal?.aborted)throw new DOMException('Aborted','AbortError');
     }else{
       lightBody=createLightBody(scene,model,bones,groups,isMobile,distantField,stars);
     }
@@ -1134,7 +1138,11 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     if(anatomical){const rev=styleRevision;void fetch('/api/aura/motion/style',{signal,cache:'no-store'}).then(r=>r.ok?r.json():null).then(data=>{if(!disposed&&data&&rev===styleRevision)applyMotionStyle(data.style);}).catch(()=>{});}
     const recorded=anatomical?createRecordedMotion():null;
     if(recorded)void loadRecordedMotion(signal).then(clips=>{if(!disposed&&clips)recorded.setLibrary(clips);});
-    secondaryRig=anatomical?createSecondaryRig(scene,model,bones,renderer,isMobile):null;
+    secondaryRig=anatomical?createSecondaryRig(scene,model,bones,renderer,isMobile,{
+      operatorStudio,
+      onStudioReady:()=>{if(motion.matches)render(0);},
+    }):null;
+    if(anatomical&&operatorStudio)canvas.dataset.studio='operator';
 
     // Pre-allocated spring state objects (zero array allocations per frame)
     const yawSpring={val:0,vel:0};
@@ -1420,7 +1428,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         // On the Operator Stage she is always seen whole (fullFigure); the portrait widens only while she moves.
         const wide=fullFigure?1:bodyPose.wide,offset=bodyPose.rootZ;
         // On the stage the camera comes a little closer (operator 2026-11-28: "zoom in a little") but keeps her boots in view.
-        const far=fullFigure?Math.max(3.45,1.02/(2*Math.tan(camera.fov*Math.PI/360)*camera.aspect)):4.0/Math.min(1,camera.aspect);
+        const far=fullFigure?Math.max(operatorStudio?4.05:3.45,1.02/(2*Math.tan(camera.fov*Math.PI/360)*camera.aspect)):4.0/Math.min(1,camera.aspect);
         const eyeY=fullFigure?1.50:.89,aimY=fullFigure?.87:.87;
         camera.position.set(camX*(1-wide),1.570+camY+(eyeY-1.570-camY)*wide,1.05+(far-1.05)*wide);
         camera.lookAt(0,1.540+(aimY-1.540)*wide,.03+.18*wide);
@@ -1439,12 +1447,13 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         canvas.dataset.faceCoordination='v1';
       }
       if(secondaryRig){
-        const secondary=secondaryRig.update({yaw:yaw+(bodyPose?.headShake||0),pitch:pitch+(bodyPose?.headNod||0),z:bodyPose?.rootZ||0,flex:Math.max(bodyPose?.gesture||0,Math.abs(bodyPose?.swing||0)*3),wide:fullFigure?1:bodyPose?.wide||0,quality:qualityTier,leftLift:bodyPose?.leftLift||0,rightLift:bodyPose?.rightLift||0,drift:bodyPose?.life?.hair||0},rawDt/1000,still);
+        const secondary=secondaryRig.update({camera,yaw:yaw+(bodyPose?.headShake||0),pitch:pitch+(bodyPose?.headNod||0),z:bodyPose?.rootZ||0,flex:Math.max(bodyPose?.gesture||0,Math.abs(bodyPose?.swing||0)*3),wide:fullFigure?1:bodyPose?.wide||0,quality:qualityTier,leftLift:bodyPose?.leftLift||0,rightLift:bodyPose?.rightLift||0,drift:bodyPose?.life?.hair||0},rawDt/1000,still);
         canvas.dataset.hairSway=[secondary.front,secondary.back,secondary.side].map(x=>x.toFixed(3)).join(',');
         canvas.dataset.hairMorphMeshes=String(secondary.hairMeshes);
         canvas.dataset.textileResponseMaterials=String(secondary.textileMaterials);
         canvas.dataset.groundContact=String(secondary.ground);
-        canvas.dataset.floorReflection=secondary.reflection?'planar':'adaptive-fallback';
+        if(operatorStudio)canvas.dataset.studioLogo=secondary.studioLogo?'ready':'loading';
+        canvas.dataset.floorReflection=operatorStudio?'material':secondary.reflection?'planar':'adaptive-fallback';
       }
       model.updateMatrixWorld(true);
 
@@ -1508,23 +1517,30 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       canvas.dataset.audioConnected=String(voiceTracker.isConnected());
     };
 
-    const render=time=>{if(disposed||document.hidden)return;pose(time);renderer.render(scene,camera);};
+    let suspended=false;
+    const render=time=>{if(disposed||suspended||document.hidden)return;pose(time);renderer.render(scene,camera);};
     const tick=time=>{
-      if(disposed||document.hidden||motion.matches)return;
+      if(disposed||suspended||document.hidden||motion.matches)return;
       if(time-last>=FRAME_TIME-1){render(time);last=time;}
       raf=requestAnimationFrame(tick);
     };
     const refresh=()=>{
-      cancelAnimationFrame(raf);if(disposed||document.hidden)return;
+      cancelAnimationFrame(raf);if(disposed||suspended||document.hidden)return;
       last=-Infinity;render(motion.matches?0:performance.now());
       if(!motion.matches)raf=requestAnimationFrame(tick);
     };
     const resize=()=>{
-      if(disposed)return;
+      if(disposed||suspended)return;
       const width=Math.max(1,canvas.clientWidth||360),height=Math.max(1,canvas.clientHeight||width);
       const dpr=Math.min(window.devicePixelRatio||1,1.5);
       renderer.setPixelRatio(dpr);renderer.setSize(width,height,false);
-      camera.aspect=width/height;camera.updateProjectionMatrix();material.uniforms.uPixelRatio.value=dpr;
+      camera.aspect=width/height;
+      if(anatomical&&operatorStudio&&canvas.parentElement){
+        const canvasBounds=canvas.getBoundingClientRect(),avatarBounds=canvas.parentElement.getBoundingClientRect();
+        const avatarCenter=avatarBounds.left+avatarBounds.width/2-canvasBounds.left;
+        camera.setViewOffset(width,height,width/2-avatarCenter,0,width,height);
+      }
+      camera.updateProjectionMatrix();material.uniforms.uPixelRatio.value=dpr;
       if(motion.matches)render(0);
     };
     const lost=event=>{event.preventDefault();dispose();onError?.(Error('AURA_RIG_WEBGL_CONTEXT_LOST'));};
@@ -1544,6 +1560,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     canvas.addEventListener('webglcontextlost',lost);
     signal?.addEventListener('abort',dispose,{once:true});
     observer=new ResizeObserver(resize);observer.observe(canvas);
+    if(anatomical&&operatorStudio&&canvas.parentElement)observer.observe(canvas.parentElement);
     motion.addEventListener('change',refresh);document.addEventListener('visibilitychange',refresh);
     resize();refresh();
     return {
@@ -1564,7 +1581,15 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         styleBusy=true;styleRevision++;
         try{const r=await fetch('/api/aura/motion/style',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({feedback}),signal});if(!r.ok||disposed)return false;const data=await r.json();if(!disposed&&data.style){applyMotionStyle(data.style);return true;}return false;}catch{return false;}finally{styleBusy=false;}
       },
-      requestMotion(action){if(disposed||document.hidden||motion.matches||!bodyRig?.request(action))return false;human?.cue(action);return true;},
+      setSuspended(value){
+        if(disposed||suspended===value)return;
+        suspended=value;
+        canvas.dataset.renderState=suspended?'suspended':'active';
+        if(suspended){cancelAnimationFrame(raf);return;}
+        lastStepTime=0;
+        resize();refresh();
+      },
+      requestMotion(action){if(disposed||suspended||document.hidden||motion.matches||!bodyRig?.request(action))return false;human?.cue(action);return true;},
       attachAudio(audioSource){return voiceTracker.attach(audioSource);},
       dispose
     };

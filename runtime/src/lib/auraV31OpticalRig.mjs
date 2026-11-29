@@ -1,5 +1,7 @@
 import {HAIR_CUTOFF,isPhotoHair,patchSkinLighting,patchHairMap,shaderPatch,patchLipCoat,alignWindingToNormals,fillCheeks,narrowJaw,patchFaceSkin} from './auraSurfaceDetail.mjs';
 import * as THREE from 'three';
+import {dressAura} from './auraOutfit.mjs';
+import {applyPhotoLikeness} from './auraPhotoSkin.mjs';
 import {EYE_ATLAS,STUDIO_LIGHT,approachPupil,pupilScaleForLight,materialRole} from './auraOptics.mjs';
 
 // A small authored photographic lightbox, baked once to a filtered environment.
@@ -56,7 +58,7 @@ vec2 auraEyeUv(vec2 uv) {
   material.customProgramCacheKey=()=> 'aura-v31-eye-atlas-v1';
   return true;
 }
-export function createV31OpticalRig(scene,model,renderer){
+export function createV31OpticalRig(scene,model,renderer,{operatorStudio=false}={}){
   const owned=new Set(),replaced=new Map(),uniform={value:1};
   let pupilReady=false,environment=null;
   let skinDetailReady=false,hairDetailReady=false;
@@ -68,10 +70,10 @@ export function createV31OpticalRig(scene,model,renderer){
   const ambient=new THREE.HemisphereLight(0xe4eeff,0x37303a,STUDIO_LIGHT.ambient);
   lights.push(ambient);scene.add(ambient);
   const at=STUDIO_LIGHT.positions;
-  direct(0xfff1e6,STUDIO_LIGHT.key,...at.key);
-  direct(0xd0e3ff,STUDIO_LIGHT.fill,...at.fill);
-  direct(0xfff6ee,STUDIO_LIGHT.front,...at.front);
-  direct(0xb9d6ff,STUDIO_LIGHT.rim,...at.rim);
+  direct(0xfff1e6,STUDIO_LIGHT.key*(operatorStudio?1.12:1),...at.key);
+  direct(0xd0e3ff,STUDIO_LIGHT.fill*(operatorStudio?.78:1),...at.fill);
+  direct(0xfff6ee,STUDIO_LIGHT.front*(operatorStudio?.72:1),...at.front);
+  direct(0xb9d6ff,STUDIO_LIGHT.rim*(operatorStudio?1.3:1),...at.rim);
   // Soft cheek fill (operator 2026-11-28: "softer and lighter on the cheeks"): two weak point lights beside the face.
   // Their falloff keeps them on the head; the cheeks no longer drop into half-shadow when they turn from the front.
   for(const side of [-1,1]){const p=new THREE.PointLight(0xfff1e8,.32,1.1,2);p.position.set(side*.32,1.60,.42);lights.push(p);scene.add(p);}
@@ -112,6 +114,8 @@ export function createV31OpticalRig(scene,model,renderer){
     }
     replaced.set(source,m);owned.add(m);return m;
   };
+  const outfit=dressAura(model);
+  for(const m of outfit.materials)owned.add(m);
   model.traverse(o=>{
     if(!o.isMesh||!o.material)return;
     // Eyebrows (operator 2026-11-28: "eyebrows are needed"). The model ships the brow mesh with a fully transparent
@@ -135,17 +139,22 @@ export function createV31OpticalRig(scene,model,renderer){
     }
     o.material=Array.isArray(o.material)?o.material.map(convert):convert(o.material);
   });
+  let photoState='loading';
+  const likeness=applyPhotoLikeness(model,{operatorStudio,onState:state=>{photoState=state;}});
   // Old materials are detached but their shared textures remain owned by the model.
   for(const old of replaced.keys())old.dispose();
   return {
+    ready:likeness.ready,
     update(dt,reduced){
       uniform.value=reduced?1:approachPupil(uniform.value,pupilScaleForLight(STUDIO_LIGHT.lightProxy),dt);
-      return {pupilScale:uniform.value,pupilReady,environmentReady:Boolean(environment),surfaceCount:owned.size,skinDetailReady,hairDetailReady};
+      return {outfit:outfit.garment?'casual':'authored',photo:photoState,pupilScale:uniform.value,pupilReady,environmentReady:Boolean(environment),surfaceCount:owned.size,skinDetailReady,hairDetailReady};
     },
     dispose(){
+      likeness.dispose();
       scene.remove(...lights);
       scene.environment=null;environment?.dispose();
-      // The model's existing disposer owns the attached materials and textures.
+      // The model's existing disposer owns the attached materials and textures; replaced suit maps are freed here.
+      for(const m of outfit.retired){for(const value of Object.values(m))if(value?.isTexture&&!outfit.materials.some(n=>n.normalMap===value))value.dispose();m.dispose();}
       owned.clear();replaced.clear();
     }
   };

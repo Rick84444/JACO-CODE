@@ -300,3 +300,123 @@ body { background:
 .holo .tabs button[aria-pressed="true"] { color: var(--text); border-color: var(--glow); }
 .rail { overflow-y: auto; }
 
+/* Operator Studio. The canvas spans the stage while the controls keep their DOM layout. */
+body.full-body #stage { isolation: isolate; }
+body.full-body .center { position: static; z-index: auto; }
+body.full-body .aura { position: static; }
+body.full-body .aura canvas {
+  z-index: -1;
+  height: 100%;
+  pointer-events: none;
+}
+body.full-body .aura-line, body.full-body .aura-model { text-shadow: 0 2px 8px #000; }
+body.full-body .rail { z-index: 1; overflow-x: hidden; }
+body.full-body .holo {
+  opacity: .91;
+  animation: materialize .6s ease;
+  background: linear-gradient(145deg, rgba(55,59,66,.94), rgba(14,16,20,.94) 75%);
+  box-shadow: 0 12px 22px rgba(0,0,0,.33), inset 0 1px rgba(255,255,255,.16);
+}
+body.full-body .holo::after { animation: none; }
+body.full-body .holo.focus { opacity: 1; }
+body.full-body .log {
+  margin: 20px 0 6px;
+  padding: 12px;
+  border: 1px solid rgba(205,217,231,.15);
+  border-radius: 14px;
+  background: linear-gradient(155deg, rgba(40,45,53,.79), rgba(9,11,15,.86));
+  box-shadow: 0 14px 28px rgba(0,0,0,.3), inset 0 1px rgba(255,255,255,.08);
+  mask-image: none;
+}
+body.full-body .msg { backdrop-filter: none; }
+body.full-body .composer { background: rgba(17,20,25,.94); }
+.composer textarea { min-width: 0; }
+@media (min-width: 1101px) {
+  body.full-body:not(.split) .log,
+  body.full-body:not(.split) .composer { transform: perspective(1600px) rotateY(-4deg); transform-origin: right center; }
+}
+@media (max-width: 1100px) {
+  body.full-body .aura { position: relative; }
+  body.full-body .aura canvas { height: 100%; }
+  body.full-body .log { margin-top: 5px; }
+}
+@media (max-width: 600px) {
+  .bar { gap: 5px; padding-inline: 8px; }
+  .bar .status { min-width: 0; }
+  .bar .logo { height: 18px; }
+  .bar button.ide, .bar summary { padding-inline: 5px; font-size: 11px; }
+  #modelBtn { max-width: 110px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .model-pop { position: fixed; top: 45px; right: 8px; width: min(320px, calc(100vw - 16px)); }
+  .composer { gap: 4px; }
+  .composer button { padding-inline: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.full-body .holo { animation: none; }
+}
+
+/* Conversation is the studio. Coding uses the same conversation in a quiet dock. */
+.aura-still { display: none; }
+body.split .brand .logo,
+body:has(#orb[data-studio-logo="ready"]) .brand .logo { display: none; }
+body.full-body:not(.split) .holo:not(.focus):not(.live):not(:hover):not(:focus-visible) { opacity: .48; }
+@media (min-width: 1101px) {
+  body.full-body:not(.split) #stage { --talk: clamp(300px, 29vw, 470px); }
+  body.full-body:not(.split) .log { margin-top: clamp(36px, 12vh, 132px); }
+}
+body.split { --ide-width: clamp(50vw, var(--split, calc(100vw - 360px)), calc(100vw - 320px)); }
+body.split #idePane { width: var(--ide-width); border-color: #30343a; box-shadow: none; }
+body.split #stage {
+  right: var(--ide-width);
+  display: block;
+  background: #101216;
+}
+body.split #stage .rail, body.split #orb, body.split .motion-style-box { display: none; }
+body.split #stage .center {
+  display: grid;
+  height: 100%;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  padding: 12px;
+  gap: 8px;
+}
+body.split #stage .aura {
+  grid-area: 1 / 1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  align-items: end;
+  text-align: left;
+}
+body.split .aura-still {
+  display: block;
+  grid-row: 1 / 3;
+  object-fit: cover;
+  border-radius: 12px;
+  background: #08090b;
+}
+body.split .aura-line, body.split .aura-model { margin: 0; text-shadow: none; }
+body.split .aura-model { align-self: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.split #stage .log, body.split #stage .composer {
+  grid-column: 1;
+  margin: 0;
+  transform: none;
+  mask-image: none;
+  background: #15181d;
+  border: 1px solid #30343a;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+body.split #stage .log { grid-row: 2; padding: 10px; }
+body.split #stage .composer { grid-row: 3; gap: 4px; }
+body.split .composer button { padding-inline: 8px; }
+body.split #stage .voice-note { grid-column: 1; grid-row: 4; margin-top: 0; }
+body.split .msg { animation: none; backdrop-filter: none; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  body.split #idePane { width: 100%; bottom: 42%; }
+  body.split #stage { inset: 58% 0 0; }
+  body.split .ide-resize { display: none; }
+  body.split #stage .center { padding: 8px; gap: 5px; }
+  body.split .aura-still { width: 36px; height: 36px; }
+}
+

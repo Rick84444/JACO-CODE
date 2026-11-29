@@ -1,0 +1,6 @@
+- [x] Integrate and package the studio and its local texture.
+- [x] Verify scene composition with V31 and browser layout at wide and narrow sizes.
+- [x] Verify persistent ground in the browser with reduced motion and no planar pass.
+- [ ] Record a live walk sequence and measure GPU frame times against the previous stage.
+- [x] Verify the coding dock, the suspended renderer and the return to the full studio.
+- [x] Verify the corner logo, lit strips, floor reflections and photographic avatar in the local browser.

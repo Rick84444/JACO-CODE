@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractWorkspaceActions, workspaceReplyText, STAGE_PANELS, STAGE_CONTROL_INSTRUCTION } from './workspaceActions.mjs';
+import { extractWorkspaceActions, stageIdeIntent, workspaceReplyText, STAGE_PANELS, STAGE_CONTROL_INSTRUCTION } from './workspaceActions.mjs';
+
+test('the stage opens the IDE for direct commands, leaving general conversation in the studio', () => {
+  assert.equal(stageIdeIntent('Kan du öppna IDE:n?'), 'open');
+  assert.equal(stageIdeIntent('Implementera stödet för sparade uppdrag'), 'code');
+  assert.equal(stageIdeIntent('Fixa buggen i planvyn'), 'code');
+  assert.equal(stageIdeIntent('Hur skulle du skriva koden?'), null);
+  assert.equal(stageIdeIntent('öppna ide och förklara testerna'), null);
+});
 
 test('focus directives light up stage panels and are removed from the reply', () => {
   const { text, actions } = extractWorkspaceActions('Here is what is running.\n[[jaco:focus mission]]\nAnd the page:\n[[jaco:focus Browser]]');

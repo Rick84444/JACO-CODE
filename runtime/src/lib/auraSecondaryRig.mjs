@@ -1,9 +1,10 @@
-import {createStudioReflection} from './auraStudioFloor.mjs';
+import {createOperatorStudio,createStudioReflection} from './auraStudioFloor.mjs';
 import * as THREE from 'three';
 import {createSecondaryMotion,contactShadow} from './auraSecondaryMotion.mjs';
 const HAIR=['HairFrontSway','HairBackSway','HairSideSway'];
-export function createSecondaryRig(scene,model,bones,renderer,mobile){
-  const reflection=createStudioReflection(scene,renderer,mobile);
+export function createSecondaryRig(scene,model,bones,renderer,mobile,{operatorStudio=false,onStudioReady}={}){
+  const studio=operatorStudio?createOperatorStudio(scene,onStudioReady):null;
+  const reflection=studio?null:createStudioReflection(scene,renderer,mobile);
   const motion=createSecondaryMotion();
   const hair=[];const textiles=new Set();
   model.traverse(o=>{
@@ -37,21 +38,23 @@ export function createSecondaryRig(scene,model,bones,renderer,mobile){
     // Signed weights are supported by glTF; retain the authored rest pose at zero.
     for(const o of hair)for(let i=0;i<3;i++)o.morphTargetInfluences[o.morphTargetDictionary[HAIR[i]]]=[p.front,p.back,p.side][i];
     for(const {m,roughness} of bases)m.roughness=Math.min(1,Math.max(0,roughness-p.fabric*.055));
-    const wide=reduced?0:Math.min(1,Math.max(0,input.wide||0));
-    const reflected=reflection.update(wide,input.quality||0,dt);
-    floor.visible=wide>.01&&!reflected;floor.material.opacity=wide*.86;
+    const wide=studio?1:reduced?0:Math.min(1,Math.max(0,input.wide||0));
+    const studioLogo=studio?.update(dt,reduced,input.camera)??false;
+    const reflected=reflection?.update(wide,input.quality||0,dt)??false;
+    floor.visible=!studio&&wide>.01&&!reflected;floor.material.opacity=wide*.86;
     model.updateMatrixWorld(true);
     shadows.forEach(({entry,mesh,mat},i)=>{
       if(!entry||wide<.01){mesh.visible=false;return;}
       entry.bone.getWorldPosition(position);
       const h=contactShadow(i?input.rightLift:input.leftLift);
       mesh.visible=true;mesh.position.set(position.x,.010,position.z);
-      mesh.scale.setScalar(h.scale);mat.uniforms.opacity.value=h.opacity*wide;
+      mesh.scale.setScalar(h.scale*(studio?1.18:1));mat.uniforms.opacity.value=h.opacity*wide*(studio?1.6:1);
     });
-    return {hairMeshes:hair.length,textileMaterials:bases.length,front:p.front,back:p.back,side:p.side,ground:floor.visible||reflected,reflection:reflected};
+    return {hairMeshes:hair.length,textileMaterials:bases.length,front:p.front,back:p.back,side:p.side,ground:Boolean(studio)||floor.visible||reflected,reflection:reflected,studioLogo};
   },dispose(){
     for(const {m,roughness} of bases)m.roughness=roughness;
-    reflection.dispose();
+    studio?.dispose();
+    reflection?.dispose();
     scene.remove(floor,...shadows.map(x=>x.mesh));floor.geometry.dispose();floor.material.dispose();geo.dispose();for(const x of shadows)x.mat.dispose();
   }};
 }

@@ -20,12 +20,22 @@ export const STAGE_MOTIONS=SPEAKABLE_MOTIONS;
 export const isStageMotion=value=>Boolean(parseMotionIntent(value));
 export const STAGE_CONTROL_INSTRUCTION = [
   'You are on the operator\'s stage: you stand in the middle and panels sit beside you.',
+  'When you are about to code or the operator asks to see the IDE, put [[jaco:open code]] on its own line. It opens the existing IDE next to your conversation and grants no tool access.',
   'When you talk about one of them, light it up by writing a directive on its own line; the stage enlarges it with a glow and hides the directive:',
   `[[jaco:focus PANEL]] where PANEL is mission (the work running now, its plan and steps), browser (the page your browser shows) or tools (the tool calls you made).`,
   'Use it when the panel helps the operator see what you mean, at most two per reply. It only changes what is shown.',
   'You can keep several pages open (browser server: nova_tab_open, nova_tab_switch) and several terminals (shell server: give shell_run or shell_read a terminal name per task); the operator sees them beside you.',
   'Body language: [[jaco:motion advance]] approaches the viewer; return goes back; explain gestures; show-one through show-five raise that many fingers. For a sequence use advance+show-four or return+explain in one motion cue. Only when useful or requested; one motion cue per reply. Animation only, never device movement or tools.',
 ].join(' ');
+
+export function stageIdeIntent(input) {
+  const request = String(input ?? '').trim().toLowerCase()
+    .replace(/^(?:kan du|skulle du kunna|can you|could you|please)\s+/, '');
+  if (/^(?:öppna|visa|open|show)\s+(?:the\s+)?ide(?:[:-]?n)?[.!?]*$/u.test(request)) return 'open';
+  if (/^(?:koda|programmera|implementera|implement|code)\s+\S/u.test(request)) return 'code';
+  if (/^(?:fixa|ändra|skriv|reparera|fix|edit|write|update)\s+(?:om\s+)?(?:the\s+|en\s+|ett\s+|min\s+)?(?:koden|kod|källkoden|kodfilen|buggen|testen|testerna|code|source code|bug|tests?)(?:[:.!?\s-]|$)/u.test(request)) return 'code';
+  return null;
+}
 
 const DIRECTIVE = /\[\[jaco:(open|terminal|file|focus|motion)(?:\s+([^\]\r\n]{1,300}))?\]\]/gi;
 const SAFE_PATH = /^(?!\/)(?![A-Za-z]:)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[\w .\-\\/@+]{1,300}$/;

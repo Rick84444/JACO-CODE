@@ -6,13 +6,17 @@ import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 const three=resolve(process.argv[2]||'runtime/node_modules/three');
 const lib=fileURLToPath(new URL('../src/lib/',import.meta.url));
-const modules=['auraV31OpticalRig.mjs','auraOptics.mjs','auraSurfaceDetail.mjs','auraStudioFloor.mjs','auraReflectionGate.mjs'];
+const modules=['auraV31OpticalRig.mjs','auraOptics.mjs','auraSurfaceDetail.mjs','auraStudioFloor.mjs','auraReflectionGate.mjs','auraOutfit.mjs','auraOutfitParts.mjs','auraPhotoSkin.mjs','auraPhotoParts.mjs'];
 const assets=new Map([['/three.module.js',resolve(three,'build/three.module.js')],['/three.core.js',resolve(three,'build/three.core.js')],['/Reflector.js',resolve(three,'examples/jsm/objects/Reflector.js')],...modules.map(n=>['/'+n,resolve(lib,n)])]);
+const studioImages=new Map([
+ ['/branding/studio-concrete.jpg','image/jpeg'],
+ ['/branding/jaco-logo.png','image/png'],
+]);
 const html='<!doctype html><meta charset="utf-8"><body data-result="pending"><canvas></canvas><script type="importmap">{"imports":{"three":"/three.module.js","three/addons/objects/Reflector.js":"/Reflector.js"}}</script><script type="module" src="/probe.mjs"></script>';
 const probe=`
 import * as THREE from 'three';
 import {createV31OpticalRig} from './auraV31OpticalRig.mjs';
-import {createStudioReflection,reflectionAllowed} from './auraStudioFloor.mjs';
+import {createOperatorStudio,createStudioReflection,reflectionAllowed} from './auraStudioFloor.mjs';
 try{
  const renderer=new THREE.WebGLRenderer({canvas:document.querySelector('canvas'),antialias:true,alpha:true});
  renderer.setSize(360,180,false);
@@ -41,11 +45,22 @@ try{
  if(!floor.update(1,0,1/30))throw Error('FLOOR_HYSTERESIS_FAILED');
  for(let i=0;i<92;i++)active=floor.update(1,0,1/30);
  if(active)throw Error('FLOOR_FALLBACK_FAILED');
+ floor.dispose();
+ let loaded=0,complete;
+ const ready=new Promise(resolve=>{complete=resolve;});
+ const studio=createOperatorStudio(scene,()=>{if(++loaded===2)complete();});
+ await ready;
+ const logo=scene.getObjectByName('JACO Studio Logo');
+ if(!studio.update(1/30,true,camera)||logo.position.clone().project(camera).x>-.7)throw Error('STUDIO_LOGO_PLACEMENT');
+ renderer.compile(scene,camera);
+ renderer.render(scene,camera);
+ if(renderer.info.render.calls<5)throw Error('STUDIO_RENDER_EMPTY');
+ studio.dispose();
  const status=optics.update(.033,false);
  const gl=renderer.getContext();const code=gl.getError();
  if(errors.length||code!==gl.NO_ERROR||!status.skinDetailReady||!status.hairDetailReady||!status.pupilReady||!status.environmentReady||status.surfaceCount!==5)throw Error(JSON.stringify({errors,code,status}));
  document.body.dataset.result='pass';document.body.append('V31 optical fixture compiled and rendered');
- floor.dispose();optics.dispose();renderer.dispose();
+ optics.dispose();renderer.dispose();
 }catch(e){document.body.dataset.result='fail';document.body.append(String(e?.stack||e));}
 `;
 const server=createServer(async(req,res)=>{
@@ -53,6 +68,10 @@ const server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://127.0.0.1').pathname;
   if(path==='/'){res.setHeader('content-type','text/html');return res.end(html);}
   if(path==='/probe.mjs'){res.setHeader('content-type','text/javascript');return res.end(probe);}
+  if(studioImages.has(path)){
+   res.setHeader('content-type',studioImages.get(path));
+   return res.end(await readFile(fileURLToPath(new URL('../public'+path,import.meta.url))));
+  }
   if(!assets.has(path)){res.statusCode=404;return res.end();}
   res.setHeader('content-type','text/javascript');res.end(await readFile(assets.get(path)));
  }catch{res.statusCode=500;res.end();}

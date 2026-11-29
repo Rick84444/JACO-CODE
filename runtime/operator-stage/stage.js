@@ -2,7 +2,7 @@
 // what she works with: the strategy board, her browser and the tools she calls. A panel lights up blue while she
 // uses it or talks about it, then fades; she looks at it, then back at the operator. Everything shown comes from
 // real runtime receipts (MCP call log, live mission stream, gameboard, browser frames) and the IDE's chat session.
-import { workspaceReplyText } from '/vendor/workspace-actions.mjs';
+import { stageIdeIntent, workspaceReplyText } from '/vendor/workspace-actions.mjs';
 import { createPerformancePlan, createCueGate } from '/vendor/auraPerformance.mjs';
 import { analyzeAuraSpeech } from '/vendor/auraSpeechAnalysis.mjs';
 import { pcmSamples } from '/vendor/speech-parts.mjs';
@@ -14,16 +14,35 @@ const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 // ---------- Aura: her 3D lightform (the IDE portrait's rig) ----------
 // She looks at the panel she works in, then back at the operator (eye contact); she does not follow the mouse.
 const aura = (() => {
-  let rig = null, fallback = null, idle = 0, held = false, gazeTimer = 0, speechGaze = false;
+  let rig = null, fallback = null, idle = 0, held = false, gazeTimer = 0, speechGaze = false, compact = false;
   const state = { active: false, speaking: false, listening: false, x: 0, y: 0 };
   const apply = () => rig?.setState({ active: state.active });
   import('/vendor/aura-rig.mjs')
-    .then(({ createAuraRigLightform }) => createAuraRigLightform($('orb'), { trackPointer: false, stars: false, fullFigure: true, onError: () => { fallback ??= particleOrb(); } }))
+    .then(({ createAuraRigLightform }) => createAuraRigLightform($('orb'), { trackPointer: false, stars: false, fullFigure: true, operatorStudio: true, onError: () => { fallback ??= particleOrb(); fallback.setSuspended(compact); } }))
     // The whole figure gets the room; the legacy lightform keeps the centred portrait layout.
     .then(instance => { if ($('orb').dataset.avatarVersion === 'V31') document.body.classList.add('full-body'); return instance; })
-    .then(instance => { rig = instance; rig.setState(state); })
-    .catch(error => { console.warn('Aura rig unavailable, using particle fallback:', error?.message || error); fallback ??= particleOrb(); });
+    .then(instance => { rig = instance; rig.setSuspended(compact); rig.setState(state); })
+    .catch(error => { console.warn('Aura rig unavailable, using particle fallback:', error?.message || error); fallback ??= particleOrb(); fallback.setSuspended(compact); });
   return {
+    setCompact(on) {
+      if (on && !compact && rig && $('orb').dataset.studio === 'operator') {
+        const canvas = $('orb'), bounds = canvas.getBoundingClientRect();
+        const avatar = $('aura').getBoundingClientRect();
+        const size = Math.min(canvas.width, canvas.height * .27);
+        if (bounds.width && size > 0) {
+          const center = (avatar.left + avatar.width / 2 - bounds.left) * canvas.width / bounds.width;
+          const portrait = document.createElement('canvas');
+          portrait.width = portrait.height = 128;
+          try {
+            portrait.getContext('2d').drawImage(canvas, center - size / 2, canvas.height * .045, size, size, 0, 0, 128, 128);
+            $('auraStill').src = portrait.toDataURL('image/png');
+          } catch { /* The bundled still remains available. */ }
+        }
+      }
+      compact = on;
+      rig?.setSuspended(on);
+      fallback?.setSuspended(on);
+    },
     pulse(amount = 0.6) {
       fallback?.pulse(amount);
       state.active = true; apply();
@@ -62,8 +81,8 @@ function particleOrb() {
     const y = 1 - (i / (N - 1)) * 2, r = Math.sqrt(1 - y * y), phi = i * Math.PI * (3 - Math.sqrt(5));
     return { x: Math.cos(phi) * r, y, z: Math.sin(phi) * r };
   });
-  let energy = 0.15, target = 0.15, t = 0;
-  (function frame() {
+  let energy = 0.15, target = 0.15, t = 0, raf = 0;
+  function frame() {
     t += reduceMotion ? 0 : 0.006 + energy * 0.02;
     energy += (target - energy) * 0.05; target = Math.max(0.15, target * 0.985);
     const w = canvas.width, h = canvas.height, cx = w / 2, cy = h / 2, R = w * 0.3 * (1 + energy * 0.12);
@@ -75,9 +94,16 @@ function particleOrb() {
       ctx.fillStyle = `rgba(${170 + 85 * energy | 0},220,255,${0.25 + s * 0.6})`;
       ctx.fillRect(cx + x * R, cy + y * R, 1.2 + s * 1.6, 1.2 + s * 1.6);
     }
-    requestAnimationFrame(frame);
-  })();
-  return { pulse: (amount = 0.6) => { target = Math.min(1, target + amount); } };
+    raf = requestAnimationFrame(frame);
+  }
+  frame();
+  return {
+    pulse: (amount = 0.6) => { target = Math.min(1, target + amount); },
+    setSuspended(on) {
+      if (on) { cancelAnimationFrame(raf); raf = 0; }
+      else if (!raf) frame();
+    },
+  };
 }
 
 // ---------- Holograms beside Aura ----------
@@ -236,6 +262,11 @@ const log = $('log');
 const history = [];
 function atBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 80; }
 function message(role, content, meta = '') {
+  // Older history can contain an echoed runtime envelope instead of an assistant reply.
+  if (role === 'assistant' && /^(?:\*\*)?WORKSPACE_AND_TOOL_CONTEXT\b/.test(content.trimStart())
+      && /^TOOL_TRANSCRIPT\b/m.test(content)) {
+    content = 'Aura had no reply to display for this turn.';
+  }
   const stick = atBottom();
   const el = document.createElement('div'); el.className = 'msg ' + role; el.textContent = content;
   if (meta) { const m = document.createElement('span'); m.className = 'meta'; m.textContent = meta; el.appendChild(m); }
@@ -429,6 +460,9 @@ $('talk').addEventListener('click', () => setTalking(!talking));
 document.addEventListener('visibilitychange', () => { if (document.hidden) { stopListening(); voice.stop(); } else listen(); });
 
 async function send(text) {
+  const ideIntent = stageIdeIntent(text);
+  if (ideIntent) setIde(true);
+  if (ideIntent === 'open') { listen(); return; }
   busy = true; $('send').disabled = true; aura.hold(true); unfocus(); stopListening(); voice.stop();
   const id = crypto.randomUUID(), started = performance.now();
   message('user', text);
@@ -452,6 +486,7 @@ async function send(text) {
     const raw = String(data.reply || data.text || '').trim();
     if (!raw) throw new Error('The model returned an empty response.');
     plan=createPerformancePlan(raw,{enabled:!data.degraded&&!data.replayed});
+    if (plan.parts.some(part => part.cues.some(cue => cue.type === 'open' && cue.value === 'code'))) setIde(true);
     answer=plan.text;
     const meta = [data.degraded ? 'status reply, no model answered' : null, data.modelUsed || [data.provider, data.model].filter(Boolean).join('/'), `${((performance.now() - started) / 1000).toFixed(1)} s`].filter(Boolean).join(' · ');
     thinking.remove(); message('assistant', answer, meta);
@@ -493,6 +528,7 @@ async function pollCalls() {
       if (firstPoll) continue; // calls from before the stage opened stay out
       const server = String(c.server || c.id || 'mcp');
       const ok = c.outcome === 'ok', outcome = ok ? 'done' : c.outcome || 'failed';
+      if (busy && ok && /^(?:repo[-_]write|repo[-_]edit|apply[-_]patch)$/.test(String(c.tool).toLowerCase())) setIde(true);
       addLine('tools', `> ${server}.${c.tool}  ${outcome}${c.ms != null ? '  ' + (c.ms / 1000).toFixed(1) + 's' : ''}`, ok ? 'ok' : c.outcome === 'refused' ? '' : 'fail');
       if (server === 'browser') { activate('browser', { look: false }); refreshBrowserView(); }
       $('auraLine').textContent = `${ok ? 'Using' : 'Tried'} ${c.tool}`;
@@ -657,16 +693,20 @@ addEventListener('click', e => { if (!$('modelPop').hidden && !e.target.closest(
 const savedSplit = (() => { try { return Number(localStorage.getItem('jaco.stage.split')) || 0; } catch { return 0; } })();
 if (savedSplit >= 320) document.documentElement.style.setProperty('--split', savedSplit + 'px');
 function setIde(open) {
+  if ($('idePane').hidden === !open) return;
+  if (open) aura.setCompact(true);
   $('idePane').hidden = !open; document.body.classList.toggle('split', open);
   $('ideToggle').setAttribute('aria-pressed', String(open));
-  if (open && !$('ideFrame').src) $('ideFrame').src = '/ide';
+  $('ideToggle').textContent = open ? 'Full Aura' : 'Open IDE';
+  if (!open) aura.setCompact(false);
+  if (open && !$('ideFrame').src) $('ideFrame').src = '/ide?view=code';
 }
 $('ideToggle').addEventListener('click', () => setIde($('idePane').hidden));
 $('ideClose').addEventListener('click', () => setIde(false));
 $('ideResize').addEventListener('pointerdown', e => {
   e.preventDefault(); document.body.classList.add('resizing'); $('ideResize').setPointerCapture(e.pointerId);
   const move = ev => {
-    const width = Math.max(320, Math.min(innerWidth - 420, innerWidth - ev.clientX));
+    const width = Math.max(innerWidth / 2, Math.min(innerWidth - 320, innerWidth - ev.clientX));
     document.documentElement.style.setProperty('--split', width + 'px');
   };
   const up = () => {
