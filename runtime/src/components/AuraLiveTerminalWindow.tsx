@@ -5,12 +5,13 @@ import { auraActivityFeed } from '../lib/auraStage.mjs';
 import type { CognitiveEvent } from '../hooks/useCognitiveLive';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import { AuraTerminal } from './AuraTerminal';
+import { GOOGLE_REMOTE_URL } from '../lib/workspaceActions.mjs';
+export { GOOGLE_REMOTE_URL };
 
 // Presentation-only window. The canonical useCognitiveLive stream already
 // owns these events; opening the window does not start another connection.
 // Google blocks embedding (X-Frame-Options: SAMEORIGIN on remotedesktop.google.com and on its sign-in pages), so the remote
 // desktop opens in its own window beside the interface. The operator signs in there, in their own browser profile.
-export const GOOGLE_REMOTE_URL = 'https://remotedesktop.google.com/access';
 export const openGoogleRemote = () => { window.open(GOOGLE_REMOTE_URL, 'jaco-google-remote', 'popup,width=1180,height=780,noopener'); };
 
 export function AuraLiveTerminalWindow({

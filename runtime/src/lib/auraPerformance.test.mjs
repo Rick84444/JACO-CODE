@@ -46,3 +46,11 @@ test('one compact body-language cue composes approach and counting with a smile'
  assert.deepEqual(p.parts[0].cues,[{type:'motion',value:'advance+show-four'},{type:'expression',value:'warm'}]);assert.equal(p.text,'Fyra.');
  assert.ok(createPerformancePlan('[[jaco:motion advance+shell]]\nHej.').parts.every(p=>!p.cues.length));
 });
+// 2026-11-29: a reply that opened a line with the cue and spoke on the same line was shown without it and she stood still.
+test('a cue that opens a spoken line is performed; quoted, mid-line and fenced cues are not',()=>{
+  const p=createPerformancePlan('[[jaco:motion show-four]] Här visar jag fyra fingrar!');
+  assert.deepEqual(p.parts.flatMap(part=>part.cues),[{type:'motion',value:'show-four'}]);
+  assert.equal(p.text,'Här visar jag fyra fingrar!');
+  for(const raw of ['`[[jaco:motion advance]]` går framåt.','Skriv [[jaco:motion advance]] så.','```\n[[jaco:motion advance]] x\n```','    [[jaco:motion advance]] exempel','[[jaco:open code]] Så.'])
+    assert.deepEqual(createPerformancePlan(raw).parts.flatMap(part=>part.cues),[],raw);
+});

@@ -4,6 +4,7 @@ import {SPEAKABLE_MOTIONS,parseMotionIntent} from './auraBodyLanguage.mjs';
 // they never run commands, write files or bypass any authority gate.
 
 export const WORKSPACE_VIEWS = Object.freeze(['conversation', 'stage', 'code', 'preview', 'evidence', 'gameboard', 'connections', 'economy', 'agents']);
+export const GOOGLE_REMOTE_URL = 'https://remotedesktop.google.com/access';
 
 export const WORKSPACE_CONTROL_INSTRUCTION = [
   'You can show parts of the operator\'s JACO workspace while you talk with them.',

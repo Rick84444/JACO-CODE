@@ -2,39 +2,49 @@
 // what she works with: the strategy board, her browser and the tools she calls. A panel lights up blue while she
 // uses it or talks about it, then fades; she looks at it, then back at the operator. Everything shown comes from
 // real runtime receipts (MCP call log, live mission stream, gameboard, browser frames) and the IDE's chat session.
-import { stageIdeIntent, workspaceReplyText } from '/vendor/workspace-actions.mjs';
+import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText } from '/vendor/workspace-actions.mjs';
 import { createPerformancePlan, createCueGate } from '/vendor/auraPerformance.mjs';
 import { analyzeAuraSpeech } from '/vendor/auraSpeechAnalysis.mjs';
 import { pcmSamples } from '/vendor/speech-parts.mjs';
+import { richSegments, readableEvent, colourTokens, repeatLabel } from '/vendor/stageText.mjs';
 import { init as initSetup } from '/setup.js';
 
 const $ = id => document.getElementById(id);
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const viewQuery = new URLSearchParams(location.search);
+const detachedTerminal = viewQuery.get('inspect') === 'terminal' ? (viewQuery.get('name') || '').slice(0, 120) : null;
+const detachedCdp = viewQuery.get('inspect') === 'cdp';
+const detachedLive = viewQuery.get('inspect') === 'live';
+const detached = detachedLive || detachedCdp || detachedTerminal !== null;
+const workWindows = new Map();
+let remoteBudget = false;
 
 // ---------- Aura: her 3D lightform (the IDE portrait's rig) ----------
 // She looks at the panel she works in, then back at the operator (eye contact); she does not follow the mouse.
 const aura = (() => {
-  let rig = null, fallback = null, idle = 0, held = false, gazeTimer = 0, speechGaze = false, compact = false;
+  let rig = null, fallback = null, idle = 0, held = false, gazeTimer = 0, speechGaze = false, compact = false, economy = false;
   const state = { active: false, speaking: false, listening: false, x: 0, y: 0 };
-  const apply = () => rig?.setState({ active: state.active });
-  import('/vendor/aura-rig.mjs')
-    .then(({ createAuraRigLightform }) => createAuraRigLightform($('orb'), { trackPointer: false, stars: false, fullFigure: true, operatorStudio: true, onError: () => { fallback ??= particleOrb(); fallback.setSuspended(compact); } }))
+  const apply = () => rig?.setState({ active: state.active, conversation: state.conversation });
+  if (!detached) import('/vendor/aura-rig.mjs')
+    .then(({ createAuraRigLightform }) => createAuraRigLightform($('orb'), { trackPointer: false, stars: false, fullFigure: true, operatorStudio: true, onError: () => { fallback ??= particleOrb(); fallback.setSuspended(compact); fallback.setEconomy(economy); } }))
     // The whole figure gets the room; the legacy lightform keeps the centred portrait layout.
     .then(instance => { if ($('orb').dataset.avatarVersion === 'V31') document.body.classList.add('full-body'); return instance; })
-    .then(instance => { rig = instance; rig.setSuspended(compact); rig.setState(state); })
-    .catch(error => { console.warn('Aura rig unavailable, using particle fallback:', error?.message || error); fallback ??= particleOrb(); fallback.setSuspended(compact); });
+    .then(instance => { rig = instance; rig.setSuspended(compact); rig.setEconomy(economy); rig.setState(state); })
+    .catch(error => { console.warn('Aura rig unavailable, using particle fallback:', error?.message || error); fallback ??= particleOrb(); fallback.setSuspended(compact); fallback.setEconomy(economy); });
   return {
+    setEconomy(on) { economy = on; rig?.setEconomy(on); fallback?.setEconomy(on); },
     setCompact(on) {
       if (on && !compact && rig && $('orb').dataset.studio === 'operator') {
         const canvas = $('orb'), bounds = canvas.getBoundingClientRect();
         const avatar = $('aura').getBoundingClientRect();
-        const size = Math.min(canvas.width, canvas.height * .27);
+        const headTop = Number(canvas.dataset.headTop) || .045;
+        const size = Math.min(canvas.width, canvas.height * (Number(canvas.dataset.headSize) || .27));
         if (bounds.width && size > 0) {
           const center = (avatar.left + avatar.width / 2 - bounds.left) * canvas.width / bounds.width;
           const portrait = document.createElement('canvas');
           portrait.width = portrait.height = 128;
           try {
-            portrait.getContext('2d').drawImage(canvas, center - size / 2, canvas.height * .045, size, size, 0, 0, 128, 128);
+            portrait.getContext('2d').drawImage(canvas, center - size / 2, canvas.height * headTop, size, size, 0, 0, 128, 128);
             $('auraStill').src = portrait.toDataURL('image/png');
           } catch { /* The bundled still remains available. */ }
         }
@@ -48,7 +58,7 @@ const aura = (() => {
       state.active = true; apply();
       clearTimeout(idle); idle = setTimeout(() => { state.active = held; apply(); }, 4000);
     },
-    hold(on) { held = on; if (on) state.active = true; else { clearTimeout(idle); idle = setTimeout(() => { state.active = false; apply(); }, 1500); } apply(); fallback?.pulse(on ? 0.5 : 0); },
+    hold(on) { held = on; state.conversation = on; if (on) state.active = true; else { clearTimeout(idle); idle = setTimeout(() => { state.active = false; apply(); }, 1500); } apply(); fallback?.pulse(on ? 0.5 : 0); },
     voice(stream,playing=Boolean(stream)) { state.speaking=playing; rig?.setState({audioSource:stream||null,speaking:playing,...(!playing?{speechPlayback:null}:{})});fallback?.pulse(playing?.4:0); },
     speechPlayback(audio,timeline){rig?.setState({speechPlayback:timeline?{audio,timeline}:null});},
     motion(action){return rig?.requestMotion(action)===true;},
@@ -81,8 +91,11 @@ function particleOrb() {
     const y = 1 - (i / (N - 1)) * 2, r = Math.sqrt(1 - y * y), phi = i * Math.PI * (3 - Math.sqrt(5));
     return { x: Math.cos(phi) * r, y, z: Math.sin(phi) * r };
   });
-  let energy = 0.15, target = 0.15, t = 0, raf = 0;
-  function frame() {
+  let energy = 0.15, target = 0.15, t = 0, raf = 0, last = 0, economy = false;
+  function frame(now = performance.now()) {
+    raf = requestAnimationFrame(frame);
+    if (document.hidden || (economy && now - last < 1000 / 15 - 1)) return;
+    last = now;
     t += reduceMotion ? 0 : 0.006 + energy * 0.02;
     energy += (target - energy) * 0.05; target = Math.max(0.15, target * 0.985);
     const w = canvas.width, h = canvas.height, cx = w / 2, cy = h / 2, R = w * 0.3 * (1 + energy * 0.12);
@@ -94,11 +107,11 @@ function particleOrb() {
       ctx.fillStyle = `rgba(${170 + 85 * energy | 0},220,255,${0.25 + s * 0.6})`;
       ctx.fillRect(cx + x * R, cy + y * R, 1.2 + s * 1.6, 1.2 + s * 1.6);
     }
-    raf = requestAnimationFrame(frame);
   }
   frame();
   return {
     pulse: (amount = 0.6) => { target = Math.min(1, target + amount); },
+    setEconomy(on) { economy = on; },
     setSuspended(on) {
       if (on) { cancelAnimationFrame(raf); raf = 0; }
       else if (!raf) frame();
@@ -110,17 +123,40 @@ function particleOrb() {
 const PANELS = {
   mission: { title: 'Strategy', rail: 'railLeft', board: true },
   browser: { title: 'Browser', rail: 'railRight', view: true },
-  tools: { title: 'Tools', rail: 'railRight' },
+  tools: { title: 'Live activity', rail: 'railRight' },
 };
 const holos = new Map();
+function syncWorkBudget() {
+  if (detached) return;
+  for (const [key, popup] of workWindows) if (popup.closed) workWindows.delete(key);
+  const inspecting = [...holos.values()].some(({el,id}) =>
+    (el.classList.contains('focus') || el.classList.contains('live')) &&
+    (id === 'browser' || id === 'tools' || id.startsWith('term:')));
+  const economy = remoteBudget || $('workMenu').open || !$('viewer').hidden || inspecting || workWindows.size > 0;
+  document.body.classList.toggle('economy', economy);
+  aura.setEconomy(economy);
+}
+function openWorkWindow(kind, name = '') {
+  const params = new URLSearchParams({ inspect: kind });
+  if (name) params.set('name', name);
+  const key = params.toString();
+  const existing = workWindows.get(key);
+  if (existing && !existing.closed) { existing.focus(); return; }
+  const popup = window.open('/?' + key, '_blank', 'popup,width=880,height=620');
+  if (!popup) { note('Your browser blocked the work window.'); return; }
+  popup.opener = null;
+  workWindows.set(key, popup);
+  syncWorkBudget();
+}
 function holo(id) {
   if (holos.has(id)) return holos.get(id);
   const spec = PANELS[id];
   if (!spec) throw new Error('UNKNOWN_PANEL ' + id);
   const el = document.createElement('section');
-  el.className = 'holo' + (spec.board ? ' board' : '') + (spec.view ? ' browser' : ''); el.dataset.panel = id; el.tabIndex = 0;
+  const isTerminal = id.startsWith('term:');
+  el.className = 'holo' + (spec.board ? ' board' : '') + (spec.view ? ' browser' : '') + (isTerminal || id === 'tools' ? ' terminal-glass' : ''); el.dataset.panel = id; el.tabIndex = 0;
   el.setAttribute('aria-label', spec.title);
-  el.innerHTML = `<div class="holo-head"><span class="light"></span><span class="grow"></span>${spec.view ? '<button type="button" data-a="enlarge">Enlarge</button><button type="button" data-a="window">Open window</button>' : ''}</div>`
+  el.innerHTML = `<div class="holo-head"><span class="light"></span><span class="grow"></span>${spec.view ? '<button type="button" data-a="enlarge">Enlarge</button><button type="button" data-a="cdp">CDP window</button>' : isTerminal || id === 'tools' ? '<button type="button" data-a="terminal">Open window</button>' : ''}</div>`
     + (spec.view ? '<div class="holo-view"><img alt="What Aura sees in her browser"><span class="cap">No frame yet</span></div>' : '')
     + `<div class="holo-body">${spec.board ? '<div class="board-host"></div>' : ''}<ol></ol><div class="none">Nothing yet</div></div>`;
   el.querySelector('.grow').textContent = spec.title;
@@ -129,7 +165,8 @@ function holo(id) {
   el.addEventListener('click', e => {
     const a = e.target.closest('button')?.dataset.a;
     if (a === 'enlarge') return openViewer();
-    if (a === 'window') return openRealWindow();
+    if (a === 'cdp') return openWorkWindow('cdp');
+    if (a === 'terminal') return id === 'tools' ? openWorkWindow('live') : openWorkWindow('terminal', id.slice(5));
     el.classList.contains('focus') ? unfocus(id) : focus([id], { by: 'operator' });
   });
   el.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); el.click(); } });
@@ -140,38 +177,54 @@ function holo(id) {
 // and a beam shows the action.
 function activate(id, { look = true } = {}) {
   const h = holo(id);
-  h.el.classList.add('live'); clearTimeout(h.liveTimer); h.liveTimer = setTimeout(() => h.el.classList.remove('live'), 2200);
+  h.el.classList.add('live');
+  clearTimeout(h.liveTimer);
+  h.liveTimer = setTimeout(() => {
+    h.el.classList.remove('live');
+    syncWorkBudget();
+  }, h.el.classList.contains('terminal-glass') ? 12000 : 2200);
+  syncWorkBudget();
   if (look) aura.lookAt(h.el);
 }
 // Terminal colouring (operator 2026-11-28: "more glow and colours on the code"). The real line is split into
 // tokens and each token is a text node in a span, so nothing from a mission or tool is ever parsed as HTML.
-const TOKENS = [
-  ['url', /https?:\/\/[^\s)]+/y],
-  ['str', /"[^"]*"|'[^']*'|`[^`]*`/y],
-  ['good', /\b(?:ok|done|completed?|verified|success(?:ful)?|passed|ready|klar)\b/iy],
-  ['bad', /\b(?:fail(?:ed|ure)?|error|blocked|refused|denied|timeout|unhealthy)\b/iy],
-  ['ident', /\b[A-Za-z_][\w-]*(?:\.[\w-]+)+/y],
-  ['num', /\b\d+(?:\.\d+)?(?:ms|s|%|MB|KB)?\b/y],
-  ['prompt', /^[>$❯]/y],
-];
 function colourLine(li, text) {
-  let i = 0, plain = '';
-  const flush = () => { if (plain) { li.append(plain); plain = ''; } };
-  while (i < text.length) {
-    let hit = null;
-    for (const [kind, re] of TOKENS) { re.lastIndex = i; const m = re.exec(text); if (m && m[0]) { hit = [kind, m[0]]; break; } }
-    if (!hit) { plain += text[i++]; continue; }
-    flush();
-    const span = document.createElement('span'); span.className = 't-' + hit[0]; span.textContent = hit[1];
-    li.append(span); i += hit[1].length;
+  for (const token of colourTokens(text)) {
+    if (token.kind === 'text') { li.append(token.text); continue; }
+    const span = document.createElement('span'); span.className = 't-' + token.kind; span.textContent = token.text;
+    li.append(span);
   }
-  flush();
 }
-function addLine(id, text, tone = '', { max = 9, quiet = false } = {}) {
+// One activity line: readable, stamped with the time it happened, and a line that repeats is counted on one row.
+function activityRow(list, text, tone, at) {
+  const line = readableEvent(text), key = tone + '|' + line;
+  const when = new Date(at ?? Date.now());
+  const time = (Number.isNaN(when.getTime()) ? new Date() : when).toLocaleTimeString('sv-SE');
+  const last = list.lastElementChild;
+  if (last?.dataset.key === key) {
+    last.dataset.count = String(Number(last.dataset.count) + 1);
+    last.querySelector('.t-time').textContent = time;
+    last.querySelector('.t-repeat').textContent = repeatLabel(Number(last.dataset.count));
+    return last;
+  }
+  const li = document.createElement('li'); li.dataset.key = key; li.dataset.count = '1'; li.title = String(text);
+  const stamp = document.createElement('span'); stamp.className = 't-time'; stamp.textContent = time;
+  const repeat = document.createElement('span'); repeat.className = 't-repeat';
+  li.append(stamp); colourLine(li, line); li.append(repeat);
+  li.className = tone; list.appendChild(li);
+  return li;
+}
+function addLine(id, text, tone = '', { max = 9, quiet = false, at } = {}) {
   const h = holo(id);
-  const li = document.createElement('li'); colourLine(li, String(text)); li.title = text;
-  li.className = [tone, quiet ? '' : 'new'].filter(Boolean).join(' ');
-  h.list.appendChild(li); while (h.list.children.length > max) h.list.firstElementChild.remove();
+  if (id === 'tools') {
+    const row = activityRow(h.list, text, tone, at);
+    if (!quiet) row.classList.add('new');
+  } else {
+    const li = document.createElement('li'); colourLine(li, String(text)); li.title = text;
+    li.className = [tone, quiet ? '' : 'new'].filter(Boolean).join(' ');
+    h.list.appendChild(li);
+  }
+  while (h.list.children.length > max) h.list.firstElementChild.remove();
   h.none.hidden = true;
   if (!quiet) activate(id);
 }
@@ -187,8 +240,9 @@ function focus(ids, { by = 'aura', speech = false } = {}) {
   if (wanted.has('mission')) { boardKey = ''; refreshBoard(); } // replay the strategy line when it is shown
   clearTimeout(focusTimer);
   if (by === 'aura') focusTimer = setTimeout(() => unfocus(), 45000);
+  syncWorkBudget();
 }
-function unfocus(id) { for (const h of holos.values()) if (!id || h.id === id) h.el.classList.remove('focus'); }
+function unfocus(id) { for (const h of holos.values()) if (!id || h.id === id) h.el.classList.remove('focus'); syncWorkBudget(); }
 const MENTIONS = {
   mission: /(pågår|pågående|uppdrag|mission|planen|strategi|nästa steg|arbetar med|jobbar med|current work|in progress)/i,
   browser: /(webbläsar|browser|wikipedia|google|webbsida|webbplats|fliken|the page)/i,
@@ -254,8 +308,8 @@ async function refreshBoard() {
     if (changed) activate('mission');
   } catch { /* runtime restarting */ } finally { boardBusy = false; }
 }
-setInterval(refreshBoard, 4000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshBoard(); });
+if (!detached) setInterval(refreshBoard, 4000);
+document.addEventListener('visibilitychange', () => { if (!detached && !document.hidden) void refreshBoard(); });
 
 // ---------- Conversation: the same encrypted chat session the IDE uses ----------
 const log = $('log');
@@ -268,7 +322,11 @@ function message(role, content, meta = '') {
     content = 'Aura had no reply to display for this turn.';
   }
   const stick = atBottom();
-  const el = document.createElement('div'); el.className = 'msg ' + role; el.textContent = content;
+  const el = document.createElement('div'); el.className = 'msg ' + role;
+  if (role === 'assistant') for (const part of richSegments(content)) {
+    if (part.kind === 'text') { el.append(part.text); continue; }
+    const node = document.createElement(part.kind === 'block' ? 'pre' : part.kind); node.textContent = part.text; el.append(node);
+  } else el.textContent = role === 'system' ? readableEvent(content, 400) : content;
   if (meta) { const m = document.createElement('span'); m.className = 'meta'; m.textContent = meta; el.appendChild(m); }
   log.appendChild(el); while (log.children.length > 40) log.firstElementChild.remove();
   if (stick || role === 'user') log.scrollTop = log.scrollHeight;
@@ -449,7 +507,7 @@ async function askMicrophone() {
     return false;
   }
 }
-setTimeout(askMicrophone, 1200);
+if (!detached) setTimeout(askMicrophone, 1200);
 async function setTalking(on) {
   talking = on; $('talk').setAttribute('aria-pressed', String(on));
   if (!on) { stopListening(); return; }
@@ -457,7 +515,7 @@ async function setTalking(on) {
   note('Listening. Speech recognition in Chrome uses Google\'s service.'); voice.on = true; quickEnds = 0; listen();
 }
 $('talk').addEventListener('click', () => setTalking(!talking));
-document.addEventListener('visibilitychange', () => { if (document.hidden) { stopListening(); voice.stop(); } else listen(); });
+document.addEventListener('visibilitychange', () => { if (!detached) { if (document.hidden) { stopListening(); voice.stop(); } else listen(); } });
 
 async function send(text) {
   const ideIntent = stageIdeIntent(text);
@@ -529,7 +587,7 @@ async function pollCalls() {
       const server = String(c.server || c.id || 'mcp');
       const ok = c.outcome === 'ok', outcome = ok ? 'done' : c.outcome || 'failed';
       if (busy && ok && /^(?:repo[-_]write|repo[-_]edit|apply[-_]patch)$/.test(String(c.tool).toLowerCase())) setIde(true);
-      addLine('tools', `> ${server}.${c.tool}  ${outcome}${c.ms != null ? '  ' + (c.ms / 1000).toFixed(1) + 's' : ''}`, ok ? 'ok' : c.outcome === 'refused' ? '' : 'fail');
+      addLine('tools', `> ${server}.${c.tool}  ${outcome}${c.ms != null ? '  ' + (c.ms / 1000).toFixed(1) + 's' : ''}`, ok ? 'ok' : c.outcome === 'refused' ? '' : 'fail', { max: 30 });
       if (server === 'browser') { activate('browser', { look: false }); refreshBrowserView(); }
       $('auraLine').textContent = `${ok ? 'Using' : 'Tried'} ${c.tool}`;
       aura.pulse(0.3);
@@ -541,109 +599,208 @@ async function pollCalls() {
 
 // ---------- Aura's terminals: one window per name, with what ran there ----------
 const shownTerminals = new Map();
+function terminalRows(terminal) {
+  return terminal.entries.slice(-3).flatMap(entry => [
+    ['$ ' + entry.command, entry.ok ? 'ok' : 'fail'],
+    ...String(entry.output ?? '').split('\n').filter(Boolean).slice(-6).map(line => [line, '']),
+  ]);
+}
+function updateTerminalMenu(names) {
+  const host = $('terminalWindows');
+  const key = JSON.stringify(names);
+  if (host.dataset.names === key) return;
+  host.dataset.names = key;
+  host.replaceChildren();
+  if (!names.length) host.textContent = 'No terminals observed';
+  for (const name of names) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = name;
+    button.addEventListener('click', () => openWorkWindow('terminal', name));
+    host.append(button);
+  }
+}
+function showDetachedTerminal(terminal) {
+  const host = $('inspectionBody');
+  $('inspectionStatus').textContent = terminal ? '' : 'No transcript available for this terminal.';
+  const key = terminal ? JSON.stringify(terminal.entries.slice(-3)) : '';
+  if (host.dataset.transcript === key) return;
+  host.dataset.transcript = key;
+  const list = document.createElement('ol');
+  list.className = 'terminal-transcript';
+  for (const [text, tone] of terminal ? terminalRows(terminal) : []) {
+    const row = document.createElement('li');
+    row.className = tone;
+    colourLine(row, text);
+    list.append(row);
+  }
+  host.replaceChildren(list);
+}
 async function pollTerminals() {
-  if (document.hidden) return void setTimeout(pollTerminals, 1500);
+  if (document.hidden) return void setTimeout(pollTerminals, 3000);
   try {
-    const data = await (await fetch('/api/aura/terminals', { cache: 'no-store' })).json();
+    const response = await fetch('/api/aura/terminals', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    if (!response.ok) throw Error('TERMINALS_UNAVAILABLE');
+    const data = await response.json();
+    if (!Array.isArray(data.terminals)) throw Error('TERMINALS_INVALID');
+    if (detachedTerminal !== null) {
+      showDetachedTerminal(data.terminals.find(terminal => terminal.name === detachedTerminal));
+      return;
+    }
     const names = new Set();
-    for (const [index, t] of (data.terminals || []).entries()) {
+    updateTerminalMenu(data.terminals.map(terminal => terminal.name));
+    for (const [index, t] of data.terminals.entries()) {
       const id = 'term:' + t.name; names.add(id);
       const stamp = t.entries.at(-1)?.at;
       if (!stamp || shownTerminals.get(id) === stamp) continue;
       PANELS[id] ??= { title: 'Terminal: ' + t.name, rail: index % 2 ? 'railLeft' : 'railRight' };
       const first = !shownTerminals.has(id); shownTerminals.set(id, stamp);
       const h = holo(id); h.list.replaceChildren();
-      for (const e of t.entries.slice(-3)) {
-        addLine(id, '$ ' + e.command, e.ok ? 'ok' : 'fail', { max: 12, quiet: true });
-        for (const line of e.output.split('\n').filter(Boolean).slice(-3)) addLine(id, line, '', { max: 12, quiet: true });
-      }
+      for (const [line, tone] of terminalRows(t)) addLine(id, line, tone, { max: 21, quiet: true });
       if (!first || Date.now() - Date.parse(stamp) < 20000) activate(id);
     }
     // A window the runtime no longer keeps is closed here too.
     for (const id of [...shownTerminals.keys()]) if (!names.has(id)) { shownTerminals.delete(id); holos.get(id)?.el.remove(); holos.delete(id); delete PANELS[id]; }
-  } catch { /* the runtime may be restarting; keep polling */ }
-  setTimeout(pollTerminals, 1500);
+  } catch {
+    if (detachedTerminal !== null) $('inspectionStatus').textContent = 'Terminal connection unavailable.';
+  } finally {
+    setTimeout(pollTerminals, detached || document.body.classList.contains('economy') ? 2500 : 1500);
+  }
 }
 
 // ---------- The pages open in Aura's browser ----------
 async function refreshTabs() {
-  const h = holos.get('browser'); if (!h || document.hidden) return;
+  const h = holos.get('browser'); if ((!h && !detachedCdp) || document.hidden) return;
   try {
-    const data = await (await fetch('/api/aura/browser/tabs', { cache: 'no-store' })).json();
-    let strip = h.el.querySelector('.tabs');
+    const data = await (await fetch('/api/aura/browser/tabs', { cache: 'no-store', signal: AbortSignal.timeout(10000) })).json();
+    let strip = detachedCdp ? $('inspectionTabs') : h.el.querySelector('.tabs');
     if (!strip) { strip = document.createElement('div'); strip.className = 'tabs'; h.el.querySelector('.holo-view').before(strip); }
     const tabs = data.tabs || [];
-    strip.hidden = tabs.length < 2;
+    strip.hidden = tabs.length < (detachedCdp ? 1 : 2);
+    const tabsKey = JSON.stringify(tabs);
+    if (strip.dataset.tabs === tabsKey) return;
+    strip.dataset.tabs = tabsKey;
     strip.replaceChildren(...tabs.map(t => {
       const b = document.createElement('button'); b.type = 'button'; b.textContent = t.title || t.url; b.title = t.url;
       b.setAttribute('aria-pressed', String(t.current));
       b.addEventListener('click', async e => {
         e.stopPropagation();
-        await fetch('/api/aura/browser/tabs/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: t.id }) });
-        await refreshTabs(); refreshBrowserView();
+        try {
+          await api('/api/aura/browser/tabs/switch', { id: t.id });
+          await refreshTabs(); refreshBrowserView();
+        } catch {
+          if (detachedCdp) $('inspectionStatus').textContent = 'Could not switch CDP tab.';
+          else note('Could not switch CDP tab.');
+        }
       });
       return b;
     }));
   } catch { /* the browser or the runtime may be away */ }
 }
-setInterval(refreshTabs, 5000);
+if (!detached || detachedCdp) setInterval(refreshTabs, 5000);
 
 // ---------- Source 2: what Aura's browser shows (a read of her pinned page) ----------
 let viewBusy = false, lastFrameUrl = null, lastFrameAt = 0;
 async function refreshBrowserView() {
   const h = holos.get('browser');
-  if (!h || viewBusy || document.hidden) return;
+  if ((!h && !detachedCdp) || viewBusy || document.hidden) return;
   viewBusy = true; lastFrameAt = Date.now();
   try {
-    const res = await fetch('/api/aura/browser/live-frame', { cache: 'no-store' });
-    const img = h.el.querySelector('.holo-view img'), cap = h.el.querySelector('.holo-view .cap');
+    const res = await fetch('/api/aura/browser/live-frame', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    const img = h?.el.querySelector('.holo-view img'), cap = detachedCdp ? $('inspectionStatus') : h.el.querySelector('.holo-view .cap');
     if (res.ok && res.headers.get('content-type')?.includes('image/png')) {
       const url = URL.createObjectURL(await res.blob());
-      img.onload = () => { if (lastFrameUrl && lastFrameUrl !== $('viewerImg').src) URL.revokeObjectURL(lastFrameUrl); lastFrameUrl = url; };
-      img.src = url;
+      if (img) img.src = url;
       if (!$('viewer').hidden) $('viewerImg').src = url;
+      if (lastFrameUrl) URL.revokeObjectURL(lastFrameUrl);
+      lastFrameUrl = url;
+      cap.textContent = '';
     } else {
       const body = await res.json().catch(() => ({}));
       cap.textContent = 'No frame: ' + (body.error || res.status);
     }
-  } catch { /* runtime restarting */ } finally { viewBusy = false; }
+  } catch {
+    if (detachedCdp) $('inspectionStatus').textContent = 'CDP connection unavailable.';
+  } finally { viewBusy = false; }
 }
 // Live while it is shown large or in focus, slow otherwise.
-setInterval(() => {
+if (!detached || detachedCdp) setInterval(() => {
+  if (detachedCdp) return void refreshBrowserView();
   const h = holos.get('browser'); if (!h || document.hidden) return;
   if (!$('viewer').hidden || h.el.classList.contains('focus') || Date.now() - lastFrameAt > 6000) refreshBrowserView();
 }, 1500);
-function openViewer() { $('viewer').hidden = false; refreshBrowserView(); }
-$('viewerClose').addEventListener('click', () => { $('viewer').hidden = true; });
-$('viewer').addEventListener('click', e => { if (e.target === $('viewer')) $('viewer').hidden = true; });
-addEventListener('keydown', e => { if (e.key === 'Escape') $('viewer').hidden = true; });
+function openViewer() { $('viewer').hidden = false; syncWorkBudget(); refreshBrowserView(); }
+function closeViewer() { if (!detachedCdp) { $('viewer').hidden = true; syncWorkBudget(); } }
+$('viewerClose').addEventListener('click', closeViewer);
+$('viewer').addEventListener('click', e => { if (e.target === $('viewer')) closeViewer(); });
+addEventListener('keydown', e => { if (e.key === 'Escape') closeViewer(); });
 // A real window: the page Aura is on, opened in the operator's own browser (her session stays hers).
 async function openRealWindow() {
+  const popup = window.open('about:blank', '_blank', 'popup,width=1000,height=720');
+  if (!popup) {
+    (detachedCdp ? $('inspectionStatus') : $('voiceNote')).textContent = 'Your browser blocked the page window.';
+    if (!detachedCdp) note('Your browser blocked the page window.');
+    return;
+  }
+  popup.opener = null;
   try {
-    const page = await (await fetch('/api/aura/browser/page', { cache: 'no-store' })).json();
-    if (page?.url && /^https?:\/\//.test(page.url)) window.open(page.url, '_blank', 'noopener');
+    const page = await (await fetch('/api/aura/browser/page', { cache: 'no-store', signal: AbortSignal.timeout(10000) })).json();
+    if (!page?.url || !/^https?:\/\//.test(page.url)) throw Error('BROWSER_PAGE_UNAVAILABLE');
+    if (!popup.closed) popup.location.replace(page.url);
+  } catch {
+    popup.close();
+    if (detachedCdp) $('inspectionStatus').textContent = 'The page Aura is on could not be read.';
     else note('The page Aura is on could not be read.');
-  } catch { note('The page Aura is on could not be read.'); }
+  }
 }
 $('viewerOpen').addEventListener('click', openRealWindow);
 
 // ---------- Source 3: the live mission stream (Aura's plan and steps) ----------
 function connectLive() {
   const es = new EventSource('/api/aura/workbench/live');
-  let warm = false;
+  let warm = false, lastLook = 0;
+  const seen = new Set();
+  const detachedList = detachedLive ? document.createElement('ol') : null;
+  if (detachedList) {
+    detachedList.className = 'terminal-transcript';
+    $('inspectionBody').append(detachedList);
+    $('inspectionStatus').textContent = 'Connecting…';
+  }
+  es.onopen = () => { if (detachedLive) $('inspectionStatus').textContent = 'Waiting for activity'; };
   es.addEventListener('observation', e => {
     $('liveDot').classList.add('live');
     let data; try { data = JSON.parse(e.data); } catch { return; }
-    const events = data.events || [];
+    const events = Array.isArray(data.events) ? data.events : [];
     const replay = !warm; warm = true; // the first frame replays recent history: it fills the panel quietly
-    for (const ev of replay ? events.slice(-5) : events) {
-      const text = String(ev.text || ev.title || ev.type || '').slice(0, 200);
+    for (const ev of replay ? events.slice(-20) : events) {
+      const id = ev.id || JSON.stringify([ev.at, ev.type, ev.text]);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (seen.size > 240) seen.delete(seen.values().next().value);
+      const text = String(ev.text || ev.title || ev.type || '').slice(0, 2000);
       if (!text) continue;
-      addLine('mission', text, /FAIL|BLOCK/.test(ev.type) ? 'fail' : /RESULT|DONE|VERIFIED/.test(ev.type) ? 'ok' : '', { max: 4, quiet: replay });
-      if (!replay) { $('auraLine').textContent = text.slice(0, 120); aura.pulse(0.2); refreshBoard(); }
+      const tone = /FAIL|BLOCK/i.test(ev.type) ? 'fail' : /RESULT|DONE|VERIFIED/i.test(ev.type) ? 'ok' : '';
+      if (detachedList) {
+        activityRow(detachedList, text, tone, ev.at);
+        while (detachedList.children.length > 80) detachedList.firstElementChild.remove();
+        $('inspectionStatus').textContent = 'Connected · observed activity';
+      } else {
+        addLine('tools', text, tone, { max: 30, quiet: true, at: ev.at });
+        if (!replay) {
+          const look = Date.now() - lastLook > 4500;
+          activate('tools', { look });
+          if (look) lastLook = Date.now();
+          $('auraLine').textContent = readableEvent(text, 120);
+          aura.pulse(0.2);
+          refreshBoard();
+        }
+      }
     }
   });
-  es.onerror = () => { $('liveDot').classList.remove('live'); };
+  es.onerror = () => {
+    $('liveDot').classList.remove('live');
+    if (detachedLive) $('inspectionStatus').textContent = 'Live connection unavailable · reconnecting';
+  };
 }
 
 // ---------- The model Aura thinks with: the same shared choice the IDE sets (POST /api/aura/model) ----------
@@ -717,7 +874,38 @@ $('ideResize').addEventListener('pointerdown', e => {
   $('ideResize').addEventListener('pointermove', move); $('ideResize').addEventListener('pointerup', up);
 });
 
-holo('mission'); holo('tools');
-addEventListener('jaco:model-changed', () => void header());
-header(); loadHistory(); pollTerminals(); pollCalls(); connectLive(); refreshBoard(); void initSetup();
-$('input').focus();
+if (detached) {
+  document.body.classList.add('detached-work');
+  $('inspection').hidden = false;
+  $('inspectionTitle').textContent = detachedLive ? 'Aura · Live activity' : detachedCdp ? 'Aura · CDP' : 'Terminal · ' + detachedTerminal;
+  document.title = $('inspectionTitle').textContent;
+  if (detachedCdp) {
+    const tabs = document.createElement('div');
+    tabs.className = 'inspection-tabs tabs'; tabs.id = 'inspectionTabs';
+    $('inspectionBody').append(tabs, $('viewer'));
+    $('viewerClose').hidden = true;
+    openViewer();
+    refreshTabs();
+  } else if (detachedLive) connectLive();
+  else pollTerminals();
+} else {
+  $('workMenu').addEventListener('toggle', syncWorkBudget);
+  $('remoteWindow').addEventListener('click', () => {
+    remoteBudget = true;
+    $('remoteDone').hidden = false;
+    syncWorkBudget();
+    window.open(GOOGLE_REMOTE_URL, 'jaco-google-remote', 'popup,width=1180,height=780,noopener');
+  });
+  $('remoteDone').addEventListener('click', () => {
+    remoteBudget = false;
+    $('remoteDone').hidden = true;
+    syncWorkBudget();
+  });
+  $('cdpWindow').addEventListener('click', () => openWorkWindow('cdp'));
+  $('liveWindow').addEventListener('click', () => openWorkWindow('live'));
+  setInterval(syncWorkBudget, 2000);
+  holo('mission'); holo('tools');
+  addEventListener('jaco:model-changed', () => void header());
+  header(); loadHistory(); pollTerminals(); pollCalls(); connectLive(); refreshBoard(); void initSetup();
+  $('input').focus();
+}

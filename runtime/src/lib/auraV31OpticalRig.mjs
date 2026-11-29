@@ -145,6 +145,7 @@ export function createV31OpticalRig(scene,model,renderer,{operatorStudio=false}=
   for(const old of replaced.keys())old.dispose();
   return {
     ready:likeness.ready,
+    view:camera=>likeness.view(camera),
     update(dt,reduced){
       uniform.value=reduced?1:approachPupil(uniform.value,pupilScaleForLight(STUDIO_LIGHT.lightProxy),dt);
       return {outfit:outfit.garment?'casual':'authored',photo:photoState,pupilScale:uniform.value,pupilReady,environmentReady:Boolean(environment),surfaceCount:owned.size,skinDetailReady,hairDetailReady};

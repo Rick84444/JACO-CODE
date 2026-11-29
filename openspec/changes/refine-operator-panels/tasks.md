@@ -1,0 +1,6 @@
+- [x] Verify glass and logo presentation in the local stage.
+- [x] Verify detached terminal and CDP degraded paths and the stage render budget.
+- [x] Run focused tests and the production build.
+- [ ] Observe a live CDP frame and two concurrent named transcripts on the target host.
+- [x] Observe V31 side gaze with visible authored hair and verify advance and return in a local WebGL rig view.
+- [x] Read real workbench history in the detached activity terminal and verify the idle stage hides the terminal.

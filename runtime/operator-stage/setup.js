@@ -244,7 +244,7 @@ export function render() {
     el('span', { class: 'mark', 'aria-hidden': 'true' }, step.done ? '✓' : step.skipped ? '–' : String(i + 1)), el('span', {}, TITLES[step.id], step.id === 'vault' ? heldCount : null, step.optional ? el('em', {}, ' ' + t('(valfritt)', '(optional)')) : null))));
   // A finished setup still opens every step: a step the operator picked is shown, so a key can be added or changed.
   const panel = ready && !state.view
-    ? el('div', {}, el('h3', {}, t('Klart! Aura kan arbeta.', 'Done! Aura can work.')), el('p', {}, t('Skriv vad du vill ha hjälp med, eller tryck Prata.', 'Write what you want help with, or press Talk.')), button(t('Börja', 'Start'), close, { primary: true }), ' ', button(t('Lägg till eller byt nyckel', 'Add or change a key'), () => { state.view = 'brain'; render(); }))
+    ? el('div', {}, el('h3', {}, t('Klart! Aura kan arbeta.', 'Done! Aura can work.')), el('p', {}, t('Skriv vad du vill ha hjälp med, eller tryck Talk.','Write what you want help with, or press Talk.')), button(t('Börja', 'Start'), close, { primary: true }), ' ', button(t('Lägg till eller byt nyckel', 'Add or change a key'), () => { state.view = 'brain'; render(); }))
     : el('div', {}, el('h3', {}, TITLES[shown]), PANELS[shown](), state.busy ? el('p', { class: 'setup-busy', role: 'status' }, t('Arbetar…', 'Working…')) : null, state.message ? el('p', { class: 'setup-message', role: 'status' }, state.message) : null);
   body.replaceChildren(list, panel);
   if (typing && typing !== document.activeElement && body.contains(typing)) typing.focus();

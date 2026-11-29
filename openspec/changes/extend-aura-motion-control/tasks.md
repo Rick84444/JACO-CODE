@@ -1,0 +1,5 @@
+- [x] Walking: arm swing against the legs (local preview, front view; side view not yet observed).
+- [ ] Parser for the bounded motion language with clamping tests and a refusal test for unknown or oversized input.
+- [ ] Rig poses: turn, step, lean, look, tilt, hand-heart, think, repeated nod and shake.
+- [ ] Model instruction updated and verified with a real provider reply.
+- [ ] Text-driven mouth shapes when no audio analysis is available; observed with real voice output.

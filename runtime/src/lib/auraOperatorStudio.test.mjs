@@ -21,7 +21,8 @@ test('the operator studio keeps one grounded stage without requiring a reflectio
   });
   const room = scene.getObjectByName('Operator Studio');
   assert.equal(room.children.length, 5);
-  assert.equal(room.children[0].material.roughness, .86);
+  assert.equal(room.children[0].material.roughness, .34);
+  assert.ok(room.children[0].material.clearcoat > .5);
   assert.equal(room.children[4].visible, false);
   assert.deepEqual(pending.map(x => x.url), ['/branding/studio-concrete.jpg', '/branding/jaco-logo.png']);
   pending[1].loaded(pending[1].map);
@@ -36,4 +37,22 @@ test('the operator studio keeps one grounded stage without requiring a reflectio
   assert.equal(scene.children.length, 0);
   pending[0].loaded(pending[0].map);
   assert.equal(updates, 1);
+});
+
+test('the studio shadow follows the avatar root over the glossy floor', t => {
+  t.mock.method(THREE.TextureLoader.prototype, 'load', () => new THREE.Texture());
+  const scene = new THREE.Scene(), model = new THREE.Group();
+  const left = new THREE.Bone(), right = new THREE.Bone();
+  model.add(left, right);
+  scene.add(model);
+  const rig = createSecondaryRig(scene, model, new Map([['LeftFoot',{bone:left}],['RightFoot',{bone:right}]]),
+    null, false, {operatorStudio:true});
+  rig.update({wide:1}, 1 / 30, false);
+  const shadow = scene.getObjectByName('Aura Floor Shadow');
+  const starting = shadow.position.clone();
+  model.position.set(.1, 0, .48);
+  rig.update({wide:1}, 1 / 30, false);
+  assert.ok(shadow.position.distanceTo(starting.add(new THREE.Vector3(.1, 0, .48))) < 1e-6);
+  rig.dispose();
+  assert.equal(scene.getObjectByName('Aura Floor Shadow'), undefined);
 });

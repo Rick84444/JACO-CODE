@@ -11,27 +11,55 @@ export function relaxedHandTarget(shoulder,aPoseHand,reach){
 const clamp=(v,a=0,b=1)=>Math.min(b,Math.max(a,v));
 const ease=t=>{t=clamp(t);return t*t*(3-2*t);};
 const mix=(a,b,t)=>a+(b-a)*t;
-const STEP=.50,INTRO=.65;
-const steps=[[.16,0],[.16,.32],[.48,.32],[.48,.48]];
+const forwardSteps=[[.16,0],[.16,.34],[.48,.34],[.48,.48]];
+const backwardSteps=[[0,.13],[.29,.13],[.29,.48],[.48,.48]];
+export const WALK_TIMING=Object.freeze({
+  forward:Object.freeze([.27,.43,.39,.44,.32]),
+  backward:Object.freeze([.32,.44,.43,.48,.36]),
+});
 export function sampleWalk(seconds,from=0,to=WALK_DISTANCE){
-  const u=clamp((seconds-INTRO)/STEP,0,4),i=Math.min(3,Math.floor(u)),f=ease(u-i);
+  const reverse=to<from, timings=reverse?WALK_TIMING.backward:WALK_TIMING.forward;
+  const steps=reverse?backwardSteps:forwardSteps;
+  const intro=timings[0], walking=timings[1]+timings[2]+timings[3]+timings[4];
+  const progress=clamp((seconds-intro)/walking);
+  let i=0, stepTime=Math.max(0,seconds-intro);
+  while(i<3&&stepTime>=timings[i+1]) stepTime-=timings[++i];
+  const phase=clamp(stepTime/timings[i+1]),u=i+phase,f=ease(phase);
   const old=i?steps[i-1]:[0,0],next=steps[i];
   const left=mix(old[0],next[0],f)/WALK_DISTANCE,right=mix(old[1],next[1],f)/WALK_DISTANCE;
-  const height=Math.sin(Math.PI*f)*.065;
+  const leftMoves=next[0]!==old[0],rightMoves=next[1]!==old[1];
+  const flight=Math.sin(Math.PI*phase)**2;
+  const height=flight*(reverse?.041:i===3?.029:.052);
+  const ankle=(reverse?-.7:1)*Math.sin(2*Math.PI*phase)*flight*.23;
   const l=from+(to-from)*left,r=from+(to-from)*right;
-  // Continuous pelvis progression, independent of the foot swing easing.
-  // The earlier midpoint-of-feet path stopped at every step boundary.
-  const rootZ=mix(from,to,ease(u/4));
-  // Transfer weight across double support with continuous first derivatives.
-  let shift=(i%2===0?-1:1)*.035;
-  const phase=u-i;
-  if(i>0&&phase<.16)shift=mix(-shift,shift,ease((phase+.16)/.32));
-  if(i<3&&phase>.84)shift=mix(shift,-shift,ease((phase-.84)/.32));
-  if(i===3&&phase>.75)shift*=1-ease((phase-.75)/.25);
-  if(u>=4)shift=0;
-  const preparation=seconds<INTRO?-.035*ease(seconds/INTRO):0;
-  return {rootZ,leftZ:l,rightZ:r,leftLift:next[0]!==old[0]?height:0,rightLift:next[1]!==old[1]?height:0,
-    hipDrop:.045*Math.sin(Math.PI*clamp(u/4))**2,weightX:seconds<INTRO?preparation:shift,swing:Math.sin(Math.PI*u)*.12*Math.sin(Math.PI*u/4),wide:ease(seconds/INTRO),done:u>=4};
+  const rootZ=mix(from,to,ease(progress));
+  const direction=reverse?-1:1;
+  const movement=progress===1?0:Math.sin(Math.PI*progress)**.85;
+  const support=progress===1?0:direction*-.032*Math.sin(Math.PI*(u+.22))*(1-ease((u-3.45)/.55));
+  const preparation=direction*-.032*Math.sin(Math.PI*.22)*ease(seconds/intro);
+  const swing=direction*(reverse?.058:.085)*Math.sin(Math.PI*u)*movement;
+  return {rootZ,leftZ:l,rightZ:r,leftLift:leftMoves?height:0,rightLift:rightMoves?height:0,
+    leftPitch:leftMoves?ankle:0,rightPitch:rightMoves?ankle:0,
+    hipDrop:(.015+.010*flight)*movement,weightX:seconds<intro?preparation:support,
+    torsoYaw:-swing*.55,torsoPitch:direction*.065*movement,torsoRoll:support*.7,
+    swing,wide:ease(seconds/intro),done:progress>=1};
+}
+// How close the stage camera stands: 0 shows the whole figure, 1 frames her from the waist up. She is framed closer
+// while a conversation goes on and for a little after it; walking and standing idle are seen whole.
+export const STAGE_FRAMING=Object.freeze({linger:8,tau:.7});
+export function createStageFraming(timing=STAGE_FRAMING){
+  let quiet=Infinity,close=0;
+  return {
+    update(dt,{conversing=false,moving=false}={},reduced=false){
+      if(reduced){quiet=Infinity;close=0;return 0;}
+      dt=Number.isFinite(dt)?clamp(dt,0,.1):0;
+      quiet=conversing?0:quiet+dt;
+      const target=!moving&&quiet<timing.linger?1:0;
+      close+=(target-close)*(-Math.expm1(-dt/timing.tau));
+      if(close<1e-4)close=0;
+      return close;
+    }
+  };
 }
 // When she shows something: the forearms come up over 0.9 s, hold for 1.3 s and go back down over 0.9 s.
 export const PRESENT_TIMING=Object.freeze({raise:.9,hold:1.3,lower:.9});
@@ -43,15 +71,21 @@ export function samplePresentation(seconds,t=PRESENT_TIMING){
 // something (see samplePresentation), not to a loop while she stands. Animation only.
 export function createIdleLife(){
   let time=0;
-  const out={activity:'rest',shift:0,swayX:0,swayZ:0,handL:[0,0,0],handR:[0,0,0],hair:0};
+  let blend=1;
+  const out={activity:'rest',shift:0,swayX:0,swayZ:0,chestPitch:0,chestRoll:0,handL:[0,0,0],handR:[0,0,0],hair:0};
   return {
-    update(dt,_state={},reduced=false){
+    update(dt,state={},reduced=false){
       dt=Number.isFinite(dt)?clamp(dt,0,.1):0;
-      if(reduced){for(const k of ['shift','swayX','swayZ','hair'])out[k]=0;out.handL.fill(0);out.handR.fill(0);return out;}
+      if(reduced){for(const k of ['shift','swayX','swayZ','chestPitch','chestRoll','hair'])out[k]=0;out.activity='rest';out.handL.fill(0);out.handR.fill(0);return out;}
       time+=dt;
-      out.shift=Math.sin(time*.21)*.7;
-      out.swayX=.006*Math.sin(time*.83)+.004*Math.sin(time*.31+1.1);
-      out.swayZ=.008*Math.sin(time*.57+.4)+.004*Math.sin(time*1.13);
+      blend+=((state.walking?0:1)-blend)*(-Math.expm1(-dt/.32));
+      const shift=Math.sin(time*.47)+.31*Math.sin(time*.25+.7);
+      out.activity=state.walking?'walking':state.mode==='thinking'||state.mode==='verifying'?'attending':'rest';
+      out.shift=blend*shift*.76;
+      out.swayX=blend*(.010*Math.sin(time*.83)+.006*Math.sin(time*.31+1.1));
+      out.swayZ=blend*(.008*Math.sin(time*.57+.4)+.004*Math.sin(time*1.13));
+      out.chestPitch=blend*(.017*Math.sin(time*1.16)+.012*Math.sin(time*.49+.6));
+      out.chestRoll=blend*.033*shift;
       const bl=Math.sin(time*1.05),br=Math.sin(time*1.05+.7);
       out.handL[0]=.006*bl;out.handL[1]=.004*Math.sin(time*2.1);out.handL[2]=.010*Math.sin(time*.61+.3);
       out.handR[0]=-.006*br;out.handR[1]=.004*Math.sin(time*2.1+.5);out.handR[2]=.010*Math.sin(time*.67+1.9);

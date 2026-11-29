@@ -47,11 +47,11 @@ export function createAuraBodyRig(model,bones){
     }
   }
   const fingerDelta=new THREE.Quaternion();
+  const footAxis=new THREE.Vector3(1,0,0),footRotation=new THREE.Quaternion();
   const motion=createBodyMotion();
   let style=normalizeMotionStyle();
   const life=createIdleLife();
   const capture=createBodyCapture();
-  const idleTarget=new THREE.Vector3();
   // Smoothed hand target and elbow direction per arm: whatever drives the arm, it cannot snap.
   const smoothed={Left:{target:null,pole:[0,0,0]},Right:{target:null,pole:[0,0,0]}};
   const wantPole=[0,0,0],wantTarget=[0,0,0];
@@ -65,7 +65,7 @@ export function createAuraBodyRig(model,bones){
     joint.quaternion.copy(parent.multiply(delta.multiply(world)));
     joint.updateMatrixWorld(true);
   }
-  function solve(chain,wanted,poleX,poleY,poleZ,lockEnd=false){
+  function solve(chain,wanted,poleX,poleY,poleZ,lockEnd=false,anklePitch=0){
     chain.a.getWorldPosition(a);
     direction.copy(wanted).sub(a);
     const length=direction.length();if(length<1e-5)return;
@@ -78,7 +78,12 @@ export function createAuraBodyRig(model,bones){
     mid.copy(a).addScaledVector(direction,along).addScaledVector(pole,height);
     end.copy(a).addScaledVector(direction,d);
     orient(chain.a,chain.b,mid);orient(chain.b,chain.c,end);
-    if(lockEnd){chain.c.parent.getWorldQuaternion(parent).invert();chain.c.quaternion.copy(parent.multiply(chain.rotation));chain.c.updateMatrixWorld(true);}
+    if(lockEnd){
+      chain.c.parent.getWorldQuaternion(parent).invert();
+      footRotation.setFromAxisAngle(footAxis,anklePitch).multiply(chain.rotation);
+      chain.c.quaternion.copy(parent.multiply(footRotation));
+      chain.c.updateMatrixWorld(true);
+    }
   }
   const hipWorld=new THREE.Vector3();
   let wasActive=false;
@@ -96,7 +101,8 @@ export function createAuraBodyRig(model,bones){
       p.captureId=captured.id;p.captureBlend=captured.blend;
       const idleWeight=reduced?0:behavior?.weight||0;
       const beat=reduced||p.action?0:behavior?.handBeat||0;
-      const l=life.update(dt,{busy:Boolean(p.action)},reduced);
+      const walking=p.action==='advance'||p.action==='return';
+      const l=life.update(dt,{walking,mode:behavior?.mode},reduced);
       p.life=l;
       // The arms rest at her sides, so the arms are solved every frame (two short chains).
       const active=true;
@@ -120,12 +126,12 @@ export function createAuraBodyRig(model,bones){
       hip.position.copy(hipBase);
       model.updateMatrixWorld(true);
       // Hip offsets are metres in stage coordinates, not arbitrary local bone axes.
-      hip.getWorldPosition(hipWorld);hipWorld.x+=p.weightX+(p.action?0:idleWeight+.018*l.shift);hipWorld.y-=p.hipDrop+.006*Math.abs(l.shift);
+      hip.getWorldPosition(hipWorld);hipWorld.x+=p.weightX+(walking?0:idleWeight+.024*l.shift);hipWorld.y-=p.hipDrop+.007*Math.abs(l.shift);
       hip.position.copy(hip.parent.worldToLocal(hipWorld));hip.updateMatrixWorld(true);
       for(const side of ['Left','Right']){
         const left=side==='Left',sign=left?1:-1,leg=chains[side+'leg'],arm=chains[side+'arm'];
         target.copy(leg.rest);target.z+=left?p.leftZ:p.rightZ;target.y+=left?p.leftLift:p.rightLift;
-        solve(leg,target,0,0,1,true);
+        solve(leg,target,0,0,1,true,(left?p.leftPitch:p.rightPitch)??0);
         const counting=p.fingerCount!==null||p.action==='wave'||p.action==='point';
         const strength=p.gesture*(counting?1:style.expressiveness)*(p.side===0?1:p.side===sign?1:counting?0:.15);
         // An open-hand presentation remains within the measured arm reach; at rest the hand hangs beside the thigh.
@@ -139,7 +145,11 @@ export function createAuraBodyRig(model,bones){
         const drift=left?l.handL:l.handR;
         target.copy(arm.relaxed);target.x+=drift[0]*style.expressiveness+l.swayX;target.y+=drift[1]*style.expressiveness;target.z+=drift[2]*style.expressiveness+l.swayZ+p.rootZ;
         let px=sign*.25,py=0,pz=-1;
-        target.lerp(gestureTarget,lift);target.z+=sign*p.swing;
+        target.lerp(gestureTarget,lift);
+        // Walking: the arms swing against the legs, the forward hand rising a little as the elbow bends (the earlier
+        // 8 cm swing read as arms held still; operator 2026-11-29: her walk looks like a robot's).
+        const swing=sign*p.swing*2.4*(1-lift);
+        target.z+=swing;target.y+=Math.max(0,swing)*.45;target.x+=sign*Math.abs(swing)*.12;
         px+=(sign*.30-px)*lift;py+=(-.35-py)*lift;pz+=(-1-pz)*lift;
         // Measured wrist and elbow trajectories replace only the free arm targets.
         // Explicit gestures and walking retain priority; the existing target damping handles transitions.
