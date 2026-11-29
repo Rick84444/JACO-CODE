@@ -68,9 +68,60 @@ export function createRenderLink(pool,key){
       return new JacoLinkPairing({storage:storage(id)}).fetch(req);
     });
   }})};}
+  // Internal-only adapter: OAuth gateway supplies a verified tenant and expiry.
+  // Reuse the room's existing pending ownership, revocation and durable
+  // POST admission. Never turn a network timeout into an automatic retry.
+  async function mcpHosts(tenant){
+    const id='account:'+tenant;
+    return serial(id,async()=>{
+      const r=room(id);r.touched=Date.now();
+      const result=await r.handler.fetch(new Request('https://internal/hosts'));
+      if(!result.ok)throw Error('MCP_HOST_STATUS_UNAVAILABLE');
+      const active=new Set([...r.sockets].filter(s=>s.readyState===1&&s.deserializeAttachment()?.role==='host'&&s.deserializeAttachment()?.expiresAt>Date.now()).map(s=>s.deserializeAttachment().deviceId));
+      const data=await result.json();
+      return data.hosts.map(h=>({deviceId:h.deviceId,online:h.online===true&&active.has(h.deviceId)}));
+    });
+  }
+  function mcpRpc(tenant,rpc,expiresAt){
+    const id='account:'+tenant;
+    if(!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())return Promise.reject(Error('MCP_AUTH_EXPIRED'));
+    // Defense in depth: no caller-selected path or generic phone authority.
+    if(!rpc?.target||!((rpc.method==='GET'&&rpc.path==='/api/runtime/identity')||
+      (rpc.method==='POST'&&rpc.path==='/api/aura/workbench/start-goal')))return Promise.reject(Error('MCP_RPC_NOT_PERMITTED'));
+    return new Promise((resolve,reject)=>{
+      let r,done=false,attachment={role:'phone',sessionId:crypto.randomUUID(),expiresAt,pending:[]};
+      const finish=(error,result)=>{
+        if(done)return;done=true;clearTimeout(timer);r?.sockets.delete(socket);
+        if(error)reject(error);else resolve(result);
+      };
+      const socket={
+        get readyState(){return done||Date.now()>=expiresAt?3:1;},
+        deserializeAttachment:()=>attachment,
+        serializeAttachment:next=>{attachment=next;},
+        send(raw){try{const result=JSON.parse(raw);if(result.type==='rpc_result'&&result.id===rpc.id)finish(null,result);else if(result.type==='error')finish(Error('MCP_LINK_ERROR'));}catch{finish(Error('MCP_LINK_ERROR'));}},
+        close(){finish(Error('MCP_LINK_DISCONNECTED'));}
+      };
+      const timer=setTimeout(()=>finish(Error('MCP_LINK_OUTCOME_UNKNOWN')),Math.min(8000,expiresAt-Date.now()));
+      serial(id,async()=>{
+        if(socket.readyState!==1){finish(Error('MCP_AUTH_EXPIRED'));return;}
+        r=room(id);r.touched=Date.now();
+        if(r.handler.sockets('phone').length>=8){finish(Error('MCP_LINK_BUSY'));return;}
+        // Reserve an account-wide MCP ID as well as the existing device-level
+        // admission. "mcp" is not a valid device ID; a re-pair cannot replay
+        // an uncertain goal on another PC.
+        if(rpc.method==='POST'){
+          const admitted=await createRpcAdmission(pool,id).reserve('mcp',rpc.id);
+          if(!admitted){finish(null,{status:409,body:{error:'DUPLICATE_REQUEST_ID'}});return;}
+          if(socket.readyState!==1){finish(Error('MCP_LINK_OUTCOME_UNKNOWN'));return;}
+        }
+        r.sockets.add(socket);
+        await r.handler.webSocketMessage(socket,JSON.stringify(rpc));
+      }).catch(()=>finish(Error('MCP_LINK_UNAVAILABLE')));
+    });
+  }
   const cleanup=setInterval(()=>{
     for(const [id,r] of rooms)if(!r.sockets.size&&!queues.has(id)&&Date.now()-r.touched>600000)rooms.delete(id);
     pool.query('DELETE FROM jaco_link_kv WHERE expires_at<now()').catch(()=>{});
   },60000);cleanup.unref();
-  return {LINK_PAIRINGS:binding(false),LINK_ROOMS:binding(true),close(){clearInterval(cleanup);for(const r of rooms.values())for(const ws of r.sockets)ws.close(1001,'Service restarting');}};
+  return {LINK_PAIRINGS:binding(false),LINK_ROOMS:binding(true),mcpHosts,mcpRpc,close(){clearInterval(cleanup);for(const r of rooms.values())for(const ws of r.sockets)ws.close(1001,'Service restarting');}};
 }

@@ -8,10 +8,12 @@ import {handleAuth} from '../../site/jacocode.com/auth.mjs';
 import {handleLink,handleLinkHostSocket} from '../../site/jacocode.com/link.mjs';
 import {MAX_MESSAGE_BYTES} from '../../site/jacocode.com/link-protocol.mjs';
 import {createRenderLink} from './render-link.mjs';
+import {oauthConfig,createOAuthMcp} from './oauth-mcp.mjs';
 
 const origin=process.env.PUBLIC_ORIGIN||process.env.RENDER_EXTERNAL_URL||'';
 if(!/^https:\/\/[a-zA-Z0-9.-]+$/.test(origin))throw Error('PUBLIC_HTTPS_ORIGIN_REQUIRED');
 const enabled=process.env.LINK_ENABLED==='1';
+const mcpConfig=oauthConfig(process.env,origin);
 const dbUrl=process.env.DATABASE_URL;
 if(!dbUrl)throw Error('DATABASE_URL_REQUIRED');
 const pool=new pg.Pool({connectionString:dbUrl,max:8,connectionTimeoutMillis:5000,statement_timeout:10000});
@@ -36,6 +38,7 @@ const key=Buffer.from(process.env.LINK_STORAGE_KEY||'','base64url');
 if(enabled&&(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET||String(env.SESSION_SECRET||'').length<32||String(env.LINK_SIGNING_KEY||'').length<32||key.length!==32))throw Error('LINK_CONFIGURATION_REQUIRED');
 const link=enabled?createRenderLink(pool,key):null;
 if(link)Object.assign(env,link);
+const handleMcp=createOAuthMcp({config:mcpConfig,link});
 const wss=new WebSocketServer({noServer:true,maxPayload:MAX_MESSAGE_BYTES,perMessageDeflate:false});
 const assets=fileURLToPath(new URL('../../site/jacocode.com/public/link/',import.meta.url));
 const mime={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',svg:'image/svg+xml',png:'image/png',webmanifest:'application/manifest+json'};
@@ -54,7 +57,8 @@ async function request(req){
   let body;
   if(!['GET','HEAD'].includes(req.method)){
     const chunks=[];let total=0;
-    for await(const chunk of req){total+=chunk.length;if(total>4096)throw Error('REQUEST_TOO_LARGE');chunks.push(chunk);}
+    const limit=new URL(req.url,origin).pathname==='/mcp'?16384:4096;
+    for await(const chunk of req){total+=chunk.length;if(total>limit)throw Error('REQUEST_TOO_LARGE');chunks.push(chunk);}
     body=Buffer.concat(chunks);
   }
   return new Request(new URL(req.url,origin),{method:req.method,headers:requestHeaders(req),...(body?{body}:{})});
@@ -62,8 +66,9 @@ async function request(req){
 async function route(r){
   const url=new URL(r.url);
   if(url.origin!==origin)return json({error:'ORIGIN_INVALID'},400);
+  const mcpResponse=await handleMcp(r);if(mcpResponse)return mcpResponse;
   if(url.pathname==='/health'&&r.method==='GET'){
-    try{await pool.query('SELECT 1');return json({service:'jaco-cloud',database:'READY',link:enabled?'CONFIGURED':'DISABLED',oauthMcp:'NOT_CONFIGURED',auraRuntime:'REMOTE_ONLY',revision:process.env.RENDER_GIT_COMMIT||null});}
+    try{await pool.query('SELECT 1');return json({service:'jaco-cloud',database:'READY',link:enabled?'CONFIGURED':'DISABLED',oauthMcp:mcpConfig?'CONFIGURED':'NOT_CONFIGURED',auraRuntime:'REMOTE_ONLY',revision:process.env.RENDER_GIT_COMMIT||null});}
     catch{return json({service:'jaco-cloud',database:'UNAVAILABLE'},503);}
   }
   if(url.pathname==='/robots.txt')return new Response('User-agent: *\nDisallow: /\n',{headers:{'content-type':'text/plain'}});
