@@ -24,7 +24,10 @@ export function oauthConfig(env,origin){
     resource:origin+'/mcp',origin,goals:env.MCP_OAUTH_ALLOW_GOALS==='1'};
 }
 const metadataPath='/.well-known/oauth-protected-resource/mcp';
-const tool=(name,description,properties,required=[],readOnlyHint=true)=>({name,description,inputSchema:{type:'object',properties,required,additionalProperties:false},annotations:{readOnlyHint,destructiveHint:false,idempotentHint:readOnlyHint,openWorldHint:!readOnlyHint}});
+const tool=(name,description,properties,required=[],readOnlyHint=true)=>{
+  const securitySchemes=[{type:'oauth2',scopes:readOnlyHint?[READ]:[READ,GOAL]}];
+  return {name,description,inputSchema:{type:'object',properties,required,additionalProperties:false},annotations:{readOnlyHint,destructiveHint:false,idempotentHint:readOnlyHint,openWorldHint:!readOnlyHint},securitySchemes,_meta:{securitySchemes}};
+};
 const tools=[
   tool('jaco_connection_status','Read the count of online paired Aura hosts. This is connection state, not runtime health.',{}),
   tool('jaco_identity','Read bounded identity of a single paired local Aura host.',{}),
