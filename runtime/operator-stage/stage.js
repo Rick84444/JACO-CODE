@@ -2,8 +2,10 @@
 // what she works with: the strategy board, her browser and the tools she calls. A panel lights up blue while she
 // uses it or talks about it, then fades; she looks at it, then back at the operator. Everything shown comes from
 // real runtime receipts (MCP call log, live mission stream, gameboard, browser frames) and the IDE's chat session.
-import { extractWorkspaceActions, workspaceReplyText } from '/vendor/workspace-actions.mjs';
-import { speechParts, pcmSamples } from '/vendor/speech-parts.mjs';
+import { stageIdeIntent, workspaceReplyText } from '/vendor/workspace-actions.mjs';
+import { createPerformancePlan, createCueGate } from '/vendor/auraPerformance.mjs';
+import { analyzeAuraSpeech } from '/vendor/auraSpeechAnalysis.mjs';
+import { pcmSamples } from '/vendor/speech-parts.mjs';
 import { init as initSetup } from '/setup.js';
 
 const $ = id => document.getElementById(id);
@@ -12,34 +14,66 @@ const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 // ---------- Aura: her 3D lightform (the IDE portrait's rig) ----------
 // She looks at the panel she works in, then back at the operator (eye contact); she does not follow the mouse.
 const aura = (() => {
-  let rig = null, fallback = null, idle = 0, held = false, gazeTimer = 0;
+  let rig = null, fallback = null, idle = 0, held = false, gazeTimer = 0, speechGaze = false, compact = false;
   const state = { active: false, speaking: false, listening: false, x: 0, y: 0 };
   const apply = () => rig?.setState({ active: state.active });
   import('/vendor/aura-rig.mjs')
-    .then(({ createAuraRigLightform }) => createAuraRigLightform($('orb'), { trackPointer: false, stars: false, onError: () => { fallback ??= particleOrb(); } }))
-    .then(instance => { rig = instance; rig.setState(state); })
-    .catch(error => { console.warn('Aura rig unavailable, using particle fallback:', error?.message || error); fallback ??= particleOrb(); });
+    .then(({ createAuraRigLightform }) => createAuraRigLightform($('orb'), { trackPointer: false, stars: false, fullFigure: true, operatorStudio: true, onError: () => { fallback ??= particleOrb(); fallback.setSuspended(compact); } }))
+    // The whole figure gets the room; the legacy lightform keeps the centred portrait layout.
+    .then(instance => { if ($('orb').dataset.avatarVersion === 'V31') document.body.classList.add('full-body'); return instance; })
+    .then(instance => { rig = instance; rig.setSuspended(compact); rig.setState(state); })
+    .catch(error => { console.warn('Aura rig unavailable, using particle fallback:', error?.message || error); fallback ??= particleOrb(); fallback.setSuspended(compact); });
   return {
+    setCompact(on) {
+      if (on && !compact && rig && $('orb').dataset.studio === 'operator') {
+        const canvas = $('orb'), bounds = canvas.getBoundingClientRect();
+        const avatar = $('aura').getBoundingClientRect();
+        const size = Math.min(canvas.width, canvas.height * .27);
+        if (bounds.width && size > 0) {
+          const center = (avatar.left + avatar.width / 2 - bounds.left) * canvas.width / bounds.width;
+          const portrait = document.createElement('canvas');
+          portrait.width = portrait.height = 128;
+          try {
+            portrait.getContext('2d').drawImage(canvas, center - size / 2, canvas.height * .045, size, size, 0, 0, 128, 128);
+            $('auraStill').src = portrait.toDataURL('image/png');
+          } catch { /* The bundled still remains available. */ }
+        }
+      }
+      compact = on;
+      rig?.setSuspended(on);
+      fallback?.setSuspended(on);
+    },
     pulse(amount = 0.6) {
       fallback?.pulse(amount);
       state.active = true; apply();
       clearTimeout(idle); idle = setTimeout(() => { state.active = held; apply(); }, 4000);
     },
     hold(on) { held = on; if (on) state.active = true; else { clearTimeout(idle); idle = setTimeout(() => { state.active = false; apply(); }, 1500); } apply(); fallback?.pulse(on ? 0.5 : 0); },
-    voice(stream) { state.speaking = Boolean(stream); rig?.setState({ audioSource: stream || null, speaking: state.speaking }); fallback?.pulse(stream ? 0.4 : 0); },
+    voice(stream,playing=Boolean(stream)) { state.speaking=playing; rig?.setState({audioSource:stream||null,speaking:playing,...(!playing?{speechPlayback:null}:{})});fallback?.pulse(playing?.4:0); },
+    speechPlayback(audio,timeline){rig?.setState({speechPlayback:timeline?{audio,timeline}:null});},
+    motion(action){return rig?.requestMotion(action)===true;},
+    async motionStyle(feedback){return (await rig?.motionStyleFeedback(feedback))===true;},
+    expression(value){rig?.setState({presentationTone:value});},
+    clearPresentation(){speechGaze=false;clearTimeout(gazeTimer);rig?.setState({x:0,y:0,presentationTone:'neutral'});},
+    present(el){if(!el)return false;const a=$('orb').getBoundingClientRect(),b=el.getBoundingClientRect();return rig?.requestMotion(b.left+b.width/2<a.left+a.width/2?'present-left':'present-right')===true;},
     listening(on) { state.listening = on; rig?.setState({ listening: on }); },
     // Turn toward an element on screen, hold, then look straight ahead again.
-    lookAt(el, ms = 2400) {
+    lookAt(el, ms = 2400, priority=false) {
+      if(speechGaze&&!priority)return;
+      if(priority)speechGaze=true;
       const c = $('orb').getBoundingClientRect(), r = el.getBoundingClientRect();
       const x = Math.max(-1, Math.min(1, ((r.left + r.width / 2) - (c.left + c.width / 2)) / (innerWidth / 2)));
-      const y = Math.max(-1, Math.min(1, ((r.top + r.height / 2) - (c.top + c.height / 2)) / (innerHeight / 2)));
+      // Seen whole, her eyes are near the top of the canvas, not in its middle.
+      const eyes = document.body.classList.contains('full-body') ? 0.12 : 0.5;
+      const y = Math.max(-1, Math.min(1, ((r.top + r.height / 2) - (c.top + c.height * eyes)) / (innerHeight / 2)));
       rig?.setState({ x, y });
-      clearTimeout(gazeTimer); gazeTimer = setTimeout(() => rig?.setState({ x: 0, y: 0 }), ms);
+      clearTimeout(gazeTimer); gazeTimer = setTimeout(() => {speechGaze=false;rig?.setState({x:0,y:0});}, ms);
     },
   };
 })();
 
 function particleOrb() {
+  document.body.classList.remove('full-body');
   // A fresh canvas: one that already handed out a WebGL context cannot give a 2D one.
   const used = $('orb'), canvas = used.cloneNode(); used.replaceWith(canvas);
   const ctx = canvas.getContext('2d');
@@ -47,8 +81,8 @@ function particleOrb() {
     const y = 1 - (i / (N - 1)) * 2, r = Math.sqrt(1 - y * y), phi = i * Math.PI * (3 - Math.sqrt(5));
     return { x: Math.cos(phi) * r, y, z: Math.sin(phi) * r };
   });
-  let energy = 0.15, target = 0.15, t = 0;
-  (function frame() {
+  let energy = 0.15, target = 0.15, t = 0, raf = 0;
+  function frame() {
     t += reduceMotion ? 0 : 0.006 + energy * 0.02;
     energy += (target - energy) * 0.05; target = Math.max(0.15, target * 0.985);
     const w = canvas.width, h = canvas.height, cx = w / 2, cy = h / 2, R = w * 0.3 * (1 + energy * 0.12);
@@ -60,9 +94,16 @@ function particleOrb() {
       ctx.fillStyle = `rgba(${170 + 85 * energy | 0},220,255,${0.25 + s * 0.6})`;
       ctx.fillRect(cx + x * R, cy + y * R, 1.2 + s * 1.6, 1.2 + s * 1.6);
     }
-    requestAnimationFrame(frame);
-  })();
-  return { pulse: (amount = 0.6) => { target = Math.min(1, target + amount); } };
+    raf = requestAnimationFrame(frame);
+  }
+  frame();
+  return {
+    pulse: (amount = 0.6) => { target = Math.min(1, target + amount); },
+    setSuspended(on) {
+      if (on) { cancelAnimationFrame(raf); raf = 0; }
+      else if (!raf) frame();
+    },
+  };
 }
 
 // ---------- Holograms beside Aura ----------
@@ -102,9 +143,33 @@ function activate(id, { look = true } = {}) {
   h.el.classList.add('live'); clearTimeout(h.liveTimer); h.liveTimer = setTimeout(() => h.el.classList.remove('live'), 2200);
   if (look) aura.lookAt(h.el);
 }
+// Terminal colouring (operator 2026-11-28: "more glow and colours on the code"). The real line is split into
+// tokens and each token is a text node in a span, so nothing from a mission or tool is ever parsed as HTML.
+const TOKENS = [
+  ['url', /https?:\/\/[^\s)]+/y],
+  ['str', /"[^"]*"|'[^']*'|`[^`]*`/y],
+  ['good', /\b(?:ok|done|completed?|verified|success(?:ful)?|passed|ready|klar)\b/iy],
+  ['bad', /\b(?:fail(?:ed|ure)?|error|blocked|refused|denied|timeout|unhealthy)\b/iy],
+  ['ident', /\b[A-Za-z_][\w-]*(?:\.[\w-]+)+/y],
+  ['num', /\b\d+(?:\.\d+)?(?:ms|s|%|MB|KB)?\b/y],
+  ['prompt', /^[>$❯]/y],
+];
+function colourLine(li, text) {
+  let i = 0, plain = '';
+  const flush = () => { if (plain) { li.append(plain); plain = ''; } };
+  while (i < text.length) {
+    let hit = null;
+    for (const [kind, re] of TOKENS) { re.lastIndex = i; const m = re.exec(text); if (m && m[0]) { hit = [kind, m[0]]; break; } }
+    if (!hit) { plain += text[i++]; continue; }
+    flush();
+    const span = document.createElement('span'); span.className = 't-' + hit[0]; span.textContent = hit[1];
+    li.append(span); i += hit[1].length;
+  }
+  flush();
+}
 function addLine(id, text, tone = '', { max = 9, quiet = false } = {}) {
   const h = holo(id);
-  const li = document.createElement('li'); li.textContent = text; li.title = text;
+  const li = document.createElement('li'); colourLine(li, String(text)); li.title = text;
   li.className = [tone, quiet ? '' : 'new'].filter(Boolean).join(' ');
   h.list.appendChild(li); while (h.list.children.length > max) h.list.firstElementChild.remove();
   h.none.hidden = true;
@@ -112,12 +177,12 @@ function addLine(id, text, tone = '', { max = 9, quiet = false } = {}) {
 }
 // What Aura is talking about: enlarged with a glow, turned toward her, until the conversation moves on.
 let focusTimer = 0;
-function focus(ids, { by = 'aura' } = {}) {
+function focus(ids, { by = 'aura', speech = false } = {}) {
   const wanted = new Set(ids.filter(id => PANELS[id]).slice(0, 2));
   if (!wanted.size) return;
   for (const h of holos.values()) h.el.classList.toggle('focus', wanted.has(h.id));
   for (const id of wanted) holo(id).el.classList.add('focus');
-  aura.lookAt(holo([...wanted][0]).el, 3000);
+  aura.lookAt(holo([...wanted][0]).el, 3000, speech||by==='operator');
   if (wanted.has('browser')) refreshBrowserView();
   if (wanted.has('mission')) { boardKey = ''; refreshBoard(); } // replay the strategy line when it is shown
   clearTimeout(focusTimer);
@@ -197,6 +262,11 @@ const log = $('log');
 const history = [];
 function atBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 80; }
 function message(role, content, meta = '') {
+  // Older history can contain an echoed runtime envelope instead of an assistant reply.
+  if (role === 'assistant' && /^(?:\*\*)?WORKSPACE_AND_TOOL_CONTEXT\b/.test(content.trimStart())
+      && /^TOOL_TRANSCRIPT\b/m.test(content)) {
+    content = 'Aura had no reply to display for this turn.';
+  }
   const stick = atBottom();
   const el = document.createElement('div'); el.className = 'msg ' + role; el.textContent = content;
   if (meta) { const m = document.createElement('span'); m.className = 'meta'; m.textContent = meta; el.appendChild(m); }
@@ -229,7 +299,7 @@ const voice = (() => {
   let readAloud = stored('jaco.stage.voice'), current = null;
   const show = () => $('voice').setAttribute('aria-pressed', String(readAloud));
   show();
-  function stop() { const c = current; current = null; try { c?.cancel(); } catch { /* already stopped */ } aura.voice(null); }
+  function stop() { const c = current; current = null; try { c?.cancel(); } catch { /* already stopped */ } aura.voice(null);aura.clearPresentation(); }
   // The sound output is opened by a press or a key (browsers refuse it otherwise) and then kept.
   let sound = null;
   const wake = () => { try { sound ??= new AudioContext({ sampleRate: 24000 }); if (sound.state === 'suspended') void sound.resume(); } catch { sound = null; } };
@@ -243,7 +313,8 @@ const voice = (() => {
     if (sound.state !== 'running') return 0;
     const out = sound.createGain(), tap = sound.createMediaStreamDestination(), sources = new Set();
     out.connect(sound.destination); out.connect(tap);
-    handle.onCancel.push(() => { sources.forEach(s => { try { s.stop(); } catch { /* ended */ } }); out.disconnect(); });
+    const disconnect=()=>{sources.forEach(s=>{try{s.stop();}catch{}});try{out.disconnect();tap.disconnect();}catch{}};
+    handle.onCancel.push(disconnect);
     const request = part => fetch('/api/aura/voice/stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ text: part, lang }) });
     let at = 0, next = request(parts[0]), heard = 0, started = false;
     for (let i = 0; i < parts.length; i++) {
@@ -273,31 +344,46 @@ const voice = (() => {
     }
     // Wait until the last scheduled sound has played.
     while (current === handle && sound.currentTime < at) await new Promise(r => setTimeout(r, 100));
-    return heard;
+    disconnect();aura.voice(null);return heard;
   }
   // Sentence by sentence: the next one is synthesized while the current one plays, so she starts quickly.
-  async function speak(text) {
+  async function speak(plan,onCue=()=>{}) {
     stop();
-    const parts = speechParts(text); if (!parts.length) return;
+    const {text,parts}=plan;if(!parts.length)return;
     const lang = /[åäö]|\b(och|jag|det|är|inte|du|har)\b/i.test(text) ? 'sv-SE' : 'en-US';
     const controller = new AbortController(), audio = new Audio(), urls = [];
-    const handle = { onCancel: [], cancel() { controller.abort(); audio.pause(); this.onCancel.forEach(f => f()); urls.forEach(u => URL.revokeObjectURL(u)); } };
+    let generation=0,index=0;
+    const gate=createCueGate(onCue),token=gate.begin();
+    const clear=()=>{generation++;aura.speechPlayback(null,null);};
+    const cue=()=>gate.play(token,index,parts[index]?.cues);
+    const handle = { onCancel:[], cancel() { gate.cancel();controller.abort(); audio.pause(); clear();this.onCancel.forEach(f=>f());urls.forEach(u => URL.revokeObjectURL(u)); } };
     current = handle;
     const synth = part => fetch('/api/aura/voice/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ text: part, lang }) })
-      .then(async r => { if (!r.ok) throw new Error('VOICE_UNAVAILABLE'); const u = URL.createObjectURL(await r.blob()); urls.push(u); return u; });
-    audio.onplay = () => { if (current === handle) aura.voice(audio.captureStream?.() ?? null); };
-    const play = url => new Promise((resolve, reject) => { audio.onended = resolve; audio.onerror = () => reject(new Error('VOICE_PLAYBACK_FAILED')); audio.src = url; audio.play().catch(reject); });
+      .then(async r=>{if(!r.ok)throw Error('VOICE_UNAVAILABLE');const blob=await r.blob();if(controller.signal.aborted)throw Error('VOICE_CANCELLED');const url=URL.createObjectURL(blob);urls.push(url);return {url,analysis:analyzeAuraSpeech(blob,controller.signal)};});
+    audio.onplay=()=>{if(current!==handle)return;let stream=null;try{stream=audio.captureStream?.()??null;}catch{}aura.voice(stream,true);cue();};
+    const play=part=>new Promise((resolve,reject)=>{
+      clear();const g=generation;
+      void part.analysis.then(timeline=>{if(timeline&&current===handle&&g===generation&&!controller.signal.aborted)aura.speechPlayback(audio,timeline);});
+      const finish=error=>{controller.signal.removeEventListener('abort',cancel);clear();error?reject(error):resolve();};
+      const cancel=()=>finish(Error('VOICE_CANCELLED'));
+      controller.signal.addEventListener('abort',cancel,{once:true});
+      audio.onended=()=>{aura.voice(null);finish();};
+      audio.onerror=()=>finish(Error('VOICE_PLAYBACK_FAILED'));
+      audio.src=part.url;audio.play().catch(finish);
+    });
     try {
-      const from = await speakStreamed(parts, lang, handle, controller);
-      if (current !== handle || from >= parts.length) return;
-      let next = synth(parts[from]);
+      // Keep streamed voice on the legacy view; V31 and explicit cues use measured PCM and actual audio-clock timing.
+      const from = $('orb').dataset.avatarVersion!=='V31'&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
+      if(current!==handle||from>=parts.length)return;
+      let next = synth(parts[from].text);
       for (let i = from; i < parts.length; i++) {
-        const url = await next; if (current !== handle) return;
-        if (i + 1 < parts.length) { next = synth(parts[i + 1]); next.catch(() => {}); }
-        await play(url); if (current !== handle) return;
+        const part = await next; if (current !== handle) return;
+        index=i;aura.expression('neutral');
+        if (i + 1 < parts.length) { next = synth(parts[i + 1].text); next.catch(() => {}); }
+        await play(part); if (current !== handle) return;
       }
     } catch (error) { if (!controller.signal.aborted) note(`Aura's voice was unavailable (${error?.message || error}).`); }
-    finally { if (current === handle) { current = null; aura.voice(null); urls.forEach(u => URL.revokeObjectURL(u)); } }
+    finally { if (current === handle) {gate.cancel();current=null;clear();handle.onCancel.forEach(f=>f());aura.voice(null);aura.clearPresentation();urls.forEach(u => URL.revokeObjectURL(u));} }
   }
   $('voice').addEventListener('click', () => { readAloud = !readAloud; store('jaco.stage.voice', readAloud); show(); if (!readAloud) stop(); });
   return { speak, stop, get on() { return readAloud; }, set on(v) { readAloud = v; store('jaco.stage.voice', v); show(); }, get speaking() { return Boolean(current); } };
@@ -374,6 +460,9 @@ $('talk').addEventListener('click', () => setTalking(!talking));
 document.addEventListener('visibilitychange', () => { if (document.hidden) { stopListening(); voice.stop(); } else listen(); });
 
 async function send(text) {
+  const ideIntent = stageIdeIntent(text);
+  if (ideIntent) setIde(true);
+  if (ideIntent === 'open') { listen(); return; }
   busy = true; $('send').disabled = true; aura.hold(true); unfocus(); stopListening(); voice.stop();
   const id = crypto.randomUUID(), started = performance.now();
   message('user', text);
@@ -381,7 +470,12 @@ async function send(text) {
   if (MENTIONS.mission.test(text) || /vad (händer|gör du)|what are you doing|what's happening/i.test(text)) focus(['mission']);
   const thinking = message('assistant', 'Aura is thinking…'); thinking.classList.add('thinking');
   $('auraLine').textContent = 'Thinking…';
-  let answer = '';
+  let answer='',plan=null;
+  const perform=cue=>{
+    if(cue.type==='focus'){focus([cue.value],{speech:true});if(!plan?.parts.some(p=>p.cues.some(c=>c.type==='motion')))aura.present(holos.get(cue.value)?.el);}
+    else if(cue.type==='motion')aura.motion(cue.value);
+    else if(cue.type==='expression')aura.expression(cue.value);
+  };
   try {
     await api('/api/aura/chat/session/messages', { id, role: 'user', content: text });
     const data = await api('/api/aura/chat', {
@@ -391,12 +485,14 @@ async function send(text) {
     history.push({ role: 'user', content: text });
     const raw = String(data.reply || data.text || '').trim();
     if (!raw) throw new Error('The model returned an empty response.');
-    const { actions } = extractWorkspaceActions(raw);
-    answer = workspaceReplyText(raw);
+    plan=createPerformancePlan(raw,{enabled:!data.degraded&&!data.replayed});
+    if (plan.parts.some(part => part.cues.some(cue => cue.type === 'open' && cue.value === 'code'))) setIde(true);
+    answer=plan.text;
     const meta = [data.degraded ? 'status reply, no model answered' : null, data.modelUsed || [data.provider, data.model].filter(Boolean).join('/'), `${((performance.now() - started) / 1000).toFixed(1)} s`].filter(Boolean).join(' · ');
     thinking.remove(); message('assistant', answer, meta);
-    const asked = actions.filter(a => a.type === 'focus').map(a => a.panel);
-    focus(asked.length ? asked : mentioned(answer));
+    if(!data.degraded&&!data.replayed&&!plan.parts.some(p=>p.cues.some(c=>c.type==='focus'))){
+      const panels=mentioned(answer);if(panels.length&&plan.parts[0])plan.parts[0].cues.unshift({type:'focus',value:panels[0]});
+    }
     history.push({ role: 'assistant', content: answer });
     api('/api/aura/chat/session/messages', { id: `${id}:reply`, role: 'assistant', content: answer, meta }).catch(() => message('system', 'The reply is shown but could not be saved.'));
   } catch (error) {
@@ -405,9 +501,13 @@ async function send(text) {
     if (!$('input').value) $('input').value = text;
   } finally { busy = false; $('send').disabled = false; aura.hold(false); $('auraLine').textContent = 'Here with you'; }
   // She answers aloud, then listens again when the operator is talking with her.
-  if (answer && voice.on) await voice.speak(answer);
+  if(answer&&plan){if(voice.on)await voice.speak(plan,perform);else for(const cue of (plan.parts.find(p=>p.cues.some(c=>c.type==='motion'))||plan.parts[0])?.cues||[])perform(cue);}
   listen();
 }
+for(const button of document.querySelectorAll('[data-motion-feedback]'))button.addEventListener('click',async()=>{
+  const status=$('motionStyleStatus');button.disabled=true;
+  try{status.textContent=await aura.motionStyle(button.dataset.motionFeedback)?'Style saved':'Style unavailable';}finally{button.disabled=false;}
+});
 $('composer').addEventListener('submit', e => {
   e.preventDefault();
   const text = $('input').value.trim(); if (!text || busy) return;
@@ -428,6 +528,7 @@ async function pollCalls() {
       if (firstPoll) continue; // calls from before the stage opened stay out
       const server = String(c.server || c.id || 'mcp');
       const ok = c.outcome === 'ok', outcome = ok ? 'done' : c.outcome || 'failed';
+      if (busy && ok && /^(?:repo[-_]write|repo[-_]edit|apply[-_]patch)$/.test(String(c.tool).toLowerCase())) setIde(true);
       addLine('tools', `> ${server}.${c.tool}  ${outcome}${c.ms != null ? '  ' + (c.ms / 1000).toFixed(1) + 's' : ''}`, ok ? 'ok' : c.outcome === 'refused' ? '' : 'fail');
       if (server === 'browser') { activate('browser', { look: false }); refreshBrowserView(); }
       $('auraLine').textContent = `${ok ? 'Using' : 'Tried'} ${c.tool}`;
@@ -592,16 +693,20 @@ addEventListener('click', e => { if (!$('modelPop').hidden && !e.target.closest(
 const savedSplit = (() => { try { return Number(localStorage.getItem('jaco.stage.split')) || 0; } catch { return 0; } })();
 if (savedSplit >= 320) document.documentElement.style.setProperty('--split', savedSplit + 'px');
 function setIde(open) {
+  if ($('idePane').hidden === !open) return;
+  if (open) aura.setCompact(true);
   $('idePane').hidden = !open; document.body.classList.toggle('split', open);
   $('ideToggle').setAttribute('aria-pressed', String(open));
-  if (open && !$('ideFrame').src) $('ideFrame').src = '/ide';
+  $('ideToggle').textContent = open ? 'Full Aura' : 'Open IDE';
+  if (!open) aura.setCompact(false);
+  if (open && !$('ideFrame').src) $('ideFrame').src = '/ide?view=code';
 }
 $('ideToggle').addEventListener('click', () => setIde($('idePane').hidden));
 $('ideClose').addEventListener('click', () => setIde(false));
 $('ideResize').addEventListener('pointerdown', e => {
   e.preventDefault(); document.body.classList.add('resizing'); $('ideResize').setPointerCapture(e.pointerId);
   const move = ev => {
-    const width = Math.max(320, Math.min(innerWidth - 420, innerWidth - ev.clientX));
+    const width = Math.max(innerWidth / 2, Math.min(innerWidth - 320, innerWidth - ev.clientX));
     document.documentElement.style.setProperty('--split', width + 'px');
   };
   const up = () => {
