@@ -74,6 +74,19 @@ test('handshake, discovery and goal double gate',async()=>{
   assert.equal((await other.handle(req('tools/call',goal))).status,403);
   assert.equal(calls.length+other.calls.length,0);
 });
+test('OAuth tool descriptors declare only enforced scopes and preserve goal gating',async()=>{
+  for(const [goals,scope,count] of [[false,'jaco.read jaco.goal',2],[true,'jaco.read',2],[true,'jaco.read jaco.goal',3]]){
+    const {handle,calls}=setup({goals,claims:{scope}});
+    const listed=(await (await handle(req('tools/list'))).json()).result.tools;
+    assert.equal(listed.length,count);
+    for(const descriptor of listed){
+      const expected=[{type:'oauth2',scopes:descriptor.name==='jaco_aura_submit_goal'?['jaco.read','jaco.goal']:['jaco.read']}];
+      assert.deepEqual(descriptor.securitySchemes,expected);
+      assert.deepEqual(descriptor._meta.securitySchemes,expected);
+    }
+    assert.equal(calls.length,0);
+  }
+});
 test('identity uses pinned tenant and path, removes unapproved fields',async()=>{
   const {handle,calls}=setup();
   assert.deepEqual(await unpack(await handle(req('tools/call',{name:'jaco_identity'}))),{product:'JACO',version:'1.0',releaseId:'test-release',evidence:'HOST_SELF_REPORT'});
