@@ -106,6 +106,14 @@ export function createRenderLink(pool,key){
         if(socket.readyState!==1){finish(Error('MCP_AUTH_EXPIRED'));return;}
         r=room(id);r.touched=Date.now();
         if(r.handler.sockets('phone').length>=8){finish(Error('MCP_LINK_BUSY'));return;}
+        // Reserve an account-wide MCP ID as well as the existing device-level
+        // admission. "mcp" is not a valid device ID; a re-pair cannot replay
+        // an uncertain goal on another PC.
+        if(rpc.method==='POST'){
+          const admitted=await createRpcAdmission(pool,id).reserve('mcp',rpc.id);
+          if(!admitted){finish(null,{status:409,body:{error:'DUPLICATE_REQUEST_ID'}});return;}
+          if(socket.readyState!==1){finish(Error('MCP_LINK_OUTCOME_UNKNOWN'));return;}
+        }
         r.sockets.add(socket);
         await r.handler.webSocketMessage(socket,JSON.stringify(rpc));
       }).catch(()=>finish(Error('MCP_LINK_UNAVAILABLE')));
