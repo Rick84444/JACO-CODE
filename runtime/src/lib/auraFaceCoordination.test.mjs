@@ -30,3 +30,10 @@ test('rest variation is bounded and repeatable and does not erase captured asymm
  assert.equal(c.mouthSmileLeft,.2);assert.equal(c.mouthSmileRight,.04);
  assert.ok(Object.values(a.update(pose,{},.033,true)).every(x=>x===0));
 });
+
+test('a closure already wins on the first rendered sample',()=>{
+ const f=createFaceCoordination();
+ const o=f.update(pose,{speaking:true,close:1,smileCue:1},.008);
+ assert.ok(o.mouthSmileLeft<.09);
+ assert.ok(o.mouthSmileRight<.09);
+});

@@ -5,13 +5,21 @@ const clamp=(v,a=0,b=1)=>Number.isFinite(v)?Math.max(a,Math.min(b,v)):0;
 const damp=(a,b,dt,tau)=>a+(b-a)*(-Math.expm1(-dt/tau));
 const smooth=x=>{x=clamp(x);return x*x*(3-2*x);};
 const pulse=(t,start,duration)=>{const u=(t-start)/duration;return u>0&&u<1?Math.sin(Math.PI*u)**2:0;};
+// The eye target is a stage direction, not a detected user's eye position.
+// Compensate for the *rendered* head angle (including the outer head spring),
+// so the eye pose does not follow a stale internal head target.
+export function resolveEyeFixation(attentionX,attentionY,renderedYaw,renderedPitch){
+ const x=clamp(attentionX,-.35,.35),y=clamp(attentionY,-.18,.18);
+ return {x:clamp((x-clamp(renderedYaw,-.5,.5)*1.04)*1.6,-.38,.38),
+         y:clamp((y-clamp(renderedPitch,-.5,.5)*1.08)*1.5,-.22,.22)};
+}
 export function createHumanBehavior(seed=0xa031){
   let s=seed>>>0;
   const random=()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};
   let time=0,mode='idle',age=0,attentionX=0,attentionY=0,nextGlance=3.5,glanceUntil=0,glanceX=0,glanceY=0;
   let cue=null,priorLevel=0,accent=0,accentPeak=0,nextAccent=0,accentAt=-10,breathPhase=0,headX=0,headY=0,oldHeadX=0,oldHeadY=0,hairX=0,hairY=0,weight=0,nextWeight=4,weightTarget=0;
   let brow=0,smile=0,cheek=0,roll=0,nodPose=0,style=normalizeMotionStyle();
-  const out={mode:'idle',headYaw:0,headPitch:0,headRoll:0,eyeX:0,eyeY:0,brow:0,smile:0,cheek:0,breath:0,handBeat:0,weight:0,hairYaw:0,hairPitch:0,accent:0};
+  const out={mode:'idle',headYaw:0,headPitch:0,headRoll:0,eyeX:0,eyeY:0,attentionX:0,attentionY:0,brow:0,smile:0,cheek:0,breath:0,handBeat:0,weight:0,hairYaw:0,hairPitch:0,accent:0};
   function neutral(){for(const key of Object.keys(out))if(key!=='mode')out[key]=0;out.mode='idle';return out;}
   return {
     setStyle(next){style=normalizeMotionStyle(next);},
@@ -46,7 +54,7 @@ export function createHumanBehavior(seed=0xa031){
       if(mode!=='listening'&&hasTarget){tx=explicitX*.35;ty=-explicitY*.18;}
       else if(mode!=='listening'&&cue&&(cue.action==='present-left'||cue.action==='present-right'))tx=cue.action==='present-left'?-.28:.28;
       else if(mode==='thinking'&&age>.32&&age<1.65){tx=.11;ty=.055;}
-      else if(time<glanceUntil&&!hasTarget){tx=glanceX;ty=glanceY;}
+      else if(time<glanceUntil&&(mode==='listening'||!hasTarget)){tx=glanceX;ty=glanceY;}
       attentionX=damp(attentionX,tx,dt,.065);attentionY=damp(attentionY,ty,dt,.075);
       headX=damp(headX,attentionX*.72,dt,.28);headY=damp(headY,attentionY*.75,dt,.27);
       const nod=mode==='listening'?pulse(age,.55,.72)*.045:mode==='speaking'?pulse(time,accentAt+.045,.4)*accent*.028:0;
@@ -63,9 +71,14 @@ export function createHumanBehavior(seed=0xa031){
       nodPose=damp(nodPose,nod,dt,.085);
       roll=damp(roll,clamp(-headX*.09+(mode==='listening'?.018:0),-.06,.06),dt,.22);
       out.mode=mode;out.headYaw=headX;out.headPitch=headY+nodPose;out.headRoll=roll;
-      out.eyeX=clamp((attentionX-headX)*1.6,-.38,.38);out.eyeY=clamp((attentionY-headY)*1.5,-.22,.22);
+      out.attentionX=attentionX;out.attentionY=attentionY;
+      const eyes=resolveEyeFixation(attentionX,attentionY,headX,headY+nodPose);
+      out.eyeX=eyes.x;out.eyeY=eyes.y;
       const tone=mode==='speaking'?input.presentationTone:'neutral';
-      const browTarget=clamp((mode==='decision'?.075:mode==='listening'?.035:0)+accent*.065+((tone==='focused'||tone==='concerned')?.025:0),0,.15);
+      // A subtle orienting response at listening onset; not semantic agreement,
+      // emotion recognition, or a claim that the operator's words were understood.
+      const orienting=mode==='listening'?pulse(age,.10,.95)*.042:0;
+      const browTarget=clamp((mode==='decision'?.075:mode==='listening'?.035:0)+orienting+accent*.065+((tone==='focused'||tone==='concerned')?.025:0),0,.15);
       // A friendly resting expression with smiling eyes (operator 2026-11-28); concern still reads as serious.
       const smileTarget=mode==='listening'?.36:mode==='speaking'?(tone==='warm'?.30:tone==='concerned'?.03:.20)+accent*.04:mode==='decision'?.12:.32;
       brow=damp(brow,clamp(browTarget*style.expressiveness,0,.15),dt,.17/style.pace);smile=damp(smile,clamp(smileTarget*style.expressiveness,0,.45),dt,.45/style.pace);

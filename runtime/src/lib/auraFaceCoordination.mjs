@@ -42,7 +42,8 @@ export function createFaceCoordination(seed=0xa031){
    out['browDown'+side]=Math.max(0,down-upper*.7);
    const authoredSmile=read('mouthSmile'+side);
    const requestedSmile=Math.max(authoredSmile*(1-procedural+procedural*relax),.40*smileCue);
-   const smile=bound(requestedSmile*(1+sign*bias*procedural)*(1-.82*guard),0,.50);
+   // A strong closure gets immediate priority; the filtered guard controls release.
+   const smile=bound(requestedSmile*(1+sign*bias*procedural)*(1-.82*Math.max(closure,guard)),0,.50);
    out['mouthSmile'+side]=smile;
    const cheek=bound(Math.max(read('cheekSquint'+side)*(1-procedural+procedural*relax),smile*.55,smileCue*.18),0,.38);
    const squint=bound(Math.max(read('eyeSquint'+side)*(1-procedural+procedural*relax),cheek*.8+engagement),0,.42);

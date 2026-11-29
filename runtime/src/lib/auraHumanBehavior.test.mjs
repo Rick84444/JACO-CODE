@@ -55,3 +55,26 @@ test('her resting expression is friendly with smiling eyes, and concern still re
   for(let i=0;i<120;i++)o=b.update({speaking:true,presentationTone:'concerned',level:.2},1/30);
   assert.ok(o.smile<idle/3,'concerned speech smiles far less');
 });
+
+test('eye fixation compensates for actual rendered head lag and rejects invalid angles',async()=>{
+ const {resolveEyeFixation}=await import('./auraHumanBehavior.mjs');
+ assert.ok(resolveEyeFixation(0,0,.2,0).x<-.30);
+ assert.ok(resolveEyeFixation(0,0,0,.1).y<-.15);
+ assert.ok(Math.abs(resolveEyeFixation(.208,0,.2,0).x)<1e-8);
+ assert.deepEqual(resolveEyeFixation(0,0,0,0),{x:0,y:0});
+ for(const v of Object.values(resolveEyeFixation(NaN,Infinity,-Infinity,NaN)))assert.ok(Number.isFinite(v));
+});
+test('listening returns attention to viewer, allows brief glances, and has a bounded orienting response',()=>{
+ const b=createHumanBehavior(7);
+ for(let i=0;i<60;i++)b.update({speaking:true,x:1},1/60);
+ let peakBrow=0,briefBreak=false,restored=false;
+ for(let i=0;i<1800;i++){
+  const p=b.update({listening:true,x:1,level:1},1/60);
+  assert.equal(p.accent,0);assert.equal(p.handBeat,0);
+  assert.ok(p.brow<=.15);
+  if(i<110)peakBrow=Math.max(peakBrow,p.brow);
+  if(i>150&&Math.abs(p.attentionX)>.025)briefBreak=true;
+  if(briefBreak&&Math.abs(p.attentionX)<.005)restored=true;
+ }
+ assert.ok(peakBrow>.05);assert.ok(briefBreak&&restored);
+});
