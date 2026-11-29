@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {oauthConfig,createOAuthMcp} from './oauth-mcp.mjs';
+import {issuerDiscoveryUrls,checkIssuerMetadata,preflightIssuer} from './oauth-preflight.mjs';
 const origin='https://relay.example.test', issuer='https://issuer.example.test';
 const env={LINK_ENABLED:'1',MCP_OAUTH_ENABLED:'1',MCP_OAUTH_ISSUER:issuer,MCP_OAUTH_INTROSPECTION_URL:issuer+'/introspect',MCP_OAUTH_INTROSPECTION_ID:'test-resource',MCP_OAUTH_INTROSPECTION_SECRET:'test-only-placeholder',MCP_OAUTH_CLIENT_ID:'test-client',MCP_OAUTH_SUBJECT:'test-owner',MCP_OAUTH_GOOGLE_SUB:'paired-owner'};
 const now=1800000000000;
@@ -110,4 +111,51 @@ test('reject secrets and unverifiable goal receipts',async()=>{
   assert.equal((await (await handle(req('tools/call',{...goal,arguments:{...goal.arguments,goal:'password: fake-secret'}}))).json()).error.code,-32602);
   assert.equal(calls.length,0);
   const r=await unpack(await handle(req('tools/call',goal)));assert.equal(r.execution,'UNKNOWN_DO_NOT_RETRY');
+});
+
+const preflightConfig={issuer:'https://issuer.example.test/tenant',introspection:'https://issuer.example.test/introspect',clientAuthMethod:'none'};
+const issuerMetadata={issuer:preflightConfig.issuer,authorization_endpoint:'https://issuer.example.test/authorize',token_endpoint:'https://issuer.example.test/token',introspection_endpoint:preflightConfig.introspection,code_challenge_methods_supported:['S256'],response_types_supported:['code'],grant_types_supported:['authorization_code'],token_endpoint_auth_methods_supported:['none'],scopes_supported:['jaco.read','jaco.goal']};
+test('issuer preflight checks exact metadata, not live authorization',()=>{
+  assert.deepEqual(checkIssuerMetadata(issuerMetadata,preflightConfig),{status:'METADATA_COMPATIBLE',codes:['LIVE_OAUTH_NOT_VERIFIED']});
+  for(const [changes,code] of [
+    [{issuer:'https://foreign.example.test'},'ISSUER_MISMATCH'],
+    [{authorization_endpoint:'http://issuer.example.test/authorize'},'AUTHORIZATION_ENDPOINT_INVALID'],
+    [{code_challenge_methods_supported:['plain']},'PKCE_S256_MISSING'],
+    [{response_types_supported:['token']},'AUTHORIZATION_CODE_UNSUPPORTED'],
+    [{grant_types_supported:['client_credentials']},'AUTHORIZATION_CODE_UNSUPPORTED'],
+    [{token_endpoint_auth_methods_supported:['client_secret_basic']},'CLIENT_AUTH_METHOD_NOT_ADVERTISED'],
+    [{introspection_endpoint:'https://foreign.example.test/introspect'},'INTROSPECTION_MISMATCH'],
+    [{scopes_supported:['unrelated']},'REQUIRED_SCOPE_NOT_ADVERTISED']
+  ]){
+    const checked=checkIssuerMetadata({...issuerMetadata,...changes},preflightConfig);
+    assert.equal(checked.status,'BLOCKED');assert.ok(checked.codes.includes(code));
+  }
+  assert.equal(checkIssuerMetadata({...issuerMetadata,introspection_endpoint:undefined},preflightConfig).status,'UNVERIFIED');
+  assert.equal(checkIssuerMetadata({...issuerMetadata,scopes_supported:['jaco.read']},{...preflightConfig,goals:true}).status,'BLOCKED');
+});
+test('issuer discovery respects path and uses credential-free GET, then OIDC fallback only on 404',async()=>{
+  const urls=['https://issuer.example.test/.well-known/oauth-authorization-server/tenant','https://issuer.example.test/tenant/.well-known/openid-configuration'];
+  assert.deepEqual(issuerDiscoveryUrls(preflightConfig.issuer),urls);
+  const observed=[];
+  const report=await preflightIssuer(preflightConfig,{fetchImpl:async(url,options)=>{
+    observed.push(url);assert.equal(options.method,'GET');assert.equal(options.redirect,'error');
+    assert.deepEqual(options.headers,{accept:'application/json'});
+    return observed.length===1?new Response(null,{status:404}):Response.json(issuerMetadata);
+  }});
+  assert.deepEqual(observed,urls);assert.equal(report.status,'METADATA_COMPATIBLE');
+});
+test('issuer discovery rejects malformed, oversized and mismatched metadata without fallback or leaking errors',async()=>{
+  for(const [body,expected] of [
+    ['not json','DISCOVERY_JSON_INVALID'],
+    ['x'.repeat(65537),'DISCOVERY_JSON_INVALID'],
+    [JSON.stringify({...issuerMetadata,issuer:'https://foreign.example.test'}),'ISSUER_MISMATCH']
+  ]){
+    let calls=0;
+    const r=await preflightIssuer(preflightConfig,{fetchImpl:async()=>{calls++;return new Response(body);}});
+    assert.deepEqual(r,{status:'BLOCKED',codes:[expected]});assert.equal(calls,1);
+  }
+  const offline=await preflightIssuer(preflightConfig,{fetchImpl:async()=>{throw Error('sensitive upstream message');}});
+  assert.deepEqual(offline,{status:'UNVERIFIED',codes:['DISCOVERY_UNAVAILABLE']});
+  const invalid=await preflightIssuer({...preflightConfig,issuer:'http://issuer.example.test'},{fetchImpl:async()=>{assert.fail('must not fetch');}});
+  assert.deepEqual(invalid,{status:'BLOCKED',codes:['CONFIGURATION_INVALID']});
 });
