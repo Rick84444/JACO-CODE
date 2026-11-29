@@ -267,6 +267,6 @@ test('Termux Aura production assets are served from RELEASE_ROOT, never WORKSPAC
 test('the conversation is the initial workspace without a force-open URL', () => {
   const source = read(path.join(runtimeRoot, 'src/components/JacoAuraComputeIDE.tsx'));
   const workspace = read(path.join(runtimeRoot, 'src/components/CognitiveWorkspace.tsx'));
-  assert.match(source, /useState<CognitiveCanvas>\('conversation'\)/);
+  assert.match(source, /useState<CognitiveCanvas>\(\(\)\s*=>\s*typeof window !== 'undefined' && new URLSearchParams\(window\.location\.search\)\.get\('view'\) === 'code' \? 'code' : 'conversation'/);
   assert.match(workspace, /data-cognitive-workspace="true"/);
 });

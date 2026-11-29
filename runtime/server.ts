@@ -1,3 +1,6 @@
+import {readMotionStyle,learnMotionStyle} from './src/server/auraMotionStyleMemory.mjs';
+import { createNeuralFaceHost } from './src/server/auraNeuralFaceHost.mjs';
+import { readRecordedMotionFile, readRecordedBodyFile } from './src/server/auraRecordedMotionHost.mjs';
 import { readAuraServiceHealth } from '../agents/lib/aura-service-health.mjs';
 import { readAuraDesktopLiveFrame } from '../agents/lib/aura-desktop-live-view.mjs';
 import { missionScreenshotPath } from '../agents/lib/mission-screen-frame.mjs';
@@ -77,6 +80,7 @@ import { stripeRevenueSnapshot } from "./src/server/revenue/stripeRevenue.mjs";
 import { automaticConnections } from "./src/server/connected/automaticConnections.mjs";
 import { liteChatAnswer } from "./src/server/connected/liteChatRouter.mjs";
 import { StdioMcpHost, isReadOnlyTool as isReadOnlyMcpTool } from "./src/server/mcp/stdioMcpHost.mjs";
+import { auraTerminals } from './src/server/mcp/auraTerminals.mjs';
 import { discoverAuraMcpTools, callAuraMcpTool, readPublicViaMcp, githubRepoFromRemote, readGithubPullRequest } from './src/server/mcp/auraAgentMcpCall.mjs';
 import { createGithubAuth } from "./src/server/github/githubAuth.mjs";
 import { createPluginLogin } from './src/server/connected/pluginLogin.mjs';
@@ -89,9 +93,10 @@ import { auraChatViaSeer, AURA_CANONICAL_OBJECTIVE } from "../agents/lib/aura-se
 import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget } from "../agents/lib/aura-always-answers.mjs";
 import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
 import { WORKSPACE_CONTROL_INSTRUCTION, STAGE_CONTROL_INSTRUCTION, workspaceReplyText } from "./src/lib/workspaceActions.mjs";
+import { PERFORMANCE_INSTRUCTION } from "./src/lib/auraPerformance.mjs";
 import { operatorStageAssets } from "./operator-stage/assets.mjs";
 import { webSearch } from "./src/server/mcp/webSearch.mjs";
-import { geminiSpeak } from "./src/server/connected/geminiVoice.mjs";
+import { geminiSpeak, geminiSpeakStream } from "./src/server/connected/geminiVoice.mjs";
 import { createStackRepair } from "./src/server/connected/stackRepair.mjs";
 import { createPiperVoice } from "./src/server/connected/piperVoice.mjs";
 import { renewStandingGrants } from "./src/server/desktop/grantAtStart.mjs";
@@ -977,8 +982,11 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // only an optional outbound customer transport; no local port or tunnel exposed.
   let jacoLink: ReturnType<typeof createJacoLinkHost> | null = null;
   try {
+    const linkOrigin = process.env.JACO_LINK_ORIGIN || 'https://jacocode.com';
+    const linkStateFile = linkOrigin === 'https://jacocode.com' ? 'host.json' : linkOrigin === 'https://cloud.jacocode.com' ? 'host-cloud.json' : 'host-render-validation.json';
     jacoLink = createJacoLinkHost({
-      file: path.join(WORKSPACE_ROOT, '.jaco', 'link', 'host.json'),
+      origin: linkOrigin,
+      file: path.join(WORKSPACE_ROOT, '.jaco', 'link', linkStateFile),
       localBaseUrl: 'http://127.0.0.1:' + PORT,
     });
     if (process.env.JACO_LINK_ENABLED !== '0') jacoLink.resume();
@@ -1055,6 +1063,44 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // (sv-SE-SofieNeural through the voiceChannel edge engine). The operator chose it knowing the spoken text is sent
   // to Microsoft. Local Piper Alma (2026-11-19, CC-BY-4.0) stays as the fallback, so she still speaks offline.
   // JACO_AURA_VOICE=piper puts the local voice first again.
+  // Style is a bounded local preference in the canonical Continuum KnowledgeStore.
+  // Never treat model-generated text or playback frequency as approval.
+  app.get('/api/aura/motion/style',requireLocalUiSameOrigin,(_req,res)=>{
+    res.set('Cache-Control','no-store');
+    try{return res.json({style:readMotionStyle(continuumSurface.runtime.knowledge)});}catch{return res.status(503).json({error:'STYLE_UNAVAILABLE'});}
+  });
+  app.post('/api/aura/motion/style',requireLocalUiSameOrigin,(req,res)=>{
+    res.set('Cache-Control','no-store');
+    const origin=String(req.headers.origin||''),host=String(req.headers.host||'');
+    if(!origin||origin.replace(/^https?:\/\//,'')!==host||!req.is('application/json'))return res.status(403).json({error:'LOCAL_OPERATOR_FEEDBACK_ONLY'});
+    try{const style=learnMotionStyle(continuumSurface.runtime.knowledge,req.body?.feedback);if(!style)return res.status(400).json({error:'STYLE_FEEDBACK_INVALID'});return res.json({style});}
+    catch{return res.status(503).json({error:'STYLE_UNAVAILABLE'});}
+  });
+  app.get('/api/aura/motion/recorded',requireLocalUiSameOrigin,async (_req,res)=>{
+    res.set('Cache-Control','no-store');
+    const data=await readRecordedMotionFile();
+    if(data)return res.json(data);
+    return res.status(404).json({error:'RECORDED_MOTION_UNAVAILABLE'});
+  });
+  app.get('/api/aura/motion/body-capture',requireLocalUiSameOrigin,async (_req,res)=>{
+    res.set('Cache-Control','no-store');
+    const data=await readRecordedBodyFile();
+    if(data)return res.json(data);
+    return res.status(404).json({error:'RECORDED_BODY_UNAVAILABLE'});
+  });
+  const neuralFaceHost=createNeuralFaceHost();
+  app.get('/api/aura/face/health',requireLocalUiSameOrigin,async (_req,res)=>{
+    res.set('Cache-Control','no-store').json({available:await neuralFaceHost.available(),engine:'audio2face-local'});
+  });
+  app.post('/api/aura/face/analyze',requireLocalUiSameOrigin,async (req,res)=>{
+    const controller=new AbortController();
+    const close=()=>controller.abort();
+    res.once('close',close);
+    try{
+      const data=await neuralFaceHost.analyze(req.body?.pcm,controller.signal);
+      if(!res.destroyed&&!res.writableEnded){if(data)res.json(data);else res.status(503).json({error:'A2F_UNAVAILABLE',fallback:'headaudio'});}
+    }finally{res.off('close',close);}
+  });
   app.post('/api/aura/voice/speak', requireLocalUiSameOrigin, async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
     if (!text.trim() || text.length > 6000) return res.status(400).json({ success: false, error: 'VOICE_TEXT_INVALID' });
@@ -1095,6 +1141,27 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       catch (error: any) { failures.push(String(error?.message || 'VOICE_FAILED').slice(0, 80)); }
     }
     res.status(503).json({ success: false, error: failures.join('; ').slice(0, 200) || 'VOICE_UNAVAILABLE' });
+  });
+  // The same voice as it is generated: raw 24 kHz sound in pieces. A failure before the first piece answers 503, and
+  // the page then asks /voice/speak for a whole file.
+  app.post('/api/aura/voice/stream', requireLocalUiSameOrigin, async (req, res) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    if (!text.trim() || text.length > 6000) return res.status(400).json({ success: false, error: 'VOICE_TEXT_INVALID' });
+    const lang = typeof req.body?.lang === 'string' && /^[a-z]{2}-[A-Z]{2}$/.test(req.body.lang) ? req.body.lang : 'sv-SE';
+    if (process.env.JACO_AURA_VOICE === 'piper' || process.env.JACO_AURA_VOICE === 'neural') return res.status(503).json({ success: false, error: 'VOICE_STREAM_NOT_CHOSEN' });
+    try {
+      // The generation is read to its end even if the listener leaves, so the cost is settled from Google's report.
+      await geminiSpeakStream(text, { apiKey: process.env.GEMINI_API_KEY || '', economic: continuumSurface.runtime.economic,
+        voice: process.env.JACO_AURA_GEMINI_VOICE || 'Kore', lang, onChunk: (pcm: Buffer) => {
+          if (res.writableEnded || res.destroyed) return;
+          if (!res.headersSent) { res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Jaco-Voice', 'gemini-stream'); res.type('audio/l16; rate=24000; channels=1'); }
+          res.write(pcm);
+        } });
+      res.end();
+    } catch (error: any) {
+      if (!res.headersSent) res.status(503).json({ success: false, error: String(error?.message || 'VOICE_FAILED').slice(0, 80) });
+      else res.destroy();
+    }
   });
   // Metadata only. Existing env, encrypted store and legacy Windows vault remain the owners.
   app.get('/api/aura/workbench/vault/discovery', requireLocalUiSameOrigin, (_req, res) => {
@@ -1956,7 +2023,8 @@ const notifyPhone = async (action) => {
       recentCalls: mcpHost.recentCalls(20),
     };
     return value;
-  });
+    // The IDE polls every 3 s: answer from the last observation while the bridges are asked again.
+  }, { staleMs: 15_000 });
 
   const getAuraWorkbenchWorkplace = async () => {
     const base = String(process.env.JACO_WORKPLACE_URL || 'http://127.0.0.1:2995').replace(/\/+$/, '');
@@ -3950,6 +4018,8 @@ const notifyPhone = async (action) => {
           throw error;
         }
       }
+      // Choosing another model is the operator's choice for the chat too: the ChatGPT plan steps aside.
+      if (chatGPTPlan.chatChoice()) chatGPTPlan.use({ enabled: false });
       const state = await plannerState();
       seerLiveWorkstream.record({ actor: 'Aura GUI', type: 'aura.model.chosen', message: `Aura model: ${state.choice ? `${state.choice.provider}/${state.choice.model}` : 'selection required'}`, verified: true, receipt: { choice: state.choice } });
       res.json({ ...state, recoveredMissions });
@@ -4141,11 +4211,12 @@ const notifyPhone = async (action) => {
     }
   });
 
-  // Local preview: official SIWC, separate from vendor CLI authentication.
+  // The operator's ChatGPT plan (official Sign in with ChatGPT for local apps), separate from vendor CLI sign-ins.
   const chatGPTPlan = new ChatGPTPlanSession();
   const requirePlanLocal = (req: express.Request, res: express.Response, next: express.NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (process.env.JACO_LOCAL_SIWC !== '1') return res.status(403).json({ success: false, error: 'SIWC_PREVIEW_DISABLED' });
+    // On by default for this computer; JACO_LOCAL_SIWC=0 turns it off.
+    if (process.env.JACO_LOCAL_SIWC === '0') return res.status(403).json({ success: false, error: 'SIWC_PREVIEW_DISABLED' });
     const host = String(req.headers.host || '');
     if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) return res.status(403).json({ success: false, error: 'LOCAL_UI_ONLY' });
     const origin = String(req.headers.origin || '');
@@ -4163,8 +4234,16 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/chatgpt-plan/test',requirePlanLocal,async(req,res)=>{
     try {res.json({success:true,...await chatGPTPlan.test(String(req.body?.model||''))});} catch(e){planError(res,e);}
   });
-  app.post('/api/aura/workbench/chatgpt-plan/disconnect',requirePlanLocal,(_req,res)=>{
-    res.json({success:true,...chatGPTPlan.disconnect()});
+  app.post('/api/aura/workbench/chatgpt-plan/use',requirePlanLocal,(req,res)=>{
+    try {
+      const state = chatGPTPlan.use({ enabled: req.body?.enabled === true, model: typeof req.body?.model === 'string' ? req.body.model : undefined,
+        backgroundAllowed: typeof req.body?.backgroundAllowed === 'boolean' ? req.body.backgroundAllowed : undefined });
+      seerLiveWorkstream.record({ actor: 'Aura GUI', type: 'aura.model.chosen', message: state.use.enabled ? `Aura chat uses the ChatGPT plan: ${state.use.model}` : 'Aura chat no longer uses the ChatGPT plan', verified: true, receipt: { use: state.use } });
+      res.json({success:true,...state});
+    } catch(e){planError(res,e);}
+  });
+  app.post('/api/aura/workbench/chatgpt-plan/disconnect',requirePlanLocal,async(_req,res)=>{
+    try {res.json({success:true,...await chatGPTPlan.disconnect()});} catch(e){planError(res,e);}
   });
 
   // Subscription brains: the operator's Claude, ChatGPT (Codex) or Gemini sign-in, held by the vendor's own CLI.
@@ -4665,6 +4744,34 @@ const notifyPhone = async (action) => {
     } catch (error: any) {
       return res.status(503).json({ success: false, error: String(error?.message || 'BROWSER_FRAME_FAILED').slice(0, 80) });
     }
+  });
+
+  // Aura's terminals and the pages open in her browser, for the operator's own screen.
+  app.get('/api/aura/terminals', requireLocalUiSameOrigin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, terminals: auraTerminals.list() });
+  });
+  app.get('/api/aura/browser/tabs', requireLocalUiSameOrigin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    try {
+      const result: any = await callAuraMcpRpc('cdp', 'tools/call', { name: 'nova_tabs', arguments: {} }, AbortSignal.timeout(8000));
+      const body = JSON.parse(String(result?.content?.find?.((item: any) => item?.type === 'text')?.text || 'null'));
+      if (result?.isError === true || !Array.isArray(body?.tabs)) return res.status(409).json({ success: false, error: 'BROWSER_TABS_UNAVAILABLE' });
+      // Only the pages Aura opened: the operator's own tabs in her window stay out of this list.
+      const tabs = body.tabs.filter((t: any) => t.openedBy === 'aura' || t.current).slice(0, 8)
+        .map((t: any) => ({ id: String(t.id), title: String(t.title || '').slice(0, 80), url: String(t.url || '').slice(0, 300), current: t.current === true }));
+      res.json({ success: true, tabs });
+    } catch (error: any) { res.status(503).json({ success: false, error: String(error?.message || 'BROWSER_TABS_FAILED').slice(0, 80) }); }
+  });
+  app.post('/api/aura/browser/tabs/switch', requireLocalUiSameOrigin, async (req, res) => {
+    const id = typeof req.body?.id === 'string' && /^[A-Za-z0-9_-]{4,80}$/.test(req.body.id) ? req.body.id : '';
+    if (!id) return res.status(400).json({ success: false, error: 'BROWSER_TAB_ID_INVALID' });
+    try {
+      const result: any = await callAuraMcpRpc('cdp', 'tools/call', { name: 'nova_tab_switch', arguments: { id, actionId: `stage-${crypto.randomUUID()}` } }, AbortSignal.timeout(10000));
+      if (result?.isError === true) return res.status(409).json({ success: false, error: 'BROWSER_TAB_SWITCH_REFUSED' });
+      browserFrameCache = null;
+      res.json({ success: true });
+    } catch (error: any) { res.status(503).json({ success: false, error: String(error?.message || 'BROWSER_TAB_SWITCH_FAILED').slice(0, 80) }); }
   });
 
   // Which page Aura's browser shows (address and title only), so the operator can open it in a real window.
@@ -5652,9 +5759,9 @@ const notifyPhone = async (action) => {
       const ragContext = [...(Array.isArray(req.body.ragContext) ? req.body.ragContext : []), ...attachmentContext(req.body.attachmentIds)];
       // The local GUI can show views and files Aura asks for while she talks (display only, never execution).
       const chatSource = req.body?.connectedSession?.source;
-      if (chatSource === 'Aura GUI') ragContext.push({ source: 'jaco://workspace-control', content: { instruction: WORKSPACE_CONTROL_INSTRUCTION } });
+      if (chatSource === 'Aura GUI') ragContext.push({ source: 'jaco://workspace-control', content: { instruction: WORKSPACE_CONTROL_INSTRUCTION + ' ' + PERFORMANCE_INSTRUCTION } });
       // The Operator Stage: Aura lights up the panel she is talking about (display only, never execution).
-      else if (chatSource === 'Aura Operator Stage') ragContext.push({ source: 'jaco://workspace-control', content: { instruction: STAGE_CONTROL_INSTRUCTION } });
+      else if (chatSource === 'Aura Operator Stage') ragContext.push({ source: 'jaco://workspace-control', content: { instruction: STAGE_CONTROL_INSTRUCTION + ' ' + PERFORMANCE_INSTRUCTION } });
       const userMsg = String(message || "Hi");
       const cognitiveActivation = cognitiveActivationPreview(userMsg, {
         knowledge: continuumSurface.runtime.knowledge,
@@ -5726,8 +5833,12 @@ const notifyPhone = async (action) => {
         ? readPlannerChoice(plannerChoiceFile()) : null;
       const connectedModel = sharedModel && auraChatProviderCatalog(connectedRuntime.providers)
         .find(p => p.id === sharedModel.provider && p.credentialReady && sharedModel.model);
-      const chatChoice = providerChoice || (connectedModel
+      // The operator's ChatGPT plan, when they turned it on for chat, comes before the shared model choice.
+      const planChoice = !providerChoice && (!selectedProvider || selectedProvider === 'seer') ? chatGPTPlan.chatChoice() : null;
+      const chatChoice = providerChoice || planChoice || (connectedModel
         ? { providerId: sharedModel.provider, model: sharedModel.model } : null);
+      // A request from the operator's own page; anything else counts as background use of the plan.
+      const fromOperatorInterface = Boolean(req.get('origin') && new URL(String(req.get('origin'))).host === req.get('host'));
       if (!selectedProvider && selectedModel && selectedModel !== 'seer' && (!cloudModel || !auraOllamaModelCatalog().includes(cloudModel))) {
         return res.status(400).json({ success: false, error: 'AURA_MODEL_NOT_AVAILABLE' });
       }
@@ -5772,6 +5883,7 @@ const notifyPhone = async (action) => {
         compactRules: Boolean(choice && auraChatProviderCatalog(connectedRuntime.providers).find(p => p.id === choice.providerId)?.local),
         ...(choice ? { complete: (args: any) => manualAuraProviderCompletion({ ...args, ...choice }, {
           providers: connectedRuntime.providers, economic: continuumSurface.runtime.economic,
+          plan: chatGPTPlan, background: !fromOperatorInterface,
         }) } : {}),
       });
       // The chat always ends in an answer (agents/lib/aura-always-answers.mjs): the chosen provider, then
@@ -5817,7 +5929,12 @@ const notifyPhone = async (action) => {
       // First query real /models at local endpoints; failed local inference falls
       // through to another local model and finally one budget-authorized cloud
       // candidate. Explicit operator choices are tried first, never silently replaced.
-      const liteResult = process.env.JACO_LITE === '1'
+      // A failed plan answer ends the turn: no other (possibly paid) model is tried without the operator choosing it.
+      const planOnly = chatChoice?.providerId === 'chatgpt-plan';
+      const planResult: any = planOnly
+        ? await budget.within(() => ask(chatChoice), deadlines.chosenMs).catch((error: any) => auraStatusAnswer(userMsg, [`chatgpt-plan/${chatChoice!.model}: ${String(error?.message || error).slice(0, 160)}`]))
+        : null;
+      const liteResult = !planOnly && process.env.JACO_LITE === '1'
         ? await liteChatAnswer({
           choice: chatChoice,
           providers: connectedRuntime.providers,
@@ -5829,7 +5946,7 @@ const notifyPhone = async (action) => {
             verified: true, receipt: fallback,
           }),
         }) : null;
-      const result: any = liteResult
+      const result: any = planResult || (liteResult
         ? liteResult.degraded
           ? await auraStatusAnswer(userMsg, liteResult.failures)
           : liteResult
@@ -5839,7 +5956,7 @@ const notifyPhone = async (action) => {
           status: failures => auraStatusAnswer(userMsg, failures),
           onFallback: (fallback, r) => void seerLiveWorkstream.record({ actor: 'Aura GUI', type: 'aura.provider.fallback', message: `${fallback.from} could not answer (${fallback.reason.slice(0, 80)}); answered via JACO ${r.provider}/${r.model}`, verified: true, receipt: { from: fallback.from, to: `${r.provider}/${r.model}`, reason: fallback.reason } }),
           onNoModel: failures => void seerLiveWorkstream.record({ actor: 'Aura GUI', type: 'aura.no_model_answer', message: `No model could answer; Aura answered with observed status (${failures.length} failures)`, verified: true, receipt: { failures } }),
-        });
+        }));
 
       const routeLabel = process.env.JACO_LITE === '1' ? 'Lite direct provider' : chatChoice ? 'Aura direct model' : 'JACO';
       seerLiveWorkstream.update({

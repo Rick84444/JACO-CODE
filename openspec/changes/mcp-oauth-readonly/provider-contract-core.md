@@ -30,3 +30,44 @@ References:
 Tests: existing OAuth pilot workflow already runs tests/nova/mcp-oauth-readonly.test.mjs
 on Windows and Linux; synthetic provider, cross-engine isolation, pinned destinations
 and injected session tests are added to that suite. CI and live certification are separate.
+
+## Consolidation and upstream reuse decision (2026-11-27)
+
+The three implementation/test files were transferred from #414 at 0a14f22 to
+the #412 draft only after verifying that each original file's blob SHA was
+unchanged on #412 since the common ancestor 32d3a5f. Keep #414 open until
+the combined candidate has passed exact-head CI and security review. No
+production merge or expanded authorization has been performed.
+
+Upstream research:
+- MCP TypeScript SDK v2: https://github.com/modelcontextprotocol/typescript-sdk
+  and https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/clients/oauth.md .
+  Evaluate a pinned release against the existing canonical host. The SDK
+  supports discovery, registration, redirect, token storage hooks, and protocol
+  negotiation; the JACO vault, authority checks, and execution receipts remain
+  authoritative. SDK license is Apache-2.0 for new contributions with existing
+  MIT code; inspect release license and notices before incorporating code.
+- GitHub local MCP: https://github.com/github/github-mcp-server/blob/main/docs/oauth-login.md .
+  Official binaries support interactive account login without manually supplied
+  keys, but currently keep their OAuth token only in memory. Evaluate lifecycle,
+  read-only tool restrictions, signed release provenance, and out-of-band
+  browser authorization before using the existing stdio host. Do not copy
+  embedded app credentials or expose login URLs to the model. MIT license:
+  https://github.com/github/github-mcp-server/blob/main/LICENSE .
+  Remote MCP still needs a registered GitHub App or OAuth App:
+  https://github.com/github/github-mcp-server/blob/main/docs/host-integration.md .
+  Existing GitHub CLI login is a separate, reusable Git path.
+- Render supports browser OAuth: https://render.com/docs/mcp-server .
+  Confirm the actual client registration mechanism, scopes, callback and
+  account probe before enabling; do not reuse another client's identity.
+- Google installed applications: https://developers.google.com/identity/protocols/oauth2/native-app .
+  Use the official application registration, system browser and PKCE; Google
+  sign-in alone does not grant authorization for individual Google APIs.
+- MCP July 2026 revision: https://blog.modelcontextprotocol.io/posts/2026-07-28/ .
+  Compare CIMD and stateless transport compatibility before replacing transport.
+
+No external code or dependency has been incorporated in this consolidation.
+The additional real providers, persistent cross-provider credential routing,
+revocation, cloud callback and live account validation remain unimplemented.
+Use the official provider SDK/binary where compatible; keep JACO-specific
+mission policy, account verification and evidence outside the vendor adapter.
