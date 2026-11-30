@@ -12,7 +12,7 @@ export function outfitPart(name){
 // How far the cloth stands off the fitted suit, in metres, by the bone it follows (operator 2026-11-29: "looser, not
 // like a skin"). Hands, feet, neck and head stay where they are, so cuffs, collar and boots close on the body.
 // Halved after the operator found the inflated arms unreal.
-const LOOSE=[[/ForeArm$/,.007],[/Arm$/,.006],[/Shoulder$/,.004],[/Spine2$/,.009],[/Spine1$/,.011],[/Spine$/,.010],[/Hips$/,.007],[/UpLeg$/,.006],[/Leg$/,.008]];
+const LOOSE=[[/ForeArm$/,.007],[/Arm$/,.0075],[/Shoulder$/,.005],[/Spine2$/,.012],[/Spine1$/,.015],[/Spine$/,.014],[/Hips$/,.007],[/UpLeg$/,.006],[/Leg$/,.008]];
 export function boneLooseness(name){
   for(const [pattern,amount] of LOOSE)if(pattern.test(name||''))return amount;
   return 0;
@@ -117,4 +117,26 @@ export function sleevePhotoUv(side,t,across,s=BODY_PHOTO){
   const front=side<0?cx+across*s.pxPerMetre:2*s.front-cx+across*s.pxPerMetre;
   const back=2*s.back-(side<0?cx:2*s.front-cx)-across*s.pxPerMetre;
   return [front/s.width,1-cy/s.height,back/s.width,1-cy/s.height];
+}
+
+// Reversible bind-space tailoring of the garment only. Do not scale the skeleton or exposed skin.
+export function tailorUpperBody(position,joints,weights,bones){
+  const out=new Float32Array(position);
+  for(let i=0;i<position.length/3;i++){
+    const x=position[i*3],y=position[i*3+1],z=position[i*3+2];
+    let torso=0,upper=0;
+    for(let j=0;j<4;j++){
+      const n=bones[joints[i*4+j]]||'',w=weights[i*4+j];
+      if(/^Spine[0-9]*$/.test(n))torso+=w;
+      if(/Shoulder$|(?<!Fore)Arm$/.test(n))upper+=w;
+    }
+    const influence=Math.min(1,torso+upper);
+    const shoulder=edge(1.30,1.42,y)*(1-edge(1.47,1.56,y))*influence;
+    const chest=edge(1.14,1.30,y)*(1-edge(1.40,1.51,y))*torso;
+    const waist=edge(1.055,1.13,y)*(1-edge(1.23,1.32,y))*torso;
+    // Keep the joint centers and hands intact. Reduce the exaggerated shoulder contour; reduce the waist width without changing the skeleton.
+    out[i*3]=x*(1-.075*shoulder-.065*waist);
+    out[i*3+2]=z*(1-.065*chest-.035*waist);
+  }
+  return out;
 }

@@ -5874,6 +5874,8 @@ const notifyPhone = async (action) => {
         persona: auraState?.currentPersona || "default",
         language: readOperatorLanguage({ ...process.env, JACO_WORKSPACE_ROOT: WORKSPACE_ROOT }) || 'en',
         toolbox: questionTools,
+        // The Operator Stage asks for a short answer in conversation; never more rounds than the default.
+        ...(Number.isInteger(req.body?.maxToolRounds) ? { maxToolRounds: Math.max(0, Math.min(20, req.body.maxToolRounds)) } : {}),
         // Keep small local inference below its configured context; allow larger remote
         // models more retrieved knowledge without silently increasing local memory use.
         contextChars: choice && !auraChatProviderCatalog(connectedRuntime.providers)

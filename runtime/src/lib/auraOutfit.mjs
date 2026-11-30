@@ -3,13 +3,13 @@
 // trousers: the add-ons (zipper, knee pads, belt, pocket plates, seams, light lines) are hidden and the fabric is
 // matte. Geometry, skinning and the model file are unchanged.
 import * as THREE from 'three';
-import {WAIST_HEIGHT,OUTFIT_COLOURS,outfitPart,keepTriangles,loosenCloth,sleeveVertices,trimCuffs,bodyPhotoUv,sleevePhotoUv} from './auraOutfitParts.mjs';
+import {WAIST_HEIGHT,OUTFIT_COLOURS,outfitPart,keepTriangles,loosenCloth,tailorUpperBody,sleeveVertices,trimCuffs,bodyPhotoUv,sleevePhotoUv} from './auraOutfitParts.mjs';
 export {WAIST_HEIGHT,OUTFIT_COLOURS,outfitPart,keepTriangles};
 function fabric(source){
-  const m=new THREE.MeshPhysicalMaterial({name:source.name,roughness:.96,metalness:0,side:THREE.DoubleSide,
-    sheen:.35,sheenRoughness:.8,sheenColor:new THREE.Color(0x9aa0a8),envMapIntensity:.55});
+  const m=new THREE.MeshPhysicalMaterial({name:source.name,roughness:.94,metalness:0,side:THREE.DoubleSide,
+    sheen:.16,sheenRoughness:.92,sheenColor:new THREE.Color(0x9aa0a8),envMapIntensity:.55});
   // The authored normal map carries the folds of the cloth.
-  m.normalMap=source.normalMap||null;if(source.normalScale)m.normalScale.copy(source.normalScale).multiplyScalar(.4);
+  m.normalMap=source.normalMap||null;if(source.normalScale)m.normalScale.copy(source.normalScale).multiplyScalar(.08);
   const top=new THREE.Color(OUTFIT_COLOURS.sweater),bottom=new THREE.Color(OUTFIT_COLOURS.trousers);
   // Cloth cut from the operator's photo replaces the drawn pattern when it is present (see auraPhotoSkin.mjs).
   const cloth={uKnit:{value:null},uWool:{value:null},uPhoto:{value:0},uBodyFront:{value:null},uBodyBack:{value:null},uBody:{value:0}};m.userData.auraFabric=cloth;
@@ -32,8 +32,12 @@ function fabric(source){
   // A hem where the sweater ends over the trousers.
   float hem=1.0-.35*(1.0-smoothstep(.0,.008,abs(vOutfitBind.y-${(WAIST_HEIGHT+.004).toFixed(3)})));
   vec3 drawn=mix(uOutfitBottom*twill,uOutfitTop*knit,topPart);
-  vec2 clothUv=vec2(vOutfitBind.x+vOutfitBind.z*.6,vOutfitBind.y)*12.0;
-  vec3 photographed=mix(texture2D(uWool,clothUv*1.6).rgb*1.30,texture2D(uKnit,clothUv).rgb*.92,topPart);
+  vec2 clothFrontUv=vec2(vOutfitBind.x,vOutfitBind.y);
+    vec2 clothSideUv=vec2(vOutfitBind.z,vOutfitBind.y);
+  float frontWeight=smoothstep(.0,.45,abs(vClothFront-.5));
+  vec3 knitTex=mix(texture2D(uKnit,clothSideUv*vec2(4.,8.)).rgb,texture2D(uKnit,clothFrontUv*vec2(4.,8.)).rgb,frontWeight);
+  vec3 woolTex=mix(texture2D(uWool,clothSideUv*vec2(8.,3.)).rgb,texture2D(uWool,clothFrontUv*vec2(8.,3.)).rgb,frontWeight);
+  vec3 photographed=mix(woolTex*1.30,knitTex*.92,topPart);
   // Soft folds where loose cloth gathers: across the body, bunching toward elbows, waist and knees.
   float gather=sin(vOutfitBind.y*95.0+sin(vOutfitBind.x*38.0+vOutfitBind.z*25.0)*2.2)*.5+.5;
   float drape=sin((vOutfitBind.x+vOutfitBind.z)*55.0+vOutfitBind.y*14.0)*.5+.5;
@@ -41,9 +45,29 @@ function fabric(source){
   vec3 cloth=mix(drawn,photographed,uPhoto)*hem*folds;
   // The operator's own clothes, cut from her front and back photos, with their folds and light.
   vec3 worn=mix(texture2D(uBodyBack,vAuraCloth.zw).rgb,texture2D(uBodyFront,vAuraCloth.xy).rgb,vClothFront)*1.25;
-  diffuseColor.rgb*=mix(cloth,worn,uBody);`);
+  // Projection confidence fades into the authored fabric at the collar and side seams.
+  // At the collar the source photo clamps to one row; repeating it creates vertical streaks.
+  float collarTrust=1.0-smoothstep(1.465,1.505,vOutfitBind.y);
+  float sideTrust=mix(.58,1.0,smoothstep(.0,.42,abs(vClothFront-.5)));
+  float sleeveTrust=1.0-.25*smoothstep(.20,.36,abs(vOutfitBind.x))*topPart;
+  vec3 stableCloth=mix(cloth,drawn,.18*topPart);
+
+  // Matte tailored-jacket material prototype, with a separate-looking inset and notch lapels.
+  // The actual garment still uses the existing skinned surface.
+  float y=vOutfitBind.y;
+  float ax=abs(vOutfitBind.x);
+  float front=smoothstep(.56,.94,vClothFront);
+  float insetWidth=mix(.018,.074,smoothstep(1.15,1.49,y));
+  float inset=(1.0-smoothstep(insetWidth-.004,insetWidth+.004,ax))*front*smoothstep(1.12,1.18,y);
+  float lapelWidth=mix(.009,.047,smoothstep(1.15,1.42,y))*(1.0-.52*smoothstep(1.42,1.49,y));
+  float lapel=smoothstep(insetWidth-.002,insetWidth+.004,ax)*(1.0-smoothstep(insetWidth+lapelWidth-.003,insetWidth+lapelWidth+.003,ax))*front*smoothstep(1.13,1.21,y);
+  vec3 jacket=vec3(.040,.045,.053)*(.96+.04*twill);
+  jacket=mix(jacket,vec3(.086,.092,.102),lapel*.85);
+  jacket=mix(jacket,vec3(.18,.19,.205),inset);
+  vec3 original=mix(stableCloth,worn,uBody*collarTrust*sideTrust*sleeveTrust*mix(.78,.28,topPart));
+  diffuseColor.rgb*=mix(original,jacket,topPart);`);
   };
-  m.customProgramCacheKey=()=>'aura-v31-casual-outfit-v5';
+  m.customProgramCacheKey=()=>'aura-v31-tailored-preview-v10';
   return m;
 }
 // Where each sleeve ends: a little above the wrist joint, facing along the forearm, in the mesh's bind space.
@@ -151,6 +175,7 @@ export function dressAura(model){
         const bones=o.skeleton.bones.map(b=>b.name);
         const sleeves=g.index?sleeveVertices(a.position.array,g.index.array):null;
         a.position.array.set(loosenCloth(a.position.array,a.normal.array,a.skinIndex.array,a.skinWeight.array,bones,sleeves));
+        a.position.array.set(tailorUpperBody(a.position.array,a.skinIndex.array,a.skinWeight.array,bones));
         const wrists=wristPlanes(o,bones);
         for(const wrist of wrists)wrist.radii=cuffRadii(a,bones,wrist);
         trimCuffs(a.position.array,a.skinIndex.array,a.skinWeight.array,bones,wrists);

@@ -29,8 +29,8 @@ export function createOperatorStudio(scene, onReady) {
     return mesh;
   };
   const floorMaterial = new THREE.MeshPhysicalMaterial({
-    color: 0x32353b, vertexColors: true, roughness: .34, metalness: .14,
-    clearcoat: .6, clearcoatRoughness: .26, envMapIntensity: .42,
+    color: 0x252a32, vertexColors: true, roughness: .28, metalness: .24,
+    clearcoat: .72, clearcoatRoughness: .22, envMapIntensity: .52,
   });
   const floorHeight = .008;
   const pulse = {value: .64};
@@ -58,10 +58,10 @@ export function createOperatorStudio(scene, onReady) {
         uniform vec3 uLogoMirror;
         uniform vec4 uLogoFrame;`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        vec2 left = (vStudioFloor - vec2(-1.32, -1.72)) / vec2(.14, .71);
-        vec2 right = (vStudioFloor - vec2(1.08, -1.78)) / vec2(.14, .71);
+        vec2 left = (vStudioFloor - vec2(-1.32, -1.72)) / vec2(.18, .92);
+        vec2 right = (vStudioFloor - vec2(1.08, -1.78)) / vec2(.18, .92);
         float reflection = exp(-dot(left,left)) + exp(-dot(right,right));
-        totalEmissiveRadiance += vec3(.065,.082,.112) * reflection * uStudioPulse;
+        totalEmissiveRadiance += vec3(.083,.108,.150) * reflection * uStudioPulse;
         vec3 floorPoint = vec3(vStudioFloor.x, uStudioFloorHeight, vStudioFloor.y);
         vec3 ray = floorPoint - cameraPosition;
         vec3 logoNormal = vec3(uLogoFrame.x, 0., uLogoFrame.y);
@@ -82,7 +82,7 @@ export function createOperatorStudio(scene, onReady) {
           }
         }
         #ifdef USE_COLOR
-          totalEmissiveRadiance += vec3(.019,.023,.031) * vColor.rgb;
+          totalEmissiveRadiance += vec3(.034,.042,.054) * vColor.rgb;
         #endif`);
   };
   floorMaterial.customProgramCacheKey = () => 'operator-studio-light-and-logo-reflections';
@@ -99,7 +99,7 @@ export function createOperatorStudio(scene, onReady) {
   floorGeometry.setAttribute('color', new THREE.BufferAttribute(floorColors, 3));
   const floor = surface(floorGeometry, floorMaterial, 0, floorHeight, 0);
   floor.rotation.x = -Math.PI / 2;
-  const wallMaterial = new THREE.MeshStandardMaterial({color: 0x34383e, roughness: .95, side: THREE.BackSide});
+  const wallMaterial = new THREE.MeshStandardMaterial({color: 0x303743, roughness: .98, emissive: 0x101925, emissiveIntensity: .28, side: THREE.BackSide});
   const wall = new THREE.CylinderGeometry(5, 5, 3.6, 32, 1, true, Math.PI - 1.5, 3);
   surface(wall, wallMaterial, 0, 1.8, 2.25);
   // CC0 photography: https://polyhaven.com/a/rough_concrete

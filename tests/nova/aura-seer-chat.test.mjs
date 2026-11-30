@@ -526,3 +526,14 @@ test('a direct tool routed through mcp_tool runs as that direct tool (2026-11-24
   assert.deepEqual(seen, [['target_track', { target: 'Sök' }]]);
   assert.equal(out.toolReceipts[0].name, 'target_track');
 });
+
+// 2026-11-30: conversation on the Operator Stage took 15-20 tool calls per reply; it may ask for fewer rounds.
+test('a caller can lower the tool rounds for a conversation but not raise them',async()=>{
+  let runs=0;
+  const tools={health:{description:'read',run:async()=>{runs++;return {};}}};
+  await auraChatViaSeer({message:'Hej',chatMode:'manual',maxToolRounds:2,toolbox:{tools},complete:async()=>fixtureCompletion('TOOL_CALL {"name":"health","args":{}}')});
+  assert.equal(runs,2);
+  runs=0;
+  await auraChatViaSeer({message:'Hej',chatMode:'manual',maxToolRounds:500,toolbox:{tools},complete:async()=>fixtureCompletion('TOOL_CALL {"name":"health","args":{}}')});
+  assert.ok(runs<=20);
+});
