@@ -15,6 +15,7 @@ import { plannerChoiceFile, readPlannerChoice } from '../../agents/lib/planner-c
 import { createStrategicKernel, SEER_PURPOSE, goalTaskScope } from './seer-strategy.mjs';
 import { createMissionGraph } from './seer-mission-graph.mjs';
 import { createMissionDispatcher } from './seer-mission-dispatch.mjs';
+import { AURA_IDENTITY } from '../../agents/lib/aura-identity.mjs';
 import { STRATEGIC_AGENT_INSTRUCTIONS } from '../../agents/lib/strategic-context.mjs';
 import { buildSelfDevelopmentGraph } from './seer-self-development.mjs';
 import { createAutonomyLoop } from './seer-autonomy-loop.mjs';
@@ -362,6 +363,7 @@ function seedSystemMemoryImage() {
   memory.set('system.purpose', SEER_PURPOSE, 'operator-profile');
   memory.set('system.operator_policy', SYSTEM_MEMORY_IMAGE.operator_profile, 'operator-profile');
   memory.set('system.architecture', SYSTEM_MEMORY_IMAGE.architecture, 'operator-profile');
+  memory.set('system.aura_identity', AURA_IDENTITY, 'product-contract');
 }
 seedSystemMemoryImage();
 
