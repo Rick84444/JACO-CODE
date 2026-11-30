@@ -30,7 +30,7 @@ const tools=[
   tool('jaco_identity','Read bounded identity of a single paired local Aura host.',{}),
   tool('jaco_aura_submit_goal','Submit an explicit operator goal using the existing Aura workbench. Accepted is not completed. Reuse the same requestId after an uncertain result; do not retry automatically.',{goal:{type:'string',minLength:1,maxLength:2000},requestId:{type:'string',pattern:REQUEST_ID.source}},['goal','requestId'],false)
 ];
-export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now()}){
+export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now(),verifyToken=null}){
   if(!config)return async request=>['/mcp',metadataPath].includes(new URL(request.url).pathname)?response({error:'MCP_NOT_CONFIGURED'},503):null;
   if(!link||typeof link.mcpRpc!=='function'||typeof link.mcpHosts!=='function')throw Error('MCP_LINK_REQUIRED');
   let active=0,windowStart=0,used=0;
@@ -39,6 +39,7 @@ export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now()})
     const value=request.headers.get('authorization')||'';
     const match=/^Bearer ([A-Za-z0-9._~+\/=-]{1,8192})$/i.exec(value);
     if(!match)return null;
+    if(verifyToken)return await verifyToken(match[1]);
     const basic=Buffer.from(encodeURIComponent(config.introspectionId)+':'+encodeURIComponent(config.introspectionSecret)).toString('base64');
     const r=await fetchImpl(config.introspection,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),headers:{authorization:'Basic '+basic,'content-type':'application/x-www-form-urlencoded',accept:'application/json'},body:new URLSearchParams({token:match[1],token_type_hint:'access_token'})});
     if(!r.ok)throw Error('MCP_AUTH_UNAVAILABLE');
