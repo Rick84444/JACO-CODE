@@ -37,7 +37,7 @@ export function automaticConnections({ registry, mcpHost, env = process.env, now
     const lite = env.JACO_LITE === '1';
     // Include invalid custom definitions in diagnostics even though status() safely reports agentAccess=off.
     // Do not start them or widen their access; make the failure visible instead of silently filtering it.
-    const rows = mcpHost.status().filter(s => (s.agentAccess !== 'off' || (s.status === 'FAILED' && Boolean(s.error))) && (!lite || ['editor','shell','browser'].includes(s.id)));
+    const rows = mcpHost.status().filter(s => (s.agentAccess !== 'off' || (s.status === 'FAILED' && Boolean(s.error))) && (!lite || ['editor','shell','browser'].includes(s.id) || (s.id === 'remote' && s.builtIn === true)));
     const out = [], todo = [];
     for (const s of rows) {
       if (s.status === 'READY') { retry.delete(s.id); out.push({ id: s.id, state: 'CONNECTED', tools: s.tools.map(t => t.name) }); continue; }
