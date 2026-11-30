@@ -1,0 +1,35 @@
+{
+  "source": "aura-photo-body-front.jpg",
+  "source_sha256": "a16328b3fce7a7f562ca78d4deb04e8d15f7c67cd748fc09fccd1b66331c0a30",
+  "method": "local photo crop, low-frequency lighting removal, mirrored texture tile",
+  "assets": [
+    {
+      "file": "aura-photo-knit-v2.jpg",
+      "crop": [
+        465,
+        423,
+        560,
+        470
+      ],
+      "sha256": "13157ce743218a102e0506b054007ff0f1f0bdf2c31d64befab218418b1edf32",
+      "size": [
+        256,
+        256
+      ]
+    },
+    {
+      "file": "aura-photo-wool-v2.jpg",
+      "crop": [
+        420,
+        890,
+        465,
+        1005
+      ],
+      "sha256": "bb5f0d7207f362c4927be82bb7cfe7b7ce69ed6072a060593790e92d92228a1c",
+      "size": [
+        256,
+        256
+      ]
+    }
+  ]
+}

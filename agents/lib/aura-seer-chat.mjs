@@ -378,8 +378,10 @@ async function runToolLoop(input, fetchImpl){
   const modelCosts = [];
   const transcriptEntries = [];
   let transcript = '';
-  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-    const finalRound = round === MAX_TOOL_ROUNDS;
+  // A caller may ask for fewer tool rounds (the Operator Stage in conversation), never more.
+  const maxRounds = Number.isInteger(input.maxToolRounds) ? Math.max(0, Math.min(MAX_TOOL_ROUNDS, input.maxToolRounds)) : MAX_TOOL_ROUNDS;
+  for (let round = 0; round <= maxRounds; round++) {
+    const finalRound = round === maxRounds;
     const {system,user}=fitCompactPrompts({ ...input, observedState, toolCatalog: finalRound ? '' : catalog, toolTranscript: transcript }, tools);
     const completion=await (input.complete || ((args) => seerCompletionResult(args, fetchImpl)))({
       system,

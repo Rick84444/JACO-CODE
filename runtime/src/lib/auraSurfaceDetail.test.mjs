@@ -77,3 +77,14 @@ test('grey cheek shading on the face is evened toward her own tone; lips and the
   const glsl=patchFaceSkin('a\ndiffuseColor *= sampledDiffuseColor;\nb');
   assert.match(glsl,/auraLift/);assert.match(glsl,/vec2\(0\.909,0\.515\)/,'lip mask present');
 });
+
+test('hand refinement reduces radial girth without moving axial positions or other anatomy',async()=>{
+  const {refineHandGirth}=await import('./auraSurfaceDetail.mjs');
+  const p=new Float32Array([.02,.08,.01, .02,.08,.01,0,.1,0]);
+  const j=new Uint16Array([0,0,0,0,1,0,0,0,0,0,0,0]);
+  const w=new Float32Array([1,0,0,0,1,0,0,0,1,0,0,0]);
+  const q=refineHandGirth(p,j,w,[{origin:[0,0,0],axis:[0,1,0],amount:.16},null]);
+  assert.ok(Math.abs(q[0]-p[0]*.84)<1e-7);
+  assert.equal(q[1],p[1]);assert.ok(Math.abs(q[2]-p[2]*.84)<1e-7);
+  assert.deepEqual([...q.slice(3)],[...p.slice(3)]);
+});

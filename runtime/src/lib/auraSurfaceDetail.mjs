@@ -168,3 +168,20 @@ export function patchLipCoat(source){
     material.clearcoatRoughness=mix(material.clearcoatRoughness,0.31,auraLipMask);
   #endif`);
 }
+
+// Reduce hand girth around measured bind-pose bone axes; never shorten fingers or move their joints.
+export function refineHandGirth(position,joints,weights,axes){
+  const out=new Float32Array(position);
+  if(!position||!joints||!weights)return out;
+  for(let i=0;i<position.length/3;i++){
+    const p=[position[i*3],position[i*3+1],position[i*3+2]];
+    for(let j=0;j<4;j++){
+      const a=axes[joints[i*4+j]],w=weights[i*4+j];
+      if(!a||!w)continue;
+      const d=p.map((v,k)=>v-a.origin[k]);
+      const along=d.reduce((v,n,k)=>v+n*a.axis[k],0);
+      for(let k=0;k<3;k++)out[i*3+k]-=w*a.amount*(d[k]-along*a.axis[k]);
+    }
+  }
+  return out;
+}

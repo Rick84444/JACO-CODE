@@ -129,3 +129,14 @@ test('she is framed closer in conversation and whole when idle or walking',async
   assert.ok(run(4,{conversing:true,moving:true})<.02,'walking is seen whole');
   assert.equal(run(1,{conversing:true},true),0,'reduced motion keeps the camera still');
 });
+
+test('rest fingers are graded, bounded and relax when presenting',async()=>{
+  const {relaxedFingerCurl}=await import('./auraBodyMotion.mjs');
+  assert.ok(relaxedFingerCurl('Pinky',1,.15)>relaxedFingerCurl('Index',1,.15));
+  assert.ok(relaxedFingerCurl('Thumb',1,.15)<relaxedFingerCurl('Index',1,.15));
+  assert.ok(relaxedFingerCurl('Middle',1,.15,1)<relaxedFingerCurl('Middle',1,.15,0));
+  for(const digit of ['Index','Middle','Ring','Pinky','Thumb'])for(let j=0;j<3;j++)for(let n=0;n<40;n++){
+    const a=relaxedFingerCurl(digit,j,n/20,n/40,Math.sin(n),n);
+    assert.ok(Number.isFinite(a)&&a>=-.035&&a<=.31);
+  }
+});

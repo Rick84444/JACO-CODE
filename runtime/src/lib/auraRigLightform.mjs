@@ -1442,7 +1442,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         const eyeY=fullFigure?1.50:.89,aimY=fullFigure?.87:.87;
         camera.position.set(camX*(1-wide),1.570+camY+(eyeY-1.570-camY)*wide,1.05+(far-1.05)*wide);
         camera.lookAt(0,1.540+(aimY-1.540)*wide,.03+.18*wide);
-        closeness=framing?.update(dt,{conversing:Boolean(state.conversation||state.speaking||state.listening||mediaPlaying),
+        closeness=framing?.update(dt,{conversing:!state.workView&&Boolean(state.conversation||state.speaking||state.listening||mediaPlaying),
           moving:bodyPose.action==='advance'||bodyPose.action==='return'},still)||0;
         if(closeness){
           // Waist up, or farther back when the canvas is too narrow for her shoulders.
