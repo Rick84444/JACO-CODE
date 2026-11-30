@@ -1,6 +1,8 @@
 // OAuth resource server, not an authorization server. No local or cloud agent.
 import {createHash} from 'node:crypto';
-const READ='jaco.read', GOAL='jaco.goal';
+import { validateMcpVision } from './mcp-vision.mjs';
+const READ='jaco.read', GOAL='jaco.goal', VISION='jaco.screen';
+const VISION_MISSION=/^[A-Za-z0-9_:-]{1,120}$/;
 const VERSIONS=new Set(['2025-03-26','2025-06-18','2025-11-25']);
 const ID=/^[A-Za-z0-9_-]{18,28}$/;
 const REQUEST_ID=/^[A-Za-z0-9_-]{16,100}$/;
@@ -21,7 +23,7 @@ export function oauthConfig(env,origin){
   // Never infer a Google tenant from an unverified email or caller argument.
   return {issuer,introspection,introspectionId:env.MCP_OAUTH_INTROSPECTION_ID,introspectionSecret:env.MCP_OAUTH_INTROSPECTION_SECRET,
     clientId:env.MCP_OAUTH_CLIENT_ID,subject:env.MCP_OAUTH_SUBJECT,googleSub:env.MCP_OAUTH_GOOGLE_SUB,
-    resource:origin+'/mcp',origin,goals:env.MCP_OAUTH_ALLOW_GOALS==='1'};
+    resource:origin+'/mcp',origin,goals:env.MCP_OAUTH_ALLOW_GOALS==='1',vision:env.MCP_OAUTH_ALLOW_SCREEN==='1'};
 }
 const metadataPath='/.well-known/oauth-protected-resource/mcp';
 const tool=(name,description,properties,required=[],readOnlyHint=true)=>({name,description,inputSchema:{type:'object',properties,required,additionalProperties:false},annotations:{readOnlyHint,destructiveHint:false,idempotentHint:readOnlyHint,openWorldHint:!readOnlyHint}});
@@ -30,6 +32,10 @@ const tools=[
   tool('jaco_identity','Read bounded identity of a single paired local Aura host.',{}),
   tool('jaco_aura_submit_goal','Submit an explicit operator goal using the existing Aura workbench. Accepted is not completed. Reuse the same requestId after an uncertain result; do not retry automatically.',{goal:{type:'string',minLength:1,maxLength:2000},requestId:{type:'string',pattern:REQUEST_ID.source}},['goal','requestId'],false)
 ];
+const visionTool=tool('jaco_laser_vision','Read the fresh, explicitly opted-in screen frame of a specific active Aura desktop mission. No new capture or action.',{missionId:{type:'string',pattern:VISION_MISSION.source}},['missionId']);
+const visionSecurity=[{type:'oauth2',scopes:[READ,VISION]}];
+visionTool.securitySchemes=visionSecurity;
+visionTool._meta={securitySchemes:visionSecurity};
 export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now()}){
   if(!config)return async request=>['/mcp',metadataPath].includes(new URL(request.url).pathname)?response({error:'MCP_NOT_CONFIGURED'},503):null;
   if(!link||typeof link.mcpRpc!=='function'||typeof link.mcpHosts!=='function')throw Error('MCP_LINK_REQUIRED');
@@ -58,7 +64,7 @@ export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now()})
     if(url.origin!==config.origin||url.search||request.headers.has('origin')&&request.headers.get('origin')!==config.origin)return response({error:'ORIGIN_DENIED'},403);
     if(url.pathname===metadataPath){
       if(request.method!=='GET')return response({error:'METHOD_NOT_ALLOWED'},405,{allow:'GET'});
-      return response({resource:config.resource,authorization_servers:[config.issuer],scopes_supported:config.goals?[READ,GOAL]:[READ],bearer_methods_supported:['header']});
+      return response({resource:config.resource,authorization_servers:[config.issuer],scopes_supported:[READ,...(config.goals?[GOAL]:[]),...(config.vision?[VISION]:[])],bearer_methods_supported:['header']});
     }
     if(active>=8)return response({error:'MCP_BUSY'},429);
     active++;
@@ -80,13 +86,17 @@ export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now()})
       if(method==='initialize')return ok(id,{protocolVersion:VERSIONS.has(p.protocolVersion)?p.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'jaco-render-oauth',version:'0.1.0'}});
       if(method==='ping')return ok(id,{});
       const canGoal=config.goals&&auth.scopes.has(GOAL);
-      if(method==='tools/list')return ok(id,{tools:canGoal?tools:tools.slice(0,2)});
+      const canVision=config.vision&&auth.scopes.has(VISION);
+      if(method==='tools/list')return ok(id,{tools:[...(canGoal?tools:tools.slice(0,2)),...(canVision?[visionTool]:[])]});
       if(method!=='tools/call')return err(id,-32601,'Method not found');
       const args=p.arguments??{};
       if(p.name===tools[2].name&&!canGoal)return challenge(403,'insufficient_scope',GOAL);
-      if(!tools.some(t=>t.name===p.name))return err(id,-32602,'Unknown tool');
-      if(!exact(args,p.name===tools[2].name?['goal','requestId']:[]))return err(id,-32602,'Invalid arguments');
+      const vision=p.name===visionTool.name;
+      if(vision&&!canVision)return challenge(403,'insufficient_scope',VISION);
+      if(!vision&&!tools.some(t=>t.name===p.name))return err(id,-32602,'Unknown tool');
+      if(!exact(args,vision?['missionId']:p.name===tools[2].name?['goal','requestId']:[]))return err(id,-32602,'Invalid arguments');
       if(p.name===tools[2].name&&(typeof args.goal!=='string'||!args.goal.trim()||args.goal.length>2000||SECRET.test(args.goal)||typeof args.requestId!=='string'||!REQUEST_ID.test(args.requestId)))return err(id,-32602,'Invalid goal or requestId');
+      if(vision&&(typeof args.missionId!=='string'||!VISION_MISSION.test(args.missionId)))return err(id,-32602,'Invalid missionId');
       try{
         const hosts=await link.mcpHosts(auth.tenant);
         if(!Array.isArray(hosts))throw Error('MCP_HOST_STATUS_UNAVAILABLE');
@@ -96,11 +106,17 @@ export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now()})
         if(now()>=auth.expiresAt)return challenge();
         const target=online[0].deviceId;
         const goal=p.name===tools[2].name;
-        const rpc=goal?{type:'rpc',id:hash(JSON.stringify([auth.tenant,args.requestId])),method:'POST',path:'/api/aura/workbench/start-goal',target,body:{goal:args.goal.trim(),horizon:'short'}}:
+        const rpc=vision?{type:'rpc',id:crypto.randomUUID(),method:'GET',path:'/jaco-mcp/laser-vision/'+args.missionId,target}:goal?{type:'rpc',id:hash(JSON.stringify([auth.tenant,args.requestId])),method:'POST',path:'/api/aura/workbench/start-goal',target,body:{goal:args.goal.trim(),horizon:'short'}}:
           {type:'rpc',id:crypto.randomUUID(),method:'GET',path:'/api/runtime/identity',target};
         const result=await link.mcpRpc(auth.tenant,rpc,auth.expiresAt);
         if(!Number.isInteger(result?.status)||result.status<200||result.status>=300||!object(result?.body))return content(id,{error:'HOST_CALL_NOT_VERIFIED',...(goal?{execution:'UNKNOWN_DO_NOT_RETRY'}:{})},true);
         const b=result.body;
+        if(vision){
+          if(now()>=auth.expiresAt)return challenge();
+          const verified=validateMcpVision(b,args.missionId,now());
+          if(!verified)return content(id,{error:'FRAME_UNVERIFIED'},true);
+          return ok(id,verified);
+        }
         if(!goal){
           if(b.success!==true)return content(id,{error:'IDENTITY_UNVERIFIED'},true);
           return content(id,{product:safeString(b.product),version:safeString(b.version),releaseId:safeString(b.releaseId),evidence:'HOST_SELF_REPORT'});

@@ -315,7 +315,7 @@ export class JacoLinkRoom {
       if(Date.now()-count.start>60_000){count.start=Date.now();count.used=0;}
       if(++count.used>100){this.send(ws,{type:'error',error:'RATE_LIMIT'});return;}
       this.counters.set(ws,count);
-      const valid=validateRemoteCall(value);
+      const valid=validateRemoteCall(value,{allowMcpVision:info.mcpVision===true});
       if(!valid.ok)return this.send(ws,{type:'rpc_result',id:String(value?.id||''),status:403,body:{error:valid.error}});
       const now=Date.now();
       const phones=this.sockets('phone');

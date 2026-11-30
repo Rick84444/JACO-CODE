@@ -312,3 +312,20 @@ test('only a paired host can queue a per-account durable call, never falsely cla
   assert.equal(host.sent.at(-1).state,'CONFLICT');
   assert.equal(host.sent.at(-1).error,'AURA_CALL_EVENT_ID_CONFLICT');
 });
+
+test('screen route is confined to the synthetic MCP attachment, never a phone-supplied flag',async()=>{
+  const a=room(),host=new Socket('host',did),phone=new Socket('phone');
+  a.sockets.push(host,phone);
+  const call={...rpc('GET','/jaco-mcp/laser-vision/mission-1'),mcpVision:true};
+  assert.equal(permittedRemoteCall('GET',call.path),false);
+  assert.equal(validateRemoteCall(call).ok,false);
+  await a.instance.webSocketMessage(phone,JSON.stringify(call));
+  assert.equal(phone.sent.at(-1).status,403);
+  assert.equal(host.sent.length,0);
+  phone.serializeAttachment({...phone.deserializeAttachment(),mcpVision:true});
+  await a.instance.webSocketMessage(phone,JSON.stringify(call));
+  assert.equal(host.sent.length,1);
+  assert.equal(host.sent[0].path,call.path);
+  assert.equal(validateRemoteCall(rpc('GET','/jaco-mcp/laser-vision/../secret'),{allowMcpVision:true}).ok,false);
+  assert.equal(validateRemoteCall(rpc('POST',call.path,{}),{allowMcpVision:true}).ok,false);
+});
