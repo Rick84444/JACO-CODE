@@ -11,7 +11,7 @@ import {mcpCatalog,resetMcpCatalog} from '../../agents/lib/mcp-tools.mjs';
 
 test('canonical Remote Bridge auto-discovers authenticated tools and preserves access policy',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-remote-discovery-'));
-  const keys=['JACO_REMOTE_BRIDGE_PORT','JACO_GATEWAY_TOKEN','GATEWAY_TOKEN','JACO_REMOTE_ALLOW_MUTATIONS','JACO_LITE'];
+  const keys=['JACO_REMOTE_BRIDGE_PORT','JACO_GATEWAY_TOKEN','GATEWAY_TOKEN','JACO_REMOTE_ALLOW_MUTATIONS','JACO_LITE','NODE_TLS_REJECT_UNAUTHORIZED'];
   const old=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
   const names=['remote_status','remote_windows','remote_observe','remote_action'];
   const token='fixture-internal-gateway-token-123456';
@@ -33,6 +33,7 @@ test('canonical Remote Bridge auto-discovers authenticated tools and preserves a
   process.env.JACO_REMOTE_BRIDGE_PORT=String(server.address().port);
   process.env.JACO_GATEWAY_TOKEN=token;
   delete process.env.JACO_REMOTE_ALLOW_MUTATIONS;
+  delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
   process.env.JACO_LITE='1';
   const host=new StdioMcpHost({configFile:path.join(dir,'servers.json'),repoRoot:dir,runtimeRoot:dir});
   t.after(()=>host.stopAll());
