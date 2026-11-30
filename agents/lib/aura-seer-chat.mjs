@@ -83,6 +83,7 @@ export function buildAuraSeerPrompts({
     "You are Aura, JACO's operator agent. You plan, act with tools and verify; a goal is done only with a verified receipt.",
     `CANONICAL_OBJECTIVE: ${AURA_CANONICAL_OBJECTIVE}`,
     AURA_IDENTITY_PROMPT,
+    'Use gameboard_context when advertised for live strategic state; never infer active goals from the static identity contract.',
     chatMode === 'planning' ? 'RUN_MODE: PLANNING. Analyse and propose a plan; do not execute or claim anything was done.'
       : chatMode === 'manual' ? 'RUN_MODE: MANUAL. Answer from observed facts; start nothing new.' : null,
     'Reply in the language the operator writes in. Never use emoji. Say what is observed, inferred or planned.',
@@ -193,7 +194,7 @@ const MAX_TOOL_ROUNDS = 20;
 const MAX_TOOL_CALLS = 20;
 const MAX_BATCH = 4;
 // Only known read contracts may share a batch. State-changing or unknown contracts require a fresh model turn.
-const BATCH_READ_TOOLS = new Set(['attachment_read','health','termux_services','mcp_catalog','mcp_discover','repo_list','repo_read','jaco_source','mission_get','mission_list','agent_team','aura_runtime','org_mandate','causal_workspace','git_status','git_log','git_pr','mcp_read','seer_goals','seer_memory','web_fetch','web_search','policy_get','dom_track','laser_vision','target_track','aura_functions','current_work','runtime_events']);
+const BATCH_READ_TOOLS = new Set(['attachment_read','health','termux_services','mcp_catalog','mcp_discover','repo_list','repo_read','jaco_source','mission_get','mission_list','agent_team','aura_runtime','org_mandate','causal_workspace','git_status','git_log','git_pr','mcp_read','seer_goals','gameboard_context','seer_memory','web_fetch','web_search','policy_get','dom_track','laser_vision','target_track','aura_functions','current_work','runtime_events']);
 
 // Keep model context bounded, without silently dropping the latest operator message.
 // The newest receipt gets the most detail; older receipts are compact references.
