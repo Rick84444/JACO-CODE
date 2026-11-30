@@ -87,6 +87,8 @@ export default {
       if (res) return withHeaders(res, url.pathname, { noStore: true });
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+    // Stable customer-facing entry point. Keep the validation relay on its own OAuth origin.
+    if (url.pathname === '/cloud' || url.pathname === '/cloud/') return Response.redirect('https://jaco-cloud-relay-validation.onrender.com/link/remote.html', 302);
     if (url.pathname === '/health') return Response.json({ ok: true, service: 'jaco-site' });
     if (url.pathname === '/robots.txt') return new Response(ROBOTS, { headers: { 'content-type': 'text/plain' } });
     // The bundled Windows archive is larger than Cloudflare's single-asset limit.
