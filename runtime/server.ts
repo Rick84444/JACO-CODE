@@ -418,7 +418,7 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
       const mission: any = connectedRuntime.novaMissions.current();
       return JSON.stringify({
         observedAt: new Date().toISOString(),
-        gameboard: await readAuraGameboardContext(),
+        gameboard: organization?.authorize('aura','files.read')?.allowed ? await readAuraGameboardContext() : {status:'NOT_AUTHORIZED'},
         services: await auraServiceHealth(),
         currentNovaMission: mission ? { id: mission.id, status: mission.status, phase: mission.phase, turn: mission.turn, failures: mission.failures, goal: String(mission.goal).slice(0, 200) } : null,
         providers: connectedRuntime.providers.list().map((p: any) => {
