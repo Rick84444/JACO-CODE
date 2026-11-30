@@ -17,7 +17,7 @@ const error=(v,status=400)=>json({error:v},status);
 const cookie=(value,age)=>COOKIE+'='+value+'; Path=/oauth; Max-Age='+age+'; Secure; HttpOnly; SameSite=Lax';
 const redirect=(location,extra={})=>new Response(null,{status:303,headers:{...headers,location,...extra}});
 const unique=p=>[...p.keys()].every(k=>p.getAll(k).length===1);
-const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 export function nativeOAuthConfig(env,origin){
   if(env.MCP_OAUTH_NATIVE!=='1')return null;
   if(env.MCP_OAUTH_ENABLED==='1'||env.LINK_ENABLED!=='1'||!env.MCP_OAUTH_GOOGLE_SUB||String(env.SESSION_SECRET||'').length<32)
