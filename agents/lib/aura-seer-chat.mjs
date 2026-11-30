@@ -78,6 +78,7 @@ export function buildAuraSeerPrompts({
   ].join('\n') : null;
   const perceptionHint = /(?:target[ _-]?track|dom[ _-]?track|laser[ _-]?vision|browser|website|button|click|navigate|screen|webb|sida|skärm|fönster|knapp|klick|hitta|öppna)/i.test(userMessage) ? 'TARGET TRACK is Auras cross-surface target-tracking capability, not a browser-only agent. For finding a browser control, prefer ONE target_track call with {target:"the visible name"}; it observes and falls back to accessibility only if needed. Never require the operator to name DOM, CDP or multiple low-level reads. dom_track is the legacy browser-only alias. When an authorized mission already knows the target on an attached tab, browser-click/browser-type re-identify it at the actuator; do not add redundant exploratory calls. On Windows use authorized desktop-windows/desktop-observe/desktop-action with UIA Target Track; on Android use its own authorized mission tools. LASER VISION maps to nova_screenshot for browser pixels or a mission screenshot for desktop. Observations are not clicks or proof of completion. Check mcp_catalog and actual mission permissions; do not claim readiness without live evidence or visual understanding without a compatible model.' : null;
   const operatorRules = standingOperatorRules(workspaceRoot);
+  const actionFirst = chatMode === 'action' ? 'ACTION-FIRST: execute clear orders with the advertised tools before answering. Do not narrate a proposed tool call instead of making it. Use existing authorization without repeated confirmation. If one integration fails, try another permitted route. For a routine result use one to three short sentences: action, verified result, any remaining blocker. Explain more only if requested. Do not finish with offers or approval questions for already authorized work. Never invent receipts or bypass policy.' : null;
   const system = compact ? [
     "You are Aura, JACO's operator agent. You plan, act with tools and verify; a goal is done only with a verified receipt.",
     `CANONICAL_OBJECTIVE: ${AURA_CANONICAL_OBJECTIVE}`,
@@ -98,6 +99,7 @@ export function buildAuraSeerPrompts({
       : 'When asked which tools you have, call mcp_catalog if it is listed. Distinguish connected MCP tools from the small read-only conversation tools and from mission-only write tools.',
     `Persona: ${String(persona || 'default')}`,
     perceptionHint,
+    actionFirst,
     toolSection,
   ].filter(Boolean).join('\n') : [
     "You are Aura, JACO's only operator agent and Cognitive IDE. You use existing functions for reasoning, planning, execution, memory, tools and verification.",
@@ -143,6 +145,7 @@ export function buildAuraSeerPrompts({
     'A question or an offer is not a completed mission. Use start_goal only when the operator has ordered the work, the tool is actually listed and its contract allows the action; follow up with mission_get only if it is listed, and report real evidence.',
     `Persona: ${String(persona || 'default')}`,
     perceptionHint,
+    actionFirst,
     toolSection,
   ].filter(Boolean).join('\n');
   const authorizedSystem = operatorRules
@@ -458,7 +461,7 @@ async function runToolLoop(input, fetchImpl){
 }
 
 // Room for a full answer: thinking models (Gemini 2.5) spend hidden reasoning from the same budget.
-const AURA_CHAT_MAX_TOKENS = 2048;
+const AURA_CHAT_MAX_TOKENS = 2048; // Answer style is concise; retain tool JSON and explicit long-answer capacity.
 
 // A reply the provider stopped at its token limit is never shown as if it were finished
 // (2026-11-07: the operator got "...och om jag" as Aura's whole answer).
