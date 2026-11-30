@@ -34,7 +34,7 @@ async function refreshCatalog(base,{env,fetchImpl,now,discoveryWaitMs,isCurrent}
   };
   let servers=await get();
   if(!isCurrent())throw Error('MCP_CATALOG_REFRESH_INVALIDATED');
-  const idle=servers.filter(s=>s.agentAccess!=='off'&&s.transport!=='http'&&['STOPPED','FAILED'].includes(s.status)&&!s.tools?.length&&now-(startAttempts.get(base+'|'+s.id)??-Infinity)>=60_000).slice(0,8);
+  const idle=servers.filter(s=>s.agentAccess!=='off'&&(s.transport!=='http'||(s.id==='remote'&&s.builtIn===true))&&['STOPPED','FAILED'].includes(s.status)&&!s.tools?.length&&now-(startAttempts.get(base+'|'+s.id)??-Infinity)>=60_000).slice(0,8);
   if(idle.length){
     const wait=Math.min(3000,Math.max(100,Number(discoveryWaitMs)||1500));
     const starts=idle.map(s=>{
