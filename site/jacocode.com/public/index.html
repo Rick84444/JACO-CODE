@@ -127,6 +127,7 @@
     <a href="#how">How it works</a>
     <a href="#workspace">Workspace</a>
     <a href="#lite">JACO Lite</a>
+    <a href="/cloud">JACO Cloud</a>
     <a href="#vscode">VS Code</a>
     <a href="#agents">For agents</a>
     <a href="#faq">FAQ</a>
@@ -142,6 +143,7 @@
     <p class="lede">An autonomous coding agent that works in your project, on your machine, with the model you choose. It runs inside a contract, works on its own branch, and has to pass your tests before it says it is done. Every action leaves a receipt, and the workspace beside the chat shows the thing being built while it is being built &mdash; not a log of it.</p>
     <p class="cta">
       <a class="btn" href="#lite">Get JACO Lite, free</a>
+      <a class="ghost" href="/cloud">Open JACO Cloud (preview)</a>
       <a class="ghost" href="#replay">See a real run</a>
       <a class="ghost" href="https://github.com/Rick84444/JACO-CODE" rel="noopener">Source on GitHub</a>
     </p>
@@ -265,6 +267,8 @@
       </article>
     </div>
     <div class="dl" id="lite-download">
+      <p class="cta"><a class="btn" href="/download/JACO-Cloud.cmd" download>Install JACO on Windows</a> <a class="ghost" href="/cloud">Open JACO Cloud (preview)</a></p>
+      <p class="dl-note">Run the small CMD installer to install or update JACO Lite and open JACO Cloud. Start your existing Aura or JACO Lite from the Start menu, then sign in and pair your computer. The cloud relay is in validation; your runtime stays on your computer.</p>
       <h3 class="dl-h">One line, and it handles the rest</h3>
       <p class="dl-note">The installer reads the checksum manifest over HTTPS, refuses any download whose SHA-256 does not match it, and installs Node.js itself if yours is older than 22.5 &mdash; checking that against nodejs.org&rsquo;s own checksums. Nothing needs administrator rights, and nothing is placed outside the JACO folder and one command. There is no code-signing key yet, so the checksums protect against a corrupted or swapped file, not against this site itself.</p>
       <p class="cmd"><span class="cmd-os">macOS, Linux, Android (Termux)</span><code>curl -fsSL https://jacocode.com/install.sh | sh</code></p>
