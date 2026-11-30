@@ -6,7 +6,7 @@ import WebSocket from 'ws';
 import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
-const TRUSTED_ORIGINS = new Set([DEFAULT_ORIGIN,'https://cloud.jacocode.com','https://jaco-cloud-validation.onrender.com']);
+const TRUSTED_ORIGINS = new Set([DEFAULT_ORIGIN,'https://cloud.jacocode.com','https://jaco-cloud-relay-validation.onrender.com','https://jaco-cloud-validation.onrender.com']);
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
 const RETRY_MS = 10_000;
 const json = (value) => JSON.stringify(value);
