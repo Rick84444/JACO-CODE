@@ -9,11 +9,13 @@ import {handleLink,handleLinkHostSocket} from '../../site/jacocode.com/link.mjs'
 import {MAX_MESSAGE_BYTES} from '../../site/jacocode.com/link-protocol.mjs';
 import {createRenderLink} from './render-link.mjs';
 import {oauthConfig,createOAuthMcp} from './oauth-mcp.mjs';
+import {nativeOAuthConfig,pgNativeGrantStore,createNativeOAuth} from './native-oauth.mjs';
 
 const origin=process.env.PUBLIC_ORIGIN||process.env.RENDER_EXTERNAL_URL||'';
 if(!/^https:\/\/[a-zA-Z0-9.-]+$/.test(origin))throw Error('PUBLIC_HTTPS_ORIGIN_REQUIRED');
 const enabled=process.env.LINK_ENABLED==='1';
-const mcpConfig=oauthConfig(process.env,origin);
+const nativeConfig=nativeOAuthConfig(process.env,origin);
+const mcpConfig=nativeConfig||oauthConfig(process.env,origin);
 const dbUrl=process.env.DATABASE_URL;
 if(!dbUrl)throw Error('DATABASE_URL_REQUIRED');
 const pool=new pg.Pool({connectionString:dbUrl,max:8,connectionTimeoutMillis:5000,statement_timeout:10000});
@@ -29,7 +31,7 @@ if(enabled){
 try{
   await lease.query('BEGIN');
   await lease.query('SELECT pg_advisory_xact_lock(14729013,20261122)');
-  for(const file of ['001_missions.sql','002_link.sql'])await lease.query(await readFile(new URL('./sql/'+file,import.meta.url),'utf8'));
+  for(const file of ['001_missions.sql','002_link.sql','003_native_oauth.sql'])await lease.query(await readFile(new URL('./sql/'+file,import.meta.url),'utf8'));
   await lease.query('COMMIT');
 }catch(error){await lease.query('ROLLBACK').catch(()=>{});lease.release(true);throw error;}
 if(!enabled)lease.release();
@@ -38,7 +40,9 @@ const key=Buffer.from(process.env.LINK_STORAGE_KEY||'','base64url');
 if(enabled&&(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET||String(env.SESSION_SECRET||'').length<32||String(env.LINK_SIGNING_KEY||'').length<32||key.length!==32))throw Error('LINK_CONFIGURATION_REQUIRED');
 const link=enabled?createRenderLink(pool,key):null;
 if(link)Object.assign(env,link);
-const handleMcp=createOAuthMcp({config:mcpConfig,link});
+if(nativeConfig)env.MCP_OAUTH_NATIVE='1';
+const nativeOAuth=createNativeOAuth({config:nativeConfig,store:pgNativeGrantStore(pool)});
+const handleMcp=createOAuthMcp({config:mcpConfig,link,verifyToken:nativeConfig?nativeOAuth.verify:null});
 const wss=new WebSocketServer({noServer:true,maxPayload:MAX_MESSAGE_BYTES,perMessageDeflate:false});
 const assets=fileURLToPath(new URL('../../site/jacocode.com/public/link/',import.meta.url));
 const mime={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',svg:'image/svg+xml',png:'image/png',webmanifest:'application/manifest+json'};
@@ -66,6 +70,7 @@ async function request(req){
 async function route(r){
   const url=new URL(r.url);
   if(url.origin!==origin)return json({error:'ORIGIN_INVALID'},400);
+  const authResponse=await nativeOAuth.handle(r);if(authResponse)return authResponse;
   const mcpResponse=await handleMcp(r);if(mcpResponse)return mcpResponse;
   if(url.pathname==='/health'&&r.method==='GET'){
     try{await pool.query('SELECT 1');return json({service:'jaco-cloud',database:'READY',link:enabled?'CONFIGURED':'DISABLED',oauthMcp:mcpConfig?'CONFIGURED':'NOT_CONFIGURED',auraRuntime:'REMOTE_ONLY',revision:process.env.RENDER_GIT_COMMIT||null});}
