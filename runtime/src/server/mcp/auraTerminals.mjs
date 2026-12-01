@@ -22,7 +22,11 @@ const outcome = result => {
   const text = String(result?.content?.find?.(item => item?.type === 'text')?.text || '');
   let data = null; try { data = JSON.parse(text); } catch { /* plain text */ }
   const output = data ? [data.stdout, data.stderr, data.reason].filter(Boolean).join('\n') : text;
-  return { ok: result?.isError !== true && data?.ok !== false, output };
+  const exitCode = Number.isInteger(data?.exitCode) ? data.exitCode : null;
+  const timedOut = data?.timedOut === true;
+  return { ok: result?.isError !== true && data?.ok === true && data?.refused !== true && !timedOut && exitCode === 0 && !data?.signal, output,
+    evidence: { exitCode, timedOut, refused: data?.refused === true, truncated: data?.truncated === true,
+      durationMs: Number.isFinite(data?.durationMs) && data.durationMs >= 0 ? data.durationMs : null } };
 };
 
 export function createAuraTerminals({ now = () => new Date().toISOString() } = {}) {
@@ -31,14 +35,18 @@ export function createAuraTerminals({ now = () => new Date().toISOString() } = {
     let t = terminals.get(name);
     if (!t) {
       // The longest unused window makes room.
-      if (terminals.size >= MAX_TERMINALS) terminals.delete([...terminals.values()].sort((a, b) => a.used - b.used)[0].name);
-      terminals.set(name, (t = { name, cwd: null, entries: [], used: 0 }));
+      if (terminals.size >= MAX_TERMINALS) {
+        const idle = [...terminals.values()].filter(t => t.active === 0).sort((a, b) => a.used - b.used)[0];
+        if (!idle) throw Object.assign(Error('AURA_TERMINALS_BUSY'), { preDispatch: true });
+        terminals.delete(idle.name);
+      }
+      terminals.set(name, (t = { name, cwd: null, entries: [], used: 0, active: 0, cwdOrder: 0 }));
     }
     return t;
   };
   let order = 0;
-  const record = (t, command, ok, output) => {
-    t.entries.push({ at: now(), command: redactTerminal(command).slice(0, 300), ok, output: redactTerminal(output).trim().slice(-MAX_OUTPUT) });
+  const record = (t, command, ok, output, evidence = null) => {
+    t.entries.push({ at: now(), command: redactTerminal(command).slice(0, 300), ok, evidence, output: redactTerminal(output).trim().slice(-MAX_OUTPUT) });
     if (t.entries.length > MAX_ENTRIES) t.entries.shift();
   };
   return {
@@ -46,21 +54,31 @@ export function createAuraTerminals({ now = () => new Date().toISOString() } = {
     async run(args, call) {
       const { terminal, ...rest } = args || {};
       const t = get(terminalName(terminal));
-      t.used = ++order;
+      const invocation = ++order;
+      t.used = invocation;
+      const explicitCwd = rest.cwd !== undefined;
       if (rest.cwd === undefined && t.cwd) rest.cwd = t.cwd;
       const command = [rest.command, ...(Array.isArray(rest.args) ? rest.args : [])].filter(Boolean).join(' ');
+      t.active++;
       try {
         const result = await call(rest);
         const seen = outcome(result);
-        if (seen.ok && rest.cwd) t.cwd = rest.cwd;
-        record(t, command, seen.ok, seen.output);
+        // An older completion must not undo a newer verified directory selection.
+        // Inherited cwd is a snapshot for execution, not a new directory selection.
+        if (seen.ok && explicitCwd && rest.cwd && invocation > t.cwdOrder) {
+          t.cwd = rest.cwd;
+          t.cwdOrder = invocation;
+        }
+        record(t, command, seen.ok, seen.output, seen.evidence);
         return result;
       } catch (error) {
         record(t, command, false, String(error?.message || error));
         throw error;
+      } finally {
+        t.active--;
       }
     },
-    list: () => [...terminals.values()].map(({ name, cwd, entries }) => ({ name, cwd, entries: [...entries] })),
+    list: () => [...terminals.values()].map(({ name, cwd, entries, active }) => ({ name, cwd, active, entries: [...entries] })),
   };
 }
 

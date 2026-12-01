@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import {createSpeechTurn,recognitionText,isPlaybackEcho} from '../../runtime/src/lib/speechParts.mjs';
 
 function fixture(){
@@ -35,7 +36,26 @@ test('browser result segments do not concatenate words',()=>{
 test('stage keeps listening while speaking and queues conversation without stopping missions',()=>{
   const s=fs.readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
   assert.match(s,/if \(!talking \|\| !Recognition \|\| recognition \|\| document.hidden\) return/);
-  assert.match(s,/if\(busy\) \{ queuedSpeech.push\(text\); suppressSpeech=true; \}/);
+  assert.match(s,/if\(chatTurnActive\|\|voice\.speaking\)\{queuedSpeech\.push\(text\);/);
   assert.match(s,/if\(voice.on\)\{listen\(\);await voice.speak/);
-  assert.match(s,/if\(queuedSpeech.length\)/);
+  assert.match(s,/if\(!chatTurnActive&&!voice\.speaking&&queuedSpeech\.length\)void send\(queuedSpeech\.shift\(\)\)/);
+  assert.match(s,/current = handle;[\s\S]{0,300}listen\(\);/);
+  assert.doesNotMatch(s,/if\(!readAloud\|\|current\)return;\s*stopListening\(\)/);
+});
+
+
+test('recognized operator speech during playback waits in the real chat queue without cancelling playback or a mission', async()=>{
+  const s=fs.readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
+  const slice=(a,b)=>{const start=s.indexOf(a),end=s.indexOf(b,start);assert.ok(start>=0&&end>start);return s.slice(start,end);};
+  const received=[];
+  const ctx=vm.createContext({talking:true,chatTurnActive:false,queuedSpeech:[],voice:{speaking:true},operatorActivity(){},note(){},listen(){},async runChatTurn(text){received.push(text);}});
+  vm.runInContext(slice('function submitSpoken(text)', 'function listen()')+slice('function drainChatQueue(){','async function runChatTurn(text) {'),ctx);
+  ctx.submitSpoken('Vad händer nu?');
+  assert.equal(ctx.queuedSpeech.length,1);
+  assert.deepEqual(received,[]);
+  ctx.voice.speaking=false;
+  ctx.drainChatQueue();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(received,['Vad händer nu?']);
+  assert.equal(ctx.queuedSpeech.length,0);
 });

@@ -505,7 +505,6 @@ const voice = (() => {
   // Sentence by sentence: the next one is synthesized while the current one plays, so she starts quickly.
   async function speak(plan,onCue=()=>{}) {
     if(!readAloud||current)return;
-    stopListening();
     const {text,parts}=plan;if(!parts.length)return;
     const lang = /[åäö]|\b(och|jag|det|är|inte|du|har)\b/i.test(text) ? 'sv-SE' : 'en-US';
     const controller = new AbortController(), audio = new Audio(), urls = [];
@@ -515,6 +514,9 @@ const voice = (() => {
     const cue=()=>gate.play(token,index,parts[index]?.cues);
     const handle = { text, onCancel:[], cancel() { gate.cancel();controller.abort(); audio.pause(); clear();this.onCancel.forEach(f=>f());urls.forEach(u => URL.revokeObjectURL(u)); } };
     current = handle;
+    // Keep recognition available during playback. Its transcript echo guard and
+    // the serialized chat queue prevent replay from becoming another chat turn.
+    listen();
     const synth = part => fetch('/api/aura/voice/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ text: part, lang, engine }) })
       .then(async r=>{if(!r.ok)throw Error('VOICE_UNAVAILABLE');const blob=await r.blob();if(controller.signal.aborted)throw Error('VOICE_CANCELLED');const url=URL.createObjectURL(blob);urls.push(url);return {url,analysis:analyzeAuraSpeech(blob,controller.signal)};});
     audio.onplay=()=>{if(current!==handle)return;let stream=null;try{stream=audio.captureStream?.()??null;}catch{}aura.voice(stream,true);cue();};
@@ -591,7 +593,7 @@ function submitSpoken(text) {
   void send(text);
 }
 function listen() {
-  if (!talking || !Recognition || recognition || document.hidden || voice.speaking) return;
+  if (!talking || !Recognition || recognition || document.hidden) return;
   const r = new Recognition(); recognition = r;
   r.lang = 'sv-SE'; r.continuous = true; r.interimResults = true;
   const startedAt = Date.now();
