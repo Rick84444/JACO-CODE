@@ -110,3 +110,22 @@ test('OAuth session renewal or reauthorization never requests a manual API key',
   assert.equal(receipt.tools[0].state,'CONNECTED');
   assert.equal(starts,1);
 });
+
+test('provider failures cannot suppress MCP activation evidence; off stays off',async()=>{
+  const providers=new Map([['broken',{id:'broken',baseUrl:'https://example.com/v1'}]]);
+  const registry={providers,ensureDefaults(){},list:()=>[...providers.values()],register(p){providers.set(p.id,p);},probe:async id=>{if(id==='broken')throw Error('probe failed');return {ok:true,models:['model']}}};
+  const started=[];
+  const mcpHost={status:()=>[{id:'editor',status:'STOPPED',agentAccess:'read',tools:[]},{id:'disabled',status:'FAILED',agentAccess:'off',error:'arbitrary failure',tools:[]}],start:async id=>{started.push(id);return [{name:'read'}]}};
+  const receipt=await automaticConnections({registry,mcpHost,env:{}}).refresh();
+  assert.deepEqual(started,['editor']);
+  assert.equal(receipt.providers.find(p=>p.id==='broken').state,'UNREACHABLE');
+  assert.equal(receipt.tools.find(t=>t.id==='editor').state,'CONNECTED');
+});
+test('MCP discovery failure preserves provider observation and is not reported healthy',async()=>{
+  const providers=new Map();
+  const registry={providers,ensureDefaults(){},list:()=>[...providers.values()],register(p){providers.set(p.id,p);},probe:async()=>({ok:true,models:['model']})};
+  const receipt=await automaticConnections({registry,mcpHost:{status(){throw Error('host down')}},env:{}}).refresh();
+  assert.ok(receipt.providers.some(p=>p.state==='MODELS_AVAILABLE'));
+  assert.equal(receipt.ok,false);
+  assert.equal(receipt.problems[0].error,'MCP_DISCOVERY_FAILED');
+});

@@ -302,6 +302,7 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
       idempotencyKey: `seer-graph:${graphId}:${item.key}:attempt:${item.attempt + 1}`,
       source: 'seer-mission-graph',
       parent:{graphId,nodeKey:key,mainGoal:graph.objective,dependencies:item.dependencies,
+        intuitionId: graph.policy?.intuition_id || null, intuitionStatement: graph.policy?.intuition_statement || null,
         // Ordinary graph nodes are steps performed by Aura, not automatically spawned agents.
         // A nested decomposition carries task-agent context only after the planner explicitly delegates it.
         ...(item.strategy?.delegatedFrom ? {agent:{id:'task:'+JSON.stringify([graphId,key]),name:item.title,parentKey:item.strategy.delegatedFrom,kind:'task-agent'}} : {}),

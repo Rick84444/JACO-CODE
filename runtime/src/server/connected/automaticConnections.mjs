@@ -40,6 +40,8 @@ export function automaticConnections({ registry, mcpHost, env = process.env, now
     const rows = mcpHost.status().filter(s => (s.agentAccess !== 'off' || (s.status === 'FAILED' && Boolean(s.error))) && (!lite || ['editor','shell','browser'].includes(s.id) || (s.id === 'remote' && s.builtIn === true)));
     const out = [], todo = [];
     for (const s of rows) {
+      // Off is an operator boundary, including failed configurations.
+      if (s.agentAccess === 'off') { retry.delete(s.id); out.push({id:s.id,state:'INVALID',tools:[],remedy:'Disabled server; inspect its configuration in Integrations.'}); continue; }
       if (s.status === 'READY') { retry.delete(s.id); out.push({ id: s.id, state: 'CONNECTED', tools: s.tools.map(t => t.name) }); continue; }
       if (s.oauthState && s.credentialConfigured === false) {
         retry.delete(s.id);
@@ -84,8 +86,9 @@ export function automaticConnections({ registry, mcpHost, env = process.env, now
     for (const [id, baseUrl] of [['litert', env.JACO_LITERT_URL || 'http://127.0.0.1:9379/v1'], ['llamacpp', env.JACO_LLAMACPP_URL || 'http://127.0.0.1:9380/v1']]) {
       if (!registry.providers.has(id)) registry.register({ id, baseUrl, defaultModel: '' });
     }
-    const [providers, tools] = await Promise.all([
+    const [providers, toolResult] = await Promise.all([
       Promise.all(registry.list().map(async p => {
+        try {
         const host = new URL(p.baseUrl).hostname;
         const local = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
         if (!local && !p.credentialConfigured && p.apiKeyEnv) return { id: p.id, state: 'NO_KEY' };
@@ -94,10 +97,15 @@ export function automaticConnections({ registry, mcpHost, env = process.env, now
         // Keep an explicit operator choice; automatic defaults are adopted only when no model was chosen.
         if (result.ok && models.length && !p.defaultModel) registry.register({ ...p, defaultModel: models[0] });
         return { id: p.id, state: result.ok ? (models.length ? 'MODELS_AVAILABLE' : 'NO_CHAT_MODELS') : 'UNREACHABLE', models, toolCapability: 'UNTESTED' };
+        } catch { // One broken provider must not cancel the MCP activation receipt.
+          return {id:p.id,state:'UNREACHABLE',models:[],toolCapability:'UNTESTED',reason:'PROBE_FAILED'};
+        }
       })),
-      connectTools(),
+      connectTools().then(tools=>({tools,error:null}),()=>({tools:[],error:'MCP_DISCOVERY_FAILED'})),
     ]);
+    const tools=toolResult.tools;
     const problems = tools.filter(t => ['UNREACHABLE', 'RETRY_LATER', 'INVALID'].includes(t.state)).map(t => ({ kind: 'tool', id: t.id, state: t.state, error: t.error, remedy: t.remedy }));
+    if(toolResult.error) problems.push({kind:'tool',id:'mcp-host',state:'UNREACHABLE',error:toolResult.error,remedy:'Inspect MCP host status; retry on the next connection cycle.'});
     receipt = { observedAt: new Date(now()).toISOString(), providers, tools, problems, ok: problems.length === 0 && providers.some(p => p.state === 'MODELS_AVAILABLE') };
     at = now();
     return receipt;

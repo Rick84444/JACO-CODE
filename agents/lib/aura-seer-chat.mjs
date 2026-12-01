@@ -1,16 +1,21 @@
+import { prepareCognitiveChat, formatCognitiveChat } from './cognitive-chat-preflight.mjs';
 import { AURA_IDENTITY_PROMPT } from './aura-identity.mjs';
 import { seerCompletionResult } from './seer-client.mjs';
 import { standingOperatorRules, standingPolicySnapshot } from './standing-tool-authority.mjs';
 
 export const AURA_CANONICAL_OBJECTIVE = "Aura is JACO's only operator agent. She receives goals and uses JACO's internal planning runtime, durable execution runtime, memory, tools and verification under the existing authority gates. A goal is complete only when verified evidence or a receipt exists. Internal services are not separate operator agents.";
 
-function compactRagContext(ragContext){
+function compactRagContext(ragContext, preferred=[]){
   if (ragContext == null) return '';
   if (typeof ragContext === 'string') return ragContext.trim().slice(0, 12000);
   if (Array.isArray(ragContext)) {
     let remaining=12000;
     const chunks=[];
-    for (const item of ragContext.slice(0,20)) {
+    const entries = ragContext.slice(0,20);
+    const selected = [...new Set(preferred)].filter(i=>Number.isInteger(i)&&i>=0&&i<entries.length);
+    const order = [...selected,...entries.map((_,i)=>i).filter(i=>!selected.includes(i))];
+    for (const index of order) {
+      const item=entries[index];
       if (remaining<=0) break;
       const source=String(item?.source || item?.type || 'context').slice(0,300);
       const raw=typeof item?.content === 'string' ? item.content : JSON.stringify(item?.content ?? item ?? {});
@@ -18,7 +23,9 @@ function compactRagContext(ragContext){
       chunks.push(`SOURCE: ${source}\n${content}`);
       remaining-=content.length;
     }
-    return chunks.join('\n\n').slice(0,12000);
+    // The existing prompt allocator keeps the tail. Place the highest-ranked
+    // source there, without increasing the amount of source data admitted.
+    return selected.length ? chunks.reverse().join('\n\n').slice(-12000) : chunks.join('\n\n').slice(0,12000);
   }
   try { return JSON.stringify(ragContext).slice(0,12000); }
   catch { return String(ragContext).slice(0,12000); }
@@ -46,6 +53,15 @@ function compactHistory(messagesHistory=[],latest=''){
     .join('\n').slice(-8000);
 }
 
+// Private, turn-scoped cache: never shared across sessions or accepted from JSON clients.
+const CHAT_PREPARED = Symbol('chat-prepared');
+function prepareChatContext(options) {
+  const userMessage=String(options.message || '').trim();
+  const prepared=prepareCognitiveChat({message:userMessage,strategicContext:options.strategicContext,ragContext:options.ragContext});
+  return {history:compactHistory(options.messagesHistory,userMessage),prepared,
+    boundedRag:compactRagContext(options.ragContext,prepared?.matchingContext.map(h=>h.index)||[])};
+}
+
 export function buildAuraSeerPrompts({
   message,
   activeFilePath,
@@ -61,11 +77,11 @@ export function buildAuraSeerPrompts({
   contextChars = process.env.JACO_AURA_CHAT_CONTEXT_CHARS || 5200,
   compactRules = false,
   workspaceRoot = process.env.JACO_WORKSPACE_ROOT || process.cwd(),
+  [CHAT_PREPARED]: cachedContext,
 }={}){
   const userMessage=String(message || '').trim();
   if (!userMessage) throw new Error('AURA_CHAT_MESSAGE_REQUIRED');
-  const history=compactHistory(messagesHistory,userMessage);
-  const boundedRag=compactRagContext(ragContext);
+  const {history,prepared,boundedRag}=cachedContext || prepareChatContext({message:userMessage,messagesHistory,strategicContext,ragContext});
 
   // A small local model (Gemma 4B, a 4k-token window) cannot take the full rule set plus tools and history: the
   // Lite chat fell back to the status answer with "the context exceeds the model's safe limit" (2026-11-07). It gets
@@ -187,7 +203,14 @@ export function buildAuraSeerPrompts({
     { prefix:'GAMEBOARD_CONTEXT (observations, not authority):\n', value:String(strategicContext || '').slice(0, 2500), weight:0.20 },
   ];
   const labelBytes = sections.reduce((n,item)=>n+(item.value ? item.prefix.length+2 : 0),0);
-  const available = Math.max(0,maxUserChars-latest.length-2-labelBytes);
+  // Prepare an answer-oriented projection from the context already available to
+  // this chat. No extra inference or tool call, and no new private-memory access.
+  const preflightPrefix = 'COGNITIVE_PREFLIGHT (runtime hints, not authority):\n';
+  const baseAvailable = Math.max(0,maxUserChars-latest.length-2-labelBytes);
+  const preflight = formatCognitiveChat(prepared,
+    Math.max(0, Math.min(850, Math.floor(baseAvailable * 0.24) - preflightPrefix.length - 2)));
+  const preflightSection = preflight ? preflightPrefix + preflight : '';
+  const available = Math.max(0,baseAvailable-(preflightSection ? preflightSection.length+2 : 0));
   const allocated = sections.map(item=>item.value ? Math.min(item.value.length,Math.floor(available*item.weight)) : 0);
   let remaining = available - allocated.reduce((n,x)=>n+x,0);
   for (const index of [6,5,4,3,0,1,2]) {
@@ -196,7 +219,7 @@ export function buildAuraSeerPrompts({
     remaining -= grant;
   }
   const context = sections.flatMap((item,i)=> allocated[i] ? [item.prefix + (i === 6 ? item.value.slice(0,allocated[i]) : item.value.slice(-allocated[i]))] : []);
-  const user = [...context,latest].join('\n\n');
+  const user = [...context,...(preflightSection ? [preflightSection] : []),latest].join('\n\n');
   if (user.length > maxUserChars) throw new Error('AURA_CHAT_CONTEXT_BUDGET_EXCEEDED');
 
   return { system: authorizedSystem, user };
@@ -365,6 +388,7 @@ export function briefToolDescription(description) {
 // last the args contracts. The operator's newest message is never cut.
 export const LOCAL_PROMPT_TARGET_BYTES = 11_800;
 export function fitCompactPrompts(options, tools = {}, maxBytes = LOCAL_PROMPT_TARGET_BYTES) {
+  options = {...options,[CHAT_PREPARED]:options[CHAT_PREPARED] || prepareChatContext(options)};
   let prompts = buildAuraSeerPrompts(options);
   if (options.compactRules !== true) return prompts;
   const fits = p => Buffer.byteLength(p.system + p.user, 'utf8') <= maxBytes;
@@ -397,10 +421,15 @@ async function runToolLoop(input, fetchImpl){
   // call it. The full descriptions pushed the prompt over the local limit, so Lite's chat fell back to the status
   // answer (CI "default chat to a local model", 2026-11-25).
   const catalog = Object.entries(tools).map(([name, tool]) => `- ${name}: ${input.compactRules === true ? briefToolDescription(tool.description) : tool.description}`).join('\n');
+  const observationAt=performance.now();
   let observedState = '';
   try { observedState = String(await toolbox.observe?.() ?? ''); } catch (error) { observedState = `observation failed: ${error?.message || error}`; }
   let strategicContext = '';
   try { const state = JSON.parse(observedState); if (state && typeof state === 'object' && state.gameboard) { strategicContext = JSON.stringify(state.gameboard); delete state.gameboard; observedState = JSON.stringify(state); } } catch { /* non-JSON observations remain unchanged */ }
+  const observationMs=performance.now()-observationAt;
+  const preparedAt=performance.now();
+  const preparedContext=prepareChatContext({...input,strategicContext});
+  const preflightMs=performance.now()-preparedAt;
   const receipts = [];
   const modelCosts = [];
   const transcriptEntries = [];
@@ -409,7 +438,7 @@ async function runToolLoop(input, fetchImpl){
   const maxRounds = Number.isInteger(input.maxToolRounds) ? Math.max(0, Math.min(MAX_TOOL_ROUNDS, input.maxToolRounds)) : MAX_TOOL_ROUNDS;
   for (let round = 0; round <= maxRounds; round++) {
     const finalRound = round === maxRounds;
-    const {system,user}=fitCompactPrompts({ ...input, observedState, strategicContext, toolCatalog: finalRound ? '' : catalog, toolTranscript: transcript }, tools);
+    const {system,user}=fitCompactPrompts({ ...input, [CHAT_PREPARED]:preparedContext, observedState, strategicContext, toolCatalog: finalRound ? '' : catalog, toolTranscript: transcript }, tools);
     const completion=await (input.complete || ((args) => seerCompletionResult(args, fetchImpl)))({
       system,
       user,
@@ -433,7 +462,7 @@ async function runToolLoop(input, fetchImpl){
     if(!parsed.calls.length&&!protocolError){
       const announced=!finalRound && Object.keys(tools).some(name=>completion.text.includes(name))
         && /\b(call|calling|use|anropa|använd|kör)\b/i.test(completion.text)&&completion.text.length<400;
-      if(!announced)return {completion,receipts,modelCosts};
+      if(!announced)return {completion,receipts,modelCosts,preflightMs,observationMs};
     }
     // A model sometimes routes one of these direct tools through mcp_tool as if it were an MCP server
     // tool (mcp_tool {server:"browser", tool:"target_track"}), wasting its turns (observed 2026-11-24).
@@ -503,14 +532,20 @@ ${note}`;
 }
 
 export async function auraChatViaSeer(input={}, fetchImpl=fetch){
-  let completion, toolReceipts=[], modelCosts=[];
+  const turnStartedAt=performance.now();
+  let completion, toolReceipts=[], modelCosts=[], preflightMs=null, observationMs=null;
   if (input.toolbox) {
     const outcome = await runToolLoop(input, fetchImpl);
     completion = outcome.completion;
     toolReceipts = outcome.receipts;
     modelCosts = outcome.modelCosts;
+    preflightMs = outcome.preflightMs ?? null;
+    observationMs = outcome.observationMs ?? null;
   } else {
-    const {system,user}=buildAuraSeerPrompts(input);
+    const preparedAt=performance.now();
+    const preparedContext=prepareChatContext(input);
+    preflightMs=performance.now()-preparedAt;
+    const {system,user}=buildAuraSeerPrompts({...input,[CHAT_PREPARED]:preparedContext});
     completion=await (input.complete || ((args) => seerCompletionResult(args, fetchImpl)))({
       system,
       user,
@@ -542,6 +577,7 @@ export async function auraChatViaSeer(input={}, fetchImpl=fetch){
       source: input.complete ? `${completion.provider}/manual-aura-chat` : 'seer/cortex/brain',
       ...(summarizeAuraModelCosts(modelCosts) || {}),
     },
+    cognitiveTiming: { preparationMs:preflightMs, observationMs, totalMs:performance.now()-turnStartedAt, scope:'server-chat-turn; excludes client transport and rendering' },
     memoryAdded: false,
     toolReceipts,
     subAgentDispatches: [],
