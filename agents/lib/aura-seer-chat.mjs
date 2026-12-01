@@ -87,7 +87,7 @@ export function buildAuraSeerPrompts({
   const operatorRules = standingOperatorRules(workspaceRoot);
   const policy = standingPolicySnapshot(workspaceRoot);
   const policyDecisions = Object.entries(policy).map(([name,value])=>name+'='+value.status+(value.revision!=null?'@'+value.revision:'')).join(', ');
-  const policyRule = 'RUNTIME POLICY (observed, checked again at dispatch): '+policyDecisions+'. In-scope ALLOW needs no repeat confirmation. REVIEW requires the actual scoped operator decision; DENY is a stop, not an instruction to find a bypass. LEGACY is not permission. Capability, scope, hard safety, authentication and spend checks still apply. The model never invents additional permission or blanket approval requirements.';
+  const policyRule = 'RUNTIME POLICY: '+(Object.values(policy).every(v=>v.status==='LEGACY')?'LEGACY (no standing grant)':policyDecisions)+'. In-scope ALLOW needs no repeat confirmation; REVIEW needs scoped decision; DENY stops. Recheck at dispatch; scope, hard gates, credentials and spend apply.';
   const actionFirst = chatMode === 'action' ? 'ACTION-FIRST: execute clear orders with the advertised tools before answering. Do not narrate a proposed tool call instead of making it. Use existing authorization without repeated confirmation. If one integration fails, try another permitted route. For a routine result use one to three short sentences: action, verified result, any remaining blocker. Explain more only if requested. Do not finish with offers or approval questions for already authorized work. Never invent receipts or bypass policy.' : null;
   const system = compact ? [
     "You are Aura, JACO's operator agent. You plan, act with tools and verify; a goal is done only with a verified receipt.",
