@@ -86,6 +86,11 @@ export function defaultServers({ repoRoot, runtimeRoot }) {
     editor: { name: 'JACO Editor', role: 'project files, git and observed runtime', icon: 'jaco', agentAccess: 'read', gameboardJournalOnly: true,
       command: process.execPath, args: [path.join(runtimeRoot, 'dist', 'jaco-editor.mjs')], cwd: runtimeRoot,
       env: { JACO_RUNTIME_URL: process.env.JACO_RUNTIME_URL || 'http://127.0.0.1:3000' } },
+    // The installed runtime must have the same native file-editing surface as a checkout.
+    ...(fs.existsSync(path.join(runtimeRoot, 'dist', 'jaco-filesystem.mjs')) ? { filesystem: {
+      name: 'Filesystem', role: `read and write files under ${repoRoot}`, icon: 'mcp', agentAccess: 'write',
+      command: process.execPath, args: [path.join(runtimeRoot, 'dist', 'jaco-filesystem.mjs'), repoRoot], cwd: runtimeRoot,
+    } } : {}),
     // The same bundled shell discovers actual Windows/Linux executables; do not hide it on Windows.
     // Built-in shell is write-enabled by default; preserve explicit operator access settings.
     ...(fs.existsSync(path.join(runtimeRoot, 'dist', 'jaco-shell.mjs')) ? { shell: {

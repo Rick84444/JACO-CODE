@@ -98,3 +98,80 @@ test('the MCP host starts it as a real server with tools', async t => {
   const tools = await host.start('filesystem');
   assert.ok(tools.some(x => x.name === 'write_file'));
 });
+
+// Verify the installed layout, not merely the development checkout.
+test('Lite advertises and starts its bundled native filesystem tool', async t => {
+  const root = workspace(t);
+  const runtimeRoot = workspace(t);
+  const dist = path.join(runtimeRoot, 'dist');
+  fs.mkdirSync(dist);
+  fs.copyFileSync(SERVER, path.join(dist, 'jaco-filesystem.mjs'));
+  const old = process.env.JACO_LITE;
+  process.env.JACO_LITE = '1';
+  t.after(() => { if (old === undefined) delete process.env.JACO_LITE; else process.env.JACO_LITE = old; });
+  const configFile = path.join(root, 'none.json');
+  const config = loadServerConfig({ configFile, repoRoot: root, runtimeRoot });
+  assert.equal(config.filesystem.agentAccess, 'write');
+  assert.equal(config.filesystem.args[0], path.join(dist, 'jaco-filesystem.mjs'));
+  assert.equal(config.filesystem.args[1], root);
+  const host = new StdioMcpHost({ configFile, repoRoot: root, runtimeRoot });
+  t.after(() => { for (const client of host.clients.values()) client.stop(); });
+  const tools = await host.start('filesystem');
+  assert.ok(tools.some(x => x.name === 'write_file'));
+  assert.ok(tools.some(x => x.name === 'read_text_file'));
+});
+
+test('Aura chat dispatch writes and verifies a real Lite file; live revocation prevents another write', async t => {
+  const { callAuraMcpTool, discoverAuraMcpTools } = await import('../../runtime/src/server/mcp/auraAgentMcpCall.mjs');
+  const root = workspace(t);
+  const runtimeRoot = workspace(t);
+  const dist = path.join(runtimeRoot, 'dist');
+  fs.mkdirSync(dist);
+  fs.copyFileSync(SERVER, path.join(dist, 'jaco-filesystem.mjs'));
+  const old = process.env.JACO_LITE;
+  process.env.JACO_LITE = '1';
+  t.after(() => { if (old === undefined) delete process.env.JACO_LITE; else process.env.JACO_LITE = old; });
+  const mandate = path.join(root, '.jaco', 'state', 'autonomy', 'mandates.json');
+  fs.mkdirSync(path.dirname(mandate), { recursive: true });
+  const save = decision => fs.writeFileSync(mandate, JSON.stringify([{
+    id:'operator-level5-default', enabled:true, signedByOperator:true, validity:'STANDING', expiresAt:null,
+    decisions:{READ:'ALLOW', LOCAL_MUTATION:decision, EXTERNAL_MUTATION:'DENY', PUBLISH:'DENY', FINANCIAL:'REVIEW'}
+  }]));
+  save('ALLOW');
+  const host = new StdioMcpHost({ configFile:path.join(root,'.jaco','mcp','servers.json'), repoRoot:root, runtimeRoot });
+  t.after(() => host.stopAll());
+  const discovered = await discoverAuraMcpTools(host,'filesystem');
+  assert.ok(discovered.tools.some(x => x.name === 'write_file' && !x.readOnly));
+  const call = (tool,args,mode='write') => callAuraMcpTool(host,{server:'filesystem',tool,args,mode});
+  const result = await call('filesystem.write_file',{path:'probe.txt',content:'verified'});
+  assert.notEqual(result.isError,true);
+  assert.equal(fs.readFileSync(path.join(root,'probe.txt'),'utf8'),'verified');
+  const read = await call('read_text_file',{path:'probe.txt'},'read');
+  assert.equal(read.content[0].text,'verified');
+  const escaped = await call('write_file',{path:'../outside.txt',content:'refused'});
+  assert.equal(escaped.isError,true);
+  save('DENY');
+  await assert.rejects(call('write_file',{path:'second.txt',content:'refused'}),/MCP_STANDING_MANDATE_DENY/);
+  assert.equal(fs.existsSync(path.join(root,'second.txt')),false);
+});
+
+test('Aura dispatcher executes real Node version through native shell and records terminal output', async t => {
+  const { callAuraMcpTool } = await import('../../runtime/src/server/mcp/auraAgentMcpCall.mjs');
+  const { auraTerminals } = await import('../../runtime/src/server/mcp/auraTerminals.mjs');
+  const root = workspace(t);
+  const old = process.env.JACO_LITE;
+  delete process.env.JACO_LITE;
+  t.after(() => { if (old !== undefined) process.env.JACO_LITE = old; });
+  const mandate = path.join(root,'.jaco','state','autonomy','mandates.json');
+  fs.mkdirSync(path.dirname(mandate),{recursive:true});
+  fs.writeFileSync(mandate,JSON.stringify([{id:'operator-level5-default',enabled:true,signedByOperator:true,validity:'STANDING',expiresAt:null,decisions:{READ:'ALLOW',LOCAL_MUTATION:'ALLOW',EXTERNAL_MUTATION:'DENY'}}]));
+  const host = new StdioMcpHost({configFile:path.join(root,'.jaco','mcp','servers.json'),repoRoot:root,runtimeRoot:path.join(ROOT,'runtime')});
+  t.after(() => host.stopAll());
+  const result = await callAuraMcpTool(host,{server:'shell',tool:'shell_read',mode:'read',args:{command:'node',args:['--version'],terminal:'native-probe'}});
+  assert.notEqual(result.isError,true);
+  const observed = JSON.parse(result.content[0].text);
+  assert.match(observed.stdout,/v\d+\.\d+\.\d+/);
+  const terminal = auraTerminals.list().find(x=>x.name==='native-probe');
+  assert.equal(terminal.entries.at(-1).ok,true);
+  assert.match(terminal.entries.at(-1).output,/v\d+\.\d+\.\d+/);
+});

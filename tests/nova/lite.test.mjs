@@ -161,7 +161,7 @@ test('builder: stages dist without maps, adds launcher and license, scans for se
   fs.writeFileSync(path.join(repo, 'LICENSE'), 'MIT');
   const install = stage => { fs.mkdirSync(path.join(stage, 'node_modules', '.bin'), { recursive: true }); fs.writeFileSync(path.join(stage, 'node_modules', 'express.js'), 'x'); fs.writeFileSync(path.join(stage, 'node_modules', '.bin', 'shim.cmd'), 'x'); fs.mkdirSync(path.join(stage, 'node_modules', '@img'), { recursive: true }); fs.writeFileSync(path.join(stage, 'node_modules', '@img', 'sharp.node'), 'x'); };
   const bundleNova = async outfile => fs.writeFileSync(outfile, '// nova');
-  const bundleSetup = async stage => { for (const file of ['workplace.mjs', 'jaco-editor.mjs', 'jaco-shell.mjs', 'voice-link.mjs']) fs.writeFileSync(path.join(stage, 'dist', file), file === 'jaco-editor.mjs' ? '// test bundle gameboard_status' : '// test bundle'); };
+  const bundleSetup = async stage => { for (const file of ['workplace.mjs', 'jaco-editor.mjs', 'jaco-shell.mjs', 'jaco-filesystem.mjs', 'voice-link.mjs']) fs.writeFileSync(path.join(stage, 'dist', file), file === 'jaco-editor.mjs' ? '// test bundle gameboard_status' : '// test bundle'); };
   const r = await buildLite({ repoRoot: repo, runtimeDir: runtime, outDir: out, install, bundleNova, bundleSetup });
   const entries = readZip(fs.readFileSync(r.zipPath));
   const names = entries.map(e => e.name);
@@ -287,7 +287,7 @@ test('Lite health accepts only the real JSON product, never the SPA HTML fallbac
 test('Lite restarts an exited durable executor, keeps Core alive and does not restart during shutdown', async () => {
   const root = tmp(), install = path.join(root,'install'), project = path.join(root,'project');
   const files = ['dist/server.cjs','dist/index.html','dist/assets/test.js','dist/workplace.mjs',
-    'dist/jaco-editor.mjs','dist/connect.html','dist/nova.mjs','node_modules/express/package.json'];
+    'dist/jaco-editor.mjs','dist/jaco-filesystem.mjs','dist/connect.html','dist/nova.mjs','node_modules/express/package.json'];
   for (const file of files) {
     const full=path.join(install,file);
     fs.mkdirSync(path.dirname(full),{recursive:true});
@@ -568,7 +568,7 @@ test('startup admission: blocked owner does not spawn anything; default port is 
   const root=tmp(), install=path.join(root,'install'), project=path.join(root,'project');
   try {
     for (const file of ['dist/server.cjs','dist/index.html','dist/assets/test.js','dist/workplace.mjs',
-      'dist/jaco-editor.mjs','dist/connect.html','dist/nova.mjs','node_modules/express/package.json']) {
+      'dist/jaco-editor.mjs','dist/jaco-filesystem.mjs','dist/connect.html','dist/nova.mjs','node_modules/express/package.json']) {
       const full=path.join(install,file);
       fs.mkdirSync(path.dirname(full),{recursive:true});fs.writeFileSync(full,'test fixture');
     }
