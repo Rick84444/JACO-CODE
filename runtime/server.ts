@@ -372,6 +372,31 @@ function organizationMandate(organization: any, agentId = 'aura') {
   };
 }
 
+// Read the same durable graph source as Gameboard; no alternate planner or write authority.
+async function readAuraGameboardContext() {
+  const observedAt = new Date().toISOString();
+  try {
+    const base = new URL(String(process.env.SEER_URL || 'http://127.0.0.1:2997')).origin;
+    const token = process.env.SEER_TOKEN || process.env.JACO_GATEWAY_TOKEN || process.env.GATEWAY_TOKEN || GATEWAY_TOKEN;
+    const response = await fetch(base + '/cortex/mission-graphs', {headers: token ? {Authorization: 'Bearer ' + token} : {}, signal: AbortSignal.timeout(2500)});
+    if (!response.ok) throw new Error('GRAPH_HTTP_' + response.status);
+    const graphs: any = await response.json();
+    if (!Array.isArray(graphs)) throw new Error('GRAPH_SCHEMA_INVALID');
+    const active = graphs.filter((g: any) => g?.status === 'ACTIVE').slice(0, 3);
+    return {observedAt, status: 'OBSERVED', source: 'Gameboard persisted mission graphs', graphs: active.map((g: any) => {
+      const plan = planView(g);
+      return {id: plan.id, intuition: String(plan.intuition || '').slice(0, 500), intuitionId: plan.intuitionId,
+        objective: String(plan.objective || '').slice(0, 300), progress: plan.progress,
+        nodes: plan.nodes.filter((n: any) => !['SUPERSEDED','CANCELLED'].includes(n.status)).slice(0, 8).map((n: any) => ({
+          key: n.key, title: String(n.title || '').slice(0, 150), status: n.status,
+          dependencies: n.dependencies.slice(0, 8), verifiedEvidence: n.status === 'VERIFIED' && n.evidenceRefs.length > 0
+        })), truncated: plan.nodes.length > 8};
+    })};
+  } catch {
+    return {observedAt, status: 'UNAVAILABLE', source: 'Gameboard persisted mission graphs'};
+  }
+}
+
 function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam, organization }: { connectedRuntime: any; seerLiveWorkstream: any; readAgentTeam?: () => Promise<any>; organization?: any }) {
   // A toolbox is built per chat answer, so this counts the web searches of one answer.
   let webSearches = 0;
@@ -394,6 +419,7 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
       const mission: any = connectedRuntime.novaMissions.current();
       return JSON.stringify({
         observedAt: new Date().toISOString(),
+        gameboard: organization?.authorize('aura','files.read')?.allowed ? await readAuraGameboardContext() : {status:'NOT_AUTHORIZED'},
         services: await auraServiceHealth(),
         currentNovaMission: mission ? { id: mission.id, status: mission.status, phase: mission.phase, turn: mission.turn, failures: mission.failures, goal: String(mission.goal).slice(0, 200) } : null,
         providers: connectedRuntime.providers.list().map((p: any) => {
@@ -409,6 +435,10 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
       }, null, 1);
     },
     tools: {
+      gameboard_context: {
+        description: 'Read Gameboard: the original operator intuition, live strategic goals, prerequisites and persisted evidence. Read-only; no new authority. args: {}',
+        run: async () => readAuraGameboardContext(),
+      },
       org_mandate: {
         description: 'Read the mandate the operator has recorded for an agent in the organization registry (permissions granted, budget, autonomy, traits, mail, folder). Use this, not the mission text, to answer what the operator has granted you. It is a record: it does not enable tools, and a running mission may restrict you further. args: {"agentId":"aura"}',
         run: async (args: any) => organizationMandate(organization, String(args?.agentId || 'aura')) || { error: 'AGENT_NOT_FOUND' },

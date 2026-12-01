@@ -1,0 +1,5 @@
+# Design
+
+One Aura, one mission graph, one existing memory authority. Static product identity is compact, provider independent and versioned; live Gameboard context is retrieved from the same authorized graph source as the GUI. Operator vision is durable private memory, distinct from an active mission or signed authority. No automatic goal activation, new memory database, new agent, or permission grant. Distinguish observed state, historical memory and product contracts. Model substitution may alter answer quality but not the configured product identity.
+
+Hypothesis: explicit stable identity plus current graph retrieval reduces repeated explanations relative to the existing prompt. Falsifier: a fresh chat cannot identify the avatar/domain or explain immutable intuition and active graph without prompting. Test deterministic prompt construction and bounded read-only graph projection, including unavailable service and invalid data. No empirical model improvement claimed without paired live trials.
