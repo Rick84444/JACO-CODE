@@ -257,15 +257,21 @@ function balancedEnd(s, open, close){
 function parseToolCalls(text=''){
   const raw=String(text).trim();
   // Models often narrate a sentence before the call or wrap it in a code fence; gemini-2.5-flash did
-  // both and every such turn was discarded as a protocol error (observed 2026-11-24). The call must
-  // still start its own line and be valid JSON, and nothing else in the reply is ever executed.
+  // both and every such turn was discarded as a protocol error (observed 2026-11-24). Mutations must
+  // still start their own line and be valid JSON; inline reads have a narrow compatibility path.
   const line=/(^|\n)[ \t]*(?:```[A-Za-z]*[ \t]*\n[ \t]*)?(?=TOOL_CALLS? )/.exec(raw);
-  const source=line ? raw.slice(line.index+line[0].length) : raw;
+  // Some providers concatenate a sentence and a tool marker without a newline.
+  // Recover only an unambiguous inline read; write calls must use the normal protocol.
+  const markers=[...raw.matchAll(/TOOL_CALLS?\s+(?=[{\[])/g)];
+  const inline=!line && markers.length===1 && markers[0].index>0
+    && /[.!]\s*$/.test(raw.slice(0,markers[0].index))
+    && !/[\x60"']/.test(raw.slice(0,markers[0].index));
+  const source=line ? raw.slice(line.index+line[0].length) : inline ? raw.slice(markers[0].index) : raw;
   const batch=source.startsWith('TOOL_CALLS ');
   const single=!batch&&source.startsWith('TOOL_CALL ');
   // Treat tool-shaped source as a protocol error, not as an answer or executable code.
   const toolLike=/^\s*(?:```[^\n]*\n\s*)?(?:TOOL_CALLS?\b|TOOL_CODE\b|print\s*\(\s*(?:mcp_tool|[a-z_]+_read)\s*\()/m.test(raw);
-  if(!batch&&!single)return {calls:[],invalid:toolLike};
+  if(!batch&&!single)return {calls:[],invalid:toolLike || markers.length>0};
   const normalize = call => {
     if(!call||typeof call!=='object'||Array.isArray(call)||typeof call.name!=='string'||
       !/^[a-zA-Z0-9_.-]{1,80}$/.test(call.name)||Object.keys(call).some(k=>k!=='name'&&k!=='args')||
@@ -300,7 +306,7 @@ function parseToolCalls(text=''){
       if(new Set(calls.map(call=>JSON.stringify(call))).size!==1)throw Error('USE_TOOL_CALLS_BATCH');
     }
     const unique=[...new Map(calls.map(call=>[JSON.stringify(call),call])).values()];
-    return {calls:unique,invalid:false};
+    return {calls:unique,invalid:false,inline};
   } catch {return {calls:[],invalid:true};}
 }
 
@@ -395,9 +401,10 @@ async function runToolLoop(input, fetchImpl){
     }, fetchImpl);
     if (completion.costStatus) modelCosts.push({ status: completion.costStatus, usd: completion.costUsd ?? null });
     const parsed = parseToolCalls(completion.text);
-    const protocolError=parsed.invalid;
+    const protocolError=parsed.invalid || (parsed.inline && parsed.calls.some(call=>!BATCH_READ_TOOLS.has(call.name)));
     if(finalRound && (protocolError || parsed.calls.length)) {
-      const mission = await continueAsMission(input, tools, receipts);
+      // Never turn a malformed protocol response into a new mutation.
+      const mission = protocolError ? null : await continueAsMission(input, tools, receipts);
       return {
         completion:{...completion,text: mission
           ? `This needs more steps than one chat answer allows, so I continue it as a mission (${mission}). You can follow it under current work. ${receipts.length - 1} tool calls from this answer are in the receipts.`
@@ -420,6 +427,7 @@ async function runToolLoop(input, fetchImpl){
       return {name:inner,args:args&&typeof args==='object'&&!Array.isArray(args)?args:{}};
     });
     const invalid=protocolError||!calls.length||
+      (parsed.inline&&calls.some(call=>!BATCH_READ_TOOLS.has(call.name)))||
       calls.some(call=>!Object.hasOwn(tools,call.name))||
       (calls.length>1&&calls.some(call=>!BATCH_READ_TOOLS.has(call.name)))||
       receipts.length+calls.length>MAX_TOOL_CALLS;

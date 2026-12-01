@@ -374,7 +374,7 @@ document.addEventListener('visibilitychange', () => { if (!detached && !document
 
 // ---------- Conversation: the same encrypted chat session the IDE uses ----------
 // A request for work rather than conversation (Swedish and English imperatives and work nouns).
-const WORK_REQUEST = /(?:^|[^\p{L}])(gör|fixa|bygg|skapa|skriv|koda|ändra|starta|stoppa|kör|öppna|sök|hitta|installera|testa|uppdatera|ta bort|radera|skicka|ladda|deploya|merga|commita|pusha|kolla|undersök|analysera|implementera|reparera|do|fix|build|create|write|code|change|start|stop|run|open|search|find|install|test|update|delete|send|deploy|merge|commit|push|check|investigate|analy[sz]e|implement|repair)(?![\p{L}])/iu;
+const WORK_REQUEST = /(?:^|[^\p{L}])(gör|fixa|bygg|skapa|skriv|koda|ändra|starta|stoppa|kör|öppna|sök|hitta|installera|testa|uppdatera|ta bort|radera|skicka|ladda|deploya|merga|commita|pusha|kolla|undersök|analysera|implementera|reparera|påbörja|börja|fortsätt|genomför|utför|do|fix|build|create|write|code|change|start|stop|run|open|search|find|install|test|update|delete|send|deploy|merge|commit|push|check|investigate|analy[sz]e|implement|repair)(?![\p{L}])/iu;
 // A question about what she is doing is conversation, even with a work verb in it.
 const QUESTION = /^\s*(vad|hur|varför|när|vem|vilken|vilket|what|how|why|when|who|which)(?![\p{L}])/iu;
 const log = $('log');
