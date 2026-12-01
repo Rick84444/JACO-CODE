@@ -66,6 +66,11 @@ function astAnalysis(text,filePath,{outline=false}={}){
 
 // Same parser as the canonical repository index, but for the current source
 // contents. This is observation, not type checking, test evidence or authority.
+/**
+ * @param {string} text
+ * @param {string} filePath
+ * @param {{view?: 'outline'|'lines', startLine?: number, endLine?: number}} [options]
+ */
 export function repositorySourceView(text,filePath,{view='outline',startLine,endLine}={}){
   if(typeof text!=='string'||typeof filePath!=='string')throw Error('REPOSITORY_SOURCE_INVALID');
   const lines=text.split(/\r\n|\n|\r/);
