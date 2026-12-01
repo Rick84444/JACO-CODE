@@ -85,7 +85,7 @@ import { auraTerminals } from './src/server/mcp/auraTerminals.mjs';
 import { discoverAuraMcpTools, callAuraMcpTool, readPublicViaMcp, githubRepoFromRemote, readGithubPullRequest } from './src/server/mcp/auraAgentMcpCall.mjs';
 import { createGithubAuth } from "./src/server/github/githubAuth.mjs";
 import { createPluginLogin } from './src/server/connected/pluginLogin.mjs';
-import { standingToolAuthority, mcpAuthorityRoot, operatorTaskEnabled } from '../agents/lib/standing-tool-authority.mjs';
+import { standingToolAuthority, standingPolicySnapshot, mcpAuthorityRoot, operatorTaskEnabled } from '../agents/lib/standing-tool-authority.mjs';
 import { MCP_INTEGRATION_CATALOG, pluginLoginPreset, marketplaceEntries, financialOptions } from './src/lib/mcpIntegrationCatalog.mjs';
 import { searchPluginRegistry } from './src/server/mcp/pluginRegistry.mjs';
 import { readGithubActions } from "./src/server/github/githubActions.mjs";
@@ -726,8 +726,8 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
         },
       },
       policy_get: {
-        description: 'Current auto-approval policy: level 0-5, whether agents may edit rules, extra blocked patterns. args: {}',
-        run: async () => loadApprovalPolicy({ file: policyFilePath(WORKSPACE_ROOT) }),
+        description: 'Current signed GUI standing policy decisions and revision plus legacy auto-approval settings. Actual runtime checks remain authoritative. args: {}',
+        run: async () => ({...loadApprovalPolicy({ file: policyFilePath(WORKSPACE_ROOT) }),standing:standingPolicySnapshot(WORKSPACE_ROOT)}),
       },
       policy_update: {
         description: 'Change the auto-approval rules (level 0-5, extraBlocked regex list). Only works when the operator granted rule edits (JACO_POLICY_EDIT_GRANT=1). Outgoing spend stays blocked regardless. args: {"level":3,"extraBlocked":["..."],"reason":"why, tied to the root goal"}',
