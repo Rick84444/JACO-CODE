@@ -62,3 +62,40 @@ test('interpreter resolution respects the real PATH rather than an assumed alias
   const info=new SafeShell({workspace:dir,env:{...env,JACO_SHELL_INTERPRETERS:'0'},auditFile:false}).info({query:'pwsh'});
   assert.match(info.local.capabilities[0].route,/disabled by operator/);
 });
+
+test('additional developer binaries expose only exact read-only version probes',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'aura-probes-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const env={PATH:dir,JACO_SHELL_INTERPRETERS:'1'};
+  for(const [command,args] of [['rg',['--version']],['tree-sitter',['--version']],['docker',['--version']],['dotnet',['--version']],['go',['version']],['ollama',['--version']],['git',['--version']],['npm',['--version']],['node',['--version']],['python',['--version']]]){
+    assert.equal(classify(command,args,{workspace:dir,env,mode:'read'}).mode,'read',command);
+    assert.equal(classify(command,[...args,'./script.js'],{workspace:dir,env,mode:'read'}).ok,false,command+' additional argument');
+  }
+  for(const [command,args] of [['docker',['run','image']],['go',['run','.']],['rg',['pattern','.']],['tree-sitter',['parse','x.js']],['dotnet',['run']],['ollama',['serve']]]){
+    assert.equal(classify(command,args,{workspace:dir,env,mode:'write'}).ok,false,command+' unapproved action');
+  }
+  assert.equal(classify('python',['-v'],{workspace:dir,env,mode:'read'}).ok,false);
+  assert.equal(classify('python',['--version'],{workspace:dir,env:{...env,JACO_SHELL_INTERPRETERS:'0'},mode:'read'}).ok,false);
+});
+test('fixed native probe executes an observed binary and returns real evidence, not discovery',{skip:process.platform==='win32'},async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'aura-probe-execution-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'rg'),'#!/bin/sh\nprintf "rg fixture 1.0\\n"\n',{mode:0o700});
+  const shell=new SafeShell({workspace:dir,env:{PATH:dir},auditFile:false});
+  assert.equal(shell.info({query:'rg'}).local.capabilities[0].execution,'unverified');
+  assert.match(shell.info({query:'rg'}).local.capabilities[0].route,/exact version probe only/);
+  const receipt=await shell.run({command:'rg',args:['--version'],mode:'read'});
+  assert.equal(receipt.ok,true);assert.equal(receipt.exitCode,0);assert.match(receipt.stdout,/rg fixture 1.0/);
+  assert.match(receipt.outputSha256,/^[a-f0-9]{64}$/);
+  const refusal=await shell.run({command:'rg',args:['--version','extra'],mode:'read'});
+  assert.equal(refusal.refused,true);
+  fs.unlinkSync(path.join(dir,'rg'));
+  const missing=await shell.run({command:'rg',args:['--version'],mode:'read'});
+  assert.equal(missing.refused,true);assert.match(missing.reason,/COMMAND_NOT_FOUND/);
+});
+test('advanced tool recipes describe real protocol acceptance criteria, not installation',()=>{
+  assert.match(commandRecipe('tree-sitter').verify,/fixture/);
+  assert.match(commandRecipe('typescript-language-server').verify,/Initialize the protocol/);
+  assert.match(commandRecipe('debugpy').verify,/breakpoint/);
+  assert.match(commandRecipe('scrapling').verify,/local HTML fixture/);
+});
