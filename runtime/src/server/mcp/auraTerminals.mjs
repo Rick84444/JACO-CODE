@@ -22,7 +22,11 @@ const outcome = result => {
   const text = String(result?.content?.find?.(item => item?.type === 'text')?.text || '');
   let data = null; try { data = JSON.parse(text); } catch { /* plain text */ }
   const output = data ? [data.stdout, data.stderr, data.reason].filter(Boolean).join('\n') : text;
-  return { ok: result?.isError !== true && data?.ok !== false, output };
+  const exitCode = Number.isInteger(data?.exitCode) ? data.exitCode : null;
+  const timedOut = data?.timedOut === true;
+  return { ok: result?.isError !== true && data?.ok !== false && !timedOut && (exitCode === null || exitCode === 0), output,
+    evidence: { exitCode, timedOut, refused: data?.refused === true, truncated: data?.truncated === true,
+      durationMs: Number.isFinite(data?.durationMs) && data.durationMs >= 0 ? data.durationMs : null } };
 };
 
 export function createAuraTerminals({ now = () => new Date().toISOString() } = {}) {
@@ -37,8 +41,8 @@ export function createAuraTerminals({ now = () => new Date().toISOString() } = {
     return t;
   };
   let order = 0;
-  const record = (t, command, ok, output) => {
-    t.entries.push({ at: now(), command: redactTerminal(command).slice(0, 300), ok, output: redactTerminal(output).trim().slice(-MAX_OUTPUT) });
+  const record = (t, command, ok, output, evidence = null) => {
+    t.entries.push({ at: now(), command: redactTerminal(command).slice(0, 300), ok, evidence, output: redactTerminal(output).trim().slice(-MAX_OUTPUT) });
     if (t.entries.length > MAX_ENTRIES) t.entries.shift();
   };
   return {
@@ -53,7 +57,7 @@ export function createAuraTerminals({ now = () => new Date().toISOString() } = {
         const result = await call(rest);
         const seen = outcome(result);
         if (seen.ok && rest.cwd) t.cwd = rest.cwd;
-        record(t, command, seen.ok, seen.output);
+        record(t, command, seen.ok, seen.output, seen.evidence);
         return result;
       } catch (error) {
         record(t, command, false, String(error?.message || error));
