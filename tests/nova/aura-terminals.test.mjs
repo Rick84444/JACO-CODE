@@ -110,3 +110,24 @@ test('failed terminal transport releases active slot', async () => {
   await assert.rejects(terminals.run({command:'node'}, async () => { throw Error('disconnected'); }), /disconnected/);
   assert.equal(terminals.list()[0].active,0);
 });
+
+test('late parallel completions cannot restore an older or inherited cwd', async () => {
+  const terminals = createAuraTerminals();
+  const success = reply({ok:true,exitCode:0});
+  await terminals.run({command:'node',cwd:'initial'},async()=>success);
+  let releaseOld, releaseInherited;
+  const old = terminals.run({command:'node',cwd:'older'},()=>new Promise(r=>releaseOld=r));
+  const inherited = terminals.run({command:'node'},args=>{
+    assert.equal(args.cwd,'initial');
+    return new Promise(r=>releaseInherited=r);
+  });
+  await terminals.run({command:'node',cwd:'newer'},async()=>success);
+  releaseOld(success);
+  releaseInherited(success);
+  await Promise.all([old,inherited]);
+  assert.equal(terminals.list()[0].cwd,'newer');
+  await terminals.run({command:'node'},async args=>{
+    assert.equal(args.cwd,'newer');
+    return success;
+  });
+});
