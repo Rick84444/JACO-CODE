@@ -78,3 +78,59 @@ export function createSpeechTurn({onStart,onText,onSubmit,delay=1250,schedule=se
     get active(){return accepted&&!closed;}
   };
 }
+
+// Request a final recognition result after a pause instead of discarding an interim
+// result by aborting the recognizer. An interim result is never itself a command.
+export function createRecognitionFlush({stop, onTimeout=()=>{}, delay=1500, schedule=setTimeout, unschedule=clearTimeout}){
+  let timer=null,closed=false,flushed=false;
+  const clear=()=>{if(timer!==null)unschedule(timer);timer=null;};
+  const flush=()=>{if(closed||flushed)return;flushed=true;clear();try{stop();}catch(e){onTimeout(e);}};
+  return {
+    result({final=false}={}){if(closed||flushed)return;clear();if(!final)timer=schedule(flush,delay);},
+    speechEnd(){if(closed||flushed)return;clear();timer=schedule(flush,300);},
+    speechStart(){clear();},
+    close(){closed=true;clear();},
+  };
+}
+
+// Final, distinct operator speech can interrupt playback. Interim guesses and short
+// echo fragments cannot. This is a conservative browser-STT gate, not acoustic AEC.
+export function acceptDuringPlayback(text, playback, final) {
+  if(!playback)return true;
+  if(!final)return false;
+  const spoken=normalizeSpeech(text),output=normalizeSpeech(playback);
+  if(!spoken)return false;
+  const words=spoken.split(' ');
+  if((' '+output+' ').includes(' '+spoken+' '))return false;
+  if(/^(?:stopp|stop|vanta|v\u00e4nta|paus|pause|tyst|avbryt|interrupt)(?: aura)?$/.test(spoken))return true;
+  if(words.length<3)return false;
+  const known=new Set(output.split(' '));
+  return words.filter(w=>w.length>=3&&!known.has(w)).length>=2;
+}
+
+// Aggregate finalized segments across recognition restarts. A browser end event
+// is not an operator turn boundary. Incomplete text stays a draft, never a command.
+export function createConversationSpeech({onStart,onText,onSubmit,delay=2300,schedule=setTimeout,unschedule=clearTimeout}){
+  let finalText=[],draft='',timer=null,active=false,closed=false,speaking=false;
+  const clear=()=>{if(timer!==null)unschedule(timer);timer=null;};
+  const text=()=>[...finalText,draft].filter(Boolean).join(' ');
+  const submit=()=>{clear();if(closed||speaking||draft||!finalText.length)return;const value=finalText.join(' ');finalText=[];active=false;onSubmit(value);};
+  const arm=()=>{clear();if(!closed&&!speaking&&!draft&&finalText.length)timer=schedule(submit,delay);};
+  return {
+    result(value,{final=false,playback=''}={}){
+      if(closed)return false;
+      const next=String(value||'').trim();
+      if(!next||!acceptDuringPlayback(next,playback,final))return false;
+      if(!active){active=true;onStart();}
+      clear();
+      if(final){finalText.push(next);draft='';}else draft=next;
+      onText(text());if(final)arm();return true;
+    },
+    speechStart(){if(closed)return;speaking=true;clear();},
+    speechEnd(){if(closed)return;speaking=false;arm();},
+    sessionEnded(){if(closed)return;speaking=false;arm();},
+    cancel(){closed=true;clear();finalText=[];draft='';active=false;},
+    get active(){return active;},
+    get hasDraft(){return Boolean(draft);}
+  };
+}

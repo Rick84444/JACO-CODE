@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Aura Operator Stage</title>
-  <link rel="stylesheet" href="/stage.css">
+  <title>JACO Desktop</title>
+  <link rel="stylesheet" href="/stage.css?v=gameboard-v2">
 </head>
 <body>
   <header class="bar">
     <div class="brand"><img class="logo" src="/branding/jaco-logo.png" alt="JACO"><span class="dot" id="liveDot" title="Live connection"></span></div>
     <div class="status" id="status">Connecting to Aura…</div>
-    <div class="model-box">
+    <div class="model-box" id="desktopModelBox">
       <button type="button" class="ide" id="modelBtn" aria-haspopup="dialog" aria-expanded="false" title="Choose the model Aura thinks with">Model</button>
       <div class="model-pop" id="modelPop" hidden role="dialog" aria-label="Choose Aura's model">
         <label>Provider <select id="modelProvider"></select></label>
@@ -18,7 +18,7 @@
         <div class="model-row"><button type="button" id="modelUse">Use this model</button><span id="modelState" aria-live="polite"></span></div>
       </div>
     </div>
-    <details class="motion-style-box"><summary>Motion style</summary><button type="button" data-motion-feedback="calmer">Calmer</button><button type="button" data-motion-feedback="livelier">Livelier</button><button type="button" data-motion-feedback="keep">Keep this style</button><button type="button" data-motion-feedback="reset">Reset</button><span id="motionStyleStatus" role="status"></span></details>
+    <details class="motion-style-box" id="desktopMotionBox"><summary>Motion style</summary><button type="button" data-motion-feedback="calmer">Calmer</button><button type="button" data-motion-feedback="livelier">Livelier</button><button type="button" data-motion-feedback="keep">Keep this style</button><button type="button" data-motion-feedback="reset">Reset</button><span id="motionStyleStatus" role="status"></span></details>
     <button type="button" class="ide" id="setupBtn" data-incomplete="false" title="Step-by-step setup: start, AI model, vault, provider, activate">Setup</button>
     <details id="workMenu" class="work-menu">
       <summary>Windows</summary>
@@ -41,6 +41,8 @@
         <img id="auraStill" class="aura-still" src="/branding/aura-avatar.png" alt="Aura" width="52" height="52">
         <div class="aura-line" id="auraLine" aria-live="polite">Here with you</div>
         <div class="aura-model" id="auraModel"></div>
+        <div class="aura-camera-indicator" id="auraCameraStatus" role="status">Connecting camera</div>
+        <button type="button" class="aura-camera-retry" id="auraRetry" hidden>Retry camera</button>
       </div>
       <div class="log" id="log" role="log" aria-live="polite"></div>
       <form class="composer" id="composer">
@@ -56,6 +58,7 @@
         <button type="submit" id="send" aria-label="Send">Send</button>
       </form>
       <div class="voice-note" id="voiceNote" hidden></div>
+      <div class="stage-alert" id="stageAlert" role="alert" hidden><span id="stageAlertText"></span><button type="button" id="stageAlertClose" aria-label="Close">×</button></div>
     </section>
     <div class="rail right" id="railRight" aria-label="What Aura is using"></div>
   </main>
@@ -82,6 +85,47 @@
       <img id="viewerImg" alt="What Aura sees in her browser">
     </div>
   </div>
-  <script type="module" src="/stage.js"></script>
+  <div hidden><div class="aura-call-controls" id="auraCallControls"></div></div>
+  <main id="galleryDesktop" hidden aria-label="JACO Desktop"></main>
+  <nav class="desktop-taskbar" id="desktopTaskbar" aria-label="JACO taskbar">
+    <details class="desktop-start" id="desktopStart">
+      <summary>Start</summary>
+      <div class="desktop-start-menu">
+        <button type="button" id="startGallery">App gallery</button>
+        <strong>System</strong>
+        <button type="button" id="startGameboard">Gameboard</button>
+        <button type="button" id="startTerminal">Terminal</button>
+        <button type="button" id="startBrowser">Browser</button>
+        <button type="button" id="startIde">IDE</button>
+        <button type="button" id="startWorkspaces">Saved workspaces</button>
+        <button type="button" id="startSettings">Settings</button>
+      </div>
+    </details>
+    <div id="workspaceParking" hidden>
+      <div class="workspace-settings" id="workspaceSwitcher">
+        <strong id="workspaceTitle">Standard</strong>
+        <strong>Workspaces</strong>
+        <div id="workspaceList" class="workspace-list"></div>
+        <form id="workspaceCreate" class="workspace-create">
+          <input id="workspaceName" type="text" maxlength="64" required placeholder="New workspace" aria-label="Workspace name">
+          <button type="submit">+</button>
+        </form>
+        <label for="workspacePlan">Gameboard plan</label>
+        <select id="workspacePlan" aria-label="Select Gameboard plan"></select>
+        <small id="workspacePlanStatus" role="status"></small>
+        <label for="workspaceTerminal">Terminal</label>
+        <select id="workspaceTerminal" aria-label="Select workspace terminal"></select>
+        <small>Saved local views. Chat, runtime and project root are shared.</small>
+      </div>
+    </div>
+    <button type="button" id="taskGallery" aria-label="Start: application gallery" aria-pressed="false">Start</button>
+    <button type="button" id="taskAura">Aura</button>
+    <button type="button" id="taskBoard" aria-pressed="true">Gameboard</button>
+    <button type="button" id="taskTerminal">Terminal</button>
+    <button type="button" id="taskIde">IDE</button>
+    <div id="galleryRunning" aria-label="Open apps"></div>
+    <div class="desktop-tray"><span id="desktopClock"></span></div>
+  </nav>
+  <script type="module" src="/stage.js?v=typed-voice-3"></script>
 </body>
 </html>

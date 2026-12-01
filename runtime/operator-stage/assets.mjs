@@ -28,6 +28,7 @@ export const AURA_STAGE_FILES=Object.freeze({
   "vendor/auraPerformance.mjs": "src/lib/auraPerformance.mjs",
   "vendor/speechParts.mjs": "src/lib/speechParts.mjs",
   "vendor/workspaceActions.mjs": "src/lib/workspaceActions.mjs",
+  "vendor/auraChatCommands.mjs": "src/lib/auraChatCommands.mjs",
   "vendor/auraOptics.mjs": "src/lib/auraOptics.mjs",
   "vendor/auraV31OpticalRig.mjs": "src/lib/auraV31OpticalRig.mjs",
   "vendor/auraSurfaceDetail.mjs": "src/lib/auraSurfaceDetail.mjs",
