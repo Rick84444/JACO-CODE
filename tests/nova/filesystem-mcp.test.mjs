@@ -154,3 +154,24 @@ test('Aura chat dispatch writes and verifies a real Lite file; live revocation p
   await assert.rejects(call('write_file',{path:'second.txt',content:'refused'}),/MCP_STANDING_MANDATE_DENY/);
   assert.equal(fs.existsSync(path.join(root,'second.txt')),false);
 });
+
+test('Aura dispatcher executes real Node version through native shell and records terminal output', async t => {
+  const { callAuraMcpTool } = await import('../../runtime/src/server/mcp/auraAgentMcpCall.mjs');
+  const { auraTerminals } = await import('../../runtime/src/server/mcp/auraTerminals.mjs');
+  const root = workspace(t);
+  const old = process.env.JACO_LITE;
+  delete process.env.JACO_LITE;
+  t.after(() => { if (old !== undefined) process.env.JACO_LITE = old; });
+  const mandate = path.join(root,'.jaco','state','autonomy','mandates.json');
+  fs.mkdirSync(path.dirname(mandate),{recursive:true});
+  fs.writeFileSync(mandate,JSON.stringify([{id:'operator-level5-default',enabled:true,signedByOperator:true,validity:'STANDING',expiresAt:null,decisions:{READ:'ALLOW',LOCAL_MUTATION:'ALLOW',EXTERNAL_MUTATION:'DENY'}}]));
+  const host = new StdioMcpHost({configFile:path.join(root,'.jaco','mcp','servers.json'),repoRoot:root,runtimeRoot:path.join(ROOT,'runtime')});
+  t.after(() => host.stopAll());
+  const result = await callAuraMcpTool(host,{server:'shell',tool:'shell_read',mode:'read',args:{command:'node',args:['--version'],terminal:'native-probe'}});
+  assert.notEqual(result.isError,true);
+  const observed = JSON.parse(result.content[0].text);
+  assert.match(observed.stdout,/v\d+\.\d+\.\d+/);
+  const terminal = auraTerminals.list().find(x=>x.name==='native-probe');
+  assert.equal(terminal.entries.at(-1).ok,true);
+  assert.match(terminal.entries.at(-1).output,/v\d+\.\d+\.\d+/);
+});
