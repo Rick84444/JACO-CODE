@@ -1321,8 +1321,10 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       // The model is authored in an A-pose; with the arms lowered the collarbones stayed raised and the upper arm
       // bowed out from the shoulder like a U (operator 2026-11-28). The collarbones are lowered to follow the arms.
       const drop=anatomical?SHOULDER_DROP:0;
-      rotate('LeftShoulder',still?0:.016*breath,0,-.009*breath+drop);
-      rotate('RightShoulder',still?0:.016*breath+.003,0,.009*breath-drop);
+      const shoulderLift=still?0:(humanPose?.shoulderLift||0);
+      rotate('LeftShoulder',still?0:.027*breath+.025*shoulderLift,0,-.016*breath+drop-.065*shoulderLift);
+      rotate('RightShoulder',still?0:.027*breath+.003+.025*shoulderLift,0,.016*breath-drop+.065*shoulderLift);
+      canvas.dataset.shoulderLift=shoulderLift.toFixed(3);
 
       if(!secondaryRig)for(let j=0;j<4;j++){
         const lag=j*.46;
@@ -1356,13 +1358,13 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       const microSaccadeY=still?0:.022*Math.cos(t*1.75)-(isVerifying?.03:0);
       const gazeWeight=relaxedGaze&&state.listening?.15:1;
       const fixation=humanPose?resolveEyeFixation(humanPose.attentionX,humanPose.attentionY,yaw,pitch):null;
-      const eyeTarget=fixation?fixation.x:contact?clamp(-yaw*1.8+microSaccadeX*.05,-.55,.55):(yaw*.44+microSaccadeX)*gazeWeight;
+      const eyeTarget=fixation?finiteClamp(fixation.x*2.35+microSaccadeX*.55,-.85,.85,0):contact?clamp(-yaw*1.8+microSaccadeX*.05,-.55,.55):(yaw*.44+microSaccadeX)*gazeWeight;
       gazeX=still?0:gazeX+(eyeTarget-gazeX)*(humanPose?1-Math.exp(-dt/.045):contact?1-Math.exp(-dt*24):.24);
-      gazeY=still?0:gazeY+((fixation?fixation.y:(pitch*.46+microSaccadeY)*gazeWeight)-gazeY)*(humanPose?1-Math.exp(-dt/.045):.24);
+      gazeY=still?0:gazeY+((fixation?finiteClamp(fixation.y*2.1+microSaccadeY*.6,-.65,.65,0):(pitch*.46+microSaccadeY)*gazeWeight)-gazeY)*(humanPose?1-Math.exp(-dt/.045):.24);
 
       const squint=still?0:humanPose?humanPose.cheek:finiteClamp(smile*.45+visemes.cheek+(isAnalyzing?.14:0),0,.38,0);
 
-      const lid=anatomical?blink:(relaxedGaze?.18+.82*blink:blink);
+      const lid=anatomical?Math.min(1,.08+.92*blink):(relaxedGaze?.18+.82*blink:blink);
       assign('eyeBlinkLeft',lid);assign('eyeBlinkRight',lid);
       assign('eyeSquintLeft',squint);assign('eyeSquintRight',squint);
       assign('cheekSquintLeft',squint*.7);assign('cheekSquintRight',squint*.7);
@@ -1428,6 +1430,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         assign('browOuterUpRight',still?0:.03+.08*energy*(.5+.5*Math.cos(t*1.1)));
         assign('noseSneerLeft',smoothJaw*.12);assign('noseSneerRight',smoothJaw*.12);
       }
+      canvas.dataset.eyeGazeX=gazeX.toFixed(4);canvas.dataset.eyeGazeY=gazeY.toFixed(4);
       assign('eyeLookInLeft',Math.max(0,gazeX));assign('eyeLookOutLeft',Math.max(0,-gazeX));
       assign('eyeLookOutRight',Math.max(0,gazeX));assign('eyeLookInRight',Math.max(0,-gazeX));
       assign('eyeLookUpLeft',Math.max(0,gazeY));assign('eyeLookDownLeft',Math.max(0,-gazeY));

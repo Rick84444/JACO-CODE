@@ -44,9 +44,15 @@
       </div>
       <div class="log" id="log" role="log" aria-live="polite"></div>
       <form class="composer" id="composer">
-        <button type="button" class="talk" id="talk" aria-pressed="false" title="Talk with Aura: she listens, answers aloud and listens again">Talk</button>
-        <textarea id="input" rows="1" placeholder="Talk to Aura…" aria-label="Message to Aura"></textarea>
-        <button type="button" class="voice" id="voice" aria-pressed="false" title="Read Aura's replies aloud">Voice</button>
+        <div class="chat-modalities" aria-label="Kommunikationsval">
+          <label><input type="checkbox" id="textReplies" checked> Textsvar</label>
+          <label><input type="checkbox" id="proactiveAura" checked> Initiativ</label>
+          <label><input type="checkbox" class="voice" id="voice" checked> Röst­svar</label>
+          <label><input type="checkbox" class="talk" id="talk"> Mikrofon</label>
+          <label class="voice-engine-label">Röst <select id="voiceEngine"><option value="neural">Sofie (neural)</option><option value="gemini">Gemini</option><option value="piper">Piper (lokal)</option><option value="browser">Systemröst</option></select></label>
+          <button type="button" id="stopVoice" title="Avbryt uppläsningen">Stoppa tal</button>
+        </div>
+        <textarea id="input" rows="1" placeholder="Skriv till Aura..." aria-label="Message to Aura"></textarea>
         <button type="submit" id="send" aria-label="Send">Send</button>
       </form>
       <div class="voice-note" id="voiceNote" hidden></div>

@@ -1114,6 +1114,10 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       if(!res.destroyed&&!res.writableEnded){if(data)res.json(data);else res.status(503).json({error:'A2F_UNAVAILABLE',fallback:'headaudio'});}
     }finally{res.off('close',close);}
   });
+  app.get('/api/aura/voice/engines', requireLocalUiSameOrigin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, explicitSelection: true, engines: { gemini: Boolean(process.env.GEMINI_API_KEY), neural: 'not-probed', piper: piperVoice.available() } });
+  });
   app.post('/api/aura/voice/speak', requireLocalUiSameOrigin, async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
     if (!text.trim() || text.length > 6000) return res.status(400).json({ success: false, error: 'VOICE_TEXT_INVALID' });
@@ -1148,7 +1152,10 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       res.type('audio/wav').send(bytes);
       return true;
     };
-    const order = process.env.JACO_AURA_VOICE === 'piper' ? [piper, neural] : process.env.JACO_AURA_VOICE === 'neural' ? [neural, piper] : [gemini, neural, piper];
+    const selected = req.body?.engine;
+    if(selected!==undefined&&!['gemini','neural','piper'].includes(selected))return res.status(400).json({success:false,error:'VOICE_ENGINE_INVALID'});
+    const order = selected==='gemini'?[gemini]:selected==='neural'?[neural]:selected==='piper'?[piper]:
+      process.env.JACO_AURA_VOICE === 'piper' ? [piper, neural] : process.env.JACO_AURA_VOICE === 'neural' ? [neural, piper] : [gemini, neural, piper];
     for (const engine of order) {
       try { if (await engine()) return; }
       catch (error: any) { failures.push(String(error?.message || 'VOICE_FAILED').slice(0, 80)); }
