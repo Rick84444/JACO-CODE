@@ -991,12 +991,28 @@ const server = createServer(async (req, res) => {
         agentName: rawToolHint.agentName == null ? null : String(rawToolHint.agentName).slice(0,240),
         toolName: String(rawToolHint.toolName).slice(0,240),
       } : null;
+      // A chat turn may outlive a provider or HTTP connection. A stable request
+      // ID replays the original goal without creating another or reactivating it.
+      const requestId = payload.request_id ?? null;
+      if (requestId !== null && (typeof requestId !== 'string' || !/^[a-zA-Z0-9:_-]{1,160}$/.test(requestId)))
+        return json(res, {error:'GOAL_REQUEST_ID_INVALID'}, 400);
+      const admissionId = requestId ? 'chat-' + createHash('sha256').update(requestId).digest('hex') : null;
+      const admissionFingerprint = admissionId ? createHash('sha256').update(JSON.stringify({statement,projectRoot,toolHint,horizon:payload.horizon||'medium',invariants:payload.invariants||[],priority:payload.priority??1})).digest('hex') : null;
+      if (admissionId) {
+        const previous = strategy.goals.get(admissionId);
+        if (previous) {
+          if (previous.success_criteria?.admission_fingerprint !== admissionFingerprint)
+            return json(res,{error:'GOAL_REQUEST_CONFLICT'},409);
+          return json(res,{schema:'jaco.operator-goal/v1',goal:previous,replayed:true},200);
+        }
+      }
       const goal = strategy.goals.create({
+        ...(admissionId?{id:admissionId}:{}),
         statement,
         horizon: payload.horizon || 'medium',
         priority: payload.priority ?? 1,
         status: 'active',
-        success_criteria: payload.success_criteria || { operator_prompt: true, verified_progress_required: true },
+        success_criteria: {...(payload.success_criteria || { operator_prompt: true, verified_progress_required: true }), ...(admissionFingerprint?{admission_fingerprint:admissionFingerprint}:{})},
         invariants: [
           'operator_authority',
           'evidence_before_claim',

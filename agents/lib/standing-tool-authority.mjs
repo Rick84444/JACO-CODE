@@ -75,3 +75,9 @@ export function mcpAuthorityRoot(host) {
   return typeof host?.configFile === 'string'
     ? path.resolve(path.dirname(host.configFile), '..', '..') : null;
 }
+
+// Observational projection of the SAME live policy used by effectful dispatch.
+// This is not a cached grant and cannot authorize an action.
+export function standingPolicySnapshot(workspaceRoot) {
+  return Object.fromEntries([...CLASSES].map(consequence=>[consequence,standingToolAuthority(workspaceRoot,consequence)]));
+}
