@@ -120,3 +120,37 @@ test('Lite advertises and starts its bundled native filesystem tool', async t =>
   assert.ok(tools.some(x => x.name === 'write_file'));
   assert.ok(tools.some(x => x.name === 'read_text_file'));
 });
+
+test('Aura chat dispatch writes and verifies a real Lite file; live revocation prevents another write', async t => {
+  const { callAuraMcpTool, discoverAuraMcpTools } = await import('../../runtime/src/server/mcp/auraAgentMcpCall.mjs');
+  const root = workspace(t);
+  const runtimeRoot = workspace(t);
+  const dist = path.join(runtimeRoot, 'dist');
+  fs.mkdirSync(dist);
+  fs.copyFileSync(SERVER, path.join(dist, 'jaco-filesystem.mjs'));
+  const old = process.env.JACO_LITE;
+  process.env.JACO_LITE = '1';
+  t.after(() => { if (old === undefined) delete process.env.JACO_LITE; else process.env.JACO_LITE = old; });
+  const mandate = path.join(root, '.jaco', 'state', 'autonomy', 'mandates.json');
+  fs.mkdirSync(path.dirname(mandate), { recursive: true });
+  const save = decision => fs.writeFileSync(mandate, JSON.stringify([{
+    id:'operator-level5-default', enabled:true, signedByOperator:true, validity:'STANDING', expiresAt:null,
+    decisions:{READ:'ALLOW', LOCAL_MUTATION:decision, EXTERNAL_MUTATION:'DENY', PUBLISH:'DENY', FINANCIAL:'REVIEW'}
+  }]));
+  save('ALLOW');
+  const host = new StdioMcpHost({ configFile:path.join(root,'.jaco','mcp','servers.json'), repoRoot:root, runtimeRoot });
+  t.after(() => host.stopAll());
+  const discovered = await discoverAuraMcpTools(host,'filesystem');
+  assert.ok(discovered.tools.some(x => x.name === 'write_file' && !x.readOnly));
+  const call = (tool,args,mode='write') => callAuraMcpTool(host,{server:'filesystem',tool,args,mode});
+  const result = await call('filesystem.write_file',{path:'probe.txt',content:'verified'});
+  assert.notEqual(result.isError,true);
+  assert.equal(fs.readFileSync(path.join(root,'probe.txt'),'utf8'),'verified');
+  const read = await call('read_text_file',{path:'probe.txt'},'read');
+  assert.equal(read.content[0].text,'verified');
+  const escaped = await call('write_file',{path:'../outside.txt',content:'refused'});
+  assert.equal(escaped.isError,true);
+  save('DENY');
+  await assert.rejects(call('write_file',{path:'second.txt',content:'refused'}),/MCP_STANDING_MANDATE_DENY/);
+  assert.equal(fs.existsSync(path.join(root,'second.txt')),false);
+});
