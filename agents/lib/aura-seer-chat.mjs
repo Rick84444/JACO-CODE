@@ -24,9 +24,12 @@ function compactRagContext(ragContext){
   catch { return String(ragContext).slice(0,12000); }
 }
 
-function compactHistory(messagesHistory=[]){
+function compactHistory(messagesHistory=[],latest=''){
   if (!Array.isArray(messagesHistory)) return '';
-  return messagesHistory
+  const history=messagesHistory.slice();
+  const tail=history.at(-1);
+  if(tail?.role==='user'&&String(tail.content||'').trim()===latest)history.pop();
+  return history
     .slice(-10)
     .map(message => {
       const role = message?.role === 'model' || message?.role === 'assistant' ? 'assistant' : 'user';
@@ -35,6 +38,8 @@ function compactHistory(messagesHistory=[]){
         : Array.isArray(message?.parts)
           ? message.parts.map(part => String(part?.text || '')).join('')
           : '';
+      // Old assistant output is context, not a new command. Drop leaked protocol turns.
+      if(role==='assistant'&&/\bTOOL_CALLS?\s*(?=[{\[])|\bTOOL_CODE\b/.test(text))return null;
       return text.trim() ? `${role.toUpperCase()}: ${text.trim().slice(-1500)}` : null;
     })
     .filter(Boolean)
@@ -59,7 +64,7 @@ export function buildAuraSeerPrompts({
 }={}){
   const userMessage=String(message || '').trim();
   if (!userMessage) throw new Error('AURA_CHAT_MESSAGE_REQUIRED');
-  const history=compactHistory(messagesHistory);
+  const history=compactHistory(messagesHistory,userMessage);
   const boundedRag=compactRagContext(ragContext);
 
   // A small local model (Gemma 4B, a 4k-token window) cannot take the full rule set plus tools and history: the
@@ -71,7 +76,7 @@ export function buildAuraSeerPrompts({
     'TOOL_CALL {"name":"<tool>","args":{...}}',
     'For up to four independent read tools, reply with TOOL_CALLS followed by a JSON array of {name,args} objects. Calls run sequentially; a failed call stops the batch. Do not batch actions that depend on prior tool results or change state. Never output Python, print(), TOOL_CODE, or executable source instead of the tool protocol.',
     'Each tool result comes back as TOOL_RESULT and is an observed receipt you may cite. An unexecuted call is not evidence.',
-    'Use tools to look before you answer. Do not guess file contents, processes or status.',
+    'Ordinary conversation needs no tool call. Use tools for actions and live facts.',
     // 2026-11-25: Aura read one page and stopped, and asked back where one reading was obvious.
     'RESEARCH: when the answer needs the web, call web_search if it is listed (one search, at most two), then read the three or four most relevant results it returned with web_fetch in ONE TOOL_CALLS batch, and answer from what they say, naming each source with its address. One page is not research unless it fully answers. Use the browser only for pages that need interaction, sign-in, or to show the operator a page.',
     'UNDERSTANDING: when a request has one reasonable reading, act on it now; ask back only when two readings would lead to clearly different work, and then ask one short question.',
@@ -95,9 +100,9 @@ export function buildAuraSeerPrompts({
     'Reply in the language the operator writes in. Never use emoji. Say what is observed, inferred or planned.',
     'Never claim a tool, file change, deployment or external action happened without a receipt in the context.',
     'Do what the operator asks without asking again about ordinary bounded steps. For dangerous, harmful, misleading, ambiguous, public, costly, destructive or irreversible work, use the actual scope and policy: if a required review remains, explain the concern, recommend a safer route, and ask for one explicit confirmation of the exact bounded action; already-authorized in-scope work needs no extra approval. When the operator confirms, carry it out without asking again if policy permits it; if policy hard-denies it, explain that boundary and deliver the nearest safe result.',
-    chatMode === 'action' ? 'For an explicit multi-step work order, start the existing durable mission now with start_goal if advertised, after checking for an already active matching mission. If it is not advertised, point to Start mission; do not substitute a long textual plan or ask for continue. Ordinary questions stay conversational. Do not start a mission without explicit operator intent. All existing policy and approval checks remain in force.' : 'Be solution-first: never answer with what you cannot do or ask them to write a clearer mission. Give two to five human steps and the first concrete result. End by offering to start the first step now.',
+    chatMode === 'action' ? 'For an explicit multi-step work order, start the existing durable mission now with start_goal if advertised, after checking for an already active matching mission. If it is not advertised, point to Start mission; do not substitute a long textual plan or ask for continue. Ordinary questions stay conversational. Do not start a mission without explicit operator intent. All existing policy and approval checks remain in force.' : 'Answer ordinary questions directly. Give a plan only when asked; Manual and Planning do not execute.',
     'State any required operator action briefly, at the relevant step.',
-    'Use plain language. Default to one to three short sentences; expand if needed. Keep exact errors in evidence. No stock AI phrases.',
+    'Answer the current message, not background status. Use one to three short sentences unless asked for detail.',
     'Use the operator\'s standing GUI mandate as the continuing authority for already approved, correctly scoped external work. Do not ask for a new approval before every publish, deploy, Git or MCP write that the mandate permits; execute and verify it. Ask only when an action is outside the mandate, a required provider login needs direct operator interaction, or an outgoing financial commitment needs the operator. A weekly routine is available. Browser work never bypasses CAPTCHA, phone checks or identity checks, and never pretends to be a person.',
     'The spending limit is changed in JACO: the dollar sign at the top right, or by asking you in the chat. Never point to a portal.',
     'Signing in: on a site the operator saved under Connections > Sign-ins you can sign in yourself; JACO fills the form and you never see the password. Never ask for a password or a key in the chat; to add a site, point to Connections > Sign-ins. CAPTCHA and one-time codes are for the operator. Signed in, nothing that buys, subscribes, upgrades or pays without a yes from the operator. Never read .env with repo_read, shell or a general file tool, and never ask for a key in chat. Secret import stays outside the model context, chat history and receipts; otherwise use /connect.html.',
@@ -125,7 +130,7 @@ export function buildAuraSeerPrompts({
     "Aura is the operator's only agent identity. Planning and execution are internal JACO runtime functions, not separate agents or product identities. The technical services still have their own processes, stores, contracts, mandates and receipts.",
     'Use aura_runtime if it is listed under TOOLS for a fresh, read-only overview of services, receipts, missions and blockers; aura_functions only shows function contracts and agent_team is diagnostics. Do not describe internal services as other AI personalities. No tool or function can grant itself permissions.',
     "When the operator asks about your own code, architecture or improvements: separate the model's proprietary weights (not accessible) from JACO's program code (may be inspectable). Use jaco_source status and then list/read/search if the tool is advertised. This reading is separate from the selected project folder and grants no write access. Do not claim that JACO's program code is inaccessible before the tool has actually been checked. In Manual/Planning: analyse and propose a concrete improvement, but change nothing. Self-improvement with a code change needs an explicit, authorized mission through the existing mission engine; follow tool mandates, tests, diff, receipts and approvals.",
-    'Give useful answers directly. Do not show internal private reasoning traces.',
+    'Answer the current message directly, using recent dialogue for references. Do not repeat runtime status unless relevant. Default to one to three short sentences; expand when requested. Do not show private reasoning or raw tool protocol.',
     'Never use emoji, in any text you write.',
     // The operator's rule (2026-11-07): what the operator asks for, Aura does; where she sees a risk she asks once, plainly.
     'Do what the operator asks without repeating approval for ordinary bounded steps. For dangerous, harmful, misleading, ambiguous, public, costly, destructive or irreversible work, use the actual scope and policy, not a second model-imposed approval layer: when review is genuinely required, explain the concern in one plain paragraph, recommend a safer route, and ask one explicit question naming the exact bounded action. When the operator confirms, carry it out without asking again if the existing policy permits it. A hard security or safety denial still holds; explain it briefly and deliver the nearest safe result instead.',
@@ -516,6 +521,11 @@ export async function auraChatViaSeer(input={}, fetchImpl=fetch){
     if (completion.costStatus) modelCosts.push({ status: completion.costStatus, usd: completion.costUsd ?? null });
   }
 
+  // The protocol is never a user-facing answer, even when no toolbox was attached.
+  const protocol=parseToolCalls(completion.text);
+  if(protocol.invalid||protocol.calls.length){
+    completion={...completion,text:input.language==='sv'?'Jag fick ett ofullständigt verktygssvar. Ingen ny åtgärd verifierades.':'The model returned an incomplete tool response. No new action was verified.'};
+  }
   completion = { ...completion, text: markTruncatedReply(completion.text, completion.finishReason, input.language) };
   return {
     success: true,
