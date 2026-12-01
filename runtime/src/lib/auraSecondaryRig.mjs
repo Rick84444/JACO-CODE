@@ -2,9 +2,9 @@ import {createOperatorStudio,createStudioReflection} from './auraStudioFloor.mjs
 import * as THREE from 'three';
 import {createSecondaryMotion,contactShadow} from './auraSecondaryMotion.mjs';
 const HAIR=['HairFrontSway','HairBackSway','HairSideSway'];
-export function createSecondaryRig(scene,model,bones,renderer,mobile,{operatorStudio=false,onStudioReady}={}){
-  const studio=operatorStudio?createOperatorStudio(scene,onStudioReady):null;
-  const reflection=studio?null:createStudioReflection(scene,renderer,mobile);
+export function createSecondaryRig(scene,model,bones,renderer,mobile,{operatorStudio=false,webcam=false,onStudioReady}={}){
+  const studio=operatorStudio&&!webcam?createOperatorStudio(scene,onStudioReady):null;
+  const reflection=studio||webcam?null:createStudioReflection(scene,renderer,mobile);
   const motion=createSecondaryMotion();
   const hair=[];const textiles=new Set();
   model.traverse(o=>{

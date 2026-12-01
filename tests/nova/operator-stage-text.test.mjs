@@ -35,3 +35,18 @@ test('the stage page uses the formatter, timestamps activity and marks the chat 
   assert.match(stage,/t-time/);assert.match(html,/id="log"[^>]*role="log"/);
   assert.equal(repeatLabel(1),'');assert.equal(repeatLabel(3),'×3');
 });
+
+// 2026-11-30: panels open large when Aura describes them or the operator asks, the live terminal is always there,
+// and a stop is announced.
+test('panels can be made large, Aura can open her terminal, live activity is always shown and stops are announced',async()=>{
+  const {STAGE_PANELS}=await import('../../runtime/src/lib/workspaceActions.mjs');
+  const {createPerformancePlan}=await import('../../runtime/src/lib/auraPerformance.mjs');
+  assert.ok(STAGE_PANELS.includes('terminal'));
+  assert.deepEqual(createPerformancePlan('[[jaco:focus terminal]]\nHär ser du vad jag kör.').parts[0].cues,[{type:'focus',value:'terminal'}]);
+  const stage=fs.readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
+  const html=fs.readFileSync(new URL('../../runtime/operator-stage/index.html',import.meta.url),'utf8');
+  const css=fs.readFileSync(new URL('../../runtime/operator-stage/stage.css',import.meta.url),'utf8');
+  assert.match(stage,/dataset\.a = 'expand'/);assert.match(stage,/if \(by === 'aura'\) expand\(/);
+  assert.match(stage,/holo\('tools'\)/);assert.match(stage,/announceStop\(text\)/);
+  assert.match(html,/id="stageAlert" role="alert" hidden/);assert.match(css,/\.holo\.expanded/);
+});

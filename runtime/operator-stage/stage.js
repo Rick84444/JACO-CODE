@@ -2,14 +2,24 @@
 // what she works with: the strategy board, her browser and the tools she calls. A panel lights up blue while she
 // uses it or talks about it, then fades; she looks at it, then back at the operator. Everything shown comes from
 // real runtime receipts (MCP call log, live mission stream, gameboard, browser frames) and the IDE's chat session.
-import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText } from '/vendor/workspace-actions.mjs';
+import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText, DESKTOP_WORKSPACES_KEY, normalizeDesktopWorkspaces, createDesktopWorkspace, saveDesktopWorkspaceLayout, chooseDesktopPlan, DESKTOP_APPS, DESKTOP_CONTROL_INSTRUCTION, desktopAppCatalog, parseDesktopCommand, parseDesktopDirectives, validateDesktopWindow, summarizeTaskProgress, providerDesktopStatus, liveGameboardProjection } from '/vendor/workspace-actions.mjs';
 import { createPerformancePlan, createCueGate } from '/vendor/auraPerformance.mjs';
 import { analyzeAuraSpeech } from '/vendor/auraSpeechAnalysis.mjs';
-import { pcmSamples, recognitionText, createSpeechTurn } from '/vendor/speech-parts.mjs';
+import { pcmSamples, recognitionText, createSpeechTurn, createConversationSpeech } from '/vendor/speech-parts.mjs';
 import { richSegments, readableEvent, colourTokens, repeatLabel } from '/vendor/stageText.mjs';
 import { init as initSetup } from '/setup.js';
+import { parseAuraMissionCommand } from '/vendor/auraChatCommands.mjs';
 
 const $ = id => document.getElementById(id);
+let gameboardModule;
+function gameboardMark(size=26){
+  const mark=document.createElement('span');mark.className='gameboard-mark';mark.style.width=mark.style.height=size+'px';mark.setAttribute('aria-hidden','true');
+  const img=document.createElement('img');img.src='/branding/gameboard-v2-fallback.svg';img.alt='';
+  const canvas=document.createElement('canvas');canvas.width=canvas.height=Math.min(160,size*2);canvas.style.opacity='0';mark.append(img,canvas);
+  requestAnimationFrame(()=>{if(!canvas.isConnected)return;(gameboardModule??=import('/branding/gameboard-mark.mjs')).then(m=>m.attachGameboardMark(canvas)).catch(()=>{});});
+  return mark;
+}
+for(const id of ['startGameboard','taskBoard']){const b=$(id);if(b)b.prepend(gameboardMark(20));}
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const viewQuery = new URLSearchParams(location.search);
 const detachedTerminal = viewQuery.get('inspect') === 'terminal' ? (viewQuery.get('name') || '').slice(0, 120) : null;
@@ -17,6 +27,7 @@ const detachedCdp = viewQuery.get('inspect') === 'cdp';
 const detachedLive = viewQuery.get('inspect') === 'live';
 const detached = detachedLive || detachedCdp || detachedTerminal !== null;
 const workWindows = new Map();
+let gallery = null;
 let remoteBudget = false;
 
 // ---------- Aura: her 3D lightform (the IDE portrait's rig) ----------
@@ -25,17 +36,45 @@ const aura = (() => {
   let rig = null, fallback = null, idle = 0, held = false, gazeTimer = 0, speechGaze = false, compact = false, economy = false;
   const state = { active: false, speaking: false, listening: false, x: 0, y: 0 };
   const apply = () => rig?.setState({ active: state.active, conversation: state.conversation });
-  if (!detached) import('/vendor/aura-rig.mjs')
-    .then(({ createAuraRigLightform }) => createAuraRigLightform($('orb'), { trackPointer: false, stars: false, fullFigure: true, operatorStudio: true, onError: () => { fallback ??= particleOrb(); fallback.setSuspended(compact); fallback.setEconomy(economy); } }))
-    // The whole figure gets the room; the legacy lightform keeps the centred portrait layout.
-    .then(instance => { if (($('orb').dataset.avatarVersion === 'V31' || $('orb').dataset.avatarVersion === 'V39.1')) document.body.classList.add('full-body'); return instance; })
-    .then(instance => { rig = instance; rig.setSuspended(compact); rig.setEconomy(economy); rig.setState(state); })
-    .catch(error => { console.warn('Aura rig unavailable, using particle fallback:', error?.message || error); fallback ??= particleOrb(); fallback.setSuspended(compact); fallback.setEconomy(economy); });
+  let loading=false,attempt=0,generation=0,retryTimer=0;
+  function cameraStatus(status){
+    $('aura').dataset.cameraState=status;
+    const label=$('auraCameraStatus');if(label)label.textContent=({active:'Live camera',loading:'Connecting camera',recovering:'Restoring graphics',failed:'Camera unavailable',suspended:'Camera minimized'})[status]||status;
+    const retry=$('auraRetry');if(retry)retry.hidden=!['failed','recovering'].includes(status);
+  }
+  function recover(){
+    if(compact||attempt>=1)return;
+    attempt++;clearTimeout(retryTimer);retryTimer=setTimeout(()=>void bootRig(),1500);
+  }
+  async function bootRig(){
+    if(detached||loading||compact)return;
+    loading=true;const serial=++generation;cameraStatus('loading');
+    if(rig){rig.dispose();rig=null;}
+    const old=$('orb');
+    // Replace a previously used canvas: never reuse a failed WebGL context.
+    if(old.dataset.rigAttempted){const fresh=old.cloneNode(false);for(const key of Object.keys(fresh.dataset))delete fresh.dataset[key];old.replaceWith(fresh);}
+    const canvas=$('orb');canvas.dataset.rigAttempted='true';
+    let failure=null;
+    try{
+      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=v391-no-orbits-3');
+      const instance=await createAuraRigLightform(canvas,{trackPointer:false,stars:false,fullFigure:true,operatorStudio:true,webcam:true,
+        onRenderStatus:status=>{if(serial===generation)cameraStatus(status);},
+        onError:error=>{if(serial!==generation)return;failure=error;cameraStatus('failed');if(!loading)recover();}
+      });
+      if(serial!==generation){instance.dispose();return;}
+      if(failure){instance.dispose();throw failure;}
+      rig=instance;document.body.classList.toggle('full-body',['V31','V39.1'].includes(canvas.dataset.avatarVersion));
+      rig.setSuspended(compact);rig.setEconomy(economy);rig.setState(state);
+    }catch(error){if(serial===generation){console.warn('Aura camera unavailable:',error?.message||error);cameraStatus('failed');recover();}}
+    finally{if(serial===generation)loading=false;}
+  }
+  if(!detached)void bootRig();
   return {
     setWorkView(on) { state.workView = on; rig?.setState({workView:on}); },
     setEconomy(on) { economy = on; rig?.setEconomy(on); fallback?.setEconomy(on); },
+    retryCamera(){if(loading)return false;attempt=0;void bootRig();return true;},
     setCompact(on) {
-      if (on && !compact && rig && $('orb').dataset.studio === 'operator') {
+      if (!gallery && on && !compact && rig && $('orb').dataset.studio === 'operator') {
         const canvas = $('orb'), bounds = canvas.getBoundingClientRect();
         const avatar = $('aura').getBoundingClientRect();
         const headTop = Number(canvas.dataset.headTop) || .045;
@@ -53,6 +92,7 @@ const aura = (() => {
       compact = on;
       rig?.setSuspended(on);
       fallback?.setSuspended(on);
+      if(!on&&!rig&&!loading)void bootRig();
     },
     pulse(amount = 0.6) {
       fallback?.pulse(amount);
@@ -60,8 +100,8 @@ const aura = (() => {
       clearTimeout(idle); idle = setTimeout(() => { state.active = held; apply(); }, 4000);
     },
     hold(on) { held = on; state.conversation = on; if (on) state.active = true; else { clearTimeout(idle); idle = setTimeout(() => { state.active = false; apply(); }, 1500); } apply(); fallback?.pulse(on ? 0.5 : 0); },
-    voice(stream,playing=Boolean(stream)) { state.speaking=playing; rig?.setState({audioSource:stream||null,speaking:playing,...(!playing?{speechPlayback:null}:{})});fallback?.pulse(playing?.4:0); },
-    speechPlayback(audio,timeline){rig?.setState({speechPlayback:timeline?{audio,timeline}:null});},
+    voice(stream,playing=Boolean(stream)) { Object.assign(state,{audioSource:stream||null,speaking:playing,...(!playing?{speechPlayback:null}:{})});rig?.setState({audioSource:state.audioSource,speaking:playing,...(!playing?{speechPlayback:null}:{})});fallback?.pulse(playing?.4:0); },
+    speechPlayback(audio,timeline){state.speechPlayback=timeline?{audio,timeline}:null;rig?.setState({speechPlayback:state.speechPlayback});},
     motion(action){return rig?.requestMotion(action)===true;},
     async motionStyle(feedback){return (await rig?.motionStyleFeedback(feedback))===true;},
     expression(value){rig?.setState({presentationTone:value});},
@@ -75,7 +115,7 @@ const aura = (() => {
       const c = $('orb').getBoundingClientRect(), r = el.getBoundingClientRect();
       const x = Math.max(-1, Math.min(1, ((r.left + r.width / 2) - (c.left + c.width / 2)) / (innerWidth / 2)));
       // Seen whole, her eyes are near the top of the canvas, not in its middle.
-      const eyes = document.body.classList.contains('full-body') ? 0.12 : 0.5;
+      const eyes = gallery ? 0.25 : document.body.classList.contains('full-body') ? 0.12 : 0.5;
       const y = Math.max(-1, Math.min(1, ((r.top + r.height / 2) - (c.top + c.height * eyes)) / (innerHeight / 2)));
       rig?.setState({ x, y });
       clearTimeout(gazeTimer); gazeTimer = setTimeout(() => {speechGaze=false;rig?.setState({x:0,y:0});}, ms);
@@ -93,7 +133,8 @@ function presenceTick(){
   const now=Date.now(),quiet=now-Math.max(lastConversationAt,lastOperatorAt);
   if(pendingWorkAt&&now-pendingWorkAt<30000&&now-lastAutoWorkAt>60000&&quiet>7000){
     lastAutoWorkAt=now;pendingWorkAt=0;
-    showWork();expand('tools');
+    if(gallery){if(!gallery.isOpen('tools'))gallery.open('tools');}
+    else {showWork();expand('tools');}
     const panel=holo('tools')?.el;if(panel){aura.lookAt(panel,2400,true);aura.present(panel);}
     if(presenceStep===0&&now-lastPresenceAt>60000){presenceStep=1;presenceSay('Jag visar senaste arbetet i terminalen.');}
     return;
@@ -117,6 +158,7 @@ function setSceneMode(mode) {
   if (detached) return;
   if (sceneMode === mode && document.body.dataset.sceneMode === mode) return;
   sceneMode = mode; document.body.dataset.sceneMode = mode;
+  if(gallery)return;
   if (mode === 'talk') for (const h of holos.values()) { const rail = PANELS[h.id]?.rail; if (rail && h.el.parentElement !== $(rail)) $(rail).append(h.el); }
   else selectWorkTerminal(presentedTerminal);
   $('workFocusBtn').setAttribute('aria-pressed', String(mode !== 'talk'));
@@ -127,6 +169,7 @@ function setSceneMode(mode) {
 function selectWorkTerminal(id) {
   if (!PANELS[id]) id = 'tools';
   presentedTerminal = id;
+  if(gallery)return;
   for (const h of holos.values()) { const rail = PANELS[h.id]?.rail; if (h.id !== id && rail && h.el.parentElement !== $(rail)) $(rail).append(h.el); }
   for (const h of holos.values()) h.el.classList.toggle('work-primary', h.id === id);
   const selected = holo(id).el; selected.classList.add('work-primary');
@@ -136,7 +179,7 @@ function markConversation() {
   lastConversationAt = Date.now(); if(!workLayoutPinned)setSceneMode('talk');
 }
 function showWork({ announce = false } = {}) {
-  if (document.body.classList.contains('split') || document.hidden) return;
+  if (gallery || document.body.classList.contains('split') || document.hidden) return;
   selectWorkTerminal(presentedTerminal);
   setSceneMode('showwork');
   if (announce && Date.now() - lastAnnouncementAt > 60000) {
@@ -149,11 +192,11 @@ function showWork({ announce = false } = {}) {
 }
 function observeWork(id) {
   lastWorkAt = Date.now();
-  if (id.startsWith('term:')) selectWorkTerminal(id);
+  if (id.startsWith('term:') && !desktopReady) selectWorkTerminal(id);
   else if (!holos.has(presentedTerminal)) selectWorkTerminal('tools');
 }
 function updateScene() {
-  if (document.hidden || document.body.classList.contains('split') || !workLayoutPinned) return;
+  if (gallery || document.hidden || document.body.classList.contains('split') || !workLayoutPinned) return;
   if (voice.speaking) { lastConversationAt=Date.now(); return; }
   if (busy && sceneMode === 'talk' && Date.now() - lastWorkAt >= 20000) return;
   if (sceneMode === 'talk' && Date.now() - lastConversationAt >= 8000) {
@@ -208,6 +251,101 @@ const PANELS = {
   tools: { title: 'Live activity', rail: 'railRight' },
 };
 const holos = new Map();
+// Window visibility is a local presentation preference, never a mission action.
+let boardWindow = 'open';
+try { const saved = localStorage.getItem('jaco.stage.board-window'); if (['open','minimized','closed'].includes(saved)) boardWindow=saved; } catch {}
+function setBoardWindow(state) {
+  if (!['open','minimized','closed'].includes(state)) return;
+  boardWindow=state;
+  if(gallery){if(state==='open')gallery.open('mission');else gallery.visibility('mission',state);saveWorkspaceLayout();return;}
+  try { localStorage.setItem('jaco.stage.board-window',state); } catch {}
+  const h=holos.get('mission');
+  if(h) {h.el.hidden=state!=='open';if(state!=='open')h.el.classList.remove('focus');}
+  document.body.dataset.boardWindow=state;
+  $('taskBoard').hidden=state==='closed';
+  $('taskBoard').setAttribute('aria-pressed',String(state==='open'));
+  $('taskBoard').title=state==='minimized'?'Restore Gameboard':'Minimize Gameboard';
+  if(state!=='open'&&expandedPanel==='mission')expand(null);
+  syncWorkBudget();
+  saveWorkspaceLayout();
+}
+function openBoardWindow() {
+  setBoardWindow('open');
+  workLayoutPinned=true;
+  try { localStorage.setItem('jaco.stage.layout','work'); } catch {}
+  setSceneMode('idle');
+  boardKey=''; refreshBoard();saveWorkspaceLayout();
+}
+
+// Desktop state is separate from runtime state. A switch does not post to any mission or project API.
+let desktopReady=false, desktopApplying=false, desktopState=null;
+let observedPlans=[], preferredTerminal='tools';
+function activeDesktop(){return desktopState?.items.find(w=>w.id===desktopState.activeId);}
+function captureWorkspaceLayout(){return {
+  board:boardWindow,work:workLayoutPinned,ide:gallery?gallery.isOpen('ide'):!$('idePane').hidden,
+  split:parseInt(getComputedStyle(document.documentElement).getPropertyValue('--split'))||0,
+  terminal:preferredTerminal,planId:activeDesktop()?.layout.planId??(activeDesktop()?.layout.planId===null?null:'@active')
+};}
+function persistDesktop(){try{localStorage.setItem(DESKTOP_WORKSPACES_KEY,JSON.stringify(desktopState));}catch{}}
+function saveWorkspaceLayout(){if(!desktopReady||desktopApplying||!activeDesktop())return;desktopState=saveDesktopWorkspaceLayout(desktopState,desktopState.activeId,captureWorkspaceLayout());persistDesktop();}
+function updateWorkspaceChoices(){
+  if(!desktopReady)return;
+  const active=activeDesktop(), selected=active.layout.planId;
+  const planOptions=[new Option('No plan linked',''),new Option('Follow active plan (shared)','@active'),...observedPlans.map(p=>new Option(String(p.objective||p.identity).slice(0,110),p.identity))];
+  if(selected&&selected!=='@active'&&!observedPlans.some(p=>p.identity===selected))planOptions.push(new Option('Saved plan unavailable',selected));
+  const plan=$('workspacePlan');if(document.activeElement!==plan){plan.replaceChildren(...planOptions);plan.value=selected??'';}
+  $('workspacePlanStatus').textContent=selected&&selected!=='@active'&&!observedPlans.some(p=>p.identity===selected)?'Waiting for saved plan':selected===null?'No plan selected':'';
+  const terminal=$('workspaceTerminal'),ids=['tools',...holos.keys()].filter((id,i,all)=>(id==='tools'||id.startsWith('term:'))&&all.indexOf(id)===i);
+  if(!ids.includes(preferredTerminal))ids.push(preferredTerminal);
+  if(document.activeElement!==terminal){terminal.replaceChildren(...ids.map(id=>new Option(id==='tools'?'Live activity':id.slice(5)+(PANELS[id]?'':' (unavailable)'),id)));terminal.value=preferredTerminal;}
+}
+function renderDesktopWorkspaces(){
+  const active=activeDesktop();if(!active)return;
+  $('workspaceTitle').textContent=active.name;
+  $('workspaceList').replaceChildren(...desktopState.items.map(w=>{
+    const b=document.createElement('button');b.type='button';b.textContent=w.name;b.setAttribute('aria-pressed',String(w.id===active.id));b.addEventListener('click',()=>switchDesktopWorkspace(w.id));return b;
+  }));updateWorkspaceChoices();
+}
+function applyDesktopWorkspace(){
+  const w=activeDesktop();if(!w)return;desktopApplying=true;
+  try{
+    const l=w.layout;preferredTerminal=l.terminal;
+    expand(null);unfocus();setBoardWindow(l.board);setIde(l.ide);workLayoutPinned=l.work;
+    selectWorkTerminal(PANELS[preferredTerminal]?preferredTerminal:'tools');
+    setSceneMode(workLayoutPinned?'idle':'talk');
+    if(l.split>0)document.documentElement.style.setProperty('--split',Math.min(l.split,innerWidth)+'px');else document.documentElement.style.removeProperty('--split');
+    lastPlan=null;missionActions=[];boardKey='';renderBoard(null,[]);
+    renderDesktopWorkspaces();void refreshBoard();
+  }finally{desktopApplying=false;}
+  persistDesktop();
+}
+function switchDesktopWorkspace(id){
+  if(!desktopReady||!desktopState.items.some(w=>w.id===id)||id===desktopState.activeId)return;
+  saveWorkspaceLayout();desktopState={...desktopState,activeId:id};applyDesktopWorkspace();if(gallery)gallery.visibility('workspaces','closed');
+}
+function chooseWorkspaceTerminal(id){
+  if(!PANELS[id])return;
+  preferredTerminal=id;selectWorkTerminal(id);if(gallery)gallery.open(id);saveWorkspaceLayout();updateWorkspaceChoices();
+}
+function initDesktopWorkspaces(){
+  let raw=null;try{raw=JSON.parse(localStorage.getItem(DESKTOP_WORKSPACES_KEY)||'null');}catch{}
+  desktopState=normalizeDesktopWorkspaces(raw,captureWorkspaceLayout());desktopReady=true;
+  $('workspaceCreate').addEventListener('submit',e=>{
+    e.preventDefault();saveWorkspaceLayout();const next=createDesktopWorkspace(desktopState,crypto.randomUUID(),$('workspaceName').value);
+    if(next===desktopState){$('workspaceName').setCustomValidity('Choose a unique workspace name (maximum 40).');$('workspaceName').reportValidity();return;}
+    desktopState=next;$('workspaceName').value='';applyDesktopWorkspace();if(gallery)gallery.visibility('workspaces','closed');
+  });
+  $('workspaceName').addEventListener('input',()=> $('workspaceName').setCustomValidity(''));
+  $('workspacePlan').addEventListener('change',()=>{
+    const w=activeDesktop();desktopState=saveDesktopWorkspaceLayout(desktopState,w.id,{...captureWorkspaceLayout(),planId:$('workspacePlan').value||null});
+    persistDesktop();lastPlan=null;missionActions=[];boardKey='';renderBoard(null,[]);updateWorkspaceChoices();void refreshBoard();
+  });
+  $('workspaceTerminal').addEventListener('change',()=>chooseWorkspaceTerminal($('workspaceTerminal').value));
+  addEventListener('pagehide',saveWorkspaceLayout);
+  preferredTerminal=activeDesktop().layout.terminal;
+  renderDesktopWorkspaces();
+}
+
 function syncWorkBudget() {
   if (detached) return;
   for (const [key, popup] of workWindows) if (popup.closed) workWindows.delete(key);
@@ -240,14 +378,30 @@ function holo(id) {
   el.setAttribute('aria-label', spec.title);
   el.innerHTML = `<div class="holo-head"><span class="light"></span><span class="grow"></span>${spec.view ? '<button type="button" data-a="enlarge">Enlarge</button><button type="button" data-a="cdp">CDP window</button>' : isTerminal || id === 'tools' ? '<button type="button" data-a="terminal">Open window</button>' : ''}</div>`
     + (spec.view ? '<div class="holo-view"><img alt="What Aura sees in her browser"><span class="cap">No frame yet</span></div>' : '')
-    + `<div class="holo-body">${spec.board ? '<div class="board-host"></div>' : ''}<ol></ol><div class="none">Nothing yet</div></div>`;
+    + `<div class="holo-body">${spec.board ? '<div class="gameboard-workbench"><div class="board-host"></div><div class="gameboard-live" aria-label="Live task manager and terminal"></div></div>' : ''}<ol></ol><div class="none">Nothing yet</div></div>`;
   el.querySelector('.grow').textContent = spec.title;
+  if(spec.board)el.querySelector('.grow').prepend(gameboardMark(24));
+  // Every panel can be made large (operator 2026-11-30); the same button or Escape makes it small again.
+  const grow = document.createElement('button'); grow.type = 'button'; grow.dataset.a = 'expand'; grow.className = 'expand';
+  grow.title = 'Enlarge'; grow.setAttribute('aria-label', 'Enlarge ' + spec.title); grow.textContent = '⤢';
+  el.querySelector('.holo-head').append(grow);
+  if (id==='mission') {
+    for(const [action,label,title] of [['minimize','\u2212','Minimize Gameboard'],['close','\u00d7','Close Gameboard']]){
+      const button=document.createElement('button');button.type='button';button.dataset.a=action;
+      button.className='desktop-window-control';button.textContent=label;button.title=title;button.setAttribute('aria-label',title);
+      el.querySelector('.holo-head').append(button);
+    }
+    el.hidden=boardWindow!=='open';
+  }
   $(spec.rail).appendChild(el);
   const h = { id, el, list: el.querySelector('ol'), none: el.querySelector('.none'), liveTimer: 0 };
   el.addEventListener('click', e => {
     if (e.target.closest('.term-controls')) return;
     const a = e.target.closest('button')?.dataset.a;
+    if (a === 'minimize') return setBoardWindow('minimized');
+    if (a === 'close') return setBoardWindow('closed');
     if (a === 'enlarge') return openViewer();
+    if (a === 'expand') return expand(el.classList.contains('expanded') ? null : id);
     if (a === 'cdp') return openWorkWindow('cdp');
     if (a === 'terminal') return id === 'tools' ? openWorkWindow('live') : openWorkWindow('terminal', id.slice(5));
     el.classList.contains('focus') ? unfocus(id) : focus([id], { by: 'operator' });
@@ -268,7 +422,7 @@ function activate(id, { look = true } = {}) {
     syncWorkBudget();
   }, h.el.classList.contains('terminal-glass') ? 12000 : 2200);
   syncWorkBudget();
-  if (look) aura.lookAt(h.el);
+  if (look && !h.el.hidden && (!gallery||gallery.isOpen(id))) aura.lookAt(h.el);
 }
 // Terminal colouring (operator 2026-11-28: "more glow and colours on the code"). The real line is split into
 // tokens and each token is a text node in a span, so nothing from a mission or tool is ever parsed as HTML.
@@ -316,18 +470,60 @@ function addLine(id, text, tone = '', { max = 9, quiet = false, at } = {}) {
 // What Aura is talking about: enlarged with a glow, turned toward her, until the conversation moves on.
 let focusTimer = 0;
 function focus(ids, { by = 'aura', speech = false } = {}) {
-  const wanted = new Set(ids.filter(id => PANELS[id]).slice(0, 2));
+  ids = ids.map(id => id === 'terminal' ? (holos.has(presentedTerminal) ? presentedTerminal : 'tools') : id);
+  if(gallery){if(by==='operator')for(const id of ids.filter(id=>PANELS[id]))gallery.open(id);return;}
+  const wanted = new Set(ids.filter(id => PANELS[id] && (id!=='mission'||boardWindow==='open')).slice(0, 2));
   if (!wanted.size) return;
   for (const h of holos.values()) h.el.classList.toggle('focus', wanted.has(h.id));
   for (const id of wanted) holo(id).el.classList.add('focus');
   aura.lookAt(holo([...wanted][0]).el, 3000, speech||by==='operator');
   if (wanted.has('browser')) refreshBrowserView();
   if (wanted.has('mission')) { boardKey = ''; refreshBoard(); } // replay the strategy line when it is shown
+  // What she describes opens large beside her, so the operator can read along.
+  if (by === 'aura') expand([...wanted][0]);
   clearTimeout(focusTimer);
   if (by === 'aura') focusTimer = setTimeout(() => unfocus(), 45000);
   syncWorkBudget();
 }
-function unfocus(id) { for (const h of holos.values()) if (!id || h.id === id) h.el.classList.remove('focus'); syncWorkBudget(); }
+function unfocus(id) { for (const h of holos.values()) if (!id || h.id === id) h.el.classList.remove('focus'); if (!id || expandedPanel === id) expand(null); syncWorkBudget(); }
+// One panel at a time is large; null makes it small again.
+let expandedPanel = null;
+function expand(id) {
+  if(gallery){if(id)gallery.open(id);return;}
+  expandedPanel = id && PANELS[id] && (id!=='mission'||boardWindow==='open') ? id : null;
+  for (const h of holos.values()) {
+    const on = h.id === expandedPanel;
+    h.el.classList.toggle('expanded', on);
+    const button = h.el.querySelector('button.expand');
+    if (button) { button.textContent = on ? '⤡' : '⤢'; button.title = on ? 'Make smaller' : 'Enlarge'; }
+  }
+  document.body.classList.toggle('panel-expanded', Boolean(expandedPanel));
+  if (expandedPanel === 'mission') { boardKey = ''; refreshBoard(); }
+  if (expandedPanel === 'browser') refreshBrowserView();
+  syncWorkBudget();
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && expandedPanel) expand(null); });
+// When work stops she says so, and a notice stays until it is read (operator 2026-11-30).
+let lastStopAt = 0;
+function announceStop(text) {
+  const line = readableEvent(text, 220);
+  $('stageAlertText').textContent = 'Stopped: ' + line;
+  $('stageAlert').hidden = false;
+  $('auraLine').textContent = 'Something stopped';
+  if(!gallery)expand(holos.has(presentedTerminal) ? presentedTerminal : 'tools');
+  else addLine('tools','Stopped: '+line,'fail',{quiet:true});
+  if(expandedPanel&&holos.has(expandedPanel))aura.lookAt(holo(expandedPanel).el, 3000, true);
+  if (Date.now() - lastStopAt > 20000 && voice.on && !chatTurnActive && !busy && !voice.speaking) {
+    const spoken = 'Something stopped. ' + line;
+    void voice.speak({ text: spoken, parts: [{ text: spoken, cues: [] }] });
+  }
+  lastStopAt = Date.now();
+}
+if (!detached) {
+  $('stageAlertClose').addEventListener('click', () => { $('stageAlert').hidden = true; });
+  // The live activity terminal is always on the stage (after the rest of the page has been set up).
+  setTimeout(() => holo('tools'), 0);
+}
 const MENTIONS = {
   mission: /(pågår|pågående|uppdrag|mission|planen|strategi|nästa steg|arbetar med|jobbar med|current work|in progress)/i,
   browser: /(webbläsar|browser|wikipedia|google|webbsida|webbplats|fliken|the page)/i,
@@ -337,11 +533,92 @@ function mentioned(text) { return Object.entries(MENTIONS).filter(([, re]) => re
 
 // ---------- Strategy board: only the steps, and a blue line into the step being worked on ----------
 let boardKey = '', lastPlan = null, missionActions = [];
+const boardLive = {board:null, tasks:null, terminals:null, calls:null, errors:{}, stamps:{}};
+let taskRequest=null;
+async function getLiveTaskData(){
+  if(taskRequest)return taskRequest;
+  if(boardLive.tasks&&!boardLive.errors.tasks&&Date.now()-(boardLive.stamps.tasks||0)<5000)return boardLive.tasks;
+  taskRequest=(async()=>{
+    try{
+      const response=await fetch('/api/aura/workbench/agent-board',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+      if(!response.ok)throw Error('HTTP '+response.status);
+      const data=await response.json();
+      if(data.success!==true||data.sources?.missions?.available!==true)throw Error('Mission ledger unavailable');
+      boardLive.tasks=data;boardLive.stamps.tasks=Date.now();delete boardLive.errors.tasks;
+      renderLiveWorkbench();return data;
+    }catch(error){boardLive.errors.tasks=String(error.message||error);renderLiveWorkbench();throw error;}
+    finally{taskRequest=null;}
+  })();
+  return taskRequest;
+}
+function setBoardLive(source,value){
+  boardLive[source]=value;boardLive.stamps[source]=Date.now();delete boardLive.errors[source];
+  renderLiveWorkbench();
+}
+function renderLiveWorkbench(){
+  const h=holos.get('mission'),host=h?.el.querySelector('.gameboard-live');
+  if(!host||document.hidden||h.el.hidden||boardWindow!=='open')return;
+  const p=liveGameboardProjection(boardLive.board,lastPlan,boardLive.tasks,boardLive.terminals,boardLive.calls);
+  const key=JSON.stringify([p,boardLive.errors]);
+  if(host.dataset.snapshot===key)return;
+  host.dataset.snapshot=key;
+  const scroll=host.scrollTop;
+  const el=(tag,cls,value)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=String(value);return n;};
+  const section=(name,description)=>{const s=el('section','gb-live-section');s.append(el('h3','gb-live-heading',name));if(description)s.append(el('p','gb-live-muted',description));return s;};
+  const status=(source)=>boardLive.errors[source]?'STALE / unavailable: '+boardLive.errors[source]:boardLive[source]?'Observed '+new Date(boardLive.stamps[source]).toLocaleTimeString():'Waiting for runtime';
+  const task=section('02 / Task manager','Mission ledger | '+status('tasks')+' | Blueprint '+status('board'));
+  const counts=el('div','gb-live-counts');
+  if(p.counts){for(const [state,n] of Object.entries(p.counts)){if(!Number.isSafeInteger(n)||n<0)continue;const tile=el('div','gb-live-count');tile.dataset.state=state;tile.append(el('strong','',n),el('small','',state));counts.append(tile);}}
+  else counts.append(el('span','gb-live-muted','Global task counts unavailable.'));
+  task.append(counts);
+  if(p.truncated)task.append(el('p','gb-live-muted','Runtime history is limited; missing records are not proof of no work.'));
+  task.append(el('h4','gb-live-subheading','Blueprint-linked missions'));
+  if(!p.linked.length)task.append(el('p','gb-live-empty',p.graphId?'No explicit mission binding observed for this blueprint.':'No blueprint selected.'));
+  for(const m of p.linked){
+    const card=el('article','gb-live-card');card.dataset.state=m.status;
+    card.append(el('strong','',m.status+(m.phase?' / '+m.phase:'')),el('div','gb-live-goal',m.goal||m.id),
+      el('small','gb-live-muted',(m.nodeKey?'Step '+m.nodeKey+' | ':'')+m.id));
+    if(m.verified!==null||m.failed!==null){
+      const metric=el('div','gb-live-metrics');
+      metric.append(el('span','gb-good',m.verified===null?'Verified unknown':m.verified+' verified'),el('span','gb-bad',m.failed===null?'Failed unknown':m.failed+' failed'));
+      card.append(metric);
+      if(m.verified!==null&&m.failed!==null&&m.verified+m.failed>0){
+        const bar=el('div','gb-live-bar');bar.setAttribute('role','img');bar.setAttribute('aria-label',m.verified+' verified, '+m.failed+' failed actions');
+        const good=el('span','gb-good-bar'),bad=el('span','gb-bad-bar');good.style.flex=String(m.verified);bad.style.flex=String(m.failed);bar.append(good,bad);card.append(bar);
+      }
+    }
+    if(m.remaining!==null)card.append(el('small','gb-live-muted',m.remaining+' reported remaining actions; not goal percentage.'));
+    if(m.strategy?.recommendedMove)card.append(el('div','gb-live-strategy','Aura strategy: '+m.strategy.recommendedMove+' (recommendation)'));
+    if(m.blocker)card.append(el('div','gb-bad',m.blocker));
+    if(m.replan?.reason)card.append(el('div','gb-live-strategy','Requested replan: '+m.replan.reason));
+    for(const r of m.receipts.slice(-3)){const state=r.outcomeUnknown?'UNKNOWN':r.ok===true&&r.verified===true?'VERIFIED':r.ok===false?'FAILED':'OBSERVED';card.append(el('div','gb-live-receipt',state+' | '+String(r.type||'action')+' | '+String(r.actionId||'no action ID')));}
+    task.append(card);
+  }
+  if(p.conflicts.length)task.append(el('p','gb-bad','Conflicting identity bindings omitted: '+p.conflicts.length));
+  if(p.replans.length){const history=el('details','gb-live-replans');history.append(el('summary','','Blueprint revisions ('+p.replans.length+')'));for(const r of p.replans)history.append(el('p','gb-live-muted',r.reason||'Replan recorded'));task.append(history);}
+  const terminal=section('03 / Live terminal','Runtime receipts | '+status('terminals')+' | MCP '+status('calls'));
+  terminal.append(el('h4','gb-live-subheading','Blueprint execution evidence'));
+  if(!p.exactEvents.length&&!p.terminalLinked.length&&!p.callLinked.length)terminal.append(el('p','gb-live-empty','No linked action receipts in the current window.'));
+  for(const e of p.exactEvents.slice(0,8)){const row=el('div','gb-live-receipt',String(e.outcome)+' | '+String(e.taskType||e.type)+' | '+String(e.evidenceRef||e.id));row.dataset.state=e.outcome;terminal.append(row);}
+  for(const c of p.callLinked.slice(-4))terminal.append(el('div','gb-live-receipt',String(c.server||'mcp')+'.'+String(c.tool)+' | '+String(c.outcome)));
+  for(const e of p.terminalLinked.slice(-4))terminal.append(el('pre','gb-live-output','$ '+String(e.command||'')+'\n'+String(e.output||'').slice(-1000)));
+  const global=el('details','gb-live-global');global.open=true;
+  global.append(el('summary','','Global runtime activity (not linked to blueprint)'));
+  global.append(el('p','gb-live-muted','Unattributed terminal/MCP records never advance a plan.'));
+  for(const e of p.terminalGlobal.slice(-3)){
+    const card=el('article','gb-live-card');card.append(el('small','gb-live-muted',String(e.terminal)+' | '+(e.ok===true?'COMPLETED':e.ok===false?'FAILED':'UNKNOWN')+' | '+String(e.at||'')),el('pre','gb-live-output','$ '+String(e.command||'')+'\n'+String(e.output||'').slice(-1200)));global.append(card);
+  }
+  for(const c of p.callGlobal.slice(-6))global.append(el('div','gb-live-receipt',String(c.server||'mcp')+'.'+String(c.tool)+' | '+String(c.outcome||'UNKNOWN')+(c.ms!=null?' | '+c.ms+' ms':'')));
+  if(!p.terminalGlobal.length&&!p.callGlobal.length)global.append(el('p','gb-live-empty','No global receipts returned.'));
+  terminal.append(global);
+  host.replaceChildren(task,terminal);host.scrollTop=scroll;
+}
+
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function renderBoard(plan, subs) {
   const h = holo('mission'), host = h.el.querySelector('.board-host');
-  if (!plan?.nodes?.length) { host.replaceChildren(); boardKey = ''; h.none.hidden = false; return; }
-  const key = JSON.stringify([plan.identity, plan.objective, plan.nodes.map(n => [n.identity, n.title, n.status]), subs]);
+  if (!plan?.nodes?.length) { host.replaceChildren(); boardKey = ''; h.none.hidden = false; h.none.textContent='No blueprint observed'; renderLiveWorkbench(); return; }
+  const key = JSON.stringify([plan.identity, plan.objective, plan.nodes.map(n => [n.identity, n.title, n.status,n.dependencies,n.evidenceRefs]), subs]);
   if (key === boardKey) return;
   boardKey = key;
   const nodes = plan.nodes;
@@ -351,6 +628,8 @@ function renderBoard(plan, subs) {
     if (value !== undefined) el.textContent = String(value);
     return el;
   };
+  const blueprint = node('h3','gb-live-heading','01 / Blueprint');
+  const source = node('p','gb-live-muted','Aura Strategy Runtime | '+plan.status+' | '+plan.identity);
   const objective = node('div', 'board-objective', plan.objective || 'Current mission');
   const summary = node('div', 'board-summary', completed + ' / ' + nodes.length + ' completed');
   const progress = document.createElement('progress'); progress.className = 'board-progress';
@@ -363,6 +642,9 @@ function renderBoard(plan, subs) {
     if (status === 'RUNNING') row.setAttribute('aria-current', 'step');
     row.append(node('span', 'board-marker', ''), node('span', 'board-step-title', n.title || n.identity || 'Step ' + (i + 1)), node('span', 'board-state', status.toLowerCase().replace(/_/g, ' ')));
     list.append(row);
+    const deps=Array.isArray(n.dependencies)?n.dependencies:[];
+    const refs=Array.isArray(n.evidenceRefs)?n.evidenceRefs:[];
+    if(deps.length||refs.length){const meta=node('div','gb-node-meta');if(deps.length)meta.append(node('span','','Requires: '+deps.map(k=>nodes.find(x=>x.identity===k)?.title||k).join(' / ')));if(refs.length)meta.append(node('span','','Evidence: '+refs.join(', ')));list.append(meta);}
     if (i === seenRunning && subs.length) {
       const details = node('div', 'board-actions');
       for (const s of subs) details.append(node('div', 'board-action', s));
@@ -370,7 +652,7 @@ function renderBoard(plan, subs) {
     }
   });
   const previousScroll = host.scrollTop;
-  host.replaceChildren(objective, summary, progress, list);
+  host.replaceChildren(blueprint, source, objective, summary, progress, list);
   host.scrollTop = previousScroll;
   h.none.hidden = true;
 }
@@ -381,16 +663,23 @@ async function refreshBoard() {
   if (boardBusy || document.hidden) return;
   boardBusy = true;
   try {
-    const g = await (await fetch('/api/aura/workbench/gameboard', { cache: 'no-store' })).json();
-    const plan = (g.plans || []).find(p => p.status === 'ACTIVE') || (g.plans || [])[0];
+    const response=await fetch('/api/aura/workbench/gameboard',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+    if(!response.ok)throw Error('HTTP '+response.status);
+    const g=await response.json();
+    if(g.success!==true)throw Error(g.error||'Gameboard unavailable');
+    observedPlans=Array.isArray(g.plans)?g.plans.filter(p=>p&&typeof p.identity==='string'):[];
+    const plan = chooseDesktopPlan(observedPlans,desktopReady?activeDesktop().layout.planId:'@active');
+    updateWorkspaceChoices();
     // Sub-steps: the actions Nova actually ran for the current mission of this plan (observed, newest last).
     const mission = (g.missions || []).find(m => m.graphId === plan?.identity && /RUNNING|ACTIVE|PLANNING/.test(m.status)) || (g.missions || []).find(m => m.graphId === plan?.identity);
     const subs = (g.activity || []).filter(a => a.missionId === mission?.identity && a.taskType).slice(0, 5).reverse().map(a => `${a.taskType} ${a.outcome === 'VERIFIED' ? 'verified' : String(a.outcome || '').toLowerCase()}`);
     const changed = lastPlan && JSON.stringify(lastPlan.nodes?.map(n => n.status)) !== JSON.stringify(plan?.nodes?.map(n => n.status));
     lastPlan = plan; missionActions = subs;
     renderBoard(plan, subs);
+    setBoardLive('board',g);
+    if(boardWindow==='open')void getLiveTaskData().catch(()=>{});
     if (changed) activate('mission');
-  } catch { /* runtime restarting */ } finally { boardBusy = false; }
+  } catch (error) { boardLive.errors.board=String(error.message||error);renderLiveWorkbench();const h=holos.get('mission');if(h){h.none.hidden=false;h.none.textContent='Blueprint connection unavailable; previous view may be stale.';} } finally { boardBusy = false; }
 }
 if (!detached) setInterval(refreshBoard, 4000);
 document.addEventListener('visibilitychange', () => { if (!detached && !document.hidden) void refreshBoard(); });
@@ -578,11 +867,15 @@ const voice = (() => {
 // in Chrome it is Google's service, so the words leave this computer (the same note the IDE portrait gives).
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let talking = false, recognition = null, speechTurn = null, quickEnds = 0, busy = false;
+let recognitionWatchdog=null, recognitionRetry=null, recognitionGeneration=0, networkFailures=0;
+function speechStatus(status, detail=''){const b=$('talk');b.dataset.speechState=status;b.title=detail||status;b.classList.toggle('listening',status==='listening'||status==='hearing');aura.listening(status==='listening'||status==='hearing');if(detail)note(detail);}
+function retryListen(ms=350){clearTimeout(recognitionRetry);const generation=recognitionGeneration;recognitionRetry=setTimeout(()=>{if(generation===recognitionGeneration)listen();},ms);}
 let queuedSpeech = [], chatTurnActive = false;
 if (!Recognition) { $('talk').disabled = true; $('talk').title = 'This browser has no speech recognition'; }
-function stopListening() {
+function stopListening({preserveTurn=false}={}) {
   const r = recognition; recognition = null;
-  speechTurn?.cancel(); speechTurn=null;
+  clearTimeout(recognitionWatchdog);recognitionWatchdog=null;
+  if(!preserveTurn){speechTurn?.cancel();speechTurn=null;}
   try { r?.abort(); } catch { /* already stopped */ }
   $('talk').classList.remove('listening'); aura.listening(false);
 }
@@ -594,38 +887,57 @@ function listen() {
   if (!talking || !Recognition || recognition || document.hidden || voice.speaking) return;
   const r = new Recognition(); recognition = r;
   r.lang = 'sv-SE'; r.continuous = true; r.interimResults = true;
+  speechStatus('starting','Startar taligenkanning...');
+  recognitionWatchdog=setTimeout(()=>{if(recognition===r){stopListening();if(++quickEnds>=3){speechStatus('error','Taligenkanningen startade inte. Kontrollera mikrofon och webblasare.');void setTalking(false);}else retryListen(800);}},8000);
+  r.onstart=()=>{if(recognition!==r)return;speechStatus('starting','Taligenkanning ansluten. Vantar pa mikrofonen.');};
+  r.onaudiostart=()=>{if(recognition!==r)return;clearTimeout(recognitionWatchdog);speechStatus('listening','Lyssnar. Tala med Aura.');};
   const startedAt = Date.now();
-  const turn = createSpeechTurn({
-    onStart:()=>{operatorActivity();},
-    onText:text=>{if(text)note('Hört: '+text);},
+  const turn = speechTurn ??= createConversationSpeech({
+    onStart:()=>{markConversation();},
+    onText:text=>{if(text)note('Hort: '+text);},
     onSubmit:text=>{
-      if(recognition!==r)return;
+      if(!talking)return;
       stopListening();
       submitSpoken(text);
-      if(talking)setTimeout(listen,100);
+      if(talking)retryListen(200);
     }
   });
-  speechTurn=turn;
-  r.onspeechstart=()=>{if(recognition===r){markConversation();turn.speechStart();}};
+  let finalIndex=0;
+  r.onspeechstart=()=>{if(recognition===r){turn.speechStart();speechStatus('hearing','Tal upptackt.');}};
+  r.onspeechend=()=>{if(recognition===r){turn.speechEnd();speechStatus('processing','Tolkar tal...');}};
   r.onresult=e=>{
     if(recognition!==r)return;
-    turn.result(recognitionText(e.results),voice.playbackText,{final:Array.from(e.results||[]).every(result=>result.isFinal===true)});
+    const results=Array.from(e.results||[]);
+    // The Web Speech API returns cumulative results in continuous mode.
+    // Append each final segment once and never send a partial result.
+    let interim=[];
+    for(let i=finalIndex;i<results.length;i++){
+      const result=results[i],text=String(result[0]?.transcript||'').trim();
+      if(result.isFinal){finalIndex=i+1;if(turn.result(text,{final:true,playback:voice.playbackText})){networkFailures=0;quickEnds=0;}}
+      else if(text)interim.push(text);
+    }
+    if(interim.length)turn.result(interim.join(' '),{final:false,playback:voice.playbackText});
+    if(turn.active)speechStatus('hearing');
   };
   r.onerror = e => {
-    if (recognition !== r || e.error === 'no-speech' || e.error === 'aborted') return;
-    note(e.error === 'not-allowed' ? 'The microphone is blocked for this page. Allow it in the address bar and press Talk again.' : 'Listening failed ('+e.error+').');
-    setTalking(false);
+    if(recognition!==r)return;
+    const error=e.error;
+    if(error==='no-speech'||error==='aborted')return; // onend performs the restart
+    turn.sessionEnded();stopListening({preserveTurn:true});
+    if(error==='network'&&++networkFailures<3){speechStatus('retry','Talservern tappade anslutningen. Forsoker igen.');retryListen(1000*networkFailures);return;}
+    speechStatus('error',error==='not-allowed'||error==='service-not-allowed'?'Taligenkanning nekades. Kontrollera mikrofonbehorigheten och webblasarens taltjanst.': 'Taligenkanning misslyckades ('+error+').');
+    void setTalking(false);
   };
   r.onend=()=>{
     if(recognition!==r)return;
-    if(turn.active){turn.finish();if(recognition!==r)return;}
-    stopListening();
+    turn.sessionEnded();
+    stopListening({preserveTurn:true});
     quickEnds = Date.now() - startedAt < 800 ? quickEnds + 1 : 0;
     if (quickEnds >= 3) { note('Listening stopped: the microphone did not stay open.'); setTalking(false); return; }
-    setTimeout(listen,300);
+    retryListen(350);
   };
-  try { r.start(); $('talk').classList.add('listening'); aura.listening(true); }
-  catch { stopListening(); }
+  try { r.start(); }
+  catch(error) {stopListening();if(++quickEnds>=3){speechStatus('error','Kunde inte starta taligenkanning: '+(error?.name||error));void setTalking(false);}else retryListen(700);}
 }
 // Request microphone access on the first explicit Talk action.
 async function askMicrophone() {
@@ -634,7 +946,7 @@ async function askMicrophone() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: {echoCancellation:true,noiseSuppression:true,autoGainControl:true} });
     stream.getTracks().forEach(t => t.stop());
-    note('Microphone allowed. Press Talk to speak with Aura.');
+    note('Mikrofonen ar tillganglig. Startar taligenkanning.');
     return true;
   } catch (error) {
     note(error?.name === 'NotAllowedError'
@@ -645,15 +957,25 @@ async function askMicrophone() {
 }
 // The microphone is requested only when the operator starts Talk.
 async function setTalking(on) {
+  recognitionGeneration++;clearTimeout(recognitionRetry);
   talking = on; $('talk').checked=on; $('talk').setAttribute('aria-pressed', String(on));
-  if (!on) { stopListening(); return; }
-  if (!await askMicrophone()) { talking = false; $('talk').checked=false; $('talk').setAttribute('aria-pressed', 'false'); return; }
+  // Microphone input is independent of spoken output. Closing input must not cancel a reply.
+  if (!on) { stopListening(); if($('talk').dataset.speechState!=='error')speechStatus('off'); return; }
+  const generation=recognitionGeneration;
+  const allowed=await askMicrophone();
+  if(generation!==recognitionGeneration||!talking)return;
+  if (!allowed) { talking = false; $('talk').checked=false; $('talk').setAttribute('aria-pressed', 'false'); return; }
   if(!talking)return;
-  note('Listening. Speech recognition in Chrome uses Google\'s service.'); quickEnds = 0; listen();
+  note('Startar taligenkanning via webblasarens taltjanst.'); quickEnds = 0; networkFailures=0; listen();
 }
 $('talk').addEventListener('click', () => setTalking(!talking));
 document.addEventListener('visibilitychange', () => { if (!detached) { if (document.hidden) { stopListening(); } else listen(); } });
 
+function applyDesktopWindowCommand(command,source='operator'){
+  const receipt=gallery?.dispatch(command)||{verified:false,error:'DESKTOP_NOT_AVAILABLE'};
+  addLine('tools','Desktop '+String(command?.action||'?')+' '+String(command?.app||'?')+': '+(receipt.verified?'window state verified':receipt.error||'not verified')+' ('+source+')',receipt.verified?'ok':'fail',{quiet:true,max:30});
+  return receipt;
+}
 function drainChatQueue(){if(!chatTurnActive&&!voice.speaking&&queuedSpeech.length)void send(queuedSpeech.shift());}
 async function send(text){
   operatorActivity();
@@ -662,7 +984,18 @@ async function send(text){
   try{await runChatTurn(text);}finally{chatTurnActive=false;drainChatQueue();listen();}
 }
 async function runChatTurn(text) {
+  // Presentation commands do not consume a model turn, or touch a mission.
+  if(/^\/desktop(?:\s|$)/i.test(text.trim())){
+    const command=parseDesktopCommand(text);
+    if(!command){message('system','Invalid desktop command. Use /desktop open files.');return;}
+    const receipt=applyDesktopWindowCommand(command);
+    message('system',receipt.verified?'Desktop: '+command.app+' '+receipt.state:('Desktop request failed: '+(receipt.error||'not verified')));
+    return;
+  }
   markConversation();
+  if (/^(\u00f6:aura[,:]\u00f6\s+)\u00f6(\u00f6:visa|\u00f6ppna|show|open)\s+(\u00f6:gameboard|gameboarden|gameboardet)[.!]\u00f6\s*$/iu.test(text.trim())) {
+    openBoardWindow();listen();return;
+  }
   const ideIntent = stageIdeIntent(text);
   if (ideIntent) setIde(true);
   if (ideIntent === 'open') { listen(); return; }
@@ -671,27 +1004,33 @@ async function runChatTurn(text) {
   message('user', text);
   // Asking what is going on brings the strategy forward while Aura answers.
   if (MENTIONS.mission.test(text) || /vad (händer|gör du)|what are you doing|what's happening/i.test(text)) focus(['mission']);
-  const thinking = message('assistant', 'Aura is thinking…'); thinking.classList.add('thinking');
-  $('auraLine').textContent = 'Thinking…';
+  const thinking = message('assistant', 'Jag tittar på det…'); thinking.classList.add('thinking');
+  $('auraLine').textContent = 'Jag tittar på det…';
   let answer='',plan=null;
   const perform=cue=>{
-    if(cue.type==='focus'){focus([cue.value],{speech:true});if(!plan?.parts.some(p=>p.cues.some(c=>c.type==='motion')))aura.present(holos.get(cue.value)?.el);}
+    if(cue.type==='focus'){if(gallery&&cue.explicitWindow===true)gallery.open(cue.value==='terminal'?presentedTerminal:cue.value);else if(cue.value==='mission'&&cue.explicitBoard===true)openBoardWindow();focus([cue.value],{speech:true});if(!plan?.parts.some(p=>p.cues.some(c=>c.type==='motion')))aura.present(holos.get(cue.value)?.el);}
     else if(cue.type==='motion')aura.motion(cue.value);
     else if(cue.type==='expression')aura.expression(cue.value);
   };
   try {
     await api('/api/aura/chat/session/messages', { id, role: 'user', content: text });
     const data = await api('/api/aura/chat', {
-      // Conversation is answered directly with read-only tools and at most two tool rounds; a request to do
-      // something gets the full action mode (operator 2026-11-30: replies were slow).
-      message: text, ...(WORK_REQUEST.test(text) && !QUESTION.test(text) ? { interactionMode: 'action' } : { interactionMode: 'question', maxToolRounds: 2 }),
+            // Always the operator's configured policy (action mode); no read-only manual mode on the stage (operator 2026-11-30).
+      message: text, interactionMode: 'action',
       connectedSession: { id, source: 'Aura Operator Stage' },
-      messagesHistory: [...history.slice(-12), { role: 'user', content: text }], ragContext: [],
+      messagesHistory: [...history.slice(-12), { role: 'user', content: text }], ragContext: [{source:'jaco://desktop-control',content:{instruction:DESKTOP_CONTROL_INSTRUCTION,apps:desktopAppCatalog().map(({id,command,windowCall,calls})=>({id,command,windowCall,calls}))}}],
     }, 370000);
     history.push({ role: 'user', content: text });
     const raw = String(data.reply || data.text || '').trim();
     if (!raw) throw new Error('The model returned an empty response.');
-    plan=createPerformancePlan(raw,{enabled:!data.degraded&&!data.replayed});
+    const protocolLeak=/(?:^|[.!\n]\s*)TOOL_CALLS?\s+[\[{]/m.test(raw);
+    if(protocolLeak)addLine('tools','Tool protocol returned as text; execution not verified.','fail');
+    if(!protocolLeak&&!data.degraded&&!data.replayed){
+      const commands=Array.isArray(data.desktopActions)?data.desktopActions.slice(0,3):parseDesktopDirectives(raw);
+      for(const command of commands){const safe=validateDesktopWindow(command);if(safe)applyDesktopWindowCommand(safe,'Aura');}
+    }
+    plan=createPerformancePlan(protocolLeak?'Jag fick inget bekräftat resultat. Det behöver jag kontrollera i terminalen.':raw,{enabled:!protocolLeak&&!data.degraded&&!data.replayed});
+    for(const part of plan.parts)for(const cue of part.cues||[])if(cue.type==='focus'){cue.explicitWindow=true;if(cue.value==='mission')cue.explicitBoard=true;}
     if (plan.parts.some(part => part.cues.some(cue => cue.type === 'open' && cue.value === 'code'))) setIde(true);
     answer=plan.text;
     const meta = [data.degraded ? 'status reply, no model answered' : null, data.modelUsed || [data.provider, data.model].filter(Boolean).join('/'), `${((performance.now() - started) / 1000).toFixed(1)} s`].filter(Boolean).join(' · ');
@@ -706,6 +1045,7 @@ async function runChatTurn(text) {
     message('system', error?.name === 'TimeoutError' ? 'No answer from the runtime in six minutes.' : `Aura could not answer: ${error?.message || error}`);
     if (!$('input').value) $('input').value = text;
   } finally { busy = false; $('send').disabled = false; aura.hold(false); $('auraLine').textContent = 'Here with you'; }
+  // Each completed answer is played before the next queued turn.
   if(answer&&plan){
     if(voice.on){listen();await voice.speak(plan,perform);}
     else for(const cue of (plan.parts.find(p=>p.cues.some(c=>c.type==='motion'))||plan.parts[0])?.cues||[])perform(cue);
@@ -731,7 +1071,11 @@ let firstPoll = true;
 async function pollCalls() {
   if (document.hidden) return void setTimeout(pollCalls, 1000); // calls made meanwhile are read when it is shown
   try {
-    const data = await (await fetch('/api/aura/workbench/mcp/calls')).json();
+    const response=await fetch('/api/aura/workbench/mcp/calls',{cache:'no-store',signal:AbortSignal.timeout(6000)});
+    if(!response.ok)throw Error('HTTP '+response.status);
+    const data=await response.json();
+    if(data.success!==true||!Array.isArray(data.calls))throw Error('MCP receipts unavailable');
+    setBoardLive('calls',data.calls);
     for (const c of (data.calls || []).slice(-40)) {
       const id = `${c.at}|${c.server || c.id}|${c.tool}`; if (seenCalls.has(id)) continue; seenCalls.add(id);
       if (firstPoll) continue; // calls from before the stage opened stay out
@@ -746,7 +1090,7 @@ async function pollCalls() {
       aura.pulse(0.3);
     }
     firstPoll = false;
-  } catch { /* the runtime may be restarting; keep polling */ }
+  } catch (error) { boardLive.errors.calls=String(error.message||error);renderLiveWorkbench(); }
   setTimeout(pollCalls, 1000);
 }
 
@@ -787,7 +1131,7 @@ function mountTerminalControls(h) {
   const follow=document.createElement('button');follow.type='button';follow.textContent='Follow';follow.setAttribute('aria-pressed','true');
   follow.addEventListener('click',e=>{e.stopPropagation();const on=follow.getAttribute('aria-pressed')!=='true';follow.setAttribute('aria-pressed',String(on));const body=h.el.querySelector('.holo-body');body.dataset.follow=String(on);if(on)body.scrollTop=body.scrollHeight;});
   choose.addEventListener('click',e=>e.stopPropagation());
-  choose.addEventListener('change',()=>{workLayoutPinned=true;try{localStorage.setItem('jaco.stage.layout','work');}catch{}selectWorkTerminal(choose.value);showWork();});
+  choose.addEventListener('change',()=>{workLayoutPinned=true;try{localStorage.setItem('jaco.stage.layout','work');}catch{}chooseWorkspaceTerminal(choose.value);showWork();saveWorkspaceLayout();});
   const copy=document.createElement('button');copy.type='button';copy.textContent='Copy';
   copy.addEventListener('click',async e=>{e.stopPropagation();try{await navigator.clipboard.writeText(h.el.querySelector('.holo-body').innerText);copy.textContent='Copied';}catch{copy.textContent='Copy failed';}setTimeout(()=>copy.textContent='Copy',1500);});
   controls.append(choose,follow,copy);head.after(controls);
@@ -844,6 +1188,7 @@ async function pollTerminals() {
       showDetachedTerminal(data.terminals.find(terminal => terminal.name === detachedTerminal));
       return;
     }
+    setBoardLive('terminals',data.terminals);
     const names = new Set();
     updateTerminalMenu(data.terminals.map(terminal => terminal.name));
     for (const [index, t] of data.terminals.entries()) {
@@ -859,8 +1204,11 @@ async function pollTerminals() {
     // A window the runtime no longer keeps is closed here too.
     for (const id of [...shownTerminals.keys()]) if (!names.has(id)) { shownTerminals.delete(id); holos.get(id)?.el.remove(); holos.delete(id); delete PANELS[id]; }
     refreshTerminalChoices(); if (!PANELS[presentedTerminal]) selectWorkTerminal('tools');
-  } catch {
+    if(desktopReady&&PANELS[preferredTerminal]&&presentedTerminal!==preferredTerminal)selectWorkTerminal(preferredTerminal);
+    updateWorkspaceChoices();gallery?.refreshApps();
+  } catch (error) {
     if (detachedTerminal !== null) $('inspectionStatus').textContent = 'Terminal connection unavailable.';
+    else {boardLive.errors.terminals=String(error.message||error);renderLiveWorkbench();}
   } finally {
     setTimeout(pollTerminals, detached || document.body.classList.contains('economy') ? 2500 : 1500);
   }
@@ -984,6 +1332,7 @@ function connectLive() {
         $('inspectionStatus').textContent = 'Connected · observed activity';
       } else {
         addLine('tools', text, tone, { max: 30, quiet: true, at: ev.at });
+        if (!replay && /FAIL|BLOCK|STOP|ABORT|ERROR/i.test(ev.type || '')) announceStop(text);
         if (!replay) {
           observeWork('tools');
           const look = Date.now() - lastLook > 4500;
@@ -1049,6 +1398,7 @@ addEventListener('click', e => { if (!$('modelPop').hidden && !e.target.closest(
 const savedSplit = (() => { try { return Number(localStorage.getItem('jaco.stage.split')) || 0; } catch { return 0; } })();
 if (savedSplit >= 320) document.documentElement.style.setProperty('--split', savedSplit + 'px');
 function setIde(open) {
+  if(gallery){if(open)gallery.open('ide');else gallery.visibility('ide','closed');return;}
   if ($('idePane').hidden === !open) return;
   if (open) {markConversation();aura.setCompact(true);}
   $('idePane').hidden = !open; document.body.classList.toggle('split', open);
@@ -1056,6 +1406,7 @@ function setIde(open) {
   $('ideToggle').textContent = open ? 'Full Aura' : 'Open IDE';
   if (!open) aura.setCompact(false);
   if (open && !$('ideFrame').src) $('ideFrame').src = '/ide?view=code';
+  saveWorkspaceLayout();
 }
 $('ideToggle').addEventListener('click', () => setIde($('idePane').hidden));
 $('ideClose').addEventListener('click', () => setIde(false));
@@ -1069,9 +1420,452 @@ $('ideResize').addEventListener('pointerdown', e => {
     document.body.classList.remove('resizing');
     $('ideResize').removeEventListener('pointermove', move); $('ideResize').removeEventListener('pointerup', up);
     try { localStorage.setItem('jaco.stage.split', String(parseInt(getComputedStyle(document.documentElement).getPropertyValue('--split')) || 0)); } catch { /* storage unavailable */ }
+    saveWorkspaceLayout();
   };
   $('ideResize').addEventListener('pointermove', move); $('ideResize').addEventListener('pointerup', up);
 });
+
+
+// Independent desktop windows. The existing stage nodes are mounted only once;
+// the window manager never starts/stops missions or creates duplicate chat sessions.
+function createGalleryDesktop(){
+  const desktop=$('galleryDesktop'),wins=new Map();let z=1,activeId=null;
+  const specs=DESKTOP_APPS;
+  const icons={grid:'\u25a6',person:'\u25cf',chat:'\u25a4',plan:'\u25ce',terminal:'>_',folder:'\u25b0',agents:'\u25c8',plug:'\u2295',code:'</>',web:'\u25cb',settings:'\u2699',screen:'\u25a3'};
+  const appGroups=['Providers','Workspace','System'].map(name=>({name,ids:Object.keys(specs).filter(id=>specs[id].group===name)}));
+  const iconPaths={
+    grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+    person:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21v-2a7 7 0 0 1 7-7h2a7 7 0 0 1 7 7v2',
+    chat:'M4 4h16v13H9l-5 4z M8 8h8 M8 12h5',
+
+    terminal:'M3 5h18v14H3z M7 9l4 3-4 3 M13 15h4',
+    folder:'M3 6h7l2 3h9v11H3z',
+    agents:'M4 20v-6 M10 20V4 M16 20V9 M22 20v-8',
+    plug:'M9 3v6 M15 3v6 M7 9h10v3a5 5 0 0 1-10 0z M12 17v4',
+    code:'M8 7l-5 5 5 5 M16 7l5 5-5 5 M14 4l-4 16',
+    web:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M3 12h18 M12 3c5 5 5 13 0 18-5-5-5-13 0-18',
+    settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2',
+    screen:'M3 4h18v12H3z M12 16v4 M7 20h10'
+  };
+  function appIcon(kind){
+    if(kind==='plan')return gameboardMark(36);
+    if(['chatgpt','claude','gemini'].includes(kind)){
+      const node=elem('span','provider-brand-icon');
+      const labels={chatgpt:'GPT',claude:'C',gemini:'G'};
+      const fallback=elem('span','provider-brand-fallback',labels[kind]);
+      const img=elem('img','provider-brand-image');img.alt='';img.src='/branding/provider-'+kind+'.png';
+      img.addEventListener('load',()=>{fallback.hidden=true;});
+      img.addEventListener('error',()=>{img.hidden=true;fallback.hidden=false;});
+      node.append(fallback,img);return node;
+    }
+    if(!document.createElementNS)return elem('span','gallery-icon',icons[kind]||'>_');
+    const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+    svg.setAttribute('class','gallery-icon');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+    path.setAttribute('d',iconPaths[kind]||iconPaths.terminal);path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','1.65');path.setAttribute('stroke-linecap','round');path.setAttribute('stroke-linejoin','round');svg.append(path);return svg;
+  }
+  function elem(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;}
+  function action(label,fn,cls=''){const b=elem('button',cls,label);b.type='button';b.addEventListener('click',fn);return b;}
+  async function get(url){const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();if(data.success===false)throw Error(data.error||'Unavailable');return data;}
+  function focusWindow(w){
+    if(w.state!=='open')return;
+    activeId=w.id;w.el.style.zIndex=String(++z);
+    for(const entry of wins.values())entry.el.dataset.active=String(entry===w);
+    running();
+  }
+  function nextFocus(){
+    const next=[...wins.values()].filter(w=>w.state==='open').sort((a,b)=>Number(b.el.style.zIndex||0)-Number(a.el.style.zIndex||0))[0];
+    activeId=null;
+    if(next)focusWindow(next);else running();
+  }
+  const taskButtons=new Map();
+  function running(){
+    const host=$('galleryRunning');
+    $('taskGallery').setAttribute('aria-pressed',String(activeId==='apps'&&wins.get('apps')?.state==='open'));
+    for(const [id,w] of wins){
+      if(id==='apps'||w.state==='closed'){
+        const button=taskButtons.get(id);if(button){button.remove();taskButtons.delete(id);}
+        continue;
+      }
+      let button=taskButtons.get(id);
+      if(!button){button=action(w.title,()=>toggle(id));if(id==='mission')button.append(gameboardMark(20));taskButtons.set(id,button);host.append(button);}
+      button.dataset.windowState=w.state;button.setAttribute('aria-pressed',String(activeId===id&&w.state==='open'));
+      button.title=w.state==='minimized'?'Restore '+w.title:'Switch to '+w.title;
+    }
+  }
+  function visibility(id,state){
+    const w=wins.get(id);if(!w)return;
+    w.state=state;w.el.hidden=state!=='open';
+    if(id==='aura'){
+      aura.setCompact(state!=='open');
+
+    }
+    if(id==='mission')boardWindow=state;
+    if(state==='open')w.refreshData?.();
+    if(state!=='open'&&activeId===id)nextFocus();else running();
+    if(gallery&&(id==='mission'||id==='ide'))saveWorkspaceLayout();
+  }
+  function mount(id,host){
+    if(id==='apps'){renderGallery(host);return;}
+    if(['chatgpt','claude','gemini'].includes(id)){providerView(id,host);return;}
+    if(id==='workspaces'){host.append($('workspaceSwitcher'));return;}
+    if(id==='settings'){
+      host.append(elem('h2','gallery-heading','System settings'),elem('p','gallery-subtitle','Connection, model and appearance.'));
+      const group=elem('div','settings-group');group.append($('setupBtn'),$('desktopModelBox'),$('desktopMotionBox'));host.append(group);return;
+    }
+    if(id==='remote'){host.append(elem('p','gallery-subtitle','Connect to your computer using the configured remote desktop service.'),$('remoteWindow'),$('remoteDone'));return;}
+    if(id==='aura'){
+      const controls=$('auraCallControls');controls.replaceChildren();
+      controls.append(action('Chat',()=>open('chat')));
+      host.append($('aura'),controls);
+      $('auraRetry').addEventListener('click',()=>aura.retryCamera());
+      return;
+    }
+    if(id==='chat'){host.append($('log'),$('composer'),$('voiceNote'),$('stageAlert'));return;}
+    if(id==='ide'){const frame=$('ideFrame');host.append(frame);if(!frame.getAttribute('src'))frame.src='/ide?view=code';return;}
+    if(id==='files'){fileView(host);return;}
+    if(id==='agents'){dataView(host,'agents');return;}
+    if(id==='plugins'){dataView(host,'plugins');return;}
+    if(PANELS[id]){
+      const h=holo(id);host.append(h.el);h.el.hidden=false;h.el.classList.remove('expanded','focus','work-primary');
+      if(id==='browser'){const controls=elem('div','gallery-toolbar');controls.append(action('Open separate browser window',()=>openWorkWindow('cdp')));host.append(controls);void refreshTabs();void refreshBrowserView();}
+    }
+  }
+  function open(id){
+    if(!Object.hasOwn(specs,id)&&!Object.hasOwn(PANELS,id))return false;
+    let w=wins.get(id);
+    if(!w){
+      const spec=specs[id]||{title:PANELS[id].title,icon:'terminal',w:540,h:360};
+      const el=elem('section','gallery-window'),head=elem('header','gallery-title'),body=elem('div','gallery-content');
+      el.dataset.app=id;el.setAttribute('aria-label',spec.title);
+      const title=elem('strong','',spec.title);
+      w={id,el,head,body,title:spec.title,state:'open',max:false,restore:null};
+      wins.set(id,w);
+      const min=action('\u2212',()=>visibility(id,'minimized')),max=action('\u25a1',()=>maximize(w)),close=action('\u00d7',()=>visibility(id,'closed'));
+      min.title='Minimize';max.title='Maximize / restore';close.title='Close';
+      min.setAttribute('aria-label','Minimize '+spec.title);max.setAttribute('aria-label','Maximize '+spec.title);close.setAttribute('aria-label','Close '+spec.title);
+      if(id==='mission')title.append(gameboardMark(24));
+      head.append(title,min,max,close);el.append(head,body);desktop.append(el);
+      const bounds=desktop.getBoundingClientRect(),width=Math.min(spec.w,Math.max(240,bounds.width-24)),height=Math.min(spec.h,Math.max(160,bounds.height-24));
+      const offset=(wins.size-1)%5*24;
+      el.style.width=width+'px';el.style.height=height+'px';el.style.left=Math.max(0,Math.min(18+offset,bounds.width-width))+'px';el.style.top=Math.max(0,Math.min(12+offset,bounds.height-height))+'px';
+      if(id==='aura')el.style.left=Math.max(0,bounds.width-width-16)+'px';
+      el.addEventListener('pointerdown',()=>focusWindow(w));head.addEventListener('dblclick',e=>{if(!e.target.closest('button'))maximize(w);});
+      head.addEventListener('pointerdown',e=>{
+        if(e.button!==0||e.target.closest('button')||w.max)return;
+        e.preventDefault();head.setPointerCapture(e.pointerId);
+        const x=e.clientX,y=e.clientY,left=el.offsetLeft,top=el.offsetTop;
+        const move=ev=>{const b=desktop.getBoundingClientRect();el.style.left=Math.max(0,Math.min(b.width-el.offsetWidth,left+ev.clientX-x))+'px';el.style.top=Math.max(0,Math.min(b.height-34,top+ev.clientY-y))+'px';};
+        const done=ev=>{head.removeEventListener('pointermove',move);head.removeEventListener('pointerup',done);head.removeEventListener('pointercancel',done);
+          if(ev.type==='pointercancel'||Math.abs(ev.clientX-x)+Math.abs(ev.clientY-y)<8)return;
+          const b=desktop.getBoundingClientRect();
+          if(ev.clientY-b.top<=12){maximize(w);return;}
+          if(ev.clientX-b.left<=16||b.right-ev.clientX<=16){
+            const leftSide=ev.clientX-b.left<=16;
+            Object.assign(el.style,{left:leftSide?'0px':(b.width/2)+'px',top:'0px',width:(b.width/2)+'px',height:b.height+'px'});
+          }
+        };
+        head.addEventListener('pointermove',move);head.addEventListener('pointerup',done);head.addEventListener('pointercancel',done);
+      });
+      mount(id,body);
+    }
+    visibility(id,'open');focusWindow(w);return true;
+  }
+  function maximize(w){
+    if(w.max){Object.assign(w.el.style,w.restore);w.max=false;w.el.classList.remove('maximized');return;}
+    w.restore={left:w.el.style.left,top:w.el.style.top,width:w.el.style.width,height:w.el.style.height};w.max=true;
+    Object.assign(w.el.style,{left:'0px',top:'0px',width:'100%',height:'100%'});w.el.classList.add('maximized');
+  }
+  function renderGallery(host){
+    const needsSetup=$('setupBtn').dataset.incomplete==='true',key='catalog-v4:'+needsSetup;
+    if(host.dataset.apps===key)return;host.dataset.apps=key;
+    host.replaceChildren(elem('p','gallery-subtitle','Choose an application to open. Running windows appear in the taskbar.'));
+    for(const group of appGroups){
+      const section=elem('section','gallery-group'),grid=elem('div','gallery-grid');
+      section.append(elem('h2','gallery-group-label',group.name),grid);
+      for(const id of group.ids){
+        const spec=specs[id],b=action('',()=>open(id),'gallery-tile');
+        b.dataset.launchApp=id;b.setAttribute('aria-label',spec.title);
+        b.append(appIcon(spec.icon),elem('span','',spec.title));
+        if(id==='settings'&&needsSetup)b.append(elem('small','gallery-setup-needed','Setup required'));
+        grid.append(b);
+      }
+      host.append(section);
+    }
+  }
+  function providerView(id,host){
+    const isPlan=id==='chatgpt',provider=id==='claude'?'anthropic':id;
+    const PLAN='/api/aura/workbench/chatgpt-plan';
+    const title=elem('div','provider-heading');title.append(appIcon(id),elem('h2','',specs[id].title));
+    const status=elem('p','provider-state','Checking connection...');status.setAttribute('role','status');
+    const info=elem('p','gallery-subtitle'),select=elem('select','provider-model');
+    select.setAttribute('aria-label','Model');
+    const actions=elem('div','provider-actions'),extra=elem('div','provider-section'),feedback=elem('p','provider-feedback');
+    feedback.setAttribute('role','status');host.append(title,status,info,select,actions,extra,feedback);
+    let busy=false,loading=false,state=null,planState=null,watch=0;
+    async function post(url,body={}){
+      const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok||data.success!==true)throw Error(String(data.error||'HTTP '+res.status));
+      return data;
+    }
+    const safeGet=url=>get(url).catch(()=>null);
+    const section=(heading,content)=>{const block=elem('div','provider-section');block.append(elem('strong','',heading),content);return block;};
+    function external(label,url){
+      const link=elem('a','provider-link',label);link.href=url;link.target='_blank';link.rel='noopener noreferrer';return link;
+    }
+    async function run(fn){
+      if(busy)return;
+      busy=true;feedback.textContent='Working...';draw();
+      try{feedback.textContent=String(await fn()||'Request completed.');}
+      catch(e){feedback.textContent='Not verified: '+String(e.message||e).slice(0,200);}
+      finally{busy=false;await refresh();}
+    }
+    function btn(label,fn,disabled=false){const b=action(label,fn);b.disabled=busy||disabled;return b;}
+    function login(){
+      // The OAuth page must be in an actual provider-controlled browser window.
+      const popup=window.open('','_blank');if(!popup){feedback.textContent='Allow popups to continue.';return;}
+      void run(async()=>{
+        try{
+          const r=await post(PLAN+'/login');
+          const url=new URL(r.url);if(url.origin!=='https://auth.openai.com')throw Error('UNEXPECTED_AUTH_ORIGIN');
+          popup.opener=null;popup.location.replace(url.href);
+          clearTimeout(watch);let checks=0;
+          const poll=async()=>{if(++checks>120||wins.get(id)?.state==='closed')return;await refresh();if(state?.account==='WAITING')watch=setTimeout(poll,2500);};
+          watch=setTimeout(poll,2500);
+          return 'Complete sign-in on OpenAI. This window will check the result.';
+        }catch(e){popup.close();throw e;}
+      });
+    }
+    async function useSelected(){
+      const model=select.value;
+      if(!state?.models.some(m=>m.id===model))throw Error('MODEL_NOT_DISCOVERED');
+      if(isPlan){
+        const result=await post(PLAN+'/use',{enabled:true,model});
+        if(!result.use?.enabled||result.use.model!==model)throw Error('MODEL_NOT_CONFIRMED');
+      }else{
+        const r=await post('/api/aura/model',{provider,model});
+        if(r.choice?.provider!==provider||r.choice?.model!==model)throw Error('MODEL_NOT_CONFIRMED');
+        const p=await safeGet(PLAN);
+        if(p?.use?.enabled===true)await post(PLAN+'/use',{enabled:false});
+      }
+      dispatchEvent(new Event('jaco:model-changed'));return 'Selected for Aura: '+model;
+    }
+    function draw(){
+      if(!state)return;
+      const selected=select.value;
+      status.textContent=state.account.replaceAll('_',' ');
+      status.dataset.ready=String(['CONNECTED','API_AVAILABLE'].includes(state.account));
+      info.textContent=isPlan?(state.active?'Selected for Aura chat.':'Separate from the ChatGPT plugin.'):
+        'API credentials and account sign-in are distinct. Model discovery is not an inference test.';
+      select.replaceChildren(...state.models.map(m=>new Option(m.label,m.id)));
+      if(state.models.some(m=>m.id===selected))select.value=selected;
+      else if(isPlan&&planState?.use?.model)select.value=planState.use.model;
+      else if(state.defaultModel)select.value=state.defaultModel;
+      select.disabled=busy||!state.models.length;
+      actions.replaceChildren();
+      if(isPlan){
+        if(state.account==='CONNECTED'){
+          actions.append(btn('Use in Aura',()=>void run(useSelected),!state.models.length),
+            btn('Test response',()=>void run(async()=>{const r=await post(PLAN+'/test',{model:select.value});if(!r.verifiedAt)throw Error('NO_RESPONSE_RECEIPT');return 'Model response verified: '+r.model+' at '+new Date(r.verifiedAt).toLocaleTimeString();}),!state.models.length),
+            btn('Refresh models',()=>void run(async()=>{await post(PLAN+'/models');return 'Models refreshed.';})));
+        }else actions.append(btn('Sign in with ChatGPT',login,state.account==='WAITING'));
+        extra.replaceChildren(section('JACO Link / ChatGPT plugin',elem('p','gallery-subtitle','Local relay: '+state.relay+'. A paired relay does not prove that the ChatGPT plugin can invoke Aura.')),
+          external('Open ChatGPT ? manage JACO plugin','https://chatgpt.com/'),
+          external('Open JACO remote control','https://jacocode.com/link/remote.html'));
+        if(state.verifiedAt)extra.append(elem('small','gallery-subtitle','Last model response: '+new Date(state.verifiedAt).toLocaleString()));
+      }else{
+        if(state.account==='API_AVAILABLE')actions.append(btn('Use in Aura',()=>void run(useSelected),!state.models.length),
+          btn('Test API connection',()=>void run(async()=>{const r=await post('/api/aura/workbench/providers/'+provider+'/probe');if(r.receipt?.ok!==true)throw Error(r.receipt?.error||'PROVIDER_PROBE_FAILED');return 'Model-list request verified: HTTP '+r.receipt.status+' ('+r.receipt.latencyMs+' ms).';})));
+        actions.append(btn('Configure API key',()=>open('settings')));
+        if(id==='claude'){
+          extra.replaceChildren(section('Claude subscription',elem('p','gallery-subtitle','Third-party subscription access is not approved by the existing runtime. Use the supported Anthropic API connection.')),
+            external('Open Anthropic Console','https://console.anthropic.com/'),external('Open Claude account','https://claude.ai/'));
+        }else{
+          extra.replaceChildren(section('Google account',elem('p','gallery-subtitle',state.cliInstalled?'Gemini CLI is installed. '+(state.cliLoggedIn?'Login observed.':'Entitlement not verified.'):'Gemini CLI is not installed; Google OAuth is not available in JACO.')),
+            external('Open Google AI Studio','https://aistudio.google.com/'),external('Open Gemini account','https://gemini.google.com/'));
+        }
+      }
+      actions.append(btn('Check status',()=>void refresh()));
+    }
+    async function refresh(){
+      if(loading)return;loading=true;
+      try{
+        if(isPlan){
+          const [plan,link]=await Promise.all([safeGet(PLAN),safeGet('/api/aura/workbench/link/status')]);
+          planState=plan;state=providerDesktopStatus(id,{plan,link});
+        }else{
+          const [models,brains]=await Promise.all([safeGet('/api/aura/chat/models'),safeGet('/api/aura/workbench/brains')]);
+          state=providerDesktopStatus(id,{models,brains});
+        }
+        draw();
+      }finally{loading=false;}
+    }
+    const w=wins.get(id);if(w)w.refreshData=()=>void refresh();
+    void refresh();
+  }
+  function fileView(host){
+    let rel='',epoch=0;
+    const bar=elem('div','gallery-toolbar'),where=elem('span','gallery-path'),list=elem('div','gallery-list'),preview=elem('pre','gallery-file-preview');
+    bar.append(action('Up',()=>{if(rel){rel=rel.split('/').slice(0,-1).join('/');void load();}}),action('Refresh',()=>void load()),where);host.append(bar,list,preview);
+    async function load(){
+      const request=++epoch;list.replaceChildren(elem('p','','Loading local project...'));preview.textContent='';
+      try{
+        const [project,data]=await Promise.all([get('/api/aura/workbench/project'),get('/api/aura/workbench/tree?path='+encodeURIComponent(rel))]);
+        if(request!==epoch)return;
+        where.textContent=project.root+(rel?'/'+rel:'');list.replaceChildren();
+        for(const entry of (data.entries||[]).slice(0,400)){
+          const b=action((entry.kind==='directory'?'\u25b0 ':'\u00b7 ')+entry.name,async()=>{
+            if(entry.kind==='directory'){rel=entry.path;void load();return;}
+            const rev=++epoch;preview.textContent='Loading file...';
+            try{const f=await get('/api/aura/workbench/file?path='+encodeURIComponent(entry.path));if(rev===epoch)preview.textContent=typeof f.content==='string'?f.content.slice(0,50000):'Preview unavailable; open in IDE.';}catch(e){if(rev===epoch)preview.textContent='Could not read: '+e.message;}
+          },'gallery-file');list.append(b);
+        }
+      }catch(e){if(request===epoch)list.replaceChildren(elem('p','','Unavailable: '+e.message));}
+    }void load();
+  }
+  function renderTaskProgress(host,data){
+    const summary=summarizeTaskProgress(data);
+    const panel=elem('section','task-progress');
+    panel.append(elem('h3','task-progress-heading','Task progress'));
+    const overview=elem('div','task-overview');
+    for(const c of summary.counts){
+      const metric=elem('div','task-metric');metric.dataset.status=c.status;
+      metric.append(elem('strong','',String(c.value)),elem('span','',c.status));overview.append(metric);
+    }
+    if(summary.counts.length)panel.append(overview);
+    if(!summary.active.length)panel.append(elem('p','gallery-subtitle','No open missions in the current snapshot.'));
+    for(const m of summary.active){
+      const card=elem('article','task-progress-card');
+      const heading=elem('div','task-progress-heading-row');
+      heading.append(elem('strong','task-state',m.blocked?'BLOCKED (preflight)':m.status),elem('span','gallery-subtitle',m.phase));
+      if(m.blocked)heading.dataset.blocked='true';
+      card.append(heading,elem('div','task-goal',m.goal));
+      if(m.verified!==null&&m.failed!==null){
+        const n=m.verified+m.failed;
+        const legend=elem('div','task-progress-legend');
+        legend.append(elem('span','task-good',m.verified+' verified actions'),elem('span','task-bad',m.failed+' failed actions'));
+        card.append(legend);
+        if(n>0){
+          const bar=elem('div','task-action-bar');
+          bar.setAttribute('role','img');bar.setAttribute('aria-label',m.verified+' verified and '+m.failed+' failed actions');
+          const good=elem('div','task-good-segment'),bad=elem('div','task-bad-segment');
+          good.style.flex=String(m.verified);bad.style.flex=String(m.failed);bar.append(good,bad);card.append(bar);
+        }
+      }else card.append(elem('p','gallery-subtitle','Action counters unavailable.'));
+      if(m.remaining!==null)card.append(elem('small','gallery-subtitle',m.remaining+' reported remaining actions (not a completion estimate)'));
+      if(m.blockers.length)card.append(elem('div','task-blocker',m.blockers.join(' | ')));
+      if(m.points.length&&typeof document.createElementNS==='function'){
+        const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+        svg.setAttribute('viewBox','0 0 480 126');svg.setAttribute('role','img');
+        svg.setAttribute('aria-label','Cumulative outcomes of returned action receipts, ordered by time');
+        svg.setAttribute('class','task-receipt-chart');
+        const t0=Date.parse(m.points[0].at),t1=Date.parse(m.points[m.points.length-1].at);
+        const max=Math.max(1,...m.points.map(p=>Math.max(p.verified,p.failed,p.unknown)));
+        const make=(tag,attrs)=>{const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));return e;};
+        const x=(p,i)=>t1===t0?32+416*(i+1)/m.points.length:32+416*(Date.parse(p.at)-t0)/(t1-t0);
+        const y=n=>100-88*n/max;
+        for(let i=0;i<=2;i++){const value=max*i/2;svg.append(make('line',{x1:32,y1:y(value),x2:448,y2:y(value),stroke:'#304254','stroke-width':.8}));}
+        for(const [key,color] of [['verified','#62c9ae'],['failed','#df8383'],['unknown','#a8b7c8']]){
+          if(!m.points.some(p=>p[key]>0))continue;
+          const coords=['32,100',...m.points.flatMap((p,i)=>{const prev=i===0?0:m.points[i-1][key];return [x(p,i)+','+y(prev),x(p,i)+','+y(p[key])];})].join(' ');
+          svg.append(make('polyline',{points:coords,fill:'none',stroke:color,'stroke-width':2.2,'stroke-linejoin':'round'}));
+        }
+        const label=(x,y,text,anchor)=>{const el=make('text',{x,y,fill:'#a6bbce','font-size':10,'text-anchor':anchor});el.textContent=text;svg.append(el);};
+        label(23,103,'0','end');label(23,15,String(max),'end');
+        const time=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+        label(32,119,time(t0),'start');label(448,119,time(t1),'end');
+        card.append(elem('small','gallery-subtitle','Recent action receipts (cumulative, '+m.points.length+' returned)'),svg);
+        if(m.points.some(p=>p.unknown>0))card.append(elem('small','gallery-subtitle','Grey: unverified / unknown outcome'));
+      }
+      card.append(elem('small','gallery-subtitle','Action evidence, not percentage of goal achieved.'));
+      panel.append(card);
+    }
+    if(summary.truncated)panel.append(elem('small','gallery-subtitle','Mission list is truncated by runtime.'));
+    host.append(panel);
+  }
+  function dataView(host,kind){
+    const status=elem('p','gallery-subtitle'),list=elem('div','gallery-list');
+    const refresh=action('Refresh',()=>void load());host.append(refresh,status,list);
+    let loading=false,observed=null;
+    async function load(){
+      if(loading)return;
+      loading=true;refresh.disabled=true;
+      if(!observed)status.textContent='Loading observed runtime state...';
+      try{
+        const data=kind==='agents'?await getLiveTaskData():await get('/api/aura/workbench/mcp');
+        if(data.success!==true)throw Error(data.error||'Runtime returned no successful snapshot');
+        if(kind==='agents'&&(!Array.isArray(data.missions)||!data.statusCounts))throw Error('Incomplete mission snapshot');
+        const scroll=list.scrollTop;
+        list.replaceChildren();
+        if(kind==='agents'){
+          renderTaskProgress(list,data);
+          for(const a of data.agents||[])list.append(elem('div','gallery-data-row',(a.name||a.agentId)+' | '+(a.status||'UNKNOWN')));
+          list.append(elem('h3','','Recent missions'));
+          for(const m of (data.missions||[]).slice(0,40))list.append(elem('div','gallery-data-row',(m.status||'UNKNOWN')+' | '+String(m.goal||m.id).slice(0,180)));
+          observed=data.observedAt||new Date().toISOString();
+          status.textContent='Runtime snapshot: '+new Date(observed).toLocaleTimeString();
+        }else{
+          for(const p of data.providers||[])list.append(elem('div','gallery-data-row',(p.name||p.id)+' | '+(p.status||'UNKNOWN')));
+          status.textContent='Observed MCP providers';
+          list.append(elem('h3','','Application call contracts'));
+          for(const app of desktopAppCatalog(data.providers||[])){
+            const row=elem('div','gallery-data-row');
+            row.append(elem('strong','',app.title),elem('div','',app.command));
+            for(const call of app.calls){
+              const value=elem('pre','gallery-file-preview',JSON.stringify({name:call.name,args:call.args}));
+              row.append(value,elem('small','',call.catalogState+' \u2014 not executed by catalogue'));
+            }
+            if(app.note)row.append(elem('small','',app.note));
+            list.append(row);
+          }
+        }
+        list.scrollTop=scroll;
+      }catch(e){status.textContent=(observed?'Stale snapshot; last observed '+new Date(observed).toLocaleTimeString()+'. ':'')+'Unavailable: '+e.message;}
+      finally{loading=false;refresh.disabled=false;}
+    }
+    if(kind==='agents'){
+      const w=wins.get('agents');if(w)w.refreshData=()=>void load();
+      if(typeof setInterval==='function')setInterval(()=>{if(wins.get('agents')?.state==='open'&&!document.hidden)void load();},15000);
+    }
+    void load();
+  }
+  function dispatch(input){
+    const command=validateDesktopWindow(input);
+    if(!command)return {verified:false,error:'DESKTOP_COMMAND_INVALID'};
+    const {app,action}=command;
+    try{
+      if(action==='open'||action==='focus')open(app);
+      else {
+        const w=wins.get(app);if(!w||w.state==='closed')return {verified:false,app,action,error:'WINDOW_NOT_OPEN'};
+        if(action==='close')visibility(app,'closed');
+        if(action==='minimize')visibility(app,'minimized');
+        if(action==='maximize'){open(app);if(!w.max)maximize(w);}
+        if(action==='restore'){open(app);if(w.max)maximize(w);}
+      }
+      const w=wins.get(app);
+      const expected=action==='close'?'closed':action==='minimize'?'minimized':'open';
+      const verified=Boolean(w&&w.state===expected&&w.el.hidden===(expected!=='open')&&(action!=='maximize'||w.max)&&(action!=='restore'||!w.max));
+      return {app,action,state:w?.state||'missing',maximized:!!w?.max,verified,evidence:'LOCAL_WINDOW_STATE',executedTool:false};
+    }catch(error){return {app,action,verified:false,error:String(error?.message||error).slice(0,160)};}
+  }
+  function isOpen(id){return wins.get(id)?.state==='open';}
+  function toggle(id){if(isOpen(id)&&activeId===id)visibility(id,'minimized');else open(id);}
+  function bind(id,fn){$(id).addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation();fn();},true);}
+  desktop.hidden=false;document.body.classList.add('gallery-desktop');
+  // Single canonical launcher. Legacy controls remain available to the fallback
+  // stage only; they are not alternate entry points in desktop mode.
+  for(const id of ['desktopStart','taskAura','taskBoard','taskTerminal','taskIde','workMenu','workFocusBtn','ideToggle','desktopModelBox','desktopMotionBox','setupBtn'])$(id).hidden=true;
+  const settingsParking=elem('div','desktop-settings-parking');settingsParking.hidden=true;desktop.append(settingsParking);
+  for(const id of ['desktopModelBox','desktopMotionBox','setupBtn']){const el=$(id);el.hidden=false;settingsParking.append(el);}
+  bind('taskGallery',()=>toggle('apps'));
+  // Keep the existing single conversation; it is available from the launcher,
+  // not artificially counted as a running application on startup.
+  open('aura');open('apps');
+  const tick=()=>{$('desktopClock').textContent=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});};
+  tick();if(typeof setInterval==='function')setInterval(tick,15000);
+  addEventListener('resize',()=>{const b=desktop.getBoundingClientRect();for(const w of wins.values()){if(w.max||w.state!=='open')continue;w.el.style.left=Math.max(0,Math.min(w.el.offsetLeft,b.width-w.el.offsetWidth))+'px';w.el.style.top=Math.max(0,Math.min(w.el.offsetTop,b.height-34))+'px';}});
+  return {open,visibility,isOpen,dispatch,refreshApps:()=>{const w=wins.get('apps');if(w?.state==='open')renderGallery(w.body);}};
+}
 
 if (detached) {
   document.body.classList.add('detached-work');
@@ -1104,6 +1898,20 @@ if (detached) {
   $('liveWindow').addEventListener('click', () => openWorkWindow('live'));
   setInterval(syncWorkBudget, 2000);
   holo('mission'); holo('tools'); selectWorkTerminal('tools'); setSceneMode(workLayoutPinned?'idle':'talk');
+  setBoardWindow(boardWindow);
+  const closeStart=()=>$('desktopStart').open=false;
+  $('taskBoard').addEventListener('click',()=>boardWindow==='open'?setBoardWindow('minimized'):openBoardWindow());
+  $('startGameboard').addEventListener('click',()=>{openBoardWindow();closeStart();});
+  const showTerminal=()=>{workLayoutPinned=true;chooseWorkspaceTerminal('tools');setSceneMode('idle');expand('tools');saveWorkspaceLayout();};
+  $('taskTerminal').addEventListener('click',showTerminal);
+  $('startTerminal').addEventListener('click',()=>{showTerminal();closeStart();});
+  $('taskAura').addEventListener('click',()=>{setIde(false);workLayoutPinned=false;setSceneMode('talk');$('input').focus();saveWorkspaceLayout();});
+  $('taskIde').addEventListener('click',()=>setIde($('idePane').hidden));
+  $('startIde').addEventListener('click',()=>{setIde(true);closeStart();});
+  $('startBrowser').addEventListener('click',()=>{openViewer();closeStart();});
+  $('startSettings').addEventListener('click',()=>{$('setupBtn').click();closeStart();});
+  document.addEventListener('pointerdown',e=>{if(!$('desktopStart').contains(e.target))closeStart();});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')closeStart();});
   document.getElementById('workFocusBtn').addEventListener('click', () => { workLayoutPinned=!workLayoutPinned; try{localStorage.setItem('jaco.stage.layout',workLayoutPinned?'work':'talk');}catch{} if(workLayoutPinned){setSceneMode('idle');}else{setSceneMode('talk');} });
   input.addEventListener('input', operatorActivity);
   talk.addEventListener('click', operatorActivity);
@@ -1111,6 +1919,10 @@ if (detached) {
   initiative.addEventListener('change',()=>{store('jaco.stage.initiative',initiative.checked);if(initiative.checked)operatorActivity();});
   setInterval(updateScene, 1000);setInterval(presenceTick,2000);
   addEventListener('jaco:model-changed', () => void header());
-  header(); loadHistory(); pollTerminals(); pollCalls(); connectLive(); refreshBoard(); void initSetup();
-  $('input').focus();
+  try{initDesktopWorkspaces();}catch(error){console.error('Workspace startup failed',error);note('Workspace preferences could not be loaded.');}
+  try{gallery=createGalleryDesktop();}catch(error){console.error('Gallery startup failed',error);note('Gallery unavailable; using existing stage.');}
+  for(const start of [header,loadHistory,pollTerminals,pollCalls,connectLive,refreshBoard,()=>initSetup({autoOpen:!gallery}).then(()=>gallery?.refreshApps())]){
+    try{Promise.resolve(start()).catch(error=>console.error('Startup:',start.name,error));}catch(error){console.error('Startup:',start.name,error);}
+  }
+  if(!gallery)$('input').focus();
 }

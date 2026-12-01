@@ -94,7 +94,7 @@ import { auraChatViaSeer, AURA_CANONICAL_OBJECTIVE } from "../agents/lib/aura-se
 import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget } from "../agents/lib/aura-always-answers.mjs";
 import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
 import { admitAuraGoal } from "./src/server/connected/auraGoalAdmission.mjs";
-import { WORKSPACE_CONTROL_INSTRUCTION, STAGE_CONTROL_INSTRUCTION, workspaceReplyText } from "./src/lib/workspaceActions.mjs";
+import { WORKSPACE_CONTROL_INSTRUCTION, STAGE_CONTROL_INSTRUCTION, workspaceReplyText, desktopAppCatalog, validateDesktopWindow, DESKTOP_CONTROL_INSTRUCTION } from "./src/lib/workspaceActions.mjs";
 import { PERFORMANCE_INSTRUCTION } from "./src/lib/auraPerformance.mjs";
 import { operatorStageAssets } from "./operator-stage/assets.mjs";
 import { webSearch } from "./src/server/mcp/webSearch.mjs";
@@ -449,10 +449,15 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
         description: 'Repair the local JACO stack yourself when health shows a service DOWN or 503 (Chrome debug browser 9222, CDP bridge, Nova bridge, gateway, Workplace, SEER). Reruns the canonical starter: only services that are down are relaunched, READY services and foreign listeners are left alone. At most once a minute; call health afterwards to verify. args: {}',
         run: async () => repairStack(),
       },
+      desktop_catalog: {
+        description: 'Read canonical JACO Desktop application commands and their existing tool bindings. Metadata only; does not execute tools. args: {}',
+        run: async () => ({observedAt:new Date().toISOString(),apps:desktopAppCatalog(mcpHost.status())}),
+      },
       mcp_catalog: {
         description: 'Read the live catalog of connected MCP tool servers and the tools they currently advertise. Use this before answering what tools Aura has. This only observes metadata and never starts or calls a tool. args: {}',
         run: async () => ({
           observedAt: new Date().toISOString(),
+          desktopApps: desktopAppCatalog(mcpHost.status()),
           marketplace: marketplaceEntries(mcpHost.status()),
           financialOptions: financialOptions(mcpHost.status()),
           availablePlugins: (()=>{const defs=mcpHost.servers();return MCP_INTEGRATION_CATALOG.map(p=>({id:p.id,name:p.name,configured:Boolean(defs[p.id]),loginOpeningApproved:Boolean(defs[p.id]?.allowOpenLogin && pluginLoginPreset(p.id,defs[p.id]))}));})(),
@@ -591,6 +596,23 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
             try { detail = connectedRuntime.novaMissions.get(m.id); } catch { /* non-Nova mission */ }
             return { id: m.id, status: m.status, turn: m.turn, failures: m.failures, hasUncertainOutcome: detail ? Boolean(detail.hasUncertainOutcome) : null, paused: detail ? Boolean(detail.paused) : null, cancelRequested: detail ? Boolean(detail.cancelRequested) : null, goal: String(m.goal || '').slice(0, 120) };
           }),
+      },
+      // The operator can ask Aura in the chat to stop work (2026-11-30). Stopping only ends missions; it starts,
+      // changes or merges nothing. args: {"id":"mission-..."} for one mission, or {"all":true} for every open one.
+      stop_mission: {
+        description: 'Stop a running durable Nova mission when the operator asks you to stop work. args: {"id":"mission-..."} or {"all":true} to stop every open mission. Returns the status of each mission after the stop request.',
+        run: async (args: any) => {
+          const control = connectedRuntime.novaMissions;
+          const open = (connectedRuntime.bus.listMissions(100) || []).filter((m: any) => !['DONE','COMPLETED','FAILED','CANCELLED','BLOCKED'].includes(String(m.status)));
+          const ids = args?.all === true ? open.map((m: any) => String(m.id)) : [String(args?.id || '')].filter(Boolean);
+          if (!ids.length) return { stopped: [], note: args?.all === true ? 'no open missions' : 'MISSION_ID_REQUIRED' };
+          const stopped = ids.map(id => {
+            try { const m: any = control.requestCancel(id, 'Aura stops the mission at the request of the operator in the chat.'); return { id, status: m.status, cancelRequested: Boolean(m.cancelRequested) }; }
+            catch (error: any) { return { id, error: String(error?.message || error) }; }
+          });
+          seerLiveWorkstream.record({ actor: 'Aura Chat', type: 'nova.mission.stop_requested', message: `Aura requested stop of ${stopped.length} mission(s)`, verified: true, receipt: { stopped } });
+          return { stopped };
+        },
       },
       causal_workspace: {
         description: 'Read-only causal map of Aura tool actions: correlate a real mission and tool with Gameboard graph/node and evidence. This never runs tools, marks success, updates memory or changes authority. args: {"missionId":"optional existing mission ID","limit":60}',
@@ -2988,17 +3010,19 @@ const notifyPhone = async (action) => {
 
   // Pause and resume are operator decisions recorded on the mission ledger. Nothing running is aborted; no new
   // tool starts while paused. Resume lifts the pause only: a blocker still needs its own decision.
-  app.post('/api/aura/workbench/missions/:id/pause', requireLocalUi, (req, res) => {
+  app.post('/api/aura/workbench/missions/:id/pause', requireLocalUi, async (req, res) => {
     try {
-      const mission = connectedRuntime.novaMissions.pause(req.params.id, String(req.body?.note || 'The operator pauses the mission from the Gameboard.').slice(0, 1000));
+      await operatorMissionControl.lifecycle('pause',req.params.id);
+      const mission = connectedRuntime.novaMissions.get(req.params.id);
       seerLiveWorkstream.record({ actor: 'Aura Gameboard', type: 'mission.paused', message: `Mission paused by the operator: ${mission.id}`, verified: true, receipt: { missionId: mission.id, pausedAt: mission.paused?.at || null } });
       res.setHeader('Cache-Control', 'no-store');
       res.json({ success: true, missionId: mission.id, paused: mission.paused, status: mission.status });
     } catch (error: any) { res.status(409).json({ success: false, error: String(error?.message || error) }); }
   });
-  app.post('/api/aura/workbench/missions/:id/resume', requireLocalUi, (req, res) => {
+  app.post('/api/aura/workbench/missions/:id/resume', requireLocalUi, async (req, res) => {
     try {
-      const mission = connectedRuntime.novaMissions.resumePaused(req.params.id, String(req.body?.note || 'The operator resumes the mission from the Gameboard.').slice(0, 1000));
+      await operatorMissionControl.lifecycle('resume',req.params.id);
+      const mission = connectedRuntime.novaMissions.get(req.params.id);
       seerLiveWorkstream.record({ actor: 'Aura Gameboard', type: 'mission.resumed', message: `Mission resumed by the operator: ${mission.id}`, verified: true, receipt: { missionId: mission.id } });
       res.setHeader('Cache-Control', 'no-store');
       res.json({ success: true, missionId: mission.id, paused: mission.paused, status: mission.status });
@@ -3039,19 +3063,7 @@ const notifyPhone = async (action) => {
 
   app.post('/api/aura/workbench/missions/:id/cancel', requireLocalUi, async (req, res) => {
     try {
-      const control = connectedRuntime.novaMissions;
-      const mission = control.get(req.params.id);
-      const parent = mission.metadata?.parent;
-      let ids = [mission.id];
-      if (parent?.graphId) {
-        const graph = await callCanonicalSeer(`/cortex/mission-graphs/${encodeURIComponent(parent.graphId)}/cancel`, {reason:'The operator ends the mission from Aura.'});
-        ids = [...new Set([mission.id,...graph.nodes.map((node:any)=>node.nova_mission_id).filter(Boolean)])] as string[];
-      }
-      const results = ids.map(id => {
-        try { return control.requestCancel(id); }
-        catch (error:any) { if(error.message === 'NOVA_MISSION_NOT_FOUND') return {id,status:'MISSING'}; throw error; }
-      });
-      res.json({success:true,missions:results,graphCancelled:Boolean(parent?.graphId),pending:results.some(m=>m.cancelRequested)});
+      res.json({success:true,...await operatorMissionControl.lifecycle('stop',req.params.id)});
     } catch (error:any) { res.status(409).json({success:false,error:error.message}); }
   });
 
@@ -3361,8 +3373,8 @@ const notifyPhone = async (action) => {
     try {
       const goal = String(req.body?.goal || '').trim();
       if (!goal) return res.status(400).json({ success: false, error: 'GOAL_REQUIRED' });
-      const result = await callCanonicalSeer('/cortex/strategy/start', { goal, priority: 1, horizon: 'medium' });
-      res.status(201).json({ success: true, deprecated: true, ...result });
+      const result = await startOperatorGoal(goal);
+      res.status(201).json({ ...result, deprecated: true });
     } catch (error: any) {
       res.status(503).json({ success: false, error: error?.message || String(error) });
     }
@@ -4962,6 +4974,28 @@ const notifyPhone = async (action) => {
       res.status(201).json({ success: true, active: { id: signed.id, expiresAt: signed.expiresAt, maxHours: signed.maxHours, signedAt: signed.signedAt, commercial }, commercialState });
     } catch (error: any) { res.status(400).json({ success: false, error: String(error?.message || error).slice(0, 200) }); }
   });
+  // The operator ends all work at once (2026-11-30): every active strategic goal in SEER, then every open Nova
+  // mission. Nothing is started or changed besides the stop requests; the result lists what was ended.
+  app.post('/api/aura/workbench/end-all', requireLocalUiSameOrigin, async (req, res) => {
+    if (req.body?.confirm !== true) return res.status(400).json({ success: false, error: 'END_ALL_CONFIRM_REQUIRED' });
+    const base = String(process.env.SEER_URL || 'http://127.0.0.1:2997').replace(/\/+$/, '');
+    const token = process.env.SEER_TOKEN || process.env.JACO_GATEWAY_TOKEN || process.env.GATEWAY_TOKEN || GATEWAY_TOKEN;
+    const goals: any[] = [];
+    try {
+      const response = await fetch(`${base}/cortex/strategy/goals?status=active`, { headers: { Authorization: `Bearer ${token || ''}` }, redirect: 'error', signal: AbortSignal.timeout(5000) });
+      const listed: any = await response.json().catch(() => []);
+      for (const goal of (Array.isArray(listed) ? listed : listed?.goals || [])) {
+        try { await callCanonicalSeer(`/cortex/strategy/goals/${encodeURIComponent(goal.id)}/cancel`, { confirm: true, reason: 'The operator ends all work from Aura.' }); goals.push({ id: goal.id, ended: true }); }
+        catch (error: any) { goals.push({ id: goal.id, ended: false, error: String(error?.message || error) }); }
+      }
+    } catch (error: any) { goals.push({ error: `SEER_UNREACHABLE: ${String(error?.message || error)}` }); }
+    const control = connectedRuntime.novaMissions;
+    const missions = (connectedRuntime.bus.listMissions(200) || [])
+      .filter((m: any) => !['DONE','COMPLETED','FAILED','CANCELLED','BLOCKED'].includes(String(m.status)))
+      .map((m: any) => { try { return { id: m.id, status: control.requestCancel(m.id, 'The operator ends all work from Aura.').status }; } catch (error: any) { return { id: m.id, error: String(error?.message || error) }; } });
+    seerLiveWorkstream.record({ actor: 'Operator', type: 'operator.work.ended', message: `Ended ${goals.length} goal(s) and ${missions.length} mission(s)`, verified: true, receipt: { goals, missions } });
+    res.json({ success: true, goals, missions });
+  });
   app.post('/api/aura/autonomy/stop', requireLocalUiSameOrigin, (_req, res) => {
     const stopped = clockMandates().map((m: any) => modelRelay.mandates.revoke(m.id).id);
     res.json({ success: true, stopped });
@@ -5816,7 +5850,7 @@ const notifyPhone = async (action) => {
       const chatSource = req.body?.connectedSession?.source;
       if (chatSource === 'Aura GUI') ragContext.push({ source: 'jaco://workspace-control', content: { instruction: WORKSPACE_CONTROL_INSTRUCTION + ' ' + PERFORMANCE_INSTRUCTION } });
       // The Operator Stage: Aura lights up the panel she is talking about (display only, never execution).
-      else if (chatSource === 'Aura Operator Stage') ragContext.push({ source: 'jaco://workspace-control', content: { instruction: STAGE_CONTROL_INSTRUCTION + ' ' + PERFORMANCE_INSTRUCTION } });
+      else if (chatSource === 'Aura Operator Stage') ragContext.push({ source: 'jaco://workspace-control', content: { instruction: STAGE_CONTROL_INSTRUCTION + ' ' + PERFORMANCE_INSTRUCTION + ' ' + DESKTOP_CONTROL_INSTRUCTION } });
       const userMsg = String(message || "Hi");
       const cognitiveActivation = cognitiveActivationPreview(userMsg, {
         knowledge: continuumSurface.runtime.knowledge,
@@ -5852,6 +5886,7 @@ const notifyPhone = async (action) => {
           attachments: req.body.attachmentIds.map((id: string) => ({ id })),
         } : {}),
       });
+      const desktopActions: Array<{app:string;action:string}> = [];
       const sendChatResult = (result: any) => {
         if (connectedReplyId) auraChatSession.append({
           id: connectedReplyId, role: 'assistant', content: workspaceReplyText(String(result.reply || result.text || '')),
@@ -5865,12 +5900,13 @@ const notifyPhone = async (action) => {
               ? `tools: ${result.toolReceipts.map((item: any) => `${item.name} ${item.ok ? 'ok' : 'failed'}`).join(', ')}` : null,
           ].filter(Boolean).join(' · '),
         });
-        res.json({ ...result, cognitiveActivation: {
+        res.json({ ...result, ...(chatSource==='Aura Operator Stage'&&connectedId&&!result.degraded?{desktopActions}:{}), cognitiveActivation: {
           knowledgeCount: cognitiveActivation.knowledge.length,
           activeSkillCandidates: cognitiveActivation.skills.length,
           executionGranted: false,
         }, ...(connectedId ? { connectedSession: connectedId } : {}) });
       };
+      if (process.env.JACO_LITE === '1') await connections.refresh();
       const normalizedInteractionMode = normalizeAuraChatMode(interactionMode);
       const planningMode = normalizedInteractionMode === 'planning';
       const questionMode = normalizedInteractionMode === 'question' || planningMode;
@@ -5945,6 +5981,18 @@ const notifyPhone = async (action) => {
 
       const auraState = auraEngineManager.getState();
       const allTools=(()=>{const box=buildAuraToolbox({connectedRuntime,seerLiveWorkstream,readAgentTeam:readAuraAgentBoard,organization:agentOrganization,startGoal:startChatGoal});return {...box,tools:withPerceptionTools(gateAgentTools(box.tools,agentOrganization))};})();
+      if(chatSource==='Aura Operator Stage'&&connectedId&&!questionMode){
+        (allTools.tools as any).desktop_window={
+          description:'Request a JACO Desktop window action in this conversation: {app,action}. Use desktop_catalog for the exact IDs. Does not execute app tools. REQUESTED is not verified until the GUI applies the command.',
+          run: async(args:any)=>{
+            const command=validateDesktopWindow(args);
+            if(!command||desktopActions.length>=3)throw Object.assign(Error('DESKTOP_COMMAND_INVALID_OR_LIMIT'),{preDispatch:true});
+            if(!agentOrganization.authorize('aura','commands.run')?.allowed)throw Object.assign(Error('MANDATE_DENIED:aura:commands.run'),{preDispatch:true});
+            desktopActions.push(command);
+            return {state:'REQUESTED',verified:false,executedTool:false,...command};
+          },
+        };
+      }
       const questionTools=questionMode ? cognitiveQuestionToolbox(allTools,()=>readCognitiveFeed({
         bus:connectedRuntime.bus,workstream:seerLiveWorkstream,limit:30,
         secrets:Object.entries(process.env).filter(([key])=>/secret|token|password|api_?key/i.test(key)).map(([,value])=>value).filter(Boolean),

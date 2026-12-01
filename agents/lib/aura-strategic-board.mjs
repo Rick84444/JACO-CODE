@@ -470,6 +470,7 @@ export function adaptiveStrategyInstruction(mission) {
   return [
     'CURRENT GAMEBOARD TACTICAL STRATEGY (heuristic recommendation, not authority or an execution graph):',
     JSON.stringify(state),
+    'Use Gameboard as the working blueprint, not a display: connect the assigned dependency step, actual task ledger and verified execution receipts; state the next step and evidence that would satisfy it. Refresh the existing graph on each planning turn. If evidence invalidates the blueprint, use request_replan with a reason and evidence rather than silently changing the operator goal. Unattributed terminal output is not mission evidence.',
     state.status === 'HOLD'
       ? 'Do not start another mutation or retry an uncertain action. Respect the existing mission gate and reconcile from actual receipts.'
       : 'Compare the recommended posture and alternatives against the current goal, operator steering, tool availability and remaining budget. If assigned a graph move, preserve that move’s objective and dependencies; tactical suggestions do not replace the graph. Choose the next permitted action, not a new goal. After a known failure, diagnose the actual cause or choose a materially different route; never blindly repeat. After verification, advance the next unmet prerequisite or complete only if acceptance is satisfied. State a concise rationale in say, and use learned to describe what the receipt actually establishes.',

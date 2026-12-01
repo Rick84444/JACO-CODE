@@ -1,0 +1,2 @@
+# Live Gameboard workbench
+Unify observed task manager progress, strategy blueprint and terminal activity in the existing desktop Gameboard. Preserve the canonical planner, mission ledger, operator intuition and policy. Do not infer identity or completion from time proximity.

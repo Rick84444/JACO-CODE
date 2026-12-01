@@ -7,7 +7,7 @@ const stage=fs.readFileSync(new URL('../../runtime/operator-stage/stage.js',impo
 test('presence asks at most two distinct questions after activity and opens terminal only on a fresh receipt',()=>{
  let now=1000000,spoken=[],opens=0,looks=0;
  const el={proactiveAura:{checked:true},input:{value:''}};
- const ctx={Date:{now:()=>now},detached:false,document:{hidden:false},busy:false,chatTurnActive:false,voice:{speaking:false},speechTurn:null,lastOperatorAt:now,lastConversationAt:now,presenceArmed:false,presenceStep:0,lastPresenceAt:0,pendingWorkAt:0,lastAutoWorkAt:0,$:id=>el[id],expand:id=>{assert.equal(id,'tools');opens++;},holo:()=>({el:{}}),aura:{lookAt(){looks++},present(){}},markConversation(){ctx.lastConversationAt=now;},presenceSay(t){spoken.push(t);ctx.lastPresenceAt=now;ctx.lastConversationAt=now;},showWork(){}};
+ const ctx={Date:{now:()=>now},detached:false,gallery:null,document:{hidden:false},busy:false,chatTurnActive:false,voice:{speaking:false},speechTurn:null,lastOperatorAt:now,lastConversationAt:now,presenceArmed:false,presenceStep:0,lastPresenceAt:0,pendingWorkAt:0,lastAutoWorkAt:0,$:id=>el[id],expand:id=>{assert.equal(id,'tools');opens++;},holo:()=>({el:{}}),aura:{lookAt(){looks++},present(){}},markConversation(){ctx.lastConversationAt=now;},presenceSay(t){spoken.push(t);ctx.lastPresenceAt=now;ctx.lastConversationAt=now;},showWork(){}};
  const start=stage.indexOf('function operatorActivity(){'),end=stage.indexOf('function presenceSay(text){',start);
  assert.ok(start>=0&&end>start);vm.createContext(ctx);vm.runInContext(stage.slice(start,end),ctx);
  now+=200000;ctx.presenceTick();assert.equal(spoken.length,0);

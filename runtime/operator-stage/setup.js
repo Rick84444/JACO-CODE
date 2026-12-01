@@ -253,11 +253,11 @@ export function render() {
 export function open() { state.open = true; state.view = null; $('setup').hidden = false; render(); void refresh(); }
 export function close() { state.open = false; if (keyFields) keyFields.key.value = ''; $('setup').hidden = true; }
 
-export async function init() {
+export async function init({autoOpen=true}={}) {
   $('setupBtn').addEventListener('click', open);
   $('setupClose').addEventListener('click', close);
   addEventListener('keydown', e => { if (e.key === 'Escape' && !$('setup').hidden) close(); });
   const result = await refresh();
   // A new user lands in the setup; a finished one is not interrupted.
-  if (!result.ready) open();
+  if (!result.ready && autoOpen) open();
 }

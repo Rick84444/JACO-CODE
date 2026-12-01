@@ -234,7 +234,7 @@ const MAX_TOOL_ROUNDS = 20;
 const MAX_TOOL_CALLS = 20;
 const MAX_BATCH = 4;
 // Only known read contracts may share a batch. State-changing or unknown contracts require a fresh model turn.
-const BATCH_READ_TOOLS = new Set(['attachment_read','health','termux_services','mcp_catalog','mcp_discover','repo_list','repo_read','jaco_source','mission_get','mission_list','agent_team','aura_runtime','org_mandate','causal_workspace','git_status','git_log','git_pr','mcp_read','seer_goals','gameboard_context','seer_memory','web_fetch','web_search','policy_get','dom_track','laser_vision','target_track','aura_functions','current_work','runtime_events']);
+const BATCH_READ_TOOLS = new Set(['attachment_read','health','termux_services','mcp_catalog','desktop_catalog','mcp_discover','repo_list','repo_read','jaco_source','mission_get','mission_list','agent_team','aura_runtime','org_mandate','causal_workspace','git_status','git_log','git_pr','mcp_read','seer_goals','gameboard_context','seer_memory','web_fetch','web_search','policy_get','dom_track','laser_vision','target_track','aura_functions','current_work','runtime_events']);
 
 // Keep model context bounded, without silently dropping the latest operator message.
 // The newest receipt gets the most detail; older receipts are compact references.
