@@ -63,3 +63,12 @@ test('greetings do not scan the knowledge or board inputs',()=>{
   const unreadable=new Proxy([],{get(){throw Error('unexpected scan')}});
   assert.equal(prepareCognitiveChat({message:'Hej!',ragContext:unreadable,strategicContext:unreadable}),null);
 });
+
+test('activation knowledge is relevant, compact, and never claims live health',()=>{
+  const result=prepareCognitiveChat({message:'Hur aktiveras MCP verktyg och provider vid driftstopp?'});
+  assert.ok(result.routes.includes('operations'));
+  assert.ok(result.operations.some(x=>x.key==='runtime.activation.mcp'));
+  assert.ok(result.operations.some(x=>x.key==='runtime.activation.provider'));
+  assert.equal(result.boardStatus,'UNAVAILABLE');
+  assert.match(formatCognitiveChat(result,850),/runtime.activation/);
+});
