@@ -45,3 +45,23 @@ test('only the separate sleeve pieces are tucked under the sweater at the upper 
   const mask=sleeveVertices(position,[0,1,2,3,4,5]);
   assert.deepEqual([...mask],[0,0,0,1,1,1]);
 });
+
+
+test('photo fabric fades at the clamped collar and preserves the authored garment',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const source=await readFile(new URL('./auraOutfit.mjs',import.meta.url),'utf8');
+  assert.match(source,/collarTrust=1\.0-smoothstep\(1\.465,1\.505,vOutfitBind\.y\)/);
+  assert.match(source,/uBody\*collarTrust\*sideTrust\*sleeveTrust/);
+});
+
+test('tailoring softens the shoulders and leaves exposed extremities unchanged',async()=>{
+  const {tailorUpperBody}=await import('./auraOutfitParts.mjs');
+  const p=new Float32Array([.19,1.43,.05,.12,1.34,.12,.10,1.17,.06,.5,1.1,.03]);
+  const joints=new Uint16Array([0,0,0,0,1,0,0,0,1,0,0,0,2,0,0,0]);
+  const weights=new Float32Array([1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0]);
+  const q=tailorUpperBody(p,joints,weights,['LeftShoulder','Spine1','LeftHand']);
+  assert.ok(q[0]<p[0]&&q[0]>p[0]*.92);
+  assert.ok(q[5]<p[5]&&q[5]>p[5]*.9);
+  assert.ok(q[6]<p[6]&&q[6]>p[6]*.90);
+  assert.deepEqual([...q.slice(9)],[...p.slice(9)]);
+});

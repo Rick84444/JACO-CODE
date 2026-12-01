@@ -75,7 +75,7 @@ function overlay(material,texture,gain,blend){
       .replace('#include <color_fragment>',`#include <color_fragment>
   vec3 auraSkin=mix(mix(uToneNeck,uToneFace,smoothstep(1.52,1.58,vAuraTone.y)),uToneTop,smoothstep(1.65,1.70,vAuraTone.y))*uAuraPhotoGain;
   // Beside the jaw the portrait is in shadow; the plain skin there matched the lit cheek and showed as a pale strip.
-  auraSkin*=mix(.66,1.0,smoothstep(1.585,1.625,vAuraTone.y));
+  auraSkin*=mix(.79,1.0,smoothstep(1.565,1.635,vAuraTone.y));
   diffuseColor.rgb=mix(diffuseColor.rgb,auraSkin,clamp(vAuraTone.x,0.0,1.0)*0.96);
   // Toward the edge of the outline the portrait has the ear, its folds and the background close by; anything darker
   // than her skin is lifted to it there, so no stray line from the photo shows on the side of the face.
@@ -90,7 +90,7 @@ function overlay(material,texture,gain,blend){
   // Where the photograph does not reach, the neck gets the jaw shadow it has there.
   // The inside of the mouth is a warm dark red, as in the operator's mouth reference, not black.
   diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.30,.075,.07),clamp(vAuraTone.w,0.0,1.0));
-  diffuseColor.rgb*=1.0-vec3(.30,.33,.35)*clamp(vAuraTone.z,0.0,1.0)*(1.0-auraW);`)
+  diffuseColor.rgb*=1.0-vec3(.22,.24,.26)*clamp(vAuraTone.z,0.0,1.0)*(1.0-auraW);`)
       // Skin as matte as in the portrait; the model's own gloss showed as shine on the forehead and nose.
       .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
   roughnessFactor=mix(roughnessFactor,max(roughnessFactor,.76),max(clamp(vAuraTone.x,0.0,1.0),clamp(vAuraPhoto.z,0.0,1.0)));`)
@@ -103,12 +103,12 @@ function overlay(material,texture,gain,blend){
   // Below the mouth the photograph carries its own light, so the head's shape must not shade it a second time: the
   // model's chin showed as a separate knob and the jaw line disappeared.
   float auraLower=(1.0-smoothstep(1.575,1.605,vAuraTone.y))*auraSkinNormal;
-  normal=normalize(mix(normal,vec3(0.0,0.05,1.0),.94*auraLower));`)
+  normal=normalize(mix(normal,vec3(0.0,0.05,1.0),.48*auraLower*auraW));`)
       // An even fill, so the skin keeps its colour in the dark studio.
       .replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
   totalEmissiveRadiance+=diffuseColor.rgb*max(clamp(vAuraTone.x,0.0,1.0),clamp(vAuraPhoto.z,0.0,1.0))*.06;`);
   };
-  material.customProgramCacheKey=()=>(key?key():material.type)+'|aura-photo-albedo-v9';
+  material.customProgramCacheKey=()=>(key?key():material.type)+'|aura-photo-albedo-v10';
   material.needsUpdate=true;
 }
 export function applyPhotoLikeness(model,{onState,operatorStudio=false,loader=new THREE.TextureLoader()}={}){
@@ -119,12 +119,13 @@ export function applyPhotoLikeness(model,{onState,operatorStudio=false,loader=ne
   const load=url=>new Promise((resolve,reject)=>loader.load(url,t=>{textures.push(t);resolve(t);},undefined,reject));
   // The hair is optional on its own: without it the model keeps its hair.
   const ready=Promise.all([load(PHOTO_FILES.face),load(PHOTO_FILES.knit),load(PHOTO_FILES.wool),
-    ...[PHOTO_FILES.hair,PHOTO_FILES.hairInner,PHOTO_FILES.hairSide,PHOTO_FILES.bodyFront,PHOTO_FILES.bodyBack].map(url=>load(url).catch(()=>null))]).then(([face,knit,wool,hair,hairInner,hairSide,bodyFront,bodyBack])=>{
+    load('/branding/aura-photo-knit-v2.jpg').catch(()=>null),load('/branding/aura-photo-wool-v2.jpg').catch(()=>null),
+    ...[PHOTO_FILES.hair,PHOTO_FILES.hairInner,PHOTO_FILES.hairSide,PHOTO_FILES.bodyFront,PHOTO_FILES.bodyBack].map(url=>load(url).catch(()=>null))]).then(([face,knit,wool,knitV2,woolV2,hair,hairInner,hairSide,bodyFront,bodyBack])=>{
     if(disposed)return;
     face.colorSpace=THREE.SRGBColorSpace;face.anisotropy=4;
     for(const t of [hair,hairInner,hairSide,bodyFront,bodyBack])if(t){t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;}
     let body=null;const modelHair=[];
-    for(const t of [knit,wool]){t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=4;}
+    for(const t of [knit,wool,knitV2,woolV2].filter(Boolean)){t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=4;}
     const spline=fitSpline();
     model.traverse(o=>{
       if(!o.isMesh||!o.material||Array.isArray(o.material))return;
@@ -163,9 +164,9 @@ export function applyPhotoLikeness(model,{onState,operatorStudio=false,loader=ne
         }
       }else if(/eyebrows|eyelashes/i.test(name)){o.visible=false;o.userData.auraPhotoHidden=true;} // both are in the photo
       else if(o.material.userData.auraFabric){
-        o.material.userData.auraFabric.uKnit.value=knit;o.material.userData.auraFabric.uWool.value=wool;// The tiled photo knit stretched into zigzags over the arms (operator 2026-11-29: the clothes look unreal);
+        o.material.userData.auraFabric.uKnit.value=knitV2||knit;o.material.userData.auraFabric.uWool.value=woolV2||wool;// The tiled photo knit stretched into zigzags over the arms (operator 2026-11-29: the clothes look unreal);
         // the drawn rib, in the photo's colour, reads as knitwear.
-        o.material.userData.auraFabric.uPhoto.value=0;
+        o.material.userData.auraFabric.uPhoto.value=(knitV2&&woolV2)?0.65:0;
         // Her own clothes from the full-figure photos, when both are present.
         if(bodyFront&&bodyBack){const f=o.material.userData.auraFabric;f.uBodyFront.value=bodyFront;f.uBodyBack.value=bodyBack;f.uBody.value=1;}
       }else if(MODEL_HAIR.includes(name)){

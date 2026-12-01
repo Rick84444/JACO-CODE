@@ -25,8 +25,8 @@ export function createSecondaryRig(scene,model,bones,renderer,mobile,{operatorSt
   if(bodyShadow){
     bodyShadow.name='Aura Floor Shadow';
     bodyShadow.material=shadows[0].mat.clone();
-    bodyShadow.material.uniforms.opacity.value=.59;
-    bodyShadow.scale.set(2.8,2.35,1);
+    bodyShadow.material.uniforms.opacity.value=.76;
+    bodyShadow.scale.set(2.45,2.65,1);
     bodyShadow.renderOrder=-1;
     bodyShadow.visible=true;
     scene.add(bodyShadow);
@@ -55,14 +55,14 @@ export function createSecondaryRig(scene,model,bones,renderer,mobile,{operatorSt
     model.updateMatrixWorld(true);
     if(bodyShadow){
       model.getWorldPosition(position);
-      bodyShadow.position.set(position.x+.19,.009,position.z-.34);
+      bodyShadow.position.set(position.x+.035,.012,position.z-.14);
     }
     shadows.forEach(({entry,mesh,mat},i)=>{
       if(!entry||wide<.01){mesh.visible=false;return;}
       entry.bone.getWorldPosition(position);
       const h=contactShadow(i?input.rightLift:input.leftLift);
-      mesh.visible=true;mesh.position.set(position.x,.010,position.z);
-      mesh.scale.setScalar(h.scale*(studio?1.18:1));mat.uniforms.opacity.value=h.opacity*wide*(studio?1.6:1);
+      mesh.visible=true;mesh.position.set(position.x,.014,position.z);
+      mesh.scale.setScalar(h.scale*(studio?1.18:1));mat.uniforms.opacity.value=Math.min(.85,h.opacity*wide*(studio?2.1:1));
     });
     return {hairMeshes:hair.length,textileMaterials:bases.length,front:p.front,back:p.back,side:p.side,ground:Boolean(studio)||floor.visible||reflected,reflection:reflected,studioLogo};
   },dispose(){

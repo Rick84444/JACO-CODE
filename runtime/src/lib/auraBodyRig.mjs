@@ -1,7 +1,7 @@
 import {capturedArmTarget,createBodyCapture} from './auraBodyCapture.mjs';
 import {digitExtended,parseMotionIntent,fingerCount,normalizeMotionStyle} from './auraBodyLanguage.mjs';
 import * as THREE from 'three';
-import {createBodyMotion,relaxedHandTarget,createIdleLife,dampVector} from './auraBodyMotion.mjs';
+import {createBodyMotion,relaxedHandTarget,createIdleLife,dampVector,relaxedFingerCurl} from './auraBodyMotion.mjs';
 const NAMES=['Hips','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand','LeftUpLeg','LeftLeg','LeftFoot','RightUpLeg','RightLeg','RightFoot'];
 // Solve the measured two-bone chains in world space; preserve authored bone axes.
 export function createAuraBodyRig(model,bones){
@@ -86,7 +86,7 @@ export function createAuraBodyRig(model,bones){
     }
   }
   const hipWorld=new THREE.Vector3();
-  let wasActive=false;
+  let wasActive=false, fingerPhase=0;
   return {
     setCapture(clips){capture.setLibrary(clips);},
     setStyle(next){style=normalizeMotionStyle(next);motion.setStyle(style);},
@@ -106,11 +106,12 @@ export function createAuraBodyRig(model,bones){
       p.life=l;
       // The arms rest at her sides, so the arms are solved every frame (two short chains).
       const active=true;
+      fingerPhase+=Math.min(.1,Math.max(0,Number(dt)||0))*.85;
       // Small variations around the authored finger pose; inferred bend axis comes from existing curvature.
       for(const f of fingers){
         const sign=f.side==='Left'?1:-1;
         const open=p.gesture*(p.side===0?.60:p.side===sign?1:0);
-        let curl=reduced?0:(.045-.10*open+.035*beat)*(f.digit==='Thumb'?.45:1)*(f.index===2?.55:1);
+        let curl=reduced?0:relaxedFingerCurl(f.digit,f.index,f.bend,open,beat,fingerPhase+(f.side==='Left'?.0:1.6));
         if(!reduced&&(p.fingerCount!==null||p.action==='wave'||p.action==='point')&&f.side==='Right'){
           const extended=digitExtended(f.digit,p.fingerCount??(p.action==='wave'?5:1));
           const goal=extended?(f.index===1?-f.bend:0):f.digit==='Thumb'?[.40,.65,.25][f.index]:[.75,.95,.45][f.index];

@@ -1,4 +1,4 @@
-import {HAIR_CUTOFF,isPhotoHair,patchSkinLighting,patchHairMap,shaderPatch,patchLipCoat,alignWindingToNormals,fillCheeks,narrowJaw,patchFaceSkin} from './auraSurfaceDetail.mjs';
+import {HAIR_CUTOFF,isPhotoHair,patchSkinLighting,patchHairMap,shaderPatch,patchLipCoat,alignWindingToNormals,fillCheeks,narrowJaw,patchFaceSkin,refineHandGirth} from './auraSurfaceDetail.mjs';
 import * as THREE from 'three';
 import {dressAura} from './auraOutfit.mjs';
 import {applyPhotoLikeness} from './auraPhotoSkin.mjs';
@@ -58,6 +58,31 @@ vec2 auraEyeUv(vec2 uv) {
   material.customProgramCacheKey=()=> 'aura-v31-eye-atlas-v1';
   return true;
 }
+
+function refineHandMesh(mesh){
+  const g=mesh.geometry,a=g.attributes;
+  if(g.userData.auraHandGirth||!mesh.isSkinnedMesh||!a.position||!a.skinIndex||!a.skinWeight)return;
+  const sk=mesh.skeleton,inv=mesh.bindMatrix.clone().invert();
+  const names=sk.bones.map(b=>b.name),points=sk.boneInverses.map(m=>new THREE.Vector3().setFromMatrixPosition(m.clone().invert()).applyMatrix4(inv));
+  const axes=sk.bones.map((bone,i)=>{
+    const match=/^(Left|Right)Hand(?:(Thumb|Index|Middle|Ring|Pinky)([123]))?$/.exec(bone.name);
+    if(!match)return null;
+    const [,side,digit,index]=match;
+    let next=names.indexOf(digit?side+'Hand'+digit+(Number(index)+1):side+'HandMiddle1');
+    let direction=next>=0?points[next].clone().sub(points[i]):null;
+    if(!direction||direction.lengthSq()<1e-8){
+      const parent=sk.bones.indexOf(bone.parent);
+      if(parent<0)return null;
+      direction=points[i].clone().sub(points[parent]);
+    }
+    if(direction.lengthSq()<1e-8)return null;
+    return {origin:points[i].toArray(),axis:direction.normalize().toArray(),amount:digit ? .16 : .13};
+  });
+  if(!axes.some(Boolean))return;
+  a.position.array.set(refineHandGirth(a.position.array,a.skinIndex.array,a.skinWeight.array,axes));
+  a.position.needsUpdate=true;g.computeBoundingSphere();g.userData.auraHandGirth=true;
+}
+
 export function createV31OpticalRig(scene,model,renderer,{operatorStudio=false}={}){
   const owned=new Set(),replaced=new Map(),uniform={value:1};
   let pupilReady=false,environment=null;
@@ -67,13 +92,13 @@ export function createV31OpticalRig(scene,model,renderer,{operatorStudio=false}=
   const direct=(color,intensity,x,y,z)=>{
     const light=new THREE.DirectionalLight(color,intensity);light.position.set(x,y,z);lights.push(light);scene.add(light);return light;
   };
-  const ambient=new THREE.HemisphereLight(0xe4eeff,0x37303a,STUDIO_LIGHT.ambient);
+  const ambient=new THREE.HemisphereLight(0xe4eeff,0x37303a,STUDIO_LIGHT.ambient*(operatorStudio?1.12:1));
   lights.push(ambient);scene.add(ambient);
   const at=STUDIO_LIGHT.positions;
-  direct(0xfff1e6,STUDIO_LIGHT.key*(operatorStudio?1.12:1),...at.key);
-  direct(0xd0e3ff,STUDIO_LIGHT.fill*(operatorStudio?.78:1),...at.fill);
-  direct(0xfff6ee,STUDIO_LIGHT.front*(operatorStudio?.72:1),...at.front);
-  direct(0xb9d6ff,STUDIO_LIGHT.rim*(operatorStudio?1.3:1),...at.rim);
+  direct(0xfff1e6,STUDIO_LIGHT.key*(operatorStudio?.92:1),...at.key);
+  direct(0xd0e3ff,STUDIO_LIGHT.fill*(operatorStudio?1.02:1),...at.fill);
+  direct(0xfff6ee,STUDIO_LIGHT.front*(operatorStudio?1.08:1),...at.front);
+  direct(0xb9d6ff,STUDIO_LIGHT.rim*(operatorStudio?1.15:1),...at.rim);
   // Soft cheek fill (operator 2026-11-28: "softer and lighter on the cheeks"): two weak point lights beside the face.
   // Their falloff keeps them on the head; the cheeks no longer drop into half-shadow when they turn from the front.
   for(const side of [-1,1]){const p=new THREE.PointLight(0xfff1e8,.32,1.1,2);p.position.set(side*.32,1.60,.42);lights.push(p);scene.add(p);}
@@ -130,6 +155,7 @@ export function createV31OpticalRig(scene,model,renderer,{operatorStudio=false}=
     }
     if(!Array.isArray(o.material)&&materialRole(o.material.name)==='skin'&&!o.geometry.userData.auraCheeks){
       const g=o.geometry;
+      refineHandMesh(o);
       narrowJaw(g.attributes.position?.array);
       if(fillCheeks(g.attributes.position?.array,g.attributes.normal?.array)){g.attributes.position.needsUpdate=true;g.computeBoundingSphere();g.userData.auraCheeks=true;}
     }

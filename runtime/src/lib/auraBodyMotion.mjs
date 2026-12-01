@@ -147,3 +147,13 @@ export function createBodyMotion(){
     }
   };
 }
+
+// Relaxed fingers follow the measured authored bend, not an assumed bone axis.
+// The little and ring fingers curl more than the index; small phase offsets avoid a synchronized hand.
+export function relaxedFingerCurl(digit,index,bend,open=0,beat=0,phase=0){
+  const base={Index:.13,Middle:.17,Ring:.21,Pinky:.25,Thumb:.055}[digit]??.12;
+  const joint=[.72,1,.48][index]??0;
+  const flex=Math.max(0,base-Math.max(0,bend-.18)*.22)*joint;
+  const ripple=Math.sin(phase+index*.8+(['Index','Middle','Ring','Pinky','Thumb'].indexOf(digit))*.57)*.018;
+  return Math.max(-.035,Math.min(.31,flex*(1-.82*clamp(open))+.028*clamp(beat,-1,1)*joint+ripple*joint));
+}

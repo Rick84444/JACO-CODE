@@ -21,8 +21,9 @@ test('the operator studio keeps one grounded stage without requiring a reflectio
   });
   const room = scene.getObjectByName('Operator Studio');
   assert.equal(room.children.length, 5);
-  assert.equal(room.children[0].material.roughness, .34);
-  assert.ok(room.children[0].material.clearcoat > .5);
+  assert.equal(room.children[0].material.roughness, .28);
+  assert.ok(room.children[0].material.clearcoat > .65);
+  assert.ok(room.children[0].material.metalness >= .2);
   assert.equal(room.children[4].visible, false);
   assert.deepEqual(pending.map(x => x.url), ['/branding/studio-concrete.jpg', '/branding/jaco-logo.png']);
   pending[1].loaded(pending[1].map);
