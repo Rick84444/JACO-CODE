@@ -5897,7 +5897,7 @@ const notifyPhone = async (action) => {
       const cloudModel = typeof selectedModel === 'string' && selectedModel.startsWith('ollama:')
         ? selectedModel.slice('ollama:'.length) : null;
       const providerChoice = typeof selectedProvider === 'string' && selectedProvider !== 'seer'
-        ? { providerId: selectedProvider, model: String(model || '') }
+        ? { providerId: selectedProvider, model: String(model || (selectedModel && selectedModel !== 'seer' ? selectedModel : '') || auraChatProviderCatalog(connectedRuntime.providers).find(p=>p.id===selectedProvider)?.defaultModel || '') }
         : cloudModel ? { providerId: 'ollama', model: cloudModel } : null;
       // Chat uses the operator's *existing* shared planner-model choice directly where
       // that provider is registered. This avoids scheduling interactive dialogue behind

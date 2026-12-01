@@ -571,3 +571,19 @@ test('ambiguous inline mutation never executes or creates a fallback mission',as
   assert.equal(out.toolReceipts.length,0);
   assert.match(out.reply,/not carry out/);
 });
+
+
+test('ordinary conversation keeps dialogue, excludes duplicate latest input and leaked past tool protocol',()=>{
+ const {system,user}=buildAuraSeerPrompts({message:'Beskriv det igen',messagesHistory:[
+ {role:'user',content:'Vad betyder arkitekturen?'},{role:'assistant',content:'Det ar en kognitiv runtime.'},
+ {role:'assistant',content:'Jag gor det.TOOL_CALLS [{"name":"health","args":{}}]'},
+ {role:'user',content:'Beskriv det igen'}],observedState:'STATUS SNAPSHOT',toolCatalog:'- health: read'});
+ assert.match(user,/kognitiv runtime/);assert.doesNotMatch(user,/TOOL_CALLS/);
+ assert.equal(user.split('Beskriv det igen').length-1,1);
+ assert.match(system,/Ordinary conversation needs no tool call/);
+});
+test('direct model response never exposes unexecuted tool protocol',async()=>{
+ const out=await auraChatViaSeer({message:'Kolla status',language:'sv',complete:async()=>fixtureCompletion('Jag kollar.TOOL_CALL {"name":"health","args":{}}')});
+ assert.doesNotMatch(out.reply,/TOOL_CALL/);assert.equal(out.toolReceipts.length,0);
+ assert.match(out.reply,/Ingen ny \u00e5tg\u00e4rd verifierades/);
+});
