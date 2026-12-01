@@ -23,3 +23,17 @@ Focused tests: node --test tests/nova/cognitive-chat-preflight.test.mjs. Measure
 ## Latency requirements
 
 The chat preflight is prepared once per turn and reused during prompt fitting and tool rounds, never across sessions. Greetings skip the new matching pass. No extra inference call or external search is added. Successful normal chat responses expose numeric preparation, observation and total server-turn timing (milliseconds; missing stages are null). These are not end-user time-to-first-token measurements. Track p50/p95 and compare with baseline on the same host and provider. Targets: simple preparation <5 ms; indexed memory lookup <30 ms and strategic preparation <100 ms once wired. These are engineering budgets, not measured guarantees. Keep the latest operator message, existing access checks and evidence intact; do not make chat wait on future library maintenance. Streaming and target-host latency remain follow-up verification.
+
+## Slice 3: activation as durable operating knowledge
+
+Canonical keys: runtime.activation, runtime.activation.provider, runtime.activation.mcp, runtime.activation.recovery. The runtime prepares these rules for matching chat requests. They are static engineering knowledge, not current host receipts or private operator memory. Existing automaticConnections owns configured provider probes and MCP reconnection. Keep disabled services disabled; missing credentials require the normal sign-in flow, and unknown write outcomes are never replayed. A provider probe exception must not hide independent MCP evidence; a failed MCP discovery must not hide provider observations. Connection reconciliation stays outside the critical chat reasoning path. Existing provider selection, spend, emergency stop and tool policy remain authoritative.
+
+### Selective upstream patterns, not imported runtimes
+
+- https://github.com/Graphify-Labs/graphify — deterministic AST extraction, source-tagged edges, bounded paths, changed-file extraction. Use these patterns in the existing SemanticRepositoryModel and graph projection. A failed extraction must preserve the last known source evidence as stale rather than deleting it. Keep AST and semantic extraction revisions separate.
+- https://github.com/getzep/graphiti — temporal relation validity, history and supersession; apply to intuition revisions and observed activation states.
+- https://github.com/agiresearch/a-mem — associative keywords and proposed links; keep canonical intuition identity and user control.
+- https://github.com/microsoft/graphrag — bounded neighborhood/cluster summaries; precompute offline rather than expanding every chat.
+- https://github.com/xiaowu0162/LongMemEval — benchmark long-term recall, revisions and abstention.
+
+No external code or dependency is imported by this slice. Evaluate component-specific licenses before copying code. Preserve source refs and evidence separately from inferred relations. Existing cognitive-library links and revision history are the initial implementation of these principles; AST extraction and graph clustering are future work. Never publish private memory or health logs to Git.
