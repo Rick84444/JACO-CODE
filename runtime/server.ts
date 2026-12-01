@@ -50,6 +50,7 @@ import { auraLegacyStatePath } from './src/lib/auraLegacyStatePath.mjs';
 import { mountVscodeEmbedHeaders } from './src/server/security/vscodeEmbed.mjs';
 import { githubGuiAuth } from './src/server/connected/githubGuiAuth.mjs';
 import { normalizeAuraChatMode, normalizeAuraMissionMode } from './src/lib/auraRunModes.mjs';
+import { parseAuraMissionCommand } from './src/lib/auraChatCommands.mjs';
 import { validateOperatorConfirmation } from './src/lib/operatorApproval.mjs';
 import { cognitiveActivationPreview } from './src/lib/auraCognitiveActivation.mjs';
 import { liveMissionView } from './src/server/connected/liveMission.mjs';
@@ -548,13 +549,17 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
         description: 'Read one durable Nova mission with status and receipts count. args: {"id":"mission-..."}',
         run: async (args: any) => {
           const m: any = connectedRuntime.novaMissions.get(String(args?.id || ''));
-          return { id: m.id, status: m.status, phase: m.phase, turn: m.turn, failures: m.failures, receipts: (m.receipts || []).length, goal: String(m.goal).slice(0, 400) };
+          return { id: m.id, status: m.status, phase: m.phase, turn: m.turn, failures: m.failures, receipts: (m.receipts || []).length, hasUncertainOutcome: Boolean(m.hasUncertainOutcome), paused: Boolean(m.paused), cancelRequested: Boolean(m.cancelRequested), goal: String(m.goal).slice(0, 400) };
         },
       },
       mission_list: {
         description: 'List recent durable Nova missions (id, status, turn, failures). args: {"limit":20}',
         run: async (args: any) => (connectedRuntime.bus.listMissions(Math.min(100, Number(args?.limit) || 20)) || [])
-          .map((m: any) => ({ id: m.id, status: m.status, turn: m.turn, failures: m.failures, goal: String(m.goal || '').slice(0, 120) })),
+          .map((m: any) => {
+            let detail: any = null;
+            try { detail = connectedRuntime.novaMissions.get(m.id); } catch { /* non-Nova mission */ }
+            return { id: m.id, status: m.status, turn: m.turn, failures: m.failures, hasUncertainOutcome: detail ? Boolean(detail.hasUncertainOutcome) : null, paused: detail ? Boolean(detail.paused) : null, cancelRequested: detail ? Boolean(detail.cancelRequested) : null, goal: String(m.goal || '').slice(0, 120) };
+          }),
       },
       causal_workspace: {
         description: 'Read-only causal map of Aura tool actions: correlate a real mission and tool with Gameboard graph/node and evidence. This never runs tools, marks success, updates memory or changes authority. args: {"missionId":"optional existing mission ID","limit":60}',
@@ -2975,6 +2980,38 @@ const notifyPhone = async (action) => {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ success: true, missionId: mission.id, paused: mission.paused, status: mission.status });
     } catch (error: any) { res.status(409).json({ success: false, error: String(error?.message || error) }); }
+  });
+
+  const cancelUncertainChatMissions = (message: string) => {
+    if (parseAuraMissionCommand(message)?.kind !== 'stop-uncertain') throw new Error('EXPLICIT_OPERATOR_COMMAND_REQUIRED');
+    const control = connectedRuntime.novaMissions;
+    const candidates = connectedRuntime.bus.missionsAwaitingResolution();
+    const results: any[] = [];
+    for (const base of candidates) {
+      let mission: any;
+      try { mission = control.get(base.id); } catch { continue; }
+      if (!mission.hasUncertainOutcome || !['BLOCKED','AWAITING_VERIFICATION'].includes(mission.status)) continue;
+      // Do not end a whole parent graph or silently resolve a pending external action.
+      if (mission.metadata?.parent?.graphId) {
+        results.push({id:mission.id,status:'GRAPH_REQUIRES_EXPLICIT_STOP'});
+        continue;
+      }
+      try {
+        const updated=control.requestCancel(mission.id,'Operator explicitly ends an uncertain mission from Aura Chat; preserve evidence.');
+        results.push({id:updated.id,status:updated.status,cancelRequested:Boolean(updated.cancelRequested)});
+      } catch (error:any) { results.push({id:mission.id,status:'CANCEL_FAILED',error:String(error?.message||error).slice(0,160)}); }
+    }
+    const cancelled=results.filter(item=>item.status==='CANCELLED').length;
+    const pending=results.filter(item=>item.status!=='CANCELLED' && item.cancelRequested).length;
+    const remaining=results.length-cancelled-pending;
+    const reply=/^(?:cancel|stop)\s/i.test(message.trim()) ?
+      `Cancelled: ${cancelled}. Pending stop: ${pending}. Requires review: ${remaining}. Evidence retained.` :
+      `Avslutade: ${cancelled}. Stopp begärt: ${pending}. Kräver separat kontroll: ${remaining}. Historiken är bevarad.`;
+    return {success:true,reply,results};
+  };
+  app.post('/api/aura/chat/mission-control', requireLocalUi, (req,res)=>{
+    try { res.json(cancelUncertainChatMissions(String(req.body?.message||''))); }
+    catch(error:any) { res.status(400).json({success:false,error:String(error?.message||error)}); }
   });
 
   app.post('/api/aura/workbench/missions/:id/cancel', requireLocalUi, async (req, res) => {
@@ -5841,6 +5878,11 @@ const notifyPhone = async (action) => {
       const fromOperatorInterface = Boolean(req.get('origin') && new URL(String(req.get('origin'))).host === req.get('host'));
       if (!selectedProvider && selectedModel && selectedModel !== 'seer' && (!cloudModel || !auraOllamaModelCatalog().includes(cloudModel))) {
         return res.status(400).json({ success: false, error: 'AURA_MODEL_NOT_AVAILABLE' });
+      }
+
+      if (!questionMode && parseAuraMissionCommand(userMsg)?.kind==='stop-uncertain') {
+        const result=cancelUncertainChatMissions(userMsg);
+        return sendChatResult({...result,text:result.reply,modelUsed:'Aura Mission Control',modelTier:'Operator control',timestamp:new Date().toISOString()});
       }
 
       // Native hardware intents remain outside conversational model routing.
