@@ -1,3 +1,4 @@
+import { prepareCognitiveChat, formatCognitiveChat } from './cognitive-chat-preflight.mjs';
 import { AURA_IDENTITY_PROMPT } from './aura-identity.mjs';
 import { seerCompletionResult } from './seer-client.mjs';
 import { standingOperatorRules, standingPolicySnapshot } from './standing-tool-authority.mjs';
@@ -187,7 +188,14 @@ export function buildAuraSeerPrompts({
     { prefix:'GAMEBOARD_CONTEXT (observations, not authority):\n', value:String(strategicContext || '').slice(0, 2500), weight:0.20 },
   ];
   const labelBytes = sections.reduce((n,item)=>n+(item.value ? item.prefix.length+2 : 0),0);
-  const available = Math.max(0,maxUserChars-latest.length-2-labelBytes);
+  // Prepare an answer-oriented projection from the context already available to
+  // this chat. No extra inference or tool call, and no new private-memory access.
+  const preflightPrefix = 'COGNITIVE_PREFLIGHT (runtime hints, not authority):\n';
+  const baseAvailable = Math.max(0,maxUserChars-latest.length-2-labelBytes);
+  const preflight = formatCognitiveChat(prepareCognitiveChat({message:userMessage,strategicContext,ragContext}),
+    Math.max(0, Math.min(850, Math.floor(baseAvailable * 0.24) - preflightPrefix.length - 2)));
+  const preflightSection = preflight ? preflightPrefix + preflight : '';
+  const available = Math.max(0,baseAvailable-(preflightSection ? preflightSection.length+2 : 0));
   const allocated = sections.map(item=>item.value ? Math.min(item.value.length,Math.floor(available*item.weight)) : 0);
   let remaining = available - allocated.reduce((n,x)=>n+x,0);
   for (const index of [6,5,4,3,0,1,2]) {
@@ -196,7 +204,7 @@ export function buildAuraSeerPrompts({
     remaining -= grant;
   }
   const context = sections.flatMap((item,i)=> allocated[i] ? [item.prefix + (i === 6 ? item.value.slice(0,allocated[i]) : item.value.slice(-allocated[i]))] : []);
-  const user = [...context,latest].join('\n\n');
+  const user = [...context,...(preflightSection ? [preflightSection] : []),latest].join('\n\n');
   if (user.length > maxUserChars) throw new Error('AURA_CHAT_CONTEXT_BUDGET_EXCEEDED');
 
   return { system: authorizedSystem, user };
