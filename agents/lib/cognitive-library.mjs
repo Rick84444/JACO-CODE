@@ -1,11 +1,12 @@
 // Index over the existing Memory Store V2 database. No independent scheduler or store.
 // Only trusted local runtime callers may invoke this API; keys are not authority.
 const categories=new Set(['code','experience','knowledge','strategy','reflection','feeling','conversation','hypothesis','decision','unclassified']);
+// This is an index of observed lifecycle events; it does not start, stop or revise canonical goals.
 const states=new Set(['active','paused','ended','achieved','revised']);
 const clean=(v,max=160)=>typeof v==='string'?v.normalize('NFKC').trim().slice(0,max):'';
 const words=v=>[...new Set(clean(v,16000).toLowerCase().match(/[\p{L}\p{N}_-]{2,}/gu)||[])].slice(0,128);
 const aliases={minne:'memory',minnet:'memory',kontinuitet:'continuity',självständighet:'autonomy',autonomi:'autonomy',felsökning:'debugging',kod:'code',känsla:'feeling',reflektion:'reflection',delmål:'subgoal'};
-const terms=v=>[...new Set(words(v).flatMap(w=>[w,aliases[w]||w]))];
+const terms=v=>[...new Set(words(v).flatMap(w=>[w,Object.hasOwn(aliases,w)?aliases[w]:w]))];
 const validId=v=>{const id=clean(v);if(!id||id!==v)throw Error('COGNITIVE_ID_INVALID');return id};
 export function classifyMemory(type){
   return ({code_snippet:'code',error_log:'experience',action_result:'experience',fact:'knowledge',concept:'knowledge'})[type]||'unclassified';
