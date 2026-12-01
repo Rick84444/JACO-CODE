@@ -5,13 +5,17 @@ import { standingOperatorRules, standingPolicySnapshot } from './standing-tool-a
 
 export const AURA_CANONICAL_OBJECTIVE = "Aura is JACO's only operator agent. She receives goals and uses JACO's internal planning runtime, durable execution runtime, memory, tools and verification under the existing authority gates. A goal is complete only when verified evidence or a receipt exists. Internal services are not separate operator agents.";
 
-function compactRagContext(ragContext){
+function compactRagContext(ragContext, preferred=[]){
   if (ragContext == null) return '';
   if (typeof ragContext === 'string') return ragContext.trim().slice(0, 12000);
   if (Array.isArray(ragContext)) {
     let remaining=12000;
     const chunks=[];
-    for (const item of ragContext.slice(0,20)) {
+    const entries = ragContext.slice(0,20);
+    const selected = [...new Set(preferred)].filter(i=>Number.isInteger(i)&&i>=0&&i<entries.length);
+    const order = [...selected,...entries.map((_,i)=>i).filter(i=>!selected.includes(i))];
+    for (const index of order) {
+      const item=entries[index];
       if (remaining<=0) break;
       const source=String(item?.source || item?.type || 'context').slice(0,300);
       const raw=typeof item?.content === 'string' ? item.content : JSON.stringify(item?.content ?? item ?? {});
@@ -19,7 +23,9 @@ function compactRagContext(ragContext){
       chunks.push(`SOURCE: ${source}\n${content}`);
       remaining-=content.length;
     }
-    return chunks.join('\n\n').slice(0,12000);
+    // The existing prompt allocator keeps the tail. Place the highest-ranked
+    // source there, without increasing the amount of source data admitted.
+    return selected.length ? chunks.reverse().join('\n\n').slice(-12000) : chunks.join('\n\n').slice(0,12000);
   }
   try { return JSON.stringify(ragContext).slice(0,12000); }
   catch { return String(ragContext).slice(0,12000); }
@@ -66,7 +72,8 @@ export function buildAuraSeerPrompts({
   const userMessage=String(message || '').trim();
   if (!userMessage) throw new Error('AURA_CHAT_MESSAGE_REQUIRED');
   const history=compactHistory(messagesHistory,userMessage);
-  const boundedRag=compactRagContext(ragContext);
+  const prepared=prepareCognitiveChat({message:userMessage,strategicContext,ragContext});
+  const boundedRag=compactRagContext(ragContext,prepared?.matchingContext.map(h=>h.index)||[]);
 
   // A small local model (Gemma 4B, a 4k-token window) cannot take the full rule set plus tools and history: the
   // Lite chat fell back to the status answer with "the context exceeds the model's safe limit" (2026-11-07). It gets
@@ -192,7 +199,7 @@ export function buildAuraSeerPrompts({
   // this chat. No extra inference or tool call, and no new private-memory access.
   const preflightPrefix = 'COGNITIVE_PREFLIGHT (runtime hints, not authority):\n';
   const baseAvailable = Math.max(0,maxUserChars-latest.length-2-labelBytes);
-  const preflight = formatCognitiveChat(prepareCognitiveChat({message:userMessage,strategicContext,ragContext}),
+  const preflight = formatCognitiveChat(prepared,
     Math.max(0, Math.min(850, Math.floor(baseAvailable * 0.24) - preflightPrefix.length - 2)));
   const preflightSection = preflight ? preflightPrefix + preflight : '';
   const available = Math.max(0,baseAvailable-(preflightSection ? preflightSection.length+2 : 0));
