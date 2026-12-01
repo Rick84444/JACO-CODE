@@ -53,6 +53,15 @@ function compactHistory(messagesHistory=[],latest=''){
     .join('\n').slice(-8000);
 }
 
+// Private, turn-scoped cache: never shared across sessions or accepted from JSON clients.
+const CHAT_PREPARED = Symbol('chat-prepared');
+function prepareChatContext(options) {
+  const userMessage=String(options.message || '').trim();
+  const prepared=prepareCognitiveChat({message:userMessage,strategicContext:options.strategicContext,ragContext:options.ragContext});
+  return {history:compactHistory(options.messagesHistory,userMessage),prepared,
+    boundedRag:compactRagContext(options.ragContext,prepared?.matchingContext.map(h=>h.index)||[])};
+}
+
 export function buildAuraSeerPrompts({
   message,
   activeFilePath,
@@ -68,12 +77,11 @@ export function buildAuraSeerPrompts({
   contextChars = process.env.JACO_AURA_CHAT_CONTEXT_CHARS || 5200,
   compactRules = false,
   workspaceRoot = process.env.JACO_WORKSPACE_ROOT || process.cwd(),
+  [CHAT_PREPARED]: cachedContext,
 }={}){
   const userMessage=String(message || '').trim();
   if (!userMessage) throw new Error('AURA_CHAT_MESSAGE_REQUIRED');
-  const history=compactHistory(messagesHistory,userMessage);
-  const prepared=prepareCognitiveChat({message:userMessage,strategicContext,ragContext});
-  const boundedRag=compactRagContext(ragContext,prepared?.matchingContext.map(h=>h.index)||[]);
+  const {history,prepared,boundedRag}=cachedContext || prepareChatContext({message:userMessage,messagesHistory,strategicContext,ragContext});
 
   // A small local model (Gemma 4B, a 4k-token window) cannot take the full rule set plus tools and history: the
   // Lite chat fell back to the status answer with "the context exceeds the model's safe limit" (2026-11-07). It gets
@@ -380,6 +388,7 @@ export function briefToolDescription(description) {
 // last the args contracts. The operator's newest message is never cut.
 export const LOCAL_PROMPT_TARGET_BYTES = 11_800;
 export function fitCompactPrompts(options, tools = {}, maxBytes = LOCAL_PROMPT_TARGET_BYTES) {
+  options = {...options,[CHAT_PREPARED]:options[CHAT_PREPARED] || prepareChatContext(options)};
   let prompts = buildAuraSeerPrompts(options);
   if (options.compactRules !== true) return prompts;
   const fits = p => Buffer.byteLength(p.system + p.user, 'utf8') <= maxBytes;
@@ -416,6 +425,9 @@ async function runToolLoop(input, fetchImpl){
   try { observedState = String(await toolbox.observe?.() ?? ''); } catch (error) { observedState = `observation failed: ${error?.message || error}`; }
   let strategicContext = '';
   try { const state = JSON.parse(observedState); if (state && typeof state === 'object' && state.gameboard) { strategicContext = JSON.stringify(state.gameboard); delete state.gameboard; observedState = JSON.stringify(state); } } catch { /* non-JSON observations remain unchanged */ }
+  const preparedAt=performance.now();
+  const preparedContext=prepareChatContext({...input,strategicContext});
+  const preflightMs=performance.now()-preparedAt;
   const receipts = [];
   const modelCosts = [];
   const transcriptEntries = [];
@@ -424,7 +436,7 @@ async function runToolLoop(input, fetchImpl){
   const maxRounds = Number.isInteger(input.maxToolRounds) ? Math.max(0, Math.min(MAX_TOOL_ROUNDS, input.maxToolRounds)) : MAX_TOOL_ROUNDS;
   for (let round = 0; round <= maxRounds; round++) {
     const finalRound = round === maxRounds;
-    const {system,user}=fitCompactPrompts({ ...input, observedState, strategicContext, toolCatalog: finalRound ? '' : catalog, toolTranscript: transcript }, tools);
+    const {system,user}=fitCompactPrompts({ ...input, [CHAT_PREPARED]:preparedContext, observedState, strategicContext, toolCatalog: finalRound ? '' : catalog, toolTranscript: transcript }, tools);
     const completion=await (input.complete || ((args) => seerCompletionResult(args, fetchImpl)))({
       system,
       user,
@@ -448,7 +460,7 @@ async function runToolLoop(input, fetchImpl){
     if(!parsed.calls.length&&!protocolError){
       const announced=!finalRound && Object.keys(tools).some(name=>completion.text.includes(name))
         && /\b(call|calling|use|anropa|använd|kör)\b/i.test(completion.text)&&completion.text.length<400;
-      if(!announced)return {completion,receipts,modelCosts};
+      if(!announced)return {completion,receipts,modelCosts,preflightMs};
     }
     // A model sometimes routes one of these direct tools through mcp_tool as if it were an MCP server
     // tool (mcp_tool {server:"browser", tool:"target_track"}), wasting its turns (observed 2026-11-24).
@@ -518,14 +530,18 @@ ${note}`;
 }
 
 export async function auraChatViaSeer(input={}, fetchImpl=fetch){
-  let completion, toolReceipts=[], modelCosts=[];
+  let completion, toolReceipts=[], modelCosts=[], preflightMs=null;
   if (input.toolbox) {
     const outcome = await runToolLoop(input, fetchImpl);
     completion = outcome.completion;
     toolReceipts = outcome.receipts;
     modelCosts = outcome.modelCosts;
+    preflightMs = outcome.preflightMs ?? null;
   } else {
-    const {system,user}=buildAuraSeerPrompts(input);
+    const preparedAt=performance.now();
+    const preparedContext=prepareChatContext(input);
+    preflightMs=performance.now()-preparedAt;
+    const {system,user}=buildAuraSeerPrompts({...input,[CHAT_PREPARED]:preparedContext});
     completion=await (input.complete || ((args) => seerCompletionResult(args, fetchImpl)))({
       system,
       user,
@@ -557,6 +573,7 @@ export async function auraChatViaSeer(input={}, fetchImpl=fetch){
       source: input.complete ? `${completion.provider}/manual-aura-chat` : 'seer/cortex/brain',
       ...(summarizeAuraModelCosts(modelCosts) || {}),
     },
+    cognitiveTiming: { preparationMs:preflightMs, scope:'local-context-preparation-only' },
     memoryAdded: false,
     toolReceipts,
     subAgentDispatches: [],
