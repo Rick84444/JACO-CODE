@@ -324,7 +324,7 @@ export class SafeShell {
   }
   info({query='',limit=120}={}) {
     const local=discoverLocalCommands({env:this.env,platform:this.platform,query,limit});
-    local.capabilities=local.capabilities.map(tool=>({ ...tool, route: INTERPRETER_NAMES.has(tool.name)&&!interpretersAllowed(this.env) ? 'interpreter disabled by operator; do not bypass' : Object.hasOwn(PROGRAMS,tool.name) ? 'shell_read or shell_run according to command policy' : 'authorized mission shell only if permitted (not a SafeShell allowlist command)' }));
+    local.capabilities=local.capabilities.map(tool=>({ ...tool, route: INTERPRETER_NAMES.has(tool.name)&&!interpretersAllowed(this.env) ? 'interpreter disabled by operator; do not bypass' : Object.hasOwn(VERSION_ONLY,tool.name) ? 'shell_read: exact version probe only; other actions require existing mission authority' : Object.hasOwn(PROGRAMS,tool.name) ? 'shell_read or shell_run according to command policy' : 'authorized mission shell only if permitted (not a SafeShell allowlist command)' }));
     return { workspace: this.workspace, platform: this.platform, shell: 'none (argv only, no interpretation)', programs: Object.keys(PROGRAMS), local, limits: { ...LIMITS },
       destructiveEnabled: this.env.JACO_SHELL_ALLOW_DESTRUCTIVE === '1', pushEnabled: this.env.JACO_SHELL_ALLOW_PUSH === '1',
       interpretersEnabled: interpretersAllowed(this.env),
@@ -357,7 +357,10 @@ export class SafeShell {
       }
     }
     const timeoutMs = Math.min(LIMITS.maxTimeoutMs, Math.max(1000, (Number(timeoutSeconds) || LIMITS.timeoutMs / 1000) * 1000));
-    const program = resolveProgram(command, this.platform, process.execPath, fs.existsSync, this.env);
+    const program = Object.hasOwn(VERSION_ONLY,command)
+      ? {cmd:findLocalExecutable(command,{env:this.env,platform:this.platform}),prefix:[]}
+      : resolveProgram(command, this.platform, process.execPath, fs.existsSync, this.env);
+    if (!program.cmd) return refused('COMMAND_NOT_FOUND:'+command);
     running++;
     try {
       return await new Promise(resolve => {
