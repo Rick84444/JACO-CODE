@@ -657,3 +657,12 @@ body:not(.split):is([data-scene-mode="idle"],[data-scene-mode="showwork"]) .bar 
  body:not(.split):is([data-scene-mode="idle"],[data-scene-mode="showwork"]) #stage {overflow:hidden;}
  body:not(.split):is([data-scene-mode="idle"],[data-scene-mode="showwork"]) #stage .composer {min-height:44px;}
 }
+
+/* Independent communication controls live in the chat composer. */
+.composer{flex-wrap:wrap}
+.chat-modalities{flex:0 0 100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:4px 6px;font-size:12px;color:#dce8f4}
+.chat-modalities label{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.chat-modalities input[type=checkbox]{accent-color:#69bfff;width:15px;height:15px;margin:0}
+.chat-modalities select{background:#172737;color:#e4eaf0;border:1px solid #41566b;border-radius:5px;padding:3px;max-width:145px}
+.chat-modalities #stopVoice{padding:4px 8px;font-size:11px}
+#log[data-text-replies="false"] .msg.assistant:not(.thinking):not(.voice-failed){display:none}

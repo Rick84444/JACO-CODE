@@ -10,6 +10,8 @@ on:
       - 'runtime/scripts/prepare-aura-v31.mjs'
       - 'runtime/package.json'
       - 'assets/aura-v31/**'
+      - 'assets/aura-v391/**'
+      - 'runtime/scripts/prepare-aura-v391.mjs'
       - 'runtime/src/lib/auraRigLightform.mjs'
       - 'runtime/src/lib/auraSpeech*.mjs'
       - 'runtime/src/lib/auraNeuralFace*.mjs'
@@ -72,6 +74,8 @@ jobs:
             echo "::notice::V31 binary not supplied; V31 structural and visual acceptance remain pending."
             printf '%s\n' '{"version":"V31","structuralStatus":"NOT_TESTED","visualStatus":"NOT_TESTED","reason":"ASSET_MISSING"}' > aura-rig-evidence/v31-manifest.json
           fi
+      - name: Assemble and verify distributed V39.1 model
+        run: node runtime/scripts/prepare-aura-v391.mjs
       - name: Test full facial speech pipeline contracts and pinned classifier
         run: |
           node --check runtime/src/lib/auraRigLightform.mjs

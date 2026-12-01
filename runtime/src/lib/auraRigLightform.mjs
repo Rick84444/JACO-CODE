@@ -25,6 +25,20 @@ const V31_ASSET='/branding/aura-anatomical.glb';
 const V31_BYTES=45304080;
 const V31_SHA256='ea9c4646cf197f042fa4a39ea8ecd5a438adb1b0865c8eddb0749d0915bd6129';
 async function loadAvatar(signal){
+  // Prefer the approved, self-contained asset; legacy V31 remains a fallback.
+  try{
+    const response=await fetch('/branding/aura-v391.glb',{signal,cache:'force-cache'});
+    if(response.ok&&!response.headers.get('content-type')?.includes('text/html')){
+      const bytes=await response.arrayBuffer(),header=new DataView(bytes);
+      if(bytes.byteLength!==94819216||header.getUint32(0,true)!==0x46546c67||header.getUint32(4,true)!==2||header.getUint32(8,true)!==94819216)throw Error('AURA_V391_HEADER');
+      if(globalThis.crypto?.subtle){
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+        if(hash!=='9be5fcae393bebefd31043870b680657354a4c1942a29d9272732747c74023e4')throw Error('AURA_V391_HASH');
+      }
+      return {gltf:await imageElementLoader().parseAsync(bytes,''),anatomical:true,authored:true};
+    }
+  }catch(error){if(signal?.aborted)throw error;console.warn('Aura V39.1 unavailable; trying legacy model',error);}
+
   // Optional locally installed V31; keep the existing lightform if not installed.
   try{
     const response=await fetch(V31_ASSET,{signal,cache:'force-cache'});
@@ -1042,7 +1056,7 @@ export const SHOULDER_DROP=-.32;
  * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean, stars?: boolean, fullFigure?: boolean, operatorStudio?: boolean}} [options]
  */
 export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false,operatorStudio=false}={}){
-  const {gltf,anatomical}=await loadAvatar(signal);
+  const {gltf,anatomical,authored=false}=await loadAvatar(signal);
   const model=gltf.scene;
   let renderer,geometry,material,observer,domTelemetryObserver,lightBody,voiceTracker,qualityGovernor,behaviorEngine,secondaryRig,raf=0,disposed=false;
   const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -1108,7 +1122,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       // Reuse the existing pose, morph, voice and cognitive-state logic below.
       model.traverse(o=>{if(o.isSkinnedMesh)o.frustumCulled=false;});
       scene.add(model);
-      const optics=createV31OpticalRig(scene,model,renderer,{operatorStudio});
+      const optics=createV31OpticalRig(scene,model,renderer,{operatorStudio,authored});
       lightBody={
         update(_t,_e,_b,_s,_q,_d,_p,dt,reduced){
           const status=optics.update(dt,reduced);
@@ -1307,8 +1321,10 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       // The model is authored in an A-pose; with the arms lowered the collarbones stayed raised and the upper arm
       // bowed out from the shoulder like a U (operator 2026-11-28). The collarbones are lowered to follow the arms.
       const drop=anatomical?SHOULDER_DROP:0;
-      rotate('LeftShoulder',still?0:.016*breath,0,-.009*breath+drop);
-      rotate('RightShoulder',still?0:.016*breath+.003,0,.009*breath-drop);
+      const shoulderLift=still?0:(humanPose?.shoulderLift||0);
+      rotate('LeftShoulder',still?0:.027*breath+.025*shoulderLift,0,-.016*breath+drop-.065*shoulderLift);
+      rotate('RightShoulder',still?0:.027*breath+.003+.025*shoulderLift,0,.016*breath-drop+.065*shoulderLift);
+      canvas.dataset.shoulderLift=shoulderLift.toFixed(3);
 
       if(!secondaryRig)for(let j=0;j<4;j++){
         const lag=j*.46;
@@ -1342,13 +1358,13 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       const microSaccadeY=still?0:.022*Math.cos(t*1.75)-(isVerifying?.03:0);
       const gazeWeight=relaxedGaze&&state.listening?.15:1;
       const fixation=humanPose?resolveEyeFixation(humanPose.attentionX,humanPose.attentionY,yaw,pitch):null;
-      const eyeTarget=fixation?fixation.x:contact?clamp(-yaw*1.8+microSaccadeX*.05,-.55,.55):(yaw*.44+microSaccadeX)*gazeWeight;
+      const eyeTarget=fixation?finiteClamp(fixation.x*2.35+microSaccadeX*.55,-.85,.85,0):contact?clamp(-yaw*1.8+microSaccadeX*.05,-.55,.55):(yaw*.44+microSaccadeX)*gazeWeight;
       gazeX=still?0:gazeX+(eyeTarget-gazeX)*(humanPose?1-Math.exp(-dt/.045):contact?1-Math.exp(-dt*24):.24);
-      gazeY=still?0:gazeY+((fixation?fixation.y:(pitch*.46+microSaccadeY)*gazeWeight)-gazeY)*(humanPose?1-Math.exp(-dt/.045):.24);
+      gazeY=still?0:gazeY+((fixation?finiteClamp(fixation.y*2.1+microSaccadeY*.6,-.65,.65,0):(pitch*.46+microSaccadeY)*gazeWeight)-gazeY)*(humanPose?1-Math.exp(-dt/.045):.24);
 
       const squint=still?0:humanPose?humanPose.cheek:finiteClamp(smile*.45+visemes.cheek+(isAnalyzing?.14:0),0,.38,0);
 
-      const lid=anatomical?blink:(relaxedGaze?.18+.82*blink:blink);
+      const lid=anatomical?Math.min(1,.08+.92*blink):(relaxedGaze?.18+.82*blink:blink);
       assign('eyeBlinkLeft',lid);assign('eyeBlinkRight',lid);
       assign('eyeSquintLeft',squint);assign('eyeSquintRight',squint);
       assign('cheekSquintLeft',squint*.7);assign('cheekSquintRight',squint*.7);
@@ -1414,6 +1430,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
         assign('browOuterUpRight',still?0:.03+.08*energy*(.5+.5*Math.cos(t*1.1)));
         assign('noseSneerLeft',smoothJaw*.12);assign('noseSneerRight',smoothJaw*.12);
       }
+      canvas.dataset.eyeGazeX=gazeX.toFixed(4);canvas.dataset.eyeGazeY=gazeY.toFixed(4);
       assign('eyeLookInLeft',Math.max(0,gazeX));assign('eyeLookOutLeft',Math.max(0,-gazeX));
       assign('eyeLookOutRight',Math.max(0,gazeX));assign('eyeLookInRight',Math.max(0,-gazeX));
       assign('eyeLookUpLeft',Math.max(0,gazeY));assign('eyeLookDownLeft',Math.max(0,-gazeY));
@@ -1526,7 +1543,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
 
       let signature=0;for(let j=0;j<Math.min(positions.length,6000);j+=31)signature+=positions[j]*(j+1);
       canvas.dataset.renderedPoints=String(total);canvas.dataset.renderer=anatomical?'rigged-anatomical-v31':'rigged-particle-field';
-      canvas.dataset.avatarVersion=anatomical?'V31':'lightform';
+      canvas.dataset.avatarVersion=authored?'V39.1':anatomical?'V31':'lightform';
       canvas.dataset.hairPoints=String(groups.find(g=>g.kind===2)?.samples.length??0);
       canvas.dataset.torsoPoints=String(groups.find(g=>g.kind===1)?.samples.length??0);
       canvas.dataset.yaw=yaw.toFixed(4);canvas.dataset.blink=blink.toFixed(4);canvas.dataset.jaw=smoothJaw.toFixed(4);

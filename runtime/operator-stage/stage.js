@@ -28,7 +28,7 @@ const aura = (() => {
   if (!detached) import('/vendor/aura-rig.mjs')
     .then(({ createAuraRigLightform }) => createAuraRigLightform($('orb'), { trackPointer: false, stars: false, fullFigure: true, operatorStudio: true, onError: () => { fallback ??= particleOrb(); fallback.setSuspended(compact); fallback.setEconomy(economy); } }))
     // The whole figure gets the room; the legacy lightform keeps the centred portrait layout.
-    .then(instance => { if ($('orb').dataset.avatarVersion === 'V31') document.body.classList.add('full-body'); return instance; })
+    .then(instance => { if (($('orb').dataset.avatarVersion === 'V31' || $('orb').dataset.avatarVersion === 'V39.1')) document.body.classList.add('full-body'); return instance; })
     .then(instance => { rig = instance; rig.setSuspended(compact); rig.setEconomy(economy); rig.setState(state); })
     .catch(error => { console.warn('Aura rig unavailable, using particle fallback:', error?.message || error); fallback ??= particleOrb(); fallback.setSuspended(compact); fallback.setEconomy(economy); });
   return {
@@ -86,6 +86,29 @@ const aura = (() => {
 
 // Presentation state is independent of task execution; only observed activity opens the work view.
 let sceneMode = 'talk', lastConversationAt = Date.now(), lastWorkAt = 0, lastAnnouncementAt = 0;
+let lastOperatorAt=Date.now(),presenceArmed=false,presenceStep=0,lastPresenceAt=0,pendingWorkAt=0,lastAutoWorkAt=0;
+function operatorActivity(){lastOperatorAt=Date.now();presenceArmed=true;presenceStep=0;lastPresenceAt=0;markConversation();}
+function presenceTick(){
+  if(detached||document.hidden||!$('proactiveAura')?.checked||!presenceArmed||busy||chatTurnActive||voice.speaking||speechTurn?.active||$('input').value.trim())return;
+  const now=Date.now(),quiet=now-Math.max(lastConversationAt,lastOperatorAt);
+  if(pendingWorkAt&&now-pendingWorkAt<30000&&now-lastAutoWorkAt>60000&&quiet>7000){
+    lastAutoWorkAt=now;pendingWorkAt=0;
+    showWork();expand('tools');
+    const panel=holo('tools')?.el;if(panel){aura.lookAt(panel,2400,true);aura.present(panel);}
+    if(presenceStep===0&&now-lastPresenceAt>60000){presenceStep=1;presenceSay('Jag visar senaste arbetet i terminalen.');}
+    return;
+  }
+  if(presenceStep===0&&quiet>=90000){presenceStep=1;presenceSay('Är det något mer du undrar över?');}
+  else if(presenceStep===1&&now-lastPresenceAt>=300000&&quiet>=300000){presenceStep=2;presenceSay('Är du kvar?');}
+}
+function presenceSay(text){
+  lastPresenceAt=Date.now();
+  message('assistant',text,'');
+  history.push({role:'assistant',content:text});
+  api('/api/aura/chat/session/messages',{id:crypto.randomUUID(),role:'assistant',content:text}).catch(()=>{});
+  if(voice.on)void voice.speak(createPerformancePlan(text,{enabled:false}));
+  else if(!$('textReplies').checked){$('textReplies').checked=true;$('textReplies').dispatchEvent(new Event('change'));}
+}
 let presentedTerminal = 'tools';
 let workLayoutPinned=true;
 try{workLayoutPinned=localStorage.getItem('jaco.stage.layout')!=='talk';}catch{}
@@ -119,7 +142,7 @@ function showWork({ announce = false } = {}) {
   if (announce && Date.now() - lastAnnouncementAt > 60000) {
     lastAnnouncementAt = Date.now();
     message('system', presentationText);
-    if (voice.on && !busy && !talking && !voice.speaking) {
+    if (voice.on && !chatTurnActive && !busy && !voice.speaking) {
       void voice.speak({text:presentationText,parts:[{text:presentationText,cues:[]}]});
     }
   }
@@ -417,12 +440,20 @@ async function loadHistory() {
 
 // ---------- Voice: Aura answers aloud in her voice; the operator can talk to her ----------
 function note(text) { const n = $('voiceNote'); n.textContent = text; n.hidden = !text; }
-const stored = key => { try { return localStorage.getItem(key) === '1'; } catch { return false; } };
+const stored = (key,def=false) => { try { const v=localStorage.getItem(key);return v===null?def:v==='1'; } catch { return def; } };
 const store = (key, on) => { try { localStorage.setItem(key, on ? '1' : '0'); } catch { /* storage unavailable */ } };
 const voice = (() => {
-  let readAloud = stored('jaco.stage.voice'), current = null, recentPlayback = '', recentUntil = 0;
+  let readAloud = stored('jaco.stage.voice',true), current = null, recentPlayback = '', recentUntil = 0;
   const rememberPlayback = handle => { if(handle?.text){recentPlayback=handle.text;recentUntil=Date.now()+1800;} };
-  const show = () => $('voice').setAttribute('aria-pressed', String(readAloud));
+  const show = () => { $('voice').checked=readAloud; $('voice').setAttribute('aria-pressed',String(readAloud)); };
+  let engine='gemini';try{const e=localStorage.getItem('jaco.stage.voiceEngine');if(['neural','gemini','piper','browser'].includes(e))engine=e;}catch{}
+  $('voiceEngine').value=engine;$('voiceEngine').addEventListener('change',()=>{engine=$('voiceEngine').value;try{localStorage.setItem('jaco.stage.voiceEngine',engine);}catch{}});
+  const showText=()=>{log.dataset.textReplies=String($('textReplies').checked);store('jaco.stage.textReplies',$('textReplies').checked);};
+  $('textReplies').checked=stored('jaco.stage.textReplies',true);
+  if(!readAloud&&!$('textReplies').checked)$('textReplies').checked=true;
+  $('textReplies').addEventListener('change',()=>{if(!$('textReplies').checked&&!readAloud){$('textReplies').checked=true;}showText();});showText();
+  $('stopVoice').addEventListener('click',()=>{stop();listen();queueMicrotask(drainChatQueue);});
+  const revealText=()=>{const replies=log.querySelectorAll('.msg.assistant:not(.thinking)');replies[replies.length-1]?.classList.add('voice-failed');};
   show();
   function stop() { const c = current; rememberPlayback(c); current = null; try { c?.cancel(); } catch { /* already stopped */ } aura.voice(null);aura.clearPresentation(); }
   // The sound output is opened by a press or a key (browsers refuse it otherwise) and then kept.
@@ -473,7 +504,8 @@ const voice = (() => {
   }
   // Sentence by sentence: the next one is synthesized while the current one plays, so she starts quickly.
   async function speak(plan,onCue=()=>{}) {
-    stop();
+    if(!readAloud||current)return;
+    stopListening();
     const {text,parts}=plan;if(!parts.length)return;
     const lang = /[åäö]|\b(och|jag|det|är|inte|du|har)\b/i.test(text) ? 'sv-SE' : 'en-US';
     const controller = new AbortController(), audio = new Audio(), urls = [];
@@ -483,7 +515,7 @@ const voice = (() => {
     const cue=()=>gate.play(token,index,parts[index]?.cues);
     const handle = { text, onCancel:[], cancel() { gate.cancel();controller.abort(); audio.pause(); clear();this.onCancel.forEach(f=>f());urls.forEach(u => URL.revokeObjectURL(u)); } };
     current = handle;
-    const synth = part => fetch('/api/aura/voice/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ text: part, lang }) })
+    const synth = part => fetch('/api/aura/voice/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ text: part, lang, engine }) })
       .then(async r=>{if(!r.ok)throw Error('VOICE_UNAVAILABLE');const blob=await r.blob();if(controller.signal.aborted)throw Error('VOICE_CANCELLED');const url=URL.createObjectURL(blob);urls.push(url);return {url,analysis:analyzeAuraSpeech(blob,controller.signal)};});
     audio.onplay=()=>{if(current!==handle)return;let stream=null;try{stream=audio.captureStream?.()??null;}catch{}aura.voice(stream,true);cue();};
     const play=part=>new Promise((resolve,reject)=>{
@@ -497,8 +529,36 @@ const voice = (() => {
       audio.src=part.url;audio.play().catch(finish);
     });
     try {
+      if(engine==='browser'){
+        const service=window.speechSynthesis;
+        if(!service||!window.SpeechSynthesisUtterance)throw Error('SYSTEM_VOICE_UNAVAILABLE');
+        const available=service.getVoices();
+        const swedish=available.filter(v=>v.lang.toLowerCase().startsWith(lang.slice(0,2)));
+        const chosen=swedish.find(v=>/sofie|hillevi|alva|astrid|female/i.test(v.name))||swedish[0];
+        if(!chosen)throw Error('SYSTEM_VOICE_LANGUAGE_MISSING');
+        handle.onCancel.push(()=>service.cancel());
+        for(index=0;index<parts.length;index++){
+          if(current!==handle)return;
+          await new Promise((ok,no)=>{
+            const utterance=new SpeechSynthesisUtterance(parts[index].text);utterance.lang=lang;utterance.voice=chosen;utterance.rate=1;
+            const cancel=()=>finish(Error('VOICE_CANCELLED'));
+            const finish=err=>{controller.signal.removeEventListener('abort',cancel);err?no(err):ok();};
+            controller.signal.addEventListener('abort',cancel,{once:true});
+            utterance.onstart=()=>{aura.voice(null,true);cue();};
+            utterance.onend=()=>finish();utterance.onerror=e=>finish(Error(e.error||'SYSTEM_VOICE_ERROR'));
+            service.speak(utterance);
+          });
+        }
+        return;
+      }
+      // A local/offline selection must never silently use the old server's cloud default.
+      if(engine!=='gemini'){
+        const capabilities=await fetch('/api/aura/voice/engines',{cache:'no-store',signal:controller.signal}).then(r=>r.ok?r.json():null).catch(()=>null);
+        if(!capabilities?.explicitSelection)throw Error('VOICE_ENGINE_REQUIRES_RUNTIME_RESTART');
+        if(capabilities.engines?.[engine]===false)throw Error('VOICE_ENGINE_NOT_CONFIGURED');
+      }
       // Keep streamed voice on the legacy view; V31 and explicit cues use measured PCM and actual audio-clock timing.
-      const from = $('orb').dataset.avatarVersion!=='V31'&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
+      const from = engine==='gemini'&&!['V31','V39.1'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
       if(current!==handle||from>=parts.length)return;
       let next = synth(parts[from].text);
       for (let i = from; i < parts.length; i++) {
@@ -507,10 +567,10 @@ const voice = (() => {
         if (i + 1 < parts.length) { next = synth(parts[i + 1].text); next.catch(() => {}); }
         await play(part); if (current !== handle) return;
       }
-    } catch (error) { if (!controller.signal.aborted) note(`Aura's voice was unavailable (${error?.message || error}).`); }
-    finally { if (current === handle) {gate.cancel();rememberPlayback(handle);current=null;clear();handle.onCancel.forEach(f=>f());aura.voice(null);aura.clearPresentation();urls.forEach(u => URL.revokeObjectURL(u));} }
+    } catch (error) { if (!controller.signal.aborted) {revealText();note('Rösten kunde inte spelas upp. Textsvaret finns kvar.');} }
+    finally { if (current === handle) {gate.cancel();rememberPlayback(handle);current=null;clear();handle.onCancel.forEach(f=>f());aura.voice(null);aura.clearPresentation();urls.forEach(u => URL.revokeObjectURL(u));} listen();queueMicrotask(drainChatQueue); }
   }
-  $('voice').addEventListener('click', () => { readAloud = !readAloud; store('jaco.stage.voice', readAloud); show(); if (!readAloud) stop(); });
+  $('voice').addEventListener('change', () => {readAloud=$('voice').checked;store('jaco.stage.voice',readAloud);show();if(!readAloud){if(!$('textReplies').checked){$('textReplies').checked=true;showText();}stop();listen();queueMicrotask(drainChatQueue);}});
   return { speak, stop, get on() { return readAloud; }, set on(v) { readAloud = v; store('jaco.stage.voice', v); show(); }, get speaking() { return Boolean(current); }, get playbackText() { return current?.text || (Date.now()<recentUntil?recentPlayback:""); } };
 })();
 
@@ -518,7 +578,7 @@ const voice = (() => {
 // in Chrome it is Google's service, so the words leave this computer (the same note the IDE portrait gives).
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let talking = false, recognition = null, speechTurn = null, quickEnds = 0, busy = false;
-let queuedSpeech = [], suppressSpeech = false;
+let queuedSpeech = [], chatTurnActive = false;
 if (!Recognition) { $('talk').disabled = true; $('talk').title = 'This browser has no speech recognition'; }
 function stopListening() {
   const r = recognition; recognition = null;
@@ -528,18 +588,16 @@ function stopListening() {
 }
 function submitSpoken(text) {
   if(!talking || !text) return;
-  $('input').value = '';
-  if(busy) { queuedSpeech.push(text); suppressSpeech=true; }
-  else void send(text);
+  void send(text);
 }
 function listen() {
-  if (!talking || !Recognition || recognition || document.hidden) return;
+  if (!talking || !Recognition || recognition || document.hidden || voice.speaking) return;
   const r = new Recognition(); recognition = r;
   r.lang = 'sv-SE'; r.continuous = true; r.interimResults = true;
   const startedAt = Date.now();
   const turn = createSpeechTurn({
-    onStart:()=>{markConversation();if(busy)suppressSpeech=true;voice.stop();},
-    onText:text=>{$('input').value=text;},
+    onStart:()=>{operatorActivity();},
+    onText:text=>{if(text)note('Hört: '+text);},
     onSubmit:text=>{
       if(recognition!==r)return;
       stopListening();
@@ -587,22 +645,28 @@ async function askMicrophone() {
 }
 // The microphone is requested only when the operator starts Talk.
 async function setTalking(on) {
-  talking = on; $('talk').setAttribute('aria-pressed', String(on));
-  if (!on) { stopListening(); voice.stop(); queuedSpeech=[]; suppressSpeech=true; return; }
-  if (!await askMicrophone()) { talking = false; $('talk').setAttribute('aria-pressed', 'false'); return; }
+  talking = on; $('talk').checked=on; $('talk').setAttribute('aria-pressed', String(on));
+  if (!on) { stopListening(); return; }
+  if (!await askMicrophone()) { talking = false; $('talk').checked=false; $('talk').setAttribute('aria-pressed', 'false'); return; }
   if(!talking)return;
-  note('Listening. Speech recognition in Chrome uses Google\'s service.'); voice.on = true; quickEnds = 0; listen();
+  note('Listening. Speech recognition in Chrome uses Google\'s service.'); quickEnds = 0; listen();
 }
 $('talk').addEventListener('click', () => setTalking(!talking));
-document.addEventListener('visibilitychange', () => { if (!detached) { if (document.hidden) { stopListening(); voice.stop(); } else listen(); } });
+document.addEventListener('visibilitychange', () => { if (!detached) { if (document.hidden) { stopListening(); } else listen(); } });
 
-async function send(text) {
+function drainChatQueue(){if(!chatTurnActive&&!voice.speaking&&queuedSpeech.length)void send(queuedSpeech.shift());}
+async function send(text){
+  operatorActivity();
+  if(chatTurnActive||voice.speaking){queuedSpeech.push(text);note('Meddelandet ligger i kö.');return;}
+  chatTurnActive=true;
+  try{await runChatTurn(text);}finally{chatTurnActive=false;drainChatQueue();listen();}
+}
+async function runChatTurn(text) {
   markConversation();
   const ideIntent = stageIdeIntent(text);
   if (ideIntent) setIde(true);
   if (ideIntent === 'open') { listen(); return; }
-  if(busy){queuedSpeech.push(text);suppressSpeech=true;voice.stop();return;}
-  busy = true; suppressSpeech=false; $('send').disabled = false; aura.hold(true); unfocus(); voice.stop(); listen();
+  busy = true; $('send').disabled = false; aura.hold(true); unfocus(); listen();
   const id = crypto.randomUUID(), started = performance.now();
   message('user', text);
   // Asking what is going on brings the strategy forward while Aura answers.
@@ -642,9 +706,7 @@ async function send(text) {
     message('system', error?.name === 'TimeoutError' ? 'No answer from the runtime in six minutes.' : `Aura could not answer: ${error?.message || error}`);
     if (!$('input').value) $('input').value = text;
   } finally { busy = false; $('send').disabled = false; aura.hold(false); $('auraLine').textContent = 'Here with you'; }
-  // A new operator turn supersedes stale audio, not the underlying mission.
-  if(queuedSpeech.length){const next=queuedSpeech.join(' ');queuedSpeech=[];void send(next);return;}
-  if(answer&&plan&&!suppressSpeech&&!speechTurn?.active){
+  if(answer&&plan){
     if(voice.on){listen();await voice.speak(plan,perform);}
     else for(const cue of (plan.parts.find(p=>p.cues.some(c=>c.type==='motion'))||plan.parts[0])?.cues||[])perform(cue);
   }
@@ -678,6 +740,7 @@ async function pollCalls() {
       if (busy && ok && /^(?:repo[-_]write|repo[-_]edit|apply[-_]patch)$/.test(String(c.tool).toLowerCase())) setIde(true);
       addLine('tools', `> ${server}.${c.tool}  ${outcome}${c.ms != null ? '  ' + (c.ms / 1000).toFixed(1) + 's' : ''}`, ok ? 'ok' : c.outcome === 'refused' ? '' : 'fail', { max: 30 });
       observeWork('tools');
+      if(ok)pendingWorkAt=Date.now();
       if (server === 'browser') { activate('browser', { look: false }); refreshBrowserView(); }
       $('auraLine').textContent = `${ok ? 'Using' : 'Tried'} ${c.tool}`;
       aura.pulse(0.3);
@@ -1042,9 +1105,11 @@ if (detached) {
   setInterval(syncWorkBudget, 2000);
   holo('mission'); holo('tools'); selectWorkTerminal('tools'); setSceneMode(workLayoutPinned?'idle':'talk');
   document.getElementById('workFocusBtn').addEventListener('click', () => { workLayoutPinned=!workLayoutPinned; try{localStorage.setItem('jaco.stage.layout',workLayoutPinned?'work':'talk');}catch{} if(workLayoutPinned){setSceneMode('idle');}else{setSceneMode('talk');} });
-  input.addEventListener('input', markConversation);
-  talk.addEventListener('click', markConversation);
-  setInterval(updateScene, 1000);
+  input.addEventListener('input', operatorActivity);
+  talk.addEventListener('click', operatorActivity);
+  const initiative=$('proactiveAura');initiative.checked=stored('jaco.stage.initiative',true);
+  initiative.addEventListener('change',()=>{store('jaco.stage.initiative',initiative.checked);if(initiative.checked)operatorActivity();});
+  setInterval(updateScene, 1000);setInterval(presenceTick,2000);
   addEventListener('jaco:model-changed', () => void header());
   header(); loadHistory(); pollTerminals(); pollCalls(); connectLive(); refreshBoard(); void initSetup();
   $('input').focus();

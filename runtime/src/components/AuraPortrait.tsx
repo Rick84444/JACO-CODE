@@ -360,7 +360,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
     ).then(instance=>{
       if(controller.signal.aborted){instance.dispose();return;}
       rig.current=instance;instance.setState(rigState.current);
-      setBodyMotionReady(element.dataset.avatarVersion==='V31');
+      setBodyMotionReady(['V31','V39.1'].includes(element.dataset.avatarVersion||''));
     }).catch(()=>{if(!controller.signal.aborted)setMaskError(true);});
     return()=>{controller.abort();rig.current?.dispose();rig.current=null;};
   },[]);

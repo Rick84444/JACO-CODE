@@ -5,10 +5,10 @@ import {resolve} from 'node:path';
 
 export const V31_BYTES=45304080;
 export const V31_SHA256='ea9c4646cf197f042fa4a39ea8ecd5a438adb1b0865c8eddb0749d0915bd6129';
-export function inspectV31(bytes){
-  if(bytes.length!==V31_BYTES||bytes.toString('ascii',0,4)!=='glTF'||bytes.readUInt32LE(4)!==2||bytes.readUInt32LE(8)!==bytes.length)throw Error('AURA_V31_HEADER_OR_SIZE');
+export function inspectV31(bytes,{expectedBytes=V31_BYTES,expectedSHA256=V31_SHA256,version='V31'}={}){
+  if(bytes.length!==expectedBytes||bytes.toString('ascii',0,4)!=='glTF'||bytes.readUInt32LE(4)!==2||bytes.readUInt32LE(8)!==bytes.length)throw Error('AURA_V31_HEADER_OR_SIZE');
   const sha256=createHash('sha256').update(bytes).digest('hex');
-  if(sha256!==V31_SHA256)throw Error('AURA_V31_SHA256');
+  if(sha256!==expectedSHA256)throw Error('AURA_V31_SHA256');
   const size=bytes.readUInt32LE(12),end=20+size;
   if(bytes.toString('ascii',16,20)!=='JSON'||end+8>bytes.length||bytes.toString('ascii',end+4,end+8)!=='BIN\0'||end+8+bytes.readUInt32LE(end)!==bytes.length)throw Error('AURA_V31_CHUNKS');
   const j=JSON.parse(bytes.toString('utf8',20,end));
@@ -63,7 +63,7 @@ export function inspectV31(bytes){
     }
     if(!nonzero)throw Error('AURA_V31_EMPTY_MORPH:'+name);
   }
-  return {version:'V31',bytes:bytes.length,sha256,joints:names.size,skinnedMeshes:skinned.length,requiredMorphs,structuralStatus:'PASS',visualStatus:'NOT_TESTED'};
+  return {version,bytes:bytes.length,sha256,joints:names.size,skinnedMeshes:skinned.length,requiredMorphs,structuralStatus:'PASS',visualStatus:'NOT_TESTED'};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   if(!process.argv[2])throw Error('Usage: node runtime/scripts/inspect-aura-v31.mjs <GLB>');
