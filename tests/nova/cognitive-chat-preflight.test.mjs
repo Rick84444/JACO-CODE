@@ -72,3 +72,10 @@ test('activation knowledge is relevant, compact, and never claims live health',(
   assert.equal(result.boardStatus,'UNAVAILABLE');
   assert.match(formatCognitiveChat(result,850),/runtime.activation/);
 });
+
+ test('coding intent retrieves a concrete source-first procedure without claiming verified behavior',()=>{
+  const result=prepareCognitiveChat({message:'Hur ska vi förbättra kodning och refaktorera en funktion?'});
+  assert.ok(result.operations.some(x=>x.key==='coding.source.evidence'));
+  assert.match(formatCognitiveChat(result,850),/repo_read view:outline/);
+  assert.equal(prepareCognitiveChat({message:'Hej'}),null);
+});
