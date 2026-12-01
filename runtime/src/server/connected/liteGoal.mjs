@@ -43,7 +43,7 @@ export function ensureGitProject(projectRoot, { initGit = false, run = git } = {
   return { ok: true, initialized: true };
 }
 
-export function createLiteGoal({ novaMissions, projectRoot, goal, initGit = false, run = git, fsImpl = fs }) {
+export function createLiteGoal({ novaMissions, projectRoot, goal, initGit = false, run = git, fsImpl = fs, idempotencyKey = null }) {
   const text = String(goal || '').trim();
   if (!text) return { ok: false, code: 'GOAL_REQUIRED', message: 'Write what you want done.' };
   if (text.length > 12000) return { ok: false, code: 'GOAL_TOO_LARGE', message: 'The goal is too long.' };
@@ -53,7 +53,7 @@ export function createLiteGoal({ novaMissions, projectRoot, goal, initGit = fals
   const contract = liteContract({ goal: text, testCommand });
   const scope = projectGoalCapabilities(text);
   const mission = novaMissions.create({
-    goal: text, source: 'lite-goal', idempotencyKey: `lite-${Date.now()}-${crypto.randomUUID()}`,
+    goal: text, source: 'lite-goal', idempotencyKey: idempotencyKey || `lite-${Date.now()}-${crypto.randomUUID()}`,
     allowedTasks: scope.tasks, contract, projectRoot,
   });
   return { ok: true, mission, testCommand: contract.verification.commands[0] || null,
