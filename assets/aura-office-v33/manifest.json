@@ -1,0 +1,62 @@
+{
+  "version": "Office-V3.3-terminal-camera",
+  "bytes": 147643820,
+  "sha256": "da41cd08f8c7847199a3288654b2612d3ae8d3acdcc30efc401b05aefd0e8e03",
+  "parts": [
+    {
+      "name": "Aura-Office-V3.3-terminal-camera.part01",
+      "bytes": 29528764,
+      "sha256": "c5c097a6a6b1f19f5ed16a108310bfa67184930e741c9d314193d09040c91b7f"
+    },
+    {
+      "name": "Aura-Office-V3.3-terminal-camera.part02",
+      "bytes": 29528764,
+      "sha256": "b7968a46eb23498356398eab4becf3f95aaf2cfa5e17ae0f114defe0072e592b"
+    },
+    {
+      "name": "Aura-Office-V3.3-terminal-camera.part03",
+      "bytes": 29528764,
+      "sha256": "0c919d152255a5c3c2fab9cb09b0acb01dd21811c608df957f7c834d5438ce5d"
+    },
+    {
+      "name": "Aura-Office-V3.3-terminal-camera.part04",
+      "bytes": 29528764,
+      "sha256": "7373ff22515228574a7db6a61e666f67ec0f5b02c7236f4b73005d8b3d455b44"
+    },
+    {
+      "name": "Aura-Office-V3.3-terminal-camera.part05",
+      "bytes": 29528764,
+      "sha256": "c42cea8aa886d97ec324a37d7739d4287f548b512e3ae2d607d174a6bd7ec71d"
+    }
+  ],
+  "camera": {
+    "node": {
+      "name": "Aura_Terminal_Conversation",
+      "camera": 2,
+      "rotation": [
+        0.01745240643728351,
+        0,
+        0,
+        0.9998476951563913
+      ]
+    },
+    "definition": {
+      "name": "Aura_Terminal_Conversation",
+      "type": "perspective",
+      "perspective": {
+        "yfov": 0.3141592653589793,
+        "aspectRatio": 1.7777777777777777,
+        "znear": 0.03,
+        "zfar": 30
+      }
+    }
+  },
+  "rig": {
+    "joints": 67,
+    "accessors": 1399,
+    "animations": 2
+  },
+  "source": "operator-reviewed static 3D render candidate",
+  "runtimeVisualStatus": "NOT_TESTED",
+  "binaryDeliveryStatus": "NOT_UPLOADED"
+}
