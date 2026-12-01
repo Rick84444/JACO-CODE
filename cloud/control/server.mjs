@@ -9,36 +9,41 @@ import {handleLink,handleLinkHostSocket} from '../../site/jacocode.com/link.mjs'
 import {MAX_MESSAGE_BYTES} from '../../site/jacocode.com/link-protocol.mjs';
 import {createRenderLink} from './render-link.mjs';
 import {oauthConfig,createOAuthMcp} from './oauth-mcp.mjs';
+import {nativeOAuthConfig,pgNativeGrantStore,createNativeOAuth} from './native-oauth.mjs';
+import {createRelayLease} from './relay-lease.mjs';
 
 const origin=process.env.PUBLIC_ORIGIN||process.env.RENDER_EXTERNAL_URL||'';
 if(!/^https:\/\/[a-zA-Z0-9.-]+$/.test(origin))throw Error('PUBLIC_HTTPS_ORIGIN_REQUIRED');
 const enabled=process.env.LINK_ENABLED==='1';
-const mcpConfig=oauthConfig(process.env,origin);
+const nativeConfig=nativeOAuthConfig(process.env,origin);
+const mcpConfig=nativeConfig||oauthConfig(process.env,origin);
 const dbUrl=process.env.DATABASE_URL;
 if(!dbUrl)throw Error('DATABASE_URL_REQUIRED');
 const pool=new pg.Pool({connectionString:dbUrl,max:8,connectionTimeoutMillis:5000,statement_timeout:10000});
 pool.on('error',()=>console.error('JACO_CLOUD_DB_POOL_ERROR'));
 const lease=await pool.connect();
-// An exclusive process lease prevents competing enabled Render instances.
-// Disabled validation builds need no relay lease and cannot dispatch.
-if(enabled){
-  const lock=await lease.query('SELECT pg_try_advisory_lock(14729013,20261121) AS acquired');
-  if(!lock.rows[0].acquired){lease.release();await pool.end();throw Error('LINK_SINGLE_OWNER_LEASE_BUSY');}
-  lease.on('error',()=>process.exit(1));lease.on('end',()=>process.exit(1));
-}
+// Schema migration uses its own short-lived connection, not the owner lease.
 try{
   await lease.query('BEGIN');
   await lease.query('SELECT pg_advisory_xact_lock(14729013,20261122)');
-  for(const file of ['001_missions.sql','002_link.sql'])await lease.query(await readFile(new URL('./sql/'+file,import.meta.url),'utf8'));
+  for(const file of ['001_missions.sql','002_link.sql','003_native_oauth.sql'])await lease.query(await readFile(new URL('./sql/'+file,import.meta.url),'utf8'));
   await lease.query('COMMIT');
 }catch(error){await lease.query('ROLLBACK').catch(()=>{});lease.release(true);throw error;}
-if(!enabled)lease.release();
+lease.release();
 const env={PUBLIC_ORIGIN:origin,VERIFY_GOOGLE_ID_TOKEN:'1',LINK_ENABLED:enabled?'1':'0',GOOGLE_CLIENT_ID:process.env.GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET:process.env.GOOGLE_CLIENT_SECRET,SESSION_SECRET:process.env.SESSION_SECRET,LINK_SIGNING_KEY:process.env.LINK_SIGNING_KEY};
 const key=Buffer.from(process.env.LINK_STORAGE_KEY||'','base64url');
 if(enabled&&(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET||String(env.SESSION_SECRET||'').length<32||String(env.LINK_SIGNING_KEY||'').length<32||key.length!==32))throw Error('LINK_CONFIGURATION_REQUIRED');
-const link=enabled?createRenderLink(pool,key):null;
-if(link)Object.assign(env,link);
-const handleMcp=createOAuthMcp({config:mcpConfig,link});
+let link=null;
+let handleMcp=createOAuthMcp({config:null,link:null});
+let nativeOAuth=createNativeOAuth({config:null});
+const relayLease=enabled?createRelayLease({pool,onAcquire(){
+  link=createRenderLink(pool,key);Object.assign(env,link);
+  if(nativeConfig)env.MCP_OAUTH_NATIVE='1';
+  nativeOAuth=createNativeOAuth({config:nativeConfig,store:pgNativeGrantStore(pool)});
+  handleMcp=createOAuthMcp({config:mcpConfig,link,verifyToken:nativeConfig?nativeOAuth.verify:null});
+  console.log('JACO Link owner lease acquired');
+},onLost(){console.error('JACO_LINK_LEASE_LOST');process.exit(1);}}):null;
+if(relayLease)await relayLease.start();
 const wss=new WebSocketServer({noServer:true,maxPayload:MAX_MESSAGE_BYTES,perMessageDeflate:false});
 const assets=fileURLToPath(new URL('../../site/jacocode.com/public/link/',import.meta.url));
 const mime={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',svg:'image/svg+xml',png:'image/png',webmanifest:'application/manifest+json'};
@@ -66,9 +71,13 @@ async function request(req){
 async function route(r){
   const url=new URL(r.url);
   if(url.origin!==origin)return json({error:'ORIGIN_INVALID'},400);
+  if(enabled&&!relayLease?.active&&url.pathname!=='/health'&&
+    (url.pathname==='/mcp'||url.pathname.startsWith('/.well-known/oauth-')||url.pathname.startsWith('/oauth/')||url.pathname.startsWith('/auth/')||url.pathname.startsWith('/link/v1/')||url.pathname==='/link/ws'))
+    return json({error:'LINK_OWNER_STANDBY'},503);
+  const authResponse=await nativeOAuth.handle(r);if(authResponse)return authResponse;
   const mcpResponse=await handleMcp(r);if(mcpResponse)return mcpResponse;
   if(url.pathname==='/health'&&r.method==='GET'){
-    try{await pool.query('SELECT 1');return json({service:'jaco-cloud',database:'READY',link:enabled?'CONFIGURED':'DISABLED',oauthMcp:mcpConfig?'CONFIGURED':'NOT_CONFIGURED',auraRuntime:'REMOTE_ONLY',revision:process.env.RENDER_GIT_COMMIT||null});}
+    try{await pool.query('SELECT 1');return json({service:'jaco-cloud',database:'READY',link:enabled?(relayLease?.active?'CONFIGURED':'STANDBY'):'DISABLED',oauthMcp:mcpConfig?(relayLease?.active?'CONFIGURED':'STANDBY'):'NOT_CONFIGURED',auraRuntime:'REMOTE_ONLY',revision:process.env.RENDER_GIT_COMMIT||null});}
     catch{return json({service:'jaco-cloud',database:'UNAVAILABLE'},503);}
   }
   if(url.pathname==='/robots.txt')return new Response('User-agent: *\nDisallow: /\n',{headers:{'content-type':'text/plain'}});
@@ -100,4 +109,4 @@ server.on('upgrade',async(req,socket,head)=>{
 });
 server.requestTimeout=15000;server.headersTimeout=10000;
 server.listen(Number(process.env.PORT||10000),'0.0.0.0',()=>console.log('JACO Cloud listening; Link '+(enabled?'configured':'disabled')));
-process.on('SIGTERM',()=>{link?.close();server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),5000).unref();});
+process.on('SIGTERM',()=>{relayLease?.stop();link?.close();server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),5000).unref();});

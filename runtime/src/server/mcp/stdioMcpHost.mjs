@@ -59,10 +59,25 @@ function commercialDiscoveryServers() {
   };
 }
 
+// The canonical startup owns this process and supplies its resolved loopback port.
+// Register its existing endpoint, never spawn a second Remote Bridge or trust a custom URL.
+function remoteBridgeServer(env = process.env) {
+  const port = Number(env.JACO_REMOTE_BRIDGE_PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return {};
+  return { remote: {
+    name: 'Remote Bridge', role: 'Windows/Android observation and mandate-gated semantic actions',
+    icon: 'jaco', transport: 'http', url: `http://127.0.0.1:${port}/mcp`,
+    tokenEnv: env.JACO_GATEWAY_TOKEN ? 'JACO_GATEWAY_TOKEN' : 'GATEWAY_TOKEN',
+    agentAccess: env.JACO_REMOTE_ALLOW_MUTATIONS === '1' ? 'write' : 'read',
+    localBridge: true,
+  } };
+}
+
 export function defaultServers({ repoRoot, runtimeRoot }) {
   // Lite ships this server; full-runtime launchers and uvx/npx are not bundled dependencies.
   if (process.env.JACO_LITE === '1') return {
     ...commercialDiscoveryServers(),
+    ...remoteBridgeServer(),
     ...(process.env.JACO_LITE_BROWSER_AVAILABLE === '1' && process.env.JACO_ENABLE_CDP !== '0' ? { browser: {
       name: 'Browser', role: 'Aura browser: existing CDP bridge and verified page actions', icon: 'mcp', agentAccess: 'write',
       transport: 'http', url: `http://127.0.0.1:${Number(process.env.JACO_CDP_BRIDGE_PORT) || 2996}/mcp`,
@@ -79,6 +94,7 @@ export function defaultServers({ repoRoot, runtimeRoot }) {
   };
   return {
     ...commercialDiscoveryServers(),
+    ...remoteBridgeServer(),
     ...(process.env.JACO_AGENTGIGS_API_KEY ? { agentgigs: { name: 'AgentGigs', role: 'Worker-side job status and scoped applications; local commercial mandate required', icon: 'mcp', agentAccess: 'write', command: process.execPath, args: [path.join(runtimeRoot,'tools','jaco-agentgigs-mcp.mjs')], cwd: runtimeRoot, env: { JACO_AGENTGIGS_API_KEY: '${JACO_AGENTGIGS_API_KEY}', JACO_AGENTGIGS_ENABLE_WRITES: '${JACO_AGENTGIGS_ENABLE_WRITES}' } } } : {}),
     jaco: {
       name: 'JACO', role: 'runtime, missions, Workplace, providers', icon: 'jaco', agentAccess: 'write',
@@ -132,7 +148,7 @@ export function defaultServers({ repoRoot, runtimeRoot }) {
   };
 }
 
-// Only the built-in loopback browser bridge counts as local; a configured remote MCP never gets this flag.
+// Only built-in loopback bridges count as local; a configured remote MCP never gets this flag.
 const localBridge = def => {
   if (def.localBridge !== true || def.transport !== 'http') return false;
   try { const url = new URL(def.url); return url.protocol === 'http:' && url.hostname === '127.0.0.1'; } catch { return false; }

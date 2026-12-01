@@ -50,6 +50,7 @@ import { auraLegacyStatePath } from './src/lib/auraLegacyStatePath.mjs';
 import { mountVscodeEmbedHeaders } from './src/server/security/vscodeEmbed.mjs';
 import { githubGuiAuth } from './src/server/connected/githubGuiAuth.mjs';
 import { normalizeAuraChatMode, normalizeAuraMissionMode } from './src/lib/auraRunModes.mjs';
+import { parseAuraMissionCommand } from './src/lib/auraChatCommands.mjs';
 import { validateOperatorConfirmation } from './src/lib/operatorApproval.mjs';
 import { cognitiveActivationPreview } from './src/lib/auraCognitiveActivation.mjs';
 import { liveMissionView } from './src/server/connected/liveMission.mjs';
@@ -371,6 +372,31 @@ function organizationMandate(organization: any, agentId = 'aura') {
   };
 }
 
+// Read the same durable graph source as Gameboard; no alternate planner or write authority.
+async function readAuraGameboardContext() {
+  const observedAt = new Date().toISOString();
+  try {
+    const base = new URL(String(process.env.SEER_URL || 'http://127.0.0.1:2997')).origin;
+    const token = process.env.SEER_TOKEN || process.env.JACO_GATEWAY_TOKEN || process.env.GATEWAY_TOKEN || GATEWAY_TOKEN;
+    const response = await fetch(base + '/cortex/mission-graphs', {headers: token ? {Authorization: 'Bearer ' + token} : {}, signal: AbortSignal.timeout(2500)});
+    if (!response.ok) throw new Error('GRAPH_HTTP_' + response.status);
+    const graphs: any = await response.json();
+    if (!Array.isArray(graphs)) throw new Error('GRAPH_SCHEMA_INVALID');
+    const active = graphs.filter((g: any) => g?.status === 'ACTIVE').slice(0, 3);
+    return {observedAt, status: 'OBSERVED', source: 'Gameboard persisted mission graphs', graphs: active.map((g: any) => {
+      const plan = planView(g);
+      return {id: plan.id, intuition: String(plan.intuition || '').slice(0, 500), intuitionId: plan.intuitionId,
+        objective: String(plan.objective || '').slice(0, 300), progress: plan.progress,
+        nodes: plan.nodes.filter((n: any) => !['SUPERSEDED','CANCELLED'].includes(n.status)).slice(0, 8).map((n: any) => ({
+          key: n.key, title: String(n.title || '').slice(0, 150), status: n.status,
+          dependencies: n.dependencies.slice(0, 8), verifiedEvidence: n.status === 'VERIFIED' && n.evidenceRefs.length > 0
+        })), truncated: plan.nodes.length > 8};
+    })};
+  } catch {
+    return {observedAt, status: 'UNAVAILABLE', source: 'Gameboard persisted mission graphs'};
+  }
+}
+
 function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam, organization }: { connectedRuntime: any; seerLiveWorkstream: any; readAgentTeam?: () => Promise<any>; organization?: any }) {
   // A toolbox is built per chat answer, so this counts the web searches of one answer.
   let webSearches = 0;
@@ -393,6 +419,7 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
       const mission: any = connectedRuntime.novaMissions.current();
       return JSON.stringify({
         observedAt: new Date().toISOString(),
+        gameboard: organization?.authorize('aura','files.read')?.allowed ? await readAuraGameboardContext() : {status:'NOT_AUTHORIZED'},
         services: await auraServiceHealth(),
         currentNovaMission: mission ? { id: mission.id, status: mission.status, phase: mission.phase, turn: mission.turn, failures: mission.failures, goal: String(mission.goal).slice(0, 200) } : null,
         providers: connectedRuntime.providers.list().map((p: any) => {
@@ -408,6 +435,10 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
       }, null, 1);
     },
     tools: {
+      gameboard_context: {
+        description: 'Read Gameboard: the original operator intuition, live strategic goals, prerequisites and persisted evidence. Read-only; no new authority. args: {}',
+        run: async () => readAuraGameboardContext(),
+      },
       org_mandate: {
         description: 'Read the mandate the operator has recorded for an agent in the organization registry (permissions granted, budget, autonomy, traits, mail, folder). Use this, not the mission text, to answer what the operator has granted you. It is a record: it does not enable tools, and a running mission may restrict you further. args: {"agentId":"aura"}',
         run: async (args: any) => organizationMandate(organization, String(args?.agentId || 'aura')) || { error: 'AGENT_NOT_FOUND' },
@@ -548,13 +579,17 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
         description: 'Read one durable Nova mission with status and receipts count. args: {"id":"mission-..."}',
         run: async (args: any) => {
           const m: any = connectedRuntime.novaMissions.get(String(args?.id || ''));
-          return { id: m.id, status: m.status, phase: m.phase, turn: m.turn, failures: m.failures, receipts: (m.receipts || []).length, goal: String(m.goal).slice(0, 400) };
+          return { id: m.id, status: m.status, phase: m.phase, turn: m.turn, failures: m.failures, receipts: (m.receipts || []).length, hasUncertainOutcome: Boolean(m.hasUncertainOutcome), paused: Boolean(m.paused), cancelRequested: Boolean(m.cancelRequested), goal: String(m.goal).slice(0, 400) };
         },
       },
       mission_list: {
         description: 'List recent durable Nova missions (id, status, turn, failures). args: {"limit":20}',
         run: async (args: any) => (connectedRuntime.bus.listMissions(Math.min(100, Number(args?.limit) || 20)) || [])
-          .map((m: any) => ({ id: m.id, status: m.status, turn: m.turn, failures: m.failures, goal: String(m.goal || '').slice(0, 120) })),
+          .map((m: any) => {
+            let detail: any = null;
+            try { detail = connectedRuntime.novaMissions.get(m.id); } catch { /* non-Nova mission */ }
+            return { id: m.id, status: m.status, turn: m.turn, failures: m.failures, hasUncertainOutcome: detail ? Boolean(detail.hasUncertainOutcome) : null, paused: detail ? Boolean(detail.paused) : null, cancelRequested: detail ? Boolean(detail.cancelRequested) : null, goal: String(m.goal || '').slice(0, 120) };
+          }),
       },
       causal_workspace: {
         description: 'Read-only causal map of Aura tool actions: correlate a real mission and tool with Gameboard graph/node and evidence. This never runs tools, marks success, updates memory or changes authority. args: {"missionId":"optional existing mission ID","limit":60}',
@@ -2975,6 +3010,38 @@ const notifyPhone = async (action) => {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ success: true, missionId: mission.id, paused: mission.paused, status: mission.status });
     } catch (error: any) { res.status(409).json({ success: false, error: String(error?.message || error) }); }
+  });
+
+  const cancelUncertainChatMissions = (message: string) => {
+    if (parseAuraMissionCommand(message)?.kind !== 'stop-uncertain') throw new Error('EXPLICIT_OPERATOR_COMMAND_REQUIRED');
+    const control = connectedRuntime.novaMissions;
+    const candidates = connectedRuntime.bus.missionsAwaitingResolution();
+    const results: any[] = [];
+    for (const base of candidates) {
+      let mission: any;
+      try { mission = control.get(base.id); } catch { continue; }
+      if (!mission.hasUncertainOutcome || !['BLOCKED','AWAITING_VERIFICATION'].includes(mission.status)) continue;
+      // Do not end a whole parent graph or silently resolve a pending external action.
+      if (mission.metadata?.parent?.graphId) {
+        results.push({id:mission.id,status:'GRAPH_REQUIRES_EXPLICIT_STOP'});
+        continue;
+      }
+      try {
+        const updated=control.requestCancel(mission.id,'Operator explicitly ends an uncertain mission from Aura Chat; preserve evidence.');
+        results.push({id:updated.id,status:updated.status,cancelRequested:Boolean(updated.cancelRequested)});
+      } catch (error:any) { results.push({id:mission.id,status:'CANCEL_FAILED',error:String(error?.message||error).slice(0,160)}); }
+    }
+    const cancelled=results.filter(item=>item.status==='CANCELLED').length;
+    const pending=results.filter(item=>item.status!=='CANCELLED' && item.cancelRequested).length;
+    const remaining=results.length-cancelled-pending;
+    const reply=/^(?:cancel|stop)\s/i.test(message.trim()) ?
+      `Cancelled: ${cancelled}. Pending stop: ${pending}. Requires review: ${remaining}. Evidence retained.` :
+      `Avslutade: ${cancelled}. Stopp begärt: ${pending}. Kräver separat kontroll: ${remaining}. Historiken är bevarad.`;
+    return {success:true,reply,results};
+  };
+  app.post('/api/aura/chat/mission-control', requireLocalUi, (req,res)=>{
+    try { res.json(cancelUncertainChatMissions(String(req.body?.message||''))); }
+    catch(error:any) { res.status(400).json({success:false,error:String(error?.message||error)}); }
   });
 
   app.post('/api/aura/workbench/missions/:id/cancel', requireLocalUi, async (req, res) => {
@@ -5841,6 +5908,11 @@ const notifyPhone = async (action) => {
       const fromOperatorInterface = Boolean(req.get('origin') && new URL(String(req.get('origin'))).host === req.get('host'));
       if (!selectedProvider && selectedModel && selectedModel !== 'seer' && (!cloudModel || !auraOllamaModelCatalog().includes(cloudModel))) {
         return res.status(400).json({ success: false, error: 'AURA_MODEL_NOT_AVAILABLE' });
+      }
+
+      if (!questionMode && parseAuraMissionCommand(userMsg)?.kind==='stop-uncertain') {
+        const result=cancelUncertainChatMissions(userMsg);
+        return sendChatResult({...result,text:result.reply,modelUsed:'Aura Mission Control',modelTier:'Operator control',timestamp:new Date().toISOString()});
       }
 
       // Native hardware intents remain outside conversational model routing.

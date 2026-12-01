@@ -49,3 +49,32 @@ export function pcmSamples(carry, chunk) {
   for (let i = 0; i < count; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
   return { samples, carry: bytes.length % 2 ? bytes.slice(-1) : null };
 }
+
+
+// Browser recognition can hear the speakers. Suppress matching playback text.
+const normalizeSpeech = text => String(text || '').toLocaleLowerCase().replace(/[^\p{L}\p{N}\s]/gu,' ').replace(/\s+/g,' ').trim();
+export function isPlaybackEcho(text, playback) {
+  const spoken=normalizeSpeech(text), output=normalizeSpeech(playback);
+  return Boolean(spoken && output && (spoken.length>=6 || spoken.includes(' ')) && (' '+output+' ').includes(' '+spoken+' '));
+}
+export function recognitionText(results) {
+  return Array.from(results || [], result=>String(result[0]?.transcript || '').trim()).filter(Boolean).join(' ');
+}
+export function createSpeechTurn({onStart,onText,onSubmit,delay=1250,schedule=setTimeout,unschedule=clearTimeout}) {
+  let timer=null, text='', accepted=false, closed=false;
+  const clear=()=>{if(timer!==null)unschedule(timer);timer=null;};
+  const finish=()=>{if(closed)return;closed=true;clear();if(accepted&&text)onSubmit(text);};
+  return {
+    result(value,playback=''){
+      if(closed)return false;
+      const next=String(value||'').trim();
+      if(!next||(!accepted&&isPlaybackEcho(next,playback)))return false;
+      if(!accepted){accepted=true;onStart();}
+      text=next;onText(text);clear();timer=schedule(finish,delay);return true;
+    },
+    speechStart(){if(!closed)clear();},
+    finish,
+    cancel(){closed=true;clear();},
+    get active(){return accepted&&!closed;}
+  };
+}

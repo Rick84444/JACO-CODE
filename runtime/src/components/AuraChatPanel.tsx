@@ -418,7 +418,30 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
     setChatControlBusy(true);
     try {
       if (retry === undefined) await appendMessage({id:crypto.randomUUID(),role:'user',content:text});
-        const candidates=missions.filter(m=>['ACTIVE','AWAITING_VERIFICATION','BLOCKED'].includes(m.status) && !m.cancelRequested);
+        if (controlCommand.kind==='stop-uncertain') {
+          const result=await fetch('/api/aura/chat/mission-control',{
+            method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({message:text})
+          }).then(chatJson);
+          if(result?.success!==true) throw new Error('MISSION_CONTROL_ACKNOWLEDGEMENT_INVALID');
+          await appendMessage({id:crypto.randomUUID(),role:'system',content:String(result.reply),meta:'Mission control'});
+          return;
+        }
+        if (controlCommand.kind==='start') {
+          const existing=missions.find(m=>['ACTIVE','AWAITING_VERIFICATION','BLOCKED'].includes(m.status) && !m.cancelRequested && m.goal.trim().toLowerCase()===controlCommand.goal.trim().toLowerCase());
+          if(existing) {
+            await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdraget finns redan.','Mission already exists.'),meta:'Mission '+existing.id});
+            return;
+          }
+          const harnessModel=selectedProvider==='seer' ? undefined : {providerId:selectedProvider,model:chatModel};
+          const accepted=await onStartGoal(controlCommand.goal,selectedTool,attachments.map(item=>item.id),'autonomous',harnessModel);
+          if(!accepted?.goal?.id) throw new Error('MISSION_REGISTRATION_NOT_CONFIRMED');
+          setAttachments([]);
+          await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdraget registrerat.','Mission registered.'),meta:'Goal '+accepted.goal.id});
+          return;
+        }
+        const target='target' in controlCommand ? controlCommand.target?.toLowerCase() : undefined;
+        const candidates=missions.filter(m=>['ACTIVE','AWAITING_VERIFICATION','BLOCKED'].includes(m.status) && !m.cancelRequested && (!target || m.id.toLowerCase()===target || m.goal.trim().toLowerCase()===target));
         const active=candidates.length===1 ? candidates[0] : null;
         if (!active) {
           await appendMessage({id:crypto.randomUUID(),role:'system',
@@ -439,8 +462,18 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
             await appendMessage({id:crypto.randomUUID(),role:'system',
               content:tr('Stopp begärt. Pågående steg kan fortfarande avslutas; kontrollera uppdragets slutstatus.','Stop requested. An in-flight step may still finish; check the mission final status.'),
               meta:'Mission '+active.id+' · cancellation requested'});
+          } else if (controlCommand.kind==='pause' || controlCommand.kind==='resume') {
+            const action=controlCommand.kind;
+            const result=await fetch('/api/aura/workbench/missions/'+encodeURIComponent(active.id)+'/'+action,{
+              method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({note:'Operator requested '+action+' from Aura Chat'})
+            }).then(chatJson);
+            if(result?.success!==true || result.missionId!==active.id) throw new Error('MISSION_CONTROL_ACKNOWLEDGEMENT_INVALID');
+            await appendMessage({id:crypto.randomUUID(),role:'system',
+              content:action==='pause' ? tr('Paus registrerad. Ett pågående steg kan slutföras.','Pause registered. An in-flight step may finish.') : tr('Pausen hävd. Eventuella blockeringar kvarstår.','Pause lifted. Any blockers remain.'),
+              meta:'Mission '+active.id+' / '+action});
           } else {
-            if (!onSteerMission || active.status!=='ACTIVE' || typeof controlCommand.instruction !== 'string') throw new Error('MISSION_STEER_NOT_AVAILABLE');
+            if (!onSteerMission || active.status!=='ACTIVE' || !('instruction' in controlCommand) || typeof controlCommand.instruction !== 'string') throw new Error('MISSION_STEER_NOT_AVAILABLE');
             const updated=await onSteerMission(active.id,controlCommand.instruction,crypto.randomUUID());
             await appendMessage({id:crypto.randomUUID(),role:'system',
               content:tr('Instruktionen är sparad för nästa planeringsgräns; pågående verktyg avbryts inte.','Direction saved for the next planning boundary; in-flight tools are not interrupted.'),
