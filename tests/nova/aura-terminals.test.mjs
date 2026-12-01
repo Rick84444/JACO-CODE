@@ -58,3 +58,15 @@ test('the shell tools offer the terminal name and the chat route goes through th
   for (const route of ["app.get('/api/aura/terminals', requireLocalUiSameOrigin", "app.get('/api/aura/browser/tabs', requireLocalUiSameOrigin", "app.post('/api/aura/browser/tabs/switch', requireLocalUiSameOrigin"])
     assert.ok(server.includes(route), route);
 });
+
+ test('terminal preserves process evidence and cannot show a nonzero exit or timeout as success', async () => {
+  const terminals = createAuraTerminals();
+  await terminals.run({command:'node'}, async () => reply({ok:true,exitCode:7,durationMs:12,stdout:'partial',truncated:true}));
+  await terminals.run({command:'node'}, async () => reply({ok:true,exitCode:null,timedOut:true,durationMs:30}));
+  await terminals.run({command:'node'}, async () => { throw Error('transport disconnected'); }).catch(() => {});
+  const entries = terminals.list()[0].entries;
+  assert.deepEqual(entries.map(e=>e.ok),[false,false,false]);
+  assert.deepEqual(entries[0].evidence,{exitCode:7,timedOut:false,refused:false,truncated:true,durationMs:12});
+  assert.equal(entries[1].evidence.timedOut,true);
+  assert.equal(entries[2].evidence,null);
+});
