@@ -8,7 +8,7 @@ const reply = (data, isError = false) => ({ isError, content: [{ type: 'text', t
 
 test('each terminal keeps its own folder and its own history', async () => {
   const terminals = createAuraTerminals(), sent = [];
-  const call = async args => { sent.push(args); return reply({ ok: true, stdout: 'done ' + args.command }); };
+  const call = async args => { sent.push(args); return reply({ ok: true, exitCode: 0, stdout: 'done ' + args.command }); };
   await terminals.run({ terminal: 'build', command: 'npm', args: ['test'], cwd: 'runtime' }, call);
   await terminals.run({ terminal: 'git', command: 'git status' }, call);
   await terminals.run({ terminal: 'build', command: 'ls' }, call);
@@ -21,7 +21,7 @@ test('each terminal keeps its own folder and its own history', async () => {
 
 test('a refused or failed command is shown as failed, keeps the old folder and still reaches the caller', async () => {
   const terminals = createAuraTerminals();
-  await terminals.run({ command: 'ls', cwd: 'runtime' }, async () => reply({ ok: true, stdout: 'a' }));
+  await terminals.run({ command: 'ls', cwd: 'runtime' }, async () => reply({ ok: true, exitCode: 0, stdout: 'a' }));
   const refused = reply({ ok: false, refused: true, reason: 'CWD_OUTSIDE_WORKSPACE_OR_PROTECTED' }, true);
   assert.equal(await terminals.run({ command: 'ls', cwd: '../..' }, async () => refused), refused);
   await assert.rejects(terminals.run({ command: 'ls' }, async () => { throw Error('TASK_TURNED_OFF_BY_OPERATOR:shell'); }), /TURNED_OFF/);
@@ -34,11 +34,11 @@ test('a refused or failed command is shown as failed, keeps the old folder and s
 test('token shapes are not shown, names are bounded and old windows make room', async () => {
   const terminals = createAuraTerminals();
   const secret = 'ghp_' + 'a'.repeat(36);
-  await terminals.run({ terminal: 'x', command: `echo ${secret}` }, async () => reply({ ok: true, stdout: `Authorization: Bearer ${secret}` }));
+  await terminals.run({ terminal: 'x', command: `echo ${secret}` }, async () => reply({ ok: true, exitCode: 0, stdout: `Authorization: Bearer ${secret}` }));
   assert.ok(!JSON.stringify(terminals.list()).includes(secret));
   assert.equal(terminalName('<img src=x>' + 'n'.repeat(80)).length, 24);
   assert.equal(terminalName(''), 'main');
-  for (let i = 0; i < 9; i++) await terminals.run({ terminal: `t${i}`, command: 'ls' }, async () => reply({ ok: true }));
+  for (let i = 0; i < 9; i++) await terminals.run({ terminal: `t${i}`, command: 'ls' }, async () => reply({ ok: true, exitCode: 0 }));
   assert.equal(terminals.list().length, 6);
   assert.ok(!terminals.list().some(t => t.name === 'x'));
 });
@@ -69,4 +69,16 @@ test('the shell tools offer the terminal name and the chat route goes through th
   assert.deepEqual(entries[0].evidence,{exitCode:7,timedOut:false,refused:false,truncated:true,durationMs:12});
   assert.equal(entries[1].evidence.timedOut,true);
   assert.equal(entries[2].evidence,null);
+});
+
+test('unknown, refused and signalled process results cannot advance terminal cwd', async () => {
+  const terminals = createAuraTerminals();
+  await terminals.run({command:'node',cwd:'original'}, async () => reply({ok:true,exitCode:0}));
+  for (const data of [{ok:true}, {ok:true,exitCode:0,refused:true}, {ok:true,exitCode:0,signal:'SIGTERM'}, null]) {
+    await terminals.run({command:'node',cwd:'unverified'}, async () => reply(data));
+  }
+  await terminals.run({command:'node',cwd:'unverified'}, async () => ({content:[{type:'text',text:'done'}]}));
+  const [main] = terminals.list();
+  assert.equal(main.cwd,'original');
+  assert.deepEqual(main.entries.map(e=>e.ok),[true,false,false,false,false,false]);
 });
