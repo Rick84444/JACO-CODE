@@ -537,3 +537,37 @@ test('a caller can lower the tool rounds for a conversation but not raise them',
   await auraChatViaSeer({message:'Hej',chatMode:'manual',maxToolRounds:500,toolbox:{tools},complete:async()=>fixtureCompletion('TOOL_CALL {"name":"health","args":{}}')});
   assert.ok(runs<=20);
 });
+
+test('concatenated provider read batch is executed and returns receipts',async()=>{
+  const seen=[], prompts=[];
+  const names=['mission_get','aura_runtime','web_search'];
+  const tools=Object.fromEntries(names.map(name=>[name,{description:'read',run:async()=>{seen.push(name);return {ok:true,marker:name};}}]));
+  const replies=['I am starting now.'+batchText(...names)+'I will verify the result.','Verified.'];
+  const out=await auraChatViaSeer({message:'Inspect the active mission',chatMode:'action',toolbox:{tools},
+    complete:async({user})=>{prompts.push(user);return fixtureCompletion(replies.shift());}});
+  assert.deepEqual(seen,names);
+  assert.deepEqual(out.toolReceipts.map(r=>r.name),names);
+  assert.match(prompts[1],/TOOL_RESULT/);
+  assert.equal(out.reply,'Verified.');
+});
+test('inline mutation is not dispatched until it is reissued on a dedicated protocol line',async()=>{
+  let writes=0,turns=0;
+  const call='TOOL_CALL {"name":"mcp_tool","args":{}}';
+  const out=await auraChatViaSeer({message:'Run a permitted action',chatMode:'action',toolbox:{tools:{
+    mcp_tool:{description:'action',run:async()=>{writes++;return {ok:true};}}
+  }},complete:async()=>{turns++;return fixtureCompletion(turns===1?'I will act.'+call:turns===2?call:'Done.');}});
+  assert.equal(writes,1);
+  assert.equal(turns,3);
+  assert.equal(out.toolReceipts.length,1);
+});
+test('ambiguous inline mutation never executes or creates a fallback mission',async()=>{
+  let writes=0,starts=0;
+  const out=await auraChatViaSeer({message:'Inspect',chatMode:'action',maxToolRounds:1,toolbox:{tools:{
+    mcp_tool:{description:'action',run:async()=>{writes++;return {ok:true};}},
+    start_goal:{description:'action',run:async()=>{starts++;return {goalId:'unexpected'};}}
+  }},complete:async()=>fixtureCompletion('I will act.TOOL_CALL {"name":"mcp_tool","args":{}}')});
+  assert.equal(writes,0);
+  assert.equal(starts,0);
+  assert.equal(out.toolReceipts.length,0);
+  assert.match(out.reply,/not carry out/);
+});
