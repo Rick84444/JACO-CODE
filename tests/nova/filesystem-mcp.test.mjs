@@ -98,3 +98,25 @@ test('the MCP host starts it as a real server with tools', async t => {
   const tools = await host.start('filesystem');
   assert.ok(tools.some(x => x.name === 'write_file'));
 });
+
+// Verify the installed layout, not merely the development checkout.
+test('Lite advertises and starts its bundled native filesystem tool', async t => {
+  const root = workspace(t);
+  const runtimeRoot = workspace(t);
+  const dist = path.join(runtimeRoot, 'dist');
+  fs.mkdirSync(dist);
+  fs.copyFileSync(SERVER, path.join(dist, 'jaco-filesystem.mjs'));
+  const old = process.env.JACO_LITE;
+  process.env.JACO_LITE = '1';
+  t.after(() => { if (old === undefined) delete process.env.JACO_LITE; else process.env.JACO_LITE = old; });
+  const configFile = path.join(root, 'none.json');
+  const config = loadServerConfig({ configFile, repoRoot: root, runtimeRoot });
+  assert.equal(config.filesystem.agentAccess, 'write');
+  assert.equal(config.filesystem.args[0], path.join(dist, 'jaco-filesystem.mjs'));
+  assert.equal(config.filesystem.args[1], root);
+  const host = new StdioMcpHost({ configFile, repoRoot: root, runtimeRoot });
+  t.after(() => { for (const client of host.clients.values()) client.stop(); });
+  const tools = await host.start('filesystem');
+  assert.ok(tools.some(x => x.name === 'write_file'));
+  assert.ok(tools.some(x => x.name === 'read_text_file'));
+});
