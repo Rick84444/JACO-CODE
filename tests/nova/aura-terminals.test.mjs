@@ -82,3 +82,31 @@ test('unknown, refused and signalled process results cannot advance terminal cwd
   assert.equal(main.cwd,'original');
   assert.deepEqual(main.entries.map(e=>e.ok),[true,false,false,false,false,false]);
 });
+
+test('active terminal calls remain visible and capacity refusal never dispatches', async () => {
+  const terminals = createAuraTerminals();
+  const releases = [];
+  const calls = Array.from({length:6}, (_,i) => terminals.run({terminal:'job'+i,command:'node'}, () => new Promise(resolve => releases.push(resolve))));
+  try {
+    assert.equal(terminals.list().length,6);
+    assert.ok(terminals.list().every(t => t.active === 1));
+    let dispatched = false;
+    await assert.rejects(terminals.run({terminal:'overflow',command:'node'}, async () => { dispatched = true; }), e => e.message === 'AURA_TERMINALS_BUSY' && e.preDispatch === true);
+    assert.equal(dispatched,false);
+    releases[1](reply({ok:true,exitCode:0}));
+    await calls[1];
+    await terminals.run({terminal:'new',command:'node'}, async () => reply({ok:true,exitCode:0}));
+    assert.ok(terminals.list().some(t => t.name === 'job0' && t.active === 1));
+    assert.ok(!terminals.list().some(t => t.name === 'job1'));
+  } finally {
+    for (const release of releases) release(reply({ok:true,exitCode:0}));
+    await Promise.all(calls);
+  }
+  assert.ok(terminals.list().every(t => t.active === 0));
+});
+
+test('failed terminal transport releases active slot', async () => {
+  const terminals = createAuraTerminals();
+  await assert.rejects(terminals.run({command:'node'}, async () => { throw Error('disconnected'); }), /disconnected/);
+  assert.equal(terminals.list()[0].active,0);
+});
