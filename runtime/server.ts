@@ -41,6 +41,7 @@ import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/conn
 import { seerLiveWorkstream } from './src/server/seer/liveWorkstream.js';
 import { createBrowserRouter } from './src/server/browser/router.js';
 import { createContinuumRouter } from './src/server/continuum/router.mjs';
+import { repositorySourceView } from './src/server/continuum/semanticRepositoryModel.mjs';
 import { createModelRelayRouter } from './src/server/relay/modelRelay.js';
 import { actuatorLeases } from './src/server/handsOff/actuatorLease.js';
 import { ConnectedRuntime, mountConnectedRoutes } from './src/server/connected/connectedRuntime.mjs';
@@ -547,11 +548,19 @@ function buildAuraToolbox({ connectedRuntime, seerLiveWorkstream, readAgentTeam,
         },
       },
       repo_read: {
-        description: 'Read a text file (first 20000 chars). Secrets, .env, .git and node_modules are refused. args: {"path":"agents/x.mjs"}',
+        description: 'Read project code. view:outline gives AST symbol locations/imports; view:lines reads exact ranges. Default first 20000 chars. Secrets and protected paths refused. args: {"path":"agents/x.mjs","view?":"outline|lines","startLine?":1,"endLine?":100}',
         run: async (args: any) => {
           const rel = String(args?.path || '');
           if (!rel || AURA_TOOL_FORBIDDEN.test(rel)) throw new Error('path refused');
-          return fs.readFileSync(resolveWorkspacePath(rel), 'utf8').slice(0, 20000);
+          const file = resolveWorkspacePath(rel);
+          const real = fs.realpathSync(file);
+          if (AURA_TOOL_FORBIDDEN.test(path.relative(fs.realpathSync(projectRoot.get()), real))) throw new Error('path refused');
+          const view = args?.view;
+          if (view == null) return fs.readFileSync(real, 'utf8').slice(0, 20000);
+          if (!['outline','lines'].includes(view)) throw Error('REPOSITORY_SOURCE_VIEW_INVALID');
+          const stat = fs.statSync(real);
+          if (!stat.isFile() || stat.size > 768 * 1024) throw Error('REPOSITORY_SOURCE_TOO_LARGE_OR_NOT_FILE');
+          return repositorySourceView(fs.readFileSync(real, 'utf8'),rel,{view,startLine:args?.startLine,endLine:args?.endLine});
         },
       },
       aura_runtime: {

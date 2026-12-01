@@ -46,20 +46,40 @@ function conceptsFor(filePath,text){const hay=`${filePath}\n${text.slice(0,12000
 function ownersFor(filePath){return OWNER_RULES.filter(([regex])=>regex.test(filePath)).map(([,owner])=>owner);}
 function resolveLocalImport(fromPath,specifier,fileSet){if(!specifier.startsWith('.'))return null;const base=normalizePath(path.posix.normalize(path.posix.join(path.posix.dirname(fromPath),specifier)));const candidates=[base,`${base}.js`,`${base}.mjs`,`${base}.cjs`,`${base}.ts`,`${base}.tsx`,`${base}.jsx`,`${base}/index.js`,`${base}/index.mjs`,`${base}/index.ts`,`${base}/index.tsx`];return candidates.find(candidate=>fileSet.has(candidate))||null;}
 function hasModifier(node,kind){return Boolean(node.modifiers?.some(modifier=>modifier.kind===kind));}
-function astAnalysis(text,filePath){
+function astAnalysis(text,filePath,{outline=false}={}){
   const ext=path.extname(filePath).toLowerCase();if(!ts||!AST_EXTENSIONS.has(ext))return null;
   const scriptKind=ext==='.tsx'?ts.ScriptKind.TSX:ext==='.ts'?ts.ScriptKind.TS:ext==='.jsx'?ts.ScriptKind.JSX:ts.ScriptKind.JS;
-  const source=ts.createSourceFile(filePath,text,ts.ScriptTarget.Latest,true,scriptKind);const imports=[];const symbols=[];const exports=[];
-  const addName=(node,exported=false)=>{const name=node?.name?.text;if(name){symbols.push(name);if(exported)exports.push(name);}};
+  const source=ts.createSourceFile(filePath,text,ts.ScriptTarget.Latest,true,scriptKind);const imports=[];const symbols=[];const exports=[];const declarations=[];
+  const record=(node,name,exported)=>{if(!outline||declarations.length>=100)return;declarations.push({name,kind:ts.SyntaxKind[node.kind],startLine:source.getLineAndCharacterOfPosition(node.getStart(source)).line+1,endLine:source.getLineAndCharacterOfPosition(Math.max(node.getStart(source),node.end-1)).line+1,exported});};
+  const addName=(node,exported=false)=>{const name=node?.name?.text;if(name){symbols.push(name);if(exported)exports.push(name);record(node,name,exported);
+    if(outline&&ts.isClassDeclaration(node))for(const member of node.members){const child=member.name?.text;if(child)record(member,name+'.'+child,false);}}};
   for(const statement of source.statements){
     if(ts.isImportDeclaration(statement)&&ts.isStringLiteral(statement.moduleSpecifier))imports.push(statement.moduleSpecifier.text);
     if(ts.isExportDeclaration(statement)&&statement.moduleSpecifier&&ts.isStringLiteral(statement.moduleSpecifier))imports.push(statement.moduleSpecifier.text);
     const exported=hasModifier(statement,ts.SyntaxKind.ExportKeyword)||hasModifier(statement,ts.SyntaxKind.DefaultKeyword);
     if(ts.isFunctionDeclaration(statement)||ts.isClassDeclaration(statement)||ts.isInterfaceDeclaration(statement)||ts.isTypeAliasDeclaration(statement)||ts.isEnumDeclaration(statement))addName(statement,exported);
-    if(ts.isVariableStatement(statement)){for(const declaration of statement.declarationList.declarations){if(ts.isIdentifier(declaration.name)){symbols.push(declaration.name.text);if(exported)exports.push(declaration.name.text);}}}
+    if(ts.isVariableStatement(statement)){for(const declaration of statement.declarationList.declarations){if(ts.isIdentifier(declaration.name)){symbols.push(declaration.name.text);if(exported)exports.push(declaration.name.text);record(statement,declaration.name.text,exported);}}}
     if(ts.isExportDeclaration(statement)&&statement.exportClause&&ts.isNamedExports(statement.exportClause)){for(const element of statement.exportClause.elements)exports.push(element.name.text);}
   }
-  return {parser:'typescript-ast',imports:uniq(imports),symbols:uniq(symbols).slice(0,1000),exports:uniq(exports).slice(0,500),parseDiagnostics:source.parseDiagnostics?.length||0};
+  return {parser:'typescript-ast',imports:uniq(imports),symbols:uniq(symbols).slice(0,1000),exports:uniq(exports).slice(0,500),declarations,parseDiagnostics:source.parseDiagnostics?.length||0};
+}
+
+// Same parser as the canonical repository index, but for the current source
+// contents. This is observation, not type checking, test evidence or authority.
+export function repositorySourceView(text,filePath,{view='outline',startLine,endLine}={}){
+  if(typeof text!=='string'||typeof filePath!=='string')throw Error('REPOSITORY_SOURCE_INVALID');
+  const lines=text.split(/\r\n|\n|\r/);
+  const base={path:normalizePath(filePath),sourceSha256:sha256(text),lineCount:lines.length};
+  if(view==='lines'){
+    const start=startLine??1,end=endLine??Math.min(lines.length,start+99);
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<1||start>lines.length||end<start||end-start>=400)throw Error('REPOSITORY_LINE_RANGE_INVALID');
+    const actualEnd=Math.min(end,lines.length),body=lines.slice(start-1,actualEnd).join('\n');
+    return {...base,view,startLine:start,endLine:actualEnd,text:body.slice(0,20000),truncated:body.length>20000};
+  }
+  if(view!=='outline')throw Error('REPOSITORY_SOURCE_VIEW_INVALID');
+  const ast=astAnalysis(text,filePath,{outline:true});
+  if(!ast)return {...base,view,parser:'deterministic-regex-fallback',parseDiagnostics:null,imports:regexImports(text).slice(0,60),exports:regexSymbols(text).slice(0,60),declarations:[],note:'No AST available for this language/install; no symbol locations or syntax validation claimed.'};
+  return {...base,view,parser:ast.parser,parseDiagnostics:ast.parseDiagnostics,imports:ast.imports.slice(0,60),exports:ast.exports.slice(0,60),declarations:ast.declarations.slice(0,60),truncated:ast.declarations.length>60||ast.imports.length>60||ast.exports.length>60,note:'Syntax-tree observation only; resolve dependencies and run tests to verify behavior.'};
 }
 
 export class SemanticRepositoryModel {
