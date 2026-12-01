@@ -40,7 +40,7 @@ export function createAuraTerminals({ now = () => new Date().toISOString() } = {
         if (!idle) throw Object.assign(Error('AURA_TERMINALS_BUSY'), { preDispatch: true });
         terminals.delete(idle.name);
       }
-      terminals.set(name, (t = { name, cwd: null, entries: [], used: 0, active: 0 }));
+      terminals.set(name, (t = { name, cwd: null, entries: [], used: 0, active: 0, cwdOrder: 0 }));
     }
     return t;
   };
@@ -54,14 +54,21 @@ export function createAuraTerminals({ now = () => new Date().toISOString() } = {
     async run(args, call) {
       const { terminal, ...rest } = args || {};
       const t = get(terminalName(terminal));
-      t.used = ++order;
+      const invocation = ++order;
+      t.used = invocation;
+      const explicitCwd = rest.cwd !== undefined;
       if (rest.cwd === undefined && t.cwd) rest.cwd = t.cwd;
       const command = [rest.command, ...(Array.isArray(rest.args) ? rest.args : [])].filter(Boolean).join(' ');
       t.active++;
       try {
         const result = await call(rest);
         const seen = outcome(result);
-        if (seen.ok && rest.cwd) t.cwd = rest.cwd;
+        // An older completion must not undo a newer verified directory selection.
+        // Inherited cwd is a snapshot for execution, not a new directory selection.
+        if (seen.ok && explicitCwd && rest.cwd && invocation > t.cwdOrder) {
+          t.cwd = rest.cwd;
+          t.cwdOrder = invocation;
+        }
         record(t, command, seen.ok, seen.output, seen.evidence);
         return result;
       } catch (error) {
