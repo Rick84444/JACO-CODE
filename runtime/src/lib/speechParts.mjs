@@ -61,16 +61,16 @@ export function recognitionText(results) {
   return Array.from(results || [], result=>String(result[0]?.transcript || '').trim()).filter(Boolean).join(' ');
 }
 export function createSpeechTurn({onStart,onText,onSubmit,delay=1250,schedule=setTimeout,unschedule=clearTimeout}) {
-  let timer=null, text='', accepted=false, closed=false;
+  let timer=null, text='', accepted=false, closed=false, final=false;
   const clear=()=>{if(timer!==null)unschedule(timer);timer=null;};
-  const finish=()=>{if(closed)return;closed=true;clear();if(accepted&&text)onSubmit(text);};
+  const finish=()=>{if(closed)return;closed=true;clear();if(accepted&&final&&text)onSubmit(text);};
   return {
-    result(value,playback=''){
+    result(value,playback='',{final:isFinal=true}={}){
       if(closed)return false;
       const next=String(value||'').trim();
-      if(!next||(!accepted&&isPlaybackEcho(next,playback)))return false;
+      if(!next||isPlaybackEcho(next,playback))return false;
       if(!accepted){accepted=true;onStart();}
-      text=next;onText(text);clear();timer=schedule(finish,delay);return true;
+      text=next;final=isFinal;onText(text);clear();if(final)timer=schedule(finish,delay);return true;
     },
     speechStart(){if(!closed)clear();},
     finish,

@@ -420,10 +420,11 @@ function note(text) { const n = $('voiceNote'); n.textContent = text; n.hidden =
 const stored = key => { try { return localStorage.getItem(key) === '1'; } catch { return false; } };
 const store = (key, on) => { try { localStorage.setItem(key, on ? '1' : '0'); } catch { /* storage unavailable */ } };
 const voice = (() => {
-  let readAloud = stored('jaco.stage.voice'), current = null;
+  let readAloud = stored('jaco.stage.voice'), current = null, recentPlayback = '', recentUntil = 0;
+  const rememberPlayback = handle => { if(handle?.text){recentPlayback=handle.text;recentUntil=Date.now()+1800;} };
   const show = () => $('voice').setAttribute('aria-pressed', String(readAloud));
   show();
-  function stop() { const c = current; current = null; try { c?.cancel(); } catch { /* already stopped */ } aura.voice(null);aura.clearPresentation(); }
+  function stop() { const c = current; rememberPlayback(c); current = null; try { c?.cancel(); } catch { /* already stopped */ } aura.voice(null);aura.clearPresentation(); }
   // The sound output is opened by a press or a key (browsers refuse it otherwise) and then kept.
   let sound = null;
   const wake = () => { try { sound ??= new AudioContext({ sampleRate: 24000 }); if (sound.state === 'suspended') void sound.resume(); } catch { sound = null; } };
@@ -507,10 +508,10 @@ const voice = (() => {
         await play(part); if (current !== handle) return;
       }
     } catch (error) { if (!controller.signal.aborted) note(`Aura's voice was unavailable (${error?.message || error}).`); }
-    finally { if (current === handle) {gate.cancel();current=null;clear();handle.onCancel.forEach(f=>f());aura.voice(null);aura.clearPresentation();urls.forEach(u => URL.revokeObjectURL(u));} }
+    finally { if (current === handle) {gate.cancel();rememberPlayback(handle);current=null;clear();handle.onCancel.forEach(f=>f());aura.voice(null);aura.clearPresentation();urls.forEach(u => URL.revokeObjectURL(u));} }
   }
   $('voice').addEventListener('click', () => { readAloud = !readAloud; store('jaco.stage.voice', readAloud); show(); if (!readAloud) stop(); });
-  return { speak, stop, get on() { return readAloud; }, set on(v) { readAloud = v; store('jaco.stage.voice', v); show(); }, get speaking() { return Boolean(current); }, get playbackText() { return current?.text || ""; } };
+  return { speak, stop, get on() { return readAloud; }, set on(v) { readAloud = v; store('jaco.stage.voice', v); show(); }, get speaking() { return Boolean(current); }, get playbackText() { return current?.text || (Date.now()<recentUntil?recentPlayback:""); } };
 })();
 
 // Conversation: listen, send after a short pause, hear her answer, listen again. Browser speech recognition;
@@ -550,7 +551,7 @@ function listen() {
   r.onspeechstart=()=>{if(recognition===r){markConversation();turn.speechStart();}};
   r.onresult=e=>{
     if(recognition!==r)return;
-    turn.result(recognitionText(e.results),voice.playbackText);
+    turn.result(recognitionText(e.results),voice.playbackText,{final:Array.from(e.results||[]).every(result=>result.isFinal===true)});
   };
   r.onerror = e => {
     if (recognition !== r || e.error === 'no-speech' || e.error === 'aborted') return;
@@ -559,7 +560,7 @@ function listen() {
   };
   r.onend=()=>{
     if(recognition!==r)return;
-    if(turn.active){turn.finish();return;}
+    if(turn.active){turn.finish();if(recognition!==r)return;}
     stopListening();
     quickEnds = Date.now() - startedAt < 800 ? quickEnds + 1 : 0;
     if (quickEnds >= 3) { note('Listening stopped: the microphone did not stay open.'); setTalking(false); return; }
@@ -600,8 +601,8 @@ async function send(text) {
   const ideIntent = stageIdeIntent(text);
   if (ideIntent) setIde(true);
   if (ideIntent === 'open') { listen(); return; }
-  if(busy){queuedSpeech.push(text);suppressSpeech=true;return;}
-  busy = true; suppressSpeech=false; $('send').disabled = true; aura.hold(true); unfocus(); voice.stop(); listen();
+  if(busy){queuedSpeech.push(text);suppressSpeech=true;voice.stop();return;}
+  busy = true; suppressSpeech=false; $('send').disabled = false; aura.hold(true); unfocus(); voice.stop(); listen();
   const id = crypto.randomUUID(), started = performance.now();
   message('user', text);
   // Asking what is going on brings the strategy forward while Aura answers.
@@ -656,7 +657,7 @@ for(const button of document.querySelectorAll('[data-motion-feedback]'))button.a
 });
 $('composer').addEventListener('submit', e => {
   e.preventDefault();
-  const text = $('input').value.trim(); if (!text || busy) return;
+  const text = $('input').value.trim(); if (!text) return;
   $('input').value = ''; $('input').style.height = ''; send(text);
 });
 $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('composer').requestSubmit(); } });
