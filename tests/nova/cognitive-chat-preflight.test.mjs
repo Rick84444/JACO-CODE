@@ -42,3 +42,24 @@ test('ordinary answer uses one inference and preflight cannot start a tool',asyn
     complete:async({user})=>{modelCalls++;assert.match(user,/COGNITIVE_PREFLIGHT/);return {text:'Ett relevant delmål är komprimering.',provider:'fixture',model:'fixture',local:true}}});
   assert.equal(modelCalls,1);assert.equal(toolCalls,0);assert.equal(result.toolReceipts.length,0);
 });
+
+test('preflight is turn-local, reused across tool rounds, and does not add inference calls',async()=>{
+  async function run(withTool){
+    let reads=0,calls=0;
+    const ragContext=[{source:'fixture',get content(){reads++;return 'runtime minnesindex';}}];
+    const result=await auraChatViaSeer({message:'Hur fungerar runtime?',chatMode:'manual',ragContext,
+      toolbox:{observe:async()=>JSON.stringify({gameboard:board}),tools:{health:{description:'Read health. args: {}',run:async()=>({ok:true})}}},
+      complete:async()=>({text:++calls===1&&withTool?'TOOL_CALL {"name":"health","args":{}}':'Runtime svarar.',provider:'fixture',model:'fixture',local:true})});
+    assert.ok(Number.isFinite(result.cognitiveTiming.preparationMs));
+    assert.ok(result.cognitiveTiming.preparationMs>=0);
+    return {reads,calls};
+  }
+  const single=await run(false), multi=await run(true);
+  assert.equal(single.calls,1);
+  assert.equal(multi.calls,2);
+  assert.equal(multi.reads,single.reads);
+});
+test('greetings do not scan the knowledge or board inputs',()=>{
+  const unreadable=new Proxy([],{get(){throw Error('unexpected scan')}});
+  assert.equal(prepareCognitiveChat({message:'Hej!',ragContext:unreadable,strategicContext:unreadable}),null);
+});
