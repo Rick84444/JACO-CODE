@@ -99,3 +99,36 @@ test('advanced tool recipes describe real protocol acceptance criteria, not inst
   assert.match(commandRecipe('debugpy').verify,/breakpoint/);
   assert.match(commandRecipe('scrapling').verify,/local HTML fixture/);
 });
+
+test('native version receipts use the actual Aura MCP dispatcher and respect live revocation',async t=>{
+  const {StdioMcpHost}=await import('../../runtime/src/server/mcp/stdioMcpHost.mjs');
+  const {callAuraMcpTool,discoverAuraMcpTools}=await import('../../runtime/src/server/mcp/auraAgentMcpCall.mjs');
+  const {auraTerminals}=await import('../../runtime/src/server/mcp/auraTerminals.mjs');
+  const {fileURLToPath}=await import('node:url');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'aura-native-dispatch-'));
+  const runtimeRoot=fileURLToPath(new URL('../../runtime/',import.meta.url));
+  const old=process.env.JACO_LITE;delete process.env.JACO_LITE;
+  const host=new StdioMcpHost({repoRoot:root,runtimeRoot,configFile:path.join(root,'.jaco','mcp','servers.json')});
+  t.after(()=>{host.stopAll();if(old===undefined)delete process.env.JACO_LITE;else process.env.JACO_LITE=old;fs.rmSync(root,{recursive:true,force:true});});
+  const mandate=path.join(root,'.jaco','state','autonomy','mandates.json');
+  fs.mkdirSync(path.dirname(mandate),{recursive:true});
+  const setRead=decision=>fs.writeFileSync(mandate,JSON.stringify([{id:'operator-level5-default',enabled:true,signedByOperator:true,validity:'STANDING',expiresAt:null,decisions:{READ:decision,LOCAL_MUTATION:'DENY',EXTERNAL_MUTATION:'DENY',PUBLISH:'DENY',FINANCIAL:'REVIEW'}}]));
+  setRead('ALLOW');
+  const tools=await discoverAuraMcpTools(host,'shell');
+  assert.ok(tools.tools.some(x=>x.name==='shell_read'&&x.readOnly));
+  const run=(command,args)=>callAuraMcpTool(host,{server:'shell',tool:'shell_read',mode:'read',args:{command,args,terminal:'version-receipt'}});
+  for(const [command,args,expected] of [['node',['--version'],/v\d+\.\d+\.\d+/],['git',['--version'],/git version/]]){
+    const result=await run(command,args);
+    assert.notEqual(result.isError,true,command);
+    const receipt=JSON.parse(result.content[0].text);
+    assert.equal(receipt.exitCode,0,command);
+    assert.match(receipt.stdout,expected);
+    assert.match(receipt.outputSha256,/^[a-f0-9]{64}$/);
+  }
+  const rejected=await run('docker',['run','image']);
+  assert.equal(rejected.isError,true);
+  assert.equal(JSON.parse(rejected.content[0].text).refused,true);
+  assert.equal(auraTerminals.list().find(x=>x.name==='version-receipt').entries.at(-1).ok,false);
+  setRead('DENY');
+  await assert.rejects(run('node',['--version']),/MCP_STANDING_MANDATE_DENY/);
+});
