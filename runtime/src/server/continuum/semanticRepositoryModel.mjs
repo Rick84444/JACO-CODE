@@ -5,6 +5,7 @@ import { atomicWriteJson, readJson, nowIso, sha256, canonicalJson, deepClone } f
 
 // The production server is bundled as CJS; resolve from its real filename there.
 const require=createRequire(typeof __filename === 'string' ? __filename : import.meta.url);let ts=null;try{ts=require('typescript');}catch{}
+const EXTRACTION_REVISION='repository-extract/v2:'+String(ts?.version||'regex');
 const DEFAULT_EXCLUDES = new Set(['.git','node_modules','.jaco','dist','build','coverage','.next','.cache']);
 const TEXT_EXTENSIONS = new Set(['.js','.mjs','.cjs','.ts','.tsx','.jsx','.json','.md','.yml','.yaml','.ps1','.sh','.cmd']);
 const AST_EXTENSIONS = new Set(['.js','.mjs','.cjs','.ts','.tsx','.jsx']);
@@ -66,7 +67,10 @@ export class SemanticRepositoryModel {
 
   scan({maxFiles=5000,maxFileBytes=768*1024,actor='repository-intelligence'}={}){
     maxFiles=Math.max(1,Math.min(20000,Number(maxFiles)||5000));maxFileBytes=Math.max(1024,Math.min(4*1024*1024,Number(maxFileBytes)||768*1024));
-    const discovered=[];let candidateTextFiles=0,skippedLargeFiles=0,hitFileLimit=false;
+    const discovered=[];let candidateTextFiles=0,skippedLargeFiles=0,hitFileLimit=false,reusedFileCount=0;
+    // Graphify-inspired content-addressed extraction. Only reuse a compatible,
+    // complete prior extraction; do not let an old parser or failed parse become truth.
+    const prior=this.state.status==='SCANNED'&&this.state.extractionRevision===EXTRACTION_REVISION?new Map(this.state.files.map(f=>[f.path,f])):new Map();
     const walk=dir=>{
       const entries=fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name));
       for(const entry of entries){
@@ -76,8 +80,10 @@ export class SemanticRepositoryModel {
         if(entry.isDirectory()){walk(absolute);if(hitFileLimit)return;continue;}
         if(!entry.isFile()||!TEXT_EXTENSIONS.has(path.extname(entry.name).toLowerCase()))continue;
         candidateTextFiles+=1;const stat=fs.statSync(absolute);if(stat.size>maxFileBytes){skippedLargeFiles+=1;continue;}
-        const text=fs.readFileSync(absolute,'utf8');const ast=astAnalysis(text,relative);const fallbackExports=regexSymbols(text);
-        discovered.push({path:relative,extension:path.extname(entry.name).toLowerCase(),bytes:stat.size,sha256:sha256(text),parser:ast?.parser||'deterministic-regex-fallback',parseDiagnostics:ast?.parseDiagnostics??null,imports:uniq([...(ast?.imports||[]),...regexImports(text)]),symbols:ast?.symbols?.length?ast.symbols:fallbackExports,exports:ast?.exports?.length?ast.exports:fallbackExports,routes:extractRoutes(text),concepts:conceptsFor(relative,text),owners:ownersFor(relative),isTest:/(^|\/)(test|tests|__tests__|spec)(\/|\.)|\.(test|spec)\./i.test(relative)});
+        const text=fs.readFileSync(absolute,'utf8');const hash=sha256(text);const cached=prior.get(relative);
+        if(cached?.sha256===hash&&cached.bytes===stat.size&&!cached.parseDiagnostics){discovered.push(deepClone(cached));reusedFileCount++;continue;}
+        const ast=astAnalysis(text,relative);const fallbackExports=regexSymbols(text);
+        discovered.push({path:relative,extension:path.extname(entry.name).toLowerCase(),bytes:stat.size,sha256:hash,parser:ast?.parser||'deterministic-regex-fallback',parseDiagnostics:ast?.parseDiagnostics??null,imports:uniq([...(ast?.imports||[]),...regexImports(text)]),symbols:ast?.symbols?.length?ast.symbols:fallbackExports,exports:ast?.exports?.length?ast.exports:fallbackExports,routes:extractRoutes(text),concepts:conceptsFor(relative,text),owners:ownersFor(relative),isTest:/(^|\/)(test|tests|__tests__|spec)(\/|\.)|\.(test|spec)\./i.test(relative)});
       }
     };
     walk(this.workspaceRoot);
@@ -85,10 +91,10 @@ export class SemanticRepositoryModel {
     edges.sort((a,b)=>a.from.localeCompare(b.from)||a.to.localeCompare(b.to));
     const concepts={};const owners={};for(const item of discovered){for(const concept of item.concepts)(concepts[concept]??=[]).push(item.path);for(const owner of item.owners)(owners[owner]??=[]).push(item.path);}
     const astFiles=discovered.filter(item=>item.parser==='typescript-ast').length;const partial=hitFileLimit||skippedLargeFiles>0;const status=partial?'PARTIAL':'SCANNED';
-    const summary={fileCount:discovered.length,candidateTextFiles,edgeCount:edges.length,testFileCount:discovered.filter(x=>x.isTest).length,conceptCount:Object.keys(concepts).length,ownerCount:Object.keys(owners).length,astFileCount:astFiles,fallbackFileCount:discovered.length-astFiles,parseDiagnosticCount:discovered.reduce((sum,item)=>sum+Number(item.parseDiagnostics||0),0),skippedLargeFiles,hitFileLimit,maxFiles,maxFileBytes,complete:!partial};
+    const summary={reusedFileCount,extractedFileCount:discovered.length-reusedFileCount,fileCount:discovered.length,candidateTextFiles,edgeCount:edges.length,testFileCount:discovered.filter(x=>x.isTest).length,conceptCount:Object.keys(concepts).length,ownerCount:Object.keys(owners).length,astFileCount:astFiles,fallbackFileCount:discovered.length-astFiles,parseDiagnosticCount:discovered.reduce((sum,item)=>sum+Number(item.parseDiagnostics||0),0),skippedLargeFiles,hitFileLimit,maxFiles,maxFileBytes,complete:!partial};
     const structural={status,limits:{maxFiles,maxFileBytes},files:discovered.map(({path,sha256,bytes,imports,symbols,exports})=>({path,sha256,bytes,imports,symbols,exports})),edges};const snapshotHash=`sha256:${sha256(canonicalJson(structural))}`;let evidenceRef=null;
     if(this.evidence){const evidence=this.evidence.recordInternal({kind:'repository-snapshot',claim:`${status==='SCANNED'?'Complete':'Partial'} deterministic repository scan captured ${summary.fileCount} files, ${summary.edgeCount} local dependency edges and ${summary.astFileCount} AST-parsed source files.`,source:'semantic-repository-model',data:{snapshotHash,status,summary},verified:true,verificationMethod:'deterministic_file_hash_ast_and_import_scan'},actor);evidenceRef=evidence.id;}
-    this.state={schema:'jaco.semantic-repository.v1',status,workspaceRoot:this.workspaceRoot,snapshotHash,summary,files:discovered,edges,concepts,owners,evidenceRef,updatedAt:nowIso()};atomicWriteJson(this.file,this.state);this.events.append({stream:'repository',type:'repository.semantic_snapshot_created',actor,data:{snapshotHash,status,summary,evidenceRef}});return this.snapshot();
+    this.state={schema:'jaco.semantic-repository.v1',status,extractionRevision:EXTRACTION_REVISION,workspaceRoot:this.workspaceRoot,snapshotHash,summary,files:discovered,edges,concepts,owners,evidenceRef,updatedAt:nowIso()};atomicWriteJson(this.file,this.state);this.events.append({stream:'repository',type:'repository.semantic_snapshot_created',actor,data:{snapshotHash,status,summary,evidenceRef}});return this.snapshot();
   }
 
   snapshot(){return deepClone(this.state);}
