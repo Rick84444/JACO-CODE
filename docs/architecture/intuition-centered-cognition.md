@@ -11,3 +11,11 @@ Aura remains the sole operator agent; the canonical mission graph owns operator 
 Not yet wired: automatic canonical lifecycle-event ingestion; attaching existing action logs to their active intuition; retrieval from the index in chat or model context; semantic/vector and graph ranking; consolidation and provenance-aware conversation compression; authenticated ChatGPT bridge integration; GUI and real Windows deployment. These are explicit follow-up gates, not shipped capabilities.
 
 Focused tests: node --test tests/nova/intuition-cognitive-library.test.mjs (Node 24). Run npm test and runtime server build before merging. Compare baseline vs new on goal drift, recall precision, privacy isolation, token cost and restart recovery.
+
+## Slice 2: runtime chat preflight
+
+The existing Aura chat prompt builder now runs a deterministic answer-preparation pass before inference. It detects recall, orientation, analysis, technical and reflection requests, matches already observed Gameboard subgoals to candidate intuition roots, ranks already supplied context snippets and compiles a bounded advisory packet. It does not choose between ambiguous active roots merely by recency. A missing board stays unavailable; no fabricated goals or progress. The existing context budget is shared, the latest operator message is kept whole, and no new provider call, tool dispatch or private-data access is introduced.
+
+This is structured pre-reasoning, not a second model or a claim that runtime has subjective thoughts. The selected model still generates the answer; model-produced claims still require evidence. The new SQLite index is not automatically searched from chat yet; only existing authorized context participates in this slice. No automatic storage of private conversation has been enabled.
+
+Focused tests: node --test tests/nova/cognitive-chat-preflight.test.mjs. Measure answer relevance, root recall, prompt bytes, model calls and wall-clock latency against the previous chat builder before enabling broader retrieval.
