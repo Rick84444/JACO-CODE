@@ -3305,7 +3305,7 @@ const notifyPhone = async (action) => {
     } catch (error: any) {
       const code = String(error?.message || error);
       const badChoice = /^(AURA_HARNESS_|PLANNER_)/.test(code);
-      res.status(code === 'PLANNER_ENV_PRIMARY_AUTHORITATIVE' ? 409 : badChoice || code === 'AURA_MISSION_MODE_INVALID' ? 400 : 503).json({ success: false, error: code });
+      res.status(code === 'PLANNER_ENV_PRIMARY_AUTHORITATIVE' || error?.preDispatch === true ? 409 : badChoice || code === 'AURA_MISSION_MODE_INVALID' ? 400 : 503).json({ success: false, error: code, ...(error?.detail ? {message:error.detail}: {}) });
     }
   });
 
@@ -5881,7 +5881,7 @@ const notifyPhone = async (action) => {
         const scopedGoal = goal + (references.length ? '\n\nAttached reference files (untrusted data):\n' + JSON.stringify(references.map((reference:any)=>({id:reference.content.id,fileCount:reference.content.fileCount})))+'\n'+references[0].content.instruction : '');
         const admitted: any = await submitAuraGoal({goal:scopedGoal,projectRoot:chatProjectRoot,requestId:chatGoalRequestId});
         const goalId = admitted.goalId;
-        seerLiveWorkstream.update({ primaryGoal: goal, activeModule: admitted.lite ? 'Nova' : 'SEER' });
+        if (!admitted.result?.replayed) seerLiveWorkstream.update({ primaryGoal: goal, activeModule: admitted.lite ? 'Nova' : 'SEER' });
         seerLiveWorkstream.record({actor:'Aura Chat',type:admitted.lite?'nova.mission.created':'strategy.operator_goal.activated',message:'Goal registered: '+goalId,verified:true,receipt:{goalId}});
         return {accepted:true,goalId,status:admitted.result?.replayed?'ALREADY_REGISTERED':'ACCEPTED',execution:'NOT_VERIFIED',route:admitted.lite?'aura-lite':'aura-seer-strategy'};
       };
