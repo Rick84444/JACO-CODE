@@ -1058,6 +1058,9 @@ export const SHOULDER_DROP=-.32;
 export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false,operatorStudio=false}={}){
   const {gltf,anatomical,authored=false}=await loadAvatar(signal);
   const model=gltf.scene;
+  const orbital=model.getObjectByName('Aura.OrbitalShell');
+  if(orbital)orbital.removeFromParent();
+  canvas.dataset.avatarOrbitalShell=orbital?'removed':'absent';
   let renderer,geometry,material,observer,domTelemetryObserver,lightBody,voiceTracker,qualityGovernor,behaviorEngine,secondaryRig,raf=0,disposed=false;
   const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
   let cleanup=()=>{};
