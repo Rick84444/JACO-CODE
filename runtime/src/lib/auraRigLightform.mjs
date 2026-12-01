@@ -1037,6 +1037,10 @@ void main(){
   };
 }
 
+// GLTFLoader sanitizes node names (three's PropertyBinding drops '.'), so 'Orb.outer' arrives as 'Orbouter'.
+const ORBITAL_SHELL=/^(Aura\.?OrbitalShell|Orb[._]?(outer|inner|orbit[A-Z]|rearDots|node\d+))$/;
+export const isOrbitalShellNode=name=>ORBITAL_SHELL.test(String(name||''));
+
 function disposeModel(model){
   const geometries=new Set(),materials=new Set(),skeletons=new Set(),textures=new Set();
   model?.traverse(o=>{
@@ -1058,9 +1062,12 @@ export const SHOULDER_DROP=-.32;
 export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false,operatorStudio=false}={}){
   const {gltf,anatomical,authored=false}=await loadAvatar(signal);
   const model=gltf.scene;
-  const orbital=model.getObjectByName('Aura.OrbitalShell');
-  if(orbital)orbital.removeFromParent();
-  canvas.dataset.avatarOrbitalShell=orbital?'removed':'absent';
+  // The V39.1 asset still carries the old orbital shell as separate 'Orb.*' meshes (rings, orbits, nodes) next
+  // to the figure; older assets grouped it as 'Aura.OrbitalShell'. Neither belongs on a realistic person.
+  const orbital=[];
+  model.traverse(o=>{if(o!==model&&isOrbitalShellNode(o.name))orbital.push(o);});
+  for(const o of orbital)o.removeFromParent();
+  canvas.dataset.avatarOrbitalShell=orbital.length?'removed':'absent';
   let renderer,geometry,material,observer,domTelemetryObserver,lightBody,voiceTracker,qualityGovernor,behaviorEngine,secondaryRig,raf=0,disposed=false;
   const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
   let cleanup=()=>{};
