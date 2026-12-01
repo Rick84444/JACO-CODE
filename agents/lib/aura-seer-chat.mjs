@@ -421,10 +421,12 @@ async function runToolLoop(input, fetchImpl){
   // call it. The full descriptions pushed the prompt over the local limit, so Lite's chat fell back to the status
   // answer (CI "default chat to a local model", 2026-11-25).
   const catalog = Object.entries(tools).map(([name, tool]) => `- ${name}: ${input.compactRules === true ? briefToolDescription(tool.description) : tool.description}`).join('\n');
+  const observationAt=performance.now();
   let observedState = '';
   try { observedState = String(await toolbox.observe?.() ?? ''); } catch (error) { observedState = `observation failed: ${error?.message || error}`; }
   let strategicContext = '';
   try { const state = JSON.parse(observedState); if (state && typeof state === 'object' && state.gameboard) { strategicContext = JSON.stringify(state.gameboard); delete state.gameboard; observedState = JSON.stringify(state); } } catch { /* non-JSON observations remain unchanged */ }
+  const observationMs=performance.now()-observationAt;
   const preparedAt=performance.now();
   const preparedContext=prepareChatContext({...input,strategicContext});
   const preflightMs=performance.now()-preparedAt;
@@ -460,7 +462,7 @@ async function runToolLoop(input, fetchImpl){
     if(!parsed.calls.length&&!protocolError){
       const announced=!finalRound && Object.keys(tools).some(name=>completion.text.includes(name))
         && /\b(call|calling|use|anropa|använd|kör)\b/i.test(completion.text)&&completion.text.length<400;
-      if(!announced)return {completion,receipts,modelCosts,preflightMs};
+      if(!announced)return {completion,receipts,modelCosts,preflightMs,observationMs};
     }
     // A model sometimes routes one of these direct tools through mcp_tool as if it were an MCP server
     // tool (mcp_tool {server:"browser", tool:"target_track"}), wasting its turns (observed 2026-11-24).
@@ -530,13 +532,15 @@ ${note}`;
 }
 
 export async function auraChatViaSeer(input={}, fetchImpl=fetch){
-  let completion, toolReceipts=[], modelCosts=[], preflightMs=null;
+  const turnStartedAt=performance.now();
+  let completion, toolReceipts=[], modelCosts=[], preflightMs=null, observationMs=null;
   if (input.toolbox) {
     const outcome = await runToolLoop(input, fetchImpl);
     completion = outcome.completion;
     toolReceipts = outcome.receipts;
     modelCosts = outcome.modelCosts;
     preflightMs = outcome.preflightMs ?? null;
+    observationMs = outcome.observationMs ?? null;
   } else {
     const preparedAt=performance.now();
     const preparedContext=prepareChatContext(input);
@@ -573,7 +577,7 @@ export async function auraChatViaSeer(input={}, fetchImpl=fetch){
       source: input.complete ? `${completion.provider}/manual-aura-chat` : 'seer/cortex/brain',
       ...(summarizeAuraModelCosts(modelCosts) || {}),
     },
-    cognitiveTiming: { preparationMs:preflightMs, scope:'local-context-preparation-only' },
+    cognitiveTiming: { preparationMs:preflightMs, observationMs, totalMs:performance.now()-turnStartedAt, scope:'server-chat-turn; excludes client transport and rendering' },
     memoryAdded: false,
     toolReceipts,
     subAgentDispatches: [],
