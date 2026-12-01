@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import path from 'path';
 import fs from 'fs';
+import { createCognitiveLibrary } from '../../../../agents/lib/cognitive-library.mjs';
 
 /**
  * Memory store.
@@ -199,5 +200,12 @@ export function linkNodes(sourceId: string, targetId: string, relation: string) 
 }
 
 initDb();
+
+// Local runtime facade: no new database, no network exposure, no authority.
+export function cognitiveLibrary() {
+  const connection = getDb();
+  if (!connection) throw new Error('COGNITIVE_STORE_UNAVAILABLE');
+  return createCognitiveLibrary(connection);
+}
 
 export default getDb;
