@@ -37,6 +37,7 @@ const READ_GIT = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-file
 // Options that run another program, read outside the repository or write a file: never, in any subcommand.
 const GIT_BLOCKED_OPTION = /^(--output|--ext-diff|--textconv|--exec|--upload-pack|--receive-pack|--git-dir|--work-tree|--config|-c|-C|--run|--paginate|--no-index|-O|--open-files-in-pager|--exec-path)(=|$)/;
 function gitClass(args) {
+  if (exactArgs(args,['--version'])) return { mode: 'read' };
   const sub = args[0];
   if (!sub || sub.startsWith('-')) return { refuse: 'GIT_OPTIONS_BEFORE_SUBCOMMAND_NOT_ALLOWED' };
   const rest = args.slice(1);
@@ -128,7 +129,13 @@ export function npmWorkspaceCheck(args) {
   return null;
 }
 
+// Fixed version-only contracts. Do not interpret additional arguments or
+// turn discovery into authority to run arbitrary commands.
+const VERSION_ONLY = Object.freeze({rg:['--version'],'tree-sitter':['--version'],go:['version'],dotnet:['--version'],docker:['--version'],ollama:['--version']});
+const exactArgs=(actual,expected)=>actual.length===expected.length&&actual.every((v,i)=>v===expected[i]);
+const versionOnly=expected=>({mode:'read',paths:()=>[],check:args=>exactArgs(args,expected)?null:'VERSION_PROBE_ONLY'});
 export const PROGRAMS = {
+  ...Object.fromEntries(Object.entries(VERSION_ONLY).map(([name,args])=>[name,versionOnly(args)])),
   ls: { mode: 'read', paths: a => positional(a) },
   cat: { mode: 'read', paths: a => positional(a) },
   head: { mode: 'read', paths: a => positional(a) },
@@ -212,7 +219,13 @@ export function classify(command, args, { workspace, cwd = workspace, env = proc
   let mode = spec.mode, destructive = null, push = false, executionArgs = args;
   if (spec.dynamic) { const c = spec.dynamic(args); if (c.refuse) return refuse(c.refuse); mode = c.mode; destructive = c.destructive || null; push = Boolean(c.push); executionArgs = c.args || args; }
   if (command === 'npm' && spec.readSub.includes(args[0])) mode = 'read';
-  if (command === 'node' || command === 'python3' || command === 'python' || command === 'py') { if (args[0] === '--version' || args[0] === '-v') mode = 'read'; }
+  if (command === 'npm' && args.length === 1 && ['--version','-v'].includes(args[0])) mode = 'read';
+  if (['node','python3','python','py'].includes(command) && ['--version','-v'].includes(args[0])) {
+    if(args.length!==1)return refuse('VERSION_PROBE_ONLY');
+    // Python -v enables verbose imports; unlike Node it does not mean version.
+    if(command!=='node'&&args[0]==='-v')return refuse('VERSION_PROBE_ONLY');
+    mode='read';
+  }
   // With interpreters on, node and python run inline code too, under the same checks as the other interpreters.
   const inline = interpretersAllowed(env) && (command === 'node' || command === 'python3');
   const problem = inline && args[0] !== '--version' && args[0] !== '-v' ? interpreterCheck(args) : spec.check?.(args); if (problem) return refuse(problem);
