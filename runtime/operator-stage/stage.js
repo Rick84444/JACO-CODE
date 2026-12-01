@@ -5,7 +5,7 @@
 import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText } from '/vendor/workspace-actions.mjs';
 import { createPerformancePlan, createCueGate } from '/vendor/auraPerformance.mjs';
 import { analyzeAuraSpeech } from '/vendor/auraSpeechAnalysis.mjs';
-import { pcmSamples } from '/vendor/speech-parts.mjs';
+import { pcmSamples, recognitionText, createSpeechTurn } from '/vendor/speech-parts.mjs';
 import { richSegments, readableEvent, colourTokens, repeatLabel } from '/vendor/stageText.mjs';
 import { init as initSetup } from '/setup.js';
 
@@ -480,7 +480,7 @@ const voice = (() => {
     const gate=createCueGate(onCue),token=gate.begin();
     const clear=()=>{generation++;aura.speechPlayback(null,null);};
     const cue=()=>gate.play(token,index,parts[index]?.cues);
-    const handle = { onCancel:[], cancel() { gate.cancel();controller.abort(); audio.pause(); clear();this.onCancel.forEach(f=>f());urls.forEach(u => URL.revokeObjectURL(u)); } };
+    const handle = { text, onCancel:[], cancel() { gate.cancel();controller.abort(); audio.pause(); clear();this.onCancel.forEach(f=>f());urls.forEach(u => URL.revokeObjectURL(u)); } };
     current = handle;
     const synth = part => fetch('/api/aura/voice/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ text: part, lang }) })
       .then(async r=>{if(!r.ok)throw Error('VOICE_UNAVAILABLE');const blob=await r.blob();if(controller.signal.aborted)throw Error('VOICE_CANCELLED');const url=URL.createObjectURL(blob);urls.push(url);return {url,analysis:analyzeAuraSpeech(blob,controller.signal)};});
@@ -510,61 +510,70 @@ const voice = (() => {
     finally { if (current === handle) {gate.cancel();current=null;clear();handle.onCancel.forEach(f=>f());aura.voice(null);aura.clearPresentation();urls.forEach(u => URL.revokeObjectURL(u));} }
   }
   $('voice').addEventListener('click', () => { readAloud = !readAloud; store('jaco.stage.voice', readAloud); show(); if (!readAloud) stop(); });
-  return { speak, stop, get on() { return readAloud; }, set on(v) { readAloud = v; store('jaco.stage.voice', v); show(); }, get speaking() { return Boolean(current); } };
+  return { speak, stop, get on() { return readAloud; }, set on(v) { readAloud = v; store('jaco.stage.voice', v); show(); }, get speaking() { return Boolean(current); }, get playbackText() { return current?.text || ""; } };
 })();
 
 // Conversation: listen, send after a short pause, hear her answer, listen again. Browser speech recognition;
 // in Chrome it is Google's service, so the words leave this computer (the same note the IDE portrait gives).
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-let talking = false, recognition = null, quickEnds = 0, busy = false;
+let talking = false, recognition = null, speechTurn = null, quickEnds = 0, busy = false;
+let queuedSpeech = [], suppressSpeech = false;
 if (!Recognition) { $('talk').disabled = true; $('talk').title = 'This browser has no speech recognition'; }
 function stopListening() {
   const r = recognition; recognition = null;
+  speechTurn?.cancel(); speechTurn=null;
   try { r?.abort(); } catch { /* already stopped */ }
   $('talk').classList.remove('listening'); aura.listening(false);
 }
+function submitSpoken(text) {
+  if(!talking || !text) return;
+  $('input').value = '';
+  if(busy) { queuedSpeech.push(text); suppressSpeech=true; }
+  else void send(text);
+}
 function listen() {
-  if (!talking || !Recognition || recognition || busy || voice.speaking || document.hidden) return;
+  if (!talking || !Recognition || recognition || document.hidden) return;
   const r = new Recognition(); recognition = r;
   r.lang = 'sv-SE'; r.continuous = true; r.interimResults = true;
-  let silence = 0; const startedAt = Date.now();
-  r.onspeechstart = () => { if (recognition === r) markConversation(); };
-  r.onresult = e => {
-    if (recognition !== r) return;
-    markConversation();
-    voice.stop(); // talking over her interrupts her, like in a real conversation
-    let finals = '', interim = '';
-    for (const result of e.results) (result.isFinal ? (finals += result[0].transcript) : (interim += result[0].transcript));
-    const spoken = [finals.trim(), interim.trim()].filter(Boolean).join(' ');
-    $('input').value = spoken;
-    clearTimeout(silence);
-    if (spoken) silence = setTimeout(() => {
-      if (recognition !== r) return;
-      const text = $('input').value.trim(); stopListening();
-      if (text) { $('input').value = ''; send(text); }
-    }, 1300);
+  const startedAt = Date.now();
+  const turn = createSpeechTurn({
+    onStart:()=>{markConversation();if(busy)suppressSpeech=true;voice.stop();},
+    onText:text=>{$('input').value=text;},
+    onSubmit:text=>{
+      if(recognition!==r)return;
+      stopListening();
+      submitSpoken(text);
+      if(talking)setTimeout(listen,100);
+    }
+  });
+  speechTurn=turn;
+  r.onspeechstart=()=>{if(recognition===r){markConversation();turn.speechStart();}};
+  r.onresult=e=>{
+    if(recognition!==r)return;
+    turn.result(recognitionText(e.results),voice.playbackText);
   };
   r.onerror = e => {
     if (recognition !== r || e.error === 'no-speech' || e.error === 'aborted') return;
-    note(e.error === 'not-allowed' ? 'The microphone is blocked for this page. Allow it in the address bar and press Talk again.' : `Listening failed (${e.error}).`);
+    note(e.error === 'not-allowed' ? 'The microphone is blocked for this page. Allow it in the address bar and press Talk again.' : 'Listening failed ('+e.error+').');
     setTalking(false);
   };
-  r.onend = () => {
-    if (recognition !== r) return;
-    recognition = null; $('talk').classList.remove('listening'); aura.listening(false);
+  r.onend=()=>{
+    if(recognition!==r)return;
+    if(turn.active){turn.finish();return;}
+    stopListening();
     quickEnds = Date.now() - startedAt < 800 ? quickEnds + 1 : 0;
     if (quickEnds >= 3) { note('Listening stopped: the microphone did not stay open.'); setTalking(false); return; }
-    setTimeout(listen, 300);
+    setTimeout(listen,300);
   };
   try { r.start(); $('talk').classList.add('listening'); aura.listening(true); }
-  catch { recognition = null; }
+  catch { stopListening(); }
 }
-// The browser's own microphone question, raised as soon as the page opens, so talking works on the first press.
+// Request microphone access on the first explicit Talk action.
 async function askMicrophone() {
   if (!Recognition || !navigator.mediaDevices?.getUserMedia) return false;
   try { if ((await navigator.permissions?.query({ name: 'microphone' }))?.state === 'granted') return true; } catch { /* no permissions API */ }
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: {echoCancellation:true,noiseSuppression:true,autoGainControl:true} });
     stream.getTracks().forEach(t => t.stop());
     note('Microphone allowed. Press Talk to speak with Aura.');
     return true;
@@ -575,11 +584,12 @@ async function askMicrophone() {
     return false;
   }
 }
-if (!detached) setTimeout(askMicrophone, 1200);
+// The microphone is requested only when the operator starts Talk.
 async function setTalking(on) {
   talking = on; $('talk').setAttribute('aria-pressed', String(on));
-  if (!on) { stopListening(); return; }
+  if (!on) { stopListening(); voice.stop(); queuedSpeech=[]; suppressSpeech=true; return; }
   if (!await askMicrophone()) { talking = false; $('talk').setAttribute('aria-pressed', 'false'); return; }
+  if(!talking)return;
   note('Listening. Speech recognition in Chrome uses Google\'s service.'); voice.on = true; quickEnds = 0; listen();
 }
 $('talk').addEventListener('click', () => setTalking(!talking));
@@ -590,7 +600,8 @@ async function send(text) {
   const ideIntent = stageIdeIntent(text);
   if (ideIntent) setIde(true);
   if (ideIntent === 'open') { listen(); return; }
-  busy = true; $('send').disabled = true; aura.hold(true); unfocus(); stopListening(); voice.stop();
+  if(busy){queuedSpeech.push(text);suppressSpeech=true;return;}
+  busy = true; suppressSpeech=false; $('send').disabled = true; aura.hold(true); unfocus(); voice.stop(); listen();
   const id = crypto.randomUUID(), started = performance.now();
   message('user', text);
   // Asking what is going on brings the strategy forward while Aura answers.
@@ -630,8 +641,12 @@ async function send(text) {
     message('system', error?.name === 'TimeoutError' ? 'No answer from the runtime in six minutes.' : `Aura could not answer: ${error?.message || error}`);
     if (!$('input').value) $('input').value = text;
   } finally { busy = false; $('send').disabled = false; aura.hold(false); $('auraLine').textContent = 'Here with you'; }
-  // She answers aloud, then listens again when the operator is talking with her.
-  if(answer&&plan){if(voice.on)await voice.speak(plan,perform);else for(const cue of (plan.parts.find(p=>p.cues.some(c=>c.type==='motion'))||plan.parts[0])?.cues||[])perform(cue);}
+  // A new operator turn supersedes stale audio, not the underlying mission.
+  if(queuedSpeech.length){const next=queuedSpeech.join(' ');queuedSpeech=[];void send(next);return;}
+  if(answer&&plan&&!suppressSpeech&&!speechTurn?.active){
+    if(voice.on){listen();await voice.speak(plan,perform);}
+    else for(const cue of (plan.parts.find(p=>p.cues.some(c=>c.type==='motion'))||plan.parts[0])?.cues||[])perform(cue);
+  }
   lastConversationAt = Date.now();
   listen();
 }
