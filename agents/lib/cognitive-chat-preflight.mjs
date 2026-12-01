@@ -1,3 +1,4 @@
+import { operationKnowledgeFor } from './cognitive-operation-knowledge.mjs';
 // Deterministic, bounded chat preparation. No tool dispatch, provider call,
 // permission inference, persistence, or private-memory fetch occurs here.
 const clip=(v,n)=>typeof v==='string'?v.trim().slice(0,n):'';
@@ -16,7 +17,9 @@ export function prepareCognitiveChat({message,strategicContext,ragContext}={}){
   const query=clip(message,8000);
   const routes=Object.entries(labels).filter(([,re])=>re.test(query)).map(([key])=>key);
   // A greeting or unrelated question does not receive unsolicited project context.
-  if(!routes.length)return null;
+  const operations=operationKnowledgeFor(query);
+  if(!routes.length&&!operations.length)return null;
+  if(operations.length)routes.push('operations');
   const terms=words(query).slice(0,20);
   const state=asObject(strategicContext);
   const graphs=Array.isArray(state?.graphs)?state.graphs.slice(0,100):[];
@@ -52,7 +55,7 @@ export function prepareCognitiveChat({message,strategicContext,ragContext}={}){
   if(routes.includes('analysis'))steps.push('Compare plausible explanations or options, then state a concrete conclusion.');
   if(routes.includes('reflection'))steps.push('Separate expressed feelings, interpretation and factual claims.');
   if(routes.includes('code'))steps.push('Distinguish source evidence, proposed code and verified execution.');
-  return {schema:'jaco.chat-preflight/v1',routes,boardStatus:clip(state?.status,40)||'UNAVAILABLE',candidates:selected,matchingContext:hints,steps};
+  return {schema:'jaco.chat-preflight/v1',routes,boardStatus:clip(state?.status,40)||'UNAVAILABLE',candidates:selected,matchingContext:hints,steps,operations};
 }
 export function formatCognitiveChat(prepared,maxChars=1000){
   if(!prepared)return '';
@@ -60,5 +63,7 @@ export function formatCognitiveChat(prepared,maxChars=1000){
   let value=JSON.stringify(out);
   while(value.length>maxChars&&out.matchingContext.length){out.matchingContext.pop();value=JSON.stringify(out)}
   while(value.length>maxChars&&out.candidates.length){out.candidates.pop();value=JSON.stringify(out)}
+  while(value.length>maxChars&&out.steps.length){out.steps.pop();value=JSON.stringify(out)}
+  while(value.length>maxChars&&out.operations?.length>1){out.operations.pop();value=JSON.stringify(out)}
   return value.length<=maxChars?value:'';
 }
