@@ -24,7 +24,7 @@ const outcome = result => {
   const output = data ? [data.stdout, data.stderr, data.reason].filter(Boolean).join('\n') : text;
   const exitCode = Number.isInteger(data?.exitCode) ? data.exitCode : null;
   const timedOut = data?.timedOut === true;
-  return { ok: result?.isError !== true && data?.ok !== false && !timedOut && (exitCode === null || exitCode === 0), output,
+  return { ok: result?.isError !== true && data?.ok === true && data?.refused !== true && !timedOut && exitCode === 0 && !data?.signal, output,
     evidence: { exitCode, timedOut, refused: data?.refused === true, truncated: data?.truncated === true,
       durationMs: Number.isFinite(data?.durationMs) && data.durationMs >= 0 ? data.durationMs : null } };
 };
