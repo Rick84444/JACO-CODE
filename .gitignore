@@ -71,3 +71,7 @@ extensions/jaco-vscode/package-lock.json
 
 # Personal editor settings stay local.
 .vscode/settings.json
+
+# Assembled from pinned Aura V39.1 parts at build time
+/runtime/public/branding/aura-v391.glb
+/runtime/public/branding/aura-v391.glb.*.tmp

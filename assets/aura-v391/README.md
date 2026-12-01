@@ -1,0 +1,3 @@
+# Aura V39.1 distribution
+
+Approved reference-assisted model, embedded skin and clothing, 94,819,216 bytes. Three tracked binary parts are assembled during development and client builds into public/branding/aura-v391.glb; Vite includes the result in dist/branding. No manual user download is required for these builds. Whole-file SHA-256 is pinned in the installer and loader; legacy model remains available when present. V39.1 uses authored materials rather than V31 photo overlays. Structural test is not runtime visual approval; full GPU rendering, motion, and packaging on actual devices still require verification.

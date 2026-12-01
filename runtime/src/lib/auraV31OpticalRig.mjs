@@ -83,7 +83,7 @@ function refineHandMesh(mesh){
   a.position.needsUpdate=true;g.computeBoundingSphere();g.userData.auraHandGirth=true;
 }
 
-export function createV31OpticalRig(scene,model,renderer,{operatorStudio=false}={}){
+export function createV31OpticalRig(scene,model,renderer,{operatorStudio=false,authored=false}={}){
   const owned=new Set(),replaced=new Map(),uniform={value:1};
   let pupilReady=false,environment=null;
   let skinDetailReady=false,hairDetailReady=false;
@@ -107,6 +107,9 @@ export function createV31OpticalRig(scene,model,renderer,{operatorStudio=false}=
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure=STUDIO_LIGHT.exposure;
+  // V39.1 already carries the fitted skin and photographic garment geometry.
+  // Never apply V31's destructive fit/overlay or dress replacement to this asset.
+  if(authored)return {ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'authored',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:Boolean(environment),surfaceCount:0,skinDetailReady:false,hairDetailReady:false}),dispose(){scene.remove(...lights);scene.environment=null;environment?.dispose();}};
   const convert=source=>{
     const role=materialRole(source?.name);
     const photoHair=isPhotoHair(source?.name);

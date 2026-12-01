@@ -25,6 +25,20 @@ const V31_ASSET='/branding/aura-anatomical.glb';
 const V31_BYTES=45304080;
 const V31_SHA256='ea9c4646cf197f042fa4a39ea8ecd5a438adb1b0865c8eddb0749d0915bd6129';
 async function loadAvatar(signal){
+  // Prefer the approved, self-contained asset; legacy V31 remains a fallback.
+  try{
+    const response=await fetch('/branding/aura-v391.glb',{signal,cache:'force-cache'});
+    if(response.ok&&!response.headers.get('content-type')?.includes('text/html')){
+      const bytes=await response.arrayBuffer(),header=new DataView(bytes);
+      if(bytes.byteLength!==94819216||header.getUint32(0,true)!==0x46546c67||header.getUint32(4,true)!==2||header.getUint32(8,true)!==94819216)throw Error('AURA_V391_HEADER');
+      if(globalThis.crypto?.subtle){
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+        if(hash!=='9be5fcae393bebefd31043870b680657354a4c1942a29d9272732747c74023e4')throw Error('AURA_V391_HASH');
+      }
+      return {gltf:await imageElementLoader().parseAsync(bytes,''),anatomical:true,authored:true};
+    }
+  }catch(error){if(signal?.aborted)throw error;console.warn('Aura V39.1 unavailable; trying legacy model',error);}
+
   // Optional locally installed V31; keep the existing lightform if not installed.
   try{
     const response=await fetch(V31_ASSET,{signal,cache:'force-cache'});
@@ -1042,7 +1056,7 @@ export const SHOULDER_DROP=-.32;
  * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean, stars?: boolean, fullFigure?: boolean, operatorStudio?: boolean}} [options]
  */
 export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false,operatorStudio=false}={}){
-  const {gltf,anatomical}=await loadAvatar(signal);
+  const {gltf,anatomical,authored=false}=await loadAvatar(signal);
   const model=gltf.scene;
   let renderer,geometry,material,observer,domTelemetryObserver,lightBody,voiceTracker,qualityGovernor,behaviorEngine,secondaryRig,raf=0,disposed=false;
   const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -1108,7 +1122,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       // Reuse the existing pose, morph, voice and cognitive-state logic below.
       model.traverse(o=>{if(o.isSkinnedMesh)o.frustumCulled=false;});
       scene.add(model);
-      const optics=createV31OpticalRig(scene,model,renderer,{operatorStudio});
+      const optics=createV31OpticalRig(scene,model,renderer,{operatorStudio,authored});
       lightBody={
         update(_t,_e,_b,_s,_q,_d,_p,dt,reduced){
           const status=optics.update(dt,reduced);
@@ -1526,7 +1540,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
 
       let signature=0;for(let j=0;j<Math.min(positions.length,6000);j+=31)signature+=positions[j]*(j+1);
       canvas.dataset.renderedPoints=String(total);canvas.dataset.renderer=anatomical?'rigged-anatomical-v31':'rigged-particle-field';
-      canvas.dataset.avatarVersion=anatomical?'V31':'lightform';
+      canvas.dataset.avatarVersion=authored?'V39.1':anatomical?'V31':'lightform';
       canvas.dataset.hairPoints=String(groups.find(g=>g.kind===2)?.samples.length??0);
       canvas.dataset.torsoPoints=String(groups.find(g=>g.kind===1)?.samples.length??0);
       canvas.dataset.yaw=yaw.toFixed(4);canvas.dataset.blink=blink.toFixed(4);canvas.dataset.jaw=smoothJaw.toFixed(4);

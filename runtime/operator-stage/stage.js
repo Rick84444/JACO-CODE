@@ -28,7 +28,7 @@ const aura = (() => {
   if (!detached) import('/vendor/aura-rig.mjs')
     .then(({ createAuraRigLightform }) => createAuraRigLightform($('orb'), { trackPointer: false, stars: false, fullFigure: true, operatorStudio: true, onError: () => { fallback ??= particleOrb(); fallback.setSuspended(compact); fallback.setEconomy(economy); } }))
     // The whole figure gets the room; the legacy lightform keeps the centred portrait layout.
-    .then(instance => { if ($('orb').dataset.avatarVersion === 'V31') document.body.classList.add('full-body'); return instance; })
+    .then(instance => { if (($('orb').dataset.avatarVersion === 'V31' || $('orb').dataset.avatarVersion === 'V39.1')) document.body.classList.add('full-body'); return instance; })
     .then(instance => { rig = instance; rig.setSuspended(compact); rig.setEconomy(economy); rig.setState(state); })
     .catch(error => { console.warn('Aura rig unavailable, using particle fallback:', error?.message || error); fallback ??= particleOrb(); fallback.setSuspended(compact); fallback.setEconomy(economy); });
   return {
@@ -498,7 +498,7 @@ const voice = (() => {
     });
     try {
       // Keep streamed voice on the legacy view; V31 and explicit cues use measured PCM and actual audio-clock timing.
-      const from = $('orb').dataset.avatarVersion!=='V31'&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
+      const from = !['V31','V39.1'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
       if(current!==handle||from>=parts.length)return;
       let next = synth(parts[from].text);
       for (let i = from; i < parts.length; i++) {
