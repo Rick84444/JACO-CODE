@@ -1,6 +1,7 @@
-# Adopt the existing validation service and database; no production traffic.
-# Use Render Blueprint existingResources=adopt and review before applying.
-# Do not enable Link or claim MCP readiness with this configuration.
+# Explicit validation template only; not a customer installer or production deploy.
+# Never create duplicate resources. Preview adoption of the existing named resources.
+# LINK_ENABLED=0 below would disable an enabled relay: do NOT apply to live service.
+# Review existing Blueprint ownership, env values and DB/secret preservation first.
 services:
   - type: web
     name: jaco-cloud-relay-validation
