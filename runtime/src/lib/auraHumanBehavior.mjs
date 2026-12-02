@@ -13,6 +13,20 @@ export function resolveEyeFixation(attentionX,attentionY,renderedYaw,renderedPit
  return {x:clamp((x-clamp(renderedYaw,-.5,.5)*1.04)*1.6,-.38,.38),
          y:clamp((y-clamp(renderedPitch,-.5,.5)*1.08)*1.5,-.22,.22)};
 }
+// Eye-morph gain applied to the fixation above. A glance (fixation about .3) now turns the eyes to roughly
+// half their range instead of into the corners; the limits keep the iris clear of the lids.
+export const EYE_GAIN_X=1.45,EYE_GAIN_Y=1.35,EYE_LIMIT_X=.6,EYE_LIMIT_Y=.45;
+// Fixational eye movement: the eyes hold still for 0.35-1.4 s, then make a small jump (a microsaccade)
+// to a new nearby point. Deterministic for a seed; offsets are in eye-morph units.
+export function createMicroSaccades(seed=0x5acc){
+  let s=seed>>>0,next=0,x=0,y=0;
+  const random=()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};
+  return {update(time,reduced=false){
+    if(reduced||!Number.isFinite(time)){x=y=0;return {x,y};}
+    if(time>=next){x=(random()-.5)*.07;y=(random()-.5)*.05;next=time+.35+random()*1.05;}
+    return {x,y};
+  }};
+}
 export function createHumanBehavior(seed=0xa031){
   let s=seed>>>0;
   const random=()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};
