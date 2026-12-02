@@ -22,4 +22,10 @@
 - [ ] Verify Windows, VS Code, Android and Termux target-host compatibility for any removals.
 - [ ] Re-run the complete Git tree and semantic dependency analysis after cleanup, produce before/after counts and close only evidenced findings.
 
+## Cleanup increment 1 (2026-12-02)
+- [x] Remove `runtime/docs/archive/` (0.17.1 release snapshots, legacy MCP/Claude Desktop configs) and `runtime/docs/wip/` (WIP reports): no tracked references outside the audit counters.
+- [x] Remove `runtime/RELEASE_FILES.sha256`: no code reads it; of 333 entries, 52 files no longer exist and the other 281 no longer match.
+- [x] Remove unreachable `AutonomyClock.tsx` and `JacoWindowsUpdateNotice.tsx` (from draft PR #453): no imports; `tsc --noEmit` passes and the 12 aura-truthful-gui tests pass.
+- [ ] Root `public/` mirror: still served when `JACO_WORKSPACE_ROOT` is the repository root (`agents/lib/local-stack.mjs`). Keep it until the canonical source is decided.
+
 **Acceptance:** repository-wide debt-free status remains UNVERIFIED until all relevant areas are classified and validated. A green report-only inventory is not a clean bill.
