@@ -37,6 +37,7 @@ const READ_GIT = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-file
 // Options that run another program, read outside the repository or write a file: never, in any subcommand.
 const GIT_BLOCKED_OPTION = /^(--output|--ext-diff|--textconv|--exec|--upload-pack|--receive-pack|--git-dir|--work-tree|--config|-c|-C|--run|--paginate|--no-index|-O|--open-files-in-pager|--exec-path)(=|$)/;
 function gitClass(args) {
+  if (exactArgs(args,['--version'])) return { mode: 'read' };
   const sub = args[0];
   if (!sub || sub.startsWith('-')) return { refuse: 'GIT_OPTIONS_BEFORE_SUBCOMMAND_NOT_ALLOWED' };
   const rest = args.slice(1);
@@ -128,7 +129,13 @@ export function npmWorkspaceCheck(args) {
   return null;
 }
 
+// Fixed version-only contracts. Do not interpret additional arguments or
+// turn discovery into authority to run arbitrary commands.
+const VERSION_ONLY = Object.freeze({rg:['--version'],'tree-sitter':['--version'],go:['version'],dotnet:['--version'],docker:['--version'],ollama:['--version']});
+const exactArgs=(actual,expected)=>actual.length===expected.length&&actual.every((v,i)=>v===expected[i]);
+const versionOnly=expected=>({mode:'read',paths:()=>[],check:args=>exactArgs(args,expected)?null:'VERSION_PROBE_ONLY'});
 export const PROGRAMS = {
+  ...Object.fromEntries(Object.entries(VERSION_ONLY).map(([name,args])=>[name,versionOnly(args)])),
   ls: { mode: 'read', paths: a => positional(a) },
   cat: { mode: 'read', paths: a => positional(a) },
   head: { mode: 'read', paths: a => positional(a) },
@@ -212,7 +219,13 @@ export function classify(command, args, { workspace, cwd = workspace, env = proc
   let mode = spec.mode, destructive = null, push = false, executionArgs = args;
   if (spec.dynamic) { const c = spec.dynamic(args); if (c.refuse) return refuse(c.refuse); mode = c.mode; destructive = c.destructive || null; push = Boolean(c.push); executionArgs = c.args || args; }
   if (command === 'npm' && spec.readSub.includes(args[0])) mode = 'read';
-  if (command === 'node' || command === 'python3' || command === 'python' || command === 'py') { if (args[0] === '--version' || args[0] === '-v') mode = 'read'; }
+  if (command === 'npm' && args.length === 1 && ['--version','-v'].includes(args[0])) mode = 'read';
+  if (['node','python3','python','py'].includes(command) && ['--version','-v'].includes(args[0])) {
+    if(args.length!==1)return refuse('VERSION_PROBE_ONLY');
+    // Python -v enables verbose imports; unlike Node it does not mean version.
+    if(command!=='node'&&args[0]==='-v')return refuse('VERSION_PROBE_ONLY');
+    mode='read';
+  }
   // With interpreters on, node and python run inline code too, under the same checks as the other interpreters.
   const inline = interpretersAllowed(env) && (command === 'node' || command === 'python3');
   const problem = inline && args[0] !== '--version' && args[0] !== '-v' ? interpreterCheck(args) : spec.check?.(args); if (problem) return refuse(problem);
@@ -311,7 +324,7 @@ export class SafeShell {
   }
   info({query='',limit=120}={}) {
     const local=discoverLocalCommands({env:this.env,platform:this.platform,query,limit});
-    local.capabilities=local.capabilities.map(tool=>({ ...tool, route: INTERPRETER_NAMES.has(tool.name)&&!interpretersAllowed(this.env) ? 'interpreter disabled by operator; do not bypass' : Object.hasOwn(PROGRAMS,tool.name) ? 'shell_read or shell_run according to command policy' : 'authorized mission shell only if permitted (not a SafeShell allowlist command)' }));
+    local.capabilities=local.capabilities.map(tool=>({ ...tool, route: INTERPRETER_NAMES.has(tool.name)&&!interpretersAllowed(this.env) ? 'interpreter disabled by operator; do not bypass' : Object.hasOwn(VERSION_ONLY,tool.name) ? 'shell_read: exact version probe only; other actions require existing mission authority' : Object.hasOwn(PROGRAMS,tool.name) ? 'shell_read or shell_run according to command policy' : 'authorized mission shell only if permitted (not a SafeShell allowlist command)' }));
     return { workspace: this.workspace, platform: this.platform, shell: 'none (argv only, no interpretation)', programs: Object.keys(PROGRAMS), local, limits: { ...LIMITS },
       destructiveEnabled: this.env.JACO_SHELL_ALLOW_DESTRUCTIVE === '1', pushEnabled: this.env.JACO_SHELL_ALLOW_PUSH === '1',
       interpretersEnabled: interpretersAllowed(this.env),
@@ -344,7 +357,10 @@ export class SafeShell {
       }
     }
     const timeoutMs = Math.min(LIMITS.maxTimeoutMs, Math.max(1000, (Number(timeoutSeconds) || LIMITS.timeoutMs / 1000) * 1000));
-    const program = resolveProgram(command, this.platform, process.execPath, fs.existsSync, this.env);
+    const program = Object.hasOwn(VERSION_ONLY,command)
+      ? {cmd:findLocalExecutable(command,{env:this.env,platform:this.platform}),prefix:[]}
+      : resolveProgram(command, this.platform, process.execPath, fs.existsSync, this.env);
+    if (!program.cmd) return refused('COMMAND_NOT_FOUND:'+command);
     running++;
     try {
       return await new Promise(resolve => {
