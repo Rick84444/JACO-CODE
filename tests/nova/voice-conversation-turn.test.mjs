@@ -22,3 +22,45 @@ test('interim after a final prevents submission until final arrives',()=>{
 test('cancellation never submits unfinished or already buffered text',()=>{
  const f=fixture();f.turn.result('hej',{final:true});f.turn.cancel();f.tick();assert.deepEqual(f.submitted,[]);
 });
+
+test('accepted final speech interrupts audio before starting the next turn; echo and interim do not',()=>{
+ const events=[], submitted=[];
+ const turn=createConversationSpeech({onPlaybackInterrupt:e=>events.push(e.stopOnly?'stop-only':'interrupt'),onStart:()=>events.push('start'),onText:()=>{},onSubmit:t=>submitted.push(t),schedule:()=>1,unschedule:()=>{}});
+ const playback={playback:'Jag arbetar med systemet just nu.',playbackActive:true};
+ assert.equal(turn.result('jag arbetar',{...playback,final:true}),false);
+ assert.equal(turn.result('beratta om projektet',{...playback,final:false}),false);
+ assert.deepEqual(events,[]);
+ assert.equal(turn.result('beratta om projektet',{...playback,final:true}),true);
+ assert.deepEqual(events,['interrupt','start']);
+ turn.sessionEnded();
+ // A browser recognition restart must not duplicate the accepted text.
+ assert.equal(turn.active,true);
+ turn.cancel();
+ assert.deepEqual(submitted,[]);
+});
+test('isolated stop command during playback controls audio only; the same command outside playback remains chat input',()=>{
+ let timer, interrupts=0;
+ const submitted=[];
+ const turn=createConversationSpeech({onPlaybackInterrupt:({stopOnly})=>{assert.equal(stopOnly,true);interrupts++;},onStart:()=>{},onText:()=>{},onSubmit:t=>submitted.push(t),schedule:f=>(timer=f,1),unschedule:()=>{timer=null;}});
+ assert.equal(turn.result('stopp Aura',{final:true,playback:'Jag arbetar nu.',playbackActive:true}),true);
+ timer?.();
+ assert.equal(interrupts,1);
+ assert.equal(turn.active,false);
+ assert.deepEqual(submitted,[]);
+ turn.result('stopp Aura',{final:true});
+ timer?.();
+ assert.deepEqual(submitted,['stopp Aura']);
+});
+test('accepted interruption remains one submitted utterance',()=>{
+ let timer, interrupts=0;
+ const submitted=[];
+ const turn=createConversationSpeech({onPlaybackInterrupt:()=>interrupts++,onStart:()=>{},onText:()=>{},onSubmit:t=>submitted.push(t),schedule:f=>(timer=f,1),unschedule:()=>{timer=null;}});
+ turn.result('beratta om projektet',{final:true,playback:'Jag arbetar nu.',playbackActive:true});
+ turn.sessionEnded();
+ turn.speechStart();
+ turn.result('och hur det fungerar',{final:true});
+ turn.speechEnd();
+ timer?.();timer?.();
+ assert.equal(interrupts,1);
+ assert.deepEqual(submitted,['beratta om projektet och hur det fungerar']);
+});
