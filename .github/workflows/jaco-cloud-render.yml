@@ -9,6 +9,7 @@ on:
       - 'runtime/server.ts'
       - 'tests/nova/jaco-link-saas.test.mjs'
       - 'render.yaml'
+      - 'render.relay-validation.yaml'
       - 'tests/nova/cloud*.test.mjs'
       - '.github/workflows/jaco-cloud-render.yml'
 permissions:
@@ -31,6 +32,10 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      - name: Reject obsolete default Blueprint
+        run: |
+          test ! -e render.yaml
+          test -f render.relay-validation.yaml
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
