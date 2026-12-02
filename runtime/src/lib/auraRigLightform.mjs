@@ -24,7 +24,27 @@ const EXPECTED_BYTES=7465400;
 const V31_ASSET='/branding/aura-anatomical.glb';
 const V31_BYTES=45304080;
 const V31_SHA256='ea9c4646cf197f042fa4a39ea8ecd5a438adb1b0865c8eddb0749d0915bd6129';
-async function loadAvatar(signal){
+async function loadAvatar(signal,webcam=false){
+  if(webcam)try{
+    const response=await fetch('/branding/aura-office-v40.glb',{signal,cache:'force-cache'});
+    if(response.ok&&!response.headers.get('content-type')?.includes('text/html')){
+      const bytes=await response.arrayBuffer(),header=new DataView(bytes);
+      if(bytes.byteLength!==151515428||header.getUint32(0,true)!==0x46546c67||header.getUint32(4,true)!==2||header.getUint32(8,true)!==151515428)throw Error('AURA_V40_HEADER');
+      if(globalThis.crypto?.subtle){
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+        if(hash!=='0ada23a520f054066de67788afc8fda20f9111ef067311185bacbf73b57e29c4')throw Error('AURA_V40_HASH');
+      }
+      const gltf=await imageElementLoader().parseAsync(bytes,'');
+      const camera=gltf.cameras.find(c=>c.name==='Aura_Terminal_Conversation');
+      const requiredBones=['Head','Neck','Spine2','LeftShoulder','RightShoulder','PonytailRoot','Ponytail1','Ponytail2','Ponytail3'];
+      const requiredMorphs=['eyeBlinkLeft','eyeBlinkRight','jawOpen','mouthSmileLeft','mouthSmileRight','browInnerUp',...VISEMES,'mouthClose','mouthPressLeft','mouthPressRight'];
+      const bones=new Set();let face=false;
+      gltf.scene.traverse(o=>{if(o.isBone)bones.add(o.name);if(o.isSkinnedMesh&&o.morphTargetDictionary&&requiredMorphs.every(n=>n in o.morphTargetDictionary))face=true;});
+      if(!camera?.isPerspectiveCamera||!requiredBones.every(n=>bones.has(n))||!face){disposeModel(gltf.scene);throw Error('AURA_V40_RIG_CONTRACT');}
+      return {gltf,anatomical:true,authored:true,office:true,officeCamera:camera};
+    }
+  }catch(error){if(signal?.aborted)throw error;console.warn('Aura Office V40 unavailable; trying V39.1',error);}
+
   // Prefer the approved, self-contained asset; legacy V31 remains a fallback.
   try{
     const response=await fetch('/branding/aura-v391.glb',{signal,cache:'force-cache'});
@@ -62,6 +82,13 @@ async function loadAvatar(signal){
   const bytes=await response.arrayBuffer();
   if(bytes.byteLength!==EXPECTED_BYTES)throw Error('AURA_RIG_ASSET_SIZE');
   return {gltf:await imageElementLoader().parseAsync(bytes,''),anatomical:false};
+}
+/** Adjust the imported office lights by type, independently of sanitized node names. */
+export function calibrateOfficeLights(model,scale){
+  if(!Number.isFinite(scale)||scale<0||scale>1)throw Error('AURA_OFFICE_LIGHT_SCALE');
+  const lights=[];
+  model.traverse(o=>{if(o.isPointLight){const before=o.intensity;o.intensity=before*scale;lights.push({name:o.name,before,after:o.intensity});}});
+  return lights;
 }
 const FRAME_TIME=1000/30;
 function seeded(seed){let s=seed>>>0;return()=>((s=(Math.imul(s,1664525)+1013904223)>>>0)/4294967296);}
@@ -1060,7 +1087,7 @@ export const SHOULDER_DROP=-.32;
  * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, onRenderStatus?: (state: string) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean, stars?: boolean, fullFigure?: boolean, operatorStudio?: boolean, webcam?: boolean}} [options]
  */
 export async function createAuraRigLightform(canvas,{signal,onError,onRenderStatus,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false,operatorStudio=false,webcam=false}={}){
-  const {gltf,anatomical,authored=false}=await loadAvatar(signal);
+  const {gltf,anatomical,authored=false,office=false,officeCamera=null}=await loadAvatar(signal,webcam);
   const model=gltf.scene;
   // The V39.1 asset still carries the old orbital shell as separate 'Orb.*' meshes (rings, orbits, nodes) next
   // to the figure; older assets grouped it as 'Aura.OrbitalShell'. Neither belongs on a realistic person.
@@ -1122,7 +1149,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
     const scene=new THREE.Scene(),cloud=new THREE.Points(geometry,material);
     cloud.frustumCulled=false;if(!anatomical)scene.add(cloud);
 
-    const camera=new THREE.PerspectiveCamera(31,1,.03,20);
+    const camera=new THREE.PerspectiveCamera(office?officeCamera.fov:31,1,.03,office?officeCamera.far:20);
     camera.position.set(0,1.570,1.05);camera.lookAt(0,1.540,.03);
     renderer=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'low-power',preserveDrawingBuffer:true});
     renderer.setClearColor(webcam?0x0b111a:0x000000,webcam?1:0);
@@ -1134,7 +1161,19 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       const orbitalShell=model.getObjectByName('Aura.OrbitalShell');if(orbitalShell)orbitalShell.removeFromParent();
       canvas.dataset.orbitalShellRemoved=String(Boolean(orbitalShell));
       scene.add(model);
-      const optics=createV31OpticalRig(scene,model,renderer,{operatorStudio,authored});
+      let optics;
+      if(office){
+        renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;
+        // The GLTFLoader can sanitize light names; select by type on the pinned model.
+        const officeLightScale=.12;
+        const officeLights=calibrateOfficeLights(model,officeLightScale);
+        canvas.dataset.officeLights=JSON.stringify(officeLights);
+        canvas.dataset.officeLightCount=String(officeLights.length);
+        if(officeLights.length!==3)console.warn('Unexpected Office V40 light count',officeLights.length);
+        const ambient=new THREE.HemisphereLight(0xfff3e7,0x353c49,.22);scene.add(ambient);
+        canvas.dataset.officeLightScale=String(officeLightScale);
+        optics={ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'authored',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:false,surfaceCount:0,skinDetailReady:false,hairDetailReady:false}),dispose(){scene.remove(ambient);}};
+      }else optics=createV31OpticalRig(scene,model,renderer,{operatorStudio,authored});
       lightBody={
         update(_t,_e,_b,_s,_q,_d,_p,dt,reduced){
           const status=optics.update(dt,reduced);
@@ -1158,7 +1197,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
     voiceTracker=createVoiceFormantTracker();
     qualityGovernor=createQualityGovernor(isMobile);
     behaviorEngine=createBehaviorEngine();
-    const bodyRig=anatomical?createAuraBodyRig(model,bones):null;
+    const bodyRig=anatomical&&!office?createAuraBodyRig(model,bones):null;
     if(bodyRig)void loadBodyCapture(signal).then(clips=>{if(!disposed&&clips)bodyRig.setCapture(clips);});
     const human=anatomical?createHumanBehavior():null;
     function applyMotionStyle(next){const style=normalizeMotionStyle(next);bodyRig?.setStyle(style);human?.setStyle(style);canvas.dataset.motionStyleFeedback=String(style.feedbackCount);}
@@ -1166,7 +1205,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
     if(anatomical){const rev=styleRevision;void fetch('/api/aura/motion/style',{signal,cache:'no-store'}).then(r=>r.ok?r.json():null).then(data=>{if(!disposed&&data&&rev===styleRevision)applyMotionStyle(data.style);}).catch(()=>{});}
     const recorded=anatomical?createRecordedMotion():null;
     if(recorded)void loadRecordedMotion(signal).then(clips=>{if(!disposed&&clips)recorded.setLibrary(clips);});
-    secondaryRig=anatomical?createSecondaryRig(scene,model,bones,renderer,isMobile,{
+    secondaryRig=anatomical&&!office?createSecondaryRig(scene,model,bones,renderer,isMobile,{
       operatorStudio,webcam,
       onStudioReady:()=>{if(motion.matches)render(0);},
     }):null;
@@ -1327,15 +1366,15 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
 
       const breathPhase=t*1.15;
       const breath=still?0:humanPose?humanPose.breath:Math.sin(breathPhase)+.24*Math.sin(breathPhase*2.0-.55);
-      rotate('Spine2',still?0:.021*breath,yaw*.16,roll*.24);
+      if(!office)rotate('Spine2',still?0:.021*breath,yaw*.16,roll*.24);
       rotate('Neck',pitch*.36-.008*breath,yaw*.28,roll*.34);
       rotate('Head',pitch*.72+(anatomical&&!still?CHIN_UP:0)+(!anatomical&&state.speaking&&!still?.018*Math.sin(t*3.9)*clamp(smoothJaw*2.5,0.2,1.0):0),yaw*.76,roll*.64);
       // The model is authored in an A-pose; with the arms lowered the collarbones stayed raised and the upper arm
       // bowed out from the shoulder like a U (operator 2026-11-28). The collarbones are lowered to follow the arms.
-      const drop=anatomical?SHOULDER_DROP:0;
+      const drop=anatomical&&!office?SHOULDER_DROP:0;
       const shoulderLift=still?0:(humanPose?.shoulderLift||0);
-      rotate('LeftShoulder',still?0:.027*breath+.025*shoulderLift,0,-.016*breath+drop-.065*shoulderLift);
-      rotate('RightShoulder',still?0:.027*breath+.003+.025*shoulderLift,0,.016*breath-drop+.065*shoulderLift);
+      if(!office)rotate('LeftShoulder',still?0:.027*breath+.025*shoulderLift,0,-.016*breath+drop-.065*shoulderLift);
+      if(!office)rotate('RightShoulder',still?0:.027*breath+.003+.025*shoulderLift,0,.016*breath-drop+.065*shoulderLift);
       canvas.dataset.shoulderLift=shoulderLift.toFixed(3);
 
       if(!secondaryRig)for(let j=0;j<4;j++){
@@ -1554,7 +1593,17 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       geometry.attributes.position.needsUpdate=true;geometry.attributes.aNormal.needsUpdate=true;
       material.uniforms.uTime.value=t;material.uniforms.uEnergy.value=energy;
       lightBody.update(t,energy,blink,finiteClamp(smoothJaw*2.0,0,1,0),qualityTier,decisionBlend,pupilSize,dt,still);
-      if(anatomical&&(framing||webcam)){
+      if(office){
+        model.updateMatrixWorld(true);officeCamera.getWorldPosition(camera.position);officeCamera.getWorldQuaternion(camera.quaternion);
+        const ratio=Math.max(1,officeCamera.aspect/Math.max(.35,camera.aspect));
+        camera.fov=Math.min(75,2*Math.atan(Math.tan(officeCamera.fov*Math.PI/360)*ratio)*180/Math.PI);camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
+        canvas.dataset.cameraMode='office-webcam';canvas.dataset.cameraDistance=camera.position.distanceTo(bones.get('Head').bone.getWorldPosition(headPoint)).toFixed(3);
+        const center=bones.get('Head').bone.getWorldPosition(headPoint),y=center.y;
+        const top=(1-headPoint.set(center.x,y+.15,center.z).project(camera).y)/2;
+        bones.get('Head').bone.getWorldPosition(headPoint);
+        const bottom=(1-headPoint.set(headPoint.x,y-.13,headPoint.z).project(camera).y)/2;
+        canvas.dataset.headTop=top.toFixed(4);canvas.dataset.headSize=(bottom-top).toFixed(4);
+      }else if(anatomical&&(framing||webcam)){
         camera.updateMatrixWorld();
         canvas.dataset.photoHair=(lightBody.view?.(camera)||0).toFixed(2);
         canvas.dataset.stageFraming=closeness.toFixed(2);
@@ -1565,7 +1614,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
 
       let signature=0;for(let j=0;j<Math.min(positions.length,6000);j+=31)signature+=positions[j]*(j+1);
       canvas.dataset.renderedPoints=String(total);canvas.dataset.renderer=anatomical?'rigged-anatomical-v31':'rigged-particle-field';
-      canvas.dataset.avatarVersion=authored?'V39.1':anatomical?'V31':'lightform';
+      canvas.dataset.avatarVersion=office?'V40':authored?'V39.1':anatomical?'V31':'lightform';
       canvas.dataset.hairPoints=String(groups.find(g=>g.kind===2)?.samples.length??0);
       canvas.dataset.torsoPoints=String(groups.find(g=>g.kind===1)?.samples.length??0);
       canvas.dataset.yaw=yaw.toFixed(4);canvas.dataset.blink=blink.toFixed(4);canvas.dataset.jaw=smoothJaw.toFixed(4);
