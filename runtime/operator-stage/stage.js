@@ -56,14 +56,14 @@ const aura = (() => {
     const canvas=$('orb');canvas.dataset.rigAttempted='true';
     let failure=null;
     try{
-      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=v391-no-orbits-3');
+      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=office-v40-preview-3');
       const instance=await createAuraRigLightform(canvas,{trackPointer:false,stars:false,fullFigure:true,operatorStudio:true,webcam:true,
         onRenderStatus:status=>{if(serial===generation)cameraStatus(status);},
         onError:error=>{if(serial!==generation)return;failure=error;cameraStatus('failed');if(!loading)recover();}
       });
       if(serial!==generation){instance.dispose();return;}
       if(failure){instance.dispose();throw failure;}
-      rig=instance;document.body.classList.toggle('full-body',['V31','V39.1'].includes(canvas.dataset.avatarVersion));
+      rig=instance;document.body.classList.toggle('full-body',['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion));
       rig.setSuspended(compact);rig.setEconomy(economy);rig.setState(state);
     }catch(error){if(serial===generation){console.warn('Aura camera unavailable:',error?.message||error);cameraStatus('failed');recover();}}
     finally{if(serial===generation)loading=false;}
