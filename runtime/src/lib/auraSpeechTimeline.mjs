@@ -51,3 +51,20 @@ export function createNaturalBlink(seed=0x5a17){
     return clamp(x)*clamp(x)*(3-2*clamp(x));
   };
 }
+
+// Last writer for the articulated mouth. A real speech signal is required;
+// pauses and cancellation release every jaw/viseme channel. Keep upper-face
+// expressions independently controlled. The gain budget avoids additive jaw
+// displacement from phoneme shapes that already contain an opening.
+export function constrainSpeechMouth(read,write,{active=false,level=0,hasSignal=false}={}){
+ const signal=clamp(level);
+ const moving=active&&hasSignal&&signal>.015;
+ const closure=moving?clamp(Math.max(read('viseme_PP'),read('mouthClose'),read('mouthPressLeft'),read('mouthPressRight'))):0;
+ let total=0;for(const name of VISEMES)total+=clamp(read(name));
+ const scale=total>.70?.70/total:1;
+ const jaw=moving?Math.min(.24,clamp(read('jawOpen')))*(1-.9*closure):0;
+ write('jawOpen',jaw);
+ for(const name of VISEMES)write(name,moving?clamp(read(name))*scale:0);
+ for(const name of ['mouthClose','mouthPressLeft','mouthPressRight'])write(name,moving?clamp(read(name)):0);
+ return jaw;
+}

@@ -1,0 +1,48 @@
+{
+  "version": "Office-V40-profile-candidate",
+  "bytes": 151515428,
+  "sha256": "0ada23a520f054066de67788afc8fda20f9111ef067311185bacbf73b57e29c4",
+  "parts": [
+    {
+      "name": "Aura-Office-V40.part01",
+      "bytes": 30000000,
+      "sha256": "838aba5b0e308fcfe0472cc6f7f721228cd9abdbac858cd08823bbc0fb56b480"
+    },
+    {
+      "name": "Aura-Office-V40.part02",
+      "bytes": 30000000,
+      "sha256": "831a366db71d2ea6caf140475d6df251b0f0c34ca699cdcc0b56cf76bc707018"
+    },
+    {
+      "name": "Aura-Office-V40.part03",
+      "bytes": 30000000,
+      "sha256": "4710f8e73abc46bf4165b7b31153ccbf416ab7b7ed460d7e262450d93e2b5090"
+    },
+    {
+      "name": "Aura-Office-V40.part04",
+      "bytes": 30000000,
+      "sha256": "ccf14a6d3cfffdcd01d36cd7cbc070bf135a39eb8b4606712f560918f6348395"
+    },
+    {
+      "name": "Aura-Office-V40.part05",
+      "bytes": 30000000,
+      "sha256": "ebb350f2fcb38f40b1f3503735e269fbfe1623882c57b86fa024a2fabd3a4d4f"
+    },
+    {
+      "name": "Aura-Office-V40.part06",
+      "bytes": 1515428,
+      "sha256": "fab06c490239c728d6bc8eb69c793cd778fed293f27739c6710c9b05a6f2130d"
+    }
+  ],
+  "baseAssetSHA256": "da41cd08f8c7847199a3288654b2612d3ae8d3acdcc30efc401b05aefd0e8e03",
+  "rig": {
+    "joints": 67,
+    "accessors": 1399,
+    "meshes": 70,
+    "animations": 2,
+    "cameras": 3
+  },
+  "binaryDeliveryStatus": "PARTS_COMMITTED",
+  "runtimeVisualStatus": "NOT_TESTED",
+  "source": "Reference-assisted profile candidate; not an approved live replacement"
+}

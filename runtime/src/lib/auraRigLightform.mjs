@@ -9,7 +9,7 @@ import {createV31OpticalRig} from './auraV31OpticalRig.mjs';
 import {createHumanBehavior} from './auraHumanBehavior.mjs';
 import {createAuraBodyRig} from './auraBodyRig.mjs';
 import {createStageFraming} from './auraBodyMotion.mjs';
-import {VISEMES,emptySpeechPose,sampleSpeechPose,approachSpeechPose,createNaturalBlink,validSpeechTimeline} from './auraSpeechTimeline.mjs';
+import {VISEMES,emptySpeechPose,sampleSpeechPose,approachSpeechPose,createNaturalBlink,validSpeechTimeline,constrainSpeechMouth} from './auraSpeechTimeline.mjs';
 import * as THREE from 'three';
 // Embedded textures load as image elements: the default loader fetches blob: URLs, which the page's
 // connect-src 'self' refuses, and the model then renders untextured (observed 2026-11-28 on the Operator Stage).
@@ -83,7 +83,6 @@ async function loadAvatar(signal,webcam=false){
   if(bytes.byteLength!==EXPECTED_BYTES)throw Error('AURA_RIG_ASSET_SIZE');
   return {gltf:await imageElementLoader().parseAsync(bytes,''),anatomical:false};
 }
-/** Adjust the imported office lights by type, independently of sanitized node names. */
 export function calibrateOfficeLights(model,scale){
   if(!Number.isFinite(scale)||scale<0||scale>1)throw Error('AURA_OFFICE_LIGHT_SCALE');
   const lights=[];
@@ -1164,7 +1163,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       let optics;
       if(office){
         renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;
-        // The GLTFLoader can sanitize light names; select by type on the pinned model.
+        // Office photo surfaces are unlit, while the avatar uses physical materials.
+        // Calibrate the three imported point lights locally, not global exposure.
         const officeLightScale=.12;
         const officeLights=calibrateOfficeLights(model,officeLightScale);
         canvas.dataset.officeLights=JSON.stringify(officeLights);
@@ -1328,6 +1328,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       else sampleSpeechPose(null,NaN,speechTarget);
       if(still){sampleSpeechPose(null,NaN,speechPose);}else approachSpeechPose(speechPose,speechTarget,dt);
       const currentAudioLevel=timed?speechTarget.level:(liveFormants?liveFormants.level:(hasExternalLevel?finiteClamp(state.audioLevel,0,1,0):0));
+      const speechSignal=Boolean(timed||liveFormants||hasExternalLevel);
+      const speechActive=Boolean(state.speaking&&!still&&(!playback?.audio||mediaPlaying));
 
       const activeSignal=Number(state.active||state.speaking||state.listening||isAnalyzing||isVerifying)+currentAudioLevel*0.48;
       energy=still?Number(state.active):energy+(activeSignal-energy)*.08;
@@ -1545,6 +1547,12 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
         for(const n of COORDINATED_CHANNELS)assign(n,n==='jawOpen'?coordinated[n]*mouthGain:coordinated[n]);
         canvas.dataset.faceCoordination='v1';
       }
+      if(anatomical){
+        const readSpeech=name=>{const idx=face.morphTargetDictionary[name];return idx===undefined?0:face.morphTargetInfluences[idx]||0;};
+        const finalJaw=constrainSpeechMouth(readSpeech,assign,{active:speechActive,level:currentAudioLevel,hasSignal:speechSignal});
+        canvas.dataset.finalJaw=finalJaw.toFixed(4);
+        canvas.dataset.speechSignal=String(speechSignal);
+      }
       if(secondaryRig){
         const secondary=secondaryRig.update({camera,yaw:yaw+(bodyPose?.headShake||0),pitch:pitch+(bodyPose?.headNod||0),z:bodyPose?.rootZ||0,flex:Math.max(bodyPose?.gesture||0,Math.abs(bodyPose?.swing||0)*3),wide:webcam?0:fullFigure?1:bodyPose?.wide||0,quality:qualityTier,leftLift:bodyPose?.leftLift||0,rightLift:bodyPose?.rightLift||0,drift:bodyPose?.life?.hair||0},rawDt/1000,still);
         canvas.dataset.hairSway=[secondary.front,secondary.back,secondary.side].map(x=>x.toFixed(3)).join(',');
@@ -1718,6 +1726,11 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
           previousYaw=yawSpring.val;
         }
         state={...state,...next};
+        if(anatomical&&next?.speaking===false){
+          smoothJaw=smoothAA=smoothO=smoothE=smoothU=0;
+          sampleSpeechPose(null,NaN,speechPose);sampleSpeechPose(null,NaN,speechTarget);
+          constrainSpeechMouth(()=>0,assign);
+        }
         if(motion.matches)render(0);
       },
       async motionStyleFeedback(feedback){
