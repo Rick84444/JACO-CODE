@@ -58,5 +58,5 @@
   },
   "source": "operator-reviewed static 3D render candidate",
   "runtimeVisualStatus": "NOT_TESTED",
-  "binaryDeliveryStatus": "NOT_UPLOADED"
+  "binaryDeliveryStatus": "PARTS_COMMITTED"
 }
