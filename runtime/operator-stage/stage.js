@@ -16,7 +16,11 @@ function gameboardMark(size=26){
   const mark=document.createElement('span');mark.className='gameboard-mark';mark.style.width=mark.style.height=size+'px';mark.setAttribute('aria-hidden','true');
   const img=document.createElement('img');img.src='/branding/gameboard-v2-fallback.svg';img.alt='';
   const canvas=document.createElement('canvas');canvas.width=canvas.height=Math.min(160,size*2);canvas.style.opacity='0';mark.append(img,canvas);
-  requestAnimationFrame(()=>{if(!canvas.isConnected)return;(gameboardModule??=import('/branding/gameboard-mark.mjs')).then(m=>m.attachGameboardMark(canvas)).catch(()=>{});});
+  // A 2D copy of the approved sphere is visible immediately. Do not start a second
+  // WebGL renderer while the larger avatar is being decoded.
+  const activate=()=>{if(!canvas.isConnected)return;requestAnimationFrame(()=>{if(!canvas.isConnected)return;(gameboardModule??=import('/vendor/gameboard-mark.mjs')).then(m=>m.attachGameboardMark(canvas)).catch(()=>{});});};
+  if($('aura')?.dataset.cameraState==='active')activate();
+  else addEventListener('jaco:aura-camera-active',activate,{once:true});
   return mark;
 }
 for(const id of ['startGameboard','taskBoard']){const b=$(id);if(b)b.prepend(gameboardMark(20));}
@@ -39,6 +43,7 @@ const aura = (() => {
   let loading=false,attempt=0,generation=0,retryTimer=0;
   function cameraStatus(status){
     $('aura').dataset.cameraState=status;
+    if(status==='active')dispatchEvent(new Event('jaco:aura-camera-active'));
     const label=$('auraCameraStatus');if(label)label.textContent=({active:'Live camera',loading:'Connecting camera',recovering:'Restoring graphics',failed:'Camera unavailable',suspended:'Camera minimized'})[status]||status;
     const retry=$('auraRetry');if(retry)retry.hidden=!['failed','recovering'].includes(status);
   }
@@ -56,19 +61,19 @@ const aura = (() => {
     const canvas=$('orb');canvas.dataset.rigAttempted='true';
     let failure=null;
     try{
-      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=v391-no-orbits-3');
+      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=office-v40-speech-1');
       const instance=await createAuraRigLightform(canvas,{trackPointer:false,stars:false,fullFigure:true,operatorStudio:true,webcam:true,
         onRenderStatus:status=>{if(serial===generation)cameraStatus(status);},
         onError:error=>{if(serial!==generation)return;failure=error;cameraStatus('failed');if(!loading)recover();}
       });
       if(serial!==generation){instance.dispose();return;}
       if(failure){instance.dispose();throw failure;}
-      rig=instance;document.body.classList.toggle('full-body',['V31','V39.1'].includes(canvas.dataset.avatarVersion));
+      rig=instance;document.body.classList.toggle('full-body',['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion));
       rig.setSuspended(compact);rig.setEconomy(economy);rig.setState(state);
     }catch(error){if(serial===generation){console.warn('Aura camera unavailable:',error?.message||error);cameraStatus('failed');recover();}}
     finally{if(serial===generation)loading=false;}
   }
-  if(!detached)void bootRig();
+  if(!detached)queueMicrotask(()=>void bootRig());
   return {
     setWorkView(on) { state.workView = on; rig?.setState({workView:on}); },
     setEconomy(on) { economy = on; rig?.setEconomy(on); fallback?.setEconomy(on); },
@@ -815,6 +820,7 @@ const voice = (() => {
       const finish=error=>{controller.signal.removeEventListener('abort',cancel);clear();error?reject(error):resolve();};
       const cancel=()=>finish(Error('VOICE_CANCELLED'));
       controller.signal.addEventListener('abort',cancel,{once:true});
+      audio.onpause=()=>{if(current===handle)aura.voice(null);};
       audio.onended=()=>{aura.voice(null);finish();};
       audio.onerror=()=>finish(Error('VOICE_PLAYBACK_FAILED'));
       audio.src=part.url;audio.play().catch(finish);
@@ -849,7 +855,7 @@ const voice = (() => {
         if(capabilities.engines?.[engine]===false)throw Error('VOICE_ENGINE_NOT_CONFIGURED');
       }
       // Keep streamed voice on the legacy view; V31 and explicit cues use measured PCM and actual audio-clock timing.
-      const from = engine==='gemini'&&!['V31','V39.1'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
+      const from = engine==='gemini'&&!['V31','V39.1','V40'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
       if(current!==handle||from>=parts.length)return;
       let next = synth(parts[from].text);
       for (let i = from; i < parts.length; i++) {
@@ -1862,7 +1868,7 @@ function createGalleryDesktop(){
   bind('taskGallery',()=>toggle('apps'));
   // Keep the existing single conversation; it is available from the launcher,
   // not artificially counted as a running application on startup.
-  open('aura');open('apps');
+  open('apps');open('aura');
   const tick=()=>{$('desktopClock').textContent=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});};
   tick();if(typeof setInterval==='function')setInterval(tick,15000);
   addEventListener('resize',()=>{const b=desktop.getBoundingClientRect();for(const w of wins.values()){if(w.max||w.state!=='open')continue;w.el.style.left=Math.max(0,Math.min(w.el.offsetLeft,b.width-w.el.offsetWidth))+'px';w.el.style.top=Math.max(0,Math.min(w.el.offsetTop,b.height-34))+'px';}});

@@ -1,0 +1,5 @@
+# Office V40 preview
+
+Preserve the seated office candidate without replacing the standing avatar or canonical runtime. The optional prepared asset from PR #468 must load only in the webcam stage, retain V39.1 fallback, and use its authored terminal camera. The seated pose must not run the standing body controller. The imported point lights are the source of overexposure; name-based matching failed because Three.js sanitizes node names. Scale all point lights in the pinned office asset, record original and effective intensities and actual count, and version the stage entry and rig imports. The 0.12 intensity factor is a provisional visual calibration, not measured visual acceptance.
+
+Acceptance: pinned asset and required rig/morphs, three imported point lights actually scaled, independent WebGL screenshot on Windows with visible face detail and natural seated pose; blink and speech movement remain active. Falsifier: unchanged light intensity, white clipping, missing camera, invalid geometry, unintended default asset replacement or regression in ordinary stage. No additional runtime. Do not merge preview code before relevant checks and visual verification.
