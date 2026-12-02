@@ -18,7 +18,7 @@ function gameboardMark(size=26){
   const canvas=document.createElement('canvas');canvas.width=canvas.height=Math.min(160,size*2);canvas.style.opacity='0';mark.append(img,canvas);
   // A 2D copy of the approved sphere is visible immediately. Do not start a second
   // WebGL renderer while the larger avatar is being decoded.
-  const activate=()=>{if(!canvas.isConnected)return;requestAnimationFrame(()=>{if(!canvas.isConnected)return;(gameboardModule??=import('/branding/gameboard-mark.mjs')).then(m=>m.attachGameboardMark(canvas)).catch(()=>{});});};
+  const activate=()=>{if(!canvas.isConnected)return;requestAnimationFrame(()=>{if(!canvas.isConnected)return;(gameboardModule??=import('/vendor/gameboard-mark.mjs')).then(m=>m.attachGameboardMark(canvas)).catch(()=>{});});};
   if($('aura')?.dataset.cameraState==='active')activate();
   else addEventListener('jaco:aura-camera-active',activate,{once:true});
   return mark;

@@ -79,7 +79,8 @@ test('every module the stage imports is resolved by the assets and routed by the
     for (const m of text.matchAll(/from\s+'(\/[^']+)'|import\('(\/[^']+)'\)/g)) imported.add(m[1] || m[2]);
   }
   assert.ok(imported.size >= 5, 'the stage imports its modules');
-  for (const url of imported) {
+  for (const importedUrl of imported) {
+    const url = new URL(importedUrl, "http://localhost").pathname;
     assert.ok(assets.resolve(url), `${url} is not served by operatorStageAssets`);
     const inList = routes.includes(`'${url}'`) || (url.startsWith('/vendor/') && routes.includes("'/vendor/*'"));
     assert.ok(inList, `${url} is not in the runtime's route list, so it would fall through to the IDE page`);
@@ -147,8 +148,8 @@ test('planar reflection dependency ships with stage and resolves bare three impo
 // Operator 2026-11-28: see all of her. With V31 the stage frames the whole figure and gives her the room.
 test('the stage shows the whole V31 figure and keeps the portrait layout for the fallback', () => {
   const stage = fs.readFileSync(path.join(runtimeRoot, 'operator-stage', 'stage.js'), 'utf8');
-  assert.match(stage, /fullFigure: true/);
-  assert.match(stage, /dataset\.avatarVersion === 'V31'[^\n]*classList\.add\('full-body'\)/);
+  assert.match(stage, /fullFigure:\s*true/);
+  assert.match(stage, /classList\.toggle\('full-body',\['V31','V39\.1','V40'\]\.includes\(canvas\.dataset\.avatarVersion\)\)/);
   const css = fs.readFileSync(path.join(runtimeRoot, 'operator-stage', 'stage.css'), 'utf8');
   assert.match(css, /body\.full-body \.aura canvas \{[^}]*mask-image: none;[^}]*mix-blend-mode: normal;/);
   const rig = fs.readFileSync(path.join(runtimeRoot, 'src/lib/auraRigLightform.mjs'), 'utf8');

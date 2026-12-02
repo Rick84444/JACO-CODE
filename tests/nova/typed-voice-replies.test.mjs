@@ -16,8 +16,13 @@ test('switching microphone off leaves playback and pending responses alone',asyn
  await vm.runInContext(source.slice(begin,end)+';setTalking(false)',ctx);
  assert.equal(ctx.talking,false);assert.deepEqual(events,['mic off','off']);
 });
-test('keyboard entry turns microphone off and keeps independent reply playback',()=>{
- assert.match(source,/if\(talking\)void setTalking\(false\);\s*\$\('input'\)\.value = '';.*send\(text\)/);
+test('typed submission keeps the independently selected microphone and queues a reply',()=>{
+ const begin=source.indexOf("$('composer').addEventListener('submit',");
+ const end=source.indexOf("$('input').addEventListener('keydown',",begin);
+ assert.ok(begin>=0&&end>begin);
+ const events=[],input={value:'Test',style:{height:'10px'}};
+ const ctx={talking:true,$:id=>id==='input'?input:{addEventListener:(name,fn)=>fn({preventDefault:()=>events.push('prevent')})},send:text=>events.push(text),setTalking:()=>{throw Error('typed turn must not change microphone selection')}};
+ vm.runInNewContext(source.slice(begin,end),ctx);
+ assert.equal(ctx.talking,true);assert.equal(input.value,'');assert.deepEqual(events,['prevent','Test']);
  assert.match(source,/if\(voice\.on\)\{listen\(\);await voice\.speak\(plan,perform\);\}/);
- assert.match(source,/if\(voice\.on&&!queuedSpeech\.length\)await voice\.speak\(createPerformancePlan\(reply/);
 });
