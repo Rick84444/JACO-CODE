@@ -121,7 +121,8 @@ export class HttpMcpClient {
       this.startedAt = new Date().toISOString();
       const initialized = await this.request('initialize', { protocolVersion: this.protocol, capabilities: {}, clientInfo: { name: 'jaco', version: '0.21' } });
       this.assertCurrent(generation);
-      if (!['2025-03-26','2025-06-18'].includes(initialized?.protocolVersion)) throw Error('MCP_PROTOCOL_UNSUPPORTED');
+      // 2025-11-25 keeps the same streamable HTTP transport; Stripe's server answers only with that revision.
+      if (!['2025-03-26','2025-06-18','2025-11-25'].includes(initialized?.protocolVersion)) throw Error('MCP_PROTOCOL_UNSUPPORTED');
       this.protocol = initialized.protocolVersion;
       await this.request('notifications/initialized', {}, 20000, true);
       this.assertCurrent(generation);
