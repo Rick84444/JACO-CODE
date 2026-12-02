@@ -3019,19 +3019,17 @@ const notifyPhone = async (action) => {
 
   // Pause and resume are operator decisions recorded on the mission ledger. Nothing running is aborted; no new
   // tool starts while paused. Resume lifts the pause only: a blocker still needs its own decision.
-  app.post('/api/aura/workbench/missions/:id/pause', requireLocalUi, async (req, res) => {
+  app.post('/api/aura/workbench/missions/:id/pause', requireLocalUi, (req, res) => {
     try {
-      await operatorMissionControl.lifecycle('pause',req.params.id);
-      const mission = connectedRuntime.novaMissions.get(req.params.id);
+      const mission = connectedRuntime.novaMissions.pause(req.params.id, String(req.body?.note || 'The operator pauses the mission from the Gameboard.').slice(0, 1000));
       seerLiveWorkstream.record({ actor: 'Aura Gameboard', type: 'mission.paused', message: `Mission paused by the operator: ${mission.id}`, verified: true, receipt: { missionId: mission.id, pausedAt: mission.paused?.at || null } });
       res.setHeader('Cache-Control', 'no-store');
       res.json({ success: true, missionId: mission.id, paused: mission.paused, status: mission.status });
     } catch (error: any) { res.status(409).json({ success: false, error: String(error?.message || error) }); }
   });
-  app.post('/api/aura/workbench/missions/:id/resume', requireLocalUi, async (req, res) => {
+  app.post('/api/aura/workbench/missions/:id/resume', requireLocalUi, (req, res) => {
     try {
-      await operatorMissionControl.lifecycle('resume',req.params.id);
-      const mission = connectedRuntime.novaMissions.get(req.params.id);
+      const mission = connectedRuntime.novaMissions.resumePaused(req.params.id, String(req.body?.note || 'The operator resumes the mission from the Gameboard.').slice(0, 1000));
       seerLiveWorkstream.record({ actor: 'Aura Gameboard', type: 'mission.resumed', message: `Mission resumed by the operator: ${mission.id}`, verified: true, receipt: { missionId: mission.id } });
       res.setHeader('Cache-Control', 'no-store');
       res.json({ success: true, missionId: mission.id, paused: mission.paused, status: mission.status });
@@ -3072,7 +3070,19 @@ const notifyPhone = async (action) => {
 
   app.post('/api/aura/workbench/missions/:id/cancel', requireLocalUi, async (req, res) => {
     try {
-      res.json({success:true,...await operatorMissionControl.lifecycle('stop',req.params.id)});
+      const control = connectedRuntime.novaMissions;
+      const mission = control.get(req.params.id);
+      const parent = mission.metadata?.parent;
+      let ids = [mission.id];
+      if (parent?.graphId) {
+        const graph = await callCanonicalSeer(`/cortex/mission-graphs/${encodeURIComponent(parent.graphId)}/cancel`, {reason:'The operator ends the mission from Aura.'});
+        ids = [...new Set([mission.id,...graph.nodes.map((node:any)=>node.nova_mission_id).filter(Boolean)])] as string[];
+      }
+      const results = ids.map(id => {
+        try { return control.requestCancel(id); }
+        catch (error:any) { if(error.message === 'NOVA_MISSION_NOT_FOUND') return {id,status:'MISSING'}; throw error; }
+      });
+      res.json({success:true,missions:results,graphCancelled:Boolean(parent?.graphId),pending:results.some(m=>m.cancelRequested)});
     } catch (error:any) { res.status(409).json({success:false,error:error.message}); }
   });
 
@@ -3382,8 +3392,8 @@ const notifyPhone = async (action) => {
     try {
       const goal = String(req.body?.goal || '').trim();
       if (!goal) return res.status(400).json({ success: false, error: 'GOAL_REQUIRED' });
-      const result = await startOperatorGoal(goal);
-      res.status(201).json({ ...result, deprecated: true });
+      const result = await callCanonicalSeer('/cortex/strategy/start', { goal, priority: 1, horizon: 'medium' });
+      res.status(201).json({ success: true, deprecated: true, ...result });
     } catch (error: any) {
       res.status(503).json({ success: false, error: error?.message || String(error) });
     }
