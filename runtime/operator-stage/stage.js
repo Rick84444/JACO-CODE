@@ -794,7 +794,7 @@ const voice = (() => {
     }
     // Wait until the last scheduled sound has played.
     while (current === handle && sound.currentTime < at) await new Promise(r => setTimeout(r, 100));
-    disconnect();aura.voice(null);return heard;
+    disconnect();if(current===handle)aura.voice(null);return heard;
   }
   // Sentence by sentence: the next one is synthesized while the current one plays, so she starts quickly.
   async function speak(plan,onCue=()=>{}) {
@@ -902,6 +902,7 @@ function listen() {
   const startedAt = Date.now();
   const turn = speechTurn ??= createConversationSpeech({
     onStart:()=>{markConversation();},
+    onPlaybackInterrupt:()=>{voice.stop();},
     onText:text=>{if(text)note('Hort: '+text);},
     onSubmit:text=>{
       if(!talking)return;
@@ -921,7 +922,7 @@ function listen() {
     let interim=[];
     for(let i=finalIndex;i<results.length;i++){
       const result=results[i],text=String(result[0]?.transcript||'').trim();
-      if(result.isFinal){finalIndex=i+1;if(turn.result(text,{final:true,playback:voice.playbackText})){networkFailures=0;quickEnds=0;}}
+      if(result.isFinal){finalIndex=i+1;if(turn.result(text,{final:true,playback:voice.playbackText,playbackActive:voice.speaking})){networkFailures=0;quickEnds=0;}}
       else if(text)interim.push(text);
     }
     if(interim.length)turn.result(interim.join(' '),{final:false,playback:voice.playbackText});
