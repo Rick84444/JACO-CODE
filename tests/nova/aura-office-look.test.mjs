@@ -59,3 +59,22 @@ test('an ordinary glance turns the eyes about halfway, never into the corners', 
   assert.ok(glance > 0.3 && glance <= EYE_LIMIT_X, `glance ${glance}`);
   assert.ok(EYE_LIMIT_X <= 0.6 && EYE_LIMIT_Y <= 0.45);
 });
+
+test('the chin seam is filled from the skin on both sides and lips are left alone', async () => {
+  const { smoothChinShading, smoothUnderChin, CHIN_ATLAS } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
+  const w = 2048, h = 2048, d = pixels(w, h, [200, 160, 140]);
+  const set = (x, y, rgb) => { const i = (y * w + x) * 4; d[i] = rgb[0]; d[i + 1] = rgb[1]; d[i + 2] = rgb[2]; };
+  for (let y = 1000; y < 1100; y += 7) set(1960, y, [60, 40, 35]);       // dark stitch dots
+  set(1880, 1060, [230, 120, 130]);                                         // a lip pixel at the edge
+  assert.ok(smoothChinShading(d, w, h) > 0);
+  const dot = at(d, w, 1960, 1000);
+  assert.ok(dot[0] > 150, `seam dot filled, got ${dot}`);
+  assert.deepEqual(at(d, w, 1880, 1060), [230, 120, 130]);
+  assert.ok(CHIN_ATLAS.seamLeft < CHIN_ATLAS.seamRight);
+  const n = pixels(w, h, [190, 150, 130]);
+  for (let x = 700; x < 860; x++) for (let y = 94; y < 140; y++) { const i = (y * w + x) * 4; n[i] = 120; n[i + 1] = 110; n[i + 2] = 105; }
+  smoothUnderChin(n, w, h);
+  const under = at(n, w, 782, 118);
+  assert.ok((under[0] + under[1] + under[2]) / 3 > 140, `under-chin lifted towards the neck, got ${under}`);
+  assert.throws(() => smoothChinShading(new Uint8ClampedArray(4), 2, 2), /AURA_SKIN_BUFFER/);
+});
