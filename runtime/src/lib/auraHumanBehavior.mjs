@@ -34,7 +34,10 @@ export function createHumanBehavior(seed=0xa031){
   let cue=null,priorLevel=0,accent=0,accentPeak=0,nextAccent=0,accentAt=-10,breathPhase=0,headX=0,headY=0,oldHeadX=0,oldHeadY=0,hairX=0,hairY=0,weight=0,nextWeight=4,weightTarget=0;
   let brow=0,smile=0,cheek=0,roll=0,nodPose=0,style=normalizeMotionStyle();
   let nextIdleGesture=6.5,idleGestureAt=-20,idleGestureKind=0,shoulderLift=0,smilePulse=0,tiltPulse=0;
-  const out={mode:'idle',headYaw:0,headPitch:0,headRoll:0,eyeX:0,eyeY:0,attentionX:0,attentionY:0,brow:0,smile:0,cheek:0,breath:0,handBeat:0,weight:0,hairYaw:0,hairPitch:0,accent:0,shoulderLift:0};
+  // Variation (review 2026-12-03): no gesture, glance or expression repeats with the same size and tempo.
+  let idleGestureAmp=1,idleGestureDur=2.1,glanceTau=.065,moodSmile=0,moodBrow=0,inhaleAt=-10;
+  let micro={kind:-1,at:-20,dur:1,amp:0,side:1},nextMicro=5;
+  const out={mode:'idle',headYaw:0,headPitch:0,headRoll:0,eyeX:0,eyeY:0,attentionX:0,attentionY:0,brow:0,smile:0,cheek:0,breath:0,handBeat:0,weight:0,hairYaw:0,hairPitch:0,accent:0,shoulderLift:0,inhale:0,smileAsym:0,lipPress:0,shiftEvent:0};
   function neutral(){for(const key of Object.keys(out))if(key!=='mode')out[key]=0;out.mode='idle';return out;}
   return {
     setStyle(next){style=normalizeMotionStyle(next);},
@@ -44,11 +47,12 @@ export function createHumanBehavior(seed=0xa031){
     },
     update(input={},delta=.033,reduced=false){
       const dt=clamp(delta,0,.1);
-      if(reduced){cue=null;mode='idle';age=0;accent=accentPeak=0;accentAt=-10;priorLevel=0;headX=headY=oldHeadX=oldHeadY=attentionX=attentionY=hairX=hairY=weight=0;weightTarget=0;brow=smile=cheek=roll=nodPose=0;glanceUntil=0;nextGlance=time+3;nextWeight=time+4;nextIdleGesture=time+6;idleGestureAt=-20;shoulderLift=smilePulse=tiltPulse=0;return neutral();}
+      if(reduced){micro={kind:-1,at:-20,dur:1,amp:0,side:1};moodSmile=moodBrow=0;inhaleAt=-10;cue=null;mode='idle';age=0;accent=accentPeak=0;accentAt=-10;priorLevel=0;headX=headY=oldHeadX=oldHeadY=attentionX=attentionY=hairX=hairY=weight=0;weightTarget=0;brow=smile=cheek=roll=nodPose=0;glanceUntil=0;nextGlance=time+3;nextWeight=time+4;nextIdleGesture=time+6;idleGestureAt=-20;shoulderLift=smilePulse=tiltPulse=0;return neutral();}
       time+=dt;
       // Listening interrupts a presentation's attention, speaking wins over work telemetry.
       const next=input.listening?'listening':input.speaking?'speaking':input.phase==='awaiting_decision'?'decision':input.phase==='verifying'?'verifying':input.active||input.phase==='analyzing'?'thinking':'idle';
-      if(next!==mode){mode=next;age=0;glanceUntil=0;nextGlance=time+2.8+random()*2.2;if(mode==='listening')cue=null;}
+      // People take a breath before they start to speak.
+      if(next!==mode){if(next==='speaking')inhaleAt=time;mode=next;age=0;glanceUntil=0;nextGlance=time+2.8+random()*2.2;if(mode==='listening')cue=null;}
       else age+=dt;
       if(cue&&time>=cue.until)cue=null;
       const level=input.speaking&&!input.listening?clamp(input.level):0;
@@ -64,10 +68,18 @@ export function createHumanBehavior(seed=0xa031){
         const idle=mode==='idle'||mode==='thinking'||mode==='verifying';
         glanceX=direction*(idle?.22+random()*.12:.055+random()*.06);glanceY=(random()-.55)*(idle?.20:.07);
         glanceUntil=time+(idle?1.7+random()*1.25:.26+random()*.38);
+        glanceTau=.045+random()*.07; // some glances are quick, some lazy
         nextGlance=time+(mode==='listening'?4.4:idle?5.0:2.9)+random()*3.8;
       }
-      if(mode==='idle'&&time>=nextIdleGesture){idleGestureAt=time;idleGestureKind=Math.floor(random()*3);nextIdleGesture=time+7+random()*8;}
-      const idleEnvelope=mode==='idle'?pulse(time,idleGestureAt,2.1):0;
+      if(mode==='idle'&&time>=nextIdleGesture){idleGestureAt=time;idleGestureKind=Math.floor(random()*3);idleGestureAmp=.55+random()*.6;idleGestureDur=1.5+random()*1.4;nextIdleGesture=time+7+random()*8;}
+      const idleEnvelope=mode==='idle'?pulse(time,idleGestureAt,idleGestureDur)*idleGestureAmp:0;
+      // Small facial events between words or while she listens: a one-sided smile, a brow flash, pressed lips.
+      if(mode!=='speaking'&&time>=nextMicro){micro={kind:Math.floor(random()*3),at:time,dur:.6+random()*1.1,amp:.5+random()*.5,side:random()<.5?-1:1};nextMicro=time+5+random()*8;}
+      const microEnvelope=mode!=='speaking'?pulse(time,micro.at,micro.dur)*micro.amp:0;
+      // Slow mood drift (mean-reverting random walk) so the resting face is never exactly the same.
+      const rootDt=Math.sqrt(dt);
+      moodSmile=clamp(moodSmile-moodSmile*dt/7+(random()-.5)*rootDt*.06,-.07,.07);
+      moodBrow=clamp(moodBrow-moodBrow*dt/5+(random()-.5)*rootDt*.03,-.025,.03);
       shoulderLift=damp(shoulderLift,idleGestureKind===0?idleEnvelope:0,dt,.22);
       smilePulse=damp(smilePulse,idleGestureKind===1?idleEnvelope:0,dt,.25);
       tiltPulse=damp(tiltPulse,idleGestureKind===2?idleEnvelope:0,dt,.28);
@@ -76,13 +88,16 @@ export function createHumanBehavior(seed=0xa031){
       else if(mode!=='listening'&&cue&&(cue.action==='present-left'||cue.action==='present-right'))tx=cue.action==='present-left'?-.28:.28;
       else if(mode==='thinking'&&age>.32&&age<1.65){tx=.11;ty=.055;}
       else if(time<glanceUntil&&(mode==='listening'||!hasTarget)){tx=glanceX;ty=glanceY;}
-      attentionX=damp(attentionX,tx,dt,.065);attentionY=damp(attentionY,ty,dt,.075);
+      attentionX=damp(attentionX,tx,dt,glanceTau);attentionY=damp(attentionY,ty,dt,glanceTau*1.15);
       headX=damp(headX,attentionX*(mode==='idle'||mode==='thinking'||mode==='verifying'?.84:.72),dt,.28);headY=damp(headY,attentionY*.75,dt,.27);
       const nod=mode==='listening'?pulse(age,.55,.72)*.045:mode==='speaking'?pulse(time,accentAt+.045,.4)*accent*.028:0;
       const breathRate=mode==='speaking'?.82:mode==='listening'?1.04:.94;
       breathPhase=(breathPhase+dt*breathRate)%(Math.PI*2);
-      const breath=Math.sin(breathPhase)*.75+.16*Math.sin(2*breathPhase-.5);
-      if(time>=nextWeight){weightTarget=(random()-.5)*.026;nextWeight=time+4+random()*5;}
+      const inhale=pulse(time,inhaleAt,.55);
+      const breath=Math.sin(breathPhase)*.75+.16*Math.sin(2*breathPhase-.5)+inhale*.9;
+      // A weight shift in the chair; its size is reported once so the stage can play a matching creak.
+      out.shiftEvent=0;
+      if(time>=nextWeight){const previous=weightTarget;weightTarget=(random()-.5)*.026;nextWeight=time+4+random()*5;const moved=Math.abs(weightTarget-previous);if(moved>.008)out.shiftEvent=clamp(moved/.026);}
       weight=damp(weight,weightTarget,dt,.95);
       // Secondary hair lag follows head acceleration; no constant wind oscillation.
       const dx=dt>0?(headX-oldHeadX)/dt:0,dy=dt>0?(headY-oldHeadY)/dt:0;
@@ -99,10 +114,12 @@ export function createHumanBehavior(seed=0xa031){
       // A subtle orienting response at listening onset; not semantic agreement,
       // emotion recognition, or a claim that the operator's words were understood.
       const orienting=mode==='listening'?pulse(age,.10,.95)*.042:0;
-      const browTarget=clamp((mode==='decision'?.075:mode==='listening'?.035:0)+orienting+accent*.065+((tone==='focused'||tone==='concerned')?.025:0),0,.15);
+      const browTarget=clamp((mode==='decision'?.075:mode==='listening'?.035:0)+orienting+accent*.065+((tone==='focused'||tone==='concerned')?.025:0)+moodBrow+(micro.kind===1?microEnvelope*.11:0),0,.15);
       // A friendly resting expression with smiling eyes (operator 2026-11-28); concern still reads as serious.
       const smileTarget=mode==='listening'?.36:mode==='speaking'?(tone==='warm'?.30:tone==='concerned'?.03:.20)+accent*.04:mode==='decision'?.12:.27+.035*Math.sin(time*.7)+.15*smilePulse;
-      brow=damp(brow,clamp(browTarget*style.expressiveness,0,.15),dt,.17/style.pace);smile=damp(smile,clamp(smileTarget*style.expressiveness,0,.45),dt,.45/style.pace);
+      brow=damp(brow,clamp(browTarget*style.expressiveness,0,.15),dt,.17/style.pace);smile=damp(smile,clamp((smileTarget+(mode==='speaking'?0:moodSmile))*style.expressiveness,0,.45),dt,.45/style.pace);
+      out.smileAsym=micro.kind===0?microEnvelope*.45*micro.side:0;
+      out.lipPress=micro.kind===2?microEnvelope*.32:0;out.inhale=inhale;
       cheek=damp(cheek,clamp(smile*.62+accent*.027,0,.24),dt,.19);
       out.brow=brow;out.smile=smile;out.cheek=cheek;
       out.breath=breath;out.handBeat=mode==='speaking'?pulse(time,accentAt+.07,.65)*accentPeak:0;

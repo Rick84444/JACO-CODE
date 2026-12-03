@@ -128,6 +128,38 @@ const aura = (() => {
   };
 })();
 
+// Room sound: a soft leather-chair creak when she shifts her weight (the rig reports the shift and its size).
+// Synthesised as a stick-slip series of short resonant pulses, so no recording ships and no two creaks are the
+// same. Only while spoken replies are on, and only once the browser allows audio after an operator gesture.
+const foley = (() => {
+  let ctx = null, lastAt = 0;
+  return {
+    chair(strength = 0.5) {
+      if (detached || document.hidden || !voice?.on) return false;
+      const now = performance.now(); if (now - lastAt < 2500) return false; lastAt = now;
+      try { ctx ??= new AudioContext(); } catch { return false; }
+      if (ctx.state === 'suspended') { void ctx.resume().catch(() => {}); return false; }
+      const level = Math.min(1, Math.max(0.15, strength)), t0 = ctx.currentTime + 0.02;
+      const out = ctx.createGain(); out.gain.value = 0.028 * level; out.connect(ctx.destination);
+      const noise = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.03), ctx.sampleRate), data = noise.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (data.length * 0.25));
+      const base = 150 + Math.random() * 220, pulses = 5 + Math.round(level * 9 + Math.random() * 4);
+      let t = t0;
+      for (let p = 0; p < pulses; p++) {
+        const src = ctx.createBufferSource(); src.buffer = noise; src.playbackRate.value = 0.7 + Math.random() * 0.6;
+        const band = ctx.createBiquadFilter(); band.type = 'bandpass'; band.Q.value = 6 + Math.random() * 6;
+        band.frequency.value = base * (1 + p / pulses * (Math.random() < 0.5 ? 0.35 : -0.2));
+        const env = ctx.createGain(); env.gain.setValueAtTime(0.6 + Math.random() * 0.4, t); env.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+        src.connect(band).connect(env).connect(out); src.start(t); src.stop(t + 0.07);
+        t += 0.012 + Math.random() * 0.03;
+      }
+      setTimeout(() => out.disconnect(), (t - t0 + 0.2) * 1000);
+      return true;
+    },
+  };
+})();
+document.addEventListener('aura-foley', e => { if (e.detail?.kind === 'chair') foley.chair(Number(e.detail.strength) || 0.5); });
+
 
 // Presentation state is independent of task execution; only observed activity opens the work view.
 let sceneMode = 'talk', lastConversationAt = Date.now(), lastWorkAt = 0, lastAnnouncementAt = 0;
