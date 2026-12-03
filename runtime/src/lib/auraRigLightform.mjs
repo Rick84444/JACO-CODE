@@ -1,11 +1,12 @@
 import {createFaceCoordination,COORDINATED_CHANNELS} from './auraFaceCoordination.mjs';
-import {resolveEyeFixation} from './auraHumanBehavior.mjs';
+import {resolveEyeFixation,createMicroSaccades,EYE_GAIN_X,EYE_GAIN_Y,EYE_LIMIT_X,EYE_LIMIT_Y} from './auraHumanBehavior.mjs';
 import {loadBodyCapture} from './auraBodyCapture.mjs';
 import {normalizeMotionStyle,STYLE_FEEDBACK} from './auraBodyLanguage.mjs';
 import {RECORDED_CHANNELS,createRecordedMotion,loadRecordedMotion} from './auraRecordedMotion.mjs';
 import {FACE_CHANNELS,createNeuralMixer} from './auraNeuralFace.mjs';
 import {createSecondaryRig} from './auraSecondaryRig.mjs';
 import {createV31OpticalRig} from './auraV31OpticalRig.mjs';
+import {applyOfficeLook,OFFICE_ENVIRONMENT_INTENSITY} from './auraOfficeLook.mjs';
 import {createHumanBehavior} from './auraHumanBehavior.mjs';
 import {createAuraBodyRig} from './auraBodyRig.mjs';
 import {createStageFraming} from './auraBodyMotion.mjs';
@@ -1172,7 +1173,12 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
         if(officeLights.length!==3)console.warn('Unexpected Office V40 light count',officeLights.length);
         const ambient=new THREE.HemisphereLight(0xfff3e7,0x353c49,.22);scene.add(ambient);
         canvas.dataset.officeLightScale=String(officeLightScale);
-        optics={ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'authored',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:false,surfaceCount:0,skinDetailReady:false,hairDetailReady:false}),dispose(){scene.remove(ambient);}};
+        const look=applyOfficeLook(scene,model,renderer);
+        canvas.dataset.officeEnvironment=look.status.environment?String(OFFICE_ENVIRONMENT_INTENSITY):'unavailable';
+        canvas.dataset.officeSkinPixels=String(look.status.skinPixels);
+        canvas.dataset.officeHairMaterials=String(look.status.hairMaterials);
+        canvas.dataset.officeDeskBounce=String(look.status.deskBounce);
+        optics={ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'authored',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:look.status.environment,surfaceCount:0,skinDetailReady:look.status.skinPixels>0,hairDetailReady:look.status.hairMaterials>0}),dispose(){scene.remove(ambient);look.dispose();}};
       }else optics=createV31OpticalRig(scene,model,renderer,{operatorStudio,authored});
       lightBody={
         update(_t,_e,_b,_s,_q,_d,_p,dt,reduced){
@@ -1223,7 +1229,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
     };
 
     let energy=0,gazeX=0,gazeY=0,smoothJaw=0;
-    const speechPose=emptySpeechPose(),speechTarget=emptySpeechPose(),naturalBlink=createNaturalBlink();
+    const speechPose=emptySpeechPose(),speechTarget=emptySpeechPose(),naturalBlink=createNaturalBlink(),microSaccades=createMicroSaccades();let lastGazeAim=0;
     const neuralMixer=createNeuralMixer();let neuralPlayback=null;
     const faceCoordinator=anatomical?createFaceCoordination():null;
     const faceBase=Object.fromEntries(COORDINATED_CHANNELS.map(n=>[n,0]));
@@ -1368,7 +1374,10 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
 
       const breathPhase=t*1.15;
       const breath=still?0:humanPose?humanPose.breath:Math.sin(breathPhase)+.24*Math.sin(breathPhase*2.0-.55);
+      // Seated in the office: a smaller breath in the chest and the weight shifting in the chair. The authored
+      // seated pose is the base, so these stay small rotations on top of it.
       if(!office)rotate('Spine2',still?0:.021*breath,yaw*.16,roll*.24);
+      else rotate('Spine2',still?0:.011*breath,yaw*.07+(humanPose?.weight||0)*1.1,roll*.10+(humanPose?.weight||0)*.7);
       rotate('Neck',pitch*.36-.008*breath,yaw*.28,roll*.34);
       rotate('Head',pitch*.72+(anatomical&&!still?CHIN_UP:0)+(!anatomical&&state.speaking&&!still?.018*Math.sin(t*3.9)*clamp(smoothJaw*2.5,0.2,1.0):0),yaw*.76,roll*.64);
       // The model is authored in an A-pose; with the arms lowered the collarbones stayed raised and the upper arm
@@ -1377,6 +1386,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       const shoulderLift=still?0:(humanPose?.shoulderLift||0);
       if(!office)rotate('LeftShoulder',still?0:.027*breath+.025*shoulderLift,0,-.016*breath+drop-.065*shoulderLift);
       if(!office)rotate('RightShoulder',still?0:.027*breath+.003+.025*shoulderLift,0,.016*breath-drop+.065*shoulderLift);
+      if(office){rotate('LeftShoulder',still?0:.014*breath+.012*shoulderLift,0,-.008*breath-.03*shoulderLift);rotate('RightShoulder',still?0:.014*breath+.012*shoulderLift,0,.008*breath+.03*shoulderLift);}
+      if(office&&humanPose?.shiftEvent>0&&!still)canvas.dispatchEvent(new CustomEvent('aura-foley',{bubbles:true,detail:{kind:'chair',strength:humanPose.shiftEvent}}));
       canvas.dataset.shoulderLift=shoulderLift.toFixed(3);
 
       if(!secondaryRig)for(let j=0;j<4;j++){
@@ -1391,7 +1402,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       const blinkCycle=t%5.3;
       const b1=smoothstep(1.98,2.06,blinkCycle)*(1-smoothstep(2.06,2.23,blinkCycle));
       const b2=smoothstep(2.32,2.39,blinkCycle)*(1-smoothstep(2.39,2.54,blinkCycle))*.84;
-      const blink=still?0:anatomical?naturalBlink(t,currentAudioLevel):Math.max(b1,b2);
+      const gazeAim=humanPose?humanPose.attentionX*EYE_GAIN_X:0,gazeShift=Math.abs(gazeAim-lastGazeAim);lastGazeAim=gazeAim;
+      const blink=still?0:anatomical?naturalBlink(t,currentAudioLevel,gazeShift*6):Math.max(b1,b2);
 
       // V31 never pretends that the synthetic cadence is a measured phoneme.
       const canUseFallback=!anatomical||Boolean(liveFormants||hasExternalLevel||state.phonemes);
@@ -1411,9 +1423,12 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       const microSaccadeY=still?0:.022*Math.cos(t*1.75)-(isVerifying?.03:0);
       const gazeWeight=relaxedGaze&&state.listening?.15:1;
       const fixation=humanPose?resolveEyeFixation(humanPose.attentionX,humanPose.attentionY,yaw,pitch):null;
-      const eyeTarget=fixation?finiteClamp(fixation.x*2.35+microSaccadeX*.55,-.85,.85,0):contact?clamp(-yaw*1.8+microSaccadeX*.05,-.55,.55):(yaw*.44+microSaccadeX)*gazeWeight;
+      // Human eyes hold a fixation and then jump; a continuous sine drift read as nervous flicking, and the
+      // former 2.35x gain pushed the irises into the eye corners on an ordinary glance (review 2026-12-02).
+      const hold=fixation?microSaccades.update(t,still):null;
+      const eyeTarget=fixation?finiteClamp(fixation.x*EYE_GAIN_X+hold.x,-EYE_LIMIT_X,EYE_LIMIT_X,0):contact?clamp(-yaw*1.8+microSaccadeX*.05,-.55,.55):(yaw*.44+microSaccadeX)*gazeWeight;
       gazeX=still?0:gazeX+(eyeTarget-gazeX)*(humanPose?1-Math.exp(-dt/.045):contact?1-Math.exp(-dt*24):.24);
-      gazeY=still?0:gazeY+((fixation?finiteClamp(fixation.y*2.1+microSaccadeY*.6,-.65,.65,0):(pitch*.46+microSaccadeY)*gazeWeight)-gazeY)*(humanPose?1-Math.exp(-dt/.045):.24);
+      gazeY=still?0:gazeY+((fixation?finiteClamp(fixation.y*EYE_GAIN_Y+hold.y,-EYE_LIMIT_Y,EYE_LIMIT_Y,0):(pitch*.46+microSaccadeY)*gazeWeight)-gazeY)*(humanPose?1-Math.exp(-dt/.045):.24);
 
       const squint=still?0:humanPose?humanPose.cheek:finiteClamp(smile*.45+visemes.cheek+(isAnalyzing?.14:0),0,.38,0);
 
@@ -1431,8 +1446,9 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
           assign(VISEMES[i],value*mouthGain);
         }
         assign('mouthClose',timed?speechPose.close:0);
-        assign('mouthPressLeft',timed?speechPose.press:0);assign('mouthPressRight',timed?speechPose.press:0);
-        assign('mouthSmileLeft',smile);assign('mouthSmileRight',smile*.88);
+        const press=timed?speechPose.press:(humanPose?.lipPress||0),asym=humanPose?.smileAsym||0;
+        assign('mouthPressLeft',press);assign('mouthPressRight',press);
+        assign('mouthSmileLeft',smile*(1+asym));assign('mouthSmileRight',smile*.88*(1-asym));
         assign('browInnerUp',humanPose?.brow??0);
         assign('browOuterUpLeft',(humanPose?.brow??0)*.62);
         assign('browOuterUpRight',(humanPose?.brow??0)*.48);
@@ -1549,7 +1565,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       }
       if(anatomical){
         const readSpeech=name=>{const idx=face.morphTargetDictionary[name];return idx===undefined?0:face.morphTargetInfluences[idx]||0;};
-        const finalJaw=constrainSpeechMouth(readSpeech,assign,{active:speechActive,level:currentAudioLevel,hasSignal:speechSignal});
+        const finalJaw=constrainSpeechMouth(readSpeech,assign,{active:speechActive,level:currentAudioLevel,hasSignal:speechSignal,restPress:still?0:(humanPose?.lipPress||0)});
         canvas.dataset.finalJaw=finalJaw.toFixed(4);
         canvas.dataset.speechSignal=String(speechSignal);
       }

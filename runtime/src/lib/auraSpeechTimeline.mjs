@@ -40,11 +40,14 @@ export function approachSpeechPose(current,target,dt){
 export function createNaturalBlink(seed=0x5a17){
   let s=seed>>>0,last=-1,start=0,next=1.6;
   const rnd=()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};
-  return (time,level=0)=>{
+  // gazeShift: size of a new gaze jump this frame. People often blink as the eyes move to a new target
+  // (gaze-evoked blinks); a large enough jump starts a blink with some probability.
+  return (time,level=0,gazeShift=0)=>{
     if(!Number.isFinite(time))return 0;
     if(last<0||time<last||time-last>5){start=-1;next=time+1.4+rnd()*2.2;}
     last=time;
     if(time>=next){start=time;next=time+2.4+rnd()*3.8+(level>.4?.45:0);}
+    else if(gazeShift>.12&&(start<0||time-start>.7)&&rnd()<Math.min(.65,gazeShift*2.2)){start=time;next=Math.max(next,time+1.6+rnd()*2.4);}
     const age=time-start;
     if(start<0||age<0||age>.20)return 0;
     const x=age<.075?age/.075:1-(age-.075)/.125;
@@ -56,7 +59,8 @@ export function createNaturalBlink(seed=0x5a17){
 // pauses and cancellation release every jaw/viseme channel. Keep upper-face
 // expressions independently controlled. The gain budget avoids additive jaw
 // displacement from phoneme shapes that already contain an opening.
-export function constrainSpeechMouth(read,write,{active=false,level=0,hasSignal=false}={}){
+// restPress: a non-speech lip press from the idle behaviour (pressed lips while thinking); never opens the jaw.
+export function constrainSpeechMouth(read,write,{active=false,level=0,hasSignal=false,restPress=0}={}){
  const signal=clamp(level);
  const moving=active&&hasSignal&&signal>.015;
  const closure=moving?clamp(Math.max(read('viseme_PP'),read('mouthClose'),read('mouthPressLeft'),read('mouthPressRight'))):0;
@@ -65,6 +69,7 @@ export function constrainSpeechMouth(read,write,{active=false,level=0,hasSignal=
  const jaw=moving?Math.min(.24,clamp(read('jawOpen')))*(1-.9*closure):0;
  write('jawOpen',jaw);
  for(const name of VISEMES)write(name,moving?clamp(read(name))*scale:0);
- for(const name of ['mouthClose','mouthPressLeft','mouthPressRight'])write(name,moving?clamp(read(name)):0);
+ write('mouthClose',moving?clamp(read('mouthClose')):0);
+ for(const name of ['mouthPressLeft','mouthPressRight'])write(name,moving?clamp(read(name)):clamp(restPress,0,.4));
  return jaw;
 }
