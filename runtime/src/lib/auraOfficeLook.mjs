@@ -169,55 +169,6 @@ export function smoothUnderChin(data, width, height, area = UNDER_CHIN_ATLAS) {
   return changed;
 }
 
-// Face shape towards the operator's reference portrait (operator 2026-12-03: "too masculine, wrong proportions").
-// Measured on a near-orthographic front render against the reference, in units of the interpupillary distance:
-// jaw width 1.94 vs 1.51, mouth width 0.87 vs 0.73, eye-to-chin 1.66 vs 1.80, and thin lips. The warp tapers the
-// jaw, narrows and lengthens the chin, narrows the mouth and fills the lips. Landmarks are texture positions on the
-// body (the photo projection fixes them), so the frame follows the face whatever the mesh's own axes are.
-export const FACE_LANDMARKS_UV = Object.freeze({ cornerA: [1866, 865], cornerB: [1866, 1255], lip: [1858, 1050], chin: [1965, 1062], nose: [1795, 1045] });
-// lowerLength stretches mouth-to-chin: eye-to-chin had to grow by about 8 %, i.e. mouth-to-chin by about 19 %.
-export const FACE_SHAPE = Object.freeze({ jaw: 0.32, chinNarrow: 0.25, chinDrop: 0.12, lowerLength: 0.17, mouthNarrow: 0.16, lipFull: 0.55, lipForward: 0.08 });
-
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const unit = a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
-
-/** The face frame from body landmarks: origin at the lips, x across the mouth, y up, z forward; m = scale unit. */
-export function faceFrame(position, uv, landmarks = FACE_LANDMARKS_UV, size = 2048) {
-  const near = ([U, V]) => { let best = 0, bd = Infinity; for (let i = 0; i < uv.length / 2; i++) { const d = (uv[i * 2] * size - U) ** 2 + (uv[i * 2 + 1] * size - V) ** 2; if (d < bd) { bd = d; best = i; } } return [position[best * 3], position[best * 3 + 1], position[best * 3 + 2]]; };
-  const a = near(landmarks.cornerA), b = near(landmarks.cornerB), origin = near(landmarks.lip), chin = near(landmarks.chin), nose = near(landmarks.nose);
-  const ex = unit(sub(b, a)), m = Math.hypot(...sub(b, a)) / 2;
-  let up = sub(nose, chin); const k = dot(up, ex); up = unit([up[0] - ex[0] * k, up[1] - ex[1] * k, up[2] - ex[2] * k]);
-  let ez = unit([ex[1] * up[2] - ex[2] * up[1], ex[2] * up[0] - ex[0] * up[2], ex[0] * up[1] - ex[1] * up[0]]);
-  if (dot(sub(nose, origin), ez) < 0) ez = [-ez[0], -ez[1], -ez[2]];
-  return { origin, ex, ey: up, ez, m };
-}
-
-/**
- * Warp positions with the face-shape field. Positions are in the same space as the frame. Pure; returns a new array.
- * @param {ArrayLike<number>} position xyz per vertex
- */
-export function warpFaceShape(position, frame, shape = FACE_SHAPE) {
-  const out = Float32Array.from(position), { origin, ex, ey, ez, m } = frame;
-  for (let i = 0; i < position.length / 3; i++) {
-    const d = [position[i * 3] - origin[0], position[i * 3 + 1] - origin[1], position[i * 3 + 2] - origin[2]];
-    const u = dot(d, ex) / m, v = dot(d, ey) / m, w = dot(d, ez) / m;
-    const front = smoothstep(-3.2, -1.2, w);
-    if (front <= 0 || v > 1.2 || v < -3.4) continue;
-    const below = (1 - smoothstep(-1.4, 0.4, v)) * smoothstep(-3.4, -2.2, v);
-    let du = -u * shape.jaw * below * front, dv = 0, dw = 0;
-    // Stretch everything below the lips downwards, fading out into the neck so the throat does not move.
-    if (v < 0) dv += v * (shape.lowerLength || 0) * front * smoothstep(-3.6, -2.4, v);
-    const chin = Math.exp(-((u / 1.1) ** 2)) * (1 - smoothstep(-1.6, -0.6, v)) * smoothstep(-3.0, -2.0, v) * front;
-    du += -u * shape.chinNarrow * chin; dv += -shape.chinDrop * chin;
-    const mouth = Math.exp(-((v / 0.45) ** 2)) * (1 - smoothstep(0.6, 1.6, Math.abs(u))) * front;
-    du += -u * shape.mouthNarrow * mouth;
-    const lips = Math.exp(-((v / 0.28) ** 2)) * Math.exp(-((u / 0.95) ** 2)) * front;
-    dv += v * shape.lipFull * lips; dw += shape.lipForward * lips;
-    for (let c = 0; c < 3; c++) out[i * 3 + c] = position[i * 3 + c] + (ex[c] * du + ey[c] * dv + ez[c] * dw) * m;
-  }
-  return out;
-}
-
 // Lower face in UV space (2048 atlas, rows from the top as glTF stores them). The photo fit left creases in
 // the mesh between the mouth corners and the jaw; with a flat skin colour they still shaded like stubble.
 export const LOWER_FACE_UV = Object.freeze({ cx: 1922, cy: 1060, rx: 140, ry: 320 });
@@ -340,7 +291,7 @@ function correctSkinMap(material) {
  * @param {THREE.WebGLRenderer} renderer
  */
 export function applyOfficeLook(scene, model, renderer) {
-  const status = { environment: false, skinPixels: 0, hairMaterials: 0, deskBounce: false, faceNormals: false, skinLayer: false, faceShape: false };
+  const status = { environment: false, skinPixels: 0, hairMaterials: 0, deskBounce: false, faceNormals: false, skinLayer: false };
   let environment = null, bounce = null, skin = null;
   // Light reflected up from the desk in front of her. The three authored lights all sit above the face, so
   // the fold under the lower lip stayed dark even with the environment fill; a desk bounce is what lights
@@ -361,19 +312,8 @@ export function applyOfficeLook(scene, model, renderer) {
     scene.environment = environment; scene.environmentIntensity = OFFICE_ENVIRONMENT_INTENSITY;
     status.environment = true;
   } catch (error) { console.warn('Aura office environment unavailable', error); }
-  // Face shape first, on every skinned part that shares the head (body, brows, lashes, teeth, hair), so they stay together.
-  try {
-    let body = null; model.traverse(o => { if (o.isSkinnedMesh && o.name === 'Human') body = o; });
-    const g = body?.geometry;
-    if (g?.attributes.position && g.attributes.uv) {
-      const frame = faceFrame(g.attributes.position.array, g.attributes.uv.array);
-      model.traverse(o => {
-        if (!o.isSkinnedMesh || !o.geometry?.attributes.position) return;
-        const p = o.geometry.attributes.position; p.array.set(warpFaceShape(p.array, frame)); p.needsUpdate = true; o.geometry.computeBoundingSphere();
-      });
-      status.faceShape = true;
-    }
-  } catch (error) { console.warn('Aura face shape skipped', error); }
+  // Preserve the pinned GLB's base positions and relative morph targets. Facial shape changes
+  // require an authored, retargeted asset and measured lip contact, not a runtime warp.
   const seen = new Set();
   model.traverse(object => {
     if (!object.isSkinnedMesh) return;
