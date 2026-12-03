@@ -100,3 +100,23 @@ test('the skin layer pore field is deterministic, tileable-sized and has real re
   assert.ok(max - min > 200, 'full height range used');
   assert.ok(PORE_BUMP > 0 && PORE_BUMP <= 1 && PORE_REPEAT >= 20);
 });
+
+test('the face-shape warp tapers the jaw and lengthens the chin but leaves the eyes and the back of the head', async () => {
+  const { warpFaceShape, faceFrame, FACE_SHAPE } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
+  const frame = { origin: [0, 0, 0], ex: [1, 0, 0], ey: [0, 1, 0], ez: [0, 0, 1], m: 1 };
+  //            jaw side        chin             eye            back of head     lip corner
+  const p = [2, -1.2, 0,      0, -1.8, 0,      1.5, 2.5, 0,   2, -1.2, -5,     0.9, 0, 0];
+  const o = warpFaceShape(p, frame);
+  assert.ok(o[0] < 2, 'jaw side moves towards the midline');
+  assert.ok(o[4] < -1.8, 'chin moves down');
+  const same = (a, b) => a.every((x, i) => Math.abs(x - b[i]) < 1e-6);
+  assert.ok(same(Array.from(o.slice(6, 9)), [1.5, 2.5, 0]), 'eye region untouched');
+  assert.ok(same(Array.from(o.slice(9, 12)), [2, -1.2, -5]), 'back of the head untouched');
+  assert.ok(o[12] < 0.9, 'mouth narrows');
+  assert.ok(FACE_SHAPE.jaw > 0 && FACE_SHAPE.jaw < 0.5);
+  // The frame comes from landmark texture positions: origin at the lip vertex, x across the mouth.
+  const uv = [1866 / 2048, 865 / 2048, 1866 / 2048, 1255 / 2048, 1858 / 2048, 1050 / 2048, 1965 / 2048, 1062 / 2048, 1795 / 2048, 1045 / 2048];
+  const pos = [-1, 0, 0, 1, 0, 0, 0, 0, 0.1, 0, -1.5, 0, 0, 1, 0.5];
+  const f = faceFrame(pos, uv);
+  assert.deepEqual(f.origin, [0, 0, 0.1]); assert.equal(f.m, 1); assert.ok(f.ex[0] > 0.99 && f.ey[1] > 0.9 && f.ez[2] > 0.5);
+});
