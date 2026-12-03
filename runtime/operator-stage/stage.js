@@ -1879,7 +1879,7 @@ function createGalleryDesktop(){
     const choices=Array.isArray(a.actions)?a.actions.filter(x=>Object.hasOwn(approvalLabels,x)):[];
     for(const choice of choices){
       const b=action(approvalLabels[choice],()=>void decideApproval(id,choice));
-      b.disabled=!approvalFresh||state.busy||missing;
+      b.disabled=!approvalFresh||state.busy||state.submitted||missing;
       controls.append(b);
     }
     panel.append(controls);
@@ -1889,7 +1889,7 @@ function createGalleryDesktop(){
   }
   async function decideApproval(id,choice){
     const a=approvalItems.get(id),state=approvalState.get(id),w=wins.get(id);
-    if(!approvalFresh||!a||!state||state.busy||!a.actions?.includes(choice))return;
+    if(!approvalFresh||!a||!state||state.busy||state.submitted||!a.actions?.includes(choice))return;
     const d=a.details||{};
     if([d.error,d.code,d.errorCode,d.latestReceipt?.error,d.latestReceipt?.code].includes('NOVA_MISSION_NOT_FOUND'))return;
     const positive=positiveApproval.has(choice);
@@ -1902,7 +1902,7 @@ function createGalleryDesktop(){
         confirmation:positive?{schema:'jaco.operator-confirmation/v1',approvalId:String(a.id),decision:choice,acknowledged:true,statement:('Jag har granskat omfattning och risk för: '+(a.title||a.id)).slice(0,500)}:null
       });
       if(data.success===false)throw Error('Decision rejected');
-      state.message='Beslut skickat. Väntar på verifierad uppdatering.';
+      state.submitted=true;state.message='Beslut skickat. Väntar på verifierad uppdatering.';
     }catch(error){state.message='Beslutet är inte verifierat: '+String(error.message||error);}
     finally{state.busy=false;if(approvalItems.has(id))renderApproval(id,w.body);void refreshApprovals();}
   }
@@ -1920,8 +1920,9 @@ function createGalleryDesktop(){
         const previous=approvalItems.get(id),changed=JSON.stringify(previous)!==JSON.stringify(a);
         approvalItems.set(id,a);
         if(!previous){
-          approvalState.set(id,{busy:false,message:''});open(id);
+          approvalState.set(id,{busy:false,submitted:false,message:''});open(id);
         }else if(changed||!wasFresh){
+          if(changed){const state=approvalState.get(id);if(state&&!state.busy){state.submitted=false;state.message='';}}
           const w=wins.get(id);if(w)renderApproval(id,w.body);
         }
       }
