@@ -14,6 +14,11 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { patchSkinLighting, shaderPatch } from './auraSurfaceDetail.mjs';
 
+// Layer audit (2026-12-03): the under-layer of photo hair ("V26 neutral platinum") averages a neutral grey
+// (189,173,162) while the visible front hair is warm blond (168,140,123); through the gaps of the front hair it
+// showed as grey strands at the sides and back. Tint it by the ratio of the two averages so both read as one hair.
+export const UNDER_HAIR = 'Aura V26 neutral platinum photo hair';
+export const UNDER_HAIR_TINT = Object.freeze([168.3 / 188.7, 139.6 / 173.4, 122.8 / 162.3]);
 export const OFFICE_ENVIRONMENT_INTENSITY = 0.2;
 export const OFFICE_DESK_BOUNCE = 0.35;
 // Face block of the MakeHuman body atlas, as fractions of the texture (x0, y0, x1, y1).
@@ -291,7 +296,7 @@ function correctSkinMap(material) {
  * @param {THREE.WebGLRenderer} renderer
  */
 export function applyOfficeLook(scene, model, renderer) {
-  const status = { environment: false, skinPixels: 0, hairMaterials: 0, deskBounce: false, faceNormals: false, skinLayer: false };
+  const status = { environment: false, skinPixels: 0, hairMaterials: 0, deskBounce: false, faceNormals: false, skinLayer: false, underHairTinted: false };
   let environment = null, bounce = null, skin = null;
   // Light reflected up from the desk in front of her. The three authored lights all sit above the face, so
   // the fold under the lower lip stayed dark even with the environment fill; a desk bounce is what lights
@@ -329,6 +334,7 @@ export function applyOfficeLook(scene, model, renderer) {
         try { skin = wrapSkin(material); status.skinLayer = true; } catch (error) { console.warn('Aura skin layer skipped', error); }
       }
       if (material.alphaTest > 0 && /hair|ponytail|groom/i.test(material.name)) { material.alphaToCoverage = true; material.needsUpdate = true; status.hairMaterials++; }
+      if (material.name === UNDER_HAIR && material.color) { material.color.setRGB(...UNDER_HAIR_TINT, THREE.SRGBColorSpace); material.needsUpdate = true; status.underHairTinted = true; }
     }
   });
   return { status, skinWrapped: () => Boolean(skin?.wrapped()), dispose() { if (scene.environment === environment) scene.environment = null; environment?.dispose(); if (bounce) scene.remove(bounce); skin?.pores.dispose(); } };

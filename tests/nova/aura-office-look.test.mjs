@@ -100,3 +100,12 @@ test('the skin layer pore field is deterministic, tileable-sized and has real re
   assert.ok(max - min > 200, 'full height range used');
   assert.ok(PORE_BUMP > 0 && PORE_BUMP <= 1 && PORE_REPEAT >= 20);
 });
+
+test('the grey under-layer hair is tinted to the front hair colour', async () => {
+  const { UNDER_HAIR, UNDER_HAIR_TINT } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
+  assert.equal(UNDER_HAIR, 'Aura V26 neutral platinum photo hair');
+  assert.ok(UNDER_HAIR_TINT[0] > UNDER_HAIR_TINT[1] && UNDER_HAIR_TINT[1] > UNDER_HAIR_TINT[2], 'warmer: red kept most, blue reduced most');
+  assert.ok(UNDER_HAIR_TINT.every(x => x > 0.7 && x < 1));
+  const src = fs.readFileSync(new URL('../../runtime/src/lib/auraOfficeLook.mjs', import.meta.url), 'utf8');
+  assert.match(src, /material\.color\.setRGB\(\.\.\.UNDER_HAIR_TINT, THREE\.SRGBColorSpace\)/);
+});
