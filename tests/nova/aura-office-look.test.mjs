@@ -101,22 +101,28 @@ test('the skin layer pore field is deterministic, tileable-sized and has real re
   assert.ok(PORE_BUMP > 0 && PORE_BUMP <= 1 && PORE_REPEAT >= 20);
 });
 
-test('the face-shape warp tapers the jaw and lengthens the chin but leaves the eyes and the back of the head', async () => {
-  const { warpFaceShape, faceFrame, FACE_SHAPE } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
-  const frame = { origin: [0, 0, 0], ex: [1, 0, 0], ey: [0, 1, 0], ez: [0, 0, 1], m: 1 };
-  //            jaw side        chin             eye            back of head     lip corner
-  const p = [2, -1.2, 0,      0, -1.8, 0,      1.5, 2.5, 0,   2, -1.2, -5,     0.9, 0, 0];
-  const o = warpFaceShape(p, frame);
-  assert.ok(o[0] < 2, 'jaw side moves towards the midline');
-  assert.ok(o[4] < -1.8, 'chin moves down');
-  const same = (a, b) => a.every((x, i) => Math.abs(x - b[i]) < 1e-6);
-  assert.ok(same(Array.from(o.slice(6, 9)), [1.5, 2.5, 0]), 'eye region untouched');
-  assert.ok(same(Array.from(o.slice(9, 12)), [2, -1.2, -5]), 'back of the head untouched');
-  assert.ok(o[12] < 0.9, 'mouth narrows');
-  assert.ok(FACE_SHAPE.jaw > 0 && FACE_SHAPE.jaw < 0.5);
-  // The frame comes from landmark texture positions: origin at the lip vertex, x across the mouth.
-  const uv = [1866 / 2048, 865 / 2048, 1866 / 2048, 1255 / 2048, 1858 / 2048, 1050 / 2048, 1965 / 2048, 1062 / 2048, 1795 / 2048, 1045 / 2048];
-  const pos = [-1, 0, 0, 1, 0, 0, 0, 0, 0.1, 0, -1.5, 0, 0, 1, 0.5];
-  const f = faceFrame(pos, uv);
-  assert.deepEqual(f.origin, [0, 0, 0.1]); assert.equal(f.m, 1); assert.ok(f.ex[0] > 0.99 && f.ey[1] > 0.9 && f.ez[2] > 0.5);
+test('office look preserves authored base positions and relative speech morph deltas', async () => {
+  const { applyOfficeLook } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
+  const positions = new Float32Array([-1, 0, 0, 1, 0, 0, 0, 0, 0.1, 0, -1.5, 0, 0, 1, 0.5, 2, -1.2, 0]);
+  const uv = new Float32Array([1866 / 2048, 865 / 2048, 1866 / 2048, 1255 / 2048, 1858 / 2048, 1050 / 2048, 1965 / 2048, 1062 / 2048, 1795 / 2048, 1045 / 2048, 0, 0]);
+  const deltas = Float32Array.from(positions, (_, i) => i % 3 === 1 ? -0.02 : 0);
+  const makeMesh = (name) => ({
+    name, isSkinnedMesh: true, material: [],
+    geometry: {
+      attributes: { position: { array: positions.slice() }, uv: { array: uv.slice() } },
+      morphAttributes: { position: [{ array: deltas.slice() }] }, morphTargetsRelative: true,
+      computeBoundingSphere() {}
+    }
+  });
+  const meshes = [makeMesh('Human'), makeMesh('Human.teeth_base'), makeMesh('Human.tongue01')];
+  const model = { updateMatrixWorld() {}, getObjectByName() { return null; }, traverse(fn) { meshes.forEach(fn); } };
+  const scene = { environment: null };
+  // No WebGL context is needed for this regression: environment creation can fail independently.
+  const look = applyOfficeLook(scene, model, null);
+  try {
+    for (const mesh of meshes) {
+      assert.deepEqual(mesh.geometry.attributes.position.array, positions, mesh.name + ' base position');
+      assert.deepEqual(mesh.geometry.morphAttributes.position[0].array, deltas, mesh.name + ' morph delta');
+    }
+  } finally { look.dispose(); }
 });
