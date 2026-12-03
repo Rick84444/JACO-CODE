@@ -5,6 +5,7 @@ import {normalizeMotionStyle,STYLE_FEEDBACK} from './auraBodyLanguage.mjs';
 import {RECORDED_CHANNELS,createRecordedMotion,loadRecordedMotion} from './auraRecordedMotion.mjs';
 import {FACE_CHANNELS,createNeuralMixer} from './auraNeuralFace.mjs';
 import {createSecondaryRig} from './auraSecondaryRig.mjs';
+import {createSecondaryMotion} from './auraSecondaryMotion.mjs';
 import {createV31OpticalRig} from './auraV31OpticalRig.mjs';
 import {applyOfficeLook,OFFICE_ENVIRONMENT_INTENSITY} from './auraOfficeLook.mjs';
 import {createHumanBehavior} from './auraHumanBehavior.mjs';
@@ -1230,6 +1231,10 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
 
     let energy=0,gazeX=0,gazeY=0,smoothJaw=0;
     const speechPose=emptySpeechPose(),speechTarget=emptySpeechPose(),naturalBlink=createNaturalBlink(),microSaccades=createMicroSaccades();let lastGazeAim=0;
+    const HAIR_SWAY=['HairFrontSway','HairBackSway','HairSideSway'];
+    const officeHair=office?createSecondaryMotion():null,hairSway=[];
+    if(office)model.traverse(o=>{if(o.isSkinnedMesh&&HAIR_SWAY.every(n=>n in (o.morphTargetDictionary||{})))hairSway.push(o);});
+    if(office)canvas.dataset.hairSwayMeshes=String(hairSway.length);
     const neuralMixer=createNeuralMixer();let neuralPlayback=null;
     const faceCoordinator=anatomical?createFaceCoordination():null;
     const faceBase=Object.fromEntries(COORDINATED_CHANNELS.map(n=>[n,0]));
@@ -1390,7 +1395,14 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       if(office&&humanPose?.shiftEvent>0&&!still)canvas.dispatchEvent(new CustomEvent('aura-foley',{bubbles:true,detail:{kind:'chair',strength:humanPose.shiftEvent}}));
       canvas.dataset.shoulderLift=shoulderLift.toFixed(3);
 
-      if(!secondaryRig)for(let j=0;j<4;j++){
+      // Office: the hair follows the head with a spring-damper lag on its four bones and its three sway
+      // morphs (front, back, side), then settles. The studio parts of the secondary rig stay off here.
+      if(officeHair){
+        const p=officeHair.update({yaw:yaw*1.5,pitch:pitch*1.5,z:0,drift:(humanPose?.hairYaw||0)*.6},dt,still);
+        for(let j=0;j<4;j++)rotate(j?'Ponytail'+j:'PonytailRoot',p.pitch[j],p.yaw[j],still?0:-roll*.22);
+        for(const o of hairSway)for(let k=0;k<3;k++){const idx=o.morphTargetDictionary[HAIR_SWAY[k]];if(idx!==undefined)o.morphTargetInfluences[idx]=[p.front,p.back,p.side][k];}
+        canvas.dataset.hairSway=`${p.front.toFixed(3)},${p.back.toFixed(3)},${p.side.toFixed(3)}`;
+      }else if(!secondaryRig)for(let j=0;j<4;j++){
         const lag=j*.46;
         rotate(j?'Ponytail'+j:'PonytailRoot',
           still?0:humanPose?humanPose.hairPitch*(1+j*.18):.046*Math.sin(t*1.14-lag)-pitch*.13,

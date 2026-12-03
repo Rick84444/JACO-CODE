@@ -61,3 +61,15 @@ test('the office rig breathes, sways with weight shifts and reports chair foley 
   assert.match(stage, /document\.addEventListener\('aura-foley'/);
   assert.match(stage, /if \(detached \|\| document\.hidden \|\| !voice\?\.on\) return false;/);
 });
+
+test('in the office the hair follows the head with a spring lag on its bones and sway morphs', async () => {
+  const { createSecondaryMotion } = await import('../../runtime/src/lib/auraSecondaryMotion.mjs');
+  const m = createSecondaryMotion();
+  let peak = 0, settled = null;
+  for (let i = 0; i < 240; i++) { const yaw = i < 30 ? i / 30 * 0.4 : 0.4; const p = m.update({ yaw: yaw * 1.5, pitch: 0, z: 0 }, 1 / 60); peak = Math.max(peak, Math.abs(p.side)); if (i === 239) settled = Math.abs(p.side); }
+  assert.ok(peak > 0.05, `side sway follows a head turn, peak ${peak}`);
+  assert.ok(settled < peak / 3, 'and settles once the head stops');
+  const rig = fs.readFileSync(new URL('../../runtime/src/lib/auraRigLightform.mjs', import.meta.url), 'utf8');
+  assert.match(rig, /const officeHair=office\?createSecondaryMotion\(\):null/);
+  assert.match(rig, /'HairFrontSway','HairBackSway','HairSideSway'/);
+});
