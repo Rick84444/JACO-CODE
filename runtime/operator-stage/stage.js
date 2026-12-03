@@ -1439,6 +1439,11 @@ $('ideResize').addEventListener('pointerdown', e => {
 function createGalleryDesktop(){
   const desktop=$('galleryDesktop'),wins=new Map();let z=1,activeId=null;
   const specs=DESKTOP_APPS;
+  const approvalItems=new Map(), approvalState=new Map();
+  const approvalPrefix='approval:';
+  let approvalLoading=false, approvalFresh=false;
+  const approvalLabels={approve:'Godkänn',confirm:'Bekräfta',resume:'Återuppta',reject:'Avvisa',cancel:'Avbryt'};
+  const positiveApproval=new Set(['approve','confirm','resume']);
   const icons={grid:'\u25a6',person:'\u25cf',chat:'\u25a4',plan:'\u25ce',terminal:'>_',folder:'\u25b0',agents:'\u25c8',plug:'\u2295',code:'</>',web:'\u25cb',settings:'\u2699',screen:'\u25a3'};
   const appGroups=['Providers','Workspace','System'].map(name=>({name,ids:Object.keys(specs).filter(id=>specs[id].group===name)}));
   const iconPaths={
@@ -1497,6 +1502,7 @@ function createGalleryDesktop(){
       let button=taskButtons.get(id);
       if(!button){button=action(w.title,()=>toggle(id));if(id==='mission')button.append(gameboardMark(20));taskButtons.set(id,button);host.append(button);}
       button.dataset.windowState=w.state;button.setAttribute('aria-pressed',String(activeId===id&&w.state==='open'));
+      if(approvalItems.has(id)){button.style.borderColor='#a7575e';button.style.color='#ffb9bd';button.title='Väntar på godkännande';}
       button.title=w.state==='minimized'?'Restore '+w.title:'Switch to '+w.title;
     }
   }
@@ -1513,6 +1519,7 @@ function createGalleryDesktop(){
     if(gallery&&(id==='mission'||id==='ide'))saveWorkspaceLayout();
   }
   function mount(id,host){
+    if(approvalItems.has(id)){renderApproval(id,host);return;}
     if(id==='apps'){renderGallery(host);return;}
     if(['chatgpt','claude','gemini'].includes(id)){providerView(id,host);return;}
     if(id==='workspaces'){host.append($('workspaceSwitcher'));return;}
@@ -1539,16 +1546,17 @@ function createGalleryDesktop(){
     }
   }
   function open(id){
-    if(!Object.hasOwn(specs,id)&&!Object.hasOwn(PANELS,id))return false;
+    if(!approvalItems.has(id)&&!Object.hasOwn(specs,id)&&!Object.hasOwn(PANELS,id))return false;
     let w=wins.get(id);
     if(!w){
-      const spec=specs[id]||{title:PANELS[id].title,icon:'terminal',w:540,h:360};
+      const isApproval=approvalItems.has(id);
+      const spec=isApproval?{title:'Väntar på godkännande',icon:'terminal',w:560,h:410}:specs[id]||{title:PANELS[id].title,icon:'terminal',w:540,h:360};
       const el=elem('section','gallery-window'),head=elem('header','gallery-title'),body=elem('div','gallery-content');
       el.dataset.app=id;el.setAttribute('aria-label',spec.title);
       const title=elem('strong','',spec.title);
       w={id,el,head,body,title:spec.title,state:'open',max:false,restore:null};
       wins.set(id,w);
-      const min=action('\u2212',()=>visibility(id,'minimized')),max=action('\u25a1',()=>maximize(w)),close=action('\u00d7',()=>visibility(id,'closed'));
+      const min=action('\u2212',()=>visibility(id,'minimized')),max=action('\u25a1',()=>maximize(w)),close=action('\u00d7',()=>visibility(id,isApproval?'minimized':'closed'));
       min.title='Minimize';max.title='Maximize / restore';close.title='Close';
       min.setAttribute('aria-label','Minimize '+spec.title);max.setAttribute('aria-label','Maximize '+spec.title);close.setAttribute('aria-label','Close '+spec.title);
       if(id==='mission')title.append(gameboardMark(24));
@@ -1574,6 +1582,11 @@ function createGalleryDesktop(){
         };
         head.addEventListener('pointermove',move);head.addEventListener('pointerup',done);head.addEventListener('pointercancel',done);
       });
+      if(isApproval){
+        el.style.borderColor='#773c45';el.style.boxShadow='0 0 25px 3px rgba(180,35,48,.22)';
+        if(!reduceMotion&&typeof el.animate==='function')w.approvalPulse=el.animate([{boxShadow:'0 0 14px 1px rgba(180,35,48,.13)'},{boxShadow:'0 0 36px 5px rgba(180,35,48,.34)'}],{duration:2200,direction:'alternate',iterations:Infinity,easing:'ease-in-out'});
+        close.title='Minimera väntande beslut';
+      }
       mount(id,body);
     }
     visibility(id,'open');focusWindow(w);return true;
@@ -1837,6 +1850,93 @@ function createGalleryDesktop(){
     }
     void load();
   }
+
+  // Present the canonical approval queue in native desktop terminal windows.
+  // Never grant permission from presentation state. All decisions use the server gate.
+  function renderApproval(id,host){
+    const a=approvalItems.get(id),state=approvalState.get(id);
+    if(!a||!state)return;
+    const d=a.details&&typeof a.details==='object'?a.details:{};
+    const field=(label,value)=>{
+      const row=elem('div','gallery-data-row');
+      row.append(elem('strong','',label),elem('div','',String(value||'Inte angivet av runtime')));
+      row.style.whiteSpace='pre-wrap';row.style.overflowWrap='anywhere';return row;
+    };
+    const status=elem('p','',approvalFresh?'OPERATÖRSBESLUT KRÄVS':'ANSLUTNING SAKNAS – senaste kända beslut');
+    status.setAttribute('role','status');status.style.color='#ffb4ba';
+    const panel=elem('div','gallery-list');
+    panel.style.fontFamily='ui-monospace, monospace';
+    const mission=d.missionId||d.mission?.id;
+    const target=d.goal||d.mission?.goal||d.objective||d.jobId||d.actionId||mission;
+    panel.append(status,field('Gäller',a.title||a.id),field('Varför beslut krävs',a.reason),
+      field('Blockerar',target||('Beslut för: '+(a.title||a.id)+(a.reason?' — '+a.reason:''))),
+      field('Källa / risk / status',[a.source,a.kind,a.risk,a.status].filter(Boolean).join(' / ')));
+    if(mission)panel.append(field('Uppdrags-ID',mission));
+    if(a.createdAt)panel.append(field('Begärt',a.createdAt));
+    const missing=[d.error,d.code,d.errorCode,d.latestReceipt?.error,d.latestReceipt?.code].includes('NOVA_MISSION_NOT_FOUND');
+    if(missing)panel.append(elem('p','task-blocker','Uppdraget finns inte i exekveraren. Beslut kan inte skickas.'));
+    const controls=elem('div','gallery-toolbar');
+    const choices=Array.isArray(a.actions)?a.actions.filter(x=>Object.hasOwn(approvalLabels,x)):[];
+    for(const choice of choices){
+      const b=action(approvalLabels[choice],()=>void decideApproval(id,choice));
+      b.disabled=!approvalFresh||state.busy||missing;
+      controls.append(b);
+    }
+    panel.append(controls);
+    if(!choices.length)panel.append(elem('p','gallery-subtitle','Ingen tillgänglig beslutsåtgärd.'));
+    if(state.message)panel.append(elem('p','task-blocker',state.message));
+    host.replaceChildren(panel);
+  }
+  async function decideApproval(id,choice){
+    const a=approvalItems.get(id),state=approvalState.get(id),w=wins.get(id);
+    if(!approvalFresh||!a||!state||state.busy||!a.actions?.includes(choice))return;
+    const d=a.details||{};
+    if([d.error,d.code,d.errorCode,d.latestReceipt?.error,d.latestReceipt?.code].includes('NOVA_MISSION_NOT_FOUND'))return;
+    const positive=positiveApproval.has(choice);
+    // Explicit, scoped confirmation; never auto-approve or bypass server policy.
+    if(!window.confirm(approvalLabels[choice]+': '+(a.title||a.id)+'\nRisk: '+(a.risk||'UNKNOWN')+'\n'+(a.reason||'')+'\n\nBeslutet gäller endast denna begäran.'))return;
+    state.busy=true;state.message='Skickar beslut till runtime…';renderApproval(id,w.body);
+    try{
+      const data=await api('/api/aura/workbench/approvals/'+encodeURIComponent(a.id)+'/decision',{
+        decision:choice,note:'Explicit operator decision from JACO Desktop approval terminal',
+        confirmation:positive?{schema:'jaco.operator-confirmation/v1',approvalId:String(a.id),decision:choice,acknowledged:true,statement:('Jag har granskat omfattning och risk för: '+(a.title||a.id)).slice(0,500)}:null
+      });
+      if(data.success===false)throw Error('Decision rejected');
+      state.message='Beslut skickat. Väntar på verifierad uppdatering.';
+    }catch(error){state.message='Beslutet är inte verifierat: '+String(error.message||error);}
+    finally{state.busy=false;if(approvalItems.has(id))renderApproval(id,w.body);void refreshApprovals();}
+  }
+  async function refreshApprovals(){
+    if(approvalLoading)return;
+    approvalLoading=true;
+    try{
+      const data=await get('/api/aura/workbench/approvals');
+      if(data.schema!=='jaco.operator-approval-center/v1'||!Array.isArray(data.items))throw Error('Invalid approval snapshot');
+      const wasFresh=approvalFresh;approvalFresh=true;
+      const live=new Set();
+      for(const a of data.items){
+        if(!a||typeof a.id!=='string'||!a.id)continue;
+        const id=approvalPrefix+a.id;live.add(id);
+        const previous=approvalItems.get(id),changed=JSON.stringify(previous)!==JSON.stringify(a);
+        approvalItems.set(id,a);
+        if(!previous){
+          approvalState.set(id,{busy:false,message:''});open(id);
+        }else if(changed||!wasFresh){
+          const w=wins.get(id);if(w)renderApproval(id,w.body);
+        }
+      }
+      for(const id of approvalItems.keys()){
+        if(live.has(id))continue;
+        const w=wins.get(id);
+        // Only a successful authoritative snapshot may remove a pending window.
+        if(w){w.approvalPulse?.cancel();visibility(id,'closed');w.el.remove();wins.delete(id);}
+        approvalItems.delete(id);approvalState.delete(id);
+      }
+    }catch(error){
+      if(approvalFresh){approvalFresh=false;for(const id of approvalItems.keys()){const w=wins.get(id);if(w)renderApproval(id,w.body);}}
+    }finally{approvalLoading=false;}
+  }
+
   function dispatch(input){
     const command=validateDesktopWindow(input);
     if(!command)return {verified:false,error:'DESKTOP_COMMAND_INVALID'};
@@ -1869,6 +1969,9 @@ function createGalleryDesktop(){
   // Keep the existing single conversation; it is available from the launcher,
   // not artificially counted as a running application on startup.
   open('apps');open('aura');
+  void refreshApprovals();
+  setInterval(()=>void refreshApprovals(),1500);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshApprovals();});
   const tick=()=>{$('desktopClock').textContent=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});};
   tick();if(typeof setInterval==='function')setInterval(tick,15000);
   addEventListener('resize',()=>{const b=desktop.getBoundingClientRect();for(const w of wins.values()){if(w.max||w.state!=='open')continue;w.el.style.left=Math.max(0,Math.min(w.el.offsetLeft,b.width-w.el.offsetWidth))+'px';w.el.style.top=Math.max(0,Math.min(w.el.offsetTop,b.height-34))+'px';}});
