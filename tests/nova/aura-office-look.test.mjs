@@ -78,3 +78,25 @@ test('the chin seam is filled from the skin on both sides and lips are left alon
   assert.ok((under[0] + under[1] + under[2]) / 3 > 140, `under-chin lifted towards the neck, got ${under}`);
   assert.throws(() => smoothChinShading(new Uint8ClampedArray(4), 2, 2), /AURA_SKIN_BUFFER/);
 });
+
+test('lower-face normals are smoothed without touching the rest of the mesh', async () => {
+  const { smoothLowerFaceNormals, LOWER_FACE_UV } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
+  // A strip of four vertices: two inside the lower face with a sharp crease, one outside.
+  const u = x => x / 2048, inside = LOWER_FACE_UV.cx, outside = 200;
+  const uv = [u(inside), u(LOWER_FACE_UV.cy), u(inside + 4), u(LOWER_FACE_UV.cy), u(inside + 8), u(LOWER_FACE_UV.cy + 4), u(outside), u(outside)];
+  const position = [0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 5, 5];
+  const normal = [0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 1, 0];
+  const out = smoothLowerFaceNormals([0, 1, 2, 2, 1, 3], position, normal, uv);
+  assert.ok(out[3] < 0.95, 'creased normal pulled towards its neighbours');
+  assert.deepEqual(Array.from(out.slice(9, 12)), [0, 1, 0], 'vertex outside the lower face untouched');
+  for (let i = 0; i < 4; i++) assert.ok(Math.abs(Math.hypot(out[i * 3], out[i * 3 + 1], out[i * 3 + 2]) - 1) < 1e-5);
+});
+
+test('the skin layer pore field is deterministic, tileable-sized and has real relief', async () => {
+  const { poreHeightField, PORE_BUMP, PORE_REPEAT } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
+  const a = poreHeightField(64), b = poreHeightField(64);
+  assert.deepEqual(a, b);
+  let min = 255, max = 0; for (let i = 0; i < a.length; i += 4) { min = Math.min(min, a[i]); max = Math.max(max, a[i]); }
+  assert.ok(max - min > 200, 'full height range used');
+  assert.ok(PORE_BUMP > 0 && PORE_BUMP <= 1 && PORE_REPEAT >= 20);
+});

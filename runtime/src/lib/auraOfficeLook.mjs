@@ -12,6 +12,7 @@
 //    coverage uses the existing multisampling to soften them at no extra draw cost.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { patchSkinLighting, shaderPatch } from './auraSurfaceDetail.mjs';
 
 export const OFFICE_ENVIRONMENT_INTENSITY = 0.2;
 export const OFFICE_DESK_BOUNCE = 0.35;
@@ -56,7 +57,7 @@ export function warmCoolSkin(data, width, height, region = FACE_ATLAS_REGION) {
 // points on the rendered chin to texture coordinates. Values are for a 2048 atlas and scale with the texture.
 // The photo projection left a stitched seam of dark dots (x 1948-1972) and painted brown shading in front of
 // it, which read as stubble under the mouth.
-export const CHIN_ATLAS = Object.freeze({ cx: 1935, cy: 1062, rx: 80, ry: 150, lipEdge: 1878, seamLeft: 1948, seamRight: 1972, seamTop: 900, seamBottom: 1240 });
+export const CHIN_ATLAS = Object.freeze({ cx: 1922, cy: 1060, rx: 125, ry: 300, lips: { cx: 1858, cy: 1050, rx: 30, ry: 80 }, seamLeft: 1948, seamRight: 1972, seamTop: 900, seamBottom: 1240 });
 
 // Three passes of a separable box blur approximate a Gaussian; float buffer, edge-clamped.
 function boxBlur(src, w, h, r) {
@@ -96,31 +97,33 @@ export function smoothChinShading(data, width, height, chin = CHIN_ATLAS) {
       for (let x = xl; x < xr; x++) { const t = (x - xl) / (xr - xl), i = at(x, y); for (let c = 0; c < 3; c++) data[i + c] = left[c] * (1 - t) + right[c] * t; changed++; }
     }
   }
-  const cx = chin.cx * sx, cy = chin.cy * sy, rx = chin.rx * sx, ry = chin.ry * sy, lipEdge = chin.lipEdge * sx;
+  const cx = chin.cx * sx, cy = chin.cy * sy, rx = chin.rx * sx, ry = chin.ry * sy;
+  const lcx = chin.lips.cx * sx, lcy = chin.lips.cy * sy, lrx = chin.lips.rx * sx, lry = chin.lips.ry * sy;
   const x0 = Math.max(0, Math.floor(cx - rx)), x1 = Math.min(width, Math.ceil(cx + rx)), y0 = Math.max(0, Math.floor(cy - ry)), y1 = Math.min(height, Math.ceil(cy + ry));
   const w = x1 - x0, h = y1 - y0; if (w <= 0 || h <= 0) return changed;
-  const lum = new Float32Array(w * h), weights = new Float32Array(w * h), histogram = new Uint32Array(256);
-  let counted = 0;
+  // Frequency separation, as a retoucher does it: the streaks, patches and grey stubble-like texture live in
+  // the low and middle frequencies, so those are replaced by a heavily blurred, warmed fill; a share of the
+  // finest grain (pores) is laid back on top so the skin does not look like plastic.
+  const weights = new Float32Array(w * h), channels = [0, 1, 2].map(() => new Float32Array(w * h));
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const px = x + x0, py = y + y0, i = at(px, py), r = data[i], g = data[i + 1], b = data[i + 2], L = (r + g + b) / 3;
-    lum[y * w + x] = L;
+    const px = x + x0, py = y + y0, i = at(px, py), r = data[i], g = data[i + 1], b = data[i + 2];
+    channels[0][y * w + x] = r; channels[1][y * w + x] = g; channels[2][y * w + x] = b;
     const d = ((px - cx) / rx) ** 2 + ((py - cy) / ry) ** 2; if (d >= 1) continue;
-    const k = Math.min(1, (1 - d) / 0.5);
-    const wt = k * k * (3 - 2 * k) * (1 - smoothstep(45, 60, r - g)) * smoothstep(lipEdge, lipEdge + 12 * sx, px);
-    weights[y * w + x] = wt;
-    if (wt > 0.5) { histogram[Math.round(L)]++; counted++; }
+    const k = Math.min(1, (1 - d) / 0.45);
+    const lip = ((px - lcx) / lrx) ** 2 + ((py - lcy) / lry) ** 2;
+    weights[y * w + x] = k * k * (3 - 2 * k) * smoothstep(1, 1.6, lip);
   }
-  if (!counted) return changed;
-  let median = 0;
-  for (let seen = histogram[0]; median < 255 && seen < counted / 2;) seen += histogram[++median];
-  const low = boxBlur(lum, w, h, Math.max(1, Math.round(3 * sx))), sL = (SKIN[0] + SKIN[1] + SKIN[2]) / 3;
+  const wide = Math.max(2, Math.round(22 * sx)), grain = Math.max(1, Math.round(2 * sx));
+  const lows = channels.map(c => boxBlur(c, w, h, wide)), fines = channels.map(c => boxBlur(c, w, h, grain));
+  const sL = (SKIN[0] + SKIN[1] + SKIN[2]) / 3;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const weight = weights[y * w + x]; if (weight <= 0) continue;
-    const i = at(x + x0, y + y0), shift = (median - low[y * w + x]) * 0.75 * weight;
-    const R = data[i] + shift, G = data[i + 1] + shift, B = data[i + 2] + shift, L = (R + G + B) / 3, warm = 0.45 * weight;
-    data[i] = R * (1 - warm) + (L + (SKIN[0] - sL) * L / sL) * warm;
-    data[i + 1] = G * (1 - warm) + (L + (SKIN[1] - sL) * L / sL) * warm;
-    data[i + 2] = B * (1 - warm) + (L + (SKIN[2] - sL) * L / sL) * warm;
+    const n = y * w + x, weight = weights[n]; if (weight <= 0) continue;
+    const i = at(x + x0, y + y0), L = (lows[0][n] + lows[1][n] + lows[2][n]) / 3;
+    for (let c = 0; c < 3; c++) {
+      const fill = lows[c][n] * 0.4 + (L + (SKIN[c] - sL) * L / sL) * 0.6;
+      const detail = (channels[c][n] - fines[c][n]) * 0.5;
+      data[i + c] = channels[c][n] * (1 - weight) + (fill + detail) * weight;
+    }
     if (weight > 0.05) changed++;
   }
   return changed;
@@ -166,6 +169,103 @@ export function smoothUnderChin(data, width, height, area = UNDER_CHIN_ATLAS) {
   return changed;
 }
 
+// Lower face in UV space (2048 atlas, rows from the top as glTF stores them). The photo fit left creases in
+// the mesh between the mouth corners and the jaw; with a flat skin colour they still shaded like stubble.
+export const LOWER_FACE_UV = Object.freeze({ cx: 1922, cy: 1060, rx: 140, ry: 320 });
+
+/**
+ * Smooth vertex normals over the lower face without moving any vertex: the silhouette and mouth shape stay,
+ * crease shading softens. Vertices that share a position (UV seams) are kept in agreement. Pure on arrays;
+ * returns the new normal array.
+ * @param {ArrayLike<number>} index triangle indices
+ * @param {ArrayLike<number>} position xyz per vertex
+ * @param {ArrayLike<number>} normal xyz per vertex
+ * @param {ArrayLike<number>} uv uv per vertex
+ */
+export function smoothLowerFaceNormals(index, position, normal, uv, { iterations = 14, area = LOWER_FACE_UV, size = 2048 } = {}) {
+  const count = normal.length / 3, selected = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const d = ((uv[i * 2] * size - area.cx) / area.rx) ** 2 + ((uv[i * 2 + 1] * size - area.cy) / area.ry) ** 2;
+    if (d < 1) selected[i] = Math.min(1, (1 - d) / 0.4);
+  }
+  const neighbours = new Map();
+  const link = (a, b) => { if (!selected[a]) return; let s = neighbours.get(a); if (!s) neighbours.set(a, s = new Set()); s.add(b); };
+  for (let t = 0; t + 2 < index.length; t += 3) { const a = index[t], b = index[t + 1], c = index[t + 2]; link(a, b); link(a, c); link(b, a); link(b, c); link(c, a); link(c, b); }
+  const twins = new Map();
+  for (const i of neighbours.keys()) { const key = `${position[i * 3].toFixed(5)},${position[i * 3 + 1].toFixed(5)},${position[i * 3 + 2].toFixed(5)}`; const list = twins.get(key); if (list) list.push(i); else twins.set(key, [i]); }
+  let current = Float32Array.from(normal);
+  for (let it = 0; it < iterations; it++) {
+    const next = Float32Array.from(current);
+    for (const [i, around] of neighbours) {
+      let x = current[i * 3], y = current[i * 3 + 1], z = current[i * 3 + 2];
+      for (const j of around) { x += current[j * 3]; y += current[j * 3 + 1]; z += current[j * 3 + 2]; }
+      const l = Math.hypot(x, y, z) || 1, w = selected[i];
+      next[i * 3] = current[i * 3] * (1 - w) + x / l * w; next[i * 3 + 1] = current[i * 3 + 1] * (1 - w) + y / l * w; next[i * 3 + 2] = current[i * 3 + 2] * (1 - w) + z / l * w;
+    }
+    for (const list of twins.values()) {
+      if (list.length < 2) continue;
+      let x = 0, y = 0, z = 0; for (const i of list) { x += next[i * 3]; y += next[i * 3 + 1]; z += next[i * 3 + 2]; }
+      const l = Math.hypot(x, y, z) || 1; for (const i of list) { next[i * 3] = x / l; next[i * 3 + 1] = y / l; next[i * 3 + 2] = z / l; }
+    }
+    current = next;
+  }
+  return current;
+}
+
+/**
+ * Skin micro-relief: a tileable height field of fine grain and small pores, used as a bump map so smoothed
+ * areas keep the broken-up highlights of real skin instead of reading as painted plastic. Deterministic.
+ * @returns {Uint8ClampedArray} RGBA bytes, height in all channels
+ */
+export function poreHeightField(size = 256, seed = 0x51c1) {
+  let s = seed >>> 0; const random = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+  const h = new Float32Array(size * size);
+  for (const [cells, amp] of [[16, 0.5], [32, 0.3], [64, 0.2]]) {
+    const grid = Array.from({ length: cells * cells }, random), step = size / cells;
+    const v = (a, b) => grid[((b + cells) % cells) * cells + ((a + cells) % cells)];
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const gx = x / step, gy = y / step, x0 = Math.floor(gx), y0 = Math.floor(gy), fx = gx - x0, fy = gy - y0;
+      const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+      h[y * size + x] += amp * ((v(x0, y0) * (1 - sx) + v(x0 + 1, y0) * sx) * (1 - sy) + (v(x0, y0 + 1) * (1 - sx) + v(x0 + 1, y0 + 1) * sx) * sy);
+    }
+  }
+  for (let p = 0; p < size * size / 90; p++) {
+    const cx = random() * size, cy = random() * size, r = 0.8 + random() * 1.2, depth = 0.25 + random() * 0.35;
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+      const d = Math.hypot(dx, dy) / r; if (d >= 1) continue;
+      const x = (Math.round(cx) + dx + size) % size, y = (Math.round(cy) + dy + size) % size;
+      h[y * size + x] -= depth * (1 - d * d);
+    }
+  }
+  let min = Infinity, max = -Infinity; for (const v of h) { if (v < min) min = v; if (v > max) max = v; }
+  const out = new Uint8ClampedArray(size * size * 4);
+  for (let i = 0; i < h.length; i++) { const v = (h[i] - min) / (max - min || 1) * 255; out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = v; out[i * 4 + 3] = 255; }
+  return out;
+}
+export const PORE_REPEAT = 46, PORE_BUMP = 0.8;
+
+function poreTexture() {
+  const size = 256, texture = new THREE.DataTexture(poreHeightField(size), size, size, THREE.RGBAFormat);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping; texture.repeat.set(PORE_REPEAT, PORE_REPEAT);
+  texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearMipmapLinearFilter; texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** Skin layer: pore relief plus a softened light falloff (the existing wrapped-diffuse patch, not true SSS). */
+function wrapSkin(material) {
+  const pores = poreTexture();
+  if (!material.bumpMap) { material.bumpMap = pores; material.bumpScale = PORE_BUMP; }
+  const chunk = patchSkinLighting(THREE.ShaderChunk.lights_physical_pars_fragment);
+  let wrapped = false;
+  if (chunk) {
+    material.onBeforeCompile = shader => { const patched = shaderPatch(shader.fragmentShader, 'lights_physical_pars_fragment', chunk); if (patched) { shader.fragmentShader = patched; wrapped = true; } };
+    material.customProgramCacheKey = () => 'aura-office-skin-wrap-v1';
+  }
+  material.needsUpdate = true;
+  return { pores, wrapped: () => wrapped };
+}
+
 /** Replace a material's base colour map with the skin-corrected copy. Returns the changed pixel count. */
 function correctSkinMap(material) {
   const image = material?.map?.image;
@@ -191,8 +291,8 @@ function correctSkinMap(material) {
  * @param {THREE.WebGLRenderer} renderer
  */
 export function applyOfficeLook(scene, model, renderer) {
-  const status = { environment: false, skinPixels: 0, hairMaterials: 0, deskBounce: false };
-  let environment = null, bounce = null;
+  const status = { environment: false, skinPixels: 0, hairMaterials: 0, deskBounce: false, faceNormals: false, skinLayer: false };
+  let environment = null, bounce = null, skin = null;
   // Light reflected up from the desk in front of her. The three authored lights all sit above the face, so
   // the fold under the lower lip stayed dark even with the environment fill; a desk bounce is what lights
   // that area in a real office.
@@ -219,9 +319,17 @@ export function applyOfficeLook(scene, model, renderer) {
       if (!material || seen.has(material)) continue; seen.add(material);
       if (material.name === 'Human.body') {
         try { status.skinPixels = correctSkinMap(material); } catch (error) { console.warn('Aura skin correction skipped', error); }
+        try {
+          const geometry = object.geometry, attrs = geometry.attributes;
+          if (geometry.index && attrs.normal && attrs.uv && attrs.position) {
+            attrs.normal.array.set(smoothLowerFaceNormals(geometry.index.array, attrs.position.array, attrs.normal.array, attrs.uv.array));
+            attrs.normal.needsUpdate = true; status.faceNormals = true;
+          }
+        } catch (error) { console.warn('Aura face normal smoothing skipped', error); }
+        try { skin = wrapSkin(material); status.skinLayer = true; } catch (error) { console.warn('Aura skin layer skipped', error); }
       }
       if (material.alphaTest > 0 && /hair|ponytail|groom/i.test(material.name)) { material.alphaToCoverage = true; material.needsUpdate = true; status.hairMaterials++; }
     }
   });
-  return { status, dispose() { if (scene.environment === environment) scene.environment = null; environment?.dispose(); if (bounce) scene.remove(bounce); } };
+  return { status, skinWrapped: () => Boolean(skin?.wrapped()), dispose() { if (scene.environment === environment) scene.environment = null; environment?.dispose(); if (bounce) scene.remove(bounce); skin?.pores.dispose(); } };
 }
