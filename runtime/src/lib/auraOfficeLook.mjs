@@ -13,6 +13,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { patchSkinLighting, shaderPatch } from './auraSurfaceDetail.mjs';
+import { scalpMask } from './auraScalpMask.mjs';
 
 // Layer audit (2026-12-03): the under-layer of photo hair ("V26 neutral platinum") averages a neutral grey
 // (189,173,162) while the visible front hair is warm blond (168,140,123); through the gaps of the front hair it
@@ -271,6 +272,33 @@ function wrapSkin(material) {
   return { pores, wrapped: () => wrapped };
 }
 
+// Hair-root colour for the scalp under the hair: the front photo hair's average (168,140,123) darkened, as roots
+// are, so the gaps between photo-hair strands show hair instead of pink skin.
+export const SCALP_ROOT = Object.freeze([142, 116, 98]);
+
+/**
+ * Colour the scalp under the hair with the hair-root tone, keeping a little of the skin's light variation so
+ * it is not a flat fill. The mask is sampled bilinearly over the whole atlas. Pure; returns changed pixels.
+ * @param {Uint8ClampedArray} data RGBA bytes
+ */
+export function tintScalp(data, width, height, mask = scalpMask(), root = SCALP_ROOT) {
+  if (!(data?.length >= width * height * 4)) throw Error('AURA_SKIN_BUFFER');
+  const n = mask.size, m = mask.data;
+  const sample = (u, v) => {
+    const x = Math.min(n - 1.001, Math.max(0, u * n - 0.5)), y = Math.min(n - 1.001, Math.max(0, v * n - 0.5));
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, i = y0 * n + x0;
+    return (m[i] * (1 - fx) + m[i + 1] * fx) * (1 - fy) + (m[i + n] * (1 - fx) + m[i + n + 1] * fx) * fy;
+  };
+  let changed = 0;
+  for (let y = 0; y < height; y++) for (let x = Math.floor(width * 0.6); x < width; x++) {
+    const w = sample((x + 0.5) / width, (y + 0.5) / height); if (w <= 0.01) continue;
+    const i = (y * width + x) * 4, L = (data[i] + data[i + 1] + data[i + 2]) / 3, k = 0.9 + 0.2 * (L / 180 - 1), a = Math.min(1, w) * 0.92;
+    for (let c = 0; c < 3; c++) data[i + c] = data[i + c] * (1 - a) + root[c] * k * a;
+    changed++;
+  }
+  return changed;
+}
+
 /** Replace a material's base colour map with the skin-corrected copy. Returns the changed pixel count. */
 function correctSkinMap(material) {
   const image = material?.map?.image;
@@ -280,7 +308,7 @@ function correctSkinMap(material) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   context.drawImage(image, 0, 0);
   const pixels = context.getImageData(0, 0, width, height);
-  const changed = warmCoolSkin(pixels.data, width, height) + smoothChinShading(pixels.data, width, height) + smoothUnderChin(pixels.data, width, height);
+  const changed = warmCoolSkin(pixels.data, width, height) + smoothChinShading(pixels.data, width, height) + smoothUnderChin(pixels.data, width, height) + tintScalp(pixels.data, width, height);
   context.putImageData(pixels, 0, 0);
   const source = material.map, texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = source.colorSpace; texture.flipY = source.flipY; texture.wrapS = source.wrapS; texture.wrapT = source.wrapT;

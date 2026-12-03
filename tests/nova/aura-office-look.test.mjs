@@ -109,3 +109,21 @@ test('the grey under-layer hair is tinted to the front hair colour', async () =>
   const src = fs.readFileSync(new URL('../../runtime/src/lib/auraOfficeLook.mjs', import.meta.url), 'utf8');
   assert.match(src, /material\.color\.setRGB\(\.\.\.UNDER_HAIR_TINT, THREE\.SRGBColorSpace\)/);
 });
+
+test('the Blender scalp mask decodes, covers only the scalp and colours it with the hair-root tone', async () => {
+  const { scalpMask, SCALP_MASK_SIZE } = await import('../../runtime/src/lib/auraScalpMask.mjs');
+  const { tintScalp, SCALP_ROOT } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
+  const m = scalpMask(); assert.equal(m.data.length, SCALP_MASK_SIZE ** 2);
+  const at = (X, Y) => m.data[Math.floor(Y / 2048 * SCALP_MASK_SIZE) * SCALP_MASK_SIZE + Math.floor(X / 2048 * SCALP_MASK_SIZE)];
+  assert.ok(at(1400, 700) > 0.5, 'crown is covered');
+  assert.equal(at(1700, 1050), 0, 'forehead between the temples is not');
+  assert.equal(at(1880, 1050), 0, 'mouth and chin are not');
+  assert.equal(at(400, 1000), 0, 'the body is not');
+  const w = 512, d = new Uint8ClampedArray(w * w * 4).fill(200);
+  const changed = tintScalp(d, w, w);
+  assert.ok(changed > 0);
+  const i = (Math.floor(700 / 4) * w + Math.floor(1400 / 4)) * 4;
+  assert.ok(Math.abs(d[i] - SCALP_ROOT[0] * 1.0111) < 25 && d[i + 2] < 140, `crown pixel tinted, got ${d[i]},${d[i + 1]},${d[i + 2]}`);
+  const f = (Math.floor(1050 / 4) * w + Math.floor(1880 / 4)) * 4;
+  assert.deepEqual([d[f], d[f + 1], d[f + 2]], [200, 200, 200]);
+});
