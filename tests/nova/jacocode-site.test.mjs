@@ -167,3 +167,36 @@ test('JACO Cloud preview has a downloadable Windows launcher and a fixed authent
   assert.equal(dl.status,200);
   assert.equal(dl.headers.get('content-disposition'),'attachment; filename="JACO-Cloud.cmd"');
 });
+
+
+import { verifyCloudEntry } from '../../tools/verify-jaco-cloud-entry.mjs';
+
+test('cloud entry smoke independently detects stale portal, wrong redirect and invalid relay', async () => {
+  const destination = 'https://jaco-cloud-relay-validation.onrender.com/link/remote.html';
+  const page = '<title>JACO Remote — Aura</title><script src="/link/remote.js"></script>';
+  const cases = [
+    { status: 302, location: destination, relayStatus: 200, body: page, portal: 'PASS', relay: 'PASS' },
+    { status: 404, relayStatus: 200, body: page, portal: 'HTTP_404', relay: 'PASS' },
+    { status: 302, location: 'https://example.invalid/', relayStatus: 200, body: page, portal: 'WRONG_DESTINATION', relay: 'PASS' },
+    { status: 302, location: destination, relayStatus: 200, body: '<title>Error</title>', portal: 'PASS', relay: 'UNEXPECTED_CONTENT' },
+    { status: 302, location: destination, relayStatus: 503, body: 'Unavailable', portal: 'PASS', relay: 'HTTP_503' },
+    { status: 302, location: destination, relayStatus: 200, body: page, type: 'application/json', portal: 'PASS', relay: 'UNEXPECTED_CONTENT' },
+    { timeout: true, relayStatus: 200, body: page, portal: 'UNREACHABLE', relay: 'PASS' }
+  ];
+  for (const c of cases) {
+    const calls = [];
+    const result = await verifyCloudEntry(async (url, options) => {
+      calls.push(url);
+      assert.equal(options.redirect, 'manual');
+      assert.equal(options.credentials, 'omit');
+      if (url === ORIGIN + '/cloud') {
+        if (c.timeout) throw new DOMException('timeout', 'TimeoutError');
+        return new Response(null, { status: c.status, headers: c.location ? { location: c.location } : {} });
+      }
+      assert.equal(url, destination);
+      return new Response(c.body, { status: c.relayStatus, headers: { 'content-type': c.type || 'text/html; charset=utf-8' } });
+    });
+    assert.deepEqual(calls, [ORIGIN + '/cloud', destination]);
+    assert.deepEqual(result, { ok: c.portal === 'PASS' && c.relay === 'PASS', portal: c.portal, relay: c.relay, authenticatedRuntime: 'NOT_TESTED' });
+  }
+});
