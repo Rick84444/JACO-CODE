@@ -1021,6 +1021,11 @@ export class NovaMissionControl {
     const mission = this.get(id);
     if (TERMINAL.has(mission.status)) return mission;
     this.bus.event('NOVA_CANCEL_REQUEST', {missionId:id,payload:{note:String(note).slice(0,1000)}});
+    // Planning can be abandoned immediately: no admitted tool is in flight.
+    // requestCancel and begin both hold the DB write transaction, so either the
+    // planner loses this token before begin, or the admitted tool keeps it to
+    // finish and record its receipt. Never revoke an EXECUTING lease here.
+    this.db.prepare("UPDATE nova_sessions SET owner=NULL,token=NULL,lease_until=NULL WHERE mission_id=? AND phase='PLANNING' AND token IS NOT NULL").run(id);
     this.finishRequestedCancel(id);
     return this.get(id);
   }
