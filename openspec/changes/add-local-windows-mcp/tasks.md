@@ -1,0 +1,4 @@
+- [x] Add an identity-only launcher using the existing JACO tool factory.
+- [x] Package local plugin manifest and add CI test hooks to existing Windows Setup.
+- [ ] Verify on the installed Windows client and record exact authenticated or local stdio tool discovery.
+- [ ] Sign the real installer and verify supported desktop plugin installation. Ordinary web compatibility is not claimed.

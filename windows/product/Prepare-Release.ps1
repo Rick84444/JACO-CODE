@@ -20,6 +20,7 @@ foreach ($name in $dirs) {
   if (-not (Test-Path $source)) { throw "RELEASE_DIRECTORY_MISSING:$name" }
   Copy-Item -LiteralPath $source -Destination (Join-Path $Destination $name) -Recurse -Force
 }
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'local-mcp-plugin') -Destination (Join-Path $Destination 'local-mcp-plugin') -Recurse -Force
 foreach ($name in @('package.json', 'package-lock.json')) {
   Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $Destination $name) -Force
 }
