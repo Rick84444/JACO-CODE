@@ -5,8 +5,8 @@ const origin='https://relay.example.test', issuer='https://issuer.example.test';
 const env={LINK_ENABLED:'1',MCP_OAUTH_ENABLED:'1',MCP_OAUTH_ISSUER:issuer,MCP_OAUTH_INTROSPECTION_URL:issuer+'/introspect',MCP_OAUTH_INTROSPECTION_ID:'test-resource',MCP_OAUTH_INTROSPECTION_SECRET:'test-only-placeholder',MCP_OAUTH_CLIENT_ID:'test-client',MCP_OAUTH_SUBJECT:'test-owner',MCP_OAUTH_GOOGLE_SUB:'paired-owner'};
 const now=1800000000000;
 const deviceId='device_123456789012345';
-function setup({claims={},goals=false,hosts=[{deviceId,online:true}],rpcResult={status:200,body:{success:true,product:'JACO',version:'1.0',releaseId:'test-release',secret:'must-not-return'}},fetchError=false}={}){
-  const config=oauthConfig({...env,MCP_OAUTH_ALLOW_GOALS:goals?'1':'0'},origin);
+function setup({claims={},goals=false,vision=false,hosts=[{deviceId,online:true}],rpcResult={status:200,body:{success:true,product:'JACO',version:'1.0',releaseId:'test-release',secret:'must-not-return'}},fetchError=false}={}){
+  const config=oauthConfig({...env,MCP_OAUTH_ALLOW_GOALS:goals?'1':'0',MCP_OAUTH_ALLOW_SCREEN:vision?'1':'0'},origin);
   const calls=[];
   const handle=createOAuthMcp({config,now:()=>now,fetchImpl:async(url,options)=>{
     assert.equal(url,issuer+'/introspect');assert.equal(options.redirect,'error');
@@ -84,4 +84,42 @@ test('reject secrets and unverifiable goal receipts',async()=>{
   assert.equal((await (await handle(req('tools/call',{...goal,arguments:{...goal.arguments,goal:'password: fake-secret'}}))).json()).error.code,-32602);
   assert.equal(calls.length,0);
   const r=await unpack(await handle(req('tools/call',goal)));assert.equal(r.execution,'UNKNOWN_DO_NOT_RETRY');
+});
+
+import {createHash} from 'node:crypto';
+const visionCall={name:'jaco_laser_vision',arguments:{missionId:'mission-1'}};
+const visionPng=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=','base64');
+const visionEvidence={missionId:'mission-1',source:'canonical-mission-frame',sha256:createHash('sha256').update(visionPng).digest('hex'),at:new Date(now).toISOString(),sessionId:2,actionDispatched:false};
+function visionBody(overrides={}){
+  return {content:[{type:'image',mimeType:'image/png',data:visionPng.toString('base64')},{type:'text',text:JSON.stringify({...visionEvidence,...overrides})}]};
+}
+test('vision is discovered only when separately enabled and authorized',async()=>{
+  for(const [vision,scope,allowed] of [[false,'jaco.read jaco.screen',false],[true,'jaco.read',false],[true,'jaco.read jaco.screen',true]]){
+    const {handle,calls}=setup({vision,claims:{scope},rpcResult:{status:200,body:visionBody()}});
+    const names=(await (await handle(req('tools/list'))).json()).result.tools.map(t=>t.name);
+    assert.equal(names.includes('jaco_laser_vision'),allowed);
+    const r=await handle(req('tools/call',visionCall));
+    assert.equal(r.status,allowed?200:403);
+    if(!allowed)assert.equal(calls.length,0);
+    else{
+      assert.equal(calls[1].rpc.path,'/jaco-mcp/laser-vision/mission-1');
+      assert.equal(calls[1].rpc.method,'GET');assert.equal(calls[1].rpc.target,deviceId);
+      assert.equal((await r.json()).result.content[0].data,visionPng.toString('base64'));
+    }
+  }
+});
+test('vision rejects malformed mission and forged, stale or oversized evidence',async()=>{
+  const opt={vision:true,claims:{scope:'jaco.read jaco.screen'}};
+  const {handle,calls}=setup(opt);
+  const bad={...visionCall,arguments:{missionId:'../secret'}};
+  assert.equal((await (await handle(req('tools/call',bad))).json()).error.code,-32602);
+  assert.equal(calls.length,0);
+  const oversized=visionBody();oversized.content[0].data='A'.repeat(300000);
+  for(const body of [visionBody({missionId:'foreign'}),visionBody({sha256:'0'.repeat(64)}),visionBody({sessionId:0}),visionBody({at:'2000-01-01T00:00:00Z'}),oversized]){
+    const h=setup({...opt,rpcResult:{status:200,body}}).handle;
+    const r=await (await h(req('tools/call',visionCall))).json();
+    assert.equal(r.result.isError,true);
+    assert.equal(r.result.content.length,1);
+    assert.equal(r.result.content[0].type,'text');
+  }
 });

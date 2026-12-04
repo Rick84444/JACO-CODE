@@ -86,10 +86,11 @@ export function createRenderLink(pool,key){
     const id='account:'+tenant;
     if(!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())return Promise.reject(Error('MCP_AUTH_EXPIRED'));
     // Defense in depth: no caller-selected path or generic phone authority.
-    if(!rpc?.target||!((rpc.method==='GET'&&rpc.path==='/api/runtime/identity')||
+    const vision=rpc?.method==='GET'&&typeof rpc.path==='string'&&/^\/jaco-mcp\/laser-vision\/[A-Za-z0-9_:-]{1,120}$/.test(rpc.path);
+    if(!rpc?.target||!(vision||(rpc.method==='GET'&&rpc.path==='/api/runtime/identity')||
       (rpc.method==='POST'&&rpc.path==='/api/aura/workbench/start-goal')))return Promise.reject(Error('MCP_RPC_NOT_PERMITTED'));
     return new Promise((resolve,reject)=>{
-      let r,done=false,attachment={role:'phone',sessionId:crypto.randomUUID(),expiresAt,pending:[]};
+      let r,done=false,attachment={role:'phone',sessionId:crypto.randomUUID(),expiresAt,pending:[],mcpVision:vision};
       const finish=(error,result)=>{
         if(done)return;done=true;clearTimeout(timer);r?.sockets.delete(socket);
         if(error)reject(error);else resolve(result);

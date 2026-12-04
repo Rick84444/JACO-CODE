@@ -31,9 +31,11 @@ export function permittedRemoteCall(method, path) {
   if (method !== 'POST') return false;
   return WRITES.has(path) || MISSION.test(path) || APPROVAL.test(path);
 }
-export function validateRemoteCall(value) {
+// Internal MCP-only synthetic route; it is never a general phone or HTTP API.
+export const MCP_VISION_PATH = /^\/jaco-mcp\/laser-vision\/([A-Za-z0-9_:-]{1,120})$/;
+export function validateRemoteCall(value, {allowMcpVision=false}={}) {
   if (!value || value.type !== 'rpc' || !ID.test(String(value.id || '')) ||
-      !['GET','POST'].includes(value.method) || !permittedRemoteCall(value.method, value.path) ||
+      !['GET','POST'].includes(value.method) || !(permittedRemoteCall(value.method, value.path) || (allowMcpVision===true && value.method==='GET' && typeof value.path==='string' && MCP_VISION_PATH.test(value.path))) ||
       (value.target !== undefined && !DEVICE.test(String(value.target))) ||
       (value.method === 'GET' && value.body !== undefined)) {
     return { ok: false, error: 'REMOTE_CALL_NOT_PERMITTED' };
