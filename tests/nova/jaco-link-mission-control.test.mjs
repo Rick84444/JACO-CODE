@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { liveMissionControls } from '../../runtime/src/server/connected/auraPlan.mjs';
+import { liveMissionControls, planView } from '../../runtime/src/server/connected/auraPlan.mjs';
 import { permittedRemoteCall, validateRemoteCall } from '../../site/jacocode.com/link-protocol.mjs';
 
 test('live mission is controllable even if unrelated finished missions fill the history', () => {
@@ -40,4 +40,19 @@ test('Link pause and resume use only the explicit paired mission routes', () => 
   }
   for(const path of ['/api/shell', '/api/connected/nova/current', prefix+'delete', prefix+'pause/../resume', prefix+'%70ause'])
     assert.ok(!permittedRemoteCall('POST',path));
+});
+
+test('plan projection keeps Rick’s intention and only shows the actual saved reason for a replan', () => {
+  const graph = {
+    id:'graph-test', objective:'Find another safe way', policy:{intuition_id:'locked',intuition_statement:'Keep the original intent'},
+    nodes:[{key:'old',status:'SUPERSEDED',title:'Unreachable service'},{key:'new',status:'VERIFIED',title:'Local check',evidence_refs:['bus:42']}],
+    replans:[{created_at:1700000000,reason:'The previous service was unavailable',failed_node_key:'old',replacement_node_key:'new'}],
+  };
+  const out=planView(graph,{language:'sv'});
+  assert.equal(out.intuition,'Keep the original intent');
+  assert.equal(out.intuitionId,'locked');
+  assert.deepEqual(out.progress,{done:1,total:1});
+  assert.equal(out.changes[0].reason,'The previous service was unavailable');
+  assert.deepEqual(out.nodes[1].evidenceRefs,['bus:42']);
+  assert.deepEqual(planView({...graph,replans:[]}).changes,[]);
 });
