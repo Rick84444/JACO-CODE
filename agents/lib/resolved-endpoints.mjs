@@ -15,23 +15,38 @@ const ROOT = (() => { const file = moduleFile(); return file ? path.resolve(path
 const DEFAULTS = { runtime: ['PORT', 3000], workplace: ['JACO_WORKPLACE_PORT', 2995], seer: ['SEER_PORT', 2997], remote: ['JACO_REMOTE_BRIDGE_PORT', 2994] };
 
 function dataRoots(env) {
-  const roots = [env.JACO_DATA_DIR, ROOT];
+  // A launcher-selected state root is authoritative, even before its first
+  // resolution file is written. Another installation's metadata is unrelated.
+  if (typeof env.JACO_DATA_DIR === 'string' && env.JACO_DATA_DIR.trim()) return [path.resolve(env.JACO_DATA_DIR)];
+  const roots = [ROOT];
   if (env.LOCALAPPDATA) roots.push(path.join(env.LOCALAPPDATA, 'JACO'));
-  return [...new Set(roots.filter(Boolean).map(r => path.resolve(r)))];
+  return [...new Set(roots.map(r => path.resolve(r)))];
 }
 
-export function resolvedLocalPort(service, env = process.env, { roots = dataRoots(env), read = file => fs.readFileSync(file, 'utf8') } = {}) {
-  const [name, fallback] = DEFAULTS[service] || [];
-  if (!name) throw new Error(`UNKNOWN_SERVICE:${service}`);
-  const requested = Number(env[name] || fallback);
+function resolutionFile(env, { roots = dataRoots(env), read = file => fs.readFileSync(file, 'utf8') } = {}) {
   for (const root of roots) {
     try {
       const data = JSON.parse(read(path.join(root, '.jaco', 'state', 'resolved-ports.json')));
-      const entry = data?.schema === 'jaco.resolved-ports/v1' ? data.ports?.[service] : null;
-      if (entry && entry.requested === requested && Number.isInteger(entry.port)) return entry.port;
+      // A valid active file with no override for this service means default,
+      // not permission to look up that service in another installation.
+      if (data?.schema === 'jaco.resolved-ports/v1' && data.ports && typeof data.ports === 'object' && !Array.isArray(data.ports))
+        return data;
     } catch {}
   }
-  return requested;
+  return null;
+}
+const isPort = p => Number.isInteger(p) && p > 0 && p <= 65535;
+function serviceEntry(data, service) {
+  const spoken = data?.ports?.[service];
+  return spoken && isPort(spoken.requested) && isPort(spoken.port) ? spoken : null;
+}
+
+export function resolvedLocalPort(service, env = process.env, options) {
+  const [name, fallback] = DEFAULTS[service] || [];
+  if (!name) throw new Error(`UNKNOWN_SERVICE:${service}`);
+  const requested = Number(env[name] || fallback);
+  const entry = serviceEntry(resolutionFile(env, options), service);
+  return entry?.requested === requested ? entry.port : requested;
 }
 
 // Explicit URLs win; otherwise the resolved port, otherwise the default.
@@ -39,17 +54,6 @@ export function localServiceUrl(service, env = process.env, options) {
   const explicit = { runtime: env.JACO_RUNTIME_URL || env.JACO_BASE_URL, workplace: env.JACO_WORKPLACE_URL, seer: env.SEER_URL, remote: env.JACO_REMOTE_BRIDGE_URL }[service];
   if (explicit && String(explicit).trim()) return String(explicit).trim().replace(/\/+$/, '');
   return `http://127.0.0.1:${resolvedLocalPort(service, env, options)}`;
-}
-
-function readEntry(service, env, { roots = dataRoots(env), read = file => fs.readFileSync(file, 'utf8') } = {}) {
-  for (const root of roots) {
-    try {
-      const data = JSON.parse(read(path.join(root, '.jaco', 'state', 'resolved-ports.json')));
-      const entry = data?.schema === 'jaco.resolved-ports/v1' ? data.ports?.[service] : null;
-      if (entry && Number.isInteger(entry.requested) && Number.isInteger(entry.port)) return entry;
-    } catch {}
-  }
-  return null;
 }
 
 // Long-running processes (Workplace, Aura's executor, bridges) receive the runtime URL once, at spawn.
@@ -60,9 +64,14 @@ function readEntry(service, env, { roots = dataRoots(env), read = file => fs.rea
 // address the operator pinned elsewhere is never touched.
 export function followResolvedRuntime(env = process.env, { intervalMs = 5000, onChange = () => {}, ...io } = {}) {
   const seen = new Set();
+  let configuredPort = Number(env.PORT || 3000);
   const check = () => {
-    const entry = readEntry('runtime', env, io);
-    if (!entry) return false;
+    const data = resolutionFile(env, io);
+    if (!data) return false;
+    const override = serviceEntry(data, 'runtime');
+    if (override) configuredPort = override.requested;
+    const entry = override || {requested:configuredPort, port:configuredPort};
+    if (!isPort(entry.port)) return false;
     seen.add(entry.requested);
     let current;
     try { current = new URL(env.JACO_RUNTIME_URL || `http://127.0.0.1:${env.PORT || 3000}`); } catch { return false; }
