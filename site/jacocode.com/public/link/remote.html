@@ -13,7 +13,7 @@
 <section id="pair" class="notice" hidden><h2>Ingen dator ansluten</h2><p>Öppna JACO på din Windows-dator → Enheter → JACO Link → Anslut mobilen. Godkänn datorn med samma JACO-konto.</p></section>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
-<button data-view="chat" aria-current="page">Aura</button><button data-view="plan">Spelplan</button><button data-view="memory">Minne</button><button data-view="decisions">Beslut</button></nav>
+<button data-view="chat" aria-current="page">Aura</button><button data-view="plan">Spelplan</button><button data-view="tasks">Task Manager</button><button data-view="memory">Minne</button><button data-view="decisions">Beslut</button></nav>
 <section id="chat" class="view chat-view">
 <div id="messages" class="messages" role="log" aria-label="Aura-samtal" aria-live="polite"></div>
 <div class="composer"><textarea id="question" rows="2" placeholder="Skriv till Aura…" aria-label="Meddelande till Aura"></textarea>
@@ -23,6 +23,12 @@
 <button id="start" class="secondary" type="button">Starta uppdrag</button></details>
 </section>
 <section id="plan" class="view" hidden><h2>Gameboard</h2><p>Den verkliga planen från Windows-runtime. Du kan styra och stoppa uppdrag.</p><div id="plans"></div></section>
+<section id="tasks" class="view task-manager" hidden aria-labelledby="task-manager-title">
+  <header class="task-manager-header"><div><h2 id="task-manager-title">Task Manager</h2><p>Följ kö, planering, utförande och kvitton från Aura på Windows.</p></div>
+  <button id="task-refresh" class="secondary" type="button">Uppdatera</button></header>
+  <p id="task-sync" class="task-sync" role="status">Väntar på Windows.</p>
+  <div id="task-list" class="task-list"></div>
+</section>
 <section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Sparade kunskapsobjekt och evidens från din dator</p></div></div><div id="memories"></div></section>
 <section id="decisions" class="view" hidden><h2>Operatörens beslut</h2><p>Ingenting godkänns automatiskt från mobilen.</p><div id="approvals"></div></section>
 </main>

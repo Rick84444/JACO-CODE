@@ -1,3 +1,4 @@
+import { taskManagerSnapshot } from './task-manager.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
@@ -7,7 +8,7 @@ wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let socket=null,hosts=[],selected=null,online=false,busy=false,reconnectTimer=null,activeView='chat';
 const pending=new Map();
 const LIMIT=80;
-const views=['chat','plan','memory','decisions'];
+const views=['chat','plan','tasks','memory','decisions'];
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
@@ -83,7 +84,7 @@ function connect(){
   socket.addEventListener('close',()=>{
     online=false;state('Återansluter…','Datorns uppdrag fortsätter även om mobilen tappar kontakten.');
     text($('runtimeIdentity'),'Runtime-status inaktuell – datorn är inte ansluten');
-    clearPending();reconnectTimer=setTimeout(connect,5000);
+    clearPending();if(activeView==='tasks')taskStale('Frånkopplad. Visar senast hämtade uppgifter.');reconnectTimer=setTimeout(connect,5000);
   });
   socket.addEventListener('error',()=>{error('Anslutningen bröts. JACO försöker återansluta.');});
 }
@@ -159,7 +160,7 @@ function operatorActions(missionId,allowed){
     try{
       const answer=await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(missionId)+'/'+key,args);
       error(answer?.pending?'Stopp begärt. Ett pågående steg måste lämna sitt kvitto.':'');
-      await refreshPlan();
+      if(activeView==='tasks')await refreshTasks();else if(activeView==='plan')await refreshPlan();
     }catch(e){error('Åtgärden kunde inte bekräftas. Kontrollera uppdragets status innan du försöker igen: '+e.message);}
     finally{missionActions.delete(missionId);}
   }});
@@ -222,6 +223,68 @@ async function refreshPlan(){
     }parent.append(group);
   }
 }
+let taskPoll=null,taskSnapshotHost=null,taskSnapshotKey=null;
+const taskBuckets=[['working','Pågår'],['queued','I kö'],['waiting','Väntar'],['history','Avslutade']];
+function renderTasks(snapshot){
+  const area=$('task-list');
+  area.replaceChildren();
+  if(!snapshot.supported){
+    area.append(card('Task Manager kräver nyare Aura på Windows','Den här datorn skickar ännu inte uppdragsloggen. Spelplanen kan fortfarande visa färdiga planer.'));
+    return;
+  }
+  if(snapshot.graphUnavailable)area.append(card('Spelplanen svarar inte','Status och stopp nedan kommer från Windows uppdragslogg.'));
+  if(!snapshot.total){
+    area.append(card('Inga uppdrag i den senaste historiken','Starta ett uppdrag i Aura-chatten.'));
+    return;
+  }
+  for(const [key,label] of taskBuckets){
+    const rows=snapshot.buckets[key];
+    const section=el('section','task-lane');
+    section.append(el('h3','',label+' · '+rows.length));
+    for(const m of rows){
+      const stage=m.cancelRequested?'Stopp begärt':m.paused?'Pausat':phaseLabels[m.phase]&&m.phase!=='CLOSED'?phaseLabels[m.phase]:missionLabels[m.status];
+      const row=card(m.name,m.verifiedActions?('Verifierade verktygsåtgärder: '+m.verifiedActions):'Inget verifierat utförandekvitto.',stage);
+      if(m.name!==m.id)row.append(el('small','',m.id));
+      controls(row,operatorActions(m.id,m.controls));
+      section.append(row);
+    }
+    area.append(section);
+  }
+}
+function taskStale(message){
+  text($('task-sync'),message);
+  $('task-list').querySelectorAll('button').forEach(button=>{button.disabled=true;});
+  taskSnapshotKey=null;
+}
+function resetTaskHost(host){
+  if(taskSnapshotHost===host)return;
+  taskSnapshotHost=host;taskSnapshotKey=null;
+  $('task-list').replaceChildren();text($('task-sync'),'Väntar på Windows.');
+}
+async function refreshTasks(){
+  const host=selected;
+  resetTaskHost(host);
+  if(!host||socket?.readyState!==WebSocket.OPEN){
+    taskStale('Frånkopplad. Kontrollerna är pausade tills Windows svarar.');
+    return;
+  }
+  if(taskPoll?.host===host)return taskPoll.promise;
+  const poll={host,promise:null};taskPoll=poll;
+  poll.promise=(async()=>{
+    try{
+      const data=await wsSend('GET','/api/aura/plan',undefined,{timeout:9000});
+      if(host!==selected||taskPoll!==poll)return;
+      const snapshot=taskManagerSnapshot(data);
+      const key=JSON.stringify(snapshot);
+      if(key!==taskSnapshotKey){renderTasks(snapshot);taskSnapshotKey=key;}
+      const stamp=new Intl.DateTimeFormat('sv-SE',{timeStyle:'medium'}).format(new Date());
+      text($('task-sync'),'Senast hämtad från Windows: '+stamp);
+    }catch(e){
+      if(host===selected&&taskPoll===poll)taskStale('Visar senast hämtade uppgifter. Inget nytt svar från Windows.');
+    }finally{if(taskPoll===poll)taskPoll=null;}
+  })();
+  return poll.promise;
+}
 async function refreshMemory(){
   const data=await wsSend('GET','/api/aura/workbench/local-memory',undefined,{timeout:20000});
   const area=$('memories');area.replaceChildren();
@@ -276,6 +339,7 @@ async function refresh(view){
   if(!selected || socket?.readyState!==WebSocket.OPEN)return;
   if(view==='chat')return refreshChat();
   if(view==='plan')return refreshPlan();
+  if(view==='tasks')return refreshTasks();
   if(view==='memory')return refreshMemory();
   if(view==='decisions')return refreshDecisions();
 }
@@ -304,6 +368,8 @@ $('send').addEventListener('click',()=>void sendChat());
 $('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void sendChat();}});
 $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
+$('task-refresh').addEventListener('click',()=>void refreshTasks());
+setInterval(()=>{if(activeView==='tasks'&&document.visibilityState==='visible')void refreshTasks();},5000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
 setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
 void initialize();
