@@ -1,6 +1,7 @@
 // Ollama's OpenAI-compatible endpoint cannot set the context size and ignores `options`. With the default 4096 tokens it silently
 // cut JACO's planner prompts in half, so the model never saw the goal and answered "please provide a task" (2026-11-01). Requests
 // to a local Ollama therefore go through its native endpoint with an explicit context, and answer in the OpenAI shape callers expect.
+import { ollamaComputeOptions } from './ollama-compute.mjs';
 const OLLAMA_PORT = '11434';
 
 export function isLocalOllamaChat(url, env = process.env) {
@@ -29,7 +30,7 @@ export function toNativeRequest(body, env = process.env) {
     ...(body.tools?.length ? { tools: body.tools } : {}),
     ...(body.response_format?.type === 'json_object' ? { format: 'json' } : {}),
     ...(body.response_format?.type === 'json_schema' && body.response_format.json_schema?.schema ? { format: body.response_format.json_schema.schema } : {}),
-    options: { num_ctx: numCtx(env), ...(body.temperature != null ? { temperature: body.temperature } : {}), ...(body.max_tokens != null ? { num_predict: body.max_tokens } : {}) },
+    options: { num_ctx: numCtx(env), ...ollamaComputeOptions({model:body.model,numCtx:numCtx(env),maxTokens:body.max_tokens,env}), ...(body.temperature != null ? { temperature: body.temperature } : {}), ...(body.max_tokens != null ? { num_predict: body.max_tokens } : {}) },
   };
 }
 
