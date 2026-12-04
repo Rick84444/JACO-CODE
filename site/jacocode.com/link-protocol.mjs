@@ -20,7 +20,7 @@ const WRITES = new Set([
   '/api/aura/workbench/start-goal',
   '/api/aura/plan/comments',
 ]);
-const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;
+const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer|pause|resume)$/;
 const APPROVAL = /^\/api\/aura\/workbench\/approvals\/([A-Za-z0-9_.:-]{1,120})\/decision$/;
 
 export function permittedRemoteCall(method, path) {

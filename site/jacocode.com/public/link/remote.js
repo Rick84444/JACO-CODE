@@ -145,26 +145,79 @@ async function startGoal(){
   }catch(e){error('Uppdraget kunde inte bekräftas. Starta inte om det utan att kontrollera spelplanen: '+e.message);}
   finally{busy=false;$('start').disabled=false;}
 }
+const MISSION_ID=/^[A-Za-z0-9_.:-]{1,120}$/;
+const missionActions=new Set();
+const missionLabels={ACTIVE:'Aktivt',BLOCKED:'Blockerat',AWAITING_VERIFICATION:'Väntar på verifiering',CANCELLED:'Stoppat',DONE:'Klart',FAILED:'Misslyckat'};
+const phaseLabels={PLANNING:'Planerar',READY:'Redo',EXECUTING:'Utför',INTERRUPTED:'Avbrutet',BLOCKED:'Blockerat',CLOSED:'Avslutat'};
+function operatorActions(missionId,allowed){
+  if(!MISSION_ID.test(missionId))return [];
+  const out=[];
+  const action=(key,label,body=()=>({}),danger=false)=>out.push({label,danger,run:async()=>{
+    if(missionActions.has(missionId))return;
+    const args=body();if(args===null)return;
+    missionActions.add(missionId);
+    try{
+      const answer=await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(missionId)+'/'+key,args);
+      error(answer?.pending?'Stopp begärt. Ett pågående steg måste lämna sitt kvitto.':'');
+      await refreshPlan();
+    }catch(e){error('Åtgärden kunde inte bekräftas. Kontrollera uppdragets status innan du försöker igen: '+e.message);}
+    finally{missionActions.delete(missionId);}
+  }});
+  if(allowed.pause)action('pause','Pausa');
+  if(allowed.resume)action('resume','Återuppta');
+  if(allowed.steer)action('steer','Ändra riktning',()=>{
+    const instruction=prompt('Instruktion till Aura för detta uppdrag:')?.trim();
+    return instruction?{instruction,requestId:crypto.randomUUID()}:null;
+  });
+  if(allowed.cancel)action('cancel','Stoppa',()=>confirm('Begär stopp av uppdrag '+missionId+'?')?{}:null,true);
+  return out;
+}
 async function refreshPlan(){
   const data=await wsSend('GET','/api/aura/plan',undefined,{timeout:25000});
   const parent=$('plans');parent.replaceChildren();
+  const missions=Array.isArray(data.missions)?data.missions:null;
+  if(missions){
+    const live=missions.filter(m=>MISSION_ID.test(m?.id||'')&&!['CANCELLED','DONE','FAILED'].includes(m.status));
+    const section=el('section','mission-list');
+    section.append(el('h3','','Uppdrag och styrning'));
+    if(!live.length)section.append(card('Inga pågående uppdrag',''));
+    for(const m of live){
+      const stage=m.cancelRequested?'Stopp begärt':m.paused?'Pausat':phaseLabels[m.phase]||missionLabels[m.status]||'Status saknas';
+      const n=Number.isSafeInteger(m.verifiedActions)&&m.verifiedActions>=0?m.verifiedActions:0;
+      const item=card(m.id,n?('Verifierade verktygsåtgärder: '+n):'Inget verifierat utförandekvitto ännu.',stage);
+      controls(item,operatorActions(m.id,m.controls||{}));section.append(item);
+    }
+    const recent=missions.filter(m=>MISSION_ID.test(m?.id||'')&&['CANCELLED','DONE','FAILED'].includes(m.status)).slice(0,5);
+    if(recent.length){
+      const history=el('details','mission-history');history.append(el('summary','','Senast avslutade uppdrag'));
+      for(const m of recent)history.append(card(m.id,m.verifiedActions>0?('Verifierade verktygsåtgärder: '+m.verifiedActions):'Inget verifierat utförandekvitto.',missionLabels[m.status]));
+      section.append(history);
+    }
+    parent.append(section);
+  }
+  if(data.graphUnavailable)parent.append(card('Spelplanen svarar inte','Kontrollerna ovan läses direkt från uppdragsloggen.'));
   const plans=(data.plans||[]).slice(0,10);
-  if(!plans.length){parent.append(card('Inga aktuella planer','Aura visar planen här när ett uppdrag skapats.'));return;}
+  if(!plans.length&&!data.graphUnavailable){parent.append(card('Inga aktuella planer','Aura visar planen här när ett uppdrag skapats.'));return;}
   for(const p of plans){
     const nodes=Array.isArray(p.nodes)?p.nodes:[];
-    const group=card(p.mainGoal||p.goal||p.title||'Plan','',String(p.graphId||''));
+    const group=card(p.title||p.mainGoal||p.goal||'Plan',p.intuition||p.objective||'',String(p.id||p.graphId||''));
+    if(p.progress&&Number.isInteger(p.progress.done)&&Number.isInteger(p.progress.total))
+      group.append(el('p','',p.progress.done+' av '+p.progress.total+' steg verifierade'));
+    if(Array.isArray(p.changes)&&p.changes.length){
+      const changed=el('details','plan-changes');changed.append(el('summary','','Auras omplaneringar och skälen'));
+      for(const change of p.changes.slice(-6).reverse())changed.append(el('p','',change?.reason||'Ingen orsak finns sparad.'));
+      group.append(changed);
+    }
     for(const node of nodes.slice(0,25)){
       const item=card(node.title||node.objective||'Steg',node.objective||'',node.statusText||node.status||'Okänt');
-      if(node.missionId){
-        controls(item,[
-          {label:'Ändra riktning',run:async()=>{const instruction=prompt('Instruktion till Aura för detta uppdrag:');if(!instruction?.trim())return;
-            try{await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(node.missionId)+'/steer',{instruction:instruction.trim(),requestId:crypto.randomUUID()});await refreshPlan();}
-            catch(e){error('Ändringen kunde inte bekräftas: '+e.message);}}},
-          {label:'Stoppa',danger:true,run:async()=>{if(!confirm('Begär stopp av uppdrag '+node.missionId+'?'))return;
-            try{await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(node.missionId)+'/cancel',{});await refreshPlan();}
-            catch(e){error('Stoppet kunde inte bekräftas. Kontrollera Windows: '+e.message);}}}
-        ]);
+      if(node.failure)item.append(el('p','',node.failure));
+      if(Array.isArray(node.evidenceRefs)&&node.evidenceRefs.length){
+        const proof=el('details','evidence');proof.append(el('summary','','Visa kvittoreferenser'));
+        for(const ref of node.evidenceRefs.slice(0,12))if(typeof ref==='string')proof.append(el('p','',ref));
+        item.append(proof);
       }
+      if(!missions&&node.missionId&&!['VERIFIED','SUPERSEDED','CANCELLED','DONE','FAILED'].includes(node.status))
+        controls(item,operatorActions(node.missionId,{steer:true,cancel:true}));
       group.append(item);
     }parent.append(group);
   }

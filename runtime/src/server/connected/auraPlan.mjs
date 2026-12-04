@@ -122,3 +122,42 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
     abilities: available ? gapSummary(open, language) : null,
   };
 }
+
+// Minimal remote projection. Never send a ledger row, goal prompt, receipt payload
+// or planner context over Link just to render operator controls.
+export function liveMissionControls(rows, lookup) {
+  const result = [];
+  const terminalStatuses = ['CANCELLED', 'DONE', 'FAILED'];
+  const candidates = Array.isArray(rows)
+    ? [...rows.filter(row => row && !terminalStatuses.includes(row.status)),
+       ...rows.filter(row => row && terminalStatuses.includes(row.status))]
+    : [];
+  for (const row of candidates) {
+    if (result.length >= 25) break;
+    if (!row || !['ACTIVE', 'BLOCKED', 'AWAITING_VERIFICATION', 'CANCELLED', 'DONE', 'FAILED'].includes(row.status)) continue;
+    if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(String(row.id || ''))) continue;
+    let mission;
+    try { mission = lookup(row.id); } catch { continue; }
+    if (!mission || !['ACTIVE', 'BLOCKED', 'AWAITING_VERIFICATION', 'CANCELLED', 'DONE', 'FAILED'].includes(mission.status)) continue;
+    const pending = mission.cancelRequested === true;
+    const paused = Boolean(mission.paused);
+    const terminal = terminalStatuses.includes(mission.status);
+    const receipts = Array.isArray(mission.receipts) ? mission.receipts : [];
+    result.push({
+      id: row.id,
+      status: mission.status,
+      phase: /^[A-Z_]{1,40}$/.test(String(mission.phase || '')) ? mission.phase : null,
+      paused,
+      cancelRequested: pending,
+      verifiedActions: receipts.filter(receipt => receipt?.verified === true && receipt?.ok !== false).length,
+      actionCount: receipts.length,
+      controls: {
+        pause: mission.status === 'ACTIVE' && !paused && !pending,
+        resume: paused && !pending && !terminal,
+        steer: mission.status === 'ACTIVE' && !pending,
+        cancel: !pending && !terminal,
+      },
+    });
+  }
+  return result;
+}
