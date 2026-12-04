@@ -136,6 +136,7 @@ import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, v
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
+import { linkProviderSelection } from "./src/server/connected/jacoLinkProvider.mjs";
 import { createPlanComments, liveMissionControls, planView } from "./src/server/connected/auraPlan.mjs";
 import { linkAvatarPreview } from "./src/server/connected/jacoLinkAvatarPreview.mjs";
 import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
@@ -4127,6 +4128,28 @@ const notifyPhone = async (action) => {
       res.status(400).json({ success: false, error: error?.message || String(error) });
     }
   };
+  // Explicit paired Link control: disclose only existing usable model choices,
+  // never provider URLs/credentials or the generic multi-operation settings route.
+  const linkProvider = linkProviderSelection({
+    read: plannerState,
+    activate: async ({ provider, model }) => {
+      await choosePlanner({provider, model});
+      if (chatGPTPlan.chatChoice()) chatGPTPlan.use({enabled:false});
+      seerLiveWorkstream.record({actor:'JACO Link',type:'aura.model.chosen',
+        message:'Operator changed Aura provider from Link.',verified:true,receipt:{provider,model}});
+    },
+  });
+  app.get('/api/aura/workbench/link/provider', requireLocalUi, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.json(await linkProvider.state()); }
+    catch { res.status(503).json({success:false,error:'LINK_PROVIDER_STATUS_UNAVAILABLE'}); }
+  });
+  app.post('/api/aura/workbench/link/provider', requireLocalUi, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await linkProvider.change(req.body);
+    res.status(result.status).json(result.body);
+  });
+
   app.post('/api/aura/model', requireLocalUi, chooseAuraModel);
   app.post('/api/nova/planner', requireLocalUi, chooseAuraModel);
   app.post('/api/nova/planner/test', requireLocalUi, async (req, res) => {

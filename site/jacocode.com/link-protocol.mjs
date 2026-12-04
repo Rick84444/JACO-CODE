@@ -9,7 +9,8 @@ const DEVICE = /^[A-Za-z0-9_-]{8,100}$/;
 
 // Explicit API delegation; do not forward arbitrary /api, shell, Git or model credentials.
 const READS = new Set([
-  '/api/aura/workbench/link/avatar', // optional, fixed-size private still preview only
+  '/api/aura/workbench/link/avatar',
+  '/api/aura/workbench/link/provider', // optional, fixed-size private still preview only
   '/api/runtime/identity', // bounded read-only self-report; never an authorization grant
   '/api/aura/plan',
   '/api/aura/workbench/local-memory',
@@ -17,6 +18,7 @@ const READS = new Set([
   '/api/aura/workbench/approvals',
 ]);
 const WRITES = new Set([
+  '/api/aura/workbench/link/provider',
   '/api/aura/chat',
   '/api/aura/workbench/start-goal',
   '/api/aura/plan/comments',

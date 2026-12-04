@@ -7,3 +7,11 @@
 .task-list,.task-lane{display:grid;min-width:0;gap:8px}
 .task-lane h3{margin-top:5px;font-size:.81rem;color:#91c0ce}
 .task-list .card h3,.task-list .card small{overflow-wrap:anywhere}
+
+.link-provider{padding:10px 15px;border-bottom:1px solid #203744}
+.link-provider summary{cursor:pointer;color:#a3dce6;font-size:.82rem}
+.link-provider-fields{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin:9px 0}
+.link-provider-fields label{display:grid;min-width:0;gap:4px;flex:1 1 135px;font-size:.75rem}
+.link-provider-fields select{width:100%;min-height:44px;background:#102b38;color:#d5ebf4;border:1px solid #305164;border-radius:8px;padding:7px}
+.link-provider-fields button{min-height:44px}
+.link-provider p{font-size:.76rem}
