@@ -78,3 +78,12 @@ test('listening returns attention to viewer, allows brief glances, and has a bou
  }
  assert.ok(peakBrow>.05);assert.ok(briefBreak&&restored);
 });
+
+test('releasing an explicit target returns to neutral across varied glance seeds',()=>{
+ for(const seed of [1,7,23,0xa031,0x5acc]){
+  const b=createHumanBehavior(seed);let p;
+  for(let i=0;i<60;i++)p=b.update({speaking:true,x:1},.033);
+  for(let i=0;i<45;i++)p=b.update({speaking:true},.033);
+  assert.ok(Math.abs(p.headYaw)<.035,'seed '+seed+' yaw '+p.headYaw);
+ }
+});

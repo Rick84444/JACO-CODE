@@ -5,6 +5,7 @@ import { auraActivityFeed } from '../lib/auraStage.mjs';
 import type { CognitiveEvent } from '../hooks/useCognitiveLive';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import { AuraTerminal } from './AuraTerminal';
+import { HardwareTerminal } from './HardwareTerminal';
 import { GOOGLE_REMOTE_URL } from '../lib/workspaceActions.mjs';
 export { GOOGLE_REMOTE_URL };
 
@@ -24,7 +25,7 @@ export function AuraLiveTerminalWindow({
   onClose: () => void;
 }) {
   const { tr, language } = useUiLanguage();
-  const [tab, setTab] = useState<'activity' | 'commands'>('activity');
+  const [tab, setTab] = useState<'activity' | 'commands' | 'hardware'>('activity');
   const [follow, setFollow] = useState(true);
   const viewport = useRef<HTMLDivElement>(null);
   const steps = auraActivityFeed(humanChatEvents(events, language).conversation, missionId, 80);
@@ -72,8 +73,9 @@ export function AuraLiveTerminalWindow({
         aria-controls="aura-live-terminal-content" onClick={() => setTab('commands')}>
         <TerminalSquare size={14}/>{tr('Kommandon', 'Commands')}
       </button>
+      <button type="button" id="aura-live-hardware-tab" role="tab" aria-selected={tab === 'hardware'} aria-controls="aura-live-terminal-content" onClick={()=>setTab('hardware')}><Activity size={14}/>{tr('Drift', 'Hardware')}</button>
     </div>
-    {tab === 'activity' ? <section id="aura-live-terminal-content" className="aura-live-terminal-activity"
+    {tab === 'hardware' ? <section id="aura-live-terminal-content" role="tabpanel" aria-labelledby="aura-live-hardware-tab" className="aura-live-terminal-activity"><HardwareTerminal/></section> : tab === 'activity' ? <section id="aura-live-terminal-content" className="aura-live-terminal-activity"
       role="tabpanel" aria-labelledby="aura-live-activity-tab">
       <div className="aura-live-terminal-activity-tools">
         <span>{tr('Observerade steg', 'Observed steps')}{steps.length ? ` · ${steps.length}` : ''}</span>
