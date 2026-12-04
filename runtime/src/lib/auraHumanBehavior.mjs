@@ -31,6 +31,7 @@ export function createHumanBehavior(seed=0xa031){
   let s=seed>>>0;
   const random=()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};
   let time=0,mode='idle',age=0,attentionX=0,attentionY=0,nextGlance=3.5,glanceUntil=0,glanceX=0,glanceY=0;
+  let hadPresentationTarget=false, viewerHoldUntil=0;
   let cue=null,priorLevel=0,accent=0,accentPeak=0,nextAccent=0,accentAt=-10,breathPhase=0,headX=0,headY=0,oldHeadX=0,oldHeadY=0,hairX=0,hairY=0,weight=0,nextWeight=4,weightTarget=0;
   let brow=0,smile=0,cheek=0,roll=0,nodPose=0,style=normalizeMotionStyle();
   let nextIdleGesture=6.5,idleGestureAt=-20,idleGestureKind=0,shoulderLift=0,smilePulse=0,tiltPulse=0;
@@ -47,12 +48,12 @@ export function createHumanBehavior(seed=0xa031){
     },
     update(input={},delta=.033,reduced=false){
       const dt=clamp(delta,0,.1);
-      if(reduced){micro={kind:-1,at:-20,dur:1,amp:0,side:1};moodSmile=moodBrow=0;inhaleAt=-10;cue=null;mode='idle';age=0;accent=accentPeak=0;accentAt=-10;priorLevel=0;headX=headY=oldHeadX=oldHeadY=attentionX=attentionY=hairX=hairY=weight=0;weightTarget=0;brow=smile=cheek=roll=nodPose=0;glanceUntil=0;nextGlance=time+3;nextWeight=time+4;nextIdleGesture=time+6;idleGestureAt=-20;shoulderLift=smilePulse=tiltPulse=0;return neutral();}
+      if(reduced){hadPresentationTarget=false;viewerHoldUntil=0;micro={kind:-1,at:-20,dur:1,amp:0,side:1};moodSmile=moodBrow=0;inhaleAt=-10;cue=null;mode='idle';age=0;accent=accentPeak=0;accentAt=-10;priorLevel=0;headX=headY=oldHeadX=oldHeadY=attentionX=attentionY=hairX=hairY=weight=0;weightTarget=0;brow=smile=cheek=roll=nodPose=0;glanceUntil=0;nextGlance=time+3;nextWeight=time+4;nextIdleGesture=time+6;idleGestureAt=-20;shoulderLift=smilePulse=tiltPulse=0;return neutral();}
       time+=dt;
       // Listening interrupts a presentation's attention, speaking wins over work telemetry.
       const next=input.listening?'listening':input.speaking?'speaking':input.phase==='awaiting_decision'?'decision':input.phase==='verifying'?'verifying':input.active||input.phase==='analyzing'?'thinking':'idle';
       // People take a breath before they start to speak.
-      if(next!==mode){if(next==='speaking')inhaleAt=time;mode=next;age=0;glanceUntil=0;nextGlance=time+2.8+random()*2.2;if(mode==='listening')cue=null;}
+      if(next!==mode){if(mode==='listening'&&(next==='thinking'||next==='verifying'||next==='speaking'))viewerHoldUntil=time+.85;if(next==='speaking')inhaleAt=time;mode=next;age=0;glanceUntil=0;nextGlance=time+2.8+random()*2.2;if(mode==='listening')cue=null;}
       else age+=dt;
       if(cue&&time>=cue.until)cue=null;
       const level=input.speaking&&!input.listening?clamp(input.level):0;
@@ -63,6 +64,9 @@ export function createHumanBehavior(seed=0xa031){
       if(mode!=='speaking'){accent=accentPeak=0;accentAt=-10;}
       const explicitX=clamp(input.x,-1,1),explicitY=clamp(input.y,-1,1);
       const hasTarget=Math.abs(explicitX)+Math.abs(explicitY)>.035;
+      const presentationTarget=mode!=='listening'&&hasTarget;
+      if(hadPresentationTarget&&!presentationTarget){glanceUntil=0;nextGlance=Math.max(nextGlance,time+1.6);viewerHoldUntil=Math.max(viewerHoldUntil,time+1.6);}
+      hadPresentationTarget=presentationTarget;
       if(time>=nextGlance){
         const direction=random()<.5?-1:1;
         const idle=mode==='idle'||mode==='thinking'||mode==='verifying';
@@ -86,6 +90,7 @@ export function createHumanBehavior(seed=0xa031){
       let tx=0,ty=0;
       if(mode!=='listening'&&hasTarget){tx=explicitX*.35;ty=-explicitY*.18;}
       else if(mode!=='listening'&&cue&&(cue.action==='present-left'||cue.action==='present-right'))tx=cue.action==='present-left'?-.28:.28;
+      else if(time<viewerHoldUntil){/* hold viewer fixation across a conversational turn */}
       else if(mode==='thinking'&&age>.32&&age<1.65){tx=.11;ty=.055;}
       else if(time<glanceUntil&&(mode==='listening'||!hasTarget)){tx=glanceX;ty=glanceY;}
       attentionX=damp(attentionX,tx,dt,glanceTau);attentionY=damp(attentionY,ty,dt,glanceTau*1.15);
