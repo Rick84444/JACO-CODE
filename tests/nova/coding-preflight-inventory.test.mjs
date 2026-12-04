@@ -37,7 +37,7 @@ test('oversized source inventory is explicit and a scoped read still passes', as
   const a = await workspace.execute({ type:'repo-read', data:{path:'app/input.txt'} },c);
   assert.equal(a.verified,true);
   assert.equal(a.content,'verified read');
-  await assert.rejects(workspace.execute({ type:'repo-read',data:{path:'outside.txt'} },c),/CODING_PATH_SCOPE_DENIED/);
+  await assert.rejects(workspace.execute({ type:'repo-read',data:{path:'outside.txt'} },c),/CODING_SCOPE_DENIED:outside\.txt/);
 });
 
 test('a running contracted service cannot verify or restart oversized source; stop remains available', async t => {
