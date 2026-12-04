@@ -339,6 +339,45 @@ function correctSkinMap(material) {
  * @param {THREE.Object3D} model
  * @param {THREE.WebGLRenderer} renderer
  */
+// Browser-compatible subset of the V43 Blender material study.
+// Keep the original geometry, skinning, textures and morph targets intact.
+// Only suppress the legacy groom when the photographic front layer is present.
+export function applyPortraitRefinement(model) {
+  const materials = object => [].concat(object.material ?? []).filter(Boolean);
+  const photoName = 'V39.2 continuous front photographic hair';
+  const legacy = new Set(['Human.ponytail01', 'Aura platinum hair cards']);
+  const meshes = [];
+  model.traverse(o => { if (o.isMesh) meshes.push(o); });
+  const photoReady = meshes.some(o => o.visible !== false && materials(o).some(m => m.name === photoName && m.map?.image && m.alphaTest > 0));
+  const values = {
+    'Human.body': {ior:1.42, specularIntensity:0.72},
+    'Human.high-poly': {roughness:0.19, ior:1.376, specularIntensity:0.88},
+    'Human.teeth_base': {roughness:0.28, specularIntensity:0.72},
+    'Human.tongue01': {roughness:0.52, specularIntensity:0.64},
+    'Human.ponytail01': {roughness:0.57, specularIntensity:0.70},
+    [photoName]: {roughness:0.74, specularIntensity:0.60}
+  };
+  const seen = new Set();
+  let hidden = 0, refined = 0;
+  for (const o of meshes) {
+    const ms = materials(o);
+    // glTF splits multi-material groom meshes; never hide a mixed or unknown mesh.
+    if (photoReady && o.visible !== false && ms.length && ms.every(m => legacy.has(m.name))) { o.visible = false; hidden++; }
+    for (const m of ms) {
+      if (seen.has(m)) continue;
+      seen.add(m);
+      const settings = Object.hasOwn(values,m.name) ? values[m.name] : null;
+      if (!settings) continue;
+      let changed = false;
+      for (const [k,v] of Object.entries(settings)) {
+        if (typeof m[k] === 'number' && m[k] !== v) { m[k] = v; changed = true; }
+      }
+      if (changed) {m.needsUpdate = true; refined++;}
+    }
+  }
+  return {photoReady,hidden,refined};
+}
+
 export function applyOfficeLook(scene, model, renderer) {
   const status = { environment: false, skinPixels: 0, hairMaterials: 0, deskBounce: false, faceNormals: false, skinLayer: false, faceShape: false };
   let environment = null, bounce = null, skin = null;
@@ -393,5 +432,6 @@ export function applyOfficeLook(scene, model, renderer) {
       if (material.alphaTest > 0 && /hair|ponytail|groom/i.test(material.name)) { material.alphaToCoverage = true; material.needsUpdate = true; status.hairMaterials++; }
     }
   });
+  status.portraitRefinement = applyPortraitRefinement(model);
   return { status, skinWrapped: () => Boolean(skin?.wrapped()), dispose() { if (scene.environment === environment) scene.environment = null; environment?.dispose(); if (bounce) scene.remove(bounce); skin?.pores.dispose(); } };
 }
