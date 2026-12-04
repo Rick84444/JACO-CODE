@@ -367,7 +367,8 @@ test('operator cancellation waits for the in-flight receipt and never claims suc
 test('operator cancellation revokes a planning lease immediately, survives restart and cannot start a tool',t=>{
  const s=setup(t);const m=s.control.create({...goal,idempotencyKey:'cancel-plan'});const lease=s.control.claim(m.id,'nova');
  assert.equal(s.control.get(m.id).phase,'PLANNING');
- const next=s.control.create({...goal,idempotencyKey:'cancel-plan-next'});
+ const next=s.control.create({...goal,goal:'Summarize weekly inventory status',idempotencyKey:'cancel-plan-next'});
+ assert.notEqual(next.id,m.id,'distinct goals must not deduplicate');
  const ended=s.control.requestCancel(m.id);
  assert.equal(ended.status,'CANCELLED');assert.equal(ended.phase,'CLOSED');
  assert.equal(ended.cancelRequested,false);assert.equal(ended.receipts.length,0);
