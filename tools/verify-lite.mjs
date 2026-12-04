@@ -166,11 +166,12 @@ try {
   await step('the start page is Aura\'s Operator Stage and loads her rig', async () => {
     const page = await fetch(`${base}/`);
     const html = await page.text();
-    must(page.status === 200 && html.includes('id="stage"') && html.includes('src="/stage.js"'), 'the start page is not the Operator Stage');
-    for (const asset of ['/stage.js', '/vendor/aura-rig.mjs', '/vendor/three/build/three.module.js', '/vendor/three/addons/loaders/GLTFLoader.js', '/branding/aura-rig.glb']) {
+    const stageScript = /src="(\/stage\.js(?:\?[^"<>\s]*)?)"/.exec(html)?.[1];
+    must(page.status === 200 && html.includes('id="stage"') && stageScript, 'the start page is not the Operator Stage');
+    for (const asset of [stageScript, '/vendor/aura-rig.mjs', '/vendor/three/build/three.module.js', '/vendor/three/addons/loaders/GLTFLoader.js', '/branding/aura-rig.glb']) {
       const r = await fetch(`${base}${asset}`);
       must(r.status === 200, `${asset} HTTP ${r.status}`);
-      if (asset.endsWith('.mjs') || asset.endsWith('.js')) must(!/from\s*['"]three['"]/.test(await r.text()), `${asset} still imports bare three`);
+      if (/\.m?js$/.test(new URL(asset, base).pathname)) must(!/from\s*['"]three['"]/.test(await r.text()), `${asset} still imports bare three`);
     }
     return { evidence: 'stage, rig, three.js and the rig asset are served' };
   });
