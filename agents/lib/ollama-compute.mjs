@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {recordComputeDecision} from './compute-observations.mjs';
 
 const DEFAULT_MAX_AGE_MS = 7 * 86400_000;
 export const promptSizeClass = bytes => Number.isSafeInteger(bytes) && bytes > 0 ? Math.ceil(Math.log2(Math.max(32, bytes))) : null;
@@ -44,5 +45,7 @@ export function ollamaComputeOptions({model,numCtx,maxTokens,workload,promptByte
       if (fs.statSync(file).size <= 1024*1024) profile=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
     } catch { /* Missing or malformed evidence must not break inference. */ }
   }
-  return chooseOllamaCompute({model,numCtx,maxTokens,workload,promptBytes,env,profile}).options;
+  const decision=chooseOllamaCompute({model,numCtx,maxTokens,workload,promptBytes,env,profile});
+  recordComputeDecision(decision,{model,workload});
+  return decision.options;
 }
