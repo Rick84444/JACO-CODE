@@ -137,6 +137,7 @@ import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } fro
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
 import { createPlanComments, liveMissionControls, planView } from "./src/server/connected/auraPlan.mjs";
+import { linkAvatarPreview } from "./src/server/connected/jacoLinkAvatarPreview.mjs";
 import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
@@ -2797,6 +2798,10 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/workbench/link/status', requireLocalUiSameOrigin, (_req, res) => {
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
     return res.json({success:true,...jacoLink.status()});
+  });
+  app.get('/api/aura/workbench/link/avatar', requireLocalUi, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(linkAvatarPreview(WORKSPACE_ROOT, process.env.JACO_LINK_AVATAR_PREVIEW === '1'));
   });
   app.post('/api/aura/workbench/link/start', requireLocalUiSameOrigin, async (_req, res) => {
     if (process.env.JACO_LINK_ENABLED === '0') return res.status(403).json({success:false,error:'LINK_DISABLED'});
