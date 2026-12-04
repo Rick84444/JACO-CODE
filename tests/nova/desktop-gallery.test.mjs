@@ -18,7 +18,7 @@ class Element {
 function fixture(){
  const ids=new Map(),$=id=>{if(!ids.has(id))ids.set(id,new Element());return ids.get(id);};
  let compact=false;
- const context={$,gameboardMark:size=>{const el=new Element('span');el.className='gameboard-mark';el.dataset.size=String(size);return el;},DESKTOP_APPS,validateDesktopWindow,desktopAppCatalog,PANELS:{mission:{title:'Gameboard'},tools:{title:'Live activity'},browser:{title:'Browser'},'term:node':{title:'Node'}},holo:id=>({el:$(id)}),aura:{setCompact:v=>compact=v},document:{body:new Element(),createElement:tag=>new Element(tag)},addEventListener(){},refreshBoard(){},refreshTabs(){},refreshBrowserView(){},saveWorkspaceLayout(){},gallery:null,boardWindow:'open'};
+ const context={$,gameboardMark:size=>{const el=new Element('span');el.className='gameboard-mark';el.dataset.size=String(size);return el;},DESKTOP_APPS,validateDesktopWindow,desktopAppCatalog,PANELS:{mission:{title:'Gameboard'},tools:{title:'Live activity'},browser:{title:'Browser'},'term:node':{title:'Node'}},holo:id=>({el:$(id)}),aura:{setCompact:v=>compact=v},document:{body:new Element(),createElement:tag=>new Element(tag),addEventListener(){}},setInterval(){return 1;},addEventListener(){},refreshBoard(){},refreshTabs(){},refreshBrowserView(){},saveWorkspaceLayout(){},gallery:null,boardWindow:'open'};
  const g=vm.runInNewContext(code+'\ncreateGalleryDesktop()',context);
  context.gallery=g;
  return {g,$,get compact(){return compact;}};
@@ -48,7 +48,7 @@ test('startup and file access use existing runtime routes; webcam and resize are
  const rig=fs.readFileSync(new URL('../../runtime/src/lib/auraRigLightform.mjs',import.meta.url),'utf8');
  assert.match(stage,/gallery=createGalleryDesktop\(\)/);
  assert.match(stage,/\/api\/aura\/workbench\/tree\?path=/);
- assert.match(stage,/Tool execution could not be verified/);
+ assert.match(stage,/Tool protocol returned as text; execution not verified/);
  assert.match(css,/\.gallery-window\s*\{[^}]*resize:both/);
  assert.match(rig,/if\(webcam\)/);
 });
@@ -75,6 +75,9 @@ test('one application launcher; dynamic terminals do not duplicate catalogue ent
  assert.equal(f.$('desktopStart').hidden,true);
  assert.equal(f.$('taskAura').hidden,true);
  assert.deepEqual(f.$('galleryRunning').children.map(e=>e.textContent),['Aura']);
+ // Aura is initially foreground: first click focuses the launcher, second minimizes it.
+ f.$('taskGallery').events.click({preventDefault(){},stopImmediatePropagation(){}});
+ assert.equal(f.g.isOpen('apps'),true);
  f.$('taskGallery').events.click({preventDefault(){},stopImmediatePropagation(){}});
  assert.equal(f.g.isOpen('apps'),false);
  f.$('taskGallery').events.click({preventDefault(){},stopImmediatePropagation(){}});
