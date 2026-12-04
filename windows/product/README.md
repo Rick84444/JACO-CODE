@@ -26,3 +26,9 @@ Publishing: push a matching stable version tag on reviewed main. Code-signing re
 Installations do not delete \`%LOCALAPPDATA%\JACO\`. The installer overwrites product binaries,
 so database schema migrations and rollback still require validation on a disposable test user.
 Do not point the installed \`JACO_DATA_DIR\` into Program Files.
+
+### Local JACO plugin candidate (Windows desktop only)
+
+The same Setup payload contains `local-mcp-plugin`. It is a local distribution of the JACO plugin, not a second runtime or a service with a listening port. In a supported local desktop testing setup, import this folder as the JACO plugin. The plugin starts the bundled Node process using the machine-scoped install path registered by Setup. Only `jaco_identity` is exposed; it checks that the fixed loopback runtime reports the same source commit and version as the installed build, without sending a token or reading private configuration.
+
+This does not silently authorize or install a ChatGPT plugin, and is not an ordinary web-chat connection. Public desktop-only MCP submission requires OpenAI eligibility, review and approval. Windows Authenticode signing is a separate release requirement.
