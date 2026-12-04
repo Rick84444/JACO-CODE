@@ -7,3 +7,25 @@
 .task-list,.task-lane{display:grid;min-width:0;gap:8px}
 .task-lane h3{margin-top:5px;font-size:.81rem;color:#91c0ce}
 .task-list .card h3,.task-list .card small{overflow-wrap:anywhere}
+
+/* Match JACO Operator Stage palette. Mobile layout remains native to Link. */
+:root{--stage-bg:#02040a;--stage-edge:rgba(120,200,255,.30);--stage-glow:#4fb4ff;--stage-text:#dbe8f5;--stage-muted:#7d8fa3;--stage-ok:#5ee0c0;--stage-panel:#08101c;color:var(--stage-text);background:var(--stage-bg)}
+body{background:radial-gradient(circle 60vmax at 50% 30%,rgba(20,48,90,.35),transparent 100%),var(--stage-bg);font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
+.top,.connection,.tabs,.view,.composer,.mission-start,footer{border-color:var(--stage-edge)}
+.connection,.tabs,.composer{background:var(--stage-panel)}
+.state{color:var(--stage-ok)}
+.card,.msg{background:#0a1424;border-color:var(--stage-edge)}
+.card p,.connection p,.task-sync,footer{color:var(--stage-muted)}
+.msg.operator{background:#122842;border-color:#396d99}
+.tabs button[aria-current=page]{color:var(--stage-text);border-bottom-color:var(--stage-glow);background:#10233a}
+.primary-link,.send,.secondary,.actions button:not(.danger){background:#173655;border:1px solid #477ba9;color:var(--stage-text)}
+.composer textarea,.mission-start textarea{background:#0a1424;border-color:var(--stage-edge);color:var(--stage-text)}
+.link-brand{gap:9px;min-width:0;letter-spacing:normal}
+.link-brand-logo{width:min(124px,34vw);height:auto;object-fit:contain;display:block;filter:drop-shadow(0 0 7px rgba(79,180,255,.35))}
+.link-brand-caption{font-size:.77rem;letter-spacing:.1em;color:var(--stage-muted);text-transform:uppercase}
+.chat-view{gap:0}
+.chat-view .messages{flex:0 0 auto;height:var(--link-chat-height,43dvh);min-height:0;max-height:780px}
+.chat-resize{display:flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:4px 12px;touch-action:none;cursor:ns-resize;user-select:none;background:#0a1424;border-block:1px solid var(--stage-edge);outline-offset:-3px}
+.chat-resize span{display:block;width:40px;height:4px;border-radius:4px;background:var(--stage-glow)}
+.chat-resize small{color:var(--stage-text);font-size:.71rem}
+.chat-resize:focus-visible,.chat-view[data-chat-resizing] .chat-resize{outline:2px solid var(--stage-glow)}
