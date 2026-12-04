@@ -30,7 +30,7 @@ export function toNativeRequest(body, env = process.env) {
     ...(body.tools?.length ? { tools: body.tools } : {}),
     ...(body.response_format?.type === 'json_object' ? { format: 'json' } : {}),
     ...(body.response_format?.type === 'json_schema' && body.response_format.json_schema?.schema ? { format: body.response_format.json_schema.schema } : {}),
-    options: { num_ctx: numCtx(env), ...ollamaComputeOptions({model:body.model,numCtx:numCtx(env),maxTokens:body.max_tokens,env}), ...(body.temperature != null ? { temperature: body.temperature } : {}), ...(body.max_tokens != null ? { num_predict: body.max_tokens } : {}) },
+    options: { num_ctx: numCtx(env), ...ollamaComputeOptions({model:body.model,numCtx:numCtx(env),maxTokens:body.max_tokens,workload:'chat',promptBytes:Buffer.byteLength(JSON.stringify({messages,tools:body.tools||[],format:body.response_format||null})),env}), ...(body.temperature != null ? { temperature: body.temperature } : {}), ...(body.max_tokens != null ? { num_predict: body.max_tokens } : {}) },
   };
 }
 
