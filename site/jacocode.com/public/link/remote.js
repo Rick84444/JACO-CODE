@@ -1,8 +1,10 @@
+import { mountChatAvatar } from './chat-avatar.js';
 import { taskManagerSnapshot } from './task-manager.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
+const chatAvatar=mountChatAvatar({node:$('link-avatar-chat'),send:wsSend});
 const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let socket=null,hosts=[],selected=null,online=false,busy=false,reconnectTimer=null,activeView='chat';
@@ -50,7 +52,7 @@ async function getHosts(){
     state(socket?.readyState===WebSocket.OPEN && selected?'Ansluten':selected?'Ansluter…':'Ingen dator',
       selected?'JACO-konto · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Öppna JACO Link på Windows för att parkoppla.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
-    else text($('runtimeIdentity'),'Runtime ej ansluten');
+    else {text($('runtimeIdentity'),'Runtime ej ansluten');if(!selected)chatAvatar.clear();}
   }catch(e){error('Kunde inte läsa datorer: '+e.message);}
 }
 async function refreshIdentity(){
@@ -84,7 +86,7 @@ function connect(){
   socket.addEventListener('close',()=>{
     online=false;state('Återansluter…','Datorns uppdrag fortsätter även om mobilen tappar kontakten.');
     text($('runtimeIdentity'),'Runtime-status inaktuell – datorn är inte ansluten');
-    clearPending();if(activeView==='tasks')taskStale('Frånkopplad. Visar senast hämtade uppgifter.');reconnectTimer=setTimeout(connect,5000);
+    clearPending();chatAvatar.clear();if(activeView==='tasks')taskStale('Frånkopplad. Visar senast hämtade uppgifter.');reconnectTimer=setTimeout(connect,5000);
   });
   socket.addEventListener('error',()=>{error('Anslutningen bröts. JACO försöker återansluta.');});
 }
@@ -110,6 +112,7 @@ function insertMessage(role,content){
   $('messages').scrollTop=$('messages').scrollHeight;
 }
 async function refreshChat(){
+  void chatAvatar.show(selected);
   const data=await wsSend('GET','/api/aura/chat/session',undefined,{timeout:20000});
   const messages=Array.isArray(data.messages)?data.messages.slice(-40):[];
   $('messages').replaceChildren();
@@ -359,11 +362,11 @@ $('revoke').addEventListener('click',async()=>{
   if(!confirm('Återkalla Windows-datorns tillgång till JACO Link? Den måste parkopplas igen.'))return;
   try{
     await api('/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({deviceId:selected})});
-    selected=null;error('');await getHosts();
+    selected=null;chatAvatar.clear();error('');await getHosts();
   }catch(e){error('Återkallandet kunde inte bekräftas: '+e.message);}
 });
 $('retry').addEventListener('click',()=>{if(socket?.readyState!==1)connect();void getHosts();});
-$('host').addEventListener('change',event=>{selected=event.target.value;void refreshIdentity();void refresh(activeView);});
+$('host').addEventListener('change',event=>{selected=event.target.value;chatAvatar.clear();void refreshIdentity();void refresh(activeView);});
 $('send').addEventListener('click',()=>void sendChat());
 $('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void sendChat();}});
 $('start').addEventListener('click',()=>void startGoal());

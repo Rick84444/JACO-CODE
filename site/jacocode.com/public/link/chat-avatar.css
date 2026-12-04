@@ -1,0 +1,35 @@
+/* Compact, local-first portrait header. Chrome and mobile share layout. */
+.link-avatar-chat {
+  display:flex;
+  align-items:center;
+  gap:.85rem;
+  padding:.55rem .8rem;
+  flex:0 0 auto;
+  border-bottom:1px solid rgba(81,172,226,.23);
+  background:linear-gradient(100deg,rgba(17,48,67,.63),transparent);
+}
+.link-avatar-frame {
+  position:relative;
+  display:grid;
+  place-items:center;
+  width:3.75rem;
+  height:3.75rem;
+  flex:none;
+  overflow:hidden;
+  border:1px solid rgba(104,199,251,.55);
+  border-radius:1rem;
+  background:#080f16;
+}
+.link-avatar-frame img { width:100%; height:100%; object-fit:cover; object-position:50% 35%; }
+.link-avatar-dot {
+  width:.45rem;
+  height:.45rem;
+  border-radius:50%;
+  background:#fff;
+  box-shadow:0 0 .65rem .12rem rgba(127,221,255,.55);
+}
+.link-avatar-chat[data-avatar-state="portrait"] .link-avatar-dot,
+.link-avatar-frame img[hidden] { display:none; }
+.link-avatar-chat strong { display:block; font-size:1rem; }
+.link-avatar-chat p { margin:.15rem 0 0; font-size:.8rem; color:#b5c9d8; }
+@media (min-width:40rem) { .link-avatar-frame { width:4.75rem; height:4.75rem; } }

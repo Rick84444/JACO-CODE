@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="sv"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#050b12"><meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="/link/chat-avatar.css">
 <link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css">
 <title>JACO Remote — Aura</title></head>
 <body><div id="app" class="app">
@@ -15,6 +16,10 @@
 <nav class="tabs" aria-label="JACO Remote navigation">
 <button data-view="chat" aria-current="page">Aura</button><button data-view="plan">Spelplan</button><button data-view="tasks">Task Manager</button><button data-view="memory">Minne</button><button data-view="decisions">Beslut</button></nav>
 <section id="chat" class="view chat-view">
+<header class="link-avatar-chat" id="link-avatar-chat" data-avatar-state="fallback">
+<div class="link-avatar-frame"><span class="link-avatar-dot" aria-hidden="true"></span><img hidden width="768" height="768" alt="Aura" decoding="async"></div>
+<div><strong>Aura</strong><p data-avatar-status role="status">Inget Aura-porträtt delas från datorn</p></div>
+</header>
 <div id="messages" class="messages" role="log" aria-label="Aura-samtal" aria-live="polite"></div>
 <div class="composer"><textarea id="question" rows="2" placeholder="Skriv till Aura…" aria-label="Meddelande till Aura"></textarea>
 <button id="send" type="button" class="send">Skicka</button></div>
