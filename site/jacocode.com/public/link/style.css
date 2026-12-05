@@ -7,3 +7,39 @@
 .task-list,.task-lane{display:grid;min-width:0;gap:8px}
 .task-lane h3{margin-top:5px;font-size:.81rem;color:#91c0ce}
 .task-list .card h3,.task-list .card small{overflow-wrap:anywhere}
+
+/* Match the live JACO Silver Graphite desktop. Keep the native Link layout. */
+:root{--stage-bg:#07080a;--stage-edge:rgba(174,185,197,.30);--stage-glow:#b8c0c8;--stage-text:#e4e7ea;--stage-muted:#a7acb3;--stage-ok:#5ee0c0;--stage-panel:#141619;color:var(--stage-text);background:var(--stage-bg)}
+body{background:radial-gradient(ellipse at 76% 10%,#565e692b 0%,transparent 52%),linear-gradient(145deg,#25282c 0%,#141619 43%,#090a0b 100%);font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
+.top,.connection,.tabs,.view,.composer,.mission-start,footer{border-color:var(--stage-edge)}
+.connection,.tabs,.composer{background:var(--stage-panel)}
+.state{color:var(--stage-ok)}
+.card,.msg{background:#101215;border-color:var(--stage-edge)}
+.card p,.connection p,.task-sync,footer{color:var(--stage-muted)}
+.msg.operator{background:#24282e;border-color:#606b78}
+.tabs button[aria-current=page]{color:var(--stage-text);border-bottom-color:var(--stage-glow);background:#212428}
+.primary-link,.send,.secondary,.actions button:not(.danger){background:#282c31;border:1px solid #737c89;color:var(--stage-text)}
+.composer textarea,.mission-start textarea{background:#101215;border-color:var(--stage-edge);color:var(--stage-text)}
+.link-brand{gap:9px;min-width:0;letter-spacing:normal}
+.link-brand-logo{width:min(124px,34vw);height:auto;object-fit:contain;display:block;filter:drop-shadow(0 0 7px #a3afbf40)}
+.link-brand-caption{font-size:.77rem;letter-spacing:.1em;color:var(--stage-muted);text-transform:uppercase}
+.chat-view{gap:0}
+.chat-view .messages{flex:0 0 auto;height:var(--link-chat-height,43dvh);min-height:0;max-height:780px}
+.chat-resize{display:flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:4px 12px;touch-action:none;cursor:ns-resize;user-select:none;background:#101215;border-block:1px solid var(--stage-edge);outline-offset:-3px}
+.chat-resize span{display:block;width:40px;height:4px;border-radius:4px;background:var(--stage-glow)}
+.chat-resize small{color:var(--stage-text);font-size:.71rem}
+.chat-resize:focus-visible,.chat-view[data-chat-resizing] .chat-resize{outline:2px solid var(--stage-glow)}
+
+/* Neutral chrome across the private Link tabs; preserve warning and live status colors. */
+a,.notice a:not(.primary-link){color:var(--stage-glow)}
+.top{background:linear-gradient(110deg,#212428,#0a0c0e 70%)}
+.app,.connection select,.connection button{border-color:var(--stage-edge)}
+.connection select,.connection button{background:#22262b;color:var(--stage-text)}
+p,.tabs button,.msg small,.card small,.task-lane h3,.mission-start summary{color:var(--stage-muted)}
+.chat-view .link-avatar-chat{border-color:var(--stage-edge);background:linear-gradient(145deg,#21252a,#0b0d10 70%)}
+.chat-view .link-avatar-frame{border-color:#737c89;background:#101215}
+.chat-view .link-avatar-dot{box-shadow:0 0 .65rem .12rem rgba(184,192,200,.55)}
+.chat-view .link-avatar-chat p{color:var(--stage-muted)}
+.memory-title img{box-shadow:0 0 18px #a3afbf40}
+.workspace :focus-visible,.connection :focus-visible{outline:2px solid var(--stage-glow);outline-offset:2px}
+.workspace .chat-resize:focus-visible{outline-offset:-3px}

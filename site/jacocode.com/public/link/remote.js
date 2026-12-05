@@ -1,9 +1,11 @@
+import { mountChatResize } from './chat-layout.mjs';
 import { mountChatAvatar } from './chat-avatar.js';
 import { taskManagerSnapshot } from './task-manager.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
+mountChatResize({panel:$('chat'),handle:$('chat-resize'),log:$('messages')});
 const chatAvatar=mountChatAvatar({node:$('link-avatar-chat'),send:wsSend});
 const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
