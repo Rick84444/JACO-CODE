@@ -935,3 +935,22 @@ body.gallery-desktop .logo{filter:drop-shadow(0 0 6px #a3afbf40);}
 body.gallery-desktop .gallery-title button:focus-visible,body.gallery-desktop .gallery-tile:focus-visible,body.gallery-desktop .desktop-taskbar button:focus-visible{outline-color:var(--titan);}
 
 body.gallery-desktop #galleryDesktop{background:radial-gradient(ellipse at 76% 0%,#a7b3c019 0%,transparent 42%),radial-gradient(ellipse at 12% 66%,#39414b18 0%,transparent 48%),linear-gradient(145deg,#22262b 0%,#111316 36%,#050608 86%);}
+
+/* One launcher in the canonical desktop, using its Silver Graphite palette. */
+#connectionsLauncher { flex:none; border-color:#737c8988; color:var(--text); background:#22262b; }
+#connectionsDialog { width:min(760px,calc(100vw - 24px)); max-width:100%; max-height:calc(100dvh - 24px); box-sizing:border-box; margin:auto; padding:16px; border:1px solid #737c89; border-radius:14px; color:var(--text); background:linear-gradient(145deg,#22262b,#101215 68%); box-shadow:0 12px 48px #000b; overflow:auto; }
+#connectionsDialog::backdrop { background:#06080bba; }
+#connectionsDialog h2,#connectionsDialog h3,#connectionsDialog p { margin:0; }
+#connectionsDialog p { font-size:13px; color:var(--muted); }
+.connections-header,.connections-footer { display:flex; flex-wrap:wrap; gap:8px; align-items:start; justify-content:space-between; }
+.connections-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:14px 0; }
+.connections-grid article { display:grid; align-content:start; gap:7px; padding:12px; min-width:0; border:1px solid #737c8980; border-radius:10px; background:#141619; }
+#connectionsDialog .connection-result { font-weight:600; color:var(--text); }
+.connection-buttons { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+#connectionsDialog button,#connectionsDialog a { min-height:40px; box-sizing:border-box; display:inline-flex; align-items:center; padding:5px 10px; border:1px solid #737c89; border-radius:7px; background:#262a2e; color:var(--text); text-decoration:none; font:inherit; font-size:12px; }
+#connectionsDialog a[hidden] { display:none; }
+#connectionsDialog button:disabled { opacity:.5; cursor:default; }
+#connectionsDialog :focus-visible,#connectionsLauncher:focus-visible { outline:2px solid #b8c0c8; outline-offset:2px; }
+#connectionsNotice { flex-basis:100%; }
+#connectionsNotice:empty { display:none; }
+@media(max-width:540px) { .connections-grid { grid-template-columns:1fr; } #connectionsDialog { padding:12px; } }
