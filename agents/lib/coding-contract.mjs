@@ -97,6 +97,8 @@ export function normalizeCodingContract(input = {}, fallbackObjective = '') {
   if (services.length > 10 || new Set(services.map(s=>s.id)).size !== services.length) throw new Error('CODING_SERVICES_INVALID');
   const requiredStages = input.verification?.required_stages || [];
   if (!Array.isArray(requiredStages) || requiredStages.some(s=>!['service','api','browser'].includes(s))) throw new Error('CODING_VERIFICATION_STAGE_INVALID');
+  const deliveryKind = input.verification?.delivery_kind;
+  if (deliveryKind !== undefined && deliveryKind !== 'blender-visual') throw Error('CODING_DELIVERY_KIND_INVALID');
   // Operator-booked pre-approvals: fixed ids only; an unknown id is dropped, never widened.
   if (input.preApproved !== undefined && !Array.isArray(input.preApproved)) throw new Error('CODING_PREAPPROVAL_INVALID');
   const preApproved = [...new Set((input.preApproved || []).map(String).filter(id => Object.hasOwn(PRE_APPROVABLE, id)))];
@@ -124,6 +126,7 @@ export function normalizeCodingContract(input = {}, fallbackObjective = '') {
       receipt_required: input.verification?.receipt_required !== false,
       // A mission whose job is to make something must have changed a file before it may complete.
       change_required: input.verification?.change_required === true,
+      ...(deliveryKind ? {delivery_kind:deliveryKind} : {}),
       commands,
       allow_workspace_tests: input.verification?.allow_workspace_tests === true,
       required_stages: [...new Set(requiredStages)],
@@ -189,6 +192,10 @@ export function contractVerificationStatus(contract, receipts = []) {
   if (contract.verification.receipt_required && !verified.length) missing.push('verified_receipt');
   // Without this a build mission completed after five directory listings, claiming files it never wrote (2026-11-06).
   if (contract.verification.change_required && lastWriteTurn < 0) missing.push('change');
+  // Fail closed until a trusted Blender-specific verifier exists. Shell success, a
+  // model's claimed comparison, a text report or an unrelated repo edit is not evidence
+  // of a new rendered scene. Generic receipts deliberately cannot satisfy this gate.
+  if (contract.verification.delivery_kind === 'blender-visual') missing.push('blender_artifact_render_reference_verifier_required');
   for (const stage of contract.verification.required_stages || []) {
     const found = verified.some(r => afterLastWrite(r) && (
       stage === 'service' ? r.type === 'repo-service' && ['start','status'].includes(r.input?.action) && r.result?.state === 'READY' :
