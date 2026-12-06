@@ -5994,6 +5994,11 @@ const notifyPhone = async (action) => {
       const chatGoalRequestId = 'chat-' + (connectedId || crypto.randomUUID());
       const chatProjectRoot = projectRoot.get();
       const startChatGoal = async (goal: string) => {
+        const pinnedPlan=readPlannerChoice(plannerChoicePath);
+        if(pinnedPlan?.provider===CHATGPT_PLAN) {
+          try {assertPlanAuthority({status:chatGPTPlan.status(),choice:pinnedPlan,model:pinnedPlan.model,background:true});}
+          catch(error:any){throw Object.assign(error,{preDispatch:true});}
+        } else if(chatGPTPlan.status().use.enabled) throw Object.assign(new Error('AURA_PLAN_SELECTION_CHANGED'),{preDispatch:true});
         if (questionMode) throw Object.assign(new Error('AURA_CHAT_READ_ONLY'), {preDispatch:true});
         if (process.env.JACO_LITE !== '1') {
           const base = new URL(String(process.env.SEER_URL || 'http://127.0.0.1:2997'));
@@ -6031,6 +6036,14 @@ const notifyPhone = async (action) => {
         .find(p => p.id === sharedModel.provider && p.credentialReady && sharedModel.model);
       // The operator's ChatGPT plan, when they turned it on for chat, comes before the shared model choice.
       const planChoice = !providerChoice && (!selectedProvider || selectedProvider === 'seer') ? chatGPTPlan.chatChoice() : null;
+      const canonicalPlan=readPlannerChoice(plannerChoicePath);
+      if(canonicalPlan?.provider===CHATGPT_PLAN) {
+        const selected=providerChoice || planChoice;
+        if(!selected||selected.providerId!==CHATGPT_PLAN||selected.model!==canonicalPlan.model)
+          return res.status(409).json({success:false,error:'AURA_PLAN_SELECTION_CHANGED'});
+      } else if(chatGPTPlan.status().use.enabled) {
+        return res.status(409).json({success:false,error:'AURA_PLAN_SELECTION_CHANGED'});
+      }
       const chatChoice = providerChoice || planChoice || (connectedModel
         ? { providerId: sharedModel.provider, model: sharedModel.model } : null);
       // A request from the operator's own page; anything else counts as background use of the plan.
