@@ -21,6 +21,7 @@ import { createRequire } from 'node:module';
 import { runtimeReleaseRoot } from './src/server/runtimeReleaseRoot.mjs';
 import fs from "fs";
 import os from "os";
+import {computeDecisionSnapshot} from "../agents/lib/compute-observations.mjs";
 import crypto from "crypto";
 import { exec, execFile, spawn } from "child_process";
 import util from "util";
@@ -5369,6 +5370,12 @@ const notifyPhone = async (action) => {
     } catch (err: any) {
       return res.status(500).send(`# ERROR: ${err?.message}\n`);
     }
+  });
+
+  app.get("/api/aura/workbench/hardware", requireLocalUi, (_req,res) => {
+    const m=telemetryFabric.collectNodeHardwareMetrics();
+    res.setHeader("Cache-Control","no-store");
+    res.json({success:true,sample:{observedAt:m.cpu.observedAt,cpu:m.cpu.truth==="MEASURED"?m.cpu.utilizationPercent:null,ramUsedMiB:m.memory.systemUsedMb,ramTotalMiB:m.memory.systemTotalMb,runtimeRssMiB:m.memory.rssMb,gpu:null,mode:["auto","cpu","adaptive"].includes(String(process.env.JACO_OLLAMA_COMPUTE_MODE))?process.env.JACO_OLLAMA_COMPUTE_MODE:"auto",decisions:computeDecisionSnapshot()}});
   });
 
   // Telemetry Fabric Hardware Telemetry API
