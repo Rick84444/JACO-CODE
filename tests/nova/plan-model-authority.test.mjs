@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {CHATGPT_PLAN, selectedPlanModel, assertPlanAuthority, isInternalPlanRequest, completeSelectedPlan} from '../../agents/lib/plan-model-authority.mjs';
+import {CHATGPT_PLAN, selectedPlanModel, assertPlanAuthority, isInternalPlanRequest, completeSelectedPlan, explicitModelPin, assertMissionModelPin} from '../../agents/lib/plan-model-authority.mjs';
 
 const model='gpt-test';
 const choice={provider:CHATGPT_PLAN,model,by:'operator'};
@@ -48,4 +48,30 @@ test('selected-plan inference cannot forward tokens or prompts to remote URLs; n
   assert.equal(calls,1);
   await assert.rejects(completeSelectedPlan(input,{...opts,fetchImpl:async()=>new Response(JSON.stringify({ok:false,error:'SIWC_BACKGROUND_CONSENT_REQUIRED'}),{status:409})}),/SIWC_BACKGROUND_CONSENT_REQUIRED/);
   await assert.rejects(completeSelectedPlan(input,{...opts,fetchImpl:async()=>new Response(JSON.stringify({ok:true,provider:'gemini',model,text:'wrong'}))}),/AURA_PLAN_MODEL_RESULT_MISMATCH/);
+});
+
+test('mission model pin is persisted in the existing mission ledger and fences a changed selection',async t=>{
+  const {default:fs}=await import('node:fs');
+  const {default:os}=await import('node:os');
+  const {default:path}=await import('node:path');
+  const {DurableMissionBus}=await import('../../runtime/src/server/connected/durableMissionBus.mjs');
+  const {NovaMissionControl}=await import('../../runtime/src/server/connected/novaMissionControl.mjs');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'aura-model-pin-'));
+  let current=choice;
+  const bus=new DurableMissionBus(dir);
+  t.after(()=>{bus.close();fs.rmSync(dir,{recursive:true,force:true})});
+  const control=new NovaMissionControl(bus,{allowedTasks:['health-check'],modelChoice:()=>current});
+  const mission=control.create({goal:'Inspect runtime',idempotencyKey:'model-pin',allowedTasks:['health-check']});
+  assert.deepEqual(mission.metadata.modelPin,{provider:CHATGPT_PLAN,model});
+  assert.deepEqual(bus.getMission(mission.id).metadata.modelPin,{provider:CHATGPT_PLAN,model});
+  assertMissionModelPin(mission,current);
+  const {token}=control.claim(mission.id,'nova');
+  current={provider:'gemini',model:'gemini-test',by:'operator'};
+  assert.throws(()=>assertMissionModelPin(mission,current),/AURA_MISSION_MODEL_CHANGED/);
+  assert.throws(()=>control.begin(mission.id,{owner:'nova',token,task:{type:'health-check',data:{}}}),/AURA_MISSION_MODEL_CHANGED/);
+  assert.throws(()=>control.release(mission.id,{owner:'nova',token,completionProposed:true,completionReason:'not verified'}),/AURA_MISSION_MODEL_CHANGED/);
+  control.release(mission.id,{owner:'nova',token});
+  assert.equal(control.get(mission.id).turn,0);
+  assert.deepEqual(control.get(mission.id).metadata.modelPin,{provider:CHATGPT_PLAN,model});
+  assert.equal(explicitModelPin({...choice,by:'auto'}),null);
 });
