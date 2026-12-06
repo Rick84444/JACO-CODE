@@ -9,7 +9,7 @@ import { DurableMissionBus } from '../../runtime/src/server/connected/durableMis
 import { NovaMissionControl, mountNovaMissionRoutes } from '../../runtime/src/server/connected/novaMissionControl.mjs';
 import { MissionClient } from '../../agents/lib/mission-client.mjs';
 import { plannerTools } from '../../agents/lib/native-tools.mjs';
-import { runAgentMission } from '../../agents/lib/agent-loop.mjs';
+import { runAgentMission, hintFor } from '../../agents/lib/agent-loop.mjs';
 import { classifyToolFailure, diagnoseToolFailure, createToolDiagnoser } from '../../agents/lib/tool-failure-diagnosis.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -169,4 +169,36 @@ test('local tool errors distinguish syntax, interpreter, lock, mode and policy w
   assert.equal(d.kind,'PROJECT_ENVIRONMENT');
   const unknown=await diagnoseToolFailure({receipt:{error:'ECONNREFUSED',outcomeUnknown:true},ensureStack:async()=>{throw Error('unknown mutation must not restart')}});
   assert.equal(unknown.kind,'NEEDS_OPERATOR');
+});
+
+test('read mode rejection provides a specific bounded recovery hint, including nested result errors', () => {
+  for (const receipt of [{ok:false,error:'WRITE_COMMAND_IN_READ_MODE'},{ok:false,result:{reason:'WRITE_COMMAND_IN_READ_MODE'}}]) {
+    const hint = hintFor(receipt);
+    assert.match(hint, /Split independent reads/);
+    assert.match(hint, /Do not retry the wrapper or switch to write mode/);
+    assert.match(hint, /never bypass the policy/);
+  }
+});
+
+test('successful discovery cannot implicitly complete a mission after a later failed step', async t => {
+  const s = loop(t, ['web-fetch']);
+  s.control.create({goal:'Read the first and second pages',idempotencyKey:'text-after-tool-failure',allowedTasks:['web-fetch']});
+  const model = scripted([
+    {tool_calls:[call('web-fetch',{url:'https://first.test'})]},
+    {tool_calls:[call('web-fetch',{url:'https://second.test'})]},
+    {content:'I checked the pages.'},
+    {tool_calls:[call('web-fetch',{url:'https://alternative.test'})]},
+    {tool_calls:[call('complete',{reason:'Both pages checked [#1] [#3]'})]},
+  ]);
+  let attempts=0;
+  const result=await runAgentMission({
+    client:s.client,owner:'nova',chat:model.chat,system:'test',
+    toolsFor:m=>plannerTools(m.allowedTasks,[],{},false),
+    execute:async()=> (++attempts===2
+      ? {ok:false,error:'HTTP 404'}
+      : {ok:true,verified:true,content:'page content'}),
+  });
+  assert.equal(attempts,3);
+  assert.equal(result.completed,true);
+  assert.ok(model.seen[3].some(m=>String(m.content).includes('The latest tool step failed.')));
 });
