@@ -128,6 +128,7 @@
     <a href="#workspace">Workspace</a>
     <a href="#lite">JACO Lite</a>
     <a href="/cloud">JACO Cloud</a>
+    <a href="#link">JACO Link</a>
     <a href="#vscode">VS Code</a>
     <a href="#agents">For agents</a>
     <a href="#faq">FAQ</a>
@@ -144,9 +145,23 @@
     <p class="cta">
       <a class="btn" href="#lite">Get JACO Lite, free</a>
       <a class="ghost" href="/cloud">Open JACO Cloud (preview)</a>
+      <a class="ghost" href="#link">Use JACO on Android</a>
       <a class="ghost" href="#replay">See a real run</a>
       <a class="ghost" href="https://github.com/Rick84444/JACO-CODE" rel="noopener">Source on GitHub</a>
     </p>
+  </section>
+
+  <section id="link" aria-labelledby="link-title">
+    <p class="kicker">JACO LINK &middot; CLOUD PREVIEW</p>
+    <h2 id="link-title">Your Aura. Your computers.</h2>
+    <p class="lead">JACO Link is the mobile interface for your local JACO runtime. Start from JACO Cloud on Android, not a local terminal.</p>
+    <ol class="install">
+      <li>Install JACO on Windows, sign in with Google and approve the computer once in JACO Link.</li>
+      <li>On Android, open JACO Cloud and sign in with the same Google account. Previously authorized JACO computers are discovered through your account when the service is available.</li>
+      <li>Choose an available computer to use Aura. Open the browser menu to install the web app if your browser offers that option.</li>
+    </ol>
+    <p class="dl-note">No Termux installation is needed for remote access. Google sign-in alone does not grant remote control of a new computer. Cloud and Link remain a preview; public availability and mobile voice calls are not yet verified.</p>
+    <p class="cta"><a class="btn" href="/cloud">Open JACO Cloud on Android (preview)</a> <a class="ghost" href="#lite-download">Set up a computer</a></p>
   </section>
 
   <section class="intro" aria-label="Aura">
@@ -251,7 +266,7 @@
 
   <section id="lite" class="lite" aria-labelledby="lite-title">
     <h2 id="lite-title">JACO Lite</h2>
-    <p class="lead">The whole IDE and the Aura agent as one folder on your computer. Free. One command starts it, and nothing runs in our cloud.</p>
+    <p class="lead">The local IDE and the Aura agent as one folder on your computer. Free. One command starts it. JACO Cloud is an optional remote-access service; local execution stays on your computer.</p>
     <div class="cards">
       <article class="card">
         <h3>Your model, any model</h3>
@@ -271,7 +286,7 @@
       <p class="dl-note">Run the small CMD installer to install or update JACO Lite and open JACO Cloud. Start your existing Aura or JACO Lite from the Start menu, then sign in and pair your computer. The cloud relay is in validation; your runtime stays on your computer.</p>
       <h3 class="dl-h">One line, and it handles the rest</h3>
       <p class="dl-note">The installer reads the checksum manifest over HTTPS, refuses any download whose SHA-256 does not match it, and installs Node.js itself if yours is older than 22.5 &mdash; checking that against nodejs.org&rsquo;s own checksums. Nothing needs administrator rights, and nothing is placed outside the JACO folder and one command. There is no code-signing key yet, so the checksums protect against a corrupted or swapped file, not against this site itself.</p>
-      <p class="cmd"><span class="cmd-os">macOS, Linux, Android (Termux)</span><code>curl -fsSL https://jacocode.com/install.sh | sh</code></p>
+      <p class="cmd"><span class="cmd-os">macOS, Linux, Android (optional local Termux runtime)</span><code>curl -fsSL https://jacocode.com/install.sh | sh</code></p>
       <p class="cmd"><span class="cmd-os">Windows (PowerShell)</span><code>irm https://jacocode.com/install.ps1 | iex</code></p>
       <p class="dl-note">Then <code>jaco-lite</code> in any project folder starts it. <code>jaco-lite update</code> fetches the newest build, <code>rollback</code> returns to the previous one, <code>doctor</code> says what is installed and whether it can start, and <code>uninstall</code> removes it without touching your projects.</p>
 
