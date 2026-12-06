@@ -1,11 +1,39 @@
 // One admission adapter for chat and the existing workbench. Goal admission records
 // the operator's intent; it does not grant tool permissions or bypass policy.
 import path from 'node:path';
+import fs from 'node:fs';
 
-export async function admitAuraGoal({goal, projectRoot, workspaceRoot, lite, createLite, callStrategy, initGit=false, horizon='medium', toolHint=null, observationOnly=false, requestId=null}) {
+const preDispatch = code => Object.assign(new Error(code),{preDispatch:true});
+
+// An explicit target is an operator selection of an already authorized workspace,
+// never a model-generated path grant and never a change to the global IDE root.
+export function resolveAuraMissionWorkspace({projectRoot,workspaceRoot,targetWorkspace=null,approvedRoots=[],realpath=fs.realpathSync,stat=fs.statSync,goal=''}) {
+  if(typeof projectRoot!=='string'||!path.isAbsolute(projectRoot)) throw preDispatch('PROJECT_ROOT_INVALID');
+  let target=path.resolve(projectRoot);
+  if(targetWorkspace!==null && targetWorkspace!==undefined) {
+    if(typeof targetWorkspace!=='string'||targetWorkspace.includes('\0')||!path.isAbsolute(targetWorkspace)||targetWorkspace.length>500) throw preDispatch('PROJECT_ROOT_INVALID');
+    try {
+      target=realpath(path.resolve(targetWorkspace));
+      if(!stat(target).isDirectory()) throw preDispatch('PROJECT_ROOT_NOT_DIRECTORY');
+      const roots=[projectRoot,...approvedRoots].filter(v=>typeof v==='string'&&path.isAbsolute(v)).flatMap(v=>{try{return [realpath(v)]}catch{return []}});
+      const eq=(x,y)=>process.platform==='win32'?x.toLowerCase()===y.toLowerCase():x===y;
+      if(!roots.some(root=>eq(root,target))) throw preDispatch('AURA_WORKSPACE_NOT_APPROVED');
+    }catch(error){if(error?.preDispatch)throw error;throw preDispatch('PROJECT_ROOT_NOT_DIRECTORY');}
+  }
+  // An external visual-production request may not silently become JACO source
+  // development because the default repository happens to be open in the IDE.
+  const text=String(goal||'');
+  const visual=/\bblender\b|\.blend\b/i.test(text)&&/modellering|modeling|modelling|render|visuell|visual|animat/i.test(text);
+  const ownCode=/\b(?:runtime|integration|integrering|mcp|connector|plugin|testkod)\b/i.test(text);
+  if(visual&&!ownCode&&path.resolve(target)===path.resolve(workspaceRoot))throw preDispatch('AURA_EXTERNAL_WORKSPACE_REQUIRED');
+  return target;
+}
+
+
+export async function admitAuraGoal({goal, projectRoot, workspaceRoot, targetWorkspace=null, approvedRoots=[], lite, createLite, callStrategy, initGit=false, horizon='medium', toolHint=null, observationOnly=false, requestId=null}) {
   const text=typeof goal==='string' ? goal.trim() : '';
   if (!text || text.length>12000) throw Object.assign(new Error('GOAL_REQUIRED_OR_TOO_LONG'),{preDispatch:true});
-  if (!projectRoot || !path.isAbsolute(projectRoot)) throw Object.assign(new Error('PROJECT_ROOT_INVALID'),{preDispatch:true});
+  projectRoot=resolveAuraMissionWorkspace({projectRoot,workspaceRoot,targetWorkspace,approvedRoots,goal:text});
   if (lite) {
     const created=await createLite({goal:text,projectRoot,initGit,...(requestId?{idempotencyKey:requestId}:{})});
     if (!created?.ok) throw Object.assign(new Error(created?.code || 'LITE_GOAL_REJECTED'),{preDispatch:true,detail:created?.message});
