@@ -46,3 +46,16 @@ export async function completeSelectedPlan({ model, system, user, image }, {
   if(result.provider!==CHATGPT_PLAN||result.model!==model||typeof result.text!=='string'||!result.text.trim())throw Error('AURA_PLAN_MODEL_RESULT_MISMATCH');
   return result;
 }
+
+/** Model identity is durable mission metadata, never a permission grant. */
+export function explicitModelPin(choice) {
+  return choice?.by==='operator' && typeof choice.provider==='string' && validPlannerModelId(choice.model)
+    ? {provider:choice.provider,model:choice.model} : null;
+}
+export function assertMissionModelPin(mission, choice) {
+  const pin=mission?.metadata?.modelPin;
+  if (!pin) return;
+  const current=explicitModelPin(choice);
+  if (!current || current.provider!==pin.provider || current.model!==pin.model)
+    throw Error('AURA_MISSION_MODEL_CHANGED');
+}
