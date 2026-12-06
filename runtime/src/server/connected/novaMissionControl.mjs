@@ -20,6 +20,7 @@ import { validateRepoScanTask } from '../../../../agents/lib/repo-scan.mjs';
 import { validateMcpCall } from '../../../../agents/lib/mcp-tools.mjs';
 import { mayAutoReplayTask } from '../../../../agents/lib/replay-semantics.mjs';
 import { isRecoverableToolHealthError } from '../../../../agents/lib/mission-health-policy.mjs';
+import { explicitModelPin, assertMissionModelPin } from '../../../../agents/lib/plan-model-authority.mjs';
 
 // Marks a result whose state changes must commit even though the call itself fails.
 class CommittedFailure { constructor(error) { this.error = error; } }
@@ -321,11 +322,12 @@ export function validateTask(task, allowed) {
 // at a time. An interrupted execution is never automatically repeated.
 export class NovaMissionControl {
   // capabilities: the operator's switches (capabilityPolicy.mjs). Without it missions keep the narrow legacy scope.
-  constructor(bus, { allowedTasks = DEFAULT_TASKS, now = () => Date.now(), knownExecutor = () => true, capabilities = null } = {}) {
+  constructor(bus, { allowedTasks = DEFAULT_TASKS, now = () => Date.now(), knownExecutor = () => true, capabilities = null, modelChoice = () => null } = {}) {
     this.bus = bus;
     this.commercialAuthorization = (_mission, _task = null) => false;
     this.capabilities = capabilities;
     this.knownExecutor = knownExecutor;
+    this.modelChoice = modelChoice;
     this.db = bus.db;
     this.now = now;
     // Volatile observation only: after Core restart the actual local executor must report again.
@@ -442,11 +444,13 @@ export class NovaMissionControl {
       this.bus.event('MISSION_DEDUPED', { missionId: duplicate.id, payload: { source, similarity: Number(duplicate.score.toFixed(3)), goal: goal.slice(0, 300) } });
       return { ...this.get(duplicate.id), deduplicated: true };
     }
+    const modelPin=explicitModelPin(this.modelChoice());
     const mission = this.bus.createMission({
       goal,
       source,
       idempotencyKey: `nova:${idempotencyKey}`,
       metadata: { executor: normalizedExecutor, authority: 'AURA', primaryAgent: 'aura', allowedTasks: requestedTasks, mandateId: mandateId?.trim() || null, codingContract,
+        ...(modelPin ? {modelPin} : {}),
         ...(projectRoot ? { projectRoot: path.resolve(projectRoot) } : {}),
         ...(parent ? {parent:{graphId:String(parent.graphId).slice(0,200),nodeKey:String(parent.nodeKey).slice(0,120),mainGoal:parent.mainGoal,dependencies:Array.isArray(parent.dependencies)?parent.dependencies.map(String).slice(0,100):[],
           ...(typeof parent.intuitionId === 'string' ? {intuitionId:parent.intuitionId.slice(0,160)} : {}),
@@ -757,6 +761,7 @@ export class NovaMissionControl {
     if (row.phase !== 'PLANNING' || mission.status !== 'ACTIVE') throw new Error('NOVA_NOT_PLANNING');
     if (mission.cancelRequested) throw new Error('MISSION_CANCEL_REQUESTED');
     if (mission.paused) throw new Error('MISSION_PAUSED');
+    assertMissionModelPin(mission,this.modelChoice());
     if (!this.commercialAllowed(mission, task)) throw Error('COMMERCIAL_CLOCK_INACTIVE');
     if (mission.source === COMMERCIAL_SOURCE && !commercialTaskAllowed(task)) throw Error('COMMERCIAL_TASK_OUT_OF_SCOPE');
     if (mission.contract) {
@@ -903,6 +908,7 @@ export class NovaMissionControl {
       this.finishRequestedCancel(id);
       return this.get(id);
     }
+    if (completionProposed || replanRequest) assertMissionModelPin(this.get(id),this.modelChoice());
     if (replanRequest) {
       const mission = this.get(id);
       if (mission.source !== 'seer-mission-graph' || !mission.metadata?.parent?.graphId) throw new Error('REPLAN_REQUIRES_GRAPH_MISSION');
