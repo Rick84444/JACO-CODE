@@ -82,9 +82,21 @@ export function createJacoLinkHost({
     if(!r.ok)throw Error(result.error || 'LINK_HTTP_'+r.status);
     return result;
   };
-  async function startPairing() {
+  let pairingRequest=null;
+  function startPairing() {
+    if(pairingRequest)return pairingRequest;
+    pairingRequest=beginPairing().finally(()=>{pairingRequest=null;});
+    return pairingRequest;
+  }
+  async function beginPairing() {
+    // Only a new explicit local start replaces credentials rejected by Link.
+    // Ordinary reconnects must not silently re-enroll a revoked device.
+    if(state==='REVOKED'||state==='AUTH_REQUIRED')forgetLocal();
     stopped=false;
     if(saved?.hostToken){connect();return status();}
+    if(saved?.pending?.until>Date.now()){
+      report('AWAITING_ACCOUNT_APPROVAL');arm(()=>void poll(),1200);return status();
+    }
     const result=await exchange('/start',{method:'POST'});
     if(!CODE.test(String(result.code||'')) || typeof result.pollToken!=='string' ||
         result.pollToken.length<30 || Number(result.expiresIn)!==600)throw Error('LINK_PAIR_RESPONSE_INVALID');
@@ -211,9 +223,12 @@ export function createJacoLinkHost({
     });
     candidate.on('error',err=>{if(socket===candidate)report('RECONNECTING',String(err.message||err).slice(0,120));});
     candidate.on('unexpected-response',(_req,response)=>{
-      if(response.statusCode===401||response.statusCode===403) {
-        report('AUTH_REQUIRED','Device credential expired or revoked');
+      if(socket===candidate && (response.statusCode===401||response.statusCode===403)) {
         stopped=true;
+        socket=null;
+        unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
+        report('AUTH_REQUIRED','Device credential expired or revoked');
+        candidate.terminate?.();
       }
       response.resume();
     });

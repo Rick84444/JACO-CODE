@@ -5,7 +5,7 @@
 <link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css">
 <title>JACO Remote — Aura</title></head>
 <body><div id="app" class="app">
-<header class="top"><div class="brand"><span class="brand-mark">J</span><span>JACO <em>REMOTE</em></span></div>
+<header class="top"><div class="brand link-brand"><img class="link-brand-logo" src="/brand/jaco-logo.png" alt="JACO IDE" width="150" height="50"><span class="link-brand-caption">Link</span></div>
 <div id="state" class="state" role="status" aria-live="polite">Ansluter…</div></header>
 <section class="connection"><div><strong>Aura på din dator</strong><p id="pcstate">Kontrollerar JACO-kontot…</p><small id="runtimeIdentity" role="status" aria-live="polite">Runtime ännu inte verifierad</small></div>
 <select id="host" aria-label="Välj dator" hidden></select><button id="revoke" type="button" aria-label="Återkalla datorns åtkomst" hidden>Ta bort</button><button id="retry" type="button" aria-label="Uppdatera anslutning">↻</button></section>
@@ -21,6 +21,10 @@
 <div><strong>Aura</strong><p data-avatar-status role="status">Inget Aura-porträtt delas från datorn</p></div>
 </header>
 <div id="messages" class="messages" role="log" aria-label="Aura-samtal" aria-live="polite"></div>
+<div id="chat-resize" class="chat-resize" role="separator" aria-orientation="horizontal"
+     aria-label="Ändra höjd på chatten" aria-controls="messages" tabindex="0">
+  <span aria-hidden="true"></span><small>Dra upp eller ner</small>
+</div>
 <div class="composer"><textarea id="question" rows="2" placeholder="Skriv till Aura…" aria-label="Meddelande till Aura"></textarea>
 <button id="send" type="button" class="send">Skicka</button></div>
 <details class="mission-start"><summary>Starta ett autonomt uppdrag</summary><p>Aura kör uppdraget på datorn inom dina befintliga mandat.</p>
