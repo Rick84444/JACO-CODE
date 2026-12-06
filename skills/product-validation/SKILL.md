@@ -1,6 +1,6 @@
 ---
 name: Product validation and launch
-description: Find real JACO testers and customers, validate installation and technical evidence, compare free competitors, and prepare a launch or paid pilot handoff.
+description: Product validation, launch, marketing and distribution. Marknadsföra JACO, marknadsföring, kanalval, timing, lokala integrationer, real tester activation and paid pilot handoff.
 tasks: [health-check, web-fetch, mcp-call, skill-load]
 ---
 
@@ -32,6 +32,18 @@ Start from the current working JACO release, not a hypothetical architecture. Th
 ## 4. Record and learn
 Separate product funnel: eligible visitor (if observed), install attempted, install succeeded, first task completed, repeat user. Service funnel: public demand, qualified conversation, agreed scope, delivered work, accepted work, settled payment. A draft, click, star, listing, agreement or escrow is not revenue. Record denominators, date and evidence; unknown counts remain unknown.
 Use the existing mission answer and receipt mechanism; outcome memory belongs to canonical Continuum and must be receipt-linked. Store hypotheses as unverified, negative feedback as negative feedback, and never invent users, test runs, quotes or income. Recheck stale claims. If no safe memory write exists in the current mission, return the structured observations for existing ingestion instead of claiming they were stored.
+
+
+## 5. Decide what, how, when and where to distribute JACO
+Treat marketing as a repeated evidence-led product mission, not a calendar of generic posts. The locked operator goal remains unchanged. Do not start a new scheduler, store or external action from this procedure.
+
+- **What:** select one public-safe product capability tied to an observed problem and an actual receipt, including revision, acceptance result and limitations. Without adequate proof, propose the cheapest real verification instead of a promotional claim. Do not expose private runtime knowledge or operator/customer data.
+- **Where:** compare at least three eligible channel hypotheses when enough sources exist: owned product documentation, a relevant developer community, or an applicable integration/agent directory. Find actual demand and read the channel's current rules from its official source. Record audience, rule URL, observation time, allowed formats, affiliation disclosure, and promotional limits. Unknown or prohibited rules veto publication. Never assume a channel permits automated posting.
+- **How:** select one useful artifact (reproducible example, technical demo, integration guide, or permitted community draft). Use community-post only within that skill's channel rules. Prefer the existing installed, authorized MCP/API/browser route. Check the actual tool catalog, authentication and available read evidence; distinguish unavailable, catalog-only, authenticated read, and separately authorized write. A missing connector is a prerequisite, not a reason to create a parallel integration or bypass authentication.
+- **When:** choose an event-based earliest eligible time: product proof is current, audience demand is observed, rules have been checked, existing frequency limits and cooldowns are satisfied, and the intended action is authorized. Store timezone, reason, review/expiry time and the next measurable checkpoint. If timing or history is unknown, defer external mutation and use the read-only time to investigate. Do not fabricate an optimal posting time.
+- Compare feasible alternatives by evidence strength, expected qualified first-task completions, incremental effort/cost and reversibility. Forecasts are hypotheses; unknown values remain unknown. Select one experiment and one inexpensive fallback. No spend, posting, messaging, account creation or other external mutation is authorized by this skill.
+- Use the existing mission answer/receipt path to return a distribution decision record: target segment, problem/source/date, capability and proof IDs, channel/rule source and check time, artifact type, actual local integration readiness, earliest eligible event, expected effort, success criterion, stop condition, fallback, and exact operator approval needed for any external mutation. Include the prior experiment ID and observed outcome when available. Do not claim a KnowledgeStore write unless receipt-backed ingestion actually happened.
+- On the next authorized mission, read the prior decision and outcome first. Reconcile what was attempted, what was delivered, and independent external first-task completions; a draft, internal test, click or star is not activation. Continue the winning hypothesis only if the measured evidence supports it. Otherwise narrow the offer, change the channel or repair the verified blocker. If no safe channel is ready, deliver a concrete read-only experiment and its falsifier rather than repeat a status report.
 
 ## Deliverable
 Return a decision, evidence table (source/observed date/claim/status), competitor comparison, target persona, one narrow task or pilot, time/cost/risks, concrete launch or customer handoff, the single operator decision if required, and next measurable success criterion. Include what was actually done versus not run. Stop when a human decision is required and no independent work remains; do not busy-loop. A real external user outcome beats a polished plan.
