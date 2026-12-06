@@ -62,6 +62,7 @@ import { localContextTokens } from './lib/context-budget.mjs';
 import { hostInputTargetAllowed } from './lib/aura-desktop-virtual-input.mjs';
 import { nonTextModelKind, openAiChatCompletionsUrl, plannerChoiceFile, readPlannerChoice } from './lib/planner-choice.mjs';
 import { auraHarnessPlannerProtocol } from './lib/aura-harness-model-choice.mjs';
+import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan, assertMissionModelPin } from './lib/plan-model-authority.mjs';
 import { assertTaskMandate } from './lib/org-permission.mjs';
 import { standingToolAuthority, operatorTaskEnabled, standingOperatorRules } from './lib/standing-tool-authority.mjs';
 import { withLocalOllamaContext } from './lib/ollama-native.mjs';
@@ -1529,6 +1530,8 @@ const MODEL_FALLBACKS = {
   deepseek: () => process.env.DEEPSEEK_FALLBACK_MODEL || "deepseek-v4-pro",
 };
 export function brainCandidates(env = process.env) {
+  const planModel=selectedPlanModel(env);
+  if(planModel) return [{name:CHATGPT_PLAN,model:planModel,chosen:true,plan:true}];
   const ordered = orderedBrainProviders(env);
   const saved = (!env.JACO_PRIMARY_PROVIDER || env.JACO_AURA_UNIFIED_RUNTIME === '1') ? readPlannerChoice(plannerChoiceFile(env)) : null;
   // Operator-picked Aura model is a pinned route, not a hint. Replacing it with
@@ -1576,6 +1579,7 @@ const BRAIN_SYSTEM_LINE_TASKS = [
 // JACO_NOVA_NATIVE_TOOLS=all; JACO_NOVA_NATIVE_TOOLS=0 turns it off.
 export const nativeToolsUnsupported = new Set();
 export function nativeToolsFor(provider, env = process.env) {
+  if(provider?.name===CHATGPT_PLAN) return false; // same-model structured planner, not another LLM
   const mode = String(env.JACO_NOVA_NATIVE_TOOLS || 'cloud');
   if (mode === '0' || nativeToolsUnsupported.has(`${provider.name}/${provider.model}`)) return false;
   return mode === 'all' || !(LOCAL_OLLAMA.test(provider.name) || provider.name === 'groq');
@@ -1750,7 +1754,9 @@ export async function callBrain(state, input, fetchImpl = fetch) {
 }
 async function callBrainStep(state, { mission, observation, continuity = null }, rawFetch = fetch) {
   const fetchImpl = withLocalOllamaContext(rawFetch);
-  await refreshConnectedProviders(fetchImpl);
+  assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile()));
+  const planModel=selectedPlanModel();
+  if(!planModel) await refreshConnectedProviders(fetchImpl);
   const strategicContext = await readStrategicContext(mission, {
     seerUrl: process.env.SEER_URL || 'http://127.0.0.1:2997',
     token: process.env.JACO_GATEWAY_TOKEN || process.env.GATEWAY_TOKEN || process.env.SEER_TOKEN,
@@ -1831,14 +1837,19 @@ async function callBrainStep(state, { mission, observation, continuity = null },
     + standingRules.slice(0, process.env.JACO_AURA_LEAN === '1' ? 700 : 4000)
     : originalSystem;
   state.plannerInputMetrics.systemChars=system.length;
-  if (process.env.NOVA_BRAIN_MODE !== 'direct') {
+  if (planModel || process.env.NOVA_BRAIN_MODE !== 'direct') {
     let correction = '';
     for (let attempt = 0; attempt < 2; attempt++) {
       // Retry only a rejected proposal, never an execution or an uncertain request.
       // SEER may select a remote model behind its local endpoint. Never send pixels through that route without consent.
       const image=process.env.NOVA_ALLOW_CLOUD_IMAGES==='1'?frame?.url:undefined;
       const visualNote=frame&&!image?'\nLaser Vision frame not forwarded through the model router; use semantic observations.':'';
-      const text = await seerCompletion({system,user:userMsg + correction + visualNote,image,max_tokens:2048}, fetchImpl);
+      const prompts={system,user:userMsg + correction + visualNote,image,max_tokens:2048};
+      const text = planModel
+        ? (await completeSelectedPlan({...prompts,model:planModel},{
+            runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',fetchImpl:rawFetch,
+          })).text
+        : await seerCompletion(prompts, fetchImpl);
       try {
         const proposal = extractJsonObject(text.replace(/^```(?:json)?\s*|```$/g, '').trim());
         if (proposal?.complete !== true && proposal?.blocked !== true && proposal?.replan !== true && !planTasks(proposal).length) throw new Error('INVALID_PLAN');
@@ -2118,6 +2129,8 @@ const TEMPORARY_MODEL_LIMIT = /:(429|COOLDOWN|AUTONOMOUS_CLOUD_BURST_LIMIT)\b/;
 
 // One model turn with native tools: the first available provider in Nova's chain answers.
 export async function agentChat({ messages, tools, mission }, rawFetch = fetch, env = process.env) {
+  assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(env)));
+  if(selectedPlanModel(env)) throw new Error('NO_PLANNER_AVAILABLE:SELECTED_MODEL_NATIVE_TOOLS_UNSUPPORTED');
   const frame=freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
   const fetchImpl = withLocalOllamaContext(rawFetch, env);
   // A chosen connected provider may not be in the fixed provider list. Native
@@ -2623,6 +2636,10 @@ export async function processChat(state, client = missionClient, replyFn = callL
 }
 
 async function callLLM(system, user) {
+  const planModel=selectedPlanModel();
+  if(planModel) return (await completeSelectedPlan({model:planModel,system,user},{
+    runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',
+  })).text;
   if (process.env.NOVA_BRAIN_MODE !== 'direct') return seerCompletion({system,user,max_tokens:512});
   for (const provider of orderedBrainProviders()) {
     if (provider.envKey && !provider.free && !paidModelsAllowed()) continue;

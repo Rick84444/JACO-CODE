@@ -8,6 +8,7 @@ import { NovaMissionControl, mountNovaMissionRoutes } from './novaMissionControl
 import { CapabilityPolicy, configuredTaskCeiling } from '../capabilities/capabilityPolicy.mjs';
 import { TASK_FIELDS } from '../../../../agents/lib/task-fields.mjs';
 import { DeviceRegistry, mountDeviceRoutes } from './deviceAccess.mjs';
+import { plannerChoiceFile, readPlannerChoice } from '../../../../agents/lib/planner-choice.mjs';
 
 const sha = value => crypto.createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
 
@@ -36,7 +37,7 @@ export class ConnectedRuntime {
       || this.devices.list().some(device => device.executor === executor && !device.revokedAt);
     this.capabilities = new CapabilityPolicy(path.join(workspaceRoot, '.jaco', 'state', 'capabilities.json'), { taskIds: Object.keys(TASK_FIELDS) });
     const taskCeiling = configuredTaskCeiling(env.JACO_NOVA_ALLOWED_TASKS);
-    this.novaMissions = new NovaMissionControl(this.bus, { ...(taskCeiling === undefined ? {} : { allowedTasks: taskCeiling }), knownExecutor, capabilities: this.capabilities });
+    this.novaMissions = new NovaMissionControl(this.bus, { ...(taskCeiling === undefined ? {} : { allowedTasks: taskCeiling }), knownExecutor, capabilities: this.capabilities, modelChoice:()=>readPlannerChoice(plannerChoiceFile({...env,JACO_WORKSPACE_ROOT:workspaceRoot})) });
     this.running = false;
     this.timer = null;
     this.bus.registerWorker('forge-worker', ['forge.plan'], { role: 'Forge' });

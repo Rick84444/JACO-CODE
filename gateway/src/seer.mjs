@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, unlink
 import { hubDeviceLinked } from '../../agents/lib/workplace-session.mjs';
 import { JacoWorkplaceClient } from './workplace/workplace-client.mjs';
 import { plannerChoiceFile, readPlannerChoice } from '../../agents/lib/planner-choice.mjs';
+import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan } from '../../agents/lib/plan-model-authority.mjs';
 import { createStrategicKernel, SEER_PURPOSE, goalTaskScope } from './seer-strategy.mjs';
 import { createMissionGraph } from './seer-mission-graph.mjs';
 import { createMissionDispatcher } from './seer-mission-dispatch.mjs';
@@ -522,6 +523,20 @@ async function callLLM({ system, user, image, max_tokens = 1024, temperature = 0
   const requestedTokens = Math.min(8192, Math.max(1, Number(max_tokens) || 1024));
   max_tokens = Math.min(2048, requestedTokens);
   const runtime = { runtimeUrl: process.env.JACO_RUNTIME_URL || 'http://127.0.0.1:3000', token: process.env.GATEWAY_TOKEN || TOKEN };
+  const planModel = selectedPlanModel();
+  if (planModel) {
+    // The local worker must never invoke Gemini or another provider for a plan-selected turn.
+    try {
+      const prompts = await seerPromptFor({name:CHATGPT_PLAN,local:false},{system,user,image,temperature,memory_chars,startup_probe},requestedTokens);
+      const result = await completeSelectedPlan({...prompts,model:planModel},runtime);
+      emit('provider.used',{provider:CHATGPT_PLAN,model:planModel,source:'aura-choice'});
+      return result;
+    } catch (error) {
+      const code=String(error?.message||'AURA_PLAN_INFERENCE_FAILED');
+      emit('provider.failed',{provider:CHATGPT_PLAN,model:planModel,code});
+      return {ok:false,error:code};
+    }
+  }
   // An explicit Aura selection is a pinned single-model route, independent of
   // whether the old environment preference flag was set. Never silently plan
   // with an unrelated local model after the operator's chosen model fails.
@@ -608,6 +623,7 @@ async function callSeerLocalChain({ system, user, image, max_tokens = 1024, temp
 // Governor cloud routing follows the configured primary provider only when both
 // cloud planning and the paid-model gate are enabled.
 async function callGovernorLLM({ system, user, image, max_tokens = 2048, temperature = 0.2 }) {
+  if (selectedPlanModel()) return callLLM({system,user,image,max_tokens,temperature,purpose:'planner'});
   return callSeerGovernorProvider({ system, user, image, max_tokens, temperature }, {
     providers: PAID_LLM_PROVIDERS, fallback: callLLM,
     onFailure: failure => emit('provider.failed', failure),

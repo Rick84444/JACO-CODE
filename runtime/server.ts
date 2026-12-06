@@ -141,6 +141,7 @@ import { createPlanComments, planView } from "./src/server/connected/auraPlan.mj
 import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
+import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest } from "../agents/lib/plan-model-authority.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
 import { OllamaModel, CodeFile } from "./src/types.js";
 import {
@@ -3305,7 +3306,18 @@ const notifyPhone = async (action) => {
       // dispatch. Never probe a billable model outside Continuum or silently
       // substitute a different one. Absent selection preserves legacy callers.
       let harnessModel: any = null;
-      if (req.body?.harnessModel !== undefined) {
+      const planSelection = readPlannerChoice(plannerChoicePath);
+      if (planSelection?.provider === CHATGPT_PLAN) {
+        const requested = req.body?.harnessModel;
+        if (requested && (requested.providerId !== CHATGPT_PLAN || requested.model !== planSelection.model))
+          return res.status(409).json({success:false,error:'AURA_PLAN_SELECTION_CHANGED'});
+        try {
+          assertPlanAuthority({status:chatGPTPlan.status(),choice:planSelection,model:planSelection.model,background:true});
+        } catch (error:any) { return res.status(409).json({success:false,error:error.message}); }
+        harnessModel = {synchronized:true,choice:planSelection,source:'operator'};
+      } else if (chatGPTPlan.status().use.enabled) {
+        return res.status(409).json({success:false,error:'AURA_PLAN_SELECTION_CHANGED'});
+      } else if (req.body?.harnessModel !== undefined) {
         const connected = await connectedPlannerChoices(true);
         harnessModel = await synchronizeAuraHarnessModel(req.body.harnessModel, {
           file: plannerChoicePath, env: process.env, connectedChoices: connected,
@@ -4105,8 +4117,8 @@ const notifyPhone = async (action) => {
           throw error;
         }
       }
-      // Choosing another model is the operator's choice for the chat too: the ChatGPT plan steps aside.
-      if (chatGPTPlan.chatChoice()) chatGPTPlan.use({ enabled: false });
+      // Choosing another model is an explicit operator decision, not a fallback.
+      if (chatGPTPlan.status().use.enabled) chatGPTPlan.use({ enabled: false });
       const state = await plannerState();
       seerLiveWorkstream.record({ actor: 'Aura GUI', type: 'aura.model.chosen', message: `Aura model: ${state.choice ? `${state.choice.provider}/${state.choice.model}` : 'selection required'}`, verified: true, receipt: { choice: state.choice } });
       res.json({ ...state, recoveredMissions });
@@ -4300,6 +4312,45 @@ const notifyPhone = async (action) => {
 
   // The operator's ChatGPT plan (official Sign in with ChatGPT for local apps), separate from vendor CLI sign-ins.
   const chatGPTPlan = new ChatGPTPlanSession();
+  // Migrate an already enabled plan selection (not a mere sign-in) to the shared model authority.
+  // Never grant background consent here. On restart a disconnected pin remains a blocker.
+  const migratePlanChoice = () => {
+    const status = chatGPTPlan.status();
+    if (!status.use.enabled || !validPlannerModelId(status.use.model)) return;
+    if (process.env.JACO_PRIMARY_PROVIDER && process.env.JACO_AURA_UNIFIED_RUNTIME !== '1') return;
+    const saved = readPlannerChoice(plannerChoicePath);
+    if (saved?.provider !== CHATGPT_PLAN || saved.model !== status.use.model || saved.by !== 'operator')
+      writePlannerChoice(plannerChoicePath,{provider:CHATGPT_PLAN,model:status.use.model},'operator');
+  };
+  migratePlanChoice();
+  let selectedPlanInferenceBusy = false;
+  app.post('/api/connected/nova/selected-plan-inference', requireAuth, async (req,res) => {
+    // Even an authenticated remote IDE must not reach this local worker route.
+    if (!isInternalPlanRequest(req) || !GATEWAY_TOKEN || req.headers['x-gateway-token'] !== GATEWAY_TOKEN)
+      return res.status(403).json({ok:false,error:'AURA_PLAN_LOCAL_CORE_REQUIRED'});
+    const {model,system,user} = req.body || {};
+    if (Object.keys(req.body || {}).some(k=>!['model','system','user'].includes(k)) ||
+        !validPlannerModelId(model)||typeof system!=='string'||typeof user!=='string')
+      return res.status(400).json({ok:false,error:'AURA_PLAN_INPUT_INVALID'});
+    if (Buffer.byteLength(system+user,'utf8')>200000)
+      return res.status(413).json({ok:false,error:'AURA_CHAT_PROMPT_TOO_LARGE'});
+    if (selectedPlanInferenceBusy) return res.status(409).json({ok:false,error:'AURA_PLAN_INFERENCE_BUSY'});
+    try {
+      assertPlanAuthority({status:chatGPTPlan.status(),choice:readPlannerChoice(plannerChoicePath),model,background:true});
+    } catch (error:any) {return res.status(409).json({ok:false,error:error.message});}
+    selectedPlanInferenceBusy = true;
+    try {
+      const result = await chatGPTPlan.complete({model,system,user,background:true});
+      // Do not attribute a turn to a different selection if the operator changed it while running.
+      assertPlanAuthority({status:chatGPTPlan.status(),choice:readPlannerChoice(plannerChoicePath),model,background:true});
+      if (result.model !== model || typeof result.content !== 'string' || !result.content.trim())
+        throw new Error('AURA_PLAN_MODEL_RESULT_MISMATCH');
+      seerLiveWorkstream.record({actor:'Aura Model Router',type:'aura.model.inference',message:'Selected ChatGPT plan completed a reasoning turn',verified:true,receipt:{provider:CHATGPT_PLAN,model,transport:'local-core',protocol:'structured-text'}});
+      res.json({ok:true,text:result.content,provider:CHATGPT_PLAN,model,local:false,finishReason:result.finishReason||null});
+    } catch (error:any) {
+      res.status(409).json({ok:false,error:/^(?:AURA_|SIWC_)[A-Z0-9_]+$/.test(error?.message||'')?error.message:'AURA_PLAN_INFERENCE_FAILED'});
+    } finally {selectedPlanInferenceBusy=false;}
+  });
   const requirePlanLocal = (req: express.Request, res: express.Response, next: express.NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
     // On by default for this computer; JACO_LOCAL_SIWC=0 turns it off.
@@ -4323,8 +4374,11 @@ const notifyPhone = async (action) => {
   });
   app.post('/api/aura/workbench/chatgpt-plan/use',requirePlanLocal,(req,res)=>{
     try {
+      if (req.body?.enabled === true && process.env.JACO_PRIMARY_PROVIDER && process.env.JACO_AURA_UNIFIED_RUNTIME !== '1')
+        return res.status(409).json({success:false,error:'PLANNER_ENV_PRIMARY_AUTHORITATIVE'});
       const state = chatGPTPlan.use({ enabled: req.body?.enabled === true, model: typeof req.body?.model === 'string' ? req.body.model : undefined,
         backgroundAllowed: typeof req.body?.backgroundAllowed === 'boolean' ? req.body.backgroundAllowed : undefined });
+      migratePlanChoice();
       seerLiveWorkstream.record({ actor: 'Aura GUI', type: 'aura.model.chosen', message: state.use.enabled ? `Aura chat uses the ChatGPT plan: ${state.use.model}` : 'Aura chat no longer uses the ChatGPT plan', verified: true, receipt: { use: state.use } });
       res.json({success:true,...state});
     } catch(e){planError(res,e);}
@@ -5940,6 +5994,11 @@ const notifyPhone = async (action) => {
       const chatGoalRequestId = 'chat-' + (connectedId || crypto.randomUUID());
       const chatProjectRoot = projectRoot.get();
       const startChatGoal = async (goal: string) => {
+        const pinnedPlan=readPlannerChoice(plannerChoicePath);
+        if(pinnedPlan?.provider===CHATGPT_PLAN) {
+          try {assertPlanAuthority({status:chatGPTPlan.status(),choice:pinnedPlan,model:pinnedPlan.model,background:true});}
+          catch(error:any){throw Object.assign(error,{preDispatch:true});}
+        } else if(chatGPTPlan.status().use.enabled) throw Object.assign(new Error('AURA_PLAN_SELECTION_CHANGED'),{preDispatch:true});
         if (questionMode) throw Object.assign(new Error('AURA_CHAT_READ_ONLY'), {preDispatch:true});
         if (process.env.JACO_LITE !== '1') {
           const base = new URL(String(process.env.SEER_URL || 'http://127.0.0.1:2997'));
@@ -5977,6 +6036,14 @@ const notifyPhone = async (action) => {
         .find(p => p.id === sharedModel.provider && p.credentialReady && sharedModel.model);
       // The operator's ChatGPT plan, when they turned it on for chat, comes before the shared model choice.
       const planChoice = !providerChoice && (!selectedProvider || selectedProvider === 'seer') ? chatGPTPlan.chatChoice() : null;
+      const canonicalPlan=readPlannerChoice(plannerChoicePath);
+      if(canonicalPlan?.provider===CHATGPT_PLAN) {
+        const selected=providerChoice || planChoice;
+        if(!selected||selected.providerId!==CHATGPT_PLAN||selected.model!==canonicalPlan.model)
+          return res.status(409).json({success:false,error:'AURA_PLAN_SELECTION_CHANGED'});
+      } else if(chatGPTPlan.status().use.enabled) {
+        return res.status(409).json({success:false,error:'AURA_PLAN_SELECTION_CHANGED'});
+      }
       const chatChoice = providerChoice || planChoice || (connectedModel
         ? { providerId: sharedModel.provider, model: sharedModel.model } : null);
       // A request from the operator's own page; anything else counts as background use of the plan.
