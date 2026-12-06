@@ -373,3 +373,28 @@ test('explicit implementation must deliver an actual change; read-only investiga
   assert.equal(inspect.verification.delivery_kind,undefined);
   assert.equal(contractVerificationStatus(inspect,read).machineVerified,true);
 });
+
+test('unscoped Blender production also requires real visual delivery evidence',async()=>{
+  const {auraArtifactContract}=await import('../../gateway/src/aura-artifact-contract.mjs');
+  const goal='Blender-modellering och visuell verifiering enligt operativ plan';
+  const contract=normalizeCodingContract(auraArtifactContract({goal,objective:goal}));
+  assert.equal(contract.verification.delivery_kind,'blender-visual');
+  assert.equal(contractVerificationStatus(contract,[{type:'repo-list',ok:true,verified:true,actionId:'m:turn:1'}]).machineVerified,false);
+});
+test('Nova ledger rejects completion of visual production after read-only execution',async t=>{
+  const {NovaMissionControl}=await import('../../runtime/src/server/connected/novaMissionControl.mjs');
+  const {DurableMissionBus}=await import('../../runtime/src/server/connected/durableMissionBus.mjs');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'blender-false-done-'));
+  const bus=new DurableMissionBus(dir);
+  t.after(()=>{bus.close();fs.rmSync(dir,{recursive:true,force:true})});
+  const control=new NovaMissionControl(bus,{allowedTasks:['repo-list']});
+  const goal='Blender-modellering och visuell verifiering enligt operativ plan';
+  const mission=control.create({goal,idempotencyKey:'false-done',allowedTasks:['repo-list'],contract:projectNodeContract({objective:goal,discoveredTestCommand:'npm test'})});
+  const owner='nova';
+  let {token}=control.claim(mission.id,owner);
+  const task=control.begin(mission.id,{owner,token,task:{type:'repo-list',data:{path:'.'}}});
+  control.finish(mission.id,{owner,token,actionId:task.id,receipt:{ok:true,verified:true,result:{entries:[]}}});
+  ({token}=control.claim(mission.id,owner));
+  assert.throws(()=>control.release(mission.id,{owner,token,completionProposed:true,completionReason:'Inspection complete'}),/CONTRACT_VERIFICATION_INCOMPLETE:.*blender_artifact_render_reference_verifier_required/);
+  assert.notEqual(control.get(mission.id).status,'DONE');
+});
