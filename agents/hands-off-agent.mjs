@@ -62,7 +62,7 @@ import { localContextTokens } from './lib/context-budget.mjs';
 import { hostInputTargetAllowed } from './lib/aura-desktop-virtual-input.mjs';
 import { nonTextModelKind, openAiChatCompletionsUrl, plannerChoiceFile, readPlannerChoice } from './lib/planner-choice.mjs';
 import { auraHarnessPlannerProtocol } from './lib/aura-harness-model-choice.mjs';
-import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan } from './lib/plan-model-authority.mjs';
+import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan, assertMissionModelPin } from './lib/plan-model-authority.mjs';
 import { assertTaskMandate } from './lib/org-permission.mjs';
 import { standingToolAuthority, operatorTaskEnabled, standingOperatorRules } from './lib/standing-tool-authority.mjs';
 import { withLocalOllamaContext } from './lib/ollama-native.mjs';
@@ -1754,6 +1754,7 @@ export async function callBrain(state, input, fetchImpl = fetch) {
 }
 async function callBrainStep(state, { mission, observation, continuity = null }, rawFetch = fetch) {
   const fetchImpl = withLocalOllamaContext(rawFetch);
+  assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile()));
   const planModel=selectedPlanModel();
   if(!planModel) await refreshConnectedProviders(fetchImpl);
   const strategicContext = await readStrategicContext(mission, {
@@ -2128,6 +2129,7 @@ const TEMPORARY_MODEL_LIMIT = /:(429|COOLDOWN|AUTONOMOUS_CLOUD_BURST_LIMIT)\b/;
 
 // One model turn with native tools: the first available provider in Nova's chain answers.
 export async function agentChat({ messages, tools, mission }, rawFetch = fetch, env = process.env) {
+  assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(env)));
   if(selectedPlanModel(env)) throw new Error('NO_PLANNER_AVAILABLE:SELECTED_MODEL_NATIVE_TOOLS_UNSUPPORTED');
   const frame=freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
   const fetchImpl = withLocalOllamaContext(rawFetch, env);
