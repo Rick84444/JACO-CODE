@@ -79,7 +79,14 @@ test('listening returns attention to viewer, allows brief glances, and has a bou
  assert.ok(peakBrow>.05);assert.ok(briefBreak&&restored);
 });
 
-test('releasing an explicit target returns to neutral across varied glance seeds',()=>{
+test('V42 conversation handoff preserves viewer fixation before thinking glances',()=>{
+ const b=createHumanBehavior(7);let p;
+ for(let i=0;i<60;i++)p=b.update({listening:true},1/60);
+ for(let i=0;i<45;i++){p=b.update({phase:'analyzing',active:true},1/60);assert.ok(Math.abs(p.attentionX)<.01);assert.equal(p.handBeat,0);}
+ for(let i=0;i<28;i++)p=b.update({phase:'analyzing',active:true},1/60);
+ assert.ok(p.attentionX>.05);
+});
+test('V42 explicit presentation release settles across multiple deterministic seeds',()=>{
  for(const seed of [1,7,23,0xa031,0x5acc]){
   const b=createHumanBehavior(seed);let p;
   for(let i=0;i<60;i++)p=b.update({speaking:true,x:1},.033);

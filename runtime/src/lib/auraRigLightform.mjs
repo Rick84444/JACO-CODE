@@ -5,9 +5,11 @@ import {normalizeMotionStyle,STYLE_FEEDBACK} from './auraBodyLanguage.mjs';
 import {RECORDED_CHANNELS,createRecordedMotion,loadRecordedMotion} from './auraRecordedMotion.mjs';
 import {FACE_CHANNELS,createNeuralMixer} from './auraNeuralFace.mjs';
 import {createSecondaryRig} from './auraSecondaryRig.mjs';
+import {createSecondaryMotion} from './auraSecondaryMotion.mjs';
 import {createV31OpticalRig} from './auraV31OpticalRig.mjs';
 import {applyOfficeLook,OFFICE_ENVIRONMENT_INTENSITY} from './auraOfficeLook.mjs';
 import {createHumanBehavior} from './auraHumanBehavior.mjs';
+import {createRenderBudget} from './auraRenderBudget.mjs';
 import {createAuraBodyRig} from './auraBodyRig.mjs';
 import {createStageFraming} from './auraBodyMotion.mjs';
 import {VISEMES,emptySpeechPose,sampleSpeechPose,approachSpeechPose,createNaturalBlink,validSpeechTimeline,constrainSpeechMouth} from './auraSpeechTimeline.mjs';
@@ -1230,6 +1232,10 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
 
     let energy=0,gazeX=0,gazeY=0,smoothJaw=0;
     const speechPose=emptySpeechPose(),speechTarget=emptySpeechPose(),naturalBlink=createNaturalBlink(),microSaccades=createMicroSaccades();let lastGazeAim=0;
+    const HAIR_SWAY=['HairFrontSway','HairBackSway','HairSideSway'];
+    const officeHair=office?createSecondaryMotion():null,hairSway=[];
+    if(office)model.traverse(o=>{if(o.isSkinnedMesh&&HAIR_SWAY.every(n=>n in (o.morphTargetDictionary||{})))hairSway.push(o);});
+    if(office)canvas.dataset.hairSwayMeshes=String(hairSway.length);
     const neuralMixer=createNeuralMixer();let neuralPlayback=null;
     const faceCoordinator=anatomical?createFaceCoordination():null;
     const faceBase=Object.fromEntries(COORDINATED_CHANNELS.map(n=>[n,0]));
@@ -1390,7 +1396,14 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       if(office&&humanPose?.shiftEvent>0&&!still)canvas.dispatchEvent(new CustomEvent('aura-foley',{bubbles:true,detail:{kind:'chair',strength:humanPose.shiftEvent}}));
       canvas.dataset.shoulderLift=shoulderLift.toFixed(3);
 
-      if(!secondaryRig)for(let j=0;j<4;j++){
+      // Office: the hair follows the head with a spring-damper lag on its four bones and its three sway
+      // morphs (front, back, side), then settles. The studio parts of the secondary rig stay off here.
+      if(officeHair){
+        const p=officeHair.update({yaw:yaw*1.5,pitch:pitch*1.5,z:0,drift:(humanPose?.hairYaw||0)*.6},dt,still);
+        for(let j=0;j<4;j++)rotate(j?'Ponytail'+j:'PonytailRoot',p.pitch[j],p.yaw[j],still?0:-roll*.22);
+        for(const o of hairSway)for(let k=0;k<3;k++){const idx=o.morphTargetDictionary[HAIR_SWAY[k]];if(idx!==undefined)o.morphTargetInfluences[idx]=[p.front,p.back,p.side][k];}
+        canvas.dataset.hairSway=`${p.front.toFixed(3)},${p.back.toFixed(3)},${p.side.toFixed(3)}`;
+      }else if(!secondaryRig)for(let j=0;j<4;j++){
         const lag=j*.46;
         rotate(j?'Ponytail'+j:'PonytailRoot',
           still?0:humanPose?humanPose.hairPitch*(1+j*.18):.046*Math.sin(t*1.14-lag)-pitch*.13,
@@ -1658,6 +1671,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       canvas.dataset.audioConnected=String(voiceTracker.isConnected());
     };
 
+    const renderBudget=createRenderBudget();
+    let lastBudgetSample=null;
     let suspended=false,economy=false,contextLost=false,failed=false,frameCount=0;
     let lastSize='';
     const status=value=>{canvas.dataset.renderState=value;onRenderStatus?.(value);};
@@ -1679,11 +1694,17 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
     };
     const tick=time=>{
       if(disposed||suspended||document.hidden||motion.matches||contextLost||failed)return;
-      if(time-last>=FRAME_TIME*(economy?2:1)-1){if(!render(time))return;last=time;}
+      if(time-last>=FRAME_TIME*(economy?2:1)-1){
+        if(!render(time))return;last=time;
+        const changed=renderBudget.observe(time,{economy});
+        const sample=renderBudget.snapshot();
+        if(sample&&sample.at!==lastBudgetSample){lastBudgetSample=sample.at;canvas.dataset.measuredFps=sample.fps.toFixed(1);canvas.dataset.frameP95Ms=sample.p95Ms.toFixed(1);canvas.dataset.renderScale=String(sample.scale);}
+        if(changed)resize();
+      }
       raf=requestAnimationFrame(tick);
     };
     const refresh=()=>{
-      cancelAnimationFrame(raf);
+      cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;
       if(disposed||suspended||document.hidden||contextLost||failed)return;
       last=-Infinity;lastStepTime=0;
       if(render(motion.matches?0:performance.now())&&!motion.matches)raf=requestAnimationFrame(tick);
@@ -1692,7 +1713,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       if(disposed||suspended||contextLost||failed)return;
       const width=canvas.clientWidth,height=canvas.clientHeight;
       if(width<2||height<2)return;
-      const dpr=Math.min(window.devicePixelRatio||1,economy?1:1.5,Math.sqrt(1000000/(width*height)));
+      const dpr=Math.min(window.devicePixelRatio||1,economy?1:1.5,Math.sqrt(1000000/(width*height)))*renderBudget.scale();
+      canvas.dataset.renderScale=String(renderBudget.scale());
       const size=[width,height,dpr].join(':');
       if(lastSize!==size){renderer.setPixelRatio(dpr);renderer.setSize(width,height,false);lastSize=size;}
       camera.aspect=width/height;
@@ -1705,7 +1727,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       camera.updateProjectionMatrix();material.uniforms.uPixelRatio.value=dpr;
       if(motion.matches)render(0);
     };
-    const lost=event=>{event.preventDefault();contextLost=true;cancelAnimationFrame(raf);status('recovering');};
+    const lost=event=>{event.preventDefault();contextLost=true;cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;status('recovering');};
     const restored=()=>{
       if(disposed||failed)return;
       contextLost=false;lastSize='';lastStepTime=0;
@@ -1756,14 +1778,14 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       },
       setEconomy(value){
         if(disposed||economy===value)return;
-        economy=value;
+        economy=value;renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;
         canvas.dataset.renderBudget=economy?'15fps':'30fps';
         resize();
       },
       setSuspended(value){
         if(disposed||suspended===value)return;
         suspended=value;
-        if(suspended){cancelAnimationFrame(raf);status('suspended');return;}
+        if(suspended){cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;status('suspended');return;}
         if(contextLost){status('recovering');return;}
         lastStepTime=0;
         resize();refresh();

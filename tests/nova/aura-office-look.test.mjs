@@ -101,22 +101,29 @@ test('the skin layer pore field is deterministic, tileable-sized and has real re
   assert.ok(PORE_BUMP > 0 && PORE_BUMP <= 1 && PORE_REPEAT >= 20);
 });
 
-test('the face-shape warp tapers the jaw and lengthens the chin but leaves the eyes and the back of the head', async () => {
-  const { warpFaceShape, faceFrame, FACE_SHAPE } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
-  const frame = { origin: [0, 0, 0], ex: [1, 0, 0], ey: [0, 1, 0], ez: [0, 0, 1], m: 1 };
-  //            jaw side        chin             eye            back of head     lip corner
-  const p = [2, -1.2, 0,      0, -1.8, 0,      1.5, 2.5, 0,   2, -1.2, -5,     0.9, 0, 0];
-  const o = warpFaceShape(p, frame);
-  assert.ok(o[0] < 2, 'jaw side moves towards the midline');
-  assert.ok(o[4] < -1.8, 'chin moves down');
-  const same = (a, b) => a.every((x, i) => Math.abs(x - b[i]) < 1e-6);
-  assert.ok(same(Array.from(o.slice(6, 9)), [1.5, 2.5, 0]), 'eye region untouched');
-  assert.ok(same(Array.from(o.slice(9, 12)), [2, -1.2, -5]), 'back of the head untouched');
-  assert.ok(o[12] < 0.9, 'mouth narrows');
-  assert.ok(FACE_SHAPE.jaw > 0 && FACE_SHAPE.jaw < 0.5);
-  // The frame comes from landmark texture positions: origin at the lip vertex, x across the mouth.
-  const uv = [1866 / 2048, 865 / 2048, 1866 / 2048, 1255 / 2048, 1858 / 2048, 1050 / 2048, 1965 / 2048, 1062 / 2048, 1795 / 2048, 1045 / 2048];
-  const pos = [-1, 0, 0, 1, 0, 0, 0, 0, 0.1, 0, -1.5, 0, 0, 1, 0.5];
-  const f = faceFrame(pos, uv);
-  assert.deepEqual(f.origin, [0, 0, 0.1]); assert.equal(f.m, 1); assert.ok(f.ex[0] > 0.99 && f.ey[1] > 0.9 && f.ez[2] > 0.5);
+test('the grey under-layer hair is tinted to the front hair colour', async () => {
+  const { UNDER_HAIR, UNDER_HAIR_TINT } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
+  assert.equal(UNDER_HAIR, 'Aura V26 neutral platinum photo hair');
+  assert.ok(UNDER_HAIR_TINT[0] > UNDER_HAIR_TINT[1] && UNDER_HAIR_TINT[1] > UNDER_HAIR_TINT[2], 'warmer: red kept most, blue reduced most');
+  assert.ok(UNDER_HAIR_TINT.every(x => x > 0.7 && x < 1));
+  const src = fs.readFileSync(new URL('../../runtime/src/lib/auraOfficeLook.mjs', import.meta.url), 'utf8');
+  assert.match(src, /material\.color\.setRGB\(\.\.\.UNDER_HAIR_TINT, THREE\.SRGBColorSpace\)/);
+});
+
+test('the Blender scalp mask decodes, covers only the scalp and colours it with the hair-root tone', async () => {
+  const { scalpMask, SCALP_MASK_SIZE } = await import('../../runtime/src/lib/auraScalpMask.mjs');
+  const { tintScalp, SCALP_ROOT } = await import('../../runtime/src/lib/auraOfficeLook.mjs');
+  const m = scalpMask(); assert.equal(m.data.length, SCALP_MASK_SIZE ** 2);
+  const at = (X, Y) => m.data[Math.floor(Y / 2048 * SCALP_MASK_SIZE) * SCALP_MASK_SIZE + Math.floor(X / 2048 * SCALP_MASK_SIZE)];
+  assert.ok(at(1400, 700) > 0.5, 'crown is covered');
+  assert.equal(at(1700, 1050), 0, 'forehead between the temples is not');
+  assert.equal(at(1880, 1050), 0, 'mouth and chin are not');
+  assert.equal(at(400, 1000), 0, 'the body is not');
+  const w = 512, d = new Uint8ClampedArray(w * w * 4).fill(200);
+  const changed = tintScalp(d, w, w);
+  assert.ok(changed > 0);
+  const i = (Math.floor(700 / 4) * w + Math.floor(1400 / 4)) * 4;
+  assert.ok(Math.abs(d[i] - SCALP_ROOT[0] * 1.0111) < 25 && d[i + 2] < 140, `crown pixel tinted, got ${d[i]},${d[i + 1]},${d[i + 2]}`);
+  const f = (Math.floor(1050 / 4) * w + Math.floor(1880 / 4)) * 4;
+  assert.deepEqual([d[f], d[f + 1], d[f + 2]], [200, 200, 200]);
 });

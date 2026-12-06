@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-const { parseSkill, skillTasks, listSkills, loadSkill, skillMissionGoal, skillIdOfGoal, fetchSkill } = await import('../../agents/lib/skills.mjs');
+const { parseSkill, skillTasks, listSkills, loadSkill, skillMissionGoal, skillIdOfGoal, fetchSkill, relevantAuthorizedSkills, skillMissionSpec } = await import('../../agents/lib/skills.mjs');
 
 const repoSkills = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-skills-'));
@@ -66,7 +66,7 @@ test('an oversized skill is listed with its error; runs of different skills are 
 
 test('the repository skills all parse and declare supported tasks', () => {
   const list = listSkills([repoSkills]);
-  assert.deepEqual(list.map(s => s.id), ['aura-desktop', 'autonomous-api-connection', 'browser-authorized-action', 'browser-workflow-understanding', 'build-web-page', 'buyer-tailored-proposal', 'commercial-opportunity-cycle', 'community-post', 'create-github-repo', 'external-agent-employment', 'fix-a-bug', 'paid-delivery-quality', 'product-validation', 'repo-insight', 'repo-security-scan', 'web-research']);
+  assert.deepEqual(list.map(s => s.id), ['aura-desktop', 'autonomous-api-connection', 'browser-authorized-action', 'browser-workflow-understanding', 'build-web-page', 'buyer-tailored-proposal', 'commercial-opportunity-cycle', 'community-post', 'create-github-repo', 'external-agent-employment', 'fix-a-bug', 'jaco-evidence-optimization', 'paid-delivery-quality', 'product-validation', 'repo-insight', 'repo-security-scan', 'web-research']);
   for (const s of list) assert.equal(s.error, undefined, `${s.id}: ${s.error}`);
 });
 
@@ -139,4 +139,19 @@ test('buyer proposal research is available without write authority',()=>{
  assert.match(s.body,/Research the buyer before choosing language/);
  assert.match(s.body,/requirement-to-evidence matrix/);
  assert.match(s.body,/not an estimate of external rating/);
+});
+
+test('product distribution is discoverable in Swedish and English without expanding its authority', () => {
+  const skill = loadSkill([repoSkills], 'product-validation');
+  const tasks = ['health-check', 'web-fetch', 'mcp-call', 'skill-load'];
+  const catalog = listSkills([repoSkills]);
+  for (const goal of ['Marknadsföra JACO', 'JACO marknadsföring', 'Marketing and distribution']) {
+    assert.ok(relevantAuthorizedSkills(catalog, tasks, goal).some(s => s.id === skill.id), goal);
+    assert.ok(!relevantAuthorizedSkills(catalog, ['web-fetch', 'skill-load'], goal).some(s => s.id === skill.id), 'missing read authority');
+  }
+  assert.deepEqual(skillMissionSpec(skill, {input: 'Choose a distribution experiment'}).allowedTasks, tasks);
+  assert.equal(skill.truncated, false);
+  assert.match(skill.body, /Unknown or prohibited rules veto publication/);
+  assert.match(skill.body, /independent external first-task completions/);
+  assert.match(skill.body, /No spend, posting, messaging/);
 });
