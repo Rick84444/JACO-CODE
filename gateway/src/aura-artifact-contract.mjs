@@ -4,7 +4,7 @@
 // An operator-started Full Autonomous mission may produce new files even when no
 // IDE project is selected. Scope these artifacts to the existing local coding
 // workspace rather than granting arbitrary edits to JACO's own source tree.
-import { projectGoalCapabilities } from './seer-project.mjs';
+import { projectGoalCapabilities, requiresBlenderVisualDelivery } from './seer-project.mjs';
 
 export const AURA_ARTIFACT_ROOT = 'artifacts/aura';
 
@@ -15,6 +15,7 @@ export function auraArtifactContract({ goal, objective, nodeTitle, observationOn
   // artifact scope; neither the graph planner nor the model can remove it.
   if (projectGoalCapabilities(statement).readOnly) return null;
   const title = String(nodeTitle || objective || goal || 'Aura work').slice(0, 250);
+  const blenderDelivery=requiresBlenderVisualDelivery(String(objective || nodeTitle || goal || ''));
   return {
     schema: 'jaco.coding-contract/v1',
     objective: [String(objective || title), 'Parent Aura goal: ' + String(goal || '').slice(0, 2000),
@@ -34,6 +35,7 @@ export function auraArtifactContract({ goal, objective, nodeTitle, observationOn
     },
     verification: {
       change_required: false,
+      ...(blenderDelivery ? {delivery_kind:'blender-visual'} : {}),
       tests_required: false, // a Markdown draft must not run JACO's unrelated repository suite
       falsifier_required: false,
       receipt_required: true,
