@@ -40,6 +40,12 @@ export function normalizeProjectRoot(value) {
   return path.resolve(value);
 }
 
+export function requiresBlenderVisualDelivery(statement) {
+  const text=String(statement||'');
+  return /\bblender\b|\.blend\b/i.test(text) &&
+    /modellering|modeling|modelling|render|visuell|visual|animat|skapa|create|build/i.test(text);
+}
+
 export function projectNodeContract({ title, objective, mainGoal, projectRoot = null, discoveredTestCommand = undefined }) {
   const what = String(objective || title || '').trim();
   if (!what) throw new Error('PROJECT_NODE_OBJECTIVE_REQUIRED');
@@ -53,8 +59,7 @@ export function projectNodeContract({ title, objective, mainGoal, projectRoot = 
     && !/\b(?:fix|bug|debug|repair|regression|refactor|test|tests|testing|testa|felsök|rätta)\b/i.test(what);
   // A product objective is not an investigation just because its title is a noun
   // ("Blender-modellering") instead of a verb ("create"). Explicit read-only wins.
-  const blenderDelivery = !readOnly && /\bblender\b|\.blend\b/i.test(what)
-    && /modellering|modeling|modelling|render|visuell|visual|animat|skapa|create|build/i.test(what);
+  const blenderDelivery = !readOnly && requiresBlenderVisualDelivery(what);
   const production = !readOnly && (buildsSomethingNew || blenderDelivery ||
     /\b(?:build|create|implement|add|fix|repair|refactor|update|modify|generate|write|design|develop|bygg|bygga|skapa|implementera|lägg till|rätta|åtgärda|fixa|uppdatera|modifiera|utveckla|skriv)\b/iu.test(what));
   const testCommand = readOnly || buildsSomethingNew || blenderDelivery ? null : discoveredTestCommand === undefined ? detectProjectTestCommand(projectRoot) : discoveredTestCommand;
