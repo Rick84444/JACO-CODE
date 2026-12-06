@@ -296,6 +296,11 @@ export function commandEnv(env = process.env) {
     const nativePath = Object.keys(env).find(k => k.toLowerCase() === 'path');
     if (nativePath) filtered[nativePath] = env[nativePath];
   }
+  // A copied Windows environment is a plain object; unlike process.env its keys are case-sensitive.
+  if (!('SystemRoot' in filtered)) {
+    const nativeRoot = Object.keys(env).find(k => k.toLowerCase() === 'systemroot');
+    if (nativeRoot) filtered[nativeRoot] = env[nativeRoot];
+  }
   return { ...filtered, GIT_TERMINAL_PROMPT: '0', CI: '1', NO_COLOR: '1' };
 }
 // npm is a .cmd file on Windows and cannot be started without a shell: run its own script through node instead.
@@ -306,7 +311,7 @@ export function resolveProgram(command, platform = process.platform, execPath = 
   }
   if (command === 'tasklist') {
     // Never resolve an arbitrary tasklist from the workspace or PATH.
-    const root = env.SystemRoot;
+    const root = env.SystemRoot ?? env[Object.keys(env).find(k => k.toLowerCase() === 'systemroot')];
     if (platform !== 'win32' || typeof root !== 'string' || !/^[A-Za-z]:\\/.test(root)) return { cmd: null, prefix: [] };
     const exe = path.win32.join(root, 'System32', 'tasklist.exe');
     return { cmd: exists(exe) ? exe : null, prefix: [] };
