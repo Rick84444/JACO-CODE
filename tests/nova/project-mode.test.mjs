@@ -352,3 +352,24 @@ test('a narrow prohibition inside a goal that builds does not make the whole goa
   for (const s of ['Read only, change nothing.', 'Ändra inte något.', 'Läs koden, ändra inte filerna.', 'Inga ändringar i projektet.', 'Read package.json. Do not edit files or use network tools.'])
     assert.equal(projectGoalCapabilities(s).readOnly, true, s);
 });
+
+test('observed Blender production mission cannot become verified from repository inspection',()=>{
+  const goal='Blender-modellering och visuell verifiering enligt operativ plan';
+  const contract=normalizeCodingContract(projectNodeContract({title:goal,objective:goal,mainGoal:goal,discoveredTestCommand:'npm test'}));
+  assert.equal(contract.verification.delivery_kind,'blender-visual');
+  assert.equal(contract.verification.tests_required,false);
+  assert.deepEqual(contract.verification.commands,[]);
+  const readReceipts=['repo-list','repo-read','shell','git-status'].map((type,i)=>({type,ok:true,verified:true,actionId:'m:turn:'+(i+1)}));
+  const result=contractVerificationStatus(contract,readReceipts);
+  assert.equal(result.machineVerified,false);
+  assert.ok(result.missing.includes('blender_artifact_render_reference_verifier_required'));
+  assert.equal(contractVerificationStatus(contract,[...readReceipts,{type:'repo-edit',ok:true,verified:true,actionId:'m:turn:5'},{type:'git-commit',ok:true,verified:true,actionId:'m:turn:6'}]).machineVerified,false);
+});
+test('explicit implementation must deliver an actual change; read-only investigation remains possible',()=>{
+  const build=normalizeCodingContract(projectNodeContract({objective:'Fix the runtime parser',discoveredTestCommand:'npm test'}));
+  const read=[{type:'repo-read',ok:true,verified:true,actionId:'m:turn:1'}];
+  assert.ok(contractVerificationStatus(build,read).missing.includes('change'));
+  const inspect=normalizeCodingContract(projectNodeContract({objective:'Inspect the Blender scene. Read only.',discoveredTestCommand:'npm test'}));
+  assert.equal(inspect.verification.delivery_kind,undefined);
+  assert.equal(contractVerificationStatus(inspect,read).machineVerified,true);
+});
