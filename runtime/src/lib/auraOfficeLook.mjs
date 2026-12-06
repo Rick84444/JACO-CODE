@@ -13,7 +13,13 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { patchSkinLighting, shaderPatch } from './auraSurfaceDetail.mjs';
+import { scalpMask } from './auraScalpMask.mjs';
 
+// Layer audit (2026-12-03): the under-layer of photo hair ("V26 neutral platinum") averages a neutral grey
+// (189,173,162) while the visible front hair is warm blond (168,140,123); through the gaps of the front hair it
+// showed as grey strands at the sides and back. Tint it by the ratio of the two averages so both read as one hair.
+export const UNDER_HAIR = 'Aura V26 neutral platinum photo hair';
+export const UNDER_HAIR_TINT = Object.freeze([168.3 / 188.7, 139.6 / 173.4, 122.8 / 162.3]);
 export const OFFICE_ENVIRONMENT_INTENSITY = 0.2;
 export const OFFICE_DESK_BOUNCE = 0.35;
 // Face block of the MakeHuman body atlas, as fractions of the texture (x0, y0, x1, y1).
@@ -169,55 +175,6 @@ export function smoothUnderChin(data, width, height, area = UNDER_CHIN_ATLAS) {
   return changed;
 }
 
-// Face shape towards the operator's reference portrait (operator 2026-12-03: "too masculine, wrong proportions").
-// Measured on a near-orthographic front render against the reference, in units of the interpupillary distance:
-// jaw width 1.94 vs 1.51, mouth width 0.87 vs 0.73, eye-to-chin 1.66 vs 1.80, and thin lips. The warp tapers the
-// jaw, narrows and lengthens the chin, narrows the mouth and fills the lips. Landmarks are texture positions on the
-// body (the photo projection fixes them), so the frame follows the face whatever the mesh's own axes are.
-export const FACE_LANDMARKS_UV = Object.freeze({ cornerA: [1866, 865], cornerB: [1866, 1255], lip: [1858, 1050], chin: [1965, 1062], nose: [1795, 1045] });
-// lowerLength stretches mouth-to-chin: eye-to-chin had to grow by about 8 %, i.e. mouth-to-chin by about 19 %.
-export const FACE_SHAPE = Object.freeze({ jaw: 0.32, chinNarrow: 0.25, chinDrop: 0.12, lowerLength: 0.17, mouthNarrow: 0.16, lipFull: 0.55, lipForward: 0.08 });
-
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const unit = a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
-
-/** The face frame from body landmarks: origin at the lips, x across the mouth, y up, z forward; m = scale unit. */
-export function faceFrame(position, uv, landmarks = FACE_LANDMARKS_UV, size = 2048) {
-  const near = ([U, V]) => { let best = 0, bd = Infinity; for (let i = 0; i < uv.length / 2; i++) { const d = (uv[i * 2] * size - U) ** 2 + (uv[i * 2 + 1] * size - V) ** 2; if (d < bd) { bd = d; best = i; } } return [position[best * 3], position[best * 3 + 1], position[best * 3 + 2]]; };
-  const a = near(landmarks.cornerA), b = near(landmarks.cornerB), origin = near(landmarks.lip), chin = near(landmarks.chin), nose = near(landmarks.nose);
-  const ex = unit(sub(b, a)), m = Math.hypot(...sub(b, a)) / 2;
-  let up = sub(nose, chin); const k = dot(up, ex); up = unit([up[0] - ex[0] * k, up[1] - ex[1] * k, up[2] - ex[2] * k]);
-  let ez = unit([ex[1] * up[2] - ex[2] * up[1], ex[2] * up[0] - ex[0] * up[2], ex[0] * up[1] - ex[1] * up[0]]);
-  if (dot(sub(nose, origin), ez) < 0) ez = [-ez[0], -ez[1], -ez[2]];
-  return { origin, ex, ey: up, ez, m };
-}
-
-/**
- * Warp positions with the face-shape field. Positions are in the same space as the frame. Pure; returns a new array.
- * @param {ArrayLike<number>} position xyz per vertex
- */
-export function warpFaceShape(position, frame, shape = FACE_SHAPE) {
-  const out = Float32Array.from(position), { origin, ex, ey, ez, m } = frame;
-  for (let i = 0; i < position.length / 3; i++) {
-    const d = [position[i * 3] - origin[0], position[i * 3 + 1] - origin[1], position[i * 3 + 2] - origin[2]];
-    const u = dot(d, ex) / m, v = dot(d, ey) / m, w = dot(d, ez) / m;
-    const front = smoothstep(-3.2, -1.2, w);
-    if (front <= 0 || v > 1.2 || v < -3.4) continue;
-    const below = (1 - smoothstep(-1.4, 0.4, v)) * smoothstep(-3.4, -2.2, v);
-    let du = -u * shape.jaw * below * front, dv = 0, dw = 0;
-    // Stretch everything below the lips downwards, fading out into the neck so the throat does not move.
-    if (v < 0) dv += v * (shape.lowerLength || 0) * front * smoothstep(-3.6, -2.4, v);
-    const chin = Math.exp(-((u / 1.1) ** 2)) * (1 - smoothstep(-1.6, -0.6, v)) * smoothstep(-3.0, -2.0, v) * front;
-    du += -u * shape.chinNarrow * chin; dv += -shape.chinDrop * chin;
-    const mouth = Math.exp(-((v / 0.45) ** 2)) * (1 - smoothstep(0.6, 1.6, Math.abs(u))) * front;
-    du += -u * shape.mouthNarrow * mouth;
-    const lips = Math.exp(-((v / 0.28) ** 2)) * Math.exp(-((u / 0.95) ** 2)) * front;
-    dv += v * shape.lipFull * lips; dw += shape.lipForward * lips;
-    for (let c = 0; c < 3; c++) out[i * 3 + c] = position[i * 3 + c] + (ex[c] * du + ey[c] * dv + ez[c] * dw) * m;
-  }
-  return out;
-}
-
 // Lower face in UV space (2048 atlas, rows from the top as glTF stores them). The photo fit left creases in
 // the mesh between the mouth corners and the jaw; with a flat skin colour they still shaded like stubble.
 export const LOWER_FACE_UV = Object.freeze({ cx: 1922, cy: 1060, rx: 140, ry: 320 });
@@ -315,6 +272,33 @@ function wrapSkin(material) {
   return { pores, wrapped: () => wrapped };
 }
 
+// Hair-root colour for the scalp under the hair: the front photo hair's average (168,140,123) darkened, as roots
+// are, so the gaps between photo-hair strands show hair instead of pink skin.
+export const SCALP_ROOT = Object.freeze([142, 116, 98]);
+
+/**
+ * Colour the scalp under the hair with the hair-root tone, keeping a little of the skin's light variation so
+ * it is not a flat fill. The mask is sampled bilinearly over the whole atlas. Pure; returns changed pixels.
+ * @param {Uint8ClampedArray} data RGBA bytes
+ */
+export function tintScalp(data, width, height, mask = scalpMask(), root = SCALP_ROOT) {
+  if (!(data?.length >= width * height * 4)) throw Error('AURA_SKIN_BUFFER');
+  const n = mask.size, m = mask.data;
+  const sample = (u, v) => {
+    const x = Math.min(n - 1.001, Math.max(0, u * n - 0.5)), y = Math.min(n - 1.001, Math.max(0, v * n - 0.5));
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, i = y0 * n + x0;
+    return (m[i] * (1 - fx) + m[i + 1] * fx) * (1 - fy) + (m[i + n] * (1 - fx) + m[i + n + 1] * fx) * fy;
+  };
+  let changed = 0;
+  for (let y = 0; y < height; y++) for (let x = Math.floor(width * 0.6); x < width; x++) {
+    const w = sample((x + 0.5) / width, (y + 0.5) / height); if (w <= 0.01) continue;
+    const i = (y * width + x) * 4, L = (data[i] + data[i + 1] + data[i + 2]) / 3, k = 0.9 + 0.2 * (L / 180 - 1), a = Math.min(1, w) * 0.92;
+    for (let c = 0; c < 3; c++) data[i + c] = data[i + c] * (1 - a) + root[c] * k * a;
+    changed++;
+  }
+  return changed;
+}
+
 /** Replace a material's base colour map with the skin-corrected copy. Returns the changed pixel count. */
 function correctSkinMap(material) {
   const image = material?.map?.image;
@@ -324,7 +308,7 @@ function correctSkinMap(material) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   context.drawImage(image, 0, 0);
   const pixels = context.getImageData(0, 0, width, height);
-  const changed = warmCoolSkin(pixels.data, width, height) + smoothChinShading(pixels.data, width, height) + smoothUnderChin(pixels.data, width, height);
+  const changed = warmCoolSkin(pixels.data, width, height) + smoothChinShading(pixels.data, width, height) + smoothUnderChin(pixels.data, width, height) + tintScalp(pixels.data, width, height);
   context.putImageData(pixels, 0, 0);
   const source = material.map, texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = source.colorSpace; texture.flipY = source.flipY; texture.wrapS = source.wrapS; texture.wrapT = source.wrapT;
@@ -379,7 +363,7 @@ export function applyPortraitRefinement(model) {
 }
 
 export function applyOfficeLook(scene, model, renderer) {
-  const status = { environment: false, skinPixels: 0, hairMaterials: 0, deskBounce: false, faceNormals: false, skinLayer: false, faceShape: false };
+  const status = { environment: false, skinPixels: 0, hairMaterials: 0, deskBounce: false, faceNormals: false, skinLayer: false, underHairTinted: false };
   let environment = null, bounce = null, skin = null;
   // Light reflected up from the desk in front of her. The three authored lights all sit above the face, so
   // the fold under the lower lip stayed dark even with the environment fill; a desk bounce is what lights
@@ -400,19 +384,6 @@ export function applyOfficeLook(scene, model, renderer) {
     scene.environment = environment; scene.environmentIntensity = OFFICE_ENVIRONMENT_INTENSITY;
     status.environment = true;
   } catch (error) { console.warn('Aura office environment unavailable', error); }
-  // Face shape first, on every skinned part that shares the head (body, brows, lashes, teeth, hair), so they stay together.
-  try {
-    let body = null; model.traverse(o => { if (o.isSkinnedMesh && o.name === 'Human') body = o; });
-    const g = body?.geometry;
-    if (g?.attributes.position && g.attributes.uv) {
-      const frame = faceFrame(g.attributes.position.array, g.attributes.uv.array);
-      model.traverse(o => {
-        if (!o.isSkinnedMesh || !o.geometry?.attributes.position) return;
-        const p = o.geometry.attributes.position; p.array.set(warpFaceShape(p.array, frame)); p.needsUpdate = true; o.geometry.computeBoundingSphere();
-      });
-      status.faceShape = true;
-    }
-  } catch (error) { console.warn('Aura face shape skipped', error); }
   const seen = new Set();
   model.traverse(object => {
     if (!object.isSkinnedMesh) return;
@@ -430,6 +401,7 @@ export function applyOfficeLook(scene, model, renderer) {
         try { skin = wrapSkin(material); status.skinLayer = true; } catch (error) { console.warn('Aura skin layer skipped', error); }
       }
       if (material.alphaTest > 0 && /hair|ponytail|groom/i.test(material.name)) { material.alphaToCoverage = true; material.needsUpdate = true; status.hairMaterials++; }
+      if (material.name === UNDER_HAIR && material.color) { material.color.setRGB(...UNDER_HAIR_TINT, THREE.SRGBColorSpace); material.needsUpdate = true; status.underHairTinted = true; }
     }
   });
   status.portraitRefinement = applyPortraitRefinement(model);
