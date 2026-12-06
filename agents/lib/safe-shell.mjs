@@ -145,6 +145,12 @@ export const PROGRAMS = {
   du: { mode: 'read', paths: a => positional(a) },
   file: { mode: 'read', paths: a => positional(a) },
   pwd: { mode: 'read', paths: () => [] },
+  // Windows local process inventory: exactly one named image, no remote host,
+  // credentials, module/service details, wildcards or arbitrary PowerShell.
+  tasklist: { mode: 'read', paths: () => [], check: a =>
+    a.length === 5 && a[0] === '/FI' && /^IMAGENAME eq [A-Za-z0-9][A-Za-z0-9._-]{0,62}\.exe$/i.test(a[1]) &&
+    a[2] === '/FO' && a[3] === 'CSV' && a[4] === '/NH' ? null : 'TASKLIST_NAMED_IMAGE_ONLY' },
+
   uname: { mode: 'read', paths: () => [] },
   df: { mode: 'read', paths: () => [] },
   find: { mode: 'read', paths: a => { const stop = a.findIndex(x => x.startsWith('-') || x === '(' || x === '!'); return (stop < 0 ? a : a.slice(0, stop)); }, check: a => (a.find(x => FIND_BLOCKED.has(x)) ? 'FIND_ACTION_NOT_ALLOWED' : null) },
@@ -298,6 +304,13 @@ export function resolveProgram(command, platform = process.platform, execPath = 
     const cli = path.join(path.dirname(execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     if (exists(cli)) return { cmd: execPath, prefix: [cli] };
   }
+  if (command === 'tasklist') {
+    // Never resolve an arbitrary tasklist from the workspace or PATH.
+    const root = env.SystemRoot;
+    if (platform !== 'win32' || typeof root !== 'string' || !/^[A-Za-z]:\\/.test(root)) return { cmd: null, prefix: [] };
+    const exe = path.win32.join(root, 'System32', 'tasklist.exe');
+    return { cmd: exists(exe) ? exe : null, prefix: [] };
+  }
   if (command === 'node') return { cmd: execPath, prefix: [] };
   // Prefer the requested executable when installed. Fall back only to an
   // observed equivalent interpreter, not an assumed platform alias.
@@ -328,7 +341,7 @@ export class SafeShell {
     return { workspace: this.workspace, platform: this.platform, shell: 'none (argv only, no interpretation)', programs: Object.keys(PROGRAMS), local, limits: { ...LIMITS },
       destructiveEnabled: this.env.JACO_SHELL_ALLOW_DESTRUCTIVE === '1', pushEnabled: this.env.JACO_SHELL_ALLOW_PUSH === '1',
       interpretersEnabled: interpretersAllowed(this.env),
-      note: 'programs is the bounded shell policy list; local.programs is actual PATH discovery; local.capabilities describes intended uses and routes, not verified execution or a grant to execute every binary. Use shell_run for permitted writes or the authorized mission shell for other commands. npm: test, run, ci, ls, install/uninstall/update registry packages within the workspace.' };
+      note: 'programs is the bounded shell policy list; local.programs is actual PATH discovery; local.capabilities describes intended uses and routes, not verified execution or a grant to execute every binary. Use shell_run for permitted writes or the authorized mission shell for other commands. npm: test, run, ci, ls, install/uninstall/update registry packages within the workspace. Windows named process inventory (if installed): shell_read command tasklist, args ["/FI","IMAGENAME eq blender.exe","/FO","CSV","/NH"]. Use a separate workspace read for files.' };
   }
   async run({ command, args = [], cwd = '.', timeoutSeconds, mode = 'write' } = {}) {
     const started = Date.now();
