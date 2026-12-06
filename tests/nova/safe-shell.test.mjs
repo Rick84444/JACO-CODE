@@ -349,4 +349,8 @@ test('Windows process inventory permits only one exact local image and a fixed o
   assert.equal(resolveProgram('tasklist','linux','node',()=>true,{SystemRoot:'C:\\Windows'}).cmd,null);
   assert.equal(resolveProgram('tasklist','win32','node',()=>false,{SystemRoot:'C:\\Windows'}).cmd,null);
   assert.equal(resolveProgram('tasklist','win32','node',()=>true,{}).cmd,null);
+  assert.deepEqual(resolveProgram('tasklist','win32','node',()=>true,{SYSTEMROOT:'C:\\Windows'}),{cmd:'C:\\Windows\\System32\\tasklist.exe',prefix:[]});
+  assert.equal(commandEnv({SYSTEMROOT:'C:\\Windows',TOKEN:'do-not-forward'}).SYSTEMROOT,'C:\\Windows');
+  assert.equal(commandEnv({SYSTEMROOT:'C:\\Windows',TOKEN:'do-not-forward'}).TOKEN,undefined);
+
 });
