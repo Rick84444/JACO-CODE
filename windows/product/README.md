@@ -26,3 +26,6 @@ Publishing: push a matching stable version tag on reviewed main. Code-signing re
 Installations do not delete \`%LOCALAPPDATA%\JACO\`. The installer overwrites product binaries,
 so database schema migrations and rollback still require validation on a disposable test user.
 Do not point the installed \`JACO_DATA_DIR\` into Program Files.
+
+### Aura's computer (optional)
+The installer task *Create Aura's own Windows computer* runs `aura-computer/New-AuraComputer.ps1`. It installs VirtualBox if needed, downloads the Windows 11 Enterprise evaluation ISO from Microsoft (or uses `-IsoPath`), creates a VM with an unattended install and bootstraps JACO, Chrome and the Chrome Remote Desktop host inside it. Aura then works in that VM with continuous Laser Vision. Needs about 41 GB free disk and 8 GB RAM. The only manual step is signing in to Chrome Remote Desktop inside the VM. Windows is not redistributed; the evaluation runs 90 days, after which a licensed ISO is needed.
