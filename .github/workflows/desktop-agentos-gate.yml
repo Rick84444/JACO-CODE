@@ -108,6 +108,11 @@ jobs:
         # Install the locked runtime imports without browser/Electron downloads.
         run: npm ci --ignore-scripts --omit=optional --no-audit --no-fund
 
+      - name: Install locked runtime test dependencies
+        # The Nova suite imports runtime/src/lib/auraOfficeLook.mjs, which imports
+        # three from the runtime lockfile rather than the root package.
+        run: npm ci --prefix runtime --ignore-scripts --omit=optional --no-audit --no-fund
+
       - name: Verify recovery-first mission regression
         run: node --test tests/nova/agent-loop.test.mjs tests/nova/strategy-recovery.test.mjs tests/nova/agent-stuck-condense.test.mjs
 
