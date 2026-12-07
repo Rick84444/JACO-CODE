@@ -55,7 +55,7 @@ import { freshMissionFrame, permittedFrameMessages, observedInputBinding, missio
 import { createGithubNovaControlInbox } from './lib/github-control-inbox.mjs';
 import { enqueueVerifiedReceiptPromotion, flushLivingCorePromotions, ensureLivingCorePromotionState } from './lib/living-core-promotion.mjs';
 import { TASK_FIELDS, taskContract } from './lib/task-fields.mjs';
-import { CODE_TASKS, validateCodingTask } from './lib/coding-contract.mjs';
+import { CODE_TASKS, validateCodingTask, CODING_CYCLE, codingCycleContext } from './lib/coding-contract.mjs';
 import { trackDomTarget } from './lib/browser-target-match.mjs';
 import { readOperatorLanguage, languageInstruction } from './lib/operator-language.mjs';
 import { localContextTokens } from './lib/context-budget.mjs';
@@ -1749,7 +1749,7 @@ export async function callBrain(state, input, fetchImpl = fetch) {
     state.plannerMetrics=[...(Array.isArray(state.plannerMetrics)?state.plannerMetrics:[]).slice(-19),metric];
   }
 }
-async function callBrainStep(state, { mission, observation, continuity = null }, rawFetch = fetch) {
+async function callBrainStep(state, { mission, observation, continuity = null, planningCorrection = '' }, rawFetch = fetch) {
   const fetchImpl = withLocalOllamaContext(rawFetch);
   assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile()));
   const planModel=selectedPlanModel();
@@ -1819,12 +1819,13 @@ async function callBrainStep(state, { mission, observation, continuity = null },
     runtimeUrl:process.env.NODE_TEST_CONTEXT?'':CONFIG.runtimeUrl,
     token:process.env.GATEWAY_TOKEN||process.env.JACO_GATEWAY_TOKEN||''
   }));
-  const userMsg = "Current state:\n" + JSON.stringify(ctx) + routineHint + "\nChoose the next task for mission.goal.";
+  const correctionHint = planningCorrection ? "\n" + String(planningCorrection).slice(0, 1000) : "";
+  const userMsg = "Current state:\n" + JSON.stringify(ctx) + routineHint + correctionHint + "\nChoose the next task for mission.goal.";
   // With native tools the MCP catalog is in the tool list itself, with full schemas.
   const { mcpTools: _catalog, learnedTaskNotes: _notes, ...nativeCtx } = ctx;
-  const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
+  const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + correctionHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
   const frame = freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
-  const originalSystem = brainSystemFor(planningAllowedTasks, Boolean(mission?.metadata?.parent?.graphId));
+  const originalSystem = brainSystemFor(planningAllowedTasks, Boolean(mission?.metadata?.parent?.graphId)) + (mission?.contract ? "\n" + CODING_CYCLE + "\n" + codingCycleContext(mission) : "");
   const operatorRuleRoot = process.env.JACO_WORKSPACE_ROOT || process.env.JACO_NOVA_CODING_ROOT || process.cwd();
   const standingRules = standingOperatorRules(operatorRuleRoot);
   // Apply operator-written GUI rules in missions as well as chat, without
@@ -2062,7 +2063,7 @@ async function runCodingPreflight(state, { mission, lease }) {
 
 async function planWithContinuity(state, context) {
   const preflight = await runCodingPreflight(state, context);
-  if (preflight?.deferred) return { blocked: true, reason: preflight.reason };
+  if (preflight?.deferred) return { deferred: true, reason: preflight.reason };
   if (preflight?.blocked) return preflight;
   let continuity = null;
   if (state?.surfaces?.runtime) {

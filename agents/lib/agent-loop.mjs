@@ -10,6 +10,7 @@
 // with a receipt. A step the runtime refuses is reported to the model and costs the mission nothing;
 // a step that runs and fails counts against the mission's failure budget as before.
 import { contextCharsBudget } from './context-budget.mjs';
+import { CODING_CYCLE, codingCycleContext } from './coding-contract.mjs';
 import { BATCHABLE, checkedReceipt, hashTaskInput } from './mission-client.mjs';
 import { searchDeferredTools } from './native-tools.mjs';
 import { redactDeep } from './secret-capture.mjs';
@@ -369,7 +370,7 @@ export async function runAgentMission({
       await onActivity({ phase: 'PLANNING', missionId: mission.id });
       // Replace the retained mission packet; never accumulate duplicate board snapshots.
       if (refreshIntro && turns > 1) missionIntro = await intro(mission);
-      messages[1] = { role: 'user', content: missionIntro + '\n\n' + adaptiveStrategyInstruction(mission) };
+      messages[1] = { role: 'user', content: missionIntro + '\n\n' + adaptiveStrategyInstruction(mission) + (mission.contract ? '\n' + CODING_CYCLE + '\n' + codingCycleContext(mission) : '') };
       // The history budget follows the model's real window when it is known (contextTokens: a number or a function);
       // the tool schemas travel with every request, so they are counted. It only ever lowers the default.
       let historyChars = maxContextChars;

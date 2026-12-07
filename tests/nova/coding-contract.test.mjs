@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { DurableMissionBus } from '../../runtime/src/server/connected/durableMissionBus.mjs';
 import { NovaMissionControl } from '../../runtime/src/server/connected/novaMissionControl.mjs';
-import { normalizeCodingContract, validateCodingTask, assertCodingBudget, contractVerificationStatus } from '../../agents/lib/coding-contract.mjs';
+import { normalizeCodingContract, validateCodingTask, assertCodingBudget, contractVerificationStatus, CODING_CYCLE, codingCycleContext } from '../../agents/lib/coding-contract.mjs';
 import { createCodingWorkspace } from '../../agents/lib/coding-workspace.mjs';
 
 const contractInput = {
@@ -200,4 +200,19 @@ test('coding workspace includes already-staged contracted paths without absorbin
   assert.match(committed.remainingChanges,/outside\.txt/);
   assert.equal(execFileSync('git',['show','--name-only','--format=',committed.commit],{cwd:dir,encoding:'utf8'}).trim(),'agents/a.mjs');
   assert.match(execFileSync('git',['diff','--cached','--name-only'],{cwd:dir,encoding:'utf8'}),/outside\.txt/);
+});
+
+
+test('coding cycle derives next steps from canonical acceptance and never assumes truncated evidence is complete',()=>{
+  const contract=normalizeCodingContract(contractInput);
+  const base={contract};
+  assert.match(CODING_CYCLE,/INSPECT.*PLAN.*IMPLEMENT.*TEST.*REVIEW.*VERIFY/);
+  assert.match(codingCycleContext(base),/INSPECT.*unknown/);
+  assert.match(codingCycleContext({...base,contractStatus:{missing:['change']}}),/IMPLEMENT/);
+  assert.match(codingCycleContext({...base,contractStatus:{missing:['tests']}}),/VERIFY/);
+  assert.match(codingCycleContext({...base,contractStatus:{missing:['commit']}}),/FINALIZE/);
+  assert.match(codingCycleContext({...base,contractStatus:{missing:[]}}),/REVIEW/);
+  assert.match(codingCycleContext({...base,contractStatus:{missing:['tests']},receipts:[{ok:false,error:'test failure'}]}),/REPAIR/);
+  assert.match(codingCycleContext({...base,contractStatus:{missing:[]},receipts:[{outcomeUnknown:true}]}),/RECONCILE/);
+  assert.equal(codingCycleContext({}), '');
 });

@@ -67,3 +67,32 @@ test('a planner that omits blocked/complete/task still fails loudly (NO_NEXT_TAS
   );
   assert.equal(client.calls.release.length, 1, 'the failed claim must still be released, not leaked');
 });
+
+
+test('premature coding completion gets one evidence-based correction before a tool executes', async () => {
+  const mission={id:'m-cycle',status:'ACTIVE',goal:'Fix project',allowedTasks:['repo-test'],contract:{objective:'Fix project'},contractStatus:{machineVerified:false,missing:['tests']}};
+  const client=makeClient({mission});
+  let plans=0,executed=0;
+  const result=await processMissionTurn({client,owner:'nova-test',
+    plan:async context=>{
+      if(++plans===1)return {complete:true,reason:'premature'};
+      assert.match(context.planningCorrection,/COMPLETION REFUSED: tests/);
+      assert.equal(context.mission,mission);
+      return {task:{type:'repo-test',data:{command:'npm test',kind:'test'}}};
+    },
+    execute:async task=>{executed++;assert.equal(task.type,'repo-test');return {ok:true,verified:true};}});
+  assert.equal(plans,2);assert.equal(executed,1);
+  assert.equal(result.executed,true);
+  assert.equal(client.calls.begin.length,1);
+  assert.equal(client.calls.release.length,0);
+});
+
+test('a policy blocker is not retried as a coding correction', async()=>{
+  const mission={id:'m-policy',status:'ACTIVE',allowedTasks:['repo-write'],contract:{objective:'Fix project'},contractStatus:{machineVerified:false,missing:['change']}};
+  const client=makeClient({mission});let plans=0;
+  const result=await processMissionTurn({client,owner:'nova-test',
+    plan:async()=>{plans++;return {blocked:true,reason:'CODING_SCOPE_DENIED'};},
+    execute:async()=>assert.fail('must not execute')});
+  assert.equal(plans,1);assert.equal(result.blocked,true);
+  assert.match(client.calls.release[0].error,/PLANNER_BLOCKED:CODING_SCOPE_DENIED/);
+});

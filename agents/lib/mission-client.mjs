@@ -95,7 +95,17 @@ async function runMissionTurn({ client, owner, plan, execute, observe = async ()
   let before = null;
   try {
     before = await observe(mission).catch(() => null);
-    const proposal = await plan({ mission, observation: before || mission.observation, lease });
+    const planningContext = { mission, observation: before || mission.observation, lease };
+    let proposal = await plan(planningContext);
+    // The full-ledger acceptance projection is supplied by Core, not the model.
+    // Give a premature completion one correction turn before using the existing
+    // durable failure budget. Do not retry actual tool calls, consent or policy
+    // refusals. The final completion still goes through Core's authoritative gate.
+    if (proposal?.complete === true && mission.contract && mission.contractStatus?.machineVerified === false &&
+        Array.isArray(mission.contractStatus.missing) && mission.contractStatus.missing.length) {
+      const missing = mission.contractStatus.missing.join(', ').slice(0, 500);
+      proposal = await plan({ ...planningContext, planningCorrection: 'COMPLETION REFUSED: ' + missing + '. Choose the next authorized action that satisfies an outstanding acceptance gate. Do not repeat verified work.' });
+    }
     if (proposal?.replan === true) {
       await client.release(mission.id, { ...lease, ...(steerVersion ? { steerVersion } : {}), replanRequest: { reason: proposal.reason, subgoals: proposal.subgoals } });
       return { executed: false, replanRequested: true };
