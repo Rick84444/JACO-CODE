@@ -183,13 +183,11 @@ test('Aura owns the default Windows stack and never auto-selects Ollama despite 
  assert.equal(workplace.JACO_AURA_UNIFIED_RUNTIME,'1');
  assert.equal(workplace.JACO_SEER_PROVIDER_PREFERENCE,'aura');
  assert.equal(workplace.JACO_PLANNER_CHOICE_FILE,c.env.JACO_PLANNER_CHOICE_FILE);
- const legacy=fixture(t,{
+ assert.throws(()=>fixture(t,{
    JACO_AURA_UNIFIED_RUNTIME:'0',
    JACO_MODEL_PROVIDER:'ollama',
    JACO_SEER_PROVIDER_PREFERENCE:'ollama',
- });
- assert.equal(legacy.env.JACO_MODEL_PROVIDER,'ollama');
- assert.equal(legacy.env.JACO_SEER_PROVIDER_PREFERENCE,'ollama');
+ }),/AURA_LEGACY_MODEL_PROFILE_UNSUPPORTED/);
 });
 
 test('source-static uses TypeScript with the compiled UI and no dev Vite server', t=>{
