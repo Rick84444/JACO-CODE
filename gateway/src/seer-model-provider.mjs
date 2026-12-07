@@ -203,12 +203,15 @@ export async function invokeSeerProvider(provider, args, {
 
 export async function callSeerGovernorProvider(args, {
   providers, fallback, env = process.env, fetchFn = globalThis.fetch, onFailure, onUsed = () => {},
+  readChoice = () => readPlannerChoice(plannerChoiceFile(env)),
 }) {
   // A cloud planner writes the full candidate plans (2026-10-09: DeepSeek stopped at 2048 tokens,
   // finish_reason=length, and every governor turn failed as GOVERNOR_OUTPUT_TRUNCATED).
   const cap = Math.max(1024, Number(env.SEER_GOVERNOR_MAX_TOKENS) || 8192);
   const normalized = { ...args, max_tokens: Math.min(cap, Math.max(1, Number(args.max_tokens) || cap)), temperature: args.temperature ?? 0.2 };
-  if (env.JACO_CLOUD_PLANNER === '1' && env.JACO_ALLOW_PAID_MODELS === '1' && !(env.JACO_AURA_UNIFIED_RUNTIME === '1' && readPlannerChoice(plannerChoiceFile(env))?.by === 'operator')) {
+  // Never admit a governor-owned provider when Aura owns inference, even if no model is selected yet.
+  const auraOnly = env.JACO_AURA_UNIFIED_RUNTIME === '1' || env.JACO_SEER_PROVIDER_PREFERENCE === 'aura' || readChoice()?.by === 'operator';
+  if (!auraOnly && env.JACO_CLOUD_PLANNER === '1' && env.JACO_ALLOW_PAID_MODELS === '1') {
     const provider = providers.find(p => p.name === env.JACO_PRIMARY_PROVIDER);
     if (provider && (!provider.envKey || env[provider.envKey])) {
       const result = await invokeAuraPlanner(provider, normalized, {
@@ -226,7 +229,7 @@ export async function callSeerGovernorProvider(args, {
 // Aura owns the model choice (agents/lib/planner-choice.mjs, written from Aura's GUI), so SEER plans with the
 // model the operator picked there instead of a second registry of its own. Before this SEER only had a local
 // 4B model that timed out on every governor turn while Aura's chosen model was idle (2026-10-31).
-// JACO_PRIMARY_PROVIDER stays authoritative, as it is for Nova; it is handled by callSeerGovernorProvider.
+// A legacy environment primary is only a standalone automatic-mode preference, never an override of Aura.
 // Distinguish local inference from metered remote inference based on the actual
 // transport, never solely on a provider's self-declared `local` attribute.
 // Ollama models inferred in the cloud and relayed through the local daemon.
@@ -247,7 +250,7 @@ export async function resolveAuraPlanner({
   readChoice = () => readPlannerChoice(plannerChoiceFile(env)),
 } = {}) {
   const saved = readChoice();
-  if (!saved || saved.by !== 'operator' || (env.JACO_PRIMARY_PROVIDER && env.JACO_AURA_UNIFIED_RUNTIME !== '1')) return null;
+  if (!saved || saved.by !== 'operator') return null;
   // Refresh instantly when the OPERATOR changes models. A one-minute stale
   // registry cache made newly selected connected Gemini models disappear and
   // left the mission waiting on an unrelated Ollama provider.
