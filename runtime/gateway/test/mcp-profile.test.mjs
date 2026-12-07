@@ -17,6 +17,13 @@ const registry = () => createToolRegistry({
 });
 const names = tools => tools.map(tool => tool.name);
 
+test('the installed Windows local profile exposes identity only', () => {
+  const selected = selectJacoMcpTools(registry(), 'windows-local-identity');
+  assert.deepEqual(names(selected), ['jaco_identity']);
+  assert.equal(selected[0].config.annotations.readOnlyHint, true);
+  assert.throws(() => selectJacoMcpTools([], 'windows-local-identity'), /JACO_MCP_LOCAL_IDENTITY_PROFILE_INCOMPLETE/);
+});
+
 test('the dedicated ChatGPT read profile exposes exactly four bounded tools', () => {
   const full = registry();
   assert.equal(full.length, 42, 'legacy JACO clients retain their full catalog');
