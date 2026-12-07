@@ -2,9 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Camera, Monitor, RefreshCw } from 'lucide-react';
 import { useUiLanguage } from '../i18n/UiLanguage';
 
-// This is an OBSERVATION panel, not a separate remote controller. The images
-// come from the canonical Nova mission's existing Laser Vision PNG receipts.
-// Chrome Remote Desktop or local Hyper-V VMConnect provide continuous viewing and operator takeover.
+// This is an OBSERVATION panel, not a separate remote controller. Frames come from Laser Vision's
+// continuous perception loop when it runs, otherwise from the mission's latest screenshot receipt.
+// Chrome Remote Desktop provides full video and operator takeover.
 export function AuraDesktopMonitor({
   active, missionId, missionStatus,
 }: { active: boolean; missionId: string | null; missionStatus: string | null }) {
@@ -12,6 +12,7 @@ export function AuraDesktopMonitor({
   const [open, setOpen] = useState(false);
   const [frame, setFrame] = useState<{ src: string; sha256: string; at: string; sessionId: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [live, setLive] = useState(false);
   const currentUrl = useRef<string | null>(null);
   const lastHash = useRef<string | null>(null);
   const [takeover, setTakeover] = useState<'idle'|'pending'|'ready'>('idle');
@@ -69,7 +70,7 @@ export function AuraDesktopMonitor({
   };
 
   useEffect(() => {
-    if (!open || !active || !missionId || missionStatus !== 'ACTIVE') return;
+    if (!open) return;
     let disposed = false;
     let inFlight = false;
     let controller: AbortController | null = null;
@@ -97,9 +98,11 @@ export function AuraDesktopMonitor({
         const at = response.headers.get('X-JACO-Frame-Observed-At') || '';
         const sessionId = Number(response.headers.get('X-JACO-Windows-Session-Id'));
         if (!Number.isSafeInteger(sessionId) || sessionId <= 0) throw Error('DESKTOP_FRAME_SESSION_UNVERIFIED');
-        if (receivedMission !== missionId || !/^[a-f0-9]{64}$/.test(sha256)) {
+        const source = response.headers.get('X-JACO-Frame-Source') === 'continuous' ? 'continuous' : 'mission-screenshot';
+        if (!/^[a-f0-9]{64}$/.test(sha256) || (source !== 'continuous' && receivedMission !== missionId)) {
           throw Error('DESKTOP_FRAME_MISSION_MISMATCH');
         }
+        setLive(source === 'continuous');
         const bytes = await response.blob();
         if (disposed) return;
         setError(null);
@@ -124,9 +127,10 @@ export function AuraDesktopMonitor({
       }
     };
     void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 2500);
+    // Continuous perception publishes a frame about every 400 ms; poll at that pace.
+    const timer = window.setInterval(() => { void refresh(); }, 400);
     return () => { disposed = true; controller?.abort(); window.clearInterval(timer); };
-  }, [open, active, missionId, missionStatus]);
+  }, [open, missionId]);
 
   useEffect(() => () => { if (currentUrl.current) URL.revokeObjectURL(currentUrl.current); }, []);
   const toggle = () => {
@@ -138,12 +142,12 @@ export function AuraDesktopMonitor({
     <div className="flex flex-wrap items-center gap-2 text-xs">
       <Monitor size={15} aria-hidden="true"/>
       <strong>{tr('Windows Desktop', 'Windows Desktop')}</strong>
-      <button type="button" disabled={!canShow} onClick={toggle}
+      <button type="button" onClick={toggle}
         aria-expanded={open} className="rounded border border-neutral-600 px-2 py-1 disabled:opacity-40">
         <Camera size={13} className="inline mr-1" aria-hidden="true"/>
-        {open ? tr('Dölj skärmbild', 'Hide screenshot') : tr('Visa skärmbild', 'View screenshot')}
+        {open ? tr('Dölj Auras skärm', 'Hide Aura screen') : tr('Visa Auras skärm', 'View Aura screen')}
       </button>
-      {open && canShow && <span className="text-neutral-400"><RefreshCw size={12} className="inline" aria-hidden="true"/> {tr('Uppdaterar observerad bild', 'Refreshing observed frame')}</span>}
+      {open && <span className="text-neutral-400"><RefreshCw size={12} className="inline" aria-hidden="true"/> {live ? tr('Live', 'Live') : tr('Senaste uppdragsbild', 'Latest mission frame')}</span>}
       {canShow && <button type="button" disabled={takeoverBusy || takeover === 'pending'}
         onClick={() => { void setOperatorPause(takeover === 'idle'); }}
         className="rounded border border-neutral-600 px-2 py-1 disabled:opacity-40">
@@ -159,11 +163,13 @@ export function AuraDesktopMonitor({
     {takeoverError && <p role="alert" className="mt-1 text-xs text-red-400">{takeoverError}</p>}
     {open && <div className="mt-2">
       {frame ? <div>
-        <img src={frame.src} alt={tr('Senaste verifierade Windows-skärmbild från Laser Vision', 'Latest verified Windows screenshot from Laser Vision')} className="max-w-full rounded border border-neutral-700"/>
+        <img src={frame.src} alt={tr('Auras Windows-skärm via Laser Vision', 'Aura Windows screen through Laser Vision')} className="max-w-full rounded border border-neutral-700"/>
         <small className="text-neutral-400">{tr('Observerad', 'Observed')}: {new Date(frame.at).toLocaleTimeString()} · Windows Session {frame.sessionId} · SHA-256: {frame.sha256.slice(0, 12)}</small>
       </div> : <p role="status" className="text-neutral-400 text-xs">{error || tr('Väntar på en färsk bild från Auras uppdrag.', 'Waiting for a fresh frame from Aura mission.')}</p>}
       <p className="text-neutral-400 text-xs mt-1">
-        {tr('Detta är verifierade stillbilder, inte video. Använd Chrome Remote Desktop eller lokal VMConnect för kontinuerlig visning och manuellt övertagande av Auras Windows-session.', 'These are verified snapshots, not video. Use Chrome Remote Desktop or local VMConnect to view and manually take over the Aura Windows session.')}
+        {live
+          ? tr('Laser Vision-ström från Auras dator, cirka 2–3 bilder per sekund. Chrome Remote Desktop ger full video och manuellt övertagande.', 'Laser Vision stream from Aura computer, about 2-3 frames per second. Chrome Remote Desktop gives full video and manual takeover.')
+          : tr('Ingen kontinuerlig ström just nu; visar senaste uppdragsbild. Använd Chrome Remote Desktop för full video och övertagande.', 'No continuous stream right now; showing the latest mission frame. Use Chrome Remote Desktop for full video and takeover.')}
       </p>
     </div>}
   </section>;

@@ -58,6 +58,24 @@ test('shared screenshot path matches the original agent state directory, not run
   assert.doesNotMatch(server,/RELEASE_ROOT, 'agents', '\.agent-state'/);
 });
 
+test('continuous Laser Vision frame is preferred and shown without an active mission',async()=>{
+  const {mkdtempSync,writeFileSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const dir=mkdtempSync(path.join(tmpdir(),'lv-'));
+  const live=Buffer.from([137,80,78,71,13,10,26,10,9,9,9]);
+  const liveSha=createHash('sha256').update(live).digest('hex');
+  writeFileSync(path.join(dir,'stream.png'),live);
+  writeFileSync(path.join(dir,'stream.json'),JSON.stringify({schema:'jaco.laser-vision-frame/v1',seq:7,at:new Date(now-200).toISOString(),sha256:liveSha,sessionId:2,changed:true}));
+  const env={JACO_AURA_DESKTOP_SCREEN_VIEW:'1'};
+  const r=readAuraDesktopLiveFrame({mission:null,file:'x',streamDir:dir,env,now});
+  assert.equal(r.ok,true);assert.equal(r.source,'continuous');assert.equal(r.sha256,liveSha);assert.equal(r.missionId,null);
+  // A stale stream falls back to the mission screenshot path.
+  assert.equal(readAuraDesktopLiveFrame({mission:null,file:'x',streamDir:dir,env,now:now+5000}).reason,'NO_ACTIVE_DESKTOP_MISSION');
+  assert.equal(readAuraDesktopLiveFrame({mission,...opts,streamDir:path.join(dir,'missing')}).source,'mission-screenshot');
+  // Screen view opt-in still applies.
+  assert.equal(readAuraDesktopLiveFrame({mission:null,file:'x',streamDir:dir,env:{},now}).reason,'DESKTOP_SCREEN_VIEW_NOT_ENABLED');
+});
+
 test('authoritative mission.metadata.executor cannot be overridden by a forged top-level executor',()=>{
   const forged={...mission,executor:'desktop-agentos',metadata:{executor:'nova'}};
   assert.equal(readAuraDesktopLiveFrame({mission:forged,...opts}).reason,'NO_ACTIVE_DESKTOP_MISSION');
