@@ -175,3 +175,48 @@ test('Aura dispatcher executes real Node version through native shell and record
   assert.equal(terminal.entries.at(-1).ok,true);
   assert.match(terminal.entries.at(-1).output,/v\d+\.\d+\.\d+/);
 });
+
+
+test('verified text writes expose content hashes and reject stale edits', async t => {
+  const root = workspace(t);
+  const { callTool } = server(t, root);
+  const target = 'probe.txt';
+  const first = await callTool('write_file', { path: target, content: 'initial\n', createOnly: true });
+  assert.equal(first.error, false);
+  assert.match(first.text, /sha256_before: absent/);
+  const info = await callTool('get_file_info', { path: target, includeHash: true });
+  const sha = info.text.match(/sha256: ([a-f0-9]{64})/)[1];
+  assert.ok(first.text.includes('sha256_after: ' + sha));
+  const duplicate = await callTool('write_file', { path: target, content: 'overwritten', createOnly: true });
+  assert.match(duplicate.text, /FILE_ALREADY_EXISTS/);
+  assert.equal(duplicate.error, true);
+  fs.writeFileSync(path.join(root,target), 'operator change\n');
+  const stale = await callTool('edit_file', { path: target, expectedSha256: sha, edits: [{oldText:'operator change',newText:'bad'}] });
+  assert.equal(stale.error,true);
+  assert.match(stale.text,/FILE_CHANGED_SINCE_READ/);
+  assert.equal(fs.readFileSync(path.join(root,target),'utf8'),'operator change\n');
+  const current = (await callTool('get_file_info',{path:target,includeHash:true})).text.match(/sha256: ([a-f0-9]{64})/)[1];
+  const edited = await callTool('edit_file',{path:target,expectedSha256:current,edits:[{oldText:'operator change',newText:'verified'}]});
+  assert.equal(edited.error,false);
+  assert.ok(edited.text.includes('sha256_before: '+current));
+  assert.match(edited.text,/changed: true/);
+  const after = (await callTool('get_file_info',{path:target,includeHash:true})).text.match(/sha256: ([a-f0-9]{64})/)[1];
+  assert.ok(edited.text.includes('sha256_after: '+after));
+  assert.notEqual(current,after);
+  const noOp = await callTool('write_file',{path:target,content:'verified\n',expectedSha256:after});
+  assert.match(noOp.text,/changed: false/);
+  assert.equal(fs.readFileSync(path.join(root,target),'utf8'),'verified\n');
+  assert.ok(!fs.readdirSync(root).some(x=>x.startsWith('.jaco-edit-')));
+});
+
+test('text tools refuse to corrupt binary project artifacts',async t=>{
+  const root=workspace(t);
+  const {callTool}=server(t,root);
+  const original=Buffer.from([0,255,1,2]);
+  const file=path.join(root,'model.blend');
+  fs.writeFileSync(file,original);
+  const result=await callTool('write_file',{path:'model.blend',content:'text'});
+  assert.equal(result.error,true);
+  assert.match(result.text,/FILE_NOT_UTF8_TEXT/);
+  assert.deepEqual(fs.readFileSync(file),original);
+});
