@@ -395,9 +395,12 @@ async function runToolLoop(input, fetchImpl){
     if(finalRound && (protocolError || parsed.calls.length)) {
       // Never turn a malformed protocol response into a new mutation.
       const mission = protocolError ? null : await continueAsMission(input, tools, receipts);
+      const handoff = receipts.findLast(r=>r.name==='start_goal'&&!r.ok);
+      const blocker = handoff?.error || (handoff ? 'AURA_MISSION_REGISTRATION_UNCONFIRMED' : null);
       return {
         completion:{...completion,text: mission
           ? `This needs more steps than one chat answer allows, so I continue it as a mission (${mission}). You can follow it under current work. ${receipts.length - 1} tool calls from this answer are in the receipts.`
+          : blocker ? `Mission admission failed: ${blocker}. No new mission was confirmed. Previous tool receipts do not certify delivery.`
           : `The tool limit was reached. I did not carry out the last proposed call. ${receipts.length} earlier tool calls are in the receipts.`},
         receipts,modelCosts,
       };
