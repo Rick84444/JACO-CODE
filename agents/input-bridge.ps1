@@ -48,6 +48,15 @@ public class WinInput {
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+  [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+  [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+  // Milliseconds since the last keyboard/mouse input in this session (any source, injected included).
+  public static long IdleMilliseconds() {
+    LASTINPUTINFO info = new LASTINPUTINFO();
+    info.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+    if (!GetLastInputInfo(ref info)) throw new InvalidOperationException("LAST_INPUT_READ_REJECTED");
+    return (long)unchecked((uint)Environment.TickCount - info.dwTime);
+  }
   [DllImport("kernel32.dll",SetLastError=true)] private static extern uint GetCurrentProcessId();
   [DllImport("kernel32.dll",SetLastError=true)] private static extern bool ProcessIdToSessionId(uint pid,out uint sessionId);
   [DllImport("user32.dll",SetLastError=true)] private static extern IntPtr OpenInputDesktop(uint flags,bool inherit,uint access);
@@ -604,6 +613,10 @@ if($mutating){
       $sessionId=[WinInput]::InteractiveSessionId()
       [ordered]@{schema='jaco.desktop-session/v1';ok=$true;verified=$true;interactive=$true;sessionId=[int]$sessionId;foregroundHwnd=[WinInput]::ForegroundWindowId();inputDesktop='Default'} | ConvertTo-Json -Compress
     }
+    'input_activity' {
+      $sessionId=[WinInput]::InteractiveSessionId()
+      [ordered]@{schema='jaco.input-activity/v1';ok=$true;verified=$true;idleMs=[WinInput]::IdleMilliseconds();sessionId=[int]$sessionId} | ConvertTo-Json -Compress
+    }
     default {throw 'UNKNOWN_INPUT_OPERATION'}
   }
 }
@@ -635,7 +648,7 @@ while($null -ne ($line=[Console]::ReadLine())){
       if($name -in @('Double','MeasureEntropy','Activate') -and $property.Value -isnot [bool]){throw 'BRIDGE_INVALID_FLAG'}
       $bound[$name]=$property.Value
     }
-    if($bound.Op -notin @('mouse_move','mouse_click','mouse_scroll','key_press','type_text','get_cursor','screenshot','session_status','self_test')){throw 'UNKNOWN_INPUT_OPERATION'}
+    if($bound.Op -notin @('mouse_move','mouse_click','mouse_scroll','key_press','type_text','get_cursor','screenshot','session_status','input_activity','self_test')){throw 'UNKNOWN_INPUT_OPERATION'}
     if(-not $bound.DeadlineMs -or [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$bound.DeadlineMs){throw 'BRIDGE_REQUEST_EXPIRED'}
     $mutation=$bound.Op -in @('mouse_move','mouse_click','mouse_scroll','key_press','type_text')
     $started=$true

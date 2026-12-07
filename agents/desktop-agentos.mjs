@@ -24,6 +24,7 @@ import { windowsWmiRead } from './lib/windows-wmi-read.mjs';
 import { CODE_TASKS } from './lib/coding-contract.mjs';
 import { readRoutineContext, routineContextText } from './lib/routine-experience.mjs';
 import { createInputBridgeDaemon } from './lib/input-bridge-daemon.mjs';
+import { createOperatorPresence } from './lib/operator-presence.mjs';
 import { observedInputBinding } from './lib/mission-screen-frame.mjs';
 import {
   createLaserVisionPerception, visualConsequence, laserVisionStreamDir, continuousPerceptionEnabled, clearPublishedFrame,
@@ -184,7 +185,7 @@ Desktop policy:
 5. Use stable automationId/controlType/name selectors from real observations; never invent hwnds or selectors.
 6. Never enter passwords, OTPs, API keys, tokens, private keys or other authentication secrets. Human entry is required.
 7. desktop-action always passes through ModelRelay, a signed autonomy mandate and verified UIA receipts. If no active mandate exists, do not request mutation.
-8. LASER VISION watches the screen continuously while you work. A raw input receipt carries result.visualConsequence: observed:true with changed screen regions means the target window visibly changed after dispatch (still not proof of the intended effect); observed:false means no change was seen there, so re-observe before anything else and never repeat the input blindly. Visual perception is adaptive by default. Prefer desktop-observe/UIA structure first. When pixels are required use screenshot {hwnd,mode:"adaptive"} so the current UIA geometry selects and downsizes the relevant terminal/window ROI. Use mode:"full" only when the ROI cannot establish state. Never treat stored screen coordinates as reusable localization. Every raw pointer action requires expectedHwnd from a fresh screenshot with UIA window identity; raw keyboard actions require a fresh desktop-observe or bound screenshot. Observe again after each action; visual changes are not proof of the intended effect.
+8. On the operator's own computer the operator always has priority: OPERATOR_ACTIVE_AURA_YIELDED means they touched the mouse or keyboard and nothing was dispatched. It is not a failure; observe again once they are idle, because the screen may have changed. LASER VISION watches the screen continuously while you work. A raw input receipt carries result.visualConsequence: observed:true with changed screen regions means the target window visibly changed after dispatch (still not proof of the intended effect); observed:false means no change was seen there, so re-observe before anything else and never repeat the input blindly. Visual perception is adaptive by default. Prefer desktop-observe/UIA structure first. When pixels are required use screenshot {hwnd,mode:"adaptive"} so the current UIA geometry selects and downsizes the relevant terminal/window ROI. Use mode:"full" only when the ROI cannot establish state. Never treat stored screen coordinates as reusable localization. Every raw pointer action requires expectedHwnd from a fresh screenshot with UIA window identity; raw keyboard actions require a fresh desktop-observe or bound screenshot. Observe again after each action; visual changes are not proof of the intended effect.
 9. Target Track uses JACO's existing surface-neutral TargetTractionEngine: two fresh UIA observations must agree on unique element identity, HWND, process and geometry before every semantic mutation. A DESKTOP_TRACTION_* refusal is pre-dispatch evidence: re-observe/replan; never guess a different selector or replay uncertain writes.
 10. Coordinate input is ${ALLOW_COORDINATE_FALLBACK ? 'allowed only as a last resort after a fresh adaptive screenshot proves UIA cannot address the target' : 'disabled'}.
 11. Shell execution is ${ALLOW_SHELL ? 'allowed only when the mission explicitly requires local shell work; its exit code/output are primary terminal evidence and should be preferred over pixels' : 'disabled'}.
@@ -262,7 +263,11 @@ export async function executeTask(task, mission) {
     const result = await requestRuntime('POST', '/api/desktop/hands-off/observe', task.data?.hwnd ? { hwnd: task.data.hwnd } : {});
     return result?.success === false ? result : { ok: true, verified: true, ...result };
   }
-  if (task.type === 'desktop-action' || task.type === 'desktop-invoke') return executeDesktopAction(task);
+  if (task.type === 'desktop-action' || task.type === 'desktop-invoke') {
+    const yielded = await operatorYield();
+    if (yielded) return yielded;
+    return ownInput(() => executeDesktopAction(task));
+  }
   if (task.type === 'windows-wmi-read') return windowsWmiRead(task.data || {});
   if (COORDINATE_TASKS.has(task.type)) {
     // These are the *existing* JACO virtual mouse/keyboard tools. Require both
@@ -282,9 +287,39 @@ export async function executeTask(task, mission) {
     catch (error) {
       return { ok:false, verified:false, outcomeUnknown:false, error:error instanceof Error ? error.message : 'AUTONOMY_MANDATE_REQUIRED' };
     }
-    return withVisualConsequence(task, mission, () => legacyExecuteTask(task, legacyState, mission));
+    // Last check right before dispatch: the operator may have grabbed the mouse while Aura planned.
+    const yielded = await operatorYield();
+    if (yielded) return yielded;
+    return withVisualConsequence(task, mission, () => ownInput(() => legacyExecuteTask(task, legacyState, mission)));
   }
   return legacyExecuteTask(task, legacyState, mission);
+}
+
+// On the operator's own computer the operator always wins: touching the mouse or keyboard
+// pauses Aura until they have been idle for JACO_OPERATOR_RESUME_MS (default 10 s).
+let presence = null;
+async function operatorYield() {
+  if (!presence) return null;
+  const state = await presence.check();
+  if (!state.active) return null;
+  return { ok:false, verified:false, outcomeUnknown:false, error: state.reason === 'OPERATOR_ACTIVE' ? 'OPERATOR_ACTIVE_AURA_YIELDED' : state.reason };
+}
+const ownInput = fn => presence ? presence.dispatch(fn) : fn();
+
+function startOperatorPresence() {
+  if (presence || virtualInput.mode !== 'host-operator' || process.env.JACO_OPERATOR_YIELD === '0') return null;
+  const script = path.join(__dirname, 'input-bridge.ps1');
+  let bridge = createInputBridgeDaemon(script), warm = false;
+  const readIdle = async () => {
+    const result = await bridge.send({ op: 'input_activity' }, warm ? 5000 : 30000);
+    if (result?.ok === true) warm = true;
+    else if (/^BRIDGE_/.test(String(result?.error || ''))) { bridge.close(); bridge = createInputBridgeDaemon(script); warm = false; }
+    return result;
+  };
+  const resumeAfterMs = Math.max(2000, Math.min(Number(process.env.JACO_OPERATOR_RESUME_MS || 10_000), 600_000));
+  presence = createOperatorPresence({ readIdle, resumeAfterMs });
+  presence.close = () => bridge.close();
+  return presence;
 }
 
 // Continuous LASER VISION: a read-only capture loop on its own bridge worker, so watching the
@@ -424,6 +459,11 @@ export async function runTurn() {
   if (session?.ok !== true || session?.verified !== true || session?.interactive !== true) {
     return {executed:false, skipped:'interactive_session_unavailable', reason:session?.error || 'DESKTOP_SESSION_UNAVAILABLE'};
   }
+  // Do not even plan while the operator is using the computer.
+  if (presence) {
+    const state = await presence.check();
+    if (state.active) return { executed:false, skipped:'operator_active', reason:state.reason, resumeInMs:state.resumeInMs };
+  }
   return processMissionTurn({
     client: missionClient,
     owner: OWNER,
@@ -486,6 +526,7 @@ export async function main() {
     console.log(`[AGENTOS] [REAL] virtualInput=${status.virtualInput.reason} shell=${ALLOW_SHELL}`);
     const watcher = startPerception();
     console.log(`[AGENTOS] [REAL] laserVision=${watcher ? `continuous interval=${watcher.status().intervalMs}ms` : 'off'}`);
+    console.log(`[AGENTOS] [REAL] operatorYield=${startOperatorPresence() ? 'on (touch mouse/keyboard to pause Aura)' : 'off'}`);
 
     // Same rule as every JACO executor: no READY Workplace session, no tool use.
     workplace = await joinWorkplace({
@@ -495,11 +536,15 @@ export async function main() {
     });
     if (!workplace.allowed) throw new Error(`WORKPLACE_NOT_READY:${workplace.error}`);
 
+    let wasYielding = false;
     while (!stopping) {
       if (!workplace.allowed) { console.error(`[AGENTOS] paused: Workplace session ${workplace.state}`); await sleep(POLL_MS); continue; }
       try {
         const result = await runTurn();
         if (result?.executed) console.log(`[AGENTOS] mission=${result.mission?.id || 'unknown'} turn executed`);
+        const yielding = result?.skipped === 'operator_active';
+        if (yielding !== wasYielding) console.log(yielding ? '[AGENTOS] paused: operator is using the computer' : '[AGENTOS] resumed: operator idle');
+        wasYielding = yielding;
       } catch (error) {
         console.error(`[AGENTOS] turn error: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -507,6 +552,7 @@ export async function main() {
     }
   } finally {
     await perception?.stop();
+    presence?.close();
     await workplace?.end?.();
     releaseExecutorLock();
   }
