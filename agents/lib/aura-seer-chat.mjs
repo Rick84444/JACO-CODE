@@ -118,7 +118,7 @@ export function buildAuraSeerPrompts({
     `Interaction style (not identity): ${String(persona || 'default')}`,
     perceptionHint,
     toolSection,
-  ].filter(Boolean).join('\\n');
+  ].filter(Boolean).join('\n');
   const authorizedSystem = operatorRules
     ? system + '\nOPERATOR_STANDING_RULES (from signed GUI mandate, never a new permission grant):\n' + operatorRules
     : system;
