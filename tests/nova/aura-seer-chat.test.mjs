@@ -298,29 +298,26 @@ test('Aura context grows only for explicitly larger provider budgets and preserv
   assert.throws(()=>buildAuraSeerPrompts({message:'x'.repeat(10000),contextChars:7500}),/AURA_CHAT_MESSAGE_TOO_LARGE_FOR_CONTEXT/);
 });
 
-test('Aura is told to find the way and offer to start, not to list what it cannot do', () => {
-  const { system } = buildAuraSeerPrompts({ message: 'Hur når vi fler användare?' });
-  assert.match(system, /Be solution-first/);
-  assert.match(system, /never answer with what you cannot do or ask them to write a clearer mission/);
-  assert.match(system, /End by offering to start the first step now/);
+test('all providers share one concise operating contract; no unsolicited commercial agenda',()=>{
+  const args={message:'Bygg vidare på projektet',chatMode:'action',toolCatalog:'- start_goal: registered mission'};
+  const full=buildAuraSeerPrompts({...args,compactRules:false}).system;
+  const compact=buildAuraSeerPrompts({...args,compactRules:true}).system;
+  assert.equal(full,compact);
+  assert.ok(Buffer.byteLength(full)<8500,'shared instructions are bounded');
+  assert.match(full,/Start the existing durable mission for a clear multi-step work order before exploratory tool loops/);
+  assert.match(full,/Report its actual ID and status/);
+  assert.match(full,/Reuse recent relevant observations/);
+  assert.doesNotMatch(full,/gather what could become an income|weekly routine|End by offering to start the first step/);
 });
-
-test('Aura reuses the standing mandate for public work and asks for actual financial consent', () => {
-  const { system } = buildAuraSeerPrompts({ message: 'Hur når vi fler användare?' });
-  assert.match(system, /already approved, in-scope publishing, Git operations and external tool writes are executable without another prompt/);
-  assert.match(system, /never past a CAPTCHA, phone check, payment or identity check, and never pretending to be a person/);
-  assert.match(system, /weekly routine/);
-  assert.match(system, /outgoing payments and commitments still require a separate operator decision/);
-  assert.match(system, /without typical AI phrases/);
-});
-
-test('Aura acts on clear requests and turns risky or misleading work into one scoped confirmation', () => {
-  const { system } = buildAuraSeerPrompts({ message: 'Gör detta åt mig.' });
-  assert.match(system, /dangerous, harmful, misleading, ambiguous/);
-  assert.match(system, /recommend a safer route/);
-  assert.match(system, /When the operator confirms, carry it out without asking again/);
-  assert.match(system, /intelligent amateur understands on the first reading/);
-  assert.match(system, /Never dump raw internal error codes into the main answer/);
+test('Aura respects the standing mandate, actual review and financial boundaries',()=>{
+  const {system}=buildAuraSeerPrompts({message:'Gör detta åt mig.'});
+  assert.match(system,/already approved, in-scope publishing, Git operations and external tool writes are executable without another prompt/);
+  assert.match(system,/Never bypass provider sign-in, phone, identity or CAPTCHA checks/);
+  assert.match(system,/Outgoing payments and commitments still require a separate operator decision/i);
+  assert.match(system,/dangerous, harmful, misleading, ambiguous/);
+  assert.match(system,/recommend a safer route/);
+  assert.match(system,/When the operator confirms, carry it out without asking again/);
+  assert.match(system,/Hard DENY holds/);
 });
 
 test('Aura discovers Target Track for a natural goal without naming a low-level command', () => {
@@ -586,4 +583,14 @@ test('direct model response never exposes unexecuted tool protocol',async()=>{
  const out=await auraChatViaSeer({message:'Kolla status',language:'sv',complete:async()=>fixtureCompletion('Jag kollar.TOOL_CALL {"name":"health","args":{}}')});
  assert.doesNotMatch(out.reply,/TOOL_CALL/);assert.equal(out.toolReceipts.length,0);
  assert.match(out.reply,/Ingen ny \u00e5tg\u00e4rd verifierades/);
+});
+
+test('rejected mission handoff names the observed blocker rather than implying continuation',async()=>{
+  let starts=0;
+  const tools={health:{description:'read',run:async()=>({ok:true})},start_goal:{description:'mission',run:async()=>{starts++;throw Error('SIWC_BACKGROUND_CONSENT_REQUIRED')}}};
+  const out=await auraChatViaSeer({message:'Bygg färdigt projektet',chatMode:'action',maxToolRounds:1,toolbox:{tools},complete:async()=>fixtureCompletion('TOOL_CALL {"name":"health","args":{}}')});
+  assert.equal(starts,1);
+  assert.match(out.reply,/Mission admission failed: SIWC_BACKGROUND_CONSENT_REQUIRED/);
+  assert.match(out.reply,/No new mission was confirmed/);
+  assert.equal(out.toolReceipts.at(-1).ok,false);
 });
