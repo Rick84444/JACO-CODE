@@ -32,6 +32,7 @@ const tools=[
   tool('jaco_identity','Read bounded identity of a single paired local Aura host.',{}),
   tool('jaco_aura_submit_goal','Submit an explicit operator goal using the existing Aura workbench. Accepted is not completed. Reuse the same requestId after an uncertain result; do not retry automatically.',{goal:{type:'string',minLength:1,maxLength:2000},requestId:{type:'string',pattern:REQUEST_ID.source}},['goal','requestId'],false)
 ];
+const visionTool=tool('jaco_laser_vision','Read a fresh, authorized Laser Vision frame from an active desktop mission; never initiates capture or dispatches input.',{missionId:{type:'string',pattern:VISION_MISSION.source}},['missionId']);
 export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now(),verifyToken=null}){
   if(!config)return async request=>['/mcp',metadataPath].includes(new URL(request.url).pathname)?response({error:'MCP_NOT_CONFIGURED'},503):null;
   if(!link||typeof link.mcpRpc!=='function'||typeof link.mcpHosts!=='function')throw Error('MCP_LINK_REQUIRED');
