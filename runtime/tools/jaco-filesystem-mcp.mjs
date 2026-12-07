@@ -10,6 +10,7 @@
 import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 
 const root = fs.realpathSync(path.resolve(process.argv[2] || process.cwd()));
 const MAX_READ = 2 * 1024 * 1024;
@@ -35,6 +36,59 @@ function confined(value, { write = false } = {}) {
   return real;
 }
 const rel = p => path.relative(root, p).split(path.sep).join('/') || '.';
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const MAX_EDIT = 16 * 1024 * 1024;
+function snapshot(file) {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw Error('FILE_NOT_REGULAR');
+    if (stat.size > MAX_EDIT) throw Error('FILE_TOO_LARGE_FOR_TEXT_EDIT');
+    const bytes = fs.readFileSync(file);
+    return { bytes, sha: sha256(bytes), mode: stat.mode & 0o777 };
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+function checkExpected(before, expected, createOnly = false) {
+  if (expected !== undefined && (typeof expected !== 'string' || !/^[a-f0-9]{64}$/i.test(expected))) throw Error('EXPECTED_SHA256_INVALID');
+  if (createOnly && before) throw Error('FILE_ALREADY_EXISTS');
+  if (expected !== undefined && before?.sha !== expected.toLowerCase()) throw Error('FILE_CHANGED_SINCE_READ');
+}
+function textSnapshot(before) {
+  const text = before.bytes.toString('utf8');
+  if (text.includes('\0') || !Buffer.from(text,'utf8').equals(before.bytes)) throw Error('FILE_NOT_UTF8_TEXT');
+  return text;
+}
+// Same-directory staging protects against partial writes. The hash recheck
+// is optimistic concurrency, not a cross-process file lock.
+function commitText(file, before, content, { createOnly = false } = {}) {
+  const bytes = Buffer.from(content, 'utf8');
+  if (bytes.length > MAX_EDIT) throw Error('FILE_TOO_LARGE_FOR_TEXT_EDIT');
+  const next = sha256(bytes);
+  if (before?.sha === next) return { sha: next, changed: false };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = path.join(path.dirname(file), '.jaco-edit-' + randomUUID() + '.tmp');
+  let fd;
+  try {
+    fd = fs.openSync(temp, 'wx', before?.mode ?? 0o666);
+    fs.writeFileSync(fd, bytes);
+    if (before && process.platform !== 'win32') fs.fchmodSync(fd, before.mode);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    if (confined(file, { write: true }) !== file || snapshot(file)?.sha !== before?.sha) throw Error('FILE_CHANGED_SINCE_READ');
+    if (createOnly) fs.linkSync(temp, file);
+    else fs.renameSync(temp, file);
+    const observed = snapshot(file);
+    if (observed?.sha !== next) throw Error('WRITE_READBACK_MISMATCH');
+    return { sha: next, changed: true };
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+    try { fs.unlinkSync(temp); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  }
+}
+const hashReceipt = (before, result) => '\nsha256_before: ' + (before?.sha ?? 'absent') + '\nsha256_after: ' + result.sha + '\nchanged: ' + result.changed;
 function readText(file, head, tail) {
   const stat = fs.statSync(file);
   if (!stat.isFile()) throw new Error(`${rel(file)} is not a file`);
@@ -74,19 +128,29 @@ const TOOLS = [
   { name: 'search_files', readOnly: true, description: 'Find files and directories whose name matches a pattern (* wildcard, case-insensitive) below a path.',
     inputSchema: { type: 'object', properties: { path: { type: 'string' }, pattern: { type: 'string' } }, required: ['path', 'pattern'] },
     run: a => { const re = glob(String(a.pattern).includes('*') ? a.pattern : `*${a.pattern}*`); const hits = []; walk(confined(a.path), (full, e) => { if (re.test(e.name)) hits.push(rel(full)); }); return hits.join('\n') || 'No matches found'; } },
-  { name: 'get_file_info', readOnly: true, description: 'Size, type and timestamps of a file or directory.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-    run: a => { const s = fs.statSync(confined(a.path)); return `type: ${s.isDirectory() ? 'directory' : 'file'}\nsize: ${s.size}\nmodified: ${s.mtime.toISOString()}\ncreated: ${s.birthtime.toISOString()}`; } },
+  { name: 'get_file_info', readOnly: true, description: 'Size, type and timestamps; includeHash returns sha256 for regular files up to 16 MiB, usable as expectedSha256 for edits.',
+    inputSchema: { type: 'object', properties: { path: { type: 'string' }, includeHash: { type: 'boolean' } }, required: ['path'] },
+    run: a => { const file = confined(a.path); const s = fs.statSync(file); return `type: ${s.isDirectory() ? 'directory' : 'file'}\nsize: ${s.size}\nmodified: ${s.mtime.toISOString()}\ncreated: ${s.birthtime.toISOString()}` + (a.includeHash && s.isFile() ? '\nsha256: ' + snapshot(file).sha : ''); } },
   { name: 'list_allowed_directories', readOnly: true, description: 'The directory this server may access.',
     inputSchema: { type: 'object', properties: {} }, run: () => `Allowed directories:\n${root}` },
-  { name: 'write_file', readOnly: false, description: 'Create or overwrite a text file under the root.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
-    run: a => { const file = confined(a.path, { write: true }); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, String(a.content ?? '')); return `Wrote ${rel(file)}`; } },
-  { name: 'edit_file', readOnly: false, description: 'Replace exact text in a file. Each edit replaces one occurrence of oldText with newText; an edit whose oldText is missing or ambiguous fails and nothing is written.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' }, edits: { type: 'array', items: { type: 'object', properties: { oldText: { type: 'string' }, newText: { type: 'string' } }, required: ['oldText', 'newText'] } }, dryRun: { type: 'boolean' } }, required: ['path', 'edits'] },
+  { name: 'write_file', readOnly: false, description: 'Create or overwrite UTF-8 text atomically; verify readback. Use createOnly for new files or expectedSha256 from get_file_info to reject stale writes.',
+    inputSchema: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' }, createOnly: { type: 'boolean' }, expectedSha256: { type: 'string', pattern: '^[a-fA-F0-9]{64}$' } }, required: ['path', 'content'] },
     run: a => {
       const file = confined(a.path, { write: true });
-      let text = fs.readFileSync(file, 'utf8');
+      const before = snapshot(file);
+      checkExpected(before, a.expectedSha256, a.createOnly === true);
+      if (before) textSnapshot(before);
+      const result = commitText(file, before, String(a.content ?? ''), { createOnly: a.createOnly === true });
+      return `Wrote ${rel(file)}` + hashReceipt(before, result);
+    } },
+  { name: 'edit_file', readOnly: false, description: 'Replace exact text in a file. Each edit replaces one occurrence of oldText with newText; an edit whose oldText is missing or ambiguous fails and nothing is written. Use expectedSha256 from get_file_info. Returns verified before/after hashes.',
+    inputSchema: { type: 'object', properties: { path: { type: 'string' }, edits: { type: 'array', items: { type: 'object', properties: { oldText: { type: 'string' }, newText: { type: 'string' } }, required: ['oldText', 'newText'] } }, dryRun: { type: 'boolean' }, expectedSha256: { type: 'string', pattern: '^[a-fA-F0-9]{64}$' } }, required: ['path', 'edits'] },
+    run: a => {
+      const file = confined(a.path, { write: true });
+      const before = snapshot(file);
+      if (!before) throw Error('FILE_NOT_FOUND');
+      checkExpected(before, a.expectedSha256);
+      let text = textSnapshot(before);
       for (const [i, e] of (Array.isArray(a.edits) ? a.edits : []).entries()) {
         const first = text.indexOf(String(e.oldText));
         if (!e.oldText || first < 0) throw new Error(`edit ${i + 1}: oldText not found`);
@@ -94,8 +158,8 @@ const TOOLS = [
         text = text.slice(0, first) + String(e.newText) + text.slice(first + String(e.oldText).length);
       }
       if (a.dryRun) return `Dry run: ${a.edits.length} edit(s) apply cleanly to ${rel(file)}`;
-      fs.writeFileSync(file, text);
-      return `Edited ${rel(file)} (${a.edits.length} edit(s))`;
+      const result = commitText(file, before, text);
+      return `Edited ${rel(file)} (${a.edits.length} edit(s))` + hashReceipt(before, result);
     } },
   { name: 'create_directory', readOnly: false, description: 'Create a directory (and parents) under the root.',
     inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },

@@ -18,18 +18,18 @@ test('OpenAI-compatible Ollama URL accepts both bare host and /v1 base', () => {
   assert.equal(openAiChatCompletionsUrl('http://127.0.0.1:11434/v1/'), 'http://127.0.0.1:11434/v1/chat/completions');
 });
 
-test('the environment primary leads the chain over a stale GUI choice', () => {
+test('the explicit Aura choice beats the stale environment primary', () => {
   writePlannerChoice(file, { provider: 'deepseek', model: 'deepseek-v4-pro' }, 'operator');
   const chain = orderedBrainProviders(env);
-  assert.equal(chain[0].name, 'groq');
-  assert.equal(chain.find(p => p.name === 'deepseek').chosen, undefined);
+  assert.equal(chain[0].name, 'deepseek');
+  assert.equal(chain[0].chosen, true);
   assert.equal(chain.filter(p => p.name === 'deepseek').length, 1);
-  assert.deepEqual(brainCandidates(env).filter(p => p.name === 'deepseek').map(p => p.model), ['deepseek-flash', 'deepseek-v4-pro']);
+  assert.deepEqual(brainCandidates(env).map(p => [p.name,p.model]), [['deepseek','deepseek-v4-pro']]);
   clearPlannerChoice(file);
   assert.equal(orderedBrainProviders(env)[0].name, 'groq');
 });
 
-test('an operator choice applies only when the environment has no primary', () => {
+test('an operator choice also applies when the environment has no primary', () => {
   writePlannerChoice(file, { provider: 'deepseek', model: 'deepseek-v4-pro' }, 'operator');
   assert.equal(orderedBrainProviders({ JACO_PLANNER_CHOICE_FILE: file })[0].model, 'deepseek-v4-pro');
   clearPlannerChoice(file);
@@ -76,8 +76,10 @@ test('explicit operator model cannot silently fall back to a different provider 
   assert.deepEqual(brainCandidates(runtimeEnv).map(p=>[p.name,p.model]),[['deepseek','deepseek-v4-pro']]);
   assert.deepEqual(brainCandidates({...runtimeEnv,JACO_DISABLED_PROVIDERS:'deepseek'}),[],
     'disabled operator provider must defer, not silently use local inferencing');
-  assert.ok(brainCandidates({...runtimeEnv,JACO_PRIMARY_PROVIDER:'groq'}).length>1,
-    'an authoritative environment primary retains legacy fallback policy');
+  assert.deepEqual(brainCandidates({...runtimeEnv,JACO_PRIMARY_PROVIDER:'groq'}).map(p=>[p.name,p.model]),[['deepseek','deepseek-v4-pro']],
+    'a stale environment primary cannot replace Aura’s choice');
+  assert.deepEqual(brainCandidates({...runtimeEnv,JACO_PRIMARY_PROVIDER:'groq',JACO_DISABLED_PROVIDERS:'deepseek'}),[],
+    'unavailable Aura selection cannot reopen a legacy chain');
   clearPlannerChoice(file);
   assert.ok(brainCandidates(runtimeEnv).length>1,'automatic mode retains existing fallback candidates');
 });

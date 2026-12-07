@@ -76,7 +76,9 @@ test('UI and backend route share the selection rather than spawning another mode
   assert.match(parent,/\.\.\.\(harnessModel \? \{ harnessModel \} : \{\}\)/);
   assert.match(server,/await synchronizeAuraHarnessModel\(req\.body\.harnessModel/);
   assert.match(server,/testPlannerModel\(valid/);
-  assert.match(seer,/const auraOnly = process\.env\.JACO_SEER_PROVIDER_PREFERENCE === 'aura' \|\| process\.env\.JACO_AURA_UNIFIED_RUNTIME === '1' \|\| \(pinned && !startup_probe\)/);
+  assert.match(seer,/const pinned = readPlannerChoice\(plannerChoiceFile\(process\.env\)\)\?\.by === 'operator';/);
+  assert.match(seer,/const auraOnly = process\.env\.JACO_SEER_PROVIDER_PREFERENCE === 'aura' \|\| process\.env\.JACO_AURA_UNIFIED_RUNTIME === '1' \|\| pinned;/);
+  assert.doesNotMatch(seer,/pinned && !startup_probe/,'startup probes cannot bypass an explicit Aura model');
 });
 
 test('same chosen model falls back to structured planning protocol, not another provider',()=>{

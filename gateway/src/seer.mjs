@@ -540,11 +540,9 @@ async function callLLM({ system, user, image, max_tokens = 1024, temperature = 0
   // An explicit Aura selection is a pinned single-model route, independent of
   // whether the old environment preference flag was set. Never silently plan
   // with an unrelated local model after the operator's chosen model fails.
-  const pinned = (!process.env.JACO_PRIMARY_PROVIDER || process.env.JACO_AURA_UNIFIED_RUNTIME === '1') &&
-    readPlannerChoice(plannerChoiceFile(process.env))?.by === 'operator';
-  // The startup probe only asks whether the service can think at all. A pinned paid model that is not yet
-  // allowed must fail the planning that needs it, not keep the execution service from starting.
-  const auraOnly = process.env.JACO_SEER_PROVIDER_PREFERENCE === 'aura' || process.env.JACO_AURA_UNIFIED_RUNTIME === '1' || (pinned && !startup_probe);
+  const pinned = readPlannerChoice(plannerChoiceFile(process.env))?.by === 'operator';
+  // A startup probe is not permission to call a different model.
+  const auraOnly = process.env.JACO_SEER_PROVIDER_PREFERENCE === 'aura' || process.env.JACO_AURA_UNIFIED_RUNTIME === '1' || pinned;
   const aura = startup_probe && !auraOnly ? null : await resolveAuraPlanner(runtime);
   const auraResult = aura ? await invokeAuraPlanner(aura, await seerPromptFor(aura, { system, user, image, temperature, memory_chars, startup_probe }, aura.local ? max_tokens : requestedTokens), {
     ...runtime, purpose, onFailure: failure => emit('provider.failed', failure),
@@ -623,7 +621,9 @@ async function callSeerLocalChain({ system, user, image, max_tokens = 1024, temp
 // Governor cloud routing follows the configured primary provider only when both
 // cloud planning and the paid-model gate are enabled.
 async function callGovernorLLM({ system, user, image, max_tokens = 2048, temperature = 0.2 }) {
-  if (selectedPlanModel()) return callLLM({system,user,image,max_tokens,temperature,purpose:'planner'});
+  if (process.env.JACO_AURA_UNIFIED_RUNTIME === '1' || process.env.JACO_SEER_PROVIDER_PREFERENCE === 'aura' ||
+      readPlannerChoice(plannerChoiceFile(process.env))?.by === 'operator')
+    return callLLM({system,user,image,max_tokens,temperature,purpose:'planner'});
   return callSeerGovernorProvider({ system, user, image, max_tokens, temperature }, {
     providers: PAID_LLM_PROVIDERS, fallback: callLLM,
     onFailure: failure => emit('provider.failed', failure),

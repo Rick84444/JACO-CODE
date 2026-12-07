@@ -56,8 +56,10 @@ if ($env:OS -ne 'Windows_NT') {
     $system = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
     if ($system.Manufacturer -eq 'Microsoft Corporation' -and $system.Model -eq 'Virtual Machine') {
       $report.guest = 'OBSERVED_HYPERV_GUEST'
+    } elseif ($system.Manufacturer -eq 'innotek GmbH' -and $system.Model -eq 'VirtualBox') {
+      $report.guest = 'OBSERVED_VIRTUALBOX_GUEST'
     } else {
-      Add-Blocker 'HYPERV_GUEST_IDENTITY_NOT_VERIFIED'
+      Add-Blocker 'SANDBOX_GUEST_IDENTITY_NOT_VERIFIED'
     }
   } catch { Add-Blocker 'WINDOWS_CIM_UNAVAILABLE' }
 

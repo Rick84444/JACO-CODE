@@ -4,6 +4,7 @@ import { readRecordedMotionFile, readRecordedBodyFile } from './src/server/auraR
 import { readAuraServiceHealth } from '../agents/lib/aura-service-health.mjs';
 import { readAuraDesktopLiveFrame } from '../agents/lib/aura-desktop-live-view.mjs';
 import { missionScreenshotPath } from '../agents/lib/mission-screen-frame.mjs';
+import { laserVisionStreamDir } from '../agents/lib/laser-vision-perception.mjs';
 import { githubWindowsReleaseStatus } from './src/server/updates/githubRelease.mjs';
 import { sharedObservation } from './src/server/connected/sharedObservation.mjs';
 import { readMissionReview } from './src/server/connected/missionReview.mjs';
@@ -4830,10 +4831,9 @@ const notifyPhone = async (action) => {
     seerLiveWorkstream.record({ actor: event.actor, type: event.type, message: event.message, verified: event.verified });
   }, desktopHandsOff, modelRelay.mandates));
 
-  // A read-only operator view into the *original* Laser Vision PNG. Never
-  // capture the screen or execute tools in this HTTP route. Only a recent
-  // mission-bound screenshot, hash-checked by freshMissionFrame, can be shown.
-  // Chrome Remote Desktop (or host-local VMConnect) remains the continuous viewer.
+  // A read-only operator view of what Aura's Laser Vision sees: the executor's continuous
+  // perception frame when present, otherwise the latest mission screenshot. This route never
+  // captures the screen or executes tools.
   app.get('/api/aura/desktop/live-frame', requireLocalUi, (_req, res) => {
     res.setHeader('Cache-Control', 'private, no-store, max-age=0');
     res.setHeader('Pragma', 'no-cache');
@@ -4845,14 +4845,15 @@ const notifyPhone = async (action) => {
     let mission: any = null;
     try { mission = connectedRuntime.novaMissions.current(); } catch {}
     const file = missionScreenshotPath();
-    const frame = readAuraDesktopLiveFrame({ mission, file });
+    const frame = readAuraDesktopLiveFrame({ mission, file, streamDir: laserVisionStreamDir() });
     if ('reason' in frame) {
       return res.status(frame.reason === 'DESKTOP_SCREEN_VIEW_NOT_ENABLED' ? 403 : 409)
         .json({ success:false, error:frame.reason });
     }
     res.setHeader('X-JACO-Frame-SHA256', frame.sha256);
     res.setHeader('X-JACO-Frame-Observed-At', frame.at);
-    res.setHeader('X-JACO-Mission-Id', frame.missionId);
+    res.setHeader('X-JACO-Frame-Source', frame.source);
+    if (frame.missionId) res.setHeader('X-JACO-Mission-Id', frame.missionId);
     res.setHeader('X-JACO-Windows-Session-Id', String(frame.sessionId));
     return res.status(200).type('png').send(frame.png);
   });

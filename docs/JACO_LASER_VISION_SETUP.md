@@ -2,6 +2,13 @@
 
 **Status (2026-11-21): implementerad och CI-testad, INTE livsverifierad på operatörens Windows/Hyper-V-gäst.** Den här sidan dokumenterar **vad som finns i kod och hur man konfigurerar det**, inte en påstådd installation som redan har gjorts på någon specifik dator.
 
+## Update 2026-12-07: continuous perception and VirtualBox
+
+- **Continuous LASER VISION** (`agents/lib/laser-vision-perception.mjs`): while the desktop executor has virtual input, it captures the screen about every 400 ms on its own read-only bridge worker, detects changed regions and attaches `visualConsequence` to every raw mouse/keyboard receipt (did the target window visibly change after dispatch). `JACO_LASER_VISION_CONTINUOUS=0` turns it off. Spec: `openspec/changes/aura-continuous-laser-vision/`.
+- **Operator view**: Aura Live Stage → Windows Desktop → *View Aura screen* shows the continuous stream (about 2-3 frames/s) whenever the executor runs, with or without a mission. Chrome Remote Desktop inside the guest remains the full-video viewer and takeover path.
+- **VirtualBox guest**: on Windows Home (no Hyper-V) run Aura in a VirtualBox Windows guest. `setup-desktop-agentos.ps1 -EnableSandboxInput` inside the guest detects `innotek GmbH / VirtualBox` and sets `JACO_AURA_DESKTOP_SANDBOX=virtualbox-guest`. The Hyper-V sections below apply equally; replace VMConnect with the VirtualBox window.
+- Status: unit-tested and run against real Win32 capture on a host session; **not yet verified inside a VirtualBox guest**.
+
 Detta är den sammanhållna manualen för Vision i [Aura Desktop](AURA_DESKTOP_TOOL.md). Den gäller den **kanoniska Aura Runtime** efter PR #362, inte ett separat Visio-program, en ny agent eller en ny fjärrskrivbordsserver. [Desktop AgentOS](DESKTOP_AGENTOS.md) beskriver semantiska Windows-uppdrag; [OpenSpec](../openspec/changes/harden-aura-desktop-e2e/specs/aura-desktop-live/spec.md) specificerar säkerhetskraven.
 
 ## 1. Arkitektur och ansvar

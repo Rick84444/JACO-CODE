@@ -5,21 +5,35 @@
 import { freshMissionFrame } from './mission-screen-frame.mjs';
 import { DEFAULT_DESKTOP_PROCESSES } from '../../runtime/src/server/desktop/grantAtStart.mjs';
 
-export function verifiedHyperVGuest(wmi) {
+function computerIdentity(wmi) {
   if (!wmi || wmi.ok !== true || wmi.verified !== true ||
       wmi.schema !== 'jaco.windows-wmi-read/v1' || wmi.query !== 'computer' ||
-      wmi.source !== 'windows-cim' || !Array.isArray(wmi.data) || wmi.data.length !== 1) return false;
+      wmi.source !== 'windows-cim' || !Array.isArray(wmi.data) || wmi.data.length !== 1) return null;
   const { Manufacturer, Model } = wmi.data[0] || {};
-  // Do not accept a generic virtual machine: the operator selected Hyper-V.
-  return typeof Manufacturer === 'string' && /^microsoft corporation$/i.test(Manufacturer.trim()) &&
-    typeof Model === 'string' && /^virtual machine$/i.test(Model.trim());
+  if (typeof Manufacturer !== 'string' || typeof Model !== 'string') return null;
+  return { manufacturer: Manufacturer.trim(), model: Model.trim() };
 }
+
+// Each sandbox mode accepts only its own hypervisor's identity: the operator selected one
+// specific guest type, so a generic or different virtual machine is not accepted.
+const GUEST_IDENTITY = {
+  'hyperv-guest': ({ manufacturer, model }) => /^microsoft corporation$/i.test(manufacturer) && /^virtual machine$/i.test(model),
+  // Windows 11 Home has no Hyper-V; VirtualBox guests report innotek GmbH / VirtualBox.
+  'virtualbox-guest': ({ manufacturer, model }) => /^innotek gmbh$/i.test(manufacturer) && /^virtualbox$/i.test(model),
+};
+
+export function verifiedSandboxGuest(wmi, mode) {
+  const identity = computerIdentity(wmi);
+  return Boolean(identity && GUEST_IDENTITY[mode]?.(identity));
+}
+
+export function verifiedHyperVGuest(wmi) { return verifiedSandboxGuest(wmi, 'hyperv-guest'); }
 
 export function virtualInputGrant({ env = process.env, platform = process.platform, wmi, session } = {}) {
   const requested = env.JACO_ALLOW_COORDINATE_FALLBACK === '1';
   if (!requested) return { requested: false, allowed: false, reason: 'VIRTUAL_INPUT_OPERATOR_OPT_IN_REQUIRED' };
   const mode = env.JACO_AURA_DESKTOP_SANDBOX;
-  if ((mode !== 'hyperv-guest' && mode !== 'host-operator') || platform !== 'win32') {
+  if ((!GUEST_IDENTITY[mode] && mode !== 'host-operator') || platform !== 'win32') {
     return { requested: true, allowed: false, reason: 'VIRTUAL_INPUT_SANDBOX_MODE_REQUIRED' };
   }
   if (!session || session.schema !== 'jaco.desktop-session/v1' ||
@@ -35,10 +49,11 @@ export function virtualInputGrant({ env = process.env, platform = process.platfo
   if (mode === 'host-operator') {
     return { requested: true, allowed: true, mode, reason: 'OPERATOR_HOST_OPT_IN' };
   }
-  if (!verifiedHyperVGuest(wmi)) {
-    return { requested: true, allowed: false, reason: 'VIRTUAL_INPUT_HYPERV_GUEST_UNVERIFIED' };
+  const label = mode === 'hyperv-guest' ? 'HYPERV' : 'VIRTUALBOX';
+  if (!verifiedSandboxGuest(wmi, mode)) {
+    return { requested: true, allowed: false, reason: `VIRTUAL_INPUT_${label}_GUEST_UNVERIFIED` };
   }
-  return { requested: true, allowed: true, mode, reason: 'VERIFIED_HYPERV_GUEST_OPERATOR_OPT_IN' };
+  return { requested: true, allowed: true, mode, reason: `VERIFIED_${label}_GUEST_OPERATOR_OPT_IN` };
 }
 
 const processKey = name => String(name || '').trim().toLowerCase().replace(/\.exe$/, '');
