@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="sv"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#050b12"><meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="/link/chat-avatar.css">
 <link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css">
 <title>JACO Remote — Aura</title></head>
 <body><div id="app" class="app">
@@ -13,8 +14,12 @@
 <section id="pair" class="notice" hidden><h2>Ingen dator ansluten</h2><p>Öppna JACO på din Windows-dator → Enheter → JACO Link → Anslut mobilen. Godkänn datorn med samma JACO-konto.</p></section>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
-<button data-view="chat" aria-current="page">Aura</button><button data-view="plan">Spelplan</button><button data-view="memory">Minne</button><button data-view="decisions">Beslut</button></nav>
+<button data-view="chat" aria-current="page">Aura</button><button data-view="plan">Spelplan</button><button data-view="tasks">Task Manager</button><button data-view="memory">Minne</button><button data-view="decisions">Beslut</button></nav>
 <section id="chat" class="view chat-view">
+<header class="link-avatar-chat" id="link-avatar-chat" data-avatar-state="fallback">
+<div class="link-avatar-frame"><span class="link-avatar-dot" aria-hidden="true"></span><img hidden width="768" height="768" alt="Aura" decoding="async"></div>
+<div><strong>Aura</strong><p data-avatar-status role="status">Inget Aura-porträtt delas från datorn</p></div>
+</header>
 <div id="messages" class="messages" role="log" aria-label="Aura-samtal" aria-live="polite"></div>
 <div class="composer"><textarea id="question" rows="2" placeholder="Skriv till Aura…" aria-label="Meddelande till Aura"></textarea>
 <button id="send" type="button" class="send">Skicka</button></div>
@@ -23,6 +28,12 @@
 <button id="start" class="secondary" type="button">Starta uppdrag</button></details>
 </section>
 <section id="plan" class="view" hidden><h2>Gameboard</h2><p>Den verkliga planen från Windows-runtime. Du kan styra och stoppa uppdrag.</p><div id="plans"></div></section>
+<section id="tasks" class="view task-manager" hidden aria-labelledby="task-manager-title">
+  <header class="task-manager-header"><div><h2 id="task-manager-title">Task Manager</h2><p>Följ kö, planering, utförande och kvitton från Aura på Windows.</p></div>
+  <button id="task-refresh" class="secondary" type="button">Uppdatera</button></header>
+  <p id="task-sync" class="task-sync" role="status">Väntar på Windows.</p>
+  <div id="task-list" class="task-list"></div>
+</section>
 <section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Sparade kunskapsobjekt och evidens från din dator</p></div></div><div id="memories"></div></section>
 <section id="decisions" class="view" hidden><h2>Operatörens beslut</h2><p>Ingenting godkänns automatiskt från mobilen.</p><div id="approvals"></div></section>
 </main>

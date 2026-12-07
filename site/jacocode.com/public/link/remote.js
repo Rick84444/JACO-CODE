@@ -1,13 +1,16 @@
+import { mountChatAvatar } from './chat-avatar.js';
+import { taskManagerSnapshot } from './task-manager.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
+const chatAvatar=mountChatAvatar({node:$('link-avatar-chat'),send:wsSend});
 const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let socket=null,hosts=[],selected=null,online=false,busy=false,reconnectTimer=null,activeView='chat';
 const pending=new Map();
 const LIMIT=80;
-const views=['chat','plan','memory','decisions'];
+const views=['chat','plan','tasks','memory','decisions'];
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
@@ -49,7 +52,7 @@ async function getHosts(){
     state(socket?.readyState===WebSocket.OPEN && selected?'Ansluten':selected?'Ansluter…':'Ingen dator',
       selected?'JACO-konto · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Öppna JACO Link på Windows för att parkoppla.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
-    else text($('runtimeIdentity'),'Runtime ej ansluten');
+    else {text($('runtimeIdentity'),'Runtime ej ansluten');if(!selected)chatAvatar.clear();}
   }catch(e){error('Kunde inte läsa datorer: '+e.message);}
 }
 async function refreshIdentity(){
@@ -83,7 +86,7 @@ function connect(){
   socket.addEventListener('close',()=>{
     online=false;state('Återansluter…','Datorns uppdrag fortsätter även om mobilen tappar kontakten.');
     text($('runtimeIdentity'),'Runtime-status inaktuell – datorn är inte ansluten');
-    clearPending();reconnectTimer=setTimeout(connect,5000);
+    clearPending();chatAvatar.clear();if(activeView==='tasks')taskStale('Frånkopplad. Visar senast hämtade uppgifter.');reconnectTimer=setTimeout(connect,5000);
   });
   socket.addEventListener('error',()=>{error('Anslutningen bröts. JACO försöker återansluta.');});
 }
@@ -109,6 +112,7 @@ function insertMessage(role,content){
   $('messages').scrollTop=$('messages').scrollHeight;
 }
 async function refreshChat(){
+  void chatAvatar.show(selected);
   const data=await wsSend('GET','/api/aura/chat/session',undefined,{timeout:20000});
   const messages=Array.isArray(data.messages)?data.messages.slice(-40):[];
   $('messages').replaceChildren();
@@ -145,29 +149,144 @@ async function startGoal(){
   }catch(e){error('Uppdraget kunde inte bekräftas. Starta inte om det utan att kontrollera spelplanen: '+e.message);}
   finally{busy=false;$('start').disabled=false;}
 }
+const MISSION_ID=/^[A-Za-z0-9_.:-]{1,120}$/;
+const missionActions=new Set();
+const missionLabels={ACTIVE:'Aktivt',BLOCKED:'Blockerat',AWAITING_VERIFICATION:'Väntar på verifiering',CANCELLED:'Stoppat',DONE:'Klart',FAILED:'Misslyckat'};
+const phaseLabels={PLANNING:'Planerar',READY:'Redo',EXECUTING:'Utför',INTERRUPTED:'Avbrutet',BLOCKED:'Blockerat',CLOSED:'Avslutat'};
+function operatorActions(missionId,allowed){
+  if(!MISSION_ID.test(missionId))return [];
+  const out=[];
+  const action=(key,label,body=()=>({}),danger=false)=>out.push({label,danger,run:async()=>{
+    if(missionActions.has(missionId))return;
+    const args=body();if(args===null)return;
+    missionActions.add(missionId);
+    try{
+      const answer=await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(missionId)+'/'+key,args);
+      error(answer?.pending?'Stopp begärt. Ett pågående steg måste lämna sitt kvitto.':'');
+      if(activeView==='tasks')await refreshTasks();else if(activeView==='plan')await refreshPlan();
+    }catch(e){error('Åtgärden kunde inte bekräftas. Kontrollera uppdragets status innan du försöker igen: '+e.message);}
+    finally{missionActions.delete(missionId);}
+  }});
+  if(allowed.pause)action('pause','Pausa');
+  if(allowed.resume)action('resume','Återuppta');
+  if(allowed.steer)action('steer','Ändra riktning',()=>{
+    const instruction=prompt('Instruktion till Aura för detta uppdrag:')?.trim();
+    return instruction?{instruction,requestId:crypto.randomUUID()}:null;
+  });
+  if(allowed.cancel)action('cancel','Stoppa',()=>confirm('Begär stopp av uppdrag '+missionId+'?')?{}:null,true);
+  return out;
+}
 async function refreshPlan(){
   const data=await wsSend('GET','/api/aura/plan',undefined,{timeout:25000});
   const parent=$('plans');parent.replaceChildren();
+  const missions=Array.isArray(data.missions)?data.missions:null;
+  if(missions){
+    const live=missions.filter(m=>MISSION_ID.test(m?.id||'')&&!['CANCELLED','DONE','FAILED'].includes(m.status));
+    const section=el('section','mission-list');
+    section.append(el('h3','','Uppdrag och styrning'));
+    if(!live.length)section.append(card('Inga pågående uppdrag',''));
+    for(const m of live){
+      const stage=m.cancelRequested?'Stopp begärt':m.paused?'Pausat':phaseLabels[m.phase]||missionLabels[m.status]||'Status saknas';
+      const n=Number.isSafeInteger(m.verifiedActions)&&m.verifiedActions>=0?m.verifiedActions:0;
+      const item=card(m.id,n?('Verifierade verktygsåtgärder: '+n):'Inget verifierat utförandekvitto ännu.',stage);
+      controls(item,operatorActions(m.id,m.controls||{}));section.append(item);
+    }
+    const recent=missions.filter(m=>MISSION_ID.test(m?.id||'')&&['CANCELLED','DONE','FAILED'].includes(m.status)).slice(0,5);
+    if(recent.length){
+      const history=el('details','mission-history');history.append(el('summary','','Senast avslutade uppdrag'));
+      for(const m of recent)history.append(card(m.id,m.verifiedActions>0?('Verifierade verktygsåtgärder: '+m.verifiedActions):'Inget verifierat utförandekvitto.',missionLabels[m.status]));
+      section.append(history);
+    }
+    parent.append(section);
+  }
+  if(data.graphUnavailable)parent.append(card('Spelplanen svarar inte','Kontrollerna ovan läses direkt från uppdragsloggen.'));
   const plans=(data.plans||[]).slice(0,10);
-  if(!plans.length){parent.append(card('Inga aktuella planer','Aura visar planen här när ett uppdrag skapats.'));return;}
+  if(!plans.length&&!data.graphUnavailable){parent.append(card('Inga aktuella planer','Aura visar planen här när ett uppdrag skapats.'));return;}
   for(const p of plans){
     const nodes=Array.isArray(p.nodes)?p.nodes:[];
-    const group=card(p.mainGoal||p.goal||p.title||'Plan','',String(p.graphId||''));
+    const group=card(p.title||p.mainGoal||p.goal||'Plan',p.intuition||p.objective||'',String(p.id||p.graphId||''));
+    if(p.progress&&Number.isInteger(p.progress.done)&&Number.isInteger(p.progress.total))
+      group.append(el('p','',p.progress.done+' av '+p.progress.total+' steg verifierade'));
+    if(Array.isArray(p.changes)&&p.changes.length){
+      const changed=el('details','plan-changes');changed.append(el('summary','','Auras omplaneringar och skälen'));
+      for(const change of p.changes.slice(-6).reverse())changed.append(el('p','',change?.reason||'Ingen orsak finns sparad.'));
+      group.append(changed);
+    }
     for(const node of nodes.slice(0,25)){
       const item=card(node.title||node.objective||'Steg',node.objective||'',node.statusText||node.status||'Okänt');
-      if(node.missionId){
-        controls(item,[
-          {label:'Ändra riktning',run:async()=>{const instruction=prompt('Instruktion till Aura för detta uppdrag:');if(!instruction?.trim())return;
-            try{await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(node.missionId)+'/steer',{instruction:instruction.trim(),requestId:crypto.randomUUID()});await refreshPlan();}
-            catch(e){error('Ändringen kunde inte bekräftas: '+e.message);}}},
-          {label:'Stoppa',danger:true,run:async()=>{if(!confirm('Begär stopp av uppdrag '+node.missionId+'?'))return;
-            try{await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(node.missionId)+'/cancel',{});await refreshPlan();}
-            catch(e){error('Stoppet kunde inte bekräftas. Kontrollera Windows: '+e.message);}}}
-        ]);
+      if(node.failure)item.append(el('p','',node.failure));
+      if(Array.isArray(node.evidenceRefs)&&node.evidenceRefs.length){
+        const proof=el('details','evidence');proof.append(el('summary','','Visa kvittoreferenser'));
+        for(const ref of node.evidenceRefs.slice(0,12))if(typeof ref==='string')proof.append(el('p','',ref));
+        item.append(proof);
       }
+      if(!missions&&node.missionId&&!['VERIFIED','SUPERSEDED','CANCELLED','DONE','FAILED'].includes(node.status))
+        controls(item,operatorActions(node.missionId,{steer:true,cancel:true}));
       group.append(item);
     }parent.append(group);
   }
+}
+let taskPoll=null,taskSnapshotHost=null,taskSnapshotKey=null;
+const taskBuckets=[['working','Pågår'],['queued','I kö'],['waiting','Väntar'],['history','Avslutade']];
+function renderTasks(snapshot){
+  const area=$('task-list');
+  area.replaceChildren();
+  if(!snapshot.supported){
+    area.append(card('Task Manager kräver nyare Aura på Windows','Den här datorn skickar ännu inte uppdragsloggen. Spelplanen kan fortfarande visa färdiga planer.'));
+    return;
+  }
+  if(snapshot.graphUnavailable)area.append(card('Spelplanen svarar inte','Status och stopp nedan kommer från Windows uppdragslogg.'));
+  if(!snapshot.total){
+    area.append(card('Inga uppdrag i den senaste historiken','Starta ett uppdrag i Aura-chatten.'));
+    return;
+  }
+  for(const [key,label] of taskBuckets){
+    const rows=snapshot.buckets[key];
+    const section=el('section','task-lane');
+    section.append(el('h3','',label+' · '+rows.length));
+    for(const m of rows){
+      const stage=m.cancelRequested?'Stopp begärt':m.paused?'Pausat':phaseLabels[m.phase]&&m.phase!=='CLOSED'?phaseLabels[m.phase]:missionLabels[m.status];
+      const row=card(m.name,m.verifiedActions?('Verifierade verktygsåtgärder: '+m.verifiedActions):'Inget verifierat utförandekvitto.',stage);
+      if(m.name!==m.id)row.append(el('small','',m.id));
+      controls(row,operatorActions(m.id,m.controls));
+      section.append(row);
+    }
+    area.append(section);
+  }
+}
+function taskStale(message){
+  text($('task-sync'),message);
+  $('task-list').querySelectorAll('button').forEach(button=>{button.disabled=true;});
+  taskSnapshotKey=null;
+}
+function resetTaskHost(host){
+  if(taskSnapshotHost===host)return;
+  taskSnapshotHost=host;taskSnapshotKey=null;
+  $('task-list').replaceChildren();text($('task-sync'),'Väntar på Windows.');
+}
+async function refreshTasks(){
+  const host=selected;
+  resetTaskHost(host);
+  if(!host||socket?.readyState!==WebSocket.OPEN){
+    taskStale('Frånkopplad. Kontrollerna är pausade tills Windows svarar.');
+    return;
+  }
+  if(taskPoll?.host===host)return taskPoll.promise;
+  const poll={host,promise:null};taskPoll=poll;
+  poll.promise=(async()=>{
+    try{
+      const data=await wsSend('GET','/api/aura/plan',undefined,{timeout:9000});
+      if(host!==selected||taskPoll!==poll)return;
+      const snapshot=taskManagerSnapshot(data);
+      const key=JSON.stringify(snapshot);
+      if(key!==taskSnapshotKey){renderTasks(snapshot);taskSnapshotKey=key;}
+      const stamp=new Intl.DateTimeFormat('sv-SE',{timeStyle:'medium'}).format(new Date());
+      text($('task-sync'),'Senast hämtad från Windows: '+stamp);
+    }catch(e){
+      if(host===selected&&taskPoll===poll)taskStale('Visar senast hämtade uppgifter. Inget nytt svar från Windows.');
+    }finally{if(taskPoll===poll)taskPoll=null;}
+  })();
+  return poll.promise;
 }
 async function refreshMemory(){
   const data=await wsSend('GET','/api/aura/workbench/local-memory',undefined,{timeout:20000});
@@ -223,6 +342,7 @@ async function refresh(view){
   if(!selected || socket?.readyState!==WebSocket.OPEN)return;
   if(view==='chat')return refreshChat();
   if(view==='plan')return refreshPlan();
+  if(view==='tasks')return refreshTasks();
   if(view==='memory')return refreshMemory();
   if(view==='decisions')return refreshDecisions();
 }
@@ -242,15 +362,17 @@ $('revoke').addEventListener('click',async()=>{
   if(!confirm('Återkalla Windows-datorns tillgång till JACO Link? Den måste parkopplas igen.'))return;
   try{
     await api('/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({deviceId:selected})});
-    selected=null;error('');await getHosts();
+    selected=null;chatAvatar.clear();error('');await getHosts();
   }catch(e){error('Återkallandet kunde inte bekräftas: '+e.message);}
 });
 $('retry').addEventListener('click',()=>{if(socket?.readyState!==1)connect();void getHosts();});
-$('host').addEventListener('change',event=>{selected=event.target.value;void refreshIdentity();void refresh(activeView);});
+$('host').addEventListener('change',event=>{selected=event.target.value;chatAvatar.clear();void refreshIdentity();void refresh(activeView);});
 $('send').addEventListener('click',()=>void sendChat());
 $('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void sendChat();}});
 $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
+$('task-refresh').addEventListener('click',()=>void refreshTasks());
+setInterval(()=>{if(activeView==='tasks'&&document.visibilityState==='visible')void refreshTasks();},5000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
 setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
 void initialize();

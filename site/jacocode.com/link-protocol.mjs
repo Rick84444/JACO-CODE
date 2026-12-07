@@ -9,6 +9,7 @@ const DEVICE = /^[A-Za-z0-9_-]{8,100}$/;
 
 // Explicit API delegation; do not forward arbitrary /api, shell, Git or model credentials.
 const READS = new Set([
+  '/api/aura/workbench/link/avatar', // optional, fixed-size private still preview only
   '/api/runtime/identity', // bounded read-only self-report; never an authorization grant
   '/api/aura/plan',
   '/api/aura/workbench/local-memory',
@@ -20,7 +21,7 @@ const WRITES = new Set([
   '/api/aura/workbench/start-goal',
   '/api/aura/plan/comments',
 ]);
-const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;
+const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer|pause|resume)$/;
 const APPROVAL = /^\/api\/aura\/workbench\/approvals\/([A-Za-z0-9_.:-]{1,120})\/decision$/;
 
 export function permittedRemoteCall(method, path) {

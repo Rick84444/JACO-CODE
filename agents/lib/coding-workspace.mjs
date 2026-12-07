@@ -150,10 +150,24 @@ export function createCodingWorkspace({ root = process.cwd(), protectedBranches:
       const entries = fs.readdirSync(workspaceRoot, { withFileTypes: true })
         .filter(e => !e.isSymbolicLink() && (e.isDirectory() ? canListContractPath(contract, e.name) : isPathAllowed(contract, e.name)))
         .slice(0, 100).map(e => ({ name: e.name, type: e.isDirectory() ? 'dir' : 'file' }));
+      const gitRevision = gitOptional(['rev-parse','HEAD']) || 'uncommitted';
+      let revision = null;
+      let sourceInventory;
+      try {
+        revision = `${gitRevision}:${sourceFingerprint(contract)}`;
+        sourceInventory = { complete:true };
+      } catch (error) {
+        if (error?.message !== 'SERVICE_SOURCE_INVENTORY_LIMIT') throw error;
+        // General preflight can still list and read specific in-scope paths.
+        // Do not claim a partial tree fingerprint as a verified revision, or
+        // change the full fingerprint required by the service lifecycle.
+        sourceInventory = { complete:false, error:'SERVICE_SOURCE_INVENTORY_LIMIT' };
+      }
       return { root: workspaceRoot, inventoryPath: '.', entries, scope: contract.scope,
-        revision: `${gitOptional(['rev-parse','HEAD']) || 'uncommitted'}:${sourceFingerprint(contract)}`,
+        revision, gitRevision, sourceInventory,
         services: (contract.services||[]).map(s=>({ ...s, recorded:readService(s.id) })),
-        pathRule: 'Use concrete directory paths for repo-list and file paths for repo-read. Never pass scope globs as filesystem paths.' };
+        pathRule: 'Use concrete directory paths for repo-list and file paths for repo-read. Never pass scope globs as filesystem paths.' +
+          (sourceInventory.complete ? '' : ' Full source inventory exceeded the service limit; the workspace revision is unverified. Service start and status cannot verify source integrity under this scope.') };
     },
     async execute(task, contract, { actor = 'nova', receipts = [] } = {}) {
       const checked = validateCodingTask(task, contract, receipts);

@@ -137,7 +137,8 @@ import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, v
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
-import { createPlanComments, planView } from "./src/server/connected/auraPlan.mjs";
+import { createPlanComments, liveMissionControls, planView } from "./src/server/connected/auraPlan.mjs";
+import { linkAvatarPreview } from "./src/server/connected/jacoLinkAvatarPreview.mjs";
 import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
@@ -2800,6 +2801,10 @@ const notifyPhone = async (action) => {
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
     return res.json({success:true,...jacoLink.status()});
   });
+  app.get('/api/aura/workbench/link/avatar', requireLocalUi, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(linkAvatarPreview(WORKSPACE_ROOT, process.env.JACO_LINK_AVATAR_PREVIEW === '1'));
+  });
   app.post('/api/aura/workbench/link/start', requireLocalUiSameOrigin, async (_req, res) => {
     if (process.env.JACO_LINK_ENABLED === '0') return res.status(403).json({success:false,error:'LINK_DISABLED'});
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
@@ -2820,6 +2825,10 @@ const notifyPhone = async (action) => {
   const planComments = createPlanComments({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'plan-comments.json') });
   app.get('/api/aura/plan', requireLocalUi, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const missions = (() => {
+      try { return liveMissionControls(connectedRuntime.bus.listMissions(80), (id: string) => connectedRuntime.novaMissions.get(id)); }
+      catch { return null; }
+    })();
     try {
       const base = new URL(String(process.env.SEER_URL || 'http://127.0.0.1:2997')).origin;
       const token = process.env.SEER_TOKEN || process.env.JACO_GATEWAY_TOKEN || process.env.GATEWAY_TOKEN || GATEWAY_TOKEN;
@@ -2842,8 +2851,13 @@ const notifyPhone = async (action) => {
         observed: (() => { try { return capabilityView(); } catch { return null; } })(),
       };
       const plans = graphs.slice(0, 10).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }));
-      res.json({ success: true, plans });
-    } catch (error: any) { res.status(503).json({ success: false, error: String(error?.message || error) }); }
+      res.json({ success: true, plans, missions });
+    } catch (error: any) {
+      // The local ledger can still stop work if the separate graph projection is unavailable.
+      if (missions?.some((mission: any) => mission.controls.cancel || mission.cancelRequested))
+        return res.json({ success: true, plans: [], missions, graphUnavailable: true });
+      return res.status(503).json({ success: false, error: String(error?.message || error) });
+    }
   });
   // Aura's own notes on a step (what it found, why it stopped, which helpers it created). Token-protected: only the
   // local executor writes them, and they are marked as Aura's so they are never mistaken for the operator's direction.
