@@ -1752,7 +1752,7 @@ export async function callBrain(state, input, fetchImpl = fetch) {
     state.plannerMetrics=[...(Array.isArray(state.plannerMetrics)?state.plannerMetrics:[]).slice(-19),metric];
   }
 }
-async function callBrainStep(state, { mission, observation, continuity = null }, rawFetch = fetch) {
+async function callBrainStep(state, { mission, observation, continuity = null, planningCorrection = '' }, rawFetch = fetch) {
   const fetchImpl = withLocalOllamaContext(rawFetch);
   assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile()));
   const planModel=selectedPlanModel();
@@ -1822,10 +1822,11 @@ async function callBrainStep(state, { mission, observation, continuity = null },
     runtimeUrl:process.env.NODE_TEST_CONTEXT?'':CONFIG.runtimeUrl,
     token:process.env.GATEWAY_TOKEN||process.env.JACO_GATEWAY_TOKEN||''
   }));
-  const userMsg = "Current state:\n" + JSON.stringify(ctx) + routineHint + "\nChoose the next task for mission.goal.";
+  const correctionHint = planningCorrection ? "\n" + String(planningCorrection).slice(0, 1000) : "";
+  const userMsg = "Current state:\n" + JSON.stringify(ctx) + routineHint + correctionHint + "\nChoose the next task for mission.goal.";
   // With native tools the MCP catalog is in the tool list itself, with full schemas.
   const { mcpTools: _catalog, learnedTaskNotes: _notes, ...nativeCtx } = ctx;
-  const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
+  const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + correctionHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
   const frame = freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
   const originalSystem = brainSystemFor(planningAllowedTasks, Boolean(mission?.metadata?.parent?.graphId)) + (mission?.contract ? "\n" + CODING_CYCLE + "\n" + codingCycleContext(mission) : "");
   const operatorRuleRoot = process.env.JACO_WORKSPACE_ROOT || process.env.JACO_NOVA_CODING_ROOT || process.cwd();
