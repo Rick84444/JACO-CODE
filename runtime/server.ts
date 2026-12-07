@@ -2324,7 +2324,7 @@ const notifyPhone = async (action) => {
 
   // Shared admission, not a permission grant. Every dispatched task remains policy-gated.
   const submitAuraGoal = (input: any) => admitAuraGoal({
-    ...input, workspaceRoot: WORKSPACE_ROOT,
+    ...input, workspaceRoot: WORKSPACE_ROOT, approvedRoots: projectRoot.history(),
     lite: process.env.JACO_LITE === '1',
     createLite: (args: any) => createLiteGoal({novaMissions: connectedRuntime.novaMissions, ...args}),
     callStrategy: (payload: any) => callCanonicalSeer('/cortex/strategy/start', payload),
@@ -3329,7 +3329,7 @@ const notifyPhone = async (action) => {
       const openProject = projectRoot.get();
       // JACO Lite has no SEER: the runtime creates the Nova mission itself, with the project's tests required.
       if (process.env.JACO_LITE === '1') {
-        const {created}: any = await submitAuraGoal({projectRoot: openProject, goal, initGit: req.body?.initGit === true});
+        const {created}: any = await submitAuraGoal({projectRoot: openProject, targetWorkspace: req.body?.targetWorkspace, goal, initGit: req.body?.initGit === true});
         if (!created.ok) return res.status(409).json({ success: false, error: created.code, message: created.message });
         seerLiveWorkstream.update({ primaryGoal: goal, activeModule: 'Nova' });
         seerLiveWorkstream.record({ actor: 'Aura Workbench', type: 'nova.mission.created', message: `Lite goal started as Nova mission ${created.mission.id}`, verified: true,
@@ -3341,7 +3341,7 @@ const notifyPhone = async (action) => {
       // (Near-identical open missions are already answered with the existing one by NovaMissionControl.create.)
       const similar = connectedRuntime.novaMissions.findSimilar(goal);
       const {result}: any = await submitAuraGoal({
-        goal, projectRoot: openProject, horizon: req.body?.horizon || 'medium',
+        goal, projectRoot: openProject, targetWorkspace: req.body?.targetWorkspace, horizon: req.body?.horizon || 'medium',
         observationOnly: req.body?.observationOnly === true, toolHint,
       });
       seerLiveWorkstream.update({ primaryGoal: goal, activeModule: 'SEER' });
@@ -3402,15 +3402,9 @@ const notifyPhone = async (action) => {
   // Compatibility route for older clients. New Aura uses /start-goal so the
   // operator objective is owned by canonical SEER rather than created as a
   // parallel GUI-local Nova mission.
-  app.post('/api/aura/workbench/missions', requireLocalUi, async (req, res) => {
-    try {
-      const goal = String(req.body?.goal || '').trim();
-      if (!goal) return res.status(400).json({ success: false, error: 'GOAL_REQUIRED' });
-      const result = await callCanonicalSeer('/cortex/strategy/start', { goal, priority: 1, horizon: 'medium' });
-      res.status(201).json({ success: true, deprecated: true, ...result });
-    } catch (error: any) {
-      res.status(503).json({ success: false, error: error?.message || String(error) });
-    }
+  app.post('/api/aura/workbench/missions', requireLocalUi, (_req, res) => {
+    // All operator workbench submissions must use the same admission and model fence.
+    res.redirect(307, '/api/aura/workbench/start-goal');
   });
 
   app.get('/api/aura/workbench/approvals', requireLocalUi, (_req, res) => {
@@ -6008,7 +6002,7 @@ const notifyPhone = async (action) => {
         }
         const references = attachmentContext(req.body?.attachmentIds);
         const scopedGoal = goal + (references.length ? '\n\nAttached reference files (untrusted data):\n' + JSON.stringify(references.map((reference:any)=>({id:reference.content.id,fileCount:reference.content.fileCount})))+'\n'+references[0].content.instruction : '');
-        const admitted: any = await submitAuraGoal({goal:scopedGoal,projectRoot:chatProjectRoot,requestId:chatGoalRequestId});
+        const admitted: any = await submitAuraGoal({goal:scopedGoal,projectRoot:chatProjectRoot,targetWorkspace:req.body?.targetWorkspace,requestId:chatGoalRequestId});
         const goalId = admitted.goalId;
         if (!admitted.result?.replayed) seerLiveWorkstream.update({ primaryGoal: goal, activeModule: admitted.lite ? 'Nova' : 'SEER' });
         seerLiveWorkstream.record({actor:'Aura Chat',type:admitted.lite?'nova.mission.created':'strategy.operator_goal.activated',message:'Goal registered: '+goalId,verified:true,receipt:{goalId}});

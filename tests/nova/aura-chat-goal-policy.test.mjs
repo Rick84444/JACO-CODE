@@ -40,3 +40,24 @@ test('explicit start is not confused with an ordinary question',()=>{
   assert.deepEqual(parseAuraMissionCommand('Aura, starta ett uppdrag: verifiera bygget'),{kind:'start',goal:'verifiera bygget'});
   assert.equal(parseAuraMissionCommand('Kan du starta ett uppdrag?'),null);
 });
+
+test('mission workspace can be selected independently of the current IDE project, only from approved roots',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'aura-admission-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const workspace=path.join(dir,'jaco'), external=path.join(dir,'blender'), unknown=path.join(dir,'unknown');
+  for(const root of [workspace,external,unknown])fs.mkdirSync(root);
+  let dispatches=0;
+  const args={goal:'Blender-modellering och visuell verifiering enligt operativ plan',projectRoot:workspace,workspaceRoot:workspace,approvedRoots:[external],lite:false,callStrategy:async payload=>{dispatches++;assert.equal(payload.project_root,fs.realpathSync(external));return {schema:'jaco.operator-goal/v1',goal:{id:'external-mission'}}}};
+  await assert.rejects(admitAuraGoal(args),/AURA_EXTERNAL_WORKSPACE_REQUIRED/);
+  await assert.rejects(admitAuraGoal({...args,targetWorkspace:unknown}),/AURA_WORKSPACE_NOT_APPROVED/);
+  assert.equal(dispatches,0);
+  const accepted=await admitAuraGoal({...args,targetWorkspace:external});
+  assert.equal(accepted.goalId,'external-mission');
+  assert.equal(dispatches,1);
+  assert.equal(args.projectRoot,workspace);
+});
+test('legacy workbench entry cannot bypass the canonical model/workspace admission',()=>{
+  const server=fs.readFileSync(new URL('../../runtime/server.ts',import.meta.url),'utf8');
+  assert.match(server,/app\.post\('\/api\/aura\/workbench\/missions', requireLocalUi, \(_req, res\) => \{[\s\S]*?res\.redirect\(307, '\/api\/aura\/workbench\/start-goal'\)/);
+  assert.match(server,/targetWorkspace:req\.body\?\.targetWorkspace,requestId:chatGoalRequestId/);
+  assert.match(server,/approvedRoots: projectRoot\.history\(\)/);
+});

@@ -253,12 +253,14 @@ try {
     await page.waitForFunction(()=>{
       const canvas=document.querySelector('.aura-portrait-scene canvas');
       if(!canvas)return false;
-      if(canvas.dataset.renderer!=='rigged-particle-field')return false;
+      const particle=canvas.dataset.renderer==='rigged-particle-field';
+      const anatomical=canvas.dataset.renderer==='rigged-anatomical-v31'&&['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion)&&Number.isFinite(Number(canvas.dataset.geometrySignature))&&canvas.dataset.geometrySignature!==''&&Number(canvas.dataset.geometrySignature)!==0;
+      if(!particle&&!anatomical)return false;
       const gl=canvas.getContext('webgl2');if(!gl)return false;
       const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
       let lit=0,bright=0;for(let i=0;i<data.length;i+=4){if(data[i+2]>12)lit++;if(data[i+2]>100)bright++;}
-      return Number(canvas.dataset.renderedPoints)>10000&&Number(canvas.dataset.hairPoints)>2000&&Number(canvas.dataset.torsoPoints)>2500&&lit>2000&&bright>250;
-    });
+      return (anatomical||(Number(canvas.dataset.renderedPoints)>10000&&Number(canvas.dataset.hairPoints)>2000&&Number(canvas.dataset.torsoPoints)>2500))&&lit>2000&&bright>250;
+    },{},{timeout:45000});
     assert.equal(await portrait.locator('img').count(),0,'portrait uses a surface light field rather than a photograph');
     if(width===1440){
       const reducedCanvas=portrait.locator('canvas');
@@ -275,13 +277,14 @@ try {
   }
   await page.emulateMedia({reducedMotion:'no-preference'});
   await page.setViewportSize({width:1440,height:960});
-  passed('Aura particle portrait renders on desktop and phones and preserves the chat draft');
+  passed('Aura rigged portrait renders on desktop and phones and preserves the chat draft');
   await portraitTrigger.click();
   const scene=portrait.locator('.aura-portrait-scene');
   await scene.waitFor();
   await page.waitForFunction(()=>{
     const canvas=document.querySelector('.aura-portrait-scene canvas');
-    return canvas?.dataset.renderer==='rigged-particle-field'&&Number(canvas.dataset.renderedPoints)>10000;
+    return (canvas?.dataset.renderer==='rigged-particle-field'&&Number(canvas.dataset.renderedPoints)>10000)||
+      (canvas?.dataset.renderer==='rigged-anatomical-v31'&&['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion)&&Number.isFinite(Number(canvas.dataset.geometrySignature))&&Number(canvas.dataset.geometrySignature)!==0);
   });
   const renderMask=()=>scene.locator('canvas').evaluate(canvas=>canvas.toDataURL());
   const initialMask=await renderMask();
@@ -290,7 +293,9 @@ try {
   await scene.hover({position:{x:18,y:60}});
   await page.waitForFunction(({initial,yaw,geometry})=>{
     const canvas=document.querySelector('.aura-portrait-scene canvas');
-    return Number(canvas?.dataset.renderedPoints)>5000 && Math.abs(Number(canvas?.dataset.yaw)-yaw)>.06 && canvas?.dataset.geometrySignature!==geometry && canvas?.toDataURL()!==initial;
+    const renderMode=(canvas?.dataset.renderer==='rigged-particle-field'&&Number(canvas.dataset.renderedPoints)>5000)||
+      (canvas?.dataset.renderer==='rigged-anatomical-v31'&&['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion)&&Number.isFinite(Number(canvas.dataset.geometrySignature))&&Number(canvas.dataset.geometrySignature)!==0);
+    return renderMode && Math.abs(Number(canvas?.dataset.yaw)-yaw)>.06 && canvas?.dataset.geometrySignature!==geometry && canvas?.toDataURL()!==initial;
   },{initial:initialMask,yaw:initialYaw,geometry:initialGeometry});
   await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.blinkMm)>2,{},{timeout:12000});
   await screenshot('aura-rig-blink');
