@@ -1311,8 +1311,8 @@ export function recordModelCall(provider, purpose, { env = process.env, file = P
 // The preference file (agents/lib/planner-choice.mjs) is written by the operator from the GUI
 // (by: "operator", any listed provider and model) or by the Aura tool provider_switch (free providers
 // only). The rest of the chain remains automatic failover in declared order.
-// Order: the operator's GUI choice, then JACO_PRIMARY_PROVIDER (same switch SEER uses), then an
-// agent-chosen free provider, then the rest. A keyed paid provider still needs
+// An explicit Aura model is authoritative even in a legacy worker environment.
+// Only standalone automatic mode without an operator choice retains the legacy chain. A keyed paid provider still needs
 // JACO_ALLOW_PAID_MODELS=1 and the daily ceiling at call time.
 // JACO Lite: the models the operator connected in the IDE, asked from the runtime (cached a minute). Nova plans
 // with them, whichever kind they are (any OpenAI-compatible provider, local or cloud).
@@ -1345,13 +1345,10 @@ export function orderedBrainProviders(env = process.env) {
     ? [...connectedProviders, ...BRAIN_PROVIDERS.filter(p => p.envKey && !connectedProviders.some(c => c.name === p.name))]
     : [...BRAIN_PROVIDERS, ...connectedProviders.filter(c => c.name === outside)];
   const saved = readPlannerChoice(plannerChoiceFile(env));
-  // .env is the operator's authority. A saved GUI preference is advisory only
-  // when no primary provider was configured for this process.
-  const operator = (!env.JACO_PRIMARY_PROVIDER || env.JACO_AURA_UNIFIED_RUNTIME === '1') && saved?.by === 'operator' ? saved : null;
+  // A stale worker environment must not override Aura's explicit choice.
+  const operator = saved?.by === 'operator' ? saved : null;
   const preferred = saved && !operator && FREE_PROVIDER_NAMES.includes(saved.provider) ? saved.provider : null;
-  const priority = env.JACO_AURA_UNIFIED_RUNTIME === '1'
-    ? [operator?.provider, env.JACO_PRIMARY_PROVIDER, preferred]
-    : [env.JACO_PRIMARY_PROVIDER, operator?.provider, preferred];
+  const priority = [operator?.provider, env.JACO_PRIMARY_PROVIDER, preferred];
   const first = priority.filter((name, index, all) => name && all.indexOf(name) === index && pool.some(p => p.name === name));
   const entry = name => {
     const provider = pool.find(p => p.name === name);
@@ -1533,7 +1530,7 @@ export function brainCandidates(env = process.env) {
   const planModel=selectedPlanModel(env);
   if(planModel) return [{name:CHATGPT_PLAN,model:planModel,chosen:true,plan:true}];
   const ordered = orderedBrainProviders(env);
-  const saved = (!env.JACO_PRIMARY_PROVIDER || env.JACO_AURA_UNIFIED_RUNTIME === '1') ? readPlannerChoice(plannerChoiceFile(env)) : null;
+  const saved = readPlannerChoice(plannerChoiceFile(env));
   // Operator-picked Aura model is a pinned route, not a hint. Replacing it with
   // an unrelated local/free provider changes the model, tool compatibility and
   // privacy expectations without consent. The existing automatic chain remains
@@ -2641,7 +2638,8 @@ async function callLLM(system, user) {
     runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',
   })).text;
   if (process.env.NOVA_BRAIN_MODE !== 'direct') return seerCompletion({system,user,max_tokens:512});
-  for (const provider of orderedBrainProviders()) {
+  // The legacy inbox must obey the same exact candidate fence as mission planning.
+  for (const provider of brainCandidates()) {
     if (provider.envKey && !provider.free && !paidModelsAllowed()) continue;
     if (!paidCallAllowed(provider)) continue;
     const key = provider.envKey ? credential(provider.envKey) : "ollama";
