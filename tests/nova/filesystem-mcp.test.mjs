@@ -5,15 +5,35 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SERVER = path.join(ROOT, 'runtime', 'tools', 'jaco-filesystem-mcp.mjs');
 const { loadServerConfig, StdioMcpHost } = await import('../../runtime/src/server/mcp/stdioMcpHost.mjs');
 
+// Close subprocesses before deleting their cwd on Windows. The first
+// workspace cleanup drains all registered closers, including Lite hosts.
+const fixtureClosers = new WeakMap();
+function beforeCleanup(t, fn) {
+  const list = fixtureClosers.get(t) || [];
+  list.push(fn);
+  fixtureClosers.set(t, list);
+}
+function awaitClose(proc) {
+  return proc && proc.exitCode === null && proc.signalCode === null
+    ? once(proc, 'close', { signal: AbortSignal.timeout(5000) }) : Promise.resolve();
+}
+function trackHost(t, host) {
+  beforeCleanup(t, async () => {
+    const closed = [...host.clients.values()].map(client => awaitClose(client.proc));
+    host.stopAll();
+    await Promise.all(closed);
+  });
+}
 function server(t, root) {
   const proc = spawn(process.execPath, [SERVER, root], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  t.after(() => proc.kill());
+  beforeCleanup(t, async () => { const closed = awaitClose(proc); proc.kill(); await closed; });
   let buf = '', id = 0;
   const waiting = new Map();
   proc.stdout.setEncoding('utf8');
@@ -25,7 +45,7 @@ function server(t, root) {
   const callTool = async (name, args) => { const r = (await rpc('tools/call', { name, arguments: args })).result; return { error: r.isError === true, text: r.content[0].text }; };
   return { rpc, callTool };
 }
-const workspace = t => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-fs-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return fs.realpathSync(dir); };
+const workspace = t => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-fs-')); t.after(async () => { const closers=fixtureClosers.get(t)||[]; fixtureClosers.delete(t); await Promise.all(closers.map(fn=>fn())); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }); return fs.realpathSync(dir); };
 
 test('the built-in filesystem server needs no npx, npm or network', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-fs-cfg-'));
@@ -94,7 +114,7 @@ test('paths outside the root, through links, and protected files are refused', a
 test('the MCP host starts it as a real server with tools', async t => {
   const root = workspace(t);
   const host = new StdioMcpHost({ configFile: path.join(root, 'none.json'), repoRoot: root, runtimeRoot: path.join(ROOT, 'runtime') });
-  t.after(() => { for (const client of host.clients.values()) client.stop(); });
+  trackHost(t, host);
   const tools = await host.start('filesystem');
   assert.ok(tools.some(x => x.name === 'write_file'));
 });
@@ -115,7 +135,7 @@ test('Lite advertises and starts its bundled native filesystem tool', async t =>
   assert.equal(config.filesystem.args[0], path.join(dist, 'jaco-filesystem.mjs'));
   assert.equal(config.filesystem.args[1], root);
   const host = new StdioMcpHost({ configFile, repoRoot: root, runtimeRoot });
-  t.after(() => { for (const client of host.clients.values()) client.stop(); });
+  trackHost(t, host);
   const tools = await host.start('filesystem');
   assert.ok(tools.some(x => x.name === 'write_file'));
   assert.ok(tools.some(x => x.name === 'read_text_file'));
@@ -139,7 +159,7 @@ test('Aura chat dispatch writes and verifies a real Lite file; live revocation p
   }]));
   save('ALLOW');
   const host = new StdioMcpHost({ configFile:path.join(root,'.jaco','mcp','servers.json'), repoRoot:root, runtimeRoot });
-  t.after(() => host.stopAll());
+  trackHost(t, host);
   const discovered = await discoverAuraMcpTools(host,'filesystem');
   assert.ok(discovered.tools.some(x => x.name === 'write_file' && !x.readOnly));
   const call = (tool,args,mode='write') => callAuraMcpTool(host,{server:'filesystem',tool,args,mode});
@@ -166,7 +186,7 @@ test('Aura dispatcher executes real Node version through native shell and record
   fs.mkdirSync(path.dirname(mandate),{recursive:true});
   fs.writeFileSync(mandate,JSON.stringify([{id:'operator-level5-default',enabled:true,signedByOperator:true,validity:'STANDING',expiresAt:null,decisions:{READ:'ALLOW',LOCAL_MUTATION:'ALLOW',EXTERNAL_MUTATION:'DENY'}}]));
   const host = new StdioMcpHost({configFile:path.join(root,'.jaco','mcp','servers.json'),repoRoot:root,runtimeRoot:path.join(ROOT,'runtime')});
-  t.after(() => host.stopAll());
+  trackHost(t, host);
   const result = await callAuraMcpTool(host,{server:'shell',tool:'shell_read',mode:'read',args:{command:'node',args:['--version'],terminal:'native-probe'}});
   assert.notEqual(result.isError,true);
   const observed = JSON.parse(result.content[0].text);
