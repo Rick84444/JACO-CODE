@@ -55,7 +55,7 @@ import { freshMissionFrame, permittedFrameMessages, observedInputBinding, missio
 import { createGithubNovaControlInbox } from './lib/github-control-inbox.mjs';
 import { enqueueVerifiedReceiptPromotion, flushLivingCorePromotions, ensureLivingCorePromotionState } from './lib/living-core-promotion.mjs';
 import { TASK_FIELDS, taskContract } from './lib/task-fields.mjs';
-import { CODE_TASKS, validateCodingTask } from './lib/coding-contract.mjs';
+import { CODE_TASKS, validateCodingTask, CODING_CYCLE, codingCycleContext } from './lib/coding-contract.mjs';
 import { trackDomTarget } from './lib/browser-target-match.mjs';
 import { readOperatorLanguage, languageInstruction } from './lib/operator-language.mjs';
 import { localContextTokens } from './lib/context-budget.mjs';
@@ -1827,7 +1827,7 @@ async function callBrainStep(state, { mission, observation, continuity = null },
   const { mcpTools: _catalog, learnedTaskNotes: _notes, ...nativeCtx } = ctx;
   const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
   const frame = freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
-  const originalSystem = brainSystemFor(planningAllowedTasks, Boolean(mission?.metadata?.parent?.graphId));
+  const originalSystem = brainSystemFor(planningAllowedTasks, Boolean(mission?.metadata?.parent?.graphId)) + (mission?.contract ? "\n" + CODING_CYCLE + "\n" + codingCycleContext(mission) : "");
   const operatorRuleRoot = process.env.JACO_WORKSPACE_ROOT || process.env.JACO_NOVA_CODING_ROOT || process.cwd();
   const standingRules = standingOperatorRules(operatorRuleRoot);
   // Apply operator-written GUI rules in missions as well as chat, without
@@ -2065,7 +2065,7 @@ async function runCodingPreflight(state, { mission, lease }) {
 
 async function planWithContinuity(state, context) {
   const preflight = await runCodingPreflight(state, context);
-  if (preflight?.deferred) return { blocked: true, reason: preflight.reason };
+  if (preflight?.deferred) return { deferred: true, reason: preflight.reason };
   if (preflight?.blocked) return preflight;
   let continuity = null;
   if (state?.surfaces?.runtime) {
