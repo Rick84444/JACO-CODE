@@ -204,6 +204,28 @@ export function contractVerificationStatus(contract, receipts = []) {
   return { machineVerified: missing.length === 0, missing, acceptanceRequiresOperator: false };
 }
 
+// Shared work method for native-tool and structured planners. Guidance only:
+// the durable contract, task admission and verified receipts remain authoritative.
+export const CODING_CYCLE = 'CODING CYCLE: 1 INSPECT the exact target and current evidence. 2 PLAN one small change with an observable result. 3 IMPLEMENT using the authorized tools. 4 TEST the affected behavior after the latest change. 5 REVIEW the actual result against the goal; on failure localize the cause and choose a different permitted fix. 6 VERIFY the acceptance criteria and remaining contract gates. Repeat 2–6 until evidence supports completion or a real hard limit is reached. Resume from existing receipts; do not redo verified work or replay unknown side effects.';
+
+export function codingCycleContext(mission) {
+  if (!mission?.contract) return '';
+  const summary = mission.execution;
+  // A bounded planner receipt window cannot establish global verification.
+  // Prefer the runtime's full-ledger projection and mark unknown if absent.
+  const remaining = mission.contractStatus?.missing ?? summary?.remaining;
+  const last = mission.receipts?.at(-1);
+  const next = last?.outcomeUnknown ? 'RECONCILE: observe the postcondition; no replay'
+    : last?.ok === false ? 'REPAIR: inspect the failed receipt and choose a different permitted approach'
+    : !Array.isArray(remaining) ? 'INSPECT: establish current acceptance state'
+    : remaining.includes('change') ? 'IMPLEMENT: inspect target and make the required change'
+    : remaining.some(x=>['tests','falsifier','independent_verification','service','api','browser'].includes(x)) ? 'VERIFY: satisfy the missing checks after the latest change'
+    : remaining.includes('commit') ? 'FINALIZE: satisfy the contracted commit gate'
+    : remaining.length ? 'VERIFY: satisfy remaining evidence gates'
+    : 'REVIEW: compare observed deliverables with the operator goal before proposing completion';
+  return 'CURRENT CODING STEP: '+next+'; remaining contract gates: '+(Array.isArray(remaining)?remaining.join(', ')||'none reported':'unknown')+'.';
+}
+
 // Projection of the existing durable action graph, never a second execution store.
 export function codingExecutionSummary(contract, receipts = [], phase = 'READY') {
   const status=contractVerificationStatus(contract,receipts),last=receipts.at(-1);
