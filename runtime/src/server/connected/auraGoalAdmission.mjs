@@ -2,6 +2,7 @@
 // the operator's intent; it does not grant tool permissions or bypass policy.
 import path from 'node:path';
 import fs from 'node:fs';
+import { isVisualProjectGoal } from '../../../../gateway/src/seer-project.mjs';
 
 const preDispatch = code => Object.assign(new Error(code),{preDispatch:true});
 
@@ -23,9 +24,8 @@ export function resolveAuraMissionWorkspace({projectRoot,workspaceRoot,targetWor
   // An external visual-production request may not silently become JACO source
   // development because the default repository happens to be open in the IDE.
   const text=String(goal||'');
-  const visual=/\bblender\b|\.blend\b/i.test(text)&&/modellering|modeling|modelling|render|visuell|visual|animat/i.test(text);
-  const ownCode=/\b(?:runtime|integration|integrering|mcp|connector|plugin|testkod)\b/i.test(text);
-  if(visual&&!ownCode&&path.resolve(target)===path.resolve(workspaceRoot))throw preDispatch('AURA_EXTERNAL_WORKSPACE_REQUIRED');
+  const visual=isVisualProjectGoal(text);
+  if(visual&&path.resolve(target)===path.resolve(workspaceRoot))throw preDispatch('AURA_EXTERNAL_WORKSPACE_REQUIRED');
   return target;
 }
 
