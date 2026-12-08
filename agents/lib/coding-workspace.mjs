@@ -30,7 +30,28 @@ export function codingWorkspaceExecutionEnv({ env = process.env, execPath = proc
 }
 
 
-export function createCodingWorkspace({ root = process.cwd(), protectedBranches: protectedList = (process.env.JACO_PROTECTED_BRANCHES || DEFAULT_PROTECTED_BRANCHES.join(',')).split(',') } = {}) {
+// Directory work is in-place and explicitly contracted, never a fallback after
+// a Git failure. Reject Git ancestry and aliases rather than editing a checkout.
+export function assertDirectoryProject(root) {
+  if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('PROJECT_DIRECTORY_INVALID');
+  const real = fs.realpathSync(root);
+  if (!fs.statSync(real).isDirectory()) throw new Error('PROJECT_DIRECTORY_INVALID');
+  const equal = (a,b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  if (!equal(path.resolve(root), real)) throw new Error('PROJECT_DIRECTORY_ALIAS_DENIED');
+  for (let dir = real;; dir = path.dirname(dir)) {
+    try { fs.lstatSync(path.join(dir,'.git')); throw new Error('PROJECT_DIRECTORY_INSIDE_GIT'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (path.dirname(dir) === dir) break;
+  }
+  return real;
+}
+export function createDirectoryProjectWorkspace({ root }) {
+  const workspace = createCodingWorkspace({ root: assertDirectoryProject(root), directoryMode: true });
+  return { ...workspace, inspect(contract) { assertDirectoryProject(workspace.root); return workspace.inspect(contract); },
+    async execute(task, contract, options) { assertDirectoryProject(workspace.root); return workspace.execute(task, contract, options); } };
+}
+
+export function createCodingWorkspace({ root = process.cwd(), directoryMode = false, protectedBranches: protectedList = (process.env.JACO_PROTECTED_BRANCHES || DEFAULT_PROTECTED_BRANCHES.join(',')).split(',') } = {}) {
   // A missing coding root (e.g. the jaco-nova worktree was deleted) used to throw at import and take
   // the whole Nova daemon down. Now only code tasks fail, with a reason the planner and operator see.
   let workspaceRoot;
@@ -150,14 +171,29 @@ export function createCodingWorkspace({ root = process.cwd(), protectedBranches:
       const entries = fs.readdirSync(workspaceRoot, { withFileTypes: true })
         .filter(e => !e.isSymbolicLink() && (e.isDirectory() ? canListContractPath(contract, e.name) : isPathAllowed(contract, e.name)))
         .slice(0, 100).map(e => ({ name: e.name, type: e.isDirectory() ? 'dir' : 'file' }));
-      return { root: workspaceRoot, inventoryPath: '.', entries, scope: contract.scope,
-        revision: `${gitOptional(['rev-parse','HEAD']) || 'uncommitted'}:${sourceFingerprint(contract)}`,
+      // Visual assets may be gigabytes. The inventory is metadata, not content
+      // verification; deliverable verification must come from actual tool receipts.
+      const revision = directoryMode
+        ? 'directory-metadata:' + sha(JSON.stringify(entries.map(e => {const s=fs.statSync(resolvePath(e.name));return [e.name,e.type,s.size,s.mtimeMs];})))
+        : `${gitOptional(['rev-parse','HEAD']) || 'uncommitted'}:${sourceFingerprint(contract)}`;
+      return { root: workspaceRoot, inventoryPath: '.', entries, scope: contract.scope, revision,
+        ...(directoryMode ? { workspaceMode: 'directory', inPlace: true, revisionIsMetadataOnly: true } : {}),
         services: (contract.services||[]).map(s=>({ ...s, recorded:readService(s.id) })),
         pathRule: 'Use concrete directory paths for repo-list and file paths for repo-read. Never pass scope globs as filesystem paths.' };
     },
     async execute(task, contract, { actor = 'nova', receipts = [] } = {}) {
+      if (directoryMode && contract?.workspace_mode !== 'directory') throw new Error('DIRECTORY_CONTRACT_REQUIRED');
       const checked = validateCodingTask(task, contract, receipts);
       const data = checked.data || {};
+      if (directoryMode && ['repo-write','repo-edit'].includes(checked.type)) {
+        const absolute = resolvePath(data.path);
+        if (/\.(?:blend\d*|fbx|glb|obj|stl|png|jpe?g|exr|mp4|mov|avi|wav|zip)$/i.test(data.path)) throw new Error('DIRECTORY_ASSET_USE_NATIVE_TOOL');
+        if (fs.existsSync(absolute)) {
+          if (fs.statSync(absolute).size > 512_000) throw new Error('DIRECTORY_ASSET_USE_NATIVE_TOOL');
+          try { new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(absolute)); }
+          catch { throw new Error('DIRECTORY_ASSET_USE_NATIVE_TOOL'); }
+        }
+      }
       switch (checked.type) {
         case 'repo-service': return service(data,contract);
         case 'repo-list': {
