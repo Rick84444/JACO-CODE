@@ -47,7 +47,7 @@ export function assertDirectoryProject(root) {
 }
 export function createDirectoryProjectWorkspace({ root }) {
   const workspace = createCodingWorkspace({ root: assertDirectoryProject(root), directoryMode: true });
-  return { ...workspace, inspect(contract) { assertDirectoryProject(workspace.root); return workspace.inspect(contract); },
+  return { ...workspace, workspaceMode: 'directory', inspect(contract) { assertDirectoryProject(workspace.root); return workspace.inspect(contract); },
     async execute(task, contract, options) { assertDirectoryProject(workspace.root); return workspace.execute(task, contract, options); } };
 }
 
