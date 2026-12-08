@@ -551,7 +551,7 @@ export function workspaceFor(mission) {
     const root = assertDirectoryProject(projectRoot);
     if (!projectWorkspaces.has(mission.id)) projectWorkspaces.set(mission.id, createDirectoryProjectWorkspace({ root }));
     const workspace = projectWorkspaces.get(mission.id);
-    if (workspace.root !== root || !workspace.inspect(mission.contract).inPlace) throw new Error('PROJECT_DIRECTORY_BINDING_MISMATCH');
+    if (workspace.root !== root || workspace.workspaceMode !== 'directory') throw new Error('PROJECT_DIRECTORY_BINDING_MISMATCH');
     return workspace;
   }
   if (!projectRoot) return codingWorkspace;
