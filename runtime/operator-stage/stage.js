@@ -1399,12 +1399,15 @@ async function header() {
   try {
     const p = await (await fetch('/api/aura/model', { cache: 'no-store' })).json();
     const plan = await fetch('/api/aura/workbench/chatgpt-plan', { cache: 'no-store' }).then(r => r.json()).catch(() => null);
-    // The ChatGPT plan, when turned on for chat, answers instead of the shared model choice.
-    currentModel = plan?.connected && plan.use?.enabled ? { provider: 'chatgpt-plan', model: plan.use.model } : p?.choice || null;
+    // The canonical runtime choice is the only model authority, even when the
+    // subscription connection is independently unavailable or disconnected.
+    currentModel = p?.choice || null;
     modelChoices = (p?.choices || []).filter(c => c.usable && Array.isArray(c.models) && c.models.length);
     $('auraModel').textContent = modelLabel(currentModel);
     $('modelBtn').textContent = 'Model: ' + (currentModel ? String(currentModel.model).replace(/^models\//, '').slice(0, 28) : 'none');
-    $('status').textContent = 'Connected';
+    $('status').textContent = currentModel?.provider === 'chatgpt-plan' &&
+      (!plan?.connected || !plan.use?.enabled || plan.use.model !== currentModel.model)
+      ? 'Selected ChatGPT plan unavailable' : 'Connected';
   } catch { $('status').textContent = 'Runtime not reachable'; }
 }
 function fillModels(provider, model) {

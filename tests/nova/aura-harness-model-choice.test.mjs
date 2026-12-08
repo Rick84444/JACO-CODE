@@ -72,7 +72,10 @@ test('UI and backend route share the selection rather than spawning another mode
   const parent=fs.readFileSync(path.join(root,'runtime/src/components/JacoAuraComputeIDE.tsx'),'utf8');
   const server=fs.readFileSync(path.join(root,'runtime/server.ts'),'utf8');
   const seer=fs.readFileSync(path.join(root,'gateway/src/seer.mjs'),'utf8');
-  assert.match(gui,/selectedProvider === 'seer' \? undefined : \{providerId:selectedProvider,model:chatModel\}/);
+  assert.match(gui,/fetch\('\/api\/aura\/model'/);
+  assert.match(gui,/selectedProvider: 'seer'/);
+  assert.doesNotMatch(gui,/jaco:aura:chat-provider:v2|jaco:aura:chat-model:v1|saveSelection\(/);
+  assert.doesNotMatch(parent,/localStorage\.setItem\('jaco:aura:chat-provider:v2'/);
   assert.match(parent,/\.\.\.\(harnessModel \? \{ harnessModel \} : \{\}\)/);
   assert.match(server,/await synchronizeAuraHarnessModel\(req\.body\.harnessModel/);
   assert.match(server,/testPlannerModel\(valid/);

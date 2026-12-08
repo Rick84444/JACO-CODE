@@ -216,87 +216,29 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
   const [missionStopNotice,setMissionStopNotice] = useState<string|null>(null);
   const [missionSteerBusy,setMissionSteerBusy] = useState(false);
   const [missionSteerNotice,setMissionSteerNotice] = useState<string|null>(null);
-  const [chatModel, setChatModel] = useState('seer');
-  const [configuredModel, setConfiguredModel] = useState('seer');
-  const [modelOverride, setModelOverride] = useState(false);
+  // This legacy client is a projection of Core's model authority, not a second selector.
+  const [chatModel, setChatModel] = useState('');
   const [selectedProvider, setSelectedProvider] = useState('seer');
-  const [customModel, setCustomModel] = useState(false);
-  const [providers, setProviders] = useState<Array<{ id: string; local: boolean; defaultModel: string; models: string[]; pricedModels: string[]; credentialReady: boolean; availability?:string }>>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogRevision, setCatalogRevision] = useState(0);
-  const selectionKey = 'jaco:aura:chat-provider:v2';
-  const saveSelection = (provider: string, model: string) => {
-    try { localStorage.setItem(selectionKey, JSON.stringify({ provider, model })); } catch {}
-    setModelOverride(true);
-  };
-  const modelStorageKey = 'jaco:aura:chat-model:v1';
-  const [modelSync, setModelSync] = useState<'idle'|'checking'|'active'|'blocked'>('idle');
-  const [modelSyncError, setModelSyncError] = useState<string | null>(null);
-  // Selecting a model in Aura must affect the ACTUAL mission planner, not just
-  // localStorage used by chat. A debounce avoids probing on every typed character.
-  // Failed probes leave the previous canonical choice intact and display the blocker.
-  useEffect(() => {
-    if (!storageReady || !modelOverride || selectedProvider === 'seer' || !chatModel.trim()) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setModelSync('checking'); setModelSyncError(null);
-      try {
-        const response = await fetch('/api/aura/model', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ provider: selectedProvider, model: chatModel }),
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]),
-        });
-        const result = await response.json();
-        if (!response.ok || result.success === false || result.choice?.provider !== selectedProvider || result.choice?.model !== chatModel) {
-          throw new Error(String(result?.probe?.error || result?.error || 'AURA_MODEL_NOT_CONFIRMED'));
-        }
-        if (!controller.signal.aborted) setModelSync('active');
-      } catch (error: any) {
-        if (!controller.signal.aborted) {
-          setModelSync('blocked');
-          setModelSyncError(String(error?.message || 'AURA_MODEL_ROUTING_UNAVAILABLE').slice(0, 250));
-        }
-      }
-    }, 650);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [selectedProvider, chatModel, modelOverride, storageReady]);
-
   useEffect(() => {
     let active = true;
-    fetch('/api/aura/chat/models').then(apiJson).then(data => {
-      if (active && Array.isArray(data.cloud)) {
-        const available = data.cloud.filter((model: unknown) => typeof model === 'string') as string[];
-        const configured = typeof data.default === 'string' ? data.default : 'seer';
-        setConfiguredModel(configured);
-        let saved: string | null = null;
-        try { saved = localStorage.getItem(modelStorageKey); } catch {}
-        const valid = saved === 'seer' || available.some(model => saved === `ollama:${model}`);
-        setChatModel(valid ? saved! : configured);
-        setModelOverride(Boolean(valid && saved !== configured));
-        const registered = Array.isArray(data.providers) ? data.providers : [];
-        setProviders(registered);
-        let choice: any = null;
-        try { choice = JSON.parse(localStorage.getItem(selectionKey) || 'null'); } catch {}
-        const defaultChoice = { provider: 'seer', model: '' };
-        const legacy = valid ? saved! : configured;
-        const chosen = choice && typeof choice.provider === 'string' && typeof choice.model === 'string'
-          ? choice : legacy.startsWith('ollama:') ? { provider: 'ollama', model: legacy.slice(7) } : defaultChoice;
-        setSelectedProvider(chosen.provider);
-        setChatModel(chosen.model || '');
-        setModelOverride(Boolean(choice || valid));
-        setCatalogError(chosen.provider !== 'seer' && !registered.some((p: any) => p.id === chosen.provider) ? tr('Sparad provider är inte registrerad. Registrera den igen innan du skickar.', 'The saved provider is not registered. Register it again before sending.') : null);
-      }
-    }).catch(error => { if (active) setCatalogError(`${tr('Providerlista otillgänglig', 'Provider list unavailable')}: ${error.message}`); });
-    return () => { active = false; };
+    fetch('/api/aura/model', {cache:'no-store'}).then(apiJson).then(data => {
+      if (!active) return;
+      if(data?.success!==true) throw Error('AURA_MODEL_ROUTING_UNAVAILABLE');
+      setSelectedProvider(data.choice?.provider || 'seer');
+      setChatModel(data.choice?.model || '');
+      setCatalogError(null);
+    }).catch(error => { if(active) setCatalogError(String(error.message || error)); });
+    return () => {active=false;};
   }, [catalogRevision]);
-
-  // The Providers panel's "Use" button changed the shared choice: read it again.
   useEffect(() => {
-    const again = () => setCatalogRevision(v => v + 1);
-    window.addEventListener('jaco:aura:provider-chosen', again);
-    const timer=window.setInterval(()=>{if(!document.hidden)again();},30000);
-    return () => {window.removeEventListener('jaco:aura:provider-chosen', again);window.clearInterval(timer);};
+    const again = () => setCatalogRevision(v=>v+1);
+    window.addEventListener('focus',again);
+    window.addEventListener('jaco:model-changed',again);
+    window.addEventListener('jaco:aura:provider-chosen',again);
+    const timer=window.setInterval(()=>{if(!document.hidden)again();},5000);
+    return ()=>{window.removeEventListener('focus',again);window.removeEventListener('jaco:model-changed',again);window.removeEventListener('jaco:aura:provider-chosen',again);window.clearInterval(timer);};
   }, []);
 
   useEffect(() => {
@@ -433,7 +375,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
             await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdraget finns redan.','Mission already exists.'),meta:'Mission '+existing.id});
             return;
           }
-          const harnessModel=selectedProvider==='seer' ? undefined : {providerId:selectedProvider,model:chatModel};
+          const harnessModel = undefined; // Core resolves the current canonical selection
           const accepted=await onStartGoal(controlCommand.goal,selectedTool,attachments.map(item=>item.id),'autonomous',harnessModel);
           if(!accepted?.goal?.id) throw new Error('MISSION_REGISTRATION_NOT_CONFIRMED');
           setAttachments([]);
@@ -513,10 +455,6 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       setMessages(current => [...current, { id: reply + ':budget', role: 'system', content: '', budget }]);
       return;
     }
-    if (selectedProvider !== 'seer' && (!providers.some(p => p.id === selectedProvider) || !chatModel.trim())) {
-      setCatalogError(tr('Välj en registrerad provider och ange modell före anrop.', 'Choose a registered provider and enter a model before calling.'));
-      return;
-    }
     if (retry === undefined) setInput('');
     const user: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: text, attachments:attachments.map(item=>({id:item.id,name:item.files[0]?.path.split('/')[0]||tr('Bilaga', 'Attachment'),fileCount:item.files.length})) };
     const controller = new AbortController();
@@ -562,8 +500,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           message: text,
           connectedSession: { id: user.id, source: 'Aura GUI' },
           interactionMode: 'action',
-          selectedProvider,
-          model: selectedProvider === 'seer' ? undefined : chatModel,
+          selectedProvider: 'seer', // resolve the current model in Core, never from a cached client
           activeFilePath: activeFilePath || null,
           targetSubAgent: selectedTool?.kind === 'agent' ? (selectedTool.agentName || selectedTool.agentId) : undefined,
           messagesHistory: [...history, { role: 'user', content: text }],
@@ -740,7 +677,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       // A direct provider selection is part of this same operator-issued goal.
       // Core validates and persists it for the planner and the local executor before
       // dispatch; JACO standard keeps the canonical currently selected model.
-      const harnessModel = selectedProvider === 'seer' ? undefined : {providerId:selectedProvider,model:chatModel};
+      const harnessModel = undefined; // Core resolves the current canonical selection
       const accepted=await onStartGoal(text,selectedTool,attachments.map(item=>item.id),'autonomous',harnessModel);
       if(!accepted?.goal?.id)throw new Error(tr('Runtime bekräftade inte uppdragets ID.', 'Runtime did not confirm the mission ID.'));
       const routed = accepted.harnessModel?.choice;
@@ -791,50 +728,12 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
 
       {showSettings && (
         <div className="px-4 py-3 border-b border-[#404143] bg-[#262729] space-y-2 text-xs max-h-[50%] overflow-auto">
-          <label className="flex items-center gap-2 text-neutral-300">{tr('Modell','Model')}
-            <select aria-label="Aura provider" value={selectedProvider} onChange={event => {
-              const next = event.target.value;
-              const model = providers.find(p => p.id === next)?.defaultModel || '';
-              setSelectedProvider(next); setChatModel(model); saveSelection(next, model);
-            }} disabled={busy !== null || !storageReady}
-              className="flex-1 min-w-0 bg-[#27282a] border border-[#5a5b5d] rounded px-2 py-1 text-xs text-neutral-200">
-              <option value="seer">{tr('JACO standard','JACO default')}</option>
-              {selectedProvider !== 'seer' && !providers.some(p => p.id === selectedProvider) && <option value={selectedProvider}>{selectedProvider} · {tr('ej registrerad','not registered')}</option>}
-              {providers.map(provider => <option key={provider.id} value={provider.id}>{provider.id}{provider.availability==='ACTIVE'?' · responding':provider.availability==='NO_KEY'?' · no key':' · unavailable'}</option>)}
-            </select>
-          </label>
-          {selectedProvider !== 'seer' && (() => {
-            // A list to pick from (a datalist does not open on most phones); typing a name stays possible.
-            const listed = providers.find(p => p.id === selectedProvider)?.models || [];
-            const typed = customModel || listed.length === 0;
-            const pick = (model: string) => { setChatModel(model); saveSelection(selectedProvider, model); };
-            return typed
-              ? <div className="flex gap-2">
-                  <input aria-label={tr('Aura modell','Aura model')} value={chatModel} maxLength={128} disabled={busy !== null || !storageReady} onChange={e => pick(e.target.value)} placeholder={tr('Modellnamn','Model name')} className="flex-1 min-w-0 text-sm px-2 py-1.5 bg-[#27282a] border border-[#5a5b5d] rounded" />
-                  {listed.length > 0 && <button type="button" className="text-[11px] text-neutral-200" onClick={() => { setCustomModel(false); if (!listed.includes(chatModel)) pick(listed[0]); }}>{tr('Välj ur lista','Choose from list')}</button>}
-                </div>
-              : <select aria-label={tr('Aura modell','Aura model')} value={listed.includes(chatModel) ? chatModel : ''} disabled={busy !== null || !storageReady}
-                  onChange={e => e.target.value === '__other' ? setCustomModel(true) : pick(e.target.value)}
-                  className="w-full text-sm px-2 py-1.5 bg-[#27282a] border border-[#5a5b5d] rounded text-neutral-200">
-                  {!listed.includes(chatModel) && <option value="">{chatModel || tr('Välj modell','Choose model')}</option>}
-                  {listed.map(model => <option key={model} value={model}>{model}</option>)}
-                  <option value="__other">{tr('Annan modell…','Other model…')}</option>
-                </select>;
-          })()}
+          <p>{tr('Gemensam runtime-modell','Shared runtime model')}: <strong>{selectedProvider==='seer' ? tr('Ingen explicit modell','No explicit model') : selectedProvider+' / '+chatModel}</strong></p>
           <div className="flex flex-wrap gap-3 text-[11px] text-neutral-200">
-            <button disabled={busy !== null || !storageReady} onClick={() => setCatalogRevision(v => v + 1)}>{tr('Uppdatera providerlista','Refresh provider list')}</button>
+            <button disabled={busy !== null || !storageReady} onClick={() => setCatalogRevision(v => v + 1)}>{tr('Uppdatera modellstatus','Refresh model status')}</button>
             {onOpenProviders && <button onClick={onOpenProviders}>{tr('Hantera providers','Manage providers')}</button>}
-            {modelOverride && <button type="button" disabled={busy !== null || !storageReady} onClick={() => {
-              setSelectedProvider(configuredModel.startsWith('ollama:') ? 'ollama' : 'seer');
-              setChatModel(configuredModel.startsWith('ollama:') ? configuredModel.slice(7) : '');
-              setModelOverride(false);
-              try { localStorage.removeItem(modelStorageKey); localStorage.removeItem(selectionKey); } catch {}
-            }} title="Use the model configured in JACO">{tr('Standardmodell','Default model')}</button>}
           </div>
-          {selectedProvider !== 'seer' && modelSync === 'checking' && <p role="status" className="text-[11px] text-neutral-200">Checking Aura model for chat, planning and missions…</p>}
-          {selectedProvider !== 'seer' && modelSync === 'active' && <p role="status" className="text-[11px] text-emerald-300">Aura model verified for the next mission turn.</p>}
-          {selectedProvider !== 'seer' && modelSync === 'blocked' && <p role="alert" className="text-[11px] text-amber-300">Aura mission model not switched: {modelSyncError}. Chat selection does not grant paid inference or silently fall back to Ollama.</p>}
-          {selectedProvider !== 'seer' && providers.find(p => p.id === selectedProvider) && !providers.find(p => p.id === selectedProvider)!.credentialReady && <p className="text-[11px] text-amber-300">{tr('Provider saknar konfigurerad credential.','Provider credentials are not configured.')}</p>}
+          <p>{tr('Modellbyte görs i Providers och gäller hela Aura.','Change the model in Providers; the choice applies to all of Aura.')}</p>
         </div>
       )}
       {catalogError && <p role="alert" className="px-4 py-2 text-xs text-amber-300 border-b border-[#404143]">{catalogError}</p>}

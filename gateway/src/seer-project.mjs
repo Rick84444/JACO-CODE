@@ -40,6 +40,12 @@ export function normalizeProjectRoot(value) {
   return path.resolve(value);
 }
 
+export function requiresBlenderVisualDelivery(statement) {
+  const text=String(statement||'');
+  return /\bblender\b|\.blend\b/i.test(text) &&
+    /modellering|modeling|modelling|render|visuell|visual|animat|skapa|create|build/i.test(text);
+}
+
 export function projectNodeContract({ title, objective, mainGoal, projectRoot = null, discoveredTestCommand = undefined }) {
   const what = String(objective || title || '').trim();
   if (!what) throw new Error('PROJECT_NODE_OBJECTIVE_REQUIRED');
@@ -51,15 +57,20 @@ export function projectNodeContract({ title, objective, mainGoal, projectRoot = 
     && /\b(?:build|create|make|write|generate|design|bygg|bygga|skapa|skriv|demo|prototyp|prototype)\b/i.test(what)
     && /\b(?:demo|html|product|produkt|prototype|prototyp|page|sida|document|dokument|markdown|\\.md\\b|spec|report|rapport)\b/i.test(what)
     && !/\b(?:fix|bug|debug|repair|regression|refactor|test|tests|testing|testa|felsök|rätta)\b/i.test(what);
-  const testCommand = readOnly || buildsSomethingNew ? null : discoveredTestCommand === undefined ? detectProjectTestCommand(projectRoot) : discoveredTestCommand;
-  const needsNewTests = !readOnly && /\b(?:test|tests|testing|fix|bug|debug|repair|regression|verify|verification|falsifier|testa|felsök)\b/i.test(what);
+  // A product objective is not an investigation just because its title is a noun
+  // ("Blender-modellering") instead of a verb ("create"). Explicit read-only wins.
+  const blenderDelivery = !readOnly && requiresBlenderVisualDelivery(what);
+  const production = !readOnly && (buildsSomethingNew || blenderDelivery ||
+    /\b(?:build|create|implement|add|fix|repair|refactor|update|modify|generate|write|design|develop|bygg|bygga|skapa|implementera|lägg till|rätta|åtgärda|fixa|uppdatera|modifiera|utveckla|skriv)\b/iu.test(what));
+  const testCommand = readOnly || buildsSomethingNew || blenderDelivery ? null : discoveredTestCommand === undefined ? detectProjectTestCommand(projectRoot) : discoveredTestCommand;
+  const needsNewTests = !readOnly && !blenderDelivery && /\b(?:test|tests|testing|fix|bug|debug|repair|regression|verify|verification|falsifier|testa|felsök)\b/i.test(what);
   return {
     schema: 'jaco.coding-contract/v1',
     objective: `${what}\n\nPart of the operator goal: ${String(mainGoal || '').slice(0, 2000)}`.slice(0, 12000),
     scope: { allowed: ['**'] },
     acceptance: readOnly
       ? [`${String(title || what).slice(0, 300)} is answered from verified read receipts`, 'No repository mutation is permitted']
-      : [`${String(title || what).slice(0, 300)} is implemented in the project and observable through a receipt`, testCommand ? `The project's tests (${testCommand}) pass after the last change` : needsNewTests ? 'Create and pass a new workspace test after the final code change' : 'No project test command is required for this ticket; report that automated tests were not verified'],
+      : [`${String(title || what).slice(0, 300)} is implemented in the project and observable through a receipt`, blenderDelivery ? 'A new Blender artifact, rendered output and actual reference comparison must be independently verified; unrelated repository tests cannot certify the visual deliverable' : testCommand ? `The project's tests (${testCommand}) pass after the last change` : needsNewTests ? 'Create and pass a new workspace test after the final code change' : 'No project test command is required for this ticket; report that automated tests were not verified'],
     execution: {
       autonomous: true,
       require_human_before_destructive_action: true,
@@ -68,7 +79,7 @@ export function projectNodeContract({ title, objective, mainGoal, projectRoot = 
       allow_git_push: false,
       allow_git_merge: false,
     },
-    verification: { change_required: buildsSomethingNew, tests_required: Boolean(testCommand) || needsNewTests, allow_workspace_tests: !readOnly, falsifier_required: false, receipt_required: true, commands: testCommand ? [testCommand] : [] },
+    verification: { change_required: production && !blenderDelivery, ...(blenderDelivery ? {delivery_kind:'blender-visual'} : {}), tests_required: Boolean(testCommand) || needsNewTests, allow_workspace_tests: !readOnly, falsifier_required: false, receipt_required: true, commands: testCommand ? [testCommand] : [] },
     budget: { max_steps: 60, max_tool_calls: 120, max_failures: 5, max_duration_ms: 3_600_000 },
   };
 }

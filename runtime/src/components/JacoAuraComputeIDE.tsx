@@ -1104,8 +1104,8 @@ export const JacoAuraComputeIDE: React.FC = () => {
       const planner = await fetch('/api/nova/planner', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: provider.id, model }),
       }).then(json);
-      const chosen = planner?.choice?.model || model;
-      try { localStorage.setItem('jaco:aura:chat-provider:v2', JSON.stringify({ provider: provider.id, model: chosen })); } catch { /* the chat then keeps its own choice */ }
+      if(planner?.choice?.provider!==provider.id || planner?.choice?.model!==model) throw Error('AURA_MODEL_NOT_CONFIRMED');
+      const chosen = planner.choice.model;
       window.dispatchEvent(new Event('jaco:aura:provider-chosen'));
       setUseResult(current => ({ ...current, [provider.id]: { ok: true, text: `${provider.id} / ${chosen} verified (${tested.result.latencyMs ?? '?'} ms) and now used for chat and Nova` } }));
     } catch (error: any) {
