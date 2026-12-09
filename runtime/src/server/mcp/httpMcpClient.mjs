@@ -1,4 +1,20 @@
 import {isOAuthReference,oauthDefinitionMatches,readonlyOAuthCredentials} from './oauthReadonlyCredentials.mjs';
+import { SecretStore } from '../../../../agents/lib/secret-store.mjs';
+import { isGuidedCredentialRef, guidedCredentialMatches, stripeSandboxKey } from '../../lib/mcpIntegrationCatalog.mjs';
+
+// Resolve guided credentials in-process only and only at the reviewed provider endpoint.
+export function mcpCredential(id,def,env=process.env){
+  if(!def.tokenEnv||isOAuthReference(def.tokenEnv))return '';
+  if(id==='stripe-sandbox'&&def.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY'){
+    if(def.url!=='https://mcp.stripe.com/'||!stripeSandboxKey(env[def.tokenEnv]))return '';
+    return env[def.tokenEnv];
+  }
+  if(def.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY')return '';
+  if(!isGuidedCredentialRef(def.tokenEnv))return env[def.tokenEnv]||'';
+  if(!guidedCredentialMatches(id,def))return '';
+  try{const token=new SecretStore({env}).get(def.tokenEnv)||'';return id==='stripe-sandbox'&&!stripeSandboxKey(token)?'':token;}catch{return '';}
+}
+
 // Streamable HTTP transport used by the canonical MCP host.
 // Only emit finite error codes; low-level fetch errors can contain private
 // network details and must not leak into the agent log or public UI.
@@ -58,7 +74,7 @@ export class HttpMcpClient {
       }
       headers.authorization=`Bearer ${oauthToken}`;
     }else if (this.def.tokenEnv) {
-      const token = this.env[this.def.tokenEnv];
+      const token = mcpCredential(this.id,this.def,this.env);
       if (!token) throw Error('MCP_CREDENTIAL_REQUIRED');
       headers.authorization = `Bearer ${token}`;
     }
@@ -142,6 +158,7 @@ export class HttpMcpClient {
       } while (cursor);
       this.assertCurrent(generation);
       this.tools = tools.map(t => ({ name: String(t.name).slice(0,200), description: String(t.description || '').slice(0,3000), inputSchema: t.inputSchema || {type:'object'}, readOnly: t.annotations?.readOnlyHint === true }));
+      if(this.id==='stripe-sandbox')this.tools=this.tools.filter(t=>t.name==='get_stripe_account_info'&&t.readOnly===true&&t.inputSchema?.type==='object'&&!(t.inputSchema.required||[]).length);
       if(isOAuthReference(this.def.tokenEnv))this.tools=this.tools.filter(t=>t.readOnly===true);
       this.initialized = true; this.error = null; return this;
     })().catch(error => {
