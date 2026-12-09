@@ -61,6 +61,7 @@ import { discoverProvider, identifyKey } from './src/server/connected/providerDi
 import { allBrainStatus, brainStatus, startLogin as startBrainLogin, BRAINS as CLI_BRAINS } from './src/server/connected/cliBrains.mjs';
 import { ChatGPTPlanSession } from './src/server/connected/chatgptPlanSession.mjs';
 import {createReadonlyOAuthConnection} from './src/server/mcp/oauthReadonlyConnection.mjs';
+import {createGuidedMcpConnection} from './src/server/mcp/guidedMcpConnection.mjs';
 import { CATALOG as PROVIDER_CATALOG, catalogById, catalogProvider } from './src/server/connected/providerCatalog.mjs';
 import { activationReport } from '../agents/lib/activate.mjs';
 import { SecretStore, credential, hydrateEnvFromStore, isExportableSecret, validateSecretName } from '../agents/lib/secret-store.mjs';
