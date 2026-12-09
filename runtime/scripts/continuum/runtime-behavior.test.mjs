@@ -81,6 +81,36 @@ try{
   await ok('semantic-browser.delta-and-batch',async()=>{const fakeSessions=new FakeSessions();const browser=new SemanticBrowserRuntime({sessions:fakeSessions,events,evidence,leases,operator});const first=await browser.observeSemantic();const second=await browser.observeSemantic();assert.equal(first.delta.summary.initial,true);assert.equal(second.delta.changed,true);const l=leases.issue({missionId:'m2',agentId:'browser-agent',allowedActions:['browser.click'],maxActions:5,durationMs:60000});const batch=await browser.executeBatch({leaseId:l.id,confidence:0.95,actions:[{type:'click',selector:{css:'#go'},postcondition:{type:'selector_exists',selector:'#done'}}]});assert.equal(batch.completed,true);assert.equal(batch.receipts.length,1);});
 
   await ok('scheduler.restartable-commitment-execution',async()=>{const runtimeRoot=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-continuum-scheduler-'));const rt=new ContinuumRuntime({workspaceRoot:runtimeRoot,browserSessions:new FakeSessions()});rt.models.reason=async()=>({provider:'fake-local',model:'test',text:'plan',usage:{inputTokens:1,outputTokens:1},costUsd:0});const m=rt.missions.create({objective:'Scheduler mission',state:'ACTIVE',operatorFinalSignoff:true});const c=rt.commitments.create({missionId:m.id,title:'Reason once',execution:{kind:'MODEL_REASON',payload:{prompt:'x'},consequence:'REVERSIBLE'}});rt.commitments.transition(c.id,'ACCEPTED');rt.scheduler.start({actor:'test',intervalMs:60000});const result=await rt.scheduler.tick();rt.scheduler.stop({actor:'test'});assert.equal(result.result?.result?.text,'plan');assert.equal(rt.commitments.get(c.id).state,'FULFILLED');assert.equal(rt.missions.get(m.id).state,'VERIFYING');});
+  await ok('scheduler.a2a-inbound-and-reviews-local-only',async()=>{
+    const runtimeRoot=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-a2a-cost-'));
+    const rt=new ContinuumRuntime({workspaceRoot:runtimeRoot,browserSessions:new FakeSessions()});
+    const calls=[];
+    rt.models.reason=async(input)=>{calls.push(input);return {providerId:'fake-local',model:'test',text:'{"finding":null}',usage:{},costUsd:0};};
+    rt.economic.updatePolicy({cloudEnabled:true,dailyCloudUsd:10,monthlyCloudUsd:10,maxCloudUsdPerTask:1});
+    try{
+      const task=rt.hub.createTask({title:'Inbound zero spend',kind:'A2A_INBOUND',requirements:['A2A_INBOUND'],payload:{message:{parts:[{text:'test'}]},localOnly:false,metadata:{localOnly:false}}});
+      rt.scheduler.start({actor:'test',intervalMs:60000});
+      assert.equal((await rt.scheduler.tick()).taskId,task.id);
+      assert.equal(rt.hub.listTasks().find(t=>t.id===task.id).status,'COMPLETED');
+      const reviews=rt.hub.listTasks().filter(t=>t.payload?.targetTaskId===task.id);
+      assert.equal(reviews.length,2);
+      assert.ok(reviews.every(t=>t.payload.localOnly===true));
+      await rt.scheduler.tick();await rt.scheduler.tick();
+      assert.equal(calls.length,3);assert.ok(calls.every(c=>c.localOnly===true));
+      assert.ok(rt.hub.listTasks().filter(t=>t.payload?.targetTaskId===task.id).every(t=>t.status==='COMPLETED'));
+      const legacy=rt.hub.createTask({title:'Legacy review',kind:'REVIEW_PEER',requirements:['REVIEW'],payload:{targetTaskId:task.id,targetAgentId:rt.hub.listTasks().find(t=>t.id===task.id).assignedAgentId,evidenceRefs:rt.hub.listTasks().find(t=>t.id===task.id).evidenceRefs,localOnly:false}});
+      assert.equal((await rt.scheduler.tick()).taskId,legacy.id);assert.equal(calls.at(-1).localOnly,true);
+      assert.equal(rt.economic.snapshot().state.dailySpentUsd,0);
+    }finally{rt.scheduler.stop({actor:'test'});fs.rmSync(runtimeRoot,{recursive:true,force:true});}
+  });
+  await ok('model-router.local-only-never-authorizes-remote',async()=>{
+    const gate=new EconomicGovernor(path.join(root,'local-only-gate'),events);gate.updatePolicy({cloudEnabled:true,dailyCloudUsd:10,monthlyCloudUsd:10,maxCloudUsdPerTask:1});
+    const remote={id:'remote-test',local:false,protocol:'openai-chat',baseUrl:'http://127.0.0.1:1',model:'test'};
+    const providers={get:()=>remote,publicView:p=>p,candidates:()=>[{provider:remote,score:1,estimatedCostUsd:0.1}]};
+    const router=new ContinuumModelRouter({events,economic:gate,operator,providers});
+    for(const input of [{},{providerId:remote.id}])await assert.rejects(router.reason({...input,localOnly:true,prompt:'test'}),/NO_ELIGIBLE_LOCAL_PROVIDER/);
+    assert.equal(Object.keys(gate.snapshot().state.reservations).length,0);assert.equal(gate.snapshot().state.dailySpentUsd,0);
+  });
   await ok('scheduler.incomplete-browser-batch-requires-reconciliation',async()=>{const runtimeRoot=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-continuum-unknown-'));const rt=new ContinuumRuntime({workspaceRoot:runtimeRoot,browserSessions:new FakeSessions()});rt.browser.executeBatch=async()=>({completed:false,receipts:[],stopped:{reason:'forced_partial_result'}});const task=rt.hub.createTask({title:'Partial browser action',kind:'BROWSER_BATCH',requirements:['BROWSER_BATCH'],maxAttempts:3});rt.scheduler.start({actor:'test',intervalMs:60000});const result=await rt.scheduler.tick();rt.scheduler.stop({actor:'test'});assert.equal(result.taskId,task.id);assert.match(result.error,/BROWSER_BATCH_INCOMPLETE/);assert.equal(rt.hub.listTasks({status:'UNKNOWN_OUTCOME'}).some(t=>t.id===task.id),true);assert.equal(rt.hub.nextRunnableTask(['BROWSER_BATCH']),null);});
   await ok('scheduler.restart-quarantines-even-recent-active-task',()=>{const runtimeRoot=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-continuum-restart-'));const first=new ContinuumRuntime({workspaceRoot:runtimeRoot,browserSessions:new FakeSessions()});const task=first.hub.createTask({title:'In-flight action',kind:'BROWSER_BATCH',requirements:['BROWSER_BATCH'],maxAttempts:3});first.hub.claimTask(task.id,'jaco-nova',null);const restarted=new ContinuumRuntime({workspaceRoot:runtimeRoot,browserSessions:new FakeSessions()});assert.equal(restarted.hub.listTasks({status:'UNKNOWN_OUTCOME'}).some(t=>t.id===task.id),true);assert.equal(restarted.hub.nextRunnableTask(['BROWSER_BATCH']),null);});
   await ok('runtime-hub.reconciliation-requires-captured-verified-receipts',()=>{const runtimeRoot=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-continuum-reconcile-'));const rt=new ContinuumRuntime({workspaceRoot:runtimeRoot,browserSessions:new FakeSessions()});const task=rt.hub.createTask({title:'One browser action',kind:'BROWSER_BATCH',requirements:['BROWSER_BATCH'],payload:{actions:[{type:'click'}]}});rt.hub.claimTask(task.id,'jaco-nova',null);const receipt=rt.evidence.recordInternal({kind:'browser-action-receipt',claim:'action observed',verified:true,verificationMethod:'test',data:{action_id:'a1'}});rt.hub.markUnknownOutcome(task.id,{agentId:'jaco-nova',evidenceRefs:[receipt.id]});assert.throws(()=>rt.hub.reconcileUnknownTask(task.id,{resolution:'COMPLETED',evidenceRefs:['missing']}),/not found/);assert.throws(()=>rt.hub.reconcileUnknownTask(task.id,{resolution:'COMPLETED',evidenceRefs:[]}),/evidenceRefs required/);assert.equal(rt.hub.reconcileUnknownTask(task.id,{resolution:'COMPLETED',evidenceRefs:[receipt.id]}).status,'COMPLETED');});
