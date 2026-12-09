@@ -399,6 +399,7 @@ export class NovaMissionControl {
       || parent.strategicBoard.missionId !== parent.graphId || JSON.stringify(parent.strategicBoard).length > 64000)) throw new Error('MISSION_STRATEGIC_BOARD_INVALID');
     const desktopKind = executorKind(normalizedExecutor) === 'desktop-agentos';
     const codingContract = contract == null ? null : normalizeCodingContract(contract, goal);
+    if (codingContract?.workspace_mode === 'directory' && !projectRoot) throw new Error('DIRECTORY_PROJECT_ROOT_REQUIRED');
     // With the operator's switches every task they have not turned off is active from the start, in coding
     // missions too. Only what costs money (repo-scan) and what needs the desktop executor stay explicit.
     const requested = allowedTasks == null && this.capabilities
@@ -418,7 +419,7 @@ export class NovaMissionControl {
           (!codingContract || CODE_TASKS.has(task) || CODING_CONTEXT_TASKS.has(task)))
       : [...new Set(Array.isArray(allowedTasks) ? allowedTasks.map(String) : [])];
     if (allowedTasks != null && !codingContract && requested.some(task => CODE_TASKS.has(task))) throw new Error('CODING_CONTRACT_REQUIRED');
-    const requestedTasks = codingContract ? requested : requested.filter(task => !CODE_TASKS.has(task));
+    const requestedTasks = codingContract?.workspace_mode === 'directory' ? requested.filter(task => !task.startsWith('git-') && task !== 'repo-service') : codingContract ? requested : requested.filter(task => !CODE_TASKS.has(task));
     if (!requestedTasks.length || requestedTasks.some(task => !this.allowedTasks.includes(task))) throw new Error('INVALID_MISSION_ALLOWED_TASKS');
     if (requestedTasks.includes('windows-wmi-read') && !desktopKind) throw new Error('WINDOWS_WMI_REQUIRES_DESKTOP_AGENTOS');
     // A still-pending operator approval is the same mission, not a new retry.

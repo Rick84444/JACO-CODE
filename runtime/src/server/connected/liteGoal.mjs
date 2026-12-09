@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { projectNodeContract, projectGoalCapabilities, PROJECT_TASKS } from '../../../../gateway/src/seer-project.mjs';
+import { projectNodeContract, projectGoalCapabilities, PROJECT_TASKS, isVisualProjectGoal } from '../../../../gateway/src/seer-project.mjs';
 import { detectProjectTestCommand } from '../../../../agents/lib/project-test-command.mjs';
 
 // The same bounded project tools, including read-only MCP, are available in Lite.
@@ -47,9 +47,10 @@ export function createLiteGoal({ novaMissions, projectRoot, goal, initGit = fals
   const text = String(goal || '').trim();
   if (!text) return { ok: false, code: 'GOAL_REQUIRED', message: 'Write what you want done.' };
   if (text.length > 12000) return { ok: false, code: 'GOAL_TOO_LARGE', message: 'The goal is too long.' };
-  const repo = ensureGitProject(projectRoot, { initGit, run });
+  const visual = isVisualProjectGoal(text);
+  const repo = visual ? { ok: true } : ensureGitProject(projectRoot, { initGit, run });
   if (!repo.ok) return repo;
-  const testCommand = detectProjectTestCommand(projectRoot, fsImpl);
+  const testCommand = visual ? null : detectProjectTestCommand(projectRoot, fsImpl);
   const contract = liteContract({ goal: text, testCommand });
   const scope = projectGoalCapabilities(text);
   const mission = novaMissions.create({

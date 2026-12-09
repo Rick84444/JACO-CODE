@@ -42,7 +42,7 @@ import { MissionClient, processMissionTurn, checkedReceipt, planTasks, BATCHABLE
 import { performLocalWrite } from './lib/local-write.mjs';
 import { buildAgentCard, hubDeviceLinked, joinWorkplace } from './lib/workplace-session.mjs';
 import { createRelayReceiptQueue } from './lib/workplace-relay-receipts.mjs';
-import { createCodingWorkspace } from './lib/coding-workspace.mjs';
+import { createCodingWorkspace, createDirectoryProjectWorkspace, assertDirectoryProject } from './lib/coding-workspace.mjs';
 import { createMissionWorktrees } from './lib/mission-worktree.mjs';
 import { homedir } from 'os';
 import { getVaultSecret, saveVaultSecret, listVaultSecrets } from './lib/vault-tools.mjs';
@@ -546,6 +546,14 @@ const missionWorktrees = createMissionWorktrees({ stateDir: process.env.JACO_WOR
 const projectWorkspaces = new Map();
 export function workspaceFor(mission) {
   const projectRoot = mission?.metadata?.projectRoot;
+  if (mission?.contract?.workspace_mode === 'directory') {
+    // Explicit directory mode only. No fallback from a failed Git worktree.
+    const root = assertDirectoryProject(projectRoot);
+    if (!projectWorkspaces.has(mission.id)) projectWorkspaces.set(mission.id, createDirectoryProjectWorkspace({ root }));
+    const workspace = projectWorkspaces.get(mission.id);
+    if (workspace.root !== root || workspace.workspaceMode !== 'directory') throw new Error('PROJECT_DIRECTORY_BINDING_MISMATCH');
+    return workspace;
+  }
   if (!projectRoot) return codingWorkspace;
   if (!projectWorkspaces.has(mission.id)) {
     const worktree = missionWorktrees.ensure({ projectRoot, missionId: mission.id });
@@ -2048,7 +2056,7 @@ async function runCodingPreflight(state, { mission, lease }) {
       try { const r=await fetch(CONFIG.novaBridgeUrl+'/health',{headers:{authorization:'Bearer '+headers['x-gateway-token']},signal:AbortSignal.timeout(5000)});const health=await r.json().catch(()=>null);if(r.status===401||r.status===403)blockers.push('BROWSER_BRIDGE_AUTH_REQUIRED');else if(!r.ok||health?.ok!==true)blockers.push('BROWSER_BRIDGE_UNAVAILABLE'); } catch { blockers.push('BROWSER_BRIDGE_UNAVAILABLE'); }
     }
     state.preflight={schema:'jaco.nova-preflight/v1',status:blockers.length?'BLOCKED':'READY',blockers,
-      repository:{revision:state.repositoryContext.revision,entries:state.repositoryContext.entries.length},runtime:identity,
+      repository:{revision:state.repositoryContext.revision,entries:state.repositoryContext.entries.length,...(state.repositoryContext.inPlace?{workspaceMode:'directory',inPlace:true,revisionIsMetadataOnly:true}:{})},runtime:identity,
       // Reflect the capability attenuation that the active Aura capsule actually applies.
       // Mission metadata alone is not proof a tool is exposed to this executor.
       tools:capsuleAllowedTasks(context.mission),
@@ -2357,7 +2365,7 @@ async function runAgentLoop(state) {
         token:process.env.GATEWAY_TOKEN||process.env.JACO_GATEWAY_TOKEN||''
       }));
       const repoPreflight = mission.contract && state.repositoryContext
-        ? `Coding worktree preflight: revision=${String(state.repositoryContext.revision || '').slice(0, 160)}, indexedEntries=${state.repositoryContext.entries?.length || 0}. Inspect files with the authorized repository tools before editing.`
+        ? `${state.repositoryContext.inPlace ? 'Directory project (in-place, no Git; metadata inventory only)' : 'Coding worktree'} preflight: revision=${String(state.repositoryContext.revision || '').slice(0, 160)}, indexedEntries=${state.repositoryContext.entries?.length || 0}. Inspect files with the authorized repository tools before editing.`
         : '';
       if (process.env.JACO_CONTEXT_PACKET_OFF === '1') {
         const legacyIntro = introMessage(mission,
