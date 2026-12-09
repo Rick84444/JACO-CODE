@@ -84,6 +84,15 @@ export function configuration(root = ROOT, inherited = process.env, overrides = 
     if (typeof release.releaseId !== 'string' || !release.releaseId.trim()) throw new Error('RUNTIME_RELEASE_ID_MISSING');
     releaseId = release.releaseId;
   }
+  // Installed releases must not adopt a different checkout with the same version/releaseId.
+  let sourceCommit = null;
+  if (env.JACO_INSTALLED === '1') {
+    const packaged = JSON.parse(fs.readFileSync(path.join(runtime, 'release.json'), 'utf8'));
+    if (packaged?.schema !== 'jaco.full-release/v1' || packaged.version !== manifest.version ||
+        typeof packaged.sourceCommit !== 'string' || !/^[a-f0-9]{40}$/.test(packaged.sourceCommit))
+      throw new Error('JACO_INSTALLED_RELEASE_INVALID');
+    sourceCommit = packaged.sourceCommit;
+  }
   const port = (key, fallback) => {
     const n = Number(env[key] || fallback);
     if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error(`INVALID_PORT:${key}`);
@@ -125,7 +134,7 @@ export function configuration(root = ROOT, inherited = process.env, overrides = 
   if (mode === 'source-static' && !fs.existsSync(path.join(runtime, 'dist/index.html'))) throw new Error('CLIENT_BUILD_REQUIRED:npm --prefix runtime run build:client');
   const production = mode === 'production' || (mode === 'auto' && built);
   const staticUi = production || mode === 'source-static';
-  return { root, dataRoot, runtime, version: manifest.version, releaseId, env, ports, requestedPorts, production, staticUi, cdp, gateway, tunnel: env.JACO_START_TUNNEL === '1' };
+  return { root, dataRoot, runtime, version: manifest.version, releaseId, sourceCommit, env, ports, requestedPorts, production, staticUi, cdp, gateway, tunnel: env.JACO_START_TUNNEL === '1' };
 }
 export function serviceEnvironment(config, kind) {
   const env = { ...config.env };
@@ -151,7 +160,7 @@ export function definitions(c) {
   const url = (id, p = '/health') => `http://127.0.0.1:${c.ports[id]}${p}`;
   const items = [
     svc('workplace', c.root, ['--experimental-sqlite', 'gateway/src/workplace/workplace-server.mjs'], url('workplace'), d => d.schema === 'jaco.workplace/v1' && d.status === 'READY'),
-    svc('runtime', c.runtime, c.production ? ['dist/server.cjs'] : ['--import', 'tsx', 'server.ts'], url('runtime', '/api/runtime/identity'), d => d.success === true && d.product === 'JACO Autonomus IDE' && d.version === c.version && (!c.releaseId || d.releaseId === c.releaseId)),
+    svc('runtime', c.runtime, c.production ? ['dist/server.cjs'] : ['--import', 'tsx', 'server.ts'], url('runtime', '/api/runtime/identity'), d => d.success === true && d.product === 'JACO Autonomus IDE' && d.version === c.version && (!c.releaseId || d.releaseId === c.releaseId) && (!c.sourceCommit || d.sourceCommit === c.sourceCommit)),
     svc('seer', c.root, [], url('seer'), d => d.ok === true && d.service === 'seer'),
     svc('remote', c.root, ['agents/remote-bridge.mjs'], url('remote'), d => d.ok === true && d.service === 'jaco-remote-bridge'),
     svc('a2a', c.runtime, ['gateway/src/a2a-server.mjs'], url('a2a'), d => d.success === true && d.product === 'JACO Continuum A2A Adapter'),

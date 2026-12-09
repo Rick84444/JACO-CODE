@@ -243,3 +243,22 @@ test('static UI readiness finds the IDE at /ide behind the Operator Stage start 
  assert.equal(r.entry,'/assets/index-ide.js');
  assert.equal(seen.includes('/'),false,'the stage page is not mistaken for the IDE');
 });
+
+test('installed startup rejects a different source commit even with the same version and release ID', t => {
+  const base=fixture(t);
+  const releaseId='jaco-code-9.8.7', sourceCommit='a'.repeat(40);
+  fs.writeFileSync(path.join(base.runtime,'CURRENT_RELEASE.json'),JSON.stringify({version:base.version,releaseId}));
+  const file=path.join(base.runtime,'release.json');
+  fs.writeFileSync(file,JSON.stringify({schema:'jaco.full-release/v1',version:base.version,sourceCommit}));
+  const c=configuration(base.root,{JACO_RUNTIME_DIR:base.runtime,JACO_INSTALLED:'1'});
+  const accept=definitions(c).find(s=>s.id==='runtime').accept;
+  const identity={success:true,product:'JACO Autonomus IDE',version:c.version,releaseId,sourceCommit};
+  assert.equal(accept(identity),true);
+  assert.equal(accept({...identity,sourceCommit:'b'.repeat(40)}),false);
+  assert.equal(accept({...identity,sourceCommit:null}),false);
+  assert.equal(accept({...identity,sourceCommit:undefined}),false);
+  const checkout=configuration(base.root,{JACO_RUNTIME_DIR:base.runtime});
+  assert.equal(definitions(checkout).find(s=>s.id==='runtime').accept({...identity,sourceCommit:null}),true);
+  fs.writeFileSync(file,JSON.stringify({schema:'jaco.full-release/v1',version:base.version,sourceCommit:null}));
+  assert.throws(()=>configuration(base.root,{JACO_RUNTIME_DIR:base.runtime,JACO_INSTALLED:'1'}),/JACO_INSTALLED_RELEASE_INVALID/);
+});

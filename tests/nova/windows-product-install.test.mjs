@@ -110,3 +110,10 @@ test('Lite and full Windows product changes build from the same main commits', (
   assert.match(full,/\$identity\.sourceCommit -eq \$env:GITHUB_SHA/);
   assert.match(lite,/needs: \[verified-lite, pixel-arm64-smoke, windows-lite-smoke\]/);
 });
+
+test('Windows onboarding fallback requires the exact installed source commit', () => {
+  const launcher=fs.readFileSync(new URL('../../windows/product/Start-JACO.ps1',import.meta.url),'utf8');
+  assert.ok(launcher.includes("$packaged.schema -eq 'jaco.full-release/v1'"));
+  assert.ok(launcher.includes("$identity.sourceCommit -ceq $packaged.sourceCommit"));
+  assert.ok(launcher.includes("$identity.version -eq $packaged.version"));
+});

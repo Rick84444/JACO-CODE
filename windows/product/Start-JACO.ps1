@@ -63,7 +63,17 @@ try {
       } catch {}
       $identity = Invoke-RestMethod -Uri ($runtimeUrl + '/api/runtime/identity') -TimeoutSec 5
       $expected = (Get-Content (Join-Path $InstallRoot 'runtime\CURRENT_RELEASE.json') -Raw | ConvertFrom-Json).releaseId
-      $validCore = ($process -and $process.CommandLine.Contains($InstallRoot) -and $identity.success -eq $true -and $identity.releaseId -eq $expected)
+      $packaged = Get-Content (Join-Path $InstallRoot 'runtime\release.json') -Raw | ConvertFrom-Json
+      $validCore = ($process -and $process.CommandLine.Contains($InstallRoot) -and
+        $identity.success -eq $true -and $identity.releaseId -eq $expected -and
+        $packaged.schema -eq 'jaco.full-release/v1' -and $packaged.sourceCommit -cmatch '^[a-f0-9]{40}
+    } catch {}
+    if (-not $validCore) { throw "JACO startup blocked (exit $LASTEXITCODE). See $DataRoot\logs\startup\launcher.log" }
+    Add-Content -Path (Join-Path $DataRoot 'logs\startup\launcher.log') -Value 'JACO Core is available for onboarding. Optional services are not fully READY.'
+  }
+} finally { Pop-Location }
+ -and
+        $identity.sourceCommit -ceq $packaged.sourceCommit -and $identity.version -eq $packaged.version)
     } catch {}
     if (-not $validCore) { throw "JACO startup blocked (exit $LASTEXITCODE). See $DataRoot\logs\startup\launcher.log" }
     Add-Content -Path (Join-Path $DataRoot 'logs\startup\launcher.log') -Value 'JACO Core is available for onboarding. Optional services are not fully READY.'
