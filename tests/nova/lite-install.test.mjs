@@ -262,7 +262,7 @@ test('Pixel migration from same-timestamp universal build preserves previous and
 });
 
 test('Lite release gates include GUI changes, exact ARM64 install and only current main publication', () => {
-  const workflow=fs.readFileSync(path.join(root,'.github/workflows/lite-release.yml'),'utf8');
+  const workflow=fs.readFileSync(path.join(root,'.github/workflows/lite-release.yml'),'utf8').replace(/\r\n/g,'\n');
   assert.match(workflow,/pull_request:\n[^\n]*\x27runtime\/\*\*\x27/);
   assert.match(workflow,/needs: \[verified-lite, pixel-arm64-smoke, windows-lite-smoke\]/);
   assert.match(workflow,/github\.ref == 'refs\/heads\/main' && \(github\.event_name == 'push'/);
