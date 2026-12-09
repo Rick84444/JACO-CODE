@@ -36,6 +36,11 @@ export class HttpMcpClient {
   }
   async request(method, params, timeoutMs = 20000, notification = false) {
     const generation = this.generation;
+    if(this.id==='stripe-sandbox'){
+      if(this.def.url!=='https://mcp.stripe.com/'||!['JACO_MCP_GUIDED_STRIPE_SANDBOX','STRIPE_SANDBOX_PROBE_KEY'].includes(this.def.tokenEnv))throw Object.assign(Error('MCP_STRIPE_SANDBOX_SCOPE_INVALID'),{preDispatch:true});
+      const allowed=['initialize','notifications/initialized','tools/list'];
+      if(!allowed.includes(method)&&!(method==='tools/call'&&params?.name==='get_stripe_account_info'&&params.arguments&&typeof params.arguments==='object'&&!Array.isArray(params.arguments)&&Object.keys(params.arguments).length===0))throw Object.assign(Error('MCP_STRIPE_SANDBOX_READ_ONLY'),{preDispatch:true});
+    }
     if (this.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw Error('MCP_TLS_VERIFICATION_REQUIRED');
     const id = notification ? undefined : this.nextId++;
     const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': this.protocol };

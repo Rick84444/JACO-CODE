@@ -208,6 +208,7 @@ export function loadServerConfig({ configFile, repoRoot, runtimeRoot }) {
   for (const [id, s] of Object.entries(custom)) {
     if (!ID.test(id)) continue;
     if (s === null || s.enabled === false) { delete servers[id]; continue; }
+    if(id==='stripe-sandbox'&&s.transport!=='http'){servers[id]={name:'Stripe Sandbox',role:'',transport:'http',validationError:'MCP_CONFIGURATION_INVALID'};continue;}
     if (s.transport === 'http') {
       try {
       const url = new URL(s.url);
@@ -261,6 +262,7 @@ export function validateServerEntry(id, s = {}) {
       if(isOAuthReference(s.tokenEnv)&&(!oauthDefinitionMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write'))throw Error('MCP_OAUTH_CREDENTIAL_SCOPE_INVALID');
     return { ...common, transport: 'http', url: url.toString(), tokenEnv: s.tokenEnv || null, ...(s.allowOpenLogin === true ? {allowOpenLogin:true} : {}) };
   }
+  if(id==='stripe-sandbox')throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
   const command = String(s.command || '').trim();
   if (!command || command.length > 300) throw Error('MCP_COMMAND_REQUIRED');
   if (!Array.isArray(s.args) || s.args.length > 40) throw Error('MCP_ARGS_INVALID');
@@ -497,6 +499,11 @@ export class StdioMcpHost {
     if (!c || launchKey(c.def) !== launchKey(def)) { c?.stop(); c = def.transport === 'http' ? new HttpMcpClient(id, def, {oauthCredentials:this.oauthCredentials}) : new StdioClient(id, def, { log: this.log }); this.clients.set(id, c); }
     else c.def = def;
     return c;
+  }
+
+  // Retire the session and its current-account evidence without rewriting configuration.
+  resetConnection(id) {
+    this.clients.get(id)?.stop(); this.clients.delete(id); this.stats.delete(id);
   }
 
   // Status without starting anything: what the IDE shows on every refresh.
