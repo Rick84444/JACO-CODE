@@ -103,6 +103,30 @@ try{
       assert.equal(rt.economic.snapshot().state.dailySpentUsd,0);
     }finally{rt.scheduler.stop({actor:'test'});fs.rmSync(runtimeRoot,{recursive:true,force:true});}
   });
+  await ok('scheduler.a2a-direct-review-and-forecast-local-only',async()=>{
+    const runtimeRoot=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-a2a-special-cost-'));
+    const rt=new ContinuumRuntime({workspaceRoot:runtimeRoot,browserSessions:new FakeSessions()});
+    const calls=[];
+    rt.models.reason=async(input)=>{calls.push(input);return {providerId:'fake-local',model:'test',text:input.prompt.startsWith('Forecast question:')?'{"probabilities":{"YES":0.6,"NO":0.4},"rationale":"test fixture"}':'{"finding":null}',usage:{},costUsd:0};};
+    rt.economic.updatePolicy({cloudEnabled:true,dailyCloudUsd:10,monthlyCloudUsd:10,maxCloudUsdPerTask:1});
+    try{
+      const evidence=rt.evidence.recordInternal({kind:'test',claim:'fixture',verified:true,verificationMethod:'test'});
+      const review=rt.hub.createTask({title:'Inbound direct review',kind:'A2A_INBOUND',requirements:['A2A_INBOUND'],payload:{metadata:{skillId:'jaco_review_request'},targetAgentId:'jaco-forge',evidenceRefs:[evidence.id],localOnly:false}});
+      rt.scheduler.start({actor:'test',intervalMs:60000});
+      assert.equal((await rt.scheduler.tick()).taskId,review.id);
+      assert.equal(rt.hub.listTasks().find(t=>t.id===review.id).status,'COMPLETED');
+      assert.equal(calls[0].localOnly,true);
+      // Drain the automatically derived reviews before submitting the forecast.
+      await rt.scheduler.tick();await rt.scheduler.tick();
+      const forecast=rt.hub.createTask({title:'Inbound forecast',kind:'A2A_INBOUND',requirements:['A2A_INBOUND'],payload:{localOnly:false,metadata:{skillId:'jaco_forecast_request',forecastSpec:{question:'Fixture outcome?',outcomes:['YES','NO'],resolutionAt:new Date(Date.now()+86400000).toISOString()}}}});
+      assert.equal((await rt.scheduler.tick()).taskId,forecast.id);
+      assert.equal(rt.hub.listTasks().find(t=>t.id===forecast.id).status,'COMPLETED');
+      assert.equal(rt.future.listForecasts().length,1);
+      await rt.scheduler.tick();await rt.scheduler.tick();
+      assert.equal(calls.length,6);assert.ok(calls.every(c=>c.localOnly===true));
+      assert.equal(rt.economic.snapshot().state.dailySpentUsd,0);
+    }finally{rt.scheduler.stop({actor:'test'});fs.rmSync(runtimeRoot,{recursive:true,force:true});}
+  });
   await ok('model-router.local-only-never-authorizes-remote',async()=>{
     const gate=new EconomicGovernor(path.join(root,'local-only-gate'),events);gate.updatePolicy({cloudEnabled:true,dailyCloudUsd:10,monthlyCloudUsd:10,maxCloudUsdPerTask:1});
     const remote={id:'remote-test',local:false,protocol:'openai-chat',baseUrl:'http://127.0.0.1:1',model:'test'};
