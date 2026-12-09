@@ -24,7 +24,7 @@ test('runtime identity reads the immutable manifest from the resolved release ro
   const end=server.indexOf("\n  });",start);
   assert.ok(start>=0 && end>start);
   const route=server.slice(start,end);
-  assert.match(route,/path\\.join\\(RELEASE_ROOT, 'release\\.json'\\)/);
-  assert.match(route,/path\\.join\\(RELEASE_ROOT, 'package\\.json'\\)/);
-  assert.doesNotMatch(route,/process\\.cwd\\(\\)/);
+  assert.ok(route.includes("path.join(RELEASE_ROOT, 'release.json')"));
+  assert.ok(route.includes("path.join(RELEASE_ROOT, 'package.json')"));
+  assert.ok(!route.includes('process.cwd()'));
 });
