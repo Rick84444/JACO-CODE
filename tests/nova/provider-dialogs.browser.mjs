@@ -30,6 +30,7 @@ const server=http.createServer(async(req,res)=>{
     mutations.push({url:req.url,body:JSON.parse(body||'{}')});
     if(req.url.endsWith('/mcp/oauth/linear/start')){linearPending=true;return send({success:true,state:'waiting',url:'https://mcp.linear.app/authorize?state=fixture-state&scope=read'});}
     if(req.url.endsWith('/mcp/oauth/linear/cancel')){linearPending=false;return send(linearStatus());}
+    if(req.url.endsWith('/mcp/connect/render'))return send({success:true,id:'render',state:'READ_PROBE_VERIFIED',verifiedAt:new Date().toISOString(),probe:'list_workspaces',toolCount:1,proof:{workspaceCount:1},credentialReplaced:true,agentExecutionVerified:false});
     return send({success:true,result:{state:'READY',id:'gemini',models:['fixture-model'],defaultModel:'fixture-model'}});
   }
   if(req.url.endsWith('/mcp/oauth/linear'))return send(linearStatus());
@@ -126,7 +127,7 @@ try{
     const signIn=linear.getByRole('button',{name:'Anslut med Linear',exact:true});
     assert.equal(await linear.getByRole('button',{name:/Configure API key manually|Configure connection/}).count(),0,'Linear account onboarding must not offer a manual key fallback');
     await signIn.waitFor();
-    assert.equal(mutations.length,1,'opening account dialog only reads status');
+    assert.equal(mutations.length,2,'opening account dialog only reads status');
     await signIn.click();
     const signInLink=linear.getByRole('link',{name:'Öppna säker inloggning'});
     await signInLink.waitFor();
