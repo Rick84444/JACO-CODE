@@ -1637,14 +1637,14 @@ const notifyPhone = async (action) => {
     // Build-time commit evidence, never inferred from the mutable project checkout.
     let sourceCommit: string | null = null;
     try {
-      const manifest = JSON.parse(fs.readFileSync(path.join(process.env.JACO_RELEASE_ROOT || process.cwd(), 'release.json'), 'utf8'));
+      const manifest = JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'release.json'), 'utf8'));
       if (/^[a-f0-9]{40}$/.test(String(manifest.sourceCommit || ''))) sourceCommit = manifest.sourceCommit;
     } catch {}
     res.json({
       sourceCommit,
       success: true,
       product: 'JACO Autonomus IDE',
-      version: JSON.parse(fs.readFileSync(path.join(process.env.JACO_RELEASE_ROOT || process.cwd(), 'package.json'), 'utf8')).version,
+      version: JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version,
       releaseId: 'jaco-code-0.23.1',
       canonicalGui: 'JACO Autonomous IDE',
       executionProfile: process.env.JACO_LITE === '1' ? 'lite' : 'full',
