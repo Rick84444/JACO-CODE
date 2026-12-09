@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { MCP_LOGOS } from './mcpLogos';
 import { FINANCIAL_LOGOS } from './financialLogos';
 import {LinearOAuthPanel} from './LinearOAuthPanel';
-import { MCP_INTEGRATION_CATALOG, mcpCatalogDraft, mcpConnectionState, pluginCategory, marketplaceEntries, pluginEnvironment, pluginEvidence, observationFresh } from '../lib/mcpIntegrationCatalog.mjs';
+import { MCP_INTEGRATION_CATALOG, mcpCatalogDraft, mcpConnectionState, pluginCategory, marketplaceEntries, pluginEnvironment, pluginEvidence, observationFresh, guidedMcpPreset } from '../lib/mcpIntegrationCatalog.mjs';
 
 // JACO's MCP servers as the operator manages them (operator 2026-10-09): each with its logo, what it
 // answered, what agents may do with it, and the last calls. Servers are added here without editing
@@ -107,6 +107,7 @@ export function McpServersPanel({ providers, recentCalls, busy, selectedToolId, 
     setGuidedToken('');setGuidedResult(null);setGuidedError(null);setWorking(id);
     try{
       const result=await send('/api/aura/workbench/mcp/connect/'+encodeURIComponent(id),'POST',current?(replaceCredential?{token,replaceCredential:true}:{}):{token,allowOpenLogin:guidedOptIn});
+      if(result.id!==id||!['READ_PROBE_VERIFIED','CONFIGURED_RECONNECT_REQUIRED'].includes(result.state)||!Number.isFinite(Date.parse(result.verifiedAt)))throw Error('MCP_GUIDED_PROOF_INVALID');
       setGuidedResult(result);setReplaceCredential(false);setConfirmReplacement(false);
       onChanged(guided.name+': '+(result.state==='READ_PROBE_VERIFIED'?'account read verified':'account read verified; runtime reconnect required'));
     }catch(error:any){
@@ -223,7 +224,7 @@ export function McpServersPanel({ providers, recentCalls, busy, selectedToolId, 
           <div className="mt-2 text-[10px] text-neutral-300">{statusLabel(p.status==='EXISTING_HOST'&&!fresh?'UNOBSERVED':p.state)}</div>
         </button>)}
       </div>
-      <dialog ref={modal} aria-labelledby="plugin-detail-title" onClose={()=>{setSelectedPlugin('');setFormError(null);setGuidedToken('');setGuidedOptIn(false);setGuidedError(null);setReplaceCredential(false);setConfirmReplacement(false);}} onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close();}} className="m-auto w-[min(94vw,480px)] max-h-[85dvh] overflow-auto rounded-xl border border-neutral-600 bg-[#1c2026] p-0 text-neutral-100 backdrop:bg-black/70">
+      <dialog ref={modal} aria-labelledby="plugin-detail-title" onClose={()=>{setSelectedPlugin('');setFormError(null);setGuidedToken('');setGuidedOptIn(false);setGuidedError(null);setGuidedResult(null);setReplaceCredential(false);setConfirmReplacement(false);}} onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close();}} className="m-auto w-[min(94vw,480px)] max-h-[85dvh] overflow-auto rounded-xl border border-neutral-600 bg-[#1c2026] p-0 text-neutral-100 backdrop:bg-black/70">
         {selected&&<div className="p-5 space-y-4">
           <header className="flex items-center gap-3"><PluginLogo id={selected.id} name={selected.name} size={36}/><div className="min-w-0 flex-1"><h3 id="plugin-detail-title" className="font-semibold">{selected.name}</h3><p className="text-xs text-neutral-400">{environmentLabel(selected.id)}</p></div><button autoFocus type="button" aria-label="Close integration details" onClick={()=>modal.current?.close()} className="rounded border border-neutral-600 px-2 py-1">×</button></header>
           <p className="text-xs text-neutral-300">{selected.purpose||'Connection and account settings'}</p>
@@ -235,6 +236,18 @@ export function McpServersPanel({ providers, recentCalls, busy, selectedToolId, 
           </dl>
           {preset&&<div className="space-y-2 text-xs"><h4 className="font-semibold">Authentication</h4><p className="text-neutral-400">{preset.auth}</p><p className="break-all text-neutral-400">{preset.target}</p>{preset.tokenEnv&&<p className="text-neutral-400">Credential reference: <code>{preset.tokenEnv}</code></p>}</div>}
           {selectedPlugin==='linear'&&<LinearOAuthPanel fresh={fresh} onChanged={onChanged}/>}
+          {guided&&fresh&&(!current||canReplace)&&<section className="space-y-2 rounded-lg border border-neutral-700 p-3 text-xs" aria-label="Guided account connection">
+            {!current&&<><label className="block">API token<input type="password" autoComplete="off" value={guidedToken} onChange={e=>setGuidedToken(e.target.value)} className="block w-full rounded border border-neutral-600 bg-neutral-900 px-2 py-1"/></label>
+              <label className="flex items-start gap-2"><input type="checkbox" checked={guidedOptIn} onChange={e=>setGuidedOptIn(e.target.checked)}/>Allow Aura to open the approved account page.</label>
+              <button type="button" disabled={working!==null||busy!==null} onClick={()=>void connectGuided()} className="rounded border border-neutral-600 px-3 py-2">Verify and connect</button></>}
+            {canReplace&&!replaceCredential&&<button type="button" disabled={working!==null||busy!==null} onClick={()=>{setReplaceCredential(true);setGuidedToken('');setConfirmReplacement(false);setGuidedResult(null);setGuidedError(null);}} className="rounded border border-neutral-600 px-3 py-2">Replace expired token</button>}
+            {canReplace&&replaceCredential&&<><label className="block">Replacement API token<input type="password" autoComplete="off" value={guidedToken} onChange={e=>setGuidedToken(e.target.value)} className="block w-full rounded border border-neutral-600 bg-neutral-900 px-2 py-1"/></label>
+              <label className="flex items-start gap-2"><input type="checkbox" checked={confirmReplacement} onChange={e=>setConfirmReplacement(e.target.checked)}/>I authorize replacement of this scoped read-only credential.</label>
+              <button type="button" disabled={!confirmReplacement||!guidedToken.trim()||working!==null||busy!==null} onClick={()=>void connectGuided()} className="rounded border border-neutral-600 px-3 py-2 disabled:opacity-40">Verify and replace token</button>
+              <button type="button" disabled={working!==null} onClick={()=>{setReplaceCredential(false);setGuidedToken('');setConfirmReplacement(false);}} className="ml-2">Cancel</button></>}
+          </section>}
+          {guidedResult?.id===selectedPlugin&&<p role="status" className="text-xs text-emerald-400">{guidedResult.state==='READ_PROBE_VERIFIED'?'Account read verified':'Account read verified; runtime reconnect required'}</p>}
+          {guidedError?.id===selectedPlugin&&<p role="alert" className="text-xs text-amber-300">{guidedError.message}</p>}
           {current&&fresh&&<div className="space-y-2 text-xs">
             {current.catalogMatch===false&&<p role="status" className="text-amber-300">This ID has a custom configuration. Catalog settings are not applied.</p>}
             {current.credentialEnv!=='JACO_MCP_OAUTH_LINEAR'&&(current.loginOpeningSupported||current.allowOpenLogin)&&<label className="flex gap-2 items-start"><input type="checkbox" checked={current.allowOpenLogin===true} disabled={working!==null||(!current.allowOpenLogin&&!current.loginOpeningSupported)} onChange={e=>void updateLoginAccess(e.target.checked)}/><span>Allow Aura to open the approved account page. No credential submission or consent.</span></label>}

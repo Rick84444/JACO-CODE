@@ -13,8 +13,8 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCRIPT = path.join(root, 'lite', 'install.sh');
 const tools = ['sh', 'curl', 'uname', 'mktemp', 'sed', 'tr', 'cut', 'grep', 'head', 'ls', 'mv', 'rm', 'ln', 'mkdir', 'chmod', 'cp', 'readlink', 'cat', 'date', 'tar', 'unzip', 'basename', 'sha256sum', 'dirname', 'printf', 'sleep', 'gzip'];
-const where = name => spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim();
-const missing = tools.filter(n => !where(n)).concat(spawnSync('python3', ['--version']).error ? ['python3'] : []);
+const where = name => (spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout || '').trim();
+const missing = process.platform === 'win32' ? [] : tools.filter(n => !where(n)).concat(spawnSync('python3', ['--version']).error ? ['python3'] : []);
 const skip = process.platform === 'win32' ? 'POSIX installer' : missing.length ? `missing: ${missing.join(' ')}` : false;
 const sha = buf => crypto.createHash('sha256').update(buf).digest('hex');
 const NODE_OS = process.platform === 'darwin' ? 'darwin' : 'linux';
@@ -170,7 +170,7 @@ test('install: Windows and other systems are pointed to the right installer', { 
 
 // The Windows installer runs under PowerShell 7 here (symbolic links stand in for junctions); the Windows runner in CI
 // runs the real thing. Skipped without pwsh.
-const pwsh = spawnSync('sh', ['-c', 'command -v pwsh'], { encoding: 'utf8' }).stdout.trim();
+const pwsh = process.platform === 'win32' ? '' : where('pwsh');
 const skipPs = process.platform === 'win32' ? 'run on Linux/macOS' : !pwsh ? 'no pwsh' : false;
 const runPs = (env, extra = {}) => new Promise(resolve => {
   const child = spawn(pwsh, ['-NoProfile', '-File', path.join(root, 'lite', 'install.ps1')], { env: { ...process.env, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1', JACO_LITE_NO_SHORTCUT: '1', JACO_LITE_NO_MODIFY_PATH: '1', ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -262,7 +262,7 @@ test('Pixel migration from same-timestamp universal build preserves previous and
 });
 
 test('Lite release gates include GUI changes, exact ARM64 install and only current main publication', () => {
-  const workflow=fs.readFileSync(path.join(root,'.github/workflows/lite-release.yml'),'utf8');
+  const workflow=fs.readFileSync(path.join(root,'.github/workflows/lite-release.yml'),'utf8').replace(/\r\n/g,'\n');
   assert.match(workflow,/pull_request:\n[^\n]*\x27runtime\/\*\*\x27/);
   assert.match(workflow,/needs: \[verified-lite, pixel-arm64-smoke, windows-lite-smoke\]/);
   assert.match(workflow,/github\.ref == 'refs\/heads\/main' && \(github\.event_name == 'push'/);
