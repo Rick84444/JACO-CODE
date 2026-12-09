@@ -91,3 +91,41 @@ test('actual registry keeps a saved operator endpoint and model through reconcil
     assert.equal(restarted.providers.get('ollama').baseUrl,'http://127.0.0.1:11436/v1');
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('OAuth session renewal or reauthorization never requests a manual API key', async()=>{
+  const registry={providers:new Map(),ensureDefaults(){},list:()=>[],register(){},probe:async()=>({ok:false})};
+  let oauthState='REAUTH_REQUIRED', credentialConfigured=false, starts=0;
+  const mcpHost={status:()=>[{id:'linear',status:'FAILED',agentAccess:'read',tools:[],credentialEnv:'JACO_MCP_OAUTH_LINEAR',credentialConfigured,oauthState}],start:async()=>{starts++;return [{name:'get_user'}];}};
+  const c=automaticConnections({registry,mcpHost,env:{}});
+  let receipt=await c.refresh({force:true});
+  assert.equal(receipt.tools[0].state,'AUTH_REQUIRED');
+  assert.match(receipt.tools[0].remedy,/sign-in dialog/);
+  assert.doesNotMatch(JSON.stringify(receipt),/JACO_MCP_OAUTH_LINEAR|NO_KEY/);
+  oauthState='REFRESHING';
+  receipt=await c.refresh({force:true});
+  assert.equal(receipt.tools[0].state,'AUTH_REFRESHING');
+  assert.equal(starts,0);
+  oauthState='REFRESH_REQUIRED';credentialConfigured=true;
+  receipt=await c.refresh({force:true});
+  assert.equal(receipt.tools[0].state,'CONNECTED');
+  assert.equal(starts,1);
+});
+
+test('provider failures cannot suppress MCP activation evidence; off stays off',async()=>{
+  const providers=new Map([['broken',{id:'broken',baseUrl:'https://example.com/v1'}]]);
+  const registry={providers,ensureDefaults(){},list:()=>[...providers.values()],register(p){providers.set(p.id,p);},probe:async id=>{if(id==='broken')throw Error('probe failed');return {ok:true,models:['model']}}};
+  const started=[];
+  const mcpHost={status:()=>[{id:'editor',status:'STOPPED',agentAccess:'read',tools:[]},{id:'disabled',status:'FAILED',agentAccess:'off',error:'arbitrary failure',tools:[]}],start:async id=>{started.push(id);return [{name:'read'}]}};
+  const receipt=await automaticConnections({registry,mcpHost,env:{}}).refresh();
+  assert.deepEqual(started,['editor']);
+  assert.equal(receipt.providers.find(p=>p.id==='broken').state,'UNREACHABLE');
+  assert.equal(receipt.tools.find(t=>t.id==='editor').state,'CONNECTED');
+});
+test('MCP discovery failure preserves provider observation and is not reported healthy',async()=>{
+  const providers=new Map();
+  const registry={providers,ensureDefaults(){},list:()=>[...providers.values()],register(p){providers.set(p.id,p);},probe:async()=>({ok:true,models:['model']})};
+  const receipt=await automaticConnections({registry,mcpHost:{status(){throw Error('host down')}},env:{}}).refresh();
+  assert.ok(receipt.providers.some(p=>p.state==='MODELS_AVAILABLE'));
+  assert.equal(receipt.ok,false);
+  assert.equal(receipt.problems[0].error,'MCP_DISCOVERY_FAILED');
+});

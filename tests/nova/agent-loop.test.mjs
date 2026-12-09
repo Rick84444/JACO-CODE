@@ -841,7 +841,7 @@ test('the plan, what the last result taught, and the reason for the next step al
 
 test('a refused connector write tells the model to use the workspace write tools', () => {
   assert.match(String(hintForCheck({ ok: false, error: 'MCP_TOOL_NOT_READ_ONLY:filesystem.write_file' })), /repo-write/);
-  assert.equal(hintForCheck({ ok: false, error: 'MCP_TOOL_NOT_READ_ONLY:github.list_issues' }), null);
+  assert.match(String(hintForCheck({ ok: false, error: 'MCP_TOOL_NOT_READ_ONLY:github.list_issues' })), /read-only alternative/);
 });
 
 test('Aura can create helper agents: delegate turns two or more roles into helper missions of the graph, and the feed names them', async t => {

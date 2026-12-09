@@ -1,0 +1,24 @@
+{
+  "version": "V39.1",
+  "bytes": 94819216,
+  "sha256": "9be5fcae393bebefd31043870b680657354a4c1942a29d9272732747c74023e4",
+  "parts": [
+    {
+      "name": "Aura-V39.1.part01",
+      "bytes": 31606405,
+      "sha256": "0d559a9bdd9dbaf9a5d702155646ee5403cec1a55a7027c694c0068a4c4c7d01"
+    },
+    {
+      "name": "Aura-V39.1.part02",
+      "bytes": 31606405,
+      "sha256": "78bfbdab8ee0282a6b4e38641b0c28a3a7e5a3df7d588320049cada76a494205"
+    },
+    {
+      "name": "Aura-V39.1.part03",
+      "bytes": 31606406,
+      "sha256": "7fa691e4d62ad55ddf0490b230bfe6868feed6dfb0a73691f4ee5186060a9f65"
+    }
+  ],
+  "source": "operator-approved CPU-rendered candidate",
+  "runtimeVisualStatus": "NOT_TESTED"
+}

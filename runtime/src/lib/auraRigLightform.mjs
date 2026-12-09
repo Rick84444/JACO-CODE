@@ -1,4 +1,22 @@
+import {createFaceCoordination,COORDINATED_CHANNELS} from './auraFaceCoordination.mjs';
+import {resolveEyeFixation,createMicroSaccades,EYE_GAIN_X,EYE_GAIN_Y,EYE_LIMIT_X,EYE_LIMIT_Y} from './auraHumanBehavior.mjs';
+import {loadBodyCapture} from './auraBodyCapture.mjs';
+import {normalizeMotionStyle,STYLE_FEEDBACK} from './auraBodyLanguage.mjs';
+import {RECORDED_CHANNELS,createRecordedMotion,loadRecordedMotion} from './auraRecordedMotion.mjs';
+import {FACE_CHANNELS,createNeuralMixer} from './auraNeuralFace.mjs';
+import {createSecondaryRig} from './auraSecondaryRig.mjs';
+import {createSecondaryMotion} from './auraSecondaryMotion.mjs';
+import {createV31OpticalRig} from './auraV31OpticalRig.mjs';
+import {applyOfficeLook,OFFICE_ENVIRONMENT_INTENSITY} from './auraOfficeLook.mjs';
+import {createHumanBehavior} from './auraHumanBehavior.mjs';
+import {createRenderBudget} from './auraRenderBudget.mjs';
+import {createAuraBodyRig} from './auraBodyRig.mjs';
+import {createStageFraming} from './auraBodyMotion.mjs';
+import {VISEMES,emptySpeechPose,sampleSpeechPose,approachSpeechPose,createNaturalBlink,validSpeechTimeline,constrainSpeechMouth} from './auraSpeechTimeline.mjs';
 import * as THREE from 'three';
+// Embedded textures load as image elements: the default loader fetches blob: URLs, which the page's
+// connect-src 'self' refuses, and the model then renders untextured (observed 2026-11-28 on the Operator Stage).
+const imageElementLoader=()=>new GLTFLoader().register(parser=>{parser.textureLoader=new THREE.TextureLoader(parser.options.manager);return {name:'JACO_image_element_textures'};});
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 
 // JACO Cognitive Lightform Engine V6 (Visual Freeze & Hardened Runtime Integration)
@@ -6,6 +24,74 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 // The pinned CC0 MPFB source and build-time compaction are documented in OpenSpec.
 const ASSET='/branding/aura-rig.glb';
 const EXPECTED_BYTES=7465400;
+const V31_ASSET='/branding/aura-anatomical.glb';
+const V31_BYTES=45304080;
+const V31_SHA256='ea9c4646cf197f042fa4a39ea8ecd5a438adb1b0865c8eddb0749d0915bd6129';
+async function loadAvatar(signal,webcam=false){
+  if(webcam)try{
+    const response=await fetch('/branding/aura-office-v40.glb',{signal,cache:'force-cache'});
+    if(response.ok&&!response.headers.get('content-type')?.includes('text/html')){
+      const bytes=await response.arrayBuffer(),header=new DataView(bytes);
+      if(bytes.byteLength!==151515428||header.getUint32(0,true)!==0x46546c67||header.getUint32(4,true)!==2||header.getUint32(8,true)!==151515428)throw Error('AURA_V40_HEADER');
+      if(globalThis.crypto?.subtle){
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+        if(hash!=='0ada23a520f054066de67788afc8fda20f9111ef067311185bacbf73b57e29c4')throw Error('AURA_V40_HASH');
+      }
+      const gltf=await imageElementLoader().parseAsync(bytes,'');
+      const camera=gltf.cameras.find(c=>c.name==='Aura_Terminal_Conversation');
+      const requiredBones=['Head','Neck','Spine2','LeftShoulder','RightShoulder','PonytailRoot','Ponytail1','Ponytail2','Ponytail3'];
+      const requiredMorphs=['eyeBlinkLeft','eyeBlinkRight','jawOpen','mouthSmileLeft','mouthSmileRight','browInnerUp',...VISEMES,'mouthClose','mouthPressLeft','mouthPressRight'];
+      const bones=new Set();let face=false;
+      gltf.scene.traverse(o=>{if(o.isBone)bones.add(o.name);if(o.isSkinnedMesh&&o.morphTargetDictionary&&requiredMorphs.every(n=>n in o.morphTargetDictionary))face=true;});
+      if(!camera?.isPerspectiveCamera||!requiredBones.every(n=>bones.has(n))||!face){disposeModel(gltf.scene);throw Error('AURA_V40_RIG_CONTRACT');}
+      return {gltf,anatomical:true,authored:true,office:true,officeCamera:camera};
+    }
+  }catch(error){if(signal?.aborted)throw error;console.warn('Aura Office V40 unavailable; trying V39.1',error);}
+
+  // Prefer the approved, self-contained asset; legacy V31 remains a fallback.
+  try{
+    const response=await fetch('/branding/aura-v391.glb',{signal,cache:'force-cache'});
+    if(response.ok&&!response.headers.get('content-type')?.includes('text/html')){
+      const bytes=await response.arrayBuffer(),header=new DataView(bytes);
+      if(bytes.byteLength!==94819216||header.getUint32(0,true)!==0x46546c67||header.getUint32(4,true)!==2||header.getUint32(8,true)!==94819216)throw Error('AURA_V391_HEADER');
+      if(globalThis.crypto?.subtle){
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+        if(hash!=='9be5fcae393bebefd31043870b680657354a4c1942a29d9272732747c74023e4')throw Error('AURA_V391_HASH');
+      }
+      return {gltf:await imageElementLoader().parseAsync(bytes,''),anatomical:true,authored:true};
+    }
+  }catch(error){if(signal?.aborted)throw error;console.warn('Aura V39.1 unavailable; trying legacy model',error);}
+
+  // Optional locally installed V31; keep the existing lightform if not installed.
+  try{
+    const response=await fetch(V31_ASSET,{signal,cache:'force-cache'});
+    if(response.ok&&!response.headers.get('content-type')?.includes('text/html')){
+      const bytes=await response.arrayBuffer();
+      const header=new DataView(bytes);
+      if(bytes.byteLength!==V31_BYTES||header.getUint32(0,true)!==0x46546c67||header.getUint32(4,true)!==2||header.getUint32(8,true)!==V31_BYTES)throw Error('AURA_V31_HEADER');
+      if(globalThis.crypto?.subtle){
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+        if(hash!==V31_SHA256)throw Error('AURA_V31_HASH');
+      }
+      return {gltf:await imageElementLoader().parseAsync(bytes,''),anatomical:true};
+    }
+    if(!response.ok&&response.status!==404)throw Error('AURA_V31_HTTP_'+response.status);
+  }catch(error){
+    if(signal?.aborted)throw error;
+    console.warn('Aura V31 unavailable; retaining lightform',error);
+  }
+  const response=await fetch(ASSET,{signal,cache:'force-cache'});
+  if(!response.ok)throw Error('AURA_RIG_ASSET_'+response.status);
+  const bytes=await response.arrayBuffer();
+  if(bytes.byteLength!==EXPECTED_BYTES)throw Error('AURA_RIG_ASSET_SIZE');
+  return {gltf:await imageElementLoader().parseAsync(bytes,''),anatomical:false};
+}
+export function calibrateOfficeLights(model,scale){
+  if(!Number.isFinite(scale)||scale<0||scale>1)throw Error('AURA_OFFICE_LIGHT_SCALE');
+  const lights=[];
+  model.traverse(o=>{if(o.isPointLight){const before=o.intensity;o.intensity=before*scale;lights.push({name:o.name,before,after:o.intensity});}});
+  return lights;
+}
 const FRAME_TIME=1000/30;
 function seeded(seed){let s=seed>>>0;return()=>((s=(Math.imul(s,1664525)+1013904223)>>>0)/4294967296);}
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -472,7 +558,7 @@ export function createBehaviorEngine(){
   };
 }
 
-function createLightBody(scene,model,bones,groups,isMobile,distantField){
+function createLightBody(scene,model,bones,groups,isMobile,distantField,stars){
   const body=groups.find(g=>g.kind===0).mesh;
   const jacket=groups.find(g=>g.kind===1).mesh;
   const hairMesh=groups.find(g=>g.kind===2).mesh;
@@ -920,12 +1006,12 @@ void main(){
   orbit.add(new THREE.Mesh(orbitGlowGeo,orbitGlowMat));scene.add(orbit);owned.push(orbitGeo,orbitMat,orbitGlowGeo,orbitGlowMat);
 
   const starCount=isMobile?180:340;
-  const starPos=[],starTw=[],stars=seeded(4242);
+  const starPos=[],starTw=[],starSeed=seeded(4242);
   for(let i=0;i<starCount;i++){
-    const depth=stars();
+    const depth=starSeed();
     const zLayer=i<50?.15+depth*.22:distantField?-1.25-depth*2.2:-.45-depth*.30;
-    starPos.push((stars()-.5)*1.15,1.04+stars()*.96,zLayer);
-    starTw.push(stars());
+    starPos.push((starSeed()-.5)*1.15,1.04+starSeed()*.96,zLayer);
+    starTw.push(starSeed());
   }
   const starGeo=new THREE.BufferGeometry();attr(starGeo,'position',starPos,3);attr(starGeo,'aTw',starTw,1);
   const starMat=new THREE.ShaderMaterial({uniforms:{uTime:time,uPixelRatio:pixelRatio},transparent:true,depthWrite:false,depthTest:true,blending:THREE.AdditiveBlending,
@@ -942,7 +1028,7 @@ void main(){
   gl_Position=projectionMatrix*modelViewMatrix*vec4(pos,1.0);
 }`,
     fragmentShader:String.raw`varying float vA;void main(){float d=length(gl_PointCoord-vec2(.5));gl_FragColor=vec4(.80,.93,1.0,(1.0-smoothstep(0.0,.5,d))*vA);}`});
-  const starField=new THREE.Points(starGeo,starMat);starField.frustumCulled=false;scene.add(starField);
+  const starField=new THREE.Points(starGeo,starMat);starField.frustumCulled=false;starField.visible=stars;scene.add(starField);
   owned.push(lineGeo,lineMat,sparkGeo,sparkMat,starGeo,starMat,auraPlaneGeo,auraPlaneMat,texture);
 
   const hp=new THREE.Vector3(),hq=new THREE.Quaternion(),sums=[new THREE.Vector3(),new THREE.Vector3()],counts=[0,0];
@@ -980,29 +1066,38 @@ void main(){
   };
 }
 
+// GLTFLoader sanitizes node names (three's PropertyBinding drops '.'), so 'Orb.outer' arrives as 'Orbouter'.
+const ORBITAL_SHELL=/^(Aura\.?OrbitalShell|Orb[._]?(outer|inner|orbit[A-Z]|rearDots|node\d+))$/;
+export const isOrbitalShellNode=name=>ORBITAL_SHELL.test(String(name||''));
+
 function disposeModel(model){
-  const geometries=new Set(),materials=new Set(),skeletons=new Set();
+  const geometries=new Set(),materials=new Set(),skeletons=new Set(),textures=new Set();
   model?.traverse(o=>{
     if(o.geometry)geometries.add(o.geometry);
     if(o.material)(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>materials.add(m));
     if(o.skeleton)skeletons.add(o.skeleton);
   });
-  geometries.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());skeletons.forEach(s=>s.dispose());
+  geometries.forEach(g=>g.dispose());materials.forEach(m=>{for(const value of Object.values(m))if(value?.isTexture)textures.add(value);m.dispose();});textures.forEach(t=>t.dispose());skeletons.forEach(s=>s.dispose());
 }
 
+// She holds her chin a little higher; the low camera and a level head made the jaw look heavy (operator 2026-11-28).
+export const CHIN_UP=-.11;
+export const SHOULDER_DROP=-.32;
 /**
  * GPU point drawing; exact zero-allocation CPU interpolation of vertices after real morph and skin transforms.
  * @param {HTMLCanvasElement} canvas
- * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean}} [options]
+ * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, onRenderStatus?: (state: string) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean, stars?: boolean, fullFigure?: boolean, operatorStudio?: boolean, webcam?: boolean}} [options]
  */
-export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false}={}){
-  const response=await fetch(ASSET,{signal,cache:'force-cache'});
-  if(!response.ok)throw Error('AURA_RIG_ASSET_'+response.status);
-  const bytes=await response.arrayBuffer();
-  if(bytes.byteLength!==EXPECTED_BYTES)throw Error('AURA_RIG_ASSET_SIZE');
-  const gltf=await new GLTFLoader().parseAsync(bytes,'');
+export async function createAuraRigLightform(canvas,{signal,onError,onRenderStatus,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false,operatorStudio=false,webcam=false}={}){
+  const {gltf,anatomical,authored=false,office=false,officeCamera=null}=await loadAvatar(signal,webcam);
   const model=gltf.scene;
-  let renderer,geometry,material,observer,domTelemetryObserver,lightBody,voiceTracker,qualityGovernor,behaviorEngine,raf=0,disposed=false;
+  // The V39.1 asset still carries the old orbital shell as separate 'Orb.*' meshes (rings, orbits, nodes) next
+  // to the figure; older assets grouped it as 'Aura.OrbitalShell'. Neither belongs on a realistic person.
+  const orbital=[];
+  model.traverse(o=>{if(o!==model&&isOrbitalShellNode(o.name))orbital.push(o);});
+  for(const o of orbital)o.removeFromParent();
+  canvas.dataset.avatarOrbitalShell=orbital.length?'removed':'absent';
+  let renderer,geometry,material,observer,domTelemetryObserver,lightBody,voiceTracker,qualityGovernor,behaviorEngine,secondaryRig,raf=0,disposed=false;
   const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
   let cleanup=()=>{};
   try{
@@ -1012,6 +1107,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     if(names.some(n=>!bones.has(n)))throw Error('AURA_RIG_BONES');
     const morphs=[];model.traverse(o=>{if(o.isSkinnedMesh&&o.morphTargetDictionary)morphs.push(o);});
     const required=['eyeBlinkLeft','eyeBlinkRight','jawOpen','mouthSmileLeft','mouthSmileRight','browInnerUp','viseme_aa','viseme_O'];
+    if(anatomical)required.push(...VISEMES.filter(n=>!required.includes(n)),'mouthClose','mouthPressLeft','mouthPressRight');
     const face=morphs.find(m=>required.every(n=>n in m.morphTargetDictionary));
     if(!face)throw Error('AURA_RIG_MORPHS');
     const probes=['eyeBlinkLeft','jawOpen'].map(name=>{
@@ -1035,7 +1131,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     };
     model.updateMatrixWorld(true);
     const isMobile=window.innerWidth<768;
-    const groups=createSamples(model,isMobile?.64:1);
+    const groups=anatomical?[]:createSamples(model,isMobile?.64:1);
     const total=groups.reduce((n,g)=>n+g.samples.length,0);
     geometry=new THREE.BufferGeometry();
     const positions=new Float32Array(total*3),normals=new Float32Array(total*3);
@@ -1053,17 +1149,75 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       transparent:true,depthWrite:false,depthTest:false,blending:THREE.AdditiveBlending
     });
     const scene=new THREE.Scene(),cloud=new THREE.Points(geometry,material);
-    cloud.frustumCulled=false;scene.add(cloud);
+    cloud.frustumCulled=false;if(!anatomical)scene.add(cloud);
 
-    const camera=new THREE.PerspectiveCamera(31,1,.03,20);
+    const camera=new THREE.PerspectiveCamera(office?officeCamera.fov:31,1,.03,office?officeCamera.far:20);
     camera.position.set(0,1.570,1.05);camera.lookAt(0,1.540,.03);
     renderer=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'low-power',preserveDrawingBuffer:true});
-    renderer.setClearColor(0x000000,0);
+    renderer.setClearColor(webcam?0x0b111a:0x000000,webcam?1:0);
 
-    lightBody=createLightBody(scene,model,bones,groups,isMobile,distantField);
+    if(anatomical){
+      // Render the authored GLB materials and meshes in the SAME portrait camera/canvas.
+      // Reuse the existing pose, morph, voice and cognitive-state logic below.
+      model.traverse(o=>{if(o.isSkinnedMesh)o.frustumCulled=false;});
+      const orbitalShell=model.getObjectByName('Aura.OrbitalShell');if(orbitalShell)orbitalShell.removeFromParent();
+      canvas.dataset.orbitalShellRemoved=String(Boolean(orbitalShell));
+      scene.add(model);
+      let optics;
+      if(office){
+        renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;
+        // Office photo surfaces are unlit, while the avatar uses physical materials.
+        // Calibrate the three imported point lights locally, not global exposure.
+        const officeLightScale=.12;
+        const officeLights=calibrateOfficeLights(model,officeLightScale);
+        canvas.dataset.officeLights=JSON.stringify(officeLights);
+        canvas.dataset.officeLightCount=String(officeLights.length);
+        if(officeLights.length!==3)console.warn('Unexpected Office V40 light count',officeLights.length);
+        const ambient=new THREE.HemisphereLight(0xfff3e7,0x353c49,.22);scene.add(ambient);
+        canvas.dataset.officeLightScale=String(officeLightScale);
+        const look=applyOfficeLook(scene,model,renderer);
+        canvas.dataset.officeEnvironment=look.status.environment?String(OFFICE_ENVIRONMENT_INTENSITY):'unavailable';
+        canvas.dataset.officeSkinPixels=String(look.status.skinPixels);
+        canvas.dataset.officeHairMaterials=String(look.status.hairMaterials);
+        canvas.dataset.officeDeskBounce=String(look.status.deskBounce);
+        optics={ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'authored',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:look.status.environment,surfaceCount:0,skinDetailReady:look.status.skinPixels>0,hairDetailReady:look.status.hairMaterials>0}),dispose(){scene.remove(ambient);look.dispose();}};
+      }else optics=createV31OpticalRig(scene,model,renderer,{operatorStudio,authored});
+      lightBody={
+        update(_t,_e,_b,_s,_q,_d,_p,dt,reduced){
+          const status=optics.update(dt,reduced);
+          canvas.dataset.eyePupilScale=status.pupilScale.toFixed(3);
+          canvas.dataset.outfit=status.outfit;
+          canvas.dataset.photoLikeness=status.photo;
+          canvas.dataset.eyePupilShader=status.pupilReady?'configured':'unavailable';
+          canvas.dataset.studioEnvironment=status.environmentReady?'configured':'unavailable';
+          canvas.dataset.opticalSurfaceCount=String(status.surfaceCount);
+          canvas.dataset.skinDetailShader=status.skinDetailReady?'configured':'unavailable';
+          canvas.dataset.hairDetailShader=status.hairDetailReady?'configured':'unavailable';
+        },
+        view(viewCamera){return optics.view(viewCamera);},
+        dispose(){optics.dispose();}
+      };
+      if(operatorStudio)await optics.ready;
+      if(signal?.aborted)throw new DOMException('Aborted','AbortError');
+    }else{
+      lightBody=createLightBody(scene,model,bones,groups,isMobile,distantField,stars);
+    }
     voiceTracker=createVoiceFormantTracker();
     qualityGovernor=createQualityGovernor(isMobile);
     behaviorEngine=createBehaviorEngine();
+    const bodyRig=anatomical&&!office?createAuraBodyRig(model,bones):null;
+    if(bodyRig)void loadBodyCapture(signal).then(clips=>{if(!disposed&&clips)bodyRig.setCapture(clips);});
+    const human=anatomical?createHumanBehavior():null;
+    function applyMotionStyle(next){const style=normalizeMotionStyle(next);bodyRig?.setStyle(style);human?.setStyle(style);canvas.dataset.motionStyleFeedback=String(style.feedbackCount);}
+    let styleBusy=false,styleRevision=0;
+    if(anatomical){const rev=styleRevision;void fetch('/api/aura/motion/style',{signal,cache:'no-store'}).then(r=>r.ok?r.json():null).then(data=>{if(!disposed&&data&&rev===styleRevision)applyMotionStyle(data.style);}).catch(()=>{});}
+    const recorded=anatomical?createRecordedMotion():null;
+    if(recorded)void loadRecordedMotion(signal).then(clips=>{if(!disposed&&clips)recorded.setLibrary(clips);});
+    secondaryRig=anatomical&&!office?createSecondaryRig(scene,model,bones,renderer,isMobile,{
+      operatorStudio,webcam,
+      onStudioReady:()=>{if(motion.matches)render(0);},
+    }):null;
+    if(anatomical&&operatorStudio)canvas.dataset.studio='operator';
 
     // Pre-allocated spring state objects (zero array allocations per frame)
     const yawSpring={val:0,vel:0};
@@ -1077,14 +1231,29 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
     };
 
     let energy=0,gazeX=0,gazeY=0,smoothJaw=0;
+    const speechPose=emptySpeechPose(),speechTarget=emptySpeechPose(),naturalBlink=createNaturalBlink(),microSaccades=createMicroSaccades();let lastGazeAim=0;
+    const HAIR_SWAY=['HairFrontSway','HairBackSway','HairSideSway'];
+    const officeHair=office?createSecondaryMotion():null,hairSway=[];
+    if(office)model.traverse(o=>{if(o.isSkinnedMesh&&HAIR_SWAY.every(n=>n in (o.morphTargetDictionary||{})))hairSway.push(o);});
+    if(office)canvas.dataset.hairSwayMeshes=String(hairSway.length);
+    const neuralMixer=createNeuralMixer();let neuralPlayback=null;
+    const faceCoordinator=anatomical?createFaceCoordination():null;
+    const faceBase=Object.fromEntries(COORDINATED_CHANNELS.map(n=>[n,0]));
+    let capturedFaceBlend=0;
+    let speechAccent=0,previousSpeechLevel=0;
     let listeningSince=0, previousYaw=0;
     let smoothAA=0,smoothO=0,smoothE=0,smoothU=0,decisionBlend=0,pupilSize=0.31;
     let pointerX=0,pointerY=0,camX=0,camY=0,busPhase=null;
     let last=-Infinity,lastStepTime=0;
+    // On the stage the camera comes closer during a conversation, so her face has the pixels for its detail.
+    const framing=operatorStudio&&fullFigure&&!webcam?createStageFraming():null,headPoint=new THREE.Vector3();
+    // Seen close on the stage, the full opening looked like a puppet's jaw.
+    const mouthGain=operatorStudio?.62:1;
+    let closeness=0;
     let state={
       active:false,speaking:false,listening:false,
-      cognitivePhase:null,
-      x:0,y:0,audioLevel:null,phonemes:null
+      cognitivePhase:null,presentationTone:'neutral',
+      x:0,y:0,audioLevel:null,phonemes:null,speechPlayback:null
     };
     const temp=new THREE.Vector3(),q=new THREE.Quaternion(),euler=new THREE.Euler(0,0,0,'YXZ');
     const rotate=(name,x,y,z)=>{const entry=bones.get(name);if(!entry)return;entry.bone.quaternion.copy(entry.base).multiply(q.setFromEuler(euler.set(x,y,z,'YXZ')));};
@@ -1161,7 +1330,18 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
 
       const liveFormants=voiceTracker.sample();
       const hasExternalLevel=typeof state.audioLevel==='number'&&Number.isFinite(state.audioLevel);
-      const currentAudioLevel=liveFormants?liveFormants.level:(hasExternalLevel?finiteClamp(state.audioLevel,0,1,0):0);
+      const playback=anatomical?state.speechPlayback:null;
+      const timed=Boolean(playback&&validSpeechTimeline(playback.timeline)&&playback.audio);
+      const mediaPlaying=Boolean(playback?.audio&&state.speaking&&!playback.audio.paused&&!playback.audio.ended&&!still);
+      const playing=timed&&mediaPlaying;
+      if(neuralPlayback!==playback){neuralMixer.update(null,NaN,dt,false);neuralPlayback=playback;}
+      const neural=neuralMixer.update(playback?.timeline?.neural,mediaPlaying?playback.audio.currentTime:NaN,dt,mediaPlaying);
+      if(timed){sampleSpeechPose(playback.timeline,playing?playback.audio.currentTime:NaN,speechTarget);}
+      else sampleSpeechPose(null,NaN,speechTarget);
+      if(still){sampleSpeechPose(null,NaN,speechPose);}else approachSpeechPose(speechPose,speechTarget,dt);
+      const currentAudioLevel=timed?speechTarget.level:(liveFormants?liveFormants.level:(hasExternalLevel?finiteClamp(state.audioLevel,0,1,0):0));
+      const speechSignal=Boolean(timed||liveFormants||hasExternalLevel);
+      const speechActive=Boolean(state.speaking&&!still&&(!playback?.audio||mediaPlaying));
 
       const activeSignal=Number(state.active||state.speaking||state.listening||isAnalyzing||isVerifying)+currentAudioLevel*0.48;
       energy=still?Number(state.active):energy+(activeSignal-energy)*.08;
@@ -1176,13 +1356,14 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       const inputX=Math.abs(state.x)>0.01?finiteClamp(state.x,-1,1,0):pointerX;
       const inputY=Math.abs(state.y)>0.01?finiteClamp(state.y,-1,1,0):pointerY;
 
+      const humanPose=human?.update({presentationTone:state.presentationTone,phase,active:state.active,speaking:state.speaking,listening:state.listening,level:currentAudioLevel,x:inputX,y:inputY},dt,still);
       const contact=leadWithEyes&&state.listening&&!still;
       const contactAge=contact?Math.max(0,t-listeningSince):0;
       const follow=smoothstep(.22,.90,contactAge);
       const idleYaw=clamp(inputX,-1,1)*.36+organicYaw+verifyScanX*.35;
-      const targetYaw=still?0:contact?previousYaw*(1-follow)+idleYaw*.12*follow:idleYaw;
-      const targetPitch=still?0:clamp(inputY,-1,1)*.16+organicPitch+(state.listening?.032:0)-(isAnalyzing?.025:0);
-      const targetRoll=still?0:organicRoll-targetYaw*.15+(state.listening?.042:0)+analyzeTilt;
+      const targetYaw=still?0:humanPose?humanPose.headYaw:contact?previousYaw*(1-follow)+idleYaw*.12*follow:idleYaw;
+      const targetPitch=still?0:humanPose?humanPose.headPitch:clamp(inputY,-1,1)*.16+organicPitch+(state.listening?.032:0)-(isAnalyzing?.025:0);
+      const targetRoll=still?0:humanPose?humanPose.headRoll:organicRoll-targetYaw*.15+(state.listening?.042:0)+analyzeTilt;
 
       if(still){
         yawSpring.val=yawSpring.vel=pitchSpring.val=pitchSpring.vel=rollSpring.val=rollSpring.vel=camX=camY=0;
@@ -1198,18 +1379,35 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       camera.lookAt(0,1.540,.03);
 
       const breathPhase=t*1.15;
-      const breath=still?0:Math.sin(breathPhase)+.24*Math.sin(breathPhase*2.0-.55);
-      rotate('Spine2',still?0:.021*breath,yaw*.16,roll*.24);
+      const breath=still?0:humanPose?humanPose.breath:Math.sin(breathPhase)+.24*Math.sin(breathPhase*2.0-.55);
+      // Seated in the office: a smaller breath in the chest and the weight shifting in the chair. The authored
+      // seated pose is the base, so these stay small rotations on top of it.
+      if(!office)rotate('Spine2',still?0:.021*breath,yaw*.16,roll*.24);
+      else rotate('Spine2',still?0:.011*breath,yaw*.07+(humanPose?.weight||0)*1.1,roll*.10+(humanPose?.weight||0)*.7);
       rotate('Neck',pitch*.36-.008*breath,yaw*.28,roll*.34);
-      rotate('Head',pitch*.72+(state.speaking&&!still?.018*Math.sin(t*3.9)*clamp(smoothJaw*2.5,0.2,1.0):0),yaw*.76,roll*.64);
-      rotate('LeftShoulder',still?0:.016*breath,0,-.009*breath);
-      rotate('RightShoulder',still?0:.016*breath+.003,0,.009*breath);
+      rotate('Head',pitch*.72+(anatomical&&!still?CHIN_UP:0)+(!anatomical&&state.speaking&&!still?.018*Math.sin(t*3.9)*clamp(smoothJaw*2.5,0.2,1.0):0),yaw*.76,roll*.64);
+      // The model is authored in an A-pose; with the arms lowered the collarbones stayed raised and the upper arm
+      // bowed out from the shoulder like a U (operator 2026-11-28). The collarbones are lowered to follow the arms.
+      const drop=anatomical&&!office?SHOULDER_DROP:0;
+      const shoulderLift=still?0:(humanPose?.shoulderLift||0);
+      if(!office)rotate('LeftShoulder',still?0:.027*breath+.025*shoulderLift,0,-.016*breath+drop-.065*shoulderLift);
+      if(!office)rotate('RightShoulder',still?0:.027*breath+.003+.025*shoulderLift,0,.016*breath-drop+.065*shoulderLift);
+      if(office){rotate('LeftShoulder',still?0:.014*breath+.012*shoulderLift,0,-.008*breath-.03*shoulderLift);rotate('RightShoulder',still?0:.014*breath+.012*shoulderLift,0,.008*breath+.03*shoulderLift);}
+      if(office&&humanPose?.shiftEvent>0&&!still)canvas.dispatchEvent(new CustomEvent('aura-foley',{bubbles:true,detail:{kind:'chair',strength:humanPose.shiftEvent}}));
+      canvas.dataset.shoulderLift=shoulderLift.toFixed(3);
 
-      for(let j=0;j<4;j++){
+      // Office: the hair follows the head with a spring-damper lag on its four bones and its three sway
+      // morphs (front, back, side), then settles. The studio parts of the secondary rig stay off here.
+      if(officeHair){
+        const p=officeHair.update({yaw:yaw*1.5,pitch:pitch*1.5,z:0,drift:(humanPose?.hairYaw||0)*.6},dt,still);
+        for(let j=0;j<4;j++)rotate(j?'Ponytail'+j:'PonytailRoot',p.pitch[j],p.yaw[j],still?0:-roll*.22);
+        for(const o of hairSway)for(let k=0;k<3;k++){const idx=o.morphTargetDictionary[HAIR_SWAY[k]];if(idx!==undefined)o.morphTargetInfluences[idx]=[p.front,p.back,p.side][k];}
+        canvas.dataset.hairSway=`${p.front.toFixed(3)},${p.back.toFixed(3)},${p.side.toFixed(3)}`;
+      }else if(!secondaryRig)for(let j=0;j<4;j++){
         const lag=j*.46;
         rotate(j?'Ponytail'+j:'PonytailRoot',
-          still?0:.046*Math.sin(t*1.14-lag)-pitch*.13,
-          still?0:.076*Math.sin(t*.96-lag)-yaw*.19,
+          still?0:humanPose?humanPose.hairPitch*(1+j*.18):.046*Math.sin(t*1.14-lag)-pitch*.13,
+          still?0:humanPose?humanPose.hairYaw*(1+j*.18):.076*Math.sin(t*.96-lag)-yaw*.19,
           still?0:-roll*.22
         );
       }
@@ -1217,10 +1415,14 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       const blinkCycle=t%5.3;
       const b1=smoothstep(1.98,2.06,blinkCycle)*(1-smoothstep(2.06,2.23,blinkCycle));
       const b2=smoothstep(2.32,2.39,blinkCycle)*(1-smoothstep(2.39,2.54,blinkCycle))*.84;
-      const blink=still?0:Math.max(b1,b2);
+      const gazeAim=humanPose?humanPose.attentionX*EYE_GAIN_X:0,gazeShift=Math.abs(gazeAim-lastGazeAim);lastGazeAim=gazeAim;
+      const blink=still?0:anatomical?naturalBlink(t,currentAudioLevel,gazeShift*6):Math.max(b1,b2);
 
-      const visemes=behaviorEngine.computeVisemes(t,still,state,liveFormants,hasExternalLevel);
-      smoothJaw=still?0:finiteClamp(smoothJaw+(visemes.jaw-smoothJaw)*.32,0,1,0);
+      // V31 never pretends that the synthetic cadence is a measured phoneme.
+      const canUseFallback=!anatomical||Boolean(liveFormants||hasExternalLevel||state.phonemes);
+      const visemes=behaviorEngine.computeVisemes(t,still||timed||!canUseFallback,state,liveFormants,hasExternalLevel);
+      smoothJaw=timed?speechPose.jaw:still?0:finiteClamp(smoothJaw+(visemes.jaw-smoothJaw)*(anatomical?1-Math.exp(-dt/.035):.32),0,1,0);
+      if(anatomical){const rise=Math.max(0,currentAudioLevel-previousSpeechLevel);speechAccent=Math.max(speechAccent*Math.exp(-dt/0.18),state.speaking?Math.min(1,rise*2.2):0);previousSpeechLevel=currentAudioLevel;}
       smoothAA=still?0:finiteClamp(smoothAA+(visemes.aa-smoothAA)*.30,0,1,0);
       smoothO=still?0:finiteClamp(smoothO+(visemes.O-smoothO)*.30,0,1,0);
       smoothE=still?0:finiteClamp(smoothE+(visemes.E-smoothE)*.28,0,1,0);
@@ -1229,35 +1431,166 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       const targetPupil=0.30+(isAnalyzing?0.065:0)+(state.listening?0.045:0)+0.03*energy+0.02*Math.sin(t*0.7);
       pupilSize=still?0.32:pupilSize+(targetPupil-pupilSize)*0.12;
 
-      const smile=still?.09:.09+.045*(1+Math.sin(t*.72))+.04*energy-(isAnalyzing?.03:0);
+      const smile=humanPose?humanPose.smile:still?.09:.09+.045*(1+Math.sin(t*.72))+.04*energy-(isAnalyzing?.03:0);
       const microSaccadeX=still?0:(isVerifying?verifyScanX:(.032*Math.sin(t*2.05)+.018*Math.cos(t*4.9)));
       const microSaccadeY=still?0:.022*Math.cos(t*1.75)-(isVerifying?.03:0);
       const gazeWeight=relaxedGaze&&state.listening?.15:1;
-      const eyeTarget=contact?clamp(-yaw*1.8+microSaccadeX*.05,-.55,.55):(yaw*.44+microSaccadeX)*gazeWeight;
-      gazeX=still?0:gazeX+(eyeTarget-gazeX)*(contact?1-Math.exp(-dt*24):.24);
-      gazeY=still?0:gazeY+((pitch*.46+microSaccadeY)*gazeWeight-gazeY)*.24;
+      const fixation=humanPose?resolveEyeFixation(humanPose.attentionX,humanPose.attentionY,yaw,pitch):null;
+      // Human eyes hold a fixation and then jump; a continuous sine drift read as nervous flicking, and the
+      // former 2.35x gain pushed the irises into the eye corners on an ordinary glance (review 2026-12-02).
+      const hold=fixation?microSaccades.update(t,still):null;
+      const eyeTarget=fixation?finiteClamp(fixation.x*EYE_GAIN_X+hold.x,-EYE_LIMIT_X,EYE_LIMIT_X,0):contact?clamp(-yaw*1.8+microSaccadeX*.05,-.55,.55):(yaw*.44+microSaccadeX)*gazeWeight;
+      gazeX=still?0:gazeX+(eyeTarget-gazeX)*(humanPose?1-Math.exp(-dt/.045):contact?1-Math.exp(-dt*24):.24);
+      gazeY=still?0:gazeY+((fixation?finiteClamp(fixation.y*EYE_GAIN_Y+hold.y,-EYE_LIMIT_Y,EYE_LIMIT_Y,0):(pitch*.46+microSaccadeY)*gazeWeight)-gazeY)*(humanPose?1-Math.exp(-dt/.045):.24);
 
-      const squint=still?0:finiteClamp(smile*.45+visemes.cheek+(isAnalyzing?.14:0),0,.38,0);
+      const squint=still?0:humanPose?humanPose.cheek:finiteClamp(smile*.45+visemes.cheek+(isAnalyzing?.14:0),0,.38,0);
 
-      const lid=relaxedGaze?.18+.82*blink:blink;
+      const lid=anatomical?Math.min(1,.08+.92*blink):(relaxedGaze?.18+.82*blink:blink);
       assign('eyeBlinkLeft',lid);assign('eyeBlinkRight',lid);
       assign('eyeSquintLeft',squint);assign('eyeSquintRight',squint);
       assign('cheekSquintLeft',squint*.7);assign('cheekSquintRight',squint*.7);
-      assign('jawOpen',smoothJaw);
-      assign('viseme_aa',smoothAA);
-      assign('viseme_O',smoothO);
-      assign('viseme_E',smoothE);
-      assign('viseme_U',smoothU);
-      assign('mouthSmileLeft',smile);assign('mouthSmileRight',smile);
-      assign('browInnerUp',still?0:.05+.15*energy*(.5+.5*Math.sin(t*1.25))+smoothJaw*.15+(isDecision?.14:0));
-      assign('browOuterUpLeft',still?0:.03+.08*energy*(.5+.5*Math.cos(t*1.1)));
-      assign('browOuterUpRight',still?0:.03+.08*energy*(.5+.5*Math.cos(t*1.1)));
-      assign('noseSneerLeft',smoothJaw*.12);assign('noseSneerRight',smoothJaw*.12);
+      assign('jawOpen',smoothJaw*mouthGain);
+      if(anatomical){
+        // The GLB has the full Oculus set, including teeth/tongue morphs.
+        for(let i=0;i<VISEMES.length;i++){
+          let value=timed?speechPose.weights[i]:0;
+          if(!timed){if(i===0)value=smoothAA*.65;else if(i===1)value=smoothE*.65;else if(i===3)value=smoothO*.65;else if(i===4)value=smoothU*.65;}
+          // The mouth shapes open the jaw too; they are scaled with it, so the opening never shows the mouth's back.
+          assign(VISEMES[i],value*mouthGain);
+        }
+        assign('mouthClose',timed?speechPose.close:0);
+        const press=timed?speechPose.press:(humanPose?.lipPress||0),asym=humanPose?.smileAsym||0;
+        assign('mouthPressLeft',press);assign('mouthPressRight',press);
+        assign('mouthSmileLeft',smile*(1+asym));assign('mouthSmileRight',smile*.88*(1-asym));
+        assign('browInnerUp',humanPose?.brow??0);
+        assign('browOuterUpLeft',(humanPose?.brow??0)*.62);
+        assign('browOuterUpRight',(humanPose?.brow??0)*.48);
+        // Eyelids track vertical gaze without stacking on a closed blink.
+        assign('eyeWideLeft',still?0:Math.max(0,gazeY)*.25*(1-blink));
+        assign('eyeWideRight',still?0:Math.max(0,gazeY)*.25*(1-blink));
+        canvas.dataset.humanBehavior=humanPose?.mode||'idle';
+        canvas.dataset.speechAccent=(humanPose?.accent||0).toFixed(3);
+        assign('noseSneerLeft',0);assign('noseSneerRight',0);
+        assign('browDownLeft',0);assign('browDownRight',0);
+        // One owner for speech channels: crossfade the local viseme pose into the
+        // named SDK pose. Non-speech gaze/eyelid/brow ownership stays unchanged.
+        const mix=neural.blend;
+        for(let i=0;i<VISEMES.length;i++){
+          const idx=face.morphTargetDictionary[VISEMES[i]];
+          if(idx!==undefined)assign(VISEMES[i],face.morphTargetInfluences[idx]*(1-mix));
+        }
+        for(let i=0;i<FACE_CHANNELS.length;i++){
+          const n=FACE_CHANNELS[i],idx=face.morphTargetDictionary[n];
+          if(idx===undefined||!neural.channelMask[i])continue;
+          const base=n==='jawOpen'?smoothJaw:n==='mouthClose'?(timed?speechPose.close:0):n.startsWith('mouthPress')?(timed?speechPose.press:0):n==='mouthSmileLeft'?smile:n==='mouthSmileRight'?smile*.88:n.startsWith('cheekSquint')?squint*.7:0;
+          let target=neural.pose[i]*(n==='jawOpen'?.35:n==='mouthClose'?.35:.60);
+          if(n==='jawOpen')target*=1-.65*neural.pose[4];
+          assign(n,base*(1-mix)+target*mix);
+        }
+        // Recorded upper-face performance is a separate layer. Never override
+        // spoken mouth, jaw, visemes or the explicit operator gaze controller.
+        const capture=recorded.update(state.listening?'listening':state.speaking?'speaking':'idle',dt,still);
+        capturedFaceBlend=capture.blend;
+        for(let i=0;i<RECORDED_CHANNELS.length;i++){
+          const name=RECORDED_CHANNELS[i];
+          if((state.speaking||mediaPlaying)&&(/^(mouth|cheek)/.test(name)))continue;
+          const index=face.morphTargetDictionary[name];if(index===undefined)continue;
+          const base=face.morphTargetInfluences[index]||0;
+          assign(name,base*(1-capture.blend)+capture.weights[i]*capture.blend);
+        }
+        canvas.dataset.recordedMotion=capture.active?'recorded-video':'procedural-fallback';
+        canvas.dataset.recordedClip=capture.id||'';
+        canvas.dataset.speechMotion=neural.active?'nvidia-a2f-local':timed?'pcm-viseme-experimental':liveFormants?'audio-formant-fallback':hasExternalLevel||state.phonemes?'explicit-input':'no-audio-analysis';
+      }else{
+        assign('viseme_aa',smoothAA);
+        assign('viseme_O',smoothO);
+        assign('viseme_E',smoothE);
+        assign('viseme_U',smoothU);
+        assign('mouthSmileLeft',smile);assign('mouthSmileRight',smile);
+        assign('browInnerUp',still?0:.05+.15*energy*(.5+.5*Math.sin(t*1.25))+smoothJaw*.15+(isDecision?.14:0));
+        assign('browOuterUpLeft',still?0:.03+.08*energy*(.5+.5*Math.cos(t*1.1)));
+        assign('browOuterUpRight',still?0:.03+.08*energy*(.5+.5*Math.cos(t*1.1)));
+        assign('noseSneerLeft',smoothJaw*.12);assign('noseSneerRight',smoothJaw*.12);
+      }
+      canvas.dataset.eyeGazeX=gazeX.toFixed(4);canvas.dataset.eyeGazeY=gazeY.toFixed(4);
       assign('eyeLookInLeft',Math.max(0,gazeX));assign('eyeLookOutLeft',Math.max(0,-gazeX));
       assign('eyeLookOutRight',Math.max(0,gazeX));assign('eyeLookInRight',Math.max(0,-gazeX));
       assign('eyeLookUpLeft',Math.max(0,gazeY));assign('eyeLookDownLeft',Math.max(0,-gazeY));
       assign('eyeLookUpRight',Math.max(0,gazeY));assign('eyeLookDownRight',Math.max(0,-gazeY));
 
+      const bodyPose=bodyRig?.update(dt,still,humanPose);
+      if(bodyPose){
+        rotate('Spine2',still?0:.021*breath+(bodyPose.life?.chestPitch||0)+(bodyPose.torsoPitch||0),
+          yaw*.16+(bodyPose.torsoYaw||0),roll*.24+(bodyPose.life?.chestRoll||0)+(bodyPose.torsoRoll||0));
+        // Semantic head actions are evaluated on the same body clock, before the hair physics.
+        if(bodyPose.headNod||bodyPose.headShake){
+          rotate('Neck',pitch*.36-.008*breath+bodyPose.headNod*.28,yaw*.28+bodyPose.headShake*.28,roll*.34);
+          rotate('Head',pitch*.72+CHIN_UP+bodyPose.headNod*.72,yaw*.76+bodyPose.headShake*.72,roll*.64);
+        }
+        if(bodyPose.shrug>0&&!still){
+          const idx=face.morphTargetDictionary.browInnerUp;
+          if(idx!==undefined)assign('browInnerUp',Math.max(face.morphTargetInfluences[idx]||0,.20*bodyPose.shrug));
+        }
+        // Semantic smiles are resolved below by the final facial coordinator.
+        canvas.dataset.fingerCount=bodyPose.fingerCount===null?'':String(bodyPose.fingerCount);
+        canvas.dataset.semanticSmile=bodyPose.smileCue.toFixed(3);
+        // On the Operator Stage she is always seen whole (fullFigure); the portrait widens only while she moves.
+        const wide=fullFigure?1:bodyPose.wide,offset=bodyPose.rootZ;
+        // On the stage the camera comes a little closer (operator 2026-11-28: "zoom in a little") but keeps her boots in view.
+        const far=fullFigure?Math.max(operatorStudio?4.05:3.45,1.02/(2*Math.tan(camera.fov*Math.PI/360)*camera.aspect)):4.0/Math.min(1,camera.aspect);
+        const eyeY=fullFigure?1.50:.89,aimY=fullFigure?.87:.87;
+        camera.position.set(camX*(1-wide),1.570+camY+(eyeY-1.570-camY)*wide,1.05+(far-1.05)*wide);
+        camera.lookAt(0,1.540+(aimY-1.540)*wide,.03+.18*wide);
+        closeness=framing?.update(dt,{conversing:!state.workView&&Boolean(state.conversation||state.speaking||state.listening||mediaPlaying),
+          moving:bodyPose.action==='advance'||bodyPose.action==='return'},still)||0;
+        if(closeness){
+          // Waist up, or farther back when the canvas is too narrow for her shoulders.
+          // After she has walked forward the camera follows part of the way, so she is nearer without losing her crown.
+          const near=.03+.6*Math.max(0,offset)+Math.max(1.95,.72/(2*Math.tan(camera.fov*Math.PI/360)*camera.aspect));
+          const mix=(a,b)=>a+(b-a)*closeness;
+          // At eye level, as the portrait was taken: from below, the underside of the chin showed.
+          camera.position.set(camera.position.x*(1-closeness),mix(camera.position.y,1.64),mix(camera.position.z,Math.min(far,near)));
+          camera.lookAt(0,mix(1.540+(aimY-1.540)*wide,1.36),mix(.03+.18*wide,.03));
+        }
+        if(webcam){
+          const aspect=Math.max(.35,camera.aspect);
+          const distance=Math.max(.355,.30/aspect)/Math.tan(camera.fov*Math.PI/360);
+          const x=model.position.x,z=model.position.z;
+          camera.position.set(x+camX*.12,1.63,z+distance+.08);
+          camera.lookAt(x,1.44,z+.03);
+          camera.updateMatrixWorld(true);
+          canvas.dataset.cameraMode='webcam';
+          canvas.dataset.cameraDistance=distance.toFixed(3);
+        }
+        canvas.dataset.bodyAction=bodyPose.action||'idle';
+        canvas.dataset.bodyCaptureClip=bodyPose.captureId||'';
+        canvas.dataset.bodyCaptureBlend=bodyPose.captureBlend.toFixed(3);
+        canvas.dataset.idleActivity=bodyPose.life?.activity||'rest';
+        canvas.dataset.bodyTravel=offset.toFixed(3);
+        canvas.dataset.bodyFrame=wide.toFixed(3);
+      }
+      if(faceCoordinator){
+        const getWeight=name=>{const idx=face.morphTargetDictionary[name];return idx===undefined?0:face.morphTargetInfluences[idx]||0;};
+        for(const n of COORDINATED_CHANNELS)faceBase[n]=getWeight(n);
+        const coordinated=faceCoordinator.update(faceBase,{mode:humanPose?.mode,speaking:state.speaking||mediaPlaying,close:getWeight('mouthClose'),press:Math.max(getWeight('mouthPressLeft'),getWeight('mouthPressRight')),smileCue:bodyPose?.smileCue||0,capturedBlend:capturedFaceBlend,neuralBlend:neural.blend},dt,still);
+        for(const n of COORDINATED_CHANNELS)assign(n,n==='jawOpen'?coordinated[n]*mouthGain:coordinated[n]);
+        canvas.dataset.faceCoordination='v1';
+      }
+      if(anatomical){
+        const readSpeech=name=>{const idx=face.morphTargetDictionary[name];return idx===undefined?0:face.morphTargetInfluences[idx]||0;};
+        const finalJaw=constrainSpeechMouth(readSpeech,assign,{active:speechActive,level:currentAudioLevel,hasSignal:speechSignal,restPress:still?0:(humanPose?.lipPress||0)});
+        canvas.dataset.finalJaw=finalJaw.toFixed(4);
+        canvas.dataset.speechSignal=String(speechSignal);
+      }
+      if(secondaryRig){
+        const secondary=secondaryRig.update({camera,yaw:yaw+(bodyPose?.headShake||0),pitch:pitch+(bodyPose?.headNod||0),z:bodyPose?.rootZ||0,flex:Math.max(bodyPose?.gesture||0,Math.abs(bodyPose?.swing||0)*3),wide:webcam?0:fullFigure?1:bodyPose?.wide||0,quality:qualityTier,leftLift:bodyPose?.leftLift||0,rightLift:bodyPose?.rightLift||0,drift:bodyPose?.life?.hair||0},rawDt/1000,still);
+        canvas.dataset.hairSway=[secondary.front,secondary.back,secondary.side].map(x=>x.toFixed(3)).join(',');
+        canvas.dataset.hairMorphMeshes=String(secondary.hairMeshes);
+        canvas.dataset.textileResponseMaterials=String(secondary.textileMaterials);
+        canvas.dataset.groundContact=String(secondary.ground);
+        if(operatorStudio)canvas.dataset.studioLogo=secondary.studioLogo?'ready':'loading';
+        canvas.dataset.floorReflection=operatorStudio?'material':secondary.reflection?'planar':'adaptive-fallback';
+      }
       model.updateMatrixWorld(true);
 
       let cursor=0;
@@ -1296,13 +1629,40 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       }
       geometry.attributes.position.needsUpdate=true;geometry.attributes.aNormal.needsUpdate=true;
       material.uniforms.uTime.value=t;material.uniforms.uEnergy.value=energy;
-      lightBody.update(t,energy,blink,finiteClamp(smoothJaw*2.0,0,1,0),qualityTier,decisionBlend,pupilSize);
+      lightBody.update(t,energy,blink,finiteClamp(smoothJaw*2.0,0,1,0),qualityTier,decisionBlend,pupilSize,dt,still);
+      if(office){
+        model.updateMatrixWorld(true);officeCamera.getWorldPosition(camera.position);officeCamera.getWorldQuaternion(camera.quaternion);
+        const ratio=Math.max(1,officeCamera.aspect/Math.max(.35,camera.aspect));
+        camera.fov=Math.min(75,2*Math.atan(Math.tan(officeCamera.fov*Math.PI/360)*ratio)*180/Math.PI);camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
+        canvas.dataset.cameraMode='office-webcam';canvas.dataset.cameraDistance=camera.position.distanceTo(bones.get('Head').bone.getWorldPosition(headPoint)).toFixed(3);
+        const center=bones.get('Head').bone.getWorldPosition(headPoint),y=center.y;
+        const top=(1-headPoint.set(center.x,y+.15,center.z).project(camera).y)/2;
+        bones.get('Head').bone.getWorldPosition(headPoint);
+        const bottom=(1-headPoint.set(headPoint.x,y-.13,headPoint.z).project(camera).y)/2;
+        canvas.dataset.headTop=top.toFixed(4);canvas.dataset.headSize=(bottom-top).toFixed(4);
+      }else if(anatomical&&(framing||webcam)){
+        camera.updateMatrixWorld();
+        canvas.dataset.photoHair=(lightBody.view?.(camera)||0).toFixed(2);
+        canvas.dataset.stageFraming=closeness.toFixed(2);
+        // Where her head is on the canvas (fractions of its height), for the still portrait beside the IDE.
+        const z=webcam?model.position.z:Number(canvas.dataset.bodyTravel)||0,x=webcam?model.position.x:0,top=(1-headPoint.set(x,1.80,z).project(camera).y)/2,bottom=(1-headPoint.set(x,1.47,z).project(camera).y)/2;
+        canvas.dataset.headTop=top.toFixed(4);canvas.dataset.headSize=(bottom-top).toFixed(4);
+      }else if(anatomical)lightBody.view?.(camera);
 
       let signature=0;for(let j=0;j<Math.min(positions.length,6000);j+=31)signature+=positions[j]*(j+1);
-      canvas.dataset.renderedPoints=String(total);canvas.dataset.renderer='rigged-particle-field';
-      canvas.dataset.hairPoints=String(groups.find(g=>g.kind===2).samples.length);
-      canvas.dataset.torsoPoints=String(groups.find(g=>g.kind===1).samples.length);
+      canvas.dataset.renderedPoints=String(total);canvas.dataset.renderer=anatomical?'rigged-anatomical-v31':'rigged-particle-field';
+      canvas.dataset.avatarVersion=office?'V40':authored?'V39.1':anatomical?'V31':'lightform';
+      canvas.dataset.hairPoints=String(groups.find(g=>g.kind===2)?.samples.length??0);
+      canvas.dataset.torsoPoints=String(groups.find(g=>g.kind===1)?.samples.length??0);
       canvas.dataset.yaw=yaw.toFixed(4);canvas.dataset.blink=blink.toFixed(4);canvas.dataset.jaw=smoothJaw.toFixed(4);
+      if(anatomical){
+        // Measure the deformed geometry rather than synthesizing a motion receipt from state.
+        signature=0;
+        for(let p=0;p<probes.length;p++){
+          face.getVertexPosition(probes[p].vertex,temp).applyMatrix4(face.matrixWorld);
+          signature+=(temp.x*3+temp.y*5+temp.z*7)*(p+1);
+        }
+      }
       canvas.dataset.geometrySignature=signature.toFixed(5);
       canvas.dataset.blinkMm=displacement(probes[0]).toFixed(3);
       canvas.dataset.jawMm=displacement(probes[1]).toFixed(3);
@@ -1311,42 +1671,86 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
       canvas.dataset.audioConnected=String(voiceTracker.isConnected());
     };
 
-    const render=time=>{if(disposed||document.hidden)return;pose(time);renderer.render(scene,camera);};
+    const renderBudget=createRenderBudget();
+    let lastBudgetSample=null;
+    let suspended=false,economy=false,contextLost=false,failed=false,frameCount=0;
+    let lastSize='';
+    const status=value=>{canvas.dataset.renderState=value;onRenderStatus?.(value);};
+    const fatal=error=>{
+      if(failed||disposed)return;
+      failed=true;cancelAnimationFrame(raf);status('failed');
+      console.error('Aura render failed:',error);onError?.(error);
+    };
+    const render=time=>{
+      if(disposed||suspended||document.hidden||contextLost||failed)return false;
+      try{
+        pose(time);
+        if(!camera.position.toArray().every(Number.isFinite)||!camera.quaternion.toArray().every(Number.isFinite))throw Error('AURA_CAMERA_INVALID');
+        renderer.render(scene,camera);
+        canvas.dataset.frameCount=String(++frameCount);
+        if(canvas.dataset.renderState!=='active')status('active');
+        return true;
+      }catch(error){fatal(error);return false;}
+    };
     const tick=time=>{
-      if(disposed||document.hidden||motion.matches)return;
-      if(time-last>=FRAME_TIME-1){render(time);last=time;}
+      if(disposed||suspended||document.hidden||motion.matches||contextLost||failed)return;
+      if(time-last>=FRAME_TIME*(economy?2:1)-1){
+        if(!render(time))return;last=time;
+        const changed=renderBudget.observe(time,{economy});
+        const sample=renderBudget.snapshot();
+        if(sample&&sample.at!==lastBudgetSample){lastBudgetSample=sample.at;canvas.dataset.measuredFps=sample.fps.toFixed(1);canvas.dataset.frameP95Ms=sample.p95Ms.toFixed(1);canvas.dataset.renderScale=String(sample.scale);}
+        if(changed)resize();
+      }
       raf=requestAnimationFrame(tick);
     };
     const refresh=()=>{
-      cancelAnimationFrame(raf);if(disposed||document.hidden)return;
-      last=-Infinity;render(motion.matches?0:performance.now());
-      if(!motion.matches)raf=requestAnimationFrame(tick);
+      cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;
+      if(disposed||suspended||document.hidden||contextLost||failed)return;
+      last=-Infinity;lastStepTime=0;
+      if(render(motion.matches?0:performance.now())&&!motion.matches)raf=requestAnimationFrame(tick);
     };
     const resize=()=>{
-      if(disposed)return;
-      const width=Math.max(1,canvas.clientWidth||360),height=Math.max(1,canvas.clientHeight||width);
-      const dpr=Math.min(window.devicePixelRatio||1,1.5);
-      renderer.setPixelRatio(dpr);renderer.setSize(width,height,false);
-      camera.aspect=width/height;camera.updateProjectionMatrix();material.uniforms.uPixelRatio.value=dpr;
+      if(disposed||suspended||contextLost||failed)return;
+      const width=canvas.clientWidth,height=canvas.clientHeight;
+      if(width<2||height<2)return;
+      const dpr=Math.min(window.devicePixelRatio||1,economy?1:1.5,Math.sqrt(1000000/(width*height)))*renderBudget.scale();
+      canvas.dataset.renderScale=String(renderBudget.scale());
+      const size=[width,height,dpr].join(':');
+      if(lastSize!==size){renderer.setPixelRatio(dpr);renderer.setSize(width,height,false);lastSize=size;}
+      camera.aspect=width/height;
+      if(webcam)camera.clearViewOffset();
+      else if(anatomical&&operatorStudio&&canvas.parentElement){
+        const canvasBounds=canvas.getBoundingClientRect(),avatarBounds=canvas.parentElement.getBoundingClientRect();
+        const avatarCenter=avatarBounds.left+avatarBounds.width/2-canvasBounds.left;
+        camera.setViewOffset(width,height,width/2-avatarCenter,0,width,height);
+      }
+      camera.updateProjectionMatrix();material.uniforms.uPixelRatio.value=dpr;
       if(motion.matches)render(0);
     };
-    const lost=event=>{event.preventDefault();dispose();onError?.(Error('AURA_RIG_WEBGL_CONTEXT_LOST'));};
+    const lost=event=>{event.preventDefault();contextLost=true;cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;status('recovering');};
+    const restored=()=>{
+      if(disposed||failed)return;
+      contextLost=false;lastSize='';lastStepTime=0;
+      try{resize();refresh();}catch(error){fatal(error);}
+    };
     function dispose(){
       if(disposed)return;disposed=true;cancelAnimationFrame(raf);observer?.disconnect();domTelemetryObserver?.disconnect();
       window.removeEventListener('pointermove',onPointerMove);
       window.removeEventListener('jaco:mission-state',onMissionEvent);
       window.removeEventListener('jaco:cognitive-phase',onMissionEvent);
       motion.removeEventListener('change',refresh);document.removeEventListener('visibilitychange',refresh);
-      canvas.removeEventListener('webglcontextlost',lost);signal?.removeEventListener('abort',dispose);
-      voiceTracker?.dispose();lightBody?.dispose();geometry.dispose();material.dispose();renderer.dispose();disposeModel(model);
+      canvas.removeEventListener('webglcontextlost',lost);canvas.removeEventListener('webglcontextrestored',restored);signal?.removeEventListener('abort',dispose);
+      voiceTracker?.dispose();secondaryRig?.dispose();lightBody?.dispose();geometry.dispose();material.dispose();renderer.dispose();disposeModel(model);
     }
     cleanup=dispose;
     window.addEventListener('pointermove',onPointerMove,{passive:true});
     window.addEventListener('jaco:mission-state',onMissionEvent);
     window.addEventListener('jaco:cognitive-phase',onMissionEvent);
     canvas.addEventListener('webglcontextlost',lost);
+    canvas.addEventListener('webglcontextrestored',restored);
     signal?.addEventListener('abort',dispose,{once:true});
     observer=new ResizeObserver(resize);observer.observe(canvas);
+    if(anatomical&&operatorStudio&&canvas.parentElement)observer.observe(canvas.parentElement);
     motion.addEventListener('change',refresh);document.addEventListener('visibilitychange',refresh);
     resize();refresh();
     return {
@@ -1360,13 +1764,38 @@ export async function createAuraRigLightform(canvas,{signal,onError,relaxedGaze=
           previousYaw=yawSpring.val;
         }
         state={...state,...next};
+        if(anatomical&&next?.speaking===false){
+          smoothJaw=smoothAA=smoothO=smoothE=smoothU=0;
+          sampleSpeechPose(null,NaN,speechPose);sampleSpeechPose(null,NaN,speechTarget);
+          constrainSpeechMouth(()=>0,assign);
+        }
         if(motion.matches)render(0);
       },
+      async motionStyleFeedback(feedback){
+        if(disposed||document.hidden||!bodyRig||styleBusy||!STYLE_FEEDBACK.includes(feedback))return false;
+        styleBusy=true;styleRevision++;
+        try{const r=await fetch('/api/aura/motion/style',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({feedback}),signal});if(!r.ok||disposed)return false;const data=await r.json();if(!disposed&&data.style){applyMotionStyle(data.style);return true;}return false;}catch{return false;}finally{styleBusy=false;}
+      },
+      setEconomy(value){
+        if(disposed||economy===value)return;
+        economy=value;renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;
+        canvas.dataset.renderBudget=economy?'15fps':'30fps';
+        resize();
+      },
+      setSuspended(value){
+        if(disposed||suspended===value)return;
+        suspended=value;
+        if(suspended){cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;status('suspended');return;}
+        if(contextLost){status('recovering');return;}
+        lastStepTime=0;
+        resize();refresh();
+      },
+      requestMotion(action){if(disposed||suspended||contextLost||failed||document.hidden||motion.matches||!bodyRig?.request(action))return false;human?.cue(action);return true;},
       attachAudio(audioSource){return voiceTracker.attach(audioSource);},
       dispose
     };
   }catch(error){
-    if(!disposed){cleanup();if(!disposed){disposed=true;voiceTracker?.dispose();lightBody?.dispose();geometry?.dispose();material?.dispose();renderer?.dispose();disposeModel(model);}}
+    if(!disposed){cleanup();if(!disposed){disposed=true;voiceTracker?.dispose();secondaryRig?.dispose();lightBody?.dispose();geometry?.dispose();material?.dispose();renderer?.dispose();disposeModel(model);}}
     throw error;
   }
 }

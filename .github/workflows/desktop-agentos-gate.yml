@@ -43,6 +43,11 @@ on:
       - 'runtime/src/server/handsOff/actuatorLease.ts'
       - 'openspec/changes/harden-aura-desktop-e2e/**'
       - 'agents/lib/aura-desktop-live-view.mjs'
+      - 'agents/lib/laser-vision-perception.mjs'
+      - 'agents/lib/operator-presence.mjs'
+      - 'tests/nova/operator-presence.test.mjs'
+      - 'tests/nova/laser-vision-perception.test.mjs'
+      - 'openspec/changes/aura-continuous-laser-vision/**'
       - 'runtime/src/components/AuraDesktopMonitor.tsx'
       - 'runtime/src/components/AuraLiveStage.tsx'
       - 'runtime/server.ts'
@@ -108,6 +113,11 @@ jobs:
         # Install the locked runtime imports without browser/Electron downloads.
         run: npm ci --ignore-scripts --omit=optional --no-audit --no-fund
 
+      - name: Install locked runtime test dependencies
+        # The Nova suite imports runtime/src/lib/auraOfficeLook.mjs, which imports
+        # three from the runtime lockfile rather than the root package.
+        run: npm ci --prefix runtime --ignore-scripts --omit=optional --no-audit --no-fund
+
       - name: Verify recovery-first mission regression
         run: node --test tests/nova/agent-loop.test.mjs tests/nova/strategy-recovery.test.mjs tests/nova/agent-stuck-condense.test.mjs
 
@@ -115,7 +125,7 @@ jobs:
         run: npm test
 
       - name: Verify Laser Vision / DOM Traction desktop safety
-        run: node --test tests/nova/desktop-traction.test.mjs tests/nova/mission-screen-frame.test.mjs tests/nova/aura-desktop-skill.test.mjs tests/nova/aura-desktop-virtual-input.test.mjs tests/nova/aura-desktop-live-view.test.mjs tests/nova/aura-desktop-monitor.test.mjs tests/nova/aura-desktop-takeover.test.mjs
+        run: node --test tests/nova/desktop-traction.test.mjs tests/nova/mission-screen-frame.test.mjs tests/nova/aura-desktop-skill.test.mjs tests/nova/aura-desktop-virtual-input.test.mjs tests/nova/aura-desktop-live-view.test.mjs tests/nova/aura-desktop-monitor.test.mjs tests/nova/aura-desktop-takeover.test.mjs tests/nova/laser-vision-perception.test.mjs tests/nova/operator-presence.test.mjs
 
       - name: Run Workplace regression suite
         run: npm run test:workplace

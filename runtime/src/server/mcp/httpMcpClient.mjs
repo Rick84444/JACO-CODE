@@ -1,17 +1,4 @@
-import { SecretStore } from '../../../../agents/lib/secret-store.mjs';
-import { isGuidedCredentialRef, guidedCredentialMatches, stripeSandboxKey } from '../../lib/mcpIntegrationCatalog.mjs';
-
-// A guided secret is resolved in process only, for the exact provider endpoint.
-export function mcpCredential(id,def,env=process.env){
-  if(!def.tokenEnv)return '';
-  if(id==='stripe-sandbox'&&def.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY'){
-    if(def.url!=='https://mcp.stripe.com/'||!stripeSandboxKey(env[def.tokenEnv]))return '';
-    return env[def.tokenEnv];
-  }
-  if(!isGuidedCredentialRef(def.tokenEnv))return env[def.tokenEnv]||'';
-  if(!guidedCredentialMatches(id,def))return '';
-  try{const token=new SecretStore({env}).get(def.tokenEnv)||'';return id==='stripe-sandbox'&&!stripeSandboxKey(token)?'':token;}catch{return '';}
-}
+import {isOAuthReference,oauthDefinitionMatches,readonlyOAuthCredentials} from './oauthReadonlyCredentials.mjs';
 // Streamable HTTP transport used by the canonical MCP host.
 // Only emit finite error codes; low-level fetch errors can contain private
 // network details and must not leak into the agent log or public UI.
@@ -39,8 +26,8 @@ export function rpcError(error) {
   return Object.assign(new Error(`MCP_RPC_ERROR:${code}${reason ? '_' + reason : ''}`), definite ? { preDispatch: true } : {});
 }
 export class HttpMcpClient {
-  constructor(id, def, { fetchImpl = fetch, env = process.env } = {}) {
-    Object.assign(this, { id, def, fetchImpl, env });
+  constructor(id, def, { fetchImpl = fetch, env = process.env, oauthCredentials = readonlyOAuthCredentials } = {}) {
+    Object.assign(this, { id, def, fetchImpl, env, oauthCredentials });
     this.protocol = '2025-06-18'; this.nextId = 1; this.tools = []; this.ready = null; this.initialized = false;
     this.session = null; this.error = null; this.startedAt = null; this.generation = 0;
   }
@@ -58,9 +45,21 @@ export class HttpMcpClient {
     const id = notification ? undefined : this.nextId++;
     const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': this.protocol };
     if (this.session) headers['Mcp-Session-Id'] = this.session;
-    if (this.def.tokenEnv) {
-      const token = mcpCredential(this.id,this.def,this.env);
-      if (!token) { this.error='MCP_CREDENTIAL_REQUIRED'; this.stop(); throw Error(this.error); }
+    const oauth=isOAuthReference(this.def.tokenEnv);
+    let oauthToken;
+    if(oauth){
+      if(!oauthDefinitionMatches(this.id,this.def))throw Object.assign(Error('MCP_OAUTH_CREDENTIAL_SCOPE_INVALID'),{preDispatch:true});
+      if(!['initialize','notifications/initialized','tools/list'].includes(method)&&!(method==='tools/call'&&this.initialized&&this.tools.some(t=>t.name===params?.name&&t.readOnly===true)))throw Object.assign(Error('MCP_OAUTH_READ_ONLY'),{preDispatch:true});
+      try{oauthToken=await this.oauthCredentials.access(this.id,this.def);this.assertCurrent(generation);}
+      catch(error){
+        if(generation!==this.generation)throw Object.assign(Error('MCP_REQUEST_SUPERSEDED'),{preDispatch:true});
+        this.error=classifyMcpNetworkError(error);this.stop();
+        throw Object.assign(Error(this.error),{preDispatch:true});
+      }
+      headers.authorization=`Bearer ${oauthToken}`;
+    }else if (this.def.tokenEnv) {
+      const token = this.env[this.def.tokenEnv];
+      if (!token) throw Error('MCP_CREDENTIAL_REQUIRED');
       headers.authorization = `Bearer ${token}`;
     }
     let response;
@@ -76,9 +75,10 @@ export class HttpMcpClient {
     if (generation !== this.generation) { void response.body?.cancel().catch(() => {}); throw Error('MCP_REQUEST_SUPERSEDED'); }
     if (response.status === 404 && this.session) { this.error = 'MCP_SESSION_EXPIRED'; this.stop(); throw Error('MCP_SESSION_EXPIRED'); }
     if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      if (response.status === 401 || response.status === 403) {
-        this.error='MCP_AUTH_REQUIRED'; this.stop(); throw Error(this.error);
+      void response.body?.cancel().catch(()=>{});
+      if(response.status===401||response.status===403){
+        if(oauth&&response.status===401)this.oauthCredentials.invalidate(oauthToken);
+        this.error='MCP_AUTH_REQUIRED';this.stop();throw Error(this.error);
       }
       throw Error(`MCP_HTTP_${response.status}`);
     }
@@ -115,7 +115,7 @@ export class HttpMcpClient {
   }
   result(message) {
     // Remote error text can contain credentials or request details; expose a bounded code only.
-    if (message.error) throw rpcError(message.error);
+    if (message.error) throw rpcError(isOAuthReference(this.def.tokenEnv)?{code:message.error.code}:message.error);
     return message.result;
   }
   start() {
@@ -126,7 +126,8 @@ export class HttpMcpClient {
       this.startedAt = new Date().toISOString();
       const initialized = await this.request('initialize', { protocolVersion: this.protocol, capabilities: {}, clientInfo: { name: 'jaco', version: '0.21' } });
       this.assertCurrent(generation);
-      if (!['2025-03-26','2025-06-18'].includes(initialized?.protocolVersion)) throw Error('MCP_PROTOCOL_UNSUPPORTED');
+      // 2025-11-25 keeps the same streamable HTTP transport; Stripe's server answers only with that revision.
+      if (!['2025-03-26','2025-06-18','2025-11-25'].includes(initialized?.protocolVersion)) throw Error('MCP_PROTOCOL_UNSUPPORTED');
       this.protocol = initialized.protocolVersion;
       await this.request('notifications/initialized', {}, 20000, true);
       this.assertCurrent(generation);
@@ -141,7 +142,7 @@ export class HttpMcpClient {
       } while (cursor);
       this.assertCurrent(generation);
       this.tools = tools.map(t => ({ name: String(t.name).slice(0,200), description: String(t.description || '').slice(0,3000), inputSchema: t.inputSchema || {type:'object'}, readOnly: t.annotations?.readOnlyHint === true }));
-      if(this.id==='stripe-sandbox')this.tools=this.tools.filter(t=>t.name==='get_stripe_account_info'&&t.readOnly===true&&t.inputSchema?.type==='object'&&!(t.inputSchema.required||[]).length);
+      if(isOAuthReference(this.def.tokenEnv))this.tools=this.tools.filter(t=>t.readOnly===true);
       this.initialized = true; this.error = null; return this;
     })().catch(error => {
       const code = classifyMcpNetworkError(error);

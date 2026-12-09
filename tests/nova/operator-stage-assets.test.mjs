@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { operatorStageAssets } from '../../runtime/operator-stage/assets.mjs';
+import { operatorStageAssets,AURA_STAGE_FILES } from '../../runtime/operator-stage/assets.mjs';
 
 const runtimeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../runtime');
 // CI installs the repository root, not the runtime's own packages, so runtime/node_modules/three is absent there
@@ -14,7 +14,7 @@ import os from 'node:os';
 const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-stage-src-'));
 process.on('exit', () => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
 for (const rel of ['operator-stage/index.html', 'operator-stage/stage.css', 'operator-stage/stage.js', 'operator-stage/setup.js', 'operator-stage/setupSteps.mjs',
-  'src/lib/auraRigLightform.mjs', 'src/lib/workspaceActions.mjs', 'src/lib/speechParts.mjs']) {
+  'src/lib/auraRigLightform.mjs', 'src/lib/workspaceActions.mjs', 'src/lib/speechParts.mjs',...Object.values(AURA_STAGE_FILES)]) {
   fs.mkdirSync(path.dirname(path.join(fixtureRoot, rel)), { recursive: true });
   fs.copyFileSync(path.join(runtimeRoot, rel), path.join(fixtureRoot, rel));
 }
@@ -23,6 +23,7 @@ for (const [rel, text] of Object.entries({
   'node_modules/three/build/three.core.js': 'export const REVISION = "stand-in";',
   'node_modules/three/examples/jsm/loaders/GLTFLoader.js': "import { Loader } from 'three';\nimport { clone } from '../utils/SkeletonUtils.js';\nexport class GLTFLoader extends Loader {}",
   'node_modules/three/examples/jsm/utils/SkeletonUtils.js': 'export const clone = x => x;',
+  'node_modules/three/examples/jsm/objects/Reflector.js': 'export class Reflector {}',
   'node_modules/three/examples/jsm/utils/BufferGeometryUtils.js': 'export const toTrianglesDrawMode = x => x;',
 })) { fs.mkdirSync(path.dirname(path.join(fixtureRoot, rel)), { recursive: true }); fs.writeFileSync(path.join(fixtureRoot, rel), text); }
 const assets = operatorStageAssets(fixtureRoot);
@@ -78,7 +79,8 @@ test('every module the stage imports is resolved by the assets and routed by the
     for (const m of text.matchAll(/from\s+'(\/[^']+)'|import\('(\/[^']+)'\)/g)) imported.add(m[1] || m[2]);
   }
   assert.ok(imported.size >= 5, 'the stage imports its modules');
-  for (const url of imported) {
+  for (const importedUrl of imported) {
+    const url = new URL(importedUrl, "http://localhost").pathname;
     assert.ok(assets.resolve(url), `${url} is not served by operatorStageAssets`);
     const inList = routes.includes(`'${url}'`) || (url.startsWith('/vendor/') && routes.includes("'/vendor/*'"));
     assert.ok(inList, `${url} is not in the runtime's route list, so it would fall through to the IDE page`);
@@ -118,4 +120,48 @@ test('the build copies every file the source layout serves', async () => {
   assert.ok(Object.keys(THREE_FILES).includes('vendor/three/LICENSE'), 'three.js is MIT: its license ships with it');
   for (const needed of ['three.module.js', 'three.core.js', 'GLTFLoader.js', 'BufferGeometryUtils.js', 'SkeletonUtils.js'])
     assert.ok(Object.keys(THREE_FILES).some(k => k.endsWith(needed)), needed);
+});
+
+// A syntax error in any of these empties the start page, and nothing bundles them, so no build would notice.
+test('every stage script parses', async () => {
+  const { spawnSync } = await import('node:child_process');
+  for (const name of fs.readdirSync(path.join(runtimeRoot, 'operator-stage')).filter(f => /\.m?js$/.test(f))) {
+    const r = spawnSync(process.execPath, ['--check', path.join(runtimeRoot, 'operator-stage', name)], { encoding: 'utf8' });
+    assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+  }
+});
+
+test('all shared motion and speech dependencies including the binary model are served in source',()=>{
+  for(const name of Object.keys(AURA_STAGE_FILES))assert.ok(assets.resolve('/'+name),name);
+  const model=assets.resolve('/vendor/vendor/headaudio/model-en-mixed.bin');
+  assert.equal(model.type,'application/octet-stream');assert.equal(assets.read(model).length,14352);
+  assert.equal(assets.resolve('/vendor/vendor/headaudio/../secret.bin'),null);
+});
+
+test('planar reflection dependency ships with stage and resolves bare three imports',async()=>{
+  const {THREE_FILES}=await import('../../runtime/scripts/build-operator-stage.mjs');
+  assert.ok(THREE_FILES['vendor/three/addons/objects/Reflector.js']);
+  assert.ok(assets.resolve('/vendor/three/addons/objects/Reflector.js'));
+  assert.match(assets.read(assets.resolve('/vendor/auraStudioFloor.mjs')).toString(),/\/vendor\/three\/addons\/objects\/Reflector\.js/);
+});
+
+// Operator 2026-11-28: see all of her. With V31 the stage frames the whole figure and gives her the room.
+test('the stage shows the whole V31 figure and keeps the portrait layout for the fallback', () => {
+  const stage = fs.readFileSync(path.join(runtimeRoot, 'operator-stage', 'stage.js'), 'utf8');
+  assert.match(stage, /fullFigure:\s*true/);
+  assert.match(stage, /classList\.toggle\('full-body',\['V31','V39\.1','V40'\]\.includes\(canvas\.dataset\.avatarVersion\)\)/);
+  const css = fs.readFileSync(path.join(runtimeRoot, 'operator-stage', 'stage.css'), 'utf8');
+  assert.match(css, /body\.full-body \.aura canvas \{[^}]*mask-image: none;[^}]*mix-blend-mode: normal;/);
+  const rig = fs.readFileSync(path.join(runtimeRoot, 'src/lib/auraRigLightform.mjs'), 'utf8');
+  assert.match(rig, /fullFigure=false/);
+});
+
+test('the reflecting floor fades out toward its edge', async () => {
+  const floor = fs.readFileSync(path.join(runtimeRoot, 'src/lib/auraStudioFloor.mjs'), 'utf8');
+  assert.match(floor, /vAuraLocal = position\.xy/);
+  assert.match(floor, /uOpacity\*edge/);
+  // The actual upstream shader compiles in the dedicated pinned-Three Chromium probe.
+  // This suite checks the local injection contract without requiring runtime/node_modules.
+  assert.match(floor, /Reflector\.ReflectorShader\.vertexShader\.replace\('void main\(\) \{'/);
+  assert.ok(assets.resolve('/vendor/auraReflectionGate.mjs'));
 });

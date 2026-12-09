@@ -1,7 +1,9 @@
 param(
   [string]$RepoRoot = (Split-Path $PSScriptRoot -Parent),
   [switch]$InstallDependencies,
-  [switch]$EnableSandboxInput
+  [switch]$EnableSandboxInput,
+  # Aura uses this computer's own mouse and keyboard; touching either pauses her.
+  [switch]$EnableHostInput
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,13 +86,19 @@ Set-EnvValue $lines 'JACO_RUNTIME_DIR' $RuntimeName
 Set-EnvValue $lines 'JACO_RUNTIME_URL' 'http://127.0.0.1:3000'
 Set-EnvValue $lines 'SEER_URL' 'http://127.0.0.1:2997'
 Set-EnvValue $lines 'JACO_EXECUTOR' 'desktop-agentos'
-# Raw Win32 mouse and keyboard are opt-in inside a real Hyper-V guest only.
+# Raw Win32 mouse and keyboard are opt-in inside a real Hyper-V or VirtualBox guest only.
+# The runtime re-checks the same identity at executor preflight; this only records the choice.
 if ($EnableSandboxInput) {
   $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
-  if ($computer.Manufacturer -notmatch '^Microsoft Corporation$' -or $computer.Model -notmatch '^Virtual Machine$') {
-    throw 'VIRTUAL_INPUT_HYPERV_GUEST_REQUIRED'
-  }
-  Set-EnvValue $lines 'JACO_AURA_DESKTOP_SANDBOX' 'hyperv-guest'
+  $sandboxMode = if ($computer.Manufacturer -match '^Microsoft Corporation$' -and $computer.Model -match '^Virtual Machine$') { 'hyperv-guest' }
+    elseif ($computer.Manufacturer -match '^innotek GmbH$' -and $computer.Model -match '^VirtualBox$') { 'virtualbox-guest' }
+    else { $null }
+  if (-not $sandboxMode) { throw 'VIRTUAL_INPUT_SANDBOX_GUEST_REQUIRED' }
+  Set-EnvValue $lines 'JACO_AURA_DESKTOP_SANDBOX' $sandboxMode
+  Set-EnvValue $lines 'JACO_AURA_DESKTOP_SCREEN_VIEW' '1'
+  Set-EnvValue $lines 'JACO_ALLOW_COORDINATE_FALLBACK' '1'
+} elseif ($EnableHostInput) {
+  Set-EnvValue $lines 'JACO_AURA_DESKTOP_SANDBOX' 'host-operator'
   Set-EnvValue $lines 'JACO_AURA_DESKTOP_SCREEN_VIEW' '1'
   Set-EnvValue $lines 'JACO_ALLOW_COORDINATE_FALLBACK' '1'
 } else {
@@ -130,5 +138,5 @@ Write-Host '  1. Start the stack: .\agents\start-all.ps1'
 Write-Host '  2. The durable Level-5 mandate is created by the runtime; use grant-desktop-agentos.ps1 only to narrow a specific desktop process scope.'
 Write-Host '  3. Submit one operator goal through Aura/SEER; Git, shell, web and verified execution are pre-authorized.'
 Write-Host ''
-Write-Host ('Virtual mouse and keyboard: ' + $(if ($EnableSandboxInput) { 'sandbox opt-in; WMI and mission validated' } else { 'disabled; use -EnableSandboxInput inside dedicated Hyper-V VM' })) -ForegroundColor Yellow
+Write-Host ('Virtual mouse and keyboard: ' + $(if ($EnableSandboxInput) { 'sandbox opt-in; WMI and mission validated' } elseif ($EnableHostInput) { 'this computer; touch the mouse or keyboard to pause Aura (resumes after 10 s idle)' } else { 'disabled; use -EnableSandboxInput inside a dedicated Hyper-V or VirtualBox VM' })) -ForegroundColor Yellow
 Write-Host 'Local shell is available only when an explicit mission requests it.' -ForegroundColor Yellow

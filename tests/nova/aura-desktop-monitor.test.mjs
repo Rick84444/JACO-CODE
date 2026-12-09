@@ -14,13 +14,14 @@ test('Aura Live Stage renders a real authenticated Windows screen monitor rather
   assert.match(monitor,/credentials: 'same-origin'/);
   assert.match(monitor,/missionStatus !== 'ACTIVE'/);
   assert.match(monitor,/document.visibilityState !== 'visible'/);
-  assert.match(monitor,/verified snapshots|verifierade stillbilder/i);
+  assert.match(monitor,/X-JACO-Frame-Source/);
+  assert.match(monitor,/Laser Vision stream/);
   assert.ok(!/SendInput|mouse_click|execFile|powershell/.test(monitor),'the viewer must never actuate the desktop');
 });
 test('desktop frame route is login-gated, read-only, no-store and bound to canonical mission',()=>{
   const server=read('server.ts');
   assert.match(server,/app.get\('\/api\/aura\/desktop\/live-frame', requireLocalUi/);
-  assert.match(server,/readAuraDesktopLiveFrame\(\{ mission, file \}\)/);
+  assert.match(server,/readAuraDesktopLiveFrame\(\{ mission, file, streamDir: laserVisionStreamDir\(\) \}\)/);
   assert.match(server,/connectedRuntime.novaMissions.current\(\)/);
   assert.match(server,/private, no-store, max-age=0/);
   assert.match(server,/X-Content-Type-Options', 'nosniff'/);
@@ -30,14 +31,11 @@ test('desktop frame route is login-gated, read-only, no-store and bound to canon
   assert.ok(!/app.post\('\/api\/aura\/desktop\/live-frame'/.test(server),'must stay read-only');
 });
 
-test('Chrome Remote Desktop is the selected operator live viewer; local VMConnect remains optional',()=>{
+test('Chrome Remote Desktop is the selected operator live viewer',()=>{
   const ui=read('src/components/AuraDesktopMonitor.tsx');
   const skill=fs.readFileSync(fileURLToPath(new URL('../../skills/aura-desktop/SKILL.md',import.meta.url)),'utf8');
   const docs=fs.readFileSync(fileURLToPath(new URL('../../docs/AURA_DESKTOP_TOOL.md',import.meta.url)),'utf8');
-  for (const source of [ui,skill,docs]) {
-    assert.match(source,/Chrome Remote Desktop/);
-    assert.match(source,/VMConnect/);
-  }
+  for (const source of [ui,skill,docs]) assert.match(source,/Chrome Remote Desktop/);
   assert.match(docs,/remotedesktop\.google\.com\/access/);
   assert.match(docs,/same interactive Windows session/);
   assert.match(docs,/stop\/pause the mission|Stop\/pause the mission/);

@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const read = p => fs.readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
+
+test('the Windows installer offers to create Aura\'s computer and ships its scripts', () => {
+  const iss = read('windows/product/JACO.iss');
+  assert.match(iss, /Name: auracomputer;.*Flags: unchecked/);
+  assert.ok(iss.includes('Source: "{#SourcePath}aura-computer\\*.ps1"'));
+  assert.match(iss, /New-AuraComputer\.ps1.*Tasks: auracomputer/);
+});
+
+test('host script reuses the VirtualBox Windows 11 profile and the guest sandbox mode the executor verifies', () => {
+  const host = read('windows/product/aura-computer/New-AuraComputer.ps1');
+  assert.match(host, /--ostype Windows11_64 --register --default/);
+  assert.match(host, /storagecontrollername0/, 'must attach to the default controller, not add a second SATA');
+  assert.match(host, /--clipboard-mode disabled --drag-and-drop disabled/);
+  assert.match(host, /unattended', 'install'/);
+  assert.match(host, /Remove-Item -LiteralPath \$passwordFile/);
+  assert.match(host, /HOST_DISK_TOO_SMALL/);
+  const guest = read('windows/product/aura-computer/Initialize-AuraGuest.ps1');
+  assert.match(guest, /JACO_AURA_DESKTOP_SANDBOX = 'virtualbox-guest'/);
+  assert.match(guest, /JACO_EXECUTOR = 'desktop-agentos'/);
+  assert.match(guest, /NODE_MSI_CHECKSUM_MISMATCH/);
+  assert.match(guest, /\/JACO\/AuraGuest\/State/);
+  const register = read('windows/product/aura-computer/Register-AuraGuest.ps1');
+  assert.match(register, /NoLockScreen/, 'a locked screen blinds Laser Vision');
+  assert.match(register, /RunLevel Highest/);
+});

@@ -42,7 +42,7 @@ import { MissionClient, processMissionTurn, checkedReceipt, planTasks, BATCHABLE
 import { performLocalWrite } from './lib/local-write.mjs';
 import { buildAgentCard, hubDeviceLinked, joinWorkplace } from './lib/workplace-session.mjs';
 import { createRelayReceiptQueue } from './lib/workplace-relay-receipts.mjs';
-import { createCodingWorkspace } from './lib/coding-workspace.mjs';
+import { createCodingWorkspace, createDirectoryProjectWorkspace, assertDirectoryProject } from './lib/coding-workspace.mjs';
 import { createMissionWorktrees } from './lib/mission-worktree.mjs';
 import { homedir } from 'os';
 import { getVaultSecret, saveVaultSecret, listVaultSecrets } from './lib/vault-tools.mjs';
@@ -55,13 +55,14 @@ import { freshMissionFrame, permittedFrameMessages, observedInputBinding, missio
 import { createGithubNovaControlInbox } from './lib/github-control-inbox.mjs';
 import { enqueueVerifiedReceiptPromotion, flushLivingCorePromotions, ensureLivingCorePromotionState } from './lib/living-core-promotion.mjs';
 import { TASK_FIELDS, taskContract } from './lib/task-fields.mjs';
-import { CODE_TASKS, validateCodingTask } from './lib/coding-contract.mjs';
+import { CODE_TASKS, validateCodingTask, CODING_CYCLE, codingCycleContext } from './lib/coding-contract.mjs';
 import { trackDomTarget } from './lib/browser-target-match.mjs';
 import { readOperatorLanguage, languageInstruction } from './lib/operator-language.mjs';
 import { localContextTokens } from './lib/context-budget.mjs';
 import { hostInputTargetAllowed } from './lib/aura-desktop-virtual-input.mjs';
 import { nonTextModelKind, openAiChatCompletionsUrl, plannerChoiceFile, readPlannerChoice } from './lib/planner-choice.mjs';
 import { auraHarnessPlannerProtocol } from './lib/aura-harness-model-choice.mjs';
+import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan, assertMissionModelPin } from './lib/plan-model-authority.mjs';
 import { assertTaskMandate } from './lib/org-permission.mjs';
 import { standingToolAuthority, operatorTaskEnabled, standingOperatorRules } from './lib/standing-tool-authority.mjs';
 import { withLocalOllamaContext } from './lib/ollama-native.mjs';
@@ -545,6 +546,14 @@ const missionWorktrees = createMissionWorktrees({ stateDir: process.env.JACO_WOR
 const projectWorkspaces = new Map();
 export function workspaceFor(mission) {
   const projectRoot = mission?.metadata?.projectRoot;
+  if (mission?.contract?.workspace_mode === 'directory') {
+    // Explicit directory mode only. No fallback from a failed Git worktree.
+    const root = assertDirectoryProject(projectRoot);
+    if (!projectWorkspaces.has(mission.id)) projectWorkspaces.set(mission.id, createDirectoryProjectWorkspace({ root }));
+    const workspace = projectWorkspaces.get(mission.id);
+    if (workspace.root !== root || workspace.workspaceMode !== 'directory') throw new Error('PROJECT_DIRECTORY_BINDING_MISMATCH');
+    return workspace;
+  }
   if (!projectRoot) return codingWorkspace;
   if (!projectWorkspaces.has(mission.id)) {
     const worktree = missionWorktrees.ensure({ projectRoot, missionId: mission.id });
@@ -1310,8 +1319,8 @@ export function recordModelCall(provider, purpose, { env = process.env, file = P
 // The preference file (agents/lib/planner-choice.mjs) is written by the operator from the GUI
 // (by: "operator", any listed provider and model) or by the Aura tool provider_switch (free providers
 // only). The rest of the chain remains automatic failover in declared order.
-// Order: the operator's GUI choice, then JACO_PRIMARY_PROVIDER (same switch SEER uses), then an
-// agent-chosen free provider, then the rest. A keyed paid provider still needs
+// An explicit Aura model is authoritative even in a legacy worker environment.
+// Only standalone automatic mode without an operator choice retains the legacy chain. A keyed paid provider still needs
 // JACO_ALLOW_PAID_MODELS=1 and the daily ceiling at call time.
 // JACO Lite: the models the operator connected in the IDE, asked from the runtime (cached a minute). Nova plans
 // with them, whichever kind they are (any OpenAI-compatible provider, local or cloud).
@@ -1344,13 +1353,10 @@ export function orderedBrainProviders(env = process.env) {
     ? [...connectedProviders, ...BRAIN_PROVIDERS.filter(p => p.envKey && !connectedProviders.some(c => c.name === p.name))]
     : [...BRAIN_PROVIDERS, ...connectedProviders.filter(c => c.name === outside)];
   const saved = readPlannerChoice(plannerChoiceFile(env));
-  // .env is the operator's authority. A saved GUI preference is advisory only
-  // when no primary provider was configured for this process.
-  const operator = (!env.JACO_PRIMARY_PROVIDER || env.JACO_AURA_UNIFIED_RUNTIME === '1') && saved?.by === 'operator' ? saved : null;
+  // A stale worker environment must not override Aura's explicit choice.
+  const operator = saved?.by === 'operator' ? saved : null;
   const preferred = saved && !operator && FREE_PROVIDER_NAMES.includes(saved.provider) ? saved.provider : null;
-  const priority = env.JACO_AURA_UNIFIED_RUNTIME === '1'
-    ? [operator?.provider, env.JACO_PRIMARY_PROVIDER, preferred]
-    : [env.JACO_PRIMARY_PROVIDER, operator?.provider, preferred];
+  const priority = [operator?.provider, env.JACO_PRIMARY_PROVIDER, preferred];
   const first = priority.filter((name, index, all) => name && all.indexOf(name) === index && pool.some(p => p.name === name));
   const entry = name => {
     const provider = pool.find(p => p.name === name);
@@ -1529,8 +1535,10 @@ const MODEL_FALLBACKS = {
   deepseek: () => process.env.DEEPSEEK_FALLBACK_MODEL || "deepseek-v4-pro",
 };
 export function brainCandidates(env = process.env) {
+  const planModel=selectedPlanModel(env);
+  if(planModel) return [{name:CHATGPT_PLAN,model:planModel,chosen:true,plan:true}];
   const ordered = orderedBrainProviders(env);
-  const saved = (!env.JACO_PRIMARY_PROVIDER || env.JACO_AURA_UNIFIED_RUNTIME === '1') ? readPlannerChoice(plannerChoiceFile(env)) : null;
+  const saved = readPlannerChoice(plannerChoiceFile(env));
   // Operator-picked Aura model is a pinned route, not a hint. Replacing it with
   // an unrelated local/free provider changes the model, tool compatibility and
   // privacy expectations without consent. The existing automatic chain remains
@@ -1576,6 +1584,7 @@ const BRAIN_SYSTEM_LINE_TASKS = [
 // JACO_NOVA_NATIVE_TOOLS=all; JACO_NOVA_NATIVE_TOOLS=0 turns it off.
 export const nativeToolsUnsupported = new Set();
 export function nativeToolsFor(provider, env = process.env) {
+  if(provider?.name===CHATGPT_PLAN) return false; // same-model structured planner, not another LLM
   const mode = String(env.JACO_NOVA_NATIVE_TOOLS || 'cloud');
   if (mode === '0' || nativeToolsUnsupported.has(`${provider.name}/${provider.model}`)) return false;
   return mode === 'all' || !(LOCAL_OLLAMA.test(provider.name) || provider.name === 'groq');
@@ -1748,9 +1757,11 @@ export async function callBrain(state, input, fetchImpl = fetch) {
     state.plannerMetrics=[...(Array.isArray(state.plannerMetrics)?state.plannerMetrics:[]).slice(-19),metric];
   }
 }
-async function callBrainStep(state, { mission, observation, continuity = null }, rawFetch = fetch) {
+async function callBrainStep(state, { mission, observation, continuity = null, planningCorrection = '' }, rawFetch = fetch) {
   const fetchImpl = withLocalOllamaContext(rawFetch);
-  await refreshConnectedProviders(fetchImpl);
+  assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile()));
+  const planModel=selectedPlanModel();
+  if(!planModel) await refreshConnectedProviders(fetchImpl);
   const strategicContext = await readStrategicContext(mission, {
     seerUrl: process.env.SEER_URL || 'http://127.0.0.1:2997',
     token: process.env.JACO_GATEWAY_TOKEN || process.env.GATEWAY_TOKEN || process.env.SEER_TOKEN,
@@ -1816,12 +1827,13 @@ async function callBrainStep(state, { mission, observation, continuity = null },
     runtimeUrl:process.env.NODE_TEST_CONTEXT?'':CONFIG.runtimeUrl,
     token:process.env.GATEWAY_TOKEN||process.env.JACO_GATEWAY_TOKEN||''
   }));
-  const userMsg = "Current state:\n" + JSON.stringify(ctx) + routineHint + "\nChoose the next task for mission.goal.";
+  const correctionHint = planningCorrection ? "\n" + String(planningCorrection).slice(0, 1000) : "";
+  const userMsg = "Current state:\n" + JSON.stringify(ctx) + routineHint + correctionHint + "\nChoose the next task for mission.goal.";
   // With native tools the MCP catalog is in the tool list itself, with full schemas.
   const { mcpTools: _catalog, learnedTaskNotes: _notes, ...nativeCtx } = ctx;
-  const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
+  const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + correctionHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
   const frame = freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
-  const originalSystem = brainSystemFor(planningAllowedTasks, Boolean(mission?.metadata?.parent?.graphId));
+  const originalSystem = brainSystemFor(planningAllowedTasks, Boolean(mission?.metadata?.parent?.graphId)) + (mission?.contract ? "\n" + CODING_CYCLE + "\n" + codingCycleContext(mission) : "");
   const operatorRuleRoot = process.env.JACO_WORKSPACE_ROOT || process.env.JACO_NOVA_CODING_ROOT || process.cwd();
   const standingRules = standingOperatorRules(operatorRuleRoot);
   // Apply operator-written GUI rules in missions as well as chat, without
@@ -1831,14 +1843,19 @@ async function callBrainStep(state, { mission, observation, continuity = null },
     + standingRules.slice(0, process.env.JACO_AURA_LEAN === '1' ? 700 : 4000)
     : originalSystem;
   state.plannerInputMetrics.systemChars=system.length;
-  if (process.env.NOVA_BRAIN_MODE !== 'direct') {
+  if (planModel || process.env.NOVA_BRAIN_MODE !== 'direct') {
     let correction = '';
     for (let attempt = 0; attempt < 2; attempt++) {
       // Retry only a rejected proposal, never an execution or an uncertain request.
       // SEER may select a remote model behind its local endpoint. Never send pixels through that route without consent.
       const image=process.env.NOVA_ALLOW_CLOUD_IMAGES==='1'?frame?.url:undefined;
       const visualNote=frame&&!image?'\nLaser Vision frame not forwarded through the model router; use semantic observations.':'';
-      const text = await seerCompletion({system,user:userMsg + correction + visualNote,image,max_tokens:2048}, fetchImpl);
+      const prompts={system,user:userMsg + correction + visualNote,image,max_tokens:2048};
+      const text = planModel
+        ? (await completeSelectedPlan({...prompts,model:planModel},{
+            runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',fetchImpl:rawFetch,
+          })).text
+        : await seerCompletion(prompts, fetchImpl);
       try {
         const proposal = extractJsonObject(text.replace(/^```(?:json)?\s*|```$/g, '').trim());
         if (proposal?.complete !== true && proposal?.blocked !== true && proposal?.replan !== true && !planTasks(proposal).length) throw new Error('INVALID_PLAN');
@@ -2039,7 +2056,7 @@ async function runCodingPreflight(state, { mission, lease }) {
       try { const r=await fetch(CONFIG.novaBridgeUrl+'/health',{headers:{authorization:'Bearer '+headers['x-gateway-token']},signal:AbortSignal.timeout(5000)});const health=await r.json().catch(()=>null);if(r.status===401||r.status===403)blockers.push('BROWSER_BRIDGE_AUTH_REQUIRED');else if(!r.ok||health?.ok!==true)blockers.push('BROWSER_BRIDGE_UNAVAILABLE'); } catch { blockers.push('BROWSER_BRIDGE_UNAVAILABLE'); }
     }
     state.preflight={schema:'jaco.nova-preflight/v1',status:blockers.length?'BLOCKED':'READY',blockers,
-      repository:{revision:state.repositoryContext.revision,entries:state.repositoryContext.entries.length},runtime:identity,
+      repository:{revision:state.repositoryContext.revision,entries:state.repositoryContext.entries.length,...(state.repositoryContext.inPlace?{workspaceMode:'directory',inPlace:true,revisionIsMetadataOnly:true}:{})},runtime:identity,
       // Reflect the capability attenuation that the active Aura capsule actually applies.
       // Mission metadata alone is not proof a tool is exposed to this executor.
       tools:capsuleAllowedTasks(context.mission),
@@ -2054,7 +2071,7 @@ async function runCodingPreflight(state, { mission, lease }) {
 
 async function planWithContinuity(state, context) {
   const preflight = await runCodingPreflight(state, context);
-  if (preflight?.deferred) return { blocked: true, reason: preflight.reason };
+  if (preflight?.deferred) return { deferred: true, reason: preflight.reason };
   if (preflight?.blocked) return preflight;
   let continuity = null;
   if (state?.surfaces?.runtime) {
@@ -2118,6 +2135,8 @@ const TEMPORARY_MODEL_LIMIT = /:(429|COOLDOWN|AUTONOMOUS_CLOUD_BURST_LIMIT)\b/;
 
 // One model turn with native tools: the first available provider in Nova's chain answers.
 export async function agentChat({ messages, tools, mission }, rawFetch = fetch, env = process.env) {
+  assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(env)));
+  if(selectedPlanModel(env)) throw new Error('NO_PLANNER_AVAILABLE:SELECTED_MODEL_NATIVE_TOOLS_UNSUPPORTED');
   const frame=freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
   const fetchImpl = withLocalOllamaContext(rawFetch, env);
   // A chosen connected provider may not be in the fixed provider list. Native
@@ -2346,7 +2365,7 @@ async function runAgentLoop(state) {
         token:process.env.GATEWAY_TOKEN||process.env.JACO_GATEWAY_TOKEN||''
       }));
       const repoPreflight = mission.contract && state.repositoryContext
-        ? `Coding worktree preflight: revision=${String(state.repositoryContext.revision || '').slice(0, 160)}, indexedEntries=${state.repositoryContext.entries?.length || 0}. Inspect files with the authorized repository tools before editing.`
+        ? `${state.repositoryContext.inPlace ? 'Directory project (in-place, no Git; metadata inventory only)' : 'Coding worktree'} preflight: revision=${String(state.repositoryContext.revision || '').slice(0, 160)}, indexedEntries=${state.repositoryContext.entries?.length || 0}. Inspect files with the authorized repository tools before editing.`
         : '';
       if (process.env.JACO_CONTEXT_PACKET_OFF === '1') {
         const legacyIntro = introMessage(mission,
@@ -2623,8 +2642,13 @@ export async function processChat(state, client = missionClient, replyFn = callL
 }
 
 async function callLLM(system, user) {
+  const planModel=selectedPlanModel();
+  if(planModel) return (await completeSelectedPlan({model:planModel,system,user},{
+    runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',
+  })).text;
   if (process.env.NOVA_BRAIN_MODE !== 'direct') return seerCompletion({system,user,max_tokens:512});
-  for (const provider of orderedBrainProviders()) {
+  // The legacy inbox must obey the same exact candidate fence as mission planning.
+  for (const provider of brainCandidates()) {
     if (provider.envKey && !provider.free && !paidModelsAllowed()) continue;
     if (!paidCallAllowed(provider)) continue;
     const key = provider.envKey ? credential(provider.envKey) : "ollama";

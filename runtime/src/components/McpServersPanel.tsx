@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MCP_LOGOS } from './mcpLogos';
 import { FINANCIAL_LOGOS } from './financialLogos';
-import { MCP_INTEGRATION_CATALOG, mcpCatalogDraft, mcpConnectionState, pluginCategory, marketplaceEntries, pluginEnvironment, pluginEvidence, observationFresh, guidedMcpPreset } from '../lib/mcpIntegrationCatalog.mjs';
+import {LinearOAuthPanel} from './LinearOAuthPanel';
+import { MCP_INTEGRATION_CATALOG, mcpCatalogDraft, mcpConnectionState, pluginCategory, marketplaceEntries, pluginEnvironment, pluginEvidence, observationFresh } from '../lib/mcpIntegrationCatalog.mjs';
 
 // JACO's MCP servers as the operator manages them (operator 2026-10-09): each with its logo, what it
 // answered, what agents may do with it, and the last calls. Servers are added here without editing
@@ -10,6 +11,7 @@ export interface McpTool { name: string; description: string; readOnly: boolean;
 export interface McpCallRecord { server?: string; tool: string; actor: string; outcome: string; error: string | null; ms: number; at: string }
 export interface McpProvider {
   id: string; name: string; role: string; status: string; transport?: string; endpoint?: string; error: string | null; tools: McpTool[];
+  oauthState?: string; accountVerifiedAt?: string|null;
   credentialEnv?: string; credentialConfigured?: boolean | null; allowOpenLogin?: boolean; catalogMatch?: boolean; loginOpeningSupported?: boolean; startedAt?: string | null;
   icon?: string; agentAccess?: 'off' | 'read' | 'write'; deny?: string[]; builtIn?: boolean;
   stats?: { calls: number; failures: number; refused: number; lastCall: McpCallRecord | null };
@@ -231,33 +233,14 @@ export function McpServersPanel({ providers, recentCalls, busy, selectedToolId, 
             <div className="flex justify-between gap-3"><dt className="text-neutral-400">Discovered / allowed read tools</dt><dd>{evidence.toolsDiscovered??'—'} / {evidence.allowedReadTools??'—'}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-neutral-400">Last recorded tool call</dt><dd className="text-right">{evidence.lastCall?evidence.lastCall.outcome+' · '+new Date(evidence.lastCall.at).toLocaleString():'Not observed'}</dd></div>
           </dl>
-          {preset&&!guided&&<div className="space-y-2 text-xs"><h4 className="font-semibold">Authentication</h4><p className="text-neutral-400">{preset.auth}</p><p className="break-all text-neutral-400">{preset.target}</p>{preset.tokenEnv&&<p className="text-neutral-400">Credential reference: <code>{preset.tokenEnv}</code></p>}</div>}
-          {guided&&<section aria-label="Guided account connection" className="space-y-3 rounded-lg border border-sky-900/70 bg-[#182431] p-3 text-xs">
-            <h4 className="font-semibold text-sky-100">{current?'Verify account connection':'Connect your account'}</h4>
-            <p className="text-neutral-300">{current?'Test the existing credential without replacing your configuration.':'Use a restricted provider token or a credential already saved on this device. JACO tests the actual account before saving a connection.'}</p>
-            {guided.id==='stripe-sandbox'&&<p className="text-amber-200">Sandbox only. Select a Stripe sandbox and create a restricted agent-tagged key with account read permission. Live and unrestricted keys are rejected. Only the account information tool is available.</p>}
-            {!current&&<>
-              <a href={guided.loginUrl} target="_blank" rel="noopener noreferrer" className="inline-flex rounded border border-neutral-600 px-3 py-2 text-neutral-100">{guided.id==='stripe-sandbox'?'Open Stripe Dashboard · API keys':guided.id==='render'?'Open Render account · API keys':'Open GitHub token settings'}</a>
-              <label className="block">API token (leave blank to use saved credentials)<input type="password" aria-label="Integration API token" value={guidedToken} onChange={e=>setGuidedToken(e.target.value)} autoComplete="off" spellCheck={false} maxLength={16384} className="mt-1 block w-full rounded border border-neutral-600 bg-[#15171a] px-3 py-2"/></label>
-              <label className="flex items-start gap-2"><input type="checkbox" checked={guidedOptIn} onChange={e=>setGuidedOptIn(e.target.checked)}/>Allow Aura to open this provider's account page when reauthentication is needed.</label>
-            </>}
-            {canReplace&&<div className="space-y-2 rounded border border-neutral-600 p-2"><button type="button" aria-expanded={replaceCredential} disabled={working!==null} onClick={()=>{setReplaceCredential(v=>!v);setConfirmReplacement(false);setGuidedToken('');}} className="cursor-pointer">Replace expired token</button>{replaceCredential&&<>
-              <p>Pause affected missions first. The new token may belong to a different account. Verify the account and workspace scope before resuming missions.</p>
-              <a href={guided.loginUrl} target="_blank" rel="noopener noreferrer" className="text-sky-300 underline">Open account token settings</a>
-              <label className="block">New API token<input aria-label="Replacement API token" type="password" autoComplete="off" spellCheck={false} value={guidedToken} onChange={e=>setGuidedToken(e.target.value)} className="mt-1 block w-full rounded border border-neutral-600 bg-[#15171a] px-3 py-2"/></label>
-              <label className="flex items-start gap-2"><input type="checkbox" checked={confirmReplacement} onChange={e=>setConfirmReplacement(e.target.checked)}/>I authorize replacement of this connection's credential and understand that account scope may change.</label>
-            </>}</div>}
-            <button type="button" disabled={!fresh||working!==null||busy!==null||current?.catalogMatch===false||current?.agentAccess==='off'||replaceCredential&&(!canReplace||!confirmReplacement||!guidedToken.trim())} onClick={()=>void connectGuided()} className="rounded bg-[#314a66] px-4 py-2 font-semibold disabled:opacity-40">{working===guided.id?'Checking account…':replaceCredential?'Verify and replace token':current?'Verify account':'Connect and verify'}</button>
-            {guidedError?.id===guided.id&&<p role="alert" className="text-amber-300">{guidedError.message}</p>}
-            {guidedResult?.id===guided.id&&<div role="status" className="rounded border border-neutral-600 p-2"><strong>{guidedResult.state==='READ_PROBE_VERIFIED'?'Account read verified':'Account read verified; runtime reconnect needed'}</strong><p>{guidedResult.probe} · {new Date(guidedResult.verifiedAt).toLocaleString()}</p>{guidedResult.proof.workspaceCount!==undefined&&<p>{guidedResult.proof.workspaceCount} accessible workspaces</p>}<p>{guidedResult.toolCount??'—'} discovered tools. Aura execution and write permissions are not verified by this check.</p></div>}
-          </section>}
-          {!preset&&directory?.status!=='EXISTING_HOST'&&<p role="status" className="rounded border border-neutral-600 p-3 text-xs text-neutral-300">Not available in JACO yet. This directory entry does not install or connect a provider.</p>}
+          {preset&&<div className="space-y-2 text-xs"><h4 className="font-semibold">Authentication</h4><p className="text-neutral-400">{preset.auth}</p><p className="break-all text-neutral-400">{preset.target}</p>{preset.tokenEnv&&<p className="text-neutral-400">Credential reference: <code>{preset.tokenEnv}</code></p>}</div>}
+          {selectedPlugin==='linear'&&<LinearOAuthPanel fresh={fresh} onChanged={onChanged}/>}
           {current&&fresh&&<div className="space-y-2 text-xs">
             {current.catalogMatch===false&&<p role="status" className="text-amber-300">This ID has a custom configuration. Catalog settings are not applied.</p>}
-            {(current.loginOpeningSupported||current.allowOpenLogin)&&<label className="flex gap-2 items-start"><input type="checkbox" checked={current.allowOpenLogin===true} disabled={working!==null||(!current.allowOpenLogin&&!current.loginOpeningSupported)} onChange={e=>void updateLoginAccess(e.target.checked)}/><span>Allow Aura to open the approved account page. No credential submission or consent.</span></label>}
+            {current.credentialEnv!=='JACO_MCP_OAUTH_LINEAR'&&(current.loginOpeningSupported||current.allowOpenLogin)&&<label className="flex gap-2 items-start"><input type="checkbox" checked={current.allowOpenLogin===true} disabled={working!==null||(!current.allowOpenLogin&&!current.loginOpeningSupported)} onChange={e=>void updateLoginAccess(e.target.checked)}/><span>Allow Aura to open the approved account page. No credential submission or consent.</span></label>}
             <button type="button" disabled={busy!==null||working!==null} onClick={()=>onStart(current.id)} className="rounded border border-neutral-600 px-3 py-2 disabled:opacity-40">Discover tools</button>
           </div>}
-          {!current&&fresh&&preset&&!guided&&<button type="button" disabled={working!==null} onClick={()=>{setDraft(mcpCatalogDraft(preset.id));modal.current?.close();setAdding(true);}} className="rounded bg-[#314a66] px-4 py-2 text-xs font-medium">Configure connection</button>}
+          {!current&&fresh&&preset&&preset.id!=='linear'&&<button type="button" disabled={working!==null} onClick={()=>{setDraft(mcpCatalogDraft(preset.id));modal.current?.close();setAdding(true);}} className="rounded bg-[#314a66] px-4 py-2 text-xs font-medium">Configure connection</button>}
           {formError&&<p role="alert" className="text-xs text-amber-300">{formError}</p>}
           <details className="border-t border-neutral-700 pt-3 text-xs text-neutral-400"><summary>Technical documentation</summary><a href={selected.docs} target="_blank" rel="noopener noreferrer" className="text-sky-300 underline">Provider documentation</a></details><div className="flex justify-end"><button type="button" onClick={()=>modal.current?.close()} className="text-xs text-neutral-300">Close</button></div>
           <p className="text-[10px] text-neutral-400">Tool discovery or a transport acknowledgement does not verify a business outcome.</p>
@@ -287,14 +270,14 @@ export function McpServersPanel({ providers, recentCalls, busy, selectedToolId, 
         </select>
         <McpLogo icon={draft.icon} />
         <select aria-label="Agent access" value={draft.agentAccess} onChange={e => setDraft({ ...draft, agentAccess: e.target.value })} className="ml-auto bg-[#1d1e20] border border-[#505153] rounded px-1 py-1 text-[10px]">
-          {Object.entries(ACCESS_LABEL).map(([v, l]) => <option key={v} value={v}>Agents: {l}</option>)}
+          {Object.entries(ACCESS_LABEL).filter(([v])=>draft.tokenEnv.trim()!=='JACO_MCP_OAUTH_LINEAR'||v!=='write').map(([v, l]) => <option key={v} value={v}>Agents: {l}</option>)}
         </select>
       </div>
       {/^https:\/\//i.test(draft.target.trim())&&<label className="block text-xs text-neutral-300">Bearer credential environment variable (optional)
         <input aria-label="Credential environment variable" value={draft.tokenEnv} onChange={e=>setDraft({...draft,tokenEnv:e.target.value,allowOpenLogin:false})} placeholder="e.g. RENDER_API_KEY" className="block w-full rounded border border-neutral-700 bg-[#1d1e20] px-2 py-1"/>
       </label>}
       {MCP_INTEGRATION_CATALOG.some(p=>p.id===draft.id && p.target===draft.target && p.loginUrl) && <label className="flex items-start gap-2 text-xs text-neutral-300"><input type="checkbox" checked={draft.allowOpenLogin} onChange={e=>setDraft({...draft,allowOpenLogin:e.target.checked})}/>Allow Aura to open this provider's official sign-in page when authentication is needed. Does not grant access to passwords, consent or new scopes.</label>}
-      <p className="text-xs text-neutral-400">Use an existing environment variable name, never paste the secret here. Remote writes require explicit server write access and an applicable signed operator mandate. Browser-based OAuth is not yet implemented in this MCP host.</p>
+      <p className="text-xs text-neutral-400">Use an existing environment variable name, never paste the secret here. Remote writes require explicit server write access and an applicable signed operator mandate. For supported account sign-in, use the provider dialog.</p>
       {formError && <p role="status" className="text-[10px] text-amber-300 break-words">{formError}</p>}
       <button onClick={() => void add()} disabled={!fresh||working !== null} className="w-full rounded border border-neutral-700 py-1 text-[10px] text-neutral-200 disabled:opacity-40">{working === '__add' ? 'Connecting…' : 'Save and connect'}</button>
     </div>}</dialog>
@@ -315,11 +298,11 @@ export function McpServersPanel({ providers, recentCalls, busy, selectedToolId, 
         {managed(p) && <div className="px-3 pb-1.5 flex items-center gap-2 text-[9px]">
           <label className="text-neutral-400 flex items-center gap-1">Agents
             <select aria-label={`Agent access ${p.name}`} value={p.agentAccess || 'read'} disabled={!fresh||working !== null} onChange={e => void setAccess(p.id, e.target.value)} className="bg-[#1d1e20] border border-[#505153] rounded px-1 py-0.5 text-[9px] text-neutral-200 disabled:opacity-60">
-              {Object.entries(ACCESS_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              {Object.entries(ACCESS_LABEL).filter(([v])=>p.credentialEnv!=='JACO_MCP_OAUTH_LINEAR'||v!=='write').map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </label>
           {!!p.deny?.length && <span className="text-neutral-500 truncate" title={`Never for agents: ${p.deny.join(', ')}`}>blocked: {p.deny.join(', ')}</span>}
-          <button onClick={() => void remove(p)} disabled={working !== null} className="ml-auto text-neutral-400 hover:text-red-300 disabled:opacity-40">{p.builtIn ? 'Turn off' : 'Remove'}</button>
+          <button onClick={() => p.credentialEnv==='JACO_MCP_OAUTH_LINEAR'?setSelectedPlugin('linear'):void remove(p)} disabled={working !== null} className="ml-auto text-neutral-400 hover:text-red-300 disabled:opacity-40">{p.credentialEnv==='JACO_MCP_OAUTH_LINEAR'?'Manage account':p.builtIn ? 'Turn off' : 'Remove'}</button>
         </div>}
         {s && (s.calls > 0 || s.refused > 0) && <div className="px-3 pb-1 text-[9px] text-neutral-400">
           {s.calls} calls · {s.failures} errors · {s.refused} refused

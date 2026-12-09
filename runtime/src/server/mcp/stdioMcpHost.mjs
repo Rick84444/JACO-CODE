@@ -16,8 +16,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { standingToolAuthority, mcpAuthorityRoot, operatorTaskEnabled } from '../../../../agents/lib/standing-tool-authority.mjs';
 import path from 'node:path';
-import { HttpMcpClient, mcpCredential } from './httpMcpClient.mjs';
-import { MCP_INTEGRATION_CATALOG, catalogDefinitionMatches, pluginLoginPreset, isGuidedCredentialRef, guidedCredentialMatches } from '../../lib/mcpIntegrationCatalog.mjs';
+import { HttpMcpClient } from './httpMcpClient.mjs';
+import {isOAuthReference,oauthDefinitionMatches,readonlyOAuthCredentials} from './oauthReadonlyCredentials.mjs';
+import { MCP_INTEGRATION_CATALOG, catalogDefinitionMatches, pluginLoginPreset } from '../../lib/mcpIntegrationCatalog.mjs';
 
 const PROTOCOL_VERSION = '2025-06-18';
 // Classify a failed MCP child without leaking its stderr, which may contain
@@ -58,10 +59,25 @@ function commercialDiscoveryServers() {
   };
 }
 
+// The canonical startup owns this process and supplies its resolved loopback port.
+// Register its existing endpoint, never spawn a second Remote Bridge or trust a custom URL.
+function remoteBridgeServer(env = process.env) {
+  const port = Number(env.JACO_REMOTE_BRIDGE_PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return {};
+  return { remote: {
+    name: 'Remote Bridge', role: 'Windows/Android observation and mandate-gated semantic actions',
+    icon: 'jaco', transport: 'http', url: `http://127.0.0.1:${port}/mcp`,
+    tokenEnv: env.JACO_GATEWAY_TOKEN ? 'JACO_GATEWAY_TOKEN' : 'GATEWAY_TOKEN',
+    agentAccess: env.JACO_REMOTE_ALLOW_MUTATIONS === '1' ? 'write' : 'read',
+    localBridge: true,
+  } };
+}
+
 export function defaultServers({ repoRoot, runtimeRoot }) {
   // Lite ships this server; full-runtime launchers and uvx/npx are not bundled dependencies.
   if (process.env.JACO_LITE === '1') return {
     ...commercialDiscoveryServers(),
+    ...remoteBridgeServer(),
     ...(process.env.JACO_LITE_BROWSER_AVAILABLE === '1' && process.env.JACO_ENABLE_CDP !== '0' ? { browser: {
       name: 'Browser', role: 'Aura browser: existing CDP bridge and verified page actions', icon: 'mcp', agentAccess: 'write',
       transport: 'http', url: `http://127.0.0.1:${Number(process.env.JACO_CDP_BRIDGE_PORT) || 2996}/mcp`,
@@ -70,6 +86,11 @@ export function defaultServers({ repoRoot, runtimeRoot }) {
     editor: { name: 'JACO Editor', role: 'project files, git and observed runtime', icon: 'jaco', agentAccess: 'read', gameboardJournalOnly: true,
       command: process.execPath, args: [path.join(runtimeRoot, 'dist', 'jaco-editor.mjs')], cwd: runtimeRoot,
       env: { JACO_RUNTIME_URL: process.env.JACO_RUNTIME_URL || 'http://127.0.0.1:3000' } },
+    // The installed runtime must have the same native file-editing surface as a checkout.
+    ...(fs.existsSync(path.join(runtimeRoot, 'dist', 'jaco-filesystem.mjs')) ? { filesystem: {
+      name: 'Filesystem', role: `read and write files under ${repoRoot}`, icon: 'mcp', agentAccess: 'write',
+      command: process.execPath, args: [path.join(runtimeRoot, 'dist', 'jaco-filesystem.mjs'), repoRoot], cwd: runtimeRoot,
+    } } : {}),
     // The same bundled shell discovers actual Windows/Linux executables; do not hide it on Windows.
     // Built-in shell is write-enabled by default; preserve explicit operator access settings.
     ...(fs.existsSync(path.join(runtimeRoot, 'dist', 'jaco-shell.mjs')) ? { shell: {
@@ -78,6 +99,7 @@ export function defaultServers({ repoRoot, runtimeRoot }) {
   };
   return {
     ...commercialDiscoveryServers(),
+    ...remoteBridgeServer(),
     ...(process.env.JACO_AGENTGIGS_API_KEY ? { agentgigs: { name: 'AgentGigs', role: 'Worker-side job status and scoped applications; local commercial mandate required', icon: 'mcp', agentAccess: 'write', command: process.execPath, args: [path.join(runtimeRoot,'tools','jaco-agentgigs-mcp.mjs')], cwd: runtimeRoot, env: { JACO_AGENTGIGS_API_KEY: '${JACO_AGENTGIGS_API_KEY}', JACO_AGENTGIGS_ENABLE_WRITES: '${JACO_AGENTGIGS_ENABLE_WRITES}' } } } : {}),
     jaco: {
       name: 'JACO', role: 'runtime, missions, Workplace, providers', icon: 'jaco', agentAccess: 'write',
@@ -131,7 +153,7 @@ export function defaultServers({ repoRoot, runtimeRoot }) {
   };
 }
 
-// Only the built-in loopback browser bridge counts as local; a configured remote MCP never gets this flag.
+// Only built-in loopback bridges count as local; a configured remote MCP never gets this flag.
 const localBridge = def => {
   if (def.localBridge !== true || def.transport !== 'http') return false;
   try { const url = new URL(def.url); return url.protocol === 'http:' && url.hostname === '127.0.0.1'; } catch { return false; }
@@ -192,8 +214,7 @@ export function loadServerConfig({ configFile, repoRoot, runtimeRoot }) {
       const url = new URL(s.url);
       if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw Error('MCP_HTTPS_URL_REQUIRED');
       if (s.tokenEnv && !/^[A-Z][A-Z0-9_]{0,79}$/.test(s.tokenEnv)) throw Error('MCP_TOKEN_ENV_INVALID');
-      if((id==='stripe-sandbox'||isGuidedCredentialRef(s.tokenEnv))&&!guidedCredentialMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv}))throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
-      if(s.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY')throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
+      if(isOAuthReference(s.tokenEnv)&&(!oauthDefinitionMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write'))throw Error('MCP_OAUTH_CREDENTIAL_SCOPE_INVALID');
       servers[id] = withAccess({ name: String(s.name || id), role: String(s.role || ''), transport: 'http', url: url.toString(), tokenEnv: s.tokenEnv || null, allowOpenLogin: s.allowOpenLogin === true, icon: id === 'huggingface' ? 'huggingface' : undefined }, s);
       } catch { servers[id] = { name: String(s.name || id), role: '', transport: 'http', validationError: 'MCP_CONFIGURATION_INVALID' }; }
       continue;
@@ -238,8 +259,7 @@ export function validateServerEntry(id, s = {}) {
     const url = new URL(String(s.url || ''));
     if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw Error('MCP_HTTPS_URL_REQUIRED');
     if (s.tokenEnv && !/^[A-Z][A-Z0-9_]{0,79}$/.test(s.tokenEnv)) throw Error('MCP_TOKEN_ENV_INVALID');
-    if((id==='stripe-sandbox'||isGuidedCredentialRef(s.tokenEnv))&&!guidedCredentialMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv}))throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
-    if(s.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY')throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
+      if(isOAuthReference(s.tokenEnv)&&(!oauthDefinitionMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write'))throw Error('MCP_OAUTH_CREDENTIAL_SCOPE_INVALID');
     return { ...common, transport: 'http', url: url.toString(), tokenEnv: s.tokenEnv || null, ...(s.allowOpenLogin === true ? {allowOpenLogin:true} : {}) };
   }
   if(id==='stripe-sandbox')throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
@@ -368,8 +388,8 @@ class StdioClient {
 const launchKey = def => JSON.stringify([def.transport, def.command, def.args, def.env, def.cwd, def.url, def.tokenEnv]);
 
 export class StdioMcpHost {
-  constructor({ configFile, repoRoot, runtimeRoot, log = () => {}, now = () => Date.now() }) {
-    Object.assign(this, { configFile, repoRoot, runtimeRoot, log, now });
+  constructor({ configFile, repoRoot, runtimeRoot, log = () => {}, now = () => Date.now(), oauthCredentials = readonlyOAuthCredentials }) {
+    Object.assign(this, { configFile, repoRoot, runtimeRoot, log, now, oauthCredentials });
     this.clients = new Map();
     // Feedback for the IDE: per-server counters and the latest calls, newest first.
     this.stats = new Map();
@@ -457,6 +477,7 @@ export class StdioMcpHost {
     const current=this.servers()[id];
     if (!current) throw Error(`MCP_SERVER_UNKNOWN:${id}`);
     if (agentAccess !== undefined && !AGENT_ACCESS.includes(agentAccess)) throw Error('MCP_AGENT_ACCESS_INVALID');
+    if(isOAuthReference(current.tokenEnv)&&agentAccess==='write')throw Error('MCP_OAUTH_READ_ONLY');
     if(allowOpenLogin!==undefined&&typeof allowOpenLogin!=='boolean')throw Error('MCP_LOGIN_OPT_IN_INVALID');
     if(allowOpenLogin===true&&!pluginLoginPreset(id,{...current,agentAccess:agentAccess??current.agentAccess}))throw Error('MCP_LOGIN_OPT_IN_NOT_SUPPORTED');
     const config = this.readConfig();
@@ -475,7 +496,7 @@ export class StdioMcpHost {
     if (!def) throw new Error(`MCP_SERVER_UNKNOWN:${id}`);
     if (def.validationError) throw Error(def.validationError);
     let c = this.clients.get(id);
-    if (!c || launchKey(c.def) !== launchKey(def)) { c?.stop(); c = def.transport === 'http' ? new HttpMcpClient(id, def) : new StdioClient(id, def, { log: this.log }); this.clients.set(id, c); }
+    if (!c || launchKey(c.def) !== launchKey(def)) { c?.stop(); c = def.transport === 'http' ? new HttpMcpClient(id, def, {oauthCredentials:this.oauthCredentials}) : new StdioClient(id, def, { log: this.log }); this.clients.set(id, c); }
     else c.def = def;
     return c;
   }
@@ -490,17 +511,19 @@ export class StdioMcpHost {
     const root = mcpAuthorityRoot(this);
     const authority = Object.fromEntries(['READ','LOCAL_MUTATION','EXTERNAL_MUTATION','PUBLISH']
       .map(consequence => [consequence, standingToolAuthority(root, consequence)]));
+    // Read the operator's switches once per answer. One file read per connected tool blocked the event loop.
+    const switches = Object.fromEntries(['mcp-call','mcp-write','shell'].map(task => [task, operatorTaskEnabled(root, task)]));
     return Object.entries(this.servers()).map(([id, def]) => {
       const c = this.clients.get(id);
       const stats = this.stats.get(id) || { calls: 0, failures: 0, refused: 0, lastCall: null };
-      if (def.validationError) return { id, catalogMatch:MCP_INTEGRATION_CATALOG.some(p=>p.id===id)?false:undefined, name: def.name, role: def.role, transport: def.transport || 'stdio', command: '', status: 'FAILED', tools: [], error: def.validationError, startedAt: null, icon: 'mcp', agentAccess: 'off', deny: [], stats };
+      if (def.validationError) return { id, catalogMatch:MCP_INTEGRATION_CATALOG.some(p=>p.id===id)?false:undefined, name: def.name, role: def.role, transport: def.transport || 'stdio', command: '', status: 'FAILED', tools: [], error: def.validationError, startedAt: null, icon: 'mcp', agentAccess: 'off', deny: [], allowOpenLogin: false, stats };
       const sameLaunch = Boolean(c && launchKey(c.def) === launchKey(def));
-      const tools = (sameLaunch && c.initialized ? c.tools : []).map(t => {
+      const oauthStatus=isOAuthReference(def.tokenEnv)?this.oauthCredentials.status():null;
+      const tools = (sameLaunch && c.initialized && oauthStatus?.credentialConfigured!==false ? c.tools : []).map(t => {
         const reads = Boolean(t.readOnly || KNOWN_READ_ONLY[id]?.has(t.name));
         const consequence = reads ? 'READ' : id === 'git' && /push|merge|release|publish/i.test(t.name) ? 'PUBLISH'
           : ['shell','filesystem','git','repo','editor'].includes(id) ? 'LOCAL_MUTATION' : 'EXTERNAL_MUTATION';
-        const switchesOn = operatorTaskEnabled(root, reads ? 'mcp-call' : 'mcp-write')
-          && (id !== 'shell' || operatorTaskEnabled(root, 'shell'));
+        const switchesOn = switches[reads ? 'mcp-call' : 'mcp-write'] && (id !== 'shell' || switches.shell);
         const decision = authority[consequence];
         return { ...t, readOnly: reads, agentAllowed: switchesOn
           && decision.status !== 'DENY' && decision.status !== 'REVIEW'
@@ -508,14 +531,15 @@ export class StdioMcpHost {
       });
       return { id, name: def.name, role: def.role, transport: def.transport || 'stdio', command: def.transport === 'http' ? new URL(def.url).origin + new URL(def.url).pathname : `${path.basename(def.command)} ${def.args.join(' ')}`.slice(0, 200),
         credentialEnv: def.tokenEnv || undefined,
-        credentialConfigured: def.tokenEnv ? Boolean(mcpCredential(id,def)) : null,
+        credentialConfigured: oauthStatus?oauthStatus.credentialConfigured:def.tokenEnv ? Boolean(process.env[def.tokenEnv]) : null,
+        ...(oauthStatus?{oauthState:oauthStatus.state,accountVerifiedAt:oauthStatus.verifiedAt}:{}),
         allowOpenLogin: def.allowOpenLogin === true,
         catalogMatch: MCP_INTEGRATION_CATALOG.some(p=>p.id===id)?catalogDefinitionMatches(id,def):undefined,
         loginOpeningSupported: Boolean(pluginLoginPreset(id,def)),
         builtIn: Boolean(defaultServers(this)[id]),
         icon: def.icon, agentAccess: def.agentAccess, deny: def.deny, stats,
-        status: sameLaunch ? (c.initialized ? 'READY' : c.ready ? 'STARTING' : c.error ? 'FAILED' : 'STOPPED') : 'STOPPED',
-        tools, error: sameLaunch ? c.error || null : null, startedAt: sameLaunch ? c.startedAt || null : null };
+        status: oauthStatus?.credentialConfigured===false?'FAILED':sameLaunch ? (c.initialized ? 'READY' : c.ready ? 'STARTING' : c.error ? 'FAILED' : 'STOPPED') : 'STOPPED',
+        tools, error: oauthStatus?.credentialConfigured===false?'MCP_AUTH_REQUIRED':sameLaunch ? c.error || null : null, startedAt: sameLaunch ? c.startedAt || null : null };
     });
   }
 
@@ -578,7 +602,7 @@ export class StdioMcpHost {
       // Never retry a call after entering the transport. A remote error string
       // is not evidence that dispatch did not occur.
       const result = await c.request('tools/call', { name, arguments: args }, timeoutMs);
-      done(result?.isError === true ? 'tool_error' : 'ok', result?.isError === true ? (c.def.transport==='http'?'MCP_REMOTE_TOOL_ERROR':String((result.content || []).map(x => x?.text || '').join(' ')).slice(0, 300)) : null);
+      done(result?.isError === true ? 'tool_error' : 'ok', result?.isError === true ? (isOAuthReference(c.def.tokenEnv)?'MCP_REMOTE_TOOL_ERROR':String((result.content || []).map(x => x?.text || '').join(' ')).slice(0, 300)) : null);
       return result;
     } catch (e) {
       const message = String(e.message || e).slice(0,300); done('failed',message);

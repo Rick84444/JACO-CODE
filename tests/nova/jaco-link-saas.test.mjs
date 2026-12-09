@@ -312,3 +312,12 @@ test('only a paired host can queue a per-account durable call, never falsely cla
   assert.equal(host.sent.at(-1).state,'CONFLICT');
   assert.equal(host.sent.at(-1).error,'AURA_CALL_EVENT_ID_CONFLICT');
 });
+
+
+test('current Render validation origin is trusted, but arbitrary Render services are not', t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-render-origin-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'host.json');
+  assert.doesNotThrow(()=>createJacoLinkHost({file,origin:'https://jaco-cloud-relay-validation.onrender.com'}));
+  assert.throws(()=>createJacoLinkHost({file,origin:'https://other-service.onrender.com'}),/LINK_ORIGIN_NOT_TRUSTED/);
+});

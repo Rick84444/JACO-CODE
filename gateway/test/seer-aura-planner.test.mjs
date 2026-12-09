@@ -24,11 +24,11 @@ function network({ reserve = { success: true, reservationId: 'r1' }, answer = 'p
   return { calls, fetchFn };
 }
 
-test('the operator choice in Aura resolves to the connected provider; JACO_PRIMARY_PROVIDER and non-operator choices do not', async () => {
+test('Aura operator choice resolves to the connected provider despite a stale primary; non-operator choices do not', async () => {
   const { fetchFn } = network();
   const resolved = await resolveAuraPlanner({ env: {}, fetchFn, runtimeUrl: RUNTIME, cacheMs: 0, readChoice: choice() });
   assert.deepEqual(resolved, { ...GEMINI, source: 'aura-choice' });
-  assert.equal(await resolveAuraPlanner({ env: { JACO_PRIMARY_PROVIDER: 'deepseek' }, fetchFn, runtimeUrl: RUNTIME, cacheMs: 0, readChoice: choice() }), null);
+  assert.deepEqual(await resolveAuraPlanner({ env: { JACO_PRIMARY_PROVIDER: 'deepseek' }, fetchFn, runtimeUrl: RUNTIME, cacheMs: 0, readChoice: choice() }), { ...GEMINI, source: 'aura-choice' });
   assert.equal(await resolveAuraPlanner({ env: {}, fetchFn, runtimeUrl: RUNTIME, cacheMs: 0, readChoice: choice('groq', 'openai/gpt-oss-20b', 'aura') }), null);
   const local = await resolveAuraPlanner({ env: {}, fetchFn, runtimeUrl: RUNTIME, cacheMs: 0, readChoice: choice('ollama', 'gemma3:4b') });
   assert.equal(local.local, true);
@@ -242,4 +242,16 @@ test('unified Aura transport failure remains unknown and never falls back to ano
     '/api/nova/ollama-cost/reserve','/v1beta/openai/chat/completions','/api/nova/ollama-cost/unknown'
   ]);
   assert.ok(failures.includes('PROVIDER_REQUEST_FAILED'));
+});
+
+test('governor never invokes a legacy primary for explicit Aura choice or unified mode without choice', async () => {
+  for (const [extra, selected] of [ [{}, choice()()], [{JACO_AURA_UNIFIED_RUNTIME:'1'},null], [{JACO_SEER_PROVIDER_PREFERENCE:'aura'},null] ]) {
+    const {calls,fetchFn}=network();
+    let routed=0;
+    const result=await callSeerGovernorProvider({system:'s',user:'u',max_tokens:100},{
+      providers:[GEMINI],env:{JACO_CLOUD_PLANNER:'1',JACO_ALLOW_PAID_MODELS:'1',JACO_PRIMARY_PROVIDER:'gemini',GEMINI_API_KEY:'fixture',...extra},
+      fetchFn,readChoice:()=>selected,fallback:async(args)=>{routed++;assert.equal(args.purpose,'planner');return {ok:false,error:'AURA_PROVIDER_CHOICE_REQUIRED'};}
+    });
+    assert.equal(routed,1);assert.equal(calls.length,0);assert.equal(result.ok,false);
+  }
 });

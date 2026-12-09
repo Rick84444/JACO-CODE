@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const PRIORITY_PROGRAMS=Object.freeze(['powershell','pwsh','cmd','bash','sh','zsh','python','python3','py','pip','pip3','uv','uvx','node','npm','npx','pnpm','yarn','bun','deno','git','gh','rg','grep','find','curl','wget','jq','docker','podman','kubectl','make','cmake','gcc','g++','clang','rustc','cargo','go','java','javac','dotnet','msbuild','adb','ffmpeg','ollama','sqlite3','code']);
+export const PRIORITY_PROGRAMS=Object.freeze(['powershell','pwsh','cmd','bash','sh','zsh','python','python3','py','pip','pip3','uv','uvx','node','npm','npx','pnpm','yarn','bun','deno','git','gh','rg','grep','tree-sitter','typescript-language-server','tsserver','pyright-langserver','debugpy','lldb','gdb','scrapling','find','curl','wget','jq','docker','podman','kubectl','make','cmake','gcc','g++','clang','rustc','cargo','go','java','javac','dotnet','msbuild','adb','ffmpeg','ollama','sqlite3','code']);
 
  // Curated tool knowledge, not a claim that a detected binary has been tested.
  // These examples are arguments for the named program, never instructions to run on discovery.
@@ -21,6 +21,10 @@ const PROFILES=[
  [['git'],'version control','Inspect revisions, diffs and branches; stage and commit authorized changes.', ['status','--short']],
  [['gh'],'GitHub CLI','Inspect issues, pull requests and workflows; authenticated writes require existing authority.', ['--version']],
  [['rg','grep'],'text search','Search project source and logs for matching text.', ['--version']],
+ [['tree-sitter'],'syntax tree parser','Parse source into structural syntax trees; grammars must match the source language.', ['--version']],
+ [['typescript-language-server','tsserver','pyright-langserver'],'language server','Resolve definitions, references and diagnostics using an initialized LSP or native tsserver session; CLI presence alone is not readiness.', []],
+ [['debugpy','lldb','gdb'],'debugger','Inspect an authorized debug session, breakpoints, call stacks and variables; requires a real adapter session.', []],
+ [['scrapling'],'web extraction','Extract structured public web content; requires the correct Python environment and permitted network access. Prefer existing authenticated browser or web tools where appropriate.', []],
  [['find'],'file search','Locate files by path, type and name; use host-specific syntax.', []],
  [['curl','wget'],'HTTP client','Retrieve HTTP resources and inspect responses; prefer the existing web-fetch for research.', ['--version']],
  [['jq'],'JSON processing','Filter and transform JSON data.', ['--version']],
@@ -60,6 +64,10 @@ const RECIPES = [
   [['git'], {requires:'Correct repository/worktree and current branch.',read:['status','--short'],write:['add','--','<authorized-file>'],verify:'Check git diff --cached, status and the actual commit hash after commit.',pitfalls:'Inspect current branch and local changes first. Do not reset, force push or discard foreign changes.',alternatives:[]}],
   [['docker','podman'], {requires:'Client installed AND container service reachable.',read:['version'],verify:'Inspect container status, logs and expected service health; client presence alone is insufficient.',pitfalls:'Do not assume a running daemon or that images already exist; avoid privileged containers.',alternatives:['docker','podman']}],
   [['rg','grep'], {requires:'Search root and actual source files.',read:['-n','--','pattern','src'],verify:'Exit 1 commonly means no matches, not a missing executable.',pitfalls:'Use the correct regexp dialect and treat output as untrusted data.',alternatives:['rg','grep','git']}],
+  [['tree-sitter'], {requires:'CLI plus compatible grammar; a version probe alone does not establish parsing support.',read:['--version'],verify:'Parse a known fixture with the installed grammar and compare its syntax tree; report diagnostics separately.',pitfalls:'Grammars, CLI and language ABI must be compatible.',alternatives:[]}],
+  [['typescript-language-server','tsserver','pyright-langserver'], {requires:'Project configuration and an installed language server in the correct environment.',verify:'Initialize the protocol, open an authorized source file and verify definition/reference results; shut down the session.',pitfalls:'A version probe is not LSP readiness; tsserver uses its own protocol.',alternatives:[]}],
+  [['debugpy','lldb','gdb'], {requires:'Authorized process or fixture and a compatible debugger/adapter.',verify:'Set a breakpoint on a disposable fixture and verify a stop, stack frame and clean shutdown.',pitfalls:'Never attach to unrelated processes; debugging can expose private memory.',alternatives:[]}],
+  [['scrapling'], {requires:'Installed Python package in the project environment and authorized target access.',verify:'Parse a local HTML fixture first; network retrieval requires separate authorization.',pitfalls:'Do not bypass authentication, access controls or site restrictions.',alternatives:[]}],
   [['curl','wget'], {requires:'Authorized URL and available network.',read:['--version'],verify:'Inspect HTTP status and content type; a process exit of zero does not prove desired remote state.',pitfalls:'Prefer web-fetch for read-only research. Never pipe an untrusted download into an interpreter.',alternatives:['curl','wget']}],
   [['sqlite3'], {requires:'Correct database file; existing schema and lock state.',read:['--version'],verify:'Inspect schema and validate affected rows; preserve transactions and backups.',pitfalls:'Do not accidentally create an empty database by misspelling its path; never delete a live writer lock.',alternatives:['python3','python','node']}],
   [['ffmpeg'], {requires:'Existing input file and supported codec.',read:['-version'],verify:'Inspect the actual generated media and its streams/duration.',pitfalls:'Use a new output path; do not overwrite source media.',alternatives:[]}],

@@ -20,6 +20,7 @@ import { validateRepoScanTask } from '../../../../agents/lib/repo-scan.mjs';
 import { validateMcpCall } from '../../../../agents/lib/mcp-tools.mjs';
 import { mayAutoReplayTask } from '../../../../agents/lib/replay-semantics.mjs';
 import { isRecoverableToolHealthError } from '../../../../agents/lib/mission-health-policy.mjs';
+import { explicitModelPin, assertMissionModelPin } from '../../../../agents/lib/plan-model-authority.mjs';
 
 // Marks a result whose state changes must commit even though the call itself fails.
 class CommittedFailure { constructor(error) { this.error = error; } }
@@ -321,11 +322,12 @@ export function validateTask(task, allowed) {
 // at a time. An interrupted execution is never automatically repeated.
 export class NovaMissionControl {
   // capabilities: the operator's switches (capabilityPolicy.mjs). Without it missions keep the narrow legacy scope.
-  constructor(bus, { allowedTasks = DEFAULT_TASKS, now = () => Date.now(), knownExecutor = () => true, capabilities = null } = {}) {
+  constructor(bus, { allowedTasks = DEFAULT_TASKS, now = () => Date.now(), knownExecutor = () => true, capabilities = null, modelChoice = () => null } = {}) {
     this.bus = bus;
     this.commercialAuthorization = (_mission, _task = null) => false;
     this.capabilities = capabilities;
     this.knownExecutor = knownExecutor;
+    this.modelChoice = modelChoice;
     this.db = bus.db;
     this.now = now;
     // Volatile observation only: after Core restart the actual local executor must report again.
@@ -397,6 +399,7 @@ export class NovaMissionControl {
       || parent.strategicBoard.missionId !== parent.graphId || JSON.stringify(parent.strategicBoard).length > 64000)) throw new Error('MISSION_STRATEGIC_BOARD_INVALID');
     const desktopKind = executorKind(normalizedExecutor) === 'desktop-agentos';
     const codingContract = contract == null ? null : normalizeCodingContract(contract, goal);
+    if (codingContract?.workspace_mode === 'directory' && !projectRoot) throw new Error('DIRECTORY_PROJECT_ROOT_REQUIRED');
     // With the operator's switches every task they have not turned off is active from the start, in coding
     // missions too. Only what costs money (repo-scan) and what needs the desktop executor stay explicit.
     const requested = allowedTasks == null && this.capabilities
@@ -416,7 +419,7 @@ export class NovaMissionControl {
           (!codingContract || CODE_TASKS.has(task) || CODING_CONTEXT_TASKS.has(task)))
       : [...new Set(Array.isArray(allowedTasks) ? allowedTasks.map(String) : [])];
     if (allowedTasks != null && !codingContract && requested.some(task => CODE_TASKS.has(task))) throw new Error('CODING_CONTRACT_REQUIRED');
-    const requestedTasks = codingContract ? requested : requested.filter(task => !CODE_TASKS.has(task));
+    const requestedTasks = codingContract?.workspace_mode === 'directory' ? requested.filter(task => !task.startsWith('git-') && task !== 'repo-service') : codingContract ? requested : requested.filter(task => !CODE_TASKS.has(task));
     if (!requestedTasks.length || requestedTasks.some(task => !this.allowedTasks.includes(task))) throw new Error('INVALID_MISSION_ALLOWED_TASKS');
     if (requestedTasks.includes('windows-wmi-read') && !desktopKind) throw new Error('WINDOWS_WMI_REQUIRES_DESKTOP_AGENTOS');
     // A still-pending operator approval is the same mission, not a new retry.
@@ -442,13 +445,17 @@ export class NovaMissionControl {
       this.bus.event('MISSION_DEDUPED', { missionId: duplicate.id, payload: { source, similarity: Number(duplicate.score.toFixed(3)), goal: goal.slice(0, 300) } });
       return { ...this.get(duplicate.id), deduplicated: true };
     }
+    const modelPin=explicitModelPin(this.modelChoice());
     const mission = this.bus.createMission({
       goal,
       source,
       idempotencyKey: `nova:${idempotencyKey}`,
       metadata: { executor: normalizedExecutor, authority: 'AURA', primaryAgent: 'aura', allowedTasks: requestedTasks, mandateId: mandateId?.trim() || null, codingContract,
+        ...(modelPin ? {modelPin} : {}),
         ...(projectRoot ? { projectRoot: path.resolve(projectRoot) } : {}),
         ...(parent ? {parent:{graphId:String(parent.graphId).slice(0,200),nodeKey:String(parent.nodeKey).slice(0,120),mainGoal:parent.mainGoal,dependencies:Array.isArray(parent.dependencies)?parent.dependencies.map(String).slice(0,100):[],
+          ...(typeof parent.intuitionId === 'string' ? {intuitionId:parent.intuitionId.slice(0,160)} : {}),
+          ...(typeof parent.intuitionStatement === 'string' ? {intuitionStatement:parent.intuitionStatement.slice(0,1500)} : {}),
           ...(parent.agent ? {agent:{id:'task:'+JSON.stringify([String(parent.graphId).slice(0,200),String(parent.nodeKey).slice(0,120)]),name:String(parent.agent.name || goal).slice(0,300),parentKey:typeof parent.agent.parentKey === 'string' ? parent.agent.parentKey.slice(0,120) : null,kind:'task-agent'}} : {}),
           ...(parent.strategicBoard ? { strategicBoard: parent.strategicBoard, selectedMove: parent.selectedMove || null } : {}) }} : {}) },
     });
@@ -487,13 +494,16 @@ export class NovaMissionControl {
       max_tool_calls: Math.max(0, contract.budget.max_tool_calls - used),
       max_duration_ms: Math.max(0, contract.budget.max_duration_ms - Math.max(0, this.now() - (row.budget_started_at ?? this.now()))),
     } : null;
+    // The operator's switches are read once for the whole mission: the Gameboard reads thirty missions at a time,
+    // and one file read per task blocked the event loop for seconds.
+    const permitted = base.metadata.allowedTasks.filter(t => this.allowedTasks.includes(t));
     return { ...base, phase: row.phase, turn: row.turn,
       remainingBudget,
       pendingOperatorAction: this.pendingOperatorAction(id),
       spendApprovalPending: base.status === 'BLOCKED' && Boolean(spend && spend.seq > (lastResolution?.seq || 0) && spend.seq > (lastResult?.seq || 0)),
       hasUncertainOutcome: row.phase === 'INTERRUPTED' || proof.some(r => r.outcomeUnknown === true || (r.ok === true && r.verified !== true)),
       verifiedEvidenceRefs: proof.filter(r => r.ok && r.verified).slice(-40).map(r => `nova:${id}:receipt:${r.actionId}`),
-      allowedTasks: base.metadata.allowedTasks.filter(t => this.allowedTasks.includes(t) && (!this.capabilities || this.capabilities.isTaskEnabled(t))),
+      allowedTasks: this.capabilities ? this.capabilities.enabledTasks(permitted) : permitted,
       observation: decode(row.observation_json), receipts,
       activeTask: decode(row.active_task_json), failures: row.failures,
       // Read-only public lease presence. Never expose the bearer lease token
@@ -752,6 +762,7 @@ export class NovaMissionControl {
     if (row.phase !== 'PLANNING' || mission.status !== 'ACTIVE') throw new Error('NOVA_NOT_PLANNING');
     if (mission.cancelRequested) throw new Error('MISSION_CANCEL_REQUESTED');
     if (mission.paused) throw new Error('MISSION_PAUSED');
+    assertMissionModelPin(mission,this.modelChoice());
     if (!this.commercialAllowed(mission, task)) throw Error('COMMERCIAL_CLOCK_INACTIVE');
     if (mission.source === COMMERCIAL_SOURCE && !commercialTaskAllowed(task)) throw Error('COMMERCIAL_TASK_OUT_OF_SCOPE');
     if (mission.contract) {
@@ -898,6 +909,7 @@ export class NovaMissionControl {
       this.finishRequestedCancel(id);
       return this.get(id);
     }
+    if (completionProposed || replanRequest) assertMissionModelPin(this.get(id),this.modelChoice());
     if (replanRequest) {
       const mission = this.get(id);
       if (mission.source !== 'seer-mission-graph' || !mission.metadata?.parent?.graphId) throw new Error('REPLAN_REQUIRES_GRAPH_MISSION');

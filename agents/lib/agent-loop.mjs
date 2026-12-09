@@ -10,6 +10,7 @@
 // with a receipt. A step the runtime refuses is reported to the model and costs the mission nothing;
 // a step that runs and fails counts against the mission's failure budget as before.
 import { contextCharsBudget } from './context-budget.mjs';
+import { CODING_CYCLE, codingCycleContext } from './coding-contract.mjs';
 import { BATCHABLE, checkedReceipt, hashTaskInput } from './mission-client.mjs';
 import { searchDeferredTools } from './native-tools.mjs';
 import { redactDeep } from './secret-capture.mjs';
@@ -48,6 +49,8 @@ export function stuckActionName(type, data) {
 export function hintFor(receipt) {
   // A model that writes a file through an MCP connector is refused and tried again and again (2026-11-06).
   if (/MCP_TOOL_NOT_READ_ONLY:[^:\s]*(?:write|edit|create|move|delete)/i.test(String(receipt?.error || ''))) return 'Files in your workspace are written with repo-write (a new file) or repo-edit (a change), not through a connector. Use those; if they are not in your list, this mission may not change files: say so and call blocked.';
+  if (/MCP_(?:SERVER_UNKNOWN|TOOL_UNKNOWN|TOOL_NOT_FOUND)/i.test(String(receipt?.error || ''))) return 'No valid tool identifier was found. Refresh the authorized catalog and select the exact advertised server/tool and argument schema; do not retry an unknown identifier.';
+  if (/MCP_TOOL_NOT_READ_ONLY/i.test(String(receipt?.error || ''))) return 'The tool is not allowed in read mode. Select an advertised read-only alternative. Use write mode only if that specific action is already authorized by the mission; do not escalate merely to make a read work.';
   if (/CODING_GIT_NOTHING_IN_SCOPE/.test(String(receipt?.error || ''))) return 'Nothing to commit: your changes are already committed, or the files did not change. The work is saved. Go to the next step or call complete.';
   if (/BROWSER_CLICK_EXPECTATION_REQUIRED/.test(String(receipt?.error || ''))) return 'No click happened: the browser click requires a verifiable expected URL or selector. Observe the current page and provide expect.url or expect.selector before trying a new click; do not repeat an unchanged call.';
   if (/DESKTOP_TRACTION_|DESKTOP_TARGET_|DESKTOP_FOCUS_|FOREGROUND_/.test(String(receipt?.error || ''))) return 'Desktop target/focus changed or could not be verified. Do not repeat the same coordinates/HWND. Obtain fresh desktop-windows and desktop-observe evidence, then use the existing UIA target identity and window lock before another input action.';
@@ -367,7 +370,7 @@ export async function runAgentMission({
       await onActivity({ phase: 'PLANNING', missionId: mission.id });
       // Replace the retained mission packet; never accumulate duplicate board snapshots.
       if (refreshIntro && turns > 1) missionIntro = await intro(mission);
-      messages[1] = { role: 'user', content: missionIntro + '\n\n' + adaptiveStrategyInstruction(mission) };
+      messages[1] = { role: 'user', content: missionIntro + '\n\n' + adaptiveStrategyInstruction(mission) + (mission.contract ? '\n' + CODING_CYCLE + '\n' + codingCycleContext(mission) : '') };
       // The history budget follows the model's real window when it is known (contextTokens: a number or a function);
       // the tool schemas travel with every request, so they are counted. It only ever lowers the default.
       let historyChars = maxContextChars;

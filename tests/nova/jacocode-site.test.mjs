@@ -62,7 +62,7 @@ test('GitHub, Hugging Face and the VS Code extension are linked, and local links
   assert.match(html, /<section id="open"/);
   assert.match(html, /<a href="#open">/);
   for (const href of [...html.matchAll(/(?:href|src|poster)="(\/[^"#?]+)/g)].map(m => m[1])) {
-    if (href.startsWith('/auth/') || PUBLISHED_AT_RELEASE.some(prefix => href.startsWith(prefix))) continue;
+    if (href === '/cloud' || href.startsWith('/auth/') || PUBLISHED_AT_RELEASE.some(prefix => href.startsWith(prefix))) continue;
     assert.ok(existsSync(pub(href.slice(1))), `missing ${href}`);
   }
   assert.doesNotMatch(html, /<script[^>]+src="https?:/);
@@ -77,7 +77,7 @@ test('every asset the page and the stylesheet reference is in the deployed folde
     ...[...sources.matchAll(/url\(['"]?(\/[^)'"#?]+)/g)].map(m => m[1]),
   ]);
   for (const href of referenced) {
-    if (href.startsWith('/auth/') || PUBLISHED_AT_RELEASE.some(prefix => href.startsWith(prefix))) continue;
+    if (href === '/cloud' || href.startsWith('/auth/') || PUBLISHED_AT_RELEASE.some(prefix => href.startsWith(prefix))) continue;
     assert.ok(existsSync(pub(href.slice(1))), `a deploy would remove ${href} from the live site`);
   }
   for (const asset of ['brand/jaco-logo.png', 'brand/jaco-icon-192.png']) assert.ok(existsSync(pub(asset)), asset);
@@ -142,4 +142,28 @@ test('worker serves robots.txt with the sitemap, redirects www and adds security
   assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
   const post = await worker.fetch(new Request(`${ORIGIN}/`, { method: 'POST' }), env);
   assert.equal(post.status, 405);
+});
+
+
+test('JACO Cloud preview has a downloadable Windows launcher and a fixed authenticated app destination', async () => {
+  assert.match(html, /href="\/cloud">JACO Cloud</);
+  assert.match(html, /href="\/download\/JACO-Cloud\.cmd" download/);
+  const cmd = readFileSync(pub('download/JACO-Cloud.cmd'), 'utf8');
+  assert.ok(cmd.includes('https://jacocode.com/install.ps1'));
+  assert.ok(cmd.includes('if errorlevel 1 exit /b %ERRORLEVEL%'));
+  assert.ok(!/\|\s*iex/i.test(cmd));
+  const dest='https://jaco-cloud-relay-validation.onrender.com/link/remote.html';
+  const www=await worker.fetch(new Request('https://www.jacocode.com/cloud'), {});
+  assert.equal(www.status,301);
+  assert.equal(www.headers.get('location'), ORIGIN+'/cloud');
+  for(const suffix of ['/cloud','/cloud/','/cloud?next=https://example.invalid']){
+    const response=await worker.fetch(new Request(ORIGIN+suffix), {});
+    assert.equal(response.status,302);
+    assert.equal(response.headers.get('location'),dest);
+  }
+  const post=await worker.fetch(new Request(ORIGIN+'/cloud',{method:'POST'}), {});
+  assert.equal(post.status,405);
+  const dl=await worker.fetch(new Request(ORIGIN+'/download/JACO-Cloud.cmd'), {ASSETS:{fetch:async()=>new Response(cmd)}});
+  assert.equal(dl.status,200);
+  assert.equal(dl.headers.get('content-disposition'),'attachment; filename="JACO-Cloud.cmd"');
 });

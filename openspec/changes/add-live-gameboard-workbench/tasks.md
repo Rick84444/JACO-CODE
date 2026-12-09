@@ -1,0 +1,4 @@
+- [ ] Integrate live projection and desktop view.
+- [ ] Strengthen runtime strategy instructions and document contract.
+- [ ] Verify correlation, stale/empty data and observed browser rendering.
+- [ ] Verify real mission replanning and CI before merge.

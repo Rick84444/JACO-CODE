@@ -12,9 +12,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, unlink
 import { hubDeviceLinked } from '../../agents/lib/workplace-session.mjs';
 import { JacoWorkplaceClient } from './workplace/workplace-client.mjs';
 import { plannerChoiceFile, readPlannerChoice } from '../../agents/lib/planner-choice.mjs';
+import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan } from '../../agents/lib/plan-model-authority.mjs';
 import { createStrategicKernel, SEER_PURPOSE, goalTaskScope } from './seer-strategy.mjs';
 import { createMissionGraph } from './seer-mission-graph.mjs';
 import { createMissionDispatcher } from './seer-mission-dispatch.mjs';
+import { AURA_IDENTITY } from '../../agents/lib/aura-identity.mjs';
 import { STRATEGIC_AGENT_INSTRUCTIONS } from '../../agents/lib/strategic-context.mjs';
 import { buildSelfDevelopmentGraph } from './seer-self-development.mjs';
 import { createAutonomyLoop } from './seer-autonomy-loop.mjs';
@@ -362,6 +364,7 @@ function seedSystemMemoryImage() {
   memory.set('system.purpose', SEER_PURPOSE, 'operator-profile');
   memory.set('system.operator_policy', SYSTEM_MEMORY_IMAGE.operator_profile, 'operator-profile');
   memory.set('system.architecture', SYSTEM_MEMORY_IMAGE.architecture, 'operator-profile');
+  memory.set('system.aura_identity', AURA_IDENTITY, 'product-contract');
 }
 seedSystemMemoryImage();
 
@@ -520,14 +523,26 @@ async function callLLM({ system, user, image, max_tokens = 1024, temperature = 0
   const requestedTokens = Math.min(8192, Math.max(1, Number(max_tokens) || 1024));
   max_tokens = Math.min(2048, requestedTokens);
   const runtime = { runtimeUrl: process.env.JACO_RUNTIME_URL || 'http://127.0.0.1:3000', token: process.env.GATEWAY_TOKEN || TOKEN };
+  const planModel = selectedPlanModel();
+  if (planModel) {
+    // The local worker must never invoke Gemini or another provider for a plan-selected turn.
+    try {
+      const prompts = await seerPromptFor({name:CHATGPT_PLAN,local:false},{system,user,image,temperature,memory_chars,startup_probe},requestedTokens);
+      const result = await completeSelectedPlan({...prompts,model:planModel},runtime);
+      emit('provider.used',{provider:CHATGPT_PLAN,model:planModel,source:'aura-choice'});
+      return result;
+    } catch (error) {
+      const code=String(error?.message||'AURA_PLAN_INFERENCE_FAILED');
+      emit('provider.failed',{provider:CHATGPT_PLAN,model:planModel,code});
+      return {ok:false,error:code};
+    }
+  }
   // An explicit Aura selection is a pinned single-model route, independent of
   // whether the old environment preference flag was set. Never silently plan
   // with an unrelated local model after the operator's chosen model fails.
-  const pinned = (!process.env.JACO_PRIMARY_PROVIDER || process.env.JACO_AURA_UNIFIED_RUNTIME === '1') &&
-    readPlannerChoice(plannerChoiceFile(process.env))?.by === 'operator';
-  // The startup probe only asks whether the service can think at all. A pinned paid model that is not yet
-  // allowed must fail the planning that needs it, not keep the execution service from starting.
-  const auraOnly = process.env.JACO_SEER_PROVIDER_PREFERENCE === 'aura' || process.env.JACO_AURA_UNIFIED_RUNTIME === '1' || (pinned && !startup_probe);
+  const pinned = readPlannerChoice(plannerChoiceFile(process.env))?.by === 'operator';
+  // A startup probe is not permission to call a different model.
+  const auraOnly = process.env.JACO_SEER_PROVIDER_PREFERENCE === 'aura' || process.env.JACO_AURA_UNIFIED_RUNTIME === '1' || pinned;
   const aura = startup_probe && !auraOnly ? null : await resolveAuraPlanner(runtime);
   const auraResult = aura ? await invokeAuraPlanner(aura, await seerPromptFor(aura, { system, user, image, temperature, memory_chars, startup_probe }, aura.local ? max_tokens : requestedTokens), {
     ...runtime, purpose, onFailure: failure => emit('provider.failed', failure),
@@ -606,6 +621,9 @@ async function callSeerLocalChain({ system, user, image, max_tokens = 1024, temp
 // Governor cloud routing follows the configured primary provider only when both
 // cloud planning and the paid-model gate are enabled.
 async function callGovernorLLM({ system, user, image, max_tokens = 2048, temperature = 0.2 }) {
+  if (process.env.JACO_AURA_UNIFIED_RUNTIME === '1' || process.env.JACO_SEER_PROVIDER_PREFERENCE === 'aura' ||
+      readPlannerChoice(plannerChoiceFile(process.env))?.by === 'operator')
+    return callLLM({system,user,image,max_tokens,temperature,purpose:'planner'});
   return callSeerGovernorProvider({ system, user, image, max_tokens, temperature }, {
     providers: PAID_LLM_PROVIDERS, fallback: callLLM,
     onFailure: failure => emit('provider.failed', failure),
@@ -989,12 +1007,28 @@ const server = createServer(async (req, res) => {
         agentName: rawToolHint.agentName == null ? null : String(rawToolHint.agentName).slice(0,240),
         toolName: String(rawToolHint.toolName).slice(0,240),
       } : null;
+      // A chat turn may outlive a provider or HTTP connection. A stable request
+      // ID replays the original goal without creating another or reactivating it.
+      const requestId = payload.request_id ?? null;
+      if (requestId !== null && (typeof requestId !== 'string' || !/^[a-zA-Z0-9:_-]{1,160}$/.test(requestId)))
+        return json(res, {error:'GOAL_REQUEST_ID_INVALID'}, 400);
+      const admissionId = requestId ? 'chat-' + createHash('sha256').update(requestId).digest('hex') : null;
+      const admissionFingerprint = admissionId ? createHash('sha256').update(JSON.stringify({statement,projectRoot,toolHint,horizon:payload.horizon||'medium',invariants:payload.invariants||[],priority:payload.priority??1})).digest('hex') : null;
+      if (admissionId) {
+        const previous = strategy.goals.get(admissionId);
+        if (previous) {
+          if (previous.success_criteria?.admission_fingerprint !== admissionFingerprint)
+            return json(res,{error:'GOAL_REQUEST_CONFLICT'},409);
+          return json(res,{schema:'jaco.operator-goal/v1',goal:previous,replayed:true},200);
+        }
+      }
       const goal = strategy.goals.create({
+        ...(admissionId?{id:admissionId}:{}),
         statement,
         horizon: payload.horizon || 'medium',
         priority: payload.priority ?? 1,
         status: 'active',
-        success_criteria: payload.success_criteria || { operator_prompt: true, verified_progress_required: true },
+        success_criteria: {...(payload.success_criteria || { operator_prompt: true, verified_progress_required: true }), ...(admissionFingerprint?{admission_fingerprint:admissionFingerprint}:{})},
         invariants: [
           'operator_authority',
           'evidence_before_claim',

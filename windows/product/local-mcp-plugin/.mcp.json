@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "jaco-local": {
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$ErrorActionPreference='Stop'; $root=Get-ItemPropertyValue -Path 'HKLM:\\Software\\JACO CODE' -Name 'InstallRoot'; if (-not ($root -match '^[A-Za-z]:\\\\')) { throw 'JACO_SETUP_PATH_INVALID' }; & (Join-Path $root 'tools\\node\\node.exe') (Join-Path $root 'runtime\\gateway\\src\\mcp-windows-local.mjs'); exit $LASTEXITCODE"
+      ]
+    }
+  }
+}

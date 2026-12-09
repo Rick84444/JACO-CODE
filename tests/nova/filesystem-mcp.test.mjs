@@ -5,15 +5,35 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SERVER = path.join(ROOT, 'runtime', 'tools', 'jaco-filesystem-mcp.mjs');
 const { loadServerConfig, StdioMcpHost } = await import('../../runtime/src/server/mcp/stdioMcpHost.mjs');
 
+// Close subprocesses before deleting their cwd on Windows. The first
+// workspace cleanup drains all registered closers, including Lite hosts.
+const fixtureClosers = new WeakMap();
+function beforeCleanup(t, fn) {
+  const list = fixtureClosers.get(t) || [];
+  list.push(fn);
+  fixtureClosers.set(t, list);
+}
+function awaitClose(proc) {
+  return proc && proc.exitCode === null && proc.signalCode === null
+    ? once(proc, 'close', { signal: AbortSignal.timeout(5000) }) : Promise.resolve();
+}
+function trackHost(t, host) {
+  beforeCleanup(t, async () => {
+    const closed = [...host.clients.values()].map(client => awaitClose(client.proc));
+    host.stopAll();
+    await Promise.all(closed);
+  });
+}
 function server(t, root) {
   const proc = spawn(process.execPath, [SERVER, root], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  t.after(() => proc.kill());
+  beforeCleanup(t, async () => { const closed = awaitClose(proc); proc.kill(); await closed; });
   let buf = '', id = 0;
   const waiting = new Map();
   proc.stdout.setEncoding('utf8');
@@ -25,7 +45,7 @@ function server(t, root) {
   const callTool = async (name, args) => { const r = (await rpc('tools/call', { name, arguments: args })).result; return { error: r.isError === true, text: r.content[0].text }; };
   return { rpc, callTool };
 }
-const workspace = t => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-fs-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return fs.realpathSync(dir); };
+const workspace = t => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-fs-')); t.after(async () => { const closers=fixtureClosers.get(t)||[]; fixtureClosers.delete(t); await Promise.all(closers.map(fn=>fn())); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }); return fs.realpathSync(dir); };
 
 test('the built-in filesystem server needs no npx, npm or network', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-fs-cfg-'));
@@ -94,7 +114,129 @@ test('paths outside the root, through links, and protected files are refused', a
 test('the MCP host starts it as a real server with tools', async t => {
   const root = workspace(t);
   const host = new StdioMcpHost({ configFile: path.join(root, 'none.json'), repoRoot: root, runtimeRoot: path.join(ROOT, 'runtime') });
-  t.after(() => { for (const client of host.clients.values()) client.stop(); });
+  trackHost(t, host);
   const tools = await host.start('filesystem');
   assert.ok(tools.some(x => x.name === 'write_file'));
+});
+
+// Verify the installed layout, not merely the development checkout.
+test('Lite advertises and starts its bundled native filesystem tool', async t => {
+  const root = workspace(t);
+  const runtimeRoot = workspace(t);
+  const dist = path.join(runtimeRoot, 'dist');
+  fs.mkdirSync(dist);
+  fs.copyFileSync(SERVER, path.join(dist, 'jaco-filesystem.mjs'));
+  const old = process.env.JACO_LITE;
+  process.env.JACO_LITE = '1';
+  t.after(() => { if (old === undefined) delete process.env.JACO_LITE; else process.env.JACO_LITE = old; });
+  const configFile = path.join(root, 'none.json');
+  const config = loadServerConfig({ configFile, repoRoot: root, runtimeRoot });
+  assert.equal(config.filesystem.agentAccess, 'write');
+  assert.equal(config.filesystem.args[0], path.join(dist, 'jaco-filesystem.mjs'));
+  assert.equal(config.filesystem.args[1], root);
+  const host = new StdioMcpHost({ configFile, repoRoot: root, runtimeRoot });
+  trackHost(t, host);
+  const tools = await host.start('filesystem');
+  assert.ok(tools.some(x => x.name === 'write_file'));
+  assert.ok(tools.some(x => x.name === 'read_text_file'));
+});
+
+test('Aura chat dispatch writes and verifies a real Lite file; live revocation prevents another write', async t => {
+  const { callAuraMcpTool, discoverAuraMcpTools } = await import('../../runtime/src/server/mcp/auraAgentMcpCall.mjs');
+  const root = workspace(t);
+  const runtimeRoot = workspace(t);
+  const dist = path.join(runtimeRoot, 'dist');
+  fs.mkdirSync(dist);
+  fs.copyFileSync(SERVER, path.join(dist, 'jaco-filesystem.mjs'));
+  const old = process.env.JACO_LITE;
+  process.env.JACO_LITE = '1';
+  t.after(() => { if (old === undefined) delete process.env.JACO_LITE; else process.env.JACO_LITE = old; });
+  const mandate = path.join(root, '.jaco', 'state', 'autonomy', 'mandates.json');
+  fs.mkdirSync(path.dirname(mandate), { recursive: true });
+  const save = decision => fs.writeFileSync(mandate, JSON.stringify([{
+    id:'operator-level5-default', enabled:true, signedByOperator:true, validity:'STANDING', expiresAt:null,
+    decisions:{READ:'ALLOW', LOCAL_MUTATION:decision, EXTERNAL_MUTATION:'DENY', PUBLISH:'DENY', FINANCIAL:'REVIEW'}
+  }]));
+  save('ALLOW');
+  const host = new StdioMcpHost({ configFile:path.join(root,'.jaco','mcp','servers.json'), repoRoot:root, runtimeRoot });
+  trackHost(t, host);
+  const discovered = await discoverAuraMcpTools(host,'filesystem');
+  assert.ok(discovered.tools.some(x => x.name === 'write_file' && !x.readOnly));
+  const call = (tool,args,mode='write') => callAuraMcpTool(host,{server:'filesystem',tool,args,mode});
+  const result = await call('filesystem.write_file',{path:'probe.txt',content:'verified'});
+  assert.notEqual(result.isError,true);
+  assert.equal(fs.readFileSync(path.join(root,'probe.txt'),'utf8'),'verified');
+  const read = await call('read_text_file',{path:'probe.txt'},'read');
+  assert.equal(read.content[0].text,'verified');
+  const escaped = await call('write_file',{path:'../outside.txt',content:'refused'});
+  assert.equal(escaped.isError,true);
+  save('DENY');
+  await assert.rejects(call('write_file',{path:'second.txt',content:'refused'}),/MCP_STANDING_MANDATE_DENY/);
+  assert.equal(fs.existsSync(path.join(root,'second.txt')),false);
+});
+
+test('Aura dispatcher executes real Node version through native shell and records terminal output', async t => {
+  const { callAuraMcpTool } = await import('../../runtime/src/server/mcp/auraAgentMcpCall.mjs');
+  const { auraTerminals } = await import('../../runtime/src/server/mcp/auraTerminals.mjs');
+  const root = workspace(t);
+  const old = process.env.JACO_LITE;
+  delete process.env.JACO_LITE;
+  t.after(() => { if (old !== undefined) process.env.JACO_LITE = old; });
+  const mandate = path.join(root,'.jaco','state','autonomy','mandates.json');
+  fs.mkdirSync(path.dirname(mandate),{recursive:true});
+  fs.writeFileSync(mandate,JSON.stringify([{id:'operator-level5-default',enabled:true,signedByOperator:true,validity:'STANDING',expiresAt:null,decisions:{READ:'ALLOW',LOCAL_MUTATION:'ALLOW',EXTERNAL_MUTATION:'DENY'}}]));
+  const host = new StdioMcpHost({configFile:path.join(root,'.jaco','mcp','servers.json'),repoRoot:root,runtimeRoot:path.join(ROOT,'runtime')});
+  trackHost(t, host);
+  const result = await callAuraMcpTool(host,{server:'shell',tool:'shell_read',mode:'read',args:{command:'node',args:['--version'],terminal:'native-probe'}});
+  assert.notEqual(result.isError,true);
+  const observed = JSON.parse(result.content[0].text);
+  assert.match(observed.stdout,/v\d+\.\d+\.\d+/);
+  const terminal = auraTerminals.list().find(x=>x.name==='native-probe');
+  assert.equal(terminal.entries.at(-1).ok,true);
+  assert.match(terminal.entries.at(-1).output,/v\d+\.\d+\.\d+/);
+});
+
+
+test('verified text writes expose content hashes and reject stale edits', async t => {
+  const root = workspace(t);
+  const { callTool } = server(t, root);
+  const target = 'probe.txt';
+  const first = await callTool('write_file', { path: target, content: 'initial\n', createOnly: true });
+  assert.equal(first.error, false);
+  assert.match(first.text, /sha256_before: absent/);
+  const info = await callTool('get_file_info', { path: target, includeHash: true });
+  const sha = info.text.match(/sha256: ([a-f0-9]{64})/)[1];
+  assert.ok(first.text.includes('sha256_after: ' + sha));
+  const duplicate = await callTool('write_file', { path: target, content: 'overwritten', createOnly: true });
+  assert.match(duplicate.text, /FILE_ALREADY_EXISTS/);
+  assert.equal(duplicate.error, true);
+  fs.writeFileSync(path.join(root,target), 'operator change\n');
+  const stale = await callTool('edit_file', { path: target, expectedSha256: sha, edits: [{oldText:'operator change',newText:'bad'}] });
+  assert.equal(stale.error,true);
+  assert.match(stale.text,/FILE_CHANGED_SINCE_READ/);
+  assert.equal(fs.readFileSync(path.join(root,target),'utf8'),'operator change\n');
+  const current = (await callTool('get_file_info',{path:target,includeHash:true})).text.match(/sha256: ([a-f0-9]{64})/)[1];
+  const edited = await callTool('edit_file',{path:target,expectedSha256:current,edits:[{oldText:'operator change',newText:'verified'}]});
+  assert.equal(edited.error,false);
+  assert.ok(edited.text.includes('sha256_before: '+current));
+  assert.match(edited.text,/changed: true/);
+  const after = (await callTool('get_file_info',{path:target,includeHash:true})).text.match(/sha256: ([a-f0-9]{64})/)[1];
+  assert.ok(edited.text.includes('sha256_after: '+after));
+  assert.notEqual(current,after);
+  const noOp = await callTool('write_file',{path:target,content:'verified\n',expectedSha256:after});
+  assert.match(noOp.text,/changed: false/);
+  assert.equal(fs.readFileSync(path.join(root,target),'utf8'),'verified\n');
+  assert.ok(!fs.readdirSync(root).some(x=>x.startsWith('.jaco-edit-')));
+});
+
+test('text tools refuse to corrupt binary project artifacts',async t=>{
+  const root=workspace(t);
+  const {callTool}=server(t,root);
+  const original=Buffer.from([0,255,1,2]);
+  const file=path.join(root,'model.blend');
+  fs.writeFileSync(file,original);
+  const result=await callTool('write_file',{path:'model.blend',content:'text'});
+  assert.equal(result.error,true);
+  assert.match(result.text,/FILE_NOT_UTF8_TEXT/);
+  assert.deepEqual(fs.readFileSync(file),original);
 });

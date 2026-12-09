@@ -173,3 +173,20 @@ test('explicit conversation controls stop or steer only named durable work and n
   assert.ok(gui.includes('await onSteerMission(active.id,controlCommand.instruction,crypto.randomUUID())'));
   assert.ok(gui.includes('candidates.length>1'));
 });
+
+test('chat lifecycle accepts explicit start pause resume and targeted cancellation', async () => {
+  const {parseAuraMissionCommand}=await import('../../runtime/src/lib/auraChatCommands.mjs');
+  assert.deepEqual(parseAuraMissionCommand('Aura, starta nytt uppdrag: verifiera OAuth'),{kind:'start',goal:'verifiera OAuth'});
+  assert.deepEqual(parseAuraMissionCommand('Pausa uppdraget'),{kind:'pause'});
+  assert.deepEqual(parseAuraMissionCommand('Återuppta uppdraget: mission-123'),{kind:'resume',target:'mission-123'});
+  assert.deepEqual(parseAuraMissionCommand('Avsluta uppdrag: OAuth'),{kind:'stop',target:'OAuth'});
+  assert.equal(parseAuraMissionCommand('Ska vi pausa uppdraget?'),null);
+  assert.equal(parseAuraMissionCommand('Starta uppdrag: '),null);
+});
+
+test('unknown outcome cancellation requires explicit operator command and retains evidence', async () => {
+  const {parseAuraMissionCommand}=await import('../../runtime/src/lib/auraChatCommands.mjs');
+  assert.deepEqual(parseAuraMissionCommand('Radera uppdragen med okända utfall'),{kind:'stop-uncertain'});
+  assert.equal(parseAuraMissionCommand('Ska vi radera uppdragen med okända utfall?'),null);
+  assert.equal(parseAuraMissionCommand('Radera alla uppdrag'),null);
+});

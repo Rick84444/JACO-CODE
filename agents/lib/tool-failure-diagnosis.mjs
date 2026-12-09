@@ -11,7 +11,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { redactText } from './secret-capture.mjs';
 
-const SERVER_IN_ERROR = /MCP_SERVER_(?:EXITED|STOPPED|SPAWN_FAILED|UNAVAILABLE):([a-z][a-z0-9-]{1,40})/i;
+const SERVER_IN_ERROR = /MCP_SERVER_(?:EXITED|STOPPED|SPAWN_FAILED|UNAVAILABLE|UNKNOWN):([a-z][a-z0-9-]{1,40})/i;
 const NOT_REPAIRABLE = /(?:AUTH|UNAUTHORIZED|FORBIDDEN|INVALID_KEY|PERMISSION|APPROVAL|POLICY|CREDENTIAL|BUDGET|COST_LIMIT|OUTCOME_UNKNOWN|PAYMENT)/i;
 
 export function classifyToolFailure(error, task = null) {
@@ -22,6 +22,8 @@ export function classifyToolFailure(error, task = null) {
     return {kind:'MCP_ENTRYPOINT_INVALID',server,restart:false,ensureStack:false};
   if (/MCP_TRANSPORT_(?:DNS|TLS|UNREACHABLE)/i.test(text))
     return {kind:'MCP_REMOTE_UNREACHABLE',server,restart:false,ensureStack:false};
+  if (/MCP_(?:SERVER_UNKNOWN|TOOL_UNKNOWN|TOOL_NOT_FOUND)/i.test(text)) return {kind:'CATALOG_MISMATCH',server,restart:false,ensureStack:false};
+  if (/MCP_TOOL_NOT_READ_ONLY/i.test(text)) return {kind:'WRONG_TOOL_MODE',server,restart:false,ensureStack:false};
   if (/MCP_TRANSPORT_TIMEOUT/i.test(text)) return {kind:'TIMEOUT',server,restart:false,ensureStack:false};
   if (/LEDGER_LOCKED|STARTUP_LOCKED|STARTUP_LOCK_INVALID/i.test(text)) return { kind:'LIVE_STATE_LOCK',server,restart:false,ensureStack:false };
   if (/COMMAND_NOT_FOUND|command not found|not recognized as an internal/i.test(text)) return {kind:'COMMAND_MISSING',server,restart:false,ensureStack:false};
@@ -36,6 +38,8 @@ export function classifyToolFailure(error, task = null) {
   if (/EADDRINUSE|PORT_CONFLICT|address already in use/i.test(text)) return { kind: 'PORT_CONFLICT', server, restart: false, ensureStack: false };
   if (/MCP_SERVER_(?:EXITED|STOPPED)/i.test(text)) return { kind: 'SERVER_STOPPED', server, restart: Boolean(server), ensureStack: false };
   if (/MCP_SERVER_UNAVAILABLE|MCP_TOOL_UNAVAILABLE/i.test(text)) return { kind: 'SERVER_UNAVAILABLE', server, restart: Boolean(server), ensureStack: false };
+  // A generic web fetch failure does not prove a local service is down.
+  if (/fetch failed/i.test(text) && task?.type === 'browser-survey-site' && !/127\.0\.0\.1|localhost|BRIDGE_UNAVAILABLE|SERVICE_NOT_READY/i.test(text)) return {kind:'WEB_READ_FAILED',server,restart:false,ensureStack:false};
   if (/ECONNREFUSED|ECONNRESET|SERVICE_NOT_READY|BRIDGE_UNAVAILABLE|EHOSTUNREACH|fetch failed/i.test(text)) return { kind: 'LOCAL_SERVICE_DOWN', server, restart: false, ensureStack: true };
   if (/ETIMEDOUT|TIMEOUT|TIMED OUT/i.test(text)) return { kind: 'TIMEOUT', server, restart: false, ensureStack: false };
   if (/MODULE_NOT_FOUND|Cannot find module|SyntaxError|ReferenceError|TypeError/i.test(text)) return { kind: 'CODE_ERROR', server, restart: false, ensureStack: false };
@@ -46,6 +50,7 @@ const ADVICE = {
   NEEDS_OPERATOR: 'This needs an operator decision (credentials, permission, approval or budget). Do not try to work around it. Say exactly what is needed and call blocked if nothing else can progress.',
   COMMAND_MISSING: 'Use shell_info to search the current host for the command and actual installed alternatives. Verify the interpreter version or equivalent tool before choosing different arguments; do not repeat the missing command, install without authority or switch hosts silently.',
   LIVE_STATE_LOCK: 'Another writer may own the ledger or startup lock. Inspect its process identity, readiness and ownership. Reuse the healthy instance if present; do not delete the lock, start another writer or terminate an unknown process.',
+  CATALOG_MISMATCH: 'Refresh the live authorized MCP catalog and use the exact advertised server and tool IDs and schema. Never repeat an unknown identifier. For browser targets use browser/nova_targets only if the refreshed catalog advertises it. Do not start an unknown server or widen permissions.',
   WRONG_TOOL_MODE: 'Use the write-capable tool only if the current mission and operator already authorize it. Otherwise continue with read-only work; never use another route to bypass the restriction.',
   COMMAND_SYNTAX: 'Inspect shell_info for host-specific syntax and recipes. Pass program and arguments separately, confirm the actual working directory and supported flags. Change the erroneous argument before retrying.',
   PROJECT_ENVIRONMENT: 'Inspect project manifest, lockfile, interpreter version and environment. Use the project dependency manager and authorized setup; verify the import or test before retrying the original task. Do not modify the system Python environment or assume the runtime is missing.',
@@ -56,6 +61,7 @@ const ADVICE = {
   SERVER_STOPPED: 'The tool server ended. It was started again. A read can be repeated once; for anything that may have changed state, observe the current state first and do not blindly repeat it.',
   SERVER_UNAVAILABLE: 'The tool server is not available. It was asked to start; see the evidence for the reason it gave.',
   LOCAL_SERVICE_DOWN: 'A local JACO service did not answer. The local stack was asked to recover through its launcher. Wait for it, re-check with a read-only call, and do not repeat any write.',
+  WEB_READ_FAILED: 'Verify the URL and availability with an authorized read tool. Use web-fetch or an already attached browser if advertised, then verify the resulting page. Do not restart the local stack on this evidence alone.',
   TIMEOUT: 'The call timed out. Retry a read once with a smaller request; do not repeat a write whose result you have not observed.',
   CODE_ERROR: 'This is a code or module error. Read the failing file and the error, fix the cause inside the files this mission may change, and verify with a test or run before continuing.',
   UNKNOWN: 'Read the error, find the cause with a read-only look at the relevant files, logs or state, and change approach instead of repeating the same call.',
