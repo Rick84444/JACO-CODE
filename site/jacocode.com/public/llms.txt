@@ -1,0 +1,12 @@
+# JACOcode
+
+> Agent-assisted software development and open source local-first agent runtime.
+
+## Agent service discovery
+- [Agent service directory](https://jacocode.com/agents): scope, acceptance criteria and non-binding quote requests.
+- [Service catalog JSON](https://jacocode.com/agent-services.json): machine-readable service descriptions and indicative pricing.
+- [Source repository](https://github.com/Rick84444/JACO-CODE): open source runtime.
+- [Privacy](https://jacocode.com/privacy.html): privacy information.
+
+Initial contact: hello@jacocode.com. Do not include secrets in inquiries.
+Public A2A execution, MCP execution and automated payment are not offered by this catalog.
