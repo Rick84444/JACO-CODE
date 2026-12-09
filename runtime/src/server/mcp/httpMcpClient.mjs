@@ -1,3 +1,5 @@
+import { SecretStore } from '../../../../agents/lib/secret-store.mjs';
+import { isGuidedCredentialRef, guidedCredentialMatches, stripeSandboxKey } from '../../lib/mcpIntegrationCatalog.mjs';
 import {isOAuthReference,oauthDefinitionMatches,readonlyOAuthCredentials} from './oauthReadonlyCredentials.mjs';
 // Streamable HTTP transport used by the canonical MCP host.
 // Only emit finite error codes; low-level fetch errors can contain private
@@ -24,6 +26,17 @@ export function rpcError(error) {
   const definite = NOT_EXECUTED.has(code);
   const reason = definite ? String(error?.message || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) : '';
   return Object.assign(new Error(`MCP_RPC_ERROR:${code}${reason ? '_' + reason : ''}`), definite ? { preDispatch: true } : {});
+}
+// Scoped vault references never resolve through arbitrary endpoints or exported env.
+export function mcpCredential(id, def, env = process.env) {
+  const ref = def?.tokenEnv;
+  if (!ref) return '';
+  if (isGuidedCredentialRef(ref)) {
+    if (!guidedCredentialMatches(id,def) || def.agentAccess === 'write') return '';
+    try { return new SecretStore({env}).get(ref) || ''; } catch { return ''; }
+  }
+  if (ref === 'STRIPE_SANDBOX_PROBE_KEY' && (id !== 'stripe-sandbox' || def.url !== 'https://mcp.stripe.com/')) return '';
+  return String(env[ref] || '');
 }
 export class HttpMcpClient {
   constructor(id, def, { fetchImpl = fetch, env = process.env, oauthCredentials = readonlyOAuthCredentials } = {}) {
@@ -58,8 +71,9 @@ export class HttpMcpClient {
       }
       headers.authorization=`Bearer ${oauthToken}`;
     }else if (this.def.tokenEnv) {
-      const token = this.env[this.def.tokenEnv];
+      const token = mcpCredential(this.id,this.def,this.env);
       if (!token) throw Error('MCP_CREDENTIAL_REQUIRED');
+      if(this.id==='stripe-sandbox'&&!stripeSandboxKey(token))throw Error('MCP_STRIPE_SANDBOX_KEY_REQUIRED');
       headers.authorization = `Bearer ${token}`;
     }
     let response;
@@ -143,6 +157,7 @@ export class HttpMcpClient {
       this.assertCurrent(generation);
       this.tools = tools.map(t => ({ name: String(t.name).slice(0,200), description: String(t.description || '').slice(0,3000), inputSchema: t.inputSchema || {type:'object'}, readOnly: t.annotations?.readOnlyHint === true }));
       if(isOAuthReference(this.def.tokenEnv))this.tools=this.tools.filter(t=>t.readOnly===true);
+      if(this.id==='stripe-sandbox')this.tools=this.tools.filter(t=>t.name==='get_stripe_account_info'&&t.readOnly===true);
       this.initialized = true; this.error = null; return this;
     })().catch(error => {
       const code = classifyMcpNetworkError(error);
