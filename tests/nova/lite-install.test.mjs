@@ -170,7 +170,7 @@ test('install: Windows and other systems are pointed to the right installer', { 
 
 // The Windows installer runs under PowerShell 7 here (symbolic links stand in for junctions); the Windows runner in CI
 // runs the real thing. Skipped without pwsh.
-const pwsh = spawnSync('sh', ['-c', 'command -v pwsh'], { encoding: 'utf8' }).stdout.trim();
+const pwsh = process.platform === 'win32' ? '' : where('pwsh');
 const skipPs = process.platform === 'win32' ? 'run on Linux/macOS' : !pwsh ? 'no pwsh' : false;
 const runPs = (env, extra = {}) => new Promise(resolve => {
   const child = spawn(pwsh, ['-NoProfile', '-File', path.join(root, 'lite', 'install.ps1')], { env: { ...process.env, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1', JACO_LITE_NO_SHORTCUT: '1', JACO_LITE_NO_MODIFY_PATH: '1', ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
