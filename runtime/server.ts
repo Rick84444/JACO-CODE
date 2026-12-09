@@ -73,6 +73,7 @@ hydrateEnvFromStore(process.env);
 const paidModelsAllowed = () => process.env.JACO_ALLOW_PAID_MODELS !== '0';
 import { createProjectRoot } from './src/server/projectRoot.mjs';
 import { createWorkbenchProjectBinding } from './src/server/workbenchProjectBinding.mjs';
+import { createGuidedMcpConnection } from './src/server/mcp/guidedMcpConnection.mjs';
 import { AuraMcpSourceRegistry } from './src/server/mcp/auraMcpSourceRegistry.js';
 
 const execAsync = util.promisify(exec);
