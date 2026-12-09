@@ -373,7 +373,8 @@ export function createA2ARouter(deps: A2ARouterDependencies): express.Router {
       guardOptions(),
     );
 
-    let tokenValidated = false;
+    // Discovery is public. A successful card fetch does not prove bearer acceptance.
+    const tokenValidated = false;
     let overallStatus: 'healthy' | 'degraded' | 'unreachable' | 'auth_failed' = 'unreachable';
 
     if (cardResponse.status === 401 || cardResponse.status === 403) {
@@ -393,7 +394,6 @@ export function createA2ARouter(deps: A2ARouterDependencies): express.Router {
         addStep('Agent card', 'warning', cardResponse.latencyMs, 'peer answered but the body is not a recognisable agent card');
         overallStatus = 'degraded';
       } else {
-        tokenValidated = Boolean(bearerToken);
         addStep('Agent card', 'passed', cardResponse.latencyMs, `peer identifies as "${String(card.name).slice(0, 80)}"`);
 
         // Signature check: only a card that carries both a signature and the key
@@ -412,12 +412,16 @@ export function createA2ARouter(deps: A2ARouterDependencies): express.Router {
                 : 'signature verified but the declared node id does not derive from the key'
               : 'Ed25519 signature did not verify against the presented key',
           );
-          overallStatus = verified && idBound ? 'healthy' : 'degraded';
+          overallStatus = verified && idBound && !bearerToken ? 'healthy' : 'degraded';
         } else {
           addStep('Card signature', 'warning', 0, 'peer card is unsigned; identity is asserted, not proven');
           overallStatus = 'degraded';
         }
       }
+    }
+
+    if (bearerToken && cardResponse.ok) {
+      addStep('Peer authentication', 'warning', 0, 'Discovery alone does not validate bearer credentials; authenticated RPC verification is required');
     }
 
     const totalLatencyMs = Date.now() - startedAt;
