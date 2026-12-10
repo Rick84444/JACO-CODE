@@ -4,6 +4,7 @@
   "description": "Provider bridge for the JACO Agent Exchange",
   "type": "module",
   "license": "MIT",
+  "engines": { "node": ">=24" },
   "bin": { "jaco-agent": "src/cli.mjs" },
   "exports": {
     "./protocol": "./src/protocol.mjs",

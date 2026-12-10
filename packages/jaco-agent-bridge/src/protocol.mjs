@@ -15,12 +15,25 @@ const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const HASH_RE = /^sha256:[0-9a-f]{64}$/;
 
 export function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v === undefined ? null : v)).join(',')}]`;
-  if (isObj(value)) {
-    const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  if (value === null) return 'null';
+  switch (typeof value) {
+    case 'string': case 'boolean': return JSON.stringify(value);
+    case 'number':
+      if (!Number.isFinite(value)) throw new TypeError('CANONICAL_JSON_UNSUPPORTED');
+      return JSON.stringify(value);
+    case 'object': break;
+    default: throw new TypeError('CANONICAL_JSON_UNSUPPORTED');
   }
-  return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => {
+      if (v === undefined) throw new TypeError('CANONICAL_JSON_UNSUPPORTED');
+      return canonicalJson(v);
+    }).join(',')}]`;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new TypeError('CANONICAL_JSON_UNSUPPORTED');
+  const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
 }
 
 export async function cardHash(card) {
@@ -52,9 +65,11 @@ export function validateCard(card) {
 }
 
 export function passFeeUsd(priceUsd, { percent = 10, minUsd = 0.05, maxUsd = 10 } = {}) {
-  const raw = (priceUsd * percent) / 100;
-  const clamped = Math.min(maxUsd, Math.max(minUsd, raw));
-  return Math.round(clamped * 100 + 1e-9) / 100;
+  if (typeof priceUsd !== 'number' || !Number.isFinite(priceUsd) || priceUsd <= 0) throw new TypeError('PRICE_INVALID');
+  const priceCents = Math.round(priceUsd * 100);
+  const feeCents = Math.floor((priceCents * percent + 50) / 100); // half-up, integer cents
+  const clamped = Math.min(Math.round(maxUsd * 100), Math.max(Math.round(minUsd * 100), feeCents));
+  return clamped / 100;
 }
 
 const idOk = (v) => isStr(v, 1, 128);
@@ -62,7 +77,7 @@ const hashOk = (v) => typeof v === 'string' && HASH_RE.test(v);
 const check = {
   provider_hello: (m) => idOk(m.agentId) && hashOk(m.cardHash),
   offer: (m) => idOk(m.offerId) && hashOk(m.cardHash) && typeof m.task === 'string' && m.task.length > 0
-    && isNum(m.priceUsd) && m.priceUsd > 0 && isNum(m.deadline),
+    && isNum(m.priceUsd) && m.priceUsd > 0 && m.priceUsd <= 1000 && isNum(m.deadline),
   offer_decision: (m) => idOk(m.offerId) && typeof m.accept === 'boolean'
     && (m.reason === undefined || typeof m.reason === 'string'),
   job_result: (m) => idOk(m.offerId) && typeof m.ok === 'boolean' && typeof m.output === 'string'

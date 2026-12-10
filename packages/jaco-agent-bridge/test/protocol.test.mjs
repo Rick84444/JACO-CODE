@@ -73,3 +73,30 @@ test('message validation rejects bad input', () => {
 test('oversized task rejected', () => assert.equal(validateMessage(offer({ task: 'x'.repeat(49 * 1024) })).error, 'MESSAGE_TOO_LARGE'));
 
 test('oversized job result rejected', () => assert.equal(validateMessage({ type: 'job_result', offerId: 'o_12345678', ok: true, output: 'x'.repeat(257 * 1024), receipt: { startedAt: 1, finishedAt: 2, exitStatus: 0 } }).error, 'MESSAGE_TOO_LARGE'));
+
+test('fee rounds half-up in integer cents and rejects bad prices', () => {
+  assert.equal(passFeeUsd(2.05), 0.21); assert.equal(passFeeUsd(0.15), 0.05);
+  assert.equal(passFeeUsd(1.15), 0.12); assert.equal(passFeeUsd(2.37), 0.24);
+  for (const bad of [NaN, -1, 0, Infinity, '2', undefined]) assert.throws(() => passFeeUsd(bad), { message: 'PRICE_INVALID' });
+});
+
+test('canonicalJson rejects unsupported values', () => {
+  for (const bad of [NaN, Infinity, () => 1, Symbol('x'), 1n, new Date(0), new Map(), [undefined], { a: new Date(0) }]) {
+    assert.throws(() => canonicalJson(bad), { message: 'CANONICAL_JSON_UNSUPPORTED' });
+  }
+  assert.equal(canonicalJson({ a: undefined, b: 1 }), '{"b":1}');
+  assert.equal(canonicalJson(Object.create(null)), '{}');
+});
+
+test('cardHash matches known SHA-256 vector', async () => {
+  assert.equal(await cardHash({}), 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a');
+});
+
+test('message negatives per type', () => {
+  assert.equal(validateMessage({ type: 'job_result', offerId: 'o_12345678', ok: true, output: 'x' }).ok, false);
+  assert.equal(validateMessage({ type: 'provider_hello', agentId: 'a', cardHash: 'sha256:zz' }).ok, false);
+  assert.equal(validateMessage({ type: 'charge_permitted', offerId: '' }).ok, false);
+  assert.equal(validateMessage({ type: 'offer_decision', offerId: 'o_12345678', accept: 1 }).ok, false);
+  assert.equal(validateMessage(offer({ priceUsd: 1001 })).ok, false);
+  assert.equal(validateMessage(offer({ deadline: Infinity })).ok, false);
+});
