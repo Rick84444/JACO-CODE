@@ -155,3 +155,60 @@ test('FINANCIAL consequence stays REVIEW with a budget set, and FINANCIAL=ALLOW 
   const denied = store.updateOperator(signed.id, { decisions: { FINANCIAL: 'DENY' } }, signed.revision);
   assert.equal(store.evaluate(denied.id, 'FINANCIAL', true).decision, 'DENY');
 }));
+
+const exchangeFile = root => path.join(root, '.jaco', 'state', 'autonomy', 'exchange-budget.json');
+
+test('corrupt state: revoke quarantines the file, keeps the copy, and set is refused until acknowledged', () => fixture(root => {
+  const store = new AutonomyMandateStore(root);
+  store.setExchangeBudget({}, 'operator');
+  for (let j = 0; j < 4; j++) store.recordExchangeSpend(`q-${j}`, 5, T0);
+  const corrupt = '{not json';
+  fs.writeFileSync(exchangeFile(root), corrupt);
+  assert.throws(() => store.setExchangeBudget({}, 'operator'), /EXCHANGE_STATE_INVALID/);
+  store.revokeExchangeBudget('operator');
+  const dir = path.dirname(exchangeFile(root));
+  const copies = fs.readdirSync(dir).filter(name => name.startsWith('exchange-budget.json.corrupt-'));
+  assert.equal(copies.length, 1);
+  assert.equal(fs.readFileSync(path.join(dir, copies[0]), 'utf8'), corrupt, 'corrupt copy kept on disk');
+  const state = JSON.parse(fs.readFileSync(exchangeFile(root), 'utf8'));
+  assert.deepEqual(state, { exchangeBudget: null, exchangeSpend: [], quarantinedFrom: copies[0] });
+  // Fail closed while quarantined.
+  assert.deepEqual(store.evaluateExchangeSpend(1, T0), { allowed: false, reason: 'EXCHANGE_BUDGET_NOT_SET' });
+  assert.deepEqual(store.recordExchangeSpend('q-x', 1, T0), { recorded: false, reason: 'EXCHANGE_BUDGET_NOT_SET' });
+  // A plain re-set cannot erase the lost history.
+  assert.throws(() => store.setExchangeBudget({}, 'operator'), /EXCHANGE_STATE_QUARANTINED/);
+  store.revokeExchangeBudget('operator');
+  assert.throws(() => store.setExchangeBudget({}, 'operator'), /EXCHANGE_STATE_QUARANTINED/, 'second revoke keeps the marker');
+  const acknowledged = store.setExchangeBudget({ acknowledgeQuarantine: true }, 'operator');
+  assert.equal(acknowledged.perJobUsd, 5);
+  assert.equal(JSON.parse(fs.readFileSync(exchangeFile(root), 'utf8')).quarantinedFrom, undefined, 'marker cleared');
+  assert.deepEqual(store.evaluateExchangeSpend(5, T0), { allowed: true, reason: 'OK' });
+  assert.ok(fs.existsSync(path.join(dir, copies[0])));
+}));
+
+test('valid JSON with the wrong shape is treated as invalid state (fail closed)', () => fixture(root => {
+  const store = new AutonomyMandateStore(root);
+  store.setExchangeBudget({}, 'operator');
+  const okBudget = { perJobUsd: 5, perDayUsd: 20, perMonthUsd: 100, confirmedAt: '2026-12-10T00:00:00.000Z', confirmedBy: 'operator' };
+  const okEntry = { offerId: 'a', amountCents: 100, at: '2026-12-10T12:00:00.000Z' };
+  const bad = [
+    [], null, 42,
+    { exchangeBudget: okBudget },
+    { exchangeBudget: { ...okBudget, perJobUsd: 50 }, exchangeSpend: [] },
+    { exchangeBudget: { ...okBudget, perMonthUsd: 20000 }, exchangeSpend: [] },
+    { exchangeBudget: { ...okBudget, perDayUsd: 'Infinity' }, exchangeSpend: [] },
+    { exchangeBudget: { ...okBudget, confirmedBy: '' }, exchangeSpend: [] },
+    { exchangeBudget: okBudget, exchangeSpend: [{ ...okEntry, at: '2026-12-10' }] },
+    { exchangeBudget: okBudget, exchangeSpend: [{ ...okEntry, at: '2026-12-10T12:00:00Z' }] },
+    { exchangeBudget: okBudget, exchangeSpend: [{ ...okEntry, amountCents: 1.5 }] },
+    { exchangeBudget: okBudget, exchangeSpend: [], quarantinedFrom: 7 },
+  ];
+  for (const value of bad) {
+    fs.writeFileSync(exchangeFile(root), JSON.stringify(value));
+    assert.equal(store.getExchangeBudget(), null, JSON.stringify(value));
+    assert.deepEqual(store.evaluateExchangeSpend(1, T0), { allowed: false, reason: 'EXCHANGE_BUDGET_NOT_SET' }, JSON.stringify(value));
+    assert.throws(() => store.recordExchangeSpend('z', 1, T0), /EXCHANGE_STATE_INVALID/, JSON.stringify(value));
+  }
+  fs.writeFileSync(exchangeFile(root), JSON.stringify({ exchangeBudget: okBudget, exchangeSpend: [okEntry] }));
+  assert.deepEqual(store.evaluateExchangeSpend(1, T0), { allowed: true, reason: 'OK' }, 'control: well-formed state is accepted');
+}));

@@ -64,13 +64,26 @@ export interface ExchangeBudget {
 }
 export interface ExchangeSpendEntry { offerId: string; amountCents: number; at: string }
 export type ExchangeSpendReason = 'OK' | 'EXCHANGE_BUDGET_NOT_SET' | 'EXCHANGE_BUDGET_EXCEEDED' | 'EXCHANGE_AMOUNT_INVALID';
-interface ExchangeState { exchangeBudget: ExchangeBudget | null; exchangeSpend: ExchangeSpendEntry[] }
+// quarantinedFrom names the preserved copy of an unreadable state file; while set,
+// only an operator call with acknowledgeQuarantine may confirm a new budget.
+interface ExchangeState { exchangeBudget: ExchangeBudget | null; exchangeSpend: ExchangeSpendEntry[]; quarantinedFrom?: string }
 
 const EXCHANGE_DEFAULTS = { perJobUsd: 5, perDayUsd: 20, perMonthUsd: 100 } as const;
 const EXCHANGE_MAX_USD = 10_000;
 const EXCHANGE_SPEND_RETENTION_MS = 400 * 86_400_000;
 const toCents = (usd: number): number => Math.round(usd * 100);
 const validAmount = (usd: unknown): usd is number => typeof usd === 'number' && Number.isFinite(usd) && usd > 0;
+const validBudgetLimits = (perJob: unknown, perDay: unknown, perMonth: unknown): boolean => {
+  const values = [perJob, perDay, perMonth];
+  if (!values.every(validAmount)) return false;
+  const [job, day, month] = values as number[];
+  return values.every(v => (v as number) <= EXCHANGE_MAX_USD) && toCents(job) >= 1 && toCents(job) <= toCents(day) && toCents(day) <= toCents(month);
+};
+const canonicalIso = (value: unknown): value is string => {
+  if (typeof value !== 'string') return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value;
+};
 
 function atomicWrite(file: string, value: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -315,16 +328,26 @@ export class AutonomyMandateStore {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { exchangeBudget: null, exchangeSpend: [] };
       throw new Error('EXCHANGE_STATE_INVALID');
     }
-    const state = parsed as Partial<ExchangeState> | null;
-    const budget = state?.exchangeBudget ?? null;
-    const spend = state?.exchangeSpend;
-    const budgetOk = budget === null || (typeof budget === 'object'
-      && [budget.perJobUsd, budget.perDayUsd, budget.perMonthUsd].every(validAmount)
-      && typeof budget.confirmedBy === 'string' && typeof budget.confirmedAt === 'string');
-    const spendOk = Array.isArray(spend) && spend.every(e => e && typeof e.offerId === 'string'
-      && Number.isSafeInteger(e.amountCents) && e.amountCents > 0 && Number.isFinite(Date.parse(e.at)));
-    if (!state || typeof state !== 'object' || !budgetOk || !spendOk) throw new Error('EXCHANGE_STATE_INVALID');
-    return { exchangeBudget: budget, exchangeSpend: spend as ExchangeSpendEntry[] };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('EXCHANGE_STATE_INVALID');
+    const state = parsed as Partial<ExchangeState>;
+    const budget = state.exchangeBudget ?? null;
+    const spend = state.exchangeSpend;
+    // Re-apply the setter's validation: a hand-edited file cannot widen the caps.
+    const budgetOk = budget === null || (typeof budget === 'object' && !Array.isArray(budget)
+      && validBudgetLimits(budget.perJobUsd, budget.perDayUsd, budget.perMonthUsd)
+      && typeof budget.confirmedBy === 'string' && budget.confirmedBy.trim() !== '' && canonicalIso(budget.confirmedAt));
+    // Non-canonical timestamps would fall outside the day/month string windows.
+    const spendOk = Array.isArray(spend) && spend.every(e => e && typeof e === 'object' && typeof e.offerId === 'string'
+      && Number.isSafeInteger(e.amountCents) && e.amountCents > 0 && canonicalIso(e.at));
+    const quarantineOk = state.quarantinedFrom === undefined || (typeof state.quarantinedFrom === 'string' && state.quarantinedFrom !== '');
+    if (!budgetOk || !spendOk || !quarantineOk) throw new Error('EXCHANGE_STATE_INVALID');
+    const result: ExchangeState = { exchangeBudget: budget, exchangeSpend: spend as ExchangeSpendEntry[] };
+    if (state.quarantinedFrom !== undefined) result.quarantinedFrom = state.quarantinedFrom;
+    return result;
+  }
+
+  private writeExchange(state: ExchangeState): void {
+    atomicWrite(this.exchangeFile, state);
   }
 
   getExchangeBudget(): ExchangeBudget | null {
@@ -332,26 +355,34 @@ export class AutonomyMandateStore {
   }
 
   // Explicit operator confirmation. The caller must pass the authenticated actor.
-  setExchangeBudget(input: { perJobUsd?: number; perDayUsd?: number; perMonthUsd?: number } = {}, actor: string): ExchangeBudget {
+  // A quarantined ledger (see revokeExchangeBudget) lost its spend history; the
+  // operator must acknowledge that explicitly before a new budget takes effect.
+  setExchangeBudget(input: { perJobUsd?: number; perDayUsd?: number; perMonthUsd?: number; acknowledgeQuarantine?: boolean } = {}, actor: string): ExchangeBudget {
     if (typeof actor !== 'string' || !actor.trim()) throw new Error('EXCHANGE_BUDGET_INVALID');
     const perJobUsd = input?.perJobUsd ?? EXCHANGE_DEFAULTS.perJobUsd;
     const perDayUsd = input?.perDayUsd ?? EXCHANGE_DEFAULTS.perDayUsd;
     const perMonthUsd = input?.perMonthUsd ?? EXCHANGE_DEFAULTS.perMonthUsd;
-    const values = [perJobUsd, perDayUsd, perMonthUsd];
-    if (!values.every(validAmount) || values.some(v => v > EXCHANGE_MAX_USD)
-      || toCents(perJobUsd) < 1 || toCents(perJobUsd) > toCents(perDayUsd)
-      || toCents(perDayUsd) > toCents(perMonthUsd)) throw new Error('EXCHANGE_BUDGET_INVALID');
+    if (!validBudgetLimits(perJobUsd, perDayUsd, perMonthUsd)) throw new Error('EXCHANGE_BUDGET_INVALID');
     const state = this.readExchangeStrict();
+    if (state.quarantinedFrom !== undefined && input?.acknowledgeQuarantine !== true) throw new Error('EXCHANGE_STATE_QUARANTINED');
     const budget: ExchangeBudget = { perJobUsd, perDayUsd, perMonthUsd, confirmedAt: new Date().toISOString(), confirmedBy: actor.trim().slice(0, 200) };
-    atomicWrite(this.exchangeFile, { exchangeBudget: budget, exchangeSpend: state.exchangeSpend });
+    this.writeExchange({ exchangeBudget: budget, exchangeSpend: state.exchangeSpend });
     return budget;
   }
 
   revokeExchangeBudget(actor: string): void {
     if (typeof actor !== 'string' || !actor.trim()) throw new Error('EXCHANGE_BUDGET_INVALID');
-    let spend: ExchangeSpendEntry[] = [];
-    try { spend = this.readExchangeStrict().exchangeSpend; } catch { /* revocation must succeed over corrupt state */ }
-    atomicWrite(this.exchangeFile, { exchangeBudget: null, exchangeSpend: spend });
+    let state: ExchangeState;
+    try { state = this.readExchangeStrict(); }
+    catch {
+      // Revocation must succeed over unreadable state, but must not silently reset
+      // the spend ledger: keep the corrupt copy and mark the new state quarantined.
+      const quarantinedFrom = `${path.basename(this.exchangeFile)}.corrupt-${new Date().toISOString().replace(/:/g, '-')}`;
+      fs.renameSync(this.exchangeFile, path.join(path.dirname(this.exchangeFile), quarantinedFrom));
+      this.writeExchange({ exchangeBudget: null, exchangeSpend: [], quarantinedFrom });
+      return;
+    }
+    this.writeExchange({ ...state, exchangeBudget: null });
   }
 
   private checkExchangeSpend(state: ExchangeState, amountUsd: unknown, nowMs: number): { allowed: boolean; reason: ExchangeSpendReason } {
@@ -390,7 +421,7 @@ export class AutonomyMandateStore {
     const cutoff = nowMs - EXCHANGE_SPEND_RETENTION_MS;
     const spend = state.exchangeSpend.filter(e => Date.parse(e.at) >= cutoff);
     spend.push({ offerId, amountCents: toCents(amountUsd), at: new Date(nowMs).toISOString() });
-    atomicWrite(this.exchangeFile, { exchangeBudget: state.exchangeBudget, exchangeSpend: spend });
+    this.writeExchange({ ...state, exchangeSpend: spend });
     return { recorded: true };
   }
 }
