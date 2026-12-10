@@ -120,14 +120,18 @@ export function createDevelopmentCycle({
       const result = await runTurn({ reason, eventKey });
       if (result?.ok === false) throw new Error(result.error || 'GOVERNOR_TURN_FAILED');
       const completedAt = now();
+      const skipped = result?.skipped === true || typeof result?.skipped === 'string';
+      const skipReason = skipped ? clean(typeof result.skipped === 'string' ? result.skipped : result.reason).slice(0, 180) || 'PLANNING_SKIPPED' : null;
       const next = persist({
-        status: 'idle',
+        status: skipped ? 'skipped' : 'idle',
+        last_skip_reason: skipReason,
         last_completed_at: completedAt,
         next_eligible_at: completedAt + cooldownMs,
         failures: 0,
         last_error: null,
       });
-      emit('development_cycle.completed', { reason, event_key: eventKey || null });
+      if (skipped) emit('development_cycle.skipped', { reason, event_key: eventKey || null, skip_reason: skipReason });
+      else emit('development_cycle.completed', { reason, event_key: eventKey || null });
       return { ok: true, result, state: next };
     } catch (error) {
       const failedAt = now();
