@@ -185,3 +185,18 @@ test('raw input receipt carries the visual consequence; failed or unknown dispat
   const blind = await withVisualConsequence(task, {}, async () => ({ ok: true }), null);
   assert.equal(blind.visualConsequence, undefined);
 });
+
+test('capture geometry drift is not an action consequence', async () => {
+  for (const capture of [{ x: -1600, y: 0, width: 1600, height: 900 }, { x: 0, y: 0, width: 3200, height: 1800 }]) {
+    const clock = fakeClock(); let current = null;
+    const p = createLaserVisionPerception({ capture: async () => current || await shot(blank)(), ...clock });
+    p.start(); await clock.advance(1);
+    const wait = p.waitForChange({ sinceSeq: 1, timeoutMs: 2000 });
+    current = { ...await shot(dialog)(), capture };
+    await clock.advance(400);
+    const outcome = await wait;
+    await p.stop();
+    assert.equal(outcome.observed, false);
+    assert.equal(outcome.reason, 'CAPTURE_GEOMETRY_CHANGED');
+  }
+});
