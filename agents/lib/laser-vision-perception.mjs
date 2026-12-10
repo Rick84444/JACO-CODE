@@ -206,7 +206,9 @@ export function createLaserVisionPerception({
       inFlight = capture();
       const result = await inFlight;
       if (!validCapture(result) || !Buffer.isBuffer(result.png)) throw new Error(result?.error || 'LASER_VISION_CAPTURE_INVALID');
-      const signature = frameSignature(decodePng(result.png));
+      const image = decodePng(result.png);
+      if (image.width !== result.width || image.height !== result.height) throw new Error('LASER_VISION_CAPTURE_DIMENSIONS_MISMATCH');
+      const signature = frameSignature(image);
       const previous = ring.at(-1);
       const sameSession = previous && previous.sessionId === result.sessionId;
       const diff = sameSession && sameCaptureGeometry(previous, result) ? diffSignatures(previous.signature, signature, { threshold }) : { comparable: false, changedFraction: 1, regions: [] };
