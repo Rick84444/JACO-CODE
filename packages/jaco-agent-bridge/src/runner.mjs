@@ -59,7 +59,7 @@ export function createRunner({
     for (const [id, j] of Object.entries(jobs.all())) {
       if (j.state !== 'ACCEPTED' && j.state !== 'RUNNING') continue;
       const receipt = { startedAt: j.startedAt ?? t, finishedAt: t, exitStatus: -1 };
-      jobs.update(id, { state: 'DONE', recovered: true, resultAcked: false, result: { ok: false, output: 'OUTCOME_UNKNOWN', receipt } });
+      jobs.update(id, { state: 'DONE', recovered: true, resultAcked: false, resultOk: false, result: { ok: false, output: 'OUTCOME_UNKNOWN', receipt } });
       log(`offer ${id}: interrupted by a restart; reporting OUTCOME_UNKNOWN (not rerun, nothing charged).`);
     }
   }
@@ -108,32 +108,50 @@ export function createRunner({
     log(`offer ${id}: accepted at $${msg.priceUsd}; waiting for JACO to confirm.`);
   }
 
+  // Records the result once (DONE) and sends it; resultOk survives after the cloud's ack drops the result body.
+  function finishJob(id, result) {
+    if (jobs.get(id)?.state !== 'RUNNING') return false;
+    jobs.update(id, { state: 'DONE', resultAcked: false, resultOk: result.ok, result });
+    sendResult(id, jobs.get(id));
+    log(`offer ${id}: ${result.ok ? 'finished' : 'failed'}; result sent.`);
+    return true;
+  }
+
   async function runJob(id) {
     const task = tasks.get(id);
+    const deadline = jobs.get(id).deadline;
     clearTimeout(timers.get(id)); timers.delete(id);
     const startedAt = now();
     jobs.update(id, { state: 'RUNNING', startedAt });
     const ctrl = new AbortController();
     controllers.set(id, ctrl);
+    const remaining = deadline - now();
+    // At the offer deadline the job is reported DEADLINE_PASSED and aborted, even if the agent ignores the abort,
+    // so a hung agent never holds the concurrency slot.
+    const deadlinePassed = () => {
+      finishJob(id, { ok: false, output: 'DEADLINE_PASSED', receipt: { startedAt, finishedAt: now(), exitStatus: 1 } });
+      ctrl.abort();
+    };
+    if (!(remaining > 0)) { tasks.delete(id); controllers.delete(id); deadlinePassed(); return; }
+    const deadlineTimer = setTimeout(deadlinePassed, Math.min(remaining, 2 ** 31 - 1));
     log(`offer ${id}: running on the agent.`);
     let r;
     try {
-      r = await adapter.run(task, { signal: ctrl.signal });
+      r = await adapter.run(task, { signal: ctrl.signal, timeoutMs: remaining });
     } catch (e) {
       r = { ok: false, output: `AGENT_ERROR: ${String(e?.message || e).slice(0, 500)}` };
     } finally {
+      clearTimeout(deadlineTimer);
       controllers.delete(id);
       tasks.delete(id);
     }
-    if (ctrl.signal.aborted || jobs.get(id)?.state !== 'RUNNING') return; // closed or stopped meanwhile
+    if (ctrl.signal.aborted || jobs.get(id)?.state !== 'RUNNING') return; // deadline, closed or stopped meanwhile
     const receipt = { startedAt, finishedAt: now(), exitStatus: r.ok ? 0 : 1 };
     let result = { ok: r.ok === true, output: typeof r.output === 'string' ? r.output : '', receipt };
     if (!validateMessage({ type: 'job_result', offerId: id, ...result }).ok) {
       result = { ok: false, output: 'OUTPUT_TOO_LARGE', receipt: { ...receipt, exitStatus: 1 } };
     }
-    jobs.update(id, { state: 'DONE', resultAcked: false, result });
-    sendResult(id, jobs.get(id));
-    log(`offer ${id}: ${result.ok ? 'finished' : 'failed'}; result sent.`);
+    finishJob(id, result);
   }
 
   async function onPermit(msg) {
@@ -146,7 +164,7 @@ export function createRunner({
       log(`offer ${id}: JACO permitted a charge for an offer this bridge has no record of; not charged.`);
       return echo();
     }
-    if (j.state === 'CHARGED' || j.state === 'CHARGE_FAILED') return echo();
+    if (j.state === 'CHARGED' || j.state === 'CHARGE_FAILED' || j.state === 'CHARGE_REFUSED') return echo();
     if (j.state === 'CHARGING') {
       // A charge was in flight when the last process ended: its outcome is unknown, so it is never repeated.
       jobs.update(id, { state: 'CHARGE_FAILED', chargeError: 'CHARGE_OUTCOME_UNKNOWN' });
@@ -156,6 +174,14 @@ export function createRunner({
     if (j.state !== 'DONE') {
       jobs.update(id, { state: 'CHARGE_FAILED', chargeError: `OFFER_NOT_DELIVERED_LOCALLY:${j.state}` });
       log(`offer ${id}: charge permit for an offer in state ${j.state}; not charged.`);
+      return echo();
+    }
+    // Defense in depth: never charge for a job recovered after a restart or one whose result reported failure,
+    // even when JACO permits it.
+    const resultOk = j.resultOk ?? j.result?.ok;
+    if (j.recovered || resultOk !== true) {
+      jobs.update(id, { state: 'CHARGE_REFUSED', chargeError: j.recovered ? 'RECOVERED_AFTER_RESTART' : 'RESULT_NOT_OK' });
+      log(`offer ${id}: JACO permitted a charge, but this job ${j.recovered ? 'was interrupted by a restart' : 'did not succeed'}; not charged.`);
       return echo();
     }
     // Never charge more than the price accepted for this offer.

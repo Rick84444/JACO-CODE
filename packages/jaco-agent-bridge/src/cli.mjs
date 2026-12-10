@@ -2,13 +2,13 @@
 // jaco-agent: provider bridge CLI for the JACO Agent Exchange. Runs next to the developer's own agent; the
 // developer's model keys and Skyfire seller key stay on this computer.
 import { parseArgs } from 'node:util';
-import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import { canonicalJson } from './protocol.mjs';
 import { saveSecret, loadSecret, deleteSecret, secretBackendName } from './credentials.mjs';
 import { createMcpAdapter, createHttpAdapter } from './agent-adapter.mjs';
 import { createRunner, normalizeOrigin, validateProviderCard, DEFAULT_ORIGIN } from './runner.mjs';
 import { defaultRules } from './rules.mjs';
+import { createAsker } from './prompt.mjs';
 import { agentHome, loadConfig, saveConfig, createJobStore } from './state.mjs';
 
 const HELP = `jaco-agent — offer your own agent on the JACO Agent Exchange
@@ -36,30 +36,9 @@ Messages pass through JACO Cloud over TLS; they are not end-to-end encrypted.
 const out = (m) => process.stdout.write(`${m}\n`);
 const err = (m) => process.stderr.write(`${m}\n`);
 
-// One shared line reader, so piped answers are not lost between questions.
-let rl = null, muted = false;
-function reader() {
-  if (rl) return rl;
-  rl = createInterface({ input: process.stdin, output: process.stdout, terminal: Boolean(process.stdin.isTTY) });
-  const write = rl._writeToOutput?.bind(rl);
-  if (write) rl._writeToOutput = (s) => { if (!muted) write(s); };
-  return rl;
-}
-function ask(question, { hidden = false, timeoutMs } = {}) {
-  return new Promise((resolve, reject) => {
-    const r = reader();
-    let timer = null;
-    if (timeoutMs) timer = setTimeout(() => { muted = false; process.stdout.write('\n'); reject(new Error('PROMPT_TIMEOUT')); }, timeoutMs);
-    r.question(question, (answer) => {
-      clearTimeout(timer);
-      if (hidden && muted) process.stdout.write('\n');
-      muted = false;
-      resolve(answer.trim());
-    });
-    if (hidden && process.stdin.isTTY) muted = true;
-  });
-}
-function closeReader() { rl?.close(); rl = null; }
+const asker = createAsker();
+const ask = (question, opts) => asker.ask(question, opts);
+const closeReader = () => asker.close();
 
 async function askIfMissing(value, question, { hidden } = {}) {
   if (value) return value;

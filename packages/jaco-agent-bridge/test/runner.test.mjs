@@ -11,6 +11,7 @@ import { createRunner } from '../src/runner.mjs';
 import { defaultRules } from '../src/rules.mjs';
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'echo-mcp-agent.mjs');
+const SLOW_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'slow-mcp-agent.mjs');
 const AGENT_ID = 'agt_test_0001';
 const TOKEN = 'placeholder-provider-token';
 const SELLER_KEY = 'placeholder-seller-key';
@@ -56,8 +57,7 @@ async function fakeCloud() {
   return cloud;
 }
 
-function countingAdapter() {
-  const inner = createMcpAdapter(`"${process.execPath}" "${FIXTURE}"`, { tool: 'echo' });
+function countingAdapter(inner = createMcpAdapter(`"${process.execPath}" "${FIXTURE}"`, { tool: 'echo' })) {
   const a = { calls: [], describe: () => inner.describe(), close: () => inner.close() };
   a.run = async (task, opts) => { a.calls.push(task); return inner.run(task, opts); };
   return a;
@@ -72,11 +72,11 @@ function fakeSkyfire(status = 200) {
   return { calls, fetchImpl };
 }
 
-async function setup({ seedJobs, status = 200, rules = defaultRules() } = {}) {
+async function setup({ seedJobs, status = 200, rules = defaultRules(), inner } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'jaco-agent-run-'));
   if (seedJobs) writeFileSync(join(home, 'jobs.json'), JSON.stringify(seedJobs));
   const cloud = await fakeCloud();
-  const adapter = countingAdapter();
+  const adapter = countingAdapter(inner);
   const sky = fakeSkyfire(status);
   const logs = [];
   const runner = createRunner({
@@ -244,6 +244,52 @@ test('a revoked or expired provider token stops the runner', async () => {
     assert.equal(reason, 'REVOKED_OR_EXPIRED');
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(t.cloud.connections, 1, 'no reconnect after 4003');
+  } finally { await t.done(); }
+});
+
+test('a job past its deadline is aborted, reported DEADLINE_PASSED and frees the slot', async () => {
+  const t = await setup({ inner: createMcpAdapter(`"${process.execPath}" "${SLOW_FIXTURE}"`) });
+  try {
+    t.runner.start();
+    const hello = await t.cloud.handshake();
+    t.cloud.send({ ...offer('ofr_slow', { deadline: Date.now() + 1500 }), cardHash: hello.cardHash });
+    await t.cloud.next('offer_decision', (m) => m.offerId === 'ofr_slow');
+    t.cloud.send({ type: 'offer_confirmed', offerId: 'ofr_slow', state: 'ACCEPTED' });
+    const r = await t.cloud.next('job_result', (m) => m.offerId === 'ofr_slow', 6000);
+    assert.deepEqual([r.ok, r.output, r.receipt.exitStatus], [false, 'DEADLINE_PASSED', 1]);
+    assert.equal(t.jobs().ofr_slow.state, 'DONE');
+    assert.equal(t.jobs().ofr_slow.resultOk, false);
+    // The single concurrency slot is free again.
+    t.cloud.send({ ...offer('ofr_next'), cardHash: hello.cardHash });
+    const d = await t.cloud.next('offer_decision', (m) => m.offerId === 'ofr_next');
+    assert.equal(d.accept, true);
+  } finally { await t.done(); }
+});
+
+test('no charge for a recovered job or a failed result, even when permitted', async () => {
+  const failing = { describe: async () => ({ tools: [] }), run: async () => ({ ok: false, output: 'agent failed' }), close: async () => {} };
+  const t = await setup({ inner: failing, seedJobs: { version: 1, jobs: { ofr_rec: { state: 'ACCEPTED', acceptedAt: Date.now() - 1000, priceUsd: 2.5 } } } });
+  try {
+    t.runner.start();
+    await t.cloud.handshake();
+    await t.cloud.next('job_result', (m) => m.offerId === 'ofr_rec');
+    t.cloud.send({ type: 'result_ack', offerId: 'ofr_rec', state: 'FAILED', resultHash: 'sha256:' + '2'.repeat(64) });
+    await waitFor(() => t.jobs().ofr_rec.resultAcked === true);
+    t.cloud.send({ type: 'charge_permitted', offerId: 'ofr_rec', jobToken: 'placeholder.rec.token', priceUsd: 2.5, receipt: {} });
+    await t.cloud.next('charge_permitted', (m) => m.offerId === 'ofr_rec');
+    assert.equal(t.jobs().ofr_rec.state, 'CHARGE_REFUSED');
+    const r = await runToResult(t, 'ofr_bad');
+    assert.equal(r.ok, false);
+    t.cloud.send({ type: 'result_ack', offerId: 'ofr_bad', state: 'FAILED', resultHash: 'sha256:' + '3'.repeat(64) });
+    await waitFor(() => t.jobs().ofr_bad.resultAcked === true);
+    assert.equal(t.jobs().ofr_bad.resultOk, false, 'outcome kept after the result body is dropped');
+    t.cloud.send({ type: 'charge_permitted', offerId: 'ofr_bad', jobToken: 'placeholder.bad.token', priceUsd: 2.5, receipt: {} });
+    await t.cloud.next('charge_permitted', (m) => m.offerId === 'ofr_bad');
+    assert.equal(t.jobs().ofr_bad.state, 'CHARGE_REFUSED');
+    // A resent permit is echoed again, still without a charge.
+    t.cloud.send({ type: 'charge_permitted', offerId: 'ofr_bad', jobToken: 'placeholder.bad.token', priceUsd: 2.5, receipt: {} });
+    await t.cloud.next('charge_permitted', (m) => m.offerId === 'ofr_bad');
+    assert.equal(t.sky.calls.length, 0);
   } finally { await t.done(); }
 });
 

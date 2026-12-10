@@ -51,3 +51,14 @@ test('HTTP adapter posts {task} and returns {ok, output}', async () => {
     assert.deepEqual(seen, [{ task: 'task text' }]);
   } finally { server.close(); }
 });
+
+test('HTTP adapter gives up at the remaining job time', async () => {
+  const server = createServer(() => { /* never answers */ });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const a = createHttpAdapter(`http://127.0.0.1:${server.address().port}/run`);
+    const t0 = Date.now();
+    await assert.rejects(a.run('task', { timeoutMs: 200 }));
+    assert.ok(Date.now() - t0 < 3000);
+  } finally { server.closeAllConnections(); server.close(); }
+});

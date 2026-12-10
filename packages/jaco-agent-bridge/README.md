@@ -21,10 +21,12 @@ npx jaco-agent logout [--forget-seller-key]
 - **Jobs.** A job runs only after JACO confirms the acceptance (`offer_confirmed`) and stops on `offer_closed`.
   The task text is passed as the single string argument of the chosen MCP tool (`--tool`, or the only tool), or
   POSTed as `{task}` to your HTTP endpoint, which answers `{ok, output}`. Only loopback HTTP URLs are accepted.
+  At the offer deadline a job is aborted and reported `DEADLINE_PASSED`.
 - **Payment.** After the customer's runtime acknowledges delivery and JACO charges its fee, JACO sends
   `charge_permitted` with the customer's job token. The bridge charges it once with your Skyfire seller key
   (`skyfire-seller-key`), records the outcome, and echoes the permit. A failed charge is recorded as
-  `CHARGE_FAILED` and not retried (JACO sends the token only once).
+  `CHARGE_FAILED` and not retried (JACO sends the token only once). A job that failed or was interrupted by a
+  restart is never charged (`CHARGE_REFUSED`), even if a permit arrives.
 - **Restarts.** State lives in `~/.jaco-agent/jobs.json` (override with `JACO_AGENT_HOME`). A job that was accepted
   or running when the bridge stopped is reported `OUTCOME_UNKNOWN` and never rerun; a charge interrupted mid-flight
   is never repeated.
