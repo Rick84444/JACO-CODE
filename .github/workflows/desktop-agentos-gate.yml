@@ -47,9 +47,7 @@ on:
       - 'agents/lib/operator-presence.mjs'
       - 'tests/nova/operator-presence.test.mjs'
       - 'tests/nova/laser-vision-perception.test.mjs'
-      - 'tests/nova/mission-screen-frame-bundle.test.mjs'
-      - 'agents/lib/mission-screen-frame.mjs'
-      - 'agents/setup-desktop-agentos.ps1'
+      - 'tests/nova/desktop-uia-focus.test.mjs'
       - 'openspec/changes/aura-continuous-laser-vision/**'
       - 'runtime/src/components/AuraDesktopMonitor.tsx'
       - 'runtime/src/components/AuraLiveStage.tsx'
@@ -128,7 +126,7 @@ jobs:
         run: npm test
 
       - name: Verify Laser Vision / DOM Traction desktop safety
-        run: node --test tests/nova/desktop-traction.test.mjs tests/nova/mission-screen-frame.test.mjs tests/nova/aura-desktop-skill.test.mjs tests/nova/aura-desktop-virtual-input.test.mjs tests/nova/aura-desktop-live-view.test.mjs tests/nova/aura-desktop-monitor.test.mjs tests/nova/aura-desktop-takeover.test.mjs tests/nova/laser-vision-perception.test.mjs tests/nova/operator-presence.test.mjs tests/nova/mission-screen-frame-bundle.test.mjs
+        run: node --test tests/nova/desktop-traction.test.mjs tests/nova/mission-screen-frame.test.mjs tests/nova/desktop-uia-focus.test.mjs tests/nova/aura-desktop-skill.test.mjs tests/nova/aura-desktop-virtual-input.test.mjs tests/nova/aura-desktop-live-view.test.mjs tests/nova/aura-desktop-monitor.test.mjs tests/nova/aura-desktop-takeover.test.mjs tests/nova/laser-vision-perception.test.mjs tests/nova/operator-presence.test.mjs
 
       - name: Run Workplace regression suite
         run: npm run test:workplace
