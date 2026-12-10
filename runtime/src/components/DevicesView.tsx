@@ -1,6 +1,7 @@
 import { readAuraResponse } from '../lib/auraApi.mjs';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import React, { useEffect, useRef, useState } from 'react';
+import { AgentExchangePanel } from './AgentExchangePanel';
 
 // Devices view: other computers and the phone that work with this hub (src/server/connected/deviceAccess.mjs).
 // Two kinds: 'nova' (the device runs its own Nova for missions routed to it) and 'ide' (a browser signed
@@ -189,6 +190,8 @@ export const DevicesView: React.FC<{ browser?: { targetCount: number; error: str
             : <p className="text-amber-200">{tr('Ange en säker publik IDE-adress för att aktivera mobilen.', 'Configure a secure public IDE address to enable mobile sign-in.')}</p>}
           <p className="text-neutral-400">{tr('Skapa en parkopplingskod nedan. Koden gäller en gång och anges först på inloggningssidan.', 'Create a one-time pairing code below and enter it on the sign-in page.')}</p>
         </section>
+        {/* The exchange budget and buyer key are set on the host only, never from a remote session. */}
+        {!viewer.remote && <AgentExchangePanel />}
         <div className="border border-neutral-800 bg-[#303133] rounded p-2 space-y-1.5 min-w-0">
           <div className="text-neutral-100">{tr('Lägg till enhet', 'Add device')}</div>
           {!(kind === 'ide' ? ideUrl : hubUrl) && <p role="status" className="text-amber-300">{kind === 'ide' ? tr('En delbar IDE-adress behövs för parkoppling.', 'Pairing requires a shareable IDE address.') : tr('En delbar hubbadress behövs för parkoppling.', 'Pairing requires a shareable hub address.')}</p>}

@@ -93,5 +93,12 @@ export class JacoCoreClient {
   wordpressImprove(args) { return this.request('/api/connected/wordpress/improve',{method:'POST',body:JSON.stringify(args)}); }
   a2aDiscover(args) { return this.request('/api/connected/a2a/discover',{method:'POST',body:JSON.stringify(args)}); }
   a2aOutbound(args) { return this.request('/api/connected/a2a/outbound',{method:'POST',body:JSON.stringify(args)}); }
+  // Agent Exchange: the runtime holds the budget, the Link host token and the Skyfire buyer key.
+  exchangeAgents() { return this.request('/api/aura/exchange/agents'); }
+  exchangeHire(args) {
+    // A hire polls until the offer deadline (default 900 s); wait for it plus the delivery ack.
+    const waitMs = ((Number.isInteger(args?.deadlineSeconds) ? args.deadlineSeconds : 900) + 120) * 1000;
+    return this.request('/api/aura/exchange/hire',{method:'POST',body:JSON.stringify(args),signal:AbortSignal.timeout(waitMs)});
+  }
   wordpressCss(args) { return this.relayAction({ ...args, surface:'BROWSER', consequence:'PUBLISH', action:{type:'wordpress_apply_css',text:args.css,wait_after_ms:args.waitAfterMs||1800} }); }
 }

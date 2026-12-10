@@ -8,7 +8,7 @@
 # must not be able to delay the stop. Order:
 #   1. latch file, so start-all.ps1 refuses to start again
 #   2. kill executors first (they act on the desktop and browser), then every other JACO process
-#   3. revoke on disk: autonomy mandates, Hands-Off grants, Continuum emergency latch
+#   3. revoke on disk: autonomy mandates, Agent Exchange budget, Hands-Off grants, Continuum emergency latch
 #   4. verify that no JACO process or port remains
 # Written for Windows PowerShell 5.1 and PowerShell 7.
 
@@ -116,6 +116,31 @@ foreach ($root in @($Runtime, (Join-Path $Runtime '.jaco-substrate'), (Join-Path
       Write-JsonFile $mandatesFile $mandates
       [void]$revoked.Add("$active mandate(s) disabled in $mandatesFile")
     } catch { [void]$revoked.Add("FAILED to rewrite $mandatesFile : $($_.Exception.Message)") }
+  }
+  # Agent Exchange budget: same result as AutonomyMandateStore.revokeExchangeBudget. Only the budget
+  # becomes null; the spend ledger is kept byte for byte (text edit, no JSON round trip that could
+  # reformat timestamps). Unreadable state is kept as a .corrupt-<time> copy and marked quarantined.
+  $exchangeFile = Join-Path $root '.jaco\state\autonomy\exchange-budget.json'
+  if (Test-Path -LiteralPath $exchangeFile) {
+    $budgetPattern = '"exchangeBudget"\s*:\s*(\{(?:[^{}"]|"(?:[^"\\]|\\.)*")*\}|null)'
+    try {
+      $raw = [System.IO.File]::ReadAllText($exchangeFile)
+      $parsed = $raw | ConvertFrom-Json
+      if (-not ($parsed.PSObject.Properties.Name -contains 'exchangeSpend') -or [regex]::Matches($raw, $budgetPattern).Count -ne 1) { throw 'exchange state unreadable' }
+      $next = [regex]::Replace($raw, $budgetPattern, '"exchangeBudget":null')
+      $null = $next | ConvertFrom-Json
+      $tmp = "$exchangeFile.$PID.tmp"
+      [System.IO.File]::WriteAllText($tmp, $next, $Utf8)
+      Move-Item -LiteralPath $tmp -Destination $exchangeFile -Force
+      [void]$revoked.Add("exchange budget revoked in $exchangeFile")
+    } catch {
+      try {
+        $quarantine = 'exchange-budget.json.corrupt-' + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH-mm-ss.fffZ')
+        Move-Item -LiteralPath $exchangeFile -Destination (Join-Path (Split-Path $exchangeFile -Parent) $quarantine)
+        Write-JsonFile $exchangeFile ([ordered]@{ exchangeBudget = $null; exchangeSpend = @(); quarantinedFrom = $quarantine })
+        [void]$revoked.Add("exchange budget state unreadable; kept as $quarantine and revoked")
+      } catch { [void]$revoked.Add("FAILED to revoke $exchangeFile : $($_.Exception.Message)") }
+    }
   }
   $stateDir = Join-Path $root '.jaco\state'
   if (Test-Path $stateDir) {

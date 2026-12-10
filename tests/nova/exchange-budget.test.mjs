@@ -212,3 +212,31 @@ test('valid JSON with the wrong shape is treated as invalid state (fail closed)'
   fs.writeFileSync(exchangeFile(root), JSON.stringify({ exchangeBudget: okBudget, exchangeSpend: [okEntry] }));
   assert.deepEqual(store.evaluateExchangeSpend(1, T0), { allowed: true, reason: 'OK' }, 'control: well-formed state is accepted');
 }));
+
+test('reserved amounts of unresolved jobs count against the day and month caps, not the per-job cap', () => fixture(root => {
+  const store = new AutonomyMandateStore(root);
+  store.setExchangeBudget({ perJobUsd: 5, perDayUsd: 20, perMonthUsd: 100 }, 'operator');
+  assert.deepEqual(store.evaluateExchangeSpend(5, T0, 15), { allowed: true, reason: 'OK' });
+  assert.deepEqual(store.evaluateExchangeSpend(5, T0, 15.01), { allowed: false, reason: 'EXCHANGE_BUDGET_EXCEEDED' });
+  assert.deepEqual(store.evaluateExchangeSpend(5.01, T0, 0), { allowed: false, reason: 'EXCHANGE_BUDGET_EXCEEDED' });
+  store.recordExchangeSpend('offer-r1', 4, T0);
+  assert.deepEqual(store.evaluateExchangeSpend(1, T0, 15), { allowed: true, reason: 'OK' });
+  assert.deepEqual(store.evaluateExchangeSpend(1, T0, 15.01), { allowed: false, reason: 'EXCHANGE_BUDGET_EXCEEDED' });
+  for (const bad of [-1, Number.NaN, Infinity, '2']) {
+    assert.deepEqual(store.evaluateExchangeSpend(1, T0, bad), { allowed: false, reason: 'EXCHANGE_AMOUNT_INVALID' });
+  }
+}));
+
+test('exchangeStatus reports the budget, readability and the quarantined copy', () => fixture(root => {
+  const store = new AutonomyMandateStore(root);
+  assert.deepEqual(store.exchangeStatus(), { budget: null, stateValid: true, quarantinedFrom: null });
+  store.setExchangeBudget({}, 'operator');
+  assert.equal(store.exchangeStatus().budget.perJobUsd, 5);
+  const file = path.join(root, '.jaco', 'state', 'autonomy', 'exchange-budget.json');
+  fs.writeFileSync(file, '{broken');
+  assert.deepEqual(store.exchangeStatus(), { budget: null, stateValid: false, quarantinedFrom: null });
+  store.revokeExchangeBudget('operator');
+  const status = store.exchangeStatus();
+  assert.equal(status.stateValid, true);
+  assert.match(status.quarantinedFrom, /^exchange-budget\.json\.corrupt-/);
+}));

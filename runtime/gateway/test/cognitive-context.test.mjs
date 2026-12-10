@@ -12,7 +12,7 @@ test('MCP advertises a bounded cognitive runtime and read-only knowledge search'
   const core={};
   const system={};
   const registry=createToolRegistry({core,system,modelId:'external-chatgpt',env:{}});
-  assert.equal(registry.length,42);
+  assert.equal(registry.length,44);
   const names=registry.map(t=>t.name);
   assert.deepEqual(names.filter(n=>n.startsWith('jaco_cognitive_context')||n.startsWith('jaco_knowledge_')),
     ['jaco_cognitive_context','jaco_knowledge_search','jaco_knowledge_note']);

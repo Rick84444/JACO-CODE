@@ -96,7 +96,10 @@ export class ContinuumRuntime {
   missionCapsule(id){return this.missions.capsule(id,{commitments:this.commitments.list({missionId:id}),agentState:this.hub.listAgents().filter(a=>a.currentMissionId===id),economic:this.economic.snapshot(),operator:this.operator.snapshot()});}
   pause(actor='operator',reason){this.autonomousCycles.stopForOperator('operator pause');const state=this.operator.pause(actor,reason);this.scheduler.suspend({actor,reason:'runtime paused'});this.leases.revokeAll(actor,'runtime paused');return state;}
   resume(actor='operator',reason){const state=this.operator.resume(actor,reason);if(this.scheduler.snapshot().enabled&&!this.scheduler.snapshot().timerActive)this.scheduler.start({actor,persist:false});return state;}
-  emergencyStop(actor='operator',reason){this.autonomousCycles.stopForOperator('operator emergency stop');const state=this.operator.emergencyStop(actor,reason);this.scheduler.stop({actor,reason:'emergency stop'});this.leases.revokeAll(actor,'emergency stop');return state;}
+  // Owners outside the Continuum (e.g. the exchange budget in the mandate store) revoke their own
+  // authority here. Hooks run after the latch and cannot delay or undo the stop.
+  onEmergencyStop(fn){if(typeof fn!=='function')throw new Error('EMERGENCY_HOOK_INVALID');(this.emergencyHooks||(this.emergencyHooks=[])).push(fn);}
+  emergencyStop(actor='operator',reason){this.autonomousCycles.stopForOperator('operator emergency stop');const state=this.operator.emergencyStop(actor,reason);this.scheduler.stop({actor,reason:'emergency stop'});this.leases.revokeAll(actor,'emergency stop');for(const hook of this.emergencyHooks||[]){try{hook({actor,reason})}catch{}}return state;}
   close(){
     try{this.autonomousCycles.stopForOperator('runtime closing')}catch{}
     try { this.scheduler.stop({actor:'runtime',reason:'runtime shutdown'}); } catch {}

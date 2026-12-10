@@ -195,9 +195,12 @@ test('host token for account A cannot read offer of account B', async () => {
 
   const cards = await call(w, '/exchange/v1/cards', { headers: bearer(tokB) });
   assert.equal(cards.status, 200);
-  const list = (await cards.json()).cards;
+  const listed = await cards.json();
+  const list = listed.cards;
   assert.equal(list.length, 1);
   assert.equal(list[0].cardHash, hash);
+  // The customer runtime needs JACO's seller service to mint the pass (fee) token.
+  assert.equal(listed.passSellerServiceId, 'jaco-service-test');
 });
 
 test('provider claim requires same-origin signed-in invited session', async () => {

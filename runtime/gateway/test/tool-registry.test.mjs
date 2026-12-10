@@ -23,7 +23,7 @@ const workplace = {
 };
 const h = createToolHandlers({ core, system, modelId:'test-model', workplace });
 
-assert.equal(JACO_MCP_TOOL_NAMES.length, 42);
+assert.equal(JACO_MCP_TOOL_NAMES.length, 44);
 assert.equal(JACO_MCP_TOOL_NAMES.some(n=>/evaluate|shell_exec|bash_shell|credential/i.test(n)), false);
 await h.jaco_identity();
 assert.equal((await h.jaco_system_health()).status,'READY');
@@ -54,6 +54,14 @@ assert.equal(seen[7].url,'/api/mcp/call');
 assert.deepEqual(JSON.parse(seen[7].body),{server:'read-only',tool:'health',arguments:{limit:1},mode:'read'});
 assert.deepEqual(await h.jaco_system_activate({profile:'full'}), {state:'READY',profile:'full'});
 assert.deepEqual(await h.jaco_system_update(), {state:'UPDATED'});
+// Exchange tools go only to the runtime's local exchange routes; the runtime holds the budget and tokens.
+const before = seen.length;
+await h.jaco_exchange_agents();
+await h.jaco_exchange_hire({cardHash:'sha256:'+'a'.repeat(64),task:'echo hi',requestId:'req_tool_test1'});
+assert.equal(seen[before].url,'/api/aura/exchange/agents');
+assert.equal(seen[before].method,'GET');
+assert.equal(seen[before+1].url,'/api/aura/exchange/hire');
+assert.deepEqual(JSON.parse(seen[before+1].body),{cardHash:'sha256:'+'a'.repeat(64),task:'echo hi',requestId:'req_tool_test1'});
 
 fake.close();
 console.log('PASS tool handlers: semantic routes, auth headers, model identity, no raw shell/evaluate tools');

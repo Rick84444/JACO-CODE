@@ -456,7 +456,8 @@ export class JacoExchangeDirectory extends ExchangeObject {
       const agent = await this.live(entry);
       if (agent) out.push(await this.listing(entry, agent));
     }
-    return json({ cards: out });
+    // The customer runtime mints its pass token (the JACO fee) for this seller service; it is public.
+    return json({ passSellerServiceId: exchangeConfig(this.env).serviceId, cards: out });
   }
 
   async card(hash) {

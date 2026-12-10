@@ -9,6 +9,7 @@ const DEFAULT_ORIGIN = 'https://jacocode.com';
 const TRUSTED_ORIGINS = new Set([DEFAULT_ORIGIN,'https://cloud.jacocode.com','https://jaco-cloud-relay-validation.onrender.com','https://jaco-cloud-validation.onrender.com']);
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
 const RETRY_MS = 10_000;
+const EXCHANGE_PATH = /^\/exchange\/v1\/[A-Za-z0-9_\/-]{1,200}$/;
 const json = (value) => JSON.stringify(value);
 const validHostToken = x => typeof x==='string' && x.length>80 && x.length<1600;
 const fileSafe = file => {
@@ -233,5 +234,17 @@ export function createJacoLinkHost({
   }
   function stop(){stopped=true;if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
-  return {startPairing,resume,stop,forgetLocal,status,connect,requestAttention};
+  // Agent Exchange customer calls (exchangeClient.mjs) on the paired origin. The host token is
+  // added here and never leaves this module; callers choose only the exchange path, method and body.
+  async function authorizedFetch(pathname,init={}){
+    if(typeof pathname!=='string'||!EXCHANGE_PATH.test(pathname))throw Error('LINK_PATH_NOT_ALLOWED');
+    if(!saved?.hostToken)throw Error('LINK_NOT_PAIRED');
+    const method=init.method==='POST'?'POST':'GET';
+    const headers={accept:'application/json',authorization:'Bearer '+saved.hostToken};
+    if(method==='POST')headers['content-type']='application/json';
+    return fetchImpl(origin+pathname,{method,headers,redirect:'error',
+      ...(method==='POST'?{body:typeof init.body==='string'?init.body:''}:{}),
+      signal:init.signal||AbortSignal.timeout(20_000)});
+  }
+  return {startPairing,resume,stop,forgetLocal,status,connect,requestAttention,authorizedFetch};
 }

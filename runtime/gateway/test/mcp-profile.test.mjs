@@ -26,7 +26,7 @@ test('the installed Windows local profile exposes identity only', () => {
 
 test('the dedicated ChatGPT read profile exposes exactly four bounded tools', () => {
   const full = registry();
-  assert.equal(full.length, 42, 'legacy JACO clients retain their full catalog');
+  assert.equal(full.length, 44, 'legacy JACO clients retain their full catalog');
   const selected = selectJacoMcpTools(full, 'cognitive-read');
   assert.deepEqual(names(selected), [...JACO_MCP_COGNITIVE_READ]);
   assert.ok(selected.every(x => x.config.annotations.readOnlyHint === true));
@@ -47,7 +47,7 @@ test('collaboration profile permits only scoped communication and opt-in memory 
   assert.equal(selected.find(x => x.name === 'jaco_knowledge_note').config.annotations.readOnlyHint, false);
 });
 
-test('invalid MCP tool profile fails closed instead of silently showing 42 tools', () => {
+test('invalid MCP tool profile fails closed instead of silently showing 44 tools', () => {
   assert.throws(() => selectJacoMcpTools(registry(), 'cognitive-read-write-full'), /JACO_MCP_TOOL_PROFILE_INVALID/);
   assert.throws(() => selectJacoMcpTools(registry(), ''), /JACO_MCP_TOOL_PROFILE_INVALID/);
   assert.throws(() => selectJacoMcpTools(registry(), 'Cognitive-Read'), /JACO_MCP_TOOL_PROFILE_INVALID/);

@@ -354,6 +354,15 @@ export class AutonomyMandateStore {
     try { return this.readExchangeStrict().exchangeBudget; } catch { return null; }
   }
 
+  // For the setup screen: the budget, whether the state file is readable, and the name of a
+  // quarantined copy the operator must acknowledge before a new budget takes effect.
+  exchangeStatus(): { budget: ExchangeBudget | null; stateValid: boolean; quarantinedFrom: string | null } {
+    try {
+      const state = this.readExchangeStrict();
+      return { budget: state.exchangeBudget, stateValid: true, quarantinedFrom: state.quarantinedFrom ?? null };
+    } catch { return { budget: null, stateValid: false, quarantinedFrom: null }; }
+  }
+
   // Explicit operator confirmation. The caller must pass the authenticated actor.
   // A quarantined ledger (see revokeExchangeBudget) lost its spend history; the
   // operator must acknowledge that explicitly before a new budget takes effect.
@@ -385,15 +394,19 @@ export class AutonomyMandateStore {
     this.writeExchange({ ...state, exchangeBudget: null });
   }
 
-  private checkExchangeSpend(state: ExchangeState, amountUsd: unknown, nowMs: number): { allowed: boolean; reason: ExchangeSpendReason } {
+  // reservedUsd: amounts of unresolved jobs (not yet recorded) that count against the day and
+  // month caps, never against the per-job cap.
+  private checkExchangeSpend(state: ExchangeState, amountUsd: unknown, nowMs: number, reservedUsd = 0): { allowed: boolean; reason: ExchangeSpendReason } {
     if (!validAmount(amountUsd) || !Number.isFinite(nowMs)) return { allowed: false, reason: 'EXCHANGE_AMOUNT_INVALID' };
+    if (typeof reservedUsd !== 'number' || !Number.isFinite(reservedUsd) || reservedUsd < 0) return { allowed: false, reason: 'EXCHANGE_AMOUNT_INVALID' };
     const budget = state.exchangeBudget;
     if (!budget) return { allowed: false, reason: 'EXCHANGE_BUDGET_NOT_SET' };
     const cents = toCents(amountUsd);
     const now = new Date(nowMs).toISOString();
     const day = now.slice(0, 10);   // UTC calendar day YYYY-MM-DD
     const month = now.slice(0, 7);  // UTC calendar month YYYY-MM
-    let dayCents = 0, monthCents = 0;
+    const reservedCents = toCents(reservedUsd);
+    let dayCents = reservedCents, monthCents = reservedCents;
     for (const entry of state.exchangeSpend) {
       if (entry.at.slice(0, 7) !== month) continue;
       monthCents += entry.amountCents;
@@ -404,11 +417,11 @@ export class AutonomyMandateStore {
     return { allowed: true, reason: 'OK' };
   }
 
-  evaluateExchangeSpend(amountUsd: number, nowMs: number = Date.now()): { allowed: boolean; reason: ExchangeSpendReason } {
+  evaluateExchangeSpend(amountUsd: number, nowMs: number = Date.now(), reservedUsd = 0): { allowed: boolean; reason: ExchangeSpendReason } {
     if (!validAmount(amountUsd)) return { allowed: false, reason: 'EXCHANGE_AMOUNT_INVALID' };
     let state: ExchangeState;
     try { state = this.readExchangeStrict(); } catch { return { allowed: false, reason: 'EXCHANGE_BUDGET_NOT_SET' }; }
-    return this.checkExchangeSpend(state, amountUsd, nowMs);
+    return this.checkExchangeSpend(state, amountUsd, nowMs, reservedUsd);
   }
 
   // Idempotent per offerId; re-checks the caps so a caller cannot record past them.

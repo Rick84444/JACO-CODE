@@ -122,6 +122,8 @@ import { AgentReputation, createAgentBoardRouter } from './src/server/connected/
 import { mountDeviceWorkplace } from './src/server/connected/deviceWorkplace.mjs';
 import { mountConnectionSetup } from './src/server/connected/connectionSetup.mjs';
 import { createJacoLinkHost } from './src/server/connected/jacoLinkHost.mjs';
+import { createExchangeClient, createExchangeTrust, createPendingStore } from './src/server/connected/exchangeClient.mjs';
+import { createPayToken, SKYFIRE_BUYER_SECRET } from './src/server/connected/skyfireBuyer.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -2811,6 +2813,79 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/stop', requireLocalUiSameOrigin, (_req, res) => {
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
     jacoLink.stop();return res.json({success:true,...jacoLink.status()});
+  });
+
+  // Agent Exchange (customer side). Every exchange call is made here, server side: the cloud refuses
+  // browser Origins, the Link host token stays in jacoLink.authorizedFetch, and the Skyfire buyer key
+  // is read from the encrypted secret store per call. The budget is the operator's one-time approval.
+  const exchangeOrigin = process.env.JACO_LINK_ORIGIN || 'https://jacocode.com';
+  const exchangeClient = createExchangeClient({
+    linkFetch: async (pathname: string, init?: any) => {
+      if (!jacoLink) throw new Error('LINK_HOST_UNAVAILABLE');
+      return jacoLink.authorizedFetch(pathname, init);
+    },
+    mandates: modelRelay.mandates,
+    trust: createExchangeTrust({ a2aTrust: continuumSurface.runtime.a2aTrust, evidence: continuumSurface.runtime.evidence, origin: exchangeOrigin }),
+    skyfire: { createPayToken: (input: any) => createPayToken({ ...input, buyerApiKey: credential(SKYFIRE_BUYER_SECRET) }) },
+    pending: createPendingStore(path.join(WORKSPACE_ROOT, '.jaco', 'state', 'exchange', 'pending.json')),
+  });
+  // The emergency stop (Continuum operator API) also withdraws the exchange budget.
+  continuumSurface.runtime.onEmergencyStop(() => modelRelay.mandates.revokeExchangeBudget('emergency-stop'));
+  const exchangeError = (error: any) => { const code = String(error?.message || ''); return /^[A-Z][A-Z0-9_]{1,80}$/.test(code) ? code : 'EXCHANGE_FAILED'; };
+  app.get('/api/aura/exchange/budget', requireLocalUiSameOrigin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    let skyfireBuyerConfigured = false;
+    try { skyfireBuyerConfigured = Boolean(credential(SKYFIRE_BUYER_SECRET)); } catch {}
+    let pendingJobs: any[] = [];
+    try { pendingJobs = exchangeClient.pendingJobs(); } catch {}
+    res.json({ success: true, ...modelRelay.mandates.exchangeStatus(), pending: pendingJobs, skyfireBuyerConfigured,
+      skyfireBuyerSecret: SKYFIRE_BUYER_SECRET, linkPaired: Boolean(jacoLink?.status().configured) });
+  });
+  app.post('/api/aura/exchange/budget', requireLocalUiSameOrigin, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const action = req.body?.action;
+    try {
+      if (action === 'revoke') {
+        modelRelay.mandates.revokeExchangeBudget('operator-ui');
+        seerLiveWorkstream.record({ actor: 'Aura Exchange', type: 'exchange.budget.revoked', verified: true, message: 'Agent Exchange budget revoked' });
+        return res.json({ success: true, ...modelRelay.mandates.exchangeStatus() });
+      }
+      if (action !== 'set') return res.status(400).json({ success: false, error: 'EXCHANGE_BUDGET_ACTION_INVALID' });
+      // Setting a budget approves spending: only the operator's own browser page may do it.
+      if (!req.get('origin') || req.get('origin')?.replace(/^https?:\/\//, '') !== req.get('host')) return res.status(403).json({ success: false, error: 'EXCHANGE_BUDGET_ORIGIN_REQUIRED' });
+      const num = (v: any) => (v === undefined ? undefined : Number(v));
+      const budget = modelRelay.mandates.setExchangeBudget({
+        perJobUsd: num(req.body?.perJobUsd), perDayUsd: num(req.body?.perDayUsd), perMonthUsd: num(req.body?.perMonthUsd),
+        // Only an explicit operator confirmation in the request acknowledges a quarantined ledger.
+        ...(req.body?.acknowledgeQuarantine === true ? { acknowledgeQuarantine: true } : {}),
+      }, 'operator-ui');
+      seerLiveWorkstream.record({ actor: 'Aura Exchange', type: 'exchange.budget.set', verified: true,
+        message: `Agent Exchange budget set: ${budget.perJobUsd} / ${budget.perDayUsd} / ${budget.perMonthUsd} USD per job / day / month` });
+      return res.json({ success: true, ...modelRelay.mandates.exchangeStatus() });
+    } catch (error: any) {
+      const code = exchangeError(error);
+      return res.status(code === 'EXCHANGE_STATE_QUARANTINED' || code === 'EXCHANGE_STATE_INVALID' ? 409 : 400).json({ success: false, error: code });
+    }
+  });
+  app.get('/api/aura/exchange/agents', requireLocalUiSameOrigin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { return res.json({ success: true, ...await exchangeClient.listAgents() }); }
+    catch (error: any) { return res.status(503).json({ success: false, error: exchangeError(error) }); }
+  });
+  app.post('/api/aura/exchange/hire', requireLocalUiSameOrigin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { cardHash, task, requestId, deadlineSeconds } = req.body || {};
+    try {
+      const result: any = await exchangeClient.hire({ cardHash, task, requestId, ...(deadlineSeconds === undefined ? {} : { deadlineSeconds }) });
+      // Amounts and states only; the task text and the output are not written to the workstream.
+      seerLiveWorkstream.record({ actor: 'Aura Exchange', type: 'exchange.hire', verified: result.state === 'SETTLED',
+        message: `Agent Exchange job ${result.requestId}: ${result.state}${result.reason ? ' (' + result.reason + ')' : ''}`,
+        receipt: { requestId: result.requestId, offerId: result.offerId, state: result.state, priceUsd: result.priceUsd, feeUsd: result.feeUsd, feeChargeId: result.feeChargeId || null } });
+      return res.json({ success: true, ...result });
+    } catch (error: any) {
+      const code = exchangeError(error);
+      return res.status(/_INVALID$/.test(code) ? 400 : code === 'EXCHANGE_REQUEST_IN_PROGRESS' ? 409 : 503).json({ success: false, error: code });
+    }
   });
 
   app.get('/api/aura/workbench/local-memory', requireLocalUi, (_req, res) => {
