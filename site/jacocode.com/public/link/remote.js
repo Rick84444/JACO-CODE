@@ -4,7 +4,7 @@ import { runtimeIdentityLabel } from './runtime-identity.js';
 const $=id=>document.getElementById(id);
 const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
-let socket=null,hosts=[],selected=null,online=false,busy=false,reconnectTimer=null,activeView='chat';
+let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='chat';
 const pending=new Map();
 const LIMIT=80;
 const views=['chat','plan','memory','decisions'];
@@ -116,34 +116,43 @@ async function refreshChat(){
   for(const row of messages) if(['user','assistant'].includes(row.role))insertMessage(row.role==='user'?'operator':'aura',row.content||'');
 }
 async function sendChat(){
-  const question=$('question').value.trim();if(!question||busy)return;
-  busy=true;$('send').disabled=true;$('question').value='';insertMessage('operator',question);
+  const composer=$('question'), question=composer.value.trim();
+  if(!question||chatBusy)return;
+  const hostAtStart=selected;
+  chatBusy=true;$('send').disabled=true;composer.value='';insertMessage('operator',question);
   try{
     const response=await wsSend('POST','/api/aura/chat',{
       message:question,interactionMode:'question',selectedProvider:'seer',
       connectedSession:{id:crypto.randomUUID(),source:'JACO Link Android'},
-      messagesHistory:[],
-      ragContext:[],
+      messagesHistory:[],ragContext:[],
     },{timeout:275000});
-    insertMessage('aura',response.reply||response.text||'Aura lämnade inget svar.');
-  }catch(e){error('Meddelandet kunde inte bekräftas: '+e.message);}
-  finally{busy=false;$('send').disabled=false;}
+    if(selected!==hostAtStart)return;
+    const answer=response.reply||response.text||'Aura l\u00e4mnade inget svar.';
+    const receipts=Array.isArray(response.toolReceipts)?response.toolReceipts.slice(0,6):[];
+    const toolSummary=receipts.filter(r=>typeof r?.name==='string').map(r=>
+      r.name.slice(0,50)+': '+(r.outcomeUnknown?'ok\u00e4nt utfall':r.ok?'OK':'misslyckades')).join(', ');
+    insertMessage('aura',toolSummary?answer+'\nVerktyg: '+toolSummary:answer);
+  }catch(e){if(selected===hostAtStart)error('Meddelandet kunde inte bekr\u00e4ftas: '+e.message);}
+  finally{chatBusy=false;$('send').disabled=false;}
 }
 async function startGoal(){
-  const goal=$('goal').value.trim();if(!goal||busy)return;
-  if(!confirm('Starta uppdraget på din Windows-dator inom befintligt mandat?'))return;
-  busy=true;$('start').disabled=true;
+  const composer=$('question'), goal=composer.value.trim();
+  if(!goal||goalBusy)return;
+  if(!confirm('Starta uppdraget i bakgrunden p\u00e5 din Windows-dator inom befintligt mandat?'))return;
+  const hostAtStart=selected;
+  goalBusy=true;$('start').disabled=true;composer.value='';
+  insertMessage('operator','Bakgrundsuppdrag: '+goal);
   try{
     const r=await wsSend('POST','/api/aura/workbench/start-goal',{
       goal,executionMode:'autonomous',toolHint:null,
     },{timeout:95000});
     const id=r.goal?.id||r.mission?.id;
     if(!id)throw Error('UPPDRAG_ETABLERADE_INTE_ID');
-    $('goal').value='';error('');
-    insertMessage('aura','Uppdrag registrerat på Windows: '+id);
-    selectView('plan');
-  }catch(e){error('Uppdraget kunde inte bekräftas. Starta inte om det utan att kontrollera spelplanen: '+e.message);}
-  finally{busy=false;$('start').disabled=false;}
+    if(selected===hostAtStart){
+      insertMessage('aura','Uppdrag registrerat: '+id+'. K\u00f6rning \u00e4r inte bekr\u00e4ftad \u00e4n. F\u00f6lj uppdraget i Spelplan. Du kan forts\u00e4tta chatta h\u00e4r.');
+    }
+  }catch(e){if(selected===hostAtStart)error('Registreringen kunde inte bekr\u00e4ftas. Kontrollera Spelplan innan du skickar uppdraget igen: '+e.message);}
+  finally{goalBusy=false;$('start').disabled=false;}
 }
 async function refreshPlan(){
   const data=await wsSend('GET','/api/aura/plan',undefined,{timeout:25000});
