@@ -64,7 +64,7 @@
     "@monaco-editor/react": "^4.7.0",
     "@tailwindcss/vite": "^4.1.14",
     "@types/d3": "^7.4.3",
-    "@types/ws": "^8.18.1",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^5.0.4",
     "@whiskeysockets/baileys": "7.0.0-rc14",
     "@xterm/xterm": "6.0.0",
@@ -81,7 +81,7 @@
     "stripe": "^22.5.0",
     "three": "0.186.1",
     "vite": "^6.4.5",
-    "ws": "^8.23.1",
+    "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
