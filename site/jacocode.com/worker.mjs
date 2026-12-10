@@ -3,8 +3,9 @@
 // behavioural change is the Sitemap line in robots.txt.
 import { handleAuth } from './auth.mjs';
 import { handleLink, handleLinkHostSocket, JacoLinkRoom, JacoLinkPairing } from './link.mjs';
+import { handleExchange } from './exchange.mjs';
 export { JacoLinkRoom, JacoLinkPairing };
-// Agent Exchange Durable Objects; public /exchange/* routes are wired separately (exchange.mjs).
+// Agent Exchange Durable Objects; the public /exchange/* routes are in exchange.mjs.
 export { JacoExchangeLedger, JacoExchangeProvider, JacoExchangeDirectory } from './exchange-objects.mjs';
 
 const WINDOWS_ZIP = '/download/jaco-lite-windows.zip';
@@ -84,6 +85,11 @@ export default {
       const response = await handleLink(request, env, url);
       if (response) return response.status === 101 ? response : withHeaders(response, url.pathname, {noStore:true});
     }
+    // Agent Exchange (off unless EXCHANGE_ENABLED=1). Never served from static assets.
+    if (url.pathname.startsWith('/exchange/')) {
+      const response = await handleExchange(request, env, url);
+      if (response) return response.status === 101 ? response : withHeaders(response, url.pathname, {noStore:true});
+    }
     if (url.pathname.startsWith('/auth/')) {
       const res = await handleAuth(request, env, url);
       if (res) return withHeaders(res, url.pathname, { noStore: true });
@@ -91,7 +97,7 @@ export default {
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
     // Stable customer-facing entry point. Keep the validation relay on its own OAuth origin.
     if (url.pathname === '/cloud' || url.pathname === '/cloud/') return Response.redirect('https://jaco-cloud-relay-validation.onrender.com/link/remote.html', 302);
-    if (url.pathname === '/health') return Response.json({ ok: true, service: 'jaco-site' });
+    if (url.pathname === '/health') return Response.json({ ok: true, service: 'jaco-site', exchange: env?.EXCHANGE_ENABLED === '1' ? 'ENABLED' : 'DISABLED' });
     if (url.pathname === '/robots.txt') return new Response(ROBOTS, { headers: { 'content-type': 'text/plain' } });
     // The bundled Windows archive is larger than Cloudflare's single-asset limit.
     // Resolve the release version from the deployed manifest and keep checksum

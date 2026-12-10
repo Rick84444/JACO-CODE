@@ -200,7 +200,7 @@ test('mobile app has real installable assets and actual branded memory icon',()=
   const manifest=JSON.parse(read(base+'manifest.webmanifest'));
   assert.equal(manifest.start_url,'/link/remote.html');
   assert.equal(manifest.display,'standalone');
-  for(const file of ['remote.html','connect.html','remote.js','runtime-identity.js','connect.js','style.css','icon.svg','memory-tree.png'])
+  for(const file of ['remote.html','connect.html','remote.js','runtime-identity.js','connect.js','provider.html','provider.js','style.css','icon.svg','memory-tree.png'])
     assert.ok(fs.statSync(base+file).size>100,file);
   assert.match(read(base+'remote.js'),/\/api\/aura\/workbench\/local-memory/);
   assert.match(read(base+'remote.js'),/\/api\/runtime\/identity/);

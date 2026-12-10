@@ -39,6 +39,8 @@ async function checkTicket(token, secret) {
       claims.aud==='jaco-link' && claims.exp>now && claims.iat<=now ? claims : null;
   } catch {return null;}
 }
+// Exported for the Agent Exchange routes: the Link host token's `sub` is the customer identity there.
+export { checkTicket as verifyHostTicket };
 function pending(env,code) {
   return env.LINK_PAIRINGS.get(env.LINK_PAIRINGS.idFromName('pair:'+code));
 }

@@ -36,14 +36,14 @@ export async function verifySiteSession(request, secret, includeExpiry=false) {
   return { sub: session.sub, email: session.email || '', name: session.name || '', ...(includeExpiry?{expiresAt:session.exp*1000}:{}) };
 }
 
-// Return only to known JACO Link pages. Never reflect an arbitrary target from OAuth state.
+// Return only to known JACO Link pages (including the Agent Exchange provider approval page). Never reflect an arbitrary target from OAuth state.
 export function safeAuthReturn(value, nativeOAuth=false) {
   if(nativeOAuth&&value==='/oauth/authorize?resume=1')return value;
   if (typeof value !== 'string' || value.length > 450 || !value.startsWith('/') || value.startsWith('//')) return '/';
   try {
     const url = new URL(value, 'https://jacocode.com');
     if (url.origin !== 'https://jacocode.com' ||
-        !['/link/connect.html','/link/remote.html'].includes(url.pathname)) return '/';
+        !['/link/connect.html','/link/remote.html','/link/provider.html'].includes(url.pathname)) return '/';
     return url.pathname + url.search;
   } catch {return '/';}
 }
