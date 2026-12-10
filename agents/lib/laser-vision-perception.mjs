@@ -228,6 +228,9 @@ export function createLaserVisionPerception({
       settleWaiters(frame);
     } catch (error) {
       failures++; lastError = error instanceof Error ? error.message : String(error);
+      ring.length = 0;
+      for (const waiter of waiters) waiter.finish({ observed: false, reason: 'SCREEN_CAPTURE_INTERRUPTED' });
+      if (publishDir) clearPublishedFrame(publishDir);
       onError(error);
     } finally { inFlight = null; }
     // Back off on repeated failures (locked screen, session switch) instead of spinning.
