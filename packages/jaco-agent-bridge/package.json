@@ -1,0 +1,13 @@
+{
+  "name": "jaco-agent-bridge",
+  "version": "0.1.0",
+  "description": "Provider bridge for the JACO Agent Exchange",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "jaco-agent": "src/cli.mjs" },
+  "exports": {
+    "./protocol": "./src/protocol.mjs",
+    "./skyfire": "./src/skyfire.mjs"
+  },
+  "scripts": { "test": "node --test test/" }
+}
