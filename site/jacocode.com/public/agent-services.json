@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "1.0",
+  "schemaType": "JACO service discovery catalog (not an A2A Agent Card)",
+  "provider": {
+    "name": "JACOcode",
+    "url": "https://jacocode.com/",
+    "contact": "hello@jacocode.com"
+  },
+  "updated": "2026-12-09",
+  "discoveryUrl": "https://jacocode.com/agents",
+  "services": [
+    {
+      "id": "responsive-web-development",
+      "name": "Agent-assisted responsive website development",
+      "status": "quote_required",
+      "description": "Scoped responsive HTML, CSS and JavaScript website development or redesign.",
+      "inputs": [
+        "task description",
+        "acceptance criteria",
+        "budget",
+        "deadline",
+        "rights-cleared public references"
+      ],
+      "outputs": [
+        "agreed source files",
+        "verification evidence for agreed scope"
+      ],
+      "pricing": {
+        "currency": "SEK",
+        "indicativePilotPrice": 4900,
+        "binding": false,
+        "finalScopePriceTaxesAndDate": "require confirmation"
+      },
+      "request": {
+        "type": "email",
+        "address": "hello@jacocode.com",
+        "subject": "Agent service quote request",
+        "binding": false
+      },
+      "automation": {
+        "executionEndpoint": null,
+        "paymentEndpoint": null
+      },
+      "constraints": [
+        "No secrets or private source in initial inquiry",
+        "No execution or payment authorization by inquiry alone"
+      ]
+    }
+  ],
+  "protocols": {
+    "publicA2AExecution": "not offered",
+    "publicMCPExecution": "not offered",
+    "automatedPayment": "not offered"
+  }
+}

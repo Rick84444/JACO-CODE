@@ -14,7 +14,8 @@
   "migrations": [
     { "tag": "jaco-link-v1", "new_sqlite_classes": ["JacoLinkPairing", "JacoLinkRoom"] }
   ],
-  "vars": { "LINK_ENABLED": "0" },
+  // Keep the dashboard-owned Link mode and owner settings across website releases.
+  "keep_vars": true,
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",

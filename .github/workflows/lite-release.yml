@@ -285,9 +285,15 @@ jobs:
           for file in download/jaco-lite.zip download/jaco-lite.zip.sha256 download/jaco-lite-windows.zip \
                       download/jaco-lite-android.zip download/latest.json install.sh install.ps1 \
                       index.html style.css brand/jaco-logo.png \
+                      agents.html agent-services.json llms.txt sitemap.xml \
                       link/remote.html link/remote.js link/connect.html link/manifest.webmanifest; do
             case "$file" in index.html) url=''; ;; *) url="$file"; ;; esac
             out="$RUNNER_TEMP/public-$(echo "$file" | tr / -)"
             curl --fail --location --retry 4 --retry-delay 5 "https://jacocode.com/$url" --output "$out"
+            # Cloudflare can insert its WebMCP bridge into HTML at the edge.
+            # Strip only the exact known HTML tag; keep byte-for-byte verification for everything else.
+            case "$file" in
+              *.html) sed -i 's|<script type="module" async fetchpriority="low" src="https://jacocode\.com/\.webmcp/bridge\.js" data-packs="c2pa,mcp-server-client"></script>||g' "$out" ;;
+            esac
             cmp "$out" "$SITE/$file"
           done

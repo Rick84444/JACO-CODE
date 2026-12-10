@@ -33,7 +33,7 @@ export function withHeaders(response, pathname, { noStore = false } = {}) {
     res.headers.set('cache-control', 'no-store');
     return res;
   }
-  const html = pathname === '/' || pathname.endsWith('.html');
+  const html = pathname === '/' || pathname === '/agents' || pathname.endsWith('.html');
   if (pathname.startsWith('/download/')) {
     const name = pathname.split('/').pop();
     res.headers.set('content-disposition', `attachment; filename="${name}"`);
