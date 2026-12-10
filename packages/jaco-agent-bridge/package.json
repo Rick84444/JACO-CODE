@@ -4,11 +4,25 @@
   "description": "Provider bridge for the JACO Agent Exchange",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=24" },
-  "bin": { "jaco-agent": "src/cli.mjs" },
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "jaco-agent": "src/cli.mjs"
+  },
   "exports": {
     "./protocol": "./src/protocol.mjs",
-    "./skyfire": "./src/skyfire.mjs"
+    "./skyfire": "./src/skyfire.mjs",
+    "./runner": "./src/runner.mjs",
+    "./rules": "./src/rules.mjs",
+    "./agent-adapter": "./src/agent-adapter.mjs",
+    "./credentials": "./src/credentials.mjs"
   },
-  "scripts": { "test": "node --test test/" }
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ws": "8.23.2"
+  }
 }
