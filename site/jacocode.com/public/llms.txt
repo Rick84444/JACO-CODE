@@ -10,3 +10,7 @@
 
 Initial contact: hello@jacocode.com. Do not include secrets in inquiries.
 Public A2A execution, MCP execution and automated payment are not offered by this catalog.
+
+## JACO Link (remote access to your own computer)
+- [JACO Link sign-in](https://jacocode.com/login): Google sign-in, then control the Aura that runs on your own paired computer.
+- Aura and its memory run only on the user's computer; jacocode.com relays bounded requests over TLS. The relay is not end-to-end encrypted. There is no public hosted Aura API.

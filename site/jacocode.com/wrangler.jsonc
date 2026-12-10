@@ -15,6 +15,9 @@
     { "tag": "jaco-link-v1", "new_sqlite_classes": ["JacoLinkPairing", "JacoLinkRoom"] }
   ],
   // Keep the dashboard-owned Link mode and owner settings across website releases.
+  // LINK_ENABLED is set to "1" in the Cloudflare dashboard for the live jaco-site worker (Link is the
+  // production control plane, docs/architecture/LINK_CONTROL_PLANE.md). It is deliberately not listed in
+  // "vars": keep_vars preserves it across deploys, and link.mjs fails closed (503) unless it is exactly "1".
   "keep_vars": true,
   "assets": {
     "directory": "./public",
