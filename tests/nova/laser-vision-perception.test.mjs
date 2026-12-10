@@ -200,3 +200,19 @@ test('capture geometry drift is not an action consequence', async () => {
     assert.equal(outcome.reason, 'CAPTURE_GEOMETRY_CHANGED');
   }
 });
+
+test('rejects capture metadata inconsistent with decoded PNG dimensions and recovers', async () => {
+  const clock = fakeClock();
+  let current = { ...await shot(blank)(), width: W + 1 };
+  const p = createLaserVisionPerception({ capture: async () => current, ...clock });
+  p.start(); await clock.advance(1);
+  assert.equal(p.status().frames, 0);
+  assert.equal(p.latest(), null);
+  assert.equal(p.status().lastError, 'LASER_VISION_CAPTURE_DIMENSIONS_MISMATCH');
+  current = await shot(blank)();
+  await clock.advance(1000);
+  assert.equal(p.status().frames, 1);
+  assert.equal(p.status().failures, 0);
+  assert.equal(p.latest().width, W);
+  await p.stop();
+});
