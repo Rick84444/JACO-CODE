@@ -492,6 +492,31 @@ test('no fee is charged once the provider can no longer charge its job token', a
   assert.equal(await w.ledger().storage.get('fee:' + a.offerId), undefined);
 });
 
+test('an in-flight or unknown fee charge is reported, never hidden by job token expiry', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const skyfire = stubSkyfire({ chargeImpl: async () => { await gate; throw new Error('network timeout'); } });
+  const w = makeWorld({ skyfire });
+  const deadline = w.clock + 60_000;
+  const jobExp = Math.floor(deadline / 1000) + 30; // margin starts 30 s after the reservation
+  const a = await deliveredOffer(w, { deadline, jobToken: tok({ ssi: 'seller-dev-1', amount: 2, exp: jobExp }) });
+  const first = ack(w, a.offerId); // charge in flight
+  await new Promise((r) => setTimeout(r, 5));
+  w.clock += 70_000; // inside the job token margin, reservation 70 s old (still fresh)
+  assert.ok(w.clock >= jobExp * 1000 - 60_000);
+  const during = await ack(w, a.offerId);
+  assert.equal(during.body.error, 'FEE_CHARGE_IN_PROGRESS');
+  release();
+  assert.equal((await first).body.error, 'FEE_OUTCOME_UNKNOWN');
+  const after = await ack(w, a.offerId);
+  assert.equal(after.body.error, 'FEE_OUTCOME_UNKNOWN');
+  assert.equal(after.body.state, 'DELIVERED');
+  // A pending reservation that went stale past the margin is unknown, not JOB_TOKEN_EXPIRED.
+  await w.ledger().storage.put('fee:' + a.offerId, { pending: true, reservedAt: w.clock - 3 * 60_000 });
+  assert.equal((await ack(w, a.offerId)).body.error, 'FEE_OUTCOME_UNKNOWN');
+  assert.equal(skyfire.calls.charge.length, 1);
+});
+
 test('a result arriving after the job token charge window is refused', async () => {
   const w = makeWorld();
   const deadline = w.clock + 5 * 60_000;

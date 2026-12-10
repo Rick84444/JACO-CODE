@@ -9,8 +9,8 @@ export const RETENTION_MS = 24 * 3600_000;         // unresolved offers keep tok
 export const MAX_DEADLINE_MS = 2 * 86400_000;      // card latency is at most 24 h; allow slack, never unbounded
 export const MAX_TASK_BYTES = MAX_REQUEST_BYTES - 1024; // room for the offer envelope sent to the provider
 const MAX_TOKEN_CHARS = 8192;
-const FEE_PENDING_STALE_MS = 2 * 60_000;
-export const JOB_CHARGE_MARGIN_MS = 60_000;      // the provider needs this long to charge its job token           // chargeToken times out after 20 s; older reservations are unknown
+const FEE_PENDING_STALE_MS = 2 * 60_000;           // chargeToken times out after 20 s; older reservations are unknown
+export const JOB_CHARGE_MARGIN_MS = 60_000;        // the provider needs this long to charge its job token
 const PROVIDER_TOKEN_AGE = 90 * 86400;
 export const AGENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const HASH_RE = /^sha256:[0-9a-f]{64}$/;
@@ -304,10 +304,11 @@ export async function deliveredAck(storage, offerId, { skyfire, now = Date.now()
     const fee = await tx.get('fee:' + offerId);
     if (offer.state === 'SETTLED') return { settled: offer, fee };
     if (offer.state !== 'DELIVERED') fail('OFFER_NOT_DELIVERED');
-    // Never charge the JACO fee when the provider can no longer charge its job token.
-    if (now >= offer.jobTokenExp - JOB_CHARGE_MARGIN_MS) fail('JOB_TOKEN_EXPIRED');
+    // An existing reservation is reported first: an in-flight or unknown charge must never be hidden.
     if (fee?.unknown || (fee?.pending && now - fee.reservedAt > FEE_PENDING_STALE_MS)) return { busy: 'FEE_OUTCOME_UNKNOWN' };
     if (fee) return { busy: 'FEE_CHARGE_IN_PROGRESS' };
+    // Never start a JACO fee charge when the provider can no longer charge its job token.
+    if (now >= offer.jobTokenExp - JOB_CHARGE_MARGIN_MS) fail('JOB_TOKEN_EXPIRED');
     const tokens = await tx.get('tokens:' + offerId);
     if (!tokens) fail('PAYMENT_TOKENS_EXPIRED');
     await tx.put('fee:' + offerId, { pending: true, reservedAt: now });
