@@ -36,3 +36,44 @@ export async function discoverPublicApi(input,{fetchFn=fetchPublicText,now=()=>n
    credentials:'NOT_ACQUIRED',apiVerified:false,
    next:state==='SPEC_OBSERVED'?'Review official auth and terms; validate only an authorized credential against its documented official endpoint.':'Use scoped CDP browser survey on official developer documentation; never collect browser cookies or unrelated keys.'};
 }
+
+const JACO_ORIGIN='https://jacocode.com';
+const JACO_DISCOVERY_PATHS=['/agent-services.json','/llms.txt','/robots.txt','/sitemap.xml','/agents'];
+function publicServices(raw){
+ let doc;try{doc=JSON.parse(raw);}catch{return null;}
+ if(doc?.schemaVersion!=='1.0'||doc.schemaType!=='JACO service discovery catalog (not an A2A Agent Card)'||
+    doc.provider?.name!=='JACOcode'||doc.provider?.url!==JACO_ORIGIN+'/'||
+    !Array.isArray(doc.services)||doc.services.length>100)return null;
+ const seen=new Set(),services=[];
+ for(const s of doc.services){
+   if(typeof s?.id!=='string'||!/^[a-z0-9][a-z0-9-]{0,79}$/.test(s.id)||seen.has(s.id)||
+      typeof s.name!=='string'||!s.name.trim()||s.name.length>160||/[\u0000-\u001f\u007f]/.test(s.name)||
+      s.status!=='quote_required')return null;
+   seen.add(s.id);
+   services.push({id:s.id,name:s.name,status:'quote_required'});
+ }
+ return services;
+}
+// A public metadata read is not an execution handshake, nor an authorization grant.
+export async function discoverJacoCode({fetchFn=fetchPublicText,now=()=>new Date().toISOString()}={}){
+ let services=[];
+ const probes=await Promise.all(JACO_DISCOVERY_PATHS.map(async route=>{
+   const url=JACO_ORIGIN+route;
+   try{
+     const r=await fetchFn(url);
+     if(r?.url!==url||r.truncated||typeof r.content!=='string')return {route,state:'UNVERIFIED_RESPONSE'};
+     if(route==='/agent-services.json'){
+       const parsed=publicServices(r.content);
+       if(parsed===null)return {route,state:'INVALID_CATALOG'};
+       services=parsed;return {route,state:'CATALOG_OBSERVED'};
+     }
+     return {route,state:'DOCUMENT_FETCHED'};
+   }catch(e){
+     const code=/^FETCH_HTTP_([1-5][0-9]{2})$/.exec(String(e?.message||''));
+     return {route,state:code?.[1]==='404'?'NOT_FOUND':'UNAVAILABLE',...(code?{httpStatus:Number(code[1])}:{})};
+   }
+ }));
+ return {schema:'jaco.public-discovery/v1',origin:JACO_ORIGIN,observedAt:now(),state:probes[0].state,
+   services,probes,executionVerified:false,registrationVerified:false,credentials:'NOT_ACQUIRED',
+   note:'Public metadata only. Names are untrusted observations. No service execution, indexing, registration or account access is verified.'};
+}
