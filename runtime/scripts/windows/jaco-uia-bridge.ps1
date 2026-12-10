@@ -248,6 +248,19 @@ function Get-Interruptions {
   return $found
 }
 
+# A minimized window cannot take focus: SetFocus throws "the target element cannot be focused".
+# Restore it through the window's own WindowPattern first. Returns true when it was minimized.
+function Restore-WindowIfMinimized {
+  param([System.Windows.Automation.AutomationElement]$WindowElement)
+
+  $pattern = $null
+  if (-not $WindowElement.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$pattern)) { return $false }
+  if ($pattern.Current.WindowVisualState -ne [System.Windows.Automation.WindowVisualState]::Minimized) { return $false }
+  $pattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
+  Start-Sleep -Milliseconds 250
+  return $true
+}
+
 function Get-WindowElement {
   param([Nullable[int64]]$Hwnd)
 
@@ -525,9 +538,18 @@ try {
     }
 
     'focus' {
-      $windowElement.SetFocus()
+      $restored = Restore-WindowIfMinimized -WindowElement $windowElement
+      # Some top-level windows (Windows 11 Notepad) are not keyboard focusable themselves; focusing the
+      # first focusable descendant activates the window the same way a click into it would.
+      $focusTarget = $windowElement
+      if (-not $windowElement.Current.IsKeyboardFocusable) {
+        $focusable = New-Object System.Windows.Automation.PropertyCondition($UIA::IsKeyboardFocusableProperty, $true)
+        $candidate = $windowElement.FindFirst($TreeScope::Descendants, $focusable)
+        if ($null -ne $candidate) { $focusTarget = $candidate }
+      }
+      $focusTarget.SetFocus()
       Start-Sleep -Milliseconds 200
-      Write-Response (New-Response -Ok $true -Data @{ window = (Get-WindowDescriptor -Element (Get-WindowElement -Hwnd $null)) })
+      Write-Response (New-Response -Ok $true -Data @{ window = (Get-WindowDescriptor -Element (Get-WindowElement -Hwnd $null)); restoredFromMinimized = $restored })
       exit 0
     }
 
@@ -558,6 +580,7 @@ try {
       if (@($summary.patterns) -notcontains 'Value') { throw "element '$($summary.name)' does not expose ValuePattern" }
       $valuePattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
       if ($valuePattern.Current.IsReadOnly) { throw "element '$($summary.name)' is read-only" }
+      [void](Restore-WindowIfMinimized -WindowElement $windowElement)
       $element.SetFocus()
       $valuePattern.SetValue($text)
       Write-Response (New-Response -Ok $true -Data @{ element = $summary; characters = $text.Length })
