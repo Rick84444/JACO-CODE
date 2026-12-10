@@ -8,12 +8,23 @@
   "durable_objects": {
     "bindings": [
       { "name": "LINK_PAIRINGS", "class_name": "JacoLinkPairing" },
-      { "name": "LINK_ROOMS", "class_name": "JacoLinkRoom" }
+      { "name": "LINK_ROOMS", "class_name": "JacoLinkRoom" },
+      { "name": "EXCHANGE_LEDGERS", "class_name": "JacoExchangeLedger" },
+      { "name": "EXCHANGE_PROVIDERS", "class_name": "JacoExchangeProvider" },
+      { "name": "EXCHANGE_DIRECTORY", "class_name": "JacoExchangeDirectory" }
     ]
   },
   "migrations": [
-    { "tag": "jaco-link-v1", "new_sqlite_classes": ["JacoLinkPairing", "JacoLinkRoom"] }
+    { "tag": "jaco-link-v1", "new_sqlite_classes": ["JacoLinkPairing", "JacoLinkRoom"] },
+    { "tag": "jaco-exchange-v1", "new_sqlite_classes": ["JacoExchangeLedger", "JacoExchangeProvider", "JacoExchangeDirectory"] }
   ],
+  // Agent Exchange is off until the operator enables it. Its secrets are set with `wrangler secret put`, never here:
+  // EXCHANGE_SIGNING_KEY, EXCHANGE_INVITES (comma-separated Google sub values), JACO_SKYFIRE_API_KEY,
+  // JACO_SKYFIRE_SERVICE_ID. Optional non-secret fee settings: EXCHANGE_FEE_PERCENT (10), EXCHANGE_FEE_MIN_USD (0.05),
+  // EXCHANGE_FEE_MAX_USD (10).
+  "vars": {
+    "EXCHANGE_ENABLED": "0"
+  },
   // Keep the dashboard-owned Link mode and owner settings across website releases.
   "keep_vars": true,
   "assets": {

@@ -4,6 +4,8 @@
 import { handleAuth } from './auth.mjs';
 import { handleLink, handleLinkHostSocket, JacoLinkRoom, JacoLinkPairing } from './link.mjs';
 export { JacoLinkRoom, JacoLinkPairing };
+// Agent Exchange Durable Objects; public /exchange/* routes are wired separately (exchange.mjs).
+export { JacoExchangeLedger, JacoExchangeProvider, JacoExchangeDirectory } from './exchange-objects.mjs';
 
 const WINDOWS_ZIP = '/download/jaco-lite-windows.zip';
 const RELEASES = 'https://github.com/Rick84444/JACO-CODE/releases/download';
