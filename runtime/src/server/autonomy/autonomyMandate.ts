@@ -52,6 +52,26 @@ export function actuatorGrantExpiry(mandate: Pick<AutonomyMandate, 'expiresAt'>,
   return mandate.expiresAt ?? new Date(nowMs + 5 * 60_000).toISOString();
 }
 
+// Agent Exchange budget (operator decision 2026-12-10). A narrow, explicitly
+// confirmed allowance consumed only by the exchange client. It never changes the
+// FINANCIAL consequence class: evaluate(..., 'FINANCIAL', ...) remains REVIEW/DENY.
+export interface ExchangeBudget {
+  perJobUsd: number;
+  perDayUsd: number;
+  perMonthUsd: number;
+  confirmedAt: string;
+  confirmedBy: string;
+}
+export interface ExchangeSpendEntry { offerId: string; amountCents: number; at: string }
+export type ExchangeSpendReason = 'OK' | 'EXCHANGE_BUDGET_NOT_SET' | 'EXCHANGE_BUDGET_EXCEEDED' | 'EXCHANGE_AMOUNT_INVALID';
+interface ExchangeState { exchangeBudget: ExchangeBudget | null; exchangeSpend: ExchangeSpendEntry[] }
+
+const EXCHANGE_DEFAULTS = { perJobUsd: 5, perDayUsd: 20, perMonthUsd: 100 } as const;
+const EXCHANGE_MAX_USD = 10_000;
+const EXCHANGE_SPEND_RETENTION_MS = 400 * 86_400_000;
+const toCents = (usd: number): number => Math.round(usd * 100);
+const validAmount = (usd: unknown): usd is number => typeof usd === 'number' && Number.isFinite(usd) && usd > 0;
+
 function atomicWrite(file: string, value: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -61,9 +81,13 @@ function atomicWrite(file: string, value: unknown): void {
 
 export class AutonomyMandateStore {
   private readonly file: string;
+  // Sibling of mandates.json in the same protected directory. mandates.json must
+  // stay a JSON array: standing-tool-authority.mjs and emergency-stop.ps1 read it raw.
+  private readonly exchangeFile: string;
 
   constructor(workspaceRoot: string) {
     this.file = path.join(workspaceRoot, '.jaco', 'state', 'autonomy', 'mandates.json');
+    this.exchangeFile = path.join(path.dirname(this.file), 'exchange-budget.json');
     const fresh = !fs.existsSync(this.file);
     if (fresh) atomicWrite(this.file, []);
     this.ensureLevel5OperatorMandate(fresh);
@@ -280,5 +304,93 @@ export class AutonomyMandateStore {
       return { allowed: false, decision, requireReview: false, requireSemanticVerification: true, reason: `${consequence} requires an explicit semantic postcondition`, mandate };
     }
     return { allowed: true, decision, requireReview: false, requireSemanticVerification: semanticRequired, reason: 'allowed by autonomy mandate', mandate };
+  }
+
+  // Missing file = no budget. Unreadable or malformed state throws; callers that
+  // only evaluate treat that as "not set" (fail closed), writers refuse.
+  private readExchangeStrict(): ExchangeState {
+    let parsed: unknown;
+    try { parsed = JSON.parse(fs.readFileSync(this.exchangeFile, 'utf8')); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { exchangeBudget: null, exchangeSpend: [] };
+      throw new Error('EXCHANGE_STATE_INVALID');
+    }
+    const state = parsed as Partial<ExchangeState> | null;
+    const budget = state?.exchangeBudget ?? null;
+    const spend = state?.exchangeSpend;
+    const budgetOk = budget === null || (typeof budget === 'object'
+      && [budget.perJobUsd, budget.perDayUsd, budget.perMonthUsd].every(validAmount)
+      && typeof budget.confirmedBy === 'string' && typeof budget.confirmedAt === 'string');
+    const spendOk = Array.isArray(spend) && spend.every(e => e && typeof e.offerId === 'string'
+      && Number.isSafeInteger(e.amountCents) && e.amountCents > 0 && Number.isFinite(Date.parse(e.at)));
+    if (!state || typeof state !== 'object' || !budgetOk || !spendOk) throw new Error('EXCHANGE_STATE_INVALID');
+    return { exchangeBudget: budget, exchangeSpend: spend as ExchangeSpendEntry[] };
+  }
+
+  getExchangeBudget(): ExchangeBudget | null {
+    try { return this.readExchangeStrict().exchangeBudget; } catch { return null; }
+  }
+
+  // Explicit operator confirmation. The caller must pass the authenticated actor.
+  setExchangeBudget(input: { perJobUsd?: number; perDayUsd?: number; perMonthUsd?: number } = {}, actor: string): ExchangeBudget {
+    if (typeof actor !== 'string' || !actor.trim()) throw new Error('EXCHANGE_BUDGET_INVALID');
+    const perJobUsd = input?.perJobUsd ?? EXCHANGE_DEFAULTS.perJobUsd;
+    const perDayUsd = input?.perDayUsd ?? EXCHANGE_DEFAULTS.perDayUsd;
+    const perMonthUsd = input?.perMonthUsd ?? EXCHANGE_DEFAULTS.perMonthUsd;
+    const values = [perJobUsd, perDayUsd, perMonthUsd];
+    if (!values.every(validAmount) || values.some(v => v > EXCHANGE_MAX_USD)
+      || toCents(perJobUsd) < 1 || toCents(perJobUsd) > toCents(perDayUsd)
+      || toCents(perDayUsd) > toCents(perMonthUsd)) throw new Error('EXCHANGE_BUDGET_INVALID');
+    const state = this.readExchangeStrict();
+    const budget: ExchangeBudget = { perJobUsd, perDayUsd, perMonthUsd, confirmedAt: new Date().toISOString(), confirmedBy: actor.trim().slice(0, 200) };
+    atomicWrite(this.exchangeFile, { exchangeBudget: budget, exchangeSpend: state.exchangeSpend });
+    return budget;
+  }
+
+  revokeExchangeBudget(actor: string): void {
+    if (typeof actor !== 'string' || !actor.trim()) throw new Error('EXCHANGE_BUDGET_INVALID');
+    let spend: ExchangeSpendEntry[] = [];
+    try { spend = this.readExchangeStrict().exchangeSpend; } catch { /* revocation must succeed over corrupt state */ }
+    atomicWrite(this.exchangeFile, { exchangeBudget: null, exchangeSpend: spend });
+  }
+
+  private checkExchangeSpend(state: ExchangeState, amountUsd: unknown, nowMs: number): { allowed: boolean; reason: ExchangeSpendReason } {
+    if (!validAmount(amountUsd) || !Number.isFinite(nowMs)) return { allowed: false, reason: 'EXCHANGE_AMOUNT_INVALID' };
+    const budget = state.exchangeBudget;
+    if (!budget) return { allowed: false, reason: 'EXCHANGE_BUDGET_NOT_SET' };
+    const cents = toCents(amountUsd);
+    const now = new Date(nowMs).toISOString();
+    const day = now.slice(0, 10);   // UTC calendar day YYYY-MM-DD
+    const month = now.slice(0, 7);  // UTC calendar month YYYY-MM
+    let dayCents = 0, monthCents = 0;
+    for (const entry of state.exchangeSpend) {
+      if (entry.at.slice(0, 7) !== month) continue;
+      monthCents += entry.amountCents;
+      if (entry.at.slice(0, 10) === day) dayCents += entry.amountCents;
+    }
+    if (cents < 1 || cents > toCents(budget.perJobUsd) || dayCents + cents > toCents(budget.perDayUsd)
+      || monthCents + cents > toCents(budget.perMonthUsd)) return { allowed: false, reason: 'EXCHANGE_BUDGET_EXCEEDED' };
+    return { allowed: true, reason: 'OK' };
+  }
+
+  evaluateExchangeSpend(amountUsd: number, nowMs: number = Date.now()): { allowed: boolean; reason: ExchangeSpendReason } {
+    if (!validAmount(amountUsd)) return { allowed: false, reason: 'EXCHANGE_AMOUNT_INVALID' };
+    let state: ExchangeState;
+    try { state = this.readExchangeStrict(); } catch { return { allowed: false, reason: 'EXCHANGE_BUDGET_NOT_SET' }; }
+    return this.checkExchangeSpend(state, amountUsd, nowMs);
+  }
+
+  // Idempotent per offerId; re-checks the caps so a caller cannot record past them.
+  recordExchangeSpend(offerId: string, amountUsd: number, nowMs: number = Date.now()): { recorded: boolean; reason?: ExchangeSpendReason | 'ALREADY_RECORDED' } {
+    if (typeof offerId !== 'string' || !offerId.trim() || offerId.length > 200) throw new Error('EXCHANGE_OFFER_ID_INVALID');
+    const state = this.readExchangeStrict();
+    if (state.exchangeSpend.some(e => e.offerId === offerId)) return { recorded: false, reason: 'ALREADY_RECORDED' };
+    const check = this.checkExchangeSpend(state, amountUsd, nowMs);
+    if (!check.allowed) return { recorded: false, reason: check.reason };
+    const cutoff = nowMs - EXCHANGE_SPEND_RETENTION_MS;
+    const spend = state.exchangeSpend.filter(e => Date.parse(e.at) >= cutoff);
+    spend.push({ offerId, amountCents: toCents(amountUsd), at: new Date(nowMs).toISOString() });
+    atomicWrite(this.exchangeFile, { exchangeBudget: state.exchangeBudget, exchangeSpend: spend });
+    return { recorded: true };
   }
 }
