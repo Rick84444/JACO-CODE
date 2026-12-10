@@ -9,7 +9,8 @@ export const RETENTION_MS = 24 * 3600_000;         // unresolved offers keep tok
 export const MAX_DEADLINE_MS = 2 * 86400_000;      // card latency is at most 24 h; allow slack, never unbounded
 export const MAX_TASK_BYTES = MAX_REQUEST_BYTES - 1024; // room for the offer envelope sent to the provider
 const MAX_TOKEN_CHARS = 8192;
-const FEE_PENDING_STALE_MS = 2 * 60_000;           // chargeToken times out after 20 s; older reservations are unknown
+const FEE_PENDING_STALE_MS = 2 * 60_000;
+export const JOB_CHARGE_MARGIN_MS = 60_000;      // the provider needs this long to charge its job token           // chargeToken times out after 20 s; older reservations are unknown
 const PROVIDER_TOKEN_AGE = 90 * 86400;
 export const AGENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const HASH_RE = /^sha256:[0-9a-f]{64}$/;
@@ -165,12 +166,18 @@ export async function createOffer(storage, input, { config, skyfire, now = Date.
     offerId, customerSub: v.customerSub, requestId: v.requestId, cardHash: v.cardHash, agentId: listing.agentId,
     priceUsd, feeUsd, deadline: v.deadline, state: 'ROUTED', reason: null, resultHash: null,
     passTokenHash, jobTokenHash, passOrderId: typeof pass.orderId === 'string' ? pass.orderId : null,
+    passTokenExp: tokenExpiry(pass.claims), jobTokenExp: tokenExpiry(job.claims),
     createdAt: now, acceptedAt: null, deliveredAt: null, settledAt: null,
   };
   return storage.transaction(async (tx) => {
     // Verification awaited the network, so another request may have created this requestId meanwhile.
     const again = await existingOffer(tx, v);
     if (again) return { offer: again, created: false };
+    // A payment token pays for one offer only. The index is per ledger (per customer): a Skyfire token is
+    // bound to the buyer that created it, so another customer cannot present the same token.
+    for (const hash of [passTokenHash, jobTokenHash]) if (await tx.get('tokenuse:' + hash)) fail('PAY_TOKEN_REUSED');
+    await tx.put('tokenuse:' + passTokenHash, { offerId, until: offer.passTokenExp });
+    await tx.put('tokenuse:' + jobTokenHash, { offerId, until: offer.jobTokenExp });
     await tx.put('offer:' + offerId, offer);
     await tx.put('request:' + v.requestId, offerId);
     await tx.put('tokens:' + offerId, { passToken: v.passToken, jobToken: v.jobToken });
@@ -196,7 +203,7 @@ export function applyDecision(storage, offerId, accept, { agentId, now = Date.no
   });
 }
 
-// Records the provider's result. The body is held only until the customer fetches it (takeResult);
+// Records the provider's result. The body is held until the customer's delivery ack (or retention end);
 // the ledger keeps its hash. A result with ok:false is relayed but is not a delivery and is never charged.
 export async function applyResult(storage, offerId, result, { agentId, now = Date.now() } = {}) {
   if (!isObj(result) || !validateMessage({ type: 'job_result', offerId, ok: result.ok, output: result.output, receipt: result.receipt }).ok) fail('RESULT_INVALID');
@@ -206,6 +213,8 @@ export async function applyResult(storage, offerId, result, { agentId, now = Dat
     agentCheck(offer, agentId);
     const expecting = offer.state === 'ACCEPTED' || (offer.state === 'OUTCOME_UNKNOWN' && offer.acceptedAt);
     if (!expecting || !(await tx.get('tokens:' + offerId))) fail('RESULT_NOT_EXPECTED');
+    // A result the provider could no longer be paid for is not accepted as a delivery.
+    if (now >= offer.jobTokenExp - JOB_CHARGE_MARGIN_MS) fail('RESULT_TOO_LATE');
     await tx.put('result:' + offerId, body);
     let next = { ...offer, resultHash, deliveredAt: now };
     if (body.ok) {
@@ -243,16 +252,13 @@ export function refreshOffer(storage, offerId, now = Date.now()) {
   return transition(storage, offerId, now, async (_tx, offer) => offer);
 }
 
-// Hands the result body to the customer once and forgets it.
-export function takeResult(storage, offerId) {
-  return storage.transaction(async (tx) => {
-    const result = await tx.get('result:' + offerId);
-    if (result) await tx.delete('result:' + offerId);
-    return result || null;
-  });
+// The result body stays readable until the delivery ack, so a lost response never strands paid work.
+export async function readResult(storage, offerId) {
+  return (await storage.get('result:' + offerId)) || null;
 }
 
 export async function runTimers(storage, now = Date.now()) {
+  for (const [key, use] of await storage.list({ prefix: 'tokenuse:' })) if (use.until <= now) await storage.delete(key);
   const timers = await storage.list({ prefix: 'timer:' });
   for (const [key, at] of timers) {
     if (at > now) continue;
@@ -268,6 +274,7 @@ export async function runTimers(storage, now = Date.now()) {
 export async function nextTimer(storage) {
   let min = null;
   for (const at of (await storage.list({ prefix: 'timer:' })).values()) if (min === null || at < min) min = at;
+  for (const use of (await storage.list({ prefix: 'tokenuse:' })).values()) if (min === null || use.until < min) min = use.until;
   return min;
 }
 
@@ -297,6 +304,8 @@ export async function deliveredAck(storage, offerId, { skyfire, now = Date.now()
     const fee = await tx.get('fee:' + offerId);
     if (offer.state === 'SETTLED') return { settled: offer, fee };
     if (offer.state !== 'DELIVERED') fail('OFFER_NOT_DELIVERED');
+    // Never charge the JACO fee when the provider can no longer charge its job token.
+    if (now >= offer.jobTokenExp - JOB_CHARGE_MARGIN_MS) fail('JOB_TOKEN_EXPIRED');
     if (fee?.unknown || (fee?.pending && now - fee.reservedAt > FEE_PENDING_STALE_MS)) return { busy: 'FEE_OUTCOME_UNKNOWN' };
     if (fee) return { busy: 'FEE_CHARGE_IN_PROGRESS' };
     const tokens = await tx.get('tokens:' + offerId);
@@ -325,6 +334,10 @@ export async function deliveredAck(storage, offerId, { skyfire, now = Date.now()
     const next = { ...offer, state: 'SETTLED', reason: null, settledAt: now };
     await tx.put('fee:' + offerId, fee);
     await tx.put('offer:' + offerId, next);
+    // The pass token is spent: keep only the job token until the provider object holds the permit.
+    const tokens = await tx.get('tokens:' + offerId);
+    if (tokens) await tx.put('tokens:' + offerId, { jobToken: tokens.jobToken });
+    await tx.delete('result:' + offerId);
     return next;
   });
   await handOver(storage, settled, fee, permit);

@@ -5,7 +5,7 @@ import { MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, cardHash, passFeeUsd, validateMe
 import { verifyPayToken, chargeToken } from '../../packages/jaco-agent-bridge/src/skyfire.mjs';
 import {
   ACTIVE, AGENT_ID_RE, RETENTION_MS, ExchangeError, applyDecision, applyResult, createOffer, deliveredAck, exchangeConfig,
-  markProviderOffline, markUnknown, nextTimer, publicOffer, randomId, refreshOffer, runTimers, signCardHash, takeResult,
+  markProviderOffline, markUnknown, nextTimer, publicOffer, randomId, refreshOffer, runTimers, signCardHash, readResult,
   validateExchangeCard,
 } from './exchange-ledger.mjs';
 
@@ -15,7 +15,7 @@ const STATUS = {
   EXCHANGE_NOT_INVITED: 403, LEDGER_OWNER_MISMATCH: 403, AGENT_MISMATCH: 403, AGENT_REVOKED: 403, AGENT_OWNER_MISMATCH: 403,
   OFFER_NOT_FOUND: 404, CARD_NOT_FOUND: 404, NOT_FOUND: 404,
   REQUEST_ID_CONFLICT: 409, OFFER_NOT_DELIVERED: 409, RESULT_NOT_EXPECTED: 409, CARD_ALREADY_PUBLISHED: 409,
-  PAYMENT_TOKENS_EXPIRED: 410, REQUEST_TOO_LARGE: 413, EXCHANGE_NOT_CONFIGURED: 503,
+  PAYMENT_TOKENS_EXPIRED: 410, JOB_TOKEN_EXPIRED: 410, PAY_TOKEN_REUSED: 409, RESULT_TOO_LATE: 409, REQUEST_TOO_LARGE: 413, EXCHANGE_NOT_CONFIGURED: 503,
 };
 const json = (payload, status = 200) => Response.json(payload, { status, headers: { 'cache-control': 'no-store' } });
 const failure = (code) => json({ error: code }, STATUS[code] || 400);
@@ -103,7 +103,7 @@ export class JacoExchangeLedger extends ExchangeObject {
     const s = this.ctx.storage;
     if (!(await s.get('offer:' + offerId))) return failure('OFFER_NOT_FOUND');
     const offer = await refreshOffer(s, offerId, this.now());
-    const result = await takeResult(s, offerId);
+    const result = await readResult(s, offerId);
     await this.reschedule();
     return json({ ...publicOffer(offer, await s.get('fee:' + offerId)), ...(result ? { result } : {}) });
   }

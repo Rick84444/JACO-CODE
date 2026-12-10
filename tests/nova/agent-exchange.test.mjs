@@ -393,7 +393,11 @@ test('result body is not stored', async () => {
   const a = await deliveredOffer(w);
   const seen = await getOffer(w, a.offerId);
   assert.equal(seen.body.result.output, OUTPUT);
-  assert.equal((await getOffer(w, a.offerId)).body.result, undefined, 'relayed once');
+  // Held until the delivery ack, so a lost GET response does not strand paid work.
+  assert.equal((await getOffer(w, a.offerId)).body.result.output, OUTPUT);
+  assert.equal(w.ledger().storage.holds('hello-exchange-output-7731'), true);
+  assert.equal((await ack(w, a.offerId)).body.state, 'SETTLED');
+  assert.equal((await getOffer(w, a.offerId)).body.result, undefined);
   for (const store of [w.ledger().storage, a.p.storage, w.directory().storage]) assert.equal(store.holds('hello-exchange-output-7731'), false);
   assert.equal(w.ledger().storage.holds('Summarize the README'), false, 'task body is not stored either');
   assert.match((await w.ledger().storage.get('offer:' + a.offerId)).resultHash, /^sha256:/);
@@ -407,7 +411,15 @@ test('raw payment tokens are deleted after SETTLED', async () => {
   assert.match(offer.passTokenHash, /^sha256:[0-9a-f]{64}$/);
   assert.match(offer.jobTokenHash, /^sha256:[0-9a-f]{64}$/);
   await getOffer(w, a.offerId);
+  // The pass token is gone at SETTLED even while the provider object has not yet taken the permit.
+  const ledger = w.ledger();
+  ledger.inst.permit = async () => false;
+  assert.equal((await ack(w, a.offerId)).body.state, 'SETTLED');
+  assert.deepEqual(await ledger.storage.get('tokens:' + a.offerId), { jobToken });
+  assert.equal(ledger.storage.holds(passToken), false);
+  delete ledger.inst.permit; // back to the real hand-over; the next ack retries it
   await ack(w, a.offerId);
+  assert.equal(w.skyfire.calls.charge.length, 1);
   assert.equal(await w.ledger().storage.get('tokens:' + a.offerId), undefined);
   assert.equal(w.ledger().storage.holds(passToken), false);
   assert.equal(w.ledger().storage.holds(jobToken), false);
@@ -441,6 +453,58 @@ test('a repeated charge permit is sent to the bridge only once', async () => {
   assert.equal((await again()).status, 200);
   assert.equal(a.ws.of('charge_permitted').length, 1);
   assert.equal(a.p.storage.holds('stub.repeat'), false);
+});
+
+test('a payment token cannot pay for a second offer', async () => {
+  const w = makeWorld();
+  const { hash, ws } = await connectProvider(w);
+  const first = offerBody(w, hash);
+  assert.equal((await postOffer(w, first)).status, 201);
+  const exp = Math.floor(first.deadline / 1000) + 3600;
+  const samePass = await postOffer(w, { ...first, requestId: 'req-0002', jobToken: tok({ ssi: 'seller-dev-1', amount: 2, exp }) });
+  assert.equal(samePass.body.error, 'PAY_TOKEN_REUSED');
+  const sameJob = await postOffer(w, { ...first, requestId: 'req-0003', passToken: tok({ ssi: 'jaco-service-test', amount: 0.2, exp }) });
+  assert.equal(sameJob.body.error, 'PAY_TOKEN_REUSED');
+  assert.equal(ws.of('offer').length, 1);
+  assert.equal((await postOffer(w, first)).body.created, false, 'a retry of the same request is still idempotent');
+  // The index is kept until the token expires, then swept by the alarm.
+  assert.equal((await w.ledger().storage.list({ prefix: 'tokenuse:' })).size, 2);
+  w.clock = exp * 1000 + 1;
+  await w.ledger().inst.alarm();
+  assert.equal((await w.ledger().storage.list({ prefix: 'tokenuse:' })).size, 0);
+});
+
+test('no fee is charged once the provider can no longer charge its job token', async () => {
+  const w = makeWorld();
+  const deadline = w.clock + 5 * 60_000;
+  const jobExp = Math.floor(deadline / 1000) + 300; // job token expires 5 min after the deadline
+  const a = await acceptedOffer(w, { deadline, jobToken: tok({ ssi: 'seller-dev-1', amount: 2, exp: jobExp }) });
+  w.clock = deadline + 1;
+  await w.ledger().inst.alarm();
+  assert.equal((await getOffer(w, a.offerId)).body.state, 'OUTCOME_UNKNOWN');
+  const again = await connectProvider(w);
+  await say(again.p, again.ws, { type: 'job_result', offerId: a.offerId, ok: true, output: OUTPUT, receipt: receipt() });
+  assert.equal((await getOffer(w, a.offerId)).body.state, 'DELIVERED');
+  w.clock = jobExp * 1000 - 60_000; // inside the provider's charge margin
+  const late = await ack(w, a.offerId);
+  assert.equal(late.body.error, 'JOB_TOKEN_EXPIRED');
+  assert.equal(w.skyfire.calls.charge.length, 0);
+  assert.equal(await w.ledger().storage.get('fee:' + a.offerId), undefined);
+});
+
+test('a result arriving after the job token charge window is refused', async () => {
+  const w = makeWorld();
+  const deadline = w.clock + 5 * 60_000;
+  const jobExp = Math.floor(deadline / 1000) + 300;
+  const a = await acceptedOffer(w, { deadline, jobToken: tok({ ssi: 'seller-dev-1', amount: 2, exp: jobExp }) });
+  w.clock = jobExp * 1000 - 30_000;
+  await w.ledger().inst.alarm();
+  const again = await connectProvider(w);
+  await say(again.p, again.ws, { type: 'job_result', offerId: a.offerId, ok: true, output: OUTPUT, receipt: receipt() });
+  assert.equal(again.ws.of('result_rejected').at(-1)?.error, 'RESULT_TOO_LATE');
+  assert.equal((await getOffer(w, a.offerId)).body.state, 'OUTCOME_UNKNOWN');
+  assert.equal((await ack(w, a.offerId)).body.error, 'OFFER_NOT_DELIVERED');
+  assert.equal(w.skyfire.calls.charge.length, 0);
 });
 
 test('listed card carries a verifiable JACO signature', async () => {
