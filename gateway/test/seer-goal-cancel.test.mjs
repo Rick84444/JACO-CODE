@@ -152,3 +152,33 @@ test('Core lease suppresses an explicitly opted-in legacy SEER governor watchdog
     'an old governor timer cannot invoke model reasoning while Core holds ownership');
   await call('/cortex/aura/control/release',{token:grant.data.token});
 });
+test('HTTP admissions retain all three goal IDs during a blocked planning turn', { timeout: 25000 }, async t => {
+  const {createServer}=await import('node:http');
+  let firstRequest=false, release;
+  const gate=new Promise(r=>release=r);
+  const fixture=createServer(async(req,res)=>{
+    let raw=""; for await(const part of req) raw+=part;
+    if(req.method!=='POST'){res.writeHead(404).end('{}');return;}
+    if(raw.includes('QUEUE_CHAT_PROBE')) {res.setHeader('content-type','application/json');return res.end(JSON.stringify({choices:[{message:{content:'CHAT_READY'}}]}));}
+    if(!firstRequest){firstRequest=true;await gate;}
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify({choices:[{message:{content:'{"candidates":[]}'}}]}));
+  });
+  await new Promise(r=>fixture.listen(0,'127.0.0.1',r));
+  t.after(()=>{release();fixture.closeAllConnections();fixture.close();});
+  const base='http://127.0.0.1:'+fixture.address().port;
+  const call=await startSeer(t,{JACO_SEER_LOCAL_PROVIDER:'litert',JACO_SEER_LOCAL_CHAT_URL:base+'/v1/chat/completions',JACO_SEER_LOCAL_MODEL:'harness-fixture',JACO_SEER_LOCAL_SOURCE:'test-fixture'});
+  const admit=async n=>call('/cortex/strategy/start',{goal:'Read-only harness smoke '+n,request_id:'harness-'+n,invariants:['observation_only']});
+  const a=await admit(1);
+  assert.equal(a.status,201);
+  await until(()=>firstRequest,Boolean);
+  const b=await admit(2),c=await admit(3),replay=await admit(2);
+  assert.equal(b.status,201);assert.equal(c.status,201);
+  assert.equal(replay.status,200);assert.equal(replay.data.goal.id,b.data.goal.id);
+  assert.equal((await call('/health')).status,200);
+  const chat=await call('/cortex/brain',{system:'test mode',user:'QUEUE_CHAT_PROBE',max_tokens:32});
+  assert.equal(chat.status,200);assert.match(JSON.stringify(chat.data),/CHAT_READY/);
+  release();
+  const expected=[a,b,c].map(x=>'operator-goal:'+x.data.goal.id);
+  await until(async()=> (await call('/cortex/events')).data.filter(e=>e.type==='development_cycle.governor_turn').reverse().map(e=>e.payload.event_key), arr=>arr.length>=3,8000).then(order=>assert.deepEqual(order,expected));
+});
