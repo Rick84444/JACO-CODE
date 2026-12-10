@@ -216,3 +216,29 @@ test('rejects capture metadata inconsistent with decoded PNG dimensions and reco
   assert.equal(p.latest().width, W);
   await p.stop();
 });
+
+test('capture interruption invalidates the baseline and published frame', async () => {
+  const clock = fakeClock();
+  const dir = mkdtempSync(path.join(tmpdir(), 'lvp-interrupt-'));
+  let current = await shot(blank)();
+  const p = createLaserVisionPerception({ capture: async () => current, publishDir: dir, ...clock });
+  p.start(); await clock.advance(1);
+  const base = p.latest();
+  const pending = p.waitForChange({ sinceSeq: base.seq, timeoutMs: 2000 });
+  current = { ok: false, error: 'SCREEN_LOCKED' };
+  await clock.advance(400);
+  const oldFrame = p.latest();
+  const published = readPublishedFrame(dir, { now: clock.now() });
+  current = await shot(dialog)();
+  await clock.advance(900);
+  await clock.advance(1000);
+  const outcome = await pending;
+  assert.equal(outcome.observed, false);
+  assert.equal(outcome.reason, 'SCREEN_CAPTURE_INTERRUPTED');
+  assert.equal(oldFrame, null);
+  assert.equal(published, null);
+  assert.equal(p.status().failures, 0);
+  assert.ok(p.latest().seq > base.seq);
+  assert.equal((await p.waitForChange({ sinceSeq: base.seq })).reason, 'BASELINE_FRAME_UNAVAILABLE');
+  await p.stop(); clearPublishedFrame(dir);
+});
