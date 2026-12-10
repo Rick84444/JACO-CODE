@@ -59,6 +59,19 @@ export function chooseGovernorFocus(graphs, { primary = null, goals = [], maxAct
   return { allowed: false, reason: 'goal_already_active', graph_id: active.find(graph => graph.policy?.strategic_goal_id === primary.id)?.id };
 }
 
+// Bind explicit planning to the goal that triggered it, not to the most
+// recently selected primary goal. Context was persisted by the admission route.
+export function operatorGoalForPlanningTurn({ reason, eventKey, readActiveGoal, readGoalContext, readPrimary }) {
+  if (reason !== 'operator-goal') return readPrimary();
+  const match = /^operator-goal:([a-zA-Z0-9_-]+)$/.exec(String(eventKey || ''));
+  if (!match) return null;
+  const id = match[1];
+  const goal = readActiveGoal(id);
+  const scope = readGoalContext(id);
+  if (goal?.status !== 'active' || scope?.id !== id) return null;
+  return { ...scope, statement: goal.statement, invariants: goal.invariants };
+}
+
 export function createDevelopmentCycle({
   memory,
   runTurn,
@@ -130,15 +143,14 @@ export function createDevelopmentCycle({
     } finally {
       inFlight = false;
       // An operator goal that arrived during this turn runs next instead of being dropped.
-      if (pendingForced) {
-        const queued = pendingForced;
-        pendingForced = null;
+      if (pendingForced.length) {
+        const queued = pendingForced.shift();
         trigger(queued.reason, { eventKey: queued.eventKey, force: true });
       }
     }
   }
 
-  let pendingForced = null;
+  const pendingForced = [];
   function trigger(reason, { eventKey = null, force = false } = {}) {
     const why = clean(reason) || 'unspecified';
     const current = state();
@@ -147,7 +159,8 @@ export function createDevelopmentCycle({
     }
     if (inFlight || scheduled) {
       if (!force) return { accepted: false, reason: 'in_flight' };
-      pendingForced = { reason: why, eventKey };
+      if (eventKey && pendingForced.some(item => item.eventKey === eventKey)) return { accepted: true, queued: true };
+      pendingForced.push({ reason: why, eventKey });
       emit('development_cycle.queued', { reason: why, event_key: eventKey || null });
       return { accepted: true, queued: true };
     }

@@ -133,7 +133,7 @@ export function useAuraChatSession() {
     content: tr('Fråga om arbetsytan eller skapa ett uppdrag. Anslutningsstatus avgörs när ett anrop görs.', 'Ask about the workspace or create a mission. Connection status is verified when a call is made.'),
   }]);
   const [input, setInput] = useState('');
-  const [busy, setBusy] = useState<'chat'|'goal'|'tool'|null>(null);
+  const [busy, setBusy] = useState<'chat'|'tool'|null>(null);
   const [toolArguments, setToolArguments] = useState('{}');
   const [storageReady, setStorageReady] = useState(false);
   const [storageError, setStorageError] = useState<string|null>(null);
@@ -731,27 +731,32 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
     }
   };
 
+  const goalRequest=useRef(false);
+  const [goalSubmitting,setGoalSubmitting]=useState(false);
   const goal = async () => {
     const text=input.trim();
-    if(!text || busy || uploading || !storageReady)return;
-    setBusy('goal');
+    if(!text || goalRequest.current || chatControlBusy || uploading || !storageReady)return;
+    const goalAttachments=[...attachments];
+    goalRequest.current=true;
+    setGoalSubmitting(true);
+    setInput('');
+    setAttachments([]);
     try {
-      await appendMessage({id:crypto.randomUUID(),role:'user',content:text,attachments:attachments.map(item=>({id:item.id,name:item.files[0]?.path.split('/')[0]||tr('Bilaga', 'Attachment'),fileCount:item.files.length}))});
+      await appendMessage({id:crypto.randomUUID(),role:'user',content:text,attachments:goalAttachments.map(item=>({id:item.id,name:item.files[0]?.path.split('/')[0]||tr('Bilaga', 'Attachment'),fileCount:item.files.length}))});
       // A direct provider selection is part of this same operator-issued goal.
       // Core validates and persists it for the planner and the local executor before
       // dispatch; JACO standard keeps the canonical currently selected model.
       const harnessModel = selectedProvider === 'seer' ? undefined : {providerId:selectedProvider,model:chatModel};
-      const accepted=await onStartGoal(text,selectedTool,attachments.map(item=>item.id),'autonomous',harnessModel);
+      const accepted=await onStartGoal(text,selectedTool,goalAttachments.map(item=>item.id),'autonomous',harnessModel);
       if(!accepted?.goal?.id)throw new Error(tr('Runtime bekräftade inte uppdragets ID.', 'Runtime did not confirm the mission ID.'));
       const routed = accepted.harnessModel?.choice;
       await appendMessage({id:crypto.randomUUID(),role:'system',
         content: routed ? tr(`Uppdraget är registrerat med vald modell ${routed.provider}/${routed.model}. Planering och resultat visas här när runtime rapporterar dem.`, `Mission registered with the chosen model ${routed.provider}/${routed.model}. Planning and results appear here when the runtime reports them.`)
           : tr('Uppdraget är registrerat. Planering och resultat visas här när runtime rapporterar dem.', 'Mission registered. Planning and results appear here when the runtime reports them.'),
         meta:tr('Uppdrag', 'Mission')+': '+accepted.goal.id});
-      setInput('');setAttachments([]); // Mode is retained; chat is still available while the mission runs.
     } catch(error:any) {
       await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdragets registrering kunde inte bekräftas: ', 'Mission registration could not be confirmed: ')+safeCognitiveText(error?.message || String(error))});
-    } finally {setBusy(null);}
+    } finally {goalRequest.current=false;setGoalSubmitting(false);}
   };
   const submit=()=>{
     // External form submitters (including the portrait) obey the same guards as the primary send button.
@@ -862,7 +867,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
               :<div key={item.id} className="cognitive-system-message">{message.content}{message.action&&<button type="button" disabled={busy!==null} onClick={()=>void runAction(message.action!)}>{message.action.label}</button>}</div>;
           })}
           {approvalPrompt}
-          {busy&&<div className="cognitive-response-wait"><span role="status"><AuraAvatar thinking size={3}/>{busy==='goal'?tr('Registrerar uppdraget…','Registering mission…'):busy==='tool'?tr('Väntar på verktygets resultat…','Waiting for tool result…'):tr('Väntar på modellens svar…','Waiting for model response…')}{busy==='chat'&&waitingSeconds>=25&&<small>{' '}{tr('Det tar en stund. Svarar inte modellen provar Aura nästa automatiskt.','This is taking a while. If the model does not answer, Aura tries the next one automatically.')}</small>}</span>{busy==='chat' && <><time aria-label={tr('Väntetid','Waiting time')}>{waitingSeconds} s</time><button type="button" onClick={() => requestRef.current?.abort()}>{tr('Avbryt svar','Cancel response')}</button></>}</div>}
+          {busy&&<div className="cognitive-response-wait"><span role="status"><AuraAvatar thinking size={3}/>{busy==='tool'?tr('Väntar på verktygets resultat…','Waiting for tool result…'):tr('Väntar på modellens svar…','Waiting for model response…')}{busy==='chat'&&waitingSeconds>=25&&<small>{' '}{tr('Det tar en stund. Svarar inte modellen provar Aura nästa automatiskt.','This is taking a while. If the model does not answer, Aura tries the next one automatically.')}</small>}</span>{busy==='chat' && <><time aria-label={tr('Väntetid','Waiting time')}>{waitingSeconds} s</time><button type="button" onClick={() => requestRef.current?.abort()}>{tr('Avbryt svar','Cancel response')}</button></>}</div>}
         </div>
       </div>
       <form id="aura-chat-composer" onSubmit={event=>{event.preventDefault();void submit();}} className="cognitive-composer">
@@ -966,10 +971,10 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
               </button>
               <span className="cognitive-enter-hint">{tr('Shift + Enter för ny rad','Shift + Enter for new line')}</span>
               <button data-testid="jaco-start-mission" type="button" onClick={()=>void goal()}
-                disabled={!input.trim()||Boolean(busy)||uploading||!storageReady}
+                disabled={!input.trim()||goalSubmitting||chatControlBusy||uploading||!storageReady}
                 title={tr('Starta ett nytt uppdrag med befintliga behörigheter','Start a new mission within existing permissions')}
                 className="rounded border border-neutral-600 px-2 py-1.5 text-xs text-neutral-200 disabled:opacity-40">
-                {tr('Starta uppdrag','Start mission')}
+                {goalSubmitting ? tr('Registrerar uppdrag...','Registering mission...') : tr('Ge uppdrag','Start mission')}
               </button>
               <button data-testid="jaco-chat-send" type="submit" aria-label={tr('Skicka meddelande','Send message')} title={tr('Skicka','Send')} disabled={!input.trim()||(Boolean(busy)&&!parseAuraMissionCommand(input))||chatControlBusy||uploading||!storageReady} className="cognitive-send-button">{busy?<Loader2 size={16} className="animate-spin"/>:<ArrowUp size={18}/>}</button>
             </div>

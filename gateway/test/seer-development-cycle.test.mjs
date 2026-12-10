@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDevelopmentCycle, governorAdmission, chooseGovernorFocus, governorBaseline } from '../src/seer-development-cycle.mjs';
+import { createDevelopmentCycle, governorAdmission, chooseGovernorFocus, governorBaseline, operatorGoalForPlanningTurn } from '../src/seer-development-cycle.mjs';
 import { rankStrategies } from '../src/seer-strategy.mjs';
 
 test('governor blocks differently worded new work while active work needs completion or repair', () => {
@@ -185,4 +185,32 @@ test('with a goal in focus, a real reversible plan beats doing nothing; without 
   // A long shot still loses to idling, so the baseline keeps guarding against weak plans.
   assert.equal(rankStrategies([governorBaseline({ hasFocusGoal: true }), { ...lite, success_probability: 0.1, risk: 0.9, strategic_fit: 0.2, information_gain: 0.2 }])[0].id, 'baseline-no-new-mission');
   assert.equal(rankStrategies([governorBaseline(), lite])[0].id, 'baseline-no-new-mission');
+});
+
+
+test('three operator goals admitted during one planning turn retain identity and FIFO order', async () => {
+  const timers=[], started=[];
+  let release;
+  const cycle=createDevelopmentCycle({memory:memoryFixture(),schedule:fn=>timers.push(fn),
+    runTurn:({eventKey})=>{started.push(eventKey);return eventKey==='busy' ? new Promise(r=>{release=r;}) : {ok:true};}});
+  cycle.trigger('startup',{eventKey:'busy'});
+  const busy=timers.shift()();
+  for(const id of ['one','two','three','two'])cycle.trigger('operator-goal',{eventKey:'operator-goal:'+id,force:true});
+  release({ok:true});
+  await busy;
+  while(timers.length)await timers.shift()();
+  assert.deepEqual(started,['busy','operator-goal:one','operator-goal:two','operator-goal:three']);
+});
+
+test('explicit planning keeps its own workspace when another goal becomes primary', () => {
+  const active=new Map([['one',{status:'active',statement:'One',invariants:['observation_only']}],['two',{status:'active',statement:'Two',invariants:[]}]]);
+  const scopes=new Map([['one',{id:'one',project_root:'workspace-one',tool_hint:{toolName:'read'}}],
+    ['two',{id:'two',project_root:'workspace-two'}]]);
+  const read={readActiveGoal:id=>active.get(id),readGoalContext:id=>scopes.get(id),readPrimary:()=>scopes.get('two')};
+  assert.deepEqual(operatorGoalForPlanningTurn({...read,reason:'operator-goal',eventKey:'operator-goal:one'}),
+    {id:'one',project_root:'workspace-one',tool_hint:{toolName:'read'},statement:'One',invariants:['observation_only']});
+  assert.equal(operatorGoalForPlanningTurn({...read,reason:'operator-goal',eventKey:'operator-goal:missing'}),null);
+  active.get('one').status='cancelled';
+  assert.equal(operatorGoalForPlanningTurn({...read,reason:'operator-goal',eventKey:'operator-goal:one'}),null);
+  assert.equal(operatorGoalForPlanningTurn({...read,reason:'startup'}).id,'two');
 });
