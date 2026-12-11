@@ -1,0 +1,11 @@
+# Design
+
+Baseline: `55ecd464cfb3bc07abf29b857eb010c1b7559ede`. The canonical resource server remains `cloud/control/oauth-mcp.mjs`; JACO Link remains the transport. MCP authorization (https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) prioritizes challenge scope over metadata. Change the default challenge scope to `jaco.read`, rather than deleting supported scopes from metadata or changing authorization policy. A goal step-up remains explicit. No upstream code is imported. Risk: clients may ignore the scope; live consent must still be inspected. Rollback: revert the change. Falsifier: a missing/invalid-token challenge does not name exactly the read scope, or unauthorized requests reach the host.
+
+## ChatGPT tool descriptors
+Explicit OAuth security schemes declare read on status/identity and read plus goal on goal submission; mirror in `_meta` for client compatibility. Existing HTTP challenge and all server-side gates remain authoritative. Source: https://developers.openai.com/plugins/build/auth . Tool-level reauthorization UI is not claimed by this metadata alone.
+
+## Provider metadata preflight
+A standalone operator-run diagnostic (not a runtime gate) validates OAuth authorization-server discovery against the existing configured issuer and introspection URL. It sends no secrets, never follows redirects, requires HTTPS, exact issuer, S256, authorization code support and a compatible configured token endpoint auth method, and reports only fixed diagnostic codes. Missing published introspection metadata is unverified, not proof the provider cannot support introspection. RFC 8414 path insertion and OIDC discovery fallback are supported. Live client registration, token claims, audience, pairing and revocation remain separate acceptance checks. No external provider is provisioned or enabled. Sources: https://developers.openai.com/plugins/build/auth and https://www.rfc-editor.org/rfc/rfc8414.
+
+Independent review correction: RFC 8414 section 2 defaults omitted token endpoint authentication metadata to client_secret_basic; explicit incompatible or malformed values remain blocked. Introspection authentication is a separate metadata field: if advertised, it must include client_secret_basic, matching the existing gateway. Omission does not establish live compatibility. No runtime authorization change.

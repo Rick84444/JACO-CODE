@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {oauthConfig,createOAuthMcp} from './oauth-mcp.mjs';
+import {issuerDiscoveryUrls,checkIssuerMetadata,preflightIssuer} from './oauth-preflight.mjs';
 const origin='https://relay.example.test', issuer='https://issuer.example.test';
 const env={LINK_ENABLED:'1',MCP_OAUTH_ENABLED:'1',MCP_OAUTH_ISSUER:issuer,MCP_OAUTH_INTROSPECTION_URL:issuer+'/introspect',MCP_OAUTH_INTROSPECTION_ID:'test-resource',MCP_OAUTH_INTROSPECTION_SECRET:'test-only-placeholder',MCP_OAUTH_CLIENT_ID:'test-client',MCP_OAUTH_SUBJECT:'test-owner',MCP_OAUTH_GOOGLE_SUB:'paired-owner'};
 const now=1800000000000;
@@ -35,6 +36,19 @@ test('OAuth metadata and missing token challenge bind exact resource',async()=>{
   const denied=await handle(req('tools/list',{}, {authorization:''}));
   assert.equal(denied.status,401);assert.match(denied.headers.get('www-authenticate'),/resource_metadata=/);assert.equal(calls.length,0);
 });
+test('initial OAuth challenge requests only read scope even when goal capability is enabled',async()=>{
+  for(const goals of [false,true]){
+    const {handle,calls}=setup({goals,claims:{active:false}});
+    const metadata=await (await handle(new Request(origin+'/.well-known/oauth-protected-resource/mcp'))).json();
+    assert.deepEqual(metadata.scopes_supported,goals?['jaco.read','jaco.goal']:['jaco.read']);
+    for(const authorization of ['', 'Bearer test-token']){
+      const denied=await handle(req('tools/list',{}, {authorization}));
+      assert.equal(denied.status,401);
+      assert.equal(denied.headers.get('www-authenticate'),'Bearer resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp", error="invalid_token", scope="jaco.read"');
+    }
+    assert.equal(calls.length,0);
+  }
+});
 for(const [name,claims] of Object.entries({inactive:{active:false},issuer:{iss:'https://wrong.test'},audience:{aud:'https://wrong.test/mcp'},owner:{sub:'foreign'},client:{client_id:'foreign'},expired:{exp:now/1000},future:{nbf:now/1000+1}})){
   test('reject '+name+' token before tenant access',async()=>{
     const {handle,calls}=setup({claims});assert.equal((await handle(req('tools/call',{name:'jaco_identity'}))).status,401);assert.equal(calls.length,0);
@@ -61,6 +75,19 @@ test('handshake, discovery and goal double gate',async()=>{
   assert.equal((await other.handle(req('tools/call',goal))).status,403);
   assert.equal(calls.length+other.calls.length,0);
 });
+test('OAuth tool descriptors declare only enforced scopes and preserve goal gating',async()=>{
+  for(const [goals,scope,count] of [[false,'jaco.read jaco.goal',2],[true,'jaco.read',2],[true,'jaco.read jaco.goal',3]]){
+    const {handle,calls}=setup({goals,claims:{scope}});
+    const listed=(await (await handle(req('tools/list'))).json()).result.tools;
+    assert.equal(listed.length,count);
+    for(const descriptor of listed){
+      const expected=[{type:'oauth2',scopes:descriptor.name==='jaco_aura_submit_goal'?['jaco.read','jaco.goal']:['jaco.read']}];
+      assert.deepEqual(descriptor.securitySchemes,expected);
+      assert.deepEqual(descriptor._meta.securitySchemes,expected);
+    }
+    assert.equal(calls.length,0);
+  }
+});
 test('identity uses pinned tenant and path, removes unapproved fields',async()=>{
   const {handle,calls}=setup();
   assert.deepEqual(await unpack(await handle(req('tools/call',{name:'jaco_identity'}))),{product:'JACO',version:'1.0',releaseId:'test-release',evidence:'HOST_SELF_REPORT'});
@@ -84,4 +111,69 @@ test('reject secrets and unverifiable goal receipts',async()=>{
   assert.equal((await (await handle(req('tools/call',{...goal,arguments:{...goal.arguments,goal:'password: fake-secret'}}))).json()).error.code,-32602);
   assert.equal(calls.length,0);
   const r=await unpack(await handle(req('tools/call',goal)));assert.equal(r.execution,'UNKNOWN_DO_NOT_RETRY');
+});
+
+const preflightConfig={issuer:'https://issuer.example.test/tenant',introspection:'https://issuer.example.test/introspect',clientAuthMethod:'none'};
+const issuerMetadata={issuer:preflightConfig.issuer,authorization_endpoint:'https://issuer.example.test/authorize',token_endpoint:'https://issuer.example.test/token',introspection_endpoint:preflightConfig.introspection,code_challenge_methods_supported:['S256'],response_types_supported:['code'],grant_types_supported:['authorization_code'],token_endpoint_auth_methods_supported:['none'],scopes_supported:['jaco.read','jaco.goal']};
+test('issuer preflight checks exact metadata, not live authorization',()=>{
+  assert.deepEqual(checkIssuerMetadata(issuerMetadata,preflightConfig),{status:'METADATA_COMPATIBLE',codes:['LIVE_OAUTH_NOT_VERIFIED']});
+  for(const [changes,code] of [
+    [{issuer:'https://foreign.example.test'},'ISSUER_MISMATCH'],
+    [{authorization_endpoint:'http://issuer.example.test/authorize'},'AUTHORIZATION_ENDPOINT_INVALID'],
+    [{code_challenge_methods_supported:['plain']},'PKCE_S256_MISSING'],
+    [{response_types_supported:['token']},'AUTHORIZATION_CODE_UNSUPPORTED'],
+    [{grant_types_supported:['client_credentials']},'AUTHORIZATION_CODE_UNSUPPORTED'],
+    [{token_endpoint_auth_methods_supported:['client_secret_basic']},'CLIENT_AUTH_METHOD_NOT_ADVERTISED'],
+    [{introspection_endpoint:'https://foreign.example.test/introspect'},'INTROSPECTION_MISMATCH'],
+    [{scopes_supported:['unrelated']},'REQUIRED_SCOPE_NOT_ADVERTISED']
+  ]){
+    const checked=checkIssuerMetadata({...issuerMetadata,...changes},preflightConfig);
+    assert.equal(checked.status,'BLOCKED');assert.ok(checked.codes.includes(code));
+  }
+  assert.equal(checkIssuerMetadata({...issuerMetadata,introspection_endpoint:undefined},preflightConfig).status,'UNVERIFIED');
+  assert.equal(checkIssuerMetadata({...issuerMetadata,scopes_supported:['jaco.read']},{...preflightConfig,goals:true}).status,'BLOCKED');
+});
+test('issuer discovery respects path and uses credential-free GET, then OIDC fallback only on 404',async()=>{
+  const urls=['https://issuer.example.test/.well-known/oauth-authorization-server/tenant','https://issuer.example.test/tenant/.well-known/openid-configuration'];
+  assert.deepEqual(issuerDiscoveryUrls(preflightConfig.issuer),urls);
+  const observed=[];
+  const report=await preflightIssuer(preflightConfig,{fetchImpl:async(url,options)=>{
+    observed.push(url);assert.equal(options.method,'GET');assert.equal(options.redirect,'error');
+    assert.deepEqual(options.headers,{accept:'application/json'});
+    return observed.length===1?new Response(null,{status:404}):Response.json(issuerMetadata);
+  }});
+  assert.deepEqual(observed,urls);assert.equal(report.status,'METADATA_COMPATIBLE');
+});
+test('issuer discovery rejects malformed, oversized and mismatched metadata without fallback or leaking errors',async()=>{
+  for(const [body,expected] of [
+    ['not json','DISCOVERY_JSON_INVALID'],
+    ['x'.repeat(65537),'DISCOVERY_JSON_INVALID'],
+    [JSON.stringify({...issuerMetadata,issuer:'https://foreign.example.test'}),'ISSUER_MISMATCH']
+  ]){
+    let calls=0;
+    const r=await preflightIssuer(preflightConfig,{fetchImpl:async()=>{calls++;return new Response(body);}});
+    assert.deepEqual(r,{status:'BLOCKED',codes:[expected]});assert.equal(calls,1);
+  }
+  const offline=await preflightIssuer(preflightConfig,{fetchImpl:async()=>{throw Error('sensitive upstream message');}});
+  assert.deepEqual(offline,{status:'UNVERIFIED',codes:['DISCOVERY_UNAVAILABLE']});
+  const invalid=await preflightIssuer({...preflightConfig,issuer:'http://issuer.example.test'},{fetchImpl:async()=>{assert.fail('must not fetch');}});
+  assert.deepEqual(invalid,{status:'BLOCKED',codes:['CONFIGURATION_INVALID']});
+});
+
+test('RFC8414 default token authentication is Basic only when omitted',()=>{
+  const metadata={...issuerMetadata,token_endpoint_auth_methods_supported:undefined};
+  const basic={...preflightConfig,clientAuthMethod:'client_secret_basic'};
+  assert.equal(checkIssuerMetadata(metadata,basic).status,'METADATA_COMPATIBLE');
+  assert.equal(checkIssuerMetadata(metadata,preflightConfig).status,'BLOCKED');
+  for(const methods of [null,[],['none'],'client_secret_basic']){
+    assert.ok(checkIssuerMetadata({...metadata,token_endpoint_auth_methods_supported:methods},basic).codes.includes('CLIENT_AUTH_METHOD_NOT_ADVERTISED'));
+  }
+});
+test('introspection authentication metadata matches gateway Basic independently of token endpoint auth',()=>{
+  for(const methods of [undefined,['client_secret_basic'],['private_key_jwt','client_secret_basic']]){
+    assert.equal(checkIssuerMetadata({...issuerMetadata,introspection_endpoint_auth_methods_supported:methods},preflightConfig).status,'METADATA_COMPATIBLE');
+  }
+  for(const methods of [['private_key_jwt'],['none'],[],null,'client_secret_basic']){
+    assert.deepEqual(checkIssuerMetadata({...issuerMetadata,introspection_endpoint_auth_methods_supported:methods},preflightConfig),{status:'BLOCKED',codes:['INTROSPECTION_AUTH_METHOD_UNSUPPORTED']});
+  }
 });

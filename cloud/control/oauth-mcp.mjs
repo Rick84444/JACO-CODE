@@ -24,7 +24,10 @@ export function oauthConfig(env,origin){
     resource:origin+'/mcp',origin,goals:env.MCP_OAUTH_ALLOW_GOALS==='1'};
 }
 const metadataPath='/.well-known/oauth-protected-resource/mcp';
-const tool=(name,description,properties,required=[],readOnlyHint=true)=>({name,description,inputSchema:{type:'object',properties,required,additionalProperties:false},annotations:{readOnlyHint,destructiveHint:false,idempotentHint:readOnlyHint,openWorldHint:!readOnlyHint}});
+const tool=(name,description,properties,required=[],readOnlyHint=true)=>{
+  const securitySchemes=[{type:'oauth2',scopes:readOnlyHint?[READ]:[READ,GOAL]}];
+  return {name,description,inputSchema:{type:'object',properties,required,additionalProperties:false},annotations:{readOnlyHint,destructiveHint:false,idempotentHint:readOnlyHint,openWorldHint:!readOnlyHint},securitySchemes,_meta:{securitySchemes}};
+};
 const tools=[
   tool('jaco_connection_status','Read the count of online paired Aura hosts. This is connection state, not runtime health.',{}),
   tool('jaco_identity','Read bounded identity of a single paired local Aura host.',{}),
@@ -34,7 +37,7 @@ export function createOAuthMcp({config,link,fetchImpl=fetch,now=()=>Date.now(),v
   if(!config)return async request=>['/mcp',metadataPath].includes(new URL(request.url).pathname)?response({error:'MCP_NOT_CONFIGURED'},503):null;
   if(!link||typeof link.mcpRpc!=='function'||typeof link.mcpHosts!=='function')throw Error('MCP_LINK_REQUIRED');
   let active=0,windowStart=0,used=0;
-  const challenge=(status=401,error='invalid_token',scope)=>response({error},status,{'www-authenticate':'Bearer resource_metadata="'+config.origin+metadataPath+'", error="'+error+'"'+(scope?', scope="'+scope+'"':'')});
+  const challenge=(status=401,error='invalid_token',scope=READ)=>response({error},status,{'www-authenticate':'Bearer resource_metadata="'+config.origin+metadataPath+'", error="'+error+'"'+(scope?', scope="'+scope+'"':'')});
   async function authenticate(request){
     const value=request.headers.get('authorization')||'';
     const match=/^Bearer ([A-Za-z0-9._~+\/=-]{1,8192})$/i.exec(value);
