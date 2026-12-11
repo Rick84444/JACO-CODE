@@ -152,6 +152,9 @@ test('JACO Cloud preview has a downloadable Windows launcher and a fixed authent
   assert.ok(cmd.includes('https://jacocode.com/install.ps1'));
   assert.ok(cmd.includes('if errorlevel 1 exit /b %ERRORLEVEL%'));
   assert.ok(!/\|\s*iex/i.test(cmd));
+  // The installer starts JACO Lite after installing, instead of only telling the user to find it in the Start menu.
+  assert.match(cmd, /start "JACO Lite" \/D "%USERPROFILE%" "%JACO_LAUNCHER%"/);
+  assert.match(cmd, /LOCALAPPDATA%\\JACO Lite\\bin\\jaco-lite\.cmd/);
   const dest='https://jaco-cloud-relay-validation.onrender.com/link/remote.html';
   const www=await worker.fetch(new Request('https://www.jacocode.com/cloud'), {});
   assert.equal(www.status,301);
