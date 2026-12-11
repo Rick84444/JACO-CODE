@@ -1,0 +1,5 @@
+# Design
+
+Keep the existing OAuth issuer and MCP authorization contract, the existing account-scoped Link room and the canonical local Aura Runtime. Implement its issue/redeem/verify/revoke storage interface with Durable Object storage transactions and separate oauth:v1 key prefixes. No raw bearer/code storage; caller supplies hashes. Indexes and grant transitions commit atomically. Tenant binding is mandatory. Expiry cleanup is explicit and bounded, not a new cron or a replacement for existing room alarms. A fixture is not Cloudflare production evidence.
+
+Integration follow-up: review the native issuer's Node dependencies and Worker CSP/auth return path; bind the store to the existing room through authenticated internal calls only, add lifecycle cleanup and quota review, ensure private operator mode remains isolated, and test two real accounts plus client discovery, revocation, reconnect, rollback and cross-tenant denial. Do not copy Render credentials or move a paired origin silently. Reauthorize clients at the new origin. Export/verify durable records before any Render decommission; free database expires 2026-12-27. No new spend without approval.
