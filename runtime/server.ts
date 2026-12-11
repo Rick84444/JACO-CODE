@@ -5801,16 +5801,21 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/chat/models', requireLocalUi, async (_req, res) => {
     const cloud = auraOllamaModelCatalog();
     const preferred = String(process.env.JACO_AURA_DEFAULT_MODEL || '');
-    // The models each connected provider really lists (same cached probe as Nova's planner choice), so the
-    // chat can pick any of them and not only the registered default.
-    const listed: Record<string, any> = await connectedPlannerChoices().catch(() => ({}));
+    // Keep the manual-provider catalogue for legacy clients, but project Aura's
+    // canonical selection from the same owner as /api/aura/model. A selection
+    // is not evidence that the provider is connected or ready to infer.
+    res.setHeader('Cache-Control', 'no-store');
+    const canonical = await plannerState().catch(() => null);
     const scan = await connectedRuntime.providers.scan();
     const providers = auraChatProviderCatalog(connectedRuntime.providers).map((p: any) => ({
       ...p, availability: scan.find((row: any)=>row.id===p.id)?.state || 'UNOBSERVED', observedAt: new Date().toISOString(),
       models: scan.find((row: any)=>row.id===p.id)?.modelIds || [], configuredModels: p.models,
     }));
     res.json({ success: true, default: cloud.includes(preferred) ? `ollama:${preferred}` : 'seer', cloud,
-      providers, dailyCapUsd: continuumSurface.runtime.economic.snapshot().policy.dailyCloudUsd, scope: 'manual-chat-only' });
+      providers, dailyCapUsd: continuumSurface.runtime.economic.snapshot().policy.dailyCloudUsd, scope: 'manual-chat-only',
+      canonicalChoice: canonical?.choice ?? null,
+      canonicalChoiceState: canonical === null ? 'UNAVAILABLE' : canonical.choice?.provider && canonical.choice?.model ? 'SELECTED' : 'UNSELECTED',
+      canonicalChoiceSource: '/api/aura/model' });
   });
 
   const costBalances = createBalanceFetcher({ env: process.env });
