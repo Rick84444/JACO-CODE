@@ -61,14 +61,14 @@ const aura = (() => {
     const canvas=$('orb');canvas.dataset.rigAttempted='true';
     let failure=null;
     try{
-      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=office-v40-speech-1');
+      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=aura-317c');
       const instance=await createAuraRigLightform(canvas,{trackPointer:false,stars:false,fullFigure:true,operatorStudio:true,webcam:true,
         onRenderStatus:status=>{if(serial===generation)cameraStatus(status);},
         onError:error=>{if(serial!==generation)return;failure=error;cameraStatus('failed');if(!loading)recover();}
       });
       if(serial!==generation){instance.dispose();return;}
       if(failure){instance.dispose();throw failure;}
-      rig=instance;document.body.classList.toggle('full-body',['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion));
+      rig=instance;document.body.classList.toggle('full-body',['V31','V39.1','V40','V317C'].includes(canvas.dataset.avatarVersion));
       rig.setSuspended(compact);rig.setEconomy(economy);rig.setState(state);
     }catch(error){if(serial===generation){console.warn('Aura camera unavailable:',error?.message||error);cameraStatus('failed');recover();}}
     finally{if(serial===generation)loading=false;}
@@ -773,6 +773,13 @@ const voice = (() => {
   const rememberPlayback = handle => { if(handle?.text){recentPlayback=handle.text;recentUntil=Date.now()+1800;} };
   const show = () => { $('voice').checked=readAloud; $('voice').setAttribute('aria-pressed',String(readAloud)); };
   let engine='gemini';try{const e=localStorage.getItem('jaco.stage.voiceEngine');if(['neural','gemini','piper','browser'].includes(e))engine=e;}catch{}
+  // Honour an explicit voice selection. Prefer installed local speech on a fresh profile.
+  let voiceChosen=false;
+  try{voiceChosen=Boolean(localStorage.getItem('jaco.stage.voiceEngine'));}catch{}
+  $('voiceEngine').addEventListener('change',()=>{voiceChosen=true;});
+  if(!voiceChosen)fetch('/api/aura/voice/engines',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(info=>{
+    if(!voiceChosen && info?.explicitSelection && info.engines?.piper){engine='piper';$('voiceEngine').value=engine;}
+  }).catch(()=>{});
   $('voiceEngine').value=engine;$('voiceEngine').addEventListener('change',()=>{engine=$('voiceEngine').value;try{localStorage.setItem('jaco.stage.voiceEngine',engine);}catch{}});
   const showText=()=>{log.dataset.textReplies=String($('textReplies').checked);store('jaco.stage.textReplies',$('textReplies').checked);};
   $('textReplies').checked=stored('jaco.stage.textReplies',true);
@@ -887,7 +894,7 @@ const voice = (() => {
         if(capabilities.engines?.[engine]===false)throw Error('VOICE_ENGINE_NOT_CONFIGURED');
       }
       // Keep streamed voice on the legacy view; V31 and explicit cues use measured PCM and actual audio-clock timing.
-      const from = engine==='gemini'&&!['V31','V39.1','V40'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
+      const from = engine==='gemini'&&!['V31','V39.1','V40','V317C'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
       if(current!==handle||from>=parts.length)return;
       let next = synth(parts[from].text);
       for (let i = from; i < parts.length; i++) {
