@@ -76,7 +76,7 @@
   },
   "optionalDependencies": {
     "electron": "latest",
-    "pm2": "^7.1.2"
+    "pm2": "^7.1.4"
   },
   "devDependencies": {
     "vite": "^8.3.6"
