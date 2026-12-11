@@ -270,3 +270,9 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 .intro { width: min(1100px, calc(100% - 32px)); margin: 8px auto 40px; }
 .intro-video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #02060b; border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 24px 80px rgba(15, 163, 209, .12); }
 .intro-caption { margin: 14px auto 0; max-width: 640px; text-align: center; color: var(--muted); font-size: 15px; }
+
+/* Account panel in the JACO Link section */
+.account { margin-top: 28px; padding: 18px 20px; max-width: 760px; border-radius: 12px;
+  border: 1px solid rgba(127, 194, 247, .22); background: rgba(12, 35, 61, .45); }
+.account .dl-h { margin-top: 0; }
+.account [hidden] { display: none; }

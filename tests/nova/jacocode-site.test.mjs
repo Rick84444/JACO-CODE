@@ -152,7 +152,10 @@ test('JACO Cloud preview has a downloadable Windows launcher and a fixed authent
   assert.ok(cmd.includes('https://jacocode.com/install.ps1'));
   assert.ok(cmd.includes('if errorlevel 1 exit /b %ERRORLEVEL%'));
   assert.ok(!/\|\s*iex/i.test(cmd));
-  const dest=ORIGIN+'/link/remote.html';
+  // The installer starts JACO Lite after installing, instead of only telling the user to find it in the Start menu.
+  assert.match(cmd, /start "JACO Lite" \/D "%USERPROFILE%" "%JACO_LAUNCHER%"/);
+  assert.match(cmd, /LOCALAPPDATA%\\JACO Lite\\bin\\jaco-lite\.cmd/);
+  const dest='https://jaco-cloud-relay-validation.onrender.com/link/remote.html';
   const www=await worker.fetch(new Request('https://www.jacocode.com/cloud'), {});
   assert.equal(www.status,301);
   assert.equal(www.headers.get('location'), ORIGIN+'/cloud');
@@ -166,4 +169,20 @@ test('JACO Cloud preview has a downloadable Windows launcher and a fixed authent
   const dl=await worker.fetch(new Request(ORIGIN+'/download/JACO-Cloud.cmd'), {ASSETS:{fetch:async()=>new Response(cmd)}});
   assert.equal(dl.status,200);
   assert.equal(dl.headers.get('content-disposition'),'attachment; filename="JACO-Cloud.cmd"');
+});
+
+// The sign-in is one clear path: login returns to JACO Remote, the account panel and the header share one script,
+// and "JACO today" is a section of the page that the navigation reaches.
+test('login returns to JACO Remote and the account panel and "JACO today" section exist', () => {
+  assert.match(html, /id="signin" href="\/auth\/google\?next=\/link\/remote\.html"/);
+  const panel = /<div id="account"[\s\S]*?<\/div>/.exec(html)?.[0];
+  assert.ok(panel, 'account panel');
+  assert.match(panel, /id="account-login" href="\/auth\/google\?next=\/link\/remote\.html"/);
+  assert.match(panel, /id="account-remote" href="\/link\/remote\.html" hidden/);
+  assert.match(panel, /id="account-logout"[^>]*hidden/);
+  assert.match(html, /<section id="today"/);
+  assert.match(html, /<a href="#today">/);
+  const script = readFileSync(pub('auth.js'), 'utf8');
+  for (const id of ['signin', 'account-status', 'account-login', 'account-remote', 'account-logout']) assert.ok(script.includes(`'${id}'`), id);
+  assert.match(script, /\/auth\/me/);
 });
