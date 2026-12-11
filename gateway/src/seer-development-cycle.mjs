@@ -114,6 +114,7 @@ export function createDevelopmentCycle({
         last_trigger: reason,
         last_event_key: eventKey || null,
         last_started_at: startedAt,
+        ...(reason === 'operator-goal' ? { pending_operator_turns: pending().filter(turn => turn.eventKey !== eventKey) } : {}),
       });
       emit('development_cycle.started', { reason, event_key: eventKey || null });
       const result = await runTurn({ reason, eventKey });
@@ -142,31 +143,19 @@ export function createDevelopmentCycle({
       return { ok: false, error: error.message, state: next };
     } finally {
       inFlight = false;
-      // An operator goal that arrived during this turn runs next instead of being dropped.
-      if (pendingForced.length) {
-        const queued = pendingForced.shift();
-        trigger(queued.reason, { eventKey: queued.eventKey, force: true });
-      }
+      drainPending();
     }
   }
 
-  const pendingForced = [];
-  function trigger(reason, { eventKey = null, force = false } = {}) {
-    const why = clean(reason) || 'unspecified';
+  // Persist admitted operator turns with the scheduler state. The head stays
+  // on disk until the same write marks it running; a crash before that is safe to resume.
+  const pending = () => (Array.isArray(state().pending_operator_turns) ? state().pending_operator_turns : [])
+    .filter(turn => turn?.reason === 'operator-goal' && /^operator-goal:[a-zA-Z0-9_-]+$/.test(turn.eventKey));
+
+  function scheduleTurn(why, eventKey, force) {
     const current = state();
-    if (!force && eventKey && current.last_event_key === eventKey) {
-      return { accepted: false, reason: 'duplicate_event' };
-    }
-    if (inFlight || scheduled) {
-      if (!force) return { accepted: false, reason: 'in_flight' };
-      if (eventKey && pendingForced.some(item => item.eventKey === eventKey)) return { accepted: true, queued: true };
-      pendingForced.push({ reason: why, eventKey });
-      emit('development_cycle.queued', { reason: why, event_key: eventKey || null });
-      return { accepted: true, queued: true };
-    }
     const eligibleAt = Number(current.next_eligible_at || 0);
     const delay = !force && eligibleAt > now() ? eligibleAt - now() : 0;
-
     persist({
       status: delay > 0 ? 'scheduled_backoff' : 'scheduled',
       last_trigger: why,
@@ -186,6 +175,49 @@ export function createDevelopmentCycle({
     return { accepted: true, delay_ms: delay };
   }
 
+  function drainPending() {
+    if (inFlight || scheduled) return { accepted: false, reason: 'in_flight' };
+    const next = pending()[0];
+    return next ? scheduleTurn(next.reason, next.eventKey, true) : { accepted: false, reason: 'queue_empty' };
+  }
+
+  function recoverPending() {
+    if (inFlight || scheduled) return { accepted: false, reason: 'in_flight' };
+    const previous = state();
+    // A turn that had already started is not silently retried. Graph execution
+    // and its existing durable receipts own outcome reconciliation, not this queue.
+    if (previous.status === 'running' && previous.last_trigger === 'operator-goal') {
+      persist({ status: 'interrupted', interrupted_event_key: previous.last_event_key,
+        last_error: 'OPERATOR_PLANNING_INTERRUPTED' });
+      emit('development_cycle.interrupted', { event_key: previous.last_event_key });
+    }
+    return drainPending();
+  }
+
+  function trigger(reason, { eventKey = null, force = false } = {}) {
+    const why = clean(reason) || 'unspecified';
+    const current = state();
+    if (force && why === 'operator-goal') {
+      if (!/^operator-goal:[a-zA-Z0-9_-]+$/.test(String(eventKey || ''))) return { accepted: false, reason: 'invalid_operator_goal_event' };
+      const list = pending();
+      if (list.some(item => item.eventKey === eventKey)) {
+        if (!inFlight && !scheduled) drainPending();
+        return { accepted: true, queued: true };
+      }
+      if (current.last_event_key === eventKey || current.interrupted_event_key === eventKey) return { accepted: false, reason: 'duplicate_event' };
+      persist({ pending_operator_turns: [...list, { reason: why, eventKey }] });
+      if (inFlight || scheduled) {
+        emit('development_cycle.queued', { reason: why, event_key: eventKey });
+        return { accepted: true, queued: true };
+      }
+      return drainPending();
+    }
+    if (!force && eventKey && current.last_event_key === eventKey) return { accepted: false, reason: 'duplicate_event' };
+    if (inFlight || scheduled) return { accepted: false, reason: 'in_flight' };
+    if (pending().length) return drainPending();
+    return scheduleTurn(why, eventKey, force);
+  }
+
   function watchdog({ staleAfterMs = 300_000 } = {}) {
     const current = state();
     const last = Number(current.last_completed_at || current.last_started_at || 0);
@@ -197,6 +229,7 @@ export function createDevelopmentCycle({
 
   return {
     trigger,
+    recoverPending,
     watchdog,
     state: () => ({ ...state(), in_flight: inFlight, scheduled }),
   };
