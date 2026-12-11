@@ -1,8 +1,8 @@
 // jacocode.com: static assets from ./public with security headers, Google sign-in (auth.mjs), byte ranges for the
 // replay video, and robots.txt pointing at the sitemap. Reconstructed from the deployed jaco-site bundle; the only
 // behavioural change is the Sitemap line in robots.txt.
-import { handleAuth } from './auth.mjs';
-import { handleLink, handleLinkHostSocket, JacoLinkRoom, JacoLinkPairing } from './link.mjs';
+import { handleAuth, verifySiteSession } from './auth.mjs';
+import { handleLink, handleLinkHostSocket, privateOwner, privateLinkReady, JacoLinkRoom, JacoLinkPairing } from './link.mjs';
 export { JacoLinkRoom, JacoLinkPairing };
 
 const WINDOWS_ZIP = '/download/jaco-lite-windows.zip';
@@ -87,8 +87,17 @@ export default {
       if (res) return withHeaders(res, url.pathname, { noStore: true });
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+    // Private mode uses authenticated APIs; redirect the entry page through Google.
+    // Both extensionless and .html asset routes must follow the same login flow.
+    if (env.LINK_ENABLED==='private' && /^\/link\/(?:remote|connect)(?:\.html)?$/.test(url.pathname)) {
+      if(!privateLinkReady(env))return withHeaders(new Response('Link not configured',{status:503}),url.pathname,{noStore:true});
+      const session=await verifySiteSession(request,env.SESSION_SECRET);
+      const next='/link/'+(url.pathname.includes('connect')?'connect.html':'remote.html')+url.search;
+      if(!session)return withHeaders(Response.redirect(new URL('/auth/google?next='+encodeURIComponent(next),url.origin),302),url.pathname,{noStore:true});
+      if(String(session.email).trim().toLowerCase()!==privateOwner(env))return withHeaders(new Response('Link account not allowed',{status:403}),url.pathname,{noStore:true});
+    }
     // Stable customer-facing entry point. Keep the validation relay on its own OAuth origin.
-    if (url.pathname === '/cloud' || url.pathname === '/cloud/') return Response.redirect('https://jaco-cloud-relay-validation.onrender.com/link/remote.html', 302);
+    if (url.pathname === '/cloud' || url.pathname === '/cloud/') return Response.redirect(new URL('/link/remote.html',url.origin),302);
     if (url.pathname === '/health') return Response.json({ ok: true, service: 'jaco-site' });
     if (url.pathname === '/robots.txt') return new Response(ROBOTS, { headers: { 'content-type': 'text/plain' } });
     // The bundled Windows archive is larger than Cloudflare's single-asset limit.
