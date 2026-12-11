@@ -336,3 +336,21 @@ test('interpreters are an Aura-product capability: off by default, on in the Aur
   // Interpreters are write-mode: shell_read never reaches them.
   assert.equal(classify('bash', ['-c', 'ls'], { workspace: ws, env: aura, mode: 'read' }).reason, 'WRITE_COMMAND_IN_READ_MODE');
 });
+
+test('Windows process inventory permits only one exact local image and a fixed output contract', () => {
+  const ws=workspace();
+  const args=['/FI','IMAGENAME eq blender.exe','/FO','CSV','/NH'];
+  assert.equal(c(ws,'tasklist',args,{mode:'read'}).ok,true);
+  for (const bad of [[],['/V'],['/S','remote'],['/FI','IMAGENAME eq *.exe','/FO','CSV','/NH'],['/FI','IMAGENAME eq blender.exe & whoami','/FO','CSV','/NH'],[...args,'/V'],['/FI','IMAGENAME ne blender.exe','/FO','CSV','/NH']]) {
+    assert.equal(c(ws,'tasklist',bad,{mode:'read'}).reason,'TASKLIST_NAMED_IMAGE_ONLY');
+  }
+  assert.equal(c(ws,'powershell',['-NoProfile','-Command','Get-Process blender'],{mode:'read',env:{JACO_SHELL_INTERPRETERS:'1'}}).reason,'WRITE_COMMAND_IN_READ_MODE');
+  assert.deepEqual(resolveProgram('tasklist','win32','node',()=>true,{SystemRoot:'C:\\Windows'}),{cmd:'C:\\Windows\\System32\\tasklist.exe',prefix:[]});
+  assert.equal(resolveProgram('tasklist','linux','node',()=>true,{SystemRoot:'C:\\Windows'}).cmd,null);
+  assert.equal(resolveProgram('tasklist','win32','node',()=>false,{SystemRoot:'C:\\Windows'}).cmd,null);
+  assert.equal(resolveProgram('tasklist','win32','node',()=>true,{}).cmd,null);
+  assert.deepEqual(resolveProgram('tasklist','win32','node',()=>true,{SYSTEMROOT:'C:\\Windows'}),{cmd:'C:\\Windows\\System32\\tasklist.exe',prefix:[]});
+  assert.equal(commandEnv({SYSTEMROOT:'C:\\Windows',TOKEN:'do-not-forward'}).SYSTEMROOT,'C:\\Windows');
+  assert.equal(commandEnv({SYSTEMROOT:'C:\\Windows',TOKEN:'do-not-forward'}).TOKEN,undefined);
+
+});

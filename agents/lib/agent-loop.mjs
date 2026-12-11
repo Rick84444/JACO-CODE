@@ -47,6 +47,9 @@ export function stuckActionName(type, data) {
 // What a result means for the next step, in words. A bare error code or an unchanged file looked like
 // "try again" to the model; it is "this is already done".
 export function hintFor(receipt) {
+  const shellError = [receipt?.error, receipt?.result?.reason, receipt?.result?.error].filter(v => typeof v === 'string').join(' ');
+  if (/WRITE_COMMAND_IN_READ_MODE/i.test(shellError)) return 'The read-only shell rejected a write-capable program or interpreter before execution. Do not retry the wrapper or switch to write mode just to perform a read. Use shell_info for supported commands, repo-list/repo-read for authorized workspace inspection, or an advertised read-only desktop/process inventory tool. Split independent reads into separate calls. If the required capability is not available, report its exact absence; never bypass the policy.';
+
   // A model that writes a file through an MCP connector is refused and tried again and again (2026-11-06).
   if (/MCP_TOOL_NOT_READ_ONLY:[^:\s]*(?:write|edit|create|move|delete)/i.test(String(receipt?.error || ''))) return 'Files in your workspace are written with repo-write (a new file) or repo-edit (a change), not through a connector. Use those; if they are not in your list, this mission may not change files: say so and call blocked.';
   if (/MCP_(?:SERVER_UNKNOWN|TOOL_UNKNOWN|TOOL_NOT_FOUND)/i.test(String(receipt?.error || ''))) return 'No valid tool identifier was found. Refresh the authorized catalog and select the exact advertised server/tool and argument schema; do not retry an unknown identifier.';
@@ -456,6 +459,14 @@ export async function runAgentMission({
           return end({ blocked: true, reason: blockedReason }, { error: 'PLANNER_BLOCKED:'+blockedReason });
         }
         // A plain answer after real work is the model's final answer: propose it for verification.
+        // A successful earlier discovery is not evidence that the later failed operation worked.
+        // Require an explicit completion proposal (still checked by the runtime) or a new
+        // tool step after a failure, instead of treating incidental prose as completion.
+        if (text && receipts.at(-1)?.ok === false) {
+          if (++idle > maxIdleReplies) return recoverStalledStrategy('TEXT_AFTER_FAILED_TOOL');
+          messages.push({ role: 'user', content: 'The latest tool step failed. Earlier successful receipts do not verify that step. Inspect the last receipt, select a different authorized approach, or explicitly call complete/blocked with the actual evidence. Never retry a mutation with unknown outcome.' });
+          continue;
+        }
         if (text && receipts.some(r => r.ok)) {
           const refused = await proposeCompletion(text);
           if (!refused) return { executed: true, receipts, steps, completed: true, answer: text };
