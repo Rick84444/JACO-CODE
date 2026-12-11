@@ -1,3 +1,5 @@
+// DEPRECATED (2026-12-10): legacy Render adaptation of JACO Link. Production Link is the Cloudflare
+// Worker on jacocode.com (docs/architecture/LINK_CONTROL_PLANE.md); hosts no longer trust Render origins.
 import {JacoLinkPairing,JacoLinkRoom} from '../../site/jacocode.com/link.mjs';
 import {createLinkStorage,createRpcAdmission} from './render-store.mjs';
 // Adapt the existing room/pairing implementation. One active Render process

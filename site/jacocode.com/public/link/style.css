@@ -29,3 +29,4 @@ footer{font-size:.75rem;line-height:1.4;padding-bottom:max(12px,env(safe-area-in
 @media(max-width:360px){.tabs button{font-size:.8125rem}.brand{letter-spacing:.1em}.connection strong{font-size:.875rem}}
 
 #chat .composer{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end}#chat .composer-actions{display:flex;flex-wrap:wrap;justify-content:end;gap:6px}#chat .composer-actions button{min-height:44px;padding-inline:10px}#chat .composer-hint{grid-column:1/-1;color:inherit;opacity:.76}@media(max-width:420px){#chat .composer{grid-template-columns:minmax(0,1fr)}#chat .composer-actions{justify-content:stretch}#chat .composer-actions button{flex:1}}
+.top-right{display:flex;align-items:center;gap:10px}.signout{border:1px solid #28424d;color:#a1e3eb;background:#10202c;padding:6px 11px;border-radius:8px;font-size:.8125rem;min-height:36px}.signout[hidden]{display:none}@media(pointer:coarse){.signout{min-height:44px}}

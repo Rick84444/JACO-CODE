@@ -62,7 +62,7 @@ test('GitHub, Hugging Face and the VS Code extension are linked, and local links
   assert.match(html, /<section id="open"/);
   assert.match(html, /<a href="#open">/);
   for (const href of [...html.matchAll(/(?:href|src|poster)="(\/[^"#?]+)/g)].map(m => m[1])) {
-    if (href === '/cloud' || href.startsWith('/auth/') || PUBLISHED_AT_RELEASE.some(prefix => href.startsWith(prefix))) continue;
+    if (href === '/cloud' || href === '/login' || href.startsWith('/auth/') || PUBLISHED_AT_RELEASE.some(prefix => href.startsWith(prefix))) continue;
     assert.ok(existsSync(pub(href.slice(1))), `missing ${href}`);
   }
   assert.doesNotMatch(html, /<script[^>]+src="https?:/);
@@ -77,7 +77,7 @@ test('every asset the page and the stylesheet reference is in the deployed folde
     ...[...sources.matchAll(/url\(['"]?(\/[^)'"#?]+)/g)].map(m => m[1]),
   ]);
   for (const href of referenced) {
-    if (href === '/cloud' || href.startsWith('/auth/') || PUBLISHED_AT_RELEASE.some(prefix => href.startsWith(prefix))) continue;
+    if (href === '/cloud' || href === '/login' || href.startsWith('/auth/') || PUBLISHED_AT_RELEASE.some(prefix => href.startsWith(prefix))) continue;
     assert.ok(existsSync(pub(href.slice(1))), `a deploy would remove ${href} from the live site`);
   }
   for (const asset of ['brand/jaco-logo.png', 'brand/jaco-icon-192.png']) assert.ok(existsSync(pub(asset)), asset);

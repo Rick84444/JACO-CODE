@@ -61,6 +61,14 @@ img { max-width: 100%; }
 .signin:hover { border-color: rgba(151, 212, 255, .55); background-color: rgba(36, 103, 166, .32); }
 .signin:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
 @media (pointer: coarse) { .signin { min-height: 44px; } }
+.signout {
+  margin-left: 8px; min-height: 36px; padding: 5px 10px; border-radius: 8px;
+  font: inherit; font-size: 12px; color: var(--muted); cursor: pointer;
+  background: transparent; border: 1px solid rgba(127, 194, 247, .18);
+}
+.signout:hover { color: var(--fg); border-color: rgba(151, 212, 255, .45); }
+.signout:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+@media (pointer: coarse) { .signout { min-height: 44px; } }
 
 main { max-width: 1180px; margin: 0 auto; padding: 0 16px; }
 .replay { max-width: 1360px; margin-left: 50%; transform: translateX(-50%); width: min(1360px, calc(100vw - 32px)); }

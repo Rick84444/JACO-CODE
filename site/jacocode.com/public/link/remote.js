@@ -239,9 +239,9 @@ async function initialize(){
   try{
     const me=await api('/me');
     text($('pcstate'),'Inloggad som '+me.email);
-    show('login',false);connect();await getHosts();
+    show('login',false);show('signout',true);connect();await getHosts();
   }catch(e){
-    show('login',true);show('workspace',false);show('pair',false);
+    show('login',true);show('signout',false);show('workspace',false);show('pair',false);
     state('Inloggning krävs','Logga in med ditt JACO-konto.');
   }
 }
@@ -253,6 +253,11 @@ $('revoke').addEventListener('click',async()=>{
     await api('/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({deviceId:selected})});
     selected=null;error('');await getHosts();
   }catch(e){error('Återkallandet kunde inte bekräftas: '+e.message);}
+});
+$('signout').addEventListener('click',()=>{
+  // Ends only this browser's site session. Paired computers stay paired; use Ta bort to revoke one.
+  $('signout').disabled=true;socket?.close();
+  fetch('/auth/logout',{method:'POST',credentials:'same-origin'}).finally(()=>location.reload());
 });
 $('retry').addEventListener('click',()=>{if(socket?.readyState!==1)connect();void getHosts();});
 $('host').addEventListener('change',event=>{selected=event.target.value;void refreshIdentity();void refresh(activeView);});
