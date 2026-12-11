@@ -423,3 +423,55 @@ test('a lost ack response keeps the delivered result; resume returns it and reco
   assert.equal(spendEntries(root).length, 1);
   assert.deepEqual(client.pendingJobs(), []);
 }));
+
+// Skyfire stand-in that takes real time, so concurrent hires interleave across the token calls.
+const slowSkyfire = () => {
+  const s = { calls: [] };
+  s.createPayToken = async (args) => { s.calls.push(args); await new Promise(r => setTimeout(r, 15)); return `h.${args.sellerServiceId}.${s.calls.length}`; };
+  return s;
+};
+
+test('concurrent hires cannot both pass a cap that fits only one', () => fixture(async (root) => {
+  const ex = await fakeExchange({ price: 2, fee: 0.2 });
+  const skyfire = slowSkyfire();
+  const { client, store } = build(root, ex, { skyfire });
+  store.setExchangeBudget({ perJobUsd: 3, perDayUsd: 4, perMonthUsd: 100 }, 'operator');
+  ex.script.push({ state: 'DELIVERED' });
+  const results = await Promise.all([
+    client.hire({ cardHash: ex.hash, task: 'one', requestId: 'req_parallel_1' }),
+    client.hire({ cardHash: ex.hash, task: 'two', requestId: 'req_parallel_2' }),
+  ]);
+  const states = results.map(r => r.state).sort();
+  assert.deepEqual(states, ['REFUSED', 'SETTLED']);
+  const refused = results.find(r => r.state === 'REFUSED');
+  assert.equal(refused.reason, 'EXCHANGE_BUDGET_EXCEEDED');
+  assert.equal(posts(ex).length, 1, 'exactly one offer is sent');
+  assert.equal(skyfire.calls.length, 2, 'only the winner mints its pass and job token');
+  assert.ok(skyfire.calls.every(c => !c.buyerTag.startsWith(refused.requestId)), 'the refused hire minted nothing');
+  assert.equal(spendEntries(root).length, 1);
+}));
+
+test('a resumed job and a new hire cannot both pass a cap that fits only one', () => fixture(async (root) => {
+  const ex = await fakeExchange({ price: 2, fee: 0.2 });
+  const skyfire = slowSkyfire();
+  const { client, store } = build(root, ex, { skyfire });
+  store.setExchangeBudget({}, 'operator');
+  ex.failPost = true;                               // the first offer never reached the cloud
+  const lost = await client.hire({ cardHash: ex.hash, task: 'resume me', requestId: 'req_resume_par' });
+  assert.deepEqual([lost.state, lost.offerId], ['OUTCOME_UNKNOWN', null]);
+  ex.failPost = false;
+  store.setExchangeBudget({ perJobUsd: 3, perDayUsd: 4, perMonthUsd: 100 }, 'operator');
+  const mintedBefore = skyfire.calls.length;
+  const postsBefore = posts(ex).length;
+  ex.script.push({ state: 'DELIVERED' });
+  const [fresh, resumed] = await Promise.all([
+    client.hire({ cardHash: ex.hash, task: 'new job', requestId: 'req_new_par1' }),
+    client.hire({ cardHash: ex.hash, task: 'resume me', requestId: 'req_resume_par' }),
+  ]);
+  const passed = [fresh, resumed].filter(r => r.state === 'SETTLED');
+  assert.equal(passed.length, 1, 'exactly one of them proceeds');
+  const blocked = fresh.state === 'SETTLED' ? resumed : fresh;
+  assert.equal(blocked.reason, 'EXCHANGE_BUDGET_EXCEEDED');
+  assert.equal(posts(ex).length - postsBefore, 1, 'exactly one offer is sent');
+  assert.equal(skyfire.calls.length - mintedBefore, 2, 'only the one that proceeds mints tokens');
+}));

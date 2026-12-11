@@ -168,11 +168,12 @@ export function createExchangeClient({
     return { passToken, jobToken };
   }
 
+  // The caller has already persisted `job` (so its amount is reserved) in the same synchronous
+  // step as its budget check; nothing awaits between the check and the reservation.
   async function submit(job, task, passSeller) {
     let tokens;
     try { tokens = await mintTokens(job, passSeller, job.card.jaco.provider.sellerServiceId); }
     catch (error) { return { refused: String(error?.message || 'SKYFIRE_UNAVAILABLE').slice(0, 80) }; }
-    pending.put(job);
     const r = await call('POST', '/exchange/v1/offers', {
       requestId: job.requestId, cardHash: job.cardHash, task, deadline: job.deadline,
       passToken: tokens.passToken, jobToken: tokens.jobToken,
@@ -262,10 +263,12 @@ export function createExchangeClient({
     // The offer response was lost: re-post under the same requestId. The ledger answers the
     // existing offer if it was created; otherwise this explicit call creates it now.
     if (now() >= job.deadline) return unknown(job, 'OFFER_ID_UNKNOWN_AFTER_DEADLINE');
-    const check = mandates.evaluateExchangeSpend(job.totalUsd, now(), reservedUsd(job.requestId));
-    if (!check.allowed) return unknown(job, check.reason);
     const { passSeller } = await readCards();
     if (!passSeller) return unknown(job, 'EXCHANGE_PASS_SELLER_UNKNOWN');
+    // Check and re-reserve in one synchronous step (the record stays in the store, so other hires count it).
+    const check = mandates.evaluateExchangeSpend(job.totalUsd, now(), reservedUsd(job.requestId));
+    if (!check.allowed) return unknown(job, check.reason);
+    pending.put({ ...job, updatedAt: now() });
     const sent = await submit(job, task, passSeller);
     if (sent.refused) return unknown(job, sent.refused);
     if (sent.unknown) return unknown(job, sent.unknown);
@@ -296,14 +299,17 @@ export function createExchangeClient({
       if (!listing) return { ...base, state: 'REFUSED', reason: 'CARD_NOT_FOUND' };
       if (listing.online !== true) return { ...base, state: 'REFUSED', reason: 'PROVIDER_OFFLINE' };
       const totalUsd = (cents(listing.priceUsd) + cents(listing.feeUsd)) / 100;
+      if (!passSeller) return { ...base, state: 'REFUSED', reason: 'EXCHANGE_PASS_SELLER_UNKNOWN' };
+      // Budget check and reservation in one synchronous step: a concurrent hire that checks next
+      // already counts this job, so two hires cannot both pass a cap that fits only one.
       const check = mandates.evaluateExchangeSpend(totalUsd, now(), reservedUsd(requestId));
       if (!check.allowed) return { ...base, state: 'REFUSED', reason: check.reason };
-      if (!passSeller) return { ...base, state: 'REFUSED', reason: 'EXCHANGE_PASS_SELLER_UNKNOWN' };
       const job = {
         requestId, cardHash, taskHash, offerId: null, agentId: null, card: listing.card,
         priceUsd: listing.priceUsd, feeUsd: listing.feeUsd, totalUsd,
         deadline: now() + deadlineSeconds * 1000, createdAt: now(), state: 'SUBMITTING',
       };
+      pending.put(job);
       const sent = await submit(job, task, passSeller);
       if (sent.refused) { pending.remove(requestId); return { ...base, state: 'REFUSED', reason: sent.refused }; }
       if (sent.unknown) return unknown(job, sent.unknown);

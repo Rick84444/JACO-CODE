@@ -10,11 +10,13 @@ interface Budget { perJobUsd: number; perDayUsd: number; perMonthUsd: number; co
 interface Status {
   budget: Budget | null; stateValid: boolean; quarantinedFrom: string | null;
   pending: { requestId: string; state: string; priceUsd: number; feeUsd: number; lastReason: string | null }[];
-  skyfireBuyerConfigured: boolean; skyfireBuyerSecret: string; linkPaired: boolean;
+  skyfireBuyerConfigured: boolean; skyfireBuyerSecret: string; linkPaired: boolean; mutationAuthRequired: boolean;
 }
 
-const post = (url: string, body: unknown) => fetch(url, {
-  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+// operatorKey: the session-only operator credential (JACO_ORG_OPERATOR_TOKEN), as in the standing
+// mandate and organization panels. It is never stored; setting a budget requires it.
+const post = (url: string, body: unknown, operatorKey = '') => fetch(url, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', ...(operatorKey ? { 'x-jaco-operator-token': operatorKey } : {}) }, body: JSON.stringify(body),
 }).then(readAuraResponse);
 
 export const AgentExchangePanel: React.FC = () => {
@@ -24,6 +26,7 @@ export const AgentExchangePanel: React.FC = () => {
   const [perDay, setPerDay] = useState('20');
   const [perMonth, setPerMonth] = useState('100');
   const [buyerKey, setBuyerKey] = useState('');
+  const [operatorKey, setOperatorKey] = useState('');
   const [confirmQuarantine, setConfirmQuarantine] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -47,7 +50,7 @@ export const AgentExchangePanel: React.FC = () => {
   const activate = () => run(async () => {
     const amounts = { perJobUsd: Number(perJob), perDayUsd: Number(perDay), perMonthUsd: Number(perMonth) };
     // A quarantined ledger is acknowledged only by the separate confirmation below, never implicitly.
-    await post('/api/aura/exchange/budget', { action: 'set', ...amounts, ...(confirmQuarantine ? { acknowledgeQuarantine: true } : {}) });
+    await post('/api/aura/exchange/budget', { action: 'set', ...amounts, ...(confirmQuarantine ? { acknowledgeQuarantine: true } : {}) }, operatorKey);
     setConfirmQuarantine(false);
   });
   const revoke = () => run(async () => { setConfirmRevoke(false); await post('/api/aura/exchange/budget', { action: 'revoke' }); });
@@ -91,7 +94,14 @@ export const AgentExchangePanel: React.FC = () => {
           </label>
         </div>
       )}
-      <button onClick={() => void activate()} disabled={busy || (Boolean(status?.quarantinedFrom) && !confirmQuarantine)}
+      {status?.mutationAuthRequired !== false && (
+        <label className="flex flex-col gap-0.5 text-[10px] text-neutral-300">
+          {tr('Operatörsnyckel (lagras inte)', 'Operator credential (not stored)')}
+          <input type="password" autoComplete="off" value={operatorKey} onChange={e => setOperatorKey(e.target.value)} disabled={busy}
+            placeholder="JACO_ORG_OPERATOR_TOKEN" className="w-full bg-[#161719] border border-[#505153] rounded p-1 text-[11px] text-neutral-200" />
+        </label>
+      )}
+      <button onClick={() => void activate()} disabled={busy || (Boolean(status?.quarantinedFrom) && !confirmQuarantine) || (status?.mutationAuthRequired !== false && !operatorKey)}
         className="px-2 py-1 rounded bg-emerald-800 hover:bg-emerald-700 text-white text-[10px] disabled:opacity-40">Aktivera Agent Exchange</button>
       <div className="space-y-1">
         <div className="text-[10px] text-neutral-300">{tr('Skyfire-köparnyckel', 'Skyfire buyer key')}: {status?.skyfireBuyerConfigured ? tr('sparad', 'stored') : tr('saknas', 'missing')}</div>
