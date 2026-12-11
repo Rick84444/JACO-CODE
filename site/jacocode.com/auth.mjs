@@ -121,7 +121,11 @@ export async function handleAuth(request, env, url, fetchImpl = fetch) {
     const valid = claims && claims.aud === env.GOOGLE_CLIENT_ID && ['https://accounts.google.com', 'accounts.google.com'].includes(claims.iss) && claims.exp > now && claims.nonce === pending.nonce && claims.email_verified === true && claims.sub && claims.email;
     if (!valid) return message(400, 'The sign-in could not be verified.', clear);
     const session = await seal({ sub: claims.sub, email: claims.email, name: claims.name || claims.email, exp: now + SESSION_DAYS * 86400 }, env.SESSION_SECRET);
-    const res = new Response(null, { status: 302, headers: { location: safeAuthReturn(pending.returnTo,env.MCP_OAUTH_NATIVE==='1') } });
+    const requestedReturn = safeAuthReturn(pending.returnTo,env.MCP_OAUTH_NATIVE==='1');
+    // General site login opens private Link only for its configured, verified owner.
+    const owner = typeof env.LINK_OWNER_EMAIL==='string' ? env.LINK_OWNER_EMAIL.trim().toLowerCase() : '';
+    const returnTo = requestedReturn==='/' && env.LINK_ENABLED==='private' && owner && String(claims.email).trim().toLowerCase()===owner ? '/link/remote.html' : requestedReturn;
+    const res = new Response(null, { status: 302, headers: { location: returnTo } });
     res.headers.append('set-cookie', clear);
     res.headers.append('set-cookie', cookie('jaco_session', session, { maxAge: SESSION_DAYS * 86400 }));
     return res;
