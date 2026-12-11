@@ -167,7 +167,7 @@ function brainPanel() {
       planOption(),
       el('div', { class: 'setup-option' }, el('strong', {}, t('Lokal modell (inget lämnar datorn)', 'Local model (nothing leaves your computer)')),
         el('p', {}, localOk ? t('En lokal modell hittades. Den är gratis och privat.', 'A local model was found. It is free and private.')
-          : t('Ingen lokal modell hittades. Installera Ollama (ollama.com), hämta en modell och kontrollera igen.', 'No local model found. Install Ollama (ollama.com), pull a model and check again.')),
+          : t('Ingen lokal modell hittades. Starta din lokala modellserver (t.ex. llama.cpp eller Ollama) och kontrollera igen.', 'No local model found. Start your local model server (e.g. llama.cpp or Ollama) and check again.')),
         localOk ? button(t('Använd lokal modell', 'Use the local model'), () => { state.local = true; state.message = t('Lokal modell vald. Nästa steg kopplar den.', 'Local model chosen. The next step connects it.'); render(); }, { primary: true }) : button(t('Sök igen', 'Look again'), () => act('scan', async () => {}))),
       el('div', { class: 'setup-option' }, el('strong', {}, t('Molnmodell med nyckel', 'Cloud model with a key')),
         el('p', {}, t('Till exempel Gemini (gratis nivå) från aistudio.google.com/apikey. Nyckeln sparas krypterad på din dator.', 'For example Gemini (free tier) from aistudio.google.com/apikey. The key is stored encrypted on your computer.')),
@@ -207,15 +207,35 @@ function providerPanel() {
   const suggestion = (preferred && { provider: preferred.id, model: preferred.defaultModel && preferred.models.includes(preferred.defaultModel) ? preferred.defaultModel : preferred.models[0] }) || suggestModel(usable);
   const prov = el('select', { 'aria-label': t('Tjänst', 'Service') }, ...usable.map(p => el('option', { value: p.id, selected: p.id === suggestion?.provider }, `${p.id}${p.local ? ' (' + t('lokal', 'local') + ')' : ''}`)));
   const model = el('select', { 'aria-label': t('Modell', 'Model') });
-  const fill = () => { const p = usable.find(x => x.id === prov.value); model.replaceChildren(...(p?.models || []).map(m => el('option', { value: m, selected: m === suggestion?.model && p.id === suggestion.provider }, String(m).replace(/^models\//, '')))); };
+  const fill = () => { const p = usable.find(x => x.id === prov.value); model.replaceChildren(...(p?.models || []).map(m => el('option', { value: m, selected: m === suggestion?.model && p.id === suggestion.provider }, String(m).replace(/^models\\//, '')))); };
   prov.addEventListener('change', fill); fill();
+  const address = el('input', { type: 'url', value: 'http://127.0.0.1:9380/v1', 'aria-label': t('Lokal modelladress', 'Local model address') });
+  const connectLocal = () => {
+    const url = address.value.trim();
+    return act('local-provider', async () => {
+      const endpoint = new URL(url);
+      if (!['http:', 'https:'].includes(endpoint.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) || endpoint.username || endpoint.password) throw new Error(t('Ange en lokal HTTP-adress utan inloggningsuppgifter.', 'Enter a loopback HTTP address without credentials.'));
+      const r = await post('/api/aura/workbench/providers/connect', { url }, 60000);
+      if (!r.ok || r.data.discovery?.state !== 'READY' || !r.data.provider) throw new Error(String(r.data.discovery?.state || r.data.error || 'PROVIDER_UNREACHABLE'));
+      state.message = t('Lokal provider ansluten. Välj och testa modellen ovan.', 'Local provider connected. Select and test the model above.');
+    });
+  };
   return el('div', {},
     el('p', {}, t('Välj modellen Aura ska tänka med. JACO ställer en testfråga innan den godkänns.', 'Choose the model Aura thinks with. JACO asks a test question before it is accepted.')),
-    usable.length ? el('div', { class: 'setup-row' }, prov, model, button(t('Koppla', 'Connect'), () => act('provider', async () => {
-      const r = await post('/api/aura/model', { provider: prov.value, model: model.value }, 60000);
-      if (!r.ok || r.data.choice?.model !== model.value) throw new Error(String(r.data?.probe?.error || r.data?.error || t('Modellen svarade inte på testfrågan.', 'The model did not answer the test question.')).slice(0, 160));
-      state.message = t('Modellen svarade. Den är kopplad.', 'The model answered. It is connected.');
-    }), { primary: true, disabled: Boolean(state.busy) })) : el('p', {}, t('Ingen modell är tillgänglig än. Gå tillbaka till steg 2.', 'No model is available yet. Go back to step 2.')));
+    usable.length ? el('div', { class: 'setup-row' }, prov, model, button(t('Koppla', 'Connect'), () => {
+      const selected = { provider: prov.value, model: model.value };
+      return act('provider', async () => {
+        const r = await post('/api/aura/model', selected, 180000);
+        if (!r.ok || r.data.choice?.model !== selected.model || r.data.choice?.provider !== selected.provider) throw new Error(String(r.data?.probe?.error || r.data?.error || t('Modellen svarade inte på testfrågan.', 'The model did not answer the test question.')).slice(0, 160));
+        state.message = t('Modellen svarade. Den är kopplad.', 'The model answered. It is connected.');
+      });
+    }, { primary: true, disabled: Boolean(state.busy) })) : el('p', {}, t('Ingen verifierad modell är tillgänglig än.', 'No verified model is available yet.')),
+    el('p', { class: 'setup-hint' }, t('Registrerade providers (även otillgängliga)', 'Registered providers (including unavailable)')),
+    el('ul', { class: 'setup-list' }, state.providers.map(p => el('li', {}, p.id, p.local ? ' (local)' : '', ' — ', p.credentialReady === false ? t('nyckel saknas', 'missing credential') : p.models?.length ? `${p.models.length} ${t('modeller', 'models')}` : t('inga modeller svarar', 'no models responding')))),
+    el('p', {}, t('Anslut en lokal modellserver, exempelvis Bonsai via llama.cpp. Ingen API-nyckel krävs för en lokal server utan autentisering.', 'Connect a local model server, e.g. Bonsai via llama.cpp. No API key is required for an unauthenticated local server.')),
+    el('div', { class: 'setup-row' }, address, button(t('Anslut lokal provider', 'Connect local provider'), connectLocal, { disabled: Boolean(state.busy) })),
+    el('div', { class: 'setup-row' }, button(t('Uppdatera modeller', 'Refresh models'), () => act('provider-scan', async () => {}), { disabled: Boolean(state.busy) }),
+      el('a', { href: '/ide', target: '_blank', rel: 'noopener' }, t('Fullständig providerhantering i IDE', 'Full provider management in IDE'))));
 }
 
 function activatePanel() {
