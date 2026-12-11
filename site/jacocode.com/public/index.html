@@ -123,6 +123,7 @@
 <header class="top">
   <a class="mark" href="/" aria-label="JACO home"><img src="/brand/jaco-logo.png" alt="JACO IDE" width="150" height="50"></a>
   <nav aria-label="Main">
+    <a href="#today">Today</a>
     <a href="#replay">Replay</a>
     <a href="#how">How it works</a>
     <a href="#workspace">Workspace</a>
@@ -134,7 +135,7 @@
     <a href="#faq">FAQ</a>
     <a href="#open">Open source</a>
   </nav>
-  <a class="signin" id="signin" href="/auth/google">Sign in with Google</a>
+  <a class="signin" id="signin" href="/auth/google?next=/link/remote.html">Sign in with Google</a>
 </header>
 
 <main>
@@ -162,6 +163,48 @@
     </ol>
     <p class="dl-note">No Termux installation is needed for remote access. Google sign-in alone does not grant remote control of a new computer. Cloud and Link remain a preview; public availability and mobile voice calls are not yet verified.</p>
     <p class="cta"><a class="btn" href="/cloud">Open JACO Cloud on Android (preview)</a> <a class="ghost" href="#lite-download">Set up a computer</a></p>
+    <div id="account" class="account" aria-live="polite">
+      <h3 class="dl-h">Your JACO account</h3>
+      <p id="account-status" class="dl-note">Log in with Google to see the computers you have approved and to open Aura from your phone. We keep your Google identity only; missions, files and prompts stay on your own computer.</p>
+      <p class="cta" id="account-actions">
+        <a class="btn" id="account-login" href="/auth/google?next=/link/remote.html">Sign in with Google</a>
+        <a class="ghost" id="account-remote" href="/link/remote.html" hidden>Open JACO Remote</a>
+        <a class="ghost" id="account-logout" href="#" hidden>Sign out</a>
+      </p>
+    </div>
+  </section>
+
+  <section id="today" class="how" aria-labelledby="today-title">
+    <p class="kicker">DECEMBER 2026</p>
+    <h2 id="today-title">JACO today</h2>
+    <p class="lead">What the current build does, taken from the changes merged to the open repository. These describe the code and its tests; they are not a promise about your machine, and Cloud and Link are still a preview.</p>
+    <div class="cards">
+      <article class="card">
+        <h3>Goals that do not wait for chat</h3>
+        <p>Aura queues your goals as missions on their own. Talking to her from the IDE or from your phone through Link no longer blocks a running mission, and a chat message cannot start work in the wrong project.</p>
+      </article>
+      <article class="card">
+        <h3>You come first on your computer</h3>
+        <p>When Aura needs your keyboard and screen she pauses while you are using them, and carries on when you stop. A mission stays pinned to the model you chose, in chat and in planning alike.</p>
+      </article>
+      <article class="card">
+        <h3>Safer edits, checked twice</h3>
+        <p>Files are written atomically, a conflicting change is refused instead of overwritten, and the receipt carries a hash read back from disk. Coding missions share one evidence-driven cycle and get one bounded correction when proof is missing.</p>
+      </article>
+      <article class="card">
+        <h3>Build your own integrations</h3>
+        <p>A new Integration Builder skill teaches Aura to design a scoped connection or plugin to an outside service, with credentials kept out of prompts and logs. Anything outgoing still waits for your approval.</p>
+      </article>
+      <article class="card">
+        <h3>A clearer Link and Cloud</h3>
+        <p>Link keeps one account identity from your Google sign-in to the approved computer. Native OAuth for MCP clients and a machine-readable service catalog for agents are built and tested; the public Cloud relay is still in validation.</p>
+      </article>
+      <article class="card">
+        <h3>More on Windows</h3>
+        <p>The Windows build bundles a small local MCP plugin that only tells other tools who JACO is, and an optional step can set up a separate computer for Aura to work in. The second is optional and has not been verified on every machine.</p>
+      </article>
+    </div>
+    <p class="fine">Every item is in the public repository with its tests. A passing test is not proof of how it behaves on your phone or your PC; that is why Android and Cloud are labelled preview.</p>
   </section>
 
   <section class="intro" aria-label="Aura">

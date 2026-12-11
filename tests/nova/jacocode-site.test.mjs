@@ -167,3 +167,19 @@ test('JACO Cloud preview has a downloadable Windows launcher and a fixed authent
   assert.equal(dl.status,200);
   assert.equal(dl.headers.get('content-disposition'),'attachment; filename="JACO-Cloud.cmd"');
 });
+
+// The sign-in is one clear path: login returns to JACO Remote, the account panel and the header share one script,
+// and "JACO today" is a section of the page that the navigation reaches.
+test('login returns to JACO Remote and the account panel and "JACO today" section exist', () => {
+  assert.match(html, /id="signin" href="\/auth\/google\?next=\/link\/remote\.html"/);
+  const panel = /<div id="account"[\s\S]*?<\/div>/.exec(html)?.[0];
+  assert.ok(panel, 'account panel');
+  assert.match(panel, /id="account-login" href="\/auth\/google\?next=\/link\/remote\.html"/);
+  assert.match(panel, /id="account-remote" href="\/link\/remote\.html" hidden/);
+  assert.match(panel, /id="account-logout"[^>]*hidden/);
+  assert.match(html, /<section id="today"/);
+  assert.match(html, /<a href="#today">/);
+  const script = readFileSync(pub('auth.js'), 'utf8');
+  for (const id of ['signin', 'account-status', 'account-login', 'account-remote', 'account-logout']) assert.ok(script.includes(`'${id}'`), id);
+  assert.match(script, /\/auth\/me/);
+});
