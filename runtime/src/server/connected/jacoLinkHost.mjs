@@ -3,7 +3,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import WebSocket from 'ws';
-import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES } from '../../../../site/jacocode.com/link-protocol.mjs';
+import { readRemoteLaserFrame } from '../../../../agents/lib/remote-laser-vision.mjs';
+import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, MCP_VISION_PATH } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
 const TRUSTED_ORIGINS = new Set([DEFAULT_ORIGIN,'https://cloud.jacocode.com','https://jaco-cloud-relay-validation.onrender.com','https://jaco-cloud-validation.onrender.com']);
@@ -202,9 +203,26 @@ export function createJacoLinkHost({
             ...(payload.duplicate===true?{duplicate:true}:{})});
         return;
       }
-      const valid=validateRemoteCall(payload);
+      const visionAllowed=()=>process.env.JACO_REMOTE_ALLOW_SCREEN_VIEW==='1' && process.env.JACO_AURA_DESKTOP_SCREEN_VIEW==='1' && origin!=='https://jacocode.com';
+      const valid=validateRemoteCall(payload,{allowMcpVision:visionAllowed()});
       if(!valid.ok){
         if(typeof payload?.id==='string')candidate.send(json({type:'rpc_result',id:payload.id,status:403,body:{error:valid.error}}));
+        return;
+      }
+      const vision=valid.method==='GET' && MCP_VISION_PATH.exec(valid.path);
+      if(vision){
+        if(pendingCalls>=8){candidate.send(json({type:'rpc_result',id:valid.id,status:429,body:{error:'LOCAL_BUSY'}}));return;}
+        pendingCalls++;
+        void (async()=>{
+          try{
+            const result=await readRemoteLaserFrame({enabled:visionAllowed(),args:{missionId:vision[1]},runtimeUrl:localBaseUrl.replace(/\/$/,''),token:process.env.JACO_GATEWAY_TOKEN||process.env.GATEWAY_TOKEN||'',fetchImpl});
+            // Never send an observation over a replacement/revoked socket or after local opt-out.
+            if(socket!==candidate||candidate.readyState!==1||!visionAllowed())return;
+            const body=json(result);
+            candidate.send(json({type:'rpc_result',id:valid.id,status:body.length>MAX_RESPONSE_BYTES?413:result.isError?409:200,body:body.length>MAX_RESPONSE_BYTES?{error:'FRAME_EXCEEDS_LINK_LIMIT'}:result}));
+          }catch{if(socket===candidate&&candidate.readyState===1)candidate.send(json({type:'rpc_result',id:valid.id,status:503,body:{error:'LOCAL_VISION_UNAVAILABLE'}}));}
+          finally{pendingCalls--;}
+        })();
         return;
       }
       void respond(valid.id,valid);

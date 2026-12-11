@@ -58,3 +58,9 @@ Remote is not considered operational until all are true:
 3. Mutation tools fail closed unless `JACO_REMOTE_ALLOW_MUTATIONS=1`.
 4. Remote status is ready only when ModelRelay single-writer is available and at least one real surface is observed.
 5. A real mission completes through Nova and stores a verified receipt that cannot be forged by the caller.
+
+## ChatGPT Laser Vision candidate (PR #435)
+
+The local bridge advertises `remote_laser_vision` only with `JACO_REMOTE_ALLOW_SCREEN_VIEW=1`. The cloud MCP advertises `jaco_laser_vision` only when `MCP_OAUTH_ALLOW_SCREEN=1` and the token has both `jaco.read` and `jaco.screen`. The paired Windows host also requires `JACO_REMOTE_ALLOW_SCREEN_VIEW=1` and the existing `JACO_AURA_DESKTOP_SCREEN_VIEW=1`; the normal phone route cannot request this operation. The synthetic MCP route is not a public HTTP route. The host reads only the existing current mission's verified frame, never starts capture or changes the screen. The cloud verifies the mission ID, frame timestamp, session ID and SHA-256 again. Screen data is returned only to the requesting MCP call, not stored as memory by this code.
+
+The existing Link response cap remains 256 KiB (including Base64/JSON); larger frames fail closed. No compression/chunking, live deployment, real OAuth provider integration, or user screen export is claimed. Flags remain off by default. PR #430 OAuth discovery changes must be reconciled before merging. Do not enable screen sharing or write gates before review and explicit device-owner authorization. Run the OAuth, render-link, remote bridge, remote laser vision and Link SaaS contract tests together. Never disable TLS verification during dependency installation.

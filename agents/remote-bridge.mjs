@@ -8,6 +8,7 @@
 
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
+import { readRemoteLaserFrame, laserVisionTool } from './lib/remote-laser-vision.mjs';
 import { pathToFileURL } from 'node:url';
 import { buildAgentCard, joinWorkplace } from './lib/workplace-session.mjs';
 import { followResolvedRuntime } from './lib/resolved-endpoints.mjs';
@@ -74,6 +75,7 @@ export function createRemoteBridge({
   runtime = process.env.JACO_RUNTIME_URL || 'http://127.0.0.1:3000',
   fetchImpl = fetch,
   allowMutations = process.env.JACO_REMOTE_ALLOW_MUTATIONS === '1',
+  allowScreenView = process.env.JACO_REMOTE_ALLOW_SCREEN_VIEW === '1',
   modelId = process.env.JACO_REMOTE_MODEL_ID || `remote-bridge-${process.pid}`,
 } = {}) {
   const runtimeUrl = runtime.replace(/\/$/, '');
@@ -202,9 +204,12 @@ export function createRemoteBridge({
               additionalProperties: false,
             },
             annotations: { readOnlyHint: method === 'GET' || name === 'remote_observe', openWorldHint: true },
-          })) });
+          })).concat(allowScreenView ? [laserVisionTool] : []) });
         }
         if (msg.method !== 'tools/call') return error(-32601, 'Method not found');
+        if (msg.params?.name === laserVisionTool.name) {
+          return reply(await readRemoteLaserFrame({ enabled: allowScreenView, args: msg.params.arguments ?? {}, runtimeUrl, token, fetchImpl }));
+        }
         const definition = TOOL_DEFINITIONS.find(item => item[0] === msg.params?.name);
         if (!definition) return error(-32602, 'Unknown tool');
         const args = msg.params.arguments || {};
