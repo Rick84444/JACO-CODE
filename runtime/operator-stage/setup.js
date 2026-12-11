@@ -76,7 +76,7 @@ const explainKey = code => ({
 const PLAN = '/api/aura/workbench/chatgpt-plan';
 let planTimer = 0;
 const planAction = async (name, body) => {
-  const r = await post(`${PLAN}/${name}`, body, 45000);
+  const r = await post(`${PLAN}/${name}`, body, name === 'test' ? 180000 : 45000);
   if (!r.ok) throw new Error(t('ChatGPT svarade inte som väntat: ', 'ChatGPT did not respond as expected: ') + String(r.data.error || r.status));
   return r.data;
 };
@@ -116,11 +116,20 @@ function planOption() {
     plan.state === 'waiting' ? button(t('Avbryt', 'Cancel'), () => act('chatgpt', async () => { clearTimeout(planTimer); await planAction('disconnect'); })) : null);
   const model = el('select', { 'aria-label': t('ChatGPT-modell', 'ChatGPT model') }, ...(plan.models || []).map(m => el('option', { value: m.id, selected: m.id === plan.use?.model }, m.label)));
   return el('div', { class: 'setup-option' }, title, el('p', { class: 'held-mark' }, `${t('✓ Inloggad', '✓ Signed in')} ${plan.account || ''}`),
-    plan.use?.enabled ? el('p', {}, `${t('Aura-chatten svarar med', 'Aura chat answers with')} ${plan.use.model}`) : about,
+    plan.use?.enabled ? el('p', {}, `${t('Vald ChatGPT-modell', 'Selected ChatGPT model')}: ${plan.use.model}`) : about,
+    el('p', {}, plan.verifiedAt ? t('Ett modellsvar har observerats.', 'A model response has been observed.') : t('Inloggning är inte ett verifierat modellsvar.', 'Sign-in is not a verified model response.')),
+    el('p', {}, t('Bakgrundsanrop kräver separat godkännande i IDE.', 'Background requests require separate consent in the IDE.')),
     plan.models?.length ? el('div', { class: 'setup-row' }, model,
-      button(plan.use?.enabled ? t('Byt till vald modell', 'Switch to this model') : t('Använd i chatten', 'Use for chat'), () => act('chatgpt', async () => {
-        await planAction('use', { enabled: true, model: model.value }); state.message = t('Aura svarar nu med din ChatGPT-plan.', 'Aura now answers with your ChatGPT plan.');
-      }), { primary: true, disabled: Boolean(state.busy) }))
+      button(t('Testa och välj ChatGPT (använder kvot)', 'Test and select ChatGPT (uses quota)'), () => {
+        const selected = model.value;
+        return act('chatgpt', async () => {
+          const receipt = await planAction('test', { model: selected });
+          if (receipt.model !== selected || !receipt.verifiedAt) throw new Error('SIWC_MODEL_RESULT_MISMATCH');
+          const result = await planAction('use', { enabled: true, model: selected });
+          if (!result.use?.enabled || result.use.model !== selected) throw new Error('SIWC_SELECTION_NOT_CONFIRMED');
+          state.message = t('ChatGPT-modellen svarade och valdes.', 'ChatGPT model answered and was selected.');
+        });
+      }, { primary: true, disabled: Boolean(state.busy) }))
       : button(t('Hämta modeller', 'Discover models'), () => act('chatgpt', async () => { await planAction('models'); }), { disabled: Boolean(state.busy) }),
     button(t('Koppla från', 'Disconnect'), () => act('chatgpt', async () => { await planAction('disconnect'); }), { disabled: Boolean(state.busy) }));
 }
@@ -197,6 +206,14 @@ function vaultPanel() {
     el('p', {}, t('Sparade nycklar i Windows-valvet kan hämtas in i JACO:s egna krypterade förvar. Värdena visas aldrig.', 'Credentials saved in the Windows vault can be fetched into JACO\'s own encrypted store. The values are never shown.')),
     el('p', { class: 'setup-hint', role: 'status' }, summary),
     rows.length ? el('ul', { class: 'setup-list' }, list) : null,
+    el('p', {}, t('Lokalt identifierade nycklar (värden visas inte).', 'Locally identified credentials (values are not displayed).')),
+    el('ul', { class: 'setup-list' }, (state.vault?.configured || []).map(name => el('li', {}, name))),
+    button(t('Kontrollera modellnycklar', 'Check model credentials'), () => act('credential-scan', async () => {
+      const result = await get('/api/aura/workbench/providers/scan', 90000);
+      if (!result?.success || !Array.isArray(result.providers)) throw new Error('PROVIDER_SCAN_FAILED');
+      state.credentialScan = result.providers;
+    }), { disabled: Boolean(state.busy) }),
+    state.credentialScan ? el('ul', { class: 'setup-list' }, state.credentialScan.map(p => el('li', {}, p.id, ' — ', p.state, ' · ', String(p.models ?? 0), ' ', t('modeller', 'models')))) : null,
     pending.length ? el('div', { class: 'setup-row' }, button(t('Hämta alla', 'Fetch all'), () => act('vault-all', fetchSome(pending)), { primary: true, disabled: Boolean(state.busy) }),
       button(t('Hoppa över', 'Skip'), () => { state.skippedVault = true; remember('jaco.setup.skipVault', '1'); state.view = null; render(); refresh(); })) : null);
 }
@@ -230,6 +247,7 @@ function providerPanel() {
         state.message = t('Modellen svarade. Den är kopplad.', 'The model answered. It is connected.');
       });
     }, { primary: true, disabled: Boolean(state.busy) })) : el('p', {}, t('Ingen verifierad modell är tillgänglig än.', 'No verified model is available yet.')),
+    planOption(),
     el('p', { class: 'setup-hint' }, t('Registrerade providers (även otillgängliga)', 'Registered providers (including unavailable)')),
     el('ul', { class: 'setup-list' }, state.providers.map(p => el('li', {}, p.id, p.local ? ' (local)' : '', ' — ', p.credentialReady === false ? t('nyckel saknas', 'missing credential') : p.models?.length ? `${p.models.length} ${t('modeller', 'models')}` : t('inga modeller svarar', 'no models responding')))),
     el('p', {}, t('Anslut en lokal modellserver, exempelvis Bonsai via llama.cpp. Ingen API-nyckel krävs för en lokal server utan autentisering.', 'Connect a local model server, e.g. Bonsai via llama.cpp. No API key is required for an unauthenticated local server.')),
