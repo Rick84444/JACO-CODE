@@ -207,7 +207,7 @@ function providerPanel() {
   const suggestion = (preferred && { provider: preferred.id, model: preferred.defaultModel && preferred.models.includes(preferred.defaultModel) ? preferred.defaultModel : preferred.models[0] }) || suggestModel(usable);
   const prov = el('select', { 'aria-label': t('Tjänst', 'Service') }, ...usable.map(p => el('option', { value: p.id, selected: p.id === suggestion?.provider }, `${p.id}${p.local ? ' (' + t('lokal', 'local') + ')' : ''}`)));
   const model = el('select', { 'aria-label': t('Modell', 'Model') });
-  const fill = () => { const p = usable.find(x => x.id === prov.value); model.replaceChildren(...(p?.models || []).map(m => el('option', { value: m, selected: m === suggestion?.model && p.id === suggestion.provider }, String(m).replace(/^models\\//, '')))); };
+  const fill = () => { const p = usable.find(x => x.id === prov.value); model.replaceChildren(...(p?.models || []).map(m => el('option', { value: m, selected: m === suggestion?.model && p.id === suggestion.provider }, (String(m).startsWith('models/') ? String(m).slice(7) : String(m))))); };
   prov.addEventListener('change', fill); fill();
   const address = el('input', { type: 'url', value: 'http://127.0.0.1:9380/v1', 'aria-label': t('Lokal modelladress', 'Local model address') });
   const connectLocal = () => {
