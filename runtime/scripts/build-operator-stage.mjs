@@ -15,6 +15,7 @@ export const STAGE_FILES = {
   'index.html': 'operator-stage/index.html',
   'stage.css': 'operator-stage/stage.css',
   'stage.js': 'operator-stage/stage.js',
+  'stage-connections.mjs': 'operator-stage/connections.mjs',
   'setup.js': 'operator-stage/setup.js',
   'setup-steps.mjs': 'operator-stage/setupSteps.mjs',
   'vendor/aura-rig.mjs': 'src/lib/auraRigLightform.mjs',

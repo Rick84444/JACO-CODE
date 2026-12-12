@@ -4,11 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JACO Desktop</title>
-  <link rel="stylesheet" href="/stage.css?v=graphite-helvetica-1">
+  <link rel="stylesheet" href="/stage.css?v=graphite-connections-1">
 </head>
 <body>
   <header class="bar">
     <div class="brand"><img class="logo" src="/branding/jaco-logo.png" alt="JACO"><span class="dot" id="liveDot" title="Live connection"></span></div>
+    <button class="ide" type="button" id="connectionsLauncher" aria-haspopup="dialog" aria-controls="connectionsDialog">Anslutningar</button>
     <div class="status" id="status">Connecting to Aura…</div>
     <div class="model-box" id="desktopModelBox">
       <button type="button" class="ide" id="modelBtn" aria-haspopup="dialog" aria-expanded="false" title="Choose the model Aura thinks with">Model</button>
@@ -33,6 +34,51 @@
     <button type="button" class="ide" id="workFocusBtn" aria-pressed="false" title="Show live work">Show work</button>
     <button type="button" class="ide" id="ideToggle" aria-pressed="false" title="Open the IDE beside Aura">Open IDE</button>
   </header>
+  <dialog id="connectionsDialog" aria-labelledby="connectionsTitle">
+    <header class="connections-header">
+      <div><h2 id="connectionsTitle">Anslutningar</h2><p>Aura och uppdragen körs på datorn. Välj tjänst utifrån vad du vill göra.</p></div>
+      <form method="dialog"><button type="submit" autofocus>Stäng</button></form>
+    </header>
+    <div class="connections-grid">
+      <article><h3>JACO Link</h3><p>Privat fjärrstyrning. Parkoppla den här datorn med ditt JACO-konto.</p>
+        <p id="connectionsLinkStatus" class="connection-result" role="status">Status okänd</p>
+        <div class="connection-buttons">
+          <button type="button" id="connectionsLinkStart" aria-describedby="connectionsLinkStatus" disabled>Aktivera Link</button>
+          <a id="connectionsLinkApproval" target="_blank" rel="noopener noreferrer" hidden>Bekräfta konto</a>
+          <a href="https://jacocode.com/link/remote.html" target="_blank" rel="noopener noreferrer">Öppna privata Link</a>
+        </div>
+      </article>
+      <article><h3>JACO Cloud</h3><p>Kundportalen på Render. Inloggning och parkoppling görs där. Startar inte en ny Aura.</p>
+        <div class="connection-buttons"><a href="https://jacocode.com/cloud" target="_blank" rel="noopener noreferrer">Öppna JACO Cloud</a></div>
+      </article>
+      <article><h3>JACO Edit</h3><p>Redigera det aktuella projektet i JACO eller anslut editorns lokala verktyg.</p>
+        <p id="connectionsEditorStatus" class="connection-result" role="status">Status okänd</p>
+        <div class="connection-buttons">
+          <a href="/ide?view=code" target="_blank" rel="noopener">Öppna editorn</a>
+          <button type="button" data-connection-start="editor" aria-describedby="connectionsEditorStatus" disabled>Aktivera Edit-verktygen</button>
+        </div>
+      </article>
+      <article><h3>Render</h3><p>Drift för JACO Cloud. Anslut JACO till befintliga verktyg eller öppna Render för driftsättning.</p>
+        <p id="connectionsRenderStatus" class="connection-result" role="status">Status okänd</p>
+        <div class="connection-buttons">
+          <button type="button" data-connection-start="render" aria-describedby="connectionsRenderStatus" disabled>Anslut verktygen</button>
+          <a href="https://dashboard.render.com/" target="_blank" rel="noopener noreferrer">Öppna Render</a>
+        </div>
+      </article>
+      <article><h3>Cloudflare</h3><p>Domäner, tunnlar och privat Link. Att ansluta verktygen ändrar ingen tunnel.</p>
+        <p id="connectionsCloudflareStatus" class="connection-result" role="status">Status okänd</p>
+        <div class="connection-buttons">
+          <button type="button" data-connection-start="cloudflare-api" aria-describedby="connectionsCloudflareStatus" disabled>Anslut verktygen</button>
+          <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Öppna Cloudflare</a>
+        </div>
+      </article>
+    </div>
+    <footer class="connections-footer">
+      <button type="button" id="connectionsRefresh">Uppdatera status</button>
+      <a href="/ide?view=connections" target="_blank" rel="noopener">Hantera verktygsanslutningar</a>
+      <p id="connectionsNotice" role="status"></p>
+    </footer>
+  </dialog>
   <main id="stage">
     <div class="rail left" id="railLeft" aria-label="Strategy and current work"></div>
     <section class="center" aria-label="Conversation with Aura">
@@ -126,6 +172,6 @@
     <div id="galleryRunning" aria-label="Open apps"></div>
     <div class="desktop-tray"><span id="desktopClock"></span></div>
   </nav>
-  <script type="module" src="/stage.js?v=office-v40-speech-1"></script>
+  <script type="module" src="/stage.js?v=office-connections-1"></script>
 </body>
 </html>

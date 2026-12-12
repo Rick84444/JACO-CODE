@@ -8,6 +8,7 @@ import { analyzeAuraSpeech } from '/vendor/auraSpeechAnalysis.mjs';
 import { pcmSamples, recognitionText, createSpeechTurn, createConversationSpeech } from '/vendor/speech-parts.mjs';
 import { richSegments, readableEvent, colourTokens, repeatLabel } from '/vendor/stageText.mjs';
 import { init as initSetup } from '/setup.js';
+import { initConnections } from '/stage-connections.mjs';
 import { parseAuraMissionCommand } from '/vendor/auraChatCommands.mjs';
 
 const $ = id => document.getElementById(id);
@@ -2027,6 +2028,7 @@ if (detached) {
   } else if (detachedLive) connectLive();
   else pollTerminals();
 } else {
+  initConnections(document);
   $('workMenu').addEventListener('toggle', syncWorkBudget);
   $('remoteWindow').addEventListener('click', () => {
     remoteBudget = true;

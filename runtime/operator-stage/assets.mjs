@@ -62,6 +62,7 @@ function layout(runtimeRoot) {
   const source = {
     files: {
       '/': path.join(stage, 'index.html'), '/stage.css': path.join(stage, 'stage.css'), '/stage.js': path.join(stage, 'stage.js'),
+      '/stage-connections.mjs': path.join(stage, 'connections.mjs'),
       '/setup.js': path.join(stage, 'setup.js'), '/setup-steps.mjs': path.join(stage, 'setupSteps.mjs'),
       '/vendor/aura-rig.mjs': path.join(runtimeRoot, 'src/lib/auraRigLightform.mjs'),
       '/vendor/workspace-actions.mjs': path.join(runtimeRoot, 'src/lib/workspaceActions.mjs'),
@@ -77,6 +78,7 @@ function layout(runtimeRoot) {
   const release = {
     files: {
       '/': path.join(built, 'index.html'), '/stage.css': path.join(built, 'stage.css'), '/stage.js': path.join(built, 'stage.js'),
+      '/stage-connections.mjs': path.join(built, 'stage-connections.mjs'),
       '/setup.js': path.join(built, 'setup.js'), '/setup-steps.mjs': path.join(built, 'setup-steps.mjs'),
       '/vendor/aura-rig.mjs': path.join(built, 'vendor/aura-rig.mjs'),
       '/vendor/workspace-actions.mjs': path.join(built, 'vendor/workspace-actions.mjs'),

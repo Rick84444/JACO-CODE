@@ -336,8 +336,9 @@ export const JacoAuraComputeIDE: React.FC = () => {
   }, []);
   const needsModel = Boolean(activation.report && !activation.report.providers?.some(p => p.active));
   const cognitiveLive = useCognitiveLive();
+  const viewParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('view') : null;
   const [workspaceView, setWorkspaceView] = useState<CognitiveCanvas>(() =>
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('view') === 'code' ? 'code' : 'conversation'
+    viewParam === 'code' || viewParam === 'connections' ? viewParam : 'conversation'
   );
   const [workspacePinned, setWorkspacePinned] = useState(workspaceView === 'code');
   const [focusedEvent, setFocusedEvent] = useState<CognitiveEvent|null>(null);
@@ -428,7 +429,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
   },[drafts,documents]);
   // The conversation remains mounted while the operator inspects code or evidence.
   const openChat = () => { setWorkspaceView('conversation'); setSidePanelOpen(false); window.dispatchEvent(new Event('jaco:aura:focus')); };
-  const [connectionsTab,setConnectionsTab]=useState('models');
+  const [connectionsTab,setConnectionsTab]=useState(viewParam === 'connections' ? 'mcp' : 'models');
   const [sidebar, setSidebar] = useState<SidebarView>('explorer');
   const [terminalMode, setTerminalMode] = useState<TerminalMode>('raw');
   const [bottomPanel, setBottomPanel] = useState<BottomPanel>('missions');
