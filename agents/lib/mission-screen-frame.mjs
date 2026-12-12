@@ -1,14 +1,23 @@
 // Read only a fresh frame attested by this mission. Never persist image bytes in the mission or model history.
-import {readFileSync,statSync} from 'node:fs';
+import {readFileSync,statSync,existsSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {join, dirname} from 'node:path';
+import {join, dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+
+// The bundled runtime server (dist/server.cjs) has no import.meta.url, so fileURLToPath would throw
+// there. Fall back to the first known root that contains agents/.
+function agentsDir(env, cwd = process.cwd()) {
+  try { return dirname(dirname(fileURLToPath(import.meta.url))); } catch {}
+  const roots = [env.JACO_INSTALL_ROOT, env.JACO_REPO_ROOT, env.JACO_ROOT, cwd, resolve(cwd, '..')].filter(Boolean);
+  const root = roots.find(r => existsSync(join(r, 'agents', 'lib', 'mission-screen-frame.mjs'))) || resolve(cwd, '..');
+  return join(root, 'agents');
+}
 
 // Single source of truth shared by the original Win32 capture tool and
 // authenticated runtime preview. Never resolve relative to runtime/:
 // packaged GUI releases can reside in a different directory than agents/.
-export function missionScreenshotPath(env = process.env) {
-  const state = env.NOVA_STATE_DIR || join(dirname(fileURLToPath(import.meta.url)), '..', '.agent-state');
+export function missionScreenshotPath(env = process.env, cwd = process.cwd()) {
+  const state = env.NOVA_STATE_DIR || join(agentsDir(env, cwd), '.agent-state');
   return join(state, 'latest-observation.png');
 }
 

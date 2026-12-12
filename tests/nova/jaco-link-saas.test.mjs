@@ -314,10 +314,25 @@ test('only a paired host can queue a per-account durable call, never falsely cla
 });
 
 
-test('current Render validation origin is trusted, but arbitrary Render services are not', t=>{
+test('only the Cloudflare control plane (jacocode.com) is a trusted Link origin; retired Render relays are not', t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-render-origin-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const file=path.join(dir,'host.json');
-  assert.doesNotThrow(()=>createJacoLinkHost({file,origin:'https://jaco-cloud-relay-validation.onrender.com'}));
-  assert.throws(()=>createJacoLinkHost({file,origin:'https://other-service.onrender.com'}),/LINK_ORIGIN_NOT_TRUSTED/);
+  assert.doesNotThrow(()=>createJacoLinkHost({file,origin:'https://jacocode.com'}));
+  for(const origin of ['https://jaco-cloud-relay-validation.onrender.com','https://jaco-cloud-validation.onrender.com','https://cloud.jacocode.com','https://other-service.onrender.com'])
+    assert.throws(()=>createJacoLinkHost({file,origin}),/LINK_ORIGIN_NOT_TRUSTED/,origin);
+});
+
+test('JACO Link Android chat keeps message text readable and visible above the keyboard',()=>{
+  const base='site/jacocode.com/public/link/';
+  const css=fs.readFileSync(base+'style.css','utf8');
+  const html=fs.readFileSync(base+'remote.html','utf8');
+  const mobile=css.slice(css.lastIndexOf('/* Android readability:'));
+  assert.match(mobile,/font:clamp\(17px,4.25vw,18px\)/,'mobile base text must not be smaller than 17px');
+  assert.match(mobile,/\.app\{height:100vh;height:100dvh;min-height:0/,'the shell must use the dynamic viewport');
+  assert.match(mobile,/\.messages\{flex:1 1 0;min-height:0/,'chat scroll area must shrink when Android keyboard opens');
+  assert.match(mobile,/\.msg\{[^}]*font-size:1rem/,'conversation text must use readable body size');
+  assert.match(mobile,/\.msg\{[^}]*line-height:1\.65/,'conversation lines must be comfortably spaced');
+  assert.match(mobile,/\.msg small\{[^}]*font-size:\.75rem/,'speaker labels must remain readable');
+  assert.match(html,/interactive-widget=resizes-content/,'Android keyboard must resize the layout viewport');
 });

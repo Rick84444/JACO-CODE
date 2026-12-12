@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JACO Desktop</title>
-  <link rel="stylesheet" href="/stage.css?v=graphite-helvetica-1">
+  <link rel="stylesheet" href="/stage.css?v=aura335">
 </head>
 <body>
   <header class="bar">
@@ -119,6 +119,9 @@
       </div>
     </div>
     <button type="button" id="taskGallery" aria-label="Start: application gallery" aria-pressed="false">Start</button>
+    <button type="button" id="callAura" title="Ring Aura" aria-label="Ring Aura" aria-haspopup="dialog">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#83e8ba" stroke-width="2" aria-hidden="true"><path d="M4 3h4l2 5-2.5 2.5a15 15 0 0 0 6 6L16 14l5 2v4q0 2-3 1C10 20 4 14 3 6q-.5-3 1-3Z"/></svg>
+    </button>
     <button type="button" id="taskAura">Aura</button>
     <button type="button" id="taskBoard" aria-pressed="true">Gameboard</button>
     <button type="button" id="taskTerminal">Terminal</button>
@@ -126,6 +129,10 @@
     <div id="galleryRunning" aria-label="Open apps"></div>
     <div class="desktop-tray"><span id="desktopClock"></span></div>
   </nav>
-  <script type="module" src="/stage.js?v=office-v40-speech-1"></script>
+  <dialog id="auraCall" aria-label="Samtal med Aura">
+    <div id="callViewport" aria-label="Aura 3D"></div>
+    <div class="call-controls"><strong>Aura</strong><span id="callState" role="status"></span><button type="button" id="hangUp" autofocus>Lägg på</button></div>
+  </dialog>
+  <script type="module" src="/stage.js?v=aura-333e2-g-portrait-1"></script>
 </body>
 </html>

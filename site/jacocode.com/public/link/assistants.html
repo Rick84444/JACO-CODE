@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#050b12">
+<link rel="stylesheet" href="/link/style.css"><link rel="stylesheet" href="/link/assistants.css">
+<title>Use JACO in ChatGPT and Claude</title></head><body>
+<main class="assistants">
+<div class="brand"><span class="brand-mark">J</span> JACO LINK</div>
+<h1 data-sv="Använd ditt JACO i ChatGPT och Claude">Use your JACO in ChatGPT and Claude</h1>
+<p data-sv="Lägg till adressen nedan i assistenten och logga in med ditt JACO-konto. Då når den din egen dator: Aura, planen och de MCP-kopplingar du väljer att dela.">Add the address below to the assistant and sign in with your JACO account. It then reaches your own computer: Aura, the plan and the MCP connections you choose to share.</p>
+<div class="address"><code id="address">https://jacocode.com/mcp</code><button id="copy" class="secondary" type="button" data-sv="Kopiera">Copy</button></div>
+<p id="account" role="status" aria-live="polite">…</p>
+
+<section aria-labelledby="add"><h2 id="add" data-sv="Lägg till i din assistent">Add it to your assistant</h2>
+<details open><summary>ChatGPT</summary><ol>
+<li data-sv="Öppna chatgpt.com/plugins på datorn, välj plus och sedan ”Add custom MCP server”.">Open chatgpt.com/plugins on a computer, choose the plus sign and then “Add custom MCP server”.</li>
+<li data-sv="Skriv namnet JACO, klistra in adressen och välj OAuth.">Enter the name JACO, paste the address and choose OAuth.</li>
+<li data-sv="Skapa pluginet, installera det och logga in med Google. Skriv sedan @JACO i en chatt.">Create the plugin, install it and sign in with Google. Then type @JACO in a chat.</li></ol>
+<p data-sv="Vad du kan lägga till beror på din ChatGPT-plan och arbetsytans regler.">What you can add depends on your ChatGPT plan and workspace rules.</p></details>
+<details><summary>Claude</summary><ol>
+<li data-sv="Öppna Inställningar, sedan Connectors, och välj ”Add custom connector”.">Open Settings, then Connectors, and choose “Add custom connector”.</li>
+<li data-sv="Klistra in adressen, välj Connect och logga in med Google.">Paste the address, choose Connect and sign in with Google.</li></ol></details>
+<details><summary>Claude Code</summary><ol>
+<li><span data-sv="Kör">Run</span> <code>claude mcp add --transport http jaco https://jacocode.com/mcp</code></li>
+<li data-sv="Skriv /mcp i Claude Code, välj jaco och logga in.">Type /mcp in Claude Code, choose jaco and sign in.</li></ol></details>
+<details><summary>VS Code</summary><ol>
+<li data-sv="Kör kommandot ”MCP: Add Server”, välj HTTP och klistra in adressen.">Run the command “MCP: Add Server”, choose HTTP and paste the address.</li>
+<li data-sv="Starta servern och godkänn inloggningen.">Start the server and approve the sign-in.</li></ol></details></section>
+
+<section aria-labelledby="share"><h2 id="share" data-sv="Välj vad assistenten får göra">Choose what the assistant may do</h2>
+<p data-sv="Ingen av dina MCP-kopplingar delas från början. I JACO på datorn: öppna Enheter, sedan JACO Link, och välj Läsa eller Full access för varje koppling under ”Delas med assistenter”. Med full access kan assistenten även ändra och ta bort. Betalningsverktyg som JACO känner igen är spärrade.">None of your MCP connections is shared at first. In JACO on the computer, open Devices, then JACO Link, and choose Read or Full access for each connection under “Shared with assistants”. With full access the assistant can also change and delete. Payment tools that JACO recognises are blocked.</p></section>
+
+<section id="granted" aria-labelledby="granted-title" hidden><h2 id="granted-title" data-sv="Assistenter med åtkomst">Assistants with access</h2>
+<p id="none" data-sv="Ingen assistent är ansluten ännu.">No assistant is connected yet.</p><ul id="list"></ul></section>
+<p><a href="/link/remote.html" data-sv="Öppna JACO Remote">Open JACO Remote</a></p>
+</main><script type="module" src="/link/assistants.js"></script></body></html>

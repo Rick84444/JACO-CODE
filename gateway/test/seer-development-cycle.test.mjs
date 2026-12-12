@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDevelopmentCycle, governorAdmission, chooseGovernorFocus, governorBaseline } from '../src/seer-development-cycle.mjs';
+import { createDevelopmentCycle, governorAdmission, chooseGovernorFocus, governorBaseline, operatorGoalForPlanningTurn } from '../src/seer-development-cycle.mjs';
 import { rankStrategies } from '../src/seer-strategy.mjs';
 
 test('governor blocks differently worded new work while active work needs completion or repair', () => {
@@ -185,4 +185,72 @@ test('with a goal in focus, a real reversible plan beats doing nothing; without 
   // A long shot still loses to idling, so the baseline keeps guarding against weak plans.
   assert.equal(rankStrategies([governorBaseline({ hasFocusGoal: true }), { ...lite, success_probability: 0.1, risk: 0.9, strategic_fit: 0.2, information_gain: 0.2 }])[0].id, 'baseline-no-new-mission');
   assert.equal(rankStrategies([governorBaseline(), lite])[0].id, 'baseline-no-new-mission');
+});
+
+
+test('three operator goals admitted during one planning turn retain identity and FIFO order', async () => {
+  const timers=[], started=[];
+  let release;
+  const cycle=createDevelopmentCycle({memory:memoryFixture(),schedule:fn=>timers.push(fn),
+    runTurn:({eventKey})=>{started.push(eventKey);return eventKey==='busy' ? new Promise(r=>{release=r;}) : {ok:true};}});
+  cycle.trigger('startup',{eventKey:'busy'});
+  const busy=timers.shift()();
+  for(const id of ['one','two','three','two'])cycle.trigger('operator-goal',{eventKey:'operator-goal:'+id,force:true});
+  release({ok:true});
+  await busy;
+  while(timers.length)await timers.shift()();
+  assert.deepEqual(started,['busy','operator-goal:one','operator-goal:two','operator-goal:three']);
+});
+
+test('explicit planning keeps its own workspace when another goal becomes primary', () => {
+  const active=new Map([['one',{status:'active',statement:'One',invariants:['observation_only']}],['two',{status:'active',statement:'Two',invariants:[]}]]);
+  const scopes=new Map([['one',{id:'one',project_root:'workspace-one',tool_hint:{toolName:'read'}}],
+    ['two',{id:'two',project_root:'workspace-two'}]]);
+  const read={readActiveGoal:id=>active.get(id),readGoalContext:id=>scopes.get(id),readPrimary:()=>scopes.get('two')};
+  assert.deepEqual(operatorGoalForPlanningTurn({...read,reason:'operator-goal',eventKey:'operator-goal:one'}),
+    {id:'one',project_root:'workspace-one',tool_hint:{toolName:'read'},statement:'One',invariants:['observation_only']});
+  assert.equal(operatorGoalForPlanningTurn({...read,reason:'operator-goal',eventKey:'operator-goal:missing'}),null);
+  active.get('one').status='cancelled';
+  assert.equal(operatorGoalForPlanningTurn({...read,reason:'operator-goal',eventKey:'operator-goal:one'}),null);
+  assert.equal(operatorGoalForPlanningTurn({...read,reason:'startup'}).id,'two');
+});
+test('restart resumes only durable waiting operator turns, in order, never the interrupted turn', async () => {
+  const memory=memoryFixture(), abandoned=[], timers=[], started=[], events=[];
+  const old=createDevelopmentCycle({memory,schedule:fn=>abandoned.push(fn),runTurn:()=>new Promise(()=>{})});
+  old.trigger('operator-goal',{eventKey:'operator-goal:interrupted',force:true});
+  void abandoned.shift()();
+  old.trigger('operator-goal',{eventKey:'operator-goal:next',force:true});
+  old.trigger('operator-goal',{eventKey:'operator-goal:last',force:true});
+  const fresh=createDevelopmentCycle({memory,schedule:fn=>timers.push(fn),emit:(type,payload)=>events.push({type,payload}),runTurn:async input=>{started.push(input.eventKey);return {ok:true};}});
+  assert.equal(fresh.recoverPending().accepted,true);
+  assert.equal(fresh.recoverPending().accepted,false);
+  while(timers.length) await timers.shift()();
+  assert.deepEqual(started,['operator-goal:next','operator-goal:last']);
+  assert.deepEqual(fresh.state().pending_operator_turns,[]);
+  assert.equal(fresh.state().interrupted_event_key,'operator-goal:interrupted');
+  assert.equal(events.filter(x=>x.type==='development_cycle.interrupted').length,1);
+});
+
+test('restart recovers the first operator turn if the timer never started it', async () => {
+  const memory=memoryFixture(), timers=[];
+  const old=createDevelopmentCycle({memory,schedule:()=>{},runTurn:()=>assert.fail('never started')});
+  old.trigger('operator-goal',{eventKey:'operator-goal:waiting',force:true});
+  const seen=[];
+  const fresh=createDevelopmentCycle({memory,schedule:fn=>timers.push(fn),runTurn:async ({eventKey})=>{seen.push(eventKey);return {ok:true};}});
+  assert.equal(fresh.recoverPending().accepted,true);
+  await timers.shift()();
+  assert.deepEqual(seen,['operator-goal:waiting']);
+  assert.equal(fresh.recoverPending().accepted,false);
+});
+
+test('an accepted operator goal with a skipped plan does not report work completed', async () => {
+  const timers=[], emitted=[];
+  const cycle=createDevelopmentCycle({memory:memoryFixture(),schedule:fn=>timers.push(fn),
+    emit:(type,payload)=>emitted.push({type,payload}),runTurn:async()=>({ok:true,skipped:'BASELINE_SCORED_HIGHEST'})});
+  cycle.trigger('operator-goal',{eventKey:'operator-goal:read-probe',force:true});
+  await timers.shift()();
+  assert.equal(cycle.state().status,'skipped');
+  assert.equal(cycle.state().last_skip_reason,'BASELINE_SCORED_HIGHEST');
+  assert.deepEqual(emitted.filter(x=>x.type==='development_cycle.skipped').map(x=>x.payload.event_key),['operator-goal:read-probe']);
+  assert.ok(!emitted.some(x=>x.type==='development_cycle.completed'));
 });

@@ -32,7 +32,8 @@ function Read-EnvLines {
   if (Test-Path $EnvPath) {
     foreach ($line in Get-Content $EnvPath) { [void]$lines.Add([string]$line) }
   }
-  return $lines
+  # The unary comma keeps PowerShell from unrolling the list into a string or object[].
+  return ,$lines
 }
 
 function Get-EnvValue([System.Collections.Generic.List[string]]$Lines, [string]$Key) {

@@ -1,0 +1,224 @@
+// OAuth 2.1 authorization server for the JACO MCP resource. The account is the existing Google site session;
+// grants live in that account's Link room. Codes and tokens are "<sealed route>.<secret>": the sealed part only says
+// which account room and grant to ask, and the room decides by the hash of the secret.
+import { verifySiteSession } from './auth.mjs';
+
+const enc = new TextEncoder(), dec = new TextDecoder();
+const SUB = /^[A-Za-z0-9_-]{1,160}$/, GRANT = /^[A-Za-z0-9_-]{22,43}$/, SECRET = /^[A-Za-z0-9_-]{43}$/;
+const REQUEST_COOKIE = '__Host-jaco_mcp_request', REQUEST_SECONDS = 600;
+const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const random = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
+export const sha = async text => b64u(await crypto.subtle.digest('SHA-256', enc.encode(text)));
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+export const SCOPES = Object.freeze({
+  'jaco.read': { sv: 'Se dina datorer, Auras status och planen på din Gameboard', en: 'See your computers, Aura’s status and the plan on your Gameboard' },
+  'jaco.tools': { sv: 'Läsa genom de MCP-kopplingar du själv delar på datorn', en: 'Read through the MCP connections you share on the computer' },
+  'jaco.write': { sv: 'Ändra och ta bort genom de MCP-kopplingar som du har gett full access på datorn', en: 'Change and delete through the MCP connections you gave full access on the computer' },
+  'jaco.goal': { sv: 'Ge Aura nya mål. Aura kan börja arbeta på datorn enligt dina befintliga regler', en: 'Give Aura new goals. Aura may start working on the computer under your existing rules' },
+});
+const ALL_SCOPES = Object.keys(SCOPES);
+
+// Assistants are identified by their published client metadata URL. The URLs and redirect addresses are pinned here,
+// so the Worker never fetches an address a caller chose. Checked against the published documents 2026-12-12.
+const loopback = (uri, paths) => {
+  try {
+    const u = new URL(uri);
+    return u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) && paths.includes(u.pathname) && !u.search && !u.hash && !u.username && !u.password;
+  } catch { return false; }
+};
+export function knownClient(clientId) {
+  const app = /^https:\/\/chatgpt\.com\/oauth\/(?:([A-Za-z0-9_-]{1,120})\/)?client\.json$/.exec(String(clientId || ''));
+  if (app) return { name: 'ChatGPT', redirect: uri => uri === 'https://chatgpt.com/connector_platform_oauth_redirect' || Boolean(app[1] && uri === `https://chatgpt.com/connector/oauth/${app[1]}`) };
+  if (clientId === 'https://claude.ai/oauth/mcp-oauth-client-metadata') return { name: 'Claude', redirect: uri => uri === 'https://claude.ai/api/mcp/auth_callback' };
+  // RFC 8252 7.3: the port of a loopback redirect is chosen by the app at run time.
+  if (clientId === 'https://claude.ai/oauth/claude-code-client-metadata') return { name: 'Claude Code', redirect: uri => loopback(uri, ['/callback']) };
+  if (clientId === 'https://vscode.dev/oauth/client-metadata.json') return { name: 'VS Code', redirect: uri => uri === 'https://vscode.dev/redirect' || loopback(uri, ['/']) };
+  return null;
+}
+
+async function sealKey(secret) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(secret), 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: enc.encode('jaco-mcp-oauth/v1') }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function seal(secret, kind, value) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const body = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(kind) }, await sealKey(secret), enc.encode(JSON.stringify(value))));
+  const out = new Uint8Array(12 + body.length); out.set(iv); out.set(body, 12);
+  return b64u(out);
+}
+async function unseal(secret, kind, text) {
+  try {
+    if (typeof text !== 'string' || text.length > 4096) return null;
+    const raw = unb64(text);
+    return JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12), additionalData: enc.encode(kind) }, await sealKey(secret), raw.slice(12))));
+  } catch { return null; }
+}
+
+const json = (body, status = 200, headers = {}) => Response.json(body, { status, headers: { 'cache-control': 'no-store', pragma: 'no-cache', 'x-content-type-options': 'nosniff', ...headers } });
+const cookieValue = (request, name) => (request.headers.get('cookie') || '').split(/;\s*/).map(c => c.split(/=(.*)/s)).find(([k]) => k === name)?.[1] || '';
+const requestCookie = value => `${REQUEST_COOKIE}=${value}; Path=/; Max-Age=${value ? REQUEST_SECONDS : 0}; HttpOnly; Secure; SameSite=Lax`;
+const STYLE = 'body{margin:0;background:#101114;color:#eceef2;font:16px/1.5 system-ui,sans-serif}main{box-sizing:border-box;max-width:34rem;margin:0 auto;padding:3rem 1.25rem}h1{font-size:1.5rem;line-height:1.25}p,li{color:#c3c7d0}a{color:#9cc2ff}label{display:flex;gap:.7rem;align-items:flex-start;padding:.7rem 0;border-top:1px solid #2b2e36}input{width:1.15rem;height:1.15rem;margin:.2rem 0 0;flex:none}.row{display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1.5rem}button{font:inherit;padding:.7rem 1.3rem;border-radius:.5rem;border:1px solid #5b6170;background:transparent;color:#eceef2;cursor:pointer}button.go{background:#eceef2;border-color:#eceef2;color:#101114;font-weight:600}:focus-visible{outline:3px solid #9cc2ff;outline-offset:2px}small{color:#9aa0ac}';
+const language = request => /^\s*sv\b/i.test(request.headers.get('accept-language') || '') ? 'sv' : 'en';
+
+async function page(lang, title, body, { status = 200, cookie } = {}) {
+  // No form-action: Chromium applies it to every redirect after the form, and that chain belongs to the assistant.
+  // Every value on these pages is escaped and no script can run.
+  const hash = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(STYLE)))));
+  const headers = new Headers({
+    'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
+    'content-security-policy': `default-src 'none'; style-src 'sha256-${hash}'; base-uri 'none'; frame-ancestors 'none'`,
+    // same-origin, not no-referrer: no-referrer makes the browser send "Origin: null" with the consent form.
+    'referrer-policy': 'same-origin',
+  });
+  if (cookie !== undefined) headers.append('set-cookie', requestCookie(cookie));
+  return new Response(`<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title><style>${STYLE}</style></head><body><main><h1>${esc(title)}</h1>${body}</main></body></html>`, { status, headers });
+}
+
+/** One value per name, or null when a parameter is repeated (RFC 6749 3.1). */
+function single(params) {
+  const out = {};
+  for (const [k, v] of params) { if (Object.hasOwn(out, k)) return null; out[k] = v; }
+  return out;
+}
+async function form(request, limit = 8192) {
+  if ((request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') return null;
+  if (Number(request.headers.get('content-length') || 0) > limit) return null;
+  const text = await request.text();
+  return text.length > limit ? null : new URLSearchParams(text);
+}
+
+/**
+ * admits and member keep private mode: only the owner account gets a grant, and changing the owner ends every grant.
+ * @param {{origin:string, secret:string, sessionSecret:string, admits:(session:any)=>boolean, member:()=>Promise<string|null>,
+ *   grants:(sub:string)=>any, allow?:(identity:string, limit:number)=>Promise<boolean>}} options
+ */
+export function createIssuer({ origin, secret, sessionSecret, admits, member, grants, allow = async () => true }) {
+  const resource = origin + '/mcp';
+  const oauthError = (error, status = 400) => json({ error }, status);
+  const mint = async (kind, sub, grant) => { const value = random(32); return { token: `${await seal(secret, kind, { s: sub, g: grant })}.${value}`, hash: await sha(value) }; };
+  async function open(kind, token) {
+    const [route, value, rest] = String(token || '').split('.');
+    if (rest !== undefined || !SECRET.test(value || '')) return null;
+    const r = await unseal(secret, kind, route);
+    return r && SUB.test(String(r.s || '')) && GRANT.test(String(r.g || '')) ? { sub: r.s, grant: r.g, hash: await sha(value) } : null;
+  }
+  const metadata = () => json({
+    issuer: origin, authorization_endpoint: origin + '/oauth/authorize', token_endpoint: origin + '/oauth/token', revocation_endpoint: origin + '/oauth/revoke',
+    response_types_supported: ['code'], response_modes_supported: ['query'], grant_types_supported: ['authorization_code', 'refresh_token'],
+    code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'], revocation_endpoint_auth_methods_supported: ['none'],
+    scopes_supported: ALL_SCOPES, client_id_metadata_document_supported: true, authorization_response_iss_parameter_supported: true,
+    service_documentation: origin + '/connect',
+  }, 200, { 'access-control-allow-origin': '*' });
+
+  const back = (uri, values) => {
+    const u = new URL(uri);
+    for (const [k, v] of Object.entries(values)) if (v) u.searchParams.set(k, v);
+    u.searchParams.set('iss', origin);
+    return new Response(null, { status: 302, headers: { location: u.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': requestCookie('') } });
+  };
+  /** Returns {request} when the request is valid, {response} when it has been answered. */
+  async function readRequest(lang, params) {
+    const bad = async (sv, en) => ({ response: await page(lang, lang === 'sv' ? 'Anslutningen kan inte startas' : 'This connection cannot start', `<p>${esc(lang === 'sv' ? sv : en)}</p><p><a href="/connect">jacocode.com/connect</a></p>`, { status: 400 }) });
+    const q = single(params);
+    if (!q) return bad('Assistenten skickade en ogiltig begäran.', 'The assistant sent an invalid request.');
+    const client = knownClient(q.client_id);
+    if (!client) return bad('Assistenten stöds inte ännu. ChatGPT, Claude, Claude Code och VS Code stöds.', 'This assistant is not supported yet. ChatGPT, Claude, Claude Code and VS Code are supported.');
+    if (!client.redirect(q.redirect_uri)) return bad('Assistentens returadress stämmer inte.', 'The assistant’s return address does not match.');
+    const refuse = error => ({ response: back(q.redirect_uri, { error, state: String(q.state || '').slice(0, 1024) }) });
+    if (q.response_type !== 'code') return refuse('unsupported_response_type');
+    if (q.code_challenge_method !== 'S256' || !SECRET.test(q.code_challenge || '') || String(q.state || '').length > 1024) return refuse('invalid_request');
+    // Required: a client sent here by another server's metadata does not name this resource (RFC 8707, mix-up).
+    if (q.resource !== resource) return refuse('invalid_target');
+    const asked = String(q.scope || '').split(/\s+/).filter(s => ALL_SCOPES.includes(s));
+    return { request: { c: q.client_id, r: q.redirect_uri, h: q.code_challenge, t: q.state || '', p: ALL_SCOPES.filter(s => s === 'jaco.read' || asked.includes(s)) } };
+  }
+  async function authorize(request, url) {
+    const lang = language(request), sv = lang === 'sv';
+    let pending;
+    if (url.search === '?resume=1') {
+      const held = await unseal(secret, 'request', cookieValue(request, REQUEST_COOKIE));
+      if (!held || held.e < Date.now()) return page(lang, sv ? 'Inloggningen tog för lång tid' : 'The sign-in took too long', `<p>${sv ? 'Gå tillbaka till assistenten och anslut igen.' : 'Go back to the assistant and connect again.'}</p>`, { status: 400, cookie: '' });
+      pending = held.q;
+    } else {
+      const read = await readRequest(lang, url.searchParams);
+      if (read.response) return read.response;
+      pending = read.request;
+    }
+    const cookie = await seal(secret, 'request', { q: pending, e: Date.now() + REQUEST_SECONDS * 1000 });
+    const login = '/auth/google?next=' + encodeURIComponent('/oauth/authorize?resume=1');
+    const session = await verifySiteSession(request, sessionSecret);
+    if (!session) return new Response(null, { status: 302, headers: { location: login, 'cache-control': 'no-store', 'set-cookie': requestCookie(cookie) } });
+    const account = `${sv ? 'Inloggad som' : 'Signed in as'} <strong>${esc(session.email)}</strong>. <a href="${esc(login)}">${sv ? 'Byt konto' : 'Switch account'}</a>`;
+    if (!SUB.test(session.sub) || !admits(session)) return page(lang, sv ? 'Kontot har inte tillgång än' : 'This account does not have access yet',
+      `<p>${sv ? 'JACO Cloud är i privat förhandsversion.' : 'JACO Cloud is in private preview.'}</p><p>${account}</p>`, { status: 403, cookie });
+    const client = knownClient(pending.c);
+    const consent = await seal(secret, 'consent', { q: pending, s: session.sub, g: random(24), e: Date.now() + REQUEST_SECONDS * 1000 });
+    const boxes = pending.p.map(s => `<label><input type="checkbox" name="scope" value="${esc(s)}" checked${s === 'jaco.read' ? ' disabled' : ''}><span>${esc(SCOPES[s][lang])}</span></label>`).join('');
+    const local = pending.r.startsWith('http:') ? `<p>${sv ? 'Svaret skickas till en app på den här datorn. Fortsätt bara om du själv startade anslutningen.' : 'The answer goes to an app on this computer. Continue only if you started this connection yourself.'}</p>` : '';
+    const privacy = sv ? `Frågor och svar passerar jacocode.com och ${client.name}. Du kan ta bort åtkomsten på` : `Questions and answers pass through jacocode.com and ${client.name}. You can remove access at`;
+    return page(lang, sv ? `Låt ${client.name} nå ditt JACO` : `Let ${client.name} reach your JACO`,
+      `<p>${account}</p>${local}<form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="${esc(consent)}">${boxes}<div class="row"><button class="go" name="decision" value="allow">${sv ? 'Tillåt' : 'Allow'}</button><button name="decision" value="deny">${sv ? 'Avbryt' : 'Cancel'}</button></div></form><p><small>${privacy} <a href="/connect">jacocode.com/connect</a>.</small></p>`, { cookie });
+  }
+  async function decide(request) {
+    const lang = language(request), sv = lang === 'sv';
+    const again = () => page(lang, sv ? 'Godkännandet gäller inte längre' : 'This approval is no longer valid', `<p>${sv ? 'Gå tillbaka till assistenten och anslut igen.' : 'Go back to the assistant and connect again.'}</p>`, { status: 400, cookie: '' });
+    if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
+    const fields = await form(request);
+    const held = fields && await unseal(secret, 'consent', fields.get('consent'));
+    const session = await verifySiteSession(request, sessionSecret);
+    // The consent belongs to the account that was shown on the page.
+    if (!held || held.e < Date.now() || !session || session.sub !== held.s || !admits(session)) return again();
+    const q = held.q;
+    if (fields.get('decision') !== 'allow') return back(q.r, { error: 'access_denied', state: q.t });
+    if (!await allow('mcp-consent:' + await sha(session.sub), 30)) return back(q.r, { error: 'temporarily_unavailable', state: q.t });
+    const ticked = fields.getAll('scope');
+    const code = await mint('code', session.sub, held.g);
+    const issued = await grants(session.sub).issue({ id: held.g, codeHash: code.hash, challenge: q.h, clientId: q.c, clientName: knownClient(q.c).name,
+      redirectUri: q.r, scopes: q.p.filter(s => s === 'jaco.read' || ticked.includes(s)), member: await member() });
+    return issued ? back(q.r, { code: code.token, state: q.t }) : again();
+  }
+  async function token(request) {
+    const raw = await form(request), q = raw && single(raw);
+    if (!q) return oauthError('invalid_request');
+    if (q.resource !== undefined && q.resource !== resource) return oauthError('invalid_target');
+    if (!knownClient(q.client_id)) return oauthError('invalid_client', 401);
+    const code = q.grant_type === 'authorization_code';
+    if (!code && q.grant_type !== 'refresh_token') return oauthError('unsupported_grant_type');
+    const held = await open(code ? 'code' : 'refresh', code ? q.code : q.refresh_token);
+    if (!held || (code && !/^[A-Za-z0-9._~-]{43,128}$/.test(q.code_verifier || ''))) return oauthError('invalid_grant');
+    const access = await mint('access', held.sub, held.grant), refresh = await mint('refresh', held.sub, held.grant);
+    const common = { id: held.grant, clientId: q.client_id, access: access.hash, refresh: refresh.hash, member: await member() };
+    const store = grants(held.sub);
+    const result = code
+      ? await store.redeem({ ...common, codeHash: held.hash, challenge: await sha(q.code_verifier), redirectUri: q.redirect_uri })
+      : await store.refresh({ ...common, refreshHash: held.hash });
+    if (!result) return oauthError('invalid_grant');
+    return json({ access_token: access.token, token_type: 'Bearer', expires_in: Math.max(1, result.expiresAt - Math.floor(Date.now() / 1000)), refresh_token: refresh.token, scope: result.scopes.join(' ') });
+  }
+  async function revoke(request) {
+    const raw = await form(request), q = raw && single(raw);
+    if (!q) return oauthError('invalid_request');
+    if (!knownClient(q.client_id)) return oauthError('invalid_client', 401);
+    const held = await open('refresh', q.token) || await open('access', q.token);
+    if (held) await grants(held.sub).revokeToken({ id: held.grant, hash: held.hash, clientId: q.client_id });
+    return new Response(null, { status: 200, headers: { 'cache-control': 'no-store' } });
+  }
+  return {
+    async handle(request, url) {
+      const path = url.pathname, method = request.method;
+      const allowed = path === '/oauth/authorize' ? ['GET', 'POST'] : path.startsWith('/.well-known/') ? ['GET'] : ['POST'];
+      if (!allowed.includes(method)) return json({ error: 'METHOD_NOT_ALLOWED' }, 405, { allow: allowed.join(', ') });
+      if (path === '/.well-known/oauth-authorization-server') return metadata();
+      if (path === '/oauth/authorize') return method === 'GET' ? authorize(request, url) : decide(request);
+      return path === '/oauth/token' ? token(request) : revoke(request);
+    },
+    /** @returns {Promise<{sub:string, grant:string, scopes:string[], expiresAt:number}|null>} */
+    async verify(bearer) {
+      const held = await open('access', bearer);
+      const result = held && await grants(held.sub).verify({ id: held.grant, accessHash: held.hash, member: await member() });
+      return result ? { sub: held.sub, grant: held.grant, scopes: result.scopes, expiresAt: result.expiresAt * 1000 } : null;
+    },
+  };
+}

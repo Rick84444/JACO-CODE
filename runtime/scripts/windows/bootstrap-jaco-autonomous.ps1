@@ -12,7 +12,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Set-Location $Root
-$ExpectedReleaseId = 'jaco-code-0.22.0'
+# Same source as /api/runtime/identity: runtime/package.json.
+$ExpectedReleaseId = 'jaco-code-' + (Get-Content -Raw -LiteralPath (Join-Path $Root 'package.json') | ConvertFrom-Json).version
 $RuntimeDir = Join-Path $Root '.jaco\runtime'
 $BootstrapEnv = Join-Path $RuntimeDir 'autonomous-bootstrap.env'
 $BootstrapState = Join-Path $RuntimeDir 'autonomous-bootstrap-state.json'

@@ -6,7 +6,7 @@
     "url": "https://jacocode.com/",
     "contact": "hello@jacocode.com"
   },
-  "updated": "2026-12-09",
+  "updated": "2026-12-12",
   "discoveryUrl": "https://jacocode.com/agents",
   "services": [
     {
@@ -50,6 +50,11 @@
   "protocols": {
     "publicA2AExecution": "not offered",
     "publicMCPExecution": "not offered",
+    "accountMCP": {
+      "url": "https://jacocode.com/mcp",
+      "status": "private preview",
+      "scope": "the signed-in account's own paired computer"
+    },
     "automatedPayment": "not offered"
   }
 }

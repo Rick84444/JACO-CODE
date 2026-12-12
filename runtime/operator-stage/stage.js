@@ -61,7 +61,7 @@ const aura = (() => {
     const canvas=$('orb');canvas.dataset.rigAttempted='true';
     let failure=null;
     try{
-      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=office-v40-speech-1');
+      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=aura-333e2-g-portrait-1');
       const instance=await createAuraRigLightform(canvas,{trackPointer:false,stars:false,fullFigure:true,operatorStudio:true,webcam:true,
         onRenderStatus:status=>{if(serial===generation)cameraStatus(status);},
         onError:error=>{if(serial!==generation)return;failure=error;cameraStatus('failed');if(!loading)recover();}
@@ -69,6 +69,7 @@ const aura = (() => {
       if(serial!==generation){instance.dispose();return;}
       if(failure){instance.dispose();throw failure;}
       rig=instance;document.body.classList.toggle('full-body',['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion));
+      if(canvas.dataset.avatarVersion==='333E2-G')document.body.classList.add('full-body');
       rig.setSuspended(compact);rig.setEconomy(economy);rig.setState(state);
     }catch(error){if(serial===generation){console.warn('Aura camera unavailable:',error?.message||error);cameraStatus('failed');recover();}}
     finally{if(serial===generation)loading=false;}
@@ -78,7 +79,9 @@ const aura = (() => {
     setWorkView(on) { state.workView = on; rig?.setState({workView:on}); },
     setEconomy(on) { economy = on; rig?.setEconomy(on); fallback?.setEconomy(on); },
     retryCamera(){if(loading)return false;attempt=0;void bootRig();return true;},
+    isCompact(){return compact;},
     setCompact(on) {
+      if($('auraCall')?.open)on=false;
       if (!gallery && on && !compact && rig && $('orb').dataset.studio === 'operator') {
         const canvas = $('orb'), bounds = canvas.getBoundingClientRect();
         const avatar = $('aura').getBoundingClientRect();
@@ -887,7 +890,7 @@ const voice = (() => {
         if(capabilities.engines?.[engine]===false)throw Error('VOICE_ENGINE_NOT_CONFIGURED');
       }
       // Keep streamed voice on the legacy view; V31 and explicit cues use measured PCM and actual audio-clock timing.
-      const from = engine==='gemini'&&!['V31','V39.1','V40'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
+      const from = engine==='gemini'&&!['V31','V39.1','V40','333E2-G'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
       if(current!==handle||from>=parts.length)return;
       let next = synth(parts[from].text);
       for (let i = from; i < parts.length; i++) {
@@ -1011,6 +1014,55 @@ async function setTalking(on) {
 }
 $('talk').addEventListener('click', () => setTalking(!talking));
 document.addEventListener('visibilitychange', () => { if (!detached) { if (document.hidden) { stopListening(); } else listen(); } });
+
+
+// Reuse the current conversation and its single recognition owner.
+function installAuraCall(){
+  const panel=$('auraCall'), mic=$('talk'), status=$('callState'), end=$('hangUp');
+  if(!panel || detached)return;
+  let previous, wasCompact, home;
+  const viewport=$('callViewport');
+  function refresh(){
+    if(!panel.open)return;
+    const state=mic.dataset.speechState;
+    status.textContent=!Recognition?'Taligenkänning saknas i webbläsaren':
+      !talking?(state==='error'?mic.title:'Mikrofonen är av. Kontrollera behörigheten.'):
+      ({listening:'Lyssnar',hearing:'Hör dig',processing:'Bearbetar',retry:'Återansluter',error:mic.title}[state]||'Ansluter…');
+    end.textContent=talking?'Lägg på':'Stäng';
+  }
+  new MutationObserver(refresh).observe(mic,{attributes:true,attributeFilter:['data-speech-state','aria-pressed']});
+  $('callAura').addEventListener('click',async()=>{
+    if(panel.open)return;
+    panel.showModal();
+    previous=voice.on;
+    wasCompact=aura.isCompact();
+    const canvas=$('orb');
+    home=canvas.parentNode;
+    viewport.append(canvas);
+    aura.setCompact(false);
+    dispatchEvent(new Event('resize'));
+    if(Recognition){
+      voice.on=true;
+      if(!talking){const ready=setTalking(true);refresh();await ready;}
+    }
+    refresh();
+  });
+  function hangUp(){
+    if(!panel.open)return;
+    if(Recognition){
+      void setTalking(false);
+      voice.stop();
+      voice.on=previous;
+    }
+    panel.close();
+    home.prepend($('orb'));
+    aura.setCompact(wasCompact);
+    dispatchEvent(new Event('resize'));
+  }
+  end.addEventListener('click',hangUp);
+  panel.addEventListener('cancel',event=>{event.preventDefault();hangUp();});
+}
+installAuraCall();
 
 function applyDesktopWindowCommand(command,source='operator'){
   const receipt=gallery?.dispatch(command)||{verified:false,error:'DESKTOP_NOT_AVAILABLE'};
