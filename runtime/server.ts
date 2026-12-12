@@ -1116,6 +1116,31 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // JACO_AURA_VOICE=piper puts the local voice first again.
   // Style is a bounded local preference in the canonical Continuum KnowledgeStore.
   // Never treat model-generated text or playback frequency as approval.
+  // Private optional stage media. No assets are placed in the public static tree.
+  const auraStageMediaDir = process.env.JACO_AURA_STAGE_MEDIA_DIR ??
+    (process.platform === 'win32' && process.env.LOCALAPPDATA && path.isAbsolute(process.env.LOCALAPPDATA)
+      ? path.join(process.env.LOCALAPPDATA, 'JACO', 'AuraStageMedia')
+      : undefined);
+  const auraStageMediaFiles = {
+    '/api/aura/stage-media/model.glb': ['AuraCam333E2-G-portrait.glb', 'model/gltf-binary'],
+    '/api/aura/stage-media/background.mp4': ['background.mp4', 'video/mp4'],
+  } as const;
+  for (const [route, [file, type]] of Object.entries(auraStageMediaFiles)) {
+    app.get(route, requireLocalUiSameOrigin, (req, res) => {
+      if (!/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(req.get('host') || '') ||
+          req.get('sec-fetch-site') === 'cross-site' || req.get('cf-connecting-ip') || req.get('forwarded')) {
+        return res.status(403).end();
+      }
+      if (!auraStageMediaDir || !path.isAbsolute(auraStageMediaDir)) return res.status(404).end();
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.type(type).sendFile(file, {root: auraStageMediaDir, cacheControl: false}, error => {
+        if (error && !res.headersSent) res.status(404).end();
+        else if (error) res.end();
+      });
+    });
+  }
   app.get('/api/aura/motion/style',requireLocalUiSameOrigin,(_req,res)=>{
     res.set('Cache-Control','no-store');
     try{return res.json({style:readMotionStyle(continuumSurface.runtime.knowledge)});}catch{return res.status(503).json({error:'STYLE_UNAVAILABLE'});}
