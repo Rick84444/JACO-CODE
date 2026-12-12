@@ -33,9 +33,9 @@ async function loadAvatar(signal,webcam=false){
     if(response.ok&&response.headers.get('content-type')?.includes('model/gltf-binary')){
       const bytes=await response.arrayBuffer();
       const head=new DataView(bytes);
-      if(bytes.byteLength!==54242344||head.getUint32(0,true)!==0x46546c67||head.getUint32(4,true)!==2||head.getUint32(8,true)!==bytes.byteLength)throw Error('AURA_333E2-G_HEADER');
+      if(bytes.byteLength!==54395476||head.getUint32(0,true)!==0x46546c67||head.getUint32(4,true)!==2||head.getUint32(8,true)!==bytes.byteLength)throw Error('AURA_333E2-G_HEADER');
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
-      if(hash!=='a8e6eeef69bd04c0da903d97d12f8b95c9524fbe6cacb5efea5d6fa68cccaed4')throw Error('AURA_333E2-G_HASH');
+      if(hash!=='f4436a5580ab20adf9cf25ccf720e8729cab1645c7e8e43dd540ca0d3e66b9d7')throw Error('AURA_333E2-G_HASH');
       const gltf=await imageElementLoader().parseAsync(bytes,'');
       const camera=gltf.cameras.find(c=>c.name==='Camera'&&c.isPerspectiveCamera);
       const requiredBones=['Head','Neck','Spine2','LeftShoulder','RightShoulder','PonytailRoot','Ponytail1','Ponytail2','Ponytail3'];
