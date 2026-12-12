@@ -1,0 +1,2 @@
+- [ ] Verify desktop controls and packaging
+- [ ] Verify live two-way audio on device

@@ -1012,6 +1012,50 @@ async function setTalking(on) {
 $('talk').addEventListener('click', () => setTalking(!talking));
 document.addEventListener('visibilitychange', () => { if (!detached) { if (document.hidden) { stopListening(); } else listen(); } });
 
+
+// Reuse the current conversation and its single recognition owner.
+function installAuraCall(){
+  const panel=$('auraCall'), mic=$('talk'), status=$('callState'), end=$('hangUp');
+  if(!panel || detached)return;
+  let previous, timer;
+  function refresh(){
+    if(!panel.open)return;
+    const state=mic.dataset.speechState;
+    status.textContent=!Recognition?'Taligenkänning saknas i webbläsaren':
+      !talking?(state==='error'?mic.title:'Mikrofonen är av. Kontrollera behörigheten.'):
+      ({listening:'Lyssnar',hearing:'Hör dig',processing:'Bearbetar',retry:'Återansluter',error:mic.title}[state]||'Ansluter…');
+    end.textContent=talking?'Lägg på':'Stäng';
+  }
+  function blink(){
+    if(!panel.open)return;
+    if(!document.hidden&&!matchMedia('(prefers-reduced-motion: reduce)').matches)
+      $('blink334').animate([{opacity:0},{opacity:1,offset:.24},{opacity:1,offset:.53},{opacity:0}],165);
+    timer=setTimeout(blink,2800+Math.random()*3300);
+  }
+  new MutationObserver(refresh).observe(mic,{attributes:true,attributeFilter:['data-speech-state','aria-pressed']});
+  $('callAura').addEventListener('click',async()=>{
+    if(panel.open)return;
+    panel.showModal();
+    previous=voice.on;
+    timer=setTimeout(blink,2500);
+    if(Recognition){
+      voice.on=true;
+      if(!talking){const ready=setTalking(true);refresh();await ready;}
+    }
+    refresh();
+  });
+  end.addEventListener('click',()=>panel.close());
+  panel.addEventListener('close',()=>{
+    clearTimeout(timer);
+    if(Recognition){
+      void setTalking(false);
+      voice.stop();
+      voice.on=previous;
+    }
+  });
+}
+installAuraCall();
+
 function applyDesktopWindowCommand(command,source='operator'){
   const receipt=gallery?.dispatch(command)||{verified:false,error:'DESKTOP_NOT_AVAILABLE'};
   addLine('tools','Desktop '+String(command?.action||'?')+' '+String(command?.app||'?')+': '+(receipt.verified?'window state verified':receipt.error||'not verified')+' ('+source+')',receipt.verified?'ok':'fail',{quiet:true,max:30});

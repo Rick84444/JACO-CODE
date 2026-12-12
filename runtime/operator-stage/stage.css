@@ -935,3 +935,13 @@ body.gallery-desktop .logo{filter:drop-shadow(0 0 6px #a3afbf40);}
 body.gallery-desktop .gallery-title button:focus-visible,body.gallery-desktop .gallery-tile:focus-visible,body.gallery-desktop .desktop-taskbar button:focus-visible{outline-color:var(--titan);}
 
 body.gallery-desktop #galleryDesktop{background:radial-gradient(ellipse at 76% 0%,#a7b3c019 0%,transparent 42%),radial-gradient(ellipse at 12% 66%,#39414b18 0%,transparent 48%),linear-gradient(145deg,#22262b 0%,#111316 36%,#050608 86%);}
+
+#callAura{display:grid;place-items:center;flex:none;min-width:36px}
+#auraCall{margin:auto;padding:0;width:min(94vw,93dvh,800px);background:#202327;color:white;border:1px solid #494c50;border-radius:18px;overflow:auto}
+#auraCall::backdrop{background:#050608a8}
+.call-photo{position:relative;aspect-ratio:4/3}
+.call-photo img:first-child{width:100%;display:block}
+#blink334{position:absolute;left:42.8177%;top:27.6243%;width:16.5746%;opacity:0;mask-image:radial-gradient(ellipse 21% 35% at 26% 65%,black 67%,transparent),radial-gradient(ellipse 21% 35% at 75% 51%,black 67%,transparent)}
+.call-controls{display:flex;align-items:center;gap:12px;padding:14px;flex-wrap:wrap}
+#callState{color:#d2d7de;flex:1;font-size:14px}
+#hangUp{background:#b12c3c;color:white;border:none;border-radius:24px;padding:10px 16px;cursor:pointer}
