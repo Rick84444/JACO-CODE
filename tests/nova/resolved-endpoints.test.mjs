@@ -32,7 +32,7 @@ test('active checkout with no runtime override never borrows the installed runti
   const calls=[];
   const two={roots:['/checkout','/installed'],read:p=>{
     calls.push(p);
-    if(p.startsWith('/checkout/'))return JSON.stringify({schema:'jaco.resolved-ports/v1',ports:{novaBridge:{requested:4243,port:4244}}});
+    if(p.startsWith(path.join('/checkout', '.jaco') + path.sep))return JSON.stringify({schema:'jaco.resolved-ports/v1',ports:{novaBridge:{requested:4243,port:4244}}});
     return file;
   }};
   assert.equal(localServiceUrl('runtime',{},two),'http://127.0.0.1:3000');
@@ -42,15 +42,15 @@ test('active checkout with no runtime override never borrows the installed runti
 test('explicit data directory does not consult the installed fallback if its file is missing', () => {
   const calls=[];
   const env={JACO_DATA_DIR:'/checkout',LOCALAPPDATA:'/installed',PORT:'3000'};
-  const read=p=>{calls.push(p);if(p.startsWith('/installed/'))return file;throw Error('ENOENT');};
+  const read=p=>{calls.push(p);if(p.startsWith(path.resolve('/installed', '.jaco') + path.sep))return file;throw Error('ENOENT');};
   assert.equal(localServiceUrl('runtime',env,{read}),'http://127.0.0.1:3000');
-  assert.deepEqual(calls,[path.join('/checkout','.jaco','state','resolved-ports.json')]);
+  assert.deepEqual(calls,[path.resolve('/checkout','.jaco','state','resolved-ports.json')]);
 });
 
 test('live follower returns to the canonical default after the override is removed', () => {
   const env={PORT:'3000',JACO_RUNTIME_URL:'http://127.0.0.1:3000'};
   let response=file;
-  const follow=followResolvedRuntime(env,{roots:['/checkout','/old-install'],intervalMs:0,read:p=>p.startsWith('/checkout/')?response:file});
+  const follow=followResolvedRuntime(env,{roots:['/checkout','/old-install'],intervalMs:0,read:p=>p.startsWith(path.join('/checkout', '.jaco') + path.sep)?response:file});
   assert.equal(env.JACO_RUNTIME_URL,'http://127.0.0.1:3001');
   response=JSON.stringify({schema:'jaco.resolved-ports/v1',ports:{}});
   assert.equal(follow.check(),true);
