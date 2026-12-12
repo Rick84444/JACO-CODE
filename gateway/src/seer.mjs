@@ -1726,6 +1726,9 @@ const developmentCycle = createDevelopmentCycle({
   backoffMs: Math.max(5_000, Math.min(300_000, Number(process.env.SEER_DEVELOPMENT_BACKOFF_MS || 15_000))),
 });
 
+// Resume only previously admitted operator work; never start an independent governor.
+developmentCycle.recoverPending();
+
 if (GOVERNOR_INTERVAL_MS > 0) {
   // The interval is a watchdog only. Mission terminal events drive normal progression.
   governorTimer = setInterval(() => {

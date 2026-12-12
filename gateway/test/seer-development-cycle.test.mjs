@@ -214,3 +214,31 @@ test('explicit planning keeps its own workspace when another goal becomes primar
   assert.equal(operatorGoalForPlanningTurn({...read,reason:'operator-goal',eventKey:'operator-goal:one'}),null);
   assert.equal(operatorGoalForPlanningTurn({...read,reason:'startup'}).id,'two');
 });
+test('restart resumes only durable waiting operator turns, in order, never the interrupted turn', async () => {
+  const memory=memoryFixture(), abandoned=[], timers=[], started=[], events=[];
+  const old=createDevelopmentCycle({memory,schedule:fn=>abandoned.push(fn),runTurn:()=>new Promise(()=>{})});
+  old.trigger('operator-goal',{eventKey:'operator-goal:interrupted',force:true});
+  void abandoned.shift()();
+  old.trigger('operator-goal',{eventKey:'operator-goal:next',force:true});
+  old.trigger('operator-goal',{eventKey:'operator-goal:last',force:true});
+  const fresh=createDevelopmentCycle({memory,schedule:fn=>timers.push(fn),emit:(type,payload)=>events.push({type,payload}),runTurn:async input=>{started.push(input.eventKey);return {ok:true};}});
+  assert.equal(fresh.recoverPending().accepted,true);
+  assert.equal(fresh.recoverPending().accepted,false);
+  while(timers.length) await timers.shift()();
+  assert.deepEqual(started,['operator-goal:next','operator-goal:last']);
+  assert.deepEqual(fresh.state().pending_operator_turns,[]);
+  assert.equal(fresh.state().interrupted_event_key,'operator-goal:interrupted');
+  assert.equal(events.filter(x=>x.type==='development_cycle.interrupted').length,1);
+});
+
+test('restart recovers the first operator turn if the timer never started it', async () => {
+  const memory=memoryFixture(), timers=[];
+  const old=createDevelopmentCycle({memory,schedule:()=>{},runTurn:()=>assert.fail('never started')});
+  old.trigger('operator-goal',{eventKey:'operator-goal:waiting',force:true});
+  const seen=[];
+  const fresh=createDevelopmentCycle({memory,schedule:fn=>timers.push(fn),runTurn:async ({eventKey})=>{seen.push(eventKey);return {ok:true};}});
+  assert.equal(fresh.recoverPending().accepted,true);
+  await timers.shift()();
+  assert.deepEqual(seen,['operator-goal:waiting']);
+  assert.equal(fresh.recoverPending().accepted,false);
+});

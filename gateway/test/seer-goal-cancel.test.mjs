@@ -35,12 +35,14 @@ async function startSeer(t, env = {}) {
   child.stdout.on('data', data => output += data);
   child.stderr.on('data', data => output += data);
   const port = await until(() => /JACO_SEER_LISTENING port=(\d+)/.exec(output)?.[1], Boolean);
-  return async (route, payload) => {
+  const call = async (route, payload) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, { method: payload ? 'POST' : 'GET',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(payload ? { body: JSON.stringify(payload) } : {}) });
     return { status: response.status, data: await response.json() };
   };
+  call.close=async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await exited;};
+  return call;
 }
 
 test('cancelling a graph keeps its goal; the goal ends only on an explicit, confirmed cancel', { timeout: 20000 }, async t => {
@@ -181,4 +183,46 @@ test('HTTP admissions retain all three goal IDs during a blocked planning turn',
   release();
   const expected=[a,b,c].map(x=>'operator-goal:'+x.data.goal.id);
   await until(async()=> (await call('/cortex/events')).data.filter(e=>e.type==='development_cycle.governor_turn').reverse().map(e=>e.payload.event_key), arr=>arr.length>=3,8000).then(order=>assert.deepEqual(order,expected));
+});
+
+test('real SEER restart resumes waiting HTTP goals from SQLite without replaying the interrupted turn', { timeout: 25000 }, async t => {
+  const {createServer}=await import('node:http');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-seer-restart-'));
+  let entered=false, release;
+  const gate=new Promise(r=>release=r);
+  const fixture=createServer(async(req,res)=>{
+    for await(const _ of req) {}
+    if(req.method!=='POST'){res.writeHead(404).end('{}');return;}
+    if(!entered){entered=true;await gate;}
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify({choices:[{message:{content:'{"candidates":[]}'}}]}));
+  });
+  await new Promise(r=>fixture.listen(0,'127.0.0.1',r));
+  const env={SEER_STATE_DIR:path.join(root,'seer'),JACO_SEER_LOCAL_PROVIDER:'litert',
+    JACO_SEER_LOCAL_CHAT_URL:'http://127.0.0.1:'+fixture.address().port+'/v1/chat/completions',
+    JACO_SEER_LOCAL_MODEL:'restart-fixture',JACO_SEER_LOCAL_SOURCE:'test-fixture',JACO_LLAMACPP_AUTODETECT:'0'};
+  let before, after;
+  try {
+    before=await startSeer(t,env);
+    const admit=async n=>before('/cortex/strategy/start',{goal:'Read-only restart smoke '+n,request_id:'restart-'+n,invariants:['observation_only']});
+    const first=await admit(1);
+    assert.equal(first.status,201);
+    await until(()=>entered,Boolean);
+    const second=await admit(2), third=await admit(3);
+    assert.equal(second.status,201);assert.equal(third.status,201);
+    await before.close();release();
+    after=await startSeer(t,env);
+    const a='operator-goal:'+first.data.goal.id;
+    const expected=[first,second,third].map(x=>'operator-goal:'+x.data.goal.id);
+    const events=await until(async()=> (await after('/cortex/events')).data, events=>events.filter(e=>e.type==='development_cycle.governor_turn').length>=3);
+    assert.deepEqual(events.filter(e=>e.type==='development_cycle.governor_turn').reverse().map(e=>e.payload.event_key),expected);
+    assert.deepEqual(events.filter(e=>e.type==='development_cycle.interrupted').map(e=>e.payload.event_key),[a]);
+  } finally {
+    release();
+    if(after)await after.close();
+    if(before)await before.close();
+    fixture.closeAllConnections();
+    await new Promise(resolve=>fixture.close(resolve));
+    fs.rmSync(root,{recursive:true,force:true});
+  }
 });
