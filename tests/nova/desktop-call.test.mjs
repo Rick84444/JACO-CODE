@@ -18,7 +18,7 @@ for(const supported of [true,false])test('Aura desktop call, recognition '+suppo
   assert.equal(ctx.voice.on,false);
 });
 test('Aura call assets ship with desktop',()=>{
-  for(const name of ['aura334.webp','blink334.webp']){
+  for(const name of ['vendor/aura334.webp','vendor/blink334.webp']){
     const data=fs.readFileSync(new URL('../../runtime/'+STAGE_FILES[name],import.meta.url));
     assert.equal(data.toString('ascii',8,12),'WEBP');
   }
