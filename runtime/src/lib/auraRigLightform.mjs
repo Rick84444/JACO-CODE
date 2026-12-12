@@ -1176,11 +1176,12 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
         const ambient=new THREE.HemisphereLight(0xfff3e7,0x353c49,.22);scene.add(ambient);
         canvas.dataset.officeLightScale=String(officeLightScale);
         const look=applyOfficeLook(scene,model,renderer);
+        const releaseGraphite=graphiteStudio(model,scene,canvas);
         canvas.dataset.officeEnvironment=look.status.environment?String(OFFICE_ENVIRONMENT_INTENSITY):'unavailable';
         canvas.dataset.officeSkinPixels=String(look.status.skinPixels);
         canvas.dataset.officeHairMaterials=String(look.status.hairMaterials);
         canvas.dataset.officeDeskBounce=String(look.status.deskBounce);
-        optics={ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'authored',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:look.status.environment,surfaceCount:0,skinDetailReady:look.status.skinPixels>0,hairDetailReady:look.status.hairMaterials>0}),dispose(){scene.remove(ambient);look.dispose();}};
+        optics={ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'authored',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:look.status.environment,surfaceCount:0,skinDetailReady:look.status.skinPixels>0,hairDetailReady:look.status.hairMaterials>0}),dispose(){scene.remove(ambient);releaseGraphite();look.dispose();}};
       }else optics=createV31OpticalRig(scene,model,renderer,{operatorStudio,authored});
       lightBody={
         update(_t,_e,_b,_s,_q,_d,_p,dt,reduced){
@@ -1632,7 +1633,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       lightBody.update(t,energy,blink,finiteClamp(smoothJaw*2.0,0,1,0),qualityTier,decisionBlend,pupilSize,dt,still);
       if(office){
         model.updateMatrixWorld(true);officeCamera.getWorldPosition(camera.position);officeCamera.getWorldQuaternion(camera.quaternion);
-        const ratio=Math.max(1,officeCamera.aspect/Math.max(.35,camera.aspect));
+        const ratio=Math.max(1,1.05/Math.max(.35,camera.aspect));
         camera.fov=Math.min(75,2*Math.atan(Math.tan(officeCamera.fov*Math.PI/360)*ratio)*180/Math.PI);camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
         canvas.dataset.cameraMode='office-webcam';canvas.dataset.cameraDistance=camera.position.distanceTo(bones.get('Head').bone.getWorldPosition(headPoint)).toFixed(3);
         const center=bones.get('Head').bone.getWorldPosition(headPoint),y=center.y;
@@ -1798,4 +1799,53 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
     if(!disposed){cleanup();if(!disposed){disposed=true;voiceTracker?.dispose();secondaryRig?.dispose();lightBody?.dispose();geometry?.dispose();material?.dispose();renderer?.dispose();disposeModel(model);}}
     throw error;
   }
+}
+
+// V40 is authored in metres in camera space. Keep the existing facial and hair rig.
+function graphiteStudio(model,scene,canvas){
+  scene.background=new THREE.Color(0x343638);
+  const cloth=new THREE.MeshStandardMaterial({color:0x45464c,roughness:.96,side:THREE.DoubleSide});
+  const fibers=new Uint8Array(256*256*4);
+  let seed=335;
+  for(let i=0;i<fibers.length;i+=4){
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    const value=180+(seed>>>26)+(((i>>2)^(i>>10))&1)*10;
+    fibers.set([value,value,value,255],i);
+  }
+  const knit=new THREE.DataTexture(fibers,256,256);
+  knit.wrapS=knit.wrapT=THREE.RepeatWrapping;knit.repeat.set(5,5);
+  knit.generateMipmaps=true;knit.minFilter=THREE.LinearMipmapLinearFilter;knit.needsUpdate=true;
+  cloth.map=knit;cloth.bumpMap=knit;cloth.bumpScale=.00045;
+  const replaced=new Set();
+  model.traverse(o=>{
+    if(!o.isMesh)return;
+    const name=o.material.name;
+    if(/^(original_photo|wall_repair_photo|desk_repair_photo|inferred_dark_sides|Notebook|Photo-projected notebook)/.test(name)||/lapel|button-|seam edges/i.test(name)){o.visible=false;return;}
+    if(/jacket|sleeve|inner top|photo top|female_casualsuit|knit and woven|suit |stitch thread|light guide/i.test(name)){
+      replaced.add(o.material);o.material=cloth;
+    }
+  });
+  const trunk=model.getObjectByName('Spine2');
+  const group=new THREE.Group();group.name='GraphiteHood';
+  model.add(group);
+  const cord=new THREE.MeshStandardMaterial({color:0x65666b,roughness:.9});
+  const metal=new THREE.MeshStandardMaterial({color:0x89847d,metalness:.65,roughness:.42});
+  function tube(points,radius,material){
+    const path=new THREE.CatmullRomCurve3(points.map(p=>new THREE.Vector3(...p)));
+    group.add(new THREE.Mesh(new THREE.TubeGeometry(path,64,radius,16,false),material));
+  }
+  for(const sign of [-1,1]){
+    const side=rows=>rows.map(([x,y,z])=>[x*sign,y,z]);
+    tube(side([[0,.059,-2.323],[.096,.061,-2.29],[.134,.038,-2.22],[.117,.012,-2.148],[.063,-.012,-2.107],[0,-.038,-2.093]]),.033,cloth);
+    tube(side([[.013,.079,-2.31],[.096,.079,-2.25],[.111,.048,-2.179],[.089,.024,-2.131],[.037,-.004,-2.091],[0,-.021,-2.081]]),.019,cloth);
+    const x=.052*sign;
+    const ring=new THREE.Mesh(new THREE.TorusGeometry(.006,.0016,10,24),metal);
+    ring.position.set(x,-.018,-2.069);group.add(ring);
+    const end=sign===1?-.243:-.274;
+    tube([[x,-.018,-2.069],[x,-.043,-2.044],[x*1.12,-.125,-2.012],[x*.96,end,-2.003]],.0033,cord);
+    tube([[x*.96,end,-2.003],[x*.96,end-.016,-2.003]],.0036,metal);
+  }
+  if(trunk){model.updateMatrixWorld(true);trunk.attach(group);}
+  canvas.dataset.studioLook='graphite335';
+  return ()=>replaced.forEach(m=>{m.map?.dispose();m.dispose();});
 }

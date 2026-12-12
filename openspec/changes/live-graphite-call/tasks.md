@@ -1,0 +1,2 @@
+- [ ] Inspect live rendering on device
+- [ ] Verify a real speech session

@@ -61,7 +61,7 @@ const aura = (() => {
     const canvas=$('orb');canvas.dataset.rigAttempted='true';
     let failure=null;
     try{
-      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=office-v40-speech-1');
+      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=office-v40-speech-1&studio=335');
       const instance=await createAuraRigLightform(canvas,{trackPointer:false,stars:false,fullFigure:true,operatorStudio:true,webcam:true,
         onRenderStatus:status=>{if(serial===generation)cameraStatus(status);},
         onError:error=>{if(serial!==generation)return;failure=error;cameraStatus('failed');if(!loading)recover();}
@@ -78,7 +78,9 @@ const aura = (() => {
     setWorkView(on) { state.workView = on; rig?.setState({workView:on}); },
     setEconomy(on) { economy = on; rig?.setEconomy(on); fallback?.setEconomy(on); },
     retryCamera(){if(loading)return false;attempt=0;void bootRig();return true;},
+    isCompact(){return compact;},
     setCompact(on) {
+      if($('auraCall')?.open)on=false;
       if (!gallery && on && !compact && rig && $('orb').dataset.studio === 'operator') {
         const canvas = $('orb'), bounds = canvas.getBoundingClientRect();
         const avatar = $('aura').getBoundingClientRect();
@@ -1017,7 +1019,8 @@ document.addEventListener('visibilitychange', () => { if (!detached) { if (docum
 function installAuraCall(){
   const panel=$('auraCall'), mic=$('talk'), status=$('callState'), end=$('hangUp');
   if(!panel || detached)return;
-  let previous, timer;
+  let previous, wasCompact, home;
+  const viewport=$('callViewport');
   function refresh(){
     if(!panel.open)return;
     const state=mic.dataset.speechState;
@@ -1026,18 +1029,17 @@ function installAuraCall(){
       ({listening:'Lyssnar',hearing:'Hör dig',processing:'Bearbetar',retry:'Återansluter',error:mic.title}[state]||'Ansluter…');
     end.textContent=talking?'Lägg på':'Stäng';
   }
-  function blink(){
-    if(!panel.open)return;
-    if(!document.hidden&&!matchMedia('(prefers-reduced-motion: reduce)').matches)
-      $('blink334').animate([{opacity:0},{opacity:1,offset:.24},{opacity:1,offset:.53},{opacity:0}],165);
-    timer=setTimeout(blink,2800+Math.random()*3300);
-  }
   new MutationObserver(refresh).observe(mic,{attributes:true,attributeFilter:['data-speech-state','aria-pressed']});
   $('callAura').addEventListener('click',async()=>{
     if(panel.open)return;
     panel.showModal();
     previous=voice.on;
-    timer=setTimeout(blink,2500);
+    wasCompact=aura.isCompact();
+    const canvas=$('orb');
+    home=canvas.parentNode;
+    viewport.append(canvas);
+    aura.setCompact(false);
+    dispatchEvent(new Event('resize'));
     if(Recognition){
       voice.on=true;
       if(!talking){const ready=setTalking(true);refresh();await ready;}
@@ -1046,13 +1048,15 @@ function installAuraCall(){
   });
   function hangUp(){
     if(!panel.open)return;
-    clearTimeout(timer);
     if(Recognition){
       void setTalking(false);
       voice.stop();
       voice.on=previous;
     }
     panel.close();
+    home.prepend($('orb'));
+    aura.setCompact(wasCompact);
+    dispatchEvent(new Event('resize'));
   }
   end.addEventListener('click',hangUp);
   panel.addEventListener('cancel',event=>{event.preventDefault();hangUp();});

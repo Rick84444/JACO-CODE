@@ -939,9 +939,8 @@ body.gallery-desktop #galleryDesktop{background:radial-gradient(ellipse at 76% 0
 #callAura{display:grid;place-items:center;flex:none;min-width:36px}
 #auraCall{margin:auto;padding:0;width:min(94vw,93dvh,800px);background:#202327;color:white;border:1px solid #494c50;border-radius:18px;overflow:auto}
 #auraCall::backdrop{background:#050608a8}
-.call-photo{position:relative;aspect-ratio:4/3}
-.call-photo img:first-child{width:100%;display:block}
-#blink334{position:absolute;left:42.8177%;top:27.6243%;width:16.5746%;opacity:0;mask-image:radial-gradient(ellipse 21% 35% at 26% 65%,black 67%,transparent),radial-gradient(ellipse 21% 35% at 75% 51%,black 67%,transparent)}
+#callViewport{position:relative;aspect-ratio:4/3;background:#343638;overflow:hidden}
+#auraCall #callViewport #orb{display:block!important;position:absolute!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;opacity:1!important;transform:none!important;mask-image:none!important;mix-blend-mode:normal!important;pointer-events:none}
 .call-controls{display:flex;align-items:center;gap:12px;padding:14px;flex-wrap:wrap}
 #callState{color:#d2d7de;flex:1;font-size:14px}
 #hangUp{background:#b12c3c;color:white;border:none;border-radius:24px;padding:10px 16px;cursor:pointer}
