@@ -1549,7 +1549,7 @@ If no new work is needed (system already has enough active work), respond with: 
 
     if (plan.skip) {
       emit('governor.skipped', { reason: plan.reason });
-      return;
+      return { ok:true, skipped:'MODEL_DID_NOT_PROPOSE_WORK' };
     }
 
     const rawCandidates = Array.isArray(plan.candidates) ? plan.candidates : [];
@@ -1627,14 +1627,14 @@ If no new work is needed (system already has enough active work), respond with: 
     // actually-chosen candidate, independent of decisions.decide's own execution_gate bookkeeping.
     if (chosen.external_spend > 0) {
       emit('governor.blocked_spend', { title: chosen.title, external_spend: chosen.external_spend, decision_id: decideResult.decision.id });
-      return;
+      return { ok:true, skipped:'EXTERNAL_SPEND_REQUIRES_APPROVAL' };
     }
 
     // Dedup: skip if an active graph with same title already exists
     const duplicate = activeGraphs.find(g => g.title?.toLowerCase() === chosen.title.toLowerCase());
     if (duplicate) {
       emit('governor.duplicate_skipped', { title: chosen.title, existing_graph_id: duplicate.id, decision_id: decideResult.decision.id });
-      return;
+      return { ok:true, skipped:'ALREADY_HAS_ACTIVE_GRAPH' };
     }
 
     const projectRoot = onPrimary && !focusGoal?.invariants?.includes('observation_only') ? operatorPrimaryGoal?.project_root || null : null;
