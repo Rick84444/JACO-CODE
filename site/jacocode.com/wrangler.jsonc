@@ -14,10 +14,9 @@
   "migrations": [
     { "tag": "jaco-link-v1", "new_sqlite_classes": ["JacoLinkPairing", "JacoLinkRoom"] }
   ],
-  // Keep the dashboard-owned Link mode and owner settings across website releases.
-  // LINK_ENABLED is set to "1" in the Cloudflare dashboard for the live jaco-site worker (Link is the
-  // production control plane, docs/architecture/LINK_CONTROL_PLANE.md). It is deliberately not listed in
-  // "vars": keep_vars preserves it across deploys, and link.mjs fails closed (503) unless it is exactly "1".
+  // Keep the dashboard-owned Link mode and owner settings across website releases. They are deliberately not listed
+  // in "vars". LINK_ENABLED: "private" admits only LINK_OWNER_EMAIL (live since 2026-12-10), "1" admits every Google
+  // account, anything else answers 503. MCP_ENABLED: "1" also serves /mcp for ChatGPT, Claude and other assistants.
   "keep_vars": true,
   "assets": {
     "directory": "./public",

@@ -122,6 +122,7 @@ import { AgentReputation, createAgentBoardRouter } from './src/server/connected/
 import { mountDeviceWorkplace } from './src/server/connected/deviceWorkplace.mjs';
 import { mountConnectionSetup } from './src/server/connected/connectionSetup.mjs';
 import { createJacoLinkHost } from './src/server/connected/jacoLinkHost.mjs';
+import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -2813,6 +2814,35 @@ const notifyPhone = async (action) => {
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
     jacoLink.stop();return res.json({success:true,...jacoLink.status()});
   });
+  // MCP connections for assistants on the operator's JACO account. Choosing what is shared happens only on this
+  // computer and is not part of the Link protocol; the other three are what JACO Link may call.
+  const linkConnections = createLinkConnections({
+    host: mcpHost, file: path.join(WORKSPACE_ROOT, '.jaco', 'mcp', 'shared-connections.json'),
+    canRead: () => connectedRuntime.capabilities?.isTaskEnabled?.('mcp-call') !== false && operatorTaskEnabled(mcpAuthorityRoot(mcpHost), 'mcp-call'),
+  });
+  const linkConnectionRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.json({ success: true, ...await run(req) }); }
+    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'LINK_CONNECTIONS_UNAVAILABLE' }); }
+  };
+  app.get('/api/aura/workbench/link/connections', requireLocalUi, linkConnectionRoute(() => ({ connections: linkConnections.shared() })));
+  app.post('/api/aura/workbench/link/connections/tools', requireLocalUi, linkConnectionRoute(req => linkConnections.tools(String(req.body?.connection || ''))));
+  app.post('/api/aura/workbench/link/connections/call', requireLocalUi, linkConnectionRoute(async req => {
+    const connection = String(req.body?.connection || ''), tool = String(req.body?.tool || '').slice(0, 128);
+    try {
+      const result = await linkConnections.call(connection, tool, req.body?.arguments ?? {});
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: !result.isError, receipt: { server: connection, tool, isError: result.isError } });
+      return result;
+    } catch (error: any) {
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.refused', message: `${connection.slice(0, 60)}.${tool}: ${error?.message}`, verified: false, receipt: { server: connection.slice(0, 60), tool, error: error?.message } });
+      throw error;
+    }
+  }));
+  app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices() })));
+  app.post('/api/aura/workbench/link/connections/share', requireLocalUiSameOrigin, linkConnectionRoute(req => {
+    if (!req.get('origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
+    return linkConnections.setShared(String(req.body?.connection || ''), req.body?.shared === true);
+  }));
 
   app.get('/api/aura/workbench/local-memory', requireLocalUi, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

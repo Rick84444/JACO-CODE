@@ -17,7 +17,10 @@ test('Android onboarding is Cloud-first and explicitly a preview', () => {
 });
 
 test('JACO Link sign-in has one stable address on the origin the Windows host pairs with', async () => {
-  const { default: worker, LINK_REMOTE } = await import('../../site/jacocode.com/worker.mjs');
+  const entry = await import('../../site/jacocode.com/worker.mjs');
+  // workerd does not start the site when its entry module exports a plain value.
+  for (const [name, value] of Object.entries(entry)) assert.ok(name === 'default' || typeof value === 'function', name);
+  const { default: worker } = entry, { LINK_REMOTE } = await import('../../site/jacocode.com/site-routes.mjs');
   assert.equal(LINK_REMOTE, '/link/remote.html');
   assert.match(html, /id="signin" href="\/login">JACO Link sign-in<\/a>/);
   const section = /<section id="link"[^>]*>([\s\S]*?)<\/section>/.exec(html)[1];
@@ -47,7 +50,7 @@ test('a site deploy keeps JACO Link enabled, and llms.txt states the local-first
   const wrangler = readFileSync(new URL('../../site/jacocode.com/wrangler.jsonc', import.meta.url), 'utf8');
   // LINK_ENABLED is dashboard-owned; keep_vars must stay so a release cannot drop it.
   assert.match(wrangler, /"keep_vars": true/);
-  assert.match(wrangler, /LINK_ENABLED is set to "1" in the Cloudflare dashboard/);
+  assert.match(wrangler, /LINK_ENABLED: "private" admits only LINK_OWNER_EMAIL/);
   const llms = readFileSync(new URL('../../site/jacocode.com/public/llms.txt', import.meta.url), 'utf8');
   assert.match(llms, /^# JACOcode\r?\n/);
   assert.match(llms, /https:\/\/jacocode\.com\/login/);

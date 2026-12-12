@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve, dirname } from 'node:path';
-import worker, { ROBOTS } from '../../site/jacocode.com/worker.mjs';
+import worker from '../../site/jacocode.com/worker.mjs';
+import { ROBOTS } from '../../site/jacocode.com/site-routes.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../site/jacocode.com');
 const pub = file => resolve(root, 'public', file);
@@ -155,7 +156,7 @@ test('JACO Cloud preview has a downloadable Windows launcher and a fixed authent
   // The installer starts JACO Lite after installing, instead of only telling the user to find it in the Start menu.
   assert.match(cmd, /start "JACO Lite" \/D "%USERPROFILE%" "%JACO_LAUNCHER%"/);
   assert.match(cmd, /LOCALAPPDATA%\\JACO Lite\\bin\\jaco-lite\.cmd/);
-  const dest='https://jaco-cloud-relay-validation.onrender.com/link/remote.html';
+  const dest=ORIGIN+'/link/remote.html';
   const www=await worker.fetch(new Request('https://www.jacocode.com/cloud'), {});
   assert.equal(www.status,301);
   assert.equal(www.headers.get('location'), ORIGIN+'/cloud');
@@ -174,7 +175,7 @@ test('JACO Cloud preview has a downloadable Windows launcher and a fixed authent
 // The sign-in is one clear path: login returns to JACO Remote, the account panel and the header share one script,
 // and "JACO today" is a section of the page that the navigation reaches.
 test('login returns to JACO Remote and the account panel and "JACO today" section exist', () => {
-  assert.match(html, /id="signin" href="\/auth\/google\?next=\/link\/remote\.html"/);
+  assert.match(html, /id="signin" href="\/login"/);
   const panel = /<div id="account"[\s\S]*?<\/div>/.exec(html)?.[0];
   assert.ok(panel, 'account panel');
   assert.match(panel, /id="account-login" href="\/auth\/google\?next=\/link\/remote\.html"/);

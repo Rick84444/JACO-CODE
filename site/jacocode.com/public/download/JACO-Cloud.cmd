@@ -11,6 +11,6 @@ if exist "%JACO_LAUNCHER%" (
   echo JACO Lite was installed, but its launcher was not found at %JACO_LAUNCHER%.
   echo Start JACO Lite from the Start menu, or run jaco-lite in a new terminal.
 )
-start "" "https://jaco-cloud-relay-validation.onrender.com/link/remote.html"
+start "" "https://jacocode.com/link/remote.html"
 echo JACO Lite is starting in its own window. Sign in and pair your computer in JACO Cloud.
 exit /b 0

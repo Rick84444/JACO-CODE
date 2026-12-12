@@ -13,6 +13,8 @@ interface LinkStatus {
   remoteUrl: string;
 }
 
+interface LinkConnection { id: string; name: string; role: string; available: boolean; shared: boolean }
+
 const PAIRING_STATES = new Set(['AWAITING_ACCOUNT_APPROVAL', 'PAIRING_RETRY', 'CONNECTING']);
 
 export const JacoLinkCard: React.FC = () => {
@@ -20,6 +22,8 @@ export const JacoLinkCard: React.FC = () => {
   const [status, setStatus] = useState<LinkStatus | null>(null);
   const [unavailable, setUnavailable] = useState('');
   const [busy, setBusy] = useState(false);
+  const [connections, setConnections] = useState<LinkConnection[]>([]);
+  const [shareError, setShareError] = useState('');
 
   const load = async () => {
     try {
@@ -47,6 +51,23 @@ export const JacoLinkCard: React.FC = () => {
   };
 
   const connected = status?.state === 'CONNECTED';
+  const loadConnections = async () => {
+    try {
+      const body = await fetch('/api/aura/workbench/link/connections/choices', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse);
+      if (!body.success) throw new Error(body.error || 'LINK_CONNECTIONS_UNAVAILABLE');
+      setConnections(body.connections); setShareError('');
+    } catch (e: any) { setShareError(String(e?.message || e)); }
+  };
+  useEffect(() => { void loadConnections(); }, [connected]);
+  const share = async (connection: string, shared: boolean) => {
+    setBusy(true);
+    try {
+      const body = await fetch('/api/aura/workbench/link/connections/share', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ connection, shared }) }).then(readAuraResponse);
+      if (!body.success) throw new Error(body.error || 'LINK_CONNECTIONS_UNAVAILABLE');
+      await loadConnections();
+    } catch (e: any) { setShareError(String(e?.message || e)); }
+    finally { setBusy(false); }
+  };
   return (
     <section className="jaco-link-pairing border border-neutral-800 bg-[#303133] rounded p-2 space-y-1.5 min-w-0" aria-label="JACO Link">
       <div className="flex items-center justify-between gap-2">
@@ -72,6 +93,19 @@ export const JacoLinkCard: React.FC = () => {
           className="px-2 py-1 rounded bg-neutral-700 hover:bg-neutral-600 text-white text-[10px] disabled:opacity-40">
           {status?.configured ? tr('Återanslut till jacocode.com', 'Reconnect to jacocode.com') : tr('Anslut datorn till jacocode.com', 'Connect this computer to jacocode.com')}
         </button>
+      )}
+      {(connections.length > 0 || shareError) && (
+        <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
+          <legend className="text-neutral-200">{tr('Delas med assistenter', 'Shared with assistants')}</legend>
+          <p className="text-[10px] text-neutral-400">{tr('ChatGPT, Claude och andra assistenter på ditt JACO-konto får läsa genom det du kryssar för. De kan inte ändra något.', 'ChatGPT, Claude and other assistants on your JACO account may read through what you tick. They cannot change anything.')}</p>
+          {connections.map(c => (
+            <label key={c.id} className="flex items-start gap-2 text-neutral-200 min-w-0">
+              <input type="checkbox" checked={c.shared} disabled={!c.available && !c.shared} onChange={e => void share(c.id, e.target.checked)} className="mt-0.5" />
+              <span className="min-w-0 break-words">{c.name}{!c.available && <span className="text-neutral-500"> · {tr('avstängd för agenter', 'turned off for agents')}</span>}</span>
+            </label>
+          ))}
+          {shareError && <p role="alert" className="text-[10px] text-amber-300 break-all">{shareError}</p>}
+        </fieldset>
       )}
       {status?.error && !status.pairing && <p className="text-[9px] text-amber-300 break-all">{status.error}</p>}
     </section>

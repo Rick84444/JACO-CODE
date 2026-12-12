@@ -2,11 +2,14 @@
 // replay video, and robots.txt pointing at the sitemap. Reconstructed from the deployed jaco-site bundle; the only
 // behavioural change is the Sitemap line in robots.txt.
 import { handleAuth, verifySiteSession } from './auth.mjs';
-import { handleLink, handleLinkHostSocket, privateOwner, privateLinkReady, JacoLinkRoom, JacoLinkPairing } from './link.mjs';
+import { handleLink, handleLinkHostSocket, JacoLinkRoom, JacoLinkPairing } from './link.mjs';
+import { privateOwner, privateLinkReady } from './link-mode.mjs';
+import { handleGateway } from './oauth-worker-adapter.mjs';
+import { LINK_REMOTE, ROBOTS } from './site-routes.mjs';
+// workerd refuses to start when the entry module exports anything but handlers and classes.
 export { JacoLinkRoom, JacoLinkPairing };
 
 const WINDOWS_ZIP = '/download/jaco-lite-windows.zip';
-export const LINK_REMOTE = '/link/remote.html';
 const LINK_ENTRY = new Set(['/login', '/login/', '/link', '/link/']);
 const RELEASES = 'https://github.com/Rick84444/JACO-CODE/releases/download';
 
@@ -22,8 +25,6 @@ const CSP = [
   "form-action 'none'",
   "frame-ancestors 'none'",
 ].join('; ');
-
-export const ROBOTS = 'User-agent: *\nAllow: /\n\nSitemap: https://jacocode.com/sitemap.xml\n';
 
 export function withHeaders(response, pathname, { noStore = false } = {}) {
   const res = new Response(response.body, response);
@@ -74,6 +75,9 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.hostname === 'www.jacocode.com') return Response.redirect('https://jacocode.com' + url.pathname + url.search, 301);
+    // Sign-in, grants and MCP for assistants (ChatGPT, Claude, ...). These answers carry their own security headers.
+    const gateway = await handleGateway(request, env, url);
+    if (gateway) return gateway;
     // JACO Link is a shared multi-tenant service. The Windows PC does not expose
     // a tunnel and never needs the site's session cookie in its outgoing socket.
     if (url.pathname === '/link/ws' && url.searchParams.get('role') === 'host') {
@@ -96,12 +100,13 @@ export default {
       const session=await verifySiteSession(request,env.SESSION_SECRET);
       const next='/link/'+(url.pathname.includes('connect')?'connect.html':'remote.html')+url.search;
       if(!session)return withHeaders(Response.redirect(new URL('/auth/google?next='+encodeURIComponent(next),url.origin),302),url.pathname,{noStore:true});
-      if(String(session.email).trim().toLowerCase()!==privateOwner(env))return withHeaders(new Response('Link account not allowed',{status:403}),url.pathname,{noStore:true});
+      if(String(session.email).trim().toLowerCase()!==privateOwner(env))return withHeaders(new Response('JACO Cloud is in private preview and this Google account does not have access yet.\n\nSign in with another account: '+url.origin+'/auth/google?next='+encodeURIComponent(next)+'\n',{status:403,headers:{'content-type':'text/plain; charset=utf-8'}}),url.pathname,{noStore:true});
     }
     // /cloud is the older customer entry point; it now lands on the same Cloudflare Link app as /login.
     if (url.pathname === '/cloud' || url.pathname === '/cloud/') return Response.redirect(url.origin + LINK_REMOTE, 302);
     // One memorable JACO Link sign-in address. remote.html owns the sign-in, pairing and workspace states;
     // it is the same origin the Windows host pairs with by default (JACO_LINK_ORIGIN).
+    if (url.pathname === '/connect' || url.pathname === '/connect/') return Response.redirect(url.origin + '/link/assistants.html', 302);
     if (LINK_ENTRY.has(url.pathname)) return Response.redirect(url.origin + LINK_REMOTE, 302);
     if (url.pathname === '/health') return Response.json({ ok: true, service: 'jaco-site' });
     if (url.pathname === '/robots.txt') return new Response(ROBOTS, { headers: { 'content-type': 'text/plain' } });

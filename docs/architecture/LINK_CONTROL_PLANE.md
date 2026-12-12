@@ -32,10 +32,16 @@ and installed hosts pair with it by default.
   redirect to `/link/remote.html`.
 - `site/jacocode.com/link.mjs`, `link-protocol.mjs`: pairing Durable Object
   and account rooms (SQLite-backed Durable Objects), bounded RPC.
-- `site/jacocode.com/wrangler.jsonc`: `keep_vars: true`. `LINK_ENABLED="1"`
-  is set in the Cloudflare dashboard and survives deploys; any other value
-  makes the Link routes answer 503 (deliberate rollback, disconnects every
-  paired computer).
+- `site/jacocode.com/wrangler.jsonc`: `keep_vars: true`. `LINK_ENABLED`
+  is set in the Cloudflare dashboard and survives deploys. `private` (live
+  since 2026-12-10) admits only `LINK_OWNER_EMAIL`, `1` admits every Google
+  account, any other value makes the Link routes answer 503 (deliberate
+  rollback, disconnects every paired computer).
+- `site/jacocode.com/oauth-worker-adapter.mjs`: the account MCP gateway on
+  `/mcp` with its OAuth issuer, for ChatGPT, Claude, Claude Code and VS Code.
+  Off unless `MCP_ENABLED` is `1`; it follows the same `LINK_ENABLED` mode.
+- `runtime/src/server/connected/linkConnections.mjs`: the MCP connections the
+  operator shares from the computer, read-only. Nothing is shared by default.
 - `runtime/src/server/connected/jacoLinkHost.mjs`: outbound host client.
 - `runtime/src/components/DevicesView.tsx`: the operator starts pairing,
   sees the one-time code and approval link, and disconnects.
@@ -56,4 +62,5 @@ and installed hosts pair with it by default.
 
 - No clean-machine install, two-account cross-tenant test or Android
   hardware acceptance is claimed here.
-- The Render OAuth MCP endpoint's future is a separate decision.
+- The Render OAuth MCP endpoint is superseded by the gateway above and can be
+  retired once ChatGPT has been verified against jacocode.com.

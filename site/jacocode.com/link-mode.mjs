@@ -1,0 +1,4 @@
+// LINK_ENABLED decides who may use Link: "1" every Google account, "private" only LINK_OWNER_EMAIL, anything else nobody.
+export function privateOwner(env) { return typeof env?.LINK_OWNER_EMAIL === 'string' ? env.LINK_OWNER_EMAIL.trim().toLowerCase() : ''; }
+export function linkEnabled(env) { return env?.LINK_ENABLED === '1' || env?.LINK_ENABLED === 'private'; }
+export function privateLinkReady(env) { return env?.LINK_ENABLED !== 'private' || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(privateOwner(env)); }

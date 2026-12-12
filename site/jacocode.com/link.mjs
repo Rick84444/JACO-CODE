@@ -2,11 +2,14 @@
 // PC makes an outbound WebSocket, Android uses the existing jacocode.com Google session.
 // Nothing on this cloud worker executes Aura, reads local files, or owns missions.
 import { verifySiteSession } from './auth.mjs';
+import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
+import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
 const MAX_BROWSERS = 8;
+const MAX_ASSISTANT_CALLS = 16;
 const MAX_PAIR_AGE = 10 * 60 * 1000;
 const TOKEN_AGE = 90 * 86400;
 const ORIGIN = 'https://jacocode.com';
@@ -46,9 +49,6 @@ function room(env,sub) {
   return env.LINK_ROOMS.get(env.LINK_ROOMS.idFromName('account:'+sub));
 }
 function originOk(request,env) { return request.headers.get('origin')===(env.PUBLIC_ORIGIN||ORIGIN); }
-export function privateOwner(env) { return typeof env?.LINK_OWNER_EMAIL==='string' ? env.LINK_OWNER_EMAIL.trim().toLowerCase() : ''; }
-function linkEnabled(env) { return env?.LINK_ENABLED==='1' || env?.LINK_ENABLED==='private'; }
-export function privateLinkReady(env) { return env?.LINK_ENABLED!=='private' || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(privateOwner(env)); }
 function signedIn(request,env){return verifySiteSession(request,env.SESSION_SECRET,true);}
 async function quota(env,identity,limit) {
   const obj = env.LINK_PAIRINGS.get(env.LINK_PAIRINGS.idFromName('quota:'+identity));
@@ -217,6 +217,8 @@ export class JacoLinkRoom {
   }
   async fetch(request) {
     const url=new URL(request.url);
+    const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
+    if(gateway)return gateway;
     if(url.pathname==='/hosts'){
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       const devices=await this.ctx.storage.list({prefix:'device:'});
@@ -263,9 +265,13 @@ export class JacoLinkRoom {
       for(const ws of this.sockets('host')){
         if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4001,'Host replaced');
       }
-    } else if(this.sockets('phone').length>=MAX_BROWSERS) return json({error:'TOO_MANY_PHONES'},429);
+    }
+    // Assistant calls have their own limit, so ChatGPT or Claude can never lock the operator's phone out.
+    const assistant=role==='phone'&&request.headers.get('x-jaco-link-client')==='assistant';
+    if(role==='phone'&&this.sockets('phone').filter(ws=>Boolean(ws.deserializeAttachment().assistant)===assistant).length>=(assistant?MAX_ASSISTANT_CALLS:MAX_BROWSERS))
+      return json({error:'TOO_MANY_PHONES'},429);
     const sessionExpiry=Number(request.headers.get('x-jaco-link-session-exp')||0);
-    const attachment={role,deviceId:role==='host'?deviceId:null,sessionId:random(16),
+    const attachment={role,...(assistant?{assistant}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
       expiresAt:role==='host'?expiresAt:(sessionExpiry||null),pending:[]};
     // Render injects an HTTPS/WSS adapter; Cloudflare keeps its native upgrade.
     if(this.ctx.upgrade)return this.ctx.upgrade(attachment);

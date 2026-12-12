@@ -1,64 +1,63 @@
-// Read-only OAuth adapter over the existing authenticated Link room phone RPC.
-// No new host connection, generic RPC surface or mission owner.
-import {validateRemoteCall,validateHostResponse,MAX_MESSAGE_BYTES} from './link-protocol.mjs';
-const SUB=/^[A-Za-z0-9_-]{1,160}$/;
-const DEVICE=/^[A-Za-z0-9_-]{18,28}$/;
-export function accountRoom(namespace,tenant){
- if(!SUB.test(String(tenant||''))||typeof namespace?.idFromName!=='function'||typeof namespace?.get!=='function')throw Error('MCP_LINK_REQUIRED');
- return namespace.get(namespace.idFromName('account:'+tenant));
+// One bounded RPC from an assistant to the account's own computer, over the existing Link room.
+// No second host connection, no generic surface: link-protocol.mjs still decides which calls exist.
+import { validateRemoteCall, validateHostResponse, MAX_MESSAGE_BYTES } from './link-protocol.mjs';
+
+const SUB = /^[A-Za-z0-9_-]{1,160}$/;
+export function accountRoom(namespace, sub) {
+  if (!SUB.test(String(sub || ''))) throw Error('ACCOUNT_INVALID');
+  return namespace.get(namespace.idFromName('account:' + sub));
 }
-export async function boundedJson(response,limit=32768){
- if(!response.body||Number(response.headers.get('content-length')||0)>limit)throw Error('MCP_RESPONSE_LIMIT');
- const reader=response.body.getReader(),decoder=new TextDecoder();let size=0,text='';
- try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit)throw Error('MCP_RESPONSE_LIMIT');text+=decoder.decode(value,{stream:true});}text+=decoder.decode();return JSON.parse(text);}
- finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+async function roomJson(room, path, init) {
+  const r = await room.fetch('https://internal' + path, init);
+  const body = await r.json();
+  if (!r.ok) throw Error(String(body?.error || 'LINK_ROOM_UNAVAILABLE').slice(0, 120));
+  return body;
 }
-export function createCloudflareOAuthLink({namespace,tenant,now=()=>Date.now(),timeoutMs=8000}){
- if(!Number.isInteger(timeoutMs)||timeoutMs<100||timeoutMs>10000)throw Error('MCP_TIMEOUT_INVALID');
- const room=()=>accountRoom(namespace,tenant);
- const scope=sub=>{if(sub!==tenant)throw Error('MCP_TENANT_DENIED');};
- return {
-  async mcpHosts(sub){
-   scope(sub);
-   const r=await room().fetch('https://internal/hosts',{method:'GET',signal:AbortSignal.timeout(timeoutMs)});
-   if(!r.ok)throw Error('MCP_HOST_STATUS_UNAVAILABLE');
-   const j=await boundedJson(r);
-   if(!Array.isArray(j?.hosts)||j.hosts.length>64||j.hosts.some(h=>!DEVICE.test(String(h?.deviceId||''))||typeof h.online!=='boolean'))throw Error('MCP_HOST_STATUS_INVALID');
-   return j.hosts.map(h=>({deviceId:h.deviceId,online:h.online}));
-  },
-  async mcpRpc(sub,rpc,expiresAt){
-   scope(sub);
-   const v=validateRemoteCall(rpc);
-   if(!v.ok||rpc.method!=='GET'||rpc.path!=='/api/runtime/identity'||!DEVICE.test(String(rpc.target||''))||Object.keys(rpc).some(k=>!['type','id','method','path','target'].includes(k)))throw Error('MCP_READ_ONLY');
-   if(!Number.isSafeInteger(expiresAt)||expiresAt<=now())throw Error('MCP_TOKEN_EXPIRED');
-   const deadline=Math.min(expiresAt,now()+timeoutMs);
-   const r=await room().fetch(new Request('https://internal/ws',{headers:{upgrade:'websocket','x-jaco-link-role':'phone','x-jaco-link-session-exp':String(expiresAt)},signal:AbortSignal.timeout(Math.max(1,deadline-now()))}));
-   const ws=r.webSocket;
-   if(r.status!==101||!ws)throw Error('MCP_LINK_SOCKET_UNAVAILABLE');
-   return new Promise((resolve,reject)=>{
-    let settled=false,timer;
-    const finish=(error,value)=>{
-     if(settled)return;settled=true;clearTimeout(timer);
-     try{ws.close(1000,'MCP read complete');}catch{}
-     if(error)reject(Error(error));else resolve(value);
-    };
-    try{
-     ws.accept();
-     ws.addEventListener('message',event=>{
-      if(typeof event.data!=='string'||event.data.length>MAX_MESSAGE_BYTES){finish('MCP_HOST_RESPONSE_INVALID');return;}
-      let result;try{result=JSON.parse(event.data);}catch{finish('MCP_HOST_RESPONSE_INVALID');return;}
-      if(result?.id!==rpc.id)return;
-      if(now()>=expiresAt){finish('MCP_TOKEN_EXPIRED');return;}
-      if(!validateHostResponse(result)){finish('MCP_HOST_RESPONSE_INVALID');return;}
-      finish(null,{status:result.status,body:result.body});
-     });
-     ws.addEventListener('close',()=>finish('MCP_LINK_DISCONNECTED'));
-     ws.addEventListener('error',()=>finish('MCP_LINK_DISCONNECTED'));
-     if(deadline<=now()){finish('MCP_READ_TIMEOUT');return;}
-     timer=setTimeout(()=>finish('MCP_READ_TIMEOUT'),Math.max(1,deadline-now()));
-     ws.send(JSON.stringify({type:'rpc',id:rpc.id,method:'GET',path:'/api/runtime/identity',target:rpc.target}));
-    }catch{finish('MCP_LINK_DISCONNECTED');}
-   });
-  }
- };
+/** Grant and goal-admission operations that live in the account room. */
+export function roomOperations(namespace, sub, ops, path) {
+  const room = accountRoom(namespace, sub);
+  return Object.fromEntries(ops.map(op => [op, async args =>
+    (await roomJson(room, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, args }) })).value]));
+}
+export function createAccountLink({ namespace, sub, expiresAt, now = () => Date.now() }) {
+  const room = accountRoom(namespace, sub);
+  return {
+    hosts: async () => (await roomJson(room, '/hosts')).hosts,
+    /**
+     * Resolves with {status, body}. Anything that fails before the request is handed to the room rejects with its
+     * reason; once it is handed over, a missing answer rejects with OUTCOME_UNKNOWN.
+     */
+    async call(method, path, { body, target, timeoutMs = 20_000 } = {}) {
+      const rpc = { type: 'rpc', id: crypto.randomUUID(), method, path, ...(target ? { target } : {}), ...(method === 'POST' ? { body } : {}) };
+      const valid = validateRemoteCall(rpc);
+      if (!valid.ok) throw Error(valid.error);
+      if (expiresAt <= now()) throw Error('TOKEN_EXPIRED');
+      const response = await room.fetch(new Request('https://internal/ws', { headers: {
+        upgrade: 'websocket', 'x-jaco-link-role': 'phone', 'x-jaco-link-client': 'assistant', 'x-jaco-link-session-exp': String(expiresAt) } }));
+      const ws = response.webSocket;
+      if (response.status !== 101 || !ws) throw Error(response.status === 429 ? 'TOO_MANY_PENDING_REQUESTS' : 'LINK_ROOM_UNAVAILABLE');
+      return new Promise((resolve, reject) => {
+        let timer, settled = false;
+        const finish = (error, value) => {
+          if (settled) return;
+          settled = true; clearTimeout(timer);
+          try { ws.close(1000, 'done'); } catch { /* already closed */ }
+          if (error) reject(Error(error)); else resolve(value);
+        };
+        ws.accept();
+        ws.addEventListener('message', event => {
+          let result;
+          try { if (typeof event.data !== 'string' || event.data.length > MAX_MESSAGE_BYTES) throw Error(); result = JSON.parse(event.data); }
+          catch { return finish('OUTCOME_UNKNOWN'); }
+          if (result?.id !== rpc.id) return;
+          if (!validateHostResponse(result)) return finish('OUTCOME_UNKNOWN');
+          finish(null, { status: result.status, body: result.body });
+        });
+        ws.addEventListener('close', () => finish('OUTCOME_UNKNOWN'));
+        ws.addEventListener('error', () => finish('OUTCOME_UNKNOWN'));
+        timer = setTimeout(() => finish('OUTCOME_UNKNOWN'), timeoutMs);
+        try { ws.send(JSON.stringify(rpc)); } catch { finish('OUTCOME_UNKNOWN'); }
+      });
+    },
+  };
 }

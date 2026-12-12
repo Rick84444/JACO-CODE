@@ -1,55 +1,74 @@
-// Candidate composition of the existing native OAuth issuer, MCP resource server,
-// canonical Link room and grant store. Wiring requires the existing Worker/room owners.
-import {nativeOAuthConfig,createNativeOAuth} from '../../cloud/control/native-oauth.mjs';
-import {createOAuthMcp} from '../../cloud/control/oauth-mcp.mjs';
-import {durableOAuthGrantStore} from './oauth-grant-store.mjs';
-import {accountRoom,boundedJson,createCloudflareOAuthLink} from './oauth-link-transport.mjs';
-const ORIGIN='https://jacocode.com';
-const GRANT_PATH='/oauth/grant-store';
-const OPS=['issue','redeem','verify','revoke'];
-const ROUTES=new Set(['/.well-known/oauth-authorization-server','/.well-known/oauth-protected-resource/mcp','/oauth/authorize','/oauth/token','/oauth/revoke','/mcp']);
-const json=(value,status=200)=>Response.json(value,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
-function configuration(env){
- // Separate explicit gate. Never turn an existing private Link into a public relay.
- if(env?.CLOUDFLARE_NATIVE_OAUTH_ENABLED!=='1'||env?.LINK_ENABLED!=='1'||env?.VERIFY_GOOGLE_ID_TOKEN!=='1'||env?.MCP_OAUTH_NATIVE!=='1'||!env?.LINK_ROOMS||typeof env?.LINK_SIGNING_KEY!=='string'||env.LINK_SIGNING_KEY.length<32)return null;
- try{const c=nativeOAuthConfig(env,ORIGIN);return c&&c.goals===false?c:null;}catch{return null;}
+// Release gate and composition of the account MCP gateway. The Worker sends its routes here; JacoLinkRoom sends its
+// internal state operations to handleGatewayRoomRequest.
+import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
+import { verifySiteSession } from './auth.mjs';
+import { createGrantStore } from './oauth-grant-store.mjs';
+import { createGoalAdmission } from './goal-admission.mjs';
+import { createIssuer, sha } from './oauth-issuer.mjs';
+import { createAccountLink, roomOperations } from './oauth-link-transport.mjs';
+import { createMcpGateway } from './mcp-gateway.mjs';
+
+const ORIGIN = 'https://jacocode.com';
+const RESOURCE_METADATA = new Set(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']);
+const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-server', '/oauth/authorize', '/oauth/token', '/oauth/revoke',
+  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke']);
+const GRANT_OPS = ['issue', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list'];
+const GOAL_OPS = ['reserve', 'settle'];
+const json = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+
+export const gatewayEnabled = env => env?.MCP_ENABLED === '1' && linkEnabled(env) && privateLinkReady(env) &&
+  Boolean(env.LINK_ROOMS && env.LINK_PAIRINGS && env.SESSION_SECRET) && typeof env.LINK_SIGNING_KEY === 'string' && env.LINK_SIGNING_KEY.length >= 32;
+
+const MAX_CALLS_PER_MINUTE = 120;
+const usage = new WeakMap(); // storage object -> {minute, calls per grant}; a room restart may reset it
+function overLimit(storage, grant) {
+  const minute = Math.floor(Date.now() / 60_000);
+  let seen = usage.get(storage);
+  if (seen?.minute !== minute) usage.set(storage, seen = { minute, calls: new Map() });
+  seen.calls.set(grant, (seen.calls.get(grant) || 0) + 1);
+  return seen.calls.get(grant) > MAX_CALLS_PER_MINUTE;
 }
-function grantProxy(namespace,tenant){
- return Object.fromEntries(OPS.map(op=>[op,async args=>{
-  if(args?.tenant!==tenant)throw Error('MCP_TENANT_DENIED');
-  const response=await accountRoom(namespace,tenant).fetch('https://internal'+GRANT_PATH,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({op,args}),signal:AbortSignal.timeout(8000)});
-  if(!response.ok)throw Error('MCP_GRANT_STORE_UNAVAILABLE');
-  const {value}=await boundedJson(response,4096);
-  if(op==='issue'&&typeof value!=='boolean'||['redeem','verify'].includes(op)&&value!==null&&!Number.isSafeInteger(value)||op==='revoke'&&value!==null)throw Error('MCP_GRANT_STORE_INVALID');
-  return value;
- }]));
+/** Called only from JacoLinkRoom.fetch. The room is already the account: no operation names one. */
+export async function handleGatewayRoomRequest(storage, request, url) {
+  const [store, ops] = url.pathname === '/oauth/grants' ? [createGrantStore(storage), GRANT_OPS]
+    : url.pathname === '/goals' ? [createGoalAdmission(storage), GOAL_OPS] : [];
+  if (!store) return null;
+  const { op, args } = await request.json();
+  if (!ops.includes(op)) return json({ error: 'OPERATION_UNKNOWN' }, 400);
+  if (op === 'verify' && overLimit(storage, String(args?.id))) return json({ error: 'RATE_LIMITED' }, 429);
+  return json({ value: (await store[op](args || {})) ?? null });
 }
-// Call only from the existing JacoLinkRoom.fetch. Never route public HTTP here.
-export async function handleCloudflareOAuthGrantRequest(ctx,env,request,{now=()=>Date.now()}={}){
- const u=new URL(request.url);if(u.pathname!==GRANT_PATH)return null;
- const config=configuration(env);
- if(!config||u.origin!=='https://internal'||u.search||request.method!=='POST'||(request.headers.get('content-type')||'').split(';')[0].trim().toLowerCase()!=='application/json')return json({error:'GRANT_ROUTE_DENIED'},403);
- const expected=env.LINK_ROOMS.idFromName('account:'+config.googleSub);
- if(String(ctx.id)!==String(expected))return json({error:'GRANT_ROOM_DENIED'},403);
- let body;try{body=await boundedJson(request,4096);}catch{return json({error:'GRANT_REQUEST_INVALID'},400);}
- if(!body||Object.keys(body).some(k=>!['op','args'].includes(k))||!OPS.includes(body.op)||body.args?.tenant!==config.googleSub)return json({error:'GRANT_REQUEST_INVALID'},400);
- try{
-  const sec=()=>Math.floor(now()/1000);
-  const store=durableOAuthGrantStore(ctx.storage,config.googleSub,{now:sec});
-  if(body.op==='issue')await store.pruneExpired({at:sec(),limit:16});
-  const args=body.op==='issue'?body.args:{...body.args,now:sec()};
-  return json({value:(await store[body.op](args))??null});
- }catch{return json({error:'GRANT_STORE_UNAVAILABLE'},503);}
-}
-export function createCloudflareOAuthHandler({env,now=()=>Date.now(),fetchImpl=fetch,verifySession}){
- const config=configuration(env);
- if(!config)return async request=>ROUTES.has(new URL(request.url).pathname)?json({error:'MCP_NOT_CONFIGURED'},503):null;
- const native=createNativeOAuth({config,store:grantProxy(env.LINK_ROOMS,config.googleSub),now,fetchImpl,...(verifySession?{verifySession}:{})});
- const mcp=createOAuthMcp({config,link:createCloudflareOAuthLink({namespace:env.LINK_ROOMS,tenant:config.googleSub,now}),verifyToken:native.verify,now});
- return async request=>{
-  const u=new URL(request.url);
-  if(!ROUTES.has(u.pathname))return null;
-  if(u.origin!==ORIGIN)return json({error:'ORIGIN_DENIED'},403);
-  return u.pathname==='/mcp'||u.pathname==='/.well-known/oauth-protected-resource/mcp'?mcp(request):native.handle(request);
- };
+
+export async function handleGateway(request, env, url) {
+  if (!ROUTES.has(url.pathname)) return null;
+  if (!gatewayEnabled(env)) return json({ error: 'MCP_NOT_ENABLED' }, 503);
+  const origin = env.PUBLIC_ORIGIN || ORIGIN;
+  const owner = env.LINK_ENABLED === 'private' ? privateOwner(env) : '';
+  const admits = session => !owner || String(session.email).trim().toLowerCase() === owner;
+  const grants = sub => roomOperations(env.LINK_ROOMS, sub, GRANT_OPS, '/oauth/grants');
+
+  if (url.pathname.startsWith('/link/v1/assistants')) {
+    const session = await verifySiteSession(request, env.SESSION_SECRET);
+    if (!session) return json({ error: 'ACCOUNT_LOGIN_REQUIRED' }, 401);
+    if (!admits(session)) return json({ error: 'LINK_ACCOUNT_NOT_ALLOWED' }, 403);
+    const list = url.pathname === '/link/v1/assistants';
+    if (request.method !== (list ? 'GET' : 'POST')) return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+    if (list) return json({ assistants: await grants(session.sub).list({}) });
+    if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
+    const body = await request.json().catch(() => null);
+    return json({ revoked: await grants(session.sub).revoke({ id: String(body?.id || '').slice(0, 64) }) });
+  }
+  const issuer = createIssuer({
+    origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants,
+    member: async () => owner ? sha('owner:' + owner) : null,
+    allow: async (identity, limit) => (await env.LINK_PAIRINGS.get(env.LINK_PAIRINGS.idFromName('quota:' + identity))
+      .fetch('https://internal/quota', { method: 'POST', body: JSON.stringify({ limit }) })).ok,
+  });
+  const gateway = createMcpGateway({
+    origin, verify: issuer.verify,
+    link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt }),
+    goals: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/goals'),
+  });
+  if (RESOURCE_METADATA.has(url.pathname)) return gateway.metadata(request);
+  return url.pathname === '/mcp' ? gateway.handle(request) : issuer.handle(request, url);
 }
