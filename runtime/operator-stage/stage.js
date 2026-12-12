@@ -1044,15 +1044,18 @@ function installAuraCall(){
     }
     refresh();
   });
-  end.addEventListener('click',()=>panel.close());
-  panel.addEventListener('close',()=>{
+  function hangUp(){
+    if(!panel.open)return;
     clearTimeout(timer);
     if(Recognition){
       void setTalking(false);
       voice.stop();
       voice.on=previous;
     }
-  });
+    panel.close();
+  }
+  end.addEventListener('click',hangUp);
+  panel.addEventListener('cancel',event=>{event.preventDefault();hangUp();});
 }
 installAuraCall();
 
