@@ -1,66 +1,106 @@
-// Candidate adapter for the existing native OAuth grant-store interface.
-// Instantiate only inside the authenticated account's Durable Object. No route or binding is added here.
-const opaque=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v);
-const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
-const time=v=>Number.isSafeInteger(v)&&v>=0&&v<10000000000;
-export function durableOAuthGrantStore(storage,tenant,{now=()=>Math.floor(Date.now()/1000)}={}){
- if(typeof tenant!=='string'||!/^[A-Za-z0-9_-]{1,160}$/.test(tenant)||typeof storage?.transaction!=='function')throw Error('OAUTH_STORE_SCOPE_REQUIRED');
- const prefix='oauth:v1:'+tenant+':';
- const key=(kind,value)=>prefix+kind+':'+value;
- const expiration=g=>Math.max(g.sessionExpiresAt,g.consentExpiresAt);
- const expiryKey=g=>key('expiry',String(expiration(g)).padStart(10,'0')+':'+g.id);
- const scope=q=>q?.tenant===tenant;
- return {
-  async issue(q){
-   const t=now();
-   if(!scope(q)||!opaque(q.id)||!hash(q.codeHash)||!opaque(q.challenge)||![t,q.consentExpiresAt,q.codeExpiresAt,q.sessionExpiresAt].every(time)||q.codeExpiresAt<=t||q.consentExpiresAt<=t||q.sessionExpiresAt<=t||q.codeExpiresAt>Math.min(q.consentExpiresAt,q.sessionExpiresAt))return false;
-   return storage.transaction(async tx=>{
-    if(await tx.get(key('grant',q.id))||await tx.get(key('code',q.codeHash)))return false;
-    const g={id:q.id,codeHash:q.codeHash,challenge:q.challenge,tenant,consentExpiresAt:q.consentExpiresAt,codeExpiresAt:q.codeExpiresAt,sessionExpiresAt:q.sessionExpiresAt,tokenHash:null,tokenExpiresAt:null,revokedAt:null,redeemedAt:null};
-    await tx.put(key('grant',g.id),g);await tx.put(key('code',g.codeHash),g.id);await tx.put(expiryKey(g),g.id);return true;
-   });
-  },
-  async redeem(q){
-   if(!scope(q)||!hash(q.codeHash)||!opaque(q.challenge)||!hash(q.tokenHash)||!time(q.now)||!time(q.expiresAt)||q.expiresAt<=q.now)return null;
-   return storage.transaction(async tx=>{
-    const id=await tx.get(key('code',q.codeHash));if(!id)return null;
-    const g=await tx.get(key('grant',id));
-    if(!g||g.tenant!==tenant||g.codeHash!==q.codeHash||g.challenge!==q.challenge||g.redeemedAt!==null||g.revokedAt!==null||Math.min(g.codeExpiresAt,g.consentExpiresAt,g.sessionExpiresAt)<=q.now||await tx.get(key('token',q.tokenHash)))return null;
-    const exp=Math.min(q.expiresAt,g.sessionExpiresAt,q.now+900);
-    await tx.put(key('grant',id),{...g,tokenHash:q.tokenHash,tokenExpiresAt:exp,redeemedAt:q.now});
-    await tx.put(key('token',q.tokenHash),id);return exp;
-   });
-  },
-  async verify(q){
-   if(!scope(q)||!hash(q.tokenHash)||!time(q.now))return null;
-   return storage.transaction(async tx=>{
-    const id=await tx.get(key('token',q.tokenHash));if(!id)return null;
-    const g=await tx.get(key('grant',id));
-    return g&&g.tenant===tenant&&g.tokenHash===q.tokenHash&&g.revokedAt===null&&g.redeemedAt!==null&&time(g.tokenExpiresAt)&&Math.min(g.tokenExpiresAt,g.sessionExpiresAt)>q.now?g.tokenExpiresAt:null;
-   });
-  },
-  async revoke(q){
-   if(!scope(q)||!hash(q.tokenHash)||!time(q.now))return;
-   await storage.transaction(async tx=>{
-    const id=await tx.get(key('token',q.tokenHash));if(!id)return;
-    const g=await tx.get(key('grant',id));
-    if(g?.tenant===tenant&&g.tokenHash===q.tokenHash&&g.revokedAt===null){await tx.put(key('grant',id),{...g,revokedAt:q.now});await tx.delete(key('token',q.tokenHash));}
-   });
-  },
-  async pruneExpired({at=now(),limit=32}={}){
-   if(!time(at)||!Number.isInteger(limit)||limit<1||limit>64)throw Error('OAUTH_CLEANUP_BOUNDS');
-   return storage.transaction(async tx=>{
-    const entries=await tx.list({prefix:key('expiry',''),limit});
-    let removed=0;
-    for(const [k,id] of entries){
-     const g=await tx.get(key('grant',id));
-     if(!g||g.tenant!==tenant||expiryKey(g)!==k)throw Error('OAUTH_GRANT_INDEX_INVALID');
-     if(expiration(g)>at)break;
-     if(await tx.get(key('code',g.codeHash))===id)await tx.delete(key('code',g.codeHash));
-     if(g.tokenHash&&await tx.get(key('token',g.tokenHash))===id)await tx.delete(key('token',g.tokenHash));
-     await tx.delete(key('grant',id));await tx.delete(k);removed++;
-    }return removed;
-   });
-  }
- };
+// Assistant grants for ONE account, stored in that account's Link room (Durable Object storage).
+// Only SHA-256 hashes of codes and tokens are stored. Nothing here can select another account.
+const PREFIX = 'oauth:v2:grant:';
+export const ACCESS_SECONDS = 3600;
+const IDLE_SECONDS = 30 * 86400, TOTAL_SECONDS = 90 * 86400;
+const ROTATION_GRACE = 60, MAX_GRANTS = 20, MAX_ACCESS = 10, MAX_REFRESH = 10; // parallel refreshes must not push each other out
+const ID = /^[A-Za-z0-9_-]{22,43}$/, HASH = /^[A-Za-z0-9_-]{43}$/;
+
+// In private mode a grant is bound to the owner it was given to. Without a required member every account is admitted.
+const admitted = (g, member) => !member || g.member === member;
+const live = (g, now) => Boolean(g) && g.expiresAt > now && g.idleUntil > now && (g.refresh.length > 0 || g.codeUntil > now);
+const summary = g => ({ id: g.id, clientId: g.clientId, clientName: g.clientName, scopes: g.scopes,
+  createdAt: g.createdAt, lastUsedAt: g.lastUsedAt });
+
+/** @param {{transaction:(fn:(tx:any)=>Promise<any>)=>Promise<any>}} storage */
+export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 1000) } = {}) {
+  const read = (tx, id) => ID.test(String(id || '')) ? tx.get(PREFIX + id) : null;
+  const withTokens = (g, { access, refresh }, t) => ({
+    ...g,
+    access: [...(g.access || []).filter(a => a.until > t), { hash: access, until: Math.min(t + ACCESS_SECONDS, g.expiresAt) }].slice(-MAX_ACCESS),
+    refresh: [...g.refresh, refresh].slice(-MAX_REFRESH), idleUntil: t + IDLE_SECONDS, lastUsedAt: t,
+  });
+  const granted = g => ({ scopes: g.scopes, expiresAt: g.access.at(-1).until });
+  return {
+    async issue({ id, codeHash, challenge, clientId, clientName, redirectUri, scopes, member, codeSeconds = 120 }) {
+      if (!ID.test(String(id || '')) || !HASH.test(String(codeHash || '')) || !HASH.test(String(challenge || '')) ||
+          !Array.isArray(scopes) || !scopes.length) return false;
+      const t = now();
+      return storage.transaction(async tx => {
+        // A consent is used once: the grant id comes from the sealed consent form.
+        if (await tx.get(PREFIX + id)) return false;
+        const grants = [...(await tx.list({ prefix: PREFIX })).entries()];
+        const kept = [];
+        for (const [key, g] of grants) {
+          if (live(g, t)) kept.push([key, g]); else await tx.delete(key);
+        }
+        // At the cap the least recently used assistant loses access rather than blocking a new sign-in.
+        kept.sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
+        while (kept.length >= MAX_GRANTS) await tx.delete(kept.shift()[0]);
+        await tx.put(PREFIX + id, { id, codeHash, codeUntil: t + codeSeconds, codeUsed: false, challenge, clientId, clientName, redirectUri,
+          scopes, member: member || null, createdAt: t, lastUsedAt: t, idleUntil: t + IDLE_SECONDS, expiresAt: t + TOTAL_SECONDS,
+          access: [], refresh: [], used: [], previous: null });
+        return true;
+      });
+    },
+    async redeem({ id, codeHash, challenge, clientId, redirectUri, access, refresh, member }) {
+      const t = now();
+      return storage.transaction(async tx => {
+        const g = await read(tx, id);
+        if (!g || g.codeHash !== codeHash) return null;
+        // The right code a second time means it leaked or was replayed: end the grant (RFC 6749 4.1.2).
+        if (g.codeUsed) { await tx.delete(PREFIX + id); return null; }
+        if (g.codeUntil <= t || g.challenge !== challenge || g.clientId !== clientId || g.redirectUri !== redirectUri ||
+            !admitted(g, member)) return null;
+        const next = { ...withTokens(g, { access, refresh }, t), codeUsed: true };
+        await tx.put(PREFIX + id, next);
+        return granted(next);
+      });
+    },
+    async refresh({ id, refreshHash, clientId, access, refresh, member }) {
+      const t = now();
+      return storage.transaction(async tx => {
+        const g = await read(tx, id);
+        if (!g || !live(g, t) || g.clientId !== clientId || !admitted(g, member)) return null;
+        const current = g.refresh.includes(refreshHash);
+        // A rotated token is accepted briefly, for a client that never received the answer or refreshed twice at once.
+        const grace = !current && g.previous?.hash === refreshHash && g.previous.until > t;
+        if (!current && !grace) {
+          // A rotated token used later is a replay: end the grant (RFC 9700 4.14.2).
+          if (g.used.includes(refreshHash)) await tx.delete(PREFIX + id);
+          return null;
+        }
+        const next = withTokens(current ? { ...g, refresh: g.refresh.filter(h => h !== refreshHash), used: [...g.used, refreshHash].slice(-40),
+          previous: { hash: refreshHash, until: t + ROTATION_GRACE } } : g, { access, refresh }, t);
+        await tx.put(PREFIX + id, next);
+        return granted(next);
+      });
+    },
+    async verify({ id, accessHash, member }) {
+      const t = now();
+      return storage.transaction(async tx => {
+        const g = await read(tx, id);
+        const token = g && live(g, t) && (g.access || []).find(a => a.hash === accessHash && a.until > t);
+        if (!token || !admitted(g, member)) return null;
+        if (t - g.lastUsedAt > 3600) await tx.put(PREFIX + id, { ...g, lastUsedAt: t, idleUntil: t + IDLE_SECONDS });
+        return { scopes: g.scopes, expiresAt: token.until };
+      });
+    },
+    async revokeToken({ id, hash, clientId }) {
+      return storage.transaction(async tx => {
+        const g = await read(tx, id);
+        if (!g || g.clientId !== clientId || !(g.refresh.includes(hash) || (g.access || []).some(a => a.hash === hash))) return false;
+        await tx.delete(PREFIX + id);
+        return true;
+      });
+    },
+    async revoke({ id }) {
+      return storage.transaction(async tx => Boolean(await read(tx, id)) && (await tx.delete(PREFIX + id), true));
+    },
+    async list() {
+      const t = now();
+      return storage.transaction(async tx => [...(await tx.list({ prefix: PREFIX })).values()]
+        .filter(g => live(g, t) && g.codeUsed).map(summary).sort((a, b) => b.lastUsedAt - a.lastUsedAt));
+    },
+  };
 }

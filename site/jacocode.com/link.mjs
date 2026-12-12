@@ -2,11 +2,14 @@
 // PC makes an outbound WebSocket, Android uses the existing jacocode.com Google session.
 // Nothing on this cloud worker executes Aura, reads local files, or owns missions.
 import { verifySiteSession } from './auth.mjs';
+import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
+import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
 const MAX_BROWSERS = 8;
+const MAX_ASSISTANT_CALLS = 16;
 const MAX_PAIR_AGE = 10 * 60 * 1000;
 const TOKEN_AGE = 90 * 86400;
 const ORIGIN = 'https://jacocode.com';
@@ -57,8 +60,8 @@ export async function handleLink(request,env,url) {
   if (!url.pathname.startsWith('/link/v1/') && url.pathname!=='/link/ws') return null;
   // Explicit release switch: publishing ordinary JACO site assets must never
   // silently activate a customer control plane or incur unexpected DO usage.
-  if (env?.LINK_ENABLED !== '1') return json({error:'LINK_NOT_ENABLED'},503);
-  if (!env?.LINK_PAIRINGS || !env?.LINK_ROOMS || !env.LINK_SIGNING_KEY ||
+  if (!linkEnabled(env)) return json({error:'LINK_NOT_ENABLED'},503);
+  if (!privateLinkReady(env) || !env?.LINK_PAIRINGS || !env?.LINK_ROOMS || !env.LINK_SIGNING_KEY ||
       !env.SESSION_SECRET) return json({error:'LINK_NOT_CONFIGURED'},503);
   const route=url.pathname;
   if (route==='/link/v1/start' && request.method==='POST') {
@@ -85,6 +88,8 @@ export async function handleLink(request,env,url) {
   // All other account requests require the *existing Google* site session.
   const session=await signedIn(request,env);
   if (!session?.sub) return json({error:'ACCOUNT_LOGIN_REQUIRED'},401);
+  const owner=env.LINK_ENABLED==='private'?privateOwner(env):'';
+  if(owner && String(session.email).trim().toLowerCase()!==owner) return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
   if (route==='/link/v1/me' && request.method==='GET')
     return json({signedIn:true,name:session.name||'',email:session.email||''});
   if (route==='/link/v1/claim' && request.method==='POST') {
@@ -96,6 +101,7 @@ export async function handleLink(request,env,url) {
     const now=Math.floor(Date.now()/1000);
     const hostToken=await signTicket({
       aud:'jaco-link',role:'host',sub:session.sub,did:body.code,iat:now,exp:now+TOKEN_AGE,
+      ...(owner?{pilot:await sha(owner)}:{}),
     },env.LINK_SIGNING_KEY);
     const result=await pending(env,body.code).fetch('https://internal/claim',{
       method:'POST',body:JSON.stringify({token:hostToken}),
@@ -131,12 +137,14 @@ export async function handleLink(request,env,url) {
 // Separate because the PC has no Google session until pairing is completed.
 export async function handleLinkHostSocket(request,env,url) {
   if(url.pathname!=='/link/ws' || url.searchParams.get('role')!=='host')return null;
-  if(env?.LINK_ENABLED !== '1')return json({error:'LINK_NOT_ENABLED'},503);
-  if (!env?.LINK_SIGNING_KEY || !env?.LINK_ROOMS)return json({error:'LINK_NOT_CONFIGURED'},503);
+  if(!linkEnabled(env))return json({error:'LINK_NOT_ENABLED'},503);
+  if (!privateLinkReady(env) || !env?.LINK_SIGNING_KEY || !env?.LINK_ROOMS)return json({error:'LINK_NOT_CONFIGURED'},503);
   if(request.headers.get('upgrade')?.toLowerCase()!=='websocket')return json({error:'UPGRADE_REQUIRED'},426);
   const auth=request.headers.get('authorization')||'';
   const claims=auth.startsWith('Bearer ') ? await checkTicket(auth.slice(7),env.LINK_SIGNING_KEY):null;
   if(!claims)return json({error:'DEVICE_TOKEN_INVALID'},401);
+  const owner=env.LINK_ENABLED==='private'?privateOwner(env):'';
+  if(owner && claims.pilot!==await sha(owner))return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
   return room(env,claims.sub).fetch(new Request('https://internal/ws',{
     headers:{upgrade:'websocket','x-jaco-link-role':'host','x-jaco-link-device':claims.did,'x-jaco-link-token-exp':String(claims.exp)},
   }));
@@ -209,6 +217,8 @@ export class JacoLinkRoom {
   }
   async fetch(request) {
     const url=new URL(request.url);
+    const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
+    if(gateway)return gateway;
     if(url.pathname==='/hosts'){
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       const devices=await this.ctx.storage.list({prefix:'device:'});
@@ -255,9 +265,13 @@ export class JacoLinkRoom {
       for(const ws of this.sockets('host')){
         if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4001,'Host replaced');
       }
-    } else if(this.sockets('phone').length>=MAX_BROWSERS) return json({error:'TOO_MANY_PHONES'},429);
+    }
+    // Assistant calls have their own limit, so ChatGPT or Claude can never lock the operator's phone out.
+    const assistant=role==='phone'&&request.headers.get('x-jaco-link-client')==='assistant';
+    if(role==='phone'&&this.sockets('phone').filter(ws=>Boolean(ws.deserializeAttachment().assistant)===assistant).length>=(assistant?MAX_ASSISTANT_CALLS:MAX_BROWSERS))
+      return json({error:'TOO_MANY_PHONES'},429);
     const sessionExpiry=Number(request.headers.get('x-jaco-link-session-exp')||0);
-    const attachment={role,deviceId:role==='host'?deviceId:null,sessionId:random(16),
+    const attachment={role,...(assistant?{assistant}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
       expiresAt:role==='host'?expiresAt:(sessionExpiry||null),pending:[]};
     // Render injects an HTTPS/WSS adapter; Cloudflare keeps its native upgrade.
     if(this.ctx.upgrade)return this.ctx.upgrade(attachment);

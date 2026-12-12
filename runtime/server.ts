@@ -123,6 +123,7 @@ import { AgentReputation, createAgentBoardRouter } from './src/server/connected/
 import { mountDeviceWorkplace } from './src/server/connected/deviceWorkplace.mjs';
 import { mountConnectionSetup } from './src/server/connected/connectionSetup.mjs';
 import { createJacoLinkHost } from './src/server/connected/jacoLinkHost.mjs';
+import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -1033,7 +1034,8 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   let jacoLink: ReturnType<typeof createJacoLinkHost> | null = null;
   try {
     const linkOrigin = process.env.JACO_LINK_ORIGIN || 'https://jacocode.com';
-    const linkStateFile = linkOrigin === 'https://jacocode.com' ? 'host.json' : linkOrigin === 'https://cloud.jacocode.com' ? 'host-cloud.json' : 'host-render-validation.json';
+    // createJacoLinkHost rejects any origin other than https://jacocode.com (the Cloudflare control plane).
+    const linkStateFile = 'host.json';
     jacoLink = createJacoLinkHost({
       origin: linkOrigin,
       file: path.join(WORKSPACE_ROOT, '.jaco', 'link', linkStateFile),
@@ -1115,6 +1117,31 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // JACO_AURA_VOICE=piper puts the local voice first again.
   // Style is a bounded local preference in the canonical Continuum KnowledgeStore.
   // Never treat model-generated text or playback frequency as approval.
+  // Private optional stage media. No assets are placed in the public static tree.
+  const auraStageMediaDir = process.env.JACO_AURA_STAGE_MEDIA_DIR ??
+    (process.platform === 'win32' && process.env.LOCALAPPDATA && path.isAbsolute(process.env.LOCALAPPDATA)
+      ? path.join(process.env.LOCALAPPDATA, 'JACO', 'AuraStageMedia')
+      : undefined);
+  const auraStageMediaFiles = {
+    '/api/aura/stage-media/model.glb': ['AuraCam333E2-G-portrait.glb', 'model/gltf-binary'],
+    '/api/aura/stage-media/background.mp4': ['background.mp4', 'video/mp4'],
+  } as const;
+  for (const [route, [file, type]] of Object.entries(auraStageMediaFiles)) {
+    app.get(route, requireLocalUiSameOrigin, (req, res) => {
+      if (!/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(req.get('host') || '') ||
+          req.get('sec-fetch-site') === 'cross-site' || req.get('cf-connecting-ip') || req.get('forwarded')) {
+        return res.status(403).end();
+      }
+      if (!auraStageMediaDir || !path.isAbsolute(auraStageMediaDir)) return res.status(404).end();
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.type(type).sendFile(file, {root: auraStageMediaDir, cacheControl: false}, error => {
+        if (error && !res.headersSent) res.status(404).end();
+        else if (error) res.end();
+      });
+    });
+  }
   app.get('/api/aura/motion/style',requireLocalUiSameOrigin,(_req,res)=>{
     res.set('Cache-Control','no-store');
     try{return res.json({style:readMotionStyle(continuumSurface.runtime.knowledge)});}catch{return res.status(503).json({error:'STYLE_UNAVAILABLE'});}
@@ -1666,8 +1693,8 @@ const notifyPhone = async (action) => {
       sourceCommit,
       success: true,
       product: 'JACO Autonomus IDE',
-      version: JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version,
-      releaseId: 'jaco-code-0.23.1',
+      // One version source: runtime/package.json (kept equal to the root package.json).
+      ...(v => ({ version: v, releaseId: 'jaco-code-' + v }))(JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version),
       canonicalGui: 'JACO Autonomous IDE',
       executionProfile: process.env.JACO_LITE === '1' ? 'lite' : 'full',
       workplaceRequired: process.env.JACO_LITE === '1'
@@ -2833,6 +2860,40 @@ const notifyPhone = async (action) => {
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
     jacoLink.stop();return res.json({success:true,...jacoLink.status()});
   });
+  // MCP connections for assistants on the operator's JACO account. Choosing what is shared happens only on this
+  // computer and is not part of the Link protocol; the other four are what JACO Link may call.
+  const linkConnections = createLinkConnections({
+    host: mcpHost, file: path.join(WORKSPACE_ROOT, '.jaco', 'mcp', 'shared-connections.json'),
+    canRead: () => connectedRuntime.capabilities?.isTaskEnabled?.('mcp-call') !== false && operatorTaskEnabled(mcpAuthorityRoot(mcpHost), 'mcp-call'),
+    canChange: () => connectedRuntime.capabilities?.isTaskEnabled?.('mcp-write') !== false && operatorTaskEnabled(mcpAuthorityRoot(mcpHost), 'mcp-write'),
+  });
+  const linkConnectionRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.json({ success: true, ...await run(req) }); }
+    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'LINK_CONNECTIONS_UNAVAILABLE' }); }
+  };
+  app.get('/api/aura/workbench/link/connections', requireLocalUi, linkConnectionRoute(() => ({ connections: linkConnections.shared() })));
+  app.post('/api/aura/workbench/link/connections/tools', requireLocalUi, linkConnectionRoute(req => linkConnections.tools(String(req.body?.connection || ''))));
+  const runLinkTool = (mode: 'call' | 'change') => linkConnectionRoute(async req => {
+    const connection = String(req.body?.connection || ''), tool = String(req.body?.tool || '').slice(0, 128);
+    try {
+      const result = await linkConnections[mode](connection, tool, req.body?.arguments ?? {});
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: !result.isError, receipt: { server: connection, tool, mode, isError: result.isError } });
+      return result;
+    } catch (error: any) {
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.refused', message: `${connection.slice(0, 60)}.${tool}: ${error?.message}`, verified: false, receipt: { server: connection.slice(0, 60), tool, mode, error: error?.message } });
+      throw error;
+    }
+  });
+  app.post('/api/aura/workbench/link/connections/call', requireLocalUi, runLinkTool('call'));
+  app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
+  app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices() })));
+  app.post('/api/aura/workbench/link/connections/share', requireLocalUiSameOrigin, linkConnectionRoute(req => {
+    // The operator's own act in JACO's page. operator-action-guard also stops the agent's shell from calling this.
+    const site = req.get('sec-fetch-site');
+    if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
+    return linkConnections.setShared(String(req.body?.connection || ''), String(req.body?.access || ''), String(req.body?.fingerprint || ''));
+  }));
 
   app.get('/api/aura/workbench/local-memory', requireLocalUi, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

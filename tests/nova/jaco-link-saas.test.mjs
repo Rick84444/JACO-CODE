@@ -314,12 +314,13 @@ test('only a paired host can queue a per-account durable call, never falsely cla
 });
 
 
-test('current Render validation origin is trusted, but arbitrary Render services are not', t=>{
+test('only the Cloudflare control plane (jacocode.com) is a trusted Link origin; retired Render relays are not', t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-render-origin-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const file=path.join(dir,'host.json');
-  assert.doesNotThrow(()=>createJacoLinkHost({file,origin:'https://jaco-cloud-relay-validation.onrender.com'}));
-  assert.throws(()=>createJacoLinkHost({file,origin:'https://other-service.onrender.com'}),/LINK_ORIGIN_NOT_TRUSTED/);
+  assert.doesNotThrow(()=>createJacoLinkHost({file,origin:'https://jacocode.com'}));
+  for(const origin of ['https://jaco-cloud-relay-validation.onrender.com','https://jaco-cloud-validation.onrender.com','https://cloud.jacocode.com','https://other-service.onrender.com'])
+    assert.throws(()=>createJacoLinkHost({file,origin}),/LINK_ORIGIN_NOT_TRUSTED/,origin);
 });
 
 test('JACO Link Android chat keeps message text readable and visible above the keyboard',()=>{

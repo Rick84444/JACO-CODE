@@ -1,10 +1,10 @@
-# JACO Cognitive Runtime 0.21.0 — Reflective Futures RC1
+# JACO Cognitive Runtime
 
-**Release ID:** `runtime`  
-**Status:** RELEASE CANDIDATE — non-canonical until explicitly activated  
-**Supersedes candidate:** `JACO-Cognitive-Runtime-0.20.0-CONTINUUM-RC1`
+**Version:** 0.23.1 — the single product version, from `package.json` and `runtime/package.json`; `/api/runtime/identity` reports it.
 
-JACO 0.21 keeps the Continuum principle that **JACO owns continuity while models are replaceable reasoning providers**, then adds reflective multi-agent governance, reversible risk isolation, A2A trust/dispatch, and a rolling probabilistic futures window.
+This document describes the runtime architecture. The reflective multi-agent governance, reversible risk isolation, A2A trust/dispatch and rolling futures window described below were introduced in 0.21 ("Reflective Futures"); later sections that mention 0.21 or 0.20 are historical provenance, not the current version.
+
+JACO keeps the Continuum principle that **JACO owns continuity while models are replaceable reasoning providers**.
 
 ## Core architecture
 
