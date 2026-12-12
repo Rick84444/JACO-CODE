@@ -364,10 +364,21 @@ test('operator cancellation waits for the in-flight receipt and never claims suc
  const after=s.control.finish(m.id,{owner:'nova',token:lease.token,actionId:action.id,receipt:{ok:true,verified:true}});
  assert.equal(after.status,'CANCELLED');assert.equal(after.receipts.length,1);assert.equal(after.receipts[0].actionId,action.id);assert.equal(after.cancelRequested,false);
 });
-test('a cancellation during planning prevents a new tool call and survives restart',t=>{
- const s=setup(t);const m=s.control.create({...goal,idempotencyKey:'cancel-plan'});const lease=s.control.claim(m.id,'nova');s.control.requestCancel(m.id);s.reopen();
- assert.throws(()=>s.control.begin(m.id,{owner:'nova',token:lease.token,task}),/MISSION_CANCEL_REQUESTED/);
- s.control.release(m.id,{owner:'nova',token:lease.token});assert.equal(s.control.get(m.id).status,'CANCELLED');assert.equal(s.control.get(m.id).receipts.length,0);
+test('operator cancellation revokes a planning lease immediately, survives restart and cannot start a tool',t=>{
+ const s=setup(t);const m=s.control.create({...goal,idempotencyKey:'cancel-plan'});const lease=s.control.claim(m.id,'nova');
+ assert.equal(s.control.get(m.id).phase,'PLANNING');
+ const next=s.control.create({...goal,goal:'Summarize weekly inventory status',idempotencyKey:'cancel-plan-next'});
+ assert.notEqual(next.id,m.id,'distinct goals must not deduplicate');
+ const ended=s.control.requestCancel(m.id);
+ assert.equal(ended.status,'CANCELLED');assert.equal(ended.phase,'CLOSED');
+ assert.equal(ended.cancelRequested,false);assert.equal(ended.receipts.length,0);
+ assert.equal(s.control.current().id,next.id,'a stopped planner does not hold up the next mission');
+ s.reopen();
+ assert.equal(s.control.get(m.id).status,'CANCELLED');
+ assert.throws(()=>s.control.begin(m.id,{owner:'nova',token:lease.token,task}),/NOVA_LEASE_INVALID/);
+ assert.throws(()=>s.control.release(m.id,{owner:'nova',token:lease.token}),/NOVA_LEASE_INVALID/);
+ assert.equal(s.control.requestCancel(m.id).status,'CANCELLED','repeated requests are idempotent');
+ assert.equal(s.control.get(m.id).receipts.length,0);
 });
 
 // A verified mutation proposed again on an unchanged view is not re-run (an endless mkdir), but the

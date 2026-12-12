@@ -30,3 +30,11 @@ footer{font-size:.75rem;line-height:1.4;padding-bottom:max(12px,env(safe-area-in
 
 #chat .composer{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end}#chat .composer-actions{display:flex;flex-wrap:wrap;justify-content:end;gap:6px}#chat .composer-actions button{min-height:44px;padding-inline:10px}#chat .composer-hint{grid-column:1/-1;color:inherit;opacity:.76}@media(max-width:420px){#chat .composer{grid-template-columns:minmax(0,1fr)}#chat .composer-actions{justify-content:stretch}#chat .composer-actions button{flex:1}}
 .top-right{display:flex;align-items:center;gap:10px}.signout{border:1px solid #28424d;color:#a1e3eb;background:#10202c;padding:6px 11px;border-radius:8px;font-size:.8125rem;min-height:36px}.signout[hidden]{display:none}@media(pointer:coarse){.signout{min-height:44px}}
+.tabs{grid-template-columns:repeat(5,minmax(0,1fr))}
+.tabs button{overflow-wrap:normal;line-height:1.15}
+.task-manager-header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.task-manager-header p,.task-sync{font-size:.8rem;margin-top:3px}
+.task-manager-header .secondary{min-height:44px;padding:8px 11px;flex-shrink:0}
+.task-list,.task-lane{display:grid;min-width:0;gap:8px}
+.task-lane h3{margin-top:5px;font-size:.81rem;color:#91c0ce}
+.task-list .card h3,.task-list .card small{overflow-wrap:anywhere}

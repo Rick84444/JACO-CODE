@@ -173,13 +173,22 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
         .slice(0, 100).map(e => ({ name: e.name, type: e.isDirectory() ? 'dir' : 'file' }));
       // Visual assets may be gigabytes. The inventory is metadata, not content
       // verification; deliverable verification must come from actual tool receipts.
-      const revision = directoryMode
-        ? 'directory-metadata:' + sha(JSON.stringify(entries.map(e => {const s=fs.statSync(resolvePath(e.name));return [e.name,e.type,s.size,s.mtimeMs];})))
-        : `${gitOptional(['rev-parse','HEAD']) || 'uncommitted'}:${sourceFingerprint(contract)}`;
+      const gitRevision = directoryMode ? null : gitOptional(['rev-parse','HEAD']) || 'uncommitted';
+      let revision = null, sourceInventory = { complete:true };
+      if (directoryMode) revision = 'directory-metadata:' + sha(JSON.stringify(entries.map(e => {const s=fs.statSync(resolvePath(e.name));return [e.name,e.type,s.size,s.mtimeMs];})));
+      else try { revision = `${gitRevision}:${sourceFingerprint(contract)}`; }
+      catch (error) {
+        if (error?.message !== 'SERVICE_SOURCE_INVENTORY_LIMIT') throw error;
+        // General preflight can still list and read specific in-scope paths.
+        // Do not claim a partial tree fingerprint as a verified revision, or
+        // change the full fingerprint required by the service lifecycle.
+        sourceInventory = { complete:false, error:'SERVICE_SOURCE_INVENTORY_LIMIT' };
+      }
       return { root: workspaceRoot, inventoryPath: '.', entries, scope: contract.scope, revision,
-        ...(directoryMode ? { workspaceMode: 'directory', inPlace: true, revisionIsMetadataOnly: true } : {}),
+        ...(directoryMode ? { workspaceMode: 'directory', inPlace: true, revisionIsMetadataOnly: true } : { gitRevision, sourceInventory }),
         services: (contract.services||[]).map(s=>({ ...s, recorded:readService(s.id) })),
-        pathRule: 'Use concrete directory paths for repo-list and file paths for repo-read. Never pass scope globs as filesystem paths.' };
+        pathRule: 'Use concrete directory paths for repo-list and file paths for repo-read. Never pass scope globs as filesystem paths.' +
+          (sourceInventory.complete ? '' : ' Full source inventory exceeded the service limit; the workspace revision is unverified. Service start and status cannot verify source integrity under this scope.') };
     },
     async execute(task, contract, { actor = 'nova', receipts = [] } = {}) {
       if (directoryMode && contract?.workspace_mode !== 'directory') throw new Error('DIRECTORY_CONTRACT_REQUIRED');
