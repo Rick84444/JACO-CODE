@@ -1,2 +1,3 @@
-- [ ] Inspect live rendering on device
+- [x] Inspect live rendering in Chrome and verify advancing frames and canvas return
 - [ ] Verify a real speech session
+- [ ] Match portrait quality in face and hair

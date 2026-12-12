@@ -1804,7 +1804,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
 // V40 is authored in metres in camera space. Keep the existing facial and hair rig.
 function graphiteStudio(model,scene,canvas){
   scene.background=new THREE.Color(0x343638);
-  const cloth=new THREE.MeshStandardMaterial({color:0x393a40,roughness:.96,side:THREE.DoubleSide});
+  const cloth=new THREE.MeshStandardMaterial({color:0x45464c,roughness:.96,side:THREE.DoubleSide});
   const fibers=new Uint8Array(256*256*4);
   let seed=335;
   for(let i=0;i<fibers.length;i+=4){
@@ -1815,13 +1815,13 @@ function graphiteStudio(model,scene,canvas){
   const knit=new THREE.DataTexture(fibers,256,256);
   knit.wrapS=knit.wrapT=THREE.RepeatWrapping;knit.repeat.set(5,5);
   knit.generateMipmaps=true;knit.minFilter=THREE.LinearMipmapLinearFilter;knit.needsUpdate=true;
-  cloth.map=knit;cloth.bumpMap=knit;cloth.bumpScale=.002;
+  cloth.map=knit;cloth.bumpMap=knit;cloth.bumpScale=.001;
   const releaseReference=bindReference(model,canvas,cloth);
   const replaced=new Set();
   model.traverse(o=>{
     if(!o.isMesh)return;
     const name=o.material.name;
-    if(/^(original_photo|wall_repair_photo|desk_repair_photo|inferred_dark_sides|Notebook|Photo-projected notebook)/.test(name)||/lapel|button-|seam edges/i.test(name)){o.visible=false;return;}
+    if(/^(original_photo|wall_repair_photo|desk_repair_photo|inferred_dark_sides|Notebook|Photo-projected notebook)/.test(name)||/lapel|button-|seam edges|jacket-front/i.test(name)){o.visible=false;return;}
     if(/V26 neutral platinum|V39.2 continuous/.test(name)){
       const m=o.material,prior=m.onBeforeCompile.bind(m);
       m.onBeforeCompile=(shader,renderer)=>{
@@ -1830,11 +1830,12 @@ function graphiteStudio(model,scene,canvas){
           vec3 studioP=(modelMatrix*vec4(transformed,1.)).xyz;
           float lower=1.-smoothstep(-.05,.14,studioP.y);
           float front=smoothstep(-2.23,-2.14,studioP.z);
-          transformed+=mat3(inverse(modelMatrix))*vec3(0.,-.032,.115)*lower*front;
+          transformed+=mat3(inverse(modelMatrix))*vec3(0.,-.027,.119)*lower*front;
           #include <project_vertex>`);
       };
       m.customProgramCacheKey=()=> 'graphiteHair335';m.needsUpdate=true;
     }
+
     if(/jacket|sleeve|inner top|photo top|female_casualsuit|knit and woven|suit |stitch thread|light guide/i.test(name)){
       replaced.add(o.material);o.material=cloth;
     }
@@ -1842,6 +1843,43 @@ function graphiteStudio(model,scene,canvas){
   const trunk=model.getObjectByName('Spine2');
   const group=new THREE.Group();group.name='GraphiteHood';
   model.add(group);
+
+  // A loose shell around the fitted underlayer. The upper sleeves follow arm
+  // bones and overlap the existing skinned elbows throughout seated poses.
+  function loft(rows,bone,phase){
+    const path=new THREE.CatmullRomCurve3(rows.map(([x,y,z])=>new THREE.Vector3(x,y,z)),false,'catmullrom',.42);
+    const geo=new THREE.BufferGeometry(),pos=[],tex=[],idx=[],N=72,H=64;
+    for(let i=0;i<=H;i++){
+      const u=i/H,p=path.getPoint(u),t=u*(rows.length-1),k=Math.min(rows.length-2,Math.floor(t));
+      const w=(j)=>THREE.MathUtils.lerp(rows[k][j],rows[k+1][j],t-k);
+      for(let j=0;j<=N;j++){
+        const a=j/N*2*Math.PI;
+        const gathers=Math.sin(6*a+phase+u*3)*.002+Math.cos(11*a-u*5)*.0014;
+        const folds=Math.sin(57*u+3*Math.sin(a+phase)+Math.sin(a*4+u*9))*.0045*Math.pow(u,1.3);
+        const f=(gathers+folds)*Math.sin(Math.PI*u*.95);
+        pos.push(p.x+(w(3)+f)*Math.cos(a),p.y,p.z+(w(4)+f)*Math.sin(a));
+        tex.push(j/N,u);
+        if(i&&j){const q=i*(N+1)+j;idx.push(q-N-2,q-N-1,q,q-N-2,q,q-1);}
+      }
+    }
+    geo.setIndex(idx);geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    geo.setAttribute('uv',new THREE.Float32BufferAttribute(tex,2));geo.computeVertexNormals();
+    const mesh=new THREE.Mesh(geo,cloth);mesh.name='HoodieDrape';model.add(mesh);
+    model.updateMatrixWorld(true);if(bone)bone.attach(mesh);
+  }
+  loft([[0,.054,-2.238,.09,.071],[0,.029,-2.227,.153,.092],[0,-.013,-2.213,.174,.102],
+    [0,-.071,-2.182,.16,.137],[0,-.126,-2.179,.155,.14],[0,-.171,-2.165,.155,.136],
+    [0,-.215,-2.157,.159,.133],[0,-.264,-2.147,.163,.131],[0,-.322,-2.13,.162,.126],
+    [0,-.37,-2.11,.16,.12]],trunk,1);
+  for(const sign of [-1,1]){
+    const L=sign>0;
+    loft([[.128,.041,-2.23,.019,.022],[.142,.032,-2.23,.047,.045],[.149,.011,-2.23,.062,.066],
+      [.156,-.023,-2.226,.07,.073],[L?.17:.157,-.085,-2.214,.068,.075],
+      [L?.19:.157,-.147,-2.206,.066,.074],[L?.21:.157,-.199,-2.195,.07,.079],
+      [L?.22:.157,-.24,L?-2.172:-2.2,.073,.085],[L?.23:.155,-.266,L?-2.15:-2.18,.065,.076],
+      [L?.23:.15,-.29,L?-2.14:-2.18,.04,.055],[L?.23:.15,-.30,L?-2.14:-2.18,.001,.001]].map(([x,...rest])=>[x*sign,...rest]),
+      model.getObjectByName(L?'LeftArm':'RightArm'),sign);
+  }
   const cord=new THREE.MeshStandardMaterial({color:0x65666b,roughness:.9});
   const metal=new THREE.MeshStandardMaterial({color:0x89847d,metalness:.65,roughness:.42});
   function tube(points,radius,material){
@@ -1850,13 +1888,13 @@ function graphiteStudio(model,scene,canvas){
   }
   for(const sign of [-1,1]){
     const side=rows=>rows.map(([x,y,z])=>[x*sign,y,z]);
-    tube(side([[0,.059,-2.323],[.096,.061,-2.29],[.134,.038,-2.22],[.117,.012,-2.17],[.063,-.012,-2.126],[0,-.038,-2.11]]),.028,cloth);
+    tube(side([[0,.059,-2.323],[.096,.061,-2.29],[.134,.038,-2.22],[.117,.012,-2.17],[.063,-.012,-2.126],[0,-.038,-2.11]]),.026,cloth);
     tube(side([[.013,.079,-2.31],[.096,.079,-2.25],[.111,.048,-2.179],[.089,.024,-2.156],[.037,-.004,-2.115],[0,-.021,-2.099]]),.015,cloth);
     const x=.052*sign;
     const ring=new THREE.Mesh(new THREE.TorusGeometry(.006,.0016,10,24),metal);
     ring.position.set(x,-.018,-2.087);group.add(ring);
     const end=sign===1?-.243:-.274;
-    tube([[x,-.018,-2.087],[x,-.043,-2.044],[x*1.12,-.125,-2.012],[x*.96,end,-2.003]],.0033,cord);
+    tube([[x,-.018,-2.087],[x,-.043,-2.031],[x*1.12,-.125,-2.016],[x*.96,end,-2.003]],.0033,cord);
     tube([[x*.96,end,-2.003],[x*.96,end-.016,-2.003]],.0036,metal);
   }
   if(trunk){model.updateMatrixWorld(true);trunk.attach(group);}
@@ -1880,8 +1918,18 @@ function bindReference(model,canvas,cloth){
   }
   skin.geometry.setAttribute('portraitPoint',new THREE.BufferAttribute(uv,2));
   let closed=false;
+  const setWeave=()=>{cloth.onBeforeCompile=shader=>{
+    shader.uniforms.auraCloth={value:atlas};
+    shader.fragmentShader='uniform sampler2D auraCloth;\n'+shader.fragmentShader.replace('#include <map_fragment>',`
+      #include <map_fragment>
+      vec2 swatch = abs(fract(vMapUv*.85)*2.-1.);
+      vec3 weave=texture2D(auraCloth,vec2(.679,.32)+swatch*vec2(.031,.041)).rgb;
+      diffuseColor.rgb*=clamp(weave.r*8.+.72,.84,1.16);
+    `);
+  };cloth.needsUpdate=true;};
   const atlas=new THREE.TextureLoader().load('/vendor/aura334.webp',texture=>{
     if(closed)return;
+    setWeave();
     const m=skin.material,prior=m.onBeforeCompile.bind(m);
     m.onBeforeCompile=(shader,renderer)=>{
       prior(shader,renderer);
@@ -1890,11 +1938,11 @@ function bindReference(model,canvas,cloth){
       shader.fragmentShader='uniform sampler2D auraReference; varying vec2 refPoint;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
         vec2 face=refPoint-vec2(390.,155.);
         float weight=1.-smoothstep(.72,1.,length((face-vec2(0.,6.))/vec2(50.,83.)));
-        weight*=smoothstep(.84,1.3,length(vec2(abs(face.x)-24.,face.y)/vec2(15.,8.)));
-        weight*=smoothstep(.84,1.3,length((face-vec2(0.,49.))/vec2(24.,10.)));
+        weight*=smoothstep(.84,1.3,length(vec2(abs(face.x)-24.,face.y)/vec2(17.,14.)));
+        weight*=smoothstep(.84,1.3,length((face-vec2(0.,49.))/vec2(26.,14.)));
         vec2 photo=vec2(742.,354.)+mat2(2.36,-.25,.25,2.52)*face;
         vec3 refSkin=texture2D(auraReference,vec2(photo.x/1448.,1.-photo.y/1086.)).rgb;
-        outgoingLight=mix(outgoingLight,refSkin*.82,.64*weight);
+        outgoingLight=mix(outgoingLight,refSkin*.85,.26*weight);
         #include <opaque_fragment>`);
     };
     m.customProgramCacheKey=()=> 'graphiteSkin335';m.needsUpdate=true;
