@@ -61,7 +61,7 @@ const aura = (() => {
     const canvas=$('orb');canvas.dataset.rigAttempted='true';
     let failure=null;
     try{
-      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=office-v40-speech-1&studio=335');
+      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=aura-333e2-g-portrait-1');
       const instance=await createAuraRigLightform(canvas,{trackPointer:false,stars:false,fullFigure:true,operatorStudio:true,webcam:true,
         onRenderStatus:status=>{if(serial===generation)cameraStatus(status);},
         onError:error=>{if(serial!==generation)return;failure=error;cameraStatus('failed');if(!loading)recover();}
@@ -69,6 +69,7 @@ const aura = (() => {
       if(serial!==generation){instance.dispose();return;}
       if(failure){instance.dispose();throw failure;}
       rig=instance;document.body.classList.toggle('full-body',['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion));
+      if(canvas.dataset.avatarVersion==='333E2-G')document.body.classList.add('full-body');
       rig.setSuspended(compact);rig.setEconomy(economy);rig.setState(state);
     }catch(error){if(serial===generation){console.warn('Aura camera unavailable:',error?.message||error);cameraStatus('failed');recover();}}
     finally{if(serial===generation)loading=false;}
@@ -889,7 +890,7 @@ const voice = (() => {
         if(capabilities.engines?.[engine]===false)throw Error('VOICE_ENGINE_NOT_CONFIGURED');
       }
       // Keep streamed voice on the legacy view; V31 and explicit cues use measured PCM and actual audio-clock timing.
-      const from = engine==='gemini'&&!['V31','V39.1','V40'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
+      const from = engine==='gemini'&&!['V31','V39.1','V40','333E2-G'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
       if(current!==handle||from>=parts.length)return;
       let next = synth(parts[from].text);
       for (let i = from; i < parts.length; i++) {
