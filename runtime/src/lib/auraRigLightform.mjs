@@ -27,7 +27,124 @@ const EXPECTED_BYTES=7465400;
 const V31_ASSET='/branding/aura-anatomical.glb';
 const V31_BYTES=45304080;
 const V31_SHA256='ea9c4646cf197f042fa4a39ea8ecd5a438adb1b0865c8eddb0749d0915bd6129';
+// 317C uses individual portrait UVs on the rigged surfaces. All coordinates
+// below are relative to its own 1445px studio atlas, never the older models.
+function portraitSurface(mesh, layer, motion) {
+  const old=mesh.material, hair=layer>=9, eye=layer===1;
+  if(old.name==='Hidden_glove_remnants'||old.name.startsWith('Hidden')){mesh.visible=false;return;}
+  if(old.name==='StudioHand'){
+    mesh.material=new THREE.MeshStandardMaterial({map:old.map,emissiveMap:old.map,emissive:0xffffff,
+      emissiveIntensity:.68,color:0xb8b5b2,roughness:.58,side:THREE.DoubleSide});
+    old.dispose();return;
+  }
+  if(old.name==='StudioSleeve'||layer===16||layer===4||layer===5){
+    mesh.material=new THREE.MeshStandardMaterial({color:old.color,roughness:layer===4 ? .36 : .74,side:THREE.DoubleSide});
+    old.dispose();return;
+  }
+  const alpha=hair||layer===2||layer===3;
+  const material=new THREE.MeshBasicMaterial({
+    name:old.name,map:old.map,color:old.color,transparent:alpha,
+    alphaTest:alpha ? .032 : 0,depthWrite:!alpha,side:THREE.DoubleSide,
+  });
+  mesh.material=material;
+  if(alpha)mesh.renderOrder=hair?(layer===9?10:layer>=13?1:3):5;
+  if(hair||eye){
+    material.map.anisotropy=4;
+    material.customProgramCacheKey=()=>eye?'aura-cornea-313':'aura-hair-313';
+    material.onBeforeCompile=shader=>{
+      shader.uniforms.auraMotion=motion;
+      shader.fragmentShader='uniform vec4 auraMotion;\n'+shader.fragmentShader.replace('#include <map_fragment>',eye?`
+        vec2 center=vMapUv.x<.5 ? vec2(625.,520.) : vec2(818.,514.);
+        vec2 iris=(vMapUv*1445.-center)/19.;
+        float radius=length(iris);
+        float irisMask=1.-smoothstep(.92,1.08,radius);
+        vec3 pigment=texture2D(map,vMapUv,-.8).rgb;
+        float angle=atan(iris.y,iris.x);
+        float rays=sin(angle*36.+sin(angle*17.)+radius*3.);
+        vec3 greyGreen=vec3(.096,.147,.152)+vec3(.017,.020,.023)*rays;
+        vec3 ring=mix(pigment,greyGreen,.52);
+        ring+=vec3(.082,.043,.009)*exp(-80.*pow(abs(radius-.53),2.));
+        ring*=1.-.73*smoothstep(.77,1.,radius);
+        float pupil=.39+.014*sin(auraMotion.w*1.7);
+        ring=mix(vec3(.006,.009,.012),ring,smoothstep(pupil-.045,pupil+.04,radius));
+        vec3 col=mix(pigment*vec3(.90,.87,.85),ring,irisMask);
+        vec2 glint=iris-vec2(-.28,-.29)+auraMotion.xy*.72;
+        col+=vec3(.98,1.,1.)*exp(-37.*dot(glint,glint));
+        vec2 rim=glint-vec2(.65,.57);
+        col+=vec3(.32,.39,.45)*exp(-96.*dot(rim,rim));
+        diffuseColor.rgb*=col;
+      `:`
+        vec4 lock=texture2D(map,vMapUv,-.62);
+        float u=abs(vMapUv.x-.5);
+        float band=vMapUv.y-.215-1.42*u+.027*sin(u*38.+.6)+auraMotion.z*.31;
+        float streak=exp(-92.*band*band)+.53*exp(-120.*(band-.315)*(band-.315));
+        vec3 avg=texture2D(map,vMapUv,1.55).rgb;
+        vec3 fibre=max(vec3(.0),lock.rgb+.19*(lock.rgb-avg));
+        fibre*=.96+.19*streak;
+        diffuseColor*=vec4(fibre,lock.a);
+      `);
+    };
+  }
+  old.dispose();
+}
+// Sample the arm and lock together. Finish an in-progress gesture on interruption.
+function createTempleSweep(model,bones,fringe){
+  const data=model.userData.templeSweep;
+  if(!data||!fringe)return null;
+  const joints=data.names.map(name=>bones.get(name)?.bone);
+  const channel=fringe.morphTargetDictionary?.TempleSweep;
+  if(joints.some(b=>!b)||channel===undefined)return null;
+  const poses=data.poses.map(([time,weight,qs])=>({time,weight,qs:qs.map(([w,x,y,z])=>new THREE.Quaternion(x,y,z,w).normalize())}));
+  const last=poses[poses.length-1].time;
+  let delay=14,elapsed=-1;
+  return (dt,idle,reduced)=>{
+    if(reduced){elapsed=-1;delay=18;}
+    if(elapsed<0){
+      if(idle&&!reduced)delay-=dt;
+      if(delay<=0)elapsed=0;
+    }else{
+      elapsed+=dt;
+      if(elapsed>=last){elapsed=-1;delay=26+Math.random()*22;}
+    }
+    const at=Math.max(0,elapsed);
+    let i=1;
+    while(i<poses.length-1&&poses[i].time<at)i++;
+    const a=poses[i-1],b=poses[i];
+    let f=(at-a.time)/(b.time-a.time);
+    if(i===1||i===poses.length-1)f=f*f*(3-2*f);
+    joints.forEach((bone,j)=>bone.quaternion.slerpQuaternions(a.qs[j],b.qs[j],f));
+    fringe.morphTargetInfluences[channel]=a.weight+(b.weight-a.weight)*f;
+    return at;
+  };
+}
 async function loadAvatar(signal,webcam=false){
+  if(webcam)try{
+    const response=await fetch('/branding/aura-317c.glb',{signal,cache:'force-cache'});
+    if(response.ok && !response.headers.get('content-type')?.includes('text/html')){
+      const bytes=await response.arrayBuffer();
+      if(bytes.byteLength!==26520676)throw Error('AURA_317C_LENGTH');
+      if(globalThis.crypto?.subtle){
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+        if(hash!=='ae69fb6ae61a84d07d21290729d3e3fe01c993ed1ec73eee1dc91a003841b22a')throw Error('AURA_317C_HASH');
+      }
+      const gltf=await imageElementLoader().parseAsync(bytes,'');
+      const bones=new Set();
+      let face=false;
+      gltf.scene.traverse(node=>{
+        if(node.isBone)bones.add(node.name);
+        if(node.isSkinnedMesh && node.morphTargetDictionary &&
+          ['eyeBlinkLeft','eyeBlinkRight','jawOpen','mouthSmileLeft','mouthSmileRight','browInnerUp','mouthClose','mouthPressLeft','mouthPressRight',...VISEMES].every(n=>n in node.morphTargetDictionary))face=true;
+      });
+      if(!face||!['Head','Neck','Spine2','LeftShoulder','RightShoulder','PonytailRoot','Ponytail1','Ponytail2','Ponytail3','RightHand'].every(n=>bones.has(n))){
+        disposeModel(gltf.scene);throw Error('AURA_317C_RIG');
+      }
+      const camera=new THREE.PerspectiveCamera(4.92,1,.05,12);
+      camera.position.set(-.299,.190,1.763);
+      camera.lookAt(.0006,.190,-2.226);
+      camera.updateMatrixWorld();
+      return {gltf,anatomical:true,authored:true,office:true,portrait:true,officeCamera:camera};
+    }
+  }catch(error){if(signal?.aborted)throw error;console.warn('Aura 317C unavailable',error);}
   if(webcam)try{
     const response=await fetch('/branding/aura-office-v40.glb',{signal,cache:'force-cache'});
     if(response.ok&&!response.headers.get('content-type')?.includes('text/html')){
@@ -1089,7 +1206,9 @@ export const SHOULDER_DROP=-.32;
  * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, onRenderStatus?: (state: string) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean, stars?: boolean, fullFigure?: boolean, operatorStudio?: boolean, webcam?: boolean}} [options]
  */
 export async function createAuraRigLightform(canvas,{signal,onError,onRenderStatus,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false,operatorStudio=false,webcam=false}={}){
-  const {gltf,anatomical,authored=false,office=false,officeCamera=null}=await loadAvatar(signal,webcam);
+  const {gltf,anatomical,authored=false,office=false,portrait=false,officeCamera=null}=await loadAvatar(signal,webcam);
+  const portraitMotion={value:new THREE.Vector4()};
+  let fringe=null;
   const model=gltf.scene;
   // The V39.1 asset still carries the old orbital shell as separate 'Orb.*' meshes (rings, orbits, nodes) next
   // to the figure; older assets grouped it as 'Aura.OrbitalShell'. Neither belongs on a realistic person.
@@ -1164,7 +1283,21 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       canvas.dataset.orbitalShellRemoved=String(Boolean(orbitalShell));
       scene.add(model);
       let optics;
-      if(office){
+      if(portrait){
+        // Studio colours are baked per surface. Retain the moving skin, eyelids and jaw.
+        renderer.outputColorSpace=THREE.SRGBColorSpace;
+        renderer.toneMapping=THREE.NoToneMapping;
+        renderer.setClearColor(0x1b2028,1);
+        scene.add(new THREE.HemisphereLight(0xfff6ea,0x646473,1.3));
+        const portraitKey=new THREE.DirectionalLight(0xfff6f1,1.75);
+        portraitKey.position.set(-1,2,3);scene.add(portraitKey);
+        model.traverse(o=>{
+          if(!o.isMesh||!o.material)return;
+          portraitSurface(o,Number(o.material.name.slice(6)),portraitMotion);
+          if(o.morphTargetDictionary?.['Soft follow']!==undefined)fringe=o;
+        });
+        optics={ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'graphite',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:false,surfaceCount:16,skinDetailReady:false,hairDetailReady:false}),dispose(){}};
+      }else if(office){
         renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;
         // Office photo surfaces are unlit, while the avatar uses physical materials.
         // Calibrate the three imported point lights locally, not global exposure.
@@ -1233,6 +1366,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
     let energy=0,gazeX=0,gazeY=0,smoothJaw=0;
     const speechPose=emptySpeechPose(),speechTarget=emptySpeechPose(),naturalBlink=createNaturalBlink(),microSaccades=createMicroSaccades();let lastGazeAim=0;
     const HAIR_SWAY=['HairFrontSway','HairBackSway','HairSideSway'];
+    const sweep=portrait?createTempleSweep(model,bones,fringe):null;
     const officeHair=office?createSecondaryMotion():null,hairSway=[];
     if(office)model.traverse(o=>{if(o.isSkinnedMesh&&HAIR_SWAY.every(n=>n in (o.morphTargetDictionary||{})))hairSway.push(o);});
     if(office)canvas.dataset.hairSwayMeshes=String(hairSway.length);
@@ -1431,7 +1565,8 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       const targetPupil=0.30+(isAnalyzing?0.065:0)+(state.listening?0.045:0)+0.03*energy+0.02*Math.sin(t*0.7);
       pupilSize=still?0.32:pupilSize+(targetPupil-pupilSize)*0.12;
 
-      const smile=humanPose?humanPose.smile:still?.09:.09+.045*(1+Math.sin(t*.72))+.04*energy-(isAnalyzing?.03:0);
+      const baseSmile=humanPose?humanPose.smile:still?.09:.09+.045*(1+Math.sin(t*.72))+.04*energy-(isAnalyzing?.03:0);
+      const smile=portrait?Math.min(.64,.22+baseSmile*.76+(still?0:.028*Math.sin(t*1.35))):baseSmile;
       const microSaccadeX=still?0:(isVerifying?verifyScanX:(.032*Math.sin(t*2.05)+.018*Math.cos(t*4.9)));
       const microSaccadeY=still?0:.022*Math.cos(t*1.75)-(isVerifying?.03:0);
       const gazeWeight=relaxedGaze&&state.listening?.15:1;
@@ -1443,12 +1578,18 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       gazeX=still?0:gazeX+(eyeTarget-gazeX)*(humanPose?1-Math.exp(-dt/.045):contact?1-Math.exp(-dt*24):.24);
       gazeY=still?0:gazeY+((fixation?finiteClamp(fixation.y*EYE_GAIN_Y+hold.y,-EYE_LIMIT_Y,EYE_LIMIT_Y,0):(pitch*.46+microSaccadeY)*gazeWeight)-gazeY)*(humanPose?1-Math.exp(-dt/.045):.24);
 
+      if(portrait){
+        if(sweep)canvas.dataset.templeSweep=sweep(Math.min(.15,rawDt/1000),!state.speaking&&!state.listening&&!mediaPlaying,still).toFixed(3);
+        portraitMotion.value.set(gazeX+yaw,gazeY+pitch,yaw,still?0:t);
+        if(fringe)fringe.morphTargetInfluences[fringe.morphTargetDictionary['Soft follow']]=still?0:Math.min(.85,Math.max(-.85,.18*Math.sin(t*1.8)+yaw*2.7+roll*1.3));
+      }
       const squint=still?0:humanPose?humanPose.cheek:finiteClamp(smile*.45+visemes.cheek+(isAnalyzing?.14:0),0,.38,0);
 
-      const lid=anatomical?Math.min(1,.08+.92*blink):(relaxedGaze?.18+.82*blink:blink);
+      const lid=portrait?blink:anatomical?Math.min(1,.08+.92*blink):(relaxedGaze?.18+.82*blink:blink);
       assign('eyeBlinkLeft',lid);assign('eyeBlinkRight',lid);
       assign('eyeSquintLeft',squint);assign('eyeSquintRight',squint);
-      assign('cheekSquintLeft',squint*.7);assign('cheekSquintRight',squint*.7);
+      assign('cheekSquintLeft',portrait?Math.max(squint*.7,smile*.56):squint*.7);
+      assign('cheekSquintRight',portrait?Math.max(squint*.7,smile*.51):squint*.7);
       assign('jawOpen',smoothJaw*mouthGain);
       if(anatomical){
         // The GLB has the full Oculus set, including teeth/tongue morphs.
@@ -1651,7 +1792,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
 
       let signature=0;for(let j=0;j<Math.min(positions.length,6000);j+=31)signature+=positions[j]*(j+1);
       canvas.dataset.renderedPoints=String(total);canvas.dataset.renderer=anatomical?'rigged-anatomical-v31':'rigged-particle-field';
-      canvas.dataset.avatarVersion=office?'V40':authored?'V39.1':anatomical?'V31':'lightform';
+      canvas.dataset.avatarVersion=portrait?'V317C':office?'V40':authored?'V39.1':anatomical?'V31':'lightform';
       canvas.dataset.hairPoints=String(groups.find(g=>g.kind===2)?.samples.length??0);
       canvas.dataset.torsoPoints=String(groups.find(g=>g.kind===1)?.samples.length??0);
       canvas.dataset.yaw=yaw.toFixed(4);canvas.dataset.blink=blink.toFixed(4);canvas.dataset.jaw=smoothJaw.toFixed(4);
@@ -1713,7 +1854,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       if(disposed||suspended||contextLost||failed)return;
       const width=canvas.clientWidth,height=canvas.clientHeight;
       if(width<2||height<2)return;
-      const dpr=Math.min(window.devicePixelRatio||1,economy?1:1.5,Math.sqrt(1000000/(width*height)))*renderBudget.scale();
+      const dpr=Math.min(portrait&&!economy?Math.max(1.65,window.devicePixelRatio||1):window.devicePixelRatio||1,economy?1:portrait?2:1.5,Math.sqrt(1000000/(width*height)))*renderBudget.scale();
       canvas.dataset.renderScale=String(renderBudget.scale());
       const size=[width,height,dpr].join(':');
       if(lastSize!==size){renderer.setPixelRatio(dpr);renderer.setSize(width,height,false);lastSize=size;}

@@ -149,7 +149,7 @@ test('planar reflection dependency ships with stage and resolves bare three impo
 test('the stage shows the whole V31 figure and keeps the portrait layout for the fallback', () => {
   const stage = fs.readFileSync(path.join(runtimeRoot, 'operator-stage', 'stage.js'), 'utf8');
   assert.match(stage, /fullFigure:\s*true/);
-  assert.match(stage, /classList\.toggle\('full-body',\['V31','V39\.1','V40'\]\.includes\(canvas\.dataset\.avatarVersion\)\)/);
+  assert.match(stage, /classList\.toggle\('full-body',\['V31','V39\.1','V40','V317C'\]\.includes\(canvas\.dataset\.avatarVersion\)\)/);
   const css = fs.readFileSync(path.join(runtimeRoot, 'operator-stage', 'stage.css'), 'utf8');
   assert.match(css, /body\.full-body \.aura canvas \{[^}]*mask-image: none;[^}]*mix-blend-mode: normal;/);
   const rig = fs.readFileSync(path.join(runtimeRoot, 'src/lib/auraRigLightform.mjs'), 'utf8');
