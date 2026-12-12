@@ -11,7 +11,7 @@
 <meta name="keywords" content="AI coding agent, autonomous coding agent, open source, local-first, MCP, Ollama, VS Code, verifiable agent, Aura">
 <link rel="icon" type="image/png" href="/brand/jaco-icon-192.png">
 <link rel="apple-touch-icon" href="/brand/jaco-icon-192.png">
-<link rel="stylesheet" href="/style.css?v=glass-8">
+<link rel="stylesheet" href="/style.css?v=glass-10">
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="JACO">
@@ -114,7 +114,7 @@
 <script src="/replay.js" defer></script>
 <script src="/intro.js" defer></script>
 <script src="/sky.js?v=points-1" defer></script>
-<script src="/auth.js" defer></script>
+<script src="/auth.js?v=link-2" defer></script>
 </head>
 <body>
 <div class="sky" aria-hidden="true"></div>
@@ -135,7 +135,7 @@
     <a href="#faq">FAQ</a>
     <a href="#open">Open source</a>
   </nav>
-  <a class="signin" id="signin" href="/auth/google?next=/link/remote.html">Sign in with Google</a>
+  <a class="signin" id="signin" href="/login">JACO Link sign-in</a>
 </header>
 
 <main>
@@ -145,7 +145,7 @@
     <p class="lede">An autonomous coding agent that works in your project, on your machine, with the model you choose. It runs inside a contract, works on its own branch, and has to pass your tests before it says it is done. Every action leaves a receipt, and the workspace beside the chat shows the thing being built while it is being built &mdash; not a log of it.</p>
     <p class="cta">
       <a class="btn" href="#lite">Get JACO Lite, free</a>
-      <a class="ghost" href="/cloud">Open JACO Cloud (preview)</a>
+      <a class="ghost" href="/login">Sign in to JACO Link</a>
       <a class="ghost" href="#link">Use JACO on Android</a>
       <a class="ghost" href="#replay">See a real run</a>
       <a class="ghost" href="https://github.com/Rick84444/JACO-CODE" rel="noopener">Source on GitHub</a>
@@ -155,17 +155,21 @@
   <section id="link" aria-labelledby="link-title">
     <p class="kicker">JACO LINK &middot; CLOUD PREVIEW</p>
     <h2 id="link-title">Your Aura. Your computers.</h2>
-    <p class="lead">JACO Link is the mobile interface for your local JACO runtime. Start from JACO Cloud on Android, not a local terminal.</p>
+    <p class="lead">JACO Link is the mobile interface for your local JACO runtime: Aura chat, the Gameboard, memory and your pending decisions, from any browser. Sign in at <a href="/login">jacocode.com/login</a>, not in a local terminal.</p>
     <ol class="install">
-      <li>Install JACO on Windows, sign in with Google and approve the computer once in JACO Link.</li>
-      <li>On Android, open JACO Cloud and sign in with the same Google account. Previously authorized JACO computers are discovered through your account when the service is available.</li>
+      <li>Install JACO on Windows. In JACO, open Devices &rarr; JACO Link, sign in with Google and approve the computer once in JACO Link. The computer then connects outward on its own; no port, tunnel or router setting is needed.</li>
+      <li>On Android, open <a href="/login">jacocode.com/login</a> and sign in with the same Google account. Previously authorized JACO computers are discovered through your account when the service is available.</li>
       <li>Choose an available computer to use Aura. Open the browser menu to install the web app if your browser offers that option.</li>
     </ol>
     <p class="dl-note">No Termux installation is needed for remote access. Google sign-in alone does not grant remote control of a new computer. Cloud and Link remain a preview; public availability and mobile voice calls are not yet verified.</p>
-    <p class="cta"><a class="btn" href="/cloud">Open JACO Cloud on Android (preview)</a> <a class="ghost" href="#lite-download">Set up a computer</a></p>
+    <p class="dl-note">jacocode.com relays requests between you and your own computer over TLS. The relay is not end-to-end encrypted.</p>
+    <p class="cta"><a class="btn" href="/login">Sign in to JACO Link</a> <a class="ghost" href="/cloud">Open JACO Cloud on Android (preview)</a> <a class="ghost" href="#lite-download">Set up a computer</a></p>
+    <h3 class="dl-h">Your JACO inside ChatGPT and Claude</h3>
+    <p>Add JACO as a plugin or connector, sign in with your JACO account, and the chat can read Aura’s status and your plan, and use the MCP connections you share from your own computer. You choose per connection whether it may only read or has full access, and whether it may give Aura goals. Private preview: see the current status on the connection page.</p>
+    <p class="cta"><a class="ghost" href="/link/assistants.html">Connect ChatGPT or Claude</a></p>
     <div id="account" class="account" aria-live="polite">
       <h3 class="dl-h">Your JACO account</h3>
-      <p id="account-status" class="dl-note">Log in with Google to see the computers you have approved and to open Aura from your phone. We keep your Google identity only; missions, files and prompts stay on your own computer.</p>
+      <p id="account-status" class="dl-note">Log in with Google to see the computers you have approved and to open Aura from your phone. Missions and files stay on your own computer. What you ask through JACO Link or a connected assistant passes through jacocode.com. See <a href="/privacy.html">Privacy</a>.</p>
       <p class="cta" id="account-actions">
         <a class="btn" id="account-login" href="/auth/google?next=/link/remote.html">Sign in with Google</a>
         <a class="ghost" id="account-remote" href="/link/remote.html" hidden>Open JACO Remote</a>
@@ -197,7 +201,7 @@
       </article>
       <article class="card">
         <h3>A clearer Link and Cloud</h3>
-        <p>Link keeps one account identity from your Google sign-in to the approved computer. Native OAuth for MCP clients and a machine-readable service catalog for agents are built and tested; the public Cloud relay is still in validation.</p>
+        <p>Link keeps one account identity from your Google sign-in to the approved computer. ChatGPT, Claude and VS Code can connect to your own JACO through jacocode.com with OAuth; this and the Cloud relay are a private preview.</p>
       </article>
       <article class="card">
         <h3>More on Windows</h3>

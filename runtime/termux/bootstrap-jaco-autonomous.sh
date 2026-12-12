@@ -5,7 +5,9 @@ cd "$ROOT"
 RUNTIME="$ROOT/.jaco/runtime"
 mkdir -p "$RUNTIME"
 chmod 700 "$ROOT/.jaco" "$RUNTIME" 2>/dev/null || true
-EXPECTED_RELEASE='runtime'
+# Same source as /api/runtime/identity: runtime/package.json.
+EXPECTED_RELEASE="jaco-code-$(node -p "require('$ROOT/package.json').version")"
+export J_RELEASE="$EXPECTED_RELEASE"
 CORE_PORT="${PORT:-3000}"
 MCP_PORT="${JACO_GATEWAY_PORT:-2999}"
 PROVIDER_ID="${JACO_BOOTSTRAP_PROVIDER:-ollama}"
@@ -117,7 +119,7 @@ chmod 600 "$ENV_FILE"
 node - <<'NODE' > "$RUNTIME/autonomous-bootstrap-state.json"
 const fs=require('fs');
 const out={
-  releaseId:'jaco-code-0.22.0',
+  releaseId:process.env.J_RELEASE,
   completedAt:new Date().toISOString(),
   core:'READY',
   seer:process.env.J_SEER||'OBSERVED',

@@ -2,18 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {probeBridge} from '../../site/jacocode.com/public/mcp-onboarding.mjs';
-import {nativeOAuthConfig,createNativeOAuth} from '../../cloud/control/native-oauth.mjs';
-import {createOAuthMcp} from '../../cloud/control/oauth-mcp.mjs';
+import worker from '../../site/jacocode.com/worker.mjs';
 const origin='https://jacocode.com',resource=origin+'/mcp',protectedUrl=origin+'/.well-known/oauth-protected-resource/mcp',issuerUrl=origin+'/.well-known/oauth-authorization-server';
-const config=nativeOAuthConfig({MCP_OAUTH_NATIVE:'1',LINK_ENABLED:'1',MCP_OAUTH_GOOGLE_SUB:'fixture-owner',SESSION_SECRET:'fixture-only-not-a-real-credential-0000000000'},origin);
-const native=createNativeOAuth({config,store:{},verifySession:async()=>{throw Error('unexpected session access');},fetchImpl:async()=>{throw Error('unexpected network');}});
-const mcp=createOAuthMcp({config,link:{mcpHosts:async()=>{throw Error('unexpected host access');},mcpRpc:async()=>{throw Error('unexpected dispatch');}},verifyToken:async()=>{throw Error('unexpected token verification');}});
+const noAccess={get:()=>{throw Error('unexpected account access');},idFromName:()=>{throw Error('unexpected account access');}};
+const env={LINK_ENABLED:'private',LINK_OWNER_EMAIL:'owner@example.invalid',MCP_ENABLED:'1',SESSION_SECRET:'fixture-session',LINK_SIGNING_KEY:'fixture-signing-key-that-is-long-enough',LINK_ROOMS:noAccess,LINK_PAIRINGS:noAccess,ASSETS:noAccess};
 const responseAt=(r,url)=>{Object.defineProperty(r,'url',{value:url});return r;};
 const existing=async(url,options)=>{
  assert.equal(options.method,'GET');assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');assert.equal(options.cache,'no-store');assert.ok(!options.headers.authorization);
  assert.ok([protectedUrl,issuerUrl,resource].includes(url));
- const r=new Request(url,{method:'GET'});
- return responseAt(await (url===issuerUrl?native.handle(r):mcp(r)),url);
+ return responseAt(await worker.fetch(new Request(url,{method:'GET'}),env),url);
 };
 test('real existing issuer/resource metadata is recognized without authentication or dispatch',async()=>{
  const seen=[];const v=await probeBridge(async(u,o)=>{seen.push(u);return existing(u,o);});
@@ -23,8 +20,8 @@ test('404/503 are unavailable and never probe a downstream endpoint',async()=>{
  for(const status of [404,503]){let n=0;const v=await probeBridge(async(u)=>{n++;return responseAt(new Response(null,{status}),u);});assert.equal(n,1);assert.equal(v.state,'UNAVAILABLE');assert.equal(v.installationEnabled,false);}
 });
 test('untrusted issuer, extra scope, wrong URL and oversized metadata fail closed',async()=>{
- const p={resource,authorization_servers:[origin],scopes_supported:['jaco.read'],bearer_methods_supported:['header']};
- for(const [doc,url] of [[{...p,authorization_servers:['https://evil.example']},protectedUrl],[{...p,scopes_supported:['jaco.read','jaco.goal']},protectedUrl],[p,'https://evil.example/metadata'],[{...p,padding:'x'.repeat(17000)},protectedUrl]]){
+ const p={resource,authorization_servers:[origin],scopes_supported:['jaco.read','jaco.tools','jaco.goal'],bearer_methods_supported:['header']};
+ for(const [doc,url] of [[{...p,authorization_servers:['https://evil.example']},protectedUrl],[{...p,scopes_supported:['jaco.read','jaco.shell']},protectedUrl],[p,'https://evil.example/metadata'],[{...p,padding:'x'.repeat(17000)},protectedUrl]]){
   const v=await probeBridge(async()=>responseAt(Response.json(doc),url));assert.equal(v.state,'UNVERIFIED');assert.equal(v.installationEnabled,false);
  }
 });
@@ -39,7 +36,7 @@ test('invalid content type or missing PKCE metadata cannot enable installation',
 });
 test('existing public page uses one same-origin module and truthful platform setup links',()=>{
  const html=readFileSync(new URL('../../site/jacocode.com/public/agents.html',import.meta.url),'utf8');
- for(const name of ['ChatGPT / Codex','Claude / Claude Code','Cursor','VS Code / Copilot'])assert.ok(html.includes(name));
- assert.match(html,/id="mcp-bridge-status" role="status" aria-live="polite"/);assert.match(html,/src="\/mcp-onboarding\.mjs"/);assert.match(html,/href="\/link\/remote\.html"/);assert.match(html,/public customer activation is not released/);
+ for(const name of ['ChatGPT','Claude / Claude Code','VS Code / Copilot'])assert.ok(html.includes(name));
+ assert.match(html,/id="mcp-bridge-status" role="status" aria-live="polite"/);assert.match(html,/src="\/mcp-onboarding\.mjs"/);assert.match(html,/href="\/link\/assistants\.html"/);assert.match(html,/This is a private preview/);
  assert.doesNotMatch(html,/vscode:mcp\/install|cursor\.com\/install-mcp|jaco-strategic-memory/);
 });

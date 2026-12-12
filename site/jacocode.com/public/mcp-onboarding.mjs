@@ -4,6 +4,7 @@ const ORIGIN='https://jacocode.com';
 const RESOURCE=ORIGIN+'/mcp';
 const PROTECTED=ORIGIN+'/.well-known/oauth-protected-resource/mcp';
 const ISSUER=ORIGIN+'/.well-known/oauth-authorization-server';
+const SCOPES=['jaco.read','jaco.tools','jaco.write','jaco.goal'];
 const LIMIT=16384;
 const OPTIONS=()=>({method:'GET',credentials:'omit',cache:'no-store',redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(5000)});
 const exactList=(a,expected)=>Array.isArray(a)&&a.length===expected.length&&expected.every(x=>a.includes(x));
@@ -25,11 +26,11 @@ export async function probeBridge(fetchImpl=globalThis.fetch){
   const a=await fetchExact(fetchImpl,PROTECTED);
   if(a.status!==200){await a.body?.cancel().catch(()=>{});return result(a.status===404||a.status===503?'UNAVAILABLE':'UNVERIFIED');}
   const p=await boundedJSON(a);
-  if(p?.resource!==RESOURCE||!exactList(p.authorization_servers,[ORIGIN])||!exactList(p.scopes_supported,['jaco.read'])||!exactList(p.bearer_methods_supported,['header']))return result('UNVERIFIED');
+  if(p?.resource!==RESOURCE||!exactList(p.authorization_servers,[ORIGIN])||!exactList(p.scopes_supported,SCOPES)||!exactList(p.bearer_methods_supported,['header']))return result('UNVERIFIED');
   const b=await fetchExact(fetchImpl,ISSUER);
   if(b.status!==200){await b.body?.cancel().catch(()=>{});return result('UNVERIFIED');}
   const i=await boundedJSON(b);
-  if(i?.issuer!==ORIGIN||i.authorization_endpoint!==ORIGIN+'/oauth/authorize'||i.token_endpoint!==ORIGIN+'/oauth/token'||i.revocation_endpoint!==ORIGIN+'/oauth/revoke'||!exactList(i.scopes_supported,['jaco.read'])||!exactList(i.code_challenge_methods_supported,['S256'])||!exactList(i.response_types_supported,['code'])||!exactList(i.grant_types_supported,['authorization_code'])||!exactList(i.token_endpoint_auth_methods_supported,['none'])||i.client_id_metadata_document_supported!==true)return result('UNVERIFIED');
+  if(i?.issuer!==ORIGIN||i.authorization_endpoint!==ORIGIN+'/oauth/authorize'||i.token_endpoint!==ORIGIN+'/oauth/token'||i.revocation_endpoint!==ORIGIN+'/oauth/revoke'||!exactList(i.scopes_supported,SCOPES)||!exactList(i.code_challenge_methods_supported,['S256'])||!exactList(i.response_types_supported,['code'])||!exactList(i.grant_types_supported,['authorization_code','refresh_token'])||!exactList(i.token_endpoint_auth_methods_supported,['none'])||i.client_id_metadata_document_supported!==true)return result('UNVERIFIED');
   // The actual resource must demand authentication; an anonymous 200 is not success.
   const c=await fetchExact(fetchImpl,RESOURCE);
   const challenge=c.headers.get('www-authenticate')||'';
@@ -39,9 +40,9 @@ export async function probeBridge(fetchImpl=globalThis.fetch){
  }catch{return result('UNVERIFIED');}
 }
 const messages={
- UNAVAILABLE:'Public bridge not available. Customer installation is not enabled.',
- UNVERIFIED:'Bridge could not be verified. No installation or authorization has been enabled.',
- PROTOCOL_OBSERVED:'Read-only OAuth discovery and authentication challenge observed. Account access, client interoperability and runtime execution remain unverified. Customer installation is not enabled.'
+ UNAVAILABLE:'The bridge is not turned on right now.',
+ UNVERIFIED:'The bridge could not be verified. Do not connect until this check passes.',
+ PROTOCOL_OBSERVED:'The bridge answers and requires sign-in. This check does not show whether your account has access or your computer is online.'
 };
 if(typeof document!=='undefined'){
  const status=document.getElementById('mcp-bridge-status'),button=document.getElementById('mcp-bridge-check');
