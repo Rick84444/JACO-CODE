@@ -4,7 +4,7 @@ const ORIGIN='https://jacocode.com';
 const RESOURCE=ORIGIN+'/mcp';
 const PROTECTED=ORIGIN+'/.well-known/oauth-protected-resource/mcp';
 const ISSUER=ORIGIN+'/.well-known/oauth-authorization-server';
-const SCOPES=['jaco.read','jaco.tools','jaco.goal'];
+const SCOPES=['jaco.read','jaco.tools','jaco.write','jaco.goal'];
 const LIMIT=16384;
 const OPTIONS=()=>({method:'GET',credentials:'omit',cache:'no-store',redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(5000)});
 const exactList=(a,expected)=>Array.isArray(a)&&a.length===expected.length&&expected.every(x=>a.includes(x));

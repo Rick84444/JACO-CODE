@@ -13,7 +13,8 @@ interface LinkStatus {
   remoteUrl: string;
 }
 
-interface LinkConnection { id: string; name: string; role: string; available: boolean; shared: boolean }
+type ShareAccess = 'off' | 'read' | 'full';
+interface LinkConnection { id: string; name: string; role: string; command: string; fingerprint: string; available: boolean; changeable: boolean; access: ShareAccess; changed: boolean }
 
 const PAIRING_STATES = new Set(['AWAITING_ACCOUNT_APPROVAL', 'PAIRING_RETRY', 'CONNECTING']);
 
@@ -59,13 +60,17 @@ export const JacoLinkCard: React.FC = () => {
     } catch (e: any) { setShareError(String(e?.message || e)); }
   };
   useEffect(() => { void loadConnections(); }, [connected]);
-  const share = async (connection: string, shared: boolean) => {
+  const share = async (c: LinkConnection, access: ShareAccess) => {
     setBusy(true);
     try {
-      const body = await fetch('/api/aura/workbench/link/connections/share', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ connection, shared }) }).then(readAuraResponse);
+      const body = await fetch('/api/aura/workbench/link/connections/share', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ connection: c.id, access, fingerprint: c.fingerprint }) }).then(readAuraResponse);
       if (!body.success) throw new Error(body.error || 'LINK_CONNECTIONS_UNAVAILABLE');
       await loadConnections();
-    } catch (e: any) { setShareError(String(e?.message || e)); }
+    } catch (e: any) {
+      const code = String(e?.message || e);
+      await loadConnections();
+      setShareError(code.includes('CONNECTION_CHANGED') ? tr('Kopplingen har ändrats sedan listan lästes. Kontrollera den och välj igen.', 'The connection changed after the list was read. Check it and choose again.') : code);
+    }
     finally { setBusy(false); }
   };
   return (
@@ -97,12 +102,22 @@ export const JacoLinkCard: React.FC = () => {
       {(connections.length > 0 || shareError) && (
         <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
           <legend className="text-neutral-200">{tr('Delas med assistenter', 'Shared with assistants')}</legend>
-          <p className="text-[10px] text-neutral-400">{tr('ChatGPT, Claude och andra assistenter på ditt JACO-konto får läsa genom det du kryssar för. De kan inte ändra något.', 'ChatGPT, Claude and other assistants on your JACO account may read through what you tick. They cannot change anything.')}</p>
+          <p className="text-[10px] text-neutral-400">{tr('Välj vad ChatGPT, Claude och andra assistenter på ditt JACO-konto får göra genom varje koppling. Full access låter dem även ändra och ta bort. Betalningsverktyg som JACO känner igen är spärrade.', 'Choose what ChatGPT, Claude and other assistants on your JACO account may do through each connection. Full access also lets them change and delete. Payment tools that JACO recognises are blocked.')}</p>
+          <p className="text-[10px] text-neutral-400">{tr('En server som körs på den här datorn kan ha tillgång till dina filer. Dela bara sådana du litar på.', 'A server that runs on this computer may be able to reach your files. Share only those you trust.')}</p>
           {connections.map(c => (
-            <label key={c.id} className="flex items-start gap-2 text-neutral-200 min-w-0">
-              <input type="checkbox" checked={c.shared} disabled={!c.available && !c.shared} onChange={e => void share(c.id, e.target.checked)} className="mt-0.5" />
-              <span className="min-w-0 break-words">{c.name}{!c.available && <span className="text-neutral-500"> · {tr('avstängd för agenter', 'turned off for agents')}</span>}</span>
-            </label>
+            <div key={c.id} className="flex items-start justify-between gap-2 text-neutral-200 min-w-0">
+              <label htmlFor={'jaco-share-' + c.id} className="min-w-0 break-words">{c.name}
+                <span className="block text-[10px] text-neutral-400 break-all">{c.command}</span>
+                {!c.available && <span className="block text-[10px] text-neutral-400">{tr('Avstängd för agenter', 'Turned off for agents')}</span>}
+                {c.available && !c.changeable && <span className="block text-[10px] text-neutral-400">{tr('Full access kräver att Agent access är ”Read and write” för servern under MCP.', 'Full access needs Agent access “Read and write” for the server under MCP.')}</span>}
+                {c.changed && <span className="block text-[10px] text-amber-300">{tr('Servern har ändrats och delas inte längre.', 'The server changed and is no longer shared.')}</span>}
+              </label>
+              <select id={'jaco-share-' + c.id} value={c.access} disabled={!c.available && c.access === 'off'} onChange={e => void share(c, e.target.value as ShareAccess)} className="shrink-0 bg-neutral-800 text-neutral-100 rounded px-1 py-0.5">
+                <option value="off">{tr('Av', 'Off')}</option>
+                <option value="read" disabled={!c.available}>{tr('Läsa', 'Read')}</option>
+                <option value="full" disabled={!c.available || !c.changeable}>{tr('Full access', 'Full access')}</option>
+              </select>
+            </div>
           ))}
           {shareError && <p role="alert" className="text-[10px] text-amber-300 break-all">{shareError}</p>}
         </fieldset>

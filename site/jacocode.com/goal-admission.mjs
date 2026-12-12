@@ -1,9 +1,11 @@
-// At-most-once admission of goals sent by assistants, stored in the account's Link room. Only a hash of the goal is
-// stored. The reservation exists before the computer is contacted, so a lost answer can never become a second goal.
-const PREFIX = 'goal:v1:', KEEP_MS = 7 * 86400_000, MAX_PER_HOUR = 20, MAX_KEPT = 500;
+// At-most-once admission of goals and changes sent by assistants, stored in the account's Link room. Only a hash of the
+// content is stored. The reservation exists before the computer is contacted, so a lost answer never becomes a second one.
+export const GOALS = { prefix: 'goal:v1:', keepMs: 7 * 86400_000, perHour: 20, kept: 500 };
+export const CHANGES = { prefix: 'change:v1:', keepMs: 86400_000, perHour: 60, kept: 1440 };
 export const REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/;
 
-export function createGoalAdmission(storage, { now = () => Date.now() } = {}) {
+export function createGoalAdmission(storage, { now = () => Date.now(), limits = GOALS } = {}) {
+  const { prefix: PREFIX, keepMs: KEEP_MS, perHour: MAX_PER_HOUR, kept: MAX_KEPT } = limits;
   return {
     async reserve({ requestId, goalHash }) {
       if (!REQUEST_ID.test(String(requestId || '')) || typeof goalHash !== 'string') return { state: 'INVALID' };

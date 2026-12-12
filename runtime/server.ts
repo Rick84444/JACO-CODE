@@ -2815,10 +2815,11 @@ const notifyPhone = async (action) => {
     jacoLink.stop();return res.json({success:true,...jacoLink.status()});
   });
   // MCP connections for assistants on the operator's JACO account. Choosing what is shared happens only on this
-  // computer and is not part of the Link protocol; the other three are what JACO Link may call.
+  // computer and is not part of the Link protocol; the other four are what JACO Link may call.
   const linkConnections = createLinkConnections({
     host: mcpHost, file: path.join(WORKSPACE_ROOT, '.jaco', 'mcp', 'shared-connections.json'),
     canRead: () => connectedRuntime.capabilities?.isTaskEnabled?.('mcp-call') !== false && operatorTaskEnabled(mcpAuthorityRoot(mcpHost), 'mcp-call'),
+    canChange: () => connectedRuntime.capabilities?.isTaskEnabled?.('mcp-write') !== false && operatorTaskEnabled(mcpAuthorityRoot(mcpHost), 'mcp-write'),
   });
   const linkConnectionRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -2827,21 +2828,25 @@ const notifyPhone = async (action) => {
   };
   app.get('/api/aura/workbench/link/connections', requireLocalUi, linkConnectionRoute(() => ({ connections: linkConnections.shared() })));
   app.post('/api/aura/workbench/link/connections/tools', requireLocalUi, linkConnectionRoute(req => linkConnections.tools(String(req.body?.connection || ''))));
-  app.post('/api/aura/workbench/link/connections/call', requireLocalUi, linkConnectionRoute(async req => {
+  const runLinkTool = (mode: 'call' | 'change') => linkConnectionRoute(async req => {
     const connection = String(req.body?.connection || ''), tool = String(req.body?.tool || '').slice(0, 128);
     try {
-      const result = await linkConnections.call(connection, tool, req.body?.arguments ?? {});
-      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: !result.isError, receipt: { server: connection, tool, isError: result.isError } });
+      const result = await linkConnections[mode](connection, tool, req.body?.arguments ?? {});
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: !result.isError, receipt: { server: connection, tool, mode, isError: result.isError } });
       return result;
     } catch (error: any) {
-      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.refused', message: `${connection.slice(0, 60)}.${tool}: ${error?.message}`, verified: false, receipt: { server: connection.slice(0, 60), tool, error: error?.message } });
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.refused', message: `${connection.slice(0, 60)}.${tool}: ${error?.message}`, verified: false, receipt: { server: connection.slice(0, 60), tool, mode, error: error?.message } });
       throw error;
     }
-  }));
+  });
+  app.post('/api/aura/workbench/link/connections/call', requireLocalUi, runLinkTool('call'));
+  app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
   app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices() })));
   app.post('/api/aura/workbench/link/connections/share', requireLocalUiSameOrigin, linkConnectionRoute(req => {
-    if (!req.get('origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
-    return linkConnections.setShared(String(req.body?.connection || ''), req.body?.shared === true);
+    // The operator's own act in JACO's page. operator-action-guard also stops the agent's shell from calling this.
+    const site = req.get('sec-fetch-site');
+    if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
+    return linkConnections.setShared(String(req.body?.connection || ''), String(req.body?.access || ''), String(req.body?.fingerprint || ''));
   }));
 
   app.get('/api/aura/workbench/local-memory', requireLocalUi, (_req, res) => {

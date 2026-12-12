@@ -48,8 +48,8 @@ try {
       const chunks = []; req.on('data', c => chunks.push(c)); req.on('end', () => {
         res.setHeader('content-type', 'application/json');
         const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : null;
-        const answers = { '/api/runtime/identity': { success: true, product: 'fixture' }, '/api/aura/plan': { success: true, plans: [] }, '/api/aura/workbench/link/connections': { success: true, connections: [{ connection: 'docs', name: 'Docs' }] },
-          '/api/aura/workbench/link/connections/tools': { success: true, connection: body?.connection, tools: [] }, '/api/aura/workbench/link/connections/call': { success: true, text: 'x'.repeat(120_000) } };
+        const answers = { '/api/runtime/identity': { success: true, product: 'fixture' }, '/api/aura/plan': { success: true, plans: [] }, '/api/aura/workbench/link/connections': { success: true, connections: [{ connection: 'docs', name: 'Docs', access: 'full' }] },
+          '/api/aura/workbench/link/connections/tools': { success: true, connection: body?.connection, tools: [] }, '/api/aura/workbench/link/connections/call': { success: true, text: 'x'.repeat(120_000) }, '/api/aura/workbench/link/connections/change': { success: true, text: 'changed' } };
         res.statusCode = answers[req.url] ? 200 : 404; res.end(JSON.stringify(answers[req.url] || { error: 'NOT_FOUND' }));
       });
     });
@@ -80,25 +80,32 @@ try {
     await new Promise(resolve => process.once('SIGINT', resolve).once('SIGTERM', resolve));
   }
   const html = await (await fetch(authorize, { headers: { cookie: owner } })).text();
-  const allowed = await fetch(origin + '/oauth/authorize', { method: 'POST', redirect: 'manual', headers: { cookie: owner, origin, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams([['consent', /name="consent" value="([^"]+)"/.exec(html)[1]], ['decision', 'allow'], ['scope', 'jaco.tools']]) });
+  const allowed = await fetch(origin + '/oauth/authorize', { method: 'POST', redirect: 'manual', headers: { cookie: owner, origin, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams([['consent', /name="consent" value="([^"]+)"/.exec(html)[1]], ['decision', 'allow'], ['scope', 'jaco.tools'], ['scope', 'jaco.write']]) });
   const code = new URL(allowed.headers.get('location')).searchParams.get('code');
   const form = fields => fetch(issuer.token_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: client, resource: resource.resource, ...fields }) });
   const first = await (await form({ grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier })).json();
   const tokens = await (await form({ grant_type: 'refresh_token', refresh_token: first.refresh_token })).json();
-  assert.equal(tokens.scope, 'jaco.read jaco.tools');
+  assert.equal(tokens.scope, 'jaco.read jaco.tools jaco.write');
   const rpc = (method, params) => fetch(resource.resource, { method: 'POST', headers: { authorization: 'Bearer ' + tokens.access_token, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   const call = async (name, args = {}) => (await (await rpc('tools/call', { name, arguments: args })).json()).result;
-  assert.equal((await (await rpc('tools/list')).json()).result.tools.length, 6);
+  assert.equal((await (await rpc('tools/list')).json()).result.tools.length, 7);
   const account = await call('jaco_account'); assert.equal(account.structuredContent.computers[0].online, true);
   const identity = await call('jaco_identity'); assert.ok(identity.structuredContent.identity.product, JSON.stringify(identity));
   const plan = await call('jaco_plan'), connections = await call('jaco_connections');
   if (fixture) assert.equal((await call('jaco_use_connection', { connection: 'docs', tool: 'search' })).content[0].text.length, 120_000);
+  // On a real runtime this runs only when it shares a test connection "docs" with full access and a tool "create".
+  const changed = connections.structuredContent.connections?.some(c => c.connection === 'docs' && c.access === 'full');
+  if (changed) {
+    const change = { connection: 'docs', tool: 'create', requestId: 'change-e2e-1' }, ran = await call('jaco_change_connection', change);
+    assert.equal(ran.isError, false); assert.match(ran.content[0].text, /changed|create ran/);
+    assert.equal((await call('jaco_change_connection', change)).structuredContent.state, 'ALREADY_RUN');
+  }
   assert.equal((await call('jaco_submit_goal', { goal: 'Never sent', requestId: 'request-e2e-1' })).structuredContent.error, 'PERMISSION_MISSING');
   const { assistants } = await (await fetch(origin + '/link/v1/assistants', { headers: { cookie: owner } })).json();
   assert.equal((await fetch(origin + '/link/v1/assistants/revoke', { method: 'POST', headers: { cookie: owner, origin, 'content-type': 'application/json' }, body: JSON.stringify({ id: assistants[0].id }) })).status, 200);
   assert.equal((await rpc('ping')).status, 401);
   console.log('E2E_RECEIPT ' + JSON.stringify({ worker: 'workerd, local', runtime: fixture ? 'fixture' : 'real local JACO', googleSignIn: 'not exercised', product: identity.structuredContent.identity.product, version: identity.structuredContent.identity.version || null,
-    plan: plan.isError ? plan.structuredContent.error : plan.structuredContent.goals.length + ' goals', connections: connections.isError ? connections.structuredContent.error : connections.structuredContent.connections.map(c => c.connection), strangerDenied: true, refresh: true, revoke: true }));
+    plan: plan.isError ? plan.structuredContent.error : plan.structuredContent.goals.length + ' goals', connections: connections.isError ? connections.structuredContent.error : connections.structuredContent.connections.map(c => c.connection), changeRunOnce: changed === true, strangerDenied: true, refresh: true, revoke: true }));
 } finally {
   host?.stop(); fixture?.close();
   await stopWorker();

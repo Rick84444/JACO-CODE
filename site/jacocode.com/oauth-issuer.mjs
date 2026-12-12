@@ -15,6 +15,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCod
 export const SCOPES = Object.freeze({
   'jaco.read': { sv: 'Se dina datorer, Auras status och planen på din Gameboard', en: 'See your computers, Aura’s status and the plan on your Gameboard' },
   'jaco.tools': { sv: 'Läsa genom de MCP-kopplingar du själv delar på datorn', en: 'Read through the MCP connections you share on the computer' },
+  'jaco.write': { sv: 'Ändra och ta bort genom de MCP-kopplingar som du har gett full access på datorn', en: 'Change and delete through the MCP connections you gave full access on the computer' },
   'jaco.goal': { sv: 'Ge Aura nya mål. Aura kan börja arbeta på datorn enligt dina befintliga regler', en: 'Give Aura new goals. Aura may start working on the computer under your existing rules' },
 });
 const ALL_SCOPES = Object.keys(SCOPES);
@@ -128,7 +129,8 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     const refuse = error => ({ response: back(q.redirect_uri, { error, state: String(q.state || '').slice(0, 1024) }) });
     if (q.response_type !== 'code') return refuse('unsupported_response_type');
     if (q.code_challenge_method !== 'S256' || !SECRET.test(q.code_challenge || '') || String(q.state || '').length > 1024) return refuse('invalid_request');
-    if (q.resource !== undefined && q.resource !== resource) return refuse('invalid_target');
+    // Required: a client sent here by another server's metadata does not name this resource (RFC 8707, mix-up).
+    if (q.resource !== resource) return refuse('invalid_target');
     const asked = String(q.scope || '').split(/\s+/).filter(s => ALL_SCOPES.includes(s));
     return { request: { c: q.client_id, r: q.redirect_uri, h: q.code_challenge, t: q.state || '', p: ALL_SCOPES.filter(s => s === 'jaco.read' || asked.includes(s)) } };
   }

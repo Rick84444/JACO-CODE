@@ -19,15 +19,27 @@ The gateway SHALL stay unavailable unless `MCP_ENABLED` is `1` and Link is enabl
 - **THEN** `/mcp` answers 503 and Link works as before
 
 ### Requirement: Explicitly shared connections
-The computer SHALL expose an MCP connection to account assistants only after the operator shares it locally, and only for tools that read.
+The computer SHALL expose an MCP connection to account assistants only after the operator shares it locally, and only with the access the operator chose: read or full. Recognised payment tools SHALL be refused with either.
 
 #### Scenario: Not shared
 - **WHEN** an assistant names a connection that is not shared
 - **THEN** the computer refuses before the server is started
 
-#### Scenario: Mutating tool
-- **WHEN** an assistant calls a tool that is not read-only
+#### Scenario: Mutating tool without full access
+- **WHEN** an assistant calls a mutating tool of a connection shared for reading, or without the `jaco.write` permission
 - **THEN** the call is refused and reported as not dispatched
+
+#### Scenario: Mutating tool with full access
+- **WHEN** the connection has full access, the assistant has `jaco.write`, and JACO's own agents may run the tool
+- **THEN** the tool runs once per `requestId`, and an unknown outcome is never repeated
+
+#### Scenario: The server was replaced
+- **WHEN** the launch definition differs from the one the operator saw
+- **THEN** the connection is not shared, and sharing it again needs the operator to see the new one
+
+#### Scenario: Sharing turned off during a call
+- **WHEN** the operator turns sharing off while a server is starting or answering
+- **THEN** a tool that has not been sent is not run, and no answer leaves the computer
 
 ### Requirement: Goals are admitted at most once
 The gateway SHALL reserve a goal's `requestId` in the account room before dispatch and MUST NOT dispatch the same `requestId` again.

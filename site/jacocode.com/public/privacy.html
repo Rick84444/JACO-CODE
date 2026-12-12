@@ -16,7 +16,11 @@
   <p>This page describes what jacocode.com does with your data. It is short because there is little of it.</p>
   <h2>Signing in with Google</h2>
   <p>If you choose Sign in with Google, Google tells us your Google account id, your email address and your name. Nothing else is requested (the scopes are openid, email and profile).</p>
-  <p>We keep these in one cookie in your browser, signed so it cannot be altered, valid for 30 days. We do not store them in a database and we do not share them. Signing out deletes the cookie.</p>
+  <p>We keep these in one cookie in your browser, signed so it cannot be altered, valid for 30 days. We do not store your email address or name in a database and we do not share them. Signing out deletes the cookie.</p>
+  <h2>JACO Link and connected assistants</h2>
+  <p>If you pair a computer or connect an assistant such as ChatGPT or Claude, we store this under your Google account id: the name and pairing time of your computers, which assistants have access and what you allowed them (valid at most 90 days), a record that a goal (7 days) or a change (1 day) was sent, and requests from Aura for your attention (7 days; a mission id and a reason). The record of a goal or change holds a hash, not the text. Expired records are removed the next time that part of the service is used.</p>
+  <p>Requests and answers pass through jacocode.com on their way between your computer and your browser or assistant. They are encrypted in transit (TLS) but not end to end, and we do not store them. An assistant you connect receives the answers, and its provider handles them under its own terms.</p>
+  <p>You can remove an assistant at any time at <a href="/link/assistants.html">jacocode.com/connect</a>.</p>
   <h2>Visiting the site</h2>
   <p>The site sets no cookies for visitors who do not sign in, loads no advertising or analytics and no fonts or scripts from other sites. The hosting provider, Cloudflare, sees ordinary request logs.</p>
   <h2>JACO Lite</h2>

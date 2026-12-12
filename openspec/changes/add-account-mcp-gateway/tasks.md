@@ -1,7 +1,7 @@
 # Tasks
 - [ ] Merge the private-mode and control-plane fixes (#535, #538) so publishing `main` keeps the owner's Link
 - [ ] Grant store, issuer, transport, MCP gateway and release gate, with regression tests
-- [ ] Shared MCP connections on the computer: local choice, read-only calls, tests
+- [ ] Shared MCP connections on the computer: local choice of read or full access, calls, tests
 - [ ] `/connect` page and truthful public copy
 - [ ] Workerd run of the real Worker with a real local runtime
 - [ ] Real browser run of sign-in return, consent and redirect

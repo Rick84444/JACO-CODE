@@ -3,7 +3,7 @@
 const PREFIX = 'oauth:v2:grant:';
 export const ACCESS_SECONDS = 3600;
 const IDLE_SECONDS = 30 * 86400, TOTAL_SECONDS = 90 * 86400;
-const ROTATION_GRACE = 60, MAX_GRANTS = 20, MAX_ACCESS = 4, MAX_REFRESH = 3;
+const ROTATION_GRACE = 60, MAX_GRANTS = 20, MAX_ACCESS = 10, MAX_REFRESH = 10; // parallel refreshes must not push each other out
 const ID = /^[A-Za-z0-9_-]{22,43}$/, HASH = /^[A-Za-z0-9_-]{43}$/;
 
 // In private mode a grant is bound to the owner it was given to. Without a required member every account is admitted.

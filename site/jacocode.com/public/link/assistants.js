@@ -7,7 +7,7 @@ if (sv) {
   document.title = 'Använd JACO i ChatGPT och Claude';
   for (const el of document.querySelectorAll('[data-sv]')) el.textContent = el.dataset.sv;
 }
-const SCOPES = { 'jaco.read': t('se status och plan', 'see status and plan'), 'jaco.tools': t('läsa genom delade kopplingar', 'read through shared connections'), 'jaco.goal': t('ge Aura mål', 'give Aura goals') };
+const SCOPES = { 'jaco.read': t('se status och plan', 'see status and plan'), 'jaco.tools': t('läsa genom delade kopplingar', 'read through shared connections'), 'jaco.write': t('ändra genom kopplingar med full access', 'change through connections with full access'), 'jaco.goal': t('ge Aura mål', 'give Aura goals') };
 const login = '/auth/google?next=' + encodeURIComponent('/link/assistants.html');
 const date = seconds => new Date(seconds * 1000).toLocaleDateString(sv ? 'sv-SE' : undefined);
 function say(text, href, label) {
@@ -28,8 +28,9 @@ function show(assistants) {
       try {
         const r = await fetch('/link/v1/assistants/revoke', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: a.id }) });
         if (!r.ok) throw Error();
-        await load();
-      } catch { remove.disabled = false; say(t('Åtkomsten kunde inte tas bort. Försök igen.', 'Access could not be removed. Try again.')); }
+      } catch { remove.disabled = false; return say(t('Åtkomsten kunde inte tas bort. Försök igen.', 'Access could not be removed. Try again.')); }
+      row.remove(); $('none').hidden = $('list').children.length > 0;
+      await load().catch(() => say(t('Åtkomsten är borttagen, men listan kunde inte uppdateras.', 'Access was removed, but the list could not be refreshed.')));
     });
     about.append(name, detail); row.append(about, remove);
     return row;
@@ -42,9 +43,10 @@ async function load() {
   if (r.status === 503) return say(t('Anslutning av assistenter är inte påslagen ännu.', 'Connecting assistants is not turned on yet.'));
   if (!r.ok) throw Error();
   const { assistants } = await r.json();
-  const hosts = await fetch('/link/v1/hosts', { cache: 'no-store' }).then(x => x.ok ? x.json() : { hosts: [] });
-  const online = (hosts.hosts || []).filter(h => h.online).length;
-  if (online) say(t(`Din dator är ansluten${online > 1 ? ` (${online} datorer)` : ''}.`, `Your computer is connected${online > 1 ? ` (${online} computers)` : ''}.`));
+  const hosts = await fetch('/link/v1/hosts', { cache: 'no-store' }).then(x => x.ok ? x.json() : null).catch(() => null);
+  const online = (hosts?.hosts || []).filter(h => h.online).length;
+  if (!hosts) say(t('Datorns status kunde inte läsas.', 'The computer’s status could not be read.'));
+  else if (online) say(t(`Din dator är ansluten${online > 1 ? ` (${online} datorer)` : ''}.`, `Your computer is connected${online > 1 ? ` (${online} computers)` : ''}.`));
   else if (hosts.hosts?.length) say(t('Din dator är inte ansluten just nu. Starta JACO på den.', 'Your computer is not connected right now. Start JACO on it.'));
   else say(t('Ingen dator är ansluten till kontot. Öppna JACO på datorn, sedan Enheter och JACO Link.', 'No computer is connected to the account. Open JACO on the computer, then Devices and JACO Link.'));
   show(assistants);
