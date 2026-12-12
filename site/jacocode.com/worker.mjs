@@ -6,6 +6,8 @@ import { handleLink, handleLinkHostSocket, JacoLinkRoom, JacoLinkPairing } from 
 export { JacoLinkRoom, JacoLinkPairing };
 
 const WINDOWS_ZIP = '/download/jaco-lite-windows.zip';
+export const LINK_REMOTE = '/link/remote.html';
+const LINK_ENTRY = new Set(['/login', '/login/', '/link', '/link/']);
 const RELEASES = 'https://github.com/Rick84444/JACO-CODE/releases/download';
 
 const CSP = [
@@ -87,8 +89,11 @@ export default {
       if (res) return withHeaders(res, url.pathname, { noStore: true });
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
-    // Stable customer-facing entry point. Keep the validation relay on its own OAuth origin.
-    if (url.pathname === '/cloud' || url.pathname === '/cloud/') return Response.redirect('https://jaco-cloud-relay-validation.onrender.com/link/remote.html', 302);
+    // /cloud is the older customer entry point; it now lands on the same Cloudflare Link app as /login.
+    if (url.pathname === '/cloud' || url.pathname === '/cloud/') return Response.redirect(url.origin + LINK_REMOTE, 302);
+    // One memorable JACO Link sign-in address. remote.html owns the sign-in, pairing and workspace states;
+    // it is the same origin the Windows host pairs with by default (JACO_LINK_ORIGIN).
+    if (LINK_ENTRY.has(url.pathname)) return Response.redirect(url.origin + LINK_REMOTE, 302);
     if (url.pathname === '/health') return Response.json({ ok: true, service: 'jaco-site' });
     if (url.pathname === '/robots.txt') return new Response(ROBOTS, { headers: { 'content-type': 'text/plain' } });
     // The bundled Windows archive is larger than Cloudflare's single-asset limit.

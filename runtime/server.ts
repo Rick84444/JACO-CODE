@@ -1031,7 +1031,8 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   let jacoLink: ReturnType<typeof createJacoLinkHost> | null = null;
   try {
     const linkOrigin = process.env.JACO_LINK_ORIGIN || 'https://jacocode.com';
-    const linkStateFile = linkOrigin === 'https://jacocode.com' ? 'host.json' : linkOrigin === 'https://cloud.jacocode.com' ? 'host-cloud.json' : 'host-render-validation.json';
+    // createJacoLinkHost rejects any origin other than https://jacocode.com (the Cloudflare control plane).
+    const linkStateFile = 'host.json';
     jacoLink = createJacoLinkHost({
       origin: linkOrigin,
       file: path.join(WORKSPACE_ROOT, '.jaco', 'link', linkStateFile),
@@ -1645,8 +1646,8 @@ const notifyPhone = async (action) => {
       sourceCommit,
       success: true,
       product: 'JACO Autonomus IDE',
-      version: JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version,
-      releaseId: 'jaco-code-0.23.1',
+      // One version source: runtime/package.json (kept equal to the root package.json).
+      ...(v => ({ version: v, releaseId: 'jaco-code-' + v }))(JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version),
       canonicalGui: 'JACO Autonomous IDE',
       executionProfile: process.env.JACO_LITE === '1' ? 'lite' : 'full',
       workplaceRequired: process.env.JACO_LITE === '1'
