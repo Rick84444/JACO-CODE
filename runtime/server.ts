@@ -105,6 +105,7 @@ import { webSearch } from "./src/server/mcp/webSearch.mjs";
 import { geminiSpeak, geminiSpeakStream } from "./src/server/connected/geminiVoice.mjs";
 import { createStackRepair } from "./src/server/connected/stackRepair.mjs";
 import { createPiperVoice } from "./src/server/connected/piperVoice.mjs";
+import { createHeartVoice } from "./src/server/connected/heartVoice.mjs";
 import { renewStandingGrants } from "./src/server/desktop/grantAtStart.mjs";
 const repairStack = createStackRepair();
 import { answerVoiceMessageThroughAura, createVoiceChannel, createMissionNotifier, synthesize as synthesizeVoice } from "./src/server/connected/voiceChannel.mjs";
@@ -300,6 +301,7 @@ const authorizedPluginLogin = async (args: any, organization: any, capabilities:
 // Aura's voice (Piper Alma) stays loaded in one worker; loaded at start so her first sentence is not late.
 const piperVoice = createPiperVoice({ workerScript: path.join(RELEASE_ROOT, 'tools', 'piper-voice-worker.py') });
 if (piperVoice.available()) void piperVoice.warm();
+const heartVoice = createHeartVoice(path.join(RELEASE_ROOT, 'voice-kit'));
 process.on('exit', () => piperVoice.stop());
 // JACO skills (SKILL.md). The operator's repository first, so a skill written there is usable without a
 // runtime redeploy; then this checkout; then skills kept in the runtime state.
@@ -1151,7 +1153,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   });
   app.get('/api/aura/voice/engines', requireLocalUiSameOrigin, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ success: true, explicitSelection: true, engines: { gemini: Boolean(process.env.GEMINI_API_KEY), neural: 'not-probed', piper: piperVoice.available() } });
+    res.json({ success: true, explicitSelection: true, defaultEnglishVoice: heartVoice.available() ? 'heart' : null, engines: { heart: heartVoice.available(), gemini: Boolean(process.env.GEMINI_API_KEY), neural: 'not-probed', piper: piperVoice.available() } });
   });
   app.post('/api/aura/voice/speak', requireLocalUiSameOrigin, async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
@@ -1188,7 +1190,26 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       return true;
     };
     const selected = req.body?.engine;
-    if(selected!==undefined&&!['gemini','neural','piper'].includes(selected))return res.status(400).json({success:false,error:'VOICE_ENGINE_INVALID'});
+    if(selected!==undefined&&!['heart','gemini','neural','piper'].includes(selected))return res.status(400).json({success:false,error:'VOICE_ENGINE_INVALID'});
+    // Prefer the bundled voice only for English. Never send an explicit Heart request
+    // to another engine or charge a cloud provider when Heart is missing or fails.
+    if (selected === 'heart' || (selected === undefined && lang.startsWith('en') && heartVoice.available())) {
+      try {
+        const wav = await heartVoice.synthesize(text, lang);
+        if (!res.destroyed && !res.writableEnded) {
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('X-Jaco-Voice', 'kokoro-af_heart');
+          res.type('audio/wav').send(wav);
+        }
+      } catch (error: any) {
+        if (!res.destroyed && !res.writableEnded) {
+          const code = String(error?.message || 'HEART_UNAVAILABLE');
+          res.status(code === 'HEART_ENGLISH_ONLY' || code === 'HEART_TEXT_INVALID' ? 400 : code === 'HEART_BUSY' ? 429 : 503)
+            .json({ success: false, error: /^HEART_[A-Z_]+$/.test(code) ? code : 'HEART_UNAVAILABLE' });
+        }
+      }
+      return;
+    }
     const order = selected==='gemini'?[gemini]:selected==='neural'?[neural]:selected==='piper'?[piper]:
       process.env.JACO_AURA_VOICE === 'piper' ? [piper, neural] : process.env.JACO_AURA_VOICE === 'neural' ? [neural, piper] : [gemini, neural, piper];
     for (const engine of order) {
