@@ -7,7 +7,7 @@ if (sv) {
   document.title = 'Använd JACO i ChatGPT och Claude';
   for (const el of document.querySelectorAll('[data-sv]')) el.textContent = el.dataset.sv;
 }
-const SCOPES = { 'jaco.read': t('se status och plan', 'see status and plan'), 'jaco.tools': t('läsa genom delade kopplingar', 'read through shared connections'), 'jaco.write': t('ändra genom kopplingar med full access', 'change through connections with full access'), 'jaco.goal': t('ge Aura mål', 'give Aura goals') };
+const SCOPES = { 'jaco.read': t('se status och plan', 'see status and plan'), 'jaco.tools': t('läsa filer och delade kopplingar', 'read files and shared connections'), 'jaco.write': t('styra datorn och kopplingar med full access', 'control the computer and connections with full access'), 'jaco.goal': t('ge Aura mål', 'give Aura goals') };
 const login = '/auth/google?next=' + encodeURIComponent('/link/assistants.html');
 const date = seconds => new Date(seconds * 1000).toLocaleDateString(sv ? 'sv-SE' : undefined);
 function say(text, href, label) {

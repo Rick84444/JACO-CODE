@@ -41,6 +41,25 @@ The computer SHALL expose an MCP connection to account assistants only after the
 - **WHEN** the operator turns sharing off while a server is starting or answering
 - **THEN** a tool that has not been sent is not run, and no answer leaves the computer
 
+### Requirement: Direct control of the computer
+An assistant with `jaco.write` SHALL be able to run commands, keep programs running, change files and use the browser on a computer the operator shared with full access, without going through Aura. The same calls MUST be refused without dispatch when the computer is not shared, is shared for reading, or the permission is missing.
+
+#### Scenario: Command with full access
+- **WHEN** the computer is shared with full access and the assistant calls `run_command`
+- **THEN** the command runs on that computer and its output is returned
+
+#### Scenario: Long command
+- **WHEN** a command needs more than 40 seconds
+- **THEN** the answer is RUNNING with a job id, and `jaco_result` returns the outcome
+
+#### Scenario: JACO's own settings and payments
+- **WHEN** an assistant tries to change JACO's logins, keys or sharing choices, or to make a payment JACO recognises
+- **THEN** the call is refused whatever is shared
+
+#### Scenario: Another account
+- **WHEN** an assistant signed in to another account calls a computer tool
+- **THEN** nothing is sent to this computer
+
 ### Requirement: Goals are admitted at most once
 The gateway SHALL reserve a goal's `requestId` in the account room before dispatch and MUST NOT dispatch the same `requestId` again.
 

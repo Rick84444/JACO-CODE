@@ -57,7 +57,7 @@ test('remote RPC allows only intentional Aura operator capabilities and exact pa
   assert.equal(validateRemoteCall(rpc('GET','/api/aura/plan',{bogus:true})).ok,false);
   assert.equal(validateRemoteCall(rpc('GET','/api/runtime/identity',{bogus:true})).ok,false);
   assert.equal(validateRemoteCall(rpc('POST','/api/aura/chat')).ok,false);
-  assert.equal(validateRemoteCall(rpc('POST','/api/aura/chat',{message:'a'.repeat(60000)})).ok,false);
+  assert.equal(validateRemoteCall(rpc('POST','/api/aura/chat',{message:'a'.repeat(200000)})).ok,false);
 });
 
 test('remote status never treats missing or malformed source commit as proof of installation',()=>{
@@ -126,7 +126,7 @@ test('Windows host is outbound-only, stores no account passwords, and never forw
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-unit-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const file=path.join(dir,'link','host.json'),calls=[];
-  let scheduled=null,websocket=null;
+  let scheduled=null,websocket=null,large=0;
   const fakeFetch=async(url,options={})=>{
     calls.push({url:String(url),method:options.method||'GET'});
     if(String(url).endsWith('/link/v1/start'))return Response.json({
@@ -136,6 +136,7 @@ test('Windows host is outbound-only, stores no account passwords, and never forw
       state:'APPROVED',hostToken:'a'.repeat(90),
     });
     if(String(url).includes('/api/aura/plan'))return Response.json({success:true,plans:[{goal:'Works'}]});
+    if(String(url).endsWith('/link/connections/change')){large=JSON.parse(options.body).arguments.content.length;return Response.json({success:true});}
     throw Error('Unexpected endpoint '+url);
   };
   class Ws extends EventEmitter{
@@ -188,6 +189,10 @@ test('Windows host is outbound-only, stores no account passwords, and never forw
   websocket.emit('message',Buffer.from(JSON.stringify(rpc('POST','/api/terminal/exec',{command:'rm'}))));
   assert.equal(websocket.sent.at(-1).status,403);
   assert.equal(calls.filter(c=>c.url.includes('/api/terminal/')).length,0);
+  // A file an assistant writes: anything the relay lets through must be answered here, never dropped.
+  websocket.emit('message',Buffer.from(JSON.stringify(rpc('POST','/api/aura/workbench/link/connections/change',{connection:'filesystem',tool:'write_file',arguments:{path:'a.txt',content:'å'.repeat(150_000)}}))));
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(large,150_000);assert.equal(websocket.sent.at(-1).status,200);
   host.stop();
 });
 test('Windows connector rejects alternate cloud origins and non-loopback local services',()=>{

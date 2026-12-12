@@ -38,18 +38,21 @@ export function approachSpeechPose(current,target,dt){
 }
 // Irregular deterministic blink schedule, independent of render FPS and speech audio.
 export function createNaturalBlink(seed=0x5a17){
-  let s=seed>>>0,last=-1,start=0,next=1.6;
+  let s=seed>>>0,last=-1,start=0,next=1.6,closed=true;
   const rnd=()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};
   // gazeShift: size of a new gaze jump this frame. People often blink as the eyes move to a new target
   // (gaze-evoked blinks); a large enough jump starts a blink with some probability.
   return (time,level=0,gazeShift=0)=>{
     if(!Number.isFinite(time))return 0;
-    if(last<0||time<last||time-last>5){start=-1;next=time+1.4+rnd()*2.2;}
+    if(last<0||time<last||time-last>5){start=-1;closed=true;next=time+1.4+rnd()*2.2;}
     last=time;
-    if(time>=next){start=time;next=time+2.4+rnd()*3.8+(level>.4?.45:0);}
-    else if(gazeShift>.12&&(start<0||time-start>.7)&&rnd()<Math.min(.65,gazeShift*2.2)){start=time;next=Math.max(next,time+1.6+rnd()*2.4);}
+    if(time>=next){start=time;closed=false;next=time+2.4+rnd()*3.8+(level>.4?.45:0);}
+    else if(gazeShift>.12&&(start<0||time-start>.7)&&rnd()<Math.min(.65,gazeShift*2.2)){start=time;closed=false;next=Math.max(next,time+1.6+rnd()*2.4);}
     const age=time-start;
-    if(start<0||age<0||age>.20)return 0;
+    if(start<0||age<0)return 0;
+    // A slow computer can draw fewer frames than a blink lasts. Every blink gets one closed frame.
+    if(!closed&&age>=.075){closed=true;return 1;}
+    if(age>.20)return 0;
     const x=age<.075?age/.075:1-(age-.075)/.125;
     return clamp(x)*clamp(x)*(3-2*clamp(x));
   };

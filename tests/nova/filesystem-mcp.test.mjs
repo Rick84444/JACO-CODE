@@ -4,12 +4,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SERVER = path.join(ROOT, 'runtime', 'tools', 'jaco-filesystem-mcp.mjs');
+// The way tools/build-lite.mjs packages it: one file with what it imports.
+const bundle = outfile => createRequire(path.join(ROOT, 'runtime', 'package.json'))('esbuild').buildSync({ entryPoints: [SERVER], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'error' });
 const { loadServerConfig, StdioMcpHost } = await import('../../runtime/src/server/mcp/stdioMcpHost.mjs');
 
 // Close subprocesses before deleting their cwd on Windows. The first
@@ -125,7 +128,7 @@ test('Lite advertises and starts its bundled native filesystem tool', async t =>
   const runtimeRoot = workspace(t);
   const dist = path.join(runtimeRoot, 'dist');
   fs.mkdirSync(dist);
-  fs.copyFileSync(SERVER, path.join(dist, 'jaco-filesystem.mjs'));
+  bundle(path.join(dist, 'jaco-filesystem.mjs'));
   const old = process.env.JACO_LITE;
   process.env.JACO_LITE = '1';
   t.after(() => { if (old === undefined) delete process.env.JACO_LITE; else process.env.JACO_LITE = old; });
@@ -147,7 +150,7 @@ test('Aura chat dispatch writes and verifies a real Lite file; live revocation p
   const runtimeRoot = workspace(t);
   const dist = path.join(runtimeRoot, 'dist');
   fs.mkdirSync(dist);
-  fs.copyFileSync(SERVER, path.join(dist, 'jaco-filesystem.mjs'));
+  bundle(path.join(dist, 'jaco-filesystem.mjs'));
   const old = process.env.JACO_LITE;
   process.env.JACO_LITE = '1';
   t.after(() => { if (old === undefined) delete process.env.JACO_LITE; else process.env.JACO_LITE = old; });

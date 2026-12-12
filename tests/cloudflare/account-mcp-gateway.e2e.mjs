@@ -41,7 +41,7 @@ const stopWorker = () => new Promise(resolve => {
 const until = async (what, check, ms = 60_000) => { const end = Date.now() + ms; for (;;) { const v = await Promise.resolve().then(check).catch(() => null); if (v) return v; if (Date.now() > end) throw Error('TIMEOUT: ' + what + '\n' + log.slice(-2000)); await new Promise(r => setTimeout(r, 250)); } };
 const cookieFor = (sub, email) => { const body = Buffer.from(JSON.stringify({ sub, email, name: 'Local', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url'); return 'jaco_session=' + body + '.' + createHmac('sha256', secrets.SESSION_SECRET).update(body).digest('base64url'); };
 
-let local = process.argv[2], fixture, host;
+let local = process.argv[2], fixture, host, browserUsed = false;
 try {
   if (!local) {
     fixture = http.createServer((req, res) => {
@@ -88,7 +88,7 @@ try {
   assert.equal(tokens.scope, 'jaco.read jaco.tools jaco.write');
   const rpc = (method, params) => fetch(resource.resource, { method: 'POST', headers: { authorization: 'Bearer ' + tokens.access_token, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   const call = async (name, args = {}) => (await (await rpc('tools/call', { name, arguments: args })).json()).result;
-  assert.equal((await (await rpc('tools/list')).json()).result.tools.length, 7);
+  assert.equal((await (await rpc('tools/list')).json()).result.tools.length, 27);
   const account = await call('jaco_account'); assert.equal(account.structuredContent.computers[0].online, true);
   const identity = await call('jaco_identity'); assert.ok(identity.structuredContent.identity.product, JSON.stringify(identity));
   const plan = await call('jaco_plan'), connections = await call('jaco_connections');
@@ -100,12 +100,37 @@ try {
     assert.equal(ran.isError, false); assert.match(ran.content[0].text, /changed|create ran/);
     assert.equal((await call('jaco_change_connection', change)).structuredContent.state, 'ALREADY_RUN');
   }
+  // On a real runtime this runs only when it shares the computer itself with full access.
+  const computer = connections.structuredContent.connections?.some(c => c.connection === 'shell' && c.access === 'full');
+  if (computer) {
+    const run = code => call('run_command', { command: `node -e "${code}"`, timeoutSeconds: 90 });
+    const quick = await run('console.log(6*7)'); assert.match(quick.content[0].text, /42/);
+    const written = await call('write_file', { path: 'from-assistant.txt', content: 'x'.repeat(100_000) }); assert.equal(written.isError, false, JSON.stringify(written).slice(0, 400));
+    let long = await run("setTimeout(()=>console.log('finished'),50000)"); assert.equal(long.structuredContent?.state, 'RUNNING', JSON.stringify(long));
+    const { job } = long.structuredContent;
+    while (long.structuredContent?.state === 'RUNNING') long = await call('jaco_result', { job });
+    assert.match(long.content[0].text, /finished/);
+    const seesBrowser = !(await call('read_page')).isError;
+    if (seesBrowser) {
+      const answer = async (name, args) => { const r = await call(name, args); assert.equal(r.isError, false, name + ' ' + JSON.stringify(r).slice(0, 600)); return r.content[0]; };
+      await answer('open_page', { url: 'https://example.com/' });
+      const { url, nodes } = JSON.parse((await answer('read_page', { view: 'controls' })).text), link = nodes.find(n => n.role === 'link');
+      await answer('click', { url, role: link.role, name: link.name });
+      assert.notEqual(JSON.parse((await answer('read_page')).text).url, url);
+      assert.equal((await answer('screenshot')).type, 'image');
+      browserUsed = true;
+    }
+    const started = JSON.parse((await call('start_process', { command: 'node -i', waitSeconds: 10 })).content[0].text);
+    let said = ''; for (let i = 0; i < 5 && !/1764/.test(said); i++) said += JSON.parse((await call('write_process_input', { id: started.id, input: i ? '' : '42*42', waitSeconds: 5 })).content[0].text).output;
+    assert.match(said, /1764/);
+    assert.equal(JSON.parse((await call('stop_process', { id: started.id })).content[0].text).running, false);
+  }
   assert.equal((await call('jaco_submit_goal', { goal: 'Never sent', requestId: 'request-e2e-1' })).structuredContent.error, 'PERMISSION_MISSING');
   const { assistants } = await (await fetch(origin + '/link/v1/assistants', { headers: { cookie: owner } })).json();
   assert.equal((await fetch(origin + '/link/v1/assistants/revoke', { method: 'POST', headers: { cookie: owner, origin, 'content-type': 'application/json' }, body: JSON.stringify({ id: assistants[0].id }) })).status, 200);
   assert.equal((await rpc('ping')).status, 401);
   console.log('E2E_RECEIPT ' + JSON.stringify({ worker: 'workerd, local', runtime: fixture ? 'fixture' : 'real local JACO', googleSignIn: 'not exercised', product: identity.structuredContent.identity.product, version: identity.structuredContent.identity.version || null,
-    plan: plan.isError ? plan.structuredContent.error : plan.structuredContent.goals.length + ' goals', connections: connections.isError ? connections.structuredContent.error : connections.structuredContent.connections.map(c => c.connection), changeRunOnce: changed === true, strangerDenied: true, refresh: true, revoke: true }));
+    plan: plan.isError ? plan.structuredContent.error : plan.structuredContent.goals.length + ' goals', connections: connections.isError ? connections.structuredContent.error : connections.structuredContent.connections.map(c => c.connection), changeRunOnce: changed === true, computerControlled: computer === true, browserUsed, strangerDenied: true, refresh: true, revoke: true }));
 } finally {
   host?.stop(); fixture?.close();
   await stopWorker();

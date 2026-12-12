@@ -14,8 +14,8 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCod
 
 export const SCOPES = Object.freeze({
   'jaco.read': { sv: 'Se dina datorer, Auras status och planen på din Gameboard', en: 'See your computers, Aura’s status and the plan on your Gameboard' },
-  'jaco.tools': { sv: 'Läsa genom de MCP-kopplingar du själv delar på datorn', en: 'Read through the MCP connections you share on the computer' },
-  'jaco.write': { sv: 'Ändra och ta bort genom de MCP-kopplingar som du har gett full access på datorn', en: 'Change and delete through the MCP connections you gave full access on the computer' },
+  'jaco.tools': { sv: 'Läsa filer på datorn och genom de kopplingar du själv delar där', en: 'Read files on the computer and through the connections you share there' },
+  'jaco.write': { sv: 'Styra datorn: köra kommandon, ändra filer, använda webbläsaren och de kopplingar du har gett full access', en: 'Control the computer: run commands, change files, use the browser and the connections you gave full access' },
   'jaco.goal': { sv: 'Ge Aura nya mål. Aura kan börja arbeta på datorn enligt dina befintliga regler', en: 'Give Aura new goals. Aura may start working on the computer under your existing rules' },
 });
 const ALL_SCOPES = Object.keys(SCOPES);

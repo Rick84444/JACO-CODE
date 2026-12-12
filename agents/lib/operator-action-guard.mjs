@@ -16,6 +16,11 @@ const RECURSIVE_DELETE = [
   /\bRemove-Item\b([^;&|]*-Recurse[^;&|]*)/i,
 ];
 
+// The operator's own settings in JACO: saved logins, keys, the spending limit and who may reach this computer.
+const SETTINGS = /\/api\/aura\/(?:logins|budget)\b|\/api\/connected\/devices\b|\/link\/connections\/share\b|shared-connections\.json|site-logins\.json|secrets\.json|secret\.key/i;
+// With full access to the computer this is the only limit, so it covers everything JACO keeps about itself.
+export const OPERATOR_SETTINGS = new RegExp(SETTINGS.source + String.raw`|\.jaco[\\/]+(?:state|mcp|org|vault)\b`, 'i');
+
 const SHELL_RULES = [
   // The end of a word may also be a quote or bracket: the same words appear inside bash -c "…" or node -e "…".
   [/\bgit\s+push\b[^;&|]*\s(?:--force(?:-with-lease)?|-f)(?=[\s"')]|$)/, 'force-push rewrites shared history'],
@@ -26,8 +31,7 @@ const SHELL_RULES = [
   [/\bgh\s+(?:pr\s+merge|release\s+create)\b/, 'GitHub merge or release'],
   [/\bgh\s+repo\s+delete\b/, 'GitHub repository delete'],
   [/\bgh\s+auth\b|\bnpm\s+login\b|\bwrangler\s+login\b/, 'sign-in or credential change'],
-  // The operator's own settings in JACO: saved logins, the spending limit and what account assistants may use are changed in the interface, never by the agent.
-  [/\/api\/aura\/(?:logins|budget)\b|\/api\/connected\/devices\b|\/link\/connections\/share\b|shared-connections\.json|site-logins\.json|secrets\.json|secret\.key/i, 'change to an operator-only setting (logins, budget, paired devices, shared connections or secrets)'],
+  [SETTINGS, 'change to an operator-only setting (logins, budget, paired devices, shared connections or secrets)'],
   [/\b(?:npm|pnpm|yarn)\s+publish\b|\bdocker\s+push\b|\bwrangler\s+(?:deploy|publish)\b|\bvercel\b[^;&|]*--prod\b|\bfirebase\s+deploy\b|\bkubectl\s+(?:apply|delete)\b|\bterraform\s+(?:apply|destroy)\b/, 'publish or deploy'],
   [/\bcurl\b[^;&|]*(?:-X\s*|--request\s+)DELETE\b|\bInvoke-(?:RestMethod|WebRequest)\b[^;&|]*-Method\s+Delete\b/i, 'remote delete request'],
   [/(?:^|[\s;&|(])(?:mkfs\S*|format\s+[a-z]:|dd\s+if=|diskpart|shutdown|reg\s+delete|schtasks\s+\/delete|Stop-Computer|Restart-Computer)/i, 'system-level change'],
@@ -107,6 +111,13 @@ export const HARD_LIMITS = Object.freeze([
   'outgoing spend (separate guard)', 'uncertain outcome',
 ]);
 
+/** What the operator's signed mandate already decided for a command, so no second rule stops it. */
+const MANDATE_CLASS = { 'push-protected-branch': 'PUBLISH', 'merge-or-release': 'PUBLISH', 'publish-or-deploy': 'PUBLISH', 'external-write': 'EXTERNAL_MUTATION', 'send-in-operator-name': 'EXTERNAL_MUTATION', 'sign-in': 'AUTH' };
+const UNDOES_WORK = /force-push|reset --hard|git clean|branch|recursive delete|remote delete|repository delete|system-level/i;
+export function mandateAllows(reason, allowed) {
+  const category = categoryOf(reason), wanted = category === 'HARD' ? (UNDOES_WORK.test(String(reason)) ? 'DESTRUCTIVE' : null) : MANDATE_CLASS[category];
+  return Boolean(wanted) && allowed(wanted) === true;
+}
 // Maps a guard reason to its pre-approval category; HARD unless it is clearly one of the listed kinds.
 export function categoryOf(reason) {
   const r = String(reason || '');

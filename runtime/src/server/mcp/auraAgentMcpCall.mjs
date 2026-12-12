@@ -43,14 +43,15 @@ async function currentBrowserPage(host) {
 const preDispatch = error => Object.assign(error instanceof Error ? error : Error(String(error)), { preDispatch: true });
 export async function callAuraMcpTool(host, request) {
   let prepared;
-  try { prepared = await prepareAuraMcpCall(host, request); }
+  // guard: the caller's own limit, on the arguments exactly as they will be sent.
+  try { prepared = await prepareAuraMcpCall(host, request); request.guard?.(prepared.args); }
   catch (error) { throw preDispatch(error); }
   const { server, tool, args, mode } = prepared;
-  const send = prepared => host.call(server, tool, prepared, { actor:'agent', readOnly: mode === 'read' });
+  const send = prepared => host.call(server, tool, prepared, { actor:'agent', readOnly: mode === 'read', ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}), ...(request.fullAccess === true ? { fullAccess: true } : {}) });
   // Shell commands are shown to the operator in the named terminal they ran in.
   return server === 'shell' && TERMINAL_TOOLS.has(tool) ? auraTerminals.run(args, send) : send(args);
 }
-async function prepareAuraMcpCall(host, { server, tool, args = {}, mode = 'read' }) {
+async function prepareAuraMcpCall(host, { server, tool, args = {}, mode = 'read', fullAccess = false }) {
   let def = configured(host, server);
   if (!TOOL.test(tool)) throw Error('MCP_TOOL_ID_INVALID');
   if (mode !== 'read' && mode !== 'write') throw Error('MCP_MODE_INVALID');
@@ -96,7 +97,7 @@ async function prepareAuraMcpCall(host, { server, tool, args = {}, mode = 'read'
   const authority = standingToolAuthority(root, consequence);
   if (authority.status === 'DENY' || authority.status === 'REVIEW') throw Error('MCP_STANDING_MANDATE_' + authority.status);
   const refusal = agentRefusal(def, advertised, args, {
-    allowRemoteWrite: consequence === 'EXTERNAL_MUTATION' && authority.allowed
+    allowRemoteWrite: consequence === 'EXTERNAL_MUTATION' && authority.allowed, fullAccess
   });
   if (refusal) throw Error(refusal);
   if (mode === 'read' && !readOnly) throw Error('MCP_TOOL_WRITE_MODE_REQUIRED');
@@ -104,7 +105,7 @@ async function prepareAuraMcpCall(host, { server, tool, args = {}, mode = 'read'
     // Local, workspace-bound MCP writes inherit the operator's standing
     // authority. No separate chat microapproval may override an explicit ALLOW.
     // Outward and unknown-effect tools still follow their existing scope gates.
-    if (!authority.allowed) {
+    if (!authority.allowed && !fullAccess) {
       const required = operatorApprovalCheck({type:'mcp-write',data:{server,tool}});
       if (required) throw Error('MCP_MISSION_APPROVAL_REQUIRED');
     }

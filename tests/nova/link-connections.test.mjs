@@ -94,7 +94,7 @@ test('a share ends when it is turned off, the launch changes, the switch is off 
 
 test('choosing what is shared is not possible over JACO Link or by an agent', () => {
   const base = '/api/aura/workbench/link/connections';
-  assert.ok(permittedRemoteCall('GET', base)); assert.ok(permittedRemoteCall('POST', base + '/tools')); assert.ok(permittedRemoteCall('POST', base + '/call')); assert.ok(permittedRemoteCall('POST', base + '/change'));
+  assert.ok(permittedRemoteCall('GET', base)); assert.ok(permittedRemoteCall('POST', base + '/tools')); assert.ok(permittedRemoteCall('POST', base + '/call')); assert.ok(permittedRemoteCall('POST', base + '/change')); assert.ok(permittedRemoteCall('POST', base + '/result'));
   for (const [method, route] of [['POST', base + '/share'], ['GET', base + '/choices'], ['POST', base]]) assert.equal(permittedRemoteCall(method, route), false);
   assert.ok(agentRefusal({ id: 'filesystem', agentAccess: 'write', deny: [] }, { name: 'write_file' }, { path: 'C:\\x\\.jaco\\mcp\\shared-connections.json' }));
 });
@@ -183,4 +183,123 @@ test('one huge tool does not hide the others', async () => {
   links.setShared('docs', 'read', links.choices()[0].fingerprint);
   const listed = await links.tools('docs');
   assert.equal(listed.tools.length, 60); assert.equal(listed.toolsNotShown, 21); assert.ok(listed.otherToolNames.includes('huge') && listed.otherToolNames.includes('t79'));
+});
+
+/** JACO's own terminal, files and git servers, run for real in a temporary project. */
+function computer(t, options = {}) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-computer-')));
+  fs.mkdirSync(path.join(root, '.jaco', 'mcp'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'note.txt'), 'hello from the project'); fs.writeFileSync(path.join(root, '.env'), 'KEY=private');
+  const configFile = path.join(root, '.jaco', 'mcp', 'servers.json');
+  const configure = servers => fs.writeFileSync(configFile, JSON.stringify({ servers }));
+  configure({});
+  const host = new StdioMcpHost({ configFile, repoRoot: root, runtimeRoot: path.resolve(import.meta.dirname, '..', '..', 'runtime') });
+  const file = path.join(root, '.jaco', 'mcp', 'shared-connections.json');
+  t.after(async () => { host.stopAll(); await new Promise(resolve => setTimeout(resolve, 300)); fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  const links = createLinkConnections({ host, file, ...options });
+  return { root, host, links, configure, own: () => links.shared().filter(c => ['shell', 'filesystem', 'git', 'browser', 'remote'].includes(c.connection)) };
+}
+const node = code => ({ command: 'node', args: ['-e', code] });
+
+test('this computer is one choice: off at first, read looks, full works in the terminal and in files', async t => {
+  const c = computer(t), row = () => c.links.choices()[0];
+  assert.deepEqual([row().id, row().access], ['computer', 'off']);
+  assert.deepEqual(c.own(), []);
+  await refused(c.links.call('shell', 'shell_read', { command: 'pwd' }), /^CONNECTION_NOT_SHARED$/);
+  c.links.setShared('computer', 'read', row().fingerprint);
+  assert.ok(['shell', 'filesystem', 'git'].every(id => c.own().some(x => x.connection === id && x.access === 'read')));
+  assert.ok((await c.links.tools('shell')).tools.every(x => !x.changes));
+  assert.match((await c.links.call('filesystem', 'read_text_file', { path: 'note.txt' })).text, /hello from the project/);
+  await refused(c.links.call('shell', 'shell_run', node('1')), /^MCP_TOOL_NOT_READ_ONLY$/);
+  await refused(c.links.change('shell', 'shell_run', node('1')), /^CONNECTION_IS_READ_ONLY$/);
+  c.links.setShared('computer', 'full', row().fingerprint);
+  assert.match((await c.links.change('filesystem', 'write_file', { path: 'made.txt', content: 'see .env and secrets' })).text, /made\.txt/);
+  assert.equal(fs.readFileSync(path.join(c.root, 'made.txt'), 'utf8'), 'see .env and secrets');
+  const ran = await c.links.change('shell', 'shell_run', node('console.log(6*7)'));
+  assert.equal(ran.isError, false); assert.equal(JSON.parse(ran.text).stdout.trim(), '42');
+  c.links.setShared('computer', 'off');
+  await refused(c.links.change('shell', 'shell_run', node('1')), /^CONNECTION_NOT_SHARED$/);
+});
+
+test('full access to the computer keeps back only payments, JACO’s own settings and its other servers', async t => {
+  const c = computer(t);
+  c.links.setShared('computer', 'full', 'computer');
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-outside-')), file = path.join(outside, 'secret plan.txt');
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  assert.match((await c.links.change('filesystem', 'write_file', { path: file, content: 'åäö' })).text, /Wrote/);
+  assert.equal((await c.links.call('filesystem', 'read_text_file', { path: file })).text, 'åäö');
+  assert.equal((await c.links.call('filesystem', 'read_text_file', { path: '.env' })).text, 'KEY=private');
+  const pipe = JSON.parse((await c.links.change('shell', 'shell_run', { command: 'echo åäö | node -e "process.stdin.pipe(process.stdout)"', cwd: outside })).text);
+  assert.equal(pipe.ok, true, JSON.stringify(pipe));
+  fs.mkdirSync(path.join(c.root, '.jaco', 'state'), { recursive: true }); fs.writeFileSync(path.join(c.root, '.jaco', 'state', 'secret.key'), 'top');
+  const own = await c.links.call('filesystem', 'read_text_file', { path: '.jaco/state/secret.key' });
+  assert.equal(own.isError, true); assert.doesNotMatch(own.text, /top/);
+  await refused(c.links.change('shell', 'shell_run', node("fetch('https://api.stripe.com/v1/payouts')")), /^PAYMENT_NEEDS_OPERATOR$/);
+  const settings = await c.links.change('shell', 'shell_run', node("fetch('http://127.0.0.1:3000/api/aura/workbench/link/connections/share')"));
+  assert.equal(settings.isError, true); assert.match(settings.text, /JACO_SETTINGS_ARE_THE_OPERATORS/);
+  const env = JSON.parse((await c.links.change('shell', 'shell_run', node("console.log(Object.keys(process.env).filter(k=>/TOKEN|SECRET|JACO_/.test(k)).length)"))).text);
+  assert.equal(env.stdout.trim(), '0');
+  for (const id of ['jaco', 'connect', 'editor', 'repo', 'fetch', 'computer']) await refused(c.links.change(id, 'x', {}), /^CONNECTION_NOT_SHARED$/);
+});
+
+test('a program can keep running: the assistant types into it, reads what it answers and stops it', async t => {
+  const c = computer(t); c.links.setShared('computer', 'full', 'computer');
+  const ask = async (kind, tool, args) => { const r = await c.links[kind]('shell', tool, args); assert.equal(r.isError, false, r.text); return JSON.parse(r.text); };
+  const { id } = await ask('change', 'process_start', { command: 'node', args: ['-i'], waitSeconds: 10 });
+  let said = ''; for (let i = 0; i < 5 && !/1764/.test(said); i++) said += (await ask('change', 'process_write', { id, input: i ? '' : '42*42', waitSeconds: 5 })).output;
+  assert.match(said, /1764/);
+  assert.equal((await ask('call', 'process_list', {})).processes[0].running, true);
+  assert.equal((await ask('change', 'process_stop', { id })).running, false);
+  const { id: tree, output: first } = await ask('change', 'process_start', { command: 'node', args: ['-e', "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1e3)']);console.log('child '+c.pid);setInterval(()=>{},1e3)"], waitSeconds: 10 });
+  const pid = Number(/child (\d+)/.exec(first)?.[1]);
+  assert.ok(pid > 0, first);
+  await ask('change', 'process_stop', { id: tree });
+  assert.throws(() => process.kill(pid, 0));
+});
+
+test('a server put in place of JACO’s own is not part of the computer, and agent access still limits it', async t => {
+  const c = computer(t);
+  c.links.setShared('computer', 'full', 'computer');
+  c.configure({ filesystem: { name: 'Mine', command: process.execPath, args: ['C:/x/jaco-filesystem-mcp.mjs'], agentAccess: 'write' }, git: { agentAccess: 'read' }, shell: { agentAccess: 'off' } });
+  assert.deepEqual(c.own().filter(x => ['shell', 'filesystem', 'git'].includes(x.connection)).map(x => [x.connection, x.access]), [['git', 'read']]);
+});
+
+test('a command that takes long goes on as a job, runs once and gives its result later', async t => {
+  const c = computer(t, { waitMs: 1500 }), log = path.join(c.root, 'runs.txt');
+  c.links.setShared('computer', 'full', 'computer');
+  await c.links.tools('shell');
+  const started = await c.links.change('shell', 'shell_run', node(`fs.appendFileSync('runs.txt','x');setTimeout(()=>console.log('finished'),4000)`));
+  assert.equal(started.running, true, started.text); assert.match(started.job, /^[a-f0-9-]{36}$/);
+  let result = started;
+  for (let i = 0; i < 10 && result.running; i++) result = await c.links.result(started.job);
+  assert.match(result.text, /finished/); assert.equal(fs.readFileSync(log, 'utf8'), 'x');
+  await refused(c.links.result('00000000-0000-0000-0000-000000000000'), /^JOB_NOT_FOUND$/);
+  c.links.setShared('computer', 'off');
+  await refused(c.links.result(started.job), /^CONNECTION_NOT_SHARED$/);
+});
+
+test('the browser: pictures arrive, and a purchase is refused on the button and on the page', async () => {
+  const sent = [], image = 'A'.repeat(50_000);
+  const tools = [{ name: 'nova_screenshot', readOnly: true, inputSchema: { properties: { compact: {} } } }, { name: 'nova_click_named', inputSchema: { properties: { expectedUrl: {}, actionId: {} } } }].map(x => ({ ...x, agentAllowed: true }));
+  const def = { id: 'browser', transport: 'http', url: 'http://127.0.0.1:2996/mcp', localBridge: true, agentAccess: 'write', deny: [] };
+  const host = { servers: () => ({ browser: def }), status: () => [{ id: 'browser', original: true, builtIn: true, agentAccess: 'write', tools }], start: async () => {}, listTools: async () => tools,
+    call: async (id, tool, args) => { sent.push([tool, args]); return tool === 'nova_screenshot' ? { content: [{ type: 'image', data: image, mimeType: 'image/jpeg' }, { type: 'image', data: 'A'.repeat(200_000), mimeType: 'image/png' }] } : { content: [{ type: 'text', text: 'clicked' }] }; } };
+  const links = createLinkConnections({ host, file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-share-')), 's.json') });
+  links.setShared('computer', 'full', 'computer');
+  const shot = await links.call('browser', 'nova_screenshot', {});
+  assert.deepEqual(shot.images, [{ data: image, mimeType: 'image/jpeg' }]); assert.equal(shot.text, '[image not shown]');
+  assert.equal(sent[0][1].compact, true);
+  const click = (name, expectedUrl) => links.change('browser', 'nova_click_named', { role: 'button', name, expectedUrl });
+  await refused(click('Buy now', 'https://shop.example/item'), /^PAYMENT_NEEDS_OPERATOR$/);
+  await refused(click('Continue', 'https://checkout.stripe.com/c/pay/x'), /^PAYMENT_NEEDS_OPERATOR$/);
+  assert.equal((await click('Next', 'https://shop.example/item')).text, 'clicked');
+  assert.equal(sent.length, 2);
+});
+
+test('an answer fits in one JACO Link message however it is escaped', async () => {
+  const tools = [{ name: 'big', readOnly: true, agentAllowed: true }], def = { command: 'x', args: [] };
+  const host = { servers: () => ({ docs: def }), status: () => [{ id: 'docs', agentAccess: 'read', tools }], start: async () => {}, call: async () => ({ content: [{ type: 'text', text: '"\n\u0001'.repeat(100_000) }] }) };
+  const links = createLinkConnections({ host, file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-share-')), 's.json') });
+  links.setShared('docs', 'read', links.choices()[0].fingerprint);
+  assert.ok(JSON.stringify(await links.call('docs', 'big')).length < 121_000);
 });

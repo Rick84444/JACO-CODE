@@ -271,7 +271,7 @@ test('JACO Shell: agents write by default, explicit read/off/deny remain effecti
   const host = new StdioMcpHost({ configFile: path.join(dir, 'none.json'), repoRoot: dir, runtimeRoot: path.resolve('runtime') });
   try {
     const tools = await host.start('shell');
-    assert.deepEqual(tools.map(t => t.name).sort(), ['shell_info', 'shell_read', 'shell_run']);
+    assert.deepEqual(tools.map(t => t.name).sort(), ['process_list', 'process_read', 'process_start', 'process_stop', 'process_write', 'shell_info', 'shell_read', 'shell_run']);
     fs.writeFileSync(path.join(dir, 'hello.txt'), 'hej\n');
     const out = await host.call('shell', 'shell_read', { command: 'cat', args: ['hello.txt'] });
     assert.match(JSON.stringify(out), /hej/);

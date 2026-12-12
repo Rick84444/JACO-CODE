@@ -4,13 +4,15 @@
 // This server runs on JACO's bundled Node and keeps the same tool names, so plans, notes and access
 // settings that refer to them keep working.
 //
-// Every path is confined to one root, also through symbolic links. Reading tools declare readOnlyHint;
+// Every path is confined to one root, also through symbolic links, unless the operator gave the caller full access to
+// the computer (set by JACO's MCP host, never by a model). Reading tools declare readOnlyHint;
 // the host's per-server access (read/write/off) still decides whether an agent may run the others.
 //   node tools/jaco-filesystem-mcp.mjs <root>
 import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { OPERATOR_SETTINGS } from '../../agents/lib/operator-action-guard.mjs';
 
 const root = fs.realpathSync(path.resolve(process.argv[2] || process.cwd()));
 const MAX_READ = 2 * 1024 * 1024;
@@ -18,6 +20,7 @@ const MAX_ENTRIES = 2000;
 const PROTECTED = /(^|[\\/])(\.env(\.[^\\/]*)?|\.git|node_modules)([\\/]|$)|secret|credential/i;
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 
+let full = false; // for the one call that runs now; every tool here is synchronous
 const inside = target => target === root || target.startsWith(root + path.sep);
 // The deepest existing ancestor is resolved through links, so a link pointing outside the root is refused
 // even when the final file does not exist yet.
@@ -31,11 +34,12 @@ function confined(value, { write = false } = {}) {
     existing = parent;
   }
   const real = path.join(fs.realpathSync(existing), path.relative(existing, absolute));
+  if (full) { if (OPERATOR_SETTINGS.test(real)) throw new Error('JACO_SETTINGS_ARE_THE_OPERATORS'); return real; }
   if (!inside(real)) throw new Error(`access denied: ${value} is outside ${root}`);
   if (write && PROTECTED.test(path.relative(root, real))) throw new Error(`access denied: ${value} is protected`);
   return real;
 }
-const rel = p => path.relative(root, p).split(path.sep).join('/') || '.';
+const rel = p => !inside(p) ? p : path.relative(root, p).split(path.sep).join('/') || '.';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const MAX_EDIT = 16 * 1024 * 1024;
 function snapshot(file) {
@@ -180,6 +184,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     if (msg.method === 'tools/call') {
       const tool = TOOLS.find(t => t.name === msg.params?.name);
       if (!tool) return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `unknown tool ${msg.params?.name}` } });
+      full = msg.params?._meta?.['jaco/fullAccess'] === true;
       try { return send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: tool.run(msg.params?.arguments || {}) }] } }); }
       catch (error) { return send({ jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: String(error?.message || error).split('\n')[0].slice(0, 300) }] } }); }
     }

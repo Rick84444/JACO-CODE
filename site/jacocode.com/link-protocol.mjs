@@ -1,7 +1,7 @@
 // JACO-LINK/1: shared transport contract. This is a *remote operator* interface,
 // not a second agent, shell, file editor or new mission owner.
 export const LINK_PROTOCOL = 'JACO-LINK/1';
-export const MAX_REQUEST_BYTES = 48 * 1024;
+export const MAX_REQUEST_BYTES = 192 * 1024;
 export const MAX_MESSAGE_BYTES = 320 * 1024;
 export const MAX_RESPONSE_BYTES = 256 * 1024;
 const ID = /^[A-Za-z0-9_-]{8,100}$/;
@@ -24,6 +24,7 @@ const WRITES = new Set([
   '/api/aura/workbench/link/connections/tools', // list the tools of a shared connection
   '/api/aura/workbench/link/connections/call', // read-only tools of a shared connection
   '/api/aura/workbench/link/connections/change', // any tool of a connection with full access
+  '/api/aura/workbench/link/connections/result', // the result of a call that took longer than one answer may
 ]);
 const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer|pause|resume)$/;
 const APPROVAL = /^\/api\/aura\/workbench\/approvals\/([A-Za-z0-9_.:-]{1,120})\/decision$/;

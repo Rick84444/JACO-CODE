@@ -302,7 +302,7 @@ export function createInputActions({ evaluate, observe, tabs = null, downloads =
       .filter(n => !n.ignored && AX_ROLES.has(String(n.role?.value || '')) && String(n.name?.value || '').trim())
       .slice(0, limit)
       .map(n => ({ role: n.role.value, name: String(n.name.value).trim().replace(/\s+/g, ' ').slice(0, 100), ...(n.value?.value ? { value: String(n.value.value).slice(0, 60) } : {}) }));
-    return { ok: true, observed: true, at: new Date().toISOString(), nodes };
+    return { ok: true, observed: true, at: new Date().toISOString(), url: await evaluate(session, 'location.href'), nodes };
   }
 
   return { actSession, axSession };

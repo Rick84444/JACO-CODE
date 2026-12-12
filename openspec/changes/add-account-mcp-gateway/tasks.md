@@ -2,6 +2,8 @@
 - [ ] Merge the private-mode and control-plane fixes (#535, #538) so publishing `main` keeps the owner's Link
 - [x] Grant store, issuer, transport, MCP gateway and release gate, with regression tests
 - [x] Shared MCP connections on the computer: local choice of read or full access, calls, tests
+- [x] The computer itself: named tools, running programs, files anywhere, browser, jobs, one-press access, tests against the computer's real tool definitions
+- [x] Workerd run against the packaged Lite on Windows: command, 100 KB file, 50 s job, browser, interactive program
 - [x] `/connect` page and truthful public copy
 - [x] Workerd run of the real Worker with a real local runtime
 - [x] Real Chrome run of consent, redirect, `/connect` and the sharing card (Google sign-in replaced by a local session)

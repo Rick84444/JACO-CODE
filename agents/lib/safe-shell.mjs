@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { operatorApprovalCheck } from './operator-action-guard.mjs';
+import { mandateAllows, operatorApprovalCheck } from './operator-action-guard.mjs';
 import { standingToolAuthority } from './standing-tool-authority.mjs';
 import { discoverLocalCommands, findLocalExecutable } from './local-command-inventory.mjs';
 
@@ -91,9 +91,11 @@ export const interpretersAllowed = (env = process.env) =>
   env.JACO_SHELL_INTERPRETERS === '1' || (env.JACO_SHELL_INTERPRETERS !== '0' && env.JACO_AURA_UNIFIED_RUNTIME === '1');
 const INTERPRETER_NAMES = new Set(['bash', 'powershell', 'pwsh', 'python', 'py']);
 const OBFUSCATED = /(?:^|\s)-(?:enc|ec|encodedcommand)\b|\b(?:iex|invoke-expression)\b|\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*\|\s*(?:bash|sh|zsh|python3?|node|iex|invoke-expression)\b/i;
-const interpreterCheck = args => {
+const interpreterCheck = (args, workspace) => {
   if (OBFUSCATED.test(args.join(' '))) return 'INTERPRETER_CODE_NOT_ALLOWED:encoded code or download-and-run';
   const ask = operatorApprovalCheck({ type: 'shell', data: { command: '', args } }, { sandbox: true });
+  // The operator's signed mandate decides; this check only asks where the mandate leaves the question open.
+  if (ask && workspace && mandateAllows(ask.reason, consequence => standingToolAuthority(workspace, consequence).allowed)) return null;
   return ask ? `NEEDS_OPERATOR_APPROVAL:${ask.reason} (run it as the shell task, which asks the operator)` : null;
 };
 // The script file an interpreter is asked to run, if any (inline code has none).
@@ -158,8 +160,8 @@ export const PROGRAMS = {
   bash: { mode: 'write', interpreter: true, paths: scriptOf, check: interpreterCheck },
   powershell: { mode: 'write', interpreter: true, paths: scriptOf, check: interpreterCheck },
   pwsh: { mode: 'write', interpreter: true, paths: scriptOf, check: interpreterCheck },
-  python: { mode: 'write', interpreter: true, paths: scriptOf, check: a => (a[0] === '--version' ? null : interpreterCheck(a)) },
-  py: { mode: 'write', interpreter: true, paths: scriptOf, check: a => (a[0] === '--version' ? null : interpreterCheck(a)) },
+  python: { mode: 'write', interpreter: true, paths: scriptOf, check: (a, workspace) => (a[0] === '--version' ? null : interpreterCheck(a, workspace)) },
+  py: { mode: 'write', interpreter: true, paths: scriptOf, check: (a, workspace) => (a[0] === '--version' ? null : interpreterCheck(a, workspace)) },
   mkdir: { mode: 'write', paths: a => positional(a) },
   touch: { mode: 'write', paths: a => positional(a) },
   cp: { mode: 'write', paths: a => positional(a) },
@@ -228,7 +230,7 @@ export function classify(command, args, { workspace, cwd = workspace, env = proc
   }
   // With interpreters on, node and python run inline code too, under the same checks as the other interpreters.
   const inline = interpretersAllowed(env) && (command === 'node' || command === 'python3');
-  const problem = inline && args[0] !== '--version' && args[0] !== '-v' ? interpreterCheck(args) : spec.check?.(args); if (problem) return refuse(problem);
+  const problem = inline && args[0] !== '--version' && args[0] !== '-v' ? interpreterCheck(args, workspace) : spec.check?.(args, workspace); if (problem) return refuse(problem);
   destructive = destructive || spec.destructiveIf?.(args) || null;
   if (requested === 'read' && mode !== 'read') return refuse('WRITE_COMMAND_IN_READ_MODE');
   // The standing GUI policy replaces legacy env gates after operator signing.
@@ -329,6 +331,20 @@ export class SafeShell {
       destructiveEnabled: this.env.JACO_SHELL_ALLOW_DESTRUCTIVE === '1', pushEnabled: this.env.JACO_SHELL_ALLOW_PUSH === '1',
       interpretersEnabled: interpretersAllowed(this.env),
       note: 'programs is the bounded shell policy list; local.programs is actual PATH discovery; local.capabilities describes intended uses and routes, not verified execution or a grant to execute every binary. Use shell_run for permitted writes or the authorized mission shell for other commands. npm: test, run, ci, ls, install/uninstall/update registry packages within the workspace.' };
+  }
+  /** For a program that keeps running: the same rules as run, answered with how to start it. */
+  launch({ command, args = [], cwd = '.' } = {}) {
+    const refused = reason => { this.#audit({ mode: 'write', command: String(command).slice(0, 40), outcome: 'refused', reason }); throw Error(reason); };
+    const normalized = normalizeCommand(command, args);
+    if (normalized.refused) return refused(normalized.refused);
+    ({ command, args } = normalized);
+    const where = resolveCwd(this.workspace, cwd);
+    if (!where) return refused('CWD_OUTSIDE_WORKSPACE_OR_PROTECTED');
+    const verdict = classify(command, args, { workspace: this.workspace, cwd: where, env: this.env });
+    if (!verdict.ok) return refused(verdict.reason);
+    const program = resolveProgram(command, this.platform, process.execPath, fs.existsSync, this.env);
+    this.#audit({ mode: 'write', command, args: verdict.args.slice(0, 16).map(redact), cwd: path.relative(this.workspace, where) || '.', outcome: 'started' });
+    return { command, args: verdict.args, cwd: where, env: commandEnv(this.env), launch: { file: program.cmd, args: [...program.prefix, ...verdict.args] } };
   }
   async run({ command, args = [], cwd = '.', timeoutSeconds, mode = 'write' } = {}) {
     const started = Date.now();

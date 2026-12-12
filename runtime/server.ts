@@ -2820,7 +2820,7 @@ const notifyPhone = async (action) => {
     jacoLink.stop();return res.json({success:true,...jacoLink.status()});
   });
   // MCP connections for assistants on the operator's JACO account. Choosing what is shared happens only on this
-  // computer and is not part of the Link protocol; the other four are what JACO Link may call.
+  // computer and is not part of the Link protocol; the others are what JACO Link may call.
   const linkConnections = createLinkConnections({
     host: mcpHost, file: path.join(WORKSPACE_ROOT, '.jaco', 'mcp', 'shared-connections.json'),
     canRead: () => connectedRuntime.capabilities?.isTaskEnabled?.('mcp-call') !== false && operatorTaskEnabled(mcpAuthorityRoot(mcpHost), 'mcp-call'),
@@ -2837,7 +2837,7 @@ const notifyPhone = async (action) => {
     const connection = String(req.body?.connection || ''), tool = String(req.body?.tool || '').slice(0, 128);
     try {
       const result = await linkConnections[mode](connection, tool, req.body?.arguments ?? {});
-      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: !result.isError, receipt: { server: connection, tool, mode, isError: result.isError } });
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}${result.running ? ' (still running)' : ''}`, verified: !result.isError && !result.running, receipt: { server: connection, tool, mode, isError: result.isError, running: result.running === true } });
       return result;
     } catch (error: any) {
       seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.refused', message: `${connection.slice(0, 60)}.${tool}: ${error?.message}`, verified: false, receipt: { server: connection.slice(0, 60), tool, mode, error: error?.message } });
@@ -2846,6 +2846,7 @@ const notifyPhone = async (action) => {
   });
   app.post('/api/aura/workbench/link/connections/call', requireLocalUi, runLinkTool('call'));
   app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
+  app.post('/api/aura/workbench/link/connections/result', requireLocalUi, linkConnectionRoute(req => linkConnections.result(String(req.body?.job || ''))));
   app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices() })));
   app.post('/api/aura/workbench/link/connections/share', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     // The operator's own act in JACO's page. operator-action-guard also stops the agent's shell from calling this.

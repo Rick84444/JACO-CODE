@@ -1,5 +1,9 @@
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 // The real Worker, issuer, gateway and Link room in one process. Only Durable Object plumbing, the Google session
 // cookie and the computer at the other end are fixtures.
+import { COMPUTER_TOOLS } from '../../site/jacocode.com/computer-tools.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -269,13 +273,13 @@ test('MCP handshake, tool list and protocol errors', async () => {
   const { tools } = (await (await w.rpc(token, 'tools/list')).json()).result;
   assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
-  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_change_connection', 'jaco_submit_goal']);
+  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['run_command', 'start_process', 'write_process_input', 'stop_process', 'write_file', 'edit_file', 'move_file', 'create_directory', 'open_page', 'click', 'type_text', 'press_key', 'jaco_change_connection', 'jaco_submit_goal']);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
   assert.equal((await raw('{')).status, 400);
   assert.equal((await raw('[]')).status, 400);
   assert.equal((await raw('{}', { 'mcp-protocol-version': '1999-01-01' })).status, 400);
-  assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'x', params: { p: 'x'.repeat(60_000) } }))).status, 413);
+  assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'x', params: { p: 'x'.repeat(170_000) } }))).status, 413);
   assert.equal((await w.fetch('/mcp', { headers: { authorization: 'Bearer ' + token } })).status, 405);
   assert.equal((await (await w.rpc(token, 'tools/call', { name: 'jaco_identity', arguments: { path: '/etc' } })).json()).error.code, -32602);
   assert.equal((await (await w.rpc(token, 'tools/call', { name: 'shell' })).json()).error.code, -32602);
@@ -323,6 +327,59 @@ test('connections are listed, described and read through the computer', async ()
   assert.equal((await w.call(token, 'jaco_connections', { connection: 'docs' })).structuredContent.tools[0].name, 'search');
   assert.equal((await w.call(token, 'jaco_use_connection', { connection: 'docs', tool: 'search', arguments: { q: 'x' } })).content[0].text, 'found x');
   assert.deepEqual(pc.seen.map(r => r.path.split('/connections')[1]), ['', '/tools', '/call']);
+});
+
+test('an assistant works on the computer directly, with the tools the computer really has', async () => {
+  const w = world(), pc = await w.pc('owner', async () => ({ status: 200, body: { success: true, isError: false, text: 'ok' } }));
+  const token = (await w.connect('owner')).tokens.access_token, sent = () => { const r = pc.seen.at(-1); return [r.path.split('/connections')[1], r.body]; };
+  await w.call(token, 'run_command', { command: 'git status | more', folder: 'C:/work', timeoutSeconds: 10 });
+  assert.deepEqual(sent(), ['/change', { connection: 'shell', tool: 'shell_run', arguments: { command: 'git status | more', cwd: 'C:/work', timeoutSeconds: 10 } }]);
+  await w.call(token, 'edit_file', { path: 'a', oldText: 'x', newText: '' });
+  assert.deepEqual(sent()[1].arguments, { path: 'a', edits: [{ oldText: 'x', newText: '' }] });
+  await w.call(token, 'read_page', { view: 'controls' });
+  assert.deepEqual(sent(), ['/call', { connection: 'browser', tool: 'nova_ax', arguments: {} }]);
+  const before = pc.seen.length;
+  for (const [name, args] of [['run_command', {}], ['run_command', { command: 'x', timeoutSeconds: 9999 }], ['read_page', { view: 'other' }], ['read_process_output', { id: 'x', waitSeconds: 'long' }], ['open_page', { url: 'file:///c:/' }]]) assert.equal((await (await w.rpc(token, 'tools/call', { name, arguments: args })).json()).error.code, -32602, name);
+  const reader = (await w.connect('owner', { ticked: ['jaco.tools'] })).tokens.access_token;
+  assert.equal((await w.call(reader, 'run_command', { command: 'x' })).structuredContent.error, 'PERMISSION_MISSING');
+  assert.equal(pc.seen.length, before);
+  const stranger = (await w.connect('stranger')).tokens?.access_token;
+  if (stranger) assert.equal((await w.call(stranger, 'run_command', { command: 'x' })).structuredContent.error, 'NO_COMPUTER');
+  assert.equal(pc.seen.length, before, 'another account never reaches this computer');
+});
+
+test('every computer tool is a tool the computer has, with the arguments it requires', async t => {
+  const { createCdpFacade, validCdpArgument } = await import('../../agents/cdp-bridge.mjs');
+  const { PRESSABLE_KEYS } = await import('../../agents/lib/browser-input.mjs');
+  const server = createCdpFacade({ token: 'x'.repeat(32) }); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close());
+  const browser = (await (await fetch(`http://127.0.0.1:${server.address().port}/mcp`, { method: 'POST', headers: { authorization: 'Bearer ' + 'x'.repeat(32) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).json()).result.tools;
+  const real = { browser, shell: (await import('../../runtime/tools/jaco-shell-mcp.mjs')).TOOLS, filesystem: JSON.parse(spawnSync(process.execPath, [fileURLToPath(new URL('../../runtime/tools/jaco-filesystem-mcp.mjs', import.meta.url)), os.tmpdir()], { input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n', encoding: 'utf8', timeout: 20_000 }).stdout).result.tools };
+  const sample = p => p.enum?.[0] ?? (p.type === 'number' ? p.minimum : 'sample');
+  for (const c of COMPUTER_TOOLS) {
+    const { connection, tool, arguments: args } = c.request(Object.fromEntries(Object.entries(c.properties).map(([k, p]) => [k, sample(p)])));
+    const found = real[connection].find(x => x.name === tool); assert.ok(found, c.name);
+    const { properties, required = [] } = found.inputSchema;
+    assert.deepEqual(Object.keys(args).filter(k => !properties[k]), [], c.name + ' sends an argument the tool does not have');
+    const least = c.request(Object.fromEntries(c.required.map(k => [k, sample(c.properties[k])]))).arguments;
+    assert.deepEqual(required.filter(k => least[k] === undefined), [], c.name + ' leaves out a required argument');
+    if (connection === 'browser') for (const [k, v] of Object.entries(args)) assert.ok(validCdpArgument(v, properties[k]), c.name + '.' + k);
+  }
+  assert.deepEqual(COMPUTER_TOOLS.find(c => c.name === 'press_key').properties.key.enum.toSorted(), PRESSABLE_KEYS.toSorted());
+});
+
+test('a call that still runs gives a job, its result can be fetched, and pictures reach the assistant', async () => {
+  const w = world(), job = '11111111-2222-3333-4444-555555555555'; let reply = { success: true, running: true, job, isError: false, text: '' };
+  const pc = await w.pc('owner', async () => ({ status: reply.error ? 410 : 200, body: reply }));
+  const token = (await w.connect('owner')).tokens.access_token, args = { connection: 'shell', tool: 'shell_run', arguments: {}, requestId: 'change-job-1' };
+  const started = await w.call(token, 'jaco_change_connection', args);
+  assert.deepEqual([started.structuredContent.state, started.structuredContent.job], ['RUNNING', job]);
+  assert.equal((await w.call(token, 'jaco_change_connection', args)).structuredContent.state, 'ALREADY_RUN');
+  reply = { success: true, isError: false, text: 'done', images: [{ data: 'AAAA', mimeType: 'image/png' }, { data: 'AAAA', mimeType: 'text/html' }] };
+  const result = await w.call(token, 'jaco_result', { job });
+  assert.deepEqual(result.content, [{ type: 'text', text: 'done' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }]);
+  assert.deepEqual(pc.seen.map(r => r.path.split('/connections')[1]), ['/change', '/result']);
+  reply = { success: false, error: 'JOB_NOT_FOUND' };
+  assert.match((await w.call(token, 'jaco_result', { job })).structuredContent.message, /outcome is unknown/);
 });
 
 test('a change needs its permission, runs once per request id, and an unknown outcome is never repeated', async () => {

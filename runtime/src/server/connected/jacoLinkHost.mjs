@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import WebSocket from 'ws';
-import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES } from '../../../../site/jacocode.com/link-protocol.mjs';
+import { validateRemoteCall, validateAuraCallRequest, MAX_MESSAGE_BYTES, MAX_RESPONSE_BYTES } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
 // Cloudflare (jacocode.com) is the only production Link control plane: it owns account rooms,
@@ -192,9 +192,10 @@ export function createJacoLinkHost({
     candidate.on('open',()=>{if(socket===candidate)report('CONNECTED');});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
-      if(raw.length>64*1024)return;
+      const text=raw.toString(); // characters, as the sender counts
+      if(text.length>MAX_MESSAGE_BYTES)return;
       let payload;
-      try {payload=JSON.parse(raw.toString());}catch{return;}
+      try {payload=JSON.parse(text);}catch{return;}
       if(payload?.type==='aura_call_ack' && typeof payload.eventId==='string') {
         // This acknowledges only persistence in the customer Link inbox.
         // No claim is made that ChatGPT itself received or answered the event.

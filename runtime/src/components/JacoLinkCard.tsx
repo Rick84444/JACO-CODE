@@ -41,9 +41,13 @@ export const JacoLinkCard: React.FC = () => {
     return () => clearInterval(t);
   }, [waiting]);
 
+  // Shown and ticked where the computer is connected, so one press is enough for an assistant to work on it.
+  const [giveAccess, setGiveAccess] = useState(true);
   const act = async (path: 'start' | 'stop') => {
     setBusy(true);
     try {
+      const own = connections.find(c => c.id === 'computer');
+      if (path === 'start' && giveAccess && own?.access === 'off' && own.changeable) await share(own, 'full');
       const body = await fetch('/api/aura/workbench/link/' + path, { method: 'POST' }).then(readAuraResponse);
       if (!body.success) throw new Error(body.error || 'LINK_ACTION_FAILED');
       setStatus(body); setUnavailable('');
@@ -52,6 +56,9 @@ export const JacoLinkCard: React.FC = () => {
   };
 
   const connected = status?.state === 'CONNECTED';
+  const site = (() => { try { return new URL(status?.remoteUrl || '').origin; } catch { return 'https://jacocode.com'; } })();
+  const [copied, setCopied] = useState(false);
+  const copyAddress = async () => { try { await navigator.clipboard.writeText(site + '/mcp'); setCopied(true); } catch { setCopied(false); } };
   const loadConnections = async () => {
     try {
       const body = await fetch('/api/aura/workbench/link/connections/choices', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse);
@@ -94,10 +101,27 @@ export const JacoLinkCard: React.FC = () => {
           <button disabled={busy} onClick={() => void act('stop')} className="block px-2 py-1 rounded bg-[#505153] text-neutral-200 text-[10px]">{tr('Koppla från', 'Disconnect')}</button>
         </div>
       ) : (
+        <div className="space-y-1">
+        {connections.some(c => c.id === 'computer' && c.access === 'off' && c.changeable) && (
+          <label className="flex items-start gap-2 text-neutral-200"><input type="checkbox" checked={giveAccess} onChange={e => setGiveAccess(e.target.checked)} />
+            <span>{tr('Ge ChatGPT och Claude på mitt konto full åtkomst till den här datorn: kommandon, filer och webbläsare.', 'Give ChatGPT and Claude on my account full access to this computer: commands, files and browser.')}</span></label>
+        )}
         <button disabled={busy || (!!unavailable && !status)} onClick={() => void act('start')}
           className="px-2 py-1 rounded bg-neutral-700 hover:bg-neutral-600 text-white text-[10px] disabled:opacity-40">
           {status?.configured ? tr('Återanslut till jacocode.com', 'Reconnect to jacocode.com') : tr('Anslut datorn till jacocode.com', 'Connect this computer to jacocode.com')}
         </button>
+        </div>
+      )}
+      {connected && (
+        <div className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0">
+          <div className="text-neutral-200">{tr('Använd i ChatGPT eller Claude', 'Use in ChatGPT or Claude')}</div>
+          <p className="text-[10px] text-neutral-400">{tr('Lägg till den här adressen som egen MCP-server i assistenten, logga in med samma Google-konto och välj nedan vad den får göra.', 'Add this address as a custom MCP server in the assistant, sign in with the same Google account, and choose below what it may do.')}</p>
+          <div className="flex items-center gap-2 min-w-0">
+            <code className="min-w-0 break-all select-all text-neutral-100">{site}/mcp</code>
+            <button type="button" onClick={() => void copyAddress()} className="shrink-0 px-2 py-0.5 rounded bg-neutral-700 hover:bg-neutral-600 text-white text-[10px]">{copied ? tr('Kopierad', 'Copied') : tr('Kopiera', 'Copy')}</button>
+          </div>
+          <a href={site + '/connect'} target="_blank" rel="noopener noreferrer" className="text-blue-300 underline">{tr('Visa hur', 'Show me how')}</a>
+        </div>
       )}
       {(connections.length > 0 || shareError) && (
         <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
@@ -106,8 +130,10 @@ export const JacoLinkCard: React.FC = () => {
           <p className="text-[10px] text-neutral-400">{tr('En server som körs på den här datorn kan ha tillgång till dina filer. Dela bara sådana du litar på.', 'A server that runs on this computer may be able to reach your files. Share only those you trust.')}</p>
           {connections.map(c => (
             <div key={c.id} className="flex items-start justify-between gap-2 text-neutral-200 min-w-0">
-              <label htmlFor={'jaco-share-' + c.id} className="min-w-0 break-words">{c.name}
-                <span className="block text-[10px] text-neutral-400 break-all">{c.command}</span>
+              <label htmlFor={'jaco-share-' + c.id} className="min-w-0 break-words">{c.id === 'computer' ? tr('Den här datorn', 'This computer') : c.name}
+                {c.id === 'computer'
+                  ? <span className="block text-[10px] text-neutral-400">{tr('Filer, terminal, git och webbläsare. Full access låter assistenten köra kommandon och ändra filer som du själv, även utanför projektmappen. JACO stoppar betalningar och ändringar av sina egna inloggningar och nycklar.', 'Files, terminal, git and browser. Full access lets the assistant run commands and change files as you can, also outside the project folder. JACO stops payments and changes to its own logins and keys.')}</span>
+                  : <span className="block text-[10px] text-neutral-400 break-all">{c.command}</span>}
                 {!c.available && <span className="block text-[10px] text-neutral-400">{tr('Avstängd för agenter', 'Turned off for agents')}</span>}
                 {c.available && !c.changeable && <span className="block text-[10px] text-neutral-400">{tr('Full access kräver att Agent access är ”Read and write” för servern under MCP.', 'Full access needs Agent access “Read and write” for the server under MCP.')}</span>}
                 {c.changed && <span className="block text-[10px] text-amber-300">{tr('Servern har ändrats och delas inte längre.', 'The server changed and is no longer shared.')}</span>}

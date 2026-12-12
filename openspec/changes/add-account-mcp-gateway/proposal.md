@@ -15,13 +15,16 @@ Observed 2026-12-12:
 - Clients are identified by Client ID Metadata Documents from a fixed list of hosts: ChatGPT, Claude, Claude Code and VS Code.
 - Tools: account and computers, runtime identity, Gameboard progress, shared MCP connections, reading through a shared connection, changing through a connection with full access, and submitting a goal to Aura.
 - On the computer, the operator chooses per MCP connection whether account assistants get nothing, read or full access (operator decision 2026-12-12). Nothing is shared by default.
+- The computer itself is one choice, "This computer" (operator decision 2026-12-12: an assistant must be able to do the work itself, like a remote commander, not only hand goals to Aura). With full access the assistant runs commands, keeps programs running and types into them, reads and changes files anywhere the user can, and uses JACO's browser, through 19 named tools. The choice is shown and ticked where the computer is connected, so one press is enough.
+- An answer that needs more than 40 seconds becomes a job whose result is fetched later.
+- Inside the operator's signed standing mandate, JACO's shell no longer refuses interpreters on its own.
 - `/connect` shows the address to add, the steps per client, and the assistants that have access, with revoke.
 
 ## Not in this change
-Opening Link to every Google account, payments through MCP connections (recognised payment tools are refused), sharing the servers that expose the computer itself, dynamic client registration, hosted Aura, and end-to-end encryption.
+Opening Link to every Google account, payments through MCP connections (recognised payment tools are refused), changing JACO's own logins, keys and sharing choices from an assistant, dynamic client registration, hosted Aura, and end-to-end encryption.
 
 ## Acceptance
 A client completes discovery, sign-in, consent, token, refresh and tool calls against the real Worker code in workerd, with a real local JACO runtime answering through the existing outbound socket.
 
 ## Falsifiers
-Any of these: an account reads or drives another account's computer; a token works after revoke or after the account leaves private mode; a connection that is not shared is listed or called; a mutating MCP tool runs through a connection without full access or without the `jaco.write` permission; an assistant or a local agent changes what is shared; the same `requestId` starts two goals or runs a change twice; a paired owner loses Link because `main` was published.
+Any of these: an account reads or drives another account's computer; a token works after revoke or after the account leaves private mode; a connection that is not shared is listed or called; a mutating MCP tool runs through a connection without full access or without the `jaco.write` permission; an assistant or a local agent changes what is shared; an assistant without full access to the computer runs a command or changes a file; the same `requestId` starts two goals or runs a change twice; a paired owner loses Link because `main` was published.

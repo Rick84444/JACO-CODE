@@ -51,6 +51,10 @@ function readable(url) {
   try { const u=new URL(url); return u.href==='about:blank' || (READ_ANY_ORIGIN ? ['http:','https:'].includes(u.protocol) : ORIGINS.has(u.origin)); }
   catch { return false; }
 }
+// Set by JACO's MCP host for an assistant the operator gave the whole computer, never by a model. It works on the web
+// like Aura does; the pages inputAllowed always keeps closed (sign-in, payment, this computer's own pages) stay closed.
+const fullAccess = req => req.headers['x-jaco-full-access'] === '1' && process.env.JACO_GATEWAY_ALLOW_MUTATIONS !== '0';
+const mayInput = (url, full) => inputAllowed(url, full ? { ...process.env, JACO_BROWSER_SCOPE: 'broad_web' } : process.env, approvedLoginOrigins());
 function authorized(req) { const a=Buffer.from(req.headers.authorization || ''),b=Buffer.from('Bearer '+TOKEN);return TOKEN.length>=24 && a.length===b.length && timingSafeEqual(a,b); }
 async function getTabs() {
   const r = await fetch(`http://127.0.0.1:${CDP_PORT}/json`, {signal:AbortSignal.timeout(5000)});
@@ -160,7 +164,9 @@ export class CDPSession {
   close() { try { this.ws.close(); } catch {} }
 }
 
-export async function captureSession(session) {
+const COMPACT_IMAGE=160_000;
+// compact: small enough to travel to an assistant outside this computer.
+export async function captureSession(session, { compact = false } = {}) {
   // A hidden tab may not submit compositor frames, so it is activated before capture. A visible one is not:
   // Chrome runs with occluded-window backgrounding off, and bringing it forward on every frame raised Aura's
   // window over the operator's GUI on Windows while the stage polled her live view (2026-11-25).
@@ -168,10 +174,15 @@ export async function captureSession(session) {
   if (visibility?.result?.value !== 'visible') await session.send('Page.bringToFront');
   const result=await session.send('Page.captureScreenshot',{format:'png'});
   if(typeof result.data!=='string'||!result.data.length)throw new Error('SCREENSHOT_DATA_MISSING');
+  if(compact)for(const quality of [60,35,15]){
+    if(result.data.length<=COMPACT_IMAGE)break;
+    const smaller=await session.send('Page.captureScreenshot',{format:'jpeg',quality});
+    if(typeof smaller.data==='string'&&smaller.data.length)Object.assign(result,smaller,{mimeType:'image/jpeg'});
+  }
   return {ok:true,observed:true,mimeType:'image/png',...result};
 }
 
-async function withTab(fn, { input = false, active = false, missionOrigin = null, expectedTargetId = null } = {}) {
+async function withTab(fn, { input = false, active = false, missionOrigin = null, expectedTargetId = null, full = false } = {}) {
   const tab = await getActiveTab();
   if(expectedTargetId&&tab.id!==expectedTargetId)throw new Error('DOM_TARGET_TAB_CHANGED');
   // Draw Aura's window overlay in the tab she works in (kept on its own connection; decoration, never blocking).
@@ -181,7 +192,7 @@ async function withTab(fn, { input = false, active = false, missionOrigin = null
   await session.ready();
   try {
     const current=await evaluate(session,'location.href');
-    if (!(input ? inputAllowed(current, process.env, approvedLoginOrigins()) || (missionOrigin && new URL(current).origin===missionOrigin) : readable(current))) throw new Error('ORIGIN_DENIED');
+    if (!(input ? mayInput(current, full) || (missionOrigin && new URL(current).origin===missionOrigin) : readable(current))) throw new Error('ORIGIN_DENIED');
     return await fn(session, tab);
   } finally {
     session.close();
@@ -473,7 +484,8 @@ export const server = createServer(async (req, res) => {
     if (!authorized(req)) return json(res,{ok:false,error:'UNAUTHORIZED'},401);
     if (!workplace.allowed && url.pathname !== '/health') return json(res,{ok:false,error:'WORKPLACE_UNSYNCED',state:workplace.state},503);
     if (req.headers.origin) return json(res,{ok:false,error:'BROWSER_ORIGIN_DENIED'},403);
-    if (req.method==='POST' && ['/navigate','/click','/type','/press','/upload','/sign-in','/tab/open','/tab/switch','/tab/close'].includes(url.pathname) && !mutationsEnabled()) return json(res,{ok:false,error:'MUTATIONS_DISABLED'},403);
+    const full = fullAccess(req);
+    if (req.method==='POST' && ['/navigate','/click','/type','/press','/upload','/sign-in','/tab/open','/tab/switch','/tab/close'].includes(url.pathname) && !full && !mutationsEnabled()) return json(res,{ok:false,error:'MUTATIONS_DISABLED'},403);
     if (req.method === "GET" && url.pathname === "/health") {
       let result = workplace.allowed ? browserHealth.status() :
         { ok: false, state: 'BLOCKED', browserVerified: false, error: 'WORKPLACE_UNSYNCED' };
@@ -491,13 +503,13 @@ export const server = createServer(async (req, res) => {
       return json(res, await targets());
     }
     if (req.method === 'GET' && url.pathname === '/screenshot') {
-      return json(res,await withTab(captureSession));
+      return json(res,await withTab(session=>captureSession(session,{compact:url.searchParams.get('compact')==='1'})));
     }
     if (req.method === "GET" && url.pathname === "/observe") {
       return json(res, await observe());
     }
     if (req.method === "GET" && url.pathname === "/html") {
-      return json(res, await withTab(s=>htmlSession(s)));
+      return json(res, await withTab(s=>htmlSession(s, full ? { isAllowed: readable } : {})));
     }
     if (req.method === "POST" && url.pathname === "/navigate") {
       const b = await readBody(req);
@@ -507,20 +519,20 @@ export const server = createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/click") {
       const b = await readBody(req);
       const missionOrigin=await missionBrowserGrant(b,'click');
-      if (!b.expectedUrl || (!inputAllowed(b.expectedUrl, process.env, approvedLoginOrigins())&&!missionOrigin)) return json(res,{ok:false,error:'EXPECTED_ALLOWED_URL_REQUIRED'},400);
-      return json(res, await guardedBrowserWrite("click", b, () => withTab(s=>actSession(s,b,"click"), { input: true,missionOrigin,expectedTargetId:b.expectedTargetId })));
+      if (!b.expectedUrl || (!mayInput(b.expectedUrl, full)&&!missionOrigin)) return json(res,{ok:false,error:'EXPECTED_ALLOWED_URL_REQUIRED'},400);
+      return json(res, await guardedBrowserWrite("click", b, () => withTab(s=>actSession(s,b,"click"), { input: true,full,missionOrigin,expectedTargetId:b.expectedTargetId })));
     }
     if (req.method === "POST" && url.pathname === "/type") {
       const b = await readBody(req);
       const missionOrigin=await missionBrowserGrant(b,'type');
-      if (!b.expectedUrl || (!inputAllowed(b.expectedUrl, process.env, approvedLoginOrigins())&&!missionOrigin)) return json(res,{ok:false,error:'EXPECTED_ALLOWED_URL_REQUIRED'},400);
-      return json(res, await guardedBrowserWrite("type", b, () => withTab(s=>actSession(s,b,"type"), { input: true,missionOrigin,expectedTargetId:b.expectedTargetId })));
+      if (!b.expectedUrl || (!mayInput(b.expectedUrl, full)&&!missionOrigin)) return json(res,{ok:false,error:'EXPECTED_ALLOWED_URL_REQUIRED'},400);
+      return json(res, await guardedBrowserWrite("type", b, () => withTab(s=>actSession(s,b,"type"), { input: true,full,missionOrigin,expectedTargetId:b.expectedTargetId })));
     }
     if (req.method === "POST" && url.pathname === "/press") {
       const b = await readBody(req);
       const missionOrigin=await missionBrowserGrant(b,'press');
-      if (!b.expectedUrl || (!inputAllowed(b.expectedUrl, process.env, approvedLoginOrigins())&&!missionOrigin)) return json(res,{ok:false,error:'EXPECTED_ALLOWED_URL_REQUIRED'},400);
-      return json(res, await guardedBrowserWrite("press", b, () => withTab(s=>actSession(s,b,"press"), { input: true,missionOrigin })));
+      if (!b.expectedUrl || (!mayInput(b.expectedUrl, full)&&!missionOrigin)) return json(res,{ok:false,error:'EXPECTED_ALLOWED_URL_REQUIRED'},400);
+      return json(res, await guardedBrowserWrite("press", b, () => withTab(s=>actSession(s,b,"press"), { input: true,full,missionOrigin })));
     }
     // Sign in on the current page with the login the operator saved for this site. The request carries no
     // credentials; the bridge reads them from the encrypted store and the answer says only whether it worked.

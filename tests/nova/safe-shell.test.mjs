@@ -278,7 +278,7 @@ test('the MCP server: tools with the right read-only hints, refusals as errors t
   try {
     assert.equal((await rpc('initialize', {})).result.serverInfo.name, 'jaco-shell');
     const tools = (await rpc('tools/list')).result.tools;
-    assert.deepEqual(Object.fromEntries(tools.map(t => [t.name, t.annotations.readOnlyHint])), { shell_info: true, shell_read: true, shell_run: false });
+    assert.deepEqual(Object.fromEntries(tools.map(t => [t.name, t.annotations.readOnlyHint])), { shell_info: true, shell_read: true, shell_run: false, process_start: false, process_read: true, process_write: false, process_stop: false, process_list: true });
     const info = JSON.parse((await rpc('tools/call', { name: 'shell_info', arguments: {} })).result.content[0].text);
     assert.equal(info.workspace, fs.realpathSync(ws) === ws ? ws : info.workspace); assert.ok(info.programs.includes('git') && !info.programs.includes('sh'));
     const read = await rpc('tools/call', { name: 'shell_read', arguments: { command: 'cat', args: ['README.md'] } });

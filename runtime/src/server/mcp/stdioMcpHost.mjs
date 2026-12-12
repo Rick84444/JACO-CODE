@@ -170,7 +170,7 @@ function withAccess(def, s = {}) {
 }
 
 // Why an agent may not run this tool, or null when it may.
-export function agentRefusal(def, tool, args = {}, { allowRemoteWrite = false } = {}) {
+export function agentRefusal(def, tool, args = {}, { allowRemoteWrite = false, fullAccess = false } = {}) {
   if (def.agentAccess === 'off') return 'MCP_AGENT_ACCESS_OFF';
   if (def.deny?.includes(tool.name)) return 'MCP_TOOL_DENIED';
   const reads = Boolean(tool.readOnly || KNOWN_READ_ONLY[def.id]?.has(tool.name));
@@ -191,6 +191,7 @@ export function agentRefusal(def, tool, args = {}, { allowRemoteWrite = false } 
     return null;
   }
   if (def.agentAccess !== 'write') return 'MCP_TOOL_NOT_READ_ONLY';
+  if (fullAccess) return null; // the operator gave this caller the computer; the server keeps JACO's own settings
   // Only path-like arguments: a file's content may well mention a secret or credential.
   const paths = Object.entries(args || {}).filter(([k]) => /path|source|destination|file|target|dir/i.test(k))
     .flatMap(([, v]) => Array.isArray(v) ? v : [v]).filter(v => typeof v === 'string');
@@ -382,6 +383,8 @@ class StdioClient {
     const proc = this.proc;
     this.proc = null; this.ready = null; this.initialized = false; this.tools = [];
     this.failPending(`MCP_SERVER_STOPPED:${this.id}`);
+    // The terminal server first ends the programs it started, when its input closes.
+    if (this.id === 'shell' && proc) { try { proc.stdin.end(); } catch {} setTimeout(() => { try { proc.kill(); } catch {} }, 2000).unref(); return; }
     try { proc?.kill(); } catch {}
   }
 }
@@ -518,6 +521,7 @@ export class StdioMcpHost {
       .map(consequence => [consequence, standingToolAuthority(root, consequence)]));
     // Read the operator's switches once per answer. One file read per connected tool blocked the event loop.
     const switches = Object.fromEntries(['mcp-call','mcp-write','shell'].map(task => [task, operatorTaskEnabled(root, task)]));
+    const defaults = defaultServers(this);
     return Object.entries(this.servers()).map(([id, def]) => {
       const c = this.clients.get(id);
       const stats = this.stats.get(id) || { calls: 0, failures: 0, refused: 0, lastCall: null };
@@ -541,7 +545,9 @@ export class StdioMcpHost {
         allowOpenLogin: def.allowOpenLogin === true,
         catalogMatch: MCP_INTEGRATION_CATALOG.some(p=>p.id===id)?catalogDefinitionMatches(id,def):undefined,
         loginOpeningSupported: Boolean(pluginLoginPreset(id,def)),
-        builtIn: Boolean(defaultServers(this)[id]),
+        builtIn: Boolean(defaults[id]),
+        // Still the server JACO ships under this id, not one the operator put in its place.
+        original: Boolean(defaults[id]) && launchKey(defaults[id]) === launchKey(def),
         icon: def.icon, agentAccess: def.agentAccess, deny: def.deny, stats,
         status: oauthStatus?.credentialConfigured===false?'FAILED':sameLaunch ? (c.initialized ? 'READY' : c.ready ? 'STARTING' : c.error ? 'FAILED' : 'STOPPED') : 'STOPPED',
         tools, error: oauthStatus?.credentialConfigured===false?'MCP_AUTH_REQUIRED':sameLaunch ? c.error || null : null, startedAt: sameLaunch ? c.startedAt || null : null };
@@ -565,7 +571,7 @@ export class StdioMcpHost {
   // actor 'agent' (Nova, other agents): the server's agent access decides, and readOnly: true (Nova's
   // mcp-call task) also refuses a tool that changes something; those run as mcp-write. actor 'operator'
   // (a click in the IDE) may run any tool of a local server.
-  async call(id, name, args = {}, { timeoutMs = 120_000, readOnly = false, actor = readOnly ? 'agent' : 'operator' } = {}) {
+  async call(id, name, args = {}, { timeoutMs = 120_000, readOnly = false, fullAccess = false, actor = readOnly ? 'agent' : 'operator' } = {}) {
     const started = this.now();
     const done = (outcome, error = null) => this.record(id, { tool: name, actor, outcome, error, ms: this.now() - started, at: new Date(started).toISOString() });
     let c;
@@ -581,6 +587,9 @@ export class StdioMcpHost {
       done(/^(MCP_AGENT_ACCESS_OFF|MCP_TOOL_DENIED):/.test(message) ? 'refused' : 'failed', message);
       throw Object.assign(new Error(message), { dispatchState: 'NOT_DISPATCHED' });
     }
+    // Only for the terminal, file and browser servers JACO ships, never for one put in their place.
+    const shipped = fullAccess ? defaultServers(this)[id] : null;
+    fullAccess = fullAccess && ['shell', 'filesystem', 'browser'].includes(id) && Boolean(shipped) && launchKey(shipped) === launchKey(c.def);
     const tool = resolveAdvertisedTool(id, name, c.tools);
     if (!tool) { done('failed', `MCP_TOOL_UNKNOWN:${id}.${name}`); throw Object.assign(new Error(`MCP_TOOL_UNKNOWN:${id}.${name}`), { dispatchState: 'NOT_DISPATCHED' }); }
     name = tool.name;
@@ -599,14 +608,14 @@ export class StdioMcpHost {
       ? (disabled ? 'TASK_TURNED_OFF_BY_OPERATOR:' + disabled
         : authority.status === 'DENY' || authority.status === 'REVIEW'
           ? 'MCP_STANDING_MANDATE_' + authority.status
-          : agentRefusal(c.def, tool, args, { allowRemoteWrite: consequence === 'EXTERNAL_MUTATION' && authority.allowed })
+          : agentRefusal(c.def, tool, args, { allowRemoteWrite: consequence === 'EXTERNAL_MUTATION' && authority.allowed, fullAccess })
             || (readOnly && !reads ? 'MCP_TOOL_NOT_READ_ONLY' : null))
       : c.def.transport === 'http' && !tool.readOnly && !localBridge(c.def) ? 'MCP_REMOTE_WRITE_REQUIRES_AUTHORITY' : null;
     if (refusal) { done('refused', `${refusal}:${id}.${name}`); throw Object.assign(new Error(`${refusal}:${id}.${name}`), { dispatchState: 'NOT_DISPATCHED' }); }
     try {
       // Never retry a call after entering the transport. A remote error string
       // is not evidence that dispatch did not occur.
-      const result = await c.request('tools/call', { name, arguments: args }, timeoutMs);
+      const result = await c.request('tools/call', { name, arguments: args, ...(fullAccess ? { _meta: { 'jaco/fullAccess': true } } : {}) }, timeoutMs);
       done(result?.isError === true ? 'tool_error' : 'ok', result?.isError === true ? (isOAuthReference(c.def.tokenEnv)?'MCP_REMOTE_TOOL_ERROR':String((result.content || []).map(x => x?.text || '').join(' ')).slice(0, 300)) : null);
       return result;
     } catch (e) {

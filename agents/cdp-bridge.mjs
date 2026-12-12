@@ -11,7 +11,7 @@ const EXPECTED_URL={type:'string',description:'Full URL of the page you are acti
 const definitions=[
   ['nova_targets','List allowed browser tabs','GET','/targets',{}],
   ['nova_observe','TARGET TRACK (browser/CDP): observe the pinned allowed page and its current state','GET','/observe',{}],
-  ['nova_screenshot','LASER VISION: capture pixels of the pinned allowed browser page; image observation, not semantic proof','GET','/screenshot',{}],
+  ['nova_screenshot','LASER VISION: capture pixels of the pinned allowed browser page; image observation, not semantic proof','GET','/screenshot',{compact:{type:'boolean',description:'A smaller JPEG when the PNG is large'}}],
   ['nova_html','TARGET TRACK (browser/CDP): read the pinned allowed page as cleaned HTML: no scripts, comments, element values, hidden fields, token metadata, event handlers, data attributes, or URL query strings and fragments. Visible page text is returned as shown','GET','/html',{}],
   ['nova_navigate','Navigate within configured origins','POST','/navigate',{url:{type:'string'},actionId:{type:'string'}}],
   ['nova_click','Click a unique selector and verify an explicit transition','POST','/click',{selector:{type:'string'},expectedUrl:EXPECTED_URL,expect:{type:'object',properties:{url:{type:'string'},selector:{type:'string'}}},actionId:{type:'string'}}],
@@ -30,7 +30,7 @@ const definitions=[
 ];
 // Explicitly optional transition constraints. An actionId, the expected page URL and the tool's actual
 // target/operation fields remain mandatory; a caller can omit postconditions.
-const OPTIONAL_ARGUMENTS = new Set(['expect']);
+const OPTIONAL_ARGUMENTS = new Set(['expect','compact']);
 export function validCdpArgument(value, schema) {
   if (!schema || value === null || value === undefined) return false;
   if (schema.type === 'array') {
@@ -113,11 +113,12 @@ export function createCdpFacade({token=process.env.JACO_GATEWAY_TOKEN || process
         if(!validCdpArgument(args[key],schema)) return error(-32602,'Invalid '+key);
       }
       if(def[2]==='POST' && !/^[A-Za-z0-9][A-Za-z0-9:_-]{7,127}$/.test(args.actionId)) return error(-32602,'Invalid actionId');
+      const full=msg.params._meta?.['jaco/fullAccess']===true; // from JACO's MCP host, see nova-bridge
       try {
-        const r=await fetchImpl(base+def[3],{method:def[2],headers:{'content-type':'application/json',Authorization:'Bearer '+token},...(def[2]==='POST'?{body:JSON.stringify(args)}:{}),signal:AbortSignal.timeout(20000)});
+        const r=await fetchImpl(base+def[3]+(args.compact===true?'?compact=1':''),{method:def[2],headers:{'content-type':'application/json',Authorization:'Bearer '+token,...(full?{'x-jaco-full-access':'1'}:{})},...(def[2]==='POST'?{body:JSON.stringify(args)}:{}),signal:AbortSignal.timeout(20000)});
         const result=await r.json();
-        const failed=!r.ok || result.ok!==true || (def[2]==='POST' && result.verified!==true);
-        if(!failed && def[0]==='nova_screenshot') return reply({content:[{type:'image',mimeType:'image/png',data:result.data}],isError:false});
+        const failed=!r.ok || result.ok!==true || (def[2]==='POST' && result.verified!==true && !full);
+        if(!failed && def[0]==='nova_screenshot') return reply({content:[{type:'image',mimeType:result.mimeType||'image/png',data:result.data}],isError:false});
         return reply({content:[{type:'text',text:JSON.stringify(result)}],isError:failed});
       }catch(e){return reply({content:[{type:'text',text:JSON.stringify({ok:false,error:e.message,outcomeUnknown:def[2]==='POST'})}],isError:true});}
     }catch(e){send(res,500,{jsonrpc:'2.0',id,error:{code:-32603,message:e.message}});}

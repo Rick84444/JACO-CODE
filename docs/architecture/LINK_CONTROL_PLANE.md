@@ -41,7 +41,8 @@ and installed hosts pair with it by default.
   `/mcp` with its OAuth issuer, for ChatGPT, Claude, Claude Code and VS Code.
   Off unless `MCP_ENABLED` is `1`; it follows the same `LINK_ENABLED` mode.
 - `runtime/src/server/connected/linkConnections.mjs`: the MCP connections the
-  operator shares from the computer, per connection as "read" or "full access". Nothing is shared by default, only the
+  operator shares from the computer, per connection as "read" or "full access". "This computer" is one of the choices: files, terminal, git and browser, used
+  directly by the assistant through the tools in `site/jacocode.com/computer-tools.mjs`. Nothing is shared by default, only the
   computer's own interface can change it, and recognised payment tools are refused.
 - `runtime/src/server/connected/jacoLinkHost.mjs`: outbound host client.
 - `runtime/src/components/DevicesView.tsx`: the operator starts pairing,

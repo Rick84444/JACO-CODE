@@ -6,17 +6,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { outgoingSpendCheck } from './spendGuard.mjs';
+import { callAuraMcpTool } from '../mcp/auraAgentMcpCall.mjs';
+import { TERMINAL_TOOLS } from '../mcp/auraTerminals.mjs';
 
-// START_MS + CALL_MS stays below the 90 s JACO Link waits, so a call never runs after it was given up.
-const MAX_TEXT = 120_000, MAX_TOOLS = 60, MAX_NAMES = 200, CALL_MS = 40_000, START_MS = 45_000;
+// An assistant gets an answer within WAIT_MS. A tool that needs longer goes on as a job, whose result is fetched later.
+const MAX_TEXT = 120_000, MAX_ANSWER = 230_000, MAX_IMAGE = 170_000, MAX_TOOLS = 60, MAX_NAMES = 200;
+const START_MS = 35_000, WAIT_MS = 40_000, RUN_MS = 330_000, MAX_JOBS = 40, KEEP_JOB_MS = 3_600_000;
 export const SHARE_ACCESS = ['off', 'read', 'full'];
-// Built-in servers work on this computer itself (files, shell, browser, credentials, JACO). Only these look outward.
+// The computer itself is one choice, so the operator does not have to know JACO's servers. JACO control, credentials
+// and paid work are never part of it.
+const COMPUTER = 'computer', COMPUTER_SERVERS = new Set(['shell', 'filesystem', 'git', 'browser', 'remote']);
+// Other built-in servers look outward only when named here.
 const SHAREABLE_BUILT_IN = new Set(['cloudflare', 'jobbi', 'frantic']);
 // Which servers are built in differs between Lite and full, so the names that mean "this computer" are fixed here.
-const RESERVED = new Set(['shell', 'filesystem', 'git', 'repo', 'editor', 'browser', 'remote', 'connect', 'jaco', 'fetch', 'agentgigs']);
+const RESERVED = new Set([COMPUTER, 'shell', 'filesystem', 'git', 'repo', 'editor', 'browser', 'remote', 'connect', 'jaco', 'fetch', 'agentgigs']);
 const OWN_SCRIPT = /(?:^|[\\/])jaco-[a-z0-9-]+\.mjs$/i;
 const PRIVATE_PATH = /(?:^|[\\/])\.(?:env(?:\.[^\\/]*)?|jaco|git|ssh)(?:[\\/]|$)/i;
-const PATH_KEY = /path|source|destination|file|target|dir|uri|url/i;
+const PATH_KEY = /cwd|path|source|destination|file|target|dir|uri|url/i;
 // Money leaves only after the operator has approved it in JACO, whatever is shared.
 const PAYMENT_WORD = /^(?:pay|buy|charge|purchase|checkout|refund|withdraw|transfer|topup|subscribe|subscription|settle|settlement|donate|donation)s?$/;
 const PAYMENT_PART = /payment|payout|withdrawal/, MONEY = /^(?:money|funds?|cash|eth|btc|usdc?|crypto|tokens?)$/;
@@ -36,12 +42,25 @@ function namesPrivatePath(value, key = '') {
   if (typeof value === 'string') return PATH_KEY.test(key) && PRIVATE_PATH.test(value);
   return Boolean(value) && typeof value === 'object' && Object.entries(value).some(([k, v]) => namesPrivatePath(v, Array.isArray(value) ? key : k));
 }
+const commandOf = args => [args.command, ...(Array.isArray(args.args) ? args.args : []), args.input].map(v => String(v ?? '')).join(' ');
+/** JACO's own tools are known (git_checkout buys nothing), so here it is the command, the button or the page that counts. */
+function spends(server, tool, args) {
+  const type = server === 'shell' ? 'shell' : server === 'remote' ? 'desktop-action' : /click/.test(tool) ? 'browser-click' : /type/.test(tool) ? 'browser-type' : /press/.test(tool) ? 'key-press' : '';
+  const data = server === 'shell' ? { command: commandOf(args) } : server === 'remote' ? { name: JSON.stringify(args.action ?? '') } : { name: args.name, text: args.text, selector: args.selector, expect: args.expect };
+  return outgoingSpendCheck({ type, data }, { observation: { url: args.expectedUrl } }) !== null;
+}
+/** Cut to the size the text has in JSON, where a quote or a line break takes two characters. */
+function cut(text, max) {
+  let short = text;
+  for (let size = JSON.stringify(short).length; size > max; size = JSON.stringify(short).length) short = short.slice(0, Math.floor(short.length * max / size * 0.98));
+  return short === text ? text : short + '\n[cut: the answer was longer]';
+}
 
 /**
  * @param {{host:any, file:string, canRead?:()=>boolean, canChange?:()=>boolean}} options the operator's switches for
  *   MCP reads and MCP changes
  */
-export function createLinkConnections({ host, file, canRead = () => true, canChange = () => true, startMs = START_MS }) {
+export function createLinkConnections({ host, file, canRead = () => true, canChange = () => true, startMs = START_MS, waitMs = WAIT_MS }) {
   const read = () => {
     try { const value = JSON.parse(fs.readFileSync(file, 'utf8'))?.shared; return value && typeof value === 'object' ? value : {}; }
     catch { return {}; } // unreadable means nothing is shared
@@ -59,6 +78,7 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
   const current = definitions => {
     const shared = read(), next = {};
     for (const [id, share] of Object.entries(shared)) {
+      if (id === COMPUTER) { if (['read', 'full'].includes(share?.access)) next[id] = { access: share.access, fingerprint: COMPUTER }; continue; }
       const def = Object.hasOwn(definitions, id) ? definitions[id] : null;
       if (!def || def.validationError) continue;
       if (share?.fingerprint !== fingerprintOf(def)) next[id] = { access: 'off', fingerprint: 'changed' };
@@ -68,17 +88,29 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
     return next;
   };
   host.onConfigChange = () => { current(host.servers()); };
+  /** JACO's own unchanged servers for this computer. They follow the one choice "computer" and each server's agent access. */
+  const computerRows = (status, access) => status.filter(s => COMPUTER_SERVERS.has(s.id) && s.original === true).map(s => {
+    const changeable = s.agentAccess === 'write';
+    return { id: s.id, name: String(s.name || s.id).slice(0, 80), role: String(s.role || '').slice(0, 300), status: s.status, computer: true,
+      available: s.agentAccess !== 'off', changeable, access: access === 'full' && !changeable ? 'read' : access || 'off', tools: s.tools };
+  });
   /** One row per connection that can be shared. A share counts only for the exact server the operator saw. */
   const rows = () => {
-    const definitions = host.servers(), shared = current(definitions);
-    return host.status().filter(s => definitions[s.id] && !definitions[s.id].validationError && !worksHere(s.id, definitions[s.id]) && (!s.builtIn || SHAREABLE_BUILT_IN.has(s.id)))
+    const definitions = host.servers(), shared = current(definitions), status = host.status();
+    return [...computerRows(status, Object.hasOwn(shared, COMPUTER) ? shared[COMPUTER].access : 'off'), ...status.filter(s => definitions[s.id] && !definitions[s.id].validationError && !worksHere(s.id, definitions[s.id]) && (!s.builtIn || SHAREABLE_BUILT_IN.has(s.id)))
       .map(s => {
         const fingerprint = fingerprintOf(definitions[s.id]), share = Object.hasOwn(shared, s.id) ? shared[s.id] : null;
         const chosen = share?.fingerprint === fingerprint && ['read', 'full'].includes(share.access) ? share.access : 'off';
         const changeable = s.agentAccess === 'write';
         return { id: s.id, name: String(s.name || s.id).slice(0, 80), role: String(s.role || '').slice(0, 300), status: s.status, command: s.command, fingerprint,
           available: s.agentAccess !== 'off', changeable, access: chosen === 'full' && !changeable ? 'read' : chosen, changed: Boolean(share) && share.fingerprint !== fingerprint, tools: s.tools };
-      });
+      })];
+  };
+  const choices = () => {
+    const all = rows(), own = all.filter(r => r.computer && r.available), access = read()[COMPUTER]?.access;
+    const computer = { id: COMPUTER, name: 'This computer', role: 'Files, terminal, git and browser', command: own.map(r => r.name).join(', '), fingerprint: COMPUTER,
+      available: own.length > 0, changeable: own.some(r => r.changeable), access: ['read', 'full'].includes(access) ? access : 'off', changed: false };
+    return [...(own.length || computer.access !== 'off' ? [computer] : []), ...all.filter(r => !r.computer).map(({ tools, ...row }) => row)];
   };
   const open = (id, change = false) => {
     if (!canRead()) throw refuse('TASK_TURNED_OFF_BY_OPERATOR:mcp-call');
@@ -88,7 +120,7 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
     if (change && row.access !== 'full') throw refuse('CONNECTION_IS_READ_ONLY', 403);
     return row;
   };
-  const offered = row => row.tools.filter(t => t.agentAllowed && (t.readOnly || (row.access === 'full' && canChange())) && !pays(t.name, t.readOnly));
+  const offered = row => row.tools.filter(t => t.agentAllowed && (t.readOnly || (row.access === 'full' && canChange())) && (row.computer || !pays(t.name, t.readOnly)));
   // The host's message can hold paths or provider detail; only its code leaves the computer.
   const codeOf = error => /^[A-Z][A-Z0-9_]{2,80}/.exec(String(error?.message || ''))?.[0];
   const start = async id => {
@@ -98,29 +130,85 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
   };
 
   function answerOf(id, tool, result) {
-    const blocks = Array.isArray(result?.content) ? result.content : [];
-    const parts = blocks.map(b => b?.type === 'text' ? String(b.text ?? '') : typeof b?.resource?.text === 'string' ? b.resource.text : b?.type === 'resource_link' ? String(b.uri || '') : `[${String(b?.type || 'content').slice(0, 40)} not shown]`);
-    let text = parts.join('\n');
-    if (!text && result?.structuredContent !== undefined) text = JSON.stringify(result.structuredContent);
-    return { connection: id, tool, isError: result?.isError === true, text: text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) + '\n[cut: the answer was longer]' : text };
+    const images = [];
+    let left = MAX_IMAGE;
+    const parts = (Array.isArray(result?.content) ? result.content : []).map(b => {
+      if (b?.type === 'image' && typeof b.data === 'string' && /^image\/(?:png|jpeg|webp)$/.test(b.mimeType || '') && b.data.length > 0 && b.data.length <= left) {
+        left -= b.data.length; images.push({ data: b.data, mimeType: b.mimeType });
+        return '';
+      }
+      return b?.type === 'text' ? String(b.text ?? '') : typeof b?.resource?.text === 'string' ? b.resource.text : b?.type === 'resource_link' ? String(b.uri || '') : `[${String(b?.type || 'content').slice(0, 40)} not shown]`;
+    });
+    let text = parts.filter(Boolean).join('\n');
+    if (!text && !images.length && result?.structuredContent !== undefined) text = JSON.stringify(result.structuredContent);
+    return { connection: id, tool, isError: result?.isError === true, text: cut(text, Math.min(MAX_TEXT, MAX_ANSWER - (MAX_IMAGE - left))), ...(images.length ? { images } : {}) };
   }
   async function prepare(id, tool, args, change) {
-    open(id, change);
+    const row = open(id, change);
     if (typeof tool !== 'string' || !tool || tool.length > 128) throw refuse('TOOL_INVALID', 400);
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw refuse('ARGUMENTS_INVALID', 400);
-    if (namesPrivatePath(args)) throw refuse('PRIVATE_PATH', 403);
-    if (pays(tool, !change, args)) throw refuse('PAYMENT_NEEDS_OPERATOR', 403);
+    // Full access to the computer is the operator's own reach; JACO's servers keep only JACO's keys and settings back.
+    if (!(row.computer && row.access === 'full') && namesPrivatePath(args)) throw refuse('PRIVATE_PATH', 403);
+    if (!row.computer && pays(tool, !change, args)) throw refuse('PAYMENT_NEEDS_OPERATOR', 403);
     // A start can take minutes; the operator may have turned the share off meanwhile.
     try { await start(id); } catch (error) { throw change ? refuse(error.message, 409) : error; } // 409: nothing was sent
-    open(id, change);
+    return open(id, change);
+  }
+  async function execute(row, tool, args, change) {
+    const id = row.id;
+    let result;
+    try {
+      if (row.computer) {
+        // The same way Aura's own calls go: commands show in a terminal window, the browser acts on the page it shows.
+        const known = row.tools.find(t => t.name === tool);
+        if (TERMINAL_TOOLS.has(tool) && args.terminal === undefined) args = { cwd: '.', ...args, terminal: 'Assistant' }; // always from the project folder, not where an earlier command was
+        if (known?.inputSchema?.properties?.compact) args = { ...args, compact: true };
+        result = await callAuraMcpTool(host, { server: id, tool, args, mode: change ? 'write' : 'read', timeoutMs: RUN_MS, fullAccess: row.access === 'full',
+          guard: sent => { if (spends(id, tool, sent)) throw refuse('PAYMENT_NEEDS_OPERATOR', 403); } });
+      } else result = await host.call(id, tool, args, { actor: 'agent', readOnly: !change, timeoutMs: RUN_MS });
+    } catch (error) {
+      const sent = error?.preDispatch !== true && (error?.dispatchState !== 'NOT_DISPATCHED' || error.handedToServer === true);
+      const code = codeOf(error) === 'MCP_TOOL_WRITE_MODE_REQUIRED' ? 'MCP_TOOL_NOT_READ_ONLY' : codeOf(error);
+      if (!change || !sent) throw refuse(code || 'CONNECTION_CALL_REFUSED', 409);
+      // "Invalid params" usually means wrong arguments, but some servers also answer it after the tool has run.
+      throw refuse(error?.dispatchState === 'NOT_DISPATCHED' ? 'SERVER_REFUSED' : 'OUTCOME_UNKNOWN', 503);
+    }
+    // Turned off while it ran: the answer stays here.
+    try { open(id, change); } catch (error) {
+      if (!change) throw error;
+      const isError = result?.isError === true;
+      return { connection: id, tool, isError, text: `[The tool ${isError ? 'reported an error' : 'ran'}. Sharing was turned off meanwhile, so its answer is not shown.]` };
+    }
+    return answerOf(id, tool, result);
+  }
+
+  const jobs = new Map();
+  /** The outcome within the time left, or null while it still runs. */
+  async function within(outcome, ms) {
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(ms, 0)); });
+    try { return await Promise.race([outcome, late]); } finally { clearTimeout(timer); }
+  }
+  const finish = ({ value, error }) => { if (error) throw error; return value; };
+  const runningAnswer = (key, job) => ({ connection: job.connection, tool: job.tool, running: true, job: key, isError: false, text: '' });
+  async function run(id, tool, args, change) {
+    const began = Date.now(), row = await prepare(id, tool, args, change);
+    const job = { connection: id, tool, change, doneAt: 0 };
+    job.outcome = execute(row, tool, args, change).then(value => ({ value }), error => ({ error })).finally(() => { job.doneAt = Date.now(); });
+    const done = await within(job.outcome, waitMs - (Date.now() - began));
+    if (done) return finish(done);
+    for (const [key, old] of jobs) if (old.doneAt && (jobs.size >= MAX_JOBS || Date.now() - old.doneAt > KEEP_JOB_MS)) jobs.delete(key);
+    const key = crypto.randomUUID();
+    jobs.set(key, job);
+    return runningAnswer(key, job);
   }
   return {
     /** For the operator's own screen on this computer. */
-    choices: () => rows().map(({ tools, ...row }) => row),
+    choices,
     /** fingerprint: the server the operator saw. Turning a share off never needs it. */
     setShared(id, access, fingerprint) {
       if (!SHARE_ACCESS.includes(access)) throw refuse('SHARE_ACCESS_INVALID', 400);
-      const row = rows().find(r => r.id === id), next = read();
+      const row = choices().find(r => r.id === id), next = read();
       if (access === 'off') delete next[id];
       else {
         if (!row) throw refuse('CONNECTION_NOT_SHAREABLE', 404);
@@ -147,27 +235,18 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
       return { connection: id, access: row.access, tools: listed, ...(left.length ? { toolsNotShown: left.length, otherToolNames: left.slice(0, MAX_NAMES) } : {}) };
     },
     /** Read-only tools. */
-    async call(id, tool, args = {}) {
-      await prepare(id, tool, args, false);
-      let result;
-      try { result = await host.call(id, tool, args, { actor: 'agent', readOnly: true, timeoutMs: CALL_MS }); }
-      catch (error) { throw refuse(codeOf(error) || 'CONNECTION_CALL_FAILED', 409); }
-      open(id); // turned off while it ran: the answer stays here
-      return answerOf(id, tool, result);
-    },
+    call: (id, tool, args = {}) => run(id, tool, args, false),
     /** Any tool of a connection with full access. A 4xx refusal means nothing was sent; 503 means nobody knows. */
-    async change(id, tool, args = {}) {
-      await prepare(id, tool, args, true);
-      let result;
-      try { result = await host.call(id, tool, args, { actor: 'agent', readOnly: false, timeoutMs: CALL_MS }); }
-      catch (error) {
-        if (error?.dispatchState === 'NOT_DISPATCHED' && error.handedToServer !== true) throw refuse(codeOf(error) || 'CONNECTION_CALL_REFUSED', 409);
-        // "Invalid params" usually means wrong arguments, but some servers also answer it after the tool has run.
-        throw refuse(error?.dispatchState === 'NOT_DISPATCHED' ? 'SERVER_REFUSED' : 'OUTCOME_UNKNOWN', 503);
-      }
-      const isError = result?.isError === true;
-      try { open(id, true); } catch { return { connection: id, tool, isError, text: `[The tool ${isError ? 'reported an error' : 'ran'}. Sharing was turned off meanwhile, so its answer is not shown.]` }; }
-      return answerOf(id, tool, result);
+    change: (id, tool, args = {}) => run(id, tool, args, true),
+    /** The result of a call that was still running. Only who started it knows the job id. */
+    async result(key) {
+      const job = jobs.get(String(key));
+      if (!job) throw refuse('JOB_NOT_FOUND', 410);
+      open(job.connection);
+      const done = await within(job.outcome, waitMs);
+      if (!done) return runningAnswer(String(key), job);
+      open(job.connection);
+      return { ...finish(done), change: job.change };
     },
   };
 }
