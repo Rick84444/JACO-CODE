@@ -1804,7 +1804,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
 // V40 is authored in metres in camera space. Keep the existing facial and hair rig.
 function graphiteStudio(model,scene,canvas){
   scene.background=new THREE.Color(0x343638);
-  const cloth=new THREE.MeshStandardMaterial({color:0x45464c,roughness:.96,side:THREE.DoubleSide});
+  const cloth=new THREE.MeshStandardMaterial({color:0x393a40,roughness:.96,side:THREE.DoubleSide});
   const fibers=new Uint8Array(256*256*4);
   let seed=335;
   for(let i=0;i<fibers.length;i+=4){
@@ -1815,12 +1815,26 @@ function graphiteStudio(model,scene,canvas){
   const knit=new THREE.DataTexture(fibers,256,256);
   knit.wrapS=knit.wrapT=THREE.RepeatWrapping;knit.repeat.set(5,5);
   knit.generateMipmaps=true;knit.minFilter=THREE.LinearMipmapLinearFilter;knit.needsUpdate=true;
-  cloth.map=knit;cloth.bumpMap=knit;cloth.bumpScale=.00045;
+  cloth.map=knit;cloth.bumpMap=knit;cloth.bumpScale=.002;
+  const releaseReference=bindReference(model,canvas,cloth);
   const replaced=new Set();
   model.traverse(o=>{
     if(!o.isMesh)return;
     const name=o.material.name;
     if(/^(original_photo|wall_repair_photo|desk_repair_photo|inferred_dark_sides|Notebook|Photo-projected notebook)/.test(name)||/lapel|button-|seam edges/i.test(name)){o.visible=false;return;}
+    if(/V26 neutral platinum|V39.2 continuous/.test(name)){
+      const m=o.material,prior=m.onBeforeCompile.bind(m);
+      m.onBeforeCompile=(shader,renderer)=>{
+        prior(shader,renderer);
+        shader.vertexShader=shader.vertexShader.replace('#include <project_vertex>',`
+          vec3 studioP=(modelMatrix*vec4(transformed,1.)).xyz;
+          float lower=1.-smoothstep(-.05,.14,studioP.y);
+          float front=smoothstep(-2.23,-2.14,studioP.z);
+          transformed+=mat3(inverse(modelMatrix))*vec3(0.,-.032,.115)*lower*front;
+          #include <project_vertex>`);
+      };
+      m.customProgramCacheKey=()=> 'graphiteHair335';m.needsUpdate=true;
+    }
     if(/jacket|sleeve|inner top|photo top|female_casualsuit|knit and woven|suit |stitch thread|light guide/i.test(name)){
       replaced.add(o.material);o.material=cloth;
     }
@@ -1836,16 +1850,56 @@ function graphiteStudio(model,scene,canvas){
   }
   for(const sign of [-1,1]){
     const side=rows=>rows.map(([x,y,z])=>[x*sign,y,z]);
-    tube(side([[0,.059,-2.323],[.096,.061,-2.29],[.134,.038,-2.22],[.117,.012,-2.148],[.063,-.012,-2.107],[0,-.038,-2.093]]),.033,cloth);
-    tube(side([[.013,.079,-2.31],[.096,.079,-2.25],[.111,.048,-2.179],[.089,.024,-2.131],[.037,-.004,-2.091],[0,-.021,-2.081]]),.019,cloth);
+    tube(side([[0,.059,-2.323],[.096,.061,-2.29],[.134,.038,-2.22],[.117,.012,-2.17],[.063,-.012,-2.126],[0,-.038,-2.11]]),.028,cloth);
+    tube(side([[.013,.079,-2.31],[.096,.079,-2.25],[.111,.048,-2.179],[.089,.024,-2.156],[.037,-.004,-2.115],[0,-.021,-2.099]]),.015,cloth);
     const x=.052*sign;
     const ring=new THREE.Mesh(new THREE.TorusGeometry(.006,.0016,10,24),metal);
-    ring.position.set(x,-.018,-2.069);group.add(ring);
+    ring.position.set(x,-.018,-2.087);group.add(ring);
     const end=sign===1?-.243:-.274;
-    tube([[x,-.018,-2.069],[x,-.043,-2.044],[x*1.12,-.125,-2.012],[x*.96,end,-2.003]],.0033,cord);
+    tube([[x,-.018,-2.087],[x,-.043,-2.044],[x*1.12,-.125,-2.012],[x*.96,end,-2.003]],.0033,cord);
     tube([[x*.96,end,-2.003],[x*.96,end-.016,-2.003]],.0036,metal);
   }
   if(trunk){model.updateMatrixWorld(true);trunk.attach(group);}
   canvas.dataset.studioLook='graphite335';
-  return ()=>replaced.forEach(m=>{m.map?.dispose();m.dispose();});
+  return ()=>{releaseReference();replaced.forEach(m=>{m.map?.dispose();m.dispose();});};
+}
+
+// Bind photographic detail once in neutral pose. UVs follow the skinned and
+// morphed vertices; the eyes and changing lip boundary keep their rig materials.
+function bindReference(model,canvas,cloth){
+  const skin=model.getObjectByName('Human');
+  if(!skin?.isSkinnedMesh || skin.material.name!=='Human.body')return ()=>{};
+  const cam=model.getObjectByName('Aura_Terminal_Conversation');
+  if(!cam)return ()=>{};
+  model.updateMatrixWorld(true);
+  const lens=cam.clone();lens.aspect=4/3;lens.updateProjectionMatrix();lens.updateMatrixWorld(true);
+  const count=skin.geometry.attributes.position.count,uv=new Float32Array(count*2),v=new THREE.Vector3();
+  for(let i=0;i<count;i++){
+    skin.getVertexPosition(i,v);v.applyMatrix4(skin.matrixWorld).project(lens);
+    uv[i*2]=(1+v.x)*390;uv[i*2+1]=(1-v.y)*292.5;
+  }
+  skin.geometry.setAttribute('portraitPoint',new THREE.BufferAttribute(uv,2));
+  let closed=false;
+  const atlas=new THREE.TextureLoader().load('/vendor/aura334.webp',texture=>{
+    if(closed)return;
+    const m=skin.material,prior=m.onBeforeCompile.bind(m);
+    m.onBeforeCompile=(shader,renderer)=>{
+      prior(shader,renderer);
+      shader.uniforms.auraReference={value:texture};
+      shader.vertexShader='attribute vec2 portraitPoint; varying vec2 refPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nrefPoint=portraitPoint;');
+      shader.fragmentShader='uniform sampler2D auraReference; varying vec2 refPoint;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+        vec2 face=refPoint-vec2(390.,155.);
+        float weight=1.-smoothstep(.72,1.,length((face-vec2(0.,6.))/vec2(50.,83.)));
+        weight*=smoothstep(.84,1.3,length(vec2(abs(face.x)-24.,face.y)/vec2(15.,8.)));
+        weight*=smoothstep(.84,1.3,length((face-vec2(0.,49.))/vec2(24.,10.)));
+        vec2 photo=vec2(742.,354.)+mat2(2.36,-.25,.25,2.52)*face;
+        vec3 refSkin=texture2D(auraReference,vec2(photo.x/1448.,1.-photo.y/1086.)).rgb;
+        outgoingLight=mix(outgoingLight,refSkin*.82,.64*weight);
+        #include <opaque_fragment>`);
+    };
+    m.customProgramCacheKey=()=> 'graphiteSkin335';m.needsUpdate=true;
+    canvas.dataset.skinDetail='bound';
+  },undefined,()=>{canvas.dataset.skinDetail='unavailable';});
+  atlas.colorSpace=THREE.SRGBColorSpace;
+  return ()=>{closed=true;atlas.dispose();};
 }
