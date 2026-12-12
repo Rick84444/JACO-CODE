@@ -7,6 +7,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/worker.mjs';
 import { knownClient } from '../../site/jacocode.com/oauth-issuer.mjs';
 import { TOOLS } from '../../site/jacocode.com/mcp-gateway.mjs';
+import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
 
 const ORIGIN = 'https://jacocode.com', RESOURCE = ORIGIN + '/mcp';
 const CHATGPT = 'https://chatgpt.com/oauth/client.json', CHATGPT_BACK = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -339,6 +340,14 @@ test('a change needs its permission, runs once per request id, and an unknown ou
   assert.equal((await send('change-0001')).structuredContent.state, 'ALREADY_RUN');
   assert.equal((await send('change-0001', { tool: 'other' })).structuredContent.error, 'CHANGE_CONFLICT');
   assert.equal(pc.seen.length, 1);
+  // The same request in another key order, is still the same request.
+  const ordered = await send('change-0003', { arguments: { a: 1, b: { c: 2, d: 3 } } }); assert.equal(ordered.content[0].text, 'created 7');
+  assert.equal((await send('change-0003', { arguments: { b: { d: 3, c: 2 }, a: 1 } })).structuredContent.state, 'ALREADY_RUN');
+  reply = { status: 200, body: { success: true, isError: true, text: 'title is taken' } };
+  assert.equal((await send('change-0004')).isError, true);
+  const failedBefore = await send('change-0004');
+  assert.equal(failedBefore.structuredContent.state, 'ALREADY_RUN_WITH_ERROR'); assert.equal(failedBefore.isError, true);
+  assert.equal(pc.seen.length, 3);
   // Refused by the computer: nothing was sent, so the same request may be tried again after the user changed the setting.
   reply = { status: 403, body: { success: false, error: 'CONNECTION_IS_READ_ONLY' } };
   const refused = await send('change-0002');
@@ -350,8 +359,17 @@ test('a change needs its permission, runs once per request id, and an unknown ou
     assert.equal((await send(id)).structuredContent.state, 'UNKNOWN');
     reply = { status: 200, body: { success: true, text: 'again' } };
     assert.equal((await send(id)).structuredContent.state, 'UNKNOWN');
+    const other = await send(id, { tool: 'other' });
+    assert.match(other.structuredContent.message, /outcome of that one is unknown/);
     assert.equal(pc.seen.length, before + 1);
   }
+  // The result must reach the assistant even when the record of it cannot be written.
+  const { storage } = w.env.LINK_ROOMS.objects.get('account:owner'), put = storage.put;
+  storage.put = async (key, value) => { if (value?.outcome === 'ACCEPTED') throw Error('STORAGE_DOWN'); return put.call(storage, key, value); };
+  reply = { status: 200, body: { success: true, text: 'created 9' } };
+  assert.equal((await send('change-0200')).content[0].text, 'created 9');
+  storage.put = put;
+  assert.equal((await send('change-0200')).structuredContent.state, 'UNKNOWN');
   assert.doesNotMatch(JSON.stringify([...w.env.LINK_ROOMS.objects.get('account:owner').storage.data]), /private title/);
 });
 
@@ -434,4 +452,21 @@ test('the assistants page: sign-in return, hidden list, removal and unknown comp
   assert.match($('account').textContent, /No computer is connected/);
   await $('list').children[0].children[1].handlers.click();
   assert.equal($('list').children.length, 0); assert.match($('account').textContent, /Access was removed/);
+});
+
+test('request records outlive every grant, and the hourly limit counts only what was sent', async () => {
+  let t = 1_800_000_000_000; const storage = new Storage(), store = createGoalAdmission(storage, { now: () => t, limits: { prefix: 'x:', perHour: 3, kept: 5 } });
+  const ask = id => store.reserve({ requestId: 'request-' + id, goalHash: 'h' });
+  assert.equal((await ask('1')).state, 'RESERVED');
+  t += 89 * 86400_000;
+  assert.deepEqual(await ask('1'), { state: 'DUPLICATE', outcome: 'UNKNOWN', goalId: null });
+  for (const id of ['2', '3']) assert.equal((await ask(id)).state, 'RESERVED');
+  await store.settle({ requestId: 'request-3', outcome: 'NOT_SENT' });
+  for (const id of ['3', '4']) assert.equal((await ask(id)).state, 'RESERVED');
+  assert.equal((await ask('5')).state, 'RATE_LIMITED');
+  t += 3600_000;
+  assert.equal((await ask('5')).state, 'RESERVED');
+  assert.equal((await ask('6')).state, 'RATE_LIMITED', 'full');
+  t += 2 * 86400_000; // the first record is now older than 90 days
+  assert.equal((await ask('6')).state, 'RESERVED');
 });

@@ -29,7 +29,9 @@ Each connection is `off`, `read` or `full`. The choice is stored with a fingerpr
 
 Calls run as actor `agent`, so the standing mandate, switches, agent access and deny lists still decide: a share never gives an assistant more than JACO's own agents have. Full access therefore needs the server's agent access to be "write". Recognised payment tools and money-out API calls are refused whatever is shared; a tool that hides a payment behind a neutral name is not recognised, which is why full access is a choice per connection.
 
-A change needs three things: the `jaco.write` permission on the consent page, full access on the computer, and a `requestId` reserved in the account room before dispatch. The computer answers 4xx only when nothing was sent to the server; anything else that is not a success is reported as UNKNOWN and never repeated.
+A change needs three things: the `jaco.write` permission on the consent page, full access on the computer, and a `requestId` reserved in the account room before dispatch. The computer answers 4xx only when nothing was sent to the server; anything else that is not a success is reported as UNKNOWN and never repeated. An error the server itself returned counts as unknown, because some servers validate after running. Request records are kept 90 days, the longest life of a grant.
+
+A share that stops applying (server removed or replaced, agent access lowered) is ended in storage, so it does not return when the setting is changed back.
 
 The share setting is changed only in JACO's own page. The agent's shell is stopped by `operator-action-guard`; like the logins setting, this is a guard on recognisable commands, not isolation from a hostile local process.
 

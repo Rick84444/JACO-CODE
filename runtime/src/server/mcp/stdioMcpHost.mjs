@@ -416,6 +416,8 @@ export class StdioMcpHost {
     const temporary = `${this.configFile}.${process.pid}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(config, null, 2), { mode: 0o600 });
     fs.renameSync(temporary, this.configFile);
+    // Set by linkConnections: shares that no longer apply end here.
+    try { this.onConfigChange?.(); } catch { /* the configuration itself is saved */ }
   }
 
   configureHuggingFace({ enabled = true, tokenEnv = '' } = {}) {
@@ -610,7 +612,7 @@ export class StdioMcpHost {
     } catch (e) {
       const message = String(e.message || e).slice(0,300); done('failed',message);
       // A JSON-RPC protocol rejection (invalid params, unknown method) means the server ran nothing.
-      throw Object.assign(new Error(message),{dispatchState: e?.preDispatch === true ? 'NOT_DISPATCHED' : 'UNKNOWN'});
+      throw Object.assign(new Error(message),{dispatchState: e?.preDispatch === true ? 'NOT_DISPATCHED' : 'UNKNOWN', handedToServer: true});
     }
   }
 
