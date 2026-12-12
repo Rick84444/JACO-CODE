@@ -242,3 +242,15 @@ test('restart recovers the first operator turn if the timer never started it', a
   assert.deepEqual(seen,['operator-goal:waiting']);
   assert.equal(fresh.recoverPending().accepted,false);
 });
+
+test('an accepted operator goal with a skipped plan does not report work completed', async () => {
+  const timers=[], emitted=[];
+  const cycle=createDevelopmentCycle({memory:memoryFixture(),schedule:fn=>timers.push(fn),
+    emit:(type,payload)=>emitted.push({type,payload}),runTurn:async()=>({ok:true,skipped:'BASELINE_SCORED_HIGHEST'})});
+  cycle.trigger('operator-goal',{eventKey:'operator-goal:read-probe',force:true});
+  await timers.shift()();
+  assert.equal(cycle.state().status,'skipped');
+  assert.equal(cycle.state().last_skip_reason,'BASELINE_SCORED_HIGHEST');
+  assert.deepEqual(emitted.filter(x=>x.type==='development_cycle.skipped').map(x=>x.payload.event_key),['operator-goal:read-probe']);
+  assert.ok(!emitted.some(x=>x.type==='development_cycle.completed'));
+});
