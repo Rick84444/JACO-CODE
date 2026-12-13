@@ -77,6 +77,7 @@ function world(overrides = {}) {
   async function consent(sub, { client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal jaco.memory', email, query = {} } = {}) {
     const verifier = randomBytes(32).toString('base64url');
     const params = { client_id: client, redirect_uri: redirect, response_type: 'code', scope, resource: RESOURCE, code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'), state: 'fixture-state', ...query };
+    for (const k of Object.keys(params)) if (params[k] === undefined) delete params[k];
     const cookie = cookieFor(sub, email);
     const page = await fetch('/oauth/authorize?' + new URLSearchParams(params), { headers: { cookie } });
     const html = await page.text();
@@ -146,7 +147,7 @@ test('dynamic registration (RFC 7591) is advertised, only accepts pinned return 
   assert.deepEqual(client.redirect_uris, [CHATGPT_BACK]);
   for (const bad of [
     { redirect_uris: ['https://evil.example/cb'] }, { redirect_uris: [CHATGPT_BACK, 'https://evil.example/cb'] }, { redirect_uris: ['http://localhost/callback'] },
-    { redirect_uris: [] }, {}, { redirect_uris: [CHATGPT_BACK + '?x=1'] }, { redirect_uris: [CHATGPT_BACK], token_endpoint_auth_method: 'client_secret_basic' },
+    { redirect_uris: [] }, {}, { redirect_uris: [CHATGPT_BACK + '?x=1'] }, { redirect_uris: [CHATGPT_BACK], token_endpoint_auth_method: 'private_key_jwt' },
   ]) assert.equal((await register(bad)).status, 400, JSON.stringify(bad));
   assert.equal((await register('not json')).status, 400);
   assert.equal((await register({ redirect_uris: [CHATGPT_BACK] }, { 'content-type': 'text/plain' })).status, 400);
@@ -585,3 +586,35 @@ test('a personal token works like an assistant grant: needs the terms, hides its
   assert.equal((await (await w.fetch('/link/v1/assistants/revoke', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ id: row.id }) })).json()).revoked, true);
   assert.equal((await w.rpc(made.token, 'ping')).status, 401);
 });
+
+test('Muse and Gemini register themselves, a requested client secret is answered with a public client, and the flow completes', async () => {
+  const w = world();
+  const register = body => w.fetch('/oauth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const MUSE = 'https://agent.meta.ai/api/hatch/oauth/callback';
+  const muse = await (await register({ client_name: 'whatever', redirect_uris: [MUSE], token_endpoint_auth_method: 'none' })).json();
+  assert.equal(muse.client_name, 'Muse');
+  const googleUris = ['https://oauth-redirect.googleusercontent.com/r/p1', 'https://oauth-redirect-sandbox.googleusercontent.com/r/p1', 'https://vertexaisearch.cloud.google.com/oauth-redirect', 'https://gemini.google.com/oauth-redirect',
+    'https://oauth-redirect-test.googleusercontent.com/r/p1', 'https://oauth-redirect.googleusercontent.com/r/p2'];
+  const res = await register({ redirect_uris: googleUris, token_endpoint_auth_method: 'client_secret_post' });
+  assert.equal(res.status, 201);
+  const gemini = await res.json();
+  assert.equal(gemini.client_name, 'Gemini'); assert.equal(gemini.token_endpoint_auth_method, 'none'); assert.equal(gemini.client_secret, undefined);
+  for (const bad of [['https://oauth-redirect.googleusercontent.com.evil.example/r/p'], ['https://agent.meta.ai/other'], ['https://gemini.google.com/other'], ['https://oauth-redirect.googleusercontent.com/x'], [MUSE, googleUris[0]]]) {
+    const r = await register({ redirect_uris: bad });
+    assert.equal(r.status, 400, bad[0]);
+  }
+  // The refused address is named so the person who sees the error can report it.
+  const refused = await (await register({ redirect_uris: ['https://unknown.example/cb'] })).json();
+  assert.match(refused.error_description, /unknown\.example/);
+  // A registered client may leave out "resource" (a wrong one is still refused); a pinned one may not.
+  const done = await w.connect('owner', { client: muse.client_id, redirect: MUSE, query: { resource: undefined } });
+  assert.equal(done.allowed.status, 302); assert.ok(done.tokens.access_token);
+  const wrong = await w.consent('owner', { client: muse.client_id, redirect: MUSE, query: { resource: 'https://other.example/mcp' } });
+  assert.equal(new URL(wrong.page.headers.get('location')).searchParams.get('error'), 'invalid_target');
+  // client_secret_basic: the id comes in the header, the secret is not used.
+  const basic = await w.connect('owner', { client: gemini.client_id, redirect: googleUris[0], noExchange: true });
+  const viaHeader = await w.fetch('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: 'Basic ' + btoa(encodeURIComponent(gemini.client_id) + ':ignored') },
+    body: new URLSearchParams({ grant_type: 'authorization_code', redirect_uri: googleUris[0], code: basic.back.searchParams.get('code'), code_verifier: basic.verifier }) });
+  assert.equal(viaHeader.status, 200); assert.ok((await viaHeader.json()).access_token);
+});
+

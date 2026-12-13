@@ -49,6 +49,12 @@ const registrable = uri => {
     if (u.hostname === 'chatgpt.com' && (u.pathname === '/connector_platform_oauth_redirect' || /^\/connector\/oauth\/[A-Za-z0-9_-]{1,120}$/.test(u.pathname))) return 'ChatGPT';
     if (u.hostname === 'chat.openai.com' && /^\/aip\/[A-Za-z0-9_-]{1,120}\/oauth\/callback$/.test(u.pathname)) return 'ChatGPT';
     if (u.hostname === 'claude.ai' && u.pathname === '/api/mcp/auth_callback') return 'Claude';
+    // Meta Muse (published by services that support it; Muse registers itself with exactly this address).
+    if (u.hostname === 'agent.meta.ai' && u.pathname === '/api/hatch/oauth/callback') return 'Muse';
+    // Gemini (consumer app and Enterprise). Google-owned hosts only, fixed paths. Not confirmed from Google's own documentation:
+    // the first registration seen in the log decides whether this list is complete.
+    if (['oauth-redirect.googleusercontent.com', 'oauth-redirect-sandbox.googleusercontent.com', 'oauth-redirect-test.googleusercontent.com'].includes(u.hostname) && /^\/r\/[A-Za-z0-9_-]{1,120}$/.test(u.pathname)) return 'Gemini';
+    if (['vertexaisearch.cloud.google.com', 'gemini.google.com'].includes(u.hostname) && u.pathname === '/oauth-redirect') return 'Gemini';
   } catch { /* not a URL */ }
   return null;
 };
@@ -97,6 +103,15 @@ function single(params) {
   for (const [k, v] of params) { if (Object.hasOwn(out, k)) return null; out[k] = v; }
   return out;
 }
+/** client_secret_basic: a client that asked for a secret may send its id in the Authorization header. The secret is not used. */
+function withBasicClient(request, q) {
+  const m = /^Basic ([A-Za-z0-9+/=]{1,6000})$/.exec(request.headers.get('authorization') || '');
+  if (!m || q.client_id !== undefined) return q;
+  try {
+    const id = decodeURIComponent(atob(m[1]).split(':')[0]);
+    return id ? { ...q, client_id: id } : q;
+  } catch { return q; }
+}
 async function form(request, limit = 8192) {
   if ((request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') return null;
   if (Number(request.headers.get('content-length') || 0) > limit) return null;
@@ -128,13 +143,16 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     try { body = text.length > 4096 ? null : JSON.parse(text); } catch { body = null; }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('invalid_client_metadata', 'Invalid JSON');
     const uris = body.redirect_uris;
-    if (!Array.isArray(uris) || !uris.length || uris.length > 5 || !uris.every(u => typeof u === 'string' && u.length <= 300)) return fail('invalid_redirect_uri', 'redirect_uris must list 1 to 5 addresses');
+    if (!Array.isArray(uris) || !uris.length || uris.length > 10 || !uris.every(u => typeof u === 'string' && u.length <= 300)) return fail('invalid_redirect_uri', 'redirect_uris must list 1 to 10 addresses');
     const names = new Set(uris.map(registrable));
-    if (names.has(null) || names.size !== 1) return fail('invalid_redirect_uri', 'Unsupported redirect address');
-    if (body.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== 'none') return fail('invalid_client_metadata', 'Only public clients (none) are supported');
+    if (names.has(null) || names.size !== 1) return fail('invalid_redirect_uri', 'Unsupported redirect address: ' + String(uris.find(u => !registrable(u)) ?? uris[0]).replace(/[^\x21-\x7e]/g, '?').slice(0, 120));
+    // Some clients ask for a client secret by default. RFC 7591 3.2.1 lets the server answer with what it will do: a public client, PKCE.
+    if (body.token_endpoint_auth_method !== undefined && !['none', 'client_secret_post', 'client_secret_basic'].includes(body.token_endpoint_auth_method)) return fail('invalid_client_metadata', 'Unsupported token_endpoint_auth_method');
     const name = [...names][0], redirects = [...new Set(uris)];
+    const sealed = await seal(secret, 'client', { r: redirects, n: name });
+    if (sealed.length > 4000) return fail('invalid_redirect_uri', 'Too many or too long redirect addresses');
     return json({
-      client_id: DCR_PREFIX + await seal(secret, 'client', { r: redirects, n: name }), client_id_issued_at: Math.floor(Date.now() / 1000),
+      client_id: DCR_PREFIX + sealed, client_id_issued_at: Math.floor(Date.now() / 1000),
       client_name: name, redirect_uris: redirects, token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'], scope: ALL_SCOPES.join(' '),
     }, 201);
@@ -167,13 +185,14 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     const q = single(params);
     if (!q) return bad('Assistenten skickade en ogiltig begäran.', 'The assistant sent an invalid request.');
     const client = await clientFor(q.client_id);
-    if (!client) return bad('Assistenten stöds inte ännu. ChatGPT, Claude, Claude Code och VS Code stöds.', 'This assistant is not supported yet. ChatGPT, Claude, Claude Code and VS Code are supported.');
+    if (!client) return bad('Assistenten stöds inte ännu. ChatGPT, Claude, Claude Code, VS Code, Gemini och Muse stöds.', 'This assistant is not supported yet. ChatGPT, Claude, Claude Code, VS Code, Gemini and Muse are supported.');
     if (!client.redirect(q.redirect_uri)) return bad('Assistentens returadress stämmer inte.', 'The assistant’s return address does not match.');
     const refuse = error => ({ response: back(q.redirect_uri, { error, state: String(q.state || '').slice(0, 1024) }) });
     if (q.response_type !== 'code') return refuse('unsupported_response_type');
     if (q.code_challenge_method !== 'S256' || !SECRET.test(q.code_challenge || '') || String(q.state || '').length > 1024) return refuse('invalid_request');
     // Required: a client sent here by another server's metadata does not name this resource (RFC 8707, mix-up).
-    if (q.resource !== resource) return refuse('invalid_target');
+    // Registered clients (Gemini, Muse) may not name it; a wrong value is still refused, and PKCE and the pinned address still apply.
+    if (q.resource !== resource && !(q.resource === undefined && String(q.client_id).startsWith(DCR_PREFIX))) return refuse('invalid_target');
     const asked = String(q.scope || '').split(/\s+/).filter(s => ALL_SCOPES.includes(s));
     return { request: { c: q.client_id, r: q.redirect_uri, h: q.code_challenge, t: q.state || '', p: ALL_SCOPES.filter(s => s === 'jaco.read' || asked.includes(s)) } };
   }
@@ -223,7 +242,7 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     return issued ? back(q.r, { code: code.token, state: q.t }) : again();
   }
   async function token(request) {
-    const raw = await form(request), q = raw && single(raw);
+    const raw = await form(request), q = raw && single(raw) && withBasicClient(request, single(raw));
     if (!q) return oauthError('invalid_request');
     if (q.resource !== undefined && q.resource !== resource) return oauthError('invalid_target');
     if (!await clientFor(q.client_id)) return oauthError('invalid_client', 401);
@@ -241,7 +260,7 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     return json({ access_token: access.token, token_type: 'Bearer', expires_in: Math.max(1, result.expiresAt - Math.floor(Date.now() / 1000)), refresh_token: refresh.token, scope: result.scopes.join(' ') });
   }
   async function revoke(request) {
-    const raw = await form(request), q = raw && single(raw);
+    const raw = await form(request), q = raw && single(raw) && withBasicClient(request, single(raw));
     if (!q) return oauthError('invalid_request');
     if (!await clientFor(q.client_id)) return oauthError('invalid_client', 401);
     const held = await open('refresh', q.token) || await open('access', q.token);
