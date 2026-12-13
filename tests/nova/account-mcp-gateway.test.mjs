@@ -7,7 +7,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/worker.mjs';
 import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
 import { knownClient } from '../../site/jacocode.com/oauth-issuer.mjs';
-import { TOOLS } from '../../site/jacocode.com/mcp-gateway.mjs';
+import { TOOLS, versionAtLeast } from '../../site/jacocode.com/mcp-gateway.mjs';
 import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
 
 const ORIGIN = 'https://jacocode.com', RESOURCE = ORIGIN + '/mcp';
@@ -65,14 +65,14 @@ function world(overrides = {}) {
   /** A computer that is online for an account. respond(rpc) returns {status, body}, or null to never answer. */
   async function pc(sub, respond, deviceId = PC) {
     env.LINK_ROOMS.get('account:' + sub);
-    const room = env.LINK_ROOMS.objects.get('account:' + sub), seen = [];
+    const room = env.LINK_ROOMS.objects.get('account:' + sub), seen = [], probes = [];
     await room.storage.put('device:' + deviceId, { label: 'Windows PC', createdAt: '2026-12-12T00:00:00.000Z' });
     const host = room.socket({ role: 'host', deviceId, sessionId: 'host-' + deviceId, expiresAt: Date.now() + 1e7, pending: [] }, async text => {
-      const rpc = JSON.parse(text); seen.push(rpc);
+      const rpc = JSON.parse(text); if (!(rpc.method === 'GET' && rpc.path === '/api/runtime/identity' && !rpc.explicit)) seen.push(rpc); else probes.push(rpc);
       const answer = await respond(rpc);
       if (answer) await room.object.webSocketMessage(host, JSON.stringify({ type: 'rpc_result', id: rpc.id, ...answer }));
     });
-    return { seen, host };
+    return { seen, probes, host };
   }
   async function consent(sub, { client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal jaco.memory', email, query = {} } = {}) {
     const verifier = randomBytes(32).toString('base64url');
@@ -268,7 +268,7 @@ test('each account reaches only its own computer', async () => {
   assert.equal((await w.call(bo, 'jaco_identity')).structuredContent.identity.owner, 'bo');
   const cross = await w.call(anna, 'jaco_identity', { computer: PC2 });
   assert.equal(cross.isError, true); assert.equal(cross.structuredContent.error, 'COMPUTER_UNKNOWN');
-  assert.equal(a.seen.length, 1); assert.equal(b.seen.length, 1);
+  assert.equal(a.probes.length, 1); assert.equal(b.probes.length, 1);
   assert.deepEqual((await w.call(anna, 'jaco_account')).structuredContent.computers.map(c => c.computer), [PC]);
 });
 
@@ -338,7 +338,11 @@ test('no computer, offline, several computers and an old JACO each say what to d
   const refused = (await w.call(token, 'jaco_plan')).structuredContent;
   assert.equal(refused.error, 'NO_COMPUTER'); assert.equal(refused.installUrl, none.structuredContent.installUrl);
   const pc = await w.pc('owner', async () => ({ status: 403, body: { error: 'REMOTE_CALL_NOT_PERMITTED' } }));
-  assert.match((await w.call(token, 'jaco_connections')).structuredContent.message, /Update JACO/);
+  const old = await w.call(token, 'jaco_connections');
+  assert.equal(old.isError, true, 'a refusal without version evidence must remain a refusal');
+  assert.equal(old.structuredContent.error, 'REMOTE_CALL_NOT_PERMITTED');
+  assert.equal(old.structuredContent.updateAvailable, undefined);
+  assert.doesNotMatch(JSON.stringify(old.structuredContent), /too old/i);
   const other = await w.pc('owner', async () => ({ status: 200, body: { second: true } }), PC2);
   assert.equal((await w.call(token, 'jaco_identity')).structuredContent.error, 'SELECT_A_PC');
   assert.equal((await w.call(token, 'jaco_identity', { computer: PC2 })).structuredContent.identity.second, true);
@@ -396,7 +400,8 @@ test('a change needs its permission, runs once per request id, and an unknown ou
   const refused = await send('change-0002');
   assert.equal(refused.structuredContent.error, 'CONNECTION_IS_READ_ONLY'); assert.match(refused.structuredContent.message, /Full access.*Nothing was changed/);
   reply = { status: 404, body: { error: 'NOT_FOUND' } };
-  assert.match((await send('change-0002')).structuredContent.message, /Update JACO/);
+  assert.equal((await send('change-0002')).structuredContent.reason, 'REMOTE_RESOURCE_NOT_FOUND');
+  assert.equal((await send('change-0002')).structuredContent.state, 'UNKNOWN', 'a resource 404 does not allow an automatic retry');
   for (const [i, unknown] of [{ status: 503, body: { error: 'OUTCOME_UNKNOWN' } }, { status: 502, body: { error: 'LOCAL_RESPONSE_TOO_LARGE' } }, { status: 200, body: {} }].entries()) {
     reply = unknown; const id = 'change-010' + i, before = pc.seen.length;
     assert.equal((await send(id)).structuredContent.state, 'UNKNOWN');
@@ -618,3 +623,107 @@ test('Muse and Gemini register themselves, a requested client secret is answered
   assert.equal(viaHeader.status, 200); assert.ok((await viaHeader.json()).access_token);
 });
 
+
+const identity = version => async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version } }
+  : { status: 200, body: { connections: [], entries: [], total: 0, health: null, plans: [] } };
+
+test('capabilities: an older computer keeps a stable catalog, and is never told it is "too old"', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
+  const pc = await w.pc('owner', identity('0.23.1'));
+  const listed = (await (await w.rpc(token, 'tools/list')).json()).result.tools.map(t => t.name);
+  for (const name of ['jaco_account', 'jaco_identity', 'jaco_plan', 'jaco_submit_goal']) assert.ok(listed.includes(name), name);
+  assert.equal(listed.length, TOOLS.length, 'the catalog is stable for clients that cache it');
+  const before = pc.seen.length;
+  const answer = (await w.call(token, 'jaco_memory_write', { text: 'a decision' })).structuredContent;
+  assert.equal(answer.available, false); assert.equal(answer.updateAvailable, true);
+  assert.equal(pc.seen.slice(before).some(r => r.path.includes('/memory/')), false, 'nothing is sent to a computer that cannot take it');
+  const account = (await w.call(token, 'jaco_account')).structuredContent.computers[0];
+  assert.equal(account.version, '0.23.1'); assert.equal(account.updateAvailable, true); assert.ok(account.unavailableTools.includes('jaco_computer_health'));
+  assert.doesNotMatch(JSON.stringify([listed, answer, account]), /too old/i);
+});
+
+test('capabilities: a current computer, an unreadable one and several computers get every tool', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
+  const current = await w.pc('owner', identity('0.24.0'));
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length);
+  assert.equal((await w.call(token, 'jaco_memory_read')).structuredContent.available, undefined);
+  assert.equal((await w.call(token, 'jaco_account')).structuredContent.computers[0].updateAvailable, undefined);
+  current.host.close();
+  const silent = await w.pc('owner', async () => ({ status: 500, body: {} }), PC2);
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length, 'an unreadable version hides nothing');
+  silent.host.close();
+  await w.pc('owner', identity('0.23.1')); await w.pc('owner', identity('0.24.0'), 'cccdefghijklmnopqrst');
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length, 'with several computers the call decides');
+});
+
+test('capabilities: versions compare as numbers', () => {
+  assert.equal(versionAtLeast('0.24.0', '0.24.0'), true); assert.equal(versionAtLeast('0.23.9', '0.24.0'), false);
+  assert.equal(versionAtLeast('0.100.0', '0.24.0'), true); assert.equal(versionAtLeast('1.0.0', '0.24.0'), true);
+  assert.equal(versionAtLeast('0.24.1-beta', '0.24.0'), true); assert.equal(versionAtLeast('nonsense', '0.24.0'), null); assert.equal(versionAtLeast(undefined, '0.24.0'), null);
+});
+
+test('runtime compatibility matrix: current, two previous full releases, and the live legacy version', async () => {
+  for (const [version, supported] of [['0.24.0', true], ['0.23.3', false], ['0.23.2', false], ['0.23.1', false]]) {
+    const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
+    const token = (await w.connect('owner')).tokens.access_token;
+    const pc = await w.pc('owner', identity(version));
+    assert.equal((await w.call(token, 'jaco_account')).structuredContent.computers[0].version, version);
+    assert.deepEqual((await w.call(token, 'jaco_plan')).structuredContent.goals, []);
+    const before = pc.seen.length;
+    const memory = (await w.call(token, 'jaco_memory_read')).structuredContent;
+    assert.equal(pc.seen.slice(before).some(r => r.path.endsWith('/memory/read')), supported);
+    if (supported) assert.deepEqual(memory.entries, []);
+    else assert.equal(memory.reason, 'NOT_AVAILABLE_ON_THIS_COMPUTER_YET');
+    assert.doesNotMatch(JSON.stringify(memory), /too old|updates itself/i);
+  }
+});
+test('runtime capability probing is disabled by default', async () => {
+  const w = world();
+  const token = (await w.connect('owner')).tokens.access_token;
+  const pc = await w.pc('owner', identity('0.23.1'));
+  const listed = (await w.call(token, 'jaco_account')).structuredContent;
+  assert.equal(listed.computers[0].version, undefined);
+  assert.equal(pc.probes.length + pc.seen.length, 0);
+});
+
+test('two chat grants on one account share the direct read, goal receipt and scoped memory contract', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
+  const goalId = 'foundation-demo-fixture', receipt = 'fixture:read:line-count';
+  const plans = [], entries = [];
+  const ok = body => ({ status: 200, body: { success: true, ...body } });
+  const pc = await w.pc('owner', async ({ method, path, body }) => {
+    if (path === '/api/runtime/identity') return ok({ version: '0.24.0' });
+    if (path.endsWith('/connections/call')) return ok({ text: '3 lines', isError: false });
+    if (method === 'POST' && path === '/api/aura/workbench/start-goal') {
+      plans.push({ id: goalId, title: 'Count lines', status: 'ACTIVE', progress: { done: 0, total: 1 }, nodes: [] });
+      return { status: 201, body: { success: true, goal: { id: goalId } } };
+    }
+    if (path === '/api/aura/plan') return ok({ plans });
+    if (path.endsWith('/memory/write')) {
+      const entry = { id: 'm-fixture', at: '2026-12-13T21:24:00.000Z', ...body };
+      entries.push(entry);
+      return ok({ entry });
+    }
+    if (path.endsWith('/memory/read')) return ok({ entries: entries.filter(e => e.goalId === body.goalId), total: entries.length });
+    throw new Error('Unexpected fixture route: ' + method + ' ' + path);
+  });
+  const first = (await w.connect('owner')).tokens.access_token;
+  const second = (await w.connect('owner')).tokens.access_token;
+  const outsider = (await w.connect('different-owner')).tokens.access_token;
+  assert.equal((await w.call(first, 'jaco_account')).structuredContent.computers[0].computer, PC);
+  assert.equal((await w.call(second, 'jaco_account')).structuredContent.computers[0].computer, PC);
+  const direct = await w.call(first, 'jaco_use_connection', { connection: 'demo-docs', tool: 'count_lines', arguments: { file: 'sample.txt' } });
+  assert.equal(direct.content[0].text, '3 lines');
+  assert.equal(plans.length, 0, 'direct tools do not create background jobs');
+  const goal = await w.call(first, 'jaco_submit_goal', { goal: 'Count the lines of the demo sample.', requestId: 'foundation-demo-fixture-1' });
+  assert.equal(goal.structuredContent.state, 'ACCEPTED');
+  assert.equal(goal.structuredContent.goalId, goalId);
+  assert.equal((await w.call(second, 'jaco_plan')).structuredContent.goals[0].status, 'ACTIVE');
+  Object.assign(plans[0], { status: 'VERIFIED', progress: { done: 1, total: 1 },
+    nodes: [{ key: 'demo', title: 'Count sample', status: 'VERIFIED', statusText: 'Done', evidenceRefs: [receipt] }] });
+  assert.deepEqual((await w.call(second, 'jaco_plan')).structuredContent.goals[0].steps[0].evidence, [receipt]);
+  assert.equal((await w.call(second, 'jaco_memory_write', { text: '3 lines', kind: 'result', goalId })).structuredContent.saved, true);
+  assert.equal((await w.call(first, 'jaco_memory_read', { goalId })).structuredContent.entries[0].text, '3 lines');
+  assert.equal((await w.call(outsider, 'jaco_plan')).structuredContent.error, 'NO_COMPUTER');
+  assert.equal(pc.seen.filter(r => r.method === 'POST' && r.path === '/api/aura/workbench/start-goal').length, 1);
+});
