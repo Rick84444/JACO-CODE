@@ -5,7 +5,7 @@
   --grad:linear-gradient(135deg,#22d3ee,#3b82f6 60%,#6366f1);
   --chrome:linear-gradient(180deg,#ffffff 0%,#dfe9f7 22%,#8ea3bf 46%,#1d2838 50%,#6f86a6 56%,#e8f1ff 78%,#9fb3cc 100%);
   --cut:12px;
-  font-family:"Rajdhani","Orbitron","Eurostile","Segoe UI Variable Display","Segoe UI",Inter,system-ui,sans-serif;
+  font-family:"Helvetica Neue",Helvetica,Arial,sans-serif;
   color:var(--text);background:var(--bg);
 }
 body{background:
@@ -216,3 +216,5 @@ body{background:radial-gradient(60% 30% at 50% 20%,rgba(30,80,220,.10),transpare
 .stage::before{display:none}
 .logo-hero img{width:min(94vw,440px)}
 @media (prefers-reduced-motion:reduce){.core-img{animation:none}}
+/* Rick 2026-12-13: Helvetica everywhere. */
+body,.wordmark,button,input,textarea,select{font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
