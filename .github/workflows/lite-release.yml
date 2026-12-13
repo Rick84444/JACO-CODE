@@ -311,8 +311,7 @@ jobs:
           for file in download/jaco-lite.zip.sha256 download/jaco-lite-windows.zip.sha256 \
                       download/jaco-lite-android.zip.sha256 download/latest.json install.sh install.ps1 \
                       index.html style.css brand/jaco-logo.png \
-                      agents.html agent-services.json llms.txt sitemap.xml \
-                      link/remote.html link/remote.js link/connect.html link/manifest.webmanifest; do
+                      agents.html agent-services.json llms.txt sitemap.xml; do
             case "$file" in index.html) url=''; ;; *) url="$file"; ;; esac
             out="$RUNNER_TEMP/public-$(echo "$file" | tr / -)"
             curl --fail --location --retry 4 --retry-delay 5 "https://jacocode.com/$url" --output "$out"
@@ -330,4 +329,10 @@ jobs:
             want="$(node -p 'const m=JSON.parse(require("fs").readFileSync("'"$SITE"'/download/latest.json","utf8"));Object.values(m.files).find(e=>e.file==="'"$name"'.zip").sha256')"
             got="$(sha256sum "$out" | cut -d" " -f1)"
             test "$want" = "$got"
+          done
+          # /link/* sits behind Google sign-in (LINK_ENABLED=private), so an anonymous request is sent to the
+          # sign-in page and cannot be compared byte for byte. It must answer, either with the page or with that redirect.
+          for file in link/remote.html link/connect.html; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "https://jacocode.com/$file")"
+            case "$code" in 200|302|303|401) ;; *) echo "::error::/$file answered $code"; exit 1 ;; esac
           done
