@@ -1,0 +1,43 @@
+name: JACO isolated staging read-only probe bootstrap
+on:
+  push:
+    branches: [ops/stage-jaco-581-probe-20261213]
+permissions:
+  contents: read
+concurrency: jaco-isolated-staging-581
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify the merged compatibility contract
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 6a47aefa30b22aaa41a1c1ccc6ac0fc33046031a
+          node --test tests/nova/account-mcp-gateway.test.mjs
+      - name: Deploy only the isolated staging Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          cfg=site/jacocode.com/wrangler.test.jsonc
+          node --input-type=module -e 'import fs from "node:fs";const c=JSON.parse(fs.readFileSync(process.argv[1],"utf8").replace(/^\s*\/\/.*$/gm,""));if(c.name!=="jaco-site-test" || c.routes || c.route || c.env || c.workers_dev!==true) process.exit(1);' "$cfg"
+          umask 077
+          node .github/staging-581/bootstrap.mjs .github/staging-581/probe-public.pem "$RUNNER_TEMP"
+          trap 'rm -f -- "$RUNNER_TEMP/stage-secrets.json"' EXIT
+          npx --yes wrangler@4.103.0 deploy --config "$cfg" --secrets-file "$RUNNER_TEMP/stage-secrets.json" --var LINK_ENABLED:private --var LINK_OWNER_EMAIL:probe@example.invalid --var MCP_RUNTIME_COMPAT_ENABLED:1 --var PUBLIC_ORIGIN:https://jaco-site-test.dickjacobsson022.workers.dev
+          curl --retry 5 --retry-all-errors --fail --silent --show-error https://jaco-site-test.dickjacobsson022.workers.dev/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST https://jaco-site-test.dickjacobsson022.workers.dev/mcp)" = 401
+      - uses: actions/upload-artifact@v4
+        with:
+          name: isolated-stage-probe-session-encrypted
+          path: ${{ runner.temp }}/probe-session.enc
+          retention-days: 1
+          if-no-files-found: error
