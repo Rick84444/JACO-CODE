@@ -126,11 +126,21 @@ test('release runs the installed launcher as a non-admin from real Program Files
   const wf = fs.readFileSync(new URL('../../.github/workflows/jaco-windows-release.yml', import.meta.url), 'utf8');
   const probe = fs.readFileSync(new URL('../../windows/product/Test-InstalledReadOnly.ps1', import.meta.url), 'utf8');
   assert.match(wf, /Join-Path \$env:ProgramFiles 'JACO-CI-Payload'/);
-  assert.match(wf, /Test-InstalledReadOnly\.ps1 -InstallDir \$installDir/);
+  assert.match(wf, /Test-InstalledReadOnly\.ps1 -InstallDir \$protected -Installer \$exe/);
   assert.match(probe, /Start-Process .* -Credential \$credential -LoadUserProfile/);
   assert.match(probe, /WindowsBuiltInRole\]::Administrator/);
   assert.match(probe, /CI_BOOT_PACKAGE_WAS_WRITABLE/);
+  assert.match(probe, /JACO_STANDARD_USER_INSTALL_REINSTALL_UNINSTALL_VERIFIED/);
   assert.match(probe, /Start-JACO\.ps1'\) -NoBrowser/);
   assert.match(probe, /CI_STANDARD_USER_RUNTIME_OWNER_MISMATCH/);
   assert.match(probe, /CI_STANDARD_USER_JOURNAL_NOT_IN_LOCALAPPDATA/);
+});
+
+test('Windows setup always uses current-user install, registry, and shortcuts', () => {
+  const setup=fs.readFileSync(new URL('../../windows/product/JACO.iss',import.meta.url),'utf8');
+  assert.match(setup, /^PrivilegesRequired=lowest$/m);
+  assert.ok(setup.includes(String.raw`DefaultDirName={localappdata}\Programs\JACO CODE`));
+  assert.match(setup, /PrepareToInstall/);
+  assert.ok(setup.includes(String.raw`Root: HKCU; Subkey: "Software\JACO CODE"`));
+  assert.doesNotMatch(setup, /PrivilegesRequiredOverridesAllowed|Root: HKLM|\{common(?:desktop|programs|startup)\}/);
 });

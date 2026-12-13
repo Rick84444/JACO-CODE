@@ -1,6 +1,6 @@
-# Windows CI only. Boot the installer payload as a fresh standard user from Program Files.
+# Windows CI only: verify per-user Setup and boot the payload read-only as a standard user.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$InstallDir,[Parameter(Mandatory)][string]$ExpectedRuntimeVersion,[Parameter(Mandatory)][string]$ExpectedCommit)
+param([Parameter(Mandatory)][string]$InstallDir,[Parameter(Mandatory)][string]$Installer,[Parameter(Mandatory)][string]$ExpectedRuntimeVersion,[Parameter(Mandatory)][string]$ExpectedCommit)
 $ErrorActionPreference = 'Stop'
 if (!$env:GITHUB_ACTIONS -or $env:RUNNER_OS -ne 'Windows') { throw 'CI_WINDOWS_RUNNER_REQUIRED' }
 $install = (Resolve-Path -LiteralPath $InstallDir).Path
@@ -21,6 +21,7 @@ try {
   if ((Get-Service seclogon).StartType -eq 'Disabled') { Set-Service seclogon -StartupType Manual }
   Start-Service seclogon
   $childFile = Join-Path $proofDir 'boot-standard.ps1'
+  Copy-Item -LiteralPath $Installer -Destination (Join-Path $proofDir 'JACO-Setup.exe')
   @'
 param($InstallDir,$ProofDir,$ExpectedSid)
 $ErrorActionPreference = 'Stop'
@@ -42,10 +43,28 @@ try {
   if (!$local) { throw 'CI_STANDARD_USER_LOCALAPPDATA_MISSING' }
   $env:LOCALAPPDATA = $local
   $data = Join-Path $local 'JACO'
+  $perUser = Join-Path $local 'Programs\JACO CODE'
+  $setup = Join-Path $ProofDir 'JACO-Setup.exe'
+  $setupArgs = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=guardianautostart')
+  $startUp = Join-Path ([Environment]::GetFolderPath('Startup')) 'JACO Health Guardian.lnk'
+  foreach ($operation in @('INSTALL','REINSTALL')) {
+    $result = Start-Process -FilePath $setup -ArgumentList $setupArgs -PassThru -Wait
+    if ($result.ExitCode -ne 0) { throw "CI_STANDARD_USER_SETUP_${operation}_FAILED:$($result.ExitCode)" }
+    $registeredPath = Get-ItemPropertyValue -Path 'HKCU:\Software\JACO CODE' -Name 'InstallRoot'
+    if ($registeredPath -ne $perUser -or !(Test-Path -LiteralPath (Join-Path $perUser 'runtime\dist\server.cjs'))) {
+      throw 'CI_STANDARD_USER_INSTALL_NOT_IN_LOCALAPPDATA'
+    }
+    if (!(Test-Path -LiteralPath $startUp)) { throw 'CI_STANDARD_USER_STARTUP_LINK_MISSING' }
+  }
+  $remove = Start-Process -FilePath (Join-Path $perUser 'unins000.exe') -ArgumentList $setupArgs[0..2] -PassThru -Wait
+  if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $startUp) -or
+      (Get-ItemPropertyValue -Path 'HKCU:\Software\JACO CODE' -Name 'InstallRoot' -ErrorAction SilentlyContinue)) {
+    throw 'CI_STANDARD_USER_UNINSTALL_FAILED'
+  }
   # Reproduce the inherited stale checkout variable; the packaged launcher must ignore it.
   $env:JACO_RUNTIME_DIR = Join-Path $ProofDir 'not-the-installed-runtime'
   Set-Content -LiteralPath (Join-Path $ProofDir 'identity.json') -Value (@{
-    standardUser=$true; installWriteDenied=$true; dataRoot=$data
+    standardUser=$true; perUserSetupVerified=$true; installWriteDenied=$true; dataRoot=$data
   } | ConvertTo-Json -Compress) -Encoding UTF8
   & (Join-Path $InstallDir 'windows\product\Start-JACO.ps1') -NoBrowser
   exit 0
@@ -58,7 +77,7 @@ try {
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}" "{3}"' -f $childFile,$install,$proofDir,$userSid
   $child = Start-Process -FilePath $powershell -ArgumentList $args -Credential $credential -LoadUserProfile -WindowStyle Hidden -WorkingDirectory $proofDir -PassThru
-  if (!$child.WaitForExit(180000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
+  if (!$child.WaitForExit(600000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
   if ($child.ExitCode -ne 0) {
     $fail = Get-Content -LiteralPath (Join-Path $proofDir 'failed.txt') -ErrorAction SilentlyContinue
     $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
@@ -69,6 +88,8 @@ try {
   }
   $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw | ConvertFrom-Json
   if (!$info.standardUser -or !$info.installWriteDenied) { throw 'CI_STANDARD_USER_DENIAL_NOT_VERIFIED' }
+  if (!$info.perUserSetupVerified) { throw 'CI_PER_USER_SETUP_NOT_VERIFIED' }
+  Write-Host 'JACO_STANDARD_USER_INSTALL_REINSTALL_UNINSTALL_VERIFIED'
   $identity = Invoke-RestMethod 'http://127.0.0.1:3000/api/runtime/identity' -TimeoutSec 5
   if (!$identity.success -or $identity.version -ne $ExpectedRuntimeVersion -or $identity.sourceCommit -ne $ExpectedCommit) { throw 'CI_STANDARD_USER_WRONG_RUNTIME' }
   $gui = Invoke-WebRequest 'http://127.0.0.1:3000/' -UseBasicParsing -TimeoutSec 10
