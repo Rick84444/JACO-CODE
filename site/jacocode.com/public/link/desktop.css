@@ -147,3 +147,12 @@ body:has(.approval){background:var(--jd-bg)}
 .install h1{font-size:24px;font-weight:600;letter-spacing:0;line-height:1.25}
 .install .step{border-radius:10px}
 .install .btn{border-radius:8px;color:#0d1014;font-weight:600}
+/* Account pages (health, terms) share the install page layout in Desktop's surfaces. */
+.assistants code{background:var(--jd-raised);color:var(--jd-text)}
+.assistants details,.assistants ul li{border-color:var(--jd-line)}
+.assistants ul small{color:var(--jd-subtle)}
+.assistants :focus-visible{outline-color:var(--jd-accent)}
+.assistants h1{font-size:24px;font-weight:600}
+.notice .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:4px}
+.notice .actions a{text-decoration:none}
+a.jd-btn,a.primary-link{display:inline-flex;align-items:center;justify-content:center}
