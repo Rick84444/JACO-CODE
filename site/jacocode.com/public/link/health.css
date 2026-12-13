@@ -8,3 +8,6 @@
 .health .bar.warn span{background:#f59e0b}.health .bar.critical span{background:#ef4444}
 .health ul.recs li{display:block}.health .recs strong{display:block}
 .health .stale{color:#fbbf24}
+
+.manage{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.manage input{min-width:12rem;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--glass2);color:var(--text)}.manage-note{display:block;color:var(--muted)}
+.manage .danger{background:#49202c;color:#ffc9cb;border-color:#774055}

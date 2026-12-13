@@ -28,6 +28,10 @@ const unb64 = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), 
 const key = secret => crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
 const sha = async text => b64u(await crypto.subtle.digest('SHA-256',enc.encode(text)));
 const json = (payload,status=200) => Response.json(payload,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
+// Name shown for a computer: the owner's own name, else the computer's real name (hostname), else a generic one.
+const cleanName = (x,max) => typeof x === 'string' ? x.replace(/[\u0000-\u001f\u007f<>]/g,' ').replace(/\s+/g,' ').trim().slice(0,max) : '';
+const displayName = value => value?.customLabel || value?.name || 'Windows PC';
+const MACHINE_ID = /^[a-f0-9]{32}$/;
 const validCode = x => typeof x === 'string' && CODE.test(x);
 const safeJson = async request => {
   if (Number(request.headers.get('content-length')||0)>4096) throw Error('REQUEST_TOO_LARGE');
@@ -154,6 +158,14 @@ export async function handleLink(request,env,url) {
     return room(env,session.sub).fetch('https://internal/health');
   if (route==='/link/v1/calls' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/calls');
+  if (route==='/link/v1/rename' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    const data=await safeJson(request);
+    if(!validCode(data.deviceId))return json({error:'INVALID_DEVICE'},400);
+    return room(env,session.sub).fetch('https://internal/rename',{
+      method:'POST',body:JSON.stringify({deviceId:data.deviceId,name:data.name}),
+    });
+  }
   if (route==='/link/v1/revoke' && request.method==='POST') {
     if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
     const data=await safeJson(request);
@@ -297,7 +309,7 @@ export class JacoLinkRoom {
     if(url.pathname==='/hosts'){
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       const devices=await this.ctx.storage.list({prefix:'device:'});
-      const hosts=[...devices].map(([key,value])=>({deviceId:key.slice(7),online:online.has(key.slice(7)),label:value?.label||'Windows PC',createdAt:value?.createdAt}));
+      const hosts=[...devices].map(([key,value])=>({deviceId:key.slice(7),online:online.has(key.slice(7)),label:displayName(value),name:value?.name||'',createdAt:value?.createdAt}));
       return json({hosts,online:online.size>0});
     }
     if(url.pathname==='/health' && request.method==='GET'){
@@ -306,10 +318,14 @@ export class JacoLinkRoom {
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       const devices=await this.ctx.storage.list({prefix:'device:'});
       const reports=await this.ctx.storage.list({prefix:'health:'});
+      // An old pairing that never identified itself, while the same account has an identified computer online, is
+      // most likely the same machine paired again. It is only marked: the owner decides whether to remove it.
+      const identifiedOnline=[...devices].some(([key,value])=>value?.machineId&&online.has(key.slice(7)));
       return json({computers:[...devices].map(([key,value])=>{
         const id=key.slice(7),report=reports.get('health:'+id)||null;
         const at=report?Date.parse(report.collectedAt):NaN;
-        return {deviceId:id,label:value?.label||'Windows PC',online:online.has(id),
+        return {deviceId:id,label:displayName(value),name:value?.name||'',renamed:Boolean(value?.customLabel),
+          possibleDuplicate:!online.has(id)&&!value?.machineId&&identifiedOnline,online:online.has(id),
           receivedAt:report?.receivedAt||null,stale:!(Number.isFinite(at)&&Date.now()-at<15*60_000),health:report?.health||null};
       })});
     }
@@ -334,7 +350,7 @@ export class JacoLinkRoom {
       const onlineIds=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       const entries=[...devices].map(([key,value])=>{
         const deviceId=key.slice(7);
-        return {deviceId,online:onlineIds.has(deviceId),label:value?.label||'Windows PC',profile:profiles.get('wake:'+deviceId)||null};
+        return {deviceId,online:onlineIds.has(deviceId),label:displayName(value),profile:profiles.get('wake:'+deviceId)||null};
       });
       return json({computers:entries.map(entry=>{
         const helpers=entry.profile?pickHelpers({deviceId:entry.deviceId,profile:entry.profile,netId:entry.profile.netId},
@@ -359,15 +375,18 @@ export class JacoLinkRoom {
     }
     if(url.pathname==='/revoke'&&request.method==='POST'){
       const {deviceId}=await request.json();
-      // Revocation is permanent for this device token. Never age out previous
-      // revocations just because newer devices were registered.
-      await this.ctx.storage.put('revoked:'+deviceId,true);
-      await this.ctx.storage.delete('device:'+deviceId);
-      await this.ctx.storage.delete('health:'+deviceId);
-      for(const ws of this.sockets('host')){
-        if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4003,'Device revoked');
-      }
+      await this.removeDevice(deviceId);
       return json({revoked:true,deviceId});
+    }
+    if(url.pathname==='/rename'&&request.method==='POST'){
+      const {deviceId,name}=await request.json();
+      const record=await this.ctx.storage.get('device:'+deviceId);
+      if(!record)return json({error:'DEVICE_NOT_FOUND'},404);
+      // An empty name goes back to the computer's own name.
+      const customLabel=cleanName(name,60);
+      const {customLabel:_old,...rest}=record;
+      await this.ctx.storage.put('device:'+deviceId,{...rest,...(customLabel?{customLabel}:{})});
+      return json({renamed:true,deviceId,label:displayName({...rest,customLabel})});
     }
     if(url.pathname!=='/ws'||request.headers.get('upgrade')?.toLowerCase()!=='websocket')
       return json({error:'NOT_FOUND'},404);
@@ -380,7 +399,7 @@ export class JacoLinkRoom {
       if(!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())return json({error:'HOST_TOKEN_EXPIRED'},403);
       if(await this.ctx.storage.get('revoked:'+deviceId))return json({error:'DEVICE_REVOKED'},403);
       if(!(await this.ctx.storage.get('device:'+deviceId)))await this.ctx.storage.put('device:'+deviceId,{
-        label:'Windows PC',createdAt:new Date().toISOString(),
+        createdAt:new Date().toISOString(),
       });
       for(const ws of this.sockets('host')){
         if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4001,'Host replaced');
@@ -401,6 +420,34 @@ export class JacoLinkRoom {
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(attachment);
     return new Response(null,{status:101,webSocket:client});
+  }
+  // Revocation is permanent for this device token. Never age out previous revocations just because newer devices
+  // were registered.
+  async removeDevice(deviceId){
+    await this.ctx.storage.put('revoked:'+deviceId,true);
+    for(const prefix of ['device:','health:','wake:','wakepending:'])await this.ctx.storage.delete(prefix+deviceId);
+    for(const ws of this.sockets('host')){
+      if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4003,'Device revoked');
+    }
+  }
+  // A computer tells who it is: its real name and a machine id that is a hash, never the raw operating system id.
+  // When the same machine pairs again, the new pairing replaces the old one. Only pairings that are offline are
+  // replaced, so two computers that are running at the same time are never merged by mistake.
+  async saveIdentity(info,value){
+    const record=await this.ctx.storage.get('device:'+info.deviceId);
+    if(!record)return;
+    const name=cleanName(value?.name,64),machineId=MACHINE_ID.test(value?.machineId)?value.machineId:'';
+    const next={...record,...(name?{name}:{}),...(machineId?{machineId}:{})};
+    if(machineId){
+      const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
+      for(const [key,other] of await this.ctx.storage.list({prefix:'device:'})){
+        const id=key.slice(7);
+        if(id===info.deviceId||other?.machineId!==machineId||online.has(id))continue;
+        if(other.customLabel&&!next.customLabel)next.customLabel=other.customLabel;
+        await this.removeDevice(id);
+      }
+    }
+    await this.ctx.storage.put('device:'+info.deviceId,next);
   }
   send(ws,value){try{ws.send(JSON.stringify(value));}catch{/* client disconnected */}}
   // One generic notification per kind and minute. Dead subscriptions (404/410) are forgotten.
@@ -582,6 +629,7 @@ export class JacoLinkRoom {
     if(info?.role==='host'&&info.expiresAt&&info.expiresAt<=Date.now()){
       ws.close(4003,'Credential expired');this.webSocketClose(ws);return;
     }
+    if(info?.role==='host' && value?.type==='host_identity'){await this.saveIdentity(info,value);return;}
     if(info?.role==='host' && value?.type==='wake_profile'){await this.saveWakeProfile(info,value);return;}
     if(info?.role==='host' && value?.type==='notify'){
       if(typeof value.kind==='string'&&['DECISION_NEEDED','MISSION_DONE'].includes(value.kind))void this.pushPhones(value.kind).catch(()=>{});
@@ -594,6 +642,8 @@ export class JacoLinkRoom {
       // Throttle: one report per 20 seconds per computer is plenty and bounds storage writes.
       const last=await this.ctx.storage.get('health:'+info.deviceId);
       if(last&&Date.now()-Date.parse(last.receivedAt)<20_000)return;
+      const device=await this.ctx.storage.get('device:'+info.deviceId);
+      if(device&&!device.name&&health.computer.name)await this.ctx.storage.put('device:'+info.deviceId,{...device,name:health.computer.name});
       await this.ctx.storage.put('health:'+info.deviceId,{collectedAt:health.collectedAt,receivedAt:new Date().toISOString(),health});
       return;
     }

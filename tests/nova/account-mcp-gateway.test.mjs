@@ -331,14 +331,21 @@ test('no computer, offline, several computers and an old JACO each say what to d
   const w = world(), token = (await w.connect('owner')).tokens.access_token;
   const none = await w.call(token, 'jaco_account');
   assert.deepEqual(none.structuredContent.computers, []); assert.equal(none.structuredContent.steps.length, 3);
-  assert.equal((await w.call(token, 'jaco_plan')).structuredContent.error, 'NO_COMPUTER');
+  assert.match(none.structuredContent.installUrl, /^https:\/\/[^/]+\/link\/install\.html$/, 'a chat that finds no computer hands the user the install page');
+  assert.equal(none.structuredContent.firstRun, true);
+  assert.match(none.structuredContent.doThisFirst, /JACO Link[\s\S]*JACO-Setup\.exe[\s\S]*full access[\s\S]*same Google account/, 'the chat is told every step of the first run');
+  const refused = (await w.call(token, 'jaco_plan')).structuredContent;
+  assert.equal(refused.error, 'NO_COMPUTER'); assert.equal(refused.installUrl, none.structuredContent.installUrl);
   const pc = await w.pc('owner', async () => ({ status: 403, body: { error: 'REMOTE_CALL_NOT_PERMITTED' } }));
   assert.match((await w.call(token, 'jaco_connections')).structuredContent.message, /Update JACO/);
   const other = await w.pc('owner', async () => ({ status: 200, body: { second: true } }), PC2);
   assert.equal((await w.call(token, 'jaco_identity')).structuredContent.error, 'SELECT_A_PC');
   assert.equal((await w.call(token, 'jaco_identity', { computer: PC2 })).structuredContent.identity.second, true);
   pc.host.close(); other.host.close();
-  assert.equal((await w.call(token, 'jaco_identity')).structuredContent.error, 'PC_OFFLINE');
+  const offline = (await w.call(token, 'jaco_identity')).structuredContent;
+  assert.equal(offline.error, 'PC_OFFLINE'); assert.match(offline.installUrl, /\/link\/install\.html$/);
+  const listed = (await w.call(token, 'jaco_account')).structuredContent;
+  assert.equal(listed.computers.every(c => !c.online), true); assert.match(listed.installUrl, /\/link\/install\.html$/, 'paired computers that are all offline still get the link');
 });
 
 test('the plan is a bounded view without operator-only detail', async () => {

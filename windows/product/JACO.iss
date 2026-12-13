@@ -30,6 +30,8 @@ OutputBaseFilename=JACO-Setup-{#JacoVersion}-win-x64
 Compression=lzma2/fast
 SolidCompression=no
 WizardStyle=modern
+; The terms page shows the same text and version as https://jacocode.com/link/terms.html (a test keeps them equal).
+LicenseFile={#SourcePath}terms-full-access.txt
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayName=JACO CODE
@@ -73,3 +75,29 @@ Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\windows\product\Stop-JACO-Guardian.ps1"""; Flags: runhidden
+
+[Code]
+var
+  FullAccessPage: TInputOptionWizardPage;
+
+procedure InitializeWizard;
+begin
+  { Second, separate consent: full access is not hidden inside a licence text. Silent installs skip wizard pages;
+    the Google account still has to accept the same terms on jacocode.com before any computer can be paired. }
+  FullAccessPage := CreateInputOptionPage(wpLicense, 'Full access to this computer',
+    'Please confirm before JACO is installed.',
+    'The assistant you connect yourself (for example ChatGPT or Claude) gets full access to this computer through JACO: it can read, change and delete files and run actions as far as JACO allows. You can remove it at any time on jacocode.com.',
+    False, False);
+  FullAccessPage.Add('I give full access to this computer as described in section 2 of the terms, and I understand that the Owner bears none of my costs.');
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if CurPageID = FullAccessPage.ID then
+    if not FullAccessPage.Values[0] then
+    begin
+      MsgBox('JACO is only installed if you give full access. Tick the box to continue, or cancel the setup.', mbError, MB_OK);
+      Result := False;
+    end;
+end;

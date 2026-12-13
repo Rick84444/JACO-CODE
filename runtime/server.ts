@@ -122,6 +122,7 @@ import { AgentReputation, createAgentBoardRouter } from './src/server/connected/
 import { mountDeviceWorkplace } from './src/server/connected/deviceWorkplace.mjs';
 import { mountConnectionSetup } from './src/server/connected/connectionSetup.mjs';
 import { createJacoLinkHost } from './src/server/connected/jacoLinkHost.mjs';
+import { readMachineIdentity } from './src/server/connected/machineIdentity.mjs';
 import { createWakeSupport } from './src/server/connected/wakeSupport.mjs';
 import { createAuraCallBroker, mountAuraCallRoutes } from './src/server/connected/auraCallBroker.mjs';
 import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
@@ -1049,6 +1050,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       localBaseUrl: 'http://127.0.0.1:' + PORT,
       wake: createWakeSupport(),
       healthProvider: () => computerHealth.snapshot(),
+      identityProvider: () => readMachineIdentity(),
     });
     if (process.env.JACO_LINK_ENABLED !== '0') jacoLink.resume();
   } catch (error) {

@@ -13,9 +13,9 @@ const GOAL = /^[A-Za-z0-9_.:-]{1,160}$/;
 // Keys and passwords do not belong in a goal: it is stored in plans and shown to models.
 const SECRET = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:sk|pk|rk)[-_](?:live|test|proj|ant|or)[-_][A-Za-z0-9_-]{12,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}|\bAIza[A-Za-z0-9_-]{30,}|\bAKIA[A-Z0-9]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}/;
 const PAIRING_STEPS = [
-  'Install JACO for Windows from https://jacocode.com and start it.',
-  'In JACO, open Devices and choose "Connect this computer to jacocode.com" under JACO Link.',
-  'Approve the code in the browser with the same Google account as here.',
+  'Open the install link below. The page starts the JACO download by itself; the user opens the downloaded file.',
+  'JACO installs, starts and shows a code. The user approves it in the browser with the same Google account as here.',
+  'Run jaco_account again: the computer is listed once it is connected.',
 ];
 
 const tool = (name, title, scope, description, properties, required, annotations) => ({
@@ -24,7 +24,7 @@ const tool = (name, title, scope, description, properties, required, annotations
 });
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 export const TOOLS = [
-  tool('jaco_account', 'Account and computers', 'jaco.read', 'List the computers paired with this JACO account and whether they are online. Start here. If no computer is paired, the answer has the steps to connect one.', {}, [], READ),
+  tool('jaco_account', 'Account and computers', 'jaco.read', 'List the computers paired with this JACO account and whether they are online. ALWAYS call this first. If no computer is online, the answer is a first-run instruction: tell the user to connect through JACO Link by opening the installUrl and downloading the JACO setup. Do that before any other tool.', {}, [], READ),
   tool('jaco_identity', 'Aura status', 'jaco.read', 'Read what the JACO runtime on the computer reports about itself: version, capabilities and health.', { computer: COMPUTER }, [], READ),
   tool('jaco_computer_health', 'Computer health', 'jaco.read', 'Read how the user’s computer is doing: internet, memory, disk, processor, the AI clients set up on it, and what JACO recommends for steadier, more efficient running. Use it when the user asks why things are slow or unstable, or how their computer is. Report the numbers as given. You cannot change the computer: to propose a fix, use jaco_suggest_health_action.', { computer: COMPUTER }, [], READ),
   tool('jaco_suggest_health_action', 'Suggest a health action', 'jaco.memory', 'Suggest one of the computer’s health actions (' + Object.keys(HEALTH_ACTIONS).join(', ') + ') from the recommendations in jaco_computer_health. This does not run anything: it adds a suggestion that the user sees in JACO on the computer, under Computer Health, and nothing happens until they click Run. Tell the user to look there.',
@@ -111,17 +111,24 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
   const http = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
   const challenge = (error, scopes) => `Bearer resource_metadata="${metadataUrl}", scope="${scopes}"${error ? `, error="${error}"` : ''}`;
 
+  // A chat cannot open a browser itself, so it hands the user this link. The page starts the download on its own.
+  const installUrl = origin + '/link/install.html';
+  const CONNECT = () => ({
+    firstRun: true,
+    doThisFirst: `Before anything else, lead the user to connect their computer through JACO Link. Tell them, in their own language: (1) open ${installUrl} , the JACO setup file downloads by itself; (2) open the downloaded JACO-Setup.exe, accept the terms and confirm full access to the computer in the setup wizard; (3) JACO starts and shows a code, approve it in the browser with the same Google account as in this chat; (4) come back and say "check again". Do not call other JACO tools until jaco_account lists an online computer.`,
+    installUrl, steps: PAIRING_STEPS,
+  });
   async function computer(account, wanted) {
     const hosts = await account.hosts();
-    if (!hosts.length) throw new Refusal('NO_COMPUTER', 'No computer is connected to this account yet.', { steps: PAIRING_STEPS });
+    if (!hosts.length) throw new Refusal('NO_COMPUTER', 'No computer is connected to this account yet.', CONNECT());
     if (wanted) {
       const host = hosts.find(h => h.deviceId === wanted);
       if (!host) throw new Refusal('COMPUTER_UNKNOWN', 'This account has no computer with that id. See jaco_account.');
-      if (!host.online) throw new Refusal('PC_OFFLINE', EXPLAIN.PC_OFFLINE);
+      if (!host.online) throw new Refusal('PC_OFFLINE', EXPLAIN.PC_OFFLINE, { installUrl });
       return host.deviceId;
     }
     const online = hosts.filter(h => h.online);
-    if (online.length !== 1) throw online.length ? new Refusal('SELECT_A_PC', EXPLAIN.SELECT_A_PC, { computers: online.map(h => h.deviceId) }) : new Refusal('PC_OFFLINE', EXPLAIN.PC_OFFLINE);
+    if (online.length !== 1) throw online.length ? new Refusal('SELECT_A_PC', EXPLAIN.SELECT_A_PC, { computers: online.map(h => h.deviceId) }) : new Refusal('PC_OFFLINE', EXPLAIN.PC_OFFLINE, { installUrl });
     return online[0].deviceId;
   }
   async function ask(account, wanted, method, path, options = {}) {
@@ -138,7 +145,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
     async jaco_account(account) {
       const hosts = await account.hosts();
       return answer({ computers: hosts.slice(0, 20).map(h => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40) })),
-        ...(hosts.length ? {} : { steps: PAIRING_STEPS }) });
+        ...(hosts.some(h => h.online) ? {} : CONNECT()) });
     },
     jaco_identity: async (account, args) => answer({ identity: await ask(account, args.computer, 'GET', '/api/runtime/identity') }),
     async jaco_computer_health(account, args) {
@@ -274,7 +281,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
         case 'initialize': return reply({
           protocolVersion: VERSIONS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : VERSIONS[0],
           capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'jaco', title: 'JACO', version: '1.0.0' },
-          instructions: 'JACO runs on the user’s own computer. Start with jaco_account. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
+          instructions: 'JACO runs on the user’s own computer. FIRST STEP, always: call jaco_account. If it shows no online computer, your first message to the user must tell them to connect through JACO Link: open the installUrl from the answer (the JACO setup downloads by itself), run the setup, accept the terms and full access, and approve the pairing code with the same Google account. Guide them through these steps and do not use other tools until a computer is online. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
         });
         case 'ping': return reply({});
         case 'tools/list': return reply({ tools: TOOLS.map(({ scope, ...t }) => { const securitySchemes = [{ type: 'oauth2', scopes: [scope] }]; return { ...t, securitySchemes, _meta: { securitySchemes } }; }) });
