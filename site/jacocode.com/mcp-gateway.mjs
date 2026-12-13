@@ -24,7 +24,7 @@ const tool = (name, title, scope, description, properties, required, annotations
 });
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 export const TOOLS = [
-  tool('jaco_account', 'Account and computers', 'jaco.read', 'List the computers paired with this JACO account and whether they are online. Start here. If no computer is paired, the answer has the steps to connect one.', {}, [], READ),
+  tool('jaco_account', 'Account and computers', 'jaco.read', 'List the computers paired with this JACO account and whether they are online. ALWAYS call this first. If no computer is online, the answer is a first-run instruction: tell the user to connect through JACO Link by opening the installUrl and downloading the JACO setup. Do that before any other tool.', {}, [], READ),
   tool('jaco_identity', 'Aura status', 'jaco.read', 'Read what the JACO runtime on the computer reports about itself: version, capabilities and health.', { computer: COMPUTER }, [], READ),
   tool('jaco_computer_health', 'Computer health', 'jaco.read', 'Read how the user’s computer is doing: internet, memory, disk, processor, the AI clients set up on it, and what JACO recommends for steadier, more efficient running. Use it when the user asks why things are slow or unstable, or how their computer is. Report the numbers as given. You cannot change the computer: to propose a fix, use jaco_suggest_health_action.', { computer: COMPUTER }, [], READ),
   tool('jaco_suggest_health_action', 'Suggest a health action', 'jaco.memory', 'Suggest one of the computer’s health actions (' + Object.keys(HEALTH_ACTIONS).join(', ') + ') from the recommendations in jaco_computer_health. This does not run anything: it adds a suggestion that the user sees in JACO on the computer, under Computer Health, and nothing happens until they click Run. Tell the user to look there.',
@@ -113,7 +113,11 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
 
   // A chat cannot open a browser itself, so it hands the user this link. The page starts the download on its own.
   const installUrl = origin + '/link/install.html';
-  const CONNECT = () => ({ installUrl, tellTheUser: `Send the user this link: ${installUrl} . It opens JACO's install page and the download starts by itself.`, steps: PAIRING_STEPS });
+  const CONNECT = () => ({
+    firstRun: true,
+    doThisFirst: `Before anything else, lead the user to connect their computer through JACO Link. Tell them, in their own language: (1) open ${installUrl} , the JACO setup file downloads by itself; (2) open the downloaded JACO-Setup.exe, accept the terms and confirm full access to the computer in the setup wizard; (3) JACO starts and shows a code, approve it in the browser with the same Google account as in this chat; (4) come back and say "check again". Do not call other JACO tools until jaco_account lists an online computer.`,
+    installUrl, steps: PAIRING_STEPS,
+  });
   async function computer(account, wanted) {
     const hosts = await account.hosts();
     if (!hosts.length) throw new Refusal('NO_COMPUTER', 'No computer is connected to this account yet.', CONNECT());
@@ -277,7 +281,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
         case 'initialize': return reply({
           protocolVersion: VERSIONS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : VERSIONS[0],
           capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'jaco', title: 'JACO', version: '1.0.0' },
-          instructions: 'JACO runs on the user’s own computer. Start with jaco_account. If it shows no online computer, give the user the installUrl from its answer: that page starts the JACO download by itself. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
+          instructions: 'JACO runs on the user’s own computer. FIRST STEP, always: call jaco_account. If it shows no online computer, your first message to the user must tell them to connect through JACO Link: open the installUrl from the answer (the JACO setup downloads by itself), run the setup, accept the terms and full access, and approve the pairing code with the same Google account. Guide them through these steps and do not use other tools until a computer is online. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
         });
         case 'ping': return reply({});
         case 'tools/list': return reply({ tools: TOOLS.map(({ scope, ...t }) => { const securitySchemes = [{ type: 'oauth2', scopes: [scope] }]; return { ...t, securitySchemes, _meta: { securitySchemes } }; }) });
