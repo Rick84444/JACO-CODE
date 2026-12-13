@@ -27,5 +27,5 @@ test('only the webcam path selects the office asset and the authored camera is u
  const stage=readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
  const html=readFileSync(new URL('../../runtime/operator-stage/index.html',import.meta.url),'utf8');
  assert.match(stage,/aura-rig\.mjs\?v=aura-333e2-g-portrait-1/);
- assert.match(html,/stage\.js\?v=office-v40-speech-1/);
+ assert.match(html,/stage\.js\?v=aura-333e2-g-portrait-1/);
 });
