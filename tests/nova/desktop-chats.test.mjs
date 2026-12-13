@@ -65,3 +65,13 @@ test('the hub puts install, connected chats, token and computers on one page', (
   assert.match(html, /href="\/download\/JACO-Setup\.exe"/);
   assert.match(fs.readFileSync('site/jacocode.com/public/link/assistants.js', 'utf8'), /jaco:\/\/open\/chats/);
 });
+
+test('the tools that run on the computer are listed for the operator and never shareable', async () => {
+  const { createLinkConnections } = await import('../../runtime/src/server/connected/linkConnections.mjs');
+  const defs = { shell: { command: 'node', args: ['x'] }, github: { command: 'npx', args: ['gh'] } };
+  const host = { servers: () => defs, status: () => [{ id: 'shell', name: 'Raw shell', builtIn: true, agentAccess: 'write', tools: [1, 2] }, { id: 'github', name: 'GitHub', agentAccess: 'read', tools: [] }], onConfigChange() {} };
+  const links = createLinkConnections({ host, file: path.join(os.tmpdir(), 'lc-' + Date.now() + '.json') });
+  assert.deepEqual(links.local().map(l => l.id), ['shell']);
+  assert.deepEqual(links.choices().map(c => c.id), ['github']);
+  assert.throws(() => links.setShared('shell', 'full', 'x'));
+});

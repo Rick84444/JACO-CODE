@@ -26,6 +26,7 @@ export const JacoLinkCard: React.FC = () => {
   const [unavailable, setUnavailable] = useState('');
   const [busy, setBusy] = useState(false);
   const [connections, setConnections] = useState<LinkConnection[]>([]);
+  const [localTools, setLocalTools] = useState<{ id: string; name: string; role: string; status: string; available: boolean; tools: number }[]>([]);
   const [shareError, setShareError] = useState('');
 
   const load = async () => {
@@ -84,7 +85,7 @@ export const JacoLinkCard: React.FC = () => {
     try {
       const body = await fetch('/api/aura/workbench/link/connections/choices', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse);
       if (!body.success) throw new Error(body.error || 'LINK_CONNECTIONS_UNAVAILABLE');
-      setConnections(body.connections); setShareError('');
+      setConnections(body.connections); setLocalTools(Array.isArray(body.local) ? body.local : []); setShareError('');
     } catch (e: any) { setShareError(String(e?.message || e)); }
   };
   useEffect(() => { void loadConnections(); }, [connected]);
@@ -141,6 +142,18 @@ export const JacoLinkCard: React.FC = () => {
             </div>
           ))}
           {chatError && <p role="alert" className="text-[10px] text-amber-300 break-all">{tr('Kopplade chattar kunde inte läsas:', 'Connected chats could not be read:')} {chatError}</p>}
+        </section>
+      )}
+      {localTools.length > 0 && (
+        <section className="jaco-link-local border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" aria-label={tr('Verktyg på den här datorn', 'Tools on this computer')}>
+          <div className="text-neutral-200 font-semibold">{tr('Verktyg på den här datorn', 'Tools on this computer')}</div>
+          <p className="text-[10px] text-neutral-400">{tr('Skal, filer, git, webbläsare och JACO själv körs här. Aura använder dem; de delas inte med ChatGPT, Claude eller andra assistenter.', 'Shell, files, git, browser and JACO itself run here. Aura uses them; they are not shared with ChatGPT, Claude or other assistants.')}</p>
+          {localTools.map(l => (
+            <div key={l.id} className="flex items-start justify-between gap-2 text-neutral-200 min-w-0">
+              <span className="min-w-0 break-words">{l.name}<span className="block text-[10px] text-neutral-400 break-words">{l.role}</span></span>
+              <span className="shrink-0 text-[10px] text-neutral-400">{l.available ? tr('På', 'On') : tr('Av för agenter', 'Off for agents')} · {l.tools} {tr('verktyg', 'tools')}</span>
+            </div>
+          ))}
         </section>
       )}
       {(connections.length > 0 || shareError) && (

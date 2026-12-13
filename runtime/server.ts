@@ -2911,7 +2911,7 @@ const notifyPhone = async (action) => {
   });
   app.post('/api/aura/workbench/link/connections/call', requireLocalUi, runLinkTool('call'));
   app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
-  app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices() })));
+  app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices(), local: linkConnections.local() })));
   app.post('/api/aura/workbench/link/connections/share', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     // The operator's own act in JACO's page. operator-action-guard also stops the agent's shell from calling this.
     const site = req.get('sec-fetch-site');

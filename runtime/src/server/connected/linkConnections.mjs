@@ -117,6 +117,12 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
   return {
     /** For the operator's own screen on this computer. */
     choices: () => rows().map(({ tools, ...row }) => row),
+    /** The tools that run on this computer itself (shell, files, git, browser, JACO...). Shown so the operator sees them; never shared with assistants. */
+    local: () => {
+      const definitions = host.servers();
+      return host.status().filter(s => definitions[s.id] && (worksHere(s.id, definitions[s.id]) || (s.builtIn && !SHAREABLE_BUILT_IN.has(s.id))))
+        .map(s => ({ id: String(s.id).slice(0, 40), name: String(s.name || s.id).slice(0, 80), role: String(s.role || '').slice(0, 300), status: s.status, available: s.agentAccess !== 'off', tools: Array.isArray(s.tools) ? s.tools.length : 0 }));
+    },
     /** fingerprint: the server the operator saw. Turning a share off never needs it. */
     setShared(id, access, fingerprint) {
       if (!SHARE_ACCESS.includes(access)) throw refuse('SHARE_ACCESS_INVALID', 400);
