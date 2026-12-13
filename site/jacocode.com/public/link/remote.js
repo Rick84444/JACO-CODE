@@ -1,5 +1,6 @@
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
+import { startCosmos } from './cosmos.js';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
@@ -364,11 +365,13 @@ $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
 setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
+startCosmos($('cosmos'));
 setupCall();
 void setupPush();
 // ---- Core: live command deck. Every number here is measured in this browser or read from the computer; nothing is invented.
 function telemetry(ok,started,path){
   const ms=Math.round(performance.now()-started);tel.calls.push({t:Date.now(),ms,ok});if(tel.calls.length>60)tel.calls.shift();
+  const stage=document.querySelector('.stage');if(stage){stage.classList.remove('pulse');void stage.offsetWidth;stage.classList.add('pulse');}
   if(ok)tel.ok++;else{tel.fail++;logEvent('bad','Request failed · '+String(path).split('/').slice(-2).join('/'));}
   if(activeView==='core')drawCore();
 }
