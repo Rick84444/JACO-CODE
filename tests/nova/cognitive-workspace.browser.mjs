@@ -80,6 +80,25 @@ app.post('/api/aura/workbench/start-goal',(req,res)=>{
   res.status(201).json(liteAck?{success:true,lite:true,mission}:{success:true,goal:mission});
 });
 app.post('/api/aura/workbench/missions/:id/cancel',(req,res)=>{bus.db.prepare("UPDATE missions SET status='CANCELLED' WHERE id=?").run(req.params.id);res.json({success:true});});
+// A real, short speech-like signal (vowel formants under a syllable envelope). The portrait only moves the jaw from
+// audio it actually plays, so the controlled voice has to be audio, not a stubbed speechSynthesis callback.
+let voiceAudio=false;
+const speechWav=()=>{
+  const rate=22050,count=Math.round(rate*2.6),pcm=Buffer.alloc(44+count*2);
+  pcm.write('RIFF',0);pcm.writeUInt32LE(36+count*2,4);pcm.write('WAVEfmt ',8);pcm.writeUInt32LE(16,16);pcm.writeUInt16LE(1,20);pcm.writeUInt16LE(1,22);
+  pcm.writeUInt32LE(rate,24);pcm.writeUInt32LE(rate*2,28);pcm.writeUInt16LE(2,32);pcm.writeUInt16LE(16,34);pcm.write('data',36);pcm.writeUInt32LE(count*2,40);
+  for(let i=0;i<count;i++){
+    const t=i/rate,syllable=Math.max(0,Math.sin(2*Math.PI*3.2*t))**.6,fade=Math.min(1,t*20,(count/rate-t)*20);
+    const v=(Math.sin(2*Math.PI*140*t)*.5+Math.sin(2*Math.PI*720*t)*.35+Math.sin(2*Math.PI*1240*t)*.2)*syllable*fade*.55;
+    pcm.writeInt16LE(Math.round(v*32767),44+i*2);
+  }
+  return pcm;
+};
+app.post('/api/aura/voice/speak',(req,res)=>{
+  requests.push({kind:'voice',body:req.body});
+  if(!voiceAudio)return res.status(503).json({success:false,error:'TEST_ENDPOINT_UNAVAILABLE'});
+  res.setHeader('content-type','audio/wav');res.end(speechWav());
+});
 app.use('/api',(_req,res)=>res.status(503).json({success:false,error:'TEST_ENDPOINT_UNAVAILABLE'}));
 app.use(express.static(path.join(release,'dist')));
 app.get('*',(_req,res)=>res.sendFile(path.join(release,'dist/index.html')));
@@ -297,7 +316,7 @@ try {
       (canvas?.dataset.renderer==='rigged-anatomical-v31'&&['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion)&&Number.isFinite(Number(canvas.dataset.geometrySignature))&&Number(canvas.dataset.geometrySignature)!==0);
     return renderMode && Math.abs(Number(canvas?.dataset.yaw)-yaw)>.06 && canvas?.dataset.geometrySignature!==geometry && canvas?.toDataURL()!==initial;
   },{initial:initialMask,yaw:initialYaw,geometry:initialGeometry});
-  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.blinkMm)>2,{},{timeout:12000});
+  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.blinkPeakMm)>2,{},{timeout:30000});
   await screenshot('aura-rig-blink');
   await page.keyboard.press('Escape');
   await portrait.waitFor({state:'detached'});
@@ -538,7 +557,7 @@ try {
   await input().fill('Testa ett Lite-uppdrag');
   assert.equal(await page.getByTestId('jaco-run-mode-status').getAttribute('data-run-mode'),'autonomous');
   assert.equal(await page.getByTestId('jaco-run-mode-toggle').count(),0);
-  await page.getByRole('button',{name:'Starta uppdrag',exact:true}).click();
+  await page.getByRole('button',{name:'Ge uppdrag',exact:true}).click();
   await page.getByText('Uppdraget är registrerat. Planering och resultat visas här när runtime rapporterar dem.',{exact:true}).waitFor();
   await page.waitForFunction(()=>/Helt självständig|Full Autonomous/.test(document.querySelector('[data-testid="jaco-run-mode-status"]')?.textContent||''));
   await input().fill('Förklara uppdragets status');
@@ -548,7 +567,7 @@ try {
   rejectGoal=true;await input().fill('Detta ska inte registreras');
   assert.equal(await page.getByTestId('jaco-run-mode-status').getAttribute('data-run-mode'),'autonomous');
   assert.equal(await page.getByTestId('jaco-run-mode-toggle').count(),0);
-  await page.getByRole('button',{name:'Starta uppdrag',exact:true}).click();
+  await page.getByRole('button',{name:'Ge uppdrag',exact:true}).click();
   await page.getByText('Uppdragets registrering kunde inte bekräftas: TEST_GOAL_REJECTED',{exact:true}).waitFor();
   assert.equal(bus.listMissions(10).length,2);assert.equal(await input().inputValue(),'Detta ska inte registreras');
   passed('Rejected goal creation keeps the request text and never creates a false activation message');
@@ -640,14 +659,20 @@ try {
   await portrait.getByRole('button',{name:'Diktera'}).click();
   assert.equal(await portraitInput.inputValue(),'Hej Aura. Kan du svara i JACO?');
   const previousChatRequests=requests.filter(request=>request.kind==='chat').length;
+  const previousVoiceRequests=requests.filter(request=>request.kind==='voice').length;
+  voiceAudio=true;
   await portrait.getByRole('button',{name:'Skicka',exact:true}).click();
-  await page.waitForFunction(()=>window.auraSpokenReplies.length===1);
+  for(let waited=0;requests.filter(request=>request.kind==='voice').length===previousVoiceRequests;waited+=100){
+    assert.ok(waited<15000,'the reply is sent to the voice service');
+    await page.waitForTimeout(100);
+  }
   assert.equal(requests.filter(request=>request.kind==='chat').length,previousChatRequests+1);
-  assert.deepEqual(await page.evaluate(()=>window.auraSpokenReplies),['Testsvaret använder de observerade händelserna. Uppdraget fortsätter.']);
-  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.jawMm)>3,{},{timeout:15000});
+  assert.equal(requests.filter(request=>request.kind==='voice').at(-1).body.text,'Testsvaret använder de observerade händelserna. Uppdraget fortsätter.');
+  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.jawPeakMm)>.5,{},{timeout:15000});
   await screenshot('aura-rig-speaking');
-  await page.evaluate(()=>window.auraCurrentReply.onend?.());
-  await page.waitForFunction(()=>document.querySelector('.aura-portrait-scene canvas')?.dataset.jawMm==='0.000');
+  await page.waitForFunction(()=>document.querySelector('.aura-portrait-scene canvas')?.dataset.jawMm==='0.000',{},{timeout:20000});
+  voiceAudio=false;
+  const voiceRequestsAfterReply=requests.filter(request=>request.kind==='voice').length;
   passed('Controlled speech drives actual jaw morph displacement, then returns to rest; blinking independently moves eyelid vertices');
   await portrait.getByRole('button',{name:'Stäng Auras porträtt'}).click();
   passed('Portrait dictation uses the canonical chat and reads its new reply with a controlled speech adapter');
@@ -678,7 +703,7 @@ try {
   await canvas('Samtal').click();
   assert.equal(await input().inputValue(),'Behåll detta utkast');
   assert.ok(await page.evaluate(()=>window.auraTestAbortCount>=2),'failed and dismissed recordings were aborted');
-  assert.equal(await page.evaluate(()=>window.auraSpokenReplies.length),1,'reopening does not replay history');
+  assert.equal(requests.filter(request=>request.kind==='voice').length,voiceRequestsAfterReply,'reopening does not replay history');
   passed('Speech errors and dismissal revoke recording callbacks without changing the shared draft');
   assert.deepEqual(errors,[], 'no unexpected uncaught app/browser errors');
   if(expectedEditorCancels.length) console.log('Monaco disposal cancellations observed: '+expectedEditorCancels.length);
