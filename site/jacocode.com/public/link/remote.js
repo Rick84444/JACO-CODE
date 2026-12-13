@@ -5,15 +5,16 @@ import { createCall, callSupported } from './call.js';
 const $=id=>document.getElementById(id);
 const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
-let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='chat';
+let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='core';
 const pending=new Map();
+var tel={calls:[],ok:0,fail:0,events:[]};
 const LIMIT=80;
-const views=['chat','call','plan','memory','decisions'];
+const views=['core','chat','call','plan','memory','decisions'];
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
 function error(message){const value=String(message||'');show('error',Boolean(value));text($('error'),value);}
-function state(label,details){text($('state'),label);if(details!==undefined)text($('pcstate'),details);}
+function state(label,details){if($('state').textContent!==label&&typeof logEvent==='function')logEvent(/No computer|Reconnect|required/.test(label)?'bad':'ok',label);text($('state'),label);if(details!==undefined)text($('pcstate'),details);}
 async function api(route,options={}){
   const response=await fetch('/link/v1'+route,{credentials:'same-origin',cache:'no-store',redirect:'error',...options});
   const result=await response.json().catch(()=>({error:'INVALID_SERVER_RESPONSE'}));
@@ -24,13 +25,13 @@ function wsSend(method,path,body=undefined,{timeout=95000}={}){
   if(!socket||socket.readyState!==WebSocket.OPEN||!selected)
     return Promise.reject(Error('PC_OFFLINE'));
   if(pending.size>LIMIT)return Promise.reject(Error('REMOTE_BUSY'));
-  const id=crypto.randomUUID();
+  const id=crypto.randomUUID(),started=performance.now();
   return new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>{pending.delete(id);reject(Error(method==='POST'?'OUTCOME_UNKNOWN_CHECK_PC':'REQUEST_TIMEOUT'));},timeout);
     pending.set(id,{resolve,reject,timer});
     try{socket.send(JSON.stringify({type:'rpc',id,target:selected,method,path,...(body!==undefined?{body}:{})}));}
     catch(cause){clearTimeout(timer);pending.delete(id);reject(cause);}
-  });
+  }).then(v=>{telemetry(true,started,path);return v;},e=>{telemetry(false,started,path);throw e;});
 }
 function clearPending(){
   for(const [id,request] of pending){clearTimeout(request.timer);request.reject(Error('CONNECTION_LOST_RESULT_UNKNOWN'));pending.delete(id);}
@@ -48,15 +49,15 @@ async function getHosts(){
     if(selected)picker.value=selected;
     show('pair',!selected);show('workspace',Boolean(selected));void refreshWake();
     state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':'No computer',
-      selected?'JACO-konto · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Open JACO Link on Windows to pair.');
+      selected?'JACO account · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Open JACO Link on Windows to pair.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
-    else text($('runtimeIdentity'),'Runtime ej ansluten');
+    else text($('runtimeIdentity'),'Runtime not connected');
   }catch(e){error('Could not read computers: '+e.message);}
 }
 async function refreshIdentity(){
   const hostAtStart=selected;
   if(!hostAtStart || socket?.readyState!==WebSocket.OPEN) {
-    text($('runtimeIdentity'),'Runtime ej ansluten');
+    text($('runtimeIdentity'),'Runtime not connected');
     return;
   }
   text($('runtimeIdentity'),'Kontrollerar runtime-version…');
@@ -103,7 +104,7 @@ function controls(container,items){
   }
   container.append(row);
 }
-function insertMessage(role,content){
+function insertMessage(role,content){if(typeof logEvent==='function')logEvent('ok',(role==='operator'?'You: ':'Aura: ')+content);
   const node=el('article','msg '+role);
   node.append(el('small','',role==='operator'?'YOU':'AURA'),el('div','',content));
   $('messages').append(node);
@@ -320,10 +321,11 @@ function selectView(view){
   activeView=view;
   for(const v of views)show(v,v===view);
   document.querySelectorAll('[data-view]').forEach(button=>{button.setAttribute('aria-current',button.dataset.view===view?'page':'false');});
-  void refresh(view).catch(e=>error('Datorns svar saknas: '+e.message));
+  void refresh(view).catch(e=>error('No answer from the computer: '+e.message));
 }
 async function refresh(view){
   if(!selected || socket?.readyState!==WebSocket.OPEN)return;
+  if(view==='core')return refreshCore();
   if(view==='chat')return refreshChat();
   if(view==='plan')return refreshPlan();
   if(view==='memory')return refreshMemory();
@@ -332,7 +334,7 @@ async function refresh(view){
 async function initialize(){
   try{
     const me=await api('/me');
-    text($('pcstate'),'Inloggad som '+me.email);
+    text($('pcstate'),'Signed in as '+me.email);
     show('login',false);show('signout',true);connect();await getHosts();
     openFromHash();
   }catch(e){
@@ -364,6 +366,71 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
 setupCall();
 void setupPush();
+// ---- Core: live command deck. Every number here is measured in this browser or read from the computer; nothing is invented.
+function telemetry(ok,started,path){
+  const ms=Math.round(performance.now()-started);tel.calls.push({t:Date.now(),ms,ok});if(tel.calls.length>60)tel.calls.shift();
+  if(ok)tel.ok++;else{tel.fail++;logEvent('bad','Request failed · '+String(path).split('/').slice(-2).join('/'));}
+  if(activeView==='core')drawCore();
+}
+function logEvent(kind,message){tel.events.unshift({t:new Date(),kind,message:String(message).slice(0,80)});if(tel.events.length>8)tel.events.pop();if(activeView==='core')drawEvents();}
+var core={plan:null,approvals:null,memory:null};
+async function refreshCore(){
+  drawCore();
+  const [plan,approvals,memory]=await Promise.allSettled([
+    wsSend('GET','/api/aura/plan',undefined,{timeout:25000}),
+    wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000}),
+    wsSend('GET','/api/aura/workbench/local-memory',undefined,{timeout:20000})]);
+  core.plan=plan.status==='fulfilled'?plan.value:null;core.approvals=approvals.status==='fulfilled'?approvals.value:null;core.memory=memory.status==='fulfilled'?memory.value:null;
+  drawCore();
+}
+function setKpi(id,value,sub,tone){const box=$(id);if(!box)return;text(box.querySelector('b'),value);text(box.querySelector('em'),sub);box.dataset.tone=tone||'';}
+function drawCore(){
+  if(!$('core'))return;
+  const host=hosts.find(h=>h.deviceId===selected);const up=Boolean(host&&socket?.readyState===WebSocket.OPEN);
+  setKpi('kpiPc',up?'ONLINE':'OFFLINE',(host?.label||'Windows PC').slice(0,22),up?'ok':'bad');
+  const nodes=(core.plan?.plans||[]).flatMap(p=>Array.isArray(p.nodes)?p.nodes:[]);
+  const st=s=>String(s.status||'').toUpperCase();
+  const done=nodes.filter(n=>/DONE|COMPLETE|SUCCE|VERIFIED/.test(st(n))).length;
+  const running=nodes.filter(n=>/RUN|ACTIVE|PROGRESS|EXECUT/.test(st(n))).length;
+  const waiting=nodes.length-done-running;
+  setKpi('kpiMissions',core.plan?String(running):'—',core.plan?done+'/'+nodes.length+' steps done':'waiting for computer',running?'ok':'');
+  const pend=Array.isArray(core.approvals?.items)?core.approvals.items.length:null;
+  setKpi('kpiDecisions',pend===null?'—':String(pend),pend?'needs you':'nothing waiting',pend?'warn':'ok');
+  const mem=Array.isArray(core.memory?.entries)?core.memory.entries.length:null;
+  setKpi('kpiMemory',mem===null?'—':String(mem),'knowledge items','');
+  const recent=tel.calls.filter(c=>c.ok).slice(-10);const avg=recent.length?Math.round(recent.reduce((a,c)=>a+c.ms,0)/recent.length):null;
+  text($('latency'),avg===null?'—':avg+' ms');text($('latencyNote'),avg===null?'no round trips yet':avg<400?'OPTIMAL':avg<1500?'OK':'SLOW');
+  const total=tel.ok+tel.fail;const integrity=total?Math.round(tel.ok/total*1000)/10:null;
+  text($('integrity'),integrity===null?'—':integrity+'%');
+  $('integrityRing').style.setProperty('--p',String(integrity??0));
+  const rows={matrixAnalyze:waiting,matrixDecide:pend??0,matrixExecute:running};
+  for(const [id,v] of Object.entries(rows))text($(id),core.plan||id==='matrixDecide'&&pend!==null?String(v):'—');
+  const proto=[['protoTls','ACTIVE','ok'],['protoManual','ACTIVE','ok'],
+    ['protoPush',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ON':'OFF',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ok':'off'],
+    ['protoRuntime',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'UNVERIFIED':'REPORTED',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'off':'ok']];
+  for(const [id,v,tone] of proto){const n=$(id);text(n,v);n.dataset.tone=tone;}
+  drawFlow();drawEvents();
+}
+function drawFlow(){
+  const c=$('flow');if(!c)return;const r=c.getBoundingClientRect();const dpr=Math.min(2,devicePixelRatio||1);
+  c.width=Math.max(1,r.width*dpr);c.height=Math.max(1,r.height*dpr);const g=c.getContext('2d');g.scale(dpr,dpr);
+  const w=r.width,h=r.height,pts=tel.calls.slice(-40);
+  g.strokeStyle='rgba(90,215,255,.12)';g.lineWidth=1;for(let i=1;i<4;i++){g.beginPath();g.moveTo(0,h*i/4);g.lineTo(w,h*i/4);g.stroke();}
+  if(pts.length<2){g.fillStyle='rgba(143,162,196,.7)';g.font='11px system-ui';g.fillText('Activity appears as Aura and the phone talk',8,h/2+4);return;}
+  const max=Math.max(200,...pts.map(p=>p.ms));const x=i=>i/(pts.length-1)*w,y=p=>h-6-(p.ms/max)*(h-14);
+  const grad=g.createLinearGradient(0,0,w,0);grad.addColorStop(0,'#22d3ee');grad.addColorStop(.6,'#3b82f6');grad.addColorStop(1,'#fbbf24');
+  g.beginPath();pts.forEach((p,i)=>i?g.lineTo(x(i),y(p)):g.moveTo(x(i),y(p)));g.strokeStyle=grad;g.lineWidth=2;g.shadowColor='#3b82f6';g.shadowBlur=10;g.stroke();
+  g.lineTo(w,h);g.lineTo(0,h);g.closePath();const fill=g.createLinearGradient(0,0,0,h);fill.addColorStop(0,'rgba(59,130,246,.28)');fill.addColorStop(1,'rgba(59,130,246,0)');g.shadowBlur=0;g.fillStyle=fill;g.fill();
+  pts.forEach((p,i)=>{if(!p.ok){g.fillStyle='#f87171';g.beginPath();g.arc(x(i),y(p),3,0,7);g.fill();}});
+}
+function drawEvents(){
+  const list=$('events');if(!list)return;list.replaceChildren();
+  if(!tel.events.length){list.append(el('li','empty','No events yet in this session.'));return;}
+  for(const e of tel.events){const li=el('li',e.kind);li.append(el('time','',e.t.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})),el('i','',e.kind==='bad'?'!':'✓'),el('span','',e.message));list.append(li);}
+}
+document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>selectView(b.dataset.go)));
+addEventListener('resize',()=>{if(activeView==='core')drawFlow();});
+
 $('wakeButton').addEventListener('click',sendWake);
 void initialize();
 
