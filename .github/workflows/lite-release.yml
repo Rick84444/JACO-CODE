@@ -332,7 +332,9 @@ jobs:
           done
           # /link/* sits behind Google sign-in (LINK_ENABLED=private), so an anonymous request is sent to the
           # sign-in page and cannot be compared byte for byte. It must answer, either with the page or with that redirect.
+          # Cloudflare also redirects the .html name to its clean URL (307/308 to /link/remote); that is fine while it stays on jacocode.com.
           for file in link/remote.html link/connect.html; do
-            code="$(curl -s -o /dev/null -w '%{http_code}' "https://jacocode.com/$file")"
-            case "$code" in 200|302|303|401) ;; *) echo "::error::/$file answered $code"; exit 1 ;; esac
+            result="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "https://jacocode.com/$file")"
+            code="${result%% *}"; target="${result#* }"
+            case "$code" in 200|401) ;; 301|302|303|307|308) case "$target" in https://jacocode.com/*) ;; *) echo "::error::/$file redirected away from jacocode.com"; exit 1 ;; esac ;; *) echo "::error::/$file answered $code"; exit 1 ;; esac
           done
