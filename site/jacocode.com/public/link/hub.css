@@ -29,3 +29,4 @@
 .assistants input[type=text],.assistants input:not([type]){min-height:38px;padding:0 10px}
 .assistants a{color:var(--jd-accent)}
 .assistants .primary-link{color:#0d1014}
+a.secondary,a.primary-link{display:inline-flex;align-items:center;text-decoration:none}.notice .actions{display:flex;gap:10px;flex-wrap:wrap}
