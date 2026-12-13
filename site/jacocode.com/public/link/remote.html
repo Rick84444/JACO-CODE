@@ -10,7 +10,7 @@
 <select id="host" aria-label="Choose computer" hidden></select><button id="revoke" type="button" aria-label="Revoke this computer's access" hidden>Remove</button><button id="retry" type="button" aria-label="Refresh connection">↻</button><button id="notify" type="button" hidden>Notify me</button></section>
 <section id="login" class="notice" hidden><h1>Your Aura. All your devices.</h1><p>Sign in to your JACO account to reach your Windows computer. No tunnel or separate Android agent needed.</p>
 <a class="primary-link" href="/auth/google?next=%2Flink%2Fremote.html">Sign in with Google</a></section>
-<section id="pair" class="notice" hidden><h2>No computer connected</h2><p>Open JACO on your Windows computer → Devices → JACO Link → Connect phone. Approve the computer with the same JACO account.</p><div class="actions"><a class="primary-link" href="/link/install.html">Install JACO on Windows</a><a class="jd-btn" href="/link/health.html">Your computers</a></div><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
+<section id="pair" class="notice" hidden><h2>No computer connected</h2><p>Open JACO on your Windows computer → Devices → JACO Link → Connect phone. Approve the computer with the same JACO account.</p><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
 <div id="pairChats" class="chats-pair" hidden></div>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
@@ -53,7 +53,7 @@
 <div class="actions"><button id="callStart" type="button" class="send">Call Aura</button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
 <div id="callLog" class="messages call-log" role="log" aria-live="polite"></div></section>
 <section id="chats" class="view" hidden><h2>Connected chats</h2><p>These chats can reach your computer through your JACO account. Disconnect one and it loses access at once.</p><div id="chatList"></div>
-<div class="actions"><a class="primary-link" href="/link/assistants.html">Connect another chat</a></div></section>
+<div class="actions"><a class="primary-link" href="/link/assistants.html">Open JACO Hub</a></div></section>
 <section id="ide" class="view" hidden><h2>JACO Code IDE</h2><p>Aura writes code in its own copy of your project, on your computer, and shows every step.</p>
 <article class="card"><h3>Runs on your computer</h3><p>The IDE works on your files, so it opens in JACO on the computer or as the VS Code extension. It cannot be streamed into this page yet. Here you can follow and steer what Aura does in it.</p>
 <div class="actions"><button type="button" data-go="plan">Open Game plan</button><button type="button" data-go="chat">Give Aura a task</button></div></article>

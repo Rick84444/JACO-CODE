@@ -65,6 +65,12 @@ Name: auracomputer; Description: "Create Aura's own Windows computer (VirtualBox
 Name: guardianautostart; Description: "Resume JACO background missions on Windows sign-in"; GroupDescription: "Background operation:"; Flags: checkedonce
 
 [Registry]
+; jaco:// links (for example from jacocode.com "Open in JACO Desktop") start JACO and open the connected-chats view. Only fixed
+; addresses are accepted by the launcher; nothing in the link is ever run.
+Root: HKCU; Subkey: "Software\Classes\jaco"; ValueType: string; ValueData: "URL:JACO CODE"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\jaco"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\jaco\DefaultIcon"; ValueType: string; ValueData: "{app}\JACO.ico"
+Root: HKCU; Subkey: "Software\Classes\jaco\shell\open\command"; ValueType: string; ValueData: """{sys}\wscript.exe"" ""{app}\windows\product\JACO-launch.vbs"" ""%1"""
 Root: HKLM; Subkey: "Software\JACO CODE"; ValueType: string; ValueName: "InstallRoot"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JACO CODE"; ValueData: """{sys}\wscript.exe"" ""{app}\windows\product\JACO-launch.vbs"" --background"; Flags: uninsdeletevalue; Tasks: autostart
 

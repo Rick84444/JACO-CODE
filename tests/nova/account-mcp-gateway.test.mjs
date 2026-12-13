@@ -489,10 +489,10 @@ test('the assistants page: sign-in return, hidden list, removal and unknown comp
     assert.match($('account').textContent, text); assert.equal($('granted').hidden, true);
   }
   const unknown = await open({ '/link/v1/assistants': () => [200, one], '/link/v1/hosts': () => [500, {}] });
-  assert.match(unknown('account').textContent, /could not be read/); assert.equal(unknown('list').children.length, 1);
+  assert.match(unknown('computers').textContent, /could not be read/); assert.equal(unknown('list').children.length, 1);
   let down = false;
   const $ = await open({ '/link/v1/assistants': () => down ? [500, {}] : [200, one], '/link/v1/hosts': () => [200, { hosts: [] }], '/link/v1/assistants/revoke': () => { down = true; return [200, {}]; } });
-  assert.match($('account').textContent, /No computer is connected/);
+  assert.match($('computers').textContent, /No computer is connected/);
   await $('list').children[0].children[1].handlers.click();
   assert.equal($('list').children.length, 0); assert.match($('account').textContent, /Access was removed/);
 });

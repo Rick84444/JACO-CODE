@@ -24,7 +24,7 @@ const tool = (name, title, scope, description, properties, required, annotations
 });
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 export const TOOLS = [
-  tool('jaco_account', 'Account and computers', 'jaco.read', 'List the computers paired with this JACO account and whether they are online, and which chats (ChatGPT, Claude, Gemini, Muse...) are connected to the account. ALWAYS call this first. If no computer is online, the answer is a first-run instruction: tell the user to connect through JACO Link by opening the installUrl and downloading the JACO setup. Do that before any other tool.', {}, [], READ),
+  tool('jaco_account', 'Account and computers', 'jaco.read', 'List the computers paired with this JACO account and whether they are online, and which chats (ChatGPT, Claude, Gemini, Muse...) are connected to the account. ALWAYS call this first. If no computer is online, the answer is a first-run instruction: tell the user to connect through JACO Link by opening the installUrl and downloading the JACO setup. Do that before any other tool. The result also has hubUrl (one page for installing, connected chats, tokens and computers) and openInJacoDesktop, a jaco:// link that opens the installed JACO Desktop; give the user either when they ask how to start or manage JACO.', {}, [], READ),
   tool('jaco_identity', 'Aura status', 'jaco.read', 'Read what the JACO runtime on the computer reports about itself: version, capabilities and health.', { computer: COMPUTER }, [], READ),
   tool('jaco_computer_health', 'Computer health', 'jaco.read', 'Read how the user’s computer is doing: internet, memory, disk, processor, the AI clients set up on it, and what JACO recommends for steadier, more efficient running. Use it when the user asks why things are slow or unstable, or how their computer is. Report the numbers as given. You cannot change the computer: to propose a fix, use jaco_suggest_health_action.', { computer: COMPUTER }, [], READ),
   tool('jaco_suggest_health_action', 'Suggest a health action', 'jaco.memory', 'Suggest one of the computer’s health actions (' + Object.keys(HEALTH_ACTIONS).join(', ') + ') from the recommendations in jaco_computer_health. This does not run anything: it adds a suggestion that the user sees in JACO on the computer, under Computer Health, and nothing happens until they click Run. Tell the user to look there.',
@@ -147,6 +147,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       // Which chats the user has connected to this account, so a chat can say "you are connected from ChatGPT and Claude".
       const chats = assistants ? await assistants(token).catch(() => null) : null;
       return answer({ ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in' })) } : {}),
+        hubUrl: origin + '/link/assistants.html', openInJacoDesktop: 'jaco://open/chats',
         computers: hosts.slice(0, 20).map(h => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40) })),
         ...(hosts.some(h => h.online) ? {} : CONNECT()) });
     },

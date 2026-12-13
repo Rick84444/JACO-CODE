@@ -16,6 +16,8 @@ interface LinkStatus {
 type ShareAccess = 'off' | 'read' | 'full';
 interface LinkConnection { id: string; name: string; role: string; command: string; fingerprint: string; available: boolean; changeable: boolean; access: ShareAccess; changed: boolean }
 
+interface ChatApp { id: string; app: string; label: string; kind: 'oauth' | 'token'; scopes: string[]; createdAt: number; lastUsedAt: number; expiresAt: number }
+
 const PAIRING_STATES = new Set(['AWAITING_ACCOUNT_APPROVAL', 'PAIRING_RETRY', 'CONNECTING']);
 
 export const JacoLinkCard: React.FC = () => {
@@ -52,6 +54,32 @@ export const JacoLinkCard: React.FC = () => {
   };
 
   const connected = status?.state === 'CONNECTED';
+  const [chats, setChats] = useState<ChatApp[] | null>(null);
+  const [chatError, setChatError] = useState('');
+  const loadChats = async () => {
+    try {
+      const body = await fetch('/api/aura/workbench/link/chats', { signal: AbortSignal.timeout(12000) }).then(readAuraResponse);
+      if (!body.success) throw new Error(body.error || 'CHATS_UNAVAILABLE');
+      setChats(body.assistants); setChatError('');
+    } catch (e: any) { setChatError(String(e?.message || e)); }
+  };
+  useEffect(() => {
+    if (!connected) { setChats(null); return; }
+    void loadChats();
+    const t = setInterval(() => void loadChats(), 30000);
+    return () => clearInterval(t);
+  }, [connected]);
+  const disconnectChat = async (c: ChatApp) => {
+    if (!window.confirm(tr(`Koppla från ${c.label}? Den förlorar åtkomsten direkt och kan kopplas på nytt senare.`, `Disconnect ${c.label}? It loses access at once and can be connected again later.`))) return;
+    setBusy(true);
+    try {
+      const body = await fetch('/api/aura/workbench/link/chats/revoke', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: c.id }) }).then(readAuraResponse);
+      if (!body.success) throw new Error(body.error || 'CHATS_UNAVAILABLE');
+      setChats(body.assistants); setChatError('');
+    } catch (e: any) { setChatError(String(e?.message || e)); }
+    finally { setBusy(false); }
+  };
+  const ago = (t: number) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - t)); return s < 90 ? tr('nyss', 'just now') : s < 5400 ? `${Math.round(s / 60)} min` : s < 129600 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} ${tr('dagar', 'days')}`; };
   const loadConnections = async () => {
     try {
       const body = await fetch('/api/aura/workbench/link/connections/choices', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse);
@@ -98,6 +126,22 @@ export const JacoLinkCard: React.FC = () => {
           className="px-2 py-1 rounded bg-neutral-700 hover:bg-neutral-600 text-white text-[10px] disabled:opacity-40">
           {status?.configured ? tr('Återanslut till jacocode.com', 'Reconnect to jacocode.com') : tr('Anslut datorn till jacocode.com', 'Connect this computer to jacocode.com')}
         </button>
+      )}
+      {connected && (
+        <section className="jaco-link-chats border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" aria-label={tr('Kopplade chattar', 'Connected chats')}>
+          <div className="text-neutral-200 font-semibold">{tr('Kopplade chattar', 'Connected chats')}</div>
+          {chats && chats.length === 0 && <p className="text-[10px] text-neutral-400">{tr('Ingen chatt är kopplad än. Lägg till ChatGPT, Claude, Gemini eller Muse på jacocode.com/link/assistants.html.', 'No chat is connected yet. Add ChatGPT, Claude, Gemini or Muse at jacocode.com/link/assistants.html.')}</p>}
+          {chats?.map(c => (
+            <div key={c.id} className="flex items-center justify-between gap-2 min-w-0" data-app={c.app}>
+              <div className="min-w-0">
+                <span className="text-neutral-100">{c.label}</span>{Date.now() / 1000 - c.lastUsedAt < 900 && <span className="ml-1 text-emerald-300 text-[10px]">{tr('aktiv', 'active')}</span>}
+                <span className="block text-[10px] text-neutral-400">{tr('Kopplad', 'Connected')} {new Date(c.createdAt * 1000).toLocaleDateString()} · {tr('senast använd', 'last used')} {ago(c.lastUsedAt)}{c.kind === 'token' ? ' · ' + tr('personlig token', 'personal token') : ''}</span>
+              </div>
+              <button disabled={busy} onClick={() => void disconnectChat(c)} className="shrink-0 px-2 py-1 rounded bg-[#505153] text-neutral-200 text-[10px] disabled:opacity-40" aria-label={tr('Koppla från ', 'Disconnect ') + c.label}>{tr('Koppla från', 'Disconnect')}</button>
+            </div>
+          ))}
+          {chatError && <p role="alert" className="text-[10px] text-amber-300 break-all">{tr('Kopplade chattar kunde inte läsas:', 'Connected chats could not be read:')} {chatError}</p>}
+        </section>
       )}
       {(connections.length > 0 || shareError) && (
         <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
