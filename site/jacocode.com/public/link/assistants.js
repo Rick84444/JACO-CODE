@@ -11,8 +11,28 @@ const SCOPES = { 'jaco.read': t('se status och plan', 'see status and plan'), 'j
 const login = '/auth/google?next=' + encodeURIComponent('/link/assistants.html');
 const date = seconds => new Date(seconds * 1000).toLocaleDateString(sv ? 'sv-SE' : undefined);
 function say(text, href, label) {
+  if (href && href.startsWith('/auth/')) document.body?.classList.add('signedout');
   $('account').textContent = text;
   if (href) { const a = document.createElement('a'); a.href = href; a.textContent = label; $('account').append(' ', a); }
+}
+function drawComputers(list) {
+  $('pclist').replaceChildren(...list.map(h => {
+    const row = document.createElement('li'), about = document.createElement('div'), name = document.createElement('strong'), detail = document.createElement('small'), remove = document.createElement('button');
+    name.textContent = h.label || 'Windows PC';
+    detail.textContent = h.online ? t('Ansluten nu', 'Connected now') : t('Offline', 'Offline');
+    remove.type = 'button'; remove.className = 'secondary'; remove.textContent = t('Ta bort', 'Remove');
+    remove.setAttribute('aria-label', `${remove.textContent}: ${name.textContent}`);
+    remove.addEventListener('click', async () => {
+      if (!confirm(t('Ta bort den här datorn? Den måste parkopplas på nytt.', 'Remove this computer? It has to be paired again.'))) return;
+      remove.disabled = true;
+      try {
+        const r = await fetch('/link/v1/revoke', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceId: h.deviceId }) });
+        if (!r.ok) throw Error();
+        await load();
+      } catch { remove.disabled = false; comp(t('Datorn kunde inte tas bort. Försök igen.', 'The computer could not be removed. Try again.')); }
+    });
+    about.append(name, detail); row.append(about, remove); return row;
+  }));
 }
 const comp = text => { $('computers').textContent = text; };
 function show(assistants) {
@@ -51,6 +71,7 @@ async function load() {
   else if (online) comp(t(`Din dator är ansluten${online > 1 ? ` (${online} datorer)` : ''}.`, `Your computer is connected${online > 1 ? ` (${online} computers)` : ''}.`));
   else if (hosts.hosts?.length) comp(t('Din dator är inte ansluten just nu. Starta JACO på den.', 'Your computer is not connected right now. Start JACO on it.'));
   else comp(t('Ingen dator är ansluten till kontot. Öppna JACO på datorn, sedan Enheter och JACO Link.', 'No computer is connected to the account. Open JACO on the computer, then Devices and JACO Link.'));
+  drawComputers(hosts?.hosts || []);
   show(assistants);
 }
 $('address').textContent = location.origin + '/mcp';
