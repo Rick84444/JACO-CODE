@@ -19,7 +19,7 @@ const MAX_PAIR_AGE = 10 * 60 * 1000;
 const TOKEN_AGE = 5 * 365 * 86400;
 // Free calls per Google account. Paid credit (added only by a verified payment, never by the client) raises the limit.
 const FREE_CALLS = 10000;
-const QUOTA_MESSAGE = 'Du har använt dina gratis anrop. Koppla betalning för att fortsätta styra din dator; din dator är inte frånkopplad.';
+const QUOTA_MESSAGE = 'You have used your free calls. Connect payment to keep controlling your computer; your computer is not disconnected.';
 const ORIGIN = 'https://jacocode.com';
 const random = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
 const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
