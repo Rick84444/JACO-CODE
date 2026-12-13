@@ -1,0 +1,51 @@
+name: Configure jacocode.com MCP
+# Manual only. Switches the assistant gateway (/mcp, OAuth) on for the deployed `jaco-site` Worker without any value
+# passing through the repository, a workflow input or the log: LINK_SIGNING_KEY is generated here and piped straight
+# into Cloudflare; the Worker keeps it across later deploys. LINK_ENABLED and LINK_OWNER_EMAIL are the Worker's
+# existing settings and are never changed here.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: site-configure-mcp
+  cancel-in-progress: false
+jobs:
+  configure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Set MCP_ENABLED and a generated LINK_SIGNING_KEY on the Worker
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo '::error::CLOUDFLARE_API_TOKEN is missing.'; exit 1; }
+          cfg=site/jacocode.com/wrangler.jsonc
+          names="$(npx --yes wrangler@4 secret list --config "$cfg" --format json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).map(x=>x.name).join(" ")))')"
+          echo "Existing Worker secrets: $names"
+          for need in SESSION_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET; do
+            case " $names " in *" $need "*) ;; *) echo "::warning::$need is not a Worker secret (it may be a plain variable)." ;; esac
+          done
+          case " $names " in
+            *" LINK_SIGNING_KEY "*) echo 'LINK_SIGNING_KEY already exists; keeping it.' ;;
+            *) openssl rand -hex 32 | npx --yes wrangler@4 secret put LINK_SIGNING_KEY --config "$cfg" >/dev/null && echo 'LINK_SIGNING_KEY created.' ;;
+          esac
+          case " $names " in
+            *" MCP_ENABLED "*) echo 'MCP_ENABLED already exists; keeping it.' ;;
+            *) printf '1' | npx --yes wrangler@4 secret put MCP_ENABLED --config "$cfg" >/dev/null && echo 'MCP_ENABLED set.' ;;
+          esac
+      - name: Check the public gateway
+        run: |
+          sleep 15
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          meta="$(code https://jacocode.com/.well-known/oauth-protected-resource)"
+          auth="$(code https://jacocode.com/.well-known/oauth-authorization-server)"
+          mcp="$(code -X POST -H 'content-type: application/json' -d '{}' https://jacocode.com/mcp)"
+          echo "oauth-protected-resource: $meta, oauth-authorization-server: $auth, POST /mcp: $mcp (401 means it asks for sign-in)"
+          test "$meta" = 200 && test "$auth" = 200 && { test "$mcp" = 401 || test "$mcp" = 400; }

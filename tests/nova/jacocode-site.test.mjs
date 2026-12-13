@@ -187,3 +187,19 @@ test('login returns to JACO Remote and the account panel and "JACO today" sectio
   for (const id of ['signin', 'account-status', 'account-login', 'account-remote', 'account-logout']) assert.ok(script.includes(`'${id}'`), id);
   assert.match(script, /\/auth\/me/);
 });
+
+test('the three Lite archives redirect to the versioned GitHub release when they are not site assets', async () => {
+  const env = { ASSETS: { fetch: async request => new URL(request.url || request).pathname === '/download/latest.json' ? Response.json({ version: '0.23.4' }) : new Response('missing', { status: 404 }) } };
+  const expected = {
+    '/download/jaco-lite.zip': 'jaco-lite-0.23.4.zip',
+    '/download/jaco-lite-windows.zip': 'jaco-lite-windows-0.23.4.zip',
+    '/download/jaco-lite-android.zip': 'jaco-lite-android-0.23.4.zip',
+  };
+  for (const [route, file] of Object.entries(expected)) {
+    const response = await worker.fetch(new Request(ORIGIN + route), env);
+    assert.equal(response.status, 302, route);
+    assert.equal(response.headers.get('location'), `https://github.com/Rick84444/JACO-CODE/releases/download/lite-v0.23.4/${file}`);
+  }
+  const bad = await worker.fetch(new Request(ORIGIN + '/download/jaco-lite.zip'), { ASSETS: { fetch: async () => new Response('x', { status: 404 }) } });
+  assert.equal(bad.status, 503);
+});
