@@ -5,7 +5,7 @@ const html = readFileSync(new URL('../../site/jacocode.com/public/index.html', i
 test('Android onboarding is Cloud-first and explicitly a preview', () => {
   const section = /<section id="link"[^>]*>([\s\S]*?)<\/section>/.exec(html)?.[1];
   assert.ok(section, 'Link entry section must exist');
-  assert.match(html, /href="#link">Use JACO on Android<\/a>/);
+  assert.match(html, /href="#link">JACO Link<\/a>/);
   assert.match(section, /href="\/cloud">Open JACO Cloud on Android \(preview\)/);
   assert.match(section, /same Google account/);
   assert.match(section, /approve the computer once/);
@@ -22,7 +22,7 @@ test('JACO Link sign-in has one stable address on the origin the Windows host pa
   for (const [name, value] of Object.entries(entry)) assert.ok(name === 'default' || typeof value === 'function', name);
   const { default: worker } = entry, { LINK_REMOTE } = await import('../../site/jacocode.com/site-routes.mjs');
   assert.equal(LINK_REMOTE, '/link/remote.html');
-  assert.match(html, /id="signin" href="\/login">JACO Link sign-in<\/a>/);
+  assert.match(html, /id="signin" href="\/login">Sign in<\/a>/);
   const section = /<section id="link"[^>]*>([\s\S]*?)<\/section>/.exec(html)[1];
   assert.match(section, /class="btn" href="\/login">Sign in to JACO Link/);
   assert.match(section, /not end-to-end encrypted/);
