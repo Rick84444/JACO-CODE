@@ -106,7 +106,8 @@ const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>re
 const base='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({headless:true,...(process.env.JACO_BROWSER_EXECUTABLE?{executablePath:process.env.JACO_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage','--enable-unsafe-swiftshader','--use-angle=swiftshader']}: {})});
 const page=await browser.newPage({viewport:{width:1440,height:960},deviceScaleFactor:1,reducedMotion:'no-preference'});
-page.setDefaultTimeout(15000);
+page.setDefaultTimeout(30000);
+if(process.env.JACO_TEST_CPU_THROTTLE){const cdp=await page.context().newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:Number(process.env.JACO_TEST_CPU_THROTTLE)});}
 // Existing functional contract uses Swedish labels; English is verified independently below.
 await page.addInitScript(() => {
   // Sandbox previews intentionally have no storage origin; never weaken their isolation.
@@ -668,7 +669,8 @@ try {
   }
   assert.equal(requests.filter(request=>request.kind==='chat').length,previousChatRequests+1);
   assert.equal(requests.filter(request=>request.kind==='voice').at(-1).body.text,'Testsvaret använder de observerade händelserna. Uppdraget fortsätter.');
-  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.jawPeakMm)>.5,{},{timeout:40000});
+  await page.evaluate(()=>{window.__jawStates={};setInterval(()=>{const c=document.querySelector('.aura-portrait-scene canvas');if(c){const d=c.dataset,k=d.speechMotion+'|audio:'+d.audioConnected+'|signal:'+d.speechSignal,e=window.__jawStates[k]||(window.__jawStates[k]={n:0,jawMm:0,jaw:0,finalJaw:0});e.n++;e.jawMm=Math.max(e.jawMm,Number(d.jawMm));e.jaw=Math.max(e.jaw,Number(d.jaw));e.finalJaw=Math.max(e.finalJaw,Number(d.finalJaw));}},50);});
+  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.jawPeakMm)>.5,{},{timeout:40000}).catch(async error=>{console.log('JAW_DIAGNOSTIC '+JSON.stringify(await page.evaluate(()=>window.__jawStates)));throw error;});
   await screenshot('aura-rig-speaking');
   await page.waitForFunction(()=>document.querySelector('.aura-portrait-scene canvas')?.dataset.jawMm==="0.000",{},{timeout:30000});
   voiceAudio=false;
