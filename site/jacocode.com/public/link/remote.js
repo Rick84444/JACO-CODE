@@ -48,7 +48,7 @@ async function getHosts(){
     picker.hidden=hosts.length<2;
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
-    show('pair',!selected);show('workspace',Boolean(selected));void refreshWake();
+    show('pair',!selected);show('workspace',Boolean(selected));drawChats();void refreshWake();
     state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':'No computer',
       selected?'JACO account · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Open JACO Link on Windows to pair.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
@@ -430,7 +430,7 @@ function drawChats(){
     if(list.length)for(const c of list)full.append(chatCard(c));
     else full.append(card(note?'Unavailable':'No chats connected',note||empty));}
   const pair=$('pairChats');
-  if(pair){pair.replaceChildren();
+  if(pair){pair.hidden=Boolean(selected);pair.replaceChildren();
     const box=el('div','hud chats-pair-box');box.append(el('h3','','CONNECTED CHATS'));
     if(list.length){const ul=el('ul','chat-strip');for(const c of list.slice(0,8))ul.append(chatChip(c));box.append(ul);
       const a=el('a','link-btn','Manage chats');a.href='/link/assistants.html';box.append(a);}
