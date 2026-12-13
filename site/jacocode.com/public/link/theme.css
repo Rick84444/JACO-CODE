@@ -208,3 +208,11 @@ body{background:radial-gradient(60% 30% at 50% 20%,rgba(30,80,220,.10),transpare
 .platform,.stage::after{display:none}
 .stage::before{top:6%;width:52%;opacity:.35;background:radial-gradient(circle,rgba(70,130,255,.35),transparent 68%)}
 .orbital{display:none}
+/* Core sphere: the artwork from the reference, cut out with transparency. */
+.core-img{position:absolute;left:50%;top:0;width:min(104vw,470px);height:auto;transform:translateX(-50%);z-index:2;pointer-events:none;animation:hover 6s ease-in-out infinite,breathe 4s ease-in-out infinite}
+@keyframes hover{0%,100%{transform:translateX(-50%) translateY(0)}50%{transform:translateX(-50%) translateY(-6px)}}
+@keyframes breathe{0%,100%{filter:brightness(1) saturate(1)}50%{filter:brightness(1.18) saturate(1.15)}}
+.stage{height:min(84vw,380px)}
+.stage::before{display:none}
+.logo-hero img{width:min(94vw,440px)}
+@media (prefers-reduced-motion:reduce){.core-img{animation:none}}
