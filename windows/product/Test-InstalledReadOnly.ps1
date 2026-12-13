@@ -83,6 +83,20 @@ try {
     throw 'CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE'
   }
   $env:LOCALAPPDATA = $local
+  # The Inno loader extracts its executable before the requested log exists.
+  # Secondary logon may inherit the runner's temp variables. Use an account-owned
+  # Windows Temp, and prove that the standard token can actually use it.
+  $tempPath = Join-Path $local 'Temp'
+  [void][IO.Directory]::CreateDirectory($tempPath)
+  $env:TMP = $tempPath
+  $env:TEMP = $tempPath
+  $actualTemp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+  if ($actualTemp -ne $tempPath) { throw 'CI_STANDARD_USER_WRONG_TEMP' }
+  $tempProbe = Join-Path $tempPath ('jaco-ci-temp-' + [guid]::NewGuid().ToString('N') + '.txt')
+  [IO.File]::WriteAllText($tempProbe, 'standard-user-temp-ok')
+  if ([IO.File]::ReadAllText($tempProbe) -ne 'standard-user-temp-ok') { throw 'CI_STANDARD_USER_TEMP_READBACK_FAILED' }
+  Remove-Item -LiteralPath $tempProbe
+  Set-Content -LiteralPath (Join-Path $ProofDir 'temp-ok.txt') -Value 'standard-user-temp-ok'
   if ($Mode -eq 'profile') {
     $marker = Join-Path $local ('jaco-ci-profile-' + [guid]::NewGuid().ToString('N') + '.txt')
     [IO.File]::WriteAllText($marker, 'local-app-data-writable')
@@ -145,10 +159,17 @@ try {
   $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}" "{3}" "{4}"' -f $childFile,$installArg,$proofDir,$userSid,$mode
   $child = Start-Process -FilePath $powershell -ArgumentList $args -Credential $credential -LoadUserProfile -WindowStyle Hidden -WorkingDirectory $proofDir -PassThru
   if (!$child.WaitForExit(600000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
+  $tempVerified = (Get-Content -LiteralPath (Join-Path $proofDir 'temp-ok.txt') -ErrorAction SilentlyContinue) -eq 'standard-user-temp-ok'
+  if ($tempVerified) { Write-Host 'JACO_STANDARD_USER_TEMP_WRITE_READ_VERIFIED' }
   if ($child.ExitCode -ne 0) {
     $fail = Get-Content -LiteralPath (Join-Path $proofDir 'failed.txt') -ErrorAction SilentlyContinue
     if ($fail -match '^CI_STANDARD_USER_SETUP_(INSTALL|REINSTALL)_FAILED:') {
-      Get-Content -LiteralPath (Join-Path $proofDir "setup-$($Matches[1]).log") -Tail 30 -ErrorAction SilentlyContinue | Write-Host
+      $setupLog = Join-Path $proofDir "setup-$($Matches[1]).log"
+      if (Test-Path -LiteralPath $setupLog) {
+        Get-Content -LiteralPath $setupLog -Tail 30 | Write-Host
+      } else {
+        Write-Host 'JACO_SETUP_NO_LOG_CREATED'
+      }
     }
     $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
     if ($info.dataRoot) {
@@ -156,6 +177,7 @@ try {
     }
     throw "CI_STANDARD_USER_START_FAILED:$($child.ExitCode):$fail"
   }
+  if (!$tempVerified) { throw 'CI_STANDARD_USER_TEMP_PROOF_MISSING' }
   if ($ProfileOnly) {
     if ((Get-Content -LiteralPath (Join-Path $proofDir 'profile-ok.txt') -ErrorAction SilentlyContinue) -ne 'standard-profile-ok') {
       throw 'CI_STANDARD_USER_PROFILE_PROOF_MISSING'

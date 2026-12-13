@@ -137,6 +137,9 @@ test('release runs the installed launcher as a non-admin from real Program Files
   assert.match(probe, /Initialize-CiShellFolder 'LocalApplicationData' 'Local AppData' 'AppData\\Local'/);
   assert.match(probe, /CI_STANDARD_USER_SHELL_FOLDER_REDIRECTED/);
   assert.match(probe, /CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE/);
+  assert.match(probe, /\$env:TMP = \$tempPath\r?\n\s*\$env:TEMP = \$tempPath/);
+  assert.match(probe, /JACO_STANDARD_USER_TEMP_WRITE_READ_VERIFIED/);
+  assert.match(probe, /JACO_SETUP_NO_LOG_CREATED/);
   assert.match(probe, /CI_BOOT_PACKAGE_WAS_WRITABLE/);
   assert.match(probe, /JACO_STANDARD_USER_INSTALL_REINSTALL_UNINSTALL_VERIFIED/);
   assert.match(probe, /Start-JACO\.ps1'\) -NoBrowser/);
