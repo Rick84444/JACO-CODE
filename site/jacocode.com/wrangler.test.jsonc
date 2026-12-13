@@ -1,0 +1,26 @@
+// jaco-site-test: a separate test worker for trying releases before they go to jacocode.com. It has its own name, its
+// own Durable Objects and its own secrets, and no custom domain, so it cannot touch production. Reached on
+// https://jaco-site-test.<account-subdomain>.workers.dev. Google sign-in does not work here (the redirect address is
+// registered only for jacocode.com); tests use a session made with this worker's own SESSION_SECRET.
+// Deploy: npx wrangler deploy --config site/jacocode.com/wrangler.test.jsonc
+{
+  "name": "jaco-site-test",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      { "name": "LINK_PAIRINGS", "class_name": "JacoLinkPairing" },
+      { "name": "LINK_ROOMS", "class_name": "JacoLinkRoom" }
+    ]
+  },
+  "migrations": [
+    { "tag": "jaco-link-v1", "new_sqlite_classes": ["JacoLinkPairing", "JacoLinkRoom"] }
+  ],
+  "vars": { "LINK_ENABLED": "1", "MCP_ENABLED": "1" },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  }
+}

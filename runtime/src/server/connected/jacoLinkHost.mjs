@@ -50,12 +50,14 @@ const isLocal = input => {
  *   schedule?: typeof setTimeout,
  *   cancel?: typeof clearTimeout,
  *   wake?: {describe:()=>Promise<any>, wake:(mac:string)=>Promise<any>}|null
+ *   healthProvider?: (()=>Promise<any>)|null,
+ *   healthEveryMs?: number
  * }} [options]
  */
 export function createJacoLinkHost({
   file, localBaseUrl='http://127.0.0.1:3000', origin=DEFAULT_ORIGIN,
   fetchImpl=fetch, websocketFactory=(url,options)=>new WebSocket(url,options),
-  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null,
+  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000,
 }={}) {
   if(!file || !isLocal(localBaseUrl)) throw Error('LINK_REQUIRES_LOCAL_AURA');
   if(!TRUSTED_ORIGINS.has(origin))
@@ -239,7 +241,7 @@ export function createJacoLinkHost({
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
     socket=candidate;
-    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');startWakeReports(candidate);startApprovalWatch(candidate);}});
+    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
       if(raw.length>64*1024)return;
@@ -279,13 +281,27 @@ export function createJacoLinkHost({
       if(!stopped){report('RECONNECTING');arm(connect,RETRY_MS);}
     });
   }
+  // Computer Health: a small summary (numbers and short labels, see computer-health.mjs) goes over the same
+  // host socket when it connects and every few minutes, so jacocode.com can show this computer's state.
+  let healthTimer=null;
+  async function sendHealth(candidate=socket){
+    if(!healthProvider||candidate?.readyState!==1)return;
+    try{const health=await healthProvider();if(health&&candidate.readyState===1)candidate.send(json({type:'host_health',health}));}catch{/* the next interval tries again */}
+  }
+  function startHealth(candidate){
+    if(!healthProvider)return;
+    if(healthTimer)clearInterval(healthTimer);
+    void sendHealth(candidate);
+    healthTimer=setInterval(()=>void sendHealth(candidate),healthEveryMs);
+    healthTimer.unref?.();
+  }
   function resume(){
     stopped=false;
     if(saved?.hostToken){connect();return;}
     if(saved?.pending?.until>Date.now()) {report('AWAITING_ACCOUNT_APPROVAL');arm(()=>void poll(),1200);}
     else report('NOT_PAIRED');
   }
-  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
+  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
-  return {startPairing,resume,stop,forgetLocal,status,connect,requestAttention};
+  return {startPairing,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth};
 }

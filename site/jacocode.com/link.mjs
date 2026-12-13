@@ -1,6 +1,7 @@
 // JACO Link SaaS control/transport plane. One account = one isolated Durable Object room.
 // PC makes an outbound WebSocket, Android uses the existing jacocode.com Google session.
 // Nothing on this cloud worker executes Aura, reads local files, or owns missions.
+import { sanitizeHealth } from './computer-health.mjs';
 import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
@@ -149,6 +150,8 @@ export async function handleLink(request,env,url) {
   }
   if (route==='/link/v1/wake' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/wake-status');
+  if (route==='/link/v1/health' && request.method==='GET')
+    return room(env,session.sub).fetch('https://internal/health');
   if (route==='/link/v1/calls' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/calls');
   if (route==='/link/v1/revoke' && request.method==='POST') {
@@ -297,6 +300,19 @@ export class JacoLinkRoom {
       const hosts=[...devices].map(([key,value])=>({deviceId:key.slice(7),online:online.has(key.slice(7)),label:value?.label||'Windows PC',createdAt:value?.createdAt}));
       return json({hosts,online:online.size>0});
     }
+    if(url.pathname==='/health' && request.method==='GET'){
+      // The latest report each computer sent over its host socket. A report older than 15 minutes is marked stale
+      // so a computer that went away is never shown with healthy numbers.
+      const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
+      const devices=await this.ctx.storage.list({prefix:'device:'});
+      const reports=await this.ctx.storage.list({prefix:'health:'});
+      return json({computers:[...devices].map(([key,value])=>{
+        const id=key.slice(7),report=reports.get('health:'+id)||null;
+        const at=report?Date.parse(report.collectedAt):NaN;
+        return {deviceId:id,label:value?.label||'Windows PC',online:online.has(id),
+          receivedAt:report?.receivedAt||null,stale:!(Number.isFinite(at)&&Date.now()-at<15*60_000),health:report?.health||null};
+      })});
+    }
     if(url.pathname==='/push-subscribe'&&request.method==='POST'){
       const {subscription}=await request.json();
       const valid=validateSubscription(subscription);
@@ -347,6 +363,7 @@ export class JacoLinkRoom {
       // revocations just because newer devices were registered.
       await this.ctx.storage.put('revoked:'+deviceId,true);
       await this.ctx.storage.delete('device:'+deviceId);
+      await this.ctx.storage.delete('health:'+deviceId);
       for(const ws of this.sockets('host')){
         if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4003,'Device revoked');
       }
@@ -571,6 +588,15 @@ export class JacoLinkRoom {
       return;
     }
     if(info?.role==='host' && value?.type==='wake_sent'){await this.wakeSent(info,value);return;}
+    if(info?.role==='host' && value?.type==='host_health'){
+      const health=sanitizeHealth(value.health);
+      if(!health)return;
+      // Throttle: one report per 20 seconds per computer is plenty and bounds storage writes.
+      const last=await this.ctx.storage.get('health:'+info.deviceId);
+      if(last&&Date.now()-Date.parse(last.receivedAt)<20_000)return;
+      await this.ctx.storage.put('health:'+info.deviceId,{collectedAt:health.collectedAt,receivedAt:new Date().toISOString(),health});
+      return;
+    }
     if(info?.role==='host' && value?.type==='aura_call_requested'){
       // No second relay or agent: the same authenticated host WebSocket
       // delivers an account-owned inbox event. Callback to ChatGPT itself

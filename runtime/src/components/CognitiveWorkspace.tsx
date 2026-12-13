@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MessageSquare, Code2, Eye, ShieldCheck, Folder, GitBranch, Wrench, PlugZap, BookOpen, MonitorSmartphone, Search, CircleDollarSign, CircleAlert, ChevronRight, X, LogOut, Network, Smartphone, MoreHorizontal, Bot, Pin, PinOff, TerminalSquare } from 'lucide-react';
+import { HeartPulse, MessageSquare, Code2, Eye, ShieldCheck, Folder, GitBranch, Wrench, PlugZap, BookOpen, MonitorSmartphone, Search, CircleDollarSign, CircleAlert, ChevronRight, X, LogOut, Network, Smartphone, MoreHorizontal, Bot, Pin, PinOff, TerminalSquare } from 'lucide-react';
 import { JacoWordmark } from './JacoWordmark';
 import { GameboardMark } from './GameboardMark';
 import { CostChip } from './CostChip';
@@ -11,7 +11,7 @@ const VSCODE_OPEN_URL = 'vscode://jacocode.jaco-cognitive-ide/open';
 const AuraPortrait = React.lazy(() => import('./AuraPortrait'));
 
 export type CognitiveCanvas='conversation'|'stage'|'agents'|'code'|'preview'|'evidence'|'gameboard'|'voice'|'connections'|'economy';
-type Sidebar='explorer'|'source-control'|'tools'|'skills'|'devices'|'providers';
+type Sidebar='explorer'|'source-control'|'tools'|'skills'|'devices'|'providers'|'health';
 interface Props {
   remoteMode?:boolean;
   canvas:CognitiveCanvas;onCanvas:(view:CognitiveCanvas)=>void;conversation:React.ReactNode;detail:React.ReactNode;
@@ -25,7 +25,7 @@ interface Props {
   portraitChat?: AuraPortraitChat;
 }
 const views=[['conversation',MessageSquare,'Samtal'],['agents',Bot,'Agenter'],['code',Code2,'Kod'],['connections',PlugZap,'Anslutningar'],['economy',CircleDollarSign,'Ekonomi'],['preview',Eye,'Förhandsvisa'],['evidence',ShieldCheck,'Belägg'],['gameboard',GameboardMark,'Spelplan'],['voice',Smartphone,'WhatsApp']] as const;
-const tools=[['explorer',Folder,'Projektfiler'],['source-control',GitBranch,'Git & ändringar'],['tools',Wrench,'Verktyg'],['skills',BookOpen,'Färdigheter'],['providers',PlugZap,'Modellanslutningar'],['devices',MonitorSmartphone,'Enheter']] as const;
+const tools=[['explorer',Folder,'Projektfiler'],['source-control',GitBranch,'Git & ändringar'],['tools',Wrench,'Verktyg'],['skills',BookOpen,'Färdigheter'],['providers',PlugZap,'Modellanslutningar'],['devices',MonitorSmartphone,'Enheter'],['health',HeartPulse,'Computer Health']] as const;
 
 const EN_LABELS: Record<string, string> = {
   "Samtal": "Conversation",
@@ -223,7 +223,7 @@ export function CognitiveWorkspace(props:Props) {
         <p>{tr('Modeller, verktyg och projektinställningar','Models, tools and project settings')}</p>
         <div className="cognitive-mobile-menu-grid">
           {views.filter(([id])=>!['conversation','agents'].includes(id)).map(([id,Icon,label])=><button key={id} type="button" onClick={()=>navigate(id)}><Icon size={20}/>{L(label)}</button>)}
-          {tools.filter(([id])=>['source-control','devices'].includes(id)).map(([id,Icon,label])=><button key={id} type="button" onClick={()=>openPanel(id)}><Icon size={20}/>{L(label)}</button>)}
+          {tools.filter(([id])=>['source-control','devices','health'].includes(id)).map(([id,Icon,label])=><button key={id} type="button" onClick={()=>openPanel(id)}><Icon size={20}/>{L(label)}</button>)}
           <button type="button" onClick={()=>{menu.current?.close();props.onToggleLiveTerminal();}}><TerminalSquare size={20}/>{tr('Live-terminal','Live terminal')}</button>
           <button type="button" onClick={()=>{menu.current?.close();props.onApprovals();}}><ShieldCheck size={20}/>{L('Beslut')}{props.approvalCount>0 ? ` (${props.approvalCount})` : ''}</button>
           <button type="button" onClick={()=>{menu.current?.close();props.onCommands();}}><Search size={20}/>{L('Sök funktion')}</button>
