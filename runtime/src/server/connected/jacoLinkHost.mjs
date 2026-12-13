@@ -51,7 +51,8 @@ const isLocal = input => {
  *   cancel?: typeof clearTimeout,
  *   wake?: {describe:()=>Promise<any>, wake:(mac:string)=>Promise<any>}|null
  *   healthProvider?: (()=>Promise<any>)|null,
- *   healthEveryMs?: number
+ *   healthEveryMs?: number,
+ *   identityProvider?: (()=>Promise<{name:string, machineId:string}>)|null
  * }} [options]
  */
 export function createJacoLinkHost({
