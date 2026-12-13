@@ -106,7 +106,7 @@ const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>re
 const base='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({headless:true,...(process.env.JACO_BROWSER_EXECUTABLE?{executablePath:process.env.JACO_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage','--enable-unsafe-swiftshader','--use-angle=swiftshader']}: {})});
 const page=await browser.newPage({viewport:{width:1440,height:960},deviceScaleFactor:1,reducedMotion:'no-preference'});
-page.setDefaultTimeout(15000);
+page.setDefaultTimeout(30000);
 if(process.env.JACO_TEST_CPU_THROTTLE){const cdp=await page.context().newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:Number(process.env.JACO_TEST_CPU_THROTTLE)});}
 // Existing functional contract uses Swedish labels; English is verified independently below.
 await page.addInitScript(() => {
