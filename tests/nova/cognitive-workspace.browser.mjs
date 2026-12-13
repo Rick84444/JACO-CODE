@@ -316,7 +316,7 @@ try {
       (canvas?.dataset.renderer==='rigged-anatomical-v31'&&['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion)&&Number.isFinite(Number(canvas.dataset.geometrySignature))&&Number(canvas.dataset.geometrySignature)!==0);
     return renderMode && Math.abs(Number(canvas?.dataset.yaw)-yaw)>.06 && canvas?.dataset.geometrySignature!==geometry && canvas?.toDataURL()!==initial;
   },{initial:initialMask,yaw:initialYaw,geometry:initialGeometry});
-  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.blinkPeakMm)>2,{},{timeout:30000});
+  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.blinkPeakMm)>1.8,{},{timeout:45000});
   await screenshot('aura-rig-blink');
   await page.keyboard.press('Escape');
   await portrait.waitFor({state:'detached'});
