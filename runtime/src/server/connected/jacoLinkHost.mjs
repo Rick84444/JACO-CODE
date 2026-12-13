@@ -49,6 +49,7 @@ const isLocal = input => {
  *   onStatus?: (value:any)=>void,
  *   schedule?: typeof setTimeout,
  *   cancel?: typeof clearTimeout,
+ *   wake?: {describe:()=>Promise<any>, wake:(mac:string)=>Promise<any>}|null
  *   healthProvider?: (()=>Promise<any>)|null,
  *   healthEveryMs?: number
  * }} [options]
@@ -56,7 +57,7 @@ const isLocal = input => {
 export function createJacoLinkHost({
   file, localBaseUrl='http://127.0.0.1:3000', origin=DEFAULT_ORIGIN,
   fetchImpl=fetch, websocketFactory=(url,options)=>new WebSocket(url,options),
-  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, healthProvider=null, healthEveryMs=300_000,
+  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000,
 }={}) {
   if(!file || !isLocal(localBaseUrl)) throw Error('LINK_REQUIRES_LOCAL_AURA');
   if(!TRUSTED_ORIGINS.has(origin))
@@ -184,6 +185,55 @@ export function createJacoLinkHost({
     for(const eventId of pendingAttention.keys())
       settleAttention(eventId,{state:'UNKNOWN',error});
   }
+  // How this computer can be woken, reported on connect and every 10 minutes. Another JACO device on the same
+  // home network can then be picked automatically to wake it. No address leaves this machine except its MAC
+  // and subnet, which stay in the account's private room.
+  let wakeTimer=null;
+  async function reportWake(target) {
+    if(!wake||socket!==target||target.readyState!==1)return;
+    try {
+      const profile=await wake.describe();
+      if(profile&&socket===target&&target.readyState===1)target.send(json({type:'wake_profile',profile}));
+    } catch { /* No usable network interface: nothing to report. */ }
+  }
+  function startWakeReports(target) {
+    if(!wake)return;
+    stopWakeReports();
+    void reportWake(target);
+    wakeTimer=setInterval(()=>void reportWake(target),600_000);
+    wakeTimer.unref?.();
+  }
+  function stopWakeReports() {if(wakeTimer)clearInterval(wakeTimer);wakeTimer=null;}
+  // A new pending decision becomes one generic push to the phone (no text from the decision leaves the computer).
+  // The first read only records what is already pending, so reconnecting never replays old decisions.
+  let approvalTimer=null,seenApprovals=null;
+  async function watchApprovals(target) {
+    if(socket!==target||target.readyState!==1)return;
+    try {
+      const r=await fetchImpl(localBaseUrl.replace(/\/$/,'')+'/api/aura/workbench/approvals',{redirect:'error',signal:AbortSignal.timeout(10000)});
+      const data=JSON.parse(await r.text());
+      const ids=new Set((Array.isArray(data?.items)?data.items:[]).map(a=>String(a?.id||'')).filter(Boolean));
+      const fresh=seenApprovals?[...ids].some(id=>!seenApprovals.has(id)):false;
+      seenApprovals=ids;
+      if(fresh&&socket===target&&target.readyState===1)target.send(json({type:'notify',kind:'DECISION_NEEDED'}));
+    } catch { /* Local service busy: try again on the next tick. */ }
+  }
+  function startApprovalWatch(target) {
+    stopApprovalWatch();
+    approvalTimer=setInterval(()=>void watchApprovals(target),30_000);
+    approvalTimer.unref?.();
+    void watchApprovals(target);
+  }
+  function stopApprovalWatch() {if(approvalTimer)clearInterval(approvalTimer);approvalTimer=null;seenApprovals=null;}
+  // Another computer of this account is asleep: send it the magic packet, and say plainly whether that worked.
+  async function helpWake(target,payload) {
+    const id=String(payload?.id||'');
+    if(!wake||!/^[A-Za-z0-9_-]{8,100}$/.test(id)||typeof payload.mac!=='string')return;
+    let reply;
+    try {await wake.wake(payload.mac.toLowerCase());reply={type:'wake_sent',id,sent:true};}
+    catch(error) {reply={type:'wake_sent',id,sent:false,error:String(error?.message||'WAKE_SEND_FAILED').slice(0,80)};}
+    if(socket===target&&target.readyState===1)target.send(json(reply));
+  }
   function connect() {
     if(stopped || !saved?.hostToken)return;
     if(socket && (socket.readyState===0 || socket.readyState===1))return;
@@ -191,7 +241,7 @@ export function createJacoLinkHost({
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
     socket=candidate;
-    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');startHealth(candidate);}});
+    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
       if(raw.length>64*1024)return;
@@ -206,6 +256,7 @@ export function createJacoLinkHost({
             ...(payload.duplicate===true?{duplicate:true}:{})});
         return;
       }
+      if(payload?.type==='wake_request'){void helpWake(candidate,payload);return;}
       const valid=validateRemoteCall(payload);
       if(!valid.ok){
         if(typeof payload?.id==='string')candidate.send(json({type:'rpc_result',id:payload.id,status:403,body:{error:valid.error}}));
@@ -223,6 +274,7 @@ export function createJacoLinkHost({
     });
     candidate.on('close',(code)=>{
       if(socket!==candidate)return;
+      stopWakeReports();stopApprovalWatch();
       socket=null;
       unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
       if(code===4003){stopped=true;report('REVOKED','Device revoked');return;}
@@ -249,7 +301,7 @@ export function createJacoLinkHost({
     if(saved?.pending?.until>Date.now()) {report('AWAITING_ACCOUNT_APPROVAL');arm(()=>void poll(),1200);}
     else report('NOT_PAIRED');
   }
-  function stop(){stopped=true;if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
+  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
   return {startPairing,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth};
 }

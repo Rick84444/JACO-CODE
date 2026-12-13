@@ -62,14 +62,14 @@ test('remote RPC allows only intentional Aura operator capabilities and exact pa
 
 test('remote status never treats missing or malformed source commit as proof of installation',()=>{
   const base={success:true,version:'0.23.1',executionProfile:'full'};
-  assert.match(runtimeIdentityLabel({...base,sourceCommit:'a'.repeat(40)}), /källcommit: a{12} \(självrapporterat\)/);
-  assert.match(runtimeIdentityLabel({...base,sourceCommit:null}), /källcommit: ej styrkt/);
-  assert.match(runtimeIdentityLabel({...base,sourceCommit:'not-a-commit'}), /källcommit: ej styrkt/);
-  assert.match(runtimeIdentityLabel({...base,executionProfile:'invalid'}), /okänt läge/);
+  assert.match(runtimeIdentityLabel({...base,sourceCommit:'a'.repeat(40)}), /source commit: a{12} \(self-reported\)/);
+  assert.match(runtimeIdentityLabel({...base,sourceCommit:null}), /source commit: unverified/);
+  assert.match(runtimeIdentityLabel({...base,sourceCommit:'not-a-commit'}), /source commit: unverified/);
+  assert.match(runtimeIdentityLabel({...base,executionProfile:'invalid'}), /unknown mode/);
   for(const invalid of [null,{}, {success:false,version:'0.23.1'},
     {success:true,version:'<script>alert(1)</script>'},
     {success:true,version:'7'.repeat(300)}])
-    assert.equal(runtimeIdentityLabel(invalid),'Runtime-identitet ej verifierad');
+    assert.equal(runtimeIdentityLabel(invalid),'Runtime identity not verified');
 });
 
 test('Google OAuth return path cannot redirect customers to attacker origin',()=>{
@@ -200,16 +200,16 @@ test('mobile app has real installable assets and actual branded memory icon',()=
   const manifest=JSON.parse(read(base+'manifest.webmanifest'));
   assert.equal(manifest.start_url,'/link/remote.html');
   assert.equal(manifest.display,'standalone');
-  for(const file of ['remote.html','connect.html','remote.js','runtime-identity.js','connect.js','style.css','icon.svg','memory-tree.png'])
+  for(const file of ['remote.html','connect.html','theme.css','aura-orb.webm','aura-orb-poster.webp','remote.js','runtime-identity.js','connect.js','style.css','icon.svg','memory-tree.png'])
     assert.ok(fs.statSync(base+file).size>100,file);
   assert.match(read(base+'remote.js'),/\/api\/aura\/workbench\/local-memory/);
   assert.match(read(base+'remote.js'),/\/api\/runtime\/identity/);
   // The self-reported label lives in runtime-identity.js; remote.js renders it from there.
   assert.match(read(base+'remote.js'),/import \{ runtimeIdentityLabel \} from '\.\/runtime-identity\.js'/);
-  assert.match(read(base+'runtime-identity.js'),/självrapporterat/);
+  assert.match(read(base+'runtime-identity.js'),/self-reported/);
   assert.match(read(base+'remote.js'),/activeView=view/);
   assert.match(read(base+'remote.js'),/refresh\(activeView\)/);
-  assert.match(read(base+'remote.js'),/Runtime-status inaktuell/);
+  assert.match(read(base+'remote.js'),/Runtime status out of date/);
   assert.match(read(base+'remote.html'),/id="runtimeIdentity"/);
   assert.match(read(base+'remote.js'),/\/api\/aura\/workbench\/missions\//);
   assert.match(read('runtime/src/components/DevicesView.tsx'),/jaco-link-onboarding/);
@@ -246,8 +246,8 @@ test('pending mutation outcome survives DO restart without retrying it',()=>{
 test('operator approval viewer consumes the canonical approval-center items and legal actions',()=>{
   const ui=fs.readFileSync('site/jacocode.com/public/link/remote.js','utf8');
   assert.match(ui,/Array\.isArray\(data\.items\)/);
-  assert.match(ui,/resume:'Återuppta'/);
-  assert.match(ui,/confirm:'Bekräfta'/);
+  assert.match(ui,/resume:'Resume'/);
+  assert.match(ui,/confirm:'Confirm'/);
   assert.match(ui,/a\.actions\.includes\(choice\)/);
 });
 
