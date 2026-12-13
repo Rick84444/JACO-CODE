@@ -5,6 +5,7 @@ import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
+import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
@@ -118,6 +119,8 @@ export async function handleLink(request,env,url) {
     return room(env,session.sub).fetch('https://internal/usage');
   if (route==='/link/v1/hosts' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/hosts');
+  if (route==='/link/v1/wake' && request.method==='GET')
+    return room(env,session.sub).fetch('https://internal/wake-status');
   if (route==='/link/v1/calls' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/calls');
   if (route==='/link/v1/revoke' && request.method==='POST') {
@@ -152,8 +155,11 @@ export async function handleLinkHostSocket(request,env,url) {
   if(!claims)return json({error:'DEVICE_TOKEN_INVALID'},401);
   const owner=env.LINK_ENABLED==='private'?privateOwner(env):'';
   if(owner && claims.pilot!==await sha(owner))return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
+  // Devices behind the same public address are on the same home network. Only a hash is passed on.
+  const address=request.headers.get('cf-connecting-ip')||'';
+  const net=address?await sha('net:'+address):'';
   return room(env,claims.sub).fetch(new Request('https://internal/ws',{
-    headers:{upgrade:'websocket','x-jaco-link-role':'host','x-jaco-link-device':claims.did,'x-jaco-link-token-exp':String(claims.exp)},
+    headers:{upgrade:'websocket','x-jaco-link-role':'host','x-jaco-link-device':claims.did,'x-jaco-link-token-exp':String(claims.exp),'x-jaco-link-net':net},
   }));
 }
 
@@ -247,6 +253,22 @@ export class JacoLinkRoom {
       const hosts=[...devices].map(([key,value])=>({deviceId:key.slice(7),online:online.has(key.slice(7)),label:value?.label||'Windows PC',createdAt:value?.createdAt}));
       return json({hosts,online:online.size>0});
     }
+    if(url.pathname==='/wake-status'){
+      const devices=await this.ctx.storage.list({prefix:'device:'});
+      const profiles=await this.ctx.storage.list({prefix:'wake:'});
+      const onlineIds=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
+      const entries=[...devices].map(([key,value])=>{
+        const deviceId=key.slice(7);
+        return {deviceId,online:onlineIds.has(deviceId),label:value?.label||'Windows PC',profile:profiles.get('wake:'+deviceId)||null};
+      });
+      return json({computers:entries.map(entry=>{
+        const helpers=entry.profile?pickHelpers({deviceId:entry.deviceId,profile:entry.profile,netId:entry.profile.netId},
+          entries.map(e=>({deviceId:e.deviceId,online:e.online,profile:e.profile,netId:e.profile?.netId}))):[];
+        return {deviceId:entry.deviceId,label:entry.label,online:entry.online,
+          wake:{known:Boolean(entry.profile),advice:wakeAdvice(entry.profile),link:entry.profile?.link||'unknown',
+            verifiedAt:entry.profile?.verifiedAt||null,helpers:helpers.map(h=>h.deviceId.slice(0,8)),ready:Boolean(entry.profile)&&helpers.length>0}};
+      })});
+    }
     if(url.pathname==='/calls' && request.method==='GET'){
       // This route is only reached through a verified Google site session in
       // handleLink, or a later *authenticated* MCP adapter. No arbitrary tenant
@@ -287,6 +309,7 @@ export class JacoLinkRoom {
       for(const ws of this.sockets('host')){
         if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4001,'Host replaced');
       }
+      await this.confirmWake(deviceId);
     }
     // Assistant calls have their own limit, so ChatGPT or Claude can never lock the operator's phone out.
     const assistant=role==='phone'&&request.headers.get('x-jaco-link-client')==='assistant';
@@ -294,6 +317,7 @@ export class JacoLinkRoom {
       return json({error:'TOO_MANY_PHONES'},429);
     const sessionExpiry=Number(request.headers.get('x-jaco-link-session-exp')||0);
     const attachment={role,...(assistant?{assistant}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
+      ...(role==='host'?{netId:(request.headers.get('x-jaco-link-net')||'').slice(0,64)}:{}),
       expiresAt:role==='host'?expiresAt:(sessionExpiry||null),pending:[]};
     // Render injects an HTTPS/WSS adapter; Cloudflare keeps its native upgrade.
     if(this.ctx.upgrade)return this.ctx.upgrade(attachment);
@@ -303,6 +327,62 @@ export class JacoLinkRoom {
     return new Response(null,{status:101,webSocket:client});
   }
   send(ws,value){try{ws.send(JSON.stringify(value));}catch{/* client disconnected */}}
+  tellPhones(value){for(const phone of this.sockets('phone'))if(!phone.deserializeAttachment()?.assistant)this.send(phone,value);}
+  // A computer that comes back right after a wake request proves the wake path works for this network.
+  async confirmWake(deviceId){
+    const pending=await this.ctx.storage.get('wakepending:'+deviceId);
+    if(!pending)return;
+    await this.ctx.storage.delete('wakepending:'+deviceId);
+    if(Date.now()-pending.at>WAKE_VERIFY_WINDOW_MS)return;
+    const profile=await this.ctx.storage.get('wake:'+deviceId);
+    if(profile)await this.ctx.storage.put('wake:'+deviceId,{...profile,verifiedAt:Date.now()});
+    this.tellPhones({type:'wake_result',target:deviceId,state:'WOKE'});
+  }
+  async saveWakeProfile(info,value){
+    const valid=validateWakeProfile(value?.profile);
+    if(!valid.ok||!info.deviceId)return;
+    const prior=await this.ctx.storage.get('wake:'+info.deviceId);
+    const same=prior&&prior.mac===valid.profile.mac&&prior.subnet===valid.profile.subnet&&prior.netId===info.netId;
+    await this.ctx.storage.put('wake:'+info.deviceId,{...valid.profile,netId:info.netId||'',reportedAt:Date.now(),
+      ...(same&&prior.verifiedAt?{verifiedAt:prior.verifiedAt}:{})});
+  }
+  // The phone asks; another device of the same account on the same home network sends the packet.
+  async requestWake(ws,value){
+    const reply=(state,extra={})=>this.send(ws,{type:'wake_result',id:String(value?.id||'').slice(0,100),state,...extra});
+    const valid=validateWakeRequest(value);
+    if(!valid.ok)return reply('REJECTED');
+    const info=ws.deserializeAttachment();
+    if(info?.assistant)return reply('NOT_PERMITTED');
+    if(!(await this.ctx.storage.get('device:'+valid.target)))return reply('UNKNOWN_DEVICE');
+    const hosts=this.sockets('host');
+    if(hosts.some(h=>h.deserializeAttachment().deviceId===valid.target))return reply('ALREADY_ONLINE');
+    const profile=await this.ctx.storage.get('wake:'+valid.target);
+    if(!profile)return reply('NO_PROFILE');
+    const candidates=[];
+    for(const h of hosts){
+      const a=h.deserializeAttachment();
+      candidates.push({deviceId:a.deviceId,online:true,netId:a.netId,profile:await this.ctx.storage.get('wake:'+a.deviceId),socket:h});
+    }
+    const helpers=pickHelpers({deviceId:valid.target,profile,netId:profile.netId},candidates);
+    if(!helpers.length)return reply('NO_HELPER',{advice:wakeAdvice(profile)});
+    const prior=await this.ctx.storage.get('wakepending:'+valid.target);
+    if(prior&&Date.now()-prior.at<WAKE_COOLDOWN_MS)return reply('COOLDOWN');
+    const helper=helpers[0];
+    await this.ctx.storage.put('wakepending:'+valid.target,{at:Date.now(),id:valid.id,helper:helper.deviceId});
+    this.send(helper.socket,{type:'wake_request',id:valid.id,mac:profile.mac});
+    reply('REQUESTED',{advice:wakeAdvice(profile)});
+  }
+  async wakeSent(info,value){
+    const sent=validateWakeSent(value);
+    if(!sent.ok)return;
+    const pending=await this.ctx.storage.list({prefix:'wakepending:'});
+    for(const [key,item] of pending){
+      if(item.id!==sent.id||item.helper!==info.deviceId)continue;
+      if(!sent.sent)await this.ctx.storage.delete(key);
+      this.tellPhones({type:'wake_result',id:sent.id,target:key.slice(12),state:sent.sent?'SENT':'HELPER_FAILED',...(sent.error?{error:sent.error}:{})});
+      return;
+    }
+  }
   // Only a paired, online host can publish a local Aura attention request.
   // State is account-scoped, durable across Worker hibernation, and carries
   // no arbitrary prompt text, access tokens, file contents or device commands.
@@ -346,6 +426,13 @@ export class JacoLinkRoom {
     const info=ws.deserializeAttachment();
     if(info?.role==='phone'){
       if(info.expiresAt&&info.expiresAt<=Date.now()){ws.close(4003,'Session expired');return;}
+      if(value?.type==='wake'){
+        const count=this.counters.get(ws)||{start:Date.now(),used:0};
+        if(Date.now()-count.start>60_000){count.start=Date.now();count.used=0;}
+        if(++count.used>20){this.send(ws,{type:'error',error:'RATE_LIMIT'});return;}
+        this.counters.set(ws,count);
+        return this.requestWake(ws,value);
+      }
       if(value?.type!=='rpc')return this.send(ws,{type:'error',error:'UNKNOWN_MESSAGE_TYPE'});
       const count=this.counters.get(ws)||{start:Date.now(),used:0};
       if(Date.now()-count.start>60_000){count.start=Date.now();count.used=0;}
@@ -404,6 +491,8 @@ export class JacoLinkRoom {
     if(info?.role==='host'&&info.expiresAt&&info.expiresAt<=Date.now()){
       ws.close(4003,'Credential expired');this.webSocketClose(ws);return;
     }
+    if(info?.role==='host' && value?.type==='wake_profile'){await this.saveWakeProfile(info,value);return;}
+    if(info?.role==='host' && value?.type==='wake_sent'){await this.wakeSent(info,value);return;}
     if(info?.role==='host' && value?.type==='aura_call_requested'){
       // No second relay or agent: the same authenticated host WebSocket
       // delivers an account-owned inbox event. Callback to ChatGPT itself
