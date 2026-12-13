@@ -13,9 +13,9 @@ const GOAL = /^[A-Za-z0-9_.:-]{1,160}$/;
 // Keys and passwords do not belong in a goal: it is stored in plans and shown to models.
 const SECRET = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:sk|pk|rk)[-_](?:live|test|proj|ant|or)[-_][A-Za-z0-9_-]{12,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}|\bAIza[A-Za-z0-9_-]{30,}|\bAKIA[A-Z0-9]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}/;
 const PAIRING_STEPS = [
-  'Install JACO for Windows from https://jacocode.com and start it.',
-  'In JACO, open Devices and choose "Connect this computer to jacocode.com" under JACO Link.',
-  'Approve the code in the browser with the same Google account as here.',
+  'Open the install link below. The page starts the JACO download by itself; the user opens the downloaded file.',
+  'JACO installs, starts and shows a code. The user approves it in the browser with the same Google account as here.',
+  'Run jaco_account again: the computer is listed once it is connected.',
 ];
 
 const tool = (name, title, scope, description, properties, required, annotations) => ({
@@ -111,17 +111,20 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
   const http = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
   const challenge = (error, scopes) => `Bearer resource_metadata="${metadataUrl}", scope="${scopes}"${error ? `, error="${error}"` : ''}`;
 
+  // A chat cannot open a browser itself, so it hands the user this link. The page starts the download on its own.
+  const installUrl = origin + '/link/install.html';
+  const CONNECT = () => ({ installUrl, tellTheUser: `Send the user this link: ${installUrl} . It opens JACO's install page and the download starts by itself.`, steps: PAIRING_STEPS });
   async function computer(account, wanted) {
     const hosts = await account.hosts();
-    if (!hosts.length) throw new Refusal('NO_COMPUTER', 'No computer is connected to this account yet.', { steps: PAIRING_STEPS });
+    if (!hosts.length) throw new Refusal('NO_COMPUTER', 'No computer is connected to this account yet.', CONNECT());
     if (wanted) {
       const host = hosts.find(h => h.deviceId === wanted);
       if (!host) throw new Refusal('COMPUTER_UNKNOWN', 'This account has no computer with that id. See jaco_account.');
-      if (!host.online) throw new Refusal('PC_OFFLINE', EXPLAIN.PC_OFFLINE);
+      if (!host.online) throw new Refusal('PC_OFFLINE', EXPLAIN.PC_OFFLINE, { installUrl });
       return host.deviceId;
     }
     const online = hosts.filter(h => h.online);
-    if (online.length !== 1) throw online.length ? new Refusal('SELECT_A_PC', EXPLAIN.SELECT_A_PC, { computers: online.map(h => h.deviceId) }) : new Refusal('PC_OFFLINE', EXPLAIN.PC_OFFLINE);
+    if (online.length !== 1) throw online.length ? new Refusal('SELECT_A_PC', EXPLAIN.SELECT_A_PC, { computers: online.map(h => h.deviceId) }) : new Refusal('PC_OFFLINE', EXPLAIN.PC_OFFLINE, { installUrl });
     return online[0].deviceId;
   }
   async function ask(account, wanted, method, path, options = {}) {
@@ -138,7 +141,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
     async jaco_account(account) {
       const hosts = await account.hosts();
       return answer({ computers: hosts.slice(0, 20).map(h => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40) })),
-        ...(hosts.length ? {} : { steps: PAIRING_STEPS }) });
+        ...(hosts.some(h => h.online) ? {} : CONNECT()) });
     },
     jaco_identity: async (account, args) => answer({ identity: await ask(account, args.computer, 'GET', '/api/runtime/identity') }),
     async jaco_computer_health(account, args) {
@@ -274,7 +277,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
         case 'initialize': return reply({
           protocolVersion: VERSIONS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : VERSIONS[0],
           capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'jaco', title: 'JACO', version: '1.0.0' },
-          instructions: 'JACO runs on the user’s own computer. Start with jaco_account. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
+          instructions: 'JACO runs on the user’s own computer. Start with jaco_account. If it shows no online computer, give the user the installUrl from its answer: that page starts the JACO download by itself. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
         });
         case 'ping': return reply({});
         case 'tools/list': return reply({ tools: TOOLS.map(({ scope, ...t }) => { const securitySchemes = [{ type: 'oauth2', scopes: [scope] }]; return { ...t, securitySchemes, _meta: { securitySchemes } }; }) });

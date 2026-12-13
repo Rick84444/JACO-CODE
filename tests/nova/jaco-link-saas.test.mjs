@@ -336,3 +336,81 @@ test('JACO Link Android chat keeps message text readable and visible above the k
   assert.match(mobile,/\.msg small\{[^}]*font-size:\.75rem/,'speaker labels must remain readable');
   assert.match(html,/interactive-widget=resizes-content/,'Android keyboard must resize the layout viewport');
 });
+const machine='a'.repeat(32), otherMachine='b'.repeat(32);
+const req=(path,body)=>new Request('https://internal'+path,{method:'POST',body:JSON.stringify(body)});
+const hostsOf=async r=>(await(await r.instance.fetch(new Request('https://internal/hosts'))).json()).hosts;
+
+test('a computer shows its real name, and the owner can rename it',async()=>{
+  const r=room(),host=new Socket('host',did);r.sockets.push(host);
+  await r.storage.put('device:'+did,{createdAt:'2026-12-10T00:00:00Z'});
+  assert.equal((await hostsOf(r))[0].label,'Windows PC','an unidentified computer keeps the generic name');
+  await r.instance.webSocketMessage(host,JSON.stringify({type:'host_identity',name:'DESKTOP-GBV9PUQ',machineId:machine}));
+  assert.equal((await hostsOf(r))[0].label,'DESKTOP-GBV9PUQ');
+  assert.equal((await r.instance.fetch(req('/rename',{deviceId:did,name:'  Rick <b>desk</b>  '}))).status,200);
+  assert.equal((await hostsOf(r))[0].label,'Rick b desk /b','angle brackets are removed and the name is trimmed');
+  assert.equal((await hostsOf(r))[0].name,'DESKTOP-GBV9PUQ');
+  await r.instance.fetch(req('/rename',{deviceId:did,name:''}));
+  assert.equal((await hostsOf(r))[0].label,'DESKTOP-GBV9PUQ','an empty name goes back to the real name');
+  assert.equal((await r.instance.fetch(req('/rename',{deviceId:'zzzzzzzzzzzzzzzzzz',name:'x'}))).status,404);
+});
+
+test('pairing the same machine again replaces the old pairing and keeps the chosen name',async()=>{
+  const r=room(),oldId='oldoldoldoldoldoldold',newHost=new Socket('host',did);r.sockets.push(newHost);
+  await r.storage.put('device:'+oldId,{createdAt:'2026-12-06T00:00:00Z',machineId:machine,name:'DESKTOP-GBV9PUQ',customLabel:'Studio PC'});
+  await r.storage.put('health:'+oldId,{receivedAt:'x'});
+  await r.storage.put('device:'+did,{createdAt:'2026-12-10T00:00:00Z'});
+  await r.instance.webSocketMessage(newHost,JSON.stringify({type:'host_identity',name:'DESKTOP-GBV9PUQ',machineId:machine}));
+  const hosts=await hostsOf(r);
+  assert.deepEqual(hosts.map(h=>h.deviceId),[did]);
+  assert.equal(hosts[0].label,'Studio PC');
+  assert.equal(await r.storage.get('revoked:'+oldId),true,'the old pairing can never connect again');
+  assert.equal(await r.storage.get('health:'+oldId),undefined);
+});
+
+test('a different machine, or one that is online, is never replaced',async()=>{
+  const r=room(),a='aaaaaaaaaaaaaaaaaaaa',b='bbbbbbbbbbbbbbbbbbbb',c='cccccccccccccccccccc';
+  const hostC=new Socket('host',c),hostB=new Socket('host',b);r.sockets.push(hostC,hostB);
+  await r.storage.put('device:'+a,{createdAt:'1',machineId:otherMachine,name:'LAPTOP'});
+  await r.storage.put('device:'+b,{createdAt:'2',machineId:machine,name:'CLONE'});
+  await r.storage.put('device:'+c,{createdAt:'3'});
+  await r.instance.webSocketMessage(hostC,JSON.stringify({type:'host_identity',name:'DESKTOP',machineId:machine}));
+  assert.deepEqual((await hostsOf(r)).map(h=>h.deviceId).sort(),[a,b,c]);
+  await r.instance.webSocketMessage(hostC,JSON.stringify({type:'host_identity',name:'x',machineId:'not-a-hash'}));
+  assert.equal((await r.storage.get('device:'+c)).machineId,machine,'an invalid id is ignored');
+});
+
+test('another account\'s room is never touched by an identity report',async()=>{
+  const a=room(),b=room();
+  const host=new Socket('host',did);a.sockets.push(host);
+  await a.storage.put('device:'+did,{createdAt:'1'});
+  await b.storage.put('device:other0other0other0',{createdAt:'1',machineId:machine});
+  await a.instance.webSocketMessage(host,JSON.stringify({type:'host_identity',name:'PC',machineId:machine}));
+  assert.equal(await b.storage.get('revoked:other0other0other0'),undefined);
+  assert.ok(await b.storage.get('device:other0other0other0'));
+});
+
+test('an old pairing that never identified itself is marked as a possible duplicate, never removed by itself',async()=>{
+  const r=room(),host=new Socket('host',did);r.sockets.push(host);
+  await r.storage.put('device:'+did,{createdAt:'3',machineId:machine,name:'DESKTOP'});
+  await r.storage.put('device:legacylegacylegacy1',{createdAt:'1'});
+  const {computers}=await(await r.instance.fetch(new Request('https://internal/health'))).json();
+  assert.equal(computers.find(c=>c.deviceId==='legacylegacylegacy1').possibleDuplicate,true);
+  assert.equal(computers.find(c=>c.deviceId===did).possibleDuplicate,false);
+  assert.equal((await hostsOf(r)).length,2);
+});
+
+test('the host sends its identity once connected, and a missing identity never blocks the connection',async()=>{
+  const sockets=[];
+  class Ws extends EventEmitter{constructor(){super();this.readyState=0;this.sent=[];}send(v){this.sent.push(JSON.parse(v));}close(){}}
+  const file=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'jaco-id-')),'host.json');
+  fs.writeFileSync(file,JSON.stringify({hostToken:'x.y',deviceId:did,origin:'https://jacocode.com'}));
+  for(const provider of [async()=>({name:'DESKTOP-GBV9PUQ',machineId:machine}),async()=>{throw Error('no id');}]){
+    const link=createJacoLinkHost({file,websocketFactory:()=>{const w=new Ws();sockets.push(w);return w;},identityProvider:provider,schedule:()=>0,cancel:()=>{}});
+    link.resume();
+    const ws=sockets.at(-1);ws.readyState=1;ws.emit('open');
+    await new Promise(r=>setImmediate(r));
+    link.stop();
+  }
+  assert.deepEqual(sockets[0].sent,[{type:'host_identity',name:'DESKTOP-GBV9PUQ',machineId:machine}]);
+  assert.deepEqual(sockets[1].sent,[]);
+});

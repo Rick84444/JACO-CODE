@@ -16,12 +16,40 @@ function meter(label, pct, detail, warn, crit) {
   box.append(el('strong', label), bar, el('small', pct === null ? 'Not available on this computer' : detail));
   return box;
 }
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw Error((await r.json().catch(() => ({}))).error || 'FAILED');
+}
+// Rename and remove are asked for on the page itself, with no pop-up window, and always name the computer.
+function manage(c) {
+  const row = el('div', undefined, 'manage'), note = el('small', '', 'manage-note');
+  const rename = el('button', 'Rename'), remove = el('button', 'Remove');
+  rename.type = remove.type = 'button'; rename.className = remove.className = 'secondary';
+  rename.onclick = () => {
+    const input = el('input'), save = el('button', 'Save');
+    input.value = c.label; input.maxLength = 60; input.setAttribute('aria-label', 'Computer name'); save.type = 'button'; save.className = 'secondary';
+    save.onclick = async () => { try { await post('/link/v1/rename', { deviceId: c.deviceId, name: input.value }); await load(); } catch { note.textContent = 'Could not rename. Try again.'; } };
+    row.replaceChildren(input, save); input.focus();
+  };
+  remove.onclick = () => {
+    const confirm = el('button', `Remove ${c.label}`), cancel = el('button', 'Cancel');
+    confirm.type = cancel.type = 'button'; confirm.className = 'secondary danger'; cancel.className = 'secondary';
+    note.textContent = c.online ? 'This computer is connected now. Removing it disconnects it, and it has to be paired again.' : 'This pairing is removed. If it was the same computer, nothing else changes.';
+    confirm.onclick = async () => { try { await post('/link/v1/revoke', { deviceId: c.deviceId }); await load(); } catch { note.textContent = 'Could not remove. Try again.'; } };
+    cancel.onclick = () => load().catch(() => {});
+    row.replaceChildren(confirm, cancel);
+  };
+  row.append(rename, remove);
+  const box = el('div'); box.append(row, note); return box;
+}
 function card(c, assistantsOnly) {
   const h = c.health, box = el('section', undefined, 'computer');
   const head = el('header'), title = el('h2', c.label);
   const worst = h?.recommendations.some(r => r.level === 'critical') ? 'critical' : h?.recommendations.some(r => r.level === 'warn') ? 'warn' : 'ok';
   head.append(title, el('span', c.online ? 'Connected' : 'Not connected', 'badge ' + (c.online ? 'ok' : 'warn')));
   box.append(head);
+  if (c.possibleDuplicate) box.append(el('p', 'This looks like an old pairing of a computer that is connected again under another entry. If so, remove it.', 'stale'));
+  box.append(manage(c));
   if (!h) { box.append(el('p', 'This computer has not sent a health report yet. Update JACO on it (jaco-lite update) and keep it running for a few minutes.')); return box; }
   if (c.stale) box.append(el('p', `Last report ${ago(h.collectedAt)}. ${c.online ? 'A new one is due.' : 'The numbers below may be out of date.'}`, 'stale'));
   else box.append(el('small', `${h.computer.name} · ${h.computer.platform} ${h.computer.arch} · Node.js ${h.computer.node} · reported ${ago(h.collectedAt)}`));

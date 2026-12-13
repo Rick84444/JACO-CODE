@@ -57,7 +57,7 @@ const isLocal = input => {
 export function createJacoLinkHost({
   file, localBaseUrl='http://127.0.0.1:3000', origin=DEFAULT_ORIGIN,
   fetchImpl=fetch, websocketFactory=(url,options)=>new WebSocket(url,options),
-  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000,
+  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, identityProvider=null,
 }={}) {
   if(!file || !isLocal(localBaseUrl)) throw Error('LINK_REQUIRES_LOCAL_AURA');
   if(!TRUSTED_ORIGINS.has(origin))
@@ -241,7 +241,7 @@ export function createJacoLinkHost({
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
     socket=candidate;
-    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
+    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
       if(raw.length>64*1024)return;
@@ -280,6 +280,14 @@ export function createJacoLinkHost({
       if(code===4003){stopped=true;report('REVOKED','Device revoked');return;}
       if(!stopped){report('RECONNECTING');arm(connect,RETRY_MS);}
     });
+  }
+  // The computer's real name and machine id go first, so jacocode.com can name it and replace an older pairing of it.
+  async function sendIdentity(candidate){
+    if(!identityProvider)return;
+    try{
+      const {name,machineId}=await identityProvider();
+      if(candidate.readyState===1&&(name||machineId))candidate.send(json({type:'host_identity',name:String(name||'').slice(0,64),machineId:String(machineId||'')}));
+    }catch{/* An unnamed computer is shown as "Windows PC" until it can say who it is. */}
   }
   // Computer Health: a small summary (numbers and short labels, see computer-health.mjs) goes over the same
   // host socket when it connects and every few minutes, so jacocode.com can show this computer's state.

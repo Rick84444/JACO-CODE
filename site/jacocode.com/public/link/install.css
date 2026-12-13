@@ -1,0 +1,8 @@
+.install .steps{display:grid;gap:14px}
+.install .step{display:flex;gap:14px;align-items:flex-start;padding:16px;border-radius:16px;background:var(--glass);border:1px solid var(--line)}
+.install .step .n{flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--glass2);border:1px solid var(--line);font-weight:700}
+.install .step.done .n{background:var(--ok);color:#07101f;border-color:var(--ok)}
+.install .step.active{border-color:var(--accent)}
+.install .step p{margin:6px 0}.install .step small,.install .fine{color:var(--muted)}
+.install .btn{display:inline-block;padding:12px 18px;border-radius:12px;background:var(--grad);color:#07101f;font-weight:700;text-decoration:none}
+.install .btn:focus-visible{outline:3px solid #84e3f3;outline-offset:2px}

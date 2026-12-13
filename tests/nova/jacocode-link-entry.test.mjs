@@ -78,3 +78,15 @@ test('Render is retired as a Link path: no live entry point or host trust points
   for (const f of files) assert.doesNotMatch(readFileSync(f, 'utf8'), /onrender\.com|cloud\.jacocode\.com/, f);
   assert.match(readFileSync('docs/architecture/LINK_CONTROL_PLANE.md', 'utf8'), /Cloudflare is production/);
 });
+
+test('the install page starts the Windows installer download by itself and tells when the computer connected', () => {
+  const html = readFileSync('site/jacocode.com/public/link/install.html', 'utf8');
+  const js = readFileSync('site/jacocode.com/public/link/install.js', 'utf8');
+  assert.match(html, /href="\/download\/JACO-Cloud\.cmd"/, 'the manual button points at the same installer');
+  assert.match(html, /src="\/link\/install\.js"/, 'no inline script: the site CSP only allows its own scripts');
+  assert.match(js, /FILE = '\/download\/JACO-Cloud\.cmd'/);
+  assert.match(js, /a\.click\(\)/, 'the download starts without a click');
+  assert.match(js, /!windows/, 'other systems are not given a Windows installer on their own');
+  assert.match(js, /\/link\/v1\/hosts/, 'the page waits for the computer to connect');
+  assert.equal(readFileSync('site/jacocode.com/public/download/JACO-Cloud.cmd', 'utf8').length > 0, true);
+});
