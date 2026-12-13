@@ -1,6 +1,7 @@
 import { terminalText } from '../lib/terminalText.mjs';
 import { ReceiptTerminal } from './ReceiptTerminal';
 import { AuraLiveTerminalWindow } from './AuraLiveTerminalWindow';
+import { AuraTerminalDock } from './AuraTerminalDock';
 import { MissionReview } from './MissionReview';
 import { ConnectionsWorkspace } from './ConnectionsWorkspace';
 import { readAuraResponse as json, acknowledgeSavedDraft } from '../lib/auraApi.mjs';
@@ -2015,6 +2016,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
     </div>
   </section> : null;
   return <>
+    <AuraTerminalDock events={cognitiveEvents}/>
     <CognitiveWorkspace remoteMode={remoteMode} attention={attention}
       liveTerminalOpen={liveTerminalOpen} onToggleLiveTerminal={()=>setLiveTerminalOpen(current=>!current)}
       liveTerminal={<AuraLiveTerminalWindow events={cognitiveEvents} missionId={sideMission?.id || null}
