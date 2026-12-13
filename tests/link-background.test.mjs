@@ -73,6 +73,6 @@ test('timeout must not resubmit a goal whose result is unknown',async()=>{
   f.calls[0].reject(new Error('OUTCOME_UNKNOWN_CHECK_PC'));
   await mission;
   assert.equal(f.calls.length,1);
-  assert.ok(f.notices.some(x=>x.includes('Spelplan')));
-  assert.ok(!f.messages.some(x=>x.content.includes('Uppdrag registrerat')));
+  assert.ok(f.notices.some(x=>x.includes('Game plan')));
+  assert.ok(!f.messages.some(x=>x.content.includes('Mission registered')));
 });

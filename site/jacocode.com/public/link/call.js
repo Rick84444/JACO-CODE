@@ -13,7 +13,7 @@ export function createCall({send,video,log,status,onEnd}){
   const line=(who,text)=>log(who,text);
   function listen(){
     if(!Recognition||!pc||recognizer||ended)return;
-    const r=recognizer=new Recognition();r.lang='sv-SE';r.continuous=false;r.interimResults=false;
+    const r=recognizer=new Recognition();r.lang=(navigator.language||'en-US');r.continuous=false;r.interimResults=false;
     r.onresult=e=>{
       const text=Array.from(e.results).map(x=>x[0]?.transcript||'').join(' ').trim();
       if(text&&channel?.readyState==='open'){line('you',text);channel.send(JSON.stringify({type:'say',text}));status('Aura is thinking…');}

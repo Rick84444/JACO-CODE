@@ -47,11 +47,11 @@ async function getHosts(){
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
     show('pair',!selected);show('workspace',Boolean(selected));void refreshWake();
-    state(socket?.readyState===WebSocket.OPEN && selected?'Ansluten':selected?'Ansluter…':'Ingen dator',
-      selected?'JACO-konto · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Öppna JACO Link på Windows för att parkoppla.');
+    state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':'No computer',
+      selected?'JACO-konto · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Open JACO Link on Windows to pair.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
     else text($('runtimeIdentity'),'Runtime ej ansluten');
-  }catch(e){error('Kunde inte läsa datorer: '+e.message);}
+  }catch(e){error('Could not read computers: '+e.message);}
 }
 async function refreshIdentity(){
   const hostAtStart=selected;
@@ -65,7 +65,7 @@ async function refreshIdentity(){
     if(selected!==hostAtStart)return; // never attribute an old reply to another computer
     text($('runtimeIdentity'),runtimeIdentityLabel(data));
   } catch {
-    if(selected===hostAtStart)text($('runtimeIdentity'),'Runtime-identitet ej verifierad; status kan vara inaktuell');
+    if(selected===hostAtStart)text($('runtimeIdentity'),'Runtime identity not verified; status may be out of date');
   }
 }
 function connect(){
@@ -83,11 +83,11 @@ function connect(){
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
-    online=false;state('Återansluter…','Datorns uppdrag fortsätter även om mobilen tappar kontakten.');
-    text($('runtimeIdentity'),'Runtime-status inaktuell – datorn är inte ansluten');
+    online=false;state('Reconnecting…','Missions on the computer keep running even if the phone loses contact.');
+    text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
     clearPending();reconnectTimer=setTimeout(connect,5000);
   });
-  socket.addEventListener('error',()=>{error('Anslutningen bröts. JACO försöker återansluta.');});
+  socket.addEventListener('error',()=>{error('The connection dropped. JACO is trying to reconnect.');});
 }
 function card(title,body='',meta=''){
   const container=el('article','card');
@@ -114,7 +114,7 @@ async function refreshChat(){
   const data=await wsSend('GET','/api/aura/chat/session',undefined,{timeout:20000});
   const messages=Array.isArray(data.messages)?data.messages.slice(-40):[];
   $('messages').replaceChildren();
-  if(!messages.length)insertMessage('aura','Aura finns på Windows-datorn. Vad vill du göra?');
+  if(!messages.length)insertMessage('aura','Aura is on your Windows computer. What would you like to do?');
   for(const row of messages) if(['user','assistant'].includes(row.role))insertMessage(row.role==='user'?'operator':'aura',row.content||'');
 }
 async function sendChat(){
@@ -129,18 +129,18 @@ async function sendChat(){
       messagesHistory:[],ragContext:[],
     },{timeout:275000});
     if(selected!==hostAtStart)return;
-    const answer=response.reply||response.text||'Aura l\u00e4mnade inget svar.';
+    const answer=response.reply||response.text||'Aura gave no answer.';
     const receipts=Array.isArray(response.toolReceipts)?response.toolReceipts.slice(0,6):[];
     const toolSummary=receipts.filter(r=>typeof r?.name==='string').map(r=>
-      r.name.slice(0,50)+': '+(r.outcomeUnknown?'ok\u00e4nt utfall':r.ok?'OK':'misslyckades')).join(', ');
+      r.name.slice(0,50)+': '+(r.outcomeUnknown?'unknown outcome':r.ok?'OK':'failed')).join(', ');
     insertMessage('aura',toolSummary?answer+'\nVerktyg: '+toolSummary:answer);
-  }catch(e){if(selected===hostAtStart)error('Meddelandet kunde inte bekr\u00e4ftas: '+e.message);}
+  }catch(e){if(selected===hostAtStart)error('The message could not be confirmed: '+e.message);}
   finally{chatBusy=false;$('send').disabled=false;}
 }
 async function startGoal(){
   const composer=$('question'), goal=composer.value.trim();
   if(!goal||goalBusy)return;
-  if(!confirm('Starta uppdraget i bakgrunden p\u00e5 din Windows-dator inom befintligt mandat?'))return;
+  if(!confirm('Start the mission in the background on your Windows computer within the existing mandate?'))return;
   const hostAtStart=selected;
   goalBusy=true;$('start').disabled=true;composer.value='';
   insertMessage('operator','Bakgrundsuppdrag: '+goal);
@@ -151,29 +151,29 @@ async function startGoal(){
     const id=r.goal?.id||r.mission?.id;
     if(!id)throw Error('UPPDRAG_ETABLERADE_INTE_ID');
     if(selected===hostAtStart){
-      insertMessage('aura','Uppdrag registrerat: '+id+'. K\u00f6rning \u00e4r inte bekr\u00e4ftad \u00e4n. F\u00f6lj uppdraget i Spelplan. Du kan forts\u00e4tta chatta h\u00e4r.');
+      insertMessage('aura','Mission registered: '+id+'. Running is not confirmed yet. Follow the mission in Game plan. You can keep chatting here.');
     }
-  }catch(e){if(selected===hostAtStart)error('Registreringen kunde inte bekr\u00e4ftas. Kontrollera Spelplan innan du skickar uppdraget igen: '+e.message);}
+  }catch(e){if(selected===hostAtStart)error('Registration could not be confirmed. Check Game plan before sending the mission again: '+e.message);}
   finally{goalBusy=false;$('start').disabled=false;}
 }
 async function refreshPlan(){
   const data=await wsSend('GET','/api/aura/plan',undefined,{timeout:25000});
   const parent=$('plans');parent.replaceChildren();
   const plans=(data.plans||[]).slice(0,10);
-  if(!plans.length){parent.append(card('Inga aktuella planer','Aura visar planen här när ett uppdrag skapats.'));return;}
+  if(!plans.length){parent.append(card('No current plans','Aura shows the plan here once a mission exists.'));return;}
   for(const p of plans){
     const nodes=Array.isArray(p.nodes)?p.nodes:[];
     const group=card(p.mainGoal||p.goal||p.title||'Plan','',String(p.graphId||''));
     for(const node of nodes.slice(0,25)){
-      const item=card(node.title||node.objective||'Steg',node.objective||'',node.statusText||node.status||'Okänt');
+      const item=card(node.title||node.objective||'Step',node.objective||'',node.statusText||node.status||'Unknown');
       if(node.missionId){
         controls(item,[
-          {label:'Ändra riktning',run:async()=>{const instruction=prompt('Instruktion till Aura för detta uppdrag:');if(!instruction?.trim())return;
+          {label:'Change direction',run:async()=>{const instruction=prompt('Instruction for Aura about this mission:');if(!instruction?.trim())return;
             try{await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(node.missionId)+'/steer',{instruction:instruction.trim(),requestId:crypto.randomUUID()});await refreshPlan();}
-            catch(e){error('Ändringen kunde inte bekräftas: '+e.message);}}},
-          {label:'Stoppa',danger:true,run:async()=>{if(!confirm('Begär stopp av uppdrag '+node.missionId+'?'))return;
+            catch(e){error('The change could not be confirmed: '+e.message);}}},
+          {label:'Stop',danger:true,run:async()=>{if(!confirm('Request stop of mission '+node.missionId+'?'))return;
             try{await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(node.missionId)+'/cancel',{});await refreshPlan();}
-            catch(e){error('Stoppet kunde inte bekräftas. Kontrollera Windows: '+e.message);}}}
+            catch(e){error('The stop could not be confirmed. Check Windows: '+e.message);}}}
         ]);
       }
       group.append(item);
@@ -184,27 +184,27 @@ async function refreshMemory(){
   const data=await wsSend('GET','/api/aura/workbench/local-memory',undefined,{timeout:20000});
   const area=$('memories');area.replaceChildren();
   const entries=(data.entries||[]).slice(0,30);
-  if(!entries.length){area.append(card('Inga registrerade minnen','Det lokala minnet saknar sparade kunskapsobjekt just nu.'));return;}
+  if(!entries.length){area.append(card('No saved memories','The local memory has no saved knowledge items right now.'));return;}
   for(const m of entries){
-    const info=card(m.title||m.kind||'Kunskap',m.decisionSummary||'Ingen beslutsmotivering sparad.',
-      (m.status||'UNVERIFIED')+' · '+(m.updatedAt||'okänd tid'));
+    const info=card(m.title||m.kind||'Knowledge',m.decisionSummary||'No decision rationale saved.',
+      (m.status||'UNVERIFIED')+' · '+(m.updatedAt||'unknown time'));
     const evidence=Array.isArray(m.evidenceRefs)?m.evidenceRefs:[];
     if(evidence.length)info.append(el('small','','Evidens: '+evidence.join(', ').slice(0,800)));
-    info.append(el('small','','Källa: '+m.source+' · '+m.id));area.append(info);
+    info.append(el('small','','Source: '+m.source+' · '+m.id));area.append(info);
   }
 }
 async function refreshDecisions(){
   const data=await wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000});
   const area=$('approvals');area.replaceChildren();
   const approvals=Array.isArray(data.items)?data.items:[];
-  if(!approvals.length){area.append(card('Inga väntande beslut','Aura har inte begärt något godkännande.'));return;}
-  const names={approve:'Godkänn',reject:'Avvisa',resume:'Återuppta',cancel:'Avbryt',confirm:'Bekräfta'};
+  if(!approvals.length){area.append(card('No pending decisions','Aura has not asked for any approval.'));return;}
+  const names={approve:'Approve',reject:'Reject',resume:'Resume',cancel:'Cancel',confirm:'Confirm'};
   for(const a of approvals.slice(0,25)){
     const latest=a.details?.latestReceipt;
     const receipt=latest ? ' · Verifierat: '+(latest.verified===true?'ja':'nej')+
-      (latest.outcomeUnknown?' · Resultat osäkert':'') : '';
-    const pane=card(a.title||a.id,a.reason||'Kontrollera detta beslut i Windows.',
-      (a.risk||'UNKNOWN')+' · '+(a.kind||'Operatörsbeslut')+receipt);
+      (latest.outcomeUnknown?' · Outcome uncertain':'') : '';
+    const pane=card(a.title||a.id,a.reason||'Check this decision in Windows.',
+      (a.risk||'UNKNOWN')+' · '+(a.kind||'Operator decision')+receipt);
     const choices=(Array.isArray(a.actions)?a.actions:[]).filter(action=>names[action]);
     if(choices.length)controls(pane,choices.map(action=>({
       label:names[action],danger:['reject','cancel'].includes(action),
@@ -216,12 +216,12 @@ async function refreshDecisions(){
 async function decision(a,choice){
   if(!a?.id || !Array.isArray(a.actions) || !a.actions.includes(choice))return;
   if(!confirm('Beslut: '+choice+' · '+(a.title||a.id)+' · Risk: '+(a.risk||'UNKNOWN')+'\n'+
-    String(a.reason||'').slice(0,700)+'\n\nGenomför detta beslut på Windows-datorn?'))return;
+    String(a.reason||'').slice(0,700)+'\n\nCarry out this decision on the Windows computer?'))return;
   try{
     await wsSend('POST','/api/aura/workbench/approvals/'+encodeURIComponent(a.id)+'/decision',{
-      decision:choice,note:'Beslut fattat av operatören i JACO Link Android',
+      decision:choice,note:'Decision made by the operator in JACO Link Android',
     });error('');await refreshDecisions();
-  }catch(e){error('Beslutet kunde inte bekräftas. Kontrollera Windows: '+e.message);}
+  }catch(e){error('The decision could not be confirmed. Check Windows: '+e.message);}
 }
 // Wake a sleeping or switched-off computer. JACO picks another of your devices on the same home network by itself.
 const WAKE_ADVICE={
@@ -337,20 +337,20 @@ async function initialize(){
     openFromHash();
   }catch(e){
     show('login',true);show('signout',false);show('workspace',false);show('pair',false);
-    state('Inloggning krävs','Logga in med ditt JACO-konto.');
+    state('Sign-in required','Sign in with your JACO account.');
   }
 }
 document.querySelectorAll('[data-view]').forEach(btn=>btn.addEventListener('click',()=>selectView(btn.dataset.view)));
 $('revoke').addEventListener('click',async()=>{
   if(!selected)return;
-  if(!confirm('Återkalla Windows-datorns tillgång till JACO Link? Den måste parkopplas igen.'))return;
+  if(!confirm('Revoke access for this Windows computer to JACO Link? It will have to be paired again.'))return;
   try{
     await api('/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({deviceId:selected})});
     selected=null;error('');await getHosts();
-  }catch(e){error('Återkallandet kunde inte bekräftas: '+e.message);}
+  }catch(e){error('The revocation could not be confirmed: '+e.message);}
 });
 $('signout').addEventListener('click',()=>{
-  // Ends only this browser's site session. Paired computers stay paired; use Ta bort to revoke one.
+  // Ends only this browser's site session. Paired computers stay paired; use Remove to revoke one.
   $('signout').disabled=true;socket?.close();
   fetch('/auth/logout',{method:'POST',credentials:'same-origin'}).finally(()=>location.reload());
 });
