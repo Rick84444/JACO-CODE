@@ -8,7 +8,7 @@ const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='core';
 const pending=new Map();
-var tel={calls:[],ok:0,fail:0,events:[]};
+var tel={calls:[],ok:0,fail:0,events:[]},cosmos=null;
 const LIMIT=80;
 const views=['core','chat','call','plan','memory','decisions'];
 function text(el,value){el.textContent=String(value??'');return el;}
@@ -317,10 +317,23 @@ function setupCall(){
 }
 function openFromHash(){const view=location.hash.slice(1);if(views.includes(view)&&selected)selectView(view);}
 window.addEventListener('hashchange',openFromHash);
+function orbCenter(){const v=document.querySelector('#core .orb-video');if(!v)return null;const r=v.getBoundingClientRect();return r.width?{x:r.left+r.width/2,y:r.top+r.height*.45,r:r.width*.32}:null;}
+let switching=false;
 function selectView(view){
-  if(!views.includes(view))return;
+  if(!views.includes(view)||switching)return;
+  const from=activeView;
+  // Core -> chat: the sphere dissolves into particles and the terminals slide in. Back again: particles gather into the sphere.
+  if(from==='core'&&view==='chat'&&cosmos){
+    const c=orbCenter();if(c){switching=true;$('core').classList.add('dissolve');cosmos.burst(c.x,c.y,c.r);
+      setTimeout(()=>{switching=false;$('core').classList.remove('dissolve');showView(view);},420);return;}
+  }
+  showView(view);
+  if(from!=='core'&&view==='core'&&cosmos){const c=orbCenter();if(c){$('core').classList.add('assemble');cosmos.implode(c.x,c.y,c.r);setTimeout(()=>$('core').classList.remove('assemble'),900);}}
+}
+function showView(view){
   activeView=view;
   for(const v of views)show(v,v===view);
+  const shown=$(view);shown.classList.remove('enter');void shown.offsetWidth;shown.classList.add('enter');
   document.querySelectorAll('[data-view]').forEach(button=>{button.setAttribute('aria-current',button.dataset.view===view?'page':'false');});
   void refresh(view).catch(e=>error('No answer from the computer: '+e.message));
 }
@@ -365,7 +378,7 @@ $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
 setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
-startCosmos($('cosmos'));
+cosmos=startCosmos($('cosmos'));
 setupCall();
 void setupPush();
 // ---- Core: live command deck. Every number here is measured in this browser or read from the computer; nothing is invented.

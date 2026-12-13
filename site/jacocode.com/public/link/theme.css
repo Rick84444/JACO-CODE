@@ -171,3 +171,32 @@ body{background:#02040a}
 .tagline{animation:breathe-text 6s ease-in-out infinite}
 @keyframes breathe-text{0%,100%{opacity:.75}50%{opacity:1;text-shadow:0 0 16px rgba(90,215,255,.8)}}
 .kpi b,.metric,.ring b{text-shadow:0 0 14px rgba(120,190,255,.55)}
+/* Real 3D logo (rendered in Blender) */
+.logo-sm{height:30px;width:auto;display:block;filter:drop-shadow(0 0 8px rgba(90,215,255,.35))}
+.logo-hero{margin:0;line-height:0}
+.logo-hero img{width:min(92vw,420px);height:auto;filter:drop-shadow(0 6px 18px rgba(0,0,0,.6)) drop-shadow(0 0 22px rgba(90,170,255,.35))}
+.brand{align-items:center}
+/* Core <-> chat transition */
+#core .stage,#core .hero .logo-hero,#core .tagline{transition:opacity .42s ease,transform .42s ease,filter .42s ease}
+#core.dissolve .stage{opacity:0;transform:scale(1.18);filter:blur(10px) brightness(1.8)}
+#core.dissolve .kpis,#core.dissolve .duo,#core.dissolve .hud,#core.dissolve .dock{opacity:0;transform:translateY(16px);transition:opacity .3s,transform .3s}
+#core.assemble .stage{animation:assemble .9s cubic-bezier(.2,.8,.2,1)}
+@keyframes assemble{0%{opacity:0;transform:scale(.55);filter:blur(12px) brightness(2)}60%{opacity:1}100%{opacity:1;transform:none;filter:none}}
+.view.enter .kpi,.view.enter .hud,.view.enter .dock{animation:rise-in .5s cubic-bezier(.2,.8,.2,1) both}
+.view.enter .kpi:nth-child(2){animation-delay:.05s}.view.enter .kpi:nth-child(3){animation-delay:.1s}.view.enter .kpi:nth-child(4){animation-delay:.15s}
+@keyframes rise-in{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:none}}
+/* Chat as terminals that slide in */
+.chat-view.enter .msg{animation:term-in .55s cubic-bezier(.2,.8,.2,1) both}
+.chat-view.enter .msg:nth-last-child(1){animation-delay:.24s}.chat-view.enter .msg:nth-last-child(2){animation-delay:.16s}.chat-view.enter .msg:nth-last-child(3){animation-delay:.08s}
+.chat-view.enter .composer{animation:dock-in .6s cubic-bezier(.2,.8,.2,1) .2s both}
+@keyframes term-in{from{opacity:0;transform:translateX(-36px) scale(.98);filter:blur(4px)}to{opacity:1;transform:none;filter:none}}
+.chat-view.enter .msg.operator{animation-name:term-in-r}
+@keyframes term-in-r{from{opacity:0;transform:translateX(36px) scale(.98);filter:blur(4px)}to{opacity:1;transform:none;filter:none}}
+@keyframes dock-in{from{opacity:0;transform:translateY(40px)}to{opacity:1;transform:none}}
+.msg{padding:0 0 12px;overflow:hidden;font-size:.95rem}
+.msg small{display:flex;align-items:center;gap:6px;margin:0 0 10px;padding:7px 12px;background:rgba(90,215,255,.08);border-bottom:1px solid var(--line);font:600 .62rem ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.14em}
+.msg small::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:10px 0 0 var(--gold),20px 0 0 var(--bad);margin-right:24px}
+.msg>div{padding:0 14px}
+.msg.aura small::after{content:"aura@jaco:~$";margin-left:auto;color:var(--muted);letter-spacing:.04em}
+.msg.operator small::after{content:"you@phone:~$";margin-left:auto;color:var(--muted);letter-spacing:.04em}
+.chat-view .messages{background:transparent}

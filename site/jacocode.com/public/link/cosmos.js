@@ -2,9 +2,9 @@
 // Cheap by design: nebula is painted once, stars are capped by screen area, frames are throttled,
 // it stops when the page is hidden and draws one still frame for people who ask for less motion.
 export function startCosmos(canvas){
-  if(!canvas?.getContext)return;
+  if(!canvas?.getContext)return {burst(){},implode(){}};
   const g=canvas.getContext('2d');const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let w=0,h=0,dpr=1,stars=[],nebula=null,shoot=null,last=0,raf=0;
+  let w=0,h=0,dpr=1,stars=[],nebula=null,shoot=null,last=0,raf=0,parts=[];
   const rnd=(a,b)=>a+Math.random()*(b-a);
   function paintNebula(){
     nebula=document.createElement('canvas');nebula.width=w*dpr;nebula.height=h*dpr;const n=nebula.getContext('2d');n.scale(dpr,dpr);
@@ -29,15 +29,29 @@ export function startCosmos(canvas){
       g.beginPath();g.arc(s.x,y,s.r,0,6.283);g.fill();
       if(s.r>1.1){g.fillStyle=`rgba(${s.hue},${a*.06})`;g.beginPath();g.arc(s.x,y,s.r*2.6,0,6.283);g.fill();}
     }
+    drawParts();
     if(!still){
       if(!shoot&&Math.random()<.004)shoot={x:rnd(w*.2,w),y:rnd(0,h*.4),vx:-rnd(5,9),vy:rnd(2,4),life:1};
       if(shoot){const s=shoot;const gr=g.createLinearGradient(s.x,s.y,s.x-s.vx*14,s.y-s.vy*14);gr.addColorStop(0,`rgba(200,235,255,${s.life})`);gr.addColorStop(1,'rgba(200,235,255,0)');
         g.strokeStyle=gr;g.lineWidth=1.4;g.beginPath();g.moveTo(s.x,s.y);g.lineTo(s.x-s.vx*14,s.y-s.vy*14);g.stroke();s.x+=s.vx;s.y+=s.vy;s.life-=.018;if(s.life<=0)shoot=null;}
     }
   }
+  function drawParts(){
+    if(!parts.length)return;g.globalCompositeOperation='lighter';
+    for(const p of parts){p.x+=p.vx;p.y+=p.vy;p.vx*=p.drag;p.vy*=p.drag;p.life-=p.decay;
+      if(p.tx!==undefined){p.x+=(p.tx-p.x)*.08;p.y+=(p.ty-p.y)*.08;}
+      const a=Math.max(0,p.life);g.fillStyle=`rgba(${p.c},${a})`;g.beginPath();g.arc(p.x,p.y,p.r,0,6.283);g.fill();
+      g.fillStyle=`rgba(${p.c},${a*.18})`;g.beginPath();g.arc(p.x,p.y,p.r*3.2,0,6.283);g.fill();}
+    g.globalCompositeOperation='source-over';parts=parts.filter(p=>p.life>0);
+  }
   function loop(t){raf=requestAnimationFrame(loop);if(t-last<33)return;last=t;draw(t);}
   addEventListener('resize',resize);resize();
-  if(still)return;
+  const api={
+    burst(x,y,r){if(still)return;for(let i=0;i<260;i++){const a=Math.random()*6.283,d=Math.random()*r,s=rnd(1.5,6);parts.push({x:x+Math.cos(a)*d,y:y+Math.sin(a)*d*.9,vx:Math.cos(a)*s,vy:Math.sin(a)*s-rnd(0,1.5),drag:.955,r:rnd(.6,2.2),life:1,decay:rnd(.012,.028),c:Math.random()<.15?'255,200,120':Math.random()<.5?'120,210,255':'225,240,255'});}},
+    implode(x,y,r){if(still)return;for(let i=0;i<220;i++){const a=Math.random()*6.283,d=r*rnd(1.6,3.2);parts.push({x:x+Math.cos(a)*d,y:y+Math.sin(a)*d,vx:0,vy:0,tx:x+rnd(-r,r)*.3,ty:y+rnd(-r,r)*.3,drag:1,r:rnd(.6,2),life:1,decay:.03,c:Math.random()<.5?'120,210,255':'225,240,255'});}},
+  };
+  if(still)return api;
   document.addEventListener('visibilitychange',()=>{cancelAnimationFrame(raf);if(document.visibilityState==='visible')raf=requestAnimationFrame(loop);});
   raf=requestAnimationFrame(loop);
+  return api;
 }
