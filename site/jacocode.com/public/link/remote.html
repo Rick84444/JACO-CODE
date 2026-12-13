@@ -13,7 +13,7 @@
 <section id="pair" class="notice" hidden><h2>Ingen dator ansluten</h2><p>Öppna JACO på din Windows-dator → Enheter → JACO Link → Anslut mobilen. Godkänn datorn med samma JACO-konto.</p></section>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
-<button data-view="chat" aria-current="page">Aura</button><button data-view="plan">Spelplan</button><button data-view="memory">Minne</button><button data-view="decisions">Beslut</button></nav>
+<button data-view="chat" aria-current="page">Aura</button><button data-view="call">Call</button><button data-view="plan">Spelplan</button><button data-view="memory">Minne</button><button data-view="decisions">Beslut</button></nav>
 <section id="chat" class="view chat-view">
 <div id="messages" class="messages" role="log" aria-label="Aura-samtal" aria-live="polite"></div>
 <div class="composer"><textarea id="question" rows="2" placeholder="Skriv till Aura..." aria-label="Meddelande eller uppdrag till Aura"></textarea>
@@ -21,6 +21,11 @@
 <button id="start" type="button" class="secondary">Ge uppdrag</button></div>
 <small class="composer-hint">Skicka anv&#228;nder chattens l&#228;sverktyg n&#228;r det beh&#246;vs. Ge uppdrag l&#228;gger arbetet i bakgrunden.</small></div>
 </section>
+<section id="call" class="view call-view" hidden><h2>Call Aura</h2>
+<video id="callVideo" class="call-video" playsinline autoplay></video>
+<p id="callStatus" role="status" aria-live="polite">Aura appears here while the call runs. Open Aura on your computer first.</p>
+<div class="actions"><button id="callStart" type="button" class="send">Call Aura</button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
+<div id="callLog" class="messages call-log" role="log" aria-live="polite"></div></section>
 <section id="plan" class="view" hidden><h2>Gameboard</h2><p>Den verkliga planen från Windows-runtime. Du kan styra och stoppa uppdrag.</p><div id="plans"></div></section>
 <section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Sparade kunskapsobjekt och evidens från din dator</p></div></div><div id="memories"></div></section>
 <section id="decisions" class="view" hidden><h2>Operatörens beslut</h2><p>Ingenting godkänns automatiskt från mobilen.</p><div id="approvals"></div></section>

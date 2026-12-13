@@ -1,4 +1,5 @@
 import { runtimeIdentityLabel } from './runtime-identity.js';
+import { createCall, callSupported } from './call.js';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
@@ -7,7 +8,7 @@ wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='chat';
 const pending=new Map();
 const LIMIT=80;
-const views=['chat','plan','memory','decisions'];
+const views=['chat','call','plan','memory','decisions'];
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
@@ -221,6 +222,25 @@ async function decision(a,choice){
     });error('');await refreshDecisions();
   }catch(e){error('Beslutet kunde inte bekräftas. Kontrollera Windows: '+e.message);}
 }
+let call=null,micOn=true;
+function callUi(){
+  const on=Boolean(call?.active);
+  $('callStart').hidden=on;$('callEnd').hidden=!on;$('callMic').hidden=!on;
+}
+function callStatus(message){text($('callStatus'),message);}
+function callLog(who,message){
+  const node=el('article','msg '+(who==='you'?'operator':'aura'));
+  node.append(el('small','',who==='you'?'YOU':'AURA'),el('div','',message));
+  $('callLog').append(node);while($('callLog').children.length>30)$('callLog').firstChild.remove();
+  $('callLog').scrollTop=$('callLog').scrollHeight;
+}
+function setupCall(){
+  if(!callSupported()){$('callStart').disabled=true;callStatus('This browser cannot do voice calls. Use Chrome on Android.');return;}
+  call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,onEnd:callUi});
+  $('callStart').addEventListener('click',async()=>{$('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;text($('callMic'),'Mute microphone');await call.start();callUi();});
+  $('callEnd').addEventListener('click',()=>void call.hangUp());
+  $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),micOn?'Mute microphone':'Unmute microphone');});
+}
 function selectView(view){
   if(!views.includes(view))return;
   activeView=view;
@@ -267,4 +287,5 @@ $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
 setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
+setupCall();
 void initialize();

@@ -122,6 +122,7 @@ import { AgentReputation, createAgentBoardRouter } from './src/server/connected/
 import { mountDeviceWorkplace } from './src/server/connected/deviceWorkplace.mjs';
 import { mountConnectionSetup } from './src/server/connected/connectionSetup.mjs';
 import { createJacoLinkHost } from './src/server/connected/jacoLinkHost.mjs';
+import { createAuraCallBroker, mountAuraCallRoutes } from './src/server/connected/auraCallBroker.mjs';
 import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
@@ -1181,6 +1182,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
     res.setHeader('Cache-Control', 'no-store');
     res.json({ success: true, explicitSelection: true, engines: { gemini: Boolean(process.env.GEMINI_API_KEY), neural: 'not-probed', piper: piperVoice.available() } });
   });
+  mountAuraCallRoutes(app, createAuraCallBroker(), requireLocalUi);
   app.post('/api/aura/voice/speak', requireLocalUiSameOrigin, async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
     if (!text.trim() || text.length > 6000) return res.status(400).json({ success: false, error: 'VOICE_TEXT_INVALID' });
