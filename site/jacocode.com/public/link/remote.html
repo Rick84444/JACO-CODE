@@ -6,7 +6,7 @@
 <body><div id="app" class="app">
 <header class="top"><div class="brand"><span class="brand-mark">J</span><span>JACO <em>REMOTE</em></span></div>
 <div class="top-right"><div id="state" class="state" role="status" aria-live="polite">Connecting…</div><button id="signout" class="signout" type="button" hidden>Sign out</button></div></header>
-<section class="connection"><div><strong>Aura on your computer</strong><p id="pcstate">Checking your JACO account…</p><small id="runtimeIdentity" role="status" aria-live="polite">Runtime not verified yet</small></div>
+<section class="connection"><video class="orb-mini" src="/link/aura-orb.webm" poster="/link/aura-orb-poster.webp" autoplay loop muted playsinline aria-hidden="true" tabindex="-1"></video><div><strong>Aura on your computer</strong><p id="pcstate">Checking your JACO account…</p><small id="runtimeIdentity" role="status" aria-live="polite">Runtime not verified yet</small></div>
 <select id="host" aria-label="Choose computer" hidden></select><button id="revoke" type="button" aria-label="Revoke this computer's access" hidden>Remove</button><button id="retry" type="button" aria-label="Refresh connection">↻</button><button id="notify" type="button" hidden>Notify me</button></section>
 <section id="login" class="notice" hidden><h1>Your Aura. All your devices.</h1><p>Sign in to your JACO account to reach your Windows computer. No tunnel or separate Android agent needed.</p>
 <a class="primary-link" href="/auth/google?next=%2Flink%2Fremote.html">Sign in with Google</a></section>
@@ -22,7 +22,7 @@
 <small class="composer-hint">Send may use the chat's read tools when needed. Start mission runs the work in the background.</small></div>
 </section>
 <section id="call" class="view call-view" hidden><h2>Call Aura</h2>
-<div class="orb" aria-hidden="true"><i></i></div><video id="callVideo" class="call-video" playsinline autoplay></video>
+<video class="orb-video" src="/link/aura-orb.webm" poster="/link/aura-orb-poster.webp" autoplay loop muted playsinline aria-hidden="true" tabindex="-1"></video><video id="callVideo" class="call-video" playsinline autoplay></video>
 <p id="callStatus" role="status" aria-live="polite">Aura appears here while the call runs. Open Aura on your computer first.</p>
 <div class="actions"><button id="callStart" type="button" class="send">Call Aura</button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
 <div id="callLog" class="messages call-log" role="log" aria-live="polite"></div></section>

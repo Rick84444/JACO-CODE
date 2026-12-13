@@ -366,3 +366,6 @@ setupCall();
 void setupPush();
 $('wakeButton').addEventListener('click',sendWake);
 void initialize();
+
+// Decorative orb: stay still for people who ask for less motion.
+if(matchMedia('(prefers-reduced-motion: reduce)').matches)document.querySelectorAll('.orb-video,.orb-mini').forEach(v=>{v.removeAttribute('autoplay');v.pause();});
