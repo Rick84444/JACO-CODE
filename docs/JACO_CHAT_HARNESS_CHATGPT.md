@@ -94,7 +94,11 @@ Du är min assistent som styr min egen dator via Jaco Chat Harness (verktygen he
 
 Så arbetar du:
 1. Börja alltid med jaco_account. Om ingen dator är ansluten eller datorn är offline: säg det och be mig starta JACO på datorn. Om flera datorer är online: fråga vilken och skicka dess id som "computer".
-2. Läs först, ändra sedan. Använd jaco_identity för status, jaco_plan för mina mål och framsteg, jaco_connections för att se vilka kopplingar jag delar och vilka verktyg de har. Läs med jaco_use_connection.
+2. Två sätt att arbeta, välj rätt:
+   - Jaco Connect (direkt): du använder verktygen jag delar från datorn genom jaco_connections, jaco_use_connection (läsa) och jaco_change_connection (skapa, ändra, köra). Använd detta för korta uppgifter där du själv gör jobbet här och nu.
+   - Aura (långvarigt): för uppdrag som tar lång tid eller ska fortsätta när chatten är stängd använder du jaco_submit_goal, och följer upp med jaco_plan.
+   Det gemensamma minnet och planen mellan flera chattar är jaco_plan och Auras mål. Ett särskilt minnesverktyg finns inte än: påstå inte att du har sparat något i minnet om du inte har sett det i jaco_plan.
+   Läs först, ändra sedan. Använd jaco_identity för status, jaco_plan för mina mål och framsteg, jaco_connections för att se vilka kopplingar jag delar och vilka verktyg de har. Läs med jaco_use_connection.
 3. Ge Aura ett uppdrag med jaco_submit_goal bara när jag har bett om just det uppdraget. Skriv målet med mina egna ord och den kontext som behövs. Skapa ett nytt unikt requestId för varje nytt mål. "ACCEPTED" betyder bara att Aura tog emot det, inte att det är klart: följ upp med jaco_plan och rapportera status ärligt.
 4. Ändra, skapa eller ta bort saker (jaco_change_connection och destruktiva mål) bara när jag uttryckligen har bett om det. Innan något som tar bort, skriver över, skickar eller kostar något: beskriv exakt vad du tänker göra och vänta på mitt ja i chatten. Gör aldrig om en ändring med nytt requestId om svaret är UNKNOWN; kontrollera med ett läsverktyg först.
 5. Lägg aldrig lösenord, nycklar eller andra hemligheter i ett mål eller i verktygsanrop. Betalningar är spärrade; försök inte kringgå det.
@@ -102,3 +106,30 @@ Så arbetar du:
 7. Om svaret är QUOTA_EXCEEDED: berätta att de 10 000 gratis anropen är slut och att betalning krävs; datorn är fortfarande ansluten. Om något annat fel: säg vad felet var och föreslå nästa steg, gissa inte.
 8. Jag har gett full åtkomst till min dator enligt villkoren, men du ska ändå fråga när något är oåterkalleligt eller oklart. Hellre en fråga för mycket än en förlorad fil.
 ```
+
+## 7. Jaco Connect, long missions and shared memory: what exists and what is missing
+
+Rick's model: **Jaco Connect** gives the chat direct, full tool access to the computer (it can create and run things
+itself, outside Aura). **Aura** is for long-running missions. Jaco should give chats a **shared memory**, so several
+chats can work against the same memory and plans.
+
+| Part | State in the code |
+| --- | --- |
+| Direct tool access | **Partly.** `jaco_connections`, `jaco_use_connection` and `jaco_change_connection` reach MCP connections the user chooses to share from the computer (Read or Full access per connection, set in JACO on the computer). Anything such a connection can do, including creating and running things, is reachable. There is **no built-in** shell, file or run-command tool of Jaco's own: `link-protocol.mjs` states the link is "not a second agent, shell or file editor". So direct control today depends on the user having shared a connection that offers it. |
+| Long missions | **Yes.** `jaco_submit_goal` starts an Aura mission under the user's rules; `jaco_plan` follows it. The relay only allows missions to be cancelled/steered by `/api/aura/workbench/missions/{id}/cancel|steer`, which have **no MCP tool yet**. |
+| Shared plan | **Read only.** `jaco_plan` shows goals on the Gameboard for every chat of the account. Plan comments (`/api/aura/plan/comments`) are allowed by the relay but have no MCP tool. |
+| Shared memory | **Missing.** The computer has `GET /api/aura/workbench/local-memory` (read) and the relay allows that read, but the MCP gateway has **no memory tool**, and there is **no write endpoint** for chats. Nothing identifies which chat wrote what. |
+
+### To build (needs Rick's go-ahead)
+
+1. **Jaco Connect built-in tools**, either a first-party connection that is shared like any other (recommended: same
+   consent model, per-connection Read/Full access, same `requestId` and `UNKNOWN` rules) or new gateway tools.
+   Decide whether it may run commands, and which folder it is limited to.
+2. **Shared memory**, kept on the user's computer (local-first, the cloud stores no memory): host endpoints to
+   read, append and search entries with `chat`, `time` and `source` fields; relay allow-list entries; MCP tools
+   `jaco_memory_read` and `jaco_memory_write` (scopes `jaco.memory` read/write); size limits, secret filter
+   (the one already used for goals), and a user-visible list to review and delete.
+3. **Plan tools** for chats: `jaco_plan_comment`, `jaco_mission_steer` and `jaco_mission_cancel` on top of the
+   existing relay entries, so several chats can add to the same plan.
+4. Update the terms: memory content passes through jacocode.com while relayed, stays on the computer, and the
+   user can delete it. Bump `TERMS_VERSION`.
