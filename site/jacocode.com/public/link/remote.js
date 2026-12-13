@@ -107,7 +107,7 @@ function controls(container,items){
 }
 function insertMessage(role,content){if(typeof logEvent==='function')logEvent('ok',(role==='operator'?'You: ':'Aura: ')+content);
   const node=el('article','msg '+role);
-  node.append(el('small','',role==='operator'?'YOU':'AURA'),el('div','',content));
+  node.append(el('small','',role==='operator'?'You':'Aura'),el('div','',content));
   $('messages').append(node);
   while($('messages').children.length>60)$('messages').firstChild.remove();
   $('messages').scrollTop=$('messages').scrollHeight;
@@ -304,7 +304,7 @@ function callUi(){
 function callStatus(message){text($('callStatus'),message);}
 function callLog(who,message){
   const node=el('article','msg '+(who==='you'?'operator':'aura'));
-  node.append(el('small','',who==='you'?'YOU':'AURA'),el('div','',message));
+  node.append(el('small','',who==='you'?'You':'Aura'),el('div','',message));
   $('callLog').append(node);while($('callLog').children.length>30)$('callLog').firstChild.remove();
   $('callLog').scrollTop=$('callLog').scrollHeight;
 }
@@ -403,7 +403,7 @@ function setKpi(id,value,sub,tone){const box=$(id);if(!box)return;text(box.query
 function drawCore(){
   if(!$('core'))return;
   const host=hosts.find(h=>h.deviceId===selected);const up=Boolean(host&&socket?.readyState===WebSocket.OPEN);
-  setKpi('kpiPc',up?'ONLINE':'OFFLINE',(host?.label||'Windows PC').slice(0,22),up?'ok':'bad');
+  setKpi('kpiPc',up?'Online':'Offline',(host?.label||'Windows PC').slice(0,22),up?'ok':'bad');
   const nodes=(core.plan?.plans||[]).flatMap(p=>Array.isArray(p.nodes)?p.nodes:[]);
   const st=s=>String(s.status||'').toUpperCase();
   const done=nodes.filter(n=>/DONE|COMPLETE|SUCCE|VERIFIED/.test(st(n))).length;
@@ -415,15 +415,15 @@ function drawCore(){
   const mem=Array.isArray(core.memory?.entries)?core.memory.entries.length:null;
   setKpi('kpiMemory',mem===null?'—':String(mem),'knowledge items','');
   const recent=tel.calls.filter(c=>c.ok).slice(-10);const avg=recent.length?Math.round(recent.reduce((a,c)=>a+c.ms,0)/recent.length):null;
-  text($('latency'),avg===null?'—':avg+' ms');text($('latencyNote'),avg===null?'no round trips yet':avg<400?'OPTIMAL':avg<1500?'OK':'SLOW');
+  text($('latency'),avg===null?'—':avg+' ms');text($('latencyNote'),avg===null?'no round trips yet':avg<400?'Fast':avg<1500?'OK':'Slow');
   const total=tel.ok+tel.fail;const integrity=total?Math.round(tel.ok/total*1000)/10:null;
   text($('integrity'),integrity===null?'—':integrity+'%');
   $('integrityRing').style.setProperty('--p',String(integrity??0));
   const rows={matrixAnalyze:waiting,matrixDecide:pend??0,matrixExecute:running};
   for(const [id,v] of Object.entries(rows))text($(id),core.plan||id==='matrixDecide'&&pend!==null?String(v):'—');
-  const proto=[['protoTls','ACTIVE','ok'],['protoManual','ACTIVE','ok'],
-    ['protoPush',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ON':'OFF',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ok':'off'],
-    ['protoRuntime',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'UNVERIFIED':'REPORTED',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'off':'ok']];
+  const proto=[['protoTls','Active','ok'],['protoManual','Active','ok'],
+    ['protoPush',typeof Notification!=='undefined'&&Notification.permission==='granted'?'On':'Off',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ok':'off'],
+    ['protoRuntime',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'Unverified':'Reported',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'off':'ok']];
   for(const [id,v,tone] of proto){const n=$(id);text(n,v);n.dataset.tone=tone;}
   drawFlow();drawEvents();
 }
@@ -431,12 +431,12 @@ function drawFlow(){
   const c=$('flow');if(!c)return;const r=c.getBoundingClientRect();const dpr=Math.min(2,devicePixelRatio||1);
   c.width=Math.max(1,r.width*dpr);c.height=Math.max(1,r.height*dpr);const g=c.getContext('2d');g.scale(dpr,dpr);
   const w=r.width,h=r.height,pts=tel.calls.slice(-40);
-  g.strokeStyle='rgba(90,215,255,.12)';g.lineWidth=1;for(let i=1;i<4;i++){g.beginPath();g.moveTo(0,h*i/4);g.lineTo(w,h*i/4);g.stroke();}
+  g.strokeStyle='rgba(168,184,196,.13)';g.lineWidth=1;for(let i=1;i<4;i++){g.beginPath();g.moveTo(0,h*i/4);g.lineTo(w,h*i/4);g.stroke();}
   if(pts.length<2){g.fillStyle='rgba(143,162,196,.7)';g.font='11px system-ui';g.fillText('Activity appears as Aura and the phone talk',8,h/2+4);return;}
   const max=Math.max(200,...pts.map(p=>p.ms));const x=i=>i/(pts.length-1)*w,y=p=>h-6-(p.ms/max)*(h-14);
-  const grad=g.createLinearGradient(0,0,w,0);grad.addColorStop(0,'#22d3ee');grad.addColorStop(.6,'#3b82f6');grad.addColorStop(1,'#fbbf24');
-  g.beginPath();pts.forEach((p,i)=>i?g.lineTo(x(i),y(p)):g.moveTo(x(i),y(p)));g.strokeStyle=grad;g.lineWidth=2;g.shadowColor='#3b82f6';g.shadowBlur=10;g.stroke();
-  g.lineTo(w,h);g.lineTo(0,h);g.closePath();const fill=g.createLinearGradient(0,0,0,h);fill.addColorStop(0,'rgba(59,130,246,.28)');fill.addColorStop(1,'rgba(59,130,246,0)');g.shadowBlur=0;g.fillStyle=fill;g.fill();
+  const grad=g.createLinearGradient(0,0,w,0);grad.addColorStop(0,'#8ac5f6');grad.addColorStop(1,'#79baff');
+  g.beginPath();pts.forEach((p,i)=>i?g.lineTo(x(i),y(p)):g.moveTo(x(i),y(p)));g.strokeStyle=grad;g.lineWidth=2;g.shadowBlur=0;g.stroke();
+  g.lineTo(w,h);g.lineTo(0,h);g.closePath();const fill=g.createLinearGradient(0,0,0,h);fill.addColorStop(0,'rgba(138,197,246,.18)');fill.addColorStop(1,'rgba(138,197,246,0)');g.shadowBlur=0;g.fillStyle=fill;g.fill();
   pts.forEach((p,i)=>{if(!p.ok){g.fillStyle='#f87171';g.beginPath();g.arc(x(i),y(p),3,0,7);g.fill();}});
 }
 function drawEvents(){
