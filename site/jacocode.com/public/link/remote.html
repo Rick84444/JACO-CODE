@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<meta name="theme-color" content="#050b12"><meta name="robots" content="noindex,nofollow">
-<link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css">
+<meta name="theme-color" content="#070b14"><meta name="robots" content="noindex,nofollow">
+<link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css"><link rel="stylesheet" href="/link/theme.css">
 <title>JACO Remote — Aura</title></head>
 <body><div id="app" class="app">
 <header class="top"><div class="brand"><span class="brand-mark">J</span><span>JACO <em>REMOTE</em></span></div>
@@ -13,7 +13,7 @@
 <section id="pair" class="notice" hidden><h2>No computer connected</h2><p>Open JACO on your Windows computer → Devices → JACO Link → Connect phone. Approve the computer with the same JACO account.</p><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
-<button data-view="chat" aria-current="page">Aura</button><button data-view="call">Call</button><button data-view="plan">Game plan</button><button data-view="memory">Memory</button><button data-view="decisions">Decisions</button></nav>
+<button data-view="chat" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0-7.8 13.5L3 21l4.6-1.2A9 9 0 1 0 12 3Z"/></svg><span>Aura</span></button><button data-view="call"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2Z"/></svg><span>Call</span></button><button data-view="plan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6v6H4zM14 5h6v6h-6zM9 15h6v4H9z"/><path d="M7 11v2h10v-2M12 13v2"/></svg><span>Game plan</span></button><button data-view="memory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a4 4 0 0 0-4 4 4 4 0 0 0-3 6.5A4 4 0 0 0 9 20h6a4 4 0 0 0 4-6.5A4 4 0 0 0 16 7a4 4 0 0 0-4-4Z"/><path d="M12 8v12"/></svg><span>Memory</span></button><button data-view="decisions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg><span>Decisions</span></button></nav>
 <section id="chat" class="view chat-view">
 <div id="messages" class="messages" role="log" aria-label="Aura conversation" aria-live="polite"></div>
 <div class="composer"><textarea id="question" rows="2" placeholder="Message Aura..." aria-label="Message or mission for Aura"></textarea>
@@ -22,7 +22,7 @@
 <small class="composer-hint">Send may use the chat's read tools when needed. Start mission runs the work in the background.</small></div>
 </section>
 <section id="call" class="view call-view" hidden><h2>Call Aura</h2>
-<video id="callVideo" class="call-video" playsinline autoplay></video>
+<div class="orb" aria-hidden="true"><i></i></div><video id="callVideo" class="call-video" playsinline autoplay></video>
 <p id="callStatus" role="status" aria-live="polite">Aura appears here while the call runs. Open Aura on your computer first.</p>
 <div class="actions"><button id="callStart" type="button" class="send">Call Aura</button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
 <div id="callLog" class="messages call-log" role="log" aria-live="polite"></div></section>

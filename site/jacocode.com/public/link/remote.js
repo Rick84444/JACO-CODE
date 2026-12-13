@@ -42,7 +42,7 @@ async function getHosts(){
     const active=hosts.filter(h=>h.online);
     if(!active.some(h=>h.deviceId===selected))selected=active[0]?.deviceId||null;
     const picker=$('host');picker.replaceChildren();
-    for(const h of hosts){const option=el('option','',(h.label||'Windows PC')+' · '+h.deviceId.slice(0,8)+(h.online?' · aktiv':' · offline'));option.value=h.deviceId;option.disabled=!h.online;picker.append(option);}
+    for(const h of hosts){const option=el('option','',(h.label||'Windows PC')+' · '+h.deviceId.slice(0,8)+(h.online?' · online':' · offline'));option.value=h.deviceId;option.disabled=!h.online;picker.append(option);}
     picker.hidden=hosts.length<2;
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
@@ -105,7 +105,7 @@ function controls(container,items){
 }
 function insertMessage(role,content){
   const node=el('article','msg '+role);
-  node.append(el('small','',role==='operator'?'DU':'AURA'),el('div','',content));
+  node.append(el('small','',role==='operator'?'YOU':'AURA'),el('div','',content));
   $('messages').append(node);
   while($('messages').children.length>60)$('messages').firstChild.remove();
   $('messages').scrollTop=$('messages').scrollHeight;
@@ -189,7 +189,7 @@ async function refreshMemory(){
     const info=card(m.title||m.kind||'Knowledge',m.decisionSummary||'No decision rationale saved.',
       (m.status||'UNVERIFIED')+' · '+(m.updatedAt||'unknown time'));
     const evidence=Array.isArray(m.evidenceRefs)?m.evidenceRefs:[];
-    if(evidence.length)info.append(el('small','','Evidens: '+evidence.join(', ').slice(0,800)));
+    if(evidence.length)info.append(el('small','','Evidence: '+evidence.join(', ').slice(0,800)));
     info.append(el('small','','Source: '+m.source+' · '+m.id));area.append(info);
   }
 }
