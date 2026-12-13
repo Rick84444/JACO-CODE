@@ -6,6 +6,7 @@ import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { TERMS_VERSION } from './terms.mjs';
+import { MAX_DEVICES, DEVICE_LIMIT_MESSAGE, billingConfigured, verifyStripeSignature, paidPlanFromEvent, createCheckout, planState, extendPaid } from './billing.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
@@ -18,9 +19,9 @@ const MAX_PAIR_AGE = 10 * 60 * 1000;
 // A paired computer is not logged out by time: it works until the owner revokes it (/link/v1/revoke) or the account
 // runs out of calls. The signed ticket still carries an expiry, so it is long rather than absent.
 const TOKEN_AGE = 5 * 365 * 86400;
-// Free calls per Google account. Paid credit (added only by a verified payment, never by the client) raises the limit.
+// Free calls per Google account. After them a paid period (billing.mjs), added only by a verified Stripe webhook and
+// never by the client, gives unlimited calls.
 const FREE_CALLS = 10000;
-const QUOTA_MESSAGE = 'You have used your free calls. Connect payment to keep controlling your computer; your computer is not disconnected.';
 const ORIGIN = 'https://jacocode.com';
 const random = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
 const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -98,6 +99,19 @@ export async function handleLink(request,env,url) {
       return json({error:'PAIRING_CREDENTIALS_REQUIRED'},401);
     return pending(env,code).fetch('https://internal/poll?hash='+encodeURIComponent(await sha(token.slice(7))));
   }
+  if (route==='/link/v1/billing/webhook' && request.method==='POST') {
+    // Stripe calls this, not a browser: no cookie, only the signature over the raw body proves the sender.
+    if(!billingConfigured(env))return json({error:'BILLING_NOT_CONFIGURED'},503);
+    if(Number(request.headers.get('content-length')||0)>65536)return json({error:'REQUEST_TOO_LARGE'},413);
+    const raw=await request.text();
+    if(raw.length>65536)return json({error:'REQUEST_TOO_LARGE'},413);
+    if(!await verifyStripeSignature(raw,request.headers.get('stripe-signature')||'',env.STRIPE_WEBHOOK_SECRET))
+      return json({error:'SIGNATURE_INVALID'},400);
+    let event;try{event=JSON.parse(raw);}catch{return json({error:'INVALID_JSON'},400);}
+    const plan=paidPlanFromEvent(event);
+    if(!plan)return json({received:true,ignored:true});
+    return room(env,plan.account).fetch('https://internal/billing-grant',{method:'POST',body:JSON.stringify({sessionId:plan.sessionId})});
+  }
   // All other account requests require the *existing Google* site session.
   const session=await signedIn(request,env);
   if (!session?.sub) return json({error:'ACCOUNT_LOGIN_REQUIRED'},401);
@@ -114,6 +128,9 @@ export async function handleLink(request,env,url) {
     // A computer is only paired after this account has accepted the current terms, including full access.
     const terms=await (await room(env,session.sub).fetch('https://internal/terms')).json();
     if(!terms.accepted)return json({error:'TERMS_REQUIRED',version:TERMS_VERSION},403);
+    // At most MAX_DEVICES computers per account. Computers already paired are never removed by this.
+    const {hosts=[]}=await (await room(env,session.sub).fetch('https://internal/hosts')).json();
+    if(hosts.length>=MAX_DEVICES)return json({error:'DEVICE_LIMIT',message:DEVICE_LIMIT_MESSAGE,maxDevices:MAX_DEVICES},409);
     const now=Math.floor(Date.now()/1000);
     const hostToken=await signTicket({
       aud:'jaco-link',role:'host',sub:session.sub,did:body.code,iat:now,exp:now+TOKEN_AGE,
@@ -136,6 +153,14 @@ export async function handleLink(request,env,url) {
   }
   if (route==='/link/v1/usage' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/usage');
+  if (route==='/link/v1/billing/checkout' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    if(!billingConfigured(env))return json({error:'BILLING_NOT_CONFIGURED'},503);
+    const r=await quota(env,'checkout:'+await sha(session.sub),20);
+    if(!r.ok)return json({error:'CHECKOUT_RATE_LIMITED'},429);
+    const checkout=await createCheckout(env,session.sub,env.PUBLIC_ORIGIN||ORIGIN);
+    return checkout?json({url:checkout}):json({error:'CHECKOUT_UNAVAILABLE'},502);
+  }
   if (route==='/link/v1/hosts' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/hosts');
   if (route==='/link/v1/push/key' && request.method==='GET')
@@ -269,12 +294,13 @@ export class JacoLinkRoom {
     this.freeCalls=Number.isInteger(Number(env?.LINK_FREE_CALLS))&&Number(env?.LINK_FREE_CALLS)>0?Number(env.LINK_FREE_CALLS):FREE_CALLS;
     // The counter lives in memory so a call is admitted or refused synchronously, like before. In a real Durable Object
     // blockConcurrencyWhile loads it before any message is handled; every change is written straight back to storage.
-    this.usageState={used:0,credits:0};
+    this.usageState={used:0,credits:0,paidUntil:0};
     const load=async()=>{
       const state=await ctx.storage.get('usage');
-      // A call counted before the stored value arrived is never forgotten.
-      this.usageState={used:Math.max(this.usageState.used,Number.isSafeInteger(state?.used)&&state.used>0?state.used:0),
-        credits:Number.isSafeInteger(state?.credits)&&state.credits>0?state.credits:0};
+      const whole=x=>Number.isSafeInteger(x)&&x>0?x:0;
+      // A call counted, or a payment granted, before the stored value arrived is never forgotten.
+      this.usageState={used:Math.max(this.usageState.used,whole(state?.used)),credits:whole(state?.credits),
+        paidUntil:Math.max(this.usageState.paidUntil,whole(state?.paidUntil))};
     };
     this.ready=typeof ctx.blockConcurrencyWhile==='function'?ctx.blockConcurrencyWhile(load):load();
     // Pending RPC ownership is stored in each phone WebSocket attachment, which
@@ -285,13 +311,29 @@ export class JacoLinkRoom {
     return this.ctx.getWebSockets().filter(ws=>ws.deserializeAttachment()?.role===role);
   }
   usage() {
-    return {used:this.usageState.used,limit:this.freeCalls+this.usageState.credits};
+    return planState(this.usageState,this.freeCalls);
+  }
+  saveUsage() {
+    const {used,credits,paidUntil}=this.usageState;
+    return this.ctx.storage.put('usage',{used,credits,paidUntil});
   }
   async fetch(request) {
     const url=new URL(request.url);
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
     if(gateway)return gateway;
     if(url.pathname==='/usage'){await this.ready;return json(this.usage());}
+    if(url.pathname==='/billing-grant'&&request.method==='POST'){
+      // Only reached from the verified Stripe webhook. Stripe retries deliveries, so each Checkout Session is
+      // applied once: the grant record and the new period are written together.
+      await this.ready;
+      const {sessionId}=await request.json();
+      if(typeof sessionId!=='string'||!sessionId||sessionId.length>255)return json({error:'SESSION_INVALID'},400);
+      if(await this.ctx.storage.get('grant:'+sessionId))return json({received:true,duplicate:true,...this.usage()});
+      this.usageState.paidUntil=extendPaid(this.usageState.paidUntil);
+      const {used,credits,paidUntil}=this.usageState;
+      await this.ctx.storage.put({['grant:'+sessionId]:{at:Date.now(),paidUntil},usage:{used,credits,paidUntil}});
+      return json({received:true,...this.usage()});
+    }
     if(url.pathname==='/terms'){
       // Acceptance is kept per account: which version, when, and that full access was approved. A new version of the
       // terms needs a new acceptance. The client can only say yes to the version this Worker serves.
@@ -607,8 +649,8 @@ export class JacoLinkRoom {
       // Quota per Google account instead of a time limit. The call is refused with an explicit message before it is
       // reserved or sent, so nothing is half-executed, and the computer stays connected.
       const quota=this.usage();
-      if(quota.used>=quota.limit)return this.send(ws,{type:'rpc_result',id:valid.id,status:402,
-        body:{error:'QUOTA_EXCEEDED',message:QUOTA_MESSAGE,used:quota.used,limit:quota.limit}});
+      if(!quota.allowed)return this.send(ws,{type:'rpc_result',id:valid.id,status:402,
+        body:{error:'QUOTA_EXCEEDED',message:quota.message,used:quota.used,limit:quota.limit,plan:quota.plan,paidUntil:quota.paidUntil}});
       // Render persists mutation admission before network delivery. A restart or
       // timeout cannot turn a previous unknown write into a fresh dispatch.
       if(valid.method==='POST'&&this.ctx.reserveRpc){
@@ -619,7 +661,7 @@ export class JacoLinkRoom {
         if(!this.sockets('host').includes(hosts[0])||!this.sockets('phone').includes(ws))return this.send(ws,{type:'rpc_result',id:valid.id,status:503,body:{error:'PC_DISCONNECTED_OUTCOME_UNKNOWN'}});
       }
       this.usageState.used=quota.used+1;
-      void Promise.resolve(this.ctx.storage.put('usage',{used:this.usageState.used,credits:this.usageState.credits})).catch(()=>{});
+      void Promise.resolve(this.saveUsage()).catch(()=>{});
       const current=ws.deserializeAttachment();
       ws.serializeAttachment({...current,pending:[...(current.pending||[]),
         {id:valid.id,hostSessionId:hosts[0].deserializeAttachment().sessionId,at:now}]});

@@ -156,3 +156,4 @@ body:has(.approval){background:var(--jd-bg)}
 .notice .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:4px}
 .notice .actions a{text-decoration:none}
 a.jd-btn,a.primary-link{display:inline-flex;align-items:center;justify-content:center}
+.billing [hidden]{display:none}

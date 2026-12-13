@@ -80,7 +80,7 @@ function connect(){
     if(msg.type==='rpc_result'&&pending.has(msg.id)){
       const item=pending.get(msg.id);pending.delete(msg.id);clearTimeout(item.timer);
       if(msg.status>=200&&msg.status<300)item.resolve(msg.body);
-      else item.reject(Error(msg.body?.message||msg.body?.error||'REMOTE_HTTP_'+msg.status));
+      else{if(msg.body?.error==='QUOTA_EXCEEDED')void refreshBilling();item.reject(Error(msg.body?.message||msg.body?.error||'REMOTE_HTTP_'+msg.status));}
     }else if(msg.type==='wake_result')wakeResult(msg);
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
@@ -346,11 +346,31 @@ async function refresh(view){
   if(view==='memory')return refreshMemory();
   if(view==='decisions')return refreshDecisions();
 }
+// Plan and payment. The page only shows the state the account room reports and sends the buyer to Stripe; the paid
+// period is added by the verified Stripe webhook, never from here.
+function planText(u){
+  if(!u.allowed)return u.message;
+  if(u.plan==='paid')return `Unlimited calls for ${u.daysLeft} more day${u.daysLeft===1?'':'s'}, until ${new Date(u.paidUntil).toLocaleDateString()}. Up to ${u.maxDevices} computers.`;
+  return `${Math.max(0,u.limit-u.used).toLocaleString()} of ${u.limit.toLocaleString()} free calls left. Up to ${u.maxDevices} computers.`;
+}
+async function refreshBilling(){
+  let u;try{u=await api('/usage');}catch{return;}
+  const paidReturn=new URLSearchParams(location.search).get('paid');
+  const low=u.plan==='free'&&u.limit-u.used<=Math.ceil(u.limit*0.1);
+  const ending=u.plan==='paid'&&u.daysLeft<=3;
+  let message=planText(u);
+  if(paidReturn==='1')message=u.plan==='paid'?'Thank you, your payment is registered. '+message:'Thank you. Your payment is being confirmed; this page updates when Stripe has confirmed it.';
+  if(paidReturn==='0')message='The payment was cancelled. Nothing was charged. '+message;
+  text($('billingText'),message);
+  show('billingBuy',!u.allowed||low||ending||u.plan==='free'&&paidReturn==='0');
+  show('billing',!u.allowed||low||ending||Boolean(paidReturn));
+  if(paidReturn==='1'&&u.plan!=='paid')setTimeout(refreshBilling,4000);
+}
 async function initialize(){
   try{
     const me=await api('/me');
     text($('pcstate'),'Signed in as '+me.email);
-    show('login',false);show('signout',true);connect();void loadChats();await getHosts();
+    show('login',false);show('signout',true);connect();void loadChats();void refreshBilling();await getHosts();
     openFromHash();
   }catch(e){
     show('login',true);show('signout',false);show('workspace',false);show('pair',false);
@@ -358,6 +378,11 @@ async function initialize(){
   }
 }
 document.querySelectorAll('[data-view]').forEach(btn=>btn.addEventListener('click',()=>selectView(btn.dataset.view)));
+$('billingBuy').addEventListener('click',async()=>{
+  $('billingBuy').disabled=true;
+  try{const {url}=await api('/billing/checkout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});location.assign(url);}
+  catch(e){error(e.message==='BILLING_NOT_CONFIGURED'?'Payment is not available yet.':'Could not open the payment page: '+e.message);$('billingBuy').disabled=false;}
+});
 $('revoke').addEventListener('click',async()=>{
   if(!selected)return;
   if(!confirm('Revoke access for this Windows computer to JACO Link? It will have to be paired again.'))return;

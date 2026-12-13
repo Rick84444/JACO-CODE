@@ -31,7 +31,11 @@ const settle = async phone => { await new Promise(r => setImmediate(r)); return 
 test('free quota is 10 000 calls per account and the default is not time based', async () => {
   const { room } = setup({});
   await room.ready;
-  assert.deepEqual(await (await room.fetch(new Request('https://internal/usage'))).json(), { used: 0, limit: 10000 });
+  const usage = await (await room.fetch(new Request('https://internal/usage'))).json();
+  assert.equal(usage.used, 0);
+  assert.equal(usage.limit, 10000);
+  assert.equal(usage.plan, 'free');
+  assert.equal(usage.allowed, true);
 });
 
 test('calls up to the limit reach the computer, the next is refused with a message and the computer stays connected', async () => {
@@ -48,8 +52,8 @@ test('calls up to the limit reach the computer, the next is refused with a messa
   assert.equal(refusal.type, 'rpc_result');
   assert.equal(refusal.status, 402);
   assert.equal(refusal.body.error, 'QUOTA_EXCEEDED');
-  assert.match(refusal.body.message, /Connect payment/);
-  assert.match(refusal.body.message, /not disconnected/);
+  assert.match(refusal.body.message, /150 kr gives unlimited calls for 25 days on up to 3 computers/);
+  assert.match(refusal.body.message, /stays connected/);
   assert.equal(host.sent.filter(m => m.type === 'rpc').length, 3, 'nothing reached the computer');
   assert.equal((await storage.get('usage')).used, 3, 'a refused call is not counted');
 });
@@ -69,5 +73,7 @@ test('only verified paid credit raises the limit, and the client cannot set it',
   await settle(phone);
   assert.equal(phone.sent.length, before, 'admitted: the phone gets no refusal');
   assert.equal(host.sent.filter(m => m.type === 'rpc').length, 2);
-  assert.deepEqual(await (await restarted.fetch(new Request('https://internal/usage'))).json(), { used: 2, limit: 6 });
+  const usage = await (await restarted.fetch(new Request('https://internal/usage'))).json();
+  assert.equal(usage.used, 2);
+  assert.equal(usage.limit, 6);
 });
