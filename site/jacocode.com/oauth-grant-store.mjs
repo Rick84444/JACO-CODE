@@ -43,6 +43,21 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         return true;
       });
     },
+    /** A personal access token: a grant with no sign-in flow. Only its hash is stored; it ends at the owner's removal or at expiry. */
+    async issueToken({ id, hash, clientName, scopes, member, seconds = TOTAL_SECONDS }) {
+      if (!ID.test(String(id || '')) || !HASH.test(String(hash || '')) || !Array.isArray(scopes) || !scopes.length) return false;
+      const t = now();
+      return storage.transaction(async tx => {
+        const kept = [];
+        for (const [key, g] of (await tx.list({ prefix: PREFIX })).entries()) { if (live(g, t)) kept.push([key, g]); else await tx.delete(key); }
+        kept.sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
+        if (kept.length >= MAX_GRANTS) return false; // a token never pushes an assistant out; the owner removes one first
+        await tx.put(PREFIX + id, { id, codeHash: '', codeUntil: t + seconds, codeUsed: true, challenge: '', clientId: 'personal-token', clientName: String(clientName).slice(0, 60),
+          redirectUri: '', scopes, member: member || null, createdAt: t, lastUsedAt: t, idleUntil: t + seconds, expiresAt: t + seconds,
+          access: [{ hash, until: t + seconds }], refresh: [], used: [], previous: null });
+        return true;
+      });
+    },
     async redeem({ id, codeHash, challenge, clientId, redirectUri, access, refresh, member }) {
       const t = now();
       return storage.transaction(async tx => {

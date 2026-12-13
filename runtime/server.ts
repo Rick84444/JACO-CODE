@@ -141,6 +141,7 @@ import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } fro
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
 import { createPlanComments, planView } from "./src/server/connected/auraPlan.mjs";
+import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
@@ -2939,6 +2940,23 @@ const notifyPhone = async (action) => {
     try { res.json({ success: true, removed: removeSiteLogin(String(req.query.site || '')) }); }
     catch (error: any) { res.status(400).json({ success: false, error: String(error?.message || error).slice(0, 80) }); }
   });
+  // Shared memory for the chats on this account, kept on this computer. The three link routes are what JACO Link may
+  // call; listing and deleting for the operator is only available from JACO's own page.
+  const sharedMemory = createSharedMemory({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'shared-memory.json') });
+  const memoryRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.json({ success: true, ...await run(req) }); }
+    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'MEMORY_UNAVAILABLE' }); }
+  };
+  app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind, goalId: req.body?.goalId })));
+  app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId }) })));
+  app.post('/api/aura/workbench/link/plan-comment', requireLocalUi, memoryRoute(req => ({ comment: planComments.add({ graphId: req.body?.graphId, nodeKey: req.body?.nodeKey, text: req.body?.text, author: 'operator', source: `assistant ${String(req.body?.chat || '')}`.trim() }) })));
+  app.get('/api/aura/workbench/link/memory/entries', requireLocalUiSameOrigin, memoryRoute(() => sharedMemory.list({ limit: 50 })));
+  app.post('/api/aura/workbench/link/memory/delete', requireLocalUiSameOrigin, memoryRoute(req => {
+    const site = req.get('sec-fetch-site');
+    if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('MEMORY_DELETE_REQUIRES_INTERFACE'), { status: 403 });
+    return { removed: sharedMemory.remove(String(req.body?.id || '')) };
+  }));
   app.get('/api/aura/plan/comments', requireLocalUi, (req, res) => res.json({ success: true, comments: planComments.list(String(req.query.graphId || '') || undefined) }));
   app.post('/api/aura/plan/comments', requireLocalUi, (req, res) => {
     const origin = req.get('origin');

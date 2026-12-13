@@ -4,6 +4,7 @@
 import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
+import { TERMS_VERSION } from './terms.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -11,7 +12,12 @@ const CODE = /^[A-Za-z0-9_-]{18,28}$/;
 const MAX_BROWSERS = 8;
 const MAX_ASSISTANT_CALLS = 16;
 const MAX_PAIR_AGE = 10 * 60 * 1000;
-const TOKEN_AGE = 90 * 86400;
+// A paired computer is not logged out by time: it works until the owner revokes it (/link/v1/revoke) or the account
+// runs out of calls. The signed ticket still carries an expiry, so it is long rather than absent.
+const TOKEN_AGE = 5 * 365 * 86400;
+// Free calls per Google account. Paid credit (added only by a verified payment, never by the client) raises the limit.
+const FREE_CALLS = 10000;
+const QUOTA_MESSAGE = 'Du har använt dina gratis anrop. Koppla betalning för att fortsätta styra din dator; din dator är inte frånkopplad.';
 const ORIGIN = 'https://jacocode.com';
 const random = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
 const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -98,6 +104,9 @@ export async function handleLink(request,env,url) {
     if(!validCode(body.code))return json({error:'PAIR_CODE_INVALID'},400);
     const r=await quota(env,'account:'+await sha(session.sub),40);
     if(!r.ok)return json({error:'PAIRING_RATE_LIMITED'},429);
+    // A computer is only paired after this account has accepted the current terms, including full access.
+    const terms=await (await room(env,session.sub).fetch('https://internal/terms')).json();
+    if(!terms.accepted)return json({error:'TERMS_REQUIRED',version:TERMS_VERSION},403);
     const now=Math.floor(Date.now()/1000);
     const hostToken=await signTicket({
       aud:'jaco-link',role:'host',sub:session.sub,did:body.code,iat:now,exp:now+TOKEN_AGE,
@@ -109,6 +118,17 @@ export async function handleLink(request,env,url) {
     if(!result.ok)return json({error:'PAIR_CODE_EXPIRED_OR_USED'},409);
     return json({success:true,deviceId:body.code});
   }
+  if (route==='/link/v1/terms' && request.method==='GET')
+    return room(env,session.sub).fetch('https://internal/terms');
+  if (route==='/link/v1/terms' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    const body=await safeJson(request);
+    return room(env,session.sub).fetch('https://internal/terms',{method:'POST',body:JSON.stringify({
+      version:body.version,fullAccess:body.fullAccess===true,read:body.read===true,
+    })});
+  }
+  if (route==='/link/v1/usage' && request.method==='GET')
+    return room(env,session.sub).fetch('https://internal/usage');
   if (route==='/link/v1/hosts' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/hosts');
   if (route==='/link/v1/calls' && request.method==='GET')
@@ -206,8 +226,19 @@ export class JacoLinkPairing {
 // Per-account single-writer relay. All WebSockets are scoped by the Worker to a
 // verified account. The cloud never stores missions, messages or model prompts.
 export class JacoLinkRoom {
-  constructor(ctx) {
+  constructor(ctx, env) {
     this.ctx=ctx;
+    this.freeCalls=Number.isInteger(Number(env?.LINK_FREE_CALLS))&&Number(env?.LINK_FREE_CALLS)>0?Number(env.LINK_FREE_CALLS):FREE_CALLS;
+    // The counter lives in memory so a call is admitted or refused synchronously, like before. In a real Durable Object
+    // blockConcurrencyWhile loads it before any message is handled; every change is written straight back to storage.
+    this.usageState={used:0,credits:0};
+    const load=async()=>{
+      const state=await ctx.storage.get('usage');
+      // A call counted before the stored value arrived is never forgotten.
+      this.usageState={used:Math.max(this.usageState.used,Number.isSafeInteger(state?.used)&&state.used>0?state.used:0),
+        credits:Number.isSafeInteger(state?.credits)&&state.credits>0?state.credits:0};
+    };
+    this.ready=typeof ctx.blockConcurrencyWhile==='function'?ctx.blockConcurrencyWhile(load):load();
     // Pending RPC ownership is stored in each phone WebSocket attachment, which
     // Cloudflare serializes across Durable Object hibernation and re-instantiation.
     this.counters=new WeakMap();
@@ -215,10 +246,28 @@ export class JacoLinkRoom {
   sockets(role) {
     return this.ctx.getWebSockets().filter(ws=>ws.deserializeAttachment()?.role===role);
   }
+  usage() {
+    return {used:this.usageState.used,limit:this.freeCalls+this.usageState.credits};
+  }
   async fetch(request) {
     const url=new URL(request.url);
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
     if(gateway)return gateway;
+    if(url.pathname==='/usage'){await this.ready;return json(this.usage());}
+    if(url.pathname==='/terms'){
+      // Acceptance is kept per account: which version, when, and that full access was approved. A new version of the
+      // terms needs a new acceptance. The client can only say yes to the version this Worker serves.
+      const saved=await this.ctx.storage.get('terms');
+      if(request.method==='POST'){
+        const body=await request.json();
+        if(body.version!==TERMS_VERSION||body.fullAccess!==true||body.read!==true)return json({error:'TERMS_NOT_ACCEPTED',version:TERMS_VERSION},400);
+        const record={version:TERMS_VERSION,fullAccess:true,acceptedAt:new Date().toISOString()};
+        await this.ctx.storage.put('terms',record);
+        return json({accepted:true,...record});
+      }
+      const ok=saved?.version===TERMS_VERSION&&saved.fullAccess===true;
+      return json({accepted:ok,currentVersion:TERMS_VERSION,...(ok?{version:saved.version,acceptedAt:saved.acceptedAt}:{})});
+    }
     if(url.pathname==='/hosts'){
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       const devices=await this.ctx.storage.list({prefix:'device:'});
@@ -357,6 +406,11 @@ export class JacoLinkRoom {
       });
       if(hosts.length!==1)return this.send(ws,{type:'rpc_result',id:valid.id,status:503,
         body:{error:hosts.length?'SELECT_A_PC':'PC_OFFLINE'}});
+      // Quota per Google account instead of a time limit. The call is refused with an explicit message before it is
+      // reserved or sent, so nothing is half-executed, and the computer stays connected.
+      const quota=this.usage();
+      if(quota.used>=quota.limit)return this.send(ws,{type:'rpc_result',id:valid.id,status:402,
+        body:{error:'QUOTA_EXCEEDED',message:QUOTA_MESSAGE,used:quota.used,limit:quota.limit}});
       // Render persists mutation admission before network delivery. A restart or
       // timeout cannot turn a previous unknown write into a fresh dispatch.
       if(valid.method==='POST'&&this.ctx.reserveRpc){
@@ -366,6 +420,8 @@ export class JacoLinkRoom {
         if(!admitted)return this.send(ws,{type:'rpc_result',id:valid.id,status:409,body:{error:'DUPLICATE_REQUEST_ID'}});
         if(!this.sockets('host').includes(hosts[0])||!this.sockets('phone').includes(ws))return this.send(ws,{type:'rpc_result',id:valid.id,status:503,body:{error:'PC_DISCONNECTED_OUTCOME_UNKNOWN'}});
       }
+      this.usageState.used=quota.used+1;
+      void Promise.resolve(this.ctx.storage.put('usage',{used:this.usageState.used,credits:this.usageState.credits})).catch(()=>{});
       const current=ws.deserializeAttachment();
       ws.serializeAttachment({...current,pending:[...(current.pending||[]),
         {id:valid.id,hostSessionId:hosts[0].deserializeAttachment().sessionId,at:now}]});
