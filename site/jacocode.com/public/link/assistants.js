@@ -91,3 +91,6 @@ $('opendesktop').addEventListener('click', () => {
 if (new URLSearchParams(location.search).get('download') === '1' && /Win/i.test(navigator.platform || navigator.userAgent) && !/Android|Phone/i.test(navigator.userAgent)) {
   setTimeout(() => { const a = document.createElement('a'); a.href = '/download/JACO-Setup.exe'; a.download = 'JACO-Setup.exe'; a.hidden = true; document.body.append(a); a.click(); a.remove(); }, 1200);
 }
+
+// Presets for clients that need a token (for example Meta Muse): fill in the name and focus the form.
+for (const b of document.querySelectorAll('.preset')) b.addEventListener('click', () => { $('tokenname').value = b.dataset.name; $('tokenname').focus(); });
