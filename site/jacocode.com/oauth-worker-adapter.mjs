@@ -59,6 +59,14 @@ export async function handleGateway(request, env, url) {
     const body = await request.json().catch(() => null);
     return json({ revoked: await grants(session.sub).revoke({ id: String(body?.id || '').slice(0, 64) }) });
   }
+  // The consent page for an assistant is shown only to an account that has accepted the current terms.
+  if (url.pathname === '/oauth/authorize' && request.method === 'GET' && url.search === '?resume=1') {
+    const session = await verifySiteSession(request, env.SESSION_SECRET);
+    if (session && admits(session)) {
+      const terms = await env.LINK_ROOMS.get(env.LINK_ROOMS.idFromName('account:' + session.sub)).fetch('https://internal/terms').then(r => r.json()).catch(() => null);
+      if (!terms?.accepted) return new Response(null, { status: 302, headers: { location: '/link/terms.html?next=' + encodeURIComponent('/oauth/authorize?resume=1'), 'cache-control': 'no-store' } });
+    }
+  }
   const issuer = createIssuer({
     origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants,
     member: async () => owner ? sha('owner:' + owner) : null,

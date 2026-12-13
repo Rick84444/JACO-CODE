@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/worker.mjs';
+import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
 import { knownClient } from '../../site/jacocode.com/oauth-issuer.mjs';
 import { TOOLS } from '../../site/jacocode.com/mcp-gateway.mjs';
 import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
@@ -158,6 +159,12 @@ test('sign-in keeps the request and the consent page lets the browser finish', a
   const google = await w.fetch('/auth/google?next=%2Foauth%2Fauthorize%3Fresume%3D1');
   const pending = JSON.parse(Buffer.from(google.headers.get('set-cookie').split('=')[1].split('.')[0], 'base64url'));
   assert.equal(pending.returnTo, '/oauth/authorize?resume=1');
+  // An account that has not accepted the terms is sent to them first, and the consent page follows the acceptance.
+  const gated = await w.fetch('/oauth/authorize?resume=1', { headers: { cookie: held + '; ' + w.cookieFor('owner') } });
+  assert.equal(gated.status, 302);
+  assert.equal(gated.headers.get('location'), '/link/terms.html?next=%2Foauth%2Fauthorize%3Fresume%3D1');
+  const accepted = await w.fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie: w.cookieFor('owner'), 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
+  assert.equal(accepted.status, 200);
   const page = await w.fetch('/oauth/authorize?resume=1', { headers: { cookie: held + '; ' + w.cookieFor('owner') } });
   const html = await page.text();
   assert.equal(page.status, 200);
@@ -469,4 +476,25 @@ test('request records outlive every grant, and the hourly limit counts only what
   assert.equal((await ask('6')).state, 'RATE_LIMITED', 'full');
   t += 2 * 86400_000; // the first record is now older than 90 days
   assert.equal((await ask('6')).state, 'RESERVED');
+});
+
+test('terms are kept per account with version and time, need the full-access box, and gate pairing', async () => {
+  const w = world();
+  const post = (body, who = 'terms-a', origin = ORIGIN) => w.fetch('/link/v1/terms', { method: 'POST', headers: { origin, cookie: w.cookieFor(who), 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.deepEqual(await (await w.fetch('/link/v1/terms', { headers: { cookie: w.cookieFor('terms-a') } })).json(), { accepted: false, currentVersion: TERMS_VERSION });
+  const claim = who => w.fetch('/link/v1/claim', { method: 'POST', headers: { origin: ORIGIN, cookie: w.cookieFor(who), 'content-type': 'application/json' }, body: JSON.stringify({ code: 'a'.repeat(20) }) });
+  const refused = await claim('terms-a');
+  assert.equal(refused.status, 403);
+  assert.equal((await refused.json()).error, 'TERMS_REQUIRED');
+  assert.equal((await post({ version: TERMS_VERSION, read: true })).status, 400, 'full access must be ticked');
+  assert.equal((await post({ version: 'old', read: true, fullAccess: true })).status, 400, 'only the served version');
+  assert.equal((await post({ version: TERMS_VERSION, read: true, fullAccess: true }, 'terms-a', 'https://evil.example')).status, 403);
+  const ok = await (await post({ version: TERMS_VERSION, read: true, fullAccess: true })).json();
+  assert.equal(ok.accepted, true);
+  assert.match(ok.acceptedAt, /^\d{4}-\d\d-\d\dT/);
+  const seen = await (await w.fetch('/link/v1/terms', { headers: { cookie: w.cookieFor('terms-a') } })).json();
+  assert.equal(seen.accepted, true);
+  assert.equal(seen.version, TERMS_VERSION);
+  assert.equal((await (await w.fetch('/link/v1/terms', { headers: { cookie: w.cookieFor('terms-b') } })).json()).accepted, false, 'another account is not covered');
+  assert.notEqual((await claim('terms-a')).status, 403, 'an accepted account passes the terms gate');
 });
