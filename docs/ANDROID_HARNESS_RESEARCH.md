@@ -14,7 +14,7 @@ Call keeps the screen awake (Screen Wake Lock); clear messages for blocked micro
 ## Done in PR 557 (second step)
 - Service worker (`/link/sw.js`): offline app shell for JACO Remote; the Link API, WebSocket and sign-in are never cached.
 - Web Push for approvals: the computer's Link host watches for new pending decisions and sends one `notify`; the Link room pushes one generic, encrypted message per kind and minute (VAPID + RFC 8291, `push.mjs`). Up to 5 phones per account, only real push-service hosts are accepted, dead subscriptions are dropped. The message holds no decision text.
-- To switch it on: `node site/jacocode.com/scripts/generate-vapid.mjs`, then set `LINK_VAPID_PUBLIC` and `LINK_VAPID_PRIVATE` as worker secrets. Without them the app says notifications are not switched on.
+- To switch it on: run the manual workflow "Configure jacocode.com MCP" from main. It creates `LINK_VAPID_PUBLIC` and `LINK_VAPID_PRIVATE` as a pair inside CI (masked, never logged) when either is missing and keeps existing ones. `scripts/generate-vapid.mjs` is only a local alternative. Without the secrets the app says notifications are not switched on.
 - Play Store path: wrap `https://jacocode.com/link/remote.html` as a Trusted Web Activity with Bubblewrap (`bubblewrap init --manifest https://jacocode.com/link/manifest.webmanifest`), publish `/.well-known/assetlinks.json` with the signing key fingerprint. The service worker now provides the offline response that the quality criteria require.
 
 ## Gaps (not built)
