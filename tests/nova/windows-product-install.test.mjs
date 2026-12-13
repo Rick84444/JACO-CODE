@@ -129,6 +129,9 @@ test('release runs the installed launcher as a non-admin from real Program Files
   assert.match(wf, /Test-InstalledReadOnly\.ps1 -InstallDir \$protected -Installer \$exe/);
   assert.match(probe, /Start-Process .* -Credential \$credential -LoadUserProfile/);
   assert.match(probe, /WindowsBuiltInRole\]::Administrator/);
+  assert.match(probe, /CreateProfile\(\$userSid, \$userName,/);
+  assert.match(probe, /GetFolderPath\('LocalApplicationData', 'Create'\)/);
+  assert.match(probe, /CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE/);
   assert.match(probe, /CI_BOOT_PACKAGE_WAS_WRITABLE/);
   assert.match(probe, /JACO_STANDARD_USER_INSTALL_REINSTALL_UNINSTALL_VERIFIED/);
   assert.match(probe, /Start-JACO\.ps1'\) -NoBrowser/);

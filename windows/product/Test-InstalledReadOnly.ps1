@@ -16,6 +16,25 @@ try {
   if (!(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object SID -eq $user.SID)) {
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
   }
+  # Secondary logon loads a profile, but doesn't guarantee a fresh local account
+  # has the on-disk Windows profile and shell folders of an ordinary installation.
+  Add-Type -TypeDefinition @"
+using System.Runtime.InteropServices;
+using System.Text;
+public static class JacoCiUserProfile
+{
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern int CreateProfile(string userSid, string userName, StringBuilder profilePath, uint size);
+}
+"@
+  $profileBuffer = [Text.StringBuilder]::new(1024)
+  $hr = [JacoCiUserProfile]::CreateProfile($userSid, $userName, $profileBuffer, [uint32]$profileBuffer.Capacity)
+  if ($hr -ne 0) { throw ('CI_STANDARD_USER_PROFILE_CREATION_FAILED:0x{0:X8}' -f $hr) }
+  $profileRoot = $profileBuffer.ToString()
+  $registeredProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$userSid'"
+  if (!$profileRoot -or $registeredProfile.LocalPath -ne $profileRoot -or $profileRoot -eq $env:USERPROFILE) {
+    throw 'CI_STANDARD_USER_PROFILE_NOT_OWNED_BY_FIXTURE'
+  }
   & icacls.exe $proofDir /grant ('*' + $userSid + ':(OI)(CI)M') | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'CI_PROOF_ACL_FAILED' }
   if ((Get-Service seclogon).StartType -eq 'Disabled') { Set-Service seclogon -StartupType Manual }
@@ -23,7 +42,7 @@ try {
   $childFile = Join-Path $proofDir 'boot-standard.ps1'
   Copy-Item -LiteralPath $Installer -Destination (Join-Path $proofDir 'JACO-Setup.exe')
   @'
-param($InstallDir,$ProofDir,$ExpectedSid)
+param($InstallDir,$ProofDir,$ExpectedSid,$ExpectedProfile)
 $ErrorActionPreference = 'Stop'
 try {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -39,8 +58,18 @@ try {
     else { throw }
   }
   if (!$denied) { throw 'CI_BOOT_PACKAGE_WAS_WRITABLE' }
-  $local = [Environment]::GetFolderPath('LocalApplicationData')
-  if (!$local) { throw 'CI_STANDARD_USER_LOCALAPPDATA_MISSING' }
+  $profileRoot = [Environment]::GetFolderPath('UserProfile', 'DoNotVerify')
+  if ($profileRoot -ne $ExpectedProfile -or !(Test-Path -LiteralPath "Registry::HKEY_USERS\$ExpectedSid")) {
+    throw 'CI_STANDARD_USER_PROFILE_NOT_LOADED'
+  }
+  $local = [Environment]::GetFolderPath('LocalApplicationData', 'Create')
+  if (!$local -or !(Test-Path -LiteralPath $local -PathType Container)) {
+    throw 'CI_STANDARD_USER_LOCALAPPDATA_MISSING'
+  }
+  $profilePrefix = [IO.Path]::GetFullPath($ExpectedProfile).TrimEnd('\') + '\'
+  if (![IO.Path]::GetFullPath($local).StartsWith($profilePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE'
+  }
   $env:LOCALAPPDATA = $local
   $data = Join-Path $local 'JACO'
   $perUser = Join-Path $local 'Programs\JACO CODE'
@@ -77,7 +106,7 @@ try {
 '@ | Set-Content -LiteralPath $childFile -Encoding UTF8
   $credential = [pscredential]::new(('.\' + $userName), $password)
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}" "{3}"' -f $childFile,$install,$proofDir,$userSid
+  $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}" "{3}" "{4}"' -f $childFile,$install,$proofDir,$userSid,$profileRoot
   $child = Start-Process -FilePath $powershell -ArgumentList $args -Credential $credential -LoadUserProfile -WindowStyle Hidden -WorkingDirectory $proofDir -PassThru
   if (!$child.WaitForExit(600000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
   if ($child.ExitCode -ne 0) {
