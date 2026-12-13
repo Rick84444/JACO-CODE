@@ -1,7 +1,7 @@
 // First-run page. A chat that finds no computer gives the user this link. The page starts the installer download
 // by itself on Windows, then waits and shows when the computer has connected to the account.
 const $ = id => document.getElementById(id);
-const FILE = '/download/JACO-Cloud.cmd';
+const FILE = '/download/JACO-Setup.exe';
 const params = new URLSearchParams(location.search);
 const platform = (navigator.userAgentData?.platform || navigator.platform || '') + ' ' + navigator.userAgent;
 const windows = /Win/i.test(platform) && !/Phone|Android/i.test(platform);
@@ -10,7 +10,7 @@ const mark = (id, cls) => $(id).classList.add(cls);
 
 function startDownload() {
   const a = document.createElement('a');
-  a.href = FILE; a.download = 'JACO-Cloud.cmd'; a.hidden = true;
+  a.href = FILE; a.download = 'JACO-Setup.exe'; a.hidden = true;
   document.body.append(a); a.click(); a.remove();
 }
 function setup() {
@@ -25,7 +25,7 @@ function setup() {
   $('download-text').textContent = 'Your download starts in a moment.';
   setTimeout(() => {
     startDownload();
-    $('download-text').textContent = 'Downloading JACO-Cloud.cmd. Open it when it has finished. If nothing downloaded, press the button.';
+    $('download-text').textContent = 'Downloading JACO-Setup.exe. Open it when it has finished. If nothing downloaded, press the button.';
     mark('s-download', 'done'); mark('s-approve', 'active');
   }, 1200);
 }

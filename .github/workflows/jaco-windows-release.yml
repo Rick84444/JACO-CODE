@@ -227,6 +227,24 @@ jobs:
           if ($remove.ExitCode -ne 0) { throw "UNINSTALL_FAILED:$($remove.ExitCode)" }
           if (Test-Path -LiteralPath $autostart) { throw 'JACO_GUARDIAN_AUTOSTART_LEFT_BEHIND' }
           Write-Host 'JACO_WINDOWS_INSTALL_REINSTALL_UNINSTALL_VERIFIED'
+      - name: Sign Setup EXE (only when the owner's code-signing certificate is configured)
+        shell: pwsh
+        env:
+          CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
+          CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
+        run: |
+          if (-not $env:CODESIGN_PFX_BASE64) { Write-Host 'WINDOWS_SETUP_UNSIGNED: no WINDOWS_CODESIGN_PFX_BASE64 secret, Windows SmartScreen will warn'; exit 0 }
+          $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64))
+          try {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw 'SIGNTOOL_NOT_FOUND' }
+            & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:CODESIGN_PFX_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $exe
+            if ($LASTEXITCODE -ne 0) { throw 'SIGNTOOL_SIGN_FAILED' }
+            & $signtool.FullName verify /pa $exe
+            if ($LASTEXITCODE -ne 0) { throw 'SIGNTOOL_VERIFY_FAILED' }
+          } finally { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
       - name: SHA256 release manifest
         shell: pwsh
         run: |
@@ -258,6 +276,9 @@ jobs:
         with:
           name: jaco-full-windows-setup
           path: release
+      - name: Fixed-name copy for jacocode.com/download/JACO-Setup.exe
+        run: |
+          cp release/JACO-Setup-*-win-x64.exe release/JACO-Setup-win-x64.exe
       - uses: softprops/action-gh-release@v2
         with:
           draft: false
@@ -267,5 +288,6 @@ jobs:
           generate_release_notes: true
           files: |
             release/JACO-Setup-*-win-x64.exe
+            release/JACO-Setup-win-x64.exe
             release/JACO-Setup-*-win-x64.exe.sha256
             release/JACO-Setup-*-win-x64.exe.receipt.json
