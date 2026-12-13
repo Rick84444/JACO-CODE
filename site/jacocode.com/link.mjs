@@ -11,7 +11,12 @@ const CODE = /^[A-Za-z0-9_-]{18,28}$/;
 const MAX_BROWSERS = 8;
 const MAX_ASSISTANT_CALLS = 16;
 const MAX_PAIR_AGE = 10 * 60 * 1000;
-const TOKEN_AGE = 90 * 86400;
+// A paired computer is not logged out by time: it works until the owner revokes it (/link/v1/revoke) or the account
+// runs out of calls. The signed ticket still carries an expiry, so it is long rather than absent.
+const TOKEN_AGE = 5 * 365 * 86400;
+// Free calls per Google account. Paid credit (added only by a verified payment, never by the client) raises the limit.
+const FREE_CALLS = 10000;
+const QUOTA_MESSAGE = 'Du har använt dina gratis anrop. Koppla betalning för att fortsätta styra din dator; din dator är inte frånkopplad.';
 const ORIGIN = 'https://jacocode.com';
 const random = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
 const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -109,6 +114,8 @@ export async function handleLink(request,env,url) {
     if(!result.ok)return json({error:'PAIR_CODE_EXPIRED_OR_USED'},409);
     return json({success:true,deviceId:body.code});
   }
+  if (route==='/link/v1/usage' && request.method==='GET')
+    return room(env,session.sub).fetch('https://internal/usage');
   if (route==='/link/v1/hosts' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/hosts');
   if (route==='/link/v1/calls' && request.method==='GET')
@@ -206,8 +213,9 @@ export class JacoLinkPairing {
 // Per-account single-writer relay. All WebSockets are scoped by the Worker to a
 // verified account. The cloud never stores missions, messages or model prompts.
 export class JacoLinkRoom {
-  constructor(ctx) {
+  constructor(ctx, env) {
     this.ctx=ctx;
+    this.freeCalls=Number.isInteger(Number(env?.LINK_FREE_CALLS))&&Number(env?.LINK_FREE_CALLS)>0?Number(env.LINK_FREE_CALLS):FREE_CALLS;
     // Pending RPC ownership is stored in each phone WebSocket attachment, which
     // Cloudflare serializes across Durable Object hibernation and re-instantiation.
     this.counters=new WeakMap();
@@ -215,10 +223,17 @@ export class JacoLinkRoom {
   sockets(role) {
     return this.ctx.getWebSockets().filter(ws=>ws.deserializeAttachment()?.role===role);
   }
+  async usage() {
+    const state=await this.ctx.storage.get('usage');
+    const used=Number.isSafeInteger(state?.used)&&state.used>0?state.used:0;
+    const credits=Number.isSafeInteger(state?.credits)&&state.credits>0?state.credits:0;
+    return {used,limit:this.freeCalls+credits};
+  }
   async fetch(request) {
     const url=new URL(request.url);
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
     if(gateway)return gateway;
+    if(url.pathname==='/usage')return json(await this.usage());
     if(url.pathname==='/hosts'){
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       const devices=await this.ctx.storage.list({prefix:'device:'});
@@ -357,6 +372,11 @@ export class JacoLinkRoom {
       });
       if(hosts.length!==1)return this.send(ws,{type:'rpc_result',id:valid.id,status:503,
         body:{error:hosts.length?'SELECT_A_PC':'PC_OFFLINE'}});
+      // Quota per Google account instead of a time limit. The call is refused with an explicit message before it is
+      // reserved or sent, so nothing is half-executed, and the computer stays connected.
+      const quota=await this.usage();
+      if(quota.used>=quota.limit)return this.send(ws,{type:'rpc_result',id:valid.id,status:402,
+        body:{error:'QUOTA_EXCEEDED',message:QUOTA_MESSAGE,used:quota.used,limit:quota.limit}});
       // Render persists mutation admission before network delivery. A restart or
       // timeout cannot turn a previous unknown write into a fresh dispatch.
       if(valid.method==='POST'&&this.ctx.reserveRpc){
@@ -366,6 +386,7 @@ export class JacoLinkRoom {
         if(!admitted)return this.send(ws,{type:'rpc_result',id:valid.id,status:409,body:{error:'DUPLICATE_REQUEST_ID'}});
         if(!this.sockets('host').includes(hosts[0])||!this.sockets('phone').includes(ws))return this.send(ws,{type:'rpc_result',id:valid.id,status:503,body:{error:'PC_DISCONNECTED_OUTCOME_UNKNOWN'}});
       }
+      await this.ctx.storage.put('usage',{...(await this.ctx.storage.get('usage')),used:quota.used+1});
       const current=ws.deserializeAttachment();
       ws.serializeAttachment({...current,pending:[...(current.pending||[]),
         {id:valid.id,hostSessionId:hosts[0].deserializeAttachment().sessionId,at:now}]});
