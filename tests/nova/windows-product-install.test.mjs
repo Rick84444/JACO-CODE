@@ -141,6 +141,9 @@ test('release runs the installed launcher as a non-admin from real Program Files
   assert.match(probe, /JACO_STANDARD_USER_INSTALL_REINSTALL_UNINSTALL_VERIFIED/);
   assert.match(probe, /Start-JACO\.ps1'\) -NoBrowser/);
   assert.match(probe, /CI_STANDARD_USER_RUNTIME_OWNER_MISMATCH/);
+  assert.match(wf, /Test-InstalledReadOnly\.ps1 [^\r\n]+ -PerUserBoot/);
+  assert.match(probe, /JACO_STANDARD_USER_INSTALLED_LOCALAPPDATA_BOOT_VERIFIED/);
+  assert.match(probe, /CI_STANDARD_USER_WRONG_RUNTIME_EXECUTABLE/);
   assert.match(probe, /CI_STANDARD_USER_JOURNAL_NOT_IN_LOCALAPPDATA/);
 });
 

@@ -5,7 +5,8 @@ param(
   [Parameter(Mandatory, ParameterSetName='Full')][string]$Installer,
   [Parameter(Mandatory, ParameterSetName='Full')][string]$ExpectedRuntimeVersion,
   [Parameter(Mandatory, ParameterSetName='Full')][string]$ExpectedCommit,
-  [Parameter(Mandatory, ParameterSetName='Profile')][switch]$ProfileOnly
+  [Parameter(Mandatory, ParameterSetName='Profile')][switch]$ProfileOnly,
+  [Parameter(ParameterSetName='Full')][switch]$PerUserBoot
 )
 $ErrorActionPreference = 'Stop'
 if (!$env:GITHUB_ACTIONS -or $env:RUNNER_OS -ne 'Windows') { throw 'CI_WINDOWS_RUNNER_REQUIRED' }
@@ -89,20 +90,23 @@ try {
     Set-Content -LiteralPath (Join-Path $ProofDir 'profile-ok.txt') -Value 'standard-profile-ok'
     exit 0
   }
-  $installRuntime = Join-Path $InstallDir 'runtime'
   $denied = $false
-  try { [IO.File]::WriteAllText((Join-Path $installRuntime 'jaco-ci-write-must-fail.txt'),'forbidden') }
-  catch {
-    if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $denied = $true }
-    else { throw }
+  if ($Mode -eq 'full') {
+    $installRuntime = Join-Path $InstallDir 'runtime'
+    try { [IO.File]::WriteAllText((Join-Path $installRuntime 'jaco-ci-write-must-fail.txt'),'forbidden') }
+    catch {
+      if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $denied = $true }
+      else { throw }
+    }
+    if (!$denied) { throw 'CI_BOOT_PACKAGE_WAS_WRITABLE' }
   }
-  if (!$denied) { throw 'CI_BOOT_PACKAGE_WAS_WRITABLE' }
   $data = Join-Path $local 'JACO'
   $perUser = Join-Path $local 'Programs\JACO CODE'
   $setup = Join-Path $ProofDir 'JACO-Setup.exe'
   $setupArgs = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=guardianautostart')
   $startUp = $null
-  foreach ($operation in @('INSTALL','REINSTALL')) {
+  $operations = if ($Mode -eq 'per-user') { @('INSTALL') } else { @('INSTALL','REINSTALL') }
+  foreach ($operation in $operations) {
     $setupLog = Join-Path $ProofDir ("setup-$operation.log")
     $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
     if ($result.ExitCode -ne 0) { throw "CI_STANDARD_USER_SETUP_${operation}_FAILED:$($result.ExitCode)" }
@@ -113,17 +117,21 @@ try {
     }
     if (!(Test-Path -LiteralPath $startUp)) { throw 'CI_STANDARD_USER_STARTUP_LINK_MISSING' }
   }
-  $remove = Start-Process -FilePath (Join-Path $perUser 'unins000.exe') -ArgumentList $setupArgs[0..2] -PassThru -Wait
-  if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $startUp) -or
-      (Get-ItemPropertyValue -Path 'HKCU:\Software\JACO CODE' -Name 'InstallRoot' -ErrorAction SilentlyContinue)) {
-    throw 'CI_STANDARD_USER_UNINSTALL_FAILED'
+  $bootRoot = $perUser
+  if ($Mode -eq 'full') {
+    $remove = Start-Process -FilePath (Join-Path $perUser 'unins000.exe') -ArgumentList $setupArgs[0..2] -PassThru -Wait
+    if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $startUp) -or
+        (Get-ItemPropertyValue -Path 'HKCU:\Software\JACO CODE' -Name 'InstallRoot' -ErrorAction SilentlyContinue)) {
+      throw 'CI_STANDARD_USER_UNINSTALL_FAILED'
+    }
+    $bootRoot = $InstallDir
   }
   # Reproduce the inherited stale checkout variable; the packaged launcher must ignore it.
   $env:JACO_RUNTIME_DIR = Join-Path $ProofDir 'not-the-installed-runtime'
   Set-Content -LiteralPath (Join-Path $ProofDir 'identity.json') -Value (@{
-    standardUser=$true; perUserSetupVerified=$true; installWriteDenied=$true; dataRoot=$data
+    standardUser=$true; perUserSetupVerified=$true; installWriteDenied=$denied; dataRoot=$data; bootRoot=$bootRoot
   } | ConvertTo-Json -Compress) -Encoding UTF8
-  & (Join-Path $InstallDir 'windows\product\Start-JACO.ps1') -NoBrowser
+  & (Join-Path $bootRoot 'windows\product\Start-JACO.ps1') -NoBrowser
   exit 0
 } catch {
   Set-Content -LiteralPath (Join-Path $ProofDir 'failed.txt') -Value $_.Exception.Message -Encoding UTF8
@@ -132,7 +140,7 @@ try {
 '@ | Set-Content -LiteralPath $childFile -Encoding UTF8
   $credential = [pscredential]::new(('.\' + $userName), $password)
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $mode = if ($ProfileOnly) { 'profile' } else { 'full' }
+  $mode = if ($ProfileOnly) { 'profile' } elseif ($PerUserBoot) { 'per-user' } else { 'full' }
   $installArg = if ($ProfileOnly) { 'profile-only' } else { $install }
   $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}" "{3}" "{4}"' -f $childFile,$installArg,$proofDir,$userSid,$mode
   $child = Start-Process -FilePath $powershell -ArgumentList $args -Credential $credential -LoadUserProfile -WindowStyle Hidden -WorkingDirectory $proofDir -PassThru
@@ -156,9 +164,11 @@ try {
     return
   }
   $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw | ConvertFrom-Json
-  if (!$info.standardUser -or !$info.installWriteDenied) { throw 'CI_STANDARD_USER_DENIAL_NOT_VERIFIED' }
-  if (!$info.perUserSetupVerified) { throw 'CI_PER_USER_SETUP_NOT_VERIFIED' }
-  Write-Host 'JACO_STANDARD_USER_INSTALL_REINSTALL_UNINSTALL_VERIFIED'
+  if (!$info.standardUser -or !$info.perUserSetupVerified) { throw 'CI_PER_USER_SETUP_NOT_VERIFIED' }
+  if (!$PerUserBoot -and !$info.installWriteDenied) { throw 'CI_STANDARD_USER_DENIAL_NOT_VERIFIED' }
+  $profile = Get-CimInstance Win32_UserProfile -Filter "SID='$userSid'"
+  $expectedBootRoot = if ($PerUserBoot) { Join-Path $profile.LocalPath 'AppData\Local\Programs\JACO CODE' } else { $install }
+  if ($info.bootRoot -ne $expectedBootRoot) { throw 'CI_STANDARD_USER_WRONG_BOOT_ROOT' }
   $identity = Invoke-RestMethod 'http://127.0.0.1:3000/api/runtime/identity' -TimeoutSec 5
   if (!$identity.success -or $identity.version -ne $ExpectedRuntimeVersion -or $identity.sourceCommit -ne $ExpectedCommit) { throw 'CI_STANDARD_USER_WRONG_RUNTIME' }
   $gui = Invoke-WebRequest 'http://127.0.0.1:3000/' -UseBasicParsing -TimeoutSec 10
@@ -168,9 +178,17 @@ try {
   if ($listener.OwningProcess -ne $receipt.pid) { throw 'CI_STANDARD_USER_RUNTIME_NOT_LISTENER_OWNER' }
   $runtime = Get-CimInstance Win32_Process -Filter "ProcessId=$($receipt.pid)"
   if ((Invoke-CimMethod -InputObject $runtime -MethodName GetOwnerSid).Sid -ne $userSid) { throw 'CI_STANDARD_USER_RUNTIME_OWNER_MISMATCH' }
+  if (!$runtime.ExecutablePath -or $runtime.ExecutablePath -ne (Join-Path $expectedBootRoot 'tools\node\node.exe')) {
+    throw 'CI_STANDARD_USER_WRONG_RUNTIME_EXECUTABLE'
+  }
   if (!(Test-Path -LiteralPath (Join-Path $info.dataRoot '.jaco\workspace\events.ndjson'))) { throw 'CI_STANDARD_USER_JOURNAL_NOT_IN_LOCALAPPDATA' }
-  if (Test-Path -LiteralPath (Join-Path $install 'runtime\.jaco\workspace')) { throw 'CI_JOURNAL_WRITTEN_UNDER_PROGRAM_FILES' }
-  Write-Host 'JACO_STANDARD_USER_PROGRAM_FILES_BOOT_VERIFIED'
+  if (Test-Path -LiteralPath (Join-Path $expectedBootRoot 'runtime\.jaco\workspace')) { throw 'CI_JOURNAL_WRITTEN_UNDER_PAYLOAD' }
+  if ($PerUserBoot) {
+    Write-Host 'JACO_STANDARD_USER_INSTALLED_LOCALAPPDATA_BOOT_VERIFIED'
+  } else {
+    Write-Host 'JACO_STANDARD_USER_INSTALL_REINSTALL_UNINSTALL_VERIFIED'
+    Write-Host 'JACO_STANDARD_USER_PROGRAM_FILES_BOOT_VERIFIED'
+  }
 } finally {
   # Only processes owned by the disposable CI account are eligible for cleanup.
   Get-CimInstance Win32_Process | ForEach-Object {
