@@ -24,6 +24,9 @@ export function createPlanComments({ file, now = () => new Date() }) {
   };
 }
 
+const SETTLED_STEP = new Set(['VERIFIED', 'SUPERSEDED', 'CANCELLED', 'FAILED']);
+const ENDED_GOAL = new Set(['VERIFIED', 'COMPLETED', 'CANCELLED', 'SUPERSEDED']);
+
 const STATUS = {
   sv: { BLOCKED: 'Väntar', READY: 'Redo', DISPATCHED: 'Startad', RUNNING: 'Pågår', VERIFIED: 'Klart', FAILED: 'Misslyckades', SUPERSEDED: 'Ersatt', CANCELLED: 'Avbruten' },
   en: { BLOCKED: 'Waiting', READY: 'Ready', DISPATCHED: 'Started', RUNNING: 'In progress', VERIFIED: 'Done', FAILED: 'Failed', SUPERSEDED: 'Replaced', CANCELLED: 'Cancelled' },
@@ -96,8 +99,12 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
   const intuition = typeof graph?.policy?.intuition_statement === 'string' && graph.policy.intuition_statement.trim()
     ? graph.policy.intuition_statement.slice(0, 1500)
     : graph.objective;
+  // A cancelled goal is ended: a step that was still waiting or running when it was cancelled is shown as cancelled,
+  // not as in progress. Steps that finished or were replaced keep their own status and evidence.
+  const goalCancelled = graph?.status === 'CANCELLED';
+  const stepStatus = n => goalCancelled && !SETTLED_STEP.has(n.status) ? 'CANCELLED' : n.status;
   const nodes = (graph.nodes || []).map(n => ({
-    key: n.key, title: productNames(n.title), objective: productNames(n.objective), status: n.status, statusText: words[n.status] || n.status,
+    key: n.key, title: productNames(n.title), objective: productNames(n.objective), status: stepStatus(n), statusText: words[stepStatus(n)] || stepStatus(n),
     dependencies: n.dependencies || [], missionId: n.nova_mission_id || null, failure: productNames(n.failure_reason || null),
     // Evidence comes from Aura's persisted mission graph node record. It is never inferred
     // from text, capability registration, simulation, or an asserted status.
@@ -114,7 +121,9 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
     intuition: productNames(intuition), intuitionId: graph?.policy?.intuition_id || null,
     status: graph.status,
     progress: { done, total: active.length },
-    needsApproval: [...new Map(nodes.flatMap(n => n.needs.filter(x => x.approval)).map(x => [x.kind, x])).values()],
+    // Approvals are asked for the steps still ahead. A goal that has ended asks for nothing, and a finished step has
+    // already had its approvals.
+    needsApproval: ENDED_GOAL.has(graph.status) ? [] : [...new Map(open.flatMap(n => n.needs.filter(x => x.approval)).map(x => [x.kind, x])).values()],
     nodes,
     changes: (graph.replans || []).map(r => ({ at: Number.isFinite(r.created_at) ? new Date(r.created_at * 1000).toISOString() : null, reason: r.reason || null, replaced: r.failed_node_key || null, replacement: r.replacement_node_key || null })),
     comments: comments.filter(c => !c.nodeKey),
