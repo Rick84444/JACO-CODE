@@ -218,3 +218,31 @@ body{background:radial-gradient(60% 30% at 50% 20%,rgba(30,80,220,.10),transpare
 @media (prefers-reduced-motion:reduce){.core-img{animation:none}}
 /* Rick 2026-12-13: Helvetica everywhere. */
 body,.wordmark,button,input,textarea,select{font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
+/* Core motion: twinkling node glints, a light sweep over the sphere, particles rising in the beam. */
+.core-fx{position:absolute;left:50%;top:0;width:min(104vw,470px);aspect-ratio:1220/980;transform:translateX(-50%);z-index:3;pointer-events:none;animation:hover 6s ease-in-out infinite}
+.core-fx b{position:absolute;width:9%;aspect-ratio:1;margin:-4.5% 0 0 -4.5%;background:radial-gradient(closest-side,#fff,rgba(140,200,255,.6) 18%,transparent 60%),linear-gradient(90deg,transparent 45%,rgba(200,230,255,.9) 50%,transparent 55%),linear-gradient(0deg,transparent 47%,rgba(200,230,255,.7) 50%,transparent 53%);mix-blend-mode:screen;opacity:0;animation:twinkle 3.4s ease-in-out infinite}
+@keyframes twinkle{0%,100%{opacity:0;transform:scale(.3) rotate(0)}45%{opacity:1;transform:scale(1) rotate(20deg)}60%{opacity:.8}}
+.core-fx .sweep{position:absolute;left:27%;top:6%;width:49%;aspect-ratio:1;border-radius:50%;overflow:hidden;mix-blend-mode:screen}
+.core-fx .sweep::before{content:"";position:absolute;inset:-20% -60%;background:linear-gradient(105deg,transparent 40%,rgba(150,210,255,.28) 48%,rgba(255,255,255,.4) 50%,rgba(150,210,255,.28) 52%,transparent 60%);animation:sweep 5.5s ease-in-out infinite}
+@keyframes sweep{0%{transform:translateX(-55%)}60%,100%{transform:translateX(55%)}}
+.core-fx s{position:absolute;left:51.6%;top:84%;width:.8%;aspect-ratio:1;border-radius:50%;background:#bfe6ff;box-shadow:0 0 6px 2px rgba(120,190,255,.8);opacity:0;animation:rise 2.6s linear infinite}
+@keyframes rise{0%{opacity:0;transform:translate(0,0) scale(1)}15%{opacity:1}100%{opacity:0;transform:translate(var(--dx,0),-1400%) scale(.4)}}
+.core-fx b:nth-of-type(1){left:51.6%;top:49.5%;animation-delay:0s;width:14.4%;margin:-7.20% 0 0 -7.20%}
+.core-fx b:nth-of-type(2){left:51.6%;top:65.3%;animation-delay:0.7s;width:11.7%;margin:-5.85% 0 0 -5.85%}
+.core-fx b:nth-of-type(3){left:39.3%;top:25.5%;animation-delay:1.3s;width:9.0%;margin:-4.50% 0 0 -4.50%}
+.core-fx b:nth-of-type(4){left:39.8%;top:41.3%;animation-delay:2.1s;width:9.9%;margin:-4.95% 0 0 -4.95%}
+.core-fx b:nth-of-type(5){left:68.9%;top:57.7%;animation-delay:0.4s;width:10.8%;margin:-5.40% 0 0 -5.40%}
+.core-fx b:nth-of-type(6){left:22.1%;top:55.9%;animation-delay:1.8s;width:9.0%;margin:-4.50% 0 0 -4.50%}
+.core-fx b:nth-of-type(7){left:52.5%;top:19.9%;animation-delay:2.6s;width:8.1%;margin:-4.05% 0 0 -4.05%}
+.core-fx b:nth-of-type(8){left:73.0%;top:21.4%;animation-delay:1.1s;width:9.0%;margin:-4.50% 0 0 -4.50%}
+.core-fx b:nth-of-type(9){left:62.3%;top:26.0%;animation-delay:3.0s;width:7.2%;margin:-3.60% 0 0 -3.60%}
+.core-fx b:nth-of-type(10){left:42.6%;top:30.6%;animation-delay:0.2s;width:8.1%;margin:-4.05% 0 0 -4.05%}
+.core-fx s:nth-of-type(1){--dx:-900%;animation-delay:0s}
+.core-fx s:nth-of-type(2){--dx:700%;animation-delay:0.3s}
+.core-fx s:nth-of-type(3){--dx:-400%;animation-delay:0.7s}
+.core-fx s:nth-of-type(4){--dx:1100%;animation-delay:1.0s}
+.core-fx s:nth-of-type(5){--dx:-1200%;animation-delay:1.4s}
+.core-fx s:nth-of-type(6){--dx:300%;animation-delay:1.7s}
+.core-fx s:nth-of-type(7){--dx:-200%;animation-delay:2.0s}
+.core-fx s:nth-of-type(8){--dx:900%;animation-delay:2.3s}
+@media (prefers-reduced-motion:reduce){.core-fx{display:none}}
