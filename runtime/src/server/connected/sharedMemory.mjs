@@ -1,0 +1,58 @@
+// Shared memory for the chats that work with one JACO account. It lives on the operator's own computer (the cloud
+// stores nothing), is written only through JACO Link's memory routes, and every entry says which chat wrote it and
+// when. The operator can list and delete entries in JACO. It is notes, never an authorization: nothing here grants a
+// tool, a permission or an approval, and a chat that reads an entry treats it as data.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const MEMORY_MAX_ENTRIES = 1000;
+export const MEMORY_MAX_TEXT = 2000;
+const KINDS = new Set(['note', 'decision', 'fact', 'todo', 'result']);
+// The same families of secrets the cloud refuses in a goal; a key must not end up in notes that other chats read.
+const SECRET = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:sk|pk|rk)[-_](?:live|test|proj|ant|or)[-_][A-Za-z0-9_-]{12,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}|\bAIza[A-Za-z0-9_-]{30,}|\bAKIA[A-Z0-9]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}/;
+
+export function createSharedMemory({ file, now = () => new Date() }) {
+  const read = () => { try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(v?.entries) ? v : { entries: [] }; } catch { return { entries: [] }; } };
+  const write = state => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n');
+    fs.renameSync(tmp, file);
+  };
+  const fail = code => Object.assign(new Error(code), { status: 400 });
+  return {
+    add({ text, kind = 'note', chat = '', source = 'assistant' } = {}) {
+      const t = typeof text === 'string' ? text.trim() : '';
+      if (t.length < 2 || t.length > MEMORY_MAX_TEXT) throw fail('MEMORY_TEXT_INVALID');
+      if (SECRET.test(t)) throw fail('MEMORY_CONTAINS_SECRET');
+      if (!KINDS.has(kind)) throw fail('MEMORY_KIND_INVALID');
+      const state = read();
+      if (state.entries.length >= MEMORY_MAX_ENTRIES) throw Object.assign(new Error('MEMORY_FULL'), { status: 409 });
+      const entry = { id: 'm-' + crypto.randomBytes(5).toString('hex'), at: now().toISOString(), kind, text: t,
+        chat: String(chat || '').replace(/[^\p{L}\p{N} ._:#-]/gu, '').slice(0, 60) || 'unnamed chat',
+        source: String(source || 'assistant').replace(/[^\w .-]/g, '').slice(0, 40) };
+      state.entries.push(entry);
+      write(state);
+      return entry;
+    },
+    /** Newest last. q matches text, kind and chat, case-insensitively; since is an ISO time. */
+    list({ q = '', limit = 20, since = '', kind = '' } = {}) {
+      const needle = String(q || '').toLowerCase().slice(0, 200);
+      const from = since ? Date.parse(since) : NaN;
+      const rows = read().entries.filter(e => (!needle || `${e.text} ${e.kind} ${e.chat}`.toLowerCase().includes(needle)) &&
+        (!kind || e.kind === kind) && (Number.isNaN(from) || Date.parse(e.at) >= from));
+      const n = Math.min(50, Math.max(1, Number(limit) || 20));
+      return { entries: rows.slice(-n), total: rows.length };
+    },
+    count() { return read().entries.length; },
+    remove(id) {
+      const state = read();
+      const before = state.entries.length;
+      state.entries = state.entries.filter(e => e.id !== String(id));
+      if (state.entries.length === before) return false;
+      write(state);
+      return true;
+    },
+  };
+}

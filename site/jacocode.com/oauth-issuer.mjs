@@ -17,6 +17,7 @@ export const SCOPES = Object.freeze({
   'jaco.tools': { sv: 'Läsa genom de MCP-kopplingar du själv delar på datorn', en: 'Read through the MCP connections you share on the computer' },
   'jaco.write': { sv: 'Ändra och ta bort genom de MCP-kopplingar som du har gett full access på datorn', en: 'Change and delete through the MCP connections you gave full access on the computer' },
   'jaco.goal': { sv: 'Ge Aura nya mål. Aura kan börja arbeta på datorn enligt dina befintliga regler', en: 'Give Aura new goals. Aura may start working on the computer under your existing rules' },
+  'jaco.memory': { sv: 'Läsa och skriva det gemensamma minnet som dina chattar delar, och kommentera planen', en: 'Read and write the shared memory your chats use, and comment on the plan' },
 });
 const ALL_SCOPES = Object.keys(SCOPES);
 

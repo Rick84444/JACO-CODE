@@ -74,7 +74,7 @@ function world(overrides = {}) {
     });
     return { seen, host };
   }
-  async function consent(sub, { client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal', email, query = {} } = {}) {
+  async function consent(sub, { client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal jaco.memory', email, query = {} } = {}) {
     const verifier = randomBytes(32).toString('base64url');
     const params = { client_id: client, redirect_uri: redirect, response_type: 'code', scope, resource: RESOURCE, code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'), state: 'fixture-state', ...query };
     const cookie = cookieFor(sub, email);
@@ -85,7 +85,7 @@ function world(overrides = {}) {
   async function connect(sub, options = {}) {
     const c = await consent(sub, options);
     const fields = new URLSearchParams({ consent: c.token, decision: 'allow' });
-    for (const s of options.ticked || ['jaco.read', 'jaco.tools', 'jaco.write', 'jaco.goal']) fields.append('scope', s);
+    for (const s of options.ticked || ['jaco.read', 'jaco.tools', 'jaco.write', 'jaco.goal', 'jaco.memory']) fields.append('scope', s);
     const allowed = await post('/oauth/authorize', fields, { cookie: c.cookie, origin: ORIGIN });
     const back = new URL(allowed.headers.get('location'));
     const exchange = (extra = {}) => post('/oauth/token', { grant_type: 'authorization_code', client_id: c.client, redirect_uri: c.redirect, resource: RESOURCE, code: back.searchParams.get('code'), code_verifier: c.verifier, ...extra });
@@ -112,7 +112,7 @@ test('discovery is complete: challenge, resource, issuer', async () => {
   const w = world();
   const denied = await w.rpc(null, 'initialize', {});
   assert.equal(denied.status, 401);
-  assert.equal(denied.headers.get('www-authenticate'), 'Bearer resource_metadata="https://jacocode.com/.well-known/oauth-protected-resource/mcp", scope="jaco.read jaco.tools jaco.write jaco.goal"');
+  assert.equal(denied.headers.get('www-authenticate'), 'Bearer resource_metadata="https://jacocode.com/.well-known/oauth-protected-resource/mcp", scope="jaco.read jaco.tools jaco.write jaco.goal jaco.memory"');
   for (const path of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']) assert.equal((await (await w.fetch(path)).json()).resource, RESOURCE);
   const issuer = await (await w.fetch('/.well-known/oauth-authorization-server')).json();
   assert.equal(issuer.issuer, ORIGIN);
@@ -276,7 +276,7 @@ test('MCP handshake, tool list and protocol errors', async () => {
   const { tools } = (await (await w.rpc(token, 'tools/list')).json()).result;
   assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
-  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_change_connection', 'jaco_submit_goal']);
+  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_submit_goal']);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
   assert.equal((await raw('{')).status, 400);
@@ -497,4 +497,23 @@ test('terms are kept per account with version and time, need the full-access box
   assert.equal(seen.version, TERMS_VERSION);
   assert.equal((await (await w.fetch('/link/v1/terms', { headers: { cookie: w.cookieFor('terms-b') } })).json()).accepted, false, 'another account is not covered');
   assert.notEqual((await claim('terms-a')).status, 403, 'an accepted account passes the terms gate');
+});
+
+test('shared memory and plan comments reach the computer through the memory scope only', async () => {
+  const w = world();
+  const pc = await w.pc('owner', async rpc => rpc.path.endsWith('/memory/read')
+    ? { status: 200, body: { success: true, entries: [{ id: 'm-1', at: '2026-12-13T10:00:00.000Z', kind: 'decision', chat: 'ChatGPT A', text: 'Use port 8080' }], total: 1 } }
+    : { status: 200, body: { success: true, entry: { id: 'm-2', at: '2026-12-13T10:01:00.000Z' }, comment: { id: 'c-1' } } });
+  const token = (await w.connect('owner')).tokens.access_token;
+  const read = await w.call(token, 'jaco_memory_read', { query: 'port', limit: '5' });
+  assert.equal(read.structuredContent.entries[0].text, 'Use port 8080');
+  assert.deepEqual(pc.seen[0].body, { query: 'port', limit: 5, since: '', kind: '' });
+  const wrote = await w.call(token, 'jaco_memory_write', { text: 'Decided: port 8080', kind: 'decision', chat: 'ChatGPT B' });
+  assert.deepEqual(wrote.structuredContent, { saved: true, id: 'm-2', at: '2026-12-13T10:01:00.000Z' });
+  assert.equal(pc.seen[1].path, '/api/aura/workbench/link/memory/write');
+  assert.equal((await w.call(token, 'jaco_memory_write', { text: 'key ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_MEMORY');
+  assert.equal((await w.call(token, 'jaco_plan_comment', { goalId: 'graph-1', text: 'Needs the API key first' })).structuredContent.id, 'c-1');
+  assert.equal(pc.seen.length, 3, 'the refused entry never reached the computer');
+  const noMemory = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
+  assert.equal((await w.call(noMemory, 'jaco_memory_write', { text: 'hello there' })).structuredContent.error, 'PERMISSION_MISSING');
 });
