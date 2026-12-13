@@ -77,7 +77,7 @@ function connect(){
     if(msg.type==='rpc_result'&&pending.has(msg.id)){
       const item=pending.get(msg.id);pending.delete(msg.id);clearTimeout(item.timer);
       if(msg.status>=200&&msg.status<300)item.resolve(msg.body);
-      else item.reject(Error(msg.body?.error||'REMOTE_HTTP_'+msg.status));
+      else item.reject(Error(msg.body?.message||msg.body?.error||'REMOTE_HTTP_'+msg.status));
     }else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{

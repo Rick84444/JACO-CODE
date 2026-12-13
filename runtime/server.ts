@@ -1121,6 +1121,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       ? path.join(process.env.LOCALAPPDATA, 'JACO', 'AuraStageMedia')
       : undefined);
   const auraStageMediaFiles = {
+    '/api/aura/stage-media/333e2.glb': ['AuraCam333E2-private.glb', 'model/gltf-binary'],
     '/api/aura/stage-media/model.glb': ['AuraCam333E2-G-portrait.glb', 'model/gltf-binary'],
     '/api/aura/stage-media/background.mp4': ['background.mp4', 'video/mp4'],
   } as const;
