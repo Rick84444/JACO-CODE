@@ -1,35 +1,35 @@
 <!doctype html>
-<html lang="sv"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<meta name="theme-color" content="#050b12"><meta name="robots" content="noindex,nofollow">
-<link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#070b14"><meta name="robots" content="noindex,nofollow">
+<link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css"><link rel="stylesheet" href="/link/theme.css">
 <title>JACO Remote — Aura</title></head>
 <body><div id="app" class="app">
 <header class="top"><div class="brand"><span class="brand-mark">J</span><span>JACO <em>REMOTE</em></span></div>
-<div class="top-right"><div id="state" class="state" role="status" aria-live="polite">Ansluter…</div><button id="signout" class="signout" type="button" hidden>Logga ut</button></div></header>
-<section class="connection"><div><strong>Aura på din dator</strong><p id="pcstate">Kontrollerar JACO-kontot…</p><small id="runtimeIdentity" role="status" aria-live="polite">Runtime ännu inte verifierad</small></div>
-<select id="host" aria-label="Välj dator" hidden></select><button id="revoke" type="button" aria-label="Återkalla datorns åtkomst" hidden>Ta bort</button><button id="retry" type="button" aria-label="Uppdatera anslutning">↻</button><button id="notify" type="button" hidden>Notify me</button></section>
-<section id="login" class="notice" hidden><h1>Din Aura. Alla dina enheter.</h1><p>Logga in på ditt JACO-konto för att nå din Windows-dator. Ingen tunnel eller separat Android-agent behövs.</p>
-<a class="primary-link" href="/auth/google?next=%2Flink%2Fremote.html">Logga in med Google</a></section>
-<section id="pair" class="notice" hidden><h2>Ingen dator ansluten</h2><p>Öppna JACO på din Windows-dator → Enheter → JACO Link → Anslut mobilen. Godkänn datorn med samma JACO-konto.</p><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
+<div class="top-right"><div id="state" class="state" role="status" aria-live="polite">Connecting…</div><button id="signout" class="signout" type="button" hidden>Sign out</button></div></header>
+<section class="connection"><video class="orb-mini" src="/link/aura-orb.webm" poster="/link/aura-orb-poster.webp" autoplay loop muted playsinline aria-hidden="true" tabindex="-1"></video><div><strong>Aura on your computer</strong><p id="pcstate">Checking your JACO account…</p><small id="runtimeIdentity" role="status" aria-live="polite">Runtime not verified yet</small></div>
+<select id="host" aria-label="Choose computer" hidden></select><button id="revoke" type="button" aria-label="Revoke this computer's access" hidden>Remove</button><button id="retry" type="button" aria-label="Refresh connection">↻</button><button id="notify" type="button" hidden>Notify me</button></section>
+<section id="login" class="notice" hidden><h1>Your Aura. All your devices.</h1><p>Sign in to your JACO account to reach your Windows computer. No tunnel or separate Android agent needed.</p>
+<a class="primary-link" href="/auth/google?next=%2Flink%2Fremote.html">Sign in with Google</a></section>
+<section id="pair" class="notice" hidden><h2>No computer connected</h2><p>Open JACO on your Windows computer → Devices → JACO Link → Connect phone. Approve the computer with the same JACO account.</p><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
-<button data-view="chat" aria-current="page">Aura</button><button data-view="call">Call</button><button data-view="plan">Spelplan</button><button data-view="memory">Minne</button><button data-view="decisions">Beslut</button></nav>
+<button data-view="chat" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0-7.8 13.5L3 21l4.6-1.2A9 9 0 1 0 12 3Z"/></svg><span>Aura</span></button><button data-view="call"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2Z"/></svg><span>Call</span></button><button data-view="plan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6v6H4zM14 5h6v6h-6zM9 15h6v4H9z"/><path d="M7 11v2h10v-2M12 13v2"/></svg><span>Game plan</span></button><button data-view="memory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a4 4 0 0 0-4 4 4 4 0 0 0-3 6.5A4 4 0 0 0 9 20h6a4 4 0 0 0 4-6.5A4 4 0 0 0 16 7a4 4 0 0 0-4-4Z"/><path d="M12 8v12"/></svg><span>Memory</span></button><button data-view="decisions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg><span>Decisions</span></button></nav>
 <section id="chat" class="view chat-view">
-<div id="messages" class="messages" role="log" aria-label="Aura-samtal" aria-live="polite"></div>
-<div class="composer"><textarea id="question" rows="2" placeholder="Skriv till Aura..." aria-label="Meddelande eller uppdrag till Aura"></textarea>
-<div class="composer-actions"><button id="send" type="button" class="send">Skicka</button>
-<button id="start" type="button" class="secondary">Ge uppdrag</button></div>
-<small class="composer-hint">Skicka anv&#228;nder chattens l&#228;sverktyg n&#228;r det beh&#246;vs. Ge uppdrag l&#228;gger arbetet i bakgrunden.</small></div>
+<div id="messages" class="messages" role="log" aria-label="Aura conversation" aria-live="polite"></div>
+<div class="composer"><textarea id="question" rows="2" placeholder="Message Aura..." aria-label="Message or mission for Aura"></textarea>
+<div class="composer-actions"><button id="send" type="button" class="send">Send</button>
+<button id="start" type="button" class="secondary">Start mission</button></div>
+<small class="composer-hint">Send may use the chat's read tools when needed. Start mission runs the work in the background.</small></div>
 </section>
 <section id="call" class="view call-view" hidden><h2>Call Aura</h2>
-<video id="callVideo" class="call-video" playsinline autoplay></video>
+<video class="orb-video" src="/link/aura-orb.webm" poster="/link/aura-orb-poster.webp" autoplay loop muted playsinline aria-hidden="true" tabindex="-1"></video><video id="callVideo" class="call-video" playsinline autoplay></video>
 <p id="callStatus" role="status" aria-live="polite">Aura appears here while the call runs. Open Aura on your computer first.</p>
 <div class="actions"><button id="callStart" type="button" class="send">Call Aura</button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
 <div id="callLog" class="messages call-log" role="log" aria-live="polite"></div></section>
-<section id="plan" class="view" hidden><h2>Gameboard</h2><p>Den verkliga planen från Windows-runtime. Du kan styra och stoppa uppdrag.</p><div id="plans"></div></section>
-<section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Sparade kunskapsobjekt och evidens från din dator</p></div></div><div id="memories"></div></section>
-<section id="decisions" class="view" hidden><h2>Operatörens beslut</h2><p>Ingenting godkänns automatiskt från mobilen.</p><div id="approvals"></div></section>
+<section id="plan" class="view" hidden><h2>Gameboard</h2><p>The real plan from the Windows runtime. You can steer and stop missions.</p><div id="plans"></div></section>
+<section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Saved knowledge items and evidence from your computer</p></div></div><div id="memories"></div></section>
+<section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>Nothing is approved automatically from the phone.</p><div id="approvals"></div></section>
 </main>
 <div id="error" class="error" role="alert" hidden></div>
-<footer>JACO LINK · En Aura · Ditt lokala minne · Din kontroll</footer>
+<footer>JACO LINK · One Aura · Your local memory · Your control</footer>
 </div><script type="module" src="/link/remote.js"></script></body></html>

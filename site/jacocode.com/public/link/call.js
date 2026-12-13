@@ -13,7 +13,7 @@ export function createCall({send,video,log,status,onEnd}){
   const line=(who,text)=>log(who,text);
   function listen(){
     if(!Recognition||!pc||recognizer||ended)return;
-    const r=recognizer=new Recognition();r.lang='sv-SE';r.continuous=false;r.interimResults=false;
+    const r=recognizer=new Recognition();r.lang=(navigator.language||'en-US');r.continuous=false;r.interimResults=false;
     r.onresult=e=>{
       const text=Array.from(e.results).map(x=>x[0]?.transcript||'').join(' ').trim();
       if(text&&channel?.readyState==='open'){line('you',text);channel.send(JSON.stringify({type:'say',text}));status('Aura is thinking…');}
@@ -60,7 +60,7 @@ export function createCall({send,video,log,status,onEnd}){
       if(listening)resumeTimer=setTimeout(listen,Math.min(25000,1500+m.text.length*75));
       status('Aura is speaking…');
     });
-    peer.addEventListener('track',e=>{video.srcObject=e.streams[0]||new MediaStream([e.track]);void video.play().catch(()=>{});});
+    peer.addEventListener('track',e=>{video.srcObject=e.streams[0]||new MediaStream([e.track]);video.classList.add('live');void video.play().catch(()=>{});});
     peer.addEventListener('connectionstatechange',()=>{
       if(peer.connectionState==='connected'){status('Connected');mic(true);}
       if(['failed','closed'].includes(peer.connectionState)&&!ended)void hangUp('Call lost');
@@ -83,7 +83,7 @@ export function createCall({send,video,log,status,onEnd}){
     ended=true;mic(false);
     const id=callId;callId=null;
     try{channel?.close();}catch{}try{pc?.close();}catch{}
-    pc=null;channel=null;video.srcObject=null;
+    pc=null;channel=null;video.srcObject=null;video.classList.remove('live');
     try{await screenLock?.release();}catch{}screenLock=null;
     if(id)await send('POST','/api/aura/call/end',{callId:id}).catch(()=>{});
     status(message);onEnd();

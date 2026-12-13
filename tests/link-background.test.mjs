@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
 const ui=fs.readFileSync(new URL('../site/jacocode.com/public/link/remote.js',import.meta.url),'utf8')
-  .replace(/^import .*$/m,'') .split(/\ndocument\.querySelectorAll\('\[data-view\]'\)/)[0];
+  .replace(/^import .*$/gm,'') .split(/\ndocument\.querySelectorAll\('\[data-view\]'\)/)[0];
 function fixture(approve=true) {
   const elements=new Map(), calls=[], messages=[], notices=[], views=[];
   const $=key=>{if(!elements.has(key))elements.set(key,{value:'',disabled:false});return elements.get(key);};
-  const ctx=vm.createContext({document:{getElementById:$},URL,location:{href:'https://example.test/link/remote.html',protocol:'https:'},crypto:{randomUUID:()=> 'turn'},confirm:()=>approve,calls,messages,notices,views});
+  const ctx=vm.createContext({window:{addEventListener(){}},navigator:{},document:{getElementById:$},URL,location:{href:'https://example.test/link/remote.html',protocol:'https:'},crypto:{randomUUID:()=> 'turn'},confirm:()=>approve,calls,messages,notices,views});
   vm.runInContext(ui+String.raw`
     selected='RTX';
     wsSend=(method,path,body)=>new Promise((resolve,reject)=>calls.push({method,path,body,resolve,reject}));
@@ -73,6 +73,6 @@ test('timeout must not resubmit a goal whose result is unknown',async()=>{
   f.calls[0].reject(new Error('OUTCOME_UNKNOWN_CHECK_PC'));
   await mission;
   assert.equal(f.calls.length,1);
-  assert.ok(f.notices.some(x=>x.includes('Spelplan')));
-  assert.ok(!f.messages.some(x=>x.content.includes('Uppdrag registrerat')));
+  assert.ok(f.notices.some(x=>x.includes('Game plan')));
+  assert.ok(!f.messages.some(x=>x.content.includes('Mission registered')));
 });
