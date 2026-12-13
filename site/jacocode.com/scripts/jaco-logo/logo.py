@@ -57,13 +57,27 @@ m=bpy.data.materials.new('chrome');m.use_nodes=True;nt=m.node_tree;n=nt.nodes;L=
 b=n['Principled BSDF'];b.inputs['Base Color'].default_value=(.82,.86,.92,1);b.inputs['Metallic'].default_value=1
 tc=n.new('ShaderNodeTexCoord');mp=n.new('ShaderNodeMapping');mp.inputs['Scale'].default_value=(.6,30,1)
 nz=n.new('ShaderNodeTexNoise');nz.inputs['Scale'].default_value=6;nz.inputs['Detail'].default_value=12
-rmp=n.new('ShaderNodeMapRange');rmp.inputs['To Min'].default_value=.06;rmp.inputs['To Max'].default_value=.42
+rmp=n.new('ShaderNodeMapRange');rmp.inputs['To Min'].default_value=.04;rmp.inputs['To Max'].default_value=.22
 L.new(tc.outputs['Object'],mp.inputs[0]);L.new(mp.outputs[0],nz.inputs['Vector']);L.new(nz.outputs['Fac'],rmp.inputs['Value']);L.new(rmp.outputs['Result'],b.inputs['Roughness'])
 sc2=n.new('ShaderNodeTexNoise');sc2.inputs['Scale'].default_value=140;sc2.inputs['Detail'].default_value=6
-bump=n.new('ShaderNodeBump');bump.inputs['Strength'].default_value=.12;L.new(sc2.outputs['Fac'],bump.inputs['Height']);L.new(bump.outputs[0],b.inputs['Normal'])
+bump=n.new('ShaderNodeBump');bump.inputs['Strength'].default_value=.28;L.new(sc2.outputs['Fac'],bump.inputs['Height']);L.new(bump.outputs[0],b.inputs['Normal'])
 nb=n.new('ShaderNodeTexNoise');nb.inputs['Scale'].default_value=.18;nb.inputs['Detail'].default_value=3
-cb=n.new('ShaderNodeValToRGB');cb.color_ramp.elements[0].color=(.36,.40,.48,1);cb.color_ramp.elements[1].color=(.95,.97,1,1);cb.color_ramp.elements[0].position=.38;cb.color_ramp.elements[1].position=.62
-L.new(tc.outputs['Object'],nb.inputs['Vector']);L.new(nb.outputs['Fac'],cb.inputs[0]);L.new(cb.outputs[0],b.inputs['Base Color'])
+cb=n.new('ShaderNodeValToRGB');cb.color_ramp.elements[0].color=(.42,.46,.54,1);cb.color_ramp.elements[1].color=(.92,.95,1,1);cb.color_ramp.elements[0].position=.34;cb.color_ramp.elements[1].position=.66
+L.new(tc.outputs['Object'],nb.inputs['Vector']);L.new(nb.outputs['Fac'],cb.inputs[0])
+# worn grain: fine speckle darkens the steel in patches, like the reference's battle-worn chrome
+gr=n.new('ShaderNodeTexNoise');gr.inputs['Scale'].default_value=22;gr.inputs['Detail'].default_value=12;gr.inputs['Roughness'].default_value=.7
+gcr=n.new('ShaderNodeValToRGB');gcr.color_ramp.elements[0].position=.42;gcr.color_ramp.elements[0].color=(.45,.48,.55,1);gcr.color_ramp.elements[1].position=.6;gcr.color_ramp.elements[1].color=(1,1,1,1)
+L.new(tc.outputs['Object'],gr.inputs['Vector']);L.new(gr.outputs['Fac'],gcr.inputs[0])
+# scratches: long thin streaks along the letters
+smp=n.new('ShaderNodeMapping');smp.inputs['Scale'].default_value=(3,90,1);smp.inputs['Rotation'].default_value=(0,0,.35)
+sn=n.new('ShaderNodeTexNoise');sn.inputs['Scale'].default_value=4;sn.inputs['Detail'].default_value=4
+scr=n.new('ShaderNodeValToRGB');scr.color_ramp.elements[0].position=.6;scr.color_ramp.elements[0].color=(0,0,0,1);scr.color_ramp.elements[1].position=.7;scr.color_ramp.elements[1].color=(1,1,1,1)
+L.new(tc.outputs['Object'],smp.inputs[0]);L.new(smp.outputs[0],sn.inputs['Vector']);L.new(sn.outputs['Fac'],scr.inputs[0])
+m1=n.new('ShaderNodeMix');m1.data_type='RGBA';m1.blend_type='MULTIPLY';m1.inputs['Factor'].default_value=1
+L.new(cb.outputs[0],m1.inputs[6]);L.new(gcr.outputs[0],m1.inputs[7])
+m2=n.new('ShaderNodeMix');m2.data_type='RGBA';m2.blend_type='SCREEN';m2.inputs['Factor'].default_value=.55
+L.new(m1.outputs[2],m2.inputs[6]);L.new(scr.outputs[0],m2.inputs[7]);L.new(m2.outputs[2],b.inputs['Base Color'])
+bump2=n.new('ShaderNodeBump');bump2.inputs['Strength'].default_value=.25;L.new(scr.outputs[0],bump2.inputs['Height']);L.new(bump.outputs[0],bump2.inputs['Normal']);L.new(bump2.outputs[0],b.inputs['Normal'])
 for o in objs:o.data.materials.append(m)
 # lighting: reflection strips + blue rims
 def strip(loc,rot,size,color,strength):
@@ -74,11 +88,21 @@ def strip(loc,rot,size,color,strength):
 strip((-40,-8,4),(0,math.radians(80),0),(10,30,1),(.2,.5,1,1),18)
 strip((40,-8,4),(0,math.radians(-80),0),(10,30,1),(.2,.5,1,1),18)
 strip((0,12,8),(math.radians(110),0,0),(140,4,1),(.25,.6,1,1),30)
+# softbox in front of the letters: its vertical gradient gives the faces a bright top and a dark lower band
+bpy.ops.mesh.primitive_plane_add(size=1,location=(0,-70,14),rotation=(math.radians(90),0,0));sb=bpy.context.active_object;sb.scale=(320,70,1);sb.visible_camera=False
+sm=bpy.data.materials.new('soft');sm.use_nodes=True;sn2=sm.node_tree.nodes;sl=sm.node_tree.links;sn2.clear()
+stc=sn2.new('ShaderNodeTexCoord');ssep=sn2.new('ShaderNodeSeparateXYZ');sl.new(stc.outputs['Generated'],ssep.inputs[0])
+sr=sn2.new('ShaderNodeValToRGB');sr.color_ramp.interpolation='EASE';sl.new(ssep.outputs['Y'],sr.inputs[0])
+sr.color_ramp.elements[0].position=0;sr.color_ramp.elements[0].color=(0,0,0,1);sr.color_ramp.elements[1].position=1;sr.color_ramp.elements[1].color=(0,0,0,1)
+for p,c in [(.64,(.02,.03,.06)),(.7,(.55,.65,.85)),(.755,(.03,.04,.08)),(.8,(.45,.55,.75)),(.85,(2.6,2.7,2.9)),(.9,(.35,.45,.65)),(.95,(.02,.03,.06))]:
+    e=sr.color_ramp.elements.new(p);e.color=(*c,1)
+sem=sn2.new('ShaderNodeEmission');sl.new(sr.outputs[0],sem.inputs[0]);sem.inputs[1].default_value=1
+so=sn2.new('ShaderNodeOutputMaterial');sl.new(sem.outputs[0],so.inputs[0]);sb.data.materials.append(sm)
 w=bpy.data.worlds.new('w');w.use_nodes=True;wn=w.node_tree.nodes;wl=w.node_tree.links;bg=wn['Background'];sc.world=w
 tcw=wn.new('ShaderNodeTexCoord');sep=wn.new('ShaderNodeSeparateXYZ');ramp=wn.new('ShaderNodeValToRGB');wl.new(tcw.outputs['Generated'],sep.inputs[0])
 mr=wn.new('ShaderNodeMapRange');mr.inputs['From Min'].default_value=-1;mr.inputs['From Max'].default_value=1;wl.new(sep.outputs['Z'],mr.inputs['Value']);wl.new(mr.outputs['Result'],ramp.inputs[0])
 cr=ramp.color_ramp;cr.interpolation='EASE'
-stops=[(0,(.01,.02,.05)),(.40,(.04,.08,.16)),(.47,(.55,.66,.85)),(.5,(.03,.05,.1)),(.53,(.05,.08,.14)),(.56,(1.6,1.7,1.9)),(.64,(.9,.95,1.05)),(.72,(.12,.16,.24)),(.85,(.6,.65,.75)),(1,(.2,.25,.35))]
+stops=[(0,(.01,.02,.05)),(.40,(.04,.08,.16)),(.47,(.55,.66,.85)),(.5,(.03,.05,.1)),(.53,(.05,.08,.14)),(.56,(1.6,1.7,1.9)),(.6,(.8,.86,1.0)),(.645,(1.2,1.25,1.4)),(.69,(.06,.08,.13)),(.85,(.22,.27,.36)),(1,(.08,.1,.15))]
 cr.elements[0].position=stops[0][0];cr.elements[0].color=(*stops[0][1],1);cr.elements[1].position=stops[-1][0];cr.elements[1].color=(*stops[-1][1],1)
 for p,c in stops[1:-1]:
     e=cr.elements.new(p);e.color=(*c,1)

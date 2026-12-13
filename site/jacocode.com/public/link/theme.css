@@ -200,3 +200,11 @@ body{background:#02040a}
 .msg.aura small::after{content:"aura@jaco:~$";margin-left:auto;color:var(--muted);letter-spacing:.04em}
 .msg.operator small::after{content:"you@phone:~$";margin-left:auto;color:var(--muted);letter-spacing:.04em}
 .chat-view .messages{background:transparent}
+/* Deep-space pass: near-black backdrop, the rendered sphere carries its own platform, beam and glow. */
+:root{--bg:#010207;--panel:rgba(5,10,20,.86);--panel2:rgba(8,15,30,.92)}
+body{background:radial-gradient(60% 30% at 50% 20%,rgba(30,80,220,.10),transparent 70%),var(--bg);background-attachment:fixed}
+.stage{height:min(102vw,440px)}
+.orb-video{top:0;width:min(100vw,440px);filter:none}
+.platform,.stage::after{display:none}
+.stage::before{top:6%;width:52%;opacity:.35;background:radial-gradient(circle,rgba(70,130,255,.35),transparent 68%)}
+.orbital{display:none}

@@ -10,9 +10,9 @@ export function startCosmos(canvas){
     nebula=document.createElement('canvas');nebula.width=w*dpr;nebula.height=h*dpr;const n=nebula.getContext('2d');n.scale(dpr,dpr);
     const blob=(x,y,r,c)=>{const gr=n.createRadialGradient(x,y,0,x,y,r);gr.addColorStop(0,c);gr.addColorStop(1,'rgba(0,0,0,0)');n.fillStyle=gr;n.fillRect(0,0,w,h);};
     n.globalCompositeOperation='lighter';
-    blob(w*.5,h*.26,w*.75,'rgba(40,90,255,.26)');blob(w*.12,h*.55,w*.6,'rgba(130,60,230,.2)');
-    blob(w*.92,h*.72,w*.55,'rgba(20,190,230,.10)');blob(w*.7,h*.12,w*.35,'rgba(255,170,80,.06)');
-    for(let i=0;i<70;i++)blob(rnd(0,w),rnd(0,h),rnd(20,90),`rgba(${rnd(60,140)|0},${rnd(110,200)|0},255,${rnd(.008,.03)})`);
+    blob(w*.5,h*.26,w*.75,'rgba(40,90,255,.12)');blob(w*.12,h*.55,w*.6,'rgba(110,50,220,.08)');
+    blob(w*.92,h*.72,w*.55,'rgba(20,190,230,.05)');blob(w*.7,h*.12,w*.35,'rgba(255,170,80,.03)');
+    for(let i=0;i<70;i++)blob(rnd(0,w),rnd(0,h),rnd(20,90),`rgba(${rnd(60,140)|0},${rnd(110,200)|0},255,${rnd(.004,.014)})`);
   }
   function resize(){
     dpr=Math.min(1.5,devicePixelRatio||1);w=innerWidth;h=innerHeight;canvas.width=w*dpr;canvas.height=h*dpr;
