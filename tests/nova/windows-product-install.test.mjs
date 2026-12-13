@@ -129,7 +129,10 @@ test('release runs the installed launcher as a non-admin from real Program Files
   assert.match(wf, /Test-InstalledReadOnly\.ps1 -InstallDir \$protected -Installer \$exe/);
   assert.match(probe, /Start-Process .* -Credential \$credential -LoadUserProfile/);
   assert.match(probe, /WindowsBuiltInRole\]::Administrator/);
-  assert.match(probe, /CreateProfile\(\$userSid, \$userName,/);
+  assert.match(probe, /ProfileList.*\$ExpectedSid\) -Name ProfileImagePath/);
+  assert.match(probe, /CI_STANDARD_USER_PROFILE_NOT_LOADED/);
+  assert.match(probe, /JACO_STANDARD_USER_PROFILE_AND_LOCALAPPDATA_VERIFIED/);
+  assert.match(wf, /Test-InstalledReadOnly\.ps1 -ProfileOnly\n\s*- name: Install locked dependencies/);
   assert.match(probe, /GetFolderPath\('LocalApplicationData', 'Create'\)/);
   assert.match(probe, /CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE/);
   assert.match(probe, /CI_BOOT_PACKAGE_WAS_WRITABLE/);

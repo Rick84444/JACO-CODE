@@ -100,6 +100,10 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version_changed=$changed" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Verify the disposable standard Windows profile before packaging
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./windows/product/Test-InstalledReadOnly.ps1 -ProfileOnly
       - name: Install locked dependencies
         shell: pwsh
         run: |

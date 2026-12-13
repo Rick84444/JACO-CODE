@@ -1,11 +1,20 @@
 # Windows CI only: verify per-user Setup and boot the payload read-only as a standard user.
-[CmdletBinding()]
-param([Parameter(Mandatory)][string]$InstallDir,[Parameter(Mandatory)][string]$Installer,[Parameter(Mandatory)][string]$ExpectedRuntimeVersion,[Parameter(Mandatory)][string]$ExpectedCommit)
+[CmdletBinding(DefaultParameterSetName='Full')]
+param(
+  [Parameter(Mandatory, ParameterSetName='Full')][string]$InstallDir,
+  [Parameter(Mandatory, ParameterSetName='Full')][string]$Installer,
+  [Parameter(Mandatory, ParameterSetName='Full')][string]$ExpectedRuntimeVersion,
+  [Parameter(Mandatory, ParameterSetName='Full')][string]$ExpectedCommit,
+  [Parameter(Mandatory, ParameterSetName='Profile')][switch]$ProfileOnly
+)
 $ErrorActionPreference = 'Stop'
 if (!$env:GITHUB_ACTIONS -or $env:RUNNER_OS -ne 'Windows') { throw 'CI_WINDOWS_RUNNER_REQUIRED' }
-$install = (Resolve-Path -LiteralPath $InstallDir).Path
-$programFiles = [IO.Path]::GetFullPath($env:ProgramFiles).TrimEnd('\') + '\'
-if (!$install.StartsWith($programFiles, [StringComparison]::OrdinalIgnoreCase)) { throw 'EXPECTED_REAL_PROGRAM_FILES_INSTALL' }
+$install = $null
+if (!$ProfileOnly) {
+  $install = (Resolve-Path -LiteralPath $InstallDir).Path
+  $programFiles = [IO.Path]::GetFullPath($env:ProgramFiles).TrimEnd('\') + '\'
+  if (!$install.StartsWith($programFiles, [StringComparison]::OrdinalIgnoreCase)) { throw 'EXPECTED_REAL_PROGRAM_FILES_INSTALL' }
+}
 $userName = 'jaco-ci-' + [guid]::NewGuid().ToString('N').Substring(0,8)
 $password = ConvertTo-SecureString (([guid]::NewGuid().ToString('N')) + 'aA!9') -AsPlainText -Force
 $proofDir = Join-Path $env:PUBLIC ('JACO-CI-' + [guid]::NewGuid().ToString('N'))
@@ -16,39 +25,46 @@ try {
   if (!(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object SID -eq $user.SID)) {
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
   }
-  # Secondary logon loads a profile, but doesn't guarantee a fresh local account
-  # has the on-disk Windows profile and shell folders of an ordinary installation.
-  Add-Type -TypeDefinition @"
-using System.Runtime.InteropServices;
-using System.Text;
-public static class JacoCiUserProfile
-{
-    [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    public static extern int CreateProfile(string userSid, string userName, StringBuilder profilePath, uint size);
-}
-"@
-  $profileBuffer = [Text.StringBuilder]::new(1024)
-  $hr = [JacoCiUserProfile]::CreateProfile($userSid, $userName, $profileBuffer, [uint32]$profileBuffer.Capacity)
-  if ($hr -ne 0) { throw ('CI_STANDARD_USER_PROFILE_CREATION_FAILED:0x{0:X8}' -f $hr) }
-  $profileRoot = $profileBuffer.ToString()
-  $registeredProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$userSid'"
-  if (!$profileRoot -or $registeredProfile.LocalPath -ne $profileRoot -or $profileRoot -eq $env:USERPROFILE) {
-    throw 'CI_STANDARD_USER_PROFILE_NOT_OWNED_BY_FIXTURE'
-  }
   & icacls.exe $proofDir /grant ('*' + $userSid + ':(OI)(CI)M') | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'CI_PROOF_ACL_FAILED' }
   if ((Get-Service seclogon).StartType -eq 'Disabled') { Set-Service seclogon -StartupType Manual }
   Start-Service seclogon
   $childFile = Join-Path $proofDir 'boot-standard.ps1'
-  Copy-Item -LiteralPath $Installer -Destination (Join-Path $proofDir 'JACO-Setup.exe')
+  if (!$ProfileOnly) { Copy-Item -LiteralPath $Installer -Destination (Join-Path $proofDir 'JACO-Setup.exe') }
   @'
-param($InstallDir,$ProofDir,$ExpectedSid,$ExpectedProfile)
+param($InstallDir,$ProofDir,$ExpectedSid,$Mode)
 $ErrorActionPreference = 'Stop'
 try {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $principal = [Security.Principal.WindowsPrincipal]$identity
   if ($identity.User.Value -ne $ExpectedSid -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'CI_BOOT_TOKEN_NOT_STANDARD_USER'
+  }
+  # Secondary logon loads the disposable account's actual Windows profile.
+  # Use its SID registration and hive as the source of truth, never the CI runner's environment.
+  $registered = Get-ItemPropertyValue -Path ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + $ExpectedSid) -Name ProfileImagePath
+  $profileRoot = [Environment]::ExpandEnvironmentVariables($registered)
+  $knownProfile = [Environment]::GetFolderPath('UserProfile', 'DoNotVerify')
+  if (!$profileRoot -or $knownProfile -ne $profileRoot -or
+      !(Test-Path -LiteralPath $profileRoot -PathType Container) -or
+      !(Test-Path -LiteralPath ("Registry::HKEY_USERS\" + $ExpectedSid))) {
+    throw 'CI_STANDARD_USER_PROFILE_NOT_LOADED'
+  }
+  $local = [Environment]::GetFolderPath('LocalApplicationData', 'Create')
+  if (!$local -or !(Test-Path -LiteralPath $local -PathType Container)) {
+    throw 'CI_STANDARD_USER_LOCALAPPDATA_MISSING'
+  }
+  $profilePrefix = [IO.Path]::GetFullPath($profileRoot).TrimEnd('\') + '\'
+  if (![IO.Path]::GetFullPath($local).StartsWith($profilePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE'
+  }
+  $env:LOCALAPPDATA = $local
+  if ($Mode -eq 'profile') {
+    $marker = Join-Path $local ('jaco-ci-profile-' + [guid]::NewGuid().ToString('N') + '.txt')
+    [IO.File]::WriteAllText($marker, 'local-app-data-writable')
+    Remove-Item -LiteralPath $marker
+    Set-Content -LiteralPath (Join-Path $ProofDir 'profile-ok.txt') -Value 'standard-profile-ok'
+    exit 0
   }
   $installRuntime = Join-Path $InstallDir 'runtime'
   $denied = $false
@@ -58,19 +74,6 @@ try {
     else { throw }
   }
   if (!$denied) { throw 'CI_BOOT_PACKAGE_WAS_WRITABLE' }
-  $profileRoot = [Environment]::GetFolderPath('UserProfile', 'DoNotVerify')
-  if ($profileRoot -ne $ExpectedProfile -or !(Test-Path -LiteralPath "Registry::HKEY_USERS\$ExpectedSid")) {
-    throw 'CI_STANDARD_USER_PROFILE_NOT_LOADED'
-  }
-  $local = [Environment]::GetFolderPath('LocalApplicationData', 'Create')
-  if (!$local -or !(Test-Path -LiteralPath $local -PathType Container)) {
-    throw 'CI_STANDARD_USER_LOCALAPPDATA_MISSING'
-  }
-  $profilePrefix = [IO.Path]::GetFullPath($ExpectedProfile).TrimEnd('\') + '\'
-  if (![IO.Path]::GetFullPath($local).StartsWith($profilePrefix, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE'
-  }
-  $env:LOCALAPPDATA = $local
   $data = Join-Path $local 'JACO'
   $perUser = Join-Path $local 'Programs\JACO CODE'
   $setup = Join-Path $ProofDir 'JACO-Setup.exe'
@@ -106,7 +109,9 @@ try {
 '@ | Set-Content -LiteralPath $childFile -Encoding UTF8
   $credential = [pscredential]::new(('.\' + $userName), $password)
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}" "{3}" "{4}"' -f $childFile,$install,$proofDir,$userSid,$profileRoot
+  $mode = if ($ProfileOnly) { 'profile' } else { 'full' }
+  $installArg = if ($ProfileOnly) { 'profile-only' } else { $install }
+  $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}" "{3}" "{4}"' -f $childFile,$installArg,$proofDir,$userSid,$mode
   $child = Start-Process -FilePath $powershell -ArgumentList $args -Credential $credential -LoadUserProfile -WindowStyle Hidden -WorkingDirectory $proofDir -PassThru
   if (!$child.WaitForExit(600000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
   if ($child.ExitCode -ne 0) {
@@ -119,6 +124,13 @@ try {
       Get-Content -LiteralPath (Join-Path $info.dataRoot 'logs\startup\runtime.err.log') -Tail 30 -ErrorAction SilentlyContinue | Write-Host
     }
     throw "CI_STANDARD_USER_START_FAILED:$($child.ExitCode):$fail"
+  }
+  if ($ProfileOnly) {
+    if ((Get-Content -LiteralPath (Join-Path $proofDir 'profile-ok.txt') -ErrorAction SilentlyContinue) -ne 'standard-profile-ok') {
+      throw 'CI_STANDARD_USER_PROFILE_PROOF_MISSING'
+    }
+    Write-Host 'JACO_STANDARD_USER_PROFILE_AND_LOCALAPPDATA_VERIFIED'
+    return
   }
   $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw | ConvertFrom-Json
   if (!$info.standardUser -or !$info.installWriteDenied) { throw 'CI_STANDARD_USER_DENIAL_NOT_VERIFIED' }
