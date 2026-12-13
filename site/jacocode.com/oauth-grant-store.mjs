@@ -1,5 +1,6 @@
 // Assistant grants for ONE account, stored in that account's Link room (Durable Object storage).
 // Only SHA-256 hashes of codes and tokens are stored. Nothing here can select another account.
+import { identifyAssistant } from './assistant-apps.mjs';
 const PREFIX = 'oauth:v2:grant:';
 export const ACCESS_SECONDS = 3600;
 const IDLE_SECONDS = 30 * 86400, TOTAL_SECONDS = 90 * 86400;
@@ -10,7 +11,7 @@ const ID = /^[A-Za-z0-9_-]{22,43}$/, HASH = /^[A-Za-z0-9_-]{43}$/;
 const admitted = (g, member) => !member || g.member === member;
 const live = (g, now) => Boolean(g) && g.expiresAt > now && g.idleUntil > now && (g.refresh.length > 0 || g.codeUntil > now);
 const summary = g => ({ id: g.id, clientId: g.clientId, clientName: g.clientName, scopes: g.scopes,
-  createdAt: g.createdAt, lastUsedAt: g.lastUsedAt });
+  createdAt: g.createdAt, lastUsedAt: g.lastUsedAt, expiresAt: g.expiresAt, ...identifyAssistant(g) });
 
 /** @param {{transaction:(fn:(tx:any)=>Promise<any>)=>Promise<any>}} storage */
 export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 1000) } = {}) {
