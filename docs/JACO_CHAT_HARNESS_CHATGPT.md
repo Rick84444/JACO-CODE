@@ -131,3 +131,36 @@ work against the same memory and plans.
    is idempotent by `requestId` and context only).
 4. Memory search is a plain text match; a smarter search can come later. The memory is not yet fed into Aura's
    own planning.
+
+## 8. Gameboard, Aura and other assistants: how the pieces relate (checked against the code 2026-12-13)
+
+**Gameboard** is the strategy plan: SEER's mission graph with locked root intuition, steps, and verified results
+(status `VERIFIED`, `FAILED`, ...). It is the owner of "what is the goal and what is built". `jaco_plan` shows goals,
+progress and steps to every chat, but only a projection (title, status, failure): it does **not** yet carry the
+receipts or the verification evidence of a finished step, so a chat can see *that* a step is done but not *what
+proved it*. The shared memory (section 7) is a separate notes file; it is not yet tied to goals or to the Gameboard.
+
+**Aura** is the single root agent on the computer. Its desktop control (Laser Vision, mouse, keyboard, UI
+Automation) is the *Aura Desktop* skill (`skills/aura-desktop`), run under signed mandates through ModelRelay,
+local only. No MCP tool exposes it to a chat today, and the link protocol deliberately forbids a shell or free
+input. A chat reaches desktop work only by giving Aura a goal (`jaco_submit_goal`). I found no existing feature
+where Aura types into the user's own chat window through a browser window; that is to be designed.
+
+**Other assistants.** The OAuth issuer accepts only pinned clients: ChatGPT, Claude, Claude Code, VS Code.
+- *Gemini app* custom apps use OAuth with **dynamic client registration** and redirect addresses on
+  `oauth-redirect*.googleusercontent.com`. This server has no `/register`, so Gemini cannot connect. Developers report that
+  Gemini's token exchange fails even on servers that work with ChatGPT and Claude, so it is not certain to work.
+  Gemini CLI can use remote MCP servers by URL and headers.
+- *Meta Muse* has no "add MCP server" setting: Muse builds its own client from a message, over streamable HTTP, with
+  no auth or a bearer header; it does not document OAuth for MCP in the app. It runs in Meta's cloud (US, adults), so
+  it reaches `jacocode.com/mcp` fine, but needs a **bearer token** path (a personal access token the user creates on
+  their account page and can revoke), which does not exist yet.
+
+### Proposed next steps (each needs Rick's go-ahead)
+1. Put receipts and verification evidence of verified steps into `jaco_plan`, and let a `jaco_memory_write` entry
+   name the goal it belongs to, so "what is built" is read from the Gameboard and notes hang on goals.
+2. Personal access tokens for assistants without OAuth (Muse, Gemini CLI): create/revoke on `/link/assistants.html`,
+   same scopes as OAuth, stored hashed per account.
+3. Dynamic client registration for Gemini, restricted to its redirect hosts, after testing against a real Gemini app.
+4. Design, with Rick, how Aura works in a user's chat window (URL window, Laser Vision, mouse, keyboard) as a skill,
+   and which of it a chat may call; this is the largest and most sensitive step.
