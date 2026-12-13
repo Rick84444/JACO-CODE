@@ -386,7 +386,8 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
     const element=canvas.current;
     if(!element)return;
     void import('../lib/auraRigLightform.mjs').then(({createAuraRigLightform})=>
-      createAuraRigLightform(element,{signal:controller.signal,onError:()=>{if(!controller.signal.aborted)setMaskError(true);}})
+      // Same avatar chain as Operator Stage: the newest local Aura (333E2) first, so a phone call shows it too.
+      createAuraRigLightform(element,{webcam:true,signal:controller.signal,onError:()=>{if(!controller.signal.aborted)setMaskError(true);}})
     ).then(instance=>{
       if(controller.signal.aborted){instance.dispose();return;}
       rig.current=instance;instance.setState(rigState.current);
