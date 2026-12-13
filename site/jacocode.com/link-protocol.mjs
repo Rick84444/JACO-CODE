@@ -18,6 +18,8 @@ const READS = new Set([
 ]);
 const WRITES = new Set([
   '/api/aura/chat',
+  '/api/aura/call/offer', // phone starts an Aura call; the answer carries only a WebRTC description
+  '/api/aura/call/end',
   '/api/aura/workbench/start-goal',
   '/api/aura/plan/comments',
   '/api/aura/workbench/link/connections/tools', // list the tools of a shared connection

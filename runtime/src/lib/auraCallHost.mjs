@@ -1,0 +1,117 @@
+// Aura phone call, desktop side. The phone sends a WebRTC offer through JACO Link; this host answers it
+// from the open Aura portrait window and streams the live portrait canvas and Aura's voice back.
+// Phone speech arrives as text over a data channel and goes through the normal chat composer, so the
+// call adds no second agent, planner or voice engine. Nothing is recorded or stored.
+const POLL_MS = 2000;
+const ICE_WAIT_MS = 4000;
+const MAX_TEXT = 2000;
+export const CALL_ICE_SERVERS = Object.freeze([{ urls: 'stun:stun.cloudflare.com:3478' }]);
+
+export function parseCallMessage(raw) {
+  if (typeof raw !== 'string' || raw.length > MAX_TEXT + 100) return null;
+  let value; try { value = JSON.parse(raw); } catch { return null; }
+  if (value?.type !== 'say' || typeof value.text !== 'string') return null;
+  const text = value.text.trim().slice(0, MAX_TEXT);
+  return text ? { text } : null;
+}
+
+export function createAuraCallHost({
+  getCanvas, onUserText, onState = (state) => { void state; }, fetchImpl = globalThis.fetch?.bind(globalThis),
+  PeerConnection = globalThis.RTCPeerConnection, AudioContextImpl = globalThis.AudioContext || globalThis.webkitAudioContext,
+  setTimer = setTimeout, clearTimer = clearTimeout, setRepeat = setInterval, clearRepeat = clearInterval,
+} = {}) {
+  let pc = null, channel = null, callId = null, ctx = null, dest = null, poller = null, busy = false, stopped = false;
+  const taps = new Map();
+
+  const post = (path, body) => fetchImpl(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+  async function hangUp(notify = true) {
+    const id = callId, peer = pc;
+    callId = null; pc = null; channel = null;
+    for (const node of taps.values()) { try { node.disconnect(); } catch { /* already gone */ } }
+    taps.clear();
+    try { peer?.close(); } catch { /* already closed */ }
+    try { await ctx?.close(); } catch { /* already closed */ }
+    ctx = null; dest = null;
+    if (id && notify) { try { await post('/api/aura/call/end', { callId: id }); } catch { /* phone already gone */ } }
+    if (id) onState('idle');
+  }
+
+  const gathered = peer => new Promise(resolve => {
+    if (peer.iceGatheringState === 'complete') return resolve();
+    const timer = setTimer(resolve, ICE_WAIT_MS);
+    peer.addEventListener('icegatheringstatechange', () => {
+      if (peer.iceGatheringState === 'complete') { clearTimer(timer); resolve(); }
+    });
+  });
+
+  async function accept(call) {
+    const canvas = getCanvas();
+    if (!canvas?.captureStream || !PeerConnection) { await post('/api/aura/call/end', { callId: call.callId }).catch(() => {}); return; }
+    callId = call.callId;
+    onState('connecting');
+    const peer = pc = new PeerConnection({ iceServers: CALL_ICE_SERVERS });
+    try {
+      const video = canvas.captureStream(24).getVideoTracks()[0];
+      peer.addTrack(video, new MediaStream([video]));
+      ctx = new AudioContextImpl();
+      dest = ctx.createMediaStreamDestination();
+      peer.addTrack(dest.stream.getAudioTracks()[0], dest.stream);
+      peer.addEventListener('datachannel', event => {
+        channel = event.channel;
+        channel.addEventListener('message', message => {
+          const parsed = parseCallMessage(message.data);
+          if (parsed) onUserText(parsed.text);
+        });
+      });
+      let lost = null;
+      peer.addEventListener('connectionstatechange', () => {
+        if (pc !== peer) return;
+        if (peer.connectionState === 'connected') { clearTimer(lost); onState('active'); }
+        else if (peer.connectionState === 'disconnected') lost = setTimer(() => { if (pc === peer) void hangUp(); }, 8000);
+        else if (['failed', 'closed'].includes(peer.connectionState)) void hangUp();
+      });
+      await peer.setRemoteDescription({ type: 'offer', sdp: call.sdp });
+      await peer.setLocalDescription(await peer.createAnswer());
+      await gathered(peer);
+      if (pc !== peer) return;
+      const response = await post('/api/aura/call/answer', { callId: call.callId, sdp: peer.localDescription.sdp });
+      const result = await response.json().catch(() => ({}));
+      if (!result.accepted) await hangUp(false);
+    } catch {
+      await hangUp();
+    }
+  }
+
+  async function poll() {
+    if (busy || pc || stopped) return;
+    busy = true;
+    try {
+      const response = await fetchImpl('/api/aura/call/pending', { cache: 'no-store' });
+      const data = await response.json();
+      if (data?.call?.callId && data.call.sdp) await accept(data.call);
+    } catch { /* The local server is restarting or unreachable: try again on the next tick. */ }
+    finally { busy = false; }
+  }
+
+  return {
+    start() { if (!poller) { stopped = false; poller = setRepeat(() => void poll(), POLL_MS); } },
+    stop() { stopped = true; if (poller) clearRepeat(poller); poller = null; void hangUp(); },
+    hangUp: () => hangUp(),
+    get active() { return Boolean(pc); },
+    // Aura's voice: feed the audio element that is playing her reply into the call.
+    attachAudio(element) {
+      if (!ctx || !dest || typeof element?.captureStream !== 'function') return;
+      try {
+        taps.get(element)?.disconnect();
+        const source = ctx.createMediaStreamSource(element.captureStream());
+        source.connect(dest);
+        taps.set(element, source);
+      } catch { /* Voice still plays on this computer; the phone only misses the audio. */ }
+    },
+    sendReply(text) {
+      if (channel?.readyState !== 'open' || typeof text !== 'string') return;
+      try { channel.send(JSON.stringify({ type: 'reply', text: text.slice(0, MAX_TEXT) })); } catch { /* channel closing */ }
+    },
+  };
+}

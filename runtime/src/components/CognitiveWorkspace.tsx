@@ -83,6 +83,13 @@ export function CognitiveWorkspace(props:Props) {
   const canOpenInVsCode = typeof window !== 'undefined' && ['localhost','127.0.0.1','[::1]'].includes(window.location.hostname) && window.self === window.top;
   const menu = useRef<HTMLDialogElement>(null);
   const [portraitOpen, setPortraitOpen] = useState(false);
+  // An Aura call from the phone opens the portrait so the call can be answered and streamed.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      fetch('/api/aura/call/pending', { cache: 'no-store' }).then(r => r.json()).then(d => { if (d?.call) setPortraitOpen(true); }).catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, []);
   // Desktop shortcuts are intentionally inactive while composing chat, editing
   // code or using another control. No agent authority is changed by navigation.
   useEffect(() => {

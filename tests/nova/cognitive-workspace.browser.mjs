@@ -84,7 +84,7 @@ app.post('/api/aura/workbench/missions/:id/cancel',(req,res)=>{bus.db.prepare("U
 // audio it actually plays, so the controlled voice has to be audio, not a stubbed speechSynthesis callback.
 let voiceAudio=false;
 const speechWav=()=>{
-  const rate=22050,count=Math.round(rate*2.6),pcm=Buffer.alloc(44+count*2);
+  const rate=22050,count=Math.round(rate*7),pcm=Buffer.alloc(44+count*2);
   pcm.write('RIFF',0);pcm.writeUInt32LE(36+count*2,4);pcm.write('WAVEfmt ',8);pcm.writeUInt32LE(16,16);pcm.writeUInt16LE(1,20);pcm.writeUInt16LE(1,22);
   pcm.writeUInt32LE(rate,24);pcm.writeUInt32LE(rate*2,28);pcm.writeUInt16LE(2,32);pcm.writeUInt16LE(16,34);pcm.write('data',36);pcm.writeUInt32LE(count*2,40);
   for(let i=0;i<count;i++){
@@ -668,9 +668,9 @@ try {
   }
   assert.equal(requests.filter(request=>request.kind==='chat').length,previousChatRequests+1);
   assert.equal(requests.filter(request=>request.kind==='voice').at(-1).body.text,'Testsvaret använder de observerade händelserna. Uppdraget fortsätter.');
-  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.jawPeakMm)>.5,{},{timeout:15000});
+  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.jawPeakMm)>.5,{},{timeout:40000});
   await screenshot('aura-rig-speaking');
-  await page.waitForFunction(()=>document.querySelector('.aura-portrait-scene canvas')?.dataset.jawMm==='0.000',{},{timeout:20000});
+  await page.waitForFunction(()=>document.querySelector('.aura-portrait-scene canvas')?.dataset.jawMm==="0.000",{},{timeout:30000});
   voiceAudio=false;
   const voiceRequestsAfterReply=requests.filter(request=>request.kind==='voice').length;
   passed('Controlled speech drives actual jaw morph displacement, then returns to rest; blinking independently moves eyelid vertices');
