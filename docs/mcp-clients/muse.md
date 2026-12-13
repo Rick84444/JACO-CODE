@@ -18,3 +18,11 @@ Status: **unconfirmed.** Everything below comes from third-party pages (Parallel
 ## Next step
 
 Rick tries adding `https://jacocode.com/mcp` in Muse (Settings, Connectors). The 401 challenge and the failed authorize request will show exactly what Muse sends (client id, redirect address, whether it uses DCR). Only then should a client be pinned or a token mode designed.
+
+## Token route (needs PR 551 merged and deployed)
+
+Muse builds its own client from a chat message and asks two things: is the server reachable over HTTP at a URL, and does it need auth (API key or header). Answer: HTTP, `https://jacocode.com/mcp`, header `Authorization: Bearer <token>`. Enter the token only in Muse's secure credential prompt, never in the chat text.
+
+The token comes from `/link/assistants.html` ("Assistants without sign-in"): sign in with Google, accept the terms, tick scopes, create. It is shown once and lasts 90 days. Live requirements: the PR 551 code deployed to the `jaco-site` Worker, `MCP_ENABLED=1`, `LINK_ENABLED` set (private admits only the owner account), and `LINK_SIGNING_KEY` (32+ characters) present. A paired computer is only needed for tools that reach it; `jaco_account` works without one.
+
+Not verified: whether Muse adds the `Bearer ` prefix itself or sends the value as typed. Test with `jaco_account`; a 401 `invalid_token` in the Worker log means the prefix is wrong.
