@@ -273,7 +273,20 @@ jobs:
           TAG="lite-v$LITE_VERSION"
           cp site/jacocode.com/public/download/latest.json release-assets/latest.json
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
+            # Releases are immutable once published, so assets cannot be replaced. Keep the published archives
+            # for this version and point the site's latest.json and checksum files at them; a new Lite build
+            # ships by bumping the version. The site itself (pages, styles, scripts) still deploys below.
+            echo "::notice::Release $TAG already exists and is immutable; the site keeps serving its archives."
+            mkdir -p "$RUNNER_TEMP/published"
+            gh release download "$TAG" --pattern latest.json --dir "$RUNNER_TEMP/published" --clobber
+            cp "$RUNNER_TEMP/published/latest.json" site/jacocode.com/public/download/latest.json
+            node -e '
+              const fs=require("fs");
+              const m=JSON.parse(fs.readFileSync("site/jacocode.com/public/download/latest.json","utf8"));
+              for(const entry of Object.values(m.files)){
+                if(!/^[0-9a-f]{64}$/.test(entry.sha256)||!/^jaco-lite(-windows|-android)?\.zip$/.test(entry.file)) throw new Error("PUBLISHED_LATEST_JSON_INVALID:"+entry.file);
+                fs.writeFileSync("site/jacocode.com/public/download/"+entry.file+".sha256",entry.sha256+"  "+entry.file+"\n");
+              }'
           else
             gh release create "$TAG" release-assets/* --title "JACO Lite $LITE_VERSION" --target "$GITHUB_SHA" \
               --notes "Verified JACO Lite build from $GITHUB_SHA. jacocode.com/download redirects to these files; installers verify the SHA-256 in latest.json."
