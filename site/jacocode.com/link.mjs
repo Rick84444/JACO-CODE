@@ -216,6 +216,16 @@ export class JacoLinkRoom {
   constructor(ctx, env) {
     this.ctx=ctx;
     this.freeCalls=Number.isInteger(Number(env?.LINK_FREE_CALLS))&&Number(env?.LINK_FREE_CALLS)>0?Number(env.LINK_FREE_CALLS):FREE_CALLS;
+    // The counter lives in memory so a call is admitted or refused synchronously, like before. In a real Durable Object
+    // blockConcurrencyWhile loads it before any message is handled; every change is written straight back to storage.
+    this.usageState={used:0,credits:0};
+    const load=async()=>{
+      const state=await ctx.storage.get('usage');
+      // A call counted before the stored value arrived is never forgotten.
+      this.usageState={used:Math.max(this.usageState.used,Number.isSafeInteger(state?.used)&&state.used>0?state.used:0),
+        credits:Number.isSafeInteger(state?.credits)&&state.credits>0?state.credits:0};
+    };
+    this.ready=typeof ctx.blockConcurrencyWhile==='function'?ctx.blockConcurrencyWhile(load):load();
     // Pending RPC ownership is stored in each phone WebSocket attachment, which
     // Cloudflare serializes across Durable Object hibernation and re-instantiation.
     this.counters=new WeakMap();
@@ -223,17 +233,14 @@ export class JacoLinkRoom {
   sockets(role) {
     return this.ctx.getWebSockets().filter(ws=>ws.deserializeAttachment()?.role===role);
   }
-  async usage() {
-    const state=await this.ctx.storage.get('usage');
-    const used=Number.isSafeInteger(state?.used)&&state.used>0?state.used:0;
-    const credits=Number.isSafeInteger(state?.credits)&&state.credits>0?state.credits:0;
-    return {used,limit:this.freeCalls+credits};
+  usage() {
+    return {used:this.usageState.used,limit:this.freeCalls+this.usageState.credits};
   }
   async fetch(request) {
     const url=new URL(request.url);
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
     if(gateway)return gateway;
-    if(url.pathname==='/usage')return json(await this.usage());
+    if(url.pathname==='/usage'){await this.ready;return json(this.usage());}
     if(url.pathname==='/hosts'){
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       const devices=await this.ctx.storage.list({prefix:'device:'});
@@ -374,7 +381,7 @@ export class JacoLinkRoom {
         body:{error:hosts.length?'SELECT_A_PC':'PC_OFFLINE'}});
       // Quota per Google account instead of a time limit. The call is refused with an explicit message before it is
       // reserved or sent, so nothing is half-executed, and the computer stays connected.
-      const quota=await this.usage();
+      const quota=this.usage();
       if(quota.used>=quota.limit)return this.send(ws,{type:'rpc_result',id:valid.id,status:402,
         body:{error:'QUOTA_EXCEEDED',message:QUOTA_MESSAGE,used:quota.used,limit:quota.limit}});
       // Render persists mutation admission before network delivery. A restart or
@@ -386,7 +393,8 @@ export class JacoLinkRoom {
         if(!admitted)return this.send(ws,{type:'rpc_result',id:valid.id,status:409,body:{error:'DUPLICATE_REQUEST_ID'}});
         if(!this.sockets('host').includes(hosts[0])||!this.sockets('phone').includes(ws))return this.send(ws,{type:'rpc_result',id:valid.id,status:503,body:{error:'PC_DISCONNECTED_OUTCOME_UNKNOWN'}});
       }
-      await this.ctx.storage.put('usage',{...(await this.ctx.storage.get('usage')),used:quota.used+1});
+      this.usageState.used=quota.used+1;
+      void Promise.resolve(this.ctx.storage.put('usage',{used:this.usageState.used,credits:this.usageState.credits})).catch(()=>{});
       const current=ws.deserializeAttachment();
       ws.serializeAttachment({...current,pending:[...(current.pending||[]),
         {id:valid.id,hostSessionId:hosts[0].deserializeAttachment().sessionId,at:now}]});

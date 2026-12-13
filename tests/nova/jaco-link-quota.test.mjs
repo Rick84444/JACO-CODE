@@ -22,7 +22,7 @@ class Socket {
 function setup(env) {
   const storage = new Store(), sockets = [new Socket('host', did), new Socket('phone')];
   const ctx = { storage, getWebSockets: () => sockets };
-  return { room: new JacoLinkRoom(ctx, env), host: sockets[0], phone: sockets[1], storage };
+  return { room: Object.assign(new JacoLinkRoom(ctx, env), { ctx }), host: sockets[0], phone: sockets[1], storage };
 }
 let seq = 0;
 const call = () => JSON.stringify({ type: 'rpc', id: `123e4567-e89b-42d3-a456-${String(++seq).padStart(12, '0')}`, method: 'GET', path: '/api/aura/plan' });
@@ -30,6 +30,7 @@ const settle = async phone => { await new Promise(r => setImmediate(r)); return 
 
 test('free quota is 10 000 calls per account and the default is not time based', async () => {
   const { room } = setup({});
+  await room.ready;
   assert.deepEqual(await (await room.fetch(new Request('https://internal/usage'))).json(), { used: 0, limit: 10000 });
 });
 
@@ -61,10 +62,12 @@ test('only verified paid credit raises the limit, and the client cannot set it',
   room.webSocketMessage(phone, call());
   assert.equal((await settle(phone)).status, 402);
   await storage.put('usage', { ...(await storage.get('usage')), credits: 5 });
+  const restarted = new JacoLinkRoom(room.ctx, { LINK_FREE_CALLS: '1' }); // a restart reads the stored credit
+  await restarted.ready;
   const before = phone.sent.length;
-  room.webSocketMessage(phone, call());
+  restarted.webSocketMessage(phone, call());
   await settle(phone);
   assert.equal(phone.sent.length, before, 'admitted: the phone gets no refusal');
   assert.equal(host.sent.filter(m => m.type === 'rpc').length, 2);
-  assert.deepEqual(await (await room.fetch(new Request('https://internal/usage'))).json(), { used: 2, limit: 6 });
+  assert.deepEqual(await (await restarted.fetch(new Request('https://internal/usage'))).json(), { used: 2, limit: 6 });
 });
