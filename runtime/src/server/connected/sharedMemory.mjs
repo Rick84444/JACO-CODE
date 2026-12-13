@@ -22,6 +22,7 @@ export function createSharedMemory({ file, now = () => new Date() }) {
   };
   const fail = code => Object.assign(new Error(code), { status: 400 });
   return {
+    /** @param {{text?:any, kind?:string, chat?:any, source?:any}} [input] */
     add({ text, kind = 'note', chat = '', source = 'assistant' } = {}) {
       const t = typeof text === 'string' ? text.trim() : '';
       if (t.length < 2 || t.length > MEMORY_MAX_TEXT) throw fail('MEMORY_TEXT_INVALID');
@@ -37,6 +38,7 @@ export function createSharedMemory({ file, now = () => new Date() }) {
       return entry;
     },
     /** Newest last. q matches text, kind and chat, case-insensitively; since is an ISO time. */
+    /** @param {{q?:any, limit?:any, since?:any, kind?:any}} [input] */
     list({ q = '', limit = 20, since = '', kind = '' } = {}) {
       const needle = String(q || '').toLowerCase().slice(0, 200);
       const from = since ? Date.parse(since) : NaN;
