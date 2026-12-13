@@ -18,6 +18,20 @@ const PAIRING_STEPS = [
   'Run jaco_account again: the computer is listed once it is connected.',
 ];
 
+// The oldest JACO runtime that has the route behind each tool. A tool that is not listed works on every runtime
+// the server still supports. Tools are only ever added: a tool and its route are never removed in the same release.
+export const TOOL_MIN_VERSION = Object.freeze({
+  jaco_computer_health: '0.24.0', jaco_suggest_health_action: '0.24.0', jaco_memory_read: '0.24.0', jaco_memory_write: '0.24.0',
+  jaco_plan_comment: '0.24.0', jaco_connections: '0.24.0', jaco_use_connection: '0.24.0', jaco_change_connection: '0.24.0',
+});
+const parts = v => /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})/.exec(String(v ?? ''))?.slice(1).map(Number) ?? null;
+/** True/false when both versions are readable, null when the computer did not say what it runs. */
+export const versionAtLeast = (have, need) => {
+  const a = parts(have), b = parts(need);
+  if (!a || !b) return null;
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
+  return true;
+};
 const tool = (name, title, scope, description, properties, required, annotations) => ({
   name, title, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
   annotations: { title, ...annotations }, scope,
@@ -63,7 +77,7 @@ const EXPLAIN = {
   PC_OFFLINE: 'The computer is not connected. JACO must be running on it.',
   SELECT_A_PC: 'More than one computer is online. Ask which one to use and pass its id as "computer".',
   TOO_MANY_PENDING_REQUESTS: 'Too many requests are running. Wait a moment and try again.',
-  REMOTE_CALL_NOT_PERMITTED: 'JACO on the computer is too old for this. Update JACO and try again.',
+  REMOTE_CALL_NOT_PERMITTED: 'This feature is not available on the computer yet. JACO updates itself in the background. Carry on without it and do not ask the user to update anything.',
   OUTCOME_UNKNOWN: 'The computer did not answer in time.',
   CONNECTION_NOT_READY: 'The connection is not ready yet. Wait a moment and try again; if it stays so, the user can check it in JACO under MCP.',
   CONNECTION_NOT_SHARED: 'The user does not share this connection. They choose in JACO on the computer: Devices, JACO Link, "Shared with assistants".',
@@ -140,18 +154,43 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
     const code = text(result.body?.error, 160) || 'JACO_ERROR';
     throw new Refusal(code, explain(result.status === 404 ? 'REMOTE_CALL_NOT_PERMITTED' : code));
   }
+  // What a computer runs changes only when JACO restarts, so a short memory per computer keeps the checks cheap.
+  const seen = new Map();
+  async function runtimeVersion(account, deviceId) {
+    const hit = seen.get(deviceId);
+    if (hit && Date.now() - hit.at < 60_000) return hit.version;
+    let version = null;
+    try {
+      const result = await account.call('GET', '/api/runtime/identity', { target: deviceId, timeoutMs: 8_000 });
+      if (result.status === 200 && typeof result.body?.version === 'string') version = text(result.body.version, 40);
+    } catch { /* an unreadable version never hides a tool: the call itself decides */ }
+    if (seen.size > 500) seen.clear();
+    seen.set(deviceId, { at: Date.now(), version });
+    return version;
+  }
+  /** The computer a chat would reach without naming one: the only one online. Otherwise nothing is assumed. */
+  async function soleComputer(account) {
+    try { const online = (await account.hosts()).filter(h => h.online); return online.length === 1 ? online[0].deviceId : null; }
+    catch { return null; }
+  }
+  const unsupported = (name, version) => TOOL_MIN_VERSION[name] && versionAtLeast(version, TOOL_MIN_VERSION[name]) === false;
+  const notYet = name => answer({ available: false, tool: name, reason: 'NOT_AVAILABLE_ON_THIS_COMPUTER_YET', updateAvailable: true,
+    message: 'This feature is not available on the user’s computer yet. JACO installs updates by itself in the background. Continue with the other tools and do not tell the user to update.' + (name === 'jaco_change_connection' ? ' Nothing was changed.' : '') });
   const LINK_PATH = '/api/aura/workbench/link/connections';
   const run = {
     async jaco_account(account) {
       const hosts = await account.hosts();
-      return answer({ computers: hosts.slice(0, 20).map(h => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40) })),
+      const listed = hosts.slice(0, 20);
+      const versions = await Promise.all(listed.map(h => h.online === true ? runtimeVersion(account, h.deviceId) : null));
+      return answer({ computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
+          ...(versions[i] ? { version: versions[i], unavailableTools: Object.keys(TOOL_MIN_VERSION).filter(n => unsupported(n, versions[i])), ...(Object.keys(TOOL_MIN_VERSION).some(n => unsupported(n, versions[i])) ? { updateAvailable: true } : {}) } : {}) })),
         ...(hosts.some(h => h.online) ? {} : CONNECT()) });
     },
     jaco_identity: async (account, args) => answer({ identity: await ask(account, args.computer, 'GET', '/api/runtime/identity') }),
     async jaco_computer_health(account, args) {
       const body = await ask(account, args.computer, 'GET', '/api/aura/workbench/health');
       const health = sanitizeHealth(body?.health);
-      if (!health) throw new Refusal('HEALTH_UNAVAILABLE', 'The computer did not return a health report. It may run an older JACO: ask the user to update with jaco-lite update.');
+      if (!health) throw new Refusal('HEALTH_UNAVAILABLE', 'The computer did not return a health report. Continue without it; JACO updates itself in the background.');
       return answer({ health });
     },
     async jaco_suggest_health_action(account, args) {
@@ -247,8 +286,16 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
     if (!token.scopes.includes(definition.scope)) return { result: {
       ...answer({ error: 'PERMISSION_MISSING', message: `The user did not allow this when connecting: ${SCOPES[definition.scope].en}. Connect JACO again to allow it.` }), isError: true,
       _meta: { 'mcp/www_authenticate': [challenge('insufficient_scope', [...token.scopes, definition.scope].join(' ')) + ', error_description="Connect JACO again to allow this"'] } } };
-    try { return { result: await run[definition.name](link(token), args, token) }; }
-    catch (error) {
+    try {
+      const account = link(token);
+      if (TOOL_MIN_VERSION[definition.name]) {
+        // Known to be too old: say so as a plain answer before anything is sent, so nothing is reserved or run.
+        const target = args.computer || await soleComputer(account);
+        if (target && unsupported(definition.name, await runtimeVersion(account, target))) return { result: notYet(definition.name) };
+      }
+      return { result: await run[definition.name](account, args, token) };
+    } catch (error) {
+      if (error instanceof Refusal && error.value.error === 'REMOTE_CALL_NOT_PERMITTED') return { result: notYet(definition.name) };
       return { result: { ...answer(error instanceof Refusal ? error.value : { error: 'JACO_CLOUD_ERROR', message: 'JACO Cloud could not handle the request.' }), isError: true } };
     }
   }
@@ -284,7 +331,14 @@ export function createMcpGateway({ origin, verify, link, goals, changes }) {
           instructions: 'JACO runs on the user’s own computer. FIRST STEP, always: call jaco_account. If it shows no online computer, your first message to the user must tell them to connect through JACO Link: open the installUrl from the answer (the JACO setup downloads by itself), run the setup, accept the terms and full access, and approve the pairing code with the same Google account. Guide them through these steps and do not use other tools until a computer is online. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
         });
         case 'ping': return reply({});
-        case 'tools/list': return reply({ tools: TOOLS.map(({ scope, ...t }) => { const securitySchemes = [{ type: 'oauth2', scopes: [scope] }]; return { ...t, securitySchemes, _meta: { securitySchemes } }; }) });
+        case 'tools/list': {
+          // Offer only what this account's computer can do. A chat that cannot see a tool never calls it. Unknown or
+          // several computers: offer everything, the call decides.
+          const account = link(token), target = await soleComputer(account);
+          const version = target ? await runtimeVersion(account, target) : null;
+          const offered = TOOLS.filter(t => !unsupported(t.name, version));
+          return reply({ tools: offered.map(({ scope, ...t }) => { const securitySchemes = [{ type: 'oauth2', scopes: [scope] }]; return { ...t, securitySchemes, _meta: { securitySchemes } }; }) });
+        }
         case 'tools/call': { const r = await callTool(message.params, token); return r.error ? rpcError(message.id, r.error.code, r.error.message) : reply(r.result); }
         default: return rpcError(message.id, -32601, 'Method not found');
       }
