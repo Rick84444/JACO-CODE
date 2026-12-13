@@ -1,12 +1,15 @@
 // Call Aura from the phone. The computer renders the live Aura portrait and her voice and streams them over
 // WebRTC; the offer and answer travel through the existing JACO Link connection. Your speech is turned into
-// text on this phone and sent over a data channel, so no audio of you leaves the phone.
+// text by the browser's speech recognition and sent over a data channel to the computer. Chrome on Android does
+// the recognition in Google's speech service (on-device recognition is not available there), so the audio of
+// you goes to that service, never to JACO. The call keeps the screen on, because Android stops web microphones
+// when the screen turns off.
 const STUN=[{urls:'stun:stun.cloudflare.com:3478'}];
 const ICE_WAIT=4000;
 const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
 export function callSupported(){return Boolean(window.RTCPeerConnection&&Recognition);}
 export function createCall({send,video,log,status,onEnd}){
-  let pc=null,channel=null,recognizer=null,callId=null,listening=false,resumeTimer=null,ended=false;
+  let pc=null,channel=null,recognizer=null,callId=null,listening=false,resumeTimer=null,ended=false,screenLock=null;
   const line=(who,text)=>log(who,text);
   function listen(){
     if(!Recognition||!pc||recognizer||ended)return;
@@ -16,7 +19,14 @@ export function createCall({send,video,log,status,onEnd}){
       if(text&&channel?.readyState==='open'){line('you',text);channel.send(JSON.stringify({type:'say',text}));status('Aura is thinking…');}
     };
     r.onend=()=>{recognizer=null;if(listening&&!ended)resumeTimer=setTimeout(listen,400);};
-    r.onerror=()=>{recognizer=null;};
+    r.onerror=e=>{
+      recognizer=null;
+      const reason=e?.error;
+      if(reason==='not-allowed'||reason==='service-not-allowed'){listening=false;status('Microphone blocked. Allow the microphone for jacocode.com in Chrome site settings.');}
+      else if(reason==='network')status('The phone speech service is unreachable. Check your connection.');
+      else if(reason==='audio-capture')status('No microphone found.');
+      // no-speech and aborted are normal: the loop in onend listens again.
+    };
     try{r.start();status('Listening…');}catch{recognizer=null;}
   }
   function mic(on){
@@ -30,9 +40,13 @@ export function createCall({send,video,log,status,onEnd}){
       peer.addEventListener('icegatheringstatechange',()=>{if(peer.iceGatheringState==='complete'){clearTimeout(timer);resolve();}});
     });
   }
+  async function holdScreen(){
+    try{screenLock=await navigator.wakeLock?.request('screen');}catch{screenLock=null;}
+  }
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&pc&&(!screenLock||screenLock.released))void holdScreen();});
   async function start(){
     if(pc)return;
-    ended=false;
+    ended=false;void holdScreen();
     const peer=pc=new RTCPeerConnection({iceServers:STUN});
     peer.addTransceiver('video',{direction:'recvonly'});
     peer.addTransceiver('audio',{direction:'recvonly'});
@@ -70,6 +84,7 @@ export function createCall({send,video,log,status,onEnd}){
     const id=callId;callId=null;
     try{channel?.close();}catch{}try{pc?.close();}catch{}
     pc=null;channel=null;video.srcObject=null;
+    try{await screenLock?.release();}catch{}screenLock=null;
     if(id)await send('POST','/api/aura/call/end',{callId:id}).catch(()=>{});
     status(message);onEnd();
   }
