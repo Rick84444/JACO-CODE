@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { configuration } from '../../agents/lib/local-stack.mjs';
 
 test('real SEER startup uses saved Aura choice, never local fallback or unauthorized cloud', async t => {
   const dir=mkdtempSync(join(tmpdir(),'seer-aura-startup-'));
@@ -31,8 +32,10 @@ test('real SEER startup uses saved Aura choice, never local fallback or unauthor
   base=`http://127.0.0.1:${fixture.address().port}`;
   const save=provider=>writeFileSync(choice,JSON.stringify({provider,model:'fixture-model',by:'operator'}));
   save('fixture-local');
+  const installed=configuration(process.cwd(),{JACO_RUNTIME_DIR:'runtime',JACO_INSTALLED:'1',JACO_DATA_DIR:dir});
+  const {SEER_STATE_DIR,JACO_MEMORY_DIR}=installed.env;
   const child=spawn(process.execPath,['gateway/src/seer-start.mjs'],{
-    env:{PATH:process.env.PATH,SEER_PORT:'0',SEER_STATE_DIR:dir,JACO_RUNTIME_URL:base,
+    env:{PATH:process.env.PATH,SEER_PORT:'0',SEER_STATE_DIR,JACO_MEMORY_DIR,JACO_RUNTIME_URL:base,
       JACO_GATEWAY_TOKEN:'fixture-startup-token-1234567890',JACO_PLANNER_CHOICE_FILE:choice,
       JACO_SEER_PROVIDER_PREFERENCE:'aura',JACO_ALLOW_PAID_MODELS:'0',
       JACO_LITERT_URL:base+'/v1',JACO_LLAMACPP_URL:base+'/v1',OLLAMA_BASE_URL:base,
@@ -53,6 +56,13 @@ test('real SEER startup uses saved Aura choice, never local fallback or unauthor
     child.once('exit',()=>{clearTimeout(timer);reject(Error('SEER_EXIT '+output));});
     child.stdout.on('data',c=>{output+=c;const m=output.match(/JACO_SEER_LISTENING port=(\d+)/);if(m){clearTimeout(timer);resolve(m[1]);}});
   });
+  assert.ok(existsSync(join(installed.env.SEER_STATE_DIR,'seer.db')));
+  const memory=await fetch(`http://127.0.0.1:${port}/cortex/memory`, {
+    method:'POST', headers:{Authorization:'Bearer fixture-startup-token-1234567890','content-type':'application/json'},
+    body:JSON.stringify({key:'ci-fixture',value:'persistent under user data'}),
+  });
+  assert.equal(memory.status,200);
+  assert.equal(JSON.parse(readFileSync(join(installed.env.JACO_MEMORY_DIR,'ci-fixture.json'),'utf8')).value,'persistent under user data');
   const ask=()=>fetch(`http://127.0.0.1:${port}/cortex/brain`,{
     method:'POST',headers:{Authorization:'Bearer fixture-startup-token-1234567890','content-type':'application/json'},
     body:JSON.stringify({system:'startup rules',user:'Return exactly: JACO_SEER_READY',max_tokens:32,temperature:0,startup_probe:true}),

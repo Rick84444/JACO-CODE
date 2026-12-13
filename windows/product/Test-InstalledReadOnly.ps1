@@ -173,7 +173,18 @@ try {
     }
     $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
     if ($info.dataRoot) {
-      Get-Content -LiteralPath (Join-Path $info.dataRoot 'logs\startup\runtime.err.log') -Tail 30 -ErrorAction SilentlyContinue | Write-Host
+      # SEER inherits Workplace's stderr. Report diagnostic categories rather
+      # than raw logs, which could contain credentials or private paths.
+      foreach ($service in @('runtime','workplace','seer','novaBridge','cdp')) {
+        $errPath = Join-Path $info.dataRoot "logs\startup\$service.err.log"
+        $details = Get-Content -LiteralPath $errPath -Tail 100 -ErrorAction SilentlyContinue
+        if (!$details) { continue }
+        $codes = ($details | ForEach-Object {
+          [regex]::Matches($_, '\b(?:EPERM|EACCES|EEXIST|EROFS|ENOENT|EADDRINUSE|ERR_MODULE_NOT_FOUND|SQLITE_[A-Z_]+|SEER_TOKEN_REQUIRED_MIN_24)\b').Value
+        } | Select-Object -Unique) -join ','
+        $state = if (($details -join "`n") -match '\.agent-state') { ':agent-state' } else { '' }
+        if ($codes) { Write-Host "CI_STANDARD_USER_SERVICE_LOG:${service}:${codes}$state" }
+      }
     }
     throw "CI_STANDARD_USER_START_FAILED:$($child.ExitCode):$fail"
   }
@@ -204,6 +215,14 @@ try {
     throw 'CI_STANDARD_USER_WRONG_RUNTIME_EXECUTABLE'
   }
   if (!(Test-Path -LiteralPath (Join-Path $info.dataRoot '.jaco\workspace\events.ndjson'))) { throw 'CI_STANDARD_USER_JOURNAL_NOT_IN_LOCALAPPDATA' }
+  $seerState = Join-Path $info.dataRoot '.agent-state\seer\seer.db'
+  $seerMemory = Join-Path $info.dataRoot '.jaco\memory\seer'
+  if (!(Test-Path -LiteralPath $seerState -PathType Leaf) -or !(Test-Path -LiteralPath $seerMemory -PathType Container)) {
+    throw 'CI_STANDARD_USER_SEER_STATE_NOT_IN_LOCALAPPDATA'
+  }
+  foreach ($rel in @('.agent-state','agents\.agent-state','.jaco\memory\seer')) {
+    if (Test-Path -LiteralPath (Join-Path $expectedBootRoot $rel)) { throw "CI_AGENT_STATE_WRITTEN_UNDER_PAYLOAD:$rel" }
+  }
   if (Test-Path -LiteralPath (Join-Path $expectedBootRoot 'runtime\.jaco\workspace')) { throw 'CI_JOURNAL_WRITTEN_UNDER_PAYLOAD' }
   if ($PerUserBoot) {
     Write-Host 'JACO_STANDARD_USER_INSTALLED_LOCALAPPDATA_BOOT_VERIFIED'
