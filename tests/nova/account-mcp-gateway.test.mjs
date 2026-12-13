@@ -684,3 +684,45 @@ test('runtime capability probing is disabled by default', async () => {
   assert.equal(listed.computers[0].version, undefined);
   assert.equal(pc.probes.length + pc.seen.length, 0);
 });
+
+test('two chat grants on one account share the direct read, goal receipt and scoped memory contract', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
+  const goalId = 'foundation-demo-fixture', receipt = 'fixture:read:line-count';
+  const plans = [], entries = [];
+  const ok = body => ({ status: 200, body: { success: true, ...body } });
+  const pc = await w.pc('owner', async ({ method, path, body }) => {
+    if (path === '/api/runtime/identity') return ok({ version: '0.24.0' });
+    if (path.endsWith('/connections/call')) return ok({ text: '3 lines', isError: false });
+    if (method === 'POST' && path === '/api/aura/workbench/start-goal') {
+      plans.push({ id: goalId, title: 'Count lines', status: 'ACTIVE', progress: { done: 0, total: 1 }, nodes: [] });
+      return { status: 201, body: { success: true, goal: { id: goalId } } };
+    }
+    if (path === '/api/aura/plan') return ok({ plans });
+    if (path.endsWith('/memory/write')) {
+      const entry = { id: 'm-fixture', at: '2026-12-13T21:24:00.000Z', ...body };
+      entries.push(entry);
+      return ok({ entry });
+    }
+    if (path.endsWith('/memory/read')) return ok({ entries: entries.filter(e => e.goalId === body.goalId), total: entries.length });
+    throw new Error('Unexpected fixture route: ' + method + ' ' + path);
+  });
+  const first = (await w.connect('owner')).tokens.access_token;
+  const second = (await w.connect('owner')).tokens.access_token;
+  const outsider = (await w.connect('different-owner')).tokens.access_token;
+  assert.equal((await w.call(first, 'jaco_account')).structuredContent.computers[0].computer, PC);
+  assert.equal((await w.call(second, 'jaco_account')).structuredContent.computers[0].computer, PC);
+  const direct = await w.call(first, 'jaco_use_connection', { connection: 'demo-docs', tool: 'count_lines', arguments: { file: 'sample.txt' } });
+  assert.equal(direct.content[0].text, '3 lines');
+  assert.equal(plans.length, 0, 'direct tools do not create background jobs');
+  const goal = await w.call(first, 'jaco_submit_goal', { goal: 'Count the lines of the demo sample.', requestId: 'foundation-demo-fixture-1' });
+  assert.equal(goal.structuredContent.state, 'ACCEPTED');
+  assert.equal(goal.structuredContent.goalId, goalId);
+  assert.equal((await w.call(second, 'jaco_plan')).structuredContent.goals[0].status, 'ACTIVE');
+  Object.assign(plans[0], { status: 'VERIFIED', progress: { done: 1, total: 1 },
+    nodes: [{ key: 'demo', title: 'Count sample', status: 'VERIFIED', statusText: 'Done', evidenceRefs: [receipt] }] });
+  assert.deepEqual((await w.call(second, 'jaco_plan')).structuredContent.goals[0].steps[0].evidence, [receipt]);
+  assert.equal((await w.call(second, 'jaco_memory_write', { text: '3 lines', kind: 'result', goalId })).structuredContent.saved, true);
+  assert.equal((await w.call(first, 'jaco_memory_read', { goalId })).structuredContent.entries[0].text, '3 lines');
+  assert.equal((await w.call(outsider, 'jaco_plan')).structuredContent.error, 'NO_COMPUTER');
+  assert.equal(pc.seen.filter(r => r.method === 'POST' && r.path === '/api/aura/workbench/start-goal').length, 1);
+});

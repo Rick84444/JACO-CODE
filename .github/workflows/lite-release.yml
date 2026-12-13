@@ -4,7 +4,7 @@ on:
     paths: ['lite/**', 'tools/build-lite.mjs', 'tools/verify-lite.mjs', 'tools/serve-dir.mjs', 'tests/nova/lite-install.test.mjs', 'tests/nova/*connections*', 'tests/nova/lite.test.mjs', 'tests/nova/gameboard-mcp-access.test.mjs', 'tests/nova/lite-chat-routing.test.mjs', 'tests/nova/jacocode-site.test.mjs', 'tests/nova/account-mcp-gateway.test.mjs', 'tests/nova/jaco-link-saas.test.mjs', 'site/**', 'agents/lib/aura-seer-chat.mjs', 'runtime/**', 'agents/**', 'gateway/**', 'package.json', 'package-lock.json', 'tests/nova/pixel-avf-contract.test.mjs', 'openspec/changes/harden-pixel-avf-terminal-release/**', '.github/workflows/lite-release.yml']
   push:
     branches: [main]
-    paths: ['runtime/**', 'agents/**', 'gateway/**', 'lite/**', 'windows/product/**', 'tools/**', 'scripts/**', 'skills/**', 'public/**', 'site/**', 'tests/nova/account-mcp-gateway.test.mjs', 'extensions/**', 'package.json', 'package-lock.json', '.github/workflows/lite-release.yml', '.github/workflows/jaco-windows-release.yml']
+    paths: ['runtime/**', 'agents/**', 'gateway/**', 'lite/**', 'windows/product/**', 'tools/**', 'scripts/**', 'skills/**', 'public/**', 'site/**', 'extensions/**', 'package.json', 'package-lock.json', '.github/workflows/lite-release.yml', '.github/workflows/jaco-windows-release.yml']
   # Every affected main revision builds, verifies and publishes the same checked downloads.
   # Manual dispatch remains available to recover or explicitly republish main.
   workflow_dispatch:
