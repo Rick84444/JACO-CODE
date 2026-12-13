@@ -46,10 +46,12 @@ try {
   $perUser = Join-Path $local 'Programs\JACO CODE'
   $setup = Join-Path $ProofDir 'JACO-Setup.exe'
   $setupArgs = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=guardianautostart')
-  $startUp = Join-Path ([Environment]::GetFolderPath('Startup')) 'JACO Health Guardian.lnk'
+  $startUp = $null
   foreach ($operation in @('INSTALL','REINSTALL')) {
-    $result = Start-Process -FilePath $setup -ArgumentList $setupArgs -PassThru -Wait
+    $setupLog = Join-Path $ProofDir ("setup-$operation.log")
+    $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
     if ($result.ExitCode -ne 0) { throw "CI_STANDARD_USER_SETUP_${operation}_FAILED:$($result.ExitCode)" }
+    $startUp = Join-Path ([Environment]::GetFolderPath('Startup')) 'JACO Health Guardian.lnk'
     $registeredPath = Get-ItemPropertyValue -Path 'HKCU:\Software\JACO CODE' -Name 'InstallRoot'
     if ($registeredPath -ne $perUser -or !(Test-Path -LiteralPath (Join-Path $perUser 'runtime\dist\server.cjs'))) {
       throw 'CI_STANDARD_USER_INSTALL_NOT_IN_LOCALAPPDATA'
@@ -80,6 +82,9 @@ try {
   if (!$child.WaitForExit(600000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
   if ($child.ExitCode -ne 0) {
     $fail = Get-Content -LiteralPath (Join-Path $proofDir 'failed.txt') -ErrorAction SilentlyContinue
+    if ($fail -match '^CI_STANDARD_USER_SETUP_(INSTALL|REINSTALL)_FAILED:') {
+      Get-Content -LiteralPath (Join-Path $proofDir "setup-$($Matches[1]).log") -Tail 30 -ErrorAction SilentlyContinue | Write-Host
+    }
     $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
     if ($info.dataRoot) {
       Get-Content -LiteralPath (Join-Path $info.dataRoot 'logs\startup\runtime.err.log') -Tail 30 -ErrorAction SilentlyContinue | Write-Host

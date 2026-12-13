@@ -166,8 +166,12 @@ jobs:
           $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
           $installDir = Join-Path $env:LOCALAPPDATA 'Programs\JACO CODE'
           $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=guardianautostart')
-          $first = Start-Process -FilePath $exe -ArgumentList $args -Wait -PassThru
-          if ($first.ExitCode -ne 0) { throw "INSTALL_FAILED:$($first.ExitCode)" }
+          $setupLog = Join-Path $env:RUNNER_TEMP 'jaco-setup-first.log'
+          $first = Start-Process -FilePath $exe -ArgumentList ($args + ('/LOG="{0}"' -f $setupLog)) -Wait -PassThru
+          if ($first.ExitCode -ne 0) {
+            Get-Content -LiteralPath $setupLog -Tail 30 -ErrorAction SilentlyContinue | Write-Host
+            throw "INSTALL_FAILED:$($first.ExitCode)"
+          }
           foreach ($file in @('runtime/dist/index.html','runtime/dist/server.cjs','tools/node/node.exe','windows/product/Start-JACO.ps1','windows/product/JACO-guardian-launch.vbs')) {
             if (-not (Test-Path (Join-Path $installDir $file))) { throw "INSTALLED_FILE_MISSING:$file" }
           }
