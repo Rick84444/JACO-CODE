@@ -16,7 +16,7 @@ export function parseCallMessage(raw) {
 }
 
 export function createAuraCallHost({
-  getCanvas, onUserText, onState = () => {}, fetchImpl = globalThis.fetch?.bind(globalThis),
+  getCanvas, onUserText, onState = (state) => { void state; }, fetchImpl = globalThis.fetch?.bind(globalThis),
   PeerConnection = globalThis.RTCPeerConnection, AudioContextImpl = globalThis.AudioContext || globalThis.webkitAudioContext,
   setTimer = setTimeout, clearTimer = clearTimeout, setRepeat = setInterval, clearRepeat = clearInterval,
 } = {}) {
