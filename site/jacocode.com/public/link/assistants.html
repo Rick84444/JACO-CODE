@@ -2,16 +2,24 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#050b12">
 <link rel="stylesheet" href="/link/style.css"><link rel="stylesheet" href="/link/assistants.css">
-<title>Use JACO in ChatGPT, Claude, Gemini and Muse</title></head><body>
+<title>JACO Hub: install, connect chats, tokens and computers</title></head><body>
 <main class="assistants">
 <div class="brand"><span class="brand-mark">J</span> JACO LINK</div>
-<h1 data-sv="Använd ditt JACO i ChatGPT, Claude, Gemini och Muse">Use your JACO in ChatGPT, Claude, Gemini and Muse</h1>
-<p data-sv="Lägg till adressen nedan i assistenten och logga in med ditt JACO-konto. Då når den din egen dator: Aura, planen och de MCP-kopplingar du väljer att dela.">Add the address below to the assistant and sign in with your JACO account. It then reaches your own computer: Aura, the plan and the MCP connections you choose to share.</p>
-<div class="address"><code id="address">https://jacocode.com/mcp</code><button id="copy" class="secondary" type="button" data-sv="Kopiera">Copy</button></div>
+<h1 data-sv="JACO Hub: allt på ett ställe">JACO Hub: everything in one place</h1>
 <p id="account" role="status" aria-live="polite">…</p>
-<p><a href="/link/health.html" data-sv="Dina datorer och Computer Health">Your computers and Computer Health</a></p>
 
-<section aria-labelledby="add"><h2 id="add" data-sv="Lägg till i din assistent">Add it to your assistant</h2>
+<section id="get" aria-labelledby="get-title"><h2 id="get-title" data-sv="1. Skaffa JACO på din dator">1. Get JACO on your computer</h2>
+<p data-sv="JACO Desktop är appen med Aura och IDE:t. Installera den en gång, sedan startar du den härifrån.">JACO Desktop is the app with Aura and the IDE. Install it once, then start it from here.</p>
+<p class="row"><a id="download" class="btn primary-link" href="/download/JACO-Setup.exe" download data-sv="Ladda ner JACO för Windows">Download JACO for Windows</a>
+<button id="opendesktop" class="secondary" type="button" data-sv="Öppna i JACO Desktop">Open in JACO Desktop</button></p>
+<p id="desktopnote" role="status" aria-live="polite"></p>
+<small data-sv="Öppna filen när den har laddats ner. Installationen visar villkoren och ber dig bekräfta full åtkomst. Är den inte kodsignerad ännu kan Windows varna om okänd utgivare; kontrollsumman finns på release-sidan.">Open the file when it has downloaded. The setup shows the terms and asks you to confirm full access. If it is not code-signed yet, Windows may warn about an unknown publisher; the checksum is on the release page.</small></section>
+
+<section id="granted" aria-labelledby="granted-title" hidden><h2 id="granted-title" data-sv="2. Kopplade chattar">2. Connected chats</h2>
+<p id="none" data-sv="Ingen chatt är kopplad ännu. Lägg till en nedan.">No chat is connected yet. Add one below.</p><ul id="list"></ul></section>
+
+<section aria-labelledby="add"><h2 id="add" data-sv="3. Koppla en chatt: adress, steg och token">3. Connect a chat: address, steps and token</h2>
+<div class="address"><code id="address">https://jacocode.com/mcp</code><button id="copy" class="secondary" type="button" data-sv="Kopiera">Copy</button></div>
 <details open><summary>ChatGPT</summary><ol>
 <li data-sv="Öppna chatgpt.com/plugins på datorn, välj plus och sedan ”Add custom MCP server”.">Open chatgpt.com/plugins on a computer, choose the plus sign and then “Add custom MCP server”.</li>
 <li data-sv="Skriv namnet JACO, klistra in adressen och välj OAuth.">Enter the name JACO, paste the address and choose OAuth.</li>
@@ -34,10 +42,10 @@
 <li data-sv="Kör kommandot ”MCP: Add Server”, välj HTTP och klistra in adressen.">Run the command “MCP: Add Server”, choose HTTP and paste the address.</li>
 <li data-sv="Starta servern och godkänn inloggningen.">Start the server and approve the sign-in.</li></ol></details></section>
 
-<section aria-labelledby="share"><h2 id="share" data-sv="Välj vad assistenten får göra">Choose what the assistant may do</h2>
+<section aria-labelledby="share"><h2 id="share" data-sv="5. Välj vad assistenten får göra">5. Choose what the assistant may do</h2>
 <p data-sv="Ingen av dina MCP-kopplingar delas från början. I JACO på datorn: öppna Enheter, sedan JACO Link, och välj Läsa eller Full access för varje koppling under ”Delas med assistenter”. Med full access kan assistenten även ändra och ta bort. Betalningsverktyg som JACO känner igen är spärrade.">None of your MCP connections is shared at first. In JACO on the computer, open Devices, then JACO Link, and choose Read or Full access for each connection under “Shared with assistants”. With full access the assistant can also change and delete. Payment tools that JACO recognises are blocked.</p></section>
 
-<section aria-labelledby="pat"><h2 id="pat" data-sv="Assistenter utan inloggning (token)">Assistants without sign-in (token)</h2>
+<section aria-labelledby="pat"><h2 id="pat" data-sv="4. API-token (för assistenter utan inloggning)">4. API token (for assistants that cannot sign in)</h2>
 <p data-sv="För assistenter som inte kan logga in med OAuth, till exempel Gemini CLI: skapa en personlig token, ge assistenten adressen ovan och skicka token som headern Authorization: Bearer. Token visas bara en gång, gäller 90 dagar och kan tas bort nedan. Behandla den som ett lösenord.">For assistants that cannot sign in with OAuth, for example Gemini CLI: create a personal token, give the assistant the address above and send the token as the header Authorization: Bearer. It is shown once, lasts 90 days and can be removed below. Treat it like a password.</p>
 <form id="tokenform"><label><span data-sv="Namn">Name</span> <input id="tokenname" maxlength="60" required placeholder="Gemini CLI"></label>
 <label><input type="checkbox" name="tscope" value="jaco.tools" checked> <span data-sv="Läsa genom delade kopplingar">Read through shared connections</span></label>
@@ -55,7 +63,5 @@
 <li><span data-sv="Registrering (RFC 7591)">Registration (RFC 7591)</span>: <code>https://jacocode.com/oauth/register</code></li>
 <li><span data-sv="Klient-ID: skapas automatiskt vid registreringen. Klient-hemlighet: ingen (PKCE används).">Client ID: created automatically at registration. Client secret: none (PKCE is used).</span></li></ul></section>
 
-<section id="granted" aria-labelledby="granted-title" hidden><h2 id="granted-title" data-sv="Assistenter med åtkomst">Assistants with access</h2>
-<p id="none" data-sv="Ingen assistent är ansluten ännu.">No assistant is connected yet.</p><ul id="list"></ul></section>
-<p><a href="/link/remote.html" data-sv="Öppna JACO Remote">Open JACO Remote</a></p>
+<section aria-labelledby="pcs"><h2 id="pcs" data-sv="6. Dina datorer">6. Your computers</h2><p id="computers" role="status"></p><p class="row"><a href="/link/health.html" data-sv="Datorer och Computer Health">Computers and Computer Health</a> · <a href="/link/remote.html" data-sv="Öppna JACO Remote (Aura och chatt)">Open JACO Remote (Aura and chat)</a></p></section>
 </main><script type="module" src="/link/assistants.js"></script></body></html>

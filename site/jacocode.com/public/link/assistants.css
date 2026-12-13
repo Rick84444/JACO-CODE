@@ -7,3 +7,4 @@
 .assistants ul li{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;border-top:1px solid #203643;padding:11px 0}.assistants ul small{display:block;color:#9aafbd}
 .assistants :focus-visible{outline:3px solid #84e3f3;outline-offset:2px}
 .assistants [hidden]{display:none}
+.assistants .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.assistants .btn{display:inline-flex}

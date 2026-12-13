@@ -1,6 +1,6 @@
 # JACO CODE installed Windows launcher. Always runs unelevated after setup.
 # Code is installed under Program Files; secrets, workspaces and logs stay under LocalAppData.
-param([switch]$NoBrowser)
+param([switch]$NoBrowser, [string]$DeepLink = '')
 $ErrorActionPreference = 'Stop'
 $InstallRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $Node = Join-Path $InstallRoot 'tools\node\node.exe'
@@ -31,6 +31,9 @@ $env:JACO_START_MODE = 'production'
 $env:JACO_INSTALLED = '1'
 $env:JACO_NODE_EXECUTABLE = $Node
 $env:PATH = (Split-Path $Node -Parent) + [System.IO.Path]::PathSeparator + $env:PATH
+# A jaco:// link opens the GUI on a fixed view. Unknown links open the normal start page; nothing in the link is executed.
+$env:JACO_OPEN_PATH = ''
+if ($DeepLink -match '^jaco://open(/(chats|aura|ide))?/?$') { if ($Matches[2] -eq 'chats') { $env:JACO_OPEN_PATH = '/#devices' } }
 $entry = Join-Path $InstallRoot 'agents\lib\local-stack.mjs'
 $args = @($entry)
 if (-not $NoBrowser) { $args += '--open' }
