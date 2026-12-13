@@ -10,7 +10,7 @@ let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=fals
 const pending=new Map();
 var tel={calls:[],ok:0,fail:0,events:[]},cosmos=null;
 const LIMIT=80;
-const views=['core','chat','call','plan','memory','decisions'];
+const views=['core','chat','call','chats','ide','plan','memory','decisions'];
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
@@ -48,7 +48,7 @@ async function getHosts(){
     picker.hidden=hosts.length<2;
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
-    show('pair',!selected);show('workspace',Boolean(selected));void refreshWake();
+    show('pair',!selected);show('workspace',Boolean(selected));drawChats();void refreshWake();
     state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':'No computer',
       selected?'JACO account · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Open JACO Link on Windows to pair.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
@@ -107,7 +107,7 @@ function controls(container,items){
 }
 function insertMessage(role,content){if(typeof logEvent==='function')logEvent('ok',(role==='operator'?'You: ':'Aura: ')+content);
   const node=el('article','msg '+role);
-  node.append(el('small','',role==='operator'?'YOU':'AURA'),el('div','',content));
+  node.append(el('small','',role==='operator'?'You':'Aura'),el('div','',content));
   $('messages').append(node);
   while($('messages').children.length>60)$('messages').firstChild.remove();
   $('messages').scrollTop=$('messages').scrollHeight;
@@ -304,7 +304,7 @@ function callUi(){
 function callStatus(message){text($('callStatus'),message);}
 function callLog(who,message){
   const node=el('article','msg '+(who==='you'?'operator':'aura'));
-  node.append(el('small','',who==='you'?'YOU':'AURA'),el('div','',message));
+  node.append(el('small','',who==='you'?'You':'Aura'),el('div','',message));
   $('callLog').append(node);while($('callLog').children.length>30)$('callLog').firstChild.remove();
   $('callLog').scrollTop=$('callLog').scrollHeight;
 }
@@ -338,6 +338,7 @@ function showView(view){
   void refresh(view).catch(e=>error('No answer from the computer: '+e.message));
 }
 async function refresh(view){
+  if(view==='chats'){await loadChats();return;}
   if(!selected || socket?.readyState!==WebSocket.OPEN)return;
   if(view==='core')return refreshCore();
   if(view==='chat')return refreshChat();
@@ -349,7 +350,7 @@ async function initialize(){
   try{
     const me=await api('/me');
     text($('pcstate'),'Signed in as '+me.email);
-    show('login',false);show('signout',true);connect();await getHosts();
+    show('login',false);show('signout',true);connect();void loadChats();await getHosts();
     openFromHash();
   }catch(e){
     show('login',true);show('signout',false);show('workspace',false);show('pair',false);
@@ -377,10 +378,65 @@ $('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.
 $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
-setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
+setInterval(()=>{if(document.visibilityState==='visible'&&online){void getHosts();void loadChats();}},30000);
 cosmos=startCosmos($('cosmos'));
 setupCall();
 void setupPush();
+// ---- Connected chats: which chat apps (ChatGPT, Claude, Gemini, Muse...) are signed in to this account. Read from the OAuth grants on the server.
+var chats=null,chatsFailed=false;
+const ago=t=>{const s=Math.max(0,Math.floor(Date.now()/1000-t));return s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<129600?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago';};
+const day=t=>new Date(t*1000).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'});
+const SCOPE_TEXT={'jaco.read':'see status and plan','jaco.tools':'read through shared connections','jaco.write':'change through connections with full access','jaco.goal':'give Aura goals','jaco.memory':'shared memory'};
+async function loadChats(){
+  try{chats=(await api('/assistants')).assistants||[];chatsFailed=false;}catch{chatsFailed=true;}
+  drawChats();
+}
+function chatChip(c){
+  const li=el('li','chat-chip');li.dataset.app=c.app||'other';
+  const live=Date.now()/1000-c.lastUsedAt<900;
+  li.append(el('i','chat-glyph',(c.label||'?').slice(0,1).toUpperCase()),el('span','',c.label||'Chat'),el('em','',(live?'active · ':'')+ago(c.lastUsedAt)));
+  if(live)li.classList.add('live');
+  return li;
+}
+function disconnectButton(c){
+  const b=el('button','danger','Disconnect');b.type='button';b.setAttribute('aria-label','Disconnect '+c.label);
+  b.addEventListener('click',async()=>{
+    if(!confirm('Disconnect '+c.label+'? It loses access to your JACO account at once. You can connect it again later.'))return;
+    b.disabled=true;
+    try{await api('/assistants/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:c.id})});error('');await loadChats();}
+    catch(e){b.disabled=false;error('The chat could not be disconnected: '+e.message);}
+  });
+  return b;
+}
+function chatCard(c){
+  const row=el('article','card chat-card');row.dataset.app=c.app||'other';
+  const head=el('div','chat-head');head.append(el('i','chat-glyph',(c.label||'?').slice(0,1).toUpperCase()),el('h3','',c.label||'Chat'));
+  const how=c.kind==='token'?'Personal token':'Signed in';
+  row.append(head,el('p','','Connected '+day(c.createdAt)+' · last used '+ago(c.lastUsedAt)+' · '+how),
+    el('small','','Can: '+(c.scopes||[]).map(x=>SCOPE_TEXT[x]||x).join(', ')+(c.expiresAt?' · access ends '+day(c.expiresAt)+'':'')));
+  const actions=el('div','actions');actions.append(disconnectButton(c));row.append(actions);
+  return row;
+}
+function drawChats(){
+  const list=Array.isArray(chats)?chats:[];
+  const note=chatsFailed?'Chat connections could not be read right now.':'';
+  const empty='No chat is connected yet. Add ChatGPT, Claude, Gemini or Muse so they can work with your computer.';
+  const strip=$('chatStrip');
+  if(strip){strip.replaceChildren();
+    if(list.length)for(const c of list.slice(0,8))strip.append(chatChip(c));
+    else strip.append(el('li','chat-empty',note||empty));}
+  const full=$('chatList');
+  if(full){full.replaceChildren();
+    if(list.length)for(const c of list)full.append(chatCard(c));
+    else full.append(card(note?'Unavailable':'No chats connected',note||empty));}
+  const pair=$('pairChats');
+  if(pair){pair.hidden=Boolean(selected);pair.replaceChildren();
+    const box=el('div','hud chats-pair-box');box.append(el('h3','','CONNECTED CHATS'));
+    if(list.length){const ul=el('ul','chat-strip');for(const c of list.slice(0,8))ul.append(chatChip(c));box.append(ul);
+      const a=el('a','link-btn','Manage chats');a.href='/link/assistants.html';box.append(a);}
+    else{box.append(el('p','',note||empty));const a=el('a','link-btn','Connect a chat');a.href='/link/assistants.html';box.append(a);}
+    pair.append(box);}
+}
 // ---- Core: live command deck. Every number here is measured in this browser or read from the computer; nothing is invented.
 function telemetry(ok,started,path){
   const ms=Math.round(performance.now()-started);tel.calls.push({t:Date.now(),ms,ok});if(tel.calls.length>60)tel.calls.shift();
@@ -403,7 +459,7 @@ function setKpi(id,value,sub,tone){const box=$(id);if(!box)return;text(box.query
 function drawCore(){
   if(!$('core'))return;
   const host=hosts.find(h=>h.deviceId===selected);const up=Boolean(host&&socket?.readyState===WebSocket.OPEN);
-  setKpi('kpiPc',up?'ONLINE':'OFFLINE',(host?.label||'Windows PC').slice(0,22),up?'ok':'bad');
+  setKpi('kpiPc',up?'Online':'Offline',(host?.label||'Windows PC').slice(0,22),up?'ok':'bad');
   const nodes=(core.plan?.plans||[]).flatMap(p=>Array.isArray(p.nodes)?p.nodes:[]);
   const st=s=>String(s.status||'').toUpperCase();
   const done=nodes.filter(n=>/DONE|COMPLETE|SUCCE|VERIFIED/.test(st(n))).length;
@@ -415,15 +471,15 @@ function drawCore(){
   const mem=Array.isArray(core.memory?.entries)?core.memory.entries.length:null;
   setKpi('kpiMemory',mem===null?'—':String(mem),'knowledge items','');
   const recent=tel.calls.filter(c=>c.ok).slice(-10);const avg=recent.length?Math.round(recent.reduce((a,c)=>a+c.ms,0)/recent.length):null;
-  text($('latency'),avg===null?'—':avg+' ms');text($('latencyNote'),avg===null?'no round trips yet':avg<400?'OPTIMAL':avg<1500?'OK':'SLOW');
+  text($('latency'),avg===null?'—':avg+' ms');text($('latencyNote'),avg===null?'no round trips yet':avg<400?'Fast':avg<1500?'OK':'Slow');
   const total=tel.ok+tel.fail;const integrity=total?Math.round(tel.ok/total*1000)/10:null;
   text($('integrity'),integrity===null?'—':integrity+'%');
   $('integrityRing').style.setProperty('--p',String(integrity??0));
   const rows={matrixAnalyze:waiting,matrixDecide:pend??0,matrixExecute:running};
   for(const [id,v] of Object.entries(rows))text($(id),core.plan||id==='matrixDecide'&&pend!==null?String(v):'—');
-  const proto=[['protoTls','ACTIVE','ok'],['protoManual','ACTIVE','ok'],
-    ['protoPush',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ON':'OFF',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ok':'off'],
-    ['protoRuntime',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'UNVERIFIED':'REPORTED',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'off':'ok']];
+  const proto=[['protoTls','Active','ok'],['protoManual','Active','ok'],
+    ['protoPush',typeof Notification!=='undefined'&&Notification.permission==='granted'?'On':'Off',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ok':'off'],
+    ['protoRuntime',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'Unverified':'Reported',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'off':'ok']];
   for(const [id,v,tone] of proto){const n=$(id);text(n,v);n.dataset.tone=tone;}
   drawFlow();drawEvents();
 }
@@ -431,12 +487,12 @@ function drawFlow(){
   const c=$('flow');if(!c)return;const r=c.getBoundingClientRect();const dpr=Math.min(2,devicePixelRatio||1);
   c.width=Math.max(1,r.width*dpr);c.height=Math.max(1,r.height*dpr);const g=c.getContext('2d');g.scale(dpr,dpr);
   const w=r.width,h=r.height,pts=tel.calls.slice(-40);
-  g.strokeStyle='rgba(90,215,255,.12)';g.lineWidth=1;for(let i=1;i<4;i++){g.beginPath();g.moveTo(0,h*i/4);g.lineTo(w,h*i/4);g.stroke();}
+  g.strokeStyle='rgba(168,184,196,.13)';g.lineWidth=1;for(let i=1;i<4;i++){g.beginPath();g.moveTo(0,h*i/4);g.lineTo(w,h*i/4);g.stroke();}
   if(pts.length<2){g.fillStyle='rgba(143,162,196,.7)';g.font='11px system-ui';g.fillText('Activity appears as Aura and the phone talk',8,h/2+4);return;}
   const max=Math.max(200,...pts.map(p=>p.ms));const x=i=>i/(pts.length-1)*w,y=p=>h-6-(p.ms/max)*(h-14);
-  const grad=g.createLinearGradient(0,0,w,0);grad.addColorStop(0,'#22d3ee');grad.addColorStop(.6,'#3b82f6');grad.addColorStop(1,'#fbbf24');
-  g.beginPath();pts.forEach((p,i)=>i?g.lineTo(x(i),y(p)):g.moveTo(x(i),y(p)));g.strokeStyle=grad;g.lineWidth=2;g.shadowColor='#3b82f6';g.shadowBlur=10;g.stroke();
-  g.lineTo(w,h);g.lineTo(0,h);g.closePath();const fill=g.createLinearGradient(0,0,0,h);fill.addColorStop(0,'rgba(59,130,246,.28)');fill.addColorStop(1,'rgba(59,130,246,0)');g.shadowBlur=0;g.fillStyle=fill;g.fill();
+  const grad=g.createLinearGradient(0,0,w,0);grad.addColorStop(0,'#8ac5f6');grad.addColorStop(1,'#79baff');
+  g.beginPath();pts.forEach((p,i)=>i?g.lineTo(x(i),y(p)):g.moveTo(x(i),y(p)));g.strokeStyle=grad;g.lineWidth=2;g.shadowBlur=0;g.stroke();
+  g.lineTo(w,h);g.lineTo(0,h);g.closePath();const fill=g.createLinearGradient(0,0,0,h);fill.addColorStop(0,'rgba(138,197,246,.18)');fill.addColorStop(1,'rgba(138,197,246,0)');g.shadowBlur=0;g.fillStyle=fill;g.fill();
   pts.forEach((p,i)=>{if(!p.ok){g.fillStyle='#f87171';g.beginPath();g.arc(x(i),y(p),3,0,7);g.fill();}});
 }
 function drawEvents(){

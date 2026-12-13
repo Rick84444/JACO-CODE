@@ -1,0 +1,32 @@
+/* Connected chats and the JACO Hub, in JACO Desktop's design (tokens from desktop.css). */
+.chats-hud h3,.chats-pair-box h3{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;font-size:13px;font-weight:600;color:var(--jd-muted)}
+.link-btn{display:inline-flex;align-items:center;min-height:30px;padding:0 10px;border:1px solid var(--jd-edge);border-radius:8px;background:var(--jd-raised);color:var(--jd-titanium);font-size:12px;text-decoration:none;cursor:pointer}
+.link-btn:hover{border-color:var(--jd-accent);color:var(--jd-text)}
+.chat-strip{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.chat-chip{display:flex;align-items:center;gap:8px;padding:5px 11px 5px 5px;background:var(--jd-raised);border:1px solid var(--jd-edge);border-radius:999px;font-size:13px}
+.chat-chip em{font-style:normal;font-size:11px;color:var(--jd-subtle)}
+.chat-chip.live{border-color:#8ed8bf66}.chat-chip.live em{color:var(--jd-ok)}
+.chat-empty{color:var(--jd-muted);font-size:13px;list-style:none}
+.chat-glyph{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;font-style:normal;font-weight:700;font-size:12px;color:#0d1014;background:var(--jd-accent)}
+[data-app=chatgpt] .chat-glyph{background:#8ed8bf}[data-app=claude] .chat-glyph,[data-app=claude-code] .chat-glyph{background:#d6b27b}
+[data-app=gemini] .chat-glyph{background:#9db8f6}[data-app=muse] .chat-glyph{background:#c4a6f1}
+.chat-head{display:flex;align-items:center;gap:10px}.chat-head h3{margin:0}
+.chats-pair{margin-top:12px}.chats-pair-box{padding:12px;text-align:left;background:var(--jd-surface);border:1px solid var(--jd-line);border-radius:10px}
+.chats-pair-box .link-btn{margin-top:10px}
+
+/* JACO Hub page */
+.assistants{background:var(--jd-bg);color:var(--jd-text);font-family:var(--jd-font)}
+.assistants h1{font-size:24px;font-weight:600;letter-spacing:0}
+.assistants section{background:var(--jd-surface);border:1px solid var(--jd-line);border-radius:12px;padding:16px;margin-top:0}
+.assistants h2{font-size:16px;font-weight:600;margin:0;color:var(--jd-text)}
+.assistants p,.assistants small{color:var(--jd-muted)}
+.assistants .brand{font-weight:600;letter-spacing:0}
+.assistants code{background:var(--jd-raised);border:1px solid var(--jd-edge);color:var(--jd-text)}
+.assistants details{border-top:1px solid var(--jd-line)}
+.assistants ul li{border-top:1px solid var(--jd-line)}
+.assistants .primary-link{background:var(--jd-accent);color:#0d1014;border-radius:9px}
+.assistants .secondary{background:var(--jd-raised);border:1px solid var(--jd-edge);color:var(--jd-titanium);border-radius:9px}
+.assistants input[type=text],.assistants input:not([type]){min-height:38px;padding:0 10px}
+.assistants a{color:var(--jd-accent)}
+.assistants .primary-link{color:#0d1014}
+a.secondary,a.primary-link{display:inline-flex;align-items:center;text-decoration:none}.notice .actions{display:flex;gap:10px;flex-wrap:wrap}
