@@ -133,6 +133,34 @@ test('only the pinned clients and their own return addresses are accepted', () =
   for (const id of ['https://evil.example/client.json', 'https://chatgpt.com.evil.example/oauth/client.json', 'https://chatgpt.com/oauth/a/b/client.json', '', null]) assert.equal(knownClient(id), null);
 });
 
+test('dynamic registration (RFC 7591) is advertised, only accepts pinned return addresses, and the registered client completes the flow', async () => {
+  const w = world();
+  const issuer = await (await w.fetch('/.well-known/oauth-authorization-server')).json();
+  assert.equal(issuer.registration_endpoint, ORIGIN + '/oauth/register');
+  const register = (body, headers = { 'content-type': 'application/json' }) => w.fetch('/oauth/register', { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  const ok = await register({ client_name: 'My spoof', redirect_uris: [CHATGPT_BACK], token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] });
+  assert.equal(ok.status, 201);
+  const client = await ok.json();
+  assert.match(client.client_id, /^dcr_/);
+  assert.equal(client.client_name, 'ChatGPT'); // the name is derived from the address, never taken from the caller
+  assert.deepEqual(client.redirect_uris, [CHATGPT_BACK]);
+  for (const bad of [
+    { redirect_uris: ['https://evil.example/cb'] }, { redirect_uris: [CHATGPT_BACK, 'https://evil.example/cb'] }, { redirect_uris: ['http://localhost/callback'] },
+    { redirect_uris: [] }, {}, { redirect_uris: [CHATGPT_BACK + '?x=1'] }, { redirect_uris: [CHATGPT_BACK], token_endpoint_auth_method: 'client_secret_basic' },
+  ]) assert.equal((await register(bad)).status, 400, JSON.stringify(bad));
+  assert.equal((await register('not json')).status, 400);
+  assert.equal((await register({ redirect_uris: [CHATGPT_BACK] }, { 'content-type': 'text/plain' })).status, 400);
+  assert.equal((await w.fetch('/oauth/register')).status, 405);
+  const done = await w.connect('owner', { client: client.client_id });
+  assert.equal(done.allowed.status, 302);
+  assert.ok(done.tokens.access_token);
+  // A registered client cannot use an address it did not register, and a forged client id is refused.
+  const other = await w.consent('owner', { client: client.client_id, redirect: 'https://chatgpt.com/connector/oauth/abc' });
+  assert.equal(other.page.status, 400);
+  const forged = await w.consent('owner', { client: client.client_id.slice(0, -2) + 'AA' });
+  assert.equal(forged.page.status, 400);
+});
+
 test('a request that cannot be trusted is answered here, never redirected', async () => {
   const w = world();
   for (const query of [{ client_id: 'https://evil.example/client.json' }, { redirect_uri: 'https://evil.example/' }]) {
