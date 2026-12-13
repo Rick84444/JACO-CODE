@@ -28,22 +28,25 @@ const V31_ASSET='/branding/aura-anatomical.glb';
 const V31_BYTES=45304080;
 const V31_SHA256='ea9c4646cf197f042fa4a39ea8ecd5a438adb1b0865c8eddb0749d0915bd6129';
 async function loadAvatar(signal,webcam=false){
-  if(webcam)try{
-    const response=await fetch('/api/aura/stage-media/model.glb',{signal,cache:'no-store'});
+  if(webcam)for(const [file,version,size,digest] of [
+    ['333e2.glb','333E2',48312052,'aebeeb56db501f117f0e03ce4b0c16a41abb0fbacdc3cc7c55ae0653c8bbd615'],
+    ['model.glb','333E2-G',54395476,'f4436a5580ab20adf9cf25ccf720e8729cab1645c7e8e43dd540ca0d3e66b9d7'],
+  ])try{
+    const response=await fetch('/api/aura/stage-media/'+file,{signal,cache:'no-store'});
     if(response.ok&&response.headers.get('content-type')?.includes('model/gltf-binary')){
       const bytes=await response.arrayBuffer();
       const head=new DataView(bytes);
-      if(bytes.byteLength!==54395476||head.getUint32(0,true)!==0x46546c67||head.getUint32(4,true)!==2||head.getUint32(8,true)!==bytes.byteLength)throw Error('AURA_333E2-G_HEADER');
+      if(bytes.byteLength!==size||head.getUint32(0,true)!==0x46546c67||head.getUint32(4,true)!==2||head.getUint32(8,true)!==bytes.byteLength)throw Error('AURA_'+version+'_HEADER');
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
-      if(hash!=='f4436a5580ab20adf9cf25ccf720e8729cab1645c7e8e43dd540ca0d3e66b9d7')throw Error('AURA_333E2-G_HASH');
+      if(hash!==digest)throw Error('AURA_'+version+'_HASH');
       const gltf=await imageElementLoader().parseAsync(bytes,'');
       const camera=gltf.cameras.find(c=>c.name==='Camera'&&c.isPerspectiveCamera);
       const requiredBones=['Head','Neck','Spine2','LeftShoulder','RightShoulder','PonytailRoot','Ponytail1','Ponytail2','Ponytail3'];
       const requiredMorphs=['eyeBlinkLeft','eyeBlinkRight','jawOpen','mouthSmileLeft','mouthSmileRight','browInnerUp',...VISEMES,'mouthClose','mouthPressLeft','mouthPressRight'];
       const bones=new Set();let face=false;
       gltf.scene.traverse(o=>{if(o.isBone)bones.add(o.name);if(o.isSkinnedMesh&&o.morphTargetDictionary&&requiredMorphs.every(n=>n in o.morphTargetDictionary))face=true;});
-      if(!camera||!requiredBones.every(n=>bones.has(n))||!face){disposeModel(gltf.scene);throw Error('AURA_333E2-G_RIG_CONTRACT');}
-      return {gltf,anatomical:true,authored:true,office:true,officeCamera:camera,localStageMedia:true};
+      if(!camera||!requiredBones.every(n=>bones.has(n))||!face){disposeModel(gltf.scene);throw Error('AURA_'+version+'_RIG_CONTRACT');}
+      return {gltf,anatomical:true,authored:true,office:true,officeCamera:camera,localStageMedia:version};
     }
   }catch(error){if(signal?.aborted)throw error;console.warn('Optional Aura media unavailable; retaining standard model',error);}
   if(webcam)try{
@@ -1195,6 +1198,16 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
         // The GLB does not bake Blender's bounce on the dark sweatshirt.
         // Lift the fabric alone; don't push the face exposure to recover the seams.
         model.traverse(o=>{if(!o.isMesh)return;for(const m of Array.isArray(o.material)?o.material:[o.material]){
+          if(m?.name==='Studio00'&&m.emissiveMap){
+            // Preserve the photographed detail but let the studio lights shape the cheeks.
+            m.map=m.emissiveMap;
+            m.emissiveIntensity=.76;
+            m.color.setRGB(.22,.22,.22);
+            m.roughness=.92;
+            if('specularIntensity' in m)m.specularIntensity=.08;
+            m.needsUpdate=true;
+          }
+          if(m?.name==='Carbon cotton'){m.color.setRGB(.074,.075,.082);m.roughness=.94;}
           if(m?.name==='333H Carbon cotton - exact donor'){m.color.setRGB(.16,.164,.174);m.roughness=.93;m.sheenColor?.setRGB(.21,.21,.23);}
           if(m?.name==='41559 matte nickel zipper'||m?.name==='41559 dark brushed gunmetal')m.metalness*=.64;
         }});
@@ -1681,7 +1694,12 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       if(office){
         model.updateMatrixWorld(true);officeCamera.getWorldPosition(camera.position);officeCamera.getWorldQuaternion(camera.quaternion);
         const ratio=Math.max(1,1.05/Math.max(.35,camera.aspect));
-        camera.fov=Math.min(75,2*Math.atan(Math.tan(officeCamera.fov*Math.PI/360)*ratio)*180/Math.PI);camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
+        camera.fov=Math.min(75,2*Math.atan(Math.tan(officeCamera.fov*Math.PI/360)*ratio)*180/Math.PI);
+        if(localStageMedia){
+          camera.zoom=1.16;
+          camera.setViewOffset(camera.aspect,1,0,-.045,camera.aspect,1);
+        }
+        camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
         canvas.dataset.cameraMode='office-webcam';canvas.dataset.cameraDistance=camera.position.distanceTo(bones.get('Head').bone.getWorldPosition(headPoint)).toFixed(3);
         const center=bones.get('Head').bone.getWorldPosition(headPoint),y=center.y;
         const top=(1-headPoint.set(center.x,y+.15,center.z).project(camera).y)/2;
@@ -1699,7 +1717,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
 
       let signature=0;for(let j=0;j<Math.min(positions.length,6000);j+=31)signature+=positions[j]*(j+1);
       canvas.dataset.renderedPoints=String(total);canvas.dataset.renderer=anatomical?'rigged-anatomical-v31':'rigged-particle-field';
-      canvas.dataset.avatarVersion=localStageMedia?'333E2-G':office?'V40':authored?'V39.1':anatomical?'V31':'lightform';
+      canvas.dataset.avatarVersion=localStageMedia||(office?'V40':authored?'V39.1':anatomical?'V31':'lightform');
       canvas.dataset.hairPoints=String(groups.find(g=>g.kind===2)?.samples.length??0);
       canvas.dataset.torsoPoints=String(groups.find(g=>g.kind===1)?.samples.length??0);
       canvas.dataset.yaw=yaw.toFixed(4);canvas.dataset.blink=blink.toFixed(4);canvas.dataset.jaw=smoothJaw.toFixed(4);
@@ -1713,7 +1731,11 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       }
       canvas.dataset.geometrySignature=signature.toFixed(5);
       canvas.dataset.blinkMm=displacement(probes[0]).toFixed(3);
+      // A blink lasts about 0.2 s and a software-rendered frame can take longer than that, so the instantaneous value
+      // can miss every blink. The peak is a measured receipt of the deepest eyelid displacement seen so far.
+      canvas.dataset.blinkPeakMm=Math.max(Number(canvas.dataset.blinkPeakMm)||0,Number(canvas.dataset.blinkMm)).toFixed(3);
       canvas.dataset.jawMm=displacement(probes[1]).toFixed(3);
+      canvas.dataset.jawPeakMm=Math.max(Number(canvas.dataset.jawPeakMm)||0,Number(canvas.dataset.jawMm)).toFixed(3);
       canvas.dataset.cognitivePhase=phase;
       canvas.dataset.qualityTier=qualityTier>0.5?'high':'mobile-adaptive';
       canvas.dataset.audioConnected=String(voiceTracker.isConnected());
@@ -1762,7 +1784,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       if(disposed||suspended||contextLost||failed)return;
       const width=canvas.clientWidth,height=canvas.clientHeight;
       if(width<2||height<2)return;
-      const dpr=Math.min(window.devicePixelRatio||1,economy?1:1.5,Math.sqrt(1000000/(width*height)))*renderBudget.scale();
+      const dpr=Math.min(localStageMedia?Math.max(1.5,window.devicePixelRatio||1):window.devicePixelRatio||1,economy?1:1.5,Math.sqrt(1000000/(width*height)))*renderBudget.scale();
       canvas.dataset.renderScale=String(renderBudget.scale());
       const size=[width,height,dpr].join(':');
       if(lastSize!==size){renderer.setPixelRatio(dpr);renderer.setSize(width,height,false);lastSize=size;}
