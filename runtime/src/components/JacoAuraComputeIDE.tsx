@@ -433,6 +433,13 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const openChat = () => { setWorkspaceView('conversation'); setSidePanelOpen(false); window.dispatchEvent(new Event('jaco:aura:focus')); };
   const [connectionsTab,setConnectionsTab]=useState('models');
   const [sidebar, setSidebar] = useState<SidebarView>('explorer');
+  // jaco://open/chats (registered by the installer) opens this view, where the connected chats are listed.
+  useEffect(() => {
+    const open = () => { if (window.location.hash === '#devices') { setSidebar('devices'); setSidePanelOpen(true); } };
+    open();
+    window.addEventListener('hashchange', open);
+    return () => window.removeEventListener('hashchange', open);
+  }, []);
   const [terminalMode, setTerminalMode] = useState<TerminalMode>('raw');
   const [bottomPanel, setBottomPanel] = useState<BottomPanel>('missions');
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);

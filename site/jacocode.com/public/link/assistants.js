@@ -14,15 +14,16 @@ function say(text, href, label) {
   $('account').textContent = text;
   if (href) { const a = document.createElement('a'); a.href = href; a.textContent = label; $('account').append(' ', a); }
 }
+const comp = text => { $('computers').textContent = text; };
 function show(assistants) {
   $('granted').hidden = false;
   $('none').hidden = assistants.length > 0;
   $('list').replaceChildren(...assistants.map(a => {
     const row = document.createElement('li'), about = document.createElement('div'), name = document.createElement('strong'), detail = document.createElement('small'), remove = document.createElement('button');
-    name.textContent = a.clientName;
-    detail.textContent = `${a.scopes.map(s => SCOPES[s] || s).join(', ')} · ${t('använd', 'used')} ${date(a.lastUsedAt)}`;
-    remove.type = 'button'; remove.className = 'secondary'; remove.textContent = t('Ta bort åtkomst', 'Remove access');
-    remove.setAttribute('aria-label', `${remove.textContent}: ${a.clientName}`);
+    name.textContent = a.label || a.clientName;
+    detail.textContent = `${t('Kopplad', 'Connected')} ${date(a.createdAt)} · ${t('senast använd', 'last used')} ${date(a.lastUsedAt)} · ${a.scopes.map(s => SCOPES[s] || s).join(', ')}${a.kind === 'token' ? ' · ' + t('token', 'token') : ''}`;
+    remove.type = 'button'; remove.className = 'secondary'; remove.textContent = t('Koppla från', 'Disconnect');
+    remove.setAttribute('aria-label', `${remove.textContent}: ${a.label || a.clientName}`);
     remove.addEventListener('click', async () => {
       remove.disabled = true;
       try {
@@ -43,12 +44,13 @@ async function load() {
   if (r.status === 503) return say(t('Anslutning av assistenter är inte påslagen ännu.', 'Connecting assistants is not turned on yet.'));
   if (!r.ok) throw Error();
   const { assistants } = await r.json();
+  say(t('Inloggad. Allt du behöver finns nedan.', 'Signed in. Everything you need is below.'));
   const hosts = await fetch('/link/v1/hosts', { cache: 'no-store' }).then(x => x.ok ? x.json() : null).catch(() => null);
   const online = (hosts?.hosts || []).filter(h => h.online).length;
-  if (!hosts) say(t('Datorns status kunde inte läsas.', 'The computer’s status could not be read.'));
-  else if (online) say(t(`Din dator är ansluten${online > 1 ? ` (${online} datorer)` : ''}.`, `Your computer is connected${online > 1 ? ` (${online} computers)` : ''}.`));
-  else if (hosts.hosts?.length) say(t('Din dator är inte ansluten just nu. Starta JACO på den.', 'Your computer is not connected right now. Start JACO on it.'));
-  else say(t('Ingen dator är ansluten till kontot. Öppna JACO på datorn, sedan Enheter och JACO Link.', 'No computer is connected to the account. Open JACO on the computer, then Devices and JACO Link.'));
+  if (!hosts) comp(t('Datorns status kunde inte läsas.', 'The computer’s status could not be read.'));
+  else if (online) comp(t(`Din dator är ansluten${online > 1 ? ` (${online} datorer)` : ''}.`, `Your computer is connected${online > 1 ? ` (${online} computers)` : ''}.`));
+  else if (hosts.hosts?.length) comp(t('Din dator är inte ansluten just nu. Starta JACO på den.', 'Your computer is not connected right now. Start JACO on it.'));
+  else comp(t('Ingen dator är ansluten till kontot. Öppna JACO på datorn, sedan Enheter och JACO Link.', 'No computer is connected to the account. Open JACO on the computer, then Devices and JACO Link.'));
   show(assistants);
 }
 $('address').textContent = location.origin + '/mcp';
@@ -73,3 +75,19 @@ $('tokenform').addEventListener('submit', async event => {
   } catch (e) { $('tokenout').textContent = t('Token kunde inte skapas: ', 'The token could not be created: ') + e.message; }
   finally { $('tokenmake').disabled = false; }
 });
+
+// Open the installed JACO Desktop through its jaco:// link (the installer registers it). If nothing took over the
+// window, the app is probably not installed yet.
+$('opendesktop').addEventListener('click', () => {
+  let left = false;
+  const gone = () => { left = true; };
+  window.addEventListener('blur', gone, { once: true });
+  document.addEventListener('visibilitychange', gone, { once: true });
+  $('desktopnote').textContent = t('Öppnar JACO Desktop…', 'Opening JACO Desktop…');
+  location.href = 'jaco://open/chats';
+  setTimeout(() => { if (!left) $('desktopnote').textContent = t('JACO Desktop öppnades inte. Installera det med knappen ovan och försök igen. Är det redan installerat, uppdatera till den senaste versionen.', 'JACO Desktop did not open. Install it with the button above and try again. If it is installed, update to the latest version.'); }, 2000);
+});
+// Arriving from a chat's install link: start the installer download on Windows by itself.
+if (new URLSearchParams(location.search).get('download') === '1' && /Win/i.test(navigator.platform || navigator.userAgent) && !/Android|Phone/i.test(navigator.userAgent)) {
+  setTimeout(() => { const a = document.createElement('a'); a.href = '/download/JACO-Setup.exe'; a.download = 'JACO-Setup.exe'; a.hidden = true; document.body.append(a); a.click(); a.remove(); }, 1200);
+}

@@ -184,7 +184,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const chats = assistants ? await assistants(token).catch(() => null) : null;
       const listed = hosts.slice(0, 20);
       const versions = runtimeCompat ? await Promise.all(listed.map(h => h.online === true ? runtimeVersion(account, h.deviceId) : null)) : [];
-            return answer({ ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in' })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
+      return answer({ hubUrl: origin + '/link/assistants.html', openInJacoDesktop: 'jaco://open/chats', ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in' })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
           ...(versions[i] ? { version: versions[i], unavailableTools: Object.keys(TOOL_MIN_VERSION).filter(n => unsupported(n, versions[i])), ...(Object.keys(TOOL_MIN_VERSION).some(n => unsupported(n, versions[i])) ? { updateAvailable: true } : {}) } : {}) })),
         ...(hosts.some(h => h.online) ? {} : CONNECT()) });
     },
