@@ -9,7 +9,13 @@ import { LINK_REMOTE, ROBOTS } from './site-routes.mjs';
 // workerd refuses to start when the entry module exports anything but handlers and classes.
 export { JacoLinkRoom, JacoLinkPairing };
 
-const WINDOWS_ZIP = '/download/jaco-lite-windows.zip';
+// The three Lite archives are far larger than Cloudflare's 25 MiB single-asset limit, so they live on a GitHub
+// release (tag lite-v<version>) and the site redirects to them. Checksums in latest.json stay authoritative.
+const RELEASE_ZIPS = new Map([
+  ['/download/jaco-lite.zip', 'jaco-lite'],
+  ['/download/jaco-lite-windows.zip', 'jaco-lite-windows'],
+  ['/download/jaco-lite-android.zip', 'jaco-lite-android'],
+]);
 const LINK_ENTRY = new Set(['/login', '/login/', '/link', '/link/']);
 const RELEASES = 'https://github.com/Rick84444/JACO-CODE/releases/download';
 
@@ -110,16 +116,14 @@ export default {
     if (LINK_ENTRY.has(url.pathname)) return Response.redirect(url.origin + LINK_REMOTE, 302);
     if (url.pathname === '/health') return Response.json({ ok: true, service: 'jaco-site' });
     if (url.pathname === '/robots.txt') return new Response(ROBOTS, { headers: { 'content-type': 'text/plain' } });
-    // The bundled Windows archive is larger than Cloudflare's single-asset limit.
-    // Resolve the release version from the deployed manifest and keep checksum
-    // verification in the installer unchanged.
-    if (url.pathname === WINDOWS_ZIP) {
+    // Resolve the release version from the deployed manifest; the installers still verify the SHA-256.
+    if (RELEASE_ZIPS.has(url.pathname)) {
       const asset = await env.ASSETS.fetch(request);
       if (asset.ok) return withHeaders(await withRange(request, asset), url.pathname);
       const latest = await env.ASSETS.fetch(new URL('/download/latest.json', request.url));
       const version = latest.ok ? String((await latest.json())?.version || '') : '';
       if (!/^\d+\.\d+\.\d+$/.test(version)) return new Response('Download not available', { status: 503 });
-      return Response.redirect(`${RELEASES}/lite-v${version}/jaco-lite-windows-${version}.zip`, 302);
+      return Response.redirect(`${RELEASES}/lite-v${version}/${RELEASE_ZIPS.get(url.pathname)}-${version}.zip`, 302);
     }
     const response = withHeaders(await withRange(request, await env.ASSETS.fetch(request)), url.pathname);
     if (url.pathname.startsWith('/link/')) {
