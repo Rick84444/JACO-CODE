@@ -107,6 +107,7 @@ const base='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({headless:true,...(process.env.JACO_BROWSER_EXECUTABLE?{executablePath:process.env.JACO_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage','--enable-unsafe-swiftshader','--use-angle=swiftshader']}: {})});
 const page=await browser.newPage({viewport:{width:1440,height:960},deviceScaleFactor:1,reducedMotion:'no-preference'});
 page.setDefaultTimeout(15000);
+if(process.env.JACO_TEST_CPU_THROTTLE){const cdp=await page.context().newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:Number(process.env.JACO_TEST_CPU_THROTTLE)});}
 // Existing functional contract uses Swedish labels; English is verified independently below.
 await page.addInitScript(() => {
   // Sandbox previews intentionally have no storage origin; never weaken their isolation.
@@ -668,7 +669,8 @@ try {
   }
   assert.equal(requests.filter(request=>request.kind==='chat').length,previousChatRequests+1);
   assert.equal(requests.filter(request=>request.kind==='voice').at(-1).body.text,'Testsvaret använder de observerade händelserna. Uppdraget fortsätter.');
-  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.jawPeakMm)>.5,{},{timeout:40000});
+  await page.evaluate(()=>{window.__jawStates={};setInterval(()=>{const c=document.querySelector('.aura-portrait-scene canvas');if(c)window.__jawStates[c.dataset.speechMotion+'|audio:'+c.dataset.audioConnected+'|signal:'+c.dataset.speechSignal]=Math.max(window.__jawStates[c.dataset.speechMotion+'|audio:'+c.dataset.audioConnected+'|signal:'+c.dataset.speechSignal]||0,Number(c.dataset.jawMm));},50);});
+  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.jawPeakMm)>.5,{},{timeout:40000}).catch(async error=>{console.log('JAW_DIAGNOSTIC '+JSON.stringify(await page.evaluate(()=>window.__jawStates)));throw error;});
   await screenshot('aura-rig-speaking');
   await page.waitForFunction(()=>document.querySelector('.aura-portrait-scene canvas')?.dataset.jawMm==="0.000",{},{timeout:30000});
   voiceAudio=false;
