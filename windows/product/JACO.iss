@@ -91,9 +91,16 @@ begin
   FullAccessPage.Add('I give full access to this computer as described in section 2 of the terms, and I understand that the Owner bears none of my costs.');
 end;
 
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  { A silent install has no one to tick the box. Without this the unticked page can be re-asked forever. }
+  Result := WizardSilent and (PageID = FullAccessPage.ID);
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
+  if WizardSilent then Exit;
   if CurPageID = FullAccessPage.ID then
     if not FullAccessPage.Values[0] then
     begin
