@@ -10,7 +10,7 @@ let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=fals
 const pending=new Map();
 var tel={calls:[],ok:0,fail:0,events:[]},cosmos=null;
 const LIMIT=80;
-const views=['core','chat','call','plan','memory','decisions'];
+const views=['core','chat','call','chats','ide','plan','memory','decisions'];
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
@@ -48,7 +48,7 @@ async function getHosts(){
     picker.hidden=hosts.length<2;
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
-    show('pair',!selected);show('workspace',Boolean(selected));void refreshWake();
+    show('pair',!selected);show('workspace',Boolean(selected));drawChats();void refreshWake();
     state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':'No computer',
       selected?'JACO account · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Open JACO Link on Windows to pair.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
@@ -338,6 +338,7 @@ function showView(view){
   void refresh(view).catch(e=>error('No answer from the computer: '+e.message));
 }
 async function refresh(view){
+  if(view==='chats'){await loadChats();return;}
   if(!selected || socket?.readyState!==WebSocket.OPEN)return;
   if(view==='core')return refreshCore();
   if(view==='chat')return refreshChat();
@@ -349,7 +350,7 @@ async function initialize(){
   try{
     const me=await api('/me');
     text($('pcstate'),'Signed in as '+me.email);
-    show('login',false);show('signout',true);connect();await getHosts();
+    show('login',false);show('signout',true);connect();void loadChats();await getHosts();
     openFromHash();
   }catch(e){
     show('login',true);show('signout',false);show('workspace',false);show('pair',false);
@@ -377,10 +378,65 @@ $('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.
 $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
-setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
+setInterval(()=>{if(document.visibilityState==='visible'&&online){void getHosts();void loadChats();}},30000);
 cosmos=startCosmos($('cosmos'));
 setupCall();
 void setupPush();
+// ---- Connected chats: which chat apps (ChatGPT, Claude, Gemini, Muse...) are signed in to this account. Read from the OAuth grants on the server.
+var chats=null,chatsFailed=false;
+const ago=t=>{const s=Math.max(0,Math.floor(Date.now()/1000-t));return s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<129600?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago';};
+const day=t=>new Date(t*1000).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'});
+const SCOPE_TEXT={'jaco.read':'see status and plan','jaco.tools':'read through shared connections','jaco.write':'change through connections with full access','jaco.goal':'give Aura goals','jaco.memory':'shared memory'};
+async function loadChats(){
+  try{chats=(await api('/assistants')).assistants||[];chatsFailed=false;}catch{chatsFailed=true;}
+  drawChats();
+}
+function chatChip(c){
+  const li=el('li','chat-chip');li.dataset.app=c.app||'other';
+  const live=Date.now()/1000-c.lastUsedAt<900;
+  li.append(el('i','chat-glyph',(c.label||'?').slice(0,1).toUpperCase()),el('span','',c.label||'Chat'),el('em','',(live?'active · ':'')+ago(c.lastUsedAt)));
+  if(live)li.classList.add('live');
+  return li;
+}
+function disconnectButton(c){
+  const b=el('button','danger','Disconnect');b.type='button';b.setAttribute('aria-label','Disconnect '+c.label);
+  b.addEventListener('click',async()=>{
+    if(!confirm('Disconnect '+c.label+'? It loses access to your JACO account at once. You can connect it again later.'))return;
+    b.disabled=true;
+    try{await api('/assistants/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:c.id})});error('');await loadChats();}
+    catch(e){b.disabled=false;error('The chat could not be disconnected: '+e.message);}
+  });
+  return b;
+}
+function chatCard(c){
+  const row=el('article','card chat-card');row.dataset.app=c.app||'other';
+  const head=el('div','chat-head');head.append(el('i','chat-glyph',(c.label||'?').slice(0,1).toUpperCase()),el('h3','',c.label||'Chat'));
+  const how=c.kind==='token'?'Personal token':'Signed in';
+  row.append(head,el('p','','Connected '+day(c.createdAt)+' · last used '+ago(c.lastUsedAt)+' · '+how),
+    el('small','','Can: '+(c.scopes||[]).map(x=>SCOPE_TEXT[x]||x).join(', ')+(c.expiresAt?' · access ends '+day(c.expiresAt)+'':'')));
+  const actions=el('div','actions');actions.append(disconnectButton(c));row.append(actions);
+  return row;
+}
+function drawChats(){
+  const list=Array.isArray(chats)?chats:[];
+  const note=chatsFailed?'Chat connections could not be read right now.':'';
+  const empty='No chat is connected yet. Add ChatGPT, Claude, Gemini or Muse so they can work with your computer.';
+  const strip=$('chatStrip');
+  if(strip){strip.replaceChildren();
+    if(list.length)for(const c of list.slice(0,8))strip.append(chatChip(c));
+    else strip.append(el('li','chat-empty',note||empty));}
+  const full=$('chatList');
+  if(full){full.replaceChildren();
+    if(list.length)for(const c of list)full.append(chatCard(c));
+    else full.append(card(note?'Unavailable':'No chats connected',note||empty));}
+  const pair=$('pairChats');
+  if(pair){pair.hidden=Boolean(selected);pair.replaceChildren();
+    const box=el('div','hud chats-pair-box');box.append(el('h3','','CONNECTED CHATS'));
+    if(list.length){const ul=el('ul','chat-strip');for(const c of list.slice(0,8))ul.append(chatChip(c));box.append(ul);
+      const a=el('a','link-btn','Manage chats');a.href='/link/assistants.html';box.append(a);}
+    else{box.append(el('p','',note||empty));const a=el('a','link-btn','Connect a chat');a.href='/link/assistants.html';box.append(a);}
+    pair.append(box);}
+}
 // ---- Core: live command deck. Every number here is measured in this browser or read from the computer; nothing is invented.
 function telemetry(ok,started,path){
   const ms=Math.round(performance.now()-started);tel.calls.push({t:Date.now(),ms,ok});if(tel.calls.length>60)tel.calls.shift();

@@ -86,6 +86,7 @@ export async function handleGateway(request, env, url) {
   const gateway = createMcpGateway({
     origin, verify: issuer.verify,
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt }),
+    assistants: token => grants(token.sub).list({}),
     goals: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/goals'),
     changes: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/changes'),
   });
