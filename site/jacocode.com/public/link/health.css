@@ -1,0 +1,10 @@
+.health .computer{border:1px solid #203643;border-radius:10px;padding:14px 16px;display:grid;gap:12px}
+.health .computer header{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.health .badge{border-radius:999px;padding:2px 10px;font-size:.85rem;background:#203643}
+.health .badge.ok{background:#14532d}.health .badge.warn{background:#713f12}.health .badge.critical{background:#7f1d1d}
+.health .meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:10px}
+.health .meter{display:grid;gap:4px}.health .meter small{opacity:.75}
+.health .bar{height:8px;border-radius:4px;background:#102b38;overflow:hidden}.health .bar span{display:block;height:100%;background:#84e3f3}
+.health .bar.warn span{background:#f59e0b}.health .bar.critical span{background:#ef4444}
+.health ul.recs li{display:block}.health .recs strong{display:block}
+.health .stale{color:#fbbf24}
