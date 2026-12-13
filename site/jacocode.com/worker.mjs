@@ -52,6 +52,7 @@ export function withHeaders(response, pathname, { noStore = false } = {}) {
     res.headers.set('cache-control', 'public, max-age=300');
     return res;
   }
+  if (pathname === '/link/sw.js') { res.headers.set('cache-control', 'no-cache'); return res; }
   res.headers.set('cache-control', html || pathname.endsWith('.json') || pathname.endsWith('.xml') ? 'public, max-age=300' : 'public, max-age=86400');
   return res;
 }

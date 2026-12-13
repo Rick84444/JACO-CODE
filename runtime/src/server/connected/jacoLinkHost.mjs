@@ -202,6 +202,27 @@ export function createJacoLinkHost({
     wakeTimer.unref?.();
   }
   function stopWakeReports() {if(wakeTimer)clearInterval(wakeTimer);wakeTimer=null;}
+  // A new pending decision becomes one generic push to the phone (no text from the decision leaves the computer).
+  // The first read only records what is already pending, so reconnecting never replays old decisions.
+  let approvalTimer=null,seenApprovals=null;
+  async function watchApprovals(target) {
+    if(socket!==target||target.readyState!==1)return;
+    try {
+      const r=await fetchImpl(localBaseUrl.replace(/\/$/,'')+'/api/aura/workbench/approvals',{redirect:'error',signal:AbortSignal.timeout(10000)});
+      const data=JSON.parse(await r.text());
+      const ids=new Set((Array.isArray(data?.items)?data.items:[]).map(a=>String(a?.id||'')).filter(Boolean));
+      const fresh=seenApprovals?[...ids].some(id=>!seenApprovals.has(id)):false;
+      seenApprovals=ids;
+      if(fresh&&socket===target&&target.readyState===1)target.send(json({type:'notify',kind:'DECISION_NEEDED'}));
+    } catch { /* Local service busy: try again on the next tick. */ }
+  }
+  function startApprovalWatch(target) {
+    stopApprovalWatch();
+    approvalTimer=setInterval(()=>void watchApprovals(target),30_000);
+    approvalTimer.unref?.();
+    void watchApprovals(target);
+  }
+  function stopApprovalWatch() {if(approvalTimer)clearInterval(approvalTimer);approvalTimer=null;seenApprovals=null;}
   // Another computer of this account is asleep: send it the magic packet, and say plainly whether that worked.
   async function helpWake(target,payload) {
     const id=String(payload?.id||'');
@@ -218,7 +239,7 @@ export function createJacoLinkHost({
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
     socket=candidate;
-    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');startWakeReports(candidate);}});
+    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');startWakeReports(candidate);startApprovalWatch(candidate);}});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
       if(raw.length>64*1024)return;
@@ -251,7 +272,7 @@ export function createJacoLinkHost({
     });
     candidate.on('close',(code)=>{
       if(socket!==candidate)return;
-      stopWakeReports();
+      stopWakeReports();stopApprovalWatch();
       socket=null;
       unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
       if(code===4003){stopped=true;report('REVOKED','Device revoked');return;}
@@ -264,7 +285,7 @@ export function createJacoLinkHost({
     if(saved?.pending?.until>Date.now()) {report('AWAITING_ACCOUNT_APPROVAL');arm(()=>void poll(),1200);}
     else report('NOT_PAIRED');
   }
-  function stop(){stopped=true;stopWakeReports();if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
+  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
   return {startPairing,resume,stop,forgetLocal,status,connect,requestAttention};
 }

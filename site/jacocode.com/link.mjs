@@ -5,6 +5,7 @@ import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
+import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -119,6 +120,20 @@ export async function handleLink(request,env,url) {
     return room(env,session.sub).fetch('https://internal/usage');
   if (route==='/link/v1/hosts' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/hosts');
+  if (route==='/link/v1/push/key' && request.method==='GET')
+    return pushConfigured(env)?json({publicKey:env.LINK_VAPID_PUBLIC}):json({error:'PUSH_NOT_CONFIGURED'},503);
+  if (route==='/link/v1/push/subscribe' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    if(!pushConfigured(env))return json({error:'PUSH_NOT_CONFIGURED'},503);
+    const data=await safeJson(request);
+    if(!validateSubscription(data.subscription).ok)return json({error:'PUSH_SUBSCRIPTION_INVALID'},400);
+    return room(env,session.sub).fetch('https://internal/push-subscribe',{method:'POST',body:JSON.stringify({subscription:data.subscription})});
+  }
+  if (route==='/link/v1/push/unsubscribe' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    const data=await safeJson(request);
+    return room(env,session.sub).fetch('https://internal/push-unsubscribe',{method:'POST',body:JSON.stringify({endpoint:String(data.endpoint||'').slice(0,600)})});
+  }
   if (route==='/link/v1/wake' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/wake-status');
   if (route==='/link/v1/calls' && request.method==='GET')
@@ -221,6 +236,8 @@ export class JacoLinkPairing {
 export class JacoLinkRoom {
   constructor(ctx, env) {
     this.ctx=ctx;
+    this.env=env;
+    this.lastPush=new Map();
     this.freeCalls=Number.isInteger(Number(env?.LINK_FREE_CALLS))&&Number(env?.LINK_FREE_CALLS)>0?Number(env.LINK_FREE_CALLS):FREE_CALLS;
     // The counter lives in memory so a call is admitted or refused synchronously, like before. In a real Durable Object
     // blockConcurrencyWhile loads it before any message is handled; every change is written straight back to storage.
@@ -252,6 +269,21 @@ export class JacoLinkRoom {
       const devices=await this.ctx.storage.list({prefix:'device:'});
       const hosts=[...devices].map(([key,value])=>({deviceId:key.slice(7),online:online.has(key.slice(7)),label:value?.label||'Windows PC',createdAt:value?.createdAt}));
       return json({hosts,online:online.size>0});
+    }
+    if(url.pathname==='/push-subscribe'&&request.method==='POST'){
+      const {subscription}=await request.json();
+      const valid=validateSubscription(subscription);
+      if(!valid.ok)return json({error:'PUSH_SUBSCRIPTION_INVALID'},400);
+      const existing=await this.ctx.storage.list({prefix:'push:'});
+      const id='push:'+await sha(valid.subscription.endpoint);
+      if(!existing.has(id)&&existing.size>=5)return json({error:'TOO_MANY_PUSH_DEVICES'},429);
+      await this.ctx.storage.put(id,{...valid.subscription,createdAt:Date.now()});
+      return json({subscribed:true,devices:existing.has(id)?existing.size:existing.size+1});
+    }
+    if(url.pathname==='/push-unsubscribe'&&request.method==='POST'){
+      const {endpoint}=await request.json();
+      await this.ctx.storage.delete('push:'+await sha(String(endpoint||'')));
+      return json({subscribed:false});
     }
     if(url.pathname==='/wake-status'){
       const devices=await this.ctx.storage.list({prefix:'device:'});
@@ -327,6 +359,20 @@ export class JacoLinkRoom {
     return new Response(null,{status:101,webSocket:client});
   }
   send(ws,value){try{ws.send(JSON.stringify(value));}catch{/* client disconnected */}}
+  // One generic notification per kind and minute. Dead subscriptions (404/410) are forgotten.
+  async pushPhones(kind){
+    if(!PUSH_KINDS[kind]||!pushConfigured(this.env))return;
+    const now=Date.now();
+    if(now-(this.lastPush.get(kind)||0)<60_000)return;
+    this.lastPush.set(kind,now);
+    const subs=await this.ctx.storage.list({prefix:'push:'});
+    for(const [key,subscription] of subs){
+      try{
+        const status=await sendPush(subscription,kind,this.env);
+        if(status===404||status===410)await this.ctx.storage.delete(key);
+      }catch{/* A push that fails never affects the connection. */}
+    }
+  }
   tellPhones(value){for(const phone of this.sockets('phone'))if(!phone.deserializeAttachment()?.assistant)this.send(phone,value);}
   // A computer that comes back right after a wake request proves the wake path works for this network.
   async confirmWake(deviceId){
@@ -414,6 +460,7 @@ export class JacoLinkRoom {
         return {state:'PENDING_CHATGPT_SUBSCRIPTION'};
       });
       this.send(ws,{type:'aura_call_ack',eventId:call.eventId,...result});
+      if(!result.duplicate&&result.state==='PENDING_CHATGPT_SUBSCRIPTION')void this.pushPhones('NEEDS_YOU').catch(()=>{});
     }catch {
       this.send(ws,{type:'aura_call_ack',eventId:call.eventId,
         state:'UNKNOWN',error:'AURA_CALL_PERSISTENCE_UNVERIFIED'});
@@ -492,6 +539,10 @@ export class JacoLinkRoom {
       ws.close(4003,'Credential expired');this.webSocketClose(ws);return;
     }
     if(info?.role==='host' && value?.type==='wake_profile'){await this.saveWakeProfile(info,value);return;}
+    if(info?.role==='host' && value?.type==='notify'){
+      if(typeof value.kind==='string'&&['DECISION_NEEDED','MISSION_DONE'].includes(value.kind))void this.pushPhones(value.kind).catch(()=>{});
+      return;
+    }
     if(info?.role==='host' && value?.type==='wake_sent'){await this.wakeSent(info,value);return;}
     if(info?.role==='host' && value?.type==='aura_call_requested'){
       // No second relay or agent: the same authenticated host WebSocket

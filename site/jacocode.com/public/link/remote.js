@@ -268,6 +268,32 @@ function sendWake(){
   socket.send(JSON.stringify({type:'wake',id:crypto.randomUUID(),target:wakeTarget}));
   text($('wakeText'),WAKE_STATE.REQUESTED);
 }
+// Offline shell and push notifications. The notification text is generic; the decision itself is read in the app.
+const b64bytes=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+async function setupPush(){
+  if(!('serviceWorker' in navigator))return;
+  let registration;
+  try{registration=await navigator.serviceWorker.register('/link/sw.js',{scope:'/link/'});}catch{return;}
+  if(!('PushManager' in window)||!('Notification' in window))return;
+  const button=$('notify');
+  const existing=await registration.pushManager.getSubscription().catch(()=>null);
+  if(existing&&Notification.permission==='granted'){button.hidden=true;return;}
+  if(Notification.permission==='denied')return;
+  button.hidden=false;
+  button.addEventListener('click',async()=>{
+    button.disabled=true;
+    try{
+      if(await Notification.requestPermission()!=='granted')throw Error('PERMISSION_DENIED');
+      const key=await api('/push/key');
+      const subscription=existing||await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64bytes(key.publicKey)});
+      await api('/push/subscribe',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({subscription:subscription.toJSON()})});
+      button.hidden=true;error('');
+    }catch(e){
+      button.disabled=false;
+      error(String(e.message).includes('PUSH_NOT_CONFIGURED')?'Notifications are not switched on for this server yet.':'Notifications were not enabled: '+String(e.message).slice(0,80));
+    }
+  });
+}
 let call=null,micOn=true;
 function callUi(){
   const on=Boolean(call?.active);
@@ -287,6 +313,8 @@ function setupCall(){
   $('callEnd').addEventListener('click',()=>void call.hangUp());
   $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),micOn?'Mute microphone':'Unmute microphone');});
 }
+function openFromHash(){const view=location.hash.slice(1);if(views.includes(view)&&selected)selectView(view);}
+window.addEventListener('hashchange',openFromHash);
 function selectView(view){
   if(!views.includes(view))return;
   activeView=view;
@@ -306,6 +334,7 @@ async function initialize(){
     const me=await api('/me');
     text($('pcstate'),'Inloggad som '+me.email);
     show('login',false);show('signout',true);connect();await getHosts();
+    openFromHash();
   }catch(e){
     show('login',true);show('signout',false);show('workspace',false);show('pair',false);
     state('Inloggning krävs','Logga in med ditt JACO-konto.');
@@ -334,5 +363,6 @@ window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
 setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
 setupCall();
+void setupPush();
 $('wakeButton').addEventListener('click',sendWake);
 void initialize();
