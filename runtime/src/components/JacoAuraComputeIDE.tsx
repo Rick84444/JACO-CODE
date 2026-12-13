@@ -13,6 +13,7 @@ import {
   BookOpen,
   Braces,
   MonitorSmartphone,
+  HeartPulse,
   Database,
   FileCode2,
   Folder,
@@ -70,6 +71,7 @@ const SkillsView = React.lazy(() => import('./SkillsView').then(module => ({ def
 import { ProviderConnect } from './ProviderConnect';
 import { GitHubActionsPanel } from './GitHubActionsPanel';
 // Loaded only when the operator opens this workspace; idle Aura stays small.
+const ComputerHealthView = React.lazy(() => import('./ComputerHealthView').then(module => ({ default: module.ComputerHealthView })));
 const DevicesView = React.lazy(() => import('./DevicesView').then(module => ({ default: module.DevicesView })));
 import { McpServersPanel, type McpCallRecord } from './McpServersPanel';
 import { describeNovaResult, describeNovaTask, type NovaMissionSummary } from '../lib/novaActivityText';
@@ -273,7 +275,7 @@ interface FileResponse extends AuraEditorFile {
   success: boolean;
 }
 
-type SidebarView = 'explorer' | 'source-control' | 'tools' | 'skills' | 'devices' | 'providers';
+type SidebarView = 'explorer' | 'source-control' | 'tools' | 'skills' | 'devices' | 'providers' | 'health';
 type TerminalMode = 'raw' | 'xterm';
 type BottomPanel = 'missions' | 'terminal' | 'problems' | 'output' | 'evidence';
 
@@ -1353,6 +1355,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
     }
 
     if (sidebar === 'skills') return <React.Suspense fallback={<div className="p-3 text-xs">Opening skills…</div>}><SkillsView /></React.Suspense>;
+    if (sidebar === 'health') return <React.Suspense fallback={<div className="p-3 text-xs">Opening Computer Health…</div>}><ComputerHealthView /></React.Suspense>;
     if (sidebar === 'devices') return <React.Suspense fallback={<div className="p-3 text-xs">Opening devices…</div>}><DevicesView browser={snapshot?.integrations?.cdp} onInspectBrowser={() => void selectMcpToolByName('cdp', 'nova_targets')} /></React.Suspense>;
 
     if (sidebar === 'tools') {
@@ -1807,6 +1810,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
 
   const MOBILE_MORE: [SidebarView, typeof Folder, string][] = [
     ['devices', MonitorSmartphone, 'Devices'],
+    ['health', HeartPulse, 'Computer Health'],
     ['skills', BookOpen, 'Skills'],
     ['source-control', GitBranch, 'Git'],
     ['tools', Wrench, 'Tools'],

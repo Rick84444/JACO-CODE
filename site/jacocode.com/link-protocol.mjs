@@ -15,6 +15,7 @@ const READS = new Set([
   '/api/aura/chat/session',
   '/api/aura/workbench/approvals',
   '/api/aura/workbench/link/connections', // MCP connections the operator shares on this computer
+  '/api/aura/workbench/health', // read-only Computer Health report
 ]);
 const WRITES = new Set([
   '/api/aura/chat',
@@ -26,6 +27,7 @@ const WRITES = new Set([
   '/api/aura/workbench/link/memory/read', // shared notes of the account's chats, kept on the computer
   '/api/aura/workbench/link/memory/write',
   '/api/aura/workbench/link/plan-comment', // a chat's comment on a step of the plan
+  '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
 ]);
 const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;
 const APPROVAL = /^\/api\/aura\/workbench\/approvals\/([A-Za-z0-9_.:-]{1,120})\/decision$/;

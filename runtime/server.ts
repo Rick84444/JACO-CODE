@@ -123,6 +123,7 @@ import { mountDeviceWorkplace } from './src/server/connected/deviceWorkplace.mjs
 import { mountConnectionSetup } from './src/server/connected/connectionSetup.mjs';
 import { createJacoLinkHost } from './src/server/connected/jacoLinkHost.mjs';
 import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
+import { createComputerHealth } from './src/server/connected/computerHealth.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -1031,6 +1032,11 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // One Aura runtime remains the owner of local state and execution. JACO Link is
   // only an optional outbound customer transport; no local port or tunnel exposed.
   let jacoLink: ReturnType<typeof createJacoLinkHost> | null = null;
+  const computerHealth = createComputerHealth({
+    linkState: () => String(jacoLink?.status?.()?.state || ''),
+    reconnectLink: async () => { if (!jacoLink) throw new Error('LINK_HOST_UNAVAILABLE'); jacoLink.stop(); jacoLink.resume(); },
+    stateFile: path.join(WORKSPACE_ROOT, '.jaco', 'health', 'pending.json'), dir: WORKSPACE_ROOT,
+  });
   try {
     const linkOrigin = process.env.JACO_LINK_ORIGIN || 'https://jacocode.com';
     // createJacoLinkHost rejects any origin other than https://jacocode.com (the Cloudflare control plane).
@@ -1039,6 +1045,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       origin: linkOrigin,
       file: path.join(WORKSPACE_ROOT, '.jaco', 'link', linkStateFile),
       localBaseUrl: 'http://127.0.0.1:' + PORT,
+      healthProvider: () => computerHealth.snapshot(),
     });
     if (process.env.JACO_LINK_ENABLED !== '0') jacoLink.resume();
   } catch (error) {
@@ -2826,6 +2833,25 @@ const notifyPhone = async (action) => {
   // Local Continuum knowledge, read-only and backed by the existing durable knowledge ledger.
   // Customer onboarding is local-only; no cloud account can create a new PC
   // pairing or read the temporary poll credential through the Remote UI.
+  // Computer Health. Reading is allowed over JACO Link; a chat can only queue a suggestion. Running an action
+  // needs a click in the local UI: that route is same-origin only and is not on the Link allowlist.
+  const healthRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.json({ success: true, ...await run(req) }); }
+    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'HEALTH_UNAVAILABLE' }); }
+  };
+  app.get('/api/aura/workbench/health', requireLocalUi, healthRoute(async () => ({ health: await computerHealth.snapshot() })));
+  app.post('/api/aura/workbench/health/suggest', requireLocalUi, healthRoute(async req => {
+    const queued = computerHealth.suggest({ action: String(req.body?.action || ''), reason: String(req.body?.reason || ''), from: String(req.body?.from || 'chat') });
+    seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'health.suggested', message: String(req.body?.action || '').slice(0, 40), verified: true, receipt: { action: String(req.body?.action || '').slice(0, 40) } });
+    return { ...queued, next: 'Waiting for the user to click Run in Computer Health on the computer.' };
+  }));
+  app.post('/api/aura/workbench/health/run', requireLocalUiSameOrigin, healthRoute(async req => {
+    const result = await computerHealth.run(String(req.body?.action || ''));
+    seerLiveWorkstream.record({ actor: 'Operator', type: 'health.action', message: result.action, verified: true, receipt: { action: result.action } });
+    return result;
+  }));
+  app.post('/api/aura/workbench/health/dismiss', requireLocalUiSameOrigin, healthRoute(async req => ({ dismissed: computerHealth.dismiss(String(req.body?.id || '').slice(0, 40)) })));
   app.get('/api/aura/workbench/link/status', requireLocalUiSameOrigin, (_req, res) => {
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
     return res.json({success:true,...jacoLink.status()});
