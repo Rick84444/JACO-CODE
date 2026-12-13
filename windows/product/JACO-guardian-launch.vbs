@@ -12,6 +12,7 @@ If Not fso.FileExists(node) Or Not fso.FileExists(guardian) Then
 End If
 Set env = shell.Environment("PROCESS")
 env("JACO_INSTALLED") = "1"
+env("JACO_RUNTIME_DIR") = fso.BuildPath(root, "runtime")
 env("JACO_DATA_DIR") = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\JACO"
 env("JACO_START_MODE") = "production"
 env("JACO_NODE_EXECUTABLE") = node

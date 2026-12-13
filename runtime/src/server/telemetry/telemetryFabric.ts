@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { auraLegacyStatePath } from '../../lib/auraLegacyStatePath.mjs';
 import path from 'path';
 import crypto from 'crypto';
 import os from 'os';
@@ -48,7 +49,7 @@ export class TelemetryFabric {
     this.hrStartBigInt = process.hrtime.bigint();
     this.wallStartMs = Date.now();
 
-    const storageDir = path.join(process.cwd(), '.jaco', 'telemetry');
+    const storageDir = auraLegacyStatePath('telemetry');
     try {
       if (!fs.existsSync(storageDir)) {
         fs.mkdirSync(storageDir, { recursive: true });

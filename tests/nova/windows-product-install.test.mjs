@@ -1,3 +1,4 @@
+import { auraLegacyStateRoot } from '../../runtime/src/lib/auraLegacyStatePath.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -111,4 +112,25 @@ test('Lite and full Windows product changes build from the same main commits', (
   assert.match(payload,/sourceCommit=\$sourceCommit/);
   assert.match(full,/\$identity\.sourceCommit -eq \$env:GITHUB_SHA/);
   assert.match(lite,/needs: \[verified-lite, pixel-arm64-smoke, windows-lite-smoke\]/);
+});
+
+test('installed state requires a per-user data root outside the package', () => {
+  const packageDir = path.resolve('fixture-package');
+  const data = path.resolve('fixture-operator-data');
+  const env = { JACO_INSTALLED: '1', JACO_INSTALL_ROOT: packageDir, JACO_WORKSPACE_ROOT: packageDir };
+  assert.equal(auraLegacyStateRoot({ ...env, JACO_DATA_DIR: data }, path.join(packageDir, 'runtime')), data);
+  assert.throws(() => auraLegacyStateRoot(env, packageDir), /INSTALLED_DATA_ROOT_REQUIRED/);
+  assert.throws(() => auraLegacyStateRoot({ ...env, JACO_DATA_DIR: path.join(packageDir, 'user-data') }, packageDir), /INSTALLED_DATA_ROOT_MUST_BE_OUTSIDE_PACKAGE/);
+});
+test('release runs the installed launcher as a non-admin from real Program Files', () => {
+  const wf = fs.readFileSync(new URL('../../.github/workflows/jaco-windows-release.yml', import.meta.url), 'utf8');
+  const probe = fs.readFileSync(new URL('../../windows/product/Test-InstalledReadOnly.ps1', import.meta.url), 'utf8');
+  assert.match(wf, /Join-Path \$env:ProgramFiles 'JACO-CI-Payload'/);
+  assert.match(wf, /Test-InstalledReadOnly\.ps1 -InstallDir \$installDir/);
+  assert.match(probe, /Start-Process .* -Credential \$credential -LoadUserProfile/);
+  assert.match(probe, /WindowsBuiltInRole\]::Administrator/);
+  assert.match(probe, /CI_BOOT_PACKAGE_WAS_WRITABLE/);
+  assert.match(probe, /Start-JACO\.ps1'\) -NoBrowser/);
+  assert.match(probe, /CI_STANDARD_USER_RUNTIME_OWNER_MISMATCH/);
+  assert.match(probe, /CI_STANDARD_USER_JOURNAL_NOT_IN_LOCALAPPDATA/);
 });

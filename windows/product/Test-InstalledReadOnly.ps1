@@ -1,0 +1,91 @@
+# Windows CI only. Boot the installer payload as a fresh standard user from Program Files.
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$InstallDir,[Parameter(Mandatory)][string]$ExpectedRuntimeVersion,[Parameter(Mandatory)][string]$ExpectedCommit)
+$ErrorActionPreference = 'Stop'
+if (!$env:GITHUB_ACTIONS -or $env:RUNNER_OS -ne 'Windows') { throw 'CI_WINDOWS_RUNNER_REQUIRED' }
+$install = (Resolve-Path -LiteralPath $InstallDir).Path
+$programFiles = [IO.Path]::GetFullPath($env:ProgramFiles).TrimEnd('\') + '\'
+if (!$install.StartsWith($programFiles, [StringComparison]::OrdinalIgnoreCase)) { throw 'EXPECTED_REAL_PROGRAM_FILES_INSTALL' }
+$userName = 'jaco-ci-' + [guid]::NewGuid().ToString('N').Substring(0,8)
+$password = ConvertTo-SecureString (([guid]::NewGuid().ToString('N')) + 'aA!9') -AsPlainText -Force
+$proofDir = Join-Path $env:PUBLIC ('JACO-CI-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $proofDir | Out-Null
+$user = New-LocalUser -Name $userName -Password $password -Description 'Temporary JACO standard-user CI fixture'
+$userSid = $user.SID.Value
+try {
+  if (!(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object SID -eq $user.SID)) {
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+  }
+  & icacls.exe $proofDir /grant ('*' + $userSid + ':(OI)(CI)M') | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'CI_PROOF_ACL_FAILED' }
+  if ((Get-Service seclogon).StartType -eq 'Disabled') { Set-Service seclogon -StartupType Manual }
+  Start-Service seclogon
+  $childFile = Join-Path $proofDir 'boot-standard.ps1'
+  @'
+param($InstallDir,$ProofDir,$ExpectedSid)
+$ErrorActionPreference = 'Stop'
+try {
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = [Security.Principal.WindowsPrincipal]$identity
+  if ($identity.User.Value -ne $ExpectedSid -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'CI_BOOT_TOKEN_NOT_STANDARD_USER'
+  }
+  $installRuntime = Join-Path $InstallDir 'runtime'
+  $denied = $false
+  try { [IO.File]::WriteAllText((Join-Path $installRuntime 'jaco-ci-write-must-fail.txt'),'forbidden') }
+  catch {
+    if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $denied = $true }
+    else { throw }
+  }
+  if (!$denied) { throw 'CI_BOOT_PACKAGE_WAS_WRITABLE' }
+  $local = [Environment]::GetFolderPath('LocalApplicationData')
+  if (!$local) { throw 'CI_STANDARD_USER_LOCALAPPDATA_MISSING' }
+  $env:LOCALAPPDATA = $local
+  $data = Join-Path $local 'JACO'
+  # Reproduce the inherited stale checkout variable; the packaged launcher must ignore it.
+  $env:JACO_RUNTIME_DIR = Join-Path $ProofDir 'not-the-installed-runtime'
+  Set-Content -LiteralPath (Join-Path $ProofDir 'identity.json') -Value (@{
+    standardUser=$true; installWriteDenied=$true; dataRoot=$data
+  } | ConvertTo-Json -Compress) -Encoding UTF8
+  & (Join-Path $InstallDir 'windows\product\Start-JACO.ps1') -NoBrowser
+  exit 0
+} catch {
+  Set-Content -LiteralPath (Join-Path $ProofDir 'failed.txt') -Value $_.Exception.Message -Encoding UTF8
+  exit 1
+}
+'@ | Set-Content -LiteralPath $childFile -Encoding UTF8
+  $credential = [pscredential]::new(('.\' + $userName), $password)
+  $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}" "{3}"' -f $childFile,$install,$proofDir,$userSid
+  $child = Start-Process -FilePath $powershell -ArgumentList $args -Credential $credential -LoadUserProfile -WindowStyle Hidden -WorkingDirectory $proofDir -PassThru
+  if (!$child.WaitForExit(180000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
+  if ($child.ExitCode -ne 0) {
+    $fail = Get-Content -LiteralPath (Join-Path $proofDir 'failed.txt') -ErrorAction SilentlyContinue
+    $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+    if ($info.dataRoot) {
+      Get-Content -LiteralPath (Join-Path $info.dataRoot 'logs\startup\runtime.err.log') -Tail 30 -ErrorAction SilentlyContinue | Write-Host
+    }
+    throw "CI_STANDARD_USER_START_FAILED:$($child.ExitCode):$fail"
+  }
+  $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw | ConvertFrom-Json
+  if (!$info.standardUser -or !$info.installWriteDenied) { throw 'CI_STANDARD_USER_DENIAL_NOT_VERIFIED' }
+  $identity = Invoke-RestMethod 'http://127.0.0.1:3000/api/runtime/identity' -TimeoutSec 5
+  if (!$identity.success -or $identity.version -ne $ExpectedRuntimeVersion -or $identity.sourceCommit -ne $ExpectedCommit) { throw 'CI_STANDARD_USER_WRONG_RUNTIME' }
+  $gui = Invoke-WebRequest 'http://127.0.0.1:3000/' -UseBasicParsing -TimeoutSec 10
+  if ($gui.StatusCode -ne 200 -or $gui.Content -notmatch '<html') { throw 'CI_STANDARD_USER_GUI_NOT_SERVED' }
+  $receipt = Get-Content -LiteralPath (Join-Path $info.dataRoot 'logs\startup\runtime.process.json') -Raw | ConvertFrom-Json
+  $listener = Get-NetTCPConnection -LocalPort 3000 -State Listen | Select-Object -First 1
+  if ($listener.OwningProcess -ne $receipt.pid) { throw 'CI_STANDARD_USER_RUNTIME_NOT_LISTENER_OWNER' }
+  $runtime = Get-CimInstance Win32_Process -Filter "ProcessId=$($receipt.pid)"
+  if ((Invoke-CimMethod -InputObject $runtime -MethodName GetOwnerSid).Sid -ne $userSid) { throw 'CI_STANDARD_USER_RUNTIME_OWNER_MISMATCH' }
+  if (!(Test-Path -LiteralPath (Join-Path $info.dataRoot '.jaco\workspace\events.ndjson'))) { throw 'CI_STANDARD_USER_JOURNAL_NOT_IN_LOCALAPPDATA' }
+  if (Test-Path -LiteralPath (Join-Path $install 'runtime\.jaco\workspace')) { throw 'CI_JOURNAL_WRITTEN_UNDER_PROGRAM_FILES' }
+  Write-Host 'JACO_STANDARD_USER_PROGRAM_FILES_BOOT_VERIFIED'
+} finally {
+  # Only processes owned by the disposable CI account are eligible for cleanup.
+  Get-CimInstance Win32_Process | ForEach-Object {
+    $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+    if ($owner.Sid -eq $userSid) { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  }
+  Remove-LocalUser -SID $user.SID
+}

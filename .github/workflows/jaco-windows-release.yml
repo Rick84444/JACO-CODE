@@ -32,6 +32,8 @@ on:
       - 'gateway/src/seer.mjs'
       - 'gateway/src/seer-project.mjs'
       - 'tests/nova/reverse-goal-layout.test.mjs'
+      - 'runtime/src/server/workspace/**'
+      - 'runtime/src/lib/auraLegacyStatePath.mjs'
       - 'runtime/server.ts'
       - 'agents/lib/local-stack.mjs'
       - 'tests/nova/github-release-status.test.mjs'
@@ -162,8 +164,8 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
-          $installDir = Join-Path $env:RUNNER_TEMP 'JACO-ProgramFiles-Test'
-          $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installDir")
+          $installDir = Join-Path $env:ProgramFiles 'JACO-CI-Payload'
+          $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR="' + $installDir + '"')
           $first = Start-Process -FilePath $exe -ArgumentList $args -Wait -PassThru
           if ($first.ExitCode -ne 0) { throw "INSTALL_FAILED:$($first.ExitCode)" }
           foreach ($file in @('runtime/dist/index.html','runtime/dist/server.cjs','tools/node/node.exe','windows/product/Start-JACO.ps1','windows/product/JACO-guardian-launch.vbs')) {
@@ -189,6 +191,8 @@ jobs:
           $env:JACO_RELEASE_ROOT = Join-Path $installDir 'runtime'
           $manifest = Get-Content (Join-Path $env:JACO_RELEASE_ROOT 'release.json') -Raw | ConvertFrom-Json
           if ($manifest.sourceCommit -ne $env:GITHUB_SHA -or $manifest.version -ne $expectedRuntimeVersion) { throw 'INSTALLED_SOURCE_COMMIT_MISMATCH' }
+          & windows/product/Test-InstalledReadOnly.ps1 -InstallDir $installDir -ExpectedRuntimeVersion $expectedRuntimeVersion -ExpectedCommit $env:GITHUB_SHA
+
           $env:JACO_GATEWAY_TOKEN = 'ci_test_operator_token_exceeding_twenty_four_chars'
           $env:JACO_MODEL_PROVIDER = 'aura'
           $env:NODE_ENV = 'production'
