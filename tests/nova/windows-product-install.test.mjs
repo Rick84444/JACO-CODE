@@ -58,7 +58,7 @@ test('unpackaged checkout preserves legacy root layout for existing Windows and 
 test('Windows setup publishing: stable is released from a tag or from main when its tag is missing; a changed preview version from main publishes a pre-release', () => {
   const workflow = fs.readFileSync(new URL('../../.github/workflows/jaco-windows-release.yml', import.meta.url), 'utf8');
   assert.match(workflow, /publish-github-release:[\s\S]*?startsWith\(github\.ref, 'refs\/tags\/v'\)/);
-  assert.match(workflow, /github\.ref == 'refs\/heads\/main' && \(\(needs\.windows-setup\.outputs\.version_changed == 'true' && needs\.windows-setup\.outputs\.channel == 'preview'\)/);
+  assert.match(workflow, /github\.ref == 'refs\/heads\/main' && needs\.windows-setup\.outputs\.version_changed == 'true' && needs\.windows-setup\.outputs\.channel == 'preview'/);
   assert.match(workflow, /needs\.windows-setup\.outputs\.channel == 'stable' && needs\.windows-setup\.outputs\.release_missing == 'true'/);
   assert.match(workflow, /make_latest: \$\{\{ needs\.windows-setup\.outputs\.channel == 'stable' \}\}/);
 });
