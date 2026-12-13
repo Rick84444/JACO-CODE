@@ -1032,13 +1032,13 @@
 }
 
 /* Aura terminal dock: windows open on a running step, pulse while it runs, close after success. */
-.aura-terminal-dock { position:fixed; right:14px; bottom:14px; z-index:60; display:flex; flex-direction:column; gap:8px; width:min(420px, calc(100vw - 28px)); pointer-events:none; }
+.aura-terminal-dock { position:fixed; right:14px; top:64px; z-index:60; display:flex; flex-direction:column; gap:8px; width:min(380px, calc(100vw - 28px)); max-height:calc(100vh - 140px); overflow:hidden; pointer-events:none; }
 .aura-terminal-dock>* { pointer-events:auto; }
 .aura-terminal-dock-bar { display:flex; align-items:center; gap:7px; padding:5px 10px; font-size:11px; color:#bcd3e6; background:#15202add; border:1px solid #324253; border-radius:8px; }
 .aura-terminal-dock-bar span { flex:1; }
 .aura-terminal-dock button { display:inline-flex; align-items:center; justify-content:center; min-width:26px; min-height:26px; border-radius:6px; color:#c8d5e0; }
 .aura-terminal-dock button:hover { background:#ffffff14; }
-.aura-terminal-window { background:#0e151cf2; border:1px solid #324253; border-radius:10px; overflow:hidden; box-shadow:0 8px 28px #0008; animation:aura-term-in .28s cubic-bezier(.2,.9,.3,1.2); transform-origin:bottom right; }
+.aura-terminal-window { background:#0e151cf2; border:1px solid #324253; border-radius:10px; overflow:hidden; box-shadow:0 8px 28px #0008; animation:aura-term-in .28s cubic-bezier(.2,.9,.3,1.2); transform-origin:top right; }
 .aura-terminal-window header { display:flex; align-items:center; gap:7px; padding:6px 8px; font-size:12px; color:#dce5ed; border-bottom:1px solid #2b3c4b; }
 .aura-terminal-window header strong { flex:1; min-width:0; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .aura-terminal-window-state { font-size:10px; color:#9fb2c4; }

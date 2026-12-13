@@ -27,7 +27,7 @@ export function projectTerminalWindows(events = [], {
 } = {}) {
   const windows = [];
   for (const entry of projectAuraTerminal(events, null, 24)) {
-    if (dismissed.has(entry.id)) continue;
+    if (dismissed.has(entry.id) || !String(entry.command || '').trim()) continue;
     const finishedAt = Date.parse(entry.at);
     const age = Number.isFinite(finishedAt) ? now - finishedAt : 0;
     let phase;

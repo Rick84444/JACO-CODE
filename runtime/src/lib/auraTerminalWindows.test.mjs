@@ -36,3 +36,6 @@ test('next tick is scheduled only for finished steps', () => {
   assert.equal(nextTerminalTick([ev('a', 'started')], { now: T0 }), null);
   assert.ok(nextTerminalTick([ev('a', 'finished', { exitCode: 0 })], { now: T0 + 100 }) > 0);
 });
+test('a step without a command opens no window', () => {
+  assert.equal(projectTerminalWindows([ev('a', 'started', { command: '' })], { now: T0 }).length, 0);
+});
