@@ -1,4 +1,5 @@
 import { runtimeIdentityLabel } from './runtime-identity.js';
+import { createCall, callSupported } from './call.js';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
@@ -7,7 +8,7 @@ wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='chat';
 const pending=new Map();
 const LIMIT=80;
-const views=['chat','plan','memory','decisions'];
+const views=['chat','call','plan','memory','decisions'];
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
@@ -45,7 +46,7 @@ async function getHosts(){
     picker.hidden=hosts.length<2;
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
-    show('pair',!selected);show('workspace',Boolean(selected));
+    show('pair',!selected);show('workspace',Boolean(selected));void refreshWake();
     state(socket?.readyState===WebSocket.OPEN && selected?'Ansluten':selected?'Ansluter…':'Ingen dator',
       selected?'JACO-konto · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Öppna JACO Link på Windows för att parkoppla.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
@@ -78,7 +79,8 @@ function connect(){
       const item=pending.get(msg.id);pending.delete(msg.id);clearTimeout(item.timer);
       if(msg.status>=200&&msg.status<300)item.resolve(msg.body);
       else item.reject(Error(msg.body?.message||msg.body?.error||'REMOTE_HTTP_'+msg.status));
-    }else if(msg.type==='error')error('JACO Link: '+msg.error);
+    }else if(msg.type==='wake_result')wakeResult(msg);
+    else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
     online=false;state('Återansluter…','Datorns uppdrag fortsätter även om mobilen tappar kontakten.');
@@ -221,6 +223,98 @@ async function decision(a,choice){
     });error('');await refreshDecisions();
   }catch(e){error('Beslutet kunde inte bekräftas. Kontrollera Windows: '+e.message);}
 }
+// Wake a sleeping or switched-off computer. JACO picks another of your devices on the same home network by itself.
+const WAKE_ADVICE={
+  NO_PROFILE:'This computer has not reported its network yet. Start JACO on it once while it is on.',
+  WIFI_RARELY_WORKS:'This computer is on Wi-Fi. Wake-on-LAN rarely works over Wi-Fi from switched off.',
+  WOL_DISABLED:'Windows has Wake on magic packet turned off for the network card.',
+  FAST_STARTUP_ON:'Windows Fast Startup is on, which stops wake from shutdown. Sleep works.',
+  OK:'',
+};
+const WAKE_STATE={
+  REQUESTED:'Asking a device on your home network to wake the computer…',
+  SENT:'Wake signal sent. Waiting for the computer to come online…',
+  WOKE:'The computer is awake and connected.',
+  HELPER_FAILED:'The helper device could not send the wake signal.',
+  NO_HELPER:'No other JACO device is awake on the same home network. Keep JACO Lite running on a second computer or Raspberry Pi.',
+  NO_PROFILE:WAKE_ADVICE.NO_PROFILE,ALREADY_ONLINE:'The computer is already online.',COOLDOWN:'Wait a few seconds before trying again.',
+  UNKNOWN_DEVICE:'This computer is not paired.',REJECTED:'The wake request was rejected.',NOT_PERMITTED:'Not permitted.',
+};
+let wakeTarget=null;
+async function refreshWake(){
+  const box=$('wake');
+  if(selected){box.hidden=true;return;}
+  try{
+    const data=await api('/wake');
+    const offline=(data.computers||[]).find(c=>!c.online);
+    if(!offline){box.hidden=true;return;}
+    wakeTarget=offline.deviceId;
+    const w=offline.wake||{};
+    const advice=WAKE_ADVICE[w.advice]||'';
+    text($('wakeText'),(offline.label||'Your computer')+' is offline. '+
+      (w.ready?'A device on your home network can wake it.'+(advice?' '+advice:'')
+        :(w.known?WAKE_STATE.NO_HELPER:WAKE_ADVICE.NO_PROFILE))+(w.verifiedAt?' Wake has worked before.':''));
+    $('wakeButton').hidden=!(w.ready);
+    box.hidden=false;
+  }catch{box.hidden=true;}
+}
+function wakeResult(msg){
+  text($('wakeText'),WAKE_STATE[msg.state]||'Wake status: '+String(msg.state||'').slice(0,40));
+  if(msg.state==='WOKE')void getHosts();
+}
+function sendWake(){
+  if(!wakeTarget||socket?.readyState!==WebSocket.OPEN)return;
+  $('wakeButton').disabled=true;setTimeout(()=>{$('wakeButton').disabled=false;},30000);
+  socket.send(JSON.stringify({type:'wake',id:crypto.randomUUID(),target:wakeTarget}));
+  text($('wakeText'),WAKE_STATE.REQUESTED);
+}
+// Offline shell and push notifications. The notification text is generic; the decision itself is read in the app.
+const b64bytes=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+async function setupPush(){
+  if(!('serviceWorker' in navigator))return;
+  let registration;
+  try{registration=await navigator.serviceWorker.register('/link/sw.js',{scope:'/link/'});}catch{return;}
+  if(!('PushManager' in window)||!('Notification' in window))return;
+  const button=$('notify');
+  const existing=await registration.pushManager.getSubscription().catch(()=>null);
+  if(existing&&Notification.permission==='granted'){button.hidden=true;return;}
+  if(Notification.permission==='denied')return;
+  button.hidden=false;
+  button.addEventListener('click',async()=>{
+    button.disabled=true;
+    try{
+      if(await Notification.requestPermission()!=='granted')throw Error('PERMISSION_DENIED');
+      const key=await api('/push/key');
+      const subscription=existing||await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64bytes(key.publicKey)});
+      await api('/push/subscribe',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({subscription:subscription.toJSON()})});
+      button.hidden=true;error('');
+    }catch(e){
+      button.disabled=false;
+      error(String(e.message).includes('PUSH_NOT_CONFIGURED')?'Notifications are not switched on for this server yet.':'Notifications were not enabled: '+String(e.message).slice(0,80));
+    }
+  });
+}
+let call=null,micOn=true;
+function callUi(){
+  const on=Boolean(call?.active);
+  $('callStart').hidden=on;$('callEnd').hidden=!on;$('callMic').hidden=!on;
+}
+function callStatus(message){text($('callStatus'),message);}
+function callLog(who,message){
+  const node=el('article','msg '+(who==='you'?'operator':'aura'));
+  node.append(el('small','',who==='you'?'YOU':'AURA'),el('div','',message));
+  $('callLog').append(node);while($('callLog').children.length>30)$('callLog').firstChild.remove();
+  $('callLog').scrollTop=$('callLog').scrollHeight;
+}
+function setupCall(){
+  if(!callSupported()){$('callStart').disabled=true;callStatus('This browser cannot do voice calls. Use Chrome on Android.');return;}
+  call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,onEnd:callUi});
+  $('callStart').addEventListener('click',async()=>{$('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;text($('callMic'),'Mute microphone');await call.start();callUi();});
+  $('callEnd').addEventListener('click',()=>void call.hangUp());
+  $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),micOn?'Mute microphone':'Unmute microphone');});
+}
+function openFromHash(){const view=location.hash.slice(1);if(views.includes(view)&&selected)selectView(view);}
+window.addEventListener('hashchange',openFromHash);
 function selectView(view){
   if(!views.includes(view))return;
   activeView=view;
@@ -240,6 +334,7 @@ async function initialize(){
     const me=await api('/me');
     text($('pcstate'),'Inloggad som '+me.email);
     show('login',false);show('signout',true);connect();await getHosts();
+    openFromHash();
   }catch(e){
     show('login',true);show('signout',false);show('workspace',false);show('pair',false);
     state('Inloggning krävs','Logga in med ditt JACO-konto.');
@@ -267,4 +362,7 @@ $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
 setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
+setupCall();
+void setupPush();
+$('wakeButton').addEventListener('click',sendWake);
 void initialize();
