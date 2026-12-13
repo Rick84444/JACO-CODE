@@ -400,7 +400,8 @@ test('a change needs its permission, runs once per request id, and an unknown ou
   const refused = await send('change-0002');
   assert.equal(refused.structuredContent.error, 'CONNECTION_IS_READ_ONLY'); assert.match(refused.structuredContent.message, /Full access.*Nothing was changed/);
   reply = { status: 404, body: { error: 'NOT_FOUND' } };
-  assert.equal((await send('change-0002')).structuredContent.error, 'REMOTE_CALL_NOT_PERMITTED');
+  assert.equal((await send('change-0002')).structuredContent.reason, 'REMOTE_RESOURCE_NOT_FOUND');
+  assert.equal((await send('change-0002')).structuredContent.state, 'UNKNOWN', 'a resource 404 does not allow an automatic retry');
   for (const [i, unknown] of [{ status: 503, body: { error: 'OUTCOME_UNKNOWN' } }, { status: 502, body: { error: 'LOCAL_RESPONSE_TOO_LARGE' } }, { status: 200, body: {} }].entries()) {
     reply = unknown; const id = 'change-010' + i, before = pc.seen.length;
     assert.equal((await send(id)).structuredContent.state, 'UNKNOWN');

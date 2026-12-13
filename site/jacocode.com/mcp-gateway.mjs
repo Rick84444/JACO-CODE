@@ -77,6 +77,7 @@ const EXPLAIN = {
   PC_OFFLINE: 'The computer is not connected. JACO must be running on it.',
   SELECT_A_PC: 'More than one computer is online. Ask which one to use and pass its id as "computer".',
   TOO_MANY_PENDING_REQUESTS: 'Too many requests are running. Wait a moment and try again.',
+  REMOTE_RESOURCE_NOT_FOUND: 'The selected computer did not find this route or resource. Check the connection and tool name in jaco_connections.',
   REMOTE_CALL_NOT_PERMITTED: 'This operation is not permitted by the connected computer. Check the selected computer and its shared capabilities.',
   OUTCOME_UNKNOWN: 'The computer did not answer in time.',
   CONNECTION_NOT_READY: 'The connection is not ready yet. Wait a moment and try again; if it stays so, the user can check it in JACO under MCP.',
@@ -151,8 +152,8 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     try { result = await account.call(method, path, { ...options, target }); }
     catch (error) { throw new Refusal(error.message, explain(error.message)); }
     if (result.status >= 200 && result.status < 300) return result.body;
-    const code = text(result.body?.error, 160) || 'JACO_ERROR';
-    throw new Refusal(code, explain(result.status === 404 ? 'REMOTE_CALL_NOT_PERMITTED' : code));
+    const code = text(result.body?.error, 160) || (result.status === 404 ? 'REMOTE_RESOURCE_NOT_FOUND' : 'JACO_ERROR');
+    throw new Refusal(code, explain(result.status === 404 && code === 'NOT_FOUND' ? 'REMOTE_RESOURCE_NOT_FOUND' : code));
   }
   // What a computer runs changes only when JACO restarts, so a short memory per computer keeps the checks cheap.
   const seen = new Map();
@@ -238,8 +239,8 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       try { result = await account.call('POST', LINK_PATH + '/change', { body, target, timeoutMs: 100_000 }); }
       catch (error) { if (error.message !== 'OUTCOME_UNKNOWN') await notSent(error.message); }
       const code = text(result?.body?.error, 160);
-      // The computer answers 4xx only when it sent nothing on; an older JACO does not have the route at all.
-      if (result?.status === 404) await notSent('REMOTE_CALL_NOT_PERMITTED');
+      // A bare 404 does not prove a version mismatch or prove that a downstream change did not run.
+      if (result?.status === 404 && (!code || code === 'NOT_FOUND')) return answer({ state: 'UNKNOWN', reason: 'REMOTE_RESOURCE_NOT_FOUND', message: 'The selected computer did not find this route or resource. Do not send the change again. Check with a reading tool.' });
       if (result && ((result.status >= 400 && result.status < 500) || ['PC_OFFLINE', 'SELECT_A_PC', 'TOO_MANY_PENDING_REQUESTS'].includes(code))) await notSent(code || 'JACO_ERROR');
       if (result?.status !== 200 || result.body?.success !== true) return answer({ state: 'UNKNOWN', message: code === 'SERVER_REFUSED'
         ? 'The connected service refused the request, most likely because of its arguments. Check with a reading tool that nothing was changed, and the input schema with jaco_connections, before sending a corrected change with a new requestId.'
