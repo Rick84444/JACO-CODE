@@ -4,6 +4,7 @@
 import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
+import { TERMS_VERSION } from './terms.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
@@ -105,6 +106,9 @@ export async function handleLink(request,env,url) {
     if(!validCode(body.code))return json({error:'PAIR_CODE_INVALID'},400);
     const r=await quota(env,'account:'+await sha(session.sub),40);
     if(!r.ok)return json({error:'PAIRING_RATE_LIMITED'},429);
+    // A computer is only paired after this account has accepted the current terms, including full access.
+    const terms=await (await room(env,session.sub).fetch('https://internal/terms')).json();
+    if(!terms.accepted)return json({error:'TERMS_REQUIRED',version:TERMS_VERSION},403);
     const now=Math.floor(Date.now()/1000);
     const hostToken=await signTicket({
       aud:'jaco-link',role:'host',sub:session.sub,did:body.code,iat:now,exp:now+TOKEN_AGE,
@@ -115,6 +119,15 @@ export async function handleLink(request,env,url) {
     });
     if(!result.ok)return json({error:'PAIR_CODE_EXPIRED_OR_USED'},409);
     return json({success:true,deviceId:body.code});
+  }
+  if (route==='/link/v1/terms' && request.method==='GET')
+    return room(env,session.sub).fetch('https://internal/terms');
+  if (route==='/link/v1/terms' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    const body=await safeJson(request);
+    return room(env,session.sub).fetch('https://internal/terms',{method:'POST',body:JSON.stringify({
+      version:body.version,fullAccess:body.fullAccess===true,read:body.read===true,
+    })});
   }
   if (route==='/link/v1/usage' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/usage');
@@ -264,6 +277,20 @@ export class JacoLinkRoom {
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
     if(gateway)return gateway;
     if(url.pathname==='/usage'){await this.ready;return json(this.usage());}
+    if(url.pathname==='/terms'){
+      // Acceptance is kept per account: which version, when, and that full access was approved. A new version of the
+      // terms needs a new acceptance. The client can only say yes to the version this Worker serves.
+      const saved=await this.ctx.storage.get('terms');
+      if(request.method==='POST'){
+        const body=await request.json();
+        if(body.version!==TERMS_VERSION||body.fullAccess!==true||body.read!==true)return json({error:'TERMS_NOT_ACCEPTED',version:TERMS_VERSION},400);
+        const record={version:TERMS_VERSION,fullAccess:true,acceptedAt:new Date().toISOString()};
+        await this.ctx.storage.put('terms',record);
+        return json({accepted:true,...record});
+      }
+      const ok=saved?.version===TERMS_VERSION&&saved.fullAccess===true;
+      return json({accepted:ok,currentVersion:TERMS_VERSION,...(ok?{version:saved.version,acceptedAt:saved.acceptedAt}:{})});
+    }
     if(url.pathname==='/hosts'){
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       const devices=await this.ctx.storage.list({prefix:'device:'});

@@ -16,6 +16,12 @@ async function run(){
     if(!r.ok)throw Error('KONTO_OTILLGÄNGLIGT');
     const data=await r.json();
     $('account').textContent='Inloggad som '+data.email;
+    const terms=await fetch('/link/v1/terms',{credentials:'same-origin',cache:'no-store'}).then(x=>x.ok?x.json():null);
+    if(!terms)throw Error('VILLKOR_OTILLGÄNGLIGA');
+    if(!terms.accepted){
+      const link=document.createElement('a');link.href='/link/terms.html?next='+encodeURIComponent(next);link.textContent='Läs och godkänn villkoren och full åtkomst';
+      $('account').append('. Innan datorn kan kopplas måste du godkänna villkoren: ',link);return;
+    }
     $('authorize').disabled=false;
   }catch(e){$('account').textContent='Kunde inte kontrollera kontot: '+e.message;}
 }

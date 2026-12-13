@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/worker.mjs';
+import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
 import { knownClient } from '../../site/jacocode.com/oauth-issuer.mjs';
 import { TOOLS } from '../../site/jacocode.com/mcp-gateway.mjs';
 import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
@@ -73,7 +74,7 @@ function world(overrides = {}) {
     });
     return { seen, host };
   }
-  async function consent(sub, { client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal', email, query = {} } = {}) {
+  async function consent(sub, { client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal jaco.memory', email, query = {} } = {}) {
     const verifier = randomBytes(32).toString('base64url');
     const params = { client_id: client, redirect_uri: redirect, response_type: 'code', scope, resource: RESOURCE, code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'), state: 'fixture-state', ...query };
     const cookie = cookieFor(sub, email);
@@ -84,7 +85,7 @@ function world(overrides = {}) {
   async function connect(sub, options = {}) {
     const c = await consent(sub, options);
     const fields = new URLSearchParams({ consent: c.token, decision: 'allow' });
-    for (const s of options.ticked || ['jaco.read', 'jaco.tools', 'jaco.write', 'jaco.goal']) fields.append('scope', s);
+    for (const s of options.ticked || ['jaco.read', 'jaco.tools', 'jaco.write', 'jaco.goal', 'jaco.memory']) fields.append('scope', s);
     const allowed = await post('/oauth/authorize', fields, { cookie: c.cookie, origin: ORIGIN });
     const back = new URL(allowed.headers.get('location'));
     const exchange = (extra = {}) => post('/oauth/token', { grant_type: 'authorization_code', client_id: c.client, redirect_uri: c.redirect, resource: RESOURCE, code: back.searchParams.get('code'), code_verifier: c.verifier, ...extra });
@@ -111,7 +112,7 @@ test('discovery is complete: challenge, resource, issuer', async () => {
   const w = world();
   const denied = await w.rpc(null, 'initialize', {});
   assert.equal(denied.status, 401);
-  assert.equal(denied.headers.get('www-authenticate'), 'Bearer resource_metadata="https://jacocode.com/.well-known/oauth-protected-resource/mcp", scope="jaco.read jaco.tools jaco.write jaco.goal"');
+  assert.equal(denied.headers.get('www-authenticate'), 'Bearer resource_metadata="https://jacocode.com/.well-known/oauth-protected-resource/mcp", scope="jaco.read jaco.tools jaco.write jaco.goal jaco.memory"');
   for (const path of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']) assert.equal((await (await w.fetch(path)).json()).resource, RESOURCE);
   const issuer = await (await w.fetch('/.well-known/oauth-authorization-server')).json();
   assert.equal(issuer.issuer, ORIGIN);
@@ -158,6 +159,12 @@ test('sign-in keeps the request and the consent page lets the browser finish', a
   const google = await w.fetch('/auth/google?next=%2Foauth%2Fauthorize%3Fresume%3D1');
   const pending = JSON.parse(Buffer.from(google.headers.get('set-cookie').split('=')[1].split('.')[0], 'base64url'));
   assert.equal(pending.returnTo, '/oauth/authorize?resume=1');
+  // An account that has not accepted the terms is sent to them first, and the consent page follows the acceptance.
+  const gated = await w.fetch('/oauth/authorize?resume=1', { headers: { cookie: held + '; ' + w.cookieFor('owner') } });
+  assert.equal(gated.status, 302);
+  assert.equal(gated.headers.get('location'), '/link/terms.html?next=%2Foauth%2Fauthorize%3Fresume%3D1');
+  const accepted = await w.fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie: w.cookieFor('owner'), 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
+  assert.equal(accepted.status, 200);
   const page = await w.fetch('/oauth/authorize?resume=1', { headers: { cookie: held + '; ' + w.cookieFor('owner') } });
   const html = await page.text();
   assert.equal(page.status, 200);
@@ -269,7 +276,7 @@ test('MCP handshake, tool list and protocol errors', async () => {
   const { tools } = (await (await w.rpc(token, 'tools/list')).json()).result;
   assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
-  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_change_connection', 'jaco_submit_goal']);
+  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_submit_goal']);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
   assert.equal((await raw('{')).status, 400);
@@ -469,4 +476,77 @@ test('request records outlive every grant, and the hourly limit counts only what
   assert.equal((await ask('6')).state, 'RATE_LIMITED', 'full');
   t += 2 * 86400_000; // the first record is now older than 90 days
   assert.equal((await ask('6')).state, 'RESERVED');
+});
+
+test('terms are kept per account with version and time, need the full-access box, and gate pairing', async () => {
+  const w = world();
+  const post = (body, who = 'terms-a', origin = ORIGIN) => w.fetch('/link/v1/terms', { method: 'POST', headers: { origin, cookie: w.cookieFor(who), 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.deepEqual(await (await w.fetch('/link/v1/terms', { headers: { cookie: w.cookieFor('terms-a') } })).json(), { accepted: false, currentVersion: TERMS_VERSION });
+  const claim = who => w.fetch('/link/v1/claim', { method: 'POST', headers: { origin: ORIGIN, cookie: w.cookieFor(who), 'content-type': 'application/json' }, body: JSON.stringify({ code: 'a'.repeat(20) }) });
+  const refused = await claim('terms-a');
+  assert.equal(refused.status, 403);
+  assert.equal((await refused.json()).error, 'TERMS_REQUIRED');
+  assert.equal((await post({ version: TERMS_VERSION, read: true })).status, 400, 'full access must be ticked');
+  assert.equal((await post({ version: 'old', read: true, fullAccess: true })).status, 400, 'only the served version');
+  assert.equal((await post({ version: TERMS_VERSION, read: true, fullAccess: true }, 'terms-a', 'https://evil.example')).status, 403);
+  const ok = await (await post({ version: TERMS_VERSION, read: true, fullAccess: true })).json();
+  assert.equal(ok.accepted, true);
+  assert.match(ok.acceptedAt, /^\d{4}-\d\d-\d\dT/);
+  const seen = await (await w.fetch('/link/v1/terms', { headers: { cookie: w.cookieFor('terms-a') } })).json();
+  assert.equal(seen.accepted, true);
+  assert.equal(seen.version, TERMS_VERSION);
+  assert.equal((await (await w.fetch('/link/v1/terms', { headers: { cookie: w.cookieFor('terms-b') } })).json()).accepted, false, 'another account is not covered');
+  assert.notEqual((await claim('terms-a')).status, 403, 'an accepted account passes the terms gate');
+});
+
+test('shared memory and plan comments reach the computer through the memory scope only', async () => {
+  const w = world();
+  const pc = await w.pc('owner', async rpc => rpc.path.endsWith('/memory/read')
+    ? { status: 200, body: { success: true, entries: [{ id: 'm-1', at: '2026-12-13T10:00:00.000Z', kind: 'decision', chat: 'ChatGPT A', text: 'Use port 8080' }], total: 1 } }
+    : { status: 200, body: { success: true, entry: { id: 'm-2', at: '2026-12-13T10:01:00.000Z' }, comment: { id: 'c-1' } } });
+  const token = (await w.connect('owner')).tokens.access_token;
+  const read = await w.call(token, 'jaco_memory_read', { query: 'port', limit: '5' });
+  assert.equal(read.structuredContent.entries[0].text, 'Use port 8080');
+  assert.deepEqual(pc.seen[0].body, { query: 'port', limit: 5, since: '', kind: '', goalId: '' });
+  const wrote = await w.call(token, 'jaco_memory_write', { text: 'Decided: port 8080', kind: 'decision', chat: 'ChatGPT B' });
+  assert.deepEqual(wrote.structuredContent, { saved: true, id: 'm-2', at: '2026-12-13T10:01:00.000Z' });
+  assert.equal(pc.seen[1].path, '/api/aura/workbench/link/memory/write');
+  assert.equal((await w.call(token, 'jaco_memory_write', { text: 'key ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_MEMORY');
+  assert.equal((await w.call(token, 'jaco_plan_comment', { goalId: 'graph-1', text: 'Needs the API key first' })).structuredContent.id, 'c-1');
+  assert.equal(pc.seen.length, 3, 'the refused entry never reached the computer');
+  const noMemory = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
+  assert.equal((await w.call(noMemory, 'jaco_memory_write', { text: 'hello there' })).structuredContent.error, 'PERMISSION_MISSING');
+});
+
+test('a verified step carries its evidence references, and the operator\'s private vision and comments stay out', async () => {
+  const w = world();
+  await w.pc('owner', async () => ({ status: 200, body: { success: true, plans: [{ id: 'g1', title: 'T', intuition: 'private vision', status: 'ACTIVE', progress: { done: 1, total: 2 },
+    nodes: [{ key: 'a', title: 'Build page', status: 'VERIFIED', statusText: 'Done', evidenceRefs: ['receipt:abc', 'test:run-7'], updatedAt: 1765620000 }, { key: 'b', title: 'Deploy', status: 'READY', statusText: 'Ready', evidenceRefs: ['x'] }] }] } }));
+  const { goals } = (await w.call((await w.connect('owner')).tokens.access_token, 'jaco_plan')).structuredContent;
+  assert.deepEqual(goals[0].steps[0], { title: 'Build page', status: 'Done', verified: true, evidence: ['receipt:abc', 'test:run-7'], verifiedAt: '1765620000' });
+  assert.equal(goals[0].steps[1].evidence, undefined, 'only a verified step shows evidence');
+  assert.doesNotMatch(JSON.stringify(goals), /private/);
+});
+
+test('a personal token works like an assistant grant: needs the terms, hides itself after creation, is limited to its scopes and can be removed', async () => {
+  const w = world(), cookie = w.cookieFor('owner');
+  const make = body => w.fetch('/link/v1/assistants/token', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await make({ name: 'Muse', scopes: ['jaco.memory'] })).status, 403, 'terms first');
+  await w.fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
+  assert.equal((await w.fetch('/link/v1/assistants/token', { method: 'POST', headers: { origin: 'https://evil.example', cookie }, body: '{}' })).status, 403);
+  assert.equal((await make({ name: '', scopes: ['jaco.memory'] })).status, 400);
+  const made = await (await make({ name: 'Muse', scopes: ['jaco.memory', 'jaco.nothing'] })).json();
+  assert.match(made.token, /^jpat_/);
+  assert.deepEqual(made.scopes, ['jaco.read', 'jaco.memory']);
+  const pc = await w.pc('owner', async () => ({ status: 200, body: { success: true, entry: { id: 'm-9', at: 'now' } } }));
+  assert.equal((await w.call(made.token, 'jaco_memory_write', { text: 'from Muse' })).structuredContent.saved, true);
+  assert.equal((await w.call(made.token, 'jaco_submit_goal', { goal: 'Do something', requestId: 'request-9001' })).structuredContent.error, 'PERMISSION_MISSING');
+  assert.equal(pc.seen.length, 1);
+  assert.equal((await w.rpc(made.token + 'x', 'ping')).status, 401);
+  const list = await (await w.fetch('/link/v1/assistants', { headers: { cookie } })).json();
+  const row = list.assistants.find(a => a.clientName === 'Muse');
+  assert.ok(row);
+  assert.doesNotMatch(JSON.stringify(list), /jpat_/);
+  assert.equal((await (await w.fetch('/link/v1/assistants/revoke', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ id: row.id }) })).json()).revoked, true);
+  assert.equal((await w.rpc(made.token, 'ping')).status, 401);
 });

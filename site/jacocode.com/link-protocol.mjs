@@ -25,6 +25,9 @@ const WRITES = new Set([
   '/api/aura/workbench/link/connections/tools', // list the tools of a shared connection
   '/api/aura/workbench/link/connections/call', // read-only tools of a shared connection
   '/api/aura/workbench/link/connections/change', // any tool of a connection with full access
+  '/api/aura/workbench/link/memory/read', // shared notes of the account's chats, kept on the computer
+  '/api/aura/workbench/link/memory/write',
+  '/api/aura/workbench/link/plan-comment', // a chat's comment on a step of the plan
 ]);
 const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;
 const APPROVAL = /^\/api\/aura\/workbench\/approvals\/([A-Za-z0-9_.:-]{1,120})\/decision$/;
