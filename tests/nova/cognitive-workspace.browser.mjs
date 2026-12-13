@@ -669,7 +669,7 @@ try {
   }
   assert.equal(requests.filter(request=>request.kind==='chat').length,previousChatRequests+1);
   assert.equal(requests.filter(request=>request.kind==='voice').at(-1).body.text,'Testsvaret använder de observerade händelserna. Uppdraget fortsätter.');
-  await page.evaluate(()=>{window.__jawStates={};setInterval(()=>{const c=document.querySelector('.aura-portrait-scene canvas');if(c)window.__jawStates[c.dataset.speechMotion+'|audio:'+c.dataset.audioConnected+'|signal:'+c.dataset.speechSignal]=Math.max(window.__jawStates[c.dataset.speechMotion+'|audio:'+c.dataset.audioConnected+'|signal:'+c.dataset.speechSignal]||0,Number(c.dataset.jawMm));},50);});
+  await page.evaluate(()=>{window.__jawStates={};setInterval(()=>{const c=document.querySelector('.aura-portrait-scene canvas');if(c){const d=c.dataset,k=d.speechMotion+'|audio:'+d.audioConnected+'|signal:'+d.speechSignal,e=window.__jawStates[k]||(window.__jawStates[k]={n:0,jawMm:0,jaw:0,finalJaw:0});e.n++;e.jawMm=Math.max(e.jawMm,Number(d.jawMm));e.jaw=Math.max(e.jaw,Number(d.jaw));e.finalJaw=Math.max(e.finalJaw,Number(d.finalJaw));}},50);});
   await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.jawPeakMm)>.5,{},{timeout:40000}).catch(async error=>{console.log('JAW_DIAGNOSTIC '+JSON.stringify(await page.evaluate(()=>window.__jawStates)));throw error;});
   await screenshot('aura-rig-speaking');
   await page.waitForFunction(()=>document.querySelector('.aura-portrait-scene canvas')?.dataset.jawMm==="0.000",{},{timeout:30000});
