@@ -315,7 +315,8 @@ jobs:
                 fs.writeFileSync("site/jacocode.com/public/download/"+entry.file+".sha256",entry.sha256+"  "+entry.file+"\n");
               }'
           else
-            gh release create "$TAG" release-assets/* --title "JACO Lite $LITE_VERSION" --target "$GITHUB_SHA" \
+            # Never mark a Lite build as the repository's "latest" release: /download/JACO-Setup.exe redirects to releases/latest, which must stay the stable installer release.
+            gh release create "$TAG" release-assets/* --latest=false --title "JACO Lite $LITE_VERSION" --target "$GITHUB_SHA" \
               --notes "Verified JACO Lite build from $GITHUB_SHA. jacocode.com/download redirects to these files; installers verify the SHA-256 in latest.json."
           fi
       - name: Refuse to publish a superseded main revision
