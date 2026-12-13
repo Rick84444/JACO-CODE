@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>JACO – open source AI coding agent, local-first</title>
-<meta name="description" content="Free, open source AI coding agent that runs on your own computer and model. Aura plans, codes and uses a browser; every step leaves a checked receipt.">
+<title>JACO Chat Harness – ChatGPT on your own PC</title>
+<meta name="description" content="JACO Chat Harness lets ChatGPT, Claude and Gemini use your own computer through MCP, under your approval, with shared memory and a receipt for every step.">
 <link rel="canonical" href="https://jacocode.com/">
 <meta name="robots" content="index, follow, max-image-preview:large, max-video-preview:-1">
 <meta name="theme-color" content="#03080d">
@@ -16,8 +16,8 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="JACO">
 <meta property="og:url" content="https://jacocode.com/">
-<meta property="og:title" content="JACO – open source AI coding agent that proves every step">
-<meta property="og:description" content="An autonomous coding agent on your own machine and your own model. Every action leaves a receipt, and the final answer is checked against them.">
+<meta property="og:title" content="JACO Chat Harness: connect your chat to your own computer">
+<meta property="og:description" content="ChatGPT, Claude and Gemini use your own computer through MCP. You approve what matters, Aura runs the long jobs, and every step leaves a receipt.">
 <meta property="og:image" content="https://jacocode.com/replay/poster.jpg">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="720">
@@ -123,33 +123,60 @@
 <header class="top">
   <a class="mark" href="/" aria-label="JACO home"><img src="/brand/jaco-logo.png" alt="JACO IDE" width="150" height="50"></a>
   <nav aria-label="Main">
-    <a href="#today">Today</a>
-    <a href="#replay">Replay</a>
+    <a class="nav-cta" href="#harness">Connect your chat</a>
+    <a class="nav-cta nav-cta-alt" href="#lite">Install JACO</a>
     <a href="#how">How it works</a>
-    <a href="#workspace">Workspace</a>
-    <a href="#lite">JACO Lite</a>
-    <a href="/cloud">JACO Cloud</a>
-    <a href="#link">JACO Link</a>
-    <a href="#vscode">VS Code</a>
-    <a href="#agents">For agents</a>
+    <a href="#replay">See it work</a>
     <a href="#faq">FAQ</a>
-    <a href="#open">Open source</a>
   </nav>
-  <a class="signin" id="signin" href="/login">JACO Link sign-in</a>
+  <a class="signin" id="signin" href="/login">Sign in</a>
 </header>
 
 <main>
   <section class="hero">
-    <p class="kicker">Agentic. Safe. Simple.</p>
-    <h1>Watch the agent work.<br><span>Then check every step.</span></h1>
-    <p class="lede">An autonomous coding agent that works in your project, on your machine, with the model you choose. It runs inside a contract, works on its own branch, and has to pass your tests before it says it is done. Every action leaves a receipt, and the workspace beside the chat shows the thing being built while it is being built &mdash; not a log of it.</p>
+    <p class="kicker">JACO CHAT HARNESS</p>
+    <h1>Connect your chat<br><span>to your own computer.</span></h1>
+    <p class="lede">JACO Chat Harness lets ChatGPT, Claude, Gemini and other chat models use the tools on your computer through one MCP address. Give a long job to Aura, let every chat share the same memory and plan, and follow the work on the JACO Gameboard. You approve full access once; payments and risky steps still wait for you.</p>
     <p class="cta">
-      <a class="btn" href="#lite">Get JACO Lite, free</a>
-      <a class="ghost" href="/login">Sign in to JACO Link</a>
-      <a class="ghost" href="#link">Use JACO on Android</a>
-      <a class="ghost" href="#replay">See a real run</a>
+      <a class="btn" href="#harness">Connect your chat</a>
+      <a class="ghost" href="/login">Sign in with Google</a>
+      <a class="ghost" href="#lite">Install JACO, free</a>
       <a class="ghost" href="https://github.com/Rick84444/JACO-CODE" rel="noopener">Source on GitHub</a>
     </p>
+  </section>
+
+  <section id="harness" class="how" aria-labelledby="harness-title">
+    <h2 id="harness-title">How JACO Chat Harness works</h2>
+    <p class="lead">One address, <code>https://jacocode.com/mcp</code>, and your own computer behind it. JACO runs on your computer; jacocode.com only relays the calls. Your files and missions stay with you, and JACO Chat Harness holds no AI keys.</p>
+    <ol class="steps">
+      <li><b>Create your account.</b> Sign in with Google and pair your computer with a one-time code that lasts ten minutes. Each Google account is its own user.</li>
+      <li><b>Approve full access, once.</b> You read the terms and approve what the chat may do. These terms are a draft that is still being reviewed by a lawyer. JACO is owned by Dick Jacobsson, the code is licensed, and you decide which connections may only read and which may change things.</li>
+      <li><b>Add the connector in your chat.</b> In ChatGPT, Claude or another MCP-capable chat, add <code>https://jacocode.com/mcp</code> and sign in. Chats that cannot sign in can use a personal access token from the <a href="/link/assistants.html">connect page</a>.</li>
+      <li><b>Work from the chat.</b> Ask in plain words. The chat reads your computer&rsquo;s status, uses the MCP connections you share, and sends longer jobs to Aura.</li>
+    </ol>
+    <div class="cards">
+      <article class="card">
+        <h3>Direct tools for the chat</h3>
+        <p>The chat lists and runs the tools of the connections you share. Reading is separate from changing, and a change needs the connection to have full access. Payments are always refused.</p>
+      </article>
+      <article class="card">
+        <h3>Aura for long jobs</h3>
+        <p>Give Aura a goal and she plans and works on your computer under your approvals. The chat follows it on the Gameboard, with each step marked as verified only when its receipt says so.</p>
+      </article>
+      <article class="card">
+        <h3>One memory for all your chats</h3>
+        <p>ChatGPT, Claude and the others read and write the same short notes, decisions and plan comments, so each chat knows what the others decided.</p>
+      </article>
+      <article class="card">
+        <h3>Your computer&rsquo;s health</h3>
+        <p>The chat can read how your computer is doing and suggest a fix. Nothing runs until you click Run in JACO.</p>
+      </article>
+    </div>
+    <figure id="harness-demo" class="screen" hidden>
+      <video src="" controls playsinline preload="none" aria-label="JACO Chat Harness demo: ChatGPT using a computer through JACO"></video>
+      <figcaption>A recorded demo of ChatGPT using a computer through JACO Chat Harness.</figcaption>
+    </figure>
+    <p class="fine">Each account includes 10,000 relayed calls. After that, more calls are bought on this site for 30 days at a time; you get a message first and are never logged out. Payment is not switched on yet. JACO Chat Harness is in preview: the relay is encrypted in transit with TLS but not end to end. <a href="/link/terms.html">Read the terms</a> &middot; <a href="/privacy.html">Privacy</a> &middot; <a href="/link/assistants.html">Connect a chat</a></p>
   </section>
 
   <section id="link" aria-labelledby="link-title">
@@ -436,7 +463,9 @@
 
 <footer class="foot">
   <p>Contact <a href="mailto:hello@jacocode.com">hello@jacocode.com</a> · <a href="https://api.jacocode.com/terms">Terms</a> · <a href="/privacy.html">Privacy</a> · <a href="https://github.com/Rick84444/JACO-CODE" rel="noopener">GitHub</a> · <a href="https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE" rel="noopener">Hugging Face</a> · <a href="https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide" rel="noopener">VS Code</a></p>
+  <p><a href="#today">JACO today</a> · <a href="/cloud">JACO Cloud</a> · <a href="#link">JACO Link</a> · <a href="#gameboard">Gameboard</a> · <a href="#workspace">Workspace</a> · <a href="#vscode">VS Code extension</a> · <a href="#agents">For agents</a> · <a href="#open">Open source</a></p>
   <p>&copy; 2026 JACO</p>
 </footer>
+<script src="/harness-demo.js" defer></script>
 </body>
 </html>
