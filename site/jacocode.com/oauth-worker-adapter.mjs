@@ -10,7 +10,7 @@ import { createMcpGateway } from './mcp-gateway.mjs';
 
 const ORIGIN = 'https://jacocode.com';
 const RESOURCE_METADATA = new Set(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']);
-const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-server', '/oauth/authorize', '/oauth/token', '/oauth/revoke',
+const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-server', '/oauth/authorize', '/oauth/token', '/oauth/revoke', '/oauth/register',
   '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token']);
 const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list'];
 const GOAL_OPS = ['reserve', 'settle'];

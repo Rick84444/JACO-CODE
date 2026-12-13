@@ -18,7 +18,7 @@ Observed 2026-12-12:
 - `/connect` shows the address to add, the steps per client, and the assistants that have access, with revoke.
 
 ## Not in this change
-Opening Link to every Google account, payments through MCP connections (recognised payment tools are refused), sharing the servers that expose the computer itself, dynamic client registration, hosted Aura, and end-to-end encryption.
+Opening Link to every Google account, payments through MCP connections (recognised payment tools are refused), sharing the servers that expose the computer itself, dynamic client registration (added by `add-mcp-dynamic-client-registration`), hosted Aura, and end-to-end encryption.
 
 ## Acceptance
 A client completes discovery, sign-in, consent, token, refresh and tool calls against the real Worker code in workerd, with a real local JACO runtime answering through the existing outbound socket.
