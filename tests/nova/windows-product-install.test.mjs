@@ -133,7 +133,9 @@ test('release runs the installed launcher as a non-admin from real Program Files
   assert.match(probe, /CI_STANDARD_USER_PROFILE_NOT_LOADED/);
   assert.match(probe, /JACO_STANDARD_USER_PROFILE_AND_LOCALAPPDATA_VERIFIED/);
   assert.match(wf, /Test-InstalledReadOnly\.ps1 -ProfileOnly\n\s*- name: Install locked dependencies/);
-  assert.match(probe, /GetFolderPath\('LocalApplicationData', 'Create'\)/);
+  assert.match(probe, /GetFolderPath\(\$known, 'Create'\)/);
+  assert.match(probe, /Initialize-CiShellFolder 'LocalApplicationData' 'Local AppData' 'AppData\\Local'/);
+  assert.match(probe, /CI_STANDARD_USER_SHELL_FOLDER_REDIRECTED/);
   assert.match(probe, /CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE/);
   assert.match(probe, /CI_BOOT_PACKAGE_WAS_WRITABLE/);
   assert.match(probe, /JACO_STANDARD_USER_INSTALL_REINSTALL_UNINSTALL_VERIFIED/);

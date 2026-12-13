@@ -50,11 +50,34 @@ try {
       !(Test-Path -LiteralPath ("Registry::HKEY_USERS\" + $ExpectedSid))) {
     throw 'CI_STANDARD_USER_PROFILE_NOT_LOADED'
   }
-  $local = [Environment]::GetFolderPath('LocalApplicationData', 'Create')
-  if (!$local -or !(Test-Path -LiteralPath $local -PathType Container)) {
-    throw 'CI_STANDARD_USER_LOCALAPPDATA_MISSING'
-  }
   $profilePrefix = [IO.Path]::GetFullPath($profileRoot).TrimEnd('\') + '\'
+  # The hosted runner's fresh local account can have a loaded hive without Explorer
+  # first-logon shell folders. Seed only missing folders inside that verified profile.
+  $env:USERPROFILE = $profileRoot
+  $shellFolders = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+  function Initialize-CiShellFolder([Environment+SpecialFolder]$known, [string]$name, [string]$relativePath) {
+    $directory = [Environment]::GetFolderPath($known, 'Create')
+    if (!$directory) {
+      $directory = Join-Path $profileRoot $relativePath
+      $current = Get-ItemPropertyValue -Path $shellFolders -Name $name -ErrorAction SilentlyContinue
+      if ($current -and [Environment]::ExpandEnvironmentVariables($current) -ne $directory) {
+        throw 'CI_STANDARD_USER_SHELL_FOLDER_REDIRECTED'
+      }
+      if (!(Test-Path -LiteralPath $shellFolders)) { New-Item -Path $shellFolders -Force | Out-Null }
+      if (!$current) {
+        New-ItemProperty -LiteralPath $shellFolders -Name $name -PropertyType ExpandString -Value ('%USERPROFILE%\' + $relativePath) | Out-Null
+      }
+    }
+    if (![IO.Path]::GetFullPath($directory).StartsWith($profilePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+      throw 'CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE'
+    }
+    [void][IO.Directory]::CreateDirectory($directory)
+    if (!(Test-Path -LiteralPath $directory -PathType Container)) { throw 'CI_STANDARD_USER_LOCALAPPDATA_MISSING' }
+    return $directory
+  }
+  $local = Initialize-CiShellFolder 'LocalApplicationData' 'Local AppData' 'AppData\Local'
+  $env:APPDATA = Initialize-CiShellFolder 'ApplicationData' 'AppData' 'AppData\Roaming'
+  $startupDir = Initialize-CiShellFolder 'Startup' 'Startup' 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'
   if (![IO.Path]::GetFullPath($local).StartsWith($profilePrefix, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE'
   }
@@ -83,7 +106,7 @@ try {
     $setupLog = Join-Path $ProofDir ("setup-$operation.log")
     $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
     if ($result.ExitCode -ne 0) { throw "CI_STANDARD_USER_SETUP_${operation}_FAILED:$($result.ExitCode)" }
-    $startUp = Join-Path ([Environment]::GetFolderPath('Startup')) 'JACO Health Guardian.lnk'
+    $startUp = Join-Path $startupDir 'JACO Health Guardian.lnk'
     $registeredPath = Get-ItemPropertyValue -Path 'HKCU:\Software\JACO CODE' -Name 'InstallRoot'
     if ($registeredPath -ne $perUser -or !(Test-Path -LiteralPath (Join-Path $perUser 'runtime\dist\server.cjs'))) {
       throw 'CI_STANDARD_USER_INSTALL_NOT_IN_LOCALAPPDATA'
