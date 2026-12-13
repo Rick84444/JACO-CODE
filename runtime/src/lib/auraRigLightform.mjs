@@ -1731,7 +1731,11 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       }
       canvas.dataset.geometrySignature=signature.toFixed(5);
       canvas.dataset.blinkMm=displacement(probes[0]).toFixed(3);
+      // A blink lasts about 0.2 s and a software-rendered frame can take longer than that, so the instantaneous value
+      // can miss every blink. The peak is a measured receipt of the deepest eyelid displacement seen so far.
+      canvas.dataset.blinkPeakMm=Math.max(Number(canvas.dataset.blinkPeakMm)||0,Number(canvas.dataset.blinkMm)).toFixed(3);
       canvas.dataset.jawMm=displacement(probes[1]).toFixed(3);
+      canvas.dataset.jawPeakMm=Math.max(Number(canvas.dataset.jawPeakMm)||0,Number(canvas.dataset.jawMm)).toFixed(3);
       canvas.dataset.cognitivePhase=phase;
       canvas.dataset.qualityTier=qualityTier>0.5?'high':'mobile-adaptive';
       canvas.dataset.audioConnected=String(voiceTracker.isConnected());
