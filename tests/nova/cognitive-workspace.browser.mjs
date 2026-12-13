@@ -538,7 +538,7 @@ try {
   await input().fill('Testa ett Lite-uppdrag');
   assert.equal(await page.getByTestId('jaco-run-mode-status').getAttribute('data-run-mode'),'autonomous');
   assert.equal(await page.getByTestId('jaco-run-mode-toggle').count(),0);
-  await page.getByRole('button',{name:'Starta uppdrag',exact:true}).click();
+  await page.getByRole('button',{name:'Ge uppdrag',exact:true}).click();
   await page.getByText('Uppdraget är registrerat. Planering och resultat visas här när runtime rapporterar dem.',{exact:true}).waitFor();
   await page.waitForFunction(()=>/Helt självständig|Full Autonomous/.test(document.querySelector('[data-testid="jaco-run-mode-status"]')?.textContent||''));
   await input().fill('Förklara uppdragets status');
@@ -548,7 +548,7 @@ try {
   rejectGoal=true;await input().fill('Detta ska inte registreras');
   assert.equal(await page.getByTestId('jaco-run-mode-status').getAttribute('data-run-mode'),'autonomous');
   assert.equal(await page.getByTestId('jaco-run-mode-toggle').count(),0);
-  await page.getByRole('button',{name:'Starta uppdrag',exact:true}).click();
+  await page.getByRole('button',{name:'Ge uppdrag',exact:true}).click();
   await page.getByText('Uppdragets registrering kunde inte bekräftas: TEST_GOAL_REJECTED',{exact:true}).waitFor();
   assert.equal(bus.listMissions(10).length,2);assert.equal(await input().inputValue(),'Detta ska inte registreras');
   passed('Rejected goal creation keeps the request text and never creates a false activation message');
@@ -575,8 +575,10 @@ try {
   await stage.getByRole('heading',{name:'Förhandsvisningen kunde inte öppnas'}).waitFor();
   assert.equal(await stage.getByText('Öppnar den verifierade projektfilen…',{exact:true}).count(),0);
   code['missing.html']='<h1>Filen finns nu</h1>';
-  await stage.getByRole('button',{name:'Försök läsa filen igen'}).click();
-  await stage.frameLocator('iframe').getByRole('heading',{name:'Filen finns nu'}).waitFor();
+  // The workspace may also read the file again by itself, which removes the button during the click.
+  const found=stage.frameLocator('iframe').getByRole('heading',{name:'Filen finns nu'});
+  await Promise.race([stage.getByRole('button',{name:'Försök läsa filen igen'}).click().catch(()=>found.waitFor()),found.waitFor()]);
+  await found.waitFor();
   assert.equal(await page.getByText('The work needs help',{exact:true}).count(),0,'a repaired file read cannot leave a stale global failure');
   passed('Missing material exposes an actionable error and retry reads the real file instead of spinning forever');
   await screenshot('aura-stage-hardened-mobile');

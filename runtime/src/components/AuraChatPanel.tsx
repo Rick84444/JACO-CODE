@@ -755,6 +755,9 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           : tr('Uppdraget är registrerat. Planering och resultat visas här när runtime rapporterar dem.', 'Mission registered. Planning and results appear here when the runtime reports them.'),
         meta:tr('Uppdrag', 'Mission')+': '+accepted.goal.id});
     } catch(error:any) {
+      // Nothing the operator wrote is lost, and nothing newer is overwritten.
+      setInput(current=>current || text);
+      setAttachments(current=>current.length ? current : goalAttachments);
       await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdragets registrering kunde inte bekräftas: ', 'Mission registration could not be confirmed: ')+safeCognitiveText(error?.message || String(error))});
     } finally {goalRequest.current=false;setGoalSubmitting(false);}
   };

@@ -4,15 +4,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SERVER = path.join(ROOT, 'runtime', 'tools', 'jaco-filesystem-mcp.mjs');
-// The way tools/build-lite.mjs packages it: one file with what it imports.
-const bundle = outfile => createRequire(path.join(ROOT, 'runtime', 'package.json'))('esbuild').buildSync({ entryPoints: [SERVER], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'error' });
+// Stands where tools/build-lite.mjs puts the bundled server; the bundle itself is built by the Lite gates.
+const bundle = outfile => fs.writeFileSync(outfile, `import ${JSON.stringify(pathToFileURL(SERVER).href)};\n`);
 const { loadServerConfig, StdioMcpHost } = await import('../../runtime/src/server/mcp/stdioMcpHost.mjs');
 
 // Close subprocesses before deleting their cwd on Windows. The first
