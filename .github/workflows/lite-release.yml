@@ -266,7 +266,34 @@ jobs:
             }'
           # A deploy that lost the logo or the favicon would strip them from the live site.
           test -f "$SITE/brand/jaco-logo.png" && test -f "$SITE/brand/jaco-icon-192.png"
+      # A published release is immutable: its archives cannot be replaced, so a later main revision with the same
+      # version must not try. The site is then deployed against the archives that release already carries (its own
+      # latest.json and checksums), so the redirect and the checksums stay consistent. New archives need a new version.
+      - name: Reuse the archives of an already published release
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="lite-v$LITE_VERSION"
+          SITE=site/jacocode.com/public
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            mkdir -p published
+            gh release download "$TAG" --pattern latest.json --dir published --clobber
+            cp published/latest.json "$SITE/download/latest.json"
+            node -e '
+              const fs=require("fs"),m=JSON.parse(fs.readFileSync("published/latest.json","utf8"));
+              if(m.version!==process.env.LITE_VERSION) throw new Error("PUBLISHED_VERSION_MISMATCH");
+              for(const entry of Object.values(m.files)){
+                if(!/^jaco-lite(-windows|-android)?\.zip$/.test(entry.file)||!/^[0-9a-f]{64}$/.test(entry.sha256)) throw new Error("PUBLISHED_LATEST_JSON_INVALID");
+                fs.writeFileSync("site/jacocode.com/public/download/"+entry.file+".sha256",entry.sha256+"  "+entry.file+"\n");
+              }'
+            echo 'reuse=true' >> "$GITHUB_OUTPUT"
+            echo "::notice::$TAG is already published and immutable; deploying the site against its archives."
+          else
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish the archives as a GitHub release
+        if: steps.reuse.outputs.reuse != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
