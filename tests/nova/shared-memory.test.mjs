@@ -46,3 +46,12 @@ test('a plan comment records which chat wrote it; the link may call exactly the 
   for (const p of ['/api/aura/workbench/link/memory/delete', '/api/aura/workbench/link/memory/entries'])
     assert.equal(permittedRemoteCall('POST', p) || permittedRemoteCall('GET', p), false, 'operator-only: ' + p);
 });
+
+test('an entry can belong to a goal and be found by it', () => {
+  const m = createSharedMemory({ file: path.join(dir(), 'm.json') });
+  m.add({ text: 'Built the page', kind: 'result', goalId: 'graph-1', chat: 'A' });
+  m.add({ text: 'Unrelated note', chat: 'B' });
+  assert.equal(m.list({ goalId: 'graph-1' }).entries.length, 1);
+  assert.equal(m.list({ goalId: 'graph-1' }).entries[0].goalId, 'graph-1');
+  assert.throws(() => m.add({ text: 'bad goal', goalId: 'a b/c' }), /MEMORY_GOAL_INVALID/);
+});

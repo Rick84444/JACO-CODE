@@ -2948,8 +2948,8 @@ const notifyPhone = async (action) => {
     try { res.json({ success: true, ...await run(req) }); }
     catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'MEMORY_UNAVAILABLE' }); }
   };
-  app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind })));
-  app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant' }) })));
+  app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind, goalId: req.body?.goalId })));
+  app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId }) })));
   app.post('/api/aura/workbench/link/plan-comment', requireLocalUi, memoryRoute(req => ({ comment: planComments.add({ graphId: req.body?.graphId, nodeKey: req.body?.nodeKey, text: req.body?.text, author: 'operator', source: `assistant ${String(req.body?.chat || '')}`.trim() }) })));
   app.get('/api/aura/workbench/link/memory/entries', requireLocalUiSameOrigin, memoryRoute(() => sharedMemory.list({ limit: 50 })));
   app.post('/api/aura/workbench/link/memory/delete', requireLocalUiSameOrigin, memoryRoute(req => {

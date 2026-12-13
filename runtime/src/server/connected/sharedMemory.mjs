@@ -22,28 +22,30 @@ export function createSharedMemory({ file, now = () => new Date() }) {
   };
   const fail = code => Object.assign(new Error(code), { status: 400 });
   return {
-    /** @param {{text?:any, kind?:string, chat?:any, source?:any}} [input] */
-    add({ text, kind = 'note', chat = '', source = 'assistant' } = {}) {
+    /** @param {{text?:any, kind?:string, chat?:any, source?:any, goalId?:any}} [input] */
+    add({ text, kind = 'note', chat = '', source = 'assistant', goalId = '' } = {}) {
       const t = typeof text === 'string' ? text.trim() : '';
       if (t.length < 2 || t.length > MEMORY_MAX_TEXT) throw fail('MEMORY_TEXT_INVALID');
       if (SECRET.test(t)) throw fail('MEMORY_CONTAINS_SECRET');
       if (!KINDS.has(kind)) throw fail('MEMORY_KIND_INVALID');
+      const goal = goalId ? String(goalId) : '';
+      if (goal && !/^[A-Za-z0-9_.:-]{1,160}$/.test(goal)) throw fail('MEMORY_GOAL_INVALID');
       const state = read();
       if (state.entries.length >= MEMORY_MAX_ENTRIES) throw Object.assign(new Error('MEMORY_FULL'), { status: 409 });
       const entry = { id: 'm-' + crypto.randomBytes(5).toString('hex'), at: now().toISOString(), kind, text: t,
         chat: String(chat || '').replace(/[^\p{L}\p{N} ._:#-]/gu, '').slice(0, 60) || 'unnamed chat',
-        source: String(source || 'assistant').replace(/[^\w .-]/g, '').slice(0, 40) };
+        source: String(source || 'assistant').replace(/[^\w .-]/g, '').slice(0, 40), ...(goal ? { goalId: goal } : {}) };
       state.entries.push(entry);
       write(state);
       return entry;
     },
     /** Newest last. q matches text, kind and chat, case-insensitively; since is an ISO time. */
-    /** @param {{q?:any, limit?:any, since?:any, kind?:any}} [input] */
-    list({ q = '', limit = 20, since = '', kind = '' } = {}) {
+    /** @param {{q?:any, limit?:any, since?:any, kind?:any, goalId?:any}} [input] */
+    list({ q = '', limit = 20, since = '', kind = '', goalId = '' } = {}) {
       const needle = String(q || '').toLowerCase().slice(0, 200);
       const from = since ? Date.parse(since) : NaN;
       const rows = read().entries.filter(e => (!needle || `${e.text} ${e.kind} ${e.chat}`.toLowerCase().includes(needle)) &&
-        (!kind || e.kind === kind) && (Number.isNaN(from) || Date.parse(e.at) >= from));
+        (!kind || e.kind === kind) && (!goalId || e.goalId === String(goalId)) && (Number.isNaN(from) || Date.parse(e.at) >= from));
       const n = Math.min(50, Math.max(1, Number(limit) || 20));
       return { entries: rows.slice(-n), total: rows.length };
     },

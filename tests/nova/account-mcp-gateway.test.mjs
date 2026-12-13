@@ -507,7 +507,7 @@ test('shared memory and plan comments reach the computer through the memory scop
   const token = (await w.connect('owner')).tokens.access_token;
   const read = await w.call(token, 'jaco_memory_read', { query: 'port', limit: '5' });
   assert.equal(read.structuredContent.entries[0].text, 'Use port 8080');
-  assert.deepEqual(pc.seen[0].body, { query: 'port', limit: 5, since: '', kind: '' });
+  assert.deepEqual(pc.seen[0].body, { query: 'port', limit: 5, since: '', kind: '', goalId: '' });
   const wrote = await w.call(token, 'jaco_memory_write', { text: 'Decided: port 8080', kind: 'decision', chat: 'ChatGPT B' });
   assert.deepEqual(wrote.structuredContent, { saved: true, id: 'm-2', at: '2026-12-13T10:01:00.000Z' });
   assert.equal(pc.seen[1].path, '/api/aura/workbench/link/memory/write');
@@ -516,4 +516,37 @@ test('shared memory and plan comments reach the computer through the memory scop
   assert.equal(pc.seen.length, 3, 'the refused entry never reached the computer');
   const noMemory = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
   assert.equal((await w.call(noMemory, 'jaco_memory_write', { text: 'hello there' })).structuredContent.error, 'PERMISSION_MISSING');
+});
+
+test('a verified step carries its evidence references, and the operator\'s private vision and comments stay out', async () => {
+  const w = world();
+  await w.pc('owner', async () => ({ status: 200, body: { success: true, plans: [{ id: 'g1', title: 'T', intuition: 'private vision', status: 'ACTIVE', progress: { done: 1, total: 2 },
+    nodes: [{ key: 'a', title: 'Build page', status: 'VERIFIED', statusText: 'Done', evidenceRefs: ['receipt:abc', 'test:run-7'], updatedAt: 1765620000 }, { key: 'b', title: 'Deploy', status: 'READY', statusText: 'Ready', evidenceRefs: ['x'] }] }] } }));
+  const { goals } = (await w.call((await w.connect('owner')).tokens.access_token, 'jaco_plan')).structuredContent;
+  assert.deepEqual(goals[0].steps[0], { title: 'Build page', status: 'Done', verified: true, evidence: ['receipt:abc', 'test:run-7'], verifiedAt: '1765620000' });
+  assert.equal(goals[0].steps[1].evidence, undefined, 'only a verified step shows evidence');
+  assert.doesNotMatch(JSON.stringify(goals), /private/);
+});
+
+test('a personal token works like an assistant grant: needs the terms, hides itself after creation, is limited to its scopes and can be removed', async () => {
+  const w = world(), cookie = w.cookieFor('owner');
+  const make = body => w.fetch('/link/v1/assistants/token', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await make({ name: 'Muse', scopes: ['jaco.memory'] })).status, 403, 'terms first');
+  await w.fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
+  assert.equal((await w.fetch('/link/v1/assistants/token', { method: 'POST', headers: { origin: 'https://evil.example', cookie }, body: '{}' })).status, 403);
+  assert.equal((await make({ name: '', scopes: ['jaco.memory'] })).status, 400);
+  const made = await (await make({ name: 'Muse', scopes: ['jaco.memory', 'jaco.nothing'] })).json();
+  assert.match(made.token, /^jpat_/);
+  assert.deepEqual(made.scopes, ['jaco.read', 'jaco.memory']);
+  const pc = await w.pc('owner', async () => ({ status: 200, body: { success: true, entry: { id: 'm-9', at: 'now' } } }));
+  assert.equal((await w.call(made.token, 'jaco_memory_write', { text: 'from Muse' })).structuredContent.saved, true);
+  assert.equal((await w.call(made.token, 'jaco_submit_goal', { goal: 'Do something', requestId: 'request-9001' })).structuredContent.error, 'PERMISSION_MISSING');
+  assert.equal(pc.seen.length, 1);
+  assert.equal((await w.rpc(made.token + 'x', 'ping')).status, 401);
+  const list = await (await w.fetch('/link/v1/assistants', { headers: { cookie } })).json();
+  const row = list.assistants.find(a => a.clientName === 'Muse');
+  assert.ok(row);
+  assert.doesNotMatch(JSON.stringify(list), /jpat_/);
+  assert.equal((await (await w.fetch('/link/v1/assistants/revoke', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ id: row.id }) })).json()).revoked, true);
+  assert.equal((await w.rpc(made.token, 'ping')).status, 401);
 });

@@ -57,3 +57,19 @@ $('copy').addEventListener('click', async () => {
   catch { getSelection().selectAllChildren($('address')); }
 });
 load().catch(() => say(t('JACO Cloud svarar inte. Ladda om sidan.', 'JACO Cloud does not answer. Reload the page.')));
+
+$('tokenform').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('tokenmake').disabled = true;
+  try {
+    const scopes = ['jaco.read', ...[...document.querySelectorAll('input[name=tscope]:checked')].map(x => x.value)];
+    const r = await fetch('/link/v1/assistants/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: $('tokenname').value, scopes }) });
+    const body = await r.json();
+    if (r.status === 403 && body.error === 'TERMS_REQUIRED') { $('tokenout').textContent = ''; return say(t('Godkänn villkoren först.', 'Accept the terms first.'), '/link/terms.html?next=%2Flink%2Fassistants.html', t('Villkor', 'Terms')); }
+    if (!r.ok) throw Error(body.message || body.error);
+    $('tokenvalue').textContent = body.token; $('tokenvalue').hidden = false;
+    $('tokenout').textContent = t('Kopiera token nu, den visas inte igen:', 'Copy the token now, it is not shown again:');
+    await load().catch(() => {});
+  } catch (e) { $('tokenout').textContent = t('Token kunde inte skapas: ', 'The token could not be created: ') + e.message; }
+  finally { $('tokenmake').disabled = false; }
+});

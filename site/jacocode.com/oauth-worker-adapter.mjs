@@ -11,8 +11,8 @@ import { createMcpGateway } from './mcp-gateway.mjs';
 const ORIGIN = 'https://jacocode.com';
 const RESOURCE_METADATA = new Set(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']);
 const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-server', '/oauth/authorize', '/oauth/token', '/oauth/revoke',
-  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke']);
-const GRANT_OPS = ['issue', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list'];
+  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token']);
+const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list'];
 const GOAL_OPS = ['reserve', 'settle'];
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 
@@ -48,11 +48,26 @@ export async function handleGateway(request, env, url) {
   const admits = session => !owner || String(session.email).trim().toLowerCase() === owner;
   const grants = sub => roomOperations(env.LINK_ROOMS, sub, GRANT_OPS, '/oauth/grants');
 
+  const issuerFor = () => createIssuer({
+    origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants,
+    member: async () => owner ? sha('owner:' + owner) : null,
+    allow: async (identity, limit) => (await env.LINK_PAIRINGS.get(env.LINK_PAIRINGS.idFromName('quota:' + identity))
+      .fetch('https://internal/quota', { method: 'POST', body: JSON.stringify({ limit }) })).ok,
+  });
   if (url.pathname.startsWith('/link/v1/assistants')) {
     const session = await verifySiteSession(request, env.SESSION_SECRET);
     if (!session) return json({ error: 'ACCOUNT_LOGIN_REQUIRED' }, 401);
     if (!admits(session)) return json({ error: 'LINK_ACCOUNT_NOT_ALLOWED' }, 403);
     const list = url.pathname === '/link/v1/assistants';
+    if (url.pathname === '/link/v1/assistants/token') {
+      if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+      if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
+      const terms = await env.LINK_ROOMS.get(env.LINK_ROOMS.idFromName('account:' + session.sub)).fetch('https://internal/terms').then(r => r.json()).catch(() => null);
+      if (!terms?.accepted) return json({ error: 'TERMS_REQUIRED' }, 403);
+      const body = await request.json().catch(() => null);
+      const made = await issuerFor().personalToken(session.sub, { name: body?.name, scopes: body?.scopes });
+      return made ? json(made) : json({ error: 'TOKEN_NOT_CREATED', message: 'Name 1-60 characters, at least one allowed scope, and room for another assistant (remove one first).' }, 400);
+    }
     if (request.method !== (list ? 'GET' : 'POST')) return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
     if (list) return json({ assistants: await grants(session.sub).list({}) });
     if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
@@ -67,12 +82,7 @@ export async function handleGateway(request, env, url) {
       if (!terms?.accepted) return new Response(null, { status: 302, headers: { location: '/link/terms.html?next=' + encodeURIComponent('/oauth/authorize?resume=1'), 'cache-control': 'no-store' } });
     }
   }
-  const issuer = createIssuer({
-    origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants,
-    member: async () => owner ? sha('owner:' + owner) : null,
-    allow: async (identity, limit) => (await env.LINK_PAIRINGS.get(env.LINK_PAIRINGS.idFromName('quota:' + identity))
-      .fetch('https://internal/quota', { method: 'POST', body: JSON.stringify({ limit }) })).ok,
-  });
+  const issuer = issuerFor();
   const gateway = createMcpGateway({
     origin, verify: issuer.verify,
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt }),

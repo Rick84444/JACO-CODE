@@ -215,9 +215,18 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
       if (path === '/oauth/authorize') return method === 'GET' ? authorize(request, url) : decide(request);
       return path === '/oauth/token' ? token(request) : revoke(request);
     },
+    /** A personal access token for an assistant that cannot sign in with OAuth. Shown to the owner once; stored only as a hash. */
+    async personalToken(sub, { name, scopes }) {
+      const label = typeof name === 'string' ? name.trim() : '';
+      const wanted = Array.isArray(scopes) ? ALL_SCOPES.filter(s => scopes.includes(s)) : [];
+      if (!SUB.test(sub) || label.length < 1 || label.length > 60 || !wanted.length) return null;
+      const id = random(24), minted = await mint('pat', sub, id);
+      if (!await grants(sub).issueToken({ id, hash: minted.hash, clientName: label, scopes: wanted.includes('jaco.read') ? wanted : ['jaco.read', ...wanted], member: await member() })) return null;
+      return { token: 'jpat_' + minted.token, name: label, scopes: wanted.includes('jaco.read') ? wanted : ['jaco.read', ...wanted], expiresInDays: 90 };
+    },
     /** @returns {Promise<{sub:string, grant:string, scopes:string[], expiresAt:number}|null>} */
     async verify(bearer) {
-      const held = await open('access', bearer);
+      const held = String(bearer || '').startsWith('jpat_') ? await open('pat', String(bearer).slice(5)) : await open('access', bearer);
       const result = held && await grants(held.sub).verify({ id: held.grant, accessHash: held.hash, member: await member() });
       return result ? { sub: held.sub, grant: held.grant, scopes: result.scopes, expiresAt: result.expiresAt * 1000 } : null;
     },
