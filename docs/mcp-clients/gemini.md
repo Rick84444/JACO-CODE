@@ -23,3 +23,7 @@ Note: Google moved free, Pro and Ultra users from Gemini CLI to Antigravity CLI 
 ## Gemini Enterprise
 
 Admin-only, per Google Cloud tenant. Streamable HTTP only; OAuth client registered by the admin with redirect `https://vertexaisearch.cloud.google.com/oauth-redirect` and a client id and secret. JACO would need that client id pinned and a confidential-client path; today it only supports public clients.
+
+## Local route without any account: `jaco-lite connect gemini`
+
+For Gemini CLI on the same computer, `jaco-lite connect` adds the local `jaco-editor` stdio entry to `~/.gemini/settings.json` (backup first, other servers untouched, safe to repeat). No token is involved. This does not help the Gemini app, which runs in Google's cloud.

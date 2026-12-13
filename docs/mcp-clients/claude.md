@@ -35,3 +35,7 @@ claude mcp add --transport http jaco https://jacocode.com/mcp
 - The Worker only serves `/mcp` when `MCP_ENABLED=1`; with `LINK_ENABLED=private` only the owner account is admitted.
 - Which Claude plans can add custom connectors was not confirmed in the pages read; check the Claude help center.
 - The client ids and redirect addresses are a fixed list in `oauth-issuer.mjs` (`knownClient`). If Claude changes its metadata URL, JACO refuses it until the list is updated.
+
+## Local route without any account: `jaco-lite connect`
+
+For Claude Desktop and Claude Code on the same computer as JACO, no sign-in or token is needed. `jaco-lite connect` writes the local `jaco-editor` stdio entry (Claude Desktop: `claude_desktop_config.json`; Claude Code: `claude mcp add --scope user`), backs the file up first, leaves other servers alone and is safe to repeat. `--dry-run` shows what it would do. Restart the client and start JACO with `jaco-lite`. Web chats (claude.ai) cannot read local files and use the OAuth route above.

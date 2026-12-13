@@ -5,54 +5,9 @@ import crypto from 'node:crypto';
 import { createEditorServer } from '../../../tools/jaco-editor-mcp.mjs';
 import { providerEnvFiles, importProviderEnv } from '../../../../agents/lib/provider-env-import.mjs';
 
-// One owner for client configuration. Never replaces a pre-existing JACO entry or trust settings.
-export function clientConfig(client, { project, home = os.homedir(), command = process.execPath, entry, runtimeUrl, workplaceUrl }) {
-  const server = { command, args: [entry], env: { JACO_RUNTIME_URL: runtimeUrl, JACO_WORKPLACE_URL: workplaceUrl } };
-  if (client === 'claude') return { file: path.join(project, '.mcp.json'), key: 'mcpServers', server };
-  if (client === 'vscode') return { file: path.join(project, '.vscode', 'mcp.json'), key: 'servers', server: { type: 'stdio', ...server } };
-  if (client === 'codex') return { file: path.join(home, '.codex', 'config.toml'), server,
-    block: '\n[mcp_servers.jaco-editor]\ncommand = ' + JSON.stringify(command) + '\nargs = ' + JSON.stringify([entry]) +
-      '\n[mcp_servers.jaco-editor.env]\nJACO_RUNTIME_URL = ' + JSON.stringify(runtimeUrl) + '\nJACO_WORKPLACE_URL = ' + JSON.stringify(workplaceUrl) + '\n' };
-  throw Error('UNKNOWN_CLIENT');
-}
-export function installClient(config) {
-  // Reject symlinks at every existing path segment before touching client configuration.
-  let cursor = config.file;
-  while (cursor !== path.dirname(cursor)) {
-    if (fs.existsSync(cursor) && fs.lstatSync(cursor).isSymbolicLink()) throw Error('CONFIG_SYMLINK');
-    cursor = path.dirname(cursor);
-  }
-  const exists = fs.existsSync(config.file);
-  const before = exists ? fs.readFileSync(config.file, 'utf8') : '';
-  if (Buffer.byteLength(before) > 512 * 1024) throw Error('CONFIG_TOO_LARGE');
-  let after;
-  if (config.block) {
-    if (/^\s*\[mcp_servers\.(?:"jaco-editor"|'jaco-editor'|jaco-editor)(?:\]|\.)/m.test(before)) throw Error('JACO_ALREADY_CONFIGURED');
-    after = before + config.block;
-  } else {
-    let doc;
-    try { doc = before ? JSON.parse(before) : {}; } catch { throw Error('CONFIG_NEEDS_REVIEW'); }
-    if (!doc || typeof doc !== 'object' || Array.isArray(doc) || (doc[config.key] && (typeof doc[config.key] !== 'object' || Array.isArray(doc[config.key])))) throw Error('CONFIG_NEEDS_REVIEW');
-    if (doc[config.key]?.['jaco-editor']) throw Error('JACO_ALREADY_CONFIGURED');
-    doc[config.key] = { ...doc[config.key], 'jaco-editor': config.server };
-    after = JSON.stringify(doc, null, 2) + '\n';
-  }
-  fs.mkdirSync(path.dirname(config.file), { recursive: true });
-  const backup = exists ? config.file + '.jaco-backup-' + crypto.randomUUID() : null;
-  if (backup) fs.copyFileSync(config.file, backup, fs.constants.COPYFILE_EXCL);
-  if (exists && fs.readFileSync(config.file, 'utf8') !== before) throw Error('CONFIG_CHANGED_RETRY');
-  // Exclusive creation for a new config; existing files retain a recovery copy.
-  if (!exists) fs.writeFileSync(config.file, after, { flag: 'wx', mode: 0o600 });
-  else {
-    const temp = config.file + '.' + crypto.randomUUID() + '.tmp';
-    fs.writeFileSync(temp, after, { flag: 'wx', mode: fs.statSync(config.file).mode & 0o777 });
-    try {
-      if (fs.readFileSync(config.file, 'utf8') !== before) throw Error('CONFIG_CHANGED_RETRY');
-      fs.renameSync(temp, config.file);
-    } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
-  }
-  return { state: 'CONFIGURED', file: config.file, backup, next: 'Restart the client, open the project and approve JACO MCP there. Configuration is not the same as an active client.' };
-}
+export { clientConfig, installClient } from './clientConnect.mjs';
+import { clientConfig, installClient } from './clientConnect.mjs';
+
 export function mountConnectionSetup(app, guard, { env = process.env, project = process.cwd(), home = os.homedir(), fetchImpl = fetch, onProviderImport = () => {} } = {}) {
   const install = env.JACO_RELEASE_ROOT || process.cwd();
   const entry = path.join(install, 'dist', 'jaco-editor.mjs');
