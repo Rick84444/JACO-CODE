@@ -1,11 +1,11 @@
 {
   "name": "jaco-autonomus-ide",
   "private": true,
-  "version": "0.25.1",
+  "version": "0.25.2",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "npm run build:client && npm run build:server",
+    "build": "npm run build:client && npm run build:server && node scripts/build-editor-mcp.mjs",
     "start": "node dist/server.cjs",
     "termux:start": "bash run_termux_node.sh",
     "runtime:start": "tsx scripts/jaco-runtime-daemon.ts",

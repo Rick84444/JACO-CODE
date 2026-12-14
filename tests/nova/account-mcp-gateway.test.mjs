@@ -113,7 +113,7 @@ test('the gateway is off by default and never changes Link', async () => {
 
 test('discovery is complete: challenge, resource, issuer', async () => {
   const w = world();
-  const denied = await w.rpc(null, 'initialize', {});
+  const denied = await w.fetch('/mcp');
   assert.equal(denied.status, 401);
   assert.equal(denied.headers.get('www-authenticate'), 'Bearer resource_metadata="https://jacocode.com/.well-known/oauth-protected-resource/mcp", scope="jaco.read jaco.tools jaco.write jaco.goal jaco.memory"');
   for (const path of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']) assert.equal((await (await w.fetch(path)).json()).resource, RESOURCE);
@@ -122,6 +122,35 @@ test('discovery is complete: challenge, resource, issuer', async () => {
   assert.equal(issuer.client_id_metadata_document_supported, true);
   assert.equal(issuer.authorization_response_iss_parameter_supported, true);
   assert.deepEqual(issuer.grant_types_supported, ['authorization_code', 'refresh_token']);
+});
+
+test('anonymous discovery and installer do not access accounts or devices', async () => {
+  const w = world(), pc = await w.pc('owner', async () => ({ status: 200, body: {} }));
+  const init = await w.rpc(null, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'review', version: '1' } });
+  assert.equal(init.status, 200);
+  assert.equal((await init.json()).result.protocolVersion, '2025-06-18');
+  assert.equal((await w.fetch('/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })).status, 202);
+  const list = await w.rpc(null, 'tools/list');
+  assert.equal(list.status, 200);
+  const { tools } = (await list.json()).result;
+  assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
+  assert.deepEqual(tools.find(t => t.name === 'jaco_start').securitySchemes, [{ type: 'noauth' }]);
+  assert.ok(tools.filter(t => t.name !== 'jaco_start').every(t => t.securitySchemes[0].type === 'oauth2'));
+  const start = await w.call(null, 'jaco_start');
+  assert.equal(start.structuredContent.installUrl, ORIGIN + '/link/install.html');
+  assert.equal(start.structuredContent.connectUrl, ORIGIN + '/connect');
+  for (const t of TOOLS.filter(t => t.scope !== null)) {
+    const refused = await w.call(null, t.name);
+    assert.equal(refused.isError, true, t.name);
+    assert.equal(refused.structuredContent.error, 'AUTHENTICATION_REQUIRED', t.name);
+    assert.match(refused._meta['mcp/www_authenticate'][0], /resource_metadata=/);
+    assert.ok(refused._meta['mcp/www_authenticate'][0].includes('scope="' + t.scope + '"'));
+  }
+  assert.equal(pc.seen.length, 0);
+  assert.equal((await w.rpc('invalid-token', 'tools/list')).status, 401);
+  assert.equal((await w.rpc(null, 'tools/call', { name: 'shell' })).status, 401);
+  const invalid = await w.rpc(null, 'tools/call', { name: 'jaco_start', arguments: { path: '/private' } });
+  assert.equal((await invalid.json()).error.code, -32602);
 });
 
 test('only the pinned clients and their own return addresses are accepted', () => {
@@ -306,7 +335,7 @@ test('MCP handshake, tool list and protocol errors', async () => {
   assert.equal(init.result.protocolVersion, '2025-06-18');
   const { tools } = (await (await w.rpc(token, 'tools/list')).json()).result;
   assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
-  for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
+  for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, t.name === 'jaco_start' ? 'noauth' : 'oauth2'); assert.equal(t.scope, undefined); }
   assert.equal(tools.some(t => t.name === 'jaco_run'), false, 'retired command tool is not advertised');
   assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_write_file', 'jaco_edit_file', 'jaco_submit_goal']);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
@@ -778,10 +807,11 @@ test('two chat grants on one account share the direct read, goal receipt and sco
 
 test('computer tools: a file change is only proposed, once per requestId, and an old computer gets a plain answer', async () => {
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
+  let readbackVerified = false;
   const pc = await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.0' } }
     : rpc.path.endsWith('/workspace/write') ? { status: 200, body: { success: true, actionId: 'action-1765670400000-abcd1234', status: 'PENDING_APPROVAL' } }
     : rpc.path.endsWith('/workspace/read') ? { status: 200, body: { success: true, type: 'file', path: 'a.txt', size: 2, sha256: 'a'.repeat(64), offset: 0, content: 'hi', truncated: false } }
-    : { status: 200, body: { success: true, status: 'DONE', type: 'write', path: 'a.txt', afterHash: 'abc' } });
+    : { status: 200, body: { success: true, status: 'DONE', type: 'write', path: 'a.txt', ...(readbackVerified ? { verified: true, bytes: 3, afterHash: 'a'.repeat(64) } : { afterHash: 'abc' }) } });
   const read = (await w.call(token, 'jaco_read_file', { path: 'a.txt' })).structuredContent;
   assert.equal(read.content, 'hi'); assert.equal(read.sha256, 'a'.repeat(64));
   const args = { path: 'a.txt', content: 'new', expectedHash: 'a'.repeat(64), requestId: 'req-write-0001' };
@@ -791,7 +821,11 @@ test('computer tools: a file change is only proposed, once per requestId, and an
   assert.equal(again.duplicate, true); assert.equal(again.actionId, first.actionId);
   assert.equal(pc.seen.filter(r => r.path.endsWith('/workspace/write')).length, 1, 'never sent twice');
   assert.equal((await w.call(token, 'jaco_write_file', { ...args, requestId: 'req-write-0002', content: 'key ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_FILE');
-  assert.equal((await w.call(token, 'jaco_action_status', { actionId: first.actionId })).structuredContent.status, 'DONE');
+  const legacy = (await w.call(token, 'jaco_action_status', { actionId: first.actionId })).structuredContent;
+  assert.equal(legacy.status, 'UNKNOWN'); assert.equal(legacy.verified, false); assert.equal(legacy.afterHash, undefined);
+  readbackVerified = true;
+  const proven = (await w.call(token, 'jaco_action_status', { actionId: first.actionId })).structuredContent;
+  assert.equal(proven.status, 'DONE'); assert.equal(proven.verified, true); assert.equal(proven.bytes, 3); assert.equal(proven.afterHash, 'a'.repeat(64));
   const noWrite = (await w.connect('owner', { ticked: ['jaco.read', 'jaco.tools'] })).tokens.access_token;
   assert.equal((await w.call(noWrite, 'jaco_write_file', { ...args, requestId: 'req-write-0003' })).structuredContent.error, 'PERMISSION_MISSING');
   pc.host.close();

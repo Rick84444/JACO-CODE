@@ -19,7 +19,7 @@ export function mountConnectionSetup(app, guard, { env = process.env, project = 
     try { const r = await fetchImpl(workplaceUrl + '/health', { signal: AbortSignal.timeout(2000) }); const d = await r.json(); workplace = r.ok && d.product === 'JACO Workplace'; } catch { /* reported below */ }
     res.json({ success: true, project, runtimeUrl, envFiles: providerEnvFiles(project), mcpIncluded: fs.existsSync(entry), workplace,
       cloud: { configured: Boolean(env.JACO_IDE_PUBLIC_HOST), url: env.JACO_IDE_PUBLIC_HOST ? 'https://' + env.JACO_IDE_PUBLIC_HOST + '/ide-login' : null },
-      next: !fs.existsSync(entry) ? 'The installation is missing JACO Editor MCP. Download the updated Lite package.' : !workplace ? 'Start JACO with START.cmd so the connection service starts automatically.' : 'Choose a client, save the connection and check the tools.' });
+      next: !fs.existsSync(entry) ? 'The installation is missing JACO Editor MCP. Update your current JACO package.' : !workplace ? 'Start JACO with START.cmd so the connection service starts automatically.' : 'Choose a client, save the connection and check the tools.' });
   });
   app.post('/api/aura/workbench/setup/import-env', guard, (req, res) => {
     try { const result = importProviderEnv({ project, file: req.body?.file, confirmed: req.body?.confirmed }); onProviderImport(); res.json({ success: true, ...result }); }
