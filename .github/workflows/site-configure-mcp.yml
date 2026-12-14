@@ -1,0 +1,76 @@
+name: Configure jacocode.com MCP
+# Manual only. Switches the assistant gateway (/mcp, OAuth) on for the deployed `jaco-site` Worker without any value
+# passing through the repository, a workflow input or the log: LINK_SIGNING_KEY is generated here and piped straight
+# into Cloudflare; the Worker keeps it across later deploys. LINK_ENABLED and LINK_OWNER_EMAIL are the Worker's
+# existing settings and are never changed here. The same run also creates the phone push (VAPID) key pair, as a pair and
+# only when either half is missing, so nobody has to run a script or open the Cloudflare dashboard.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: site-configure-mcp
+  cancel-in-progress: false
+jobs:
+  configure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Set MCP_ENABLED and a generated LINK_SIGNING_KEY on the Worker
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo '::error::CLOUDFLARE_API_TOKEN is missing.'; exit 1; }
+          cfg=site/jacocode.com/wrangler.jsonc
+          names="$(npx --yes wrangler@4 secret list --config "$cfg" --format json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).map(x=>x.name).join(" ")))')"
+          echo "Existing Worker secrets: $names"
+          for need in SESSION_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET; do
+            case " $names " in *" $need "*) ;; *) echo "::warning::$need is not a Worker secret (it may be a plain variable)." ;; esac
+          done
+          case " $names " in
+            *" LINK_SIGNING_KEY "*) echo 'LINK_SIGNING_KEY already exists; keeping it.' ;;
+            *) openssl rand -hex 32 | npx --yes wrangler@4 secret put LINK_SIGNING_KEY --config "$cfg" >/dev/null && echo 'LINK_SIGNING_KEY created.' ;;
+          esac
+          case " $names " in
+            *" MCP_ENABLED "*) echo 'MCP_ENABLED already exists; keeping it.' ;;
+            *) printf '1' | npx --yes wrangler@4 secret put MCP_ENABLED --config "$cfg" >/dev/null && echo 'MCP_ENABLED set.' ;;
+          esac
+      - name: Create the phone push (VAPID) key pair if it is missing
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo '::error::CLOUDFLARE_API_TOKEN is missing.'; exit 1; }
+          cfg=site/jacocode.com/wrangler.jsonc
+          names="$(npx --yes wrangler@4 secret list --config "$cfg" --format json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).map(x=>x.name).join(" ")))')"
+          have_pub=no; have_priv=no
+          case " $names " in *" LINK_VAPID_PUBLIC "*) have_pub=yes ;; esac
+          case " $names " in *" LINK_VAPID_PRIVATE "*) have_priv=yes ;; esac
+          if [ "$have_pub" = yes ] && [ "$have_priv" = yes ]; then
+            echo 'The VAPID key pair already exists; keeping it.'
+            exit 0
+          fi
+          # Always replace both halves together: a public key without its private half would break every push.
+          pair="$(node site/jacocode.com/scripts/generate-vapid.mjs)"
+          pub="$(printf '%s\n' "$pair" | sed -n 's/^LINK_VAPID_PUBLIC=//p')"
+          priv="$(printf '%s\n' "$pair" | sed -n 's/^LINK_VAPID_PRIVATE=//p')"
+          unset pair
+          test -n "$pub" && test -n "$priv" || { echo '::error::Key generation failed.'; exit 1; }
+          echo "::add-mask::$pub"
+          echo "::add-mask::$priv"
+          printf '%s' "$pub" | npx --yes wrangler@4 secret put LINK_VAPID_PUBLIC --config "$cfg" >/dev/null
+          printf '%s' "$priv" | npx --yes wrangler@4 secret put LINK_VAPID_PRIVATE --config "$cfg" >/dev/null
+          echo 'LINK_VAPID_PUBLIC and LINK_VAPID_PRIVATE created as a pair.'
+      - name: Check the public gateway
+        run: |
+          sleep 15
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          meta="$(code https://jacocode.com/.well-known/oauth-protected-resource)"
+          auth="$(code https://jacocode.com/.well-known/oauth-authorization-server)"
+          mcp="$(code -X POST -H 'content-type: application/json' -d '{}' https://jacocode.com/mcp)"
+          echo "oauth-protected-resource: $meta, oauth-authorization-server: $auth, POST /mcp: $mcp (401 means it asks for sign-in)"
+          test "$meta" = 200 && test "$auth" = 200 && { test "$mcp" = 401 || test "$mcp" = 400; }

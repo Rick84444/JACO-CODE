@@ -1030,3 +1030,31 @@
 @media(prefers-reduced-motion:reduce) {
   .aura-live-terminal-window { animation:none; }
 }
+
+/* Aura terminal dock: windows open on a running step, pulse while it runs, close after success. */
+.aura-terminal-dock { position:fixed; right:14px; top:64px; z-index:60; display:flex; flex-direction:column; gap:8px; width:min(380px, calc(100vw - 28px)); max-height:calc(100vh - 140px); overflow:hidden; pointer-events:none; }
+.aura-terminal-dock>* { pointer-events:auto; }
+.aura-terminal-dock-bar { display:flex; align-items:center; gap:7px; padding:5px 10px; font-size:11px; color:#bcd3e6; background:#15202add; border:1px solid #324253; border-radius:8px; }
+.aura-terminal-dock-bar span { flex:1; }
+.aura-terminal-dock button { display:inline-flex; align-items:center; justify-content:center; min-width:26px; min-height:26px; border-radius:6px; color:#c8d5e0; }
+.aura-terminal-dock button:hover { background:#ffffff14; }
+.aura-terminal-window { background:#0e151cf2; border:1px solid #324253; border-radius:10px; overflow:hidden; box-shadow:0 8px 28px #0008; animation:aura-term-in .28s cubic-bezier(.2,.9,.3,1.2); transform-origin:top right; }
+.aura-terminal-window header { display:flex; align-items:center; gap:7px; padding:6px 8px; font-size:12px; color:#dce5ed; border-bottom:1px solid #2b3c4b; }
+.aura-terminal-window header strong { flex:1; min-width:0; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.aura-terminal-window-state { font-size:10px; color:#9fb2c4; }
+.aura-terminal-window-dot { width:7px; height:7px; border-radius:50%; background:#7c8592; }
+.aura-terminal-window-body { margin:0; padding:8px 10px; max-height:150px; overflow:auto; font:11px/1.5 ui-monospace,Consolas,monospace; color:#cfe3f3; white-space:pre-wrap; overflow-wrap:anywhere; }
+.aura-terminal-window[data-phase="running"] { border-color:#4f86b8; animation:aura-term-in .28s cubic-bezier(.2,.9,.3,1.2), aura-term-pulse 2.2s ease-in-out .3s infinite; }
+.aura-terminal-window[data-phase="running"] .aura-terminal-window-dot { background:#8bc1ee; animation:aura-term-dot 1.2s ease-in-out infinite; }
+.aura-terminal-window[data-phase="done"] { border-color:#3f9b78; }
+.aura-terminal-window[data-phase="done"] .aura-terminal-window-dot, .aura-terminal-window[data-phase="done"] .aura-terminal-window-state { background:transparent; color:#87d1b4; }
+.aura-terminal-window[data-phase="done"] .aura-terminal-window-dot { background:#69bc9b; }
+.aura-terminal-window[data-phase="failed"] { border-color:#c9774f; }
+.aura-terminal-window[data-phase="failed"] .aura-terminal-window-dot { background:#e08a5e; }
+.aura-terminal-window[data-phase="failed"] .aura-terminal-window-state { color:#edb482; }
+.aura-terminal-window[data-phase="closing"] { animation:aura-term-out .6s ease-in forwards; }
+@keyframes aura-term-in { from { opacity:0; transform:translateY(14px) scale(.94); } to { opacity:1; transform:none; } }
+@keyframes aura-term-out { to { opacity:0; transform:translateX(24px) scale(.96); } }
+@keyframes aura-term-pulse { 0%,100% { box-shadow:0 8px 28px #0008, 0 0 0 0 #4f86b800; } 50% { box-shadow:0 8px 28px #0008, 0 0 14px 2px #4f86b855; } }
+@keyframes aura-term-dot { 0%,100% { opacity:.4; } 50% { opacity:1; } }
+@media (prefers-reduced-motion: reduce) { .aura-terminal-window, .aura-terminal-window * { animation:none !important; } }

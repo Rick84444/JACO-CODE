@@ -26,6 +26,8 @@ test('only the webcam path selects the office asset and the authored camera is u
  assert.match(source,/AURA_V40_HASH/);
  const stage=readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
  const html=readFileSync(new URL('../../runtime/operator-stage/index.html',import.meta.url),'utf8');
- assert.match(stage,/aura-rig\.mjs\?v=office-v40-speech-1/);
- assert.match(html,/stage\.js\?v=office-v40-speech-1/);
+ // The cache-busting version is bumped whenever the rig changes; it must be the same string in both files.
+ const version=/aura-rig\.mjs\?v=([A-Za-z0-9-]+)/.exec(stage)?.[1];
+ assert.ok(version,'stage.js imports the rig with a version');
+ assert.ok(html.includes('stage.js?v='+version));
 });

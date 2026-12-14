@@ -1,6 +1,7 @@
 name: Autonomous Coding Contract Gate
 
 on:
+  workflow_call:
   push:
     branches: [main]
     paths:

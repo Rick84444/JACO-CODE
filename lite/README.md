@@ -21,6 +21,7 @@ Then, in any project folder: `jaco-lite`. Later:
 | `jaco-lite update` | safely stages a checked new build, including while an older launcher is running; the next launch uses it |
 | `jaco-lite rollback` | goes back to the previous build |
 | `jaco-lite doctor` | shows what is installed and whether it can start |
+| `jaco-lite connect` | adds JACO to Claude Desktop, Claude Code and Gemini CLI on this computer (no key, backed up, safe to repeat). `--dry-run` shows what it would do |
 | `jaco-lite uninstall` | removes it (your projects and `~/.jaco` are not touched) |
 
 Where things go: `~/.local/share/jaco-lite` on Linux (`~/.jaco-lite` in Termux) and `%LOCALAPPDATA%\JACO Lite` on Windows, with the `jaco-lite` command in `~/.local/bin` (Windows: the folder is added to your user PATH, plus a Start menu entry). Options are environment variables: `JACO_LITE_HOME`, `JACO_LITE_BASE_URL`, `JACO_LITE_NO_MODIFY_PATH=1`, `JACO_LITE_NO_SHORTCUT=1`; the top of each script lists them. Read the scripts first if you like: [install.sh](https://jacocode.com/install.sh), [install.ps1](https://jacocode.com/install.ps1).

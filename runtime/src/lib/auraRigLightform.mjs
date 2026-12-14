@@ -28,6 +28,27 @@ const V31_ASSET='/branding/aura-anatomical.glb';
 const V31_BYTES=45304080;
 const V31_SHA256='ea9c4646cf197f042fa4a39ea8ecd5a438adb1b0865c8eddb0749d0915bd6129';
 async function loadAvatar(signal,webcam=false){
+  if(webcam)for(const [file,version,size,digest] of [
+    ['333e2.glb','333E2',48312052,'aebeeb56db501f117f0e03ce4b0c16a41abb0fbacdc3cc7c55ae0653c8bbd615'],
+    ['model.glb','333E2-G',54395476,'f4436a5580ab20adf9cf25ccf720e8729cab1645c7e8e43dd540ca0d3e66b9d7'],
+  ])try{
+    const response=await fetch('/api/aura/stage-media/'+file,{signal,cache:'no-store'});
+    if(response.ok&&response.headers.get('content-type')?.includes('model/gltf-binary')){
+      const bytes=await response.arrayBuffer();
+      const head=new DataView(bytes);
+      if(bytes.byteLength!==size||head.getUint32(0,true)!==0x46546c67||head.getUint32(4,true)!==2||head.getUint32(8,true)!==bytes.byteLength)throw Error('AURA_'+version+'_HEADER');
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+      if(hash!==digest)throw Error('AURA_'+version+'_HASH');
+      const gltf=await imageElementLoader().parseAsync(bytes,'');
+      const camera=gltf.cameras.find(c=>c.name==='Camera'&&c.isPerspectiveCamera);
+      const requiredBones=['Head','Neck','Spine2','LeftShoulder','RightShoulder','PonytailRoot','Ponytail1','Ponytail2','Ponytail3'];
+      const requiredMorphs=['eyeBlinkLeft','eyeBlinkRight','jawOpen','mouthSmileLeft','mouthSmileRight','browInnerUp',...VISEMES,'mouthClose','mouthPressLeft','mouthPressRight'];
+      const bones=new Set();let face=false;
+      gltf.scene.traverse(o=>{if(o.isBone)bones.add(o.name);if(o.isSkinnedMesh&&o.morphTargetDictionary&&requiredMorphs.every(n=>n in o.morphTargetDictionary))face=true;});
+      if(!camera||!requiredBones.every(n=>bones.has(n))||!face){disposeModel(gltf.scene);throw Error('AURA_'+version+'_RIG_CONTRACT');}
+      return {gltf,anatomical:true,authored:true,office:true,officeCamera:camera,localStageMedia:version};
+    }
+  }catch(error){if(signal?.aborted)throw error;console.warn('Optional Aura media unavailable; retaining standard model',error);}
   if(webcam)try{
     const response=await fetch('/branding/aura-office-v40.glb',{signal,cache:'force-cache'});
     if(response.ok&&!response.headers.get('content-type')?.includes('text/html')){
@@ -1089,15 +1110,20 @@ export const SHOULDER_DROP=-.32;
  * @param {{signal?: AbortSignal, onError?: (error: unknown) => void, onRenderStatus?: (state: string) => void, relaxedGaze?: boolean, trackPointer?: boolean, leadWithEyes?: boolean, distantField?: boolean, stars?: boolean, fullFigure?: boolean, operatorStudio?: boolean, webcam?: boolean}} [options]
  */
 export async function createAuraRigLightform(canvas,{signal,onError,onRenderStatus,relaxedGaze=true,trackPointer=true,leadWithEyes=false,distantField=false,stars=true,fullFigure=false,operatorStudio=false,webcam=false}={}){
-  const {gltf,anatomical,authored=false,office=false,officeCamera=null}=await loadAvatar(signal,webcam);
+  const {gltf,anatomical,authored=false,office=false,officeCamera=null,localStageMedia=false}=await loadAvatar(signal,webcam);
   const model=gltf.scene;
+  // Sample the authored resting pose once, then let the existing conversational rig own each bone.
+  if(localStageMedia){
+    const idle=gltf.animations.find(clip=>clip.name==='ArmatureAction');
+    if(idle){const pose=new THREE.AnimationMixer(model);pose.clipAction(idle).play();pose.setTime(0);}
+  }
   // The V39.1 asset still carries the old orbital shell as separate 'Orb.*' meshes (rings, orbits, nodes) next
   // to the figure; older assets grouped it as 'Aura.OrbitalShell'. Neither belongs on a realistic person.
   const orbital=[];
   model.traverse(o=>{if(o!==model&&isOrbitalShellNode(o.name))orbital.push(o);});
   for(const o of orbital)o.removeFromParent();
   canvas.dataset.avatarOrbitalShell=orbital.length?'removed':'absent';
-  let renderer,geometry,material,observer,domTelemetryObserver,lightBody,voiceTracker,qualityGovernor,behaviorEngine,secondaryRig,raf=0,disposed=false;
+  let renderer,geometry,material,observer,domTelemetryObserver,lightBody,voiceTracker,qualityGovernor,behaviorEngine,secondaryRig,stageVideo,raf=0,disposed=false;
   const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
   let cleanup=()=>{};
   try{
@@ -1164,7 +1190,41 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       canvas.dataset.orbitalShellRemoved=String(Boolean(orbitalShell));
       scene.add(model);
       let optics;
-      if(office){
+      if(localStageMedia){
+        renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.06;
+        const ambient=new THREE.HemisphereLight(0xfff8ef,0x535f70,1.55);scene.add(ambient);
+        const key=new THREE.DirectionalLight(0xffefe7,1.9);key.position.set(-1.1,2,-2.5);scene.add(key);
+        const fill=new THREE.DirectionalLight(0xe5edff,0.82);fill.position.set(1,1,-1.7);scene.add(fill);
+        // The GLB does not bake Blender's bounce on the dark sweatshirt.
+        // Lift the fabric alone; don't push the face exposure to recover the seams.
+        model.traverse(o=>{if(!o.isMesh)return;for(const m of Array.isArray(o.material)?o.material:[o.material]){
+          if(m?.name==='Studio00'&&m.emissiveMap){
+            // Preserve the photographed detail but let the studio lights shape the cheeks.
+            m.map=m.emissiveMap;
+            m.emissiveIntensity=.76;
+            m.color.setRGB(.22,.22,.22);
+            m.roughness=.92;
+            if('specularIntensity' in m)m.specularIntensity=.08;
+            m.needsUpdate=true;
+          }
+          if(m?.name==='Carbon cotton'){m.color.setRGB(.074,.075,.082);m.roughness=.94;}
+          if(m?.name==='333H Carbon cotton - exact donor'){m.color.setRGB(.16,.164,.174);m.roughness=.93;m.sheenColor?.setRGB(.21,.21,.23);}
+          if(m?.name==='41559 matte nickel zipper'||m?.name==='41559 dark brushed gunmetal')m.metalness*=.64;
+        }});
+        const neutral=new THREE.Color(0x28292b);scene.background=neutral;
+        const video=document.createElement('video');video.muted=true;video.loop=true;video.playsInline=true;video.preload='metadata';
+        video.src='/api/aura/stage-media/background.mp4';
+        const texture=new THREE.VideoTexture(video);texture.colorSpace=THREE.SRGBColorSpace;texture.generateMipmaps=false;
+        const playing=()=>{scene.background=texture;scene.backgroundIntensity=.52;canvas.dataset.stageBackground='video';};
+        const stopped=()=>{scene.background=neutral;scene.backgroundIntensity=1;canvas.dataset.stageBackground='graphite';};
+        video.addEventListener('playing',playing);video.addEventListener('error',stopped);
+        stageVideo={
+          setActive(active){if(active){if(video.paused)void video.play().catch(stopped);}else video.pause();},
+          dispose(){video.removeEventListener('playing',playing);video.removeEventListener('error',stopped);video.pause();video.removeAttribute('src');video.load();texture.dispose();},
+        };
+        stopped();
+        optics={ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'authored',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:false,surfaceCount:0,skinDetailReady:false,hairDetailReady:false}),dispose(){stageVideo.dispose();scene.remove(ambient,key,fill);}};
+      }else if(office){
         renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;
         // Office photo surfaces are unlit, while the avatar uses physical materials.
         // Calibrate the three imported point lights locally, not global exposure.
@@ -1176,11 +1236,12 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
         const ambient=new THREE.HemisphereLight(0xfff3e7,0x353c49,.22);scene.add(ambient);
         canvas.dataset.officeLightScale=String(officeLightScale);
         const look=applyOfficeLook(scene,model,renderer);
+        const releaseGraphite=graphiteStudio(model,scene,canvas);
         canvas.dataset.officeEnvironment=look.status.environment?String(OFFICE_ENVIRONMENT_INTENSITY):'unavailable';
         canvas.dataset.officeSkinPixels=String(look.status.skinPixels);
         canvas.dataset.officeHairMaterials=String(look.status.hairMaterials);
         canvas.dataset.officeDeskBounce=String(look.status.deskBounce);
-        optics={ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'authored',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:look.status.environment,surfaceCount:0,skinDetailReady:look.status.skinPixels>0,hairDetailReady:look.status.hairMaterials>0}),dispose(){scene.remove(ambient);look.dispose();}};
+        optics={ready:Promise.resolve(),view:()=>0,update:()=>({outfit:'authored',photo:'embedded',pupilScale:1,pupilReady:false,environmentReady:look.status.environment,surfaceCount:0,skinDetailReady:look.status.skinPixels>0,hairDetailReady:look.status.hairMaterials>0}),dispose(){scene.remove(ambient);releaseGraphite();look.dispose();}};
       }else optics=createV31OpticalRig(scene,model,renderer,{operatorStudio,authored});
       lightBody={
         update(_t,_e,_b,_s,_q,_d,_p,dt,reduced){
@@ -1632,8 +1693,13 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       lightBody.update(t,energy,blink,finiteClamp(smoothJaw*2.0,0,1,0),qualityTier,decisionBlend,pupilSize,dt,still);
       if(office){
         model.updateMatrixWorld(true);officeCamera.getWorldPosition(camera.position);officeCamera.getWorldQuaternion(camera.quaternion);
-        const ratio=Math.max(1,officeCamera.aspect/Math.max(.35,camera.aspect));
-        camera.fov=Math.min(75,2*Math.atan(Math.tan(officeCamera.fov*Math.PI/360)*ratio)*180/Math.PI);camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
+        const ratio=Math.max(1,1.05/Math.max(.35,camera.aspect));
+        camera.fov=Math.min(75,2*Math.atan(Math.tan(officeCamera.fov*Math.PI/360)*ratio)*180/Math.PI);
+        if(localStageMedia){
+          camera.zoom=1.16;
+          camera.setViewOffset(camera.aspect,1,0,-.045,camera.aspect,1);
+        }
+        camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
         canvas.dataset.cameraMode='office-webcam';canvas.dataset.cameraDistance=camera.position.distanceTo(bones.get('Head').bone.getWorldPosition(headPoint)).toFixed(3);
         const center=bones.get('Head').bone.getWorldPosition(headPoint),y=center.y;
         const top=(1-headPoint.set(center.x,y+.15,center.z).project(camera).y)/2;
@@ -1651,7 +1717,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
 
       let signature=0;for(let j=0;j<Math.min(positions.length,6000);j+=31)signature+=positions[j]*(j+1);
       canvas.dataset.renderedPoints=String(total);canvas.dataset.renderer=anatomical?'rigged-anatomical-v31':'rigged-particle-field';
-      canvas.dataset.avatarVersion=office?'V40':authored?'V39.1':anatomical?'V31':'lightform';
+      canvas.dataset.avatarVersion=localStageMedia||(office?'V40':authored?'V39.1':anatomical?'V31':'lightform');
       canvas.dataset.hairPoints=String(groups.find(g=>g.kind===2)?.samples.length??0);
       canvas.dataset.torsoPoints=String(groups.find(g=>g.kind===1)?.samples.length??0);
       canvas.dataset.yaw=yaw.toFixed(4);canvas.dataset.blink=blink.toFixed(4);canvas.dataset.jaw=smoothJaw.toFixed(4);
@@ -1665,7 +1731,11 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       }
       canvas.dataset.geometrySignature=signature.toFixed(5);
       canvas.dataset.blinkMm=displacement(probes[0]).toFixed(3);
+      // A blink lasts about 0.2 s and a software-rendered frame can take longer than that, so the instantaneous value
+      // can miss every blink. The peak is a measured receipt of the deepest eyelid displacement seen so far.
+      canvas.dataset.blinkPeakMm=Math.max(Number(canvas.dataset.blinkPeakMm)||0,Number(canvas.dataset.blinkMm)).toFixed(3);
       canvas.dataset.jawMm=displacement(probes[1]).toFixed(3);
+      canvas.dataset.jawPeakMm=Math.max(Number(canvas.dataset.jawPeakMm)||0,Number(canvas.dataset.jawMm)).toFixed(3);
       canvas.dataset.cognitivePhase=phase;
       canvas.dataset.qualityTier=qualityTier>0.5?'high':'mobile-adaptive';
       canvas.dataset.audioConnected=String(voiceTracker.isConnected());
@@ -1705,6 +1775,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
     };
     const refresh=()=>{
       cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;
+      stageVideo?.setActive(!disposed&&!suspended&&!document.hidden&&!contextLost&&!failed&&!motion.matches);
       if(disposed||suspended||document.hidden||contextLost||failed)return;
       last=-Infinity;lastStepTime=0;
       if(render(motion.matches?0:performance.now())&&!motion.matches)raf=requestAnimationFrame(tick);
@@ -1713,7 +1784,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       if(disposed||suspended||contextLost||failed)return;
       const width=canvas.clientWidth,height=canvas.clientHeight;
       if(width<2||height<2)return;
-      const dpr=Math.min(window.devicePixelRatio||1,economy?1:1.5,Math.sqrt(1000000/(width*height)))*renderBudget.scale();
+      const dpr=Math.min(localStageMedia?Math.max(1.5,window.devicePixelRatio||1):window.devicePixelRatio||1,economy?1:1.5,Math.sqrt(1000000/(width*height)))*renderBudget.scale();
       canvas.dataset.renderScale=String(renderBudget.scale());
       const size=[width,height,dpr].join(':');
       if(lastSize!==size){renderer.setPixelRatio(dpr);renderer.setSize(width,height,false);lastSize=size;}
@@ -1727,7 +1798,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       camera.updateProjectionMatrix();material.uniforms.uPixelRatio.value=dpr;
       if(motion.matches)render(0);
     };
-    const lost=event=>{event.preventDefault();contextLost=true;cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;status('recovering');};
+    const lost=event=>{event.preventDefault();contextLost=true;stageVideo?.setActive(false);cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;status('recovering');};
     const restored=()=>{
       if(disposed||failed)return;
       contextLost=false;lastSize='';lastStepTime=0;
@@ -1785,7 +1856,7 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
       setSuspended(value){
         if(disposed||suspended===value)return;
         suspended=value;
-        if(suspended){cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;status('suspended');return;}
+        if(suspended){stageVideo?.setActive(false);cancelAnimationFrame(raf);renderBudget.reset();lastBudgetSample=null;delete canvas.dataset.measuredFps;delete canvas.dataset.frameP95Ms;status('suspended');return;}
         if(contextLost){status('recovering');return;}
         lastStepTime=0;
         resize();refresh();
@@ -1798,4 +1869,155 @@ export async function createAuraRigLightform(canvas,{signal,onError,onRenderStat
     if(!disposed){cleanup();if(!disposed){disposed=true;voiceTracker?.dispose();secondaryRig?.dispose();lightBody?.dispose();geometry?.dispose();material?.dispose();renderer?.dispose();disposeModel(model);}}
     throw error;
   }
+}
+
+// V40 is authored in metres in camera space. Keep the existing facial and hair rig.
+function graphiteStudio(model,scene,canvas){
+  scene.background=new THREE.Color(0x343638);
+  const cloth=new THREE.MeshStandardMaterial({color:0x45464c,roughness:.96,side:THREE.DoubleSide});
+  const fibers=new Uint8Array(256*256*4);
+  let seed=335;
+  for(let i=0;i<fibers.length;i+=4){
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    const value=180+(seed>>>26)+(((i>>2)^(i>>10))&1)*10;
+    fibers.set([value,value,value,255],i);
+  }
+  const knit=new THREE.DataTexture(fibers,256,256);
+  knit.wrapS=knit.wrapT=THREE.RepeatWrapping;knit.repeat.set(5,5);
+  knit.generateMipmaps=true;knit.minFilter=THREE.LinearMipmapLinearFilter;knit.needsUpdate=true;
+  cloth.map=knit;cloth.bumpMap=knit;cloth.bumpScale=.001;
+  const releaseReference=bindReference(model,canvas,cloth);
+  const replaced=new Set();
+  model.traverse(o=>{
+    if(!o.isMesh)return;
+    const name=o.material.name;
+    if(/^(original_photo|wall_repair_photo|desk_repair_photo|inferred_dark_sides|Notebook|Photo-projected notebook)/.test(name)||/lapel|button-|seam edges|jacket-front/i.test(name)){o.visible=false;return;}
+    if(/V26 neutral platinum|V39.2 continuous/.test(name)){
+      const m=o.material,prior=m.onBeforeCompile.bind(m);
+      m.onBeforeCompile=(shader,renderer)=>{
+        prior(shader,renderer);
+        shader.vertexShader=shader.vertexShader.replace('#include <project_vertex>',`
+          vec3 studioP=(modelMatrix*vec4(transformed,1.)).xyz;
+          float lower=1.-smoothstep(-.05,.14,studioP.y);
+          float front=smoothstep(-2.23,-2.14,studioP.z);
+          transformed+=mat3(inverse(modelMatrix))*vec3(0.,-.027,.119)*lower*front;
+          #include <project_vertex>`);
+      };
+      m.customProgramCacheKey=()=> 'graphiteHair335';m.needsUpdate=true;
+    }
+
+    if(/jacket|sleeve|inner top|photo top|female_casualsuit|knit and woven|suit |stitch thread|light guide/i.test(name)){
+      replaced.add(o.material);o.material=cloth;
+    }
+  });
+  const trunk=model.getObjectByName('Spine2');
+  const group=new THREE.Group();group.name='GraphiteHood';
+  model.add(group);
+
+  // A loose shell around the fitted underlayer. The upper sleeves follow arm
+  // bones and overlap the existing skinned elbows throughout seated poses.
+  function loft(rows,bone,phase){
+    const path=new THREE.CatmullRomCurve3(rows.map(([x,y,z])=>new THREE.Vector3(x,y,z)),false,'catmullrom',.42);
+    const geo=new THREE.BufferGeometry(),pos=[],tex=[],idx=[],N=72,H=64;
+    for(let i=0;i<=H;i++){
+      const u=i/H,p=path.getPoint(u),t=u*(rows.length-1),k=Math.min(rows.length-2,Math.floor(t));
+      const w=(j)=>THREE.MathUtils.lerp(rows[k][j],rows[k+1][j],t-k);
+      for(let j=0;j<=N;j++){
+        const a=j/N*2*Math.PI;
+        const gathers=Math.sin(6*a+phase+u*3)*.002+Math.cos(11*a-u*5)*.0014;
+        const folds=Math.sin(57*u+3*Math.sin(a+phase)+Math.sin(a*4+u*9))*.0045*Math.pow(u,1.3);
+        const f=(gathers+folds)*Math.sin(Math.PI*u*.95);
+        pos.push(p.x+(w(3)+f)*Math.cos(a),p.y,p.z+(w(4)+f)*Math.sin(a));
+        tex.push(j/N,u);
+        if(i&&j){const q=i*(N+1)+j;idx.push(q-N-2,q-N-1,q,q-N-2,q,q-1);}
+      }
+    }
+    geo.setIndex(idx);geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    geo.setAttribute('uv',new THREE.Float32BufferAttribute(tex,2));geo.computeVertexNormals();
+    const mesh=new THREE.Mesh(geo,cloth);mesh.name='HoodieDrape';model.add(mesh);
+    model.updateMatrixWorld(true);if(bone)bone.attach(mesh);
+  }
+  loft([[0,.054,-2.238,.09,.071],[0,.029,-2.227,.153,.092],[0,-.013,-2.213,.174,.102],
+    [0,-.071,-2.182,.16,.137],[0,-.126,-2.179,.155,.14],[0,-.171,-2.165,.155,.136],
+    [0,-.215,-2.157,.159,.133],[0,-.264,-2.147,.163,.131],[0,-.322,-2.13,.162,.126],
+    [0,-.37,-2.11,.16,.12]],trunk,1);
+  for(const sign of [-1,1]){
+    const L=sign>0;
+    loft([[.128,.041,-2.23,.019,.022],[.142,.032,-2.23,.047,.045],[.149,.011,-2.23,.062,.066],
+      [.156,-.023,-2.226,.07,.073],[L?.17:.157,-.085,-2.214,.068,.075],
+      [L?.19:.157,-.147,-2.206,.066,.074],[L?.21:.157,-.199,-2.195,.07,.079],
+      [L?.22:.157,-.24,L?-2.172:-2.2,.073,.085],[L?.23:.155,-.266,L?-2.15:-2.18,.065,.076],
+      [L?.23:.15,-.29,L?-2.14:-2.18,.04,.055],[L?.23:.15,-.30,L?-2.14:-2.18,.001,.001]].map(([x,...rest])=>[x*sign,...rest]),
+      model.getObjectByName(L?'LeftArm':'RightArm'),sign);
+  }
+  const cord=new THREE.MeshStandardMaterial({color:0x65666b,roughness:.9});
+  const metal=new THREE.MeshStandardMaterial({color:0x89847d,metalness:.65,roughness:.42});
+  function tube(points,radius,material){
+    const path=new THREE.CatmullRomCurve3(points.map(p=>new THREE.Vector3(...p)));
+    group.add(new THREE.Mesh(new THREE.TubeGeometry(path,64,radius,16,false),material));
+  }
+  for(const sign of [-1,1]){
+    const side=rows=>rows.map(([x,y,z])=>[x*sign,y,z]);
+    tube(side([[0,.059,-2.323],[.096,.061,-2.29],[.134,.038,-2.22],[.117,.012,-2.17],[.063,-.012,-2.126],[0,-.038,-2.11]]),.026,cloth);
+    tube(side([[.013,.079,-2.31],[.096,.079,-2.25],[.111,.048,-2.179],[.089,.024,-2.156],[.037,-.004,-2.115],[0,-.021,-2.099]]),.015,cloth);
+    const x=.052*sign;
+    const ring=new THREE.Mesh(new THREE.TorusGeometry(.006,.0016,10,24),metal);
+    ring.position.set(x,-.018,-2.087);group.add(ring);
+    const end=sign===1?-.243:-.274;
+    tube([[x,-.018,-2.087],[x,-.043,-2.031],[x*1.12,-.125,-2.016],[x*.96,end,-2.003]],.0033,cord);
+    tube([[x*.96,end,-2.003],[x*.96,end-.016,-2.003]],.0036,metal);
+  }
+  if(trunk){model.updateMatrixWorld(true);trunk.attach(group);}
+  canvas.dataset.studioLook='graphite335';
+  return ()=>{releaseReference();replaced.forEach(m=>{m.map?.dispose();m.dispose();});};
+}
+
+// Bind photographic detail once in neutral pose. UVs follow the skinned and
+// morphed vertices; the eyes and changing lip boundary keep their rig materials.
+function bindReference(model,canvas,cloth){
+  const skin=model.getObjectByName('Human');
+  if(!skin?.isSkinnedMesh || skin.material.name!=='Human.body')return ()=>{};
+  const cam=model.getObjectByName('Aura_Terminal_Conversation');
+  if(!cam)return ()=>{};
+  model.updateMatrixWorld(true);
+  const lens=cam.clone();lens.aspect=4/3;lens.updateProjectionMatrix();lens.updateMatrixWorld(true);
+  const count=skin.geometry.attributes.position.count,uv=new Float32Array(count*2),v=new THREE.Vector3();
+  for(let i=0;i<count;i++){
+    skin.getVertexPosition(i,v);v.applyMatrix4(skin.matrixWorld).project(lens);
+    uv[i*2]=(1+v.x)*390;uv[i*2+1]=(1-v.y)*292.5;
+  }
+  skin.geometry.setAttribute('portraitPoint',new THREE.BufferAttribute(uv,2));
+  let closed=false;
+  const setWeave=()=>{cloth.onBeforeCompile=shader=>{
+    shader.uniforms.auraCloth={value:atlas};
+    shader.fragmentShader='uniform sampler2D auraCloth;\n'+shader.fragmentShader.replace('#include <map_fragment>',`
+      #include <map_fragment>
+      vec2 swatch = abs(fract(vMapUv*.85)*2.-1.);
+      vec3 weave=texture2D(auraCloth,vec2(.679,.32)+swatch*vec2(.031,.041)).rgb;
+      diffuseColor.rgb*=clamp(weave.r*8.+.72,.84,1.16);
+    `);
+  };cloth.needsUpdate=true;};
+  const atlas=new THREE.TextureLoader().load('/vendor/aura334.webp',texture=>{
+    if(closed)return;
+    setWeave();
+    const m=skin.material,prior=m.onBeforeCompile.bind(m);
+    m.onBeforeCompile=(shader,renderer)=>{
+      prior(shader,renderer);
+      shader.uniforms.auraReference={value:texture};
+      shader.vertexShader='attribute vec2 portraitPoint; varying vec2 refPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nrefPoint=portraitPoint;');
+      shader.fragmentShader='uniform sampler2D auraReference; varying vec2 refPoint;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+        vec2 face=refPoint-vec2(390.,155.);
+        float weight=1.-smoothstep(.72,1.,length((face-vec2(0.,6.))/vec2(50.,83.)));
+        weight*=smoothstep(.84,1.3,length(vec2(abs(face.x)-24.,face.y)/vec2(17.,14.)));
+        weight*=smoothstep(.84,1.3,length((face-vec2(0.,49.))/vec2(26.,14.)));
+        vec2 photo=vec2(742.,354.)+mat2(2.36,-.25,.25,2.52)*face;
+        vec3 refSkin=texture2D(auraReference,vec2(photo.x/1448.,1.-photo.y/1086.)).rgb;
+        outgoingLight=mix(outgoingLight,refSkin*.85,.26*weight);
+        #include <opaque_fragment>`);
+    };
+    m.customProgramCacheKey=()=> 'graphiteSkin335';m.needsUpdate=true;
+    canvas.dataset.skinDetail='bound';
+  },undefined,()=>{canvas.dataset.skinDetail='unavailable';});
+  atlas.colorSpace=THREE.SRGBColorSpace;
+  return ()=>{closed=true;atlas.dispose();};
 }

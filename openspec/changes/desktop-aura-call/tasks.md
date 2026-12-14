@@ -1,0 +1,2 @@
+- [x] Verify desktop controls in Node and packaging (Vite + stage copy)
+- [ ] Verify live two-way audio on device

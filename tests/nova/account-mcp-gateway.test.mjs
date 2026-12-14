@@ -1,0 +1,729 @@
+// The real Worker, issuer, gateway and Link room in one process. Only Durable Object plumbing, the Google session
+// cookie and the computer at the other end are fixtures.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/worker.mjs';
+import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
+import { knownClient } from '../../site/jacocode.com/oauth-issuer.mjs';
+import { TOOLS, versionAtLeast } from '../../site/jacocode.com/mcp-gateway.mjs';
+import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
+
+const ORIGIN = 'https://jacocode.com', RESOURCE = ORIGIN + '/mcp';
+const CHATGPT = 'https://chatgpt.com/oauth/client.json', CHATGPT_BACK = 'https://chatgpt.com/connector_platform_oauth_redirect';
+const PC = 'abcdefghijklmnopqrst', PC2 = 'bbcdefghijklmnopqrst';
+
+class Storage {
+  data = new Map(); queue = Promise.resolve();
+  async get(k) { return structuredClone(this.data.get(k)); }
+  async put(k, v) { this.data.set(k, structuredClone(v)); }
+  async delete(k) { return this.data.delete(k); }
+  async list({ prefix = '' } = {}) { return new Map([...this.data].filter(([k]) => k.startsWith(prefix)).sort().map(([k, v]) => [k, structuredClone(v)])); }
+  async setAlarm() {}
+  transaction(fn) { const run = this.queue.then(() => fn(this)); this.queue = run.catch(() => {}); return run; }
+}
+function namespace(Class) {
+  const objects = new Map();
+  return {
+    objects, idFromName: name => name,
+    get(name) {
+      if (!objects.has(name)) {
+        const sockets = [], storage = new Storage();
+        const socket = (attachment, receive) => {
+          const ws = {
+            deserializeAttachment: () => structuredClone(attachment), serializeAttachment: v => { attachment = structuredClone(v); },
+            send: text => receive(text), close: () => { sockets.splice(sockets.indexOf(ws), 1); object.webSocketClose(ws); },
+          };
+          sockets.push(ws); return ws;
+        };
+        const ctx = { storage, getWebSockets: () => [...sockets], upgrade(attachment) {
+          const listeners = { message: [], close: [], error: [] };
+          const server = socket(attachment, text => queueMicrotask(() => listeners.message.forEach(f => f({ data: text }))));
+          return { status: 101, webSocket: {
+            accept() {}, addEventListener: (kind, f) => listeners[kind].push(f), send: text => void object.webSocketMessage(server, text),
+            close: () => { if (sockets.includes(server)) sockets.splice(sockets.indexOf(server), 1); },
+          } };
+        } };
+        const object = new Class(ctx);
+        objects.set(name, { object, storage, socket });
+      }
+      const { object } = objects.get(name);
+      return { fetch: (input, init) => object.fetch(input instanceof Request ? input : new Request(input, init)) };
+    },
+  };
+}
+function world(overrides = {}) {
+  const env = { LINK_ENABLED: '1', MCP_ENABLED: '1', SESSION_SECRET: 'fixture-session', LINK_SIGNING_KEY: 'fixture-signing-key-that-is-long-enough', GOOGLE_CLIENT_ID: 'x', GOOGLE_CLIENT_SECRET: 'x',
+    LINK_ROOMS: namespace(JacoLinkRoom), LINK_PAIRINGS: namespace(JacoLinkPairing), ASSETS: { fetch: async () => new Response('asset') }, ...overrides };
+  const cookieFor = (sub, email = sub + '@example.invalid') => {
+    const body = Buffer.from(JSON.stringify({ sub, email, name: sub, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
+    return 'jaco_session=' + body + '.' + createHmac('sha256', env.SESSION_SECRET).update(body).digest('base64url');
+  };
+  const fetch = (path, { method = 'GET', headers = {}, body } = {}) => worker.fetch(new Request(ORIGIN + path, { method, headers, body, redirect: 'manual' }), env);
+  const post = (path, fields, headers = {}) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(fields).toString() });
+  /** A computer that is online for an account. respond(rpc) returns {status, body}, or null to never answer. */
+  async function pc(sub, respond, deviceId = PC) {
+    env.LINK_ROOMS.get('account:' + sub);
+    const room = env.LINK_ROOMS.objects.get('account:' + sub), seen = [], probes = [];
+    await room.storage.put('device:' + deviceId, { label: 'Windows PC', createdAt: '2026-12-12T00:00:00.000Z' });
+    const host = room.socket({ role: 'host', deviceId, sessionId: 'host-' + deviceId, expiresAt: Date.now() + 1e7, pending: [] }, async text => {
+      const rpc = JSON.parse(text); if (!(rpc.method === 'GET' && rpc.path === '/api/runtime/identity' && !rpc.explicit)) seen.push(rpc); else probes.push(rpc);
+      const answer = await respond(rpc);
+      if (answer) await room.object.webSocketMessage(host, JSON.stringify({ type: 'rpc_result', id: rpc.id, ...answer }));
+    });
+    return { seen, probes, host };
+  }
+  async function consent(sub, { client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal jaco.memory', email, query = {} } = {}) {
+    const verifier = randomBytes(32).toString('base64url');
+    const params = { client_id: client, redirect_uri: redirect, response_type: 'code', scope, resource: RESOURCE, code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'), state: 'fixture-state', ...query };
+    for (const k of Object.keys(params)) if (params[k] === undefined) delete params[k];
+    const cookie = cookieFor(sub, email);
+    const page = await fetch('/oauth/authorize?' + new URLSearchParams(params), { headers: { cookie } });
+    const html = await page.text();
+    return { page, html, verifier, cookie, client, redirect, token: /name="consent" value="([^"]+)"/.exec(html)?.[1] };
+  }
+  async function connect(sub, options = {}) {
+    const c = await consent(sub, options);
+    const fields = new URLSearchParams({ consent: c.token, decision: 'allow' });
+    for (const s of options.ticked || ['jaco.read', 'jaco.tools', 'jaco.write', 'jaco.goal', 'jaco.memory']) fields.append('scope', s);
+    const allowed = await post('/oauth/authorize', fields, { cookie: c.cookie, origin: ORIGIN });
+    const back = new URL(allowed.headers.get('location'));
+    const exchange = (extra = {}) => post('/oauth/token', { grant_type: 'authorization_code', client_id: c.client, redirect_uri: c.redirect, resource: RESOURCE, code: back.searchParams.get('code'), code_verifier: c.verifier, ...extra });
+    const tokens = options.noExchange ? null : await (await exchange()).json();
+    return { ...c, allowed, back, exchange, tokens };
+  }
+  const refresh = (token, client = CHATGPT) => post('/oauth/token', { grant_type: 'refresh_token', client_id: client, refresh_token: token, resource: RESOURCE });
+  const rpc = async (token, method, params, id = 1) => fetch('/mcp', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(token ? { authorization: 'Bearer ' + token } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) });
+  const call = async (token, name, args = {}) => (await (await rpc(token, 'tools/call', { name, arguments: args })).json()).result;
+  return { env, fetch, post, cookieFor, pc, consent, connect, refresh, rpc, call };
+}
+const atLater = async (ms, run) => { const real = Date.now; try { Date.now = () => real() + ms; return await run(); } finally { Date.now = real; } };
+
+test('the gateway is off by default and never changes Link', async () => {
+  for (const change of [{ MCP_ENABLED: undefined }, { MCP_ENABLED: '0' }, { LINK_ENABLED: '0' }, { LINK_SIGNING_KEY: 'short' }, { LINK_ENABLED: 'private' }]) {
+    const w = world(change);
+    for (const path of ['/mcp', '/.well-known/oauth-authorization-server', '/.well-known/oauth-protected-resource', '/oauth/authorize']) assert.equal((await w.fetch(path)).status, 503, path);
+  }
+  const w = world({ MCP_ENABLED: undefined });
+  assert.equal((await w.fetch('/link/v1/hosts', { headers: { cookie: w.cookieFor('a') } })).status, 200);
+});
+
+test('discovery is complete: challenge, resource, issuer', async () => {
+  const w = world();
+  const denied = await w.rpc(null, 'initialize', {});
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get('www-authenticate'), 'Bearer resource_metadata="https://jacocode.com/.well-known/oauth-protected-resource/mcp", scope="jaco.read jaco.tools jaco.write jaco.goal jaco.memory"');
+  for (const path of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']) assert.equal((await (await w.fetch(path)).json()).resource, RESOURCE);
+  const issuer = await (await w.fetch('/.well-known/oauth-authorization-server')).json();
+  assert.equal(issuer.issuer, ORIGIN);
+  assert.equal(issuer.client_id_metadata_document_supported, true);
+  assert.equal(issuer.authorization_response_iss_parameter_supported, true);
+  assert.deepEqual(issuer.grant_types_supported, ['authorization_code', 'refresh_token']);
+});
+
+test('only the pinned clients and their own return addresses are accepted', () => {
+  assert.ok(knownClient(CHATGPT).redirect(CHATGPT_BACK));
+  const app = knownClient('https://chatgpt.com/oauth/app_1/client.json');
+  assert.ok(app.redirect('https://chatgpt.com/connector/oauth/app_1'));
+  assert.ok(!app.redirect('https://chatgpt.com/connector/oauth/app_2'));
+  assert.ok(!knownClient(CHATGPT).redirect('https://chatgpt.com/connector/oauth/undefined'));
+  const code = knownClient('https://claude.ai/oauth/claude-code-client-metadata');
+  for (const uri of ['http://localhost:49152/callback', 'http://127.0.0.1:1/callback']) assert.ok(code.redirect(uri), uri);
+  for (const uri of ['http://localhost.evil.example/callback', 'http://127.0.0.1:1/other', 'https://localhost/callback', 'http://user@localhost/callback', 'http://localhost/callback?x=1', 'javascript:alert(1)', undefined]) assert.ok(!code.redirect(uri), String(uri));
+  for (const id of ['https://evil.example/client.json', 'https://chatgpt.com.evil.example/oauth/client.json', 'https://chatgpt.com/oauth/a/b/client.json', '', null]) assert.equal(knownClient(id), null);
+});
+
+test('dynamic registration (RFC 7591) is advertised, only accepts pinned return addresses, and the registered client completes the flow', async () => {
+  const w = world();
+  const issuer = await (await w.fetch('/.well-known/oauth-authorization-server')).json();
+  assert.equal(issuer.registration_endpoint, ORIGIN + '/oauth/register');
+  const register = (body, headers = { 'content-type': 'application/json' }) => w.fetch('/oauth/register', { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  const ok = await register({ client_name: 'My spoof', redirect_uris: [CHATGPT_BACK], token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] });
+  assert.equal(ok.status, 201);
+  const client = await ok.json();
+  assert.match(client.client_id, /^dcr_/);
+  assert.equal(client.client_name, 'ChatGPT'); // the name is derived from the address, never taken from the caller
+  assert.deepEqual(client.redirect_uris, [CHATGPT_BACK]);
+  for (const bad of [
+    { redirect_uris: ['https://evil.example/cb'] }, { redirect_uris: [CHATGPT_BACK, 'https://evil.example/cb'] }, { redirect_uris: ['http://localhost/callback'] },
+    { redirect_uris: [] }, {}, { redirect_uris: [CHATGPT_BACK + '?x=1'] }, { redirect_uris: [CHATGPT_BACK], token_endpoint_auth_method: 'private_key_jwt' },
+  ]) assert.equal((await register(bad)).status, 400, JSON.stringify(bad));
+  assert.equal((await register('not json')).status, 400);
+  assert.equal((await register({ redirect_uris: [CHATGPT_BACK] }, { 'content-type': 'text/plain' })).status, 400);
+  assert.equal((await w.fetch('/oauth/register')).status, 405);
+  const done = await w.connect('owner', { client: client.client_id });
+  assert.equal(done.allowed.status, 302);
+  assert.ok(done.tokens.access_token);
+  // A registered client cannot use an address it did not register, and a forged client id is refused.
+  const other = await w.consent('owner', { client: client.client_id, redirect: 'https://chatgpt.com/connector/oauth/abc' });
+  assert.equal(other.page.status, 400);
+  const forged = await w.consent('owner', { client: client.client_id.slice(0, -2) + 'AA' });
+  assert.equal(forged.page.status, 400);
+});
+
+test('a request that cannot be trusted is answered here, never redirected', async () => {
+  const w = world();
+  for (const query of [{ client_id: 'https://evil.example/client.json' }, { redirect_uri: 'https://evil.example/' }]) {
+    const { page, html } = await w.consent('owner', { query });
+    assert.equal(page.status, 400); assert.equal(page.headers.get('location'), null); assert.ok(!html.includes('evil.example'));
+  }
+  const wrong = await w.consent('owner', { query: { resource: 'https://other.example/mcp' } });
+  assert.equal(new URL(wrong.page.headers.get('location')).searchParams.get('error'), 'invalid_target');
+  // A client that another server's metadata sent here names no resource, or only that server's.
+  const params = { client_id: CHATGPT, redirect_uri: CHATGPT_BACK, response_type: 'code', code_challenge_method: 'S256', code_challenge: 'a'.repeat(43), state: 's' };
+  const unnamed = await w.fetch('/oauth/authorize?' + new URLSearchParams(params), { headers: { cookie: w.cookieFor('owner') } });
+  assert.equal(new URL(unnamed.headers.get('location')).searchParams.get('error'), 'invalid_target');
+  const plain = await w.consent('owner', { query: { code_challenge_method: 'plain' } });
+  assert.equal(new URL(plain.page.headers.get('location')).searchParams.get('error'), 'invalid_request');
+});
+
+test('sign-in keeps the request and the consent page lets the browser finish', async () => {
+  const w = world();
+  const query = new URLSearchParams({ client_id: CHATGPT, redirect_uri: CHATGPT_BACK, response_type: 'code', resource: RESOURCE, code_challenge_method: 'S256', code_challenge: 'a'.repeat(43), state: 's' });
+  const start = await w.fetch('/oauth/authorize?' + query);
+  assert.equal(start.headers.get('location'), '/auth/google?next=%2Foauth%2Fauthorize%3Fresume%3D1');
+  const held = start.headers.get('set-cookie').split(';')[0];
+  assert.match(start.headers.get('set-cookie'), /^__Host-jaco_mcp_request=.*; Path=\/; .*HttpOnly; Secure; SameSite=Lax$/);
+  const google = await w.fetch('/auth/google?next=%2Foauth%2Fauthorize%3Fresume%3D1');
+  const pending = JSON.parse(Buffer.from(google.headers.get('set-cookie').split('=')[1].split('.')[0], 'base64url'));
+  assert.equal(pending.returnTo, '/oauth/authorize?resume=1');
+  // An account that has not accepted the terms is sent to them first, and the consent page follows the acceptance.
+  const gated = await w.fetch('/oauth/authorize?resume=1', { headers: { cookie: held + '; ' + w.cookieFor('owner') } });
+  assert.equal(gated.status, 302);
+  assert.equal(gated.headers.get('location'), '/link/terms.html?next=%2Foauth%2Fauthorize%3Fresume%3D1');
+  const accepted = await w.fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie: w.cookieFor('owner'), 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
+  assert.equal(accepted.status, 200);
+  const page = await w.fetch('/oauth/authorize?resume=1', { headers: { cookie: held + '; ' + w.cookieFor('owner') } });
+  const html = await page.text();
+  assert.equal(page.status, 200);
+  assert.match(html, /owner@example\.invalid/);
+  // no-referrer makes the form send "Origin: null"; form-action blocks Chromium's redirect back to the client.
+  assert.equal(page.headers.get('referrer-policy'), 'same-origin');
+  assert.doesNotMatch(page.headers.get('content-security-policy'), /form-action/);
+  assert.match(page.headers.get('content-security-policy'), /default-src 'none'.*frame-ancestors 'none'/);
+  assert.equal((await w.fetch('/oauth/authorize?resume=1', { headers: { cookie: w.cookieFor('owner') } })).status, 400);
+});
+
+test('consent belongs to the account on the page, to this origin, and is used once', async () => {
+  const w = world(), c = await w.consent('owner');
+  const send = headers => w.post('/oauth/authorize', { consent: c.token, decision: 'allow' }, headers);
+  assert.equal((await send({ cookie: c.cookie, origin: 'https://evil.example' })).status, 403);
+  assert.equal((await send({ cookie: c.cookie })).status, 403);
+  assert.equal((await send({ cookie: w.cookieFor('other'), origin: ORIGIN })).status, 400);
+  assert.equal((await send({ origin: ORIGIN })).status, 400);
+  const ok = await send({ cookie: c.cookie, origin: ORIGIN });
+  const back = new URL(ok.headers.get('location'));
+  assert.equal(back.origin + back.pathname, CHATGPT_BACK);
+  assert.equal(back.searchParams.get('state'), 'fixture-state'); assert.equal(back.searchParams.get('iss'), ORIGIN);
+  assert.equal((await send({ cookie: c.cookie, origin: ORIGIN })).status, 400);
+  const d = await w.consent('owner');
+  const denied = new URL((await w.post('/oauth/authorize', { consent: d.token, decision: 'deny' }, { cookie: d.cookie, origin: ORIGIN })).headers.get('location'));
+  assert.equal(denied.searchParams.get('error'), 'access_denied'); assert.equal(denied.searchParams.get('code'), null);
+});
+
+test('the code needs its verifier, client and address, works once, and a replay ends the grant', async () => {
+  const w = world(), c = await w.connect('owner', { noExchange: true });
+  for (const extra of [{ code_verifier: 'b'.repeat(43) }, { client_id: 'https://claude.ai/oauth/mcp-oauth-client-metadata' }, { redirect_uri: 'https://chatgpt.com/other' }]) assert.equal((await (await c.exchange(extra)).json()).error, 'invalid_grant');
+  const answers = await Promise.all([c.exchange(), c.exchange()]);
+  assert.deepEqual(answers.map(r => r.status).sort(), [200, 400]);
+  const { access_token } = await answers.find(r => r.status === 200).json();
+  assert.equal((await w.rpc(access_token, 'ping')).status, 401);
+});
+
+test('refresh rotates, survives a lost answer, and a later replay ends the grant', async () => {
+  const w = world(), { tokens } = await w.connect('owner');
+  assert.equal(tokens.token_type, 'Bearer'); assert.ok(tokens.expires_in > 3500 && tokens.expires_in <= 3600);
+  const second = await (await w.refresh(tokens.refresh_token)).json();
+  assert.ok(second.access_token && second.refresh_token !== tokens.refresh_token);
+  const lost = await (await w.refresh(tokens.refresh_token)).json();
+  assert.ok(lost.access_token);
+  for (const t of [second, lost]) assert.equal((await w.refresh(t.refresh_token)).status, 200, 'both answers of a double refresh stay valid');
+  assert.equal((await w.refresh(second.access_token)).status, 400, 'an access token is not a refresh token');
+  assert.equal((await w.rpc(lost.access_token, 'ping')).status, 200);
+  assert.equal((await atLater(120_000, () => w.refresh(tokens.refresh_token))).status, 400);
+  assert.equal((await w.rpc(lost.access_token, 'ping')).status, 401);
+});
+
+test('parallel refreshes all stay valid', async () => {
+  const w = world(), { tokens } = await w.connect('owner');
+  const all = await Promise.all(Array.from({ length: 6 }, async () => (await w.refresh(tokens.refresh_token)).json()));
+  for (const t of all) { assert.equal((await w.rpc(t.access_token, 'ping')).status, 200); assert.equal((await w.refresh(t.refresh_token)).status, 200); }
+});
+
+test('tokens stop after an hour and forged tokens never reach a room', async () => {
+  const w = world(), { tokens } = await w.connect('owner');
+  assert.equal((await w.rpc(tokens.access_token, 'ping')).status, 200);
+  const [route, secret] = tokens.access_token.split('.');
+  const rooms = w.env.LINK_ROOMS.objects.size;
+  for (const bad of [`${route}.${'a'.repeat(43)}`, `${route.slice(0, -8)}AAAAAAAA.${secret}`, `${'a'.repeat(80)}.${secret}`, tokens.refresh_token]) assert.equal((await w.rpc(bad, 'ping')).status, 401);
+  assert.equal(w.env.LINK_ROOMS.objects.size, rooms);
+  assert.equal((await atLater(3601_000, () => w.rpc(tokens.access_token, 'ping'))).status, 401);
+});
+
+test('each account reaches only its own computer', async () => {
+  const w = world(), a = await w.pc('anna', async () => ({ status: 200, body: { owner: 'anna' } })), b = await w.pc('bo', async () => ({ status: 200, body: { owner: 'bo' } }), PC2);
+  const anna = (await w.connect('anna')).tokens.access_token, bo = (await w.connect('bo')).tokens.access_token;
+  assert.equal((await w.call(anna, 'jaco_identity')).structuredContent.identity.owner, 'anna');
+  assert.equal((await w.call(bo, 'jaco_identity')).structuredContent.identity.owner, 'bo');
+  const cross = await w.call(anna, 'jaco_identity', { computer: PC2 });
+  assert.equal(cross.isError, true); assert.equal(cross.structuredContent.error, 'COMPUTER_UNKNOWN');
+  assert.equal(a.probes.length, 1); assert.equal(b.probes.length, 1);
+  assert.deepEqual((await w.call(anna, 'jaco_account')).structuredContent.computers.map(c => c.computer), [PC]);
+});
+
+test('private mode admits only the owner, and changing the owner ends the grant', async () => {
+  const w = world({ LINK_ENABLED: 'private', LINK_OWNER_EMAIL: 'Owner@example.invalid' });
+  const stranger = await w.consent('stranger');
+  assert.equal(stranger.page.status, 403); assert.equal(stranger.token, undefined); assert.match(stranger.html, /private preview/);
+  const { tokens } = await w.connect('owner');
+  assert.equal((await w.rpc(tokens.access_token, 'ping')).status, 200);
+  w.env.LINK_OWNER_EMAIL = 'new@example.invalid';
+  assert.equal((await w.rpc(tokens.access_token, 'ping')).status, 401);
+  assert.equal((await w.refresh(tokens.refresh_token)).status, 400);
+});
+
+test('the account sees its assistants and removes one at once', async () => {
+  const w = world(), { tokens, cookie } = await w.connect('owner');
+  const { assistants } = await (await w.fetch('/link/v1/assistants', { headers: { cookie } })).json();
+  assert.equal(assistants.length, 1); assert.equal(assistants[0].clientName, 'ChatGPT');
+  assert.doesNotMatch(JSON.stringify(assistants), /hash|challenge|access|refresh/i);
+  const remove = headers => w.fetch('/link/v1/assistants/revoke', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ id: assistants[0].id }) });
+  assert.equal((await remove({ cookie, origin: 'https://evil.example' })).status, 403);
+  assert.deepEqual(await (await remove({ cookie: w.cookieFor('other'), origin: ORIGIN })).json(), { revoked: false });
+  assert.deepEqual(await (await remove({ cookie, origin: ORIGIN })).json(), { revoked: true });
+  assert.equal((await w.rpc(tokens.access_token, 'ping')).status, 401);
+  const again = await w.connect('owner');
+  assert.equal((await w.post('/oauth/revoke', { client_id: CHATGPT, token: again.tokens.refresh_token })).status, 200);
+  assert.equal((await w.rpc(again.tokens.access_token, 'ping')).status, 401);
+});
+
+test('MCP handshake, tool list and protocol errors', async () => {
+  const w = world(), token = (await w.connect('owner')).tokens.access_token;
+  const init = await (await w.rpc(token, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })).json();
+  assert.equal(init.result.protocolVersion, '2025-06-18');
+  const { tools } = (await (await w.rpc(token, 'tools/list')).json()).result;
+  assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
+  for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
+  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_submit_goal']);
+  const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
+  assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
+  assert.equal((await raw('{')).status, 400);
+  assert.equal((await raw('[]')).status, 400);
+  assert.equal((await raw('{}', { 'mcp-protocol-version': '1999-01-01' })).status, 400);
+  assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'x', params: { p: 'x'.repeat(60_000) } }))).status, 413);
+  assert.equal((await w.fetch('/mcp', { headers: { authorization: 'Bearer ' + token } })).status, 405);
+  assert.equal((await (await w.rpc(token, 'tools/call', { name: 'jaco_identity', arguments: { path: '/etc' } })).json()).error.code, -32602);
+  assert.equal((await (await w.rpc(token, 'tools/call', { name: 'shell' })).json()).error.code, -32602);
+  assert.equal((await (await w.rpc(token, 'resources/list')).json()).error.code, -32601);
+});
+
+test('a permission the user unticked is not used', async () => {
+  const w = world(), pc = await w.pc('owner', async () => ({ status: 200, body: {} }));
+  const { tokens } = await w.connect('owner', { ticked: ['jaco.tools'] });
+  assert.equal(tokens.scope, 'jaco.read jaco.tools');
+  const refused = await w.call(tokens.access_token, 'jaco_submit_goal', { goal: 'Build a page', requestId: 'request-0001' });
+  assert.equal(refused.isError, true); assert.equal(refused.structuredContent.error, 'PERMISSION_MISSING');
+  assert.match(refused._meta['mcp/www_authenticate'][0], /error="insufficient_scope"/);
+  assert.equal(pc.seen.length, 0);
+});
+
+test('no computer, offline, several computers and an old JACO each say what to do', async () => {
+  const w = world(), token = (await w.connect('owner')).tokens.access_token;
+  const none = await w.call(token, 'jaco_account');
+  assert.deepEqual(none.structuredContent.computers, []); assert.equal(none.structuredContent.steps.length, 3);
+  assert.match(none.structuredContent.installUrl, /^https:\/\/[^/]+\/link\/install\.html$/, 'a chat that finds no computer hands the user the install page');
+  assert.equal(none.structuredContent.firstRun, true);
+  assert.match(none.structuredContent.doThisFirst, /JACO Link[\s\S]*JACO-Setup\.exe[\s\S]*full access[\s\S]*same Google account/, 'the chat is told every step of the first run');
+  const refused = (await w.call(token, 'jaco_plan')).structuredContent;
+  assert.equal(refused.error, 'NO_COMPUTER'); assert.equal(refused.installUrl, none.structuredContent.installUrl);
+  const pc = await w.pc('owner', async () => ({ status: 403, body: { error: 'REMOTE_CALL_NOT_PERMITTED' } }));
+  const old = await w.call(token, 'jaco_connections');
+  assert.equal(old.isError, true, 'a refusal without version evidence must remain a refusal');
+  assert.equal(old.structuredContent.error, 'REMOTE_CALL_NOT_PERMITTED');
+  assert.equal(old.structuredContent.updateAvailable, undefined);
+  assert.doesNotMatch(JSON.stringify(old.structuredContent), /too old/i);
+  const other = await w.pc('owner', async () => ({ status: 200, body: { second: true } }), PC2);
+  assert.equal((await w.call(token, 'jaco_identity')).structuredContent.error, 'SELECT_A_PC');
+  assert.equal((await w.call(token, 'jaco_identity', { computer: PC2 })).structuredContent.identity.second, true);
+  pc.host.close(); other.host.close();
+  const offline = (await w.call(token, 'jaco_identity')).structuredContent;
+  assert.equal(offline.error, 'PC_OFFLINE'); assert.match(offline.installUrl, /\/link\/install\.html$/);
+  const listed = (await w.call(token, 'jaco_account')).structuredContent;
+  assert.equal(listed.computers.every(c => !c.online), true); assert.match(listed.installUrl, /\/link\/install\.html$/, 'paired computers that are all offline still get the link');
+});
+
+test('the plan is a bounded view without operator-only detail', async () => {
+  const w = world(), plan = { id: 'g1', title: 'T', objective: 'O', intuition: 'private vision', status: 'ACTIVE', progress: { done: 1, total: 60 }, comments: [{ text: 'private comment' }], needsApproval: [{ kind: 'account', label: 'An account' }],
+    nodes: Array.from({ length: 60 }, (_, i) => ({ key: 'n' + i, title: 'Step ' + i, statusText: 'Waiting', prompt: 'internal' })) };
+  await w.pc('owner', async () => ({ status: 200, body: { success: true, plans: [plan] } }));
+  const { goals } = (await w.call((await w.connect('owner')).tokens.access_token, 'jaco_plan')).structuredContent;
+  assert.equal(goals[0].steps.length, 40); assert.equal(goals[0].stepsNotShown, 20); assert.deepEqual(goals[0].waitingForApproval, ['An account']);
+  assert.doesNotMatch(JSON.stringify(goals), /private|internal/);
+});
+
+test('connections are listed, described and read through the computer', async () => {
+  const w = world(), pc = await w.pc('owner', async ({ method, path, body }) => ({ status: 200, body: method === 'GET' ? { success: true, connections: [{ connection: 'docs', name: 'Docs' }] }
+    : path.endsWith('/tools') ? { success: true, connection: body.connection, tools: [{ name: 'search', inputSchema: { type: 'object' } }] } : { success: true, isError: false, text: 'found ' + body.arguments.q } }));
+  const token = (await w.connect('owner')).tokens.access_token;
+  assert.equal((await w.call(token, 'jaco_connections')).structuredContent.connections[0].connection, 'docs');
+  assert.equal((await w.call(token, 'jaco_connections', { connection: 'docs' })).structuredContent.tools[0].name, 'search');
+  assert.equal((await w.call(token, 'jaco_use_connection', { connection: 'docs', tool: 'search', arguments: { q: 'x' } })).content[0].text, 'found x');
+  assert.deepEqual(pc.seen.map(r => r.path.split('/connections')[1]), ['', '/tools', '/call']);
+});
+
+test('a change needs its permission, runs once per request id, and an unknown outcome is never repeated', async () => {
+  const w = world(); let reply = { status: 200, body: { success: true, isError: false, text: 'created 7' } };
+  const pc = await w.pc('owner', async () => reply);
+  const args = { connection: 'docs', tool: 'create', arguments: { title: 'private title' } };
+  const reader = (await w.connect('owner', { ticked: ['jaco.tools', 'jaco.goal'] })).tokens.access_token;
+  assert.equal((await w.call(reader, 'jaco_change_connection', { ...args, requestId: 'change-0000' })).structuredContent.error, 'PERMISSION_MISSING');
+  assert.equal(pc.seen.length, 0);
+  const token = (await w.connect('owner')).tokens.access_token;
+  const send = (requestId, extra = {}) => w.call(token, 'jaco_change_connection', { ...args, ...extra, requestId });
+  const twins = await Promise.all([send('change-0001'), send('change-0001')]);
+  assert.equal(pc.seen.length, 1); assert.ok(pc.seen[0].path.endsWith('/connections/change'));
+  assert.ok(twins.some(r => r.content[0].text === 'created 7'));
+  assert.equal((await send('change-0001')).structuredContent.state, 'ALREADY_RUN');
+  assert.equal((await send('change-0001', { tool: 'other' })).structuredContent.error, 'CHANGE_CONFLICT');
+  assert.equal(pc.seen.length, 1);
+  // The same request in another key order, is still the same request.
+  const ordered = await send('change-0003', { arguments: { a: 1, b: { c: 2, d: 3 } } }); assert.equal(ordered.content[0].text, 'created 7');
+  assert.equal((await send('change-0003', { arguments: { b: { d: 3, c: 2 }, a: 1 } })).structuredContent.state, 'ALREADY_RUN');
+  reply = { status: 200, body: { success: true, isError: true, text: 'title is taken' } };
+  assert.equal((await send('change-0004')).isError, true);
+  const failedBefore = await send('change-0004');
+  assert.equal(failedBefore.structuredContent.state, 'ALREADY_RUN_WITH_ERROR'); assert.equal(failedBefore.isError, true);
+  assert.equal(pc.seen.length, 3);
+  // Refused by the computer: nothing was sent, so the same request may be tried again after the user changed the setting.
+  reply = { status: 403, body: { success: false, error: 'CONNECTION_IS_READ_ONLY' } };
+  const refused = await send('change-0002');
+  assert.equal(refused.structuredContent.error, 'CONNECTION_IS_READ_ONLY'); assert.match(refused.structuredContent.message, /Full access.*Nothing was changed/);
+  reply = { status: 404, body: { error: 'NOT_FOUND' } };
+  assert.equal((await send('change-0002')).structuredContent.reason, 'REMOTE_RESOURCE_NOT_FOUND');
+  assert.equal((await send('change-0002')).structuredContent.state, 'UNKNOWN', 'a resource 404 does not allow an automatic retry');
+  for (const [i, unknown] of [{ status: 503, body: { error: 'OUTCOME_UNKNOWN' } }, { status: 502, body: { error: 'LOCAL_RESPONSE_TOO_LARGE' } }, { status: 200, body: {} }].entries()) {
+    reply = unknown; const id = 'change-010' + i, before = pc.seen.length;
+    assert.equal((await send(id)).structuredContent.state, 'UNKNOWN');
+    reply = { status: 200, body: { success: true, text: 'again' } };
+    assert.equal((await send(id)).structuredContent.state, 'UNKNOWN');
+    const other = await send(id, { tool: 'other' });
+    assert.match(other.structuredContent.message, /outcome of that one is unknown/);
+    assert.equal(pc.seen.length, before + 1);
+  }
+  // The result must reach the assistant even when the record of it cannot be written.
+  const { storage } = w.env.LINK_ROOMS.objects.get('account:owner'), put = storage.put;
+  storage.put = async (key, value) => { if (value?.outcome === 'ACCEPTED') throw Error('STORAGE_DOWN'); return put.call(storage, key, value); };
+  reply = { status: 200, body: { success: true, text: 'created 9' } };
+  assert.equal((await send('change-0200')).content[0].text, 'created 9');
+  storage.put = put;
+  assert.equal((await send('change-0200')).structuredContent.state, 'UNKNOWN');
+  assert.doesNotMatch(JSON.stringify([...w.env.LINK_ROOMS.objects.get('account:owner').storage.data]), /private title/);
+});
+
+test('a goal is sent at most once, also after an unknown outcome', async () => {
+  const w = world(); let mode = 'ok';
+  const pc = await w.pc('owner', async () => mode === 'ok' ? { status: 201, body: { success: true, goal: { id: 'goal-1' } } } : mode === 'refuse' ? { status: 409, body: { error: 'AURA_PLAN_SELECTION_CHANGED' } } : { status: 503, body: { error: 'LOCAL_RESULT_UNKNOWN' } });
+  const token = (await w.connect('owner')).tokens.access_token;
+  const send = (requestId, goal = 'Build a small page') => w.call(token, 'jaco_submit_goal', { goal, requestId });
+  const [first, twin] = await Promise.all([send('request-0001'), send('request-0001')]);
+  assert.equal(pc.seen.length, 1);
+  assert.deepEqual([first, twin].map(r => r.structuredContent.duplicate === true).sort(), [false, true]);
+  assert.deepEqual((await send('request-0001')).structuredContent, { state: 'ACCEPTED', goalId: 'goal-1', duplicate: true, message: 'This goal was already sent. Nothing was sent again.' });
+  assert.equal((await send('request-0001', 'Another goal')).structuredContent.error, 'GOAL_CONFLICT');
+  mode = 'unknown';
+  assert.equal((await send('request-0002')).structuredContent.state, 'UNKNOWN');
+  mode = 'ok';
+  assert.equal((await send('request-0002')).structuredContent.state, 'UNKNOWN');
+  mode = 'refuse';
+  assert.equal((await send('request-0003')).structuredContent.error, 'AURA_PLAN_SELECTION_CHANGED');
+  assert.equal(pc.seen.length, 3);
+  assert.equal((await send('request-0004', 'Deploy with ghp_' + 'a1'.repeat(18))).structuredContent.error, 'SECRET_IN_GOAL');
+  pc.host.close();
+  assert.equal((await send('request-0005')).structuredContent.error, 'PC_OFFLINE');
+  assert.equal(pc.seen.length, 3);
+  assert.doesNotMatch(JSON.stringify([...w.env.LINK_ROOMS.objects.get('account:owner').storage.data]), /small page/);
+});
+
+test('assistant calls cannot take the operator’s browser places', async () => {
+  const w = world();
+  let release; const held = new Promise(resolve => { release = resolve; });
+  await w.pc('owner', async () => { await held; return { status: 200, body: {} }; });
+  const token = (await w.connect('owner')).tokens.access_token;
+  const running = Array.from({ length: 16 }, () => w.call(token, 'jaco_identity'));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal((await w.call(token, 'jaco_identity')).structuredContent.error, 'TOO_MANY_PENDING_REQUESTS');
+  const browser = await w.env.LINK_ROOMS.get('account:owner').fetch(new Request('https://internal/ws', { headers: { upgrade: 'websocket', 'x-jaco-link-role': 'phone', 'x-jaco-link-session-exp': String(Date.now() + 1e6) } }));
+  assert.equal(browser.status, 101);
+  release();
+  assert.ok((await Promise.all(running)).every(r => !r.isError));
+});
+
+test('a busy assistant is slowed down', async () => {
+  const w = world(), token = (await w.connect('owner')).tokens.access_token;
+  const statuses = [];
+  for (let i = 0; i < 250; i++) statuses.push((await w.rpc(token, 'ping')).status);
+  assert.ok(statuses.includes(429)); assert.equal(statuses[0], 200);
+});
+
+test('public routes cannot reach the room’s own operations', async () => {
+  const w = world({ ASSETS: { fetch: async () => new Response('none', { status: 404 }) } });
+  for (const path of ['/oauth/grants', '/goals', '/changes', '/hosts']) assert.ok([404, 405].includes((await w.fetch(path, { method: 'POST', body: '{"op":"list"}' })).status));
+  assert.equal((await w.fetch('/connect')).headers.get('location'), ORIGIN + '/link/assistants.html');
+});
+
+test('the assistants page: sign-in return, hidden list, removal and unknown computer status', async () => {
+  const site = new URL('../../site/jacocode.com/', import.meta.url);
+  const { safeAuthReturn } = await import(new URL('auth.mjs', site));
+  assert.equal(safeAuthReturn('/link/assistants.html'), '/link/assistants.html');
+  const css = fs.readFileSync(new URL('public/link/assistants.css', site), 'utf8');
+  assert.match(css, /\.assistants \[hidden\]\{display:none\}/, 'section{display:grid} would show the hidden list');
+  const script = fs.readFileSync(new URL('public/link/assistants.js', site), 'utf8');
+  async function open(routes) {
+    const element = () => ({ hidden: false, textContent: '', children: [], handlers: {}, setAttribute() {}, append(...x) { for (const c of x) { this.children.push(c); if (typeof c === 'object') c.parent = this; } }, replaceChildren(...x) { this.children = []; this.append(...x); },
+      remove() { this.parent.children = this.parent.children.filter(c => c !== this); }, addEventListener(kind, f) { this.handlers[kind] = f; } });
+    const ids = {}; const $ = id => ids[id] ||= element(); $('granted').hidden = true;
+    const run = new Function('document', 'navigator', 'location', 'fetch', 'getSelection', 'return (async () => {' + script + '})()');
+    await run({ getElementById: $, createElement: element, querySelectorAll: () => [], documentElement: {} }, { language: 'en' }, { origin: ORIGIN }, async path => { const r = routes[path](); return { ok: r[0] === 200, status: r[0], json: async () => r[1] }; }, () => ({}));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return $;
+  }
+  const one = { assistants: [{ id: 'g', clientName: 'ChatGPT', scopes: ['jaco.read', 'jaco.write'], lastUsedAt: 1 }] };
+  for (const [status, text] of [[401, /Sign in/], [403, /private preview/], [503, /not turned on/], [500, /does not answer/]]) {
+    const $ = await open({ '/link/v1/assistants': () => [status, {}] });
+    assert.match($('account').textContent, text); assert.equal($('granted').hidden, true);
+  }
+  const unknown = await open({ '/link/v1/assistants': () => [200, one], '/link/v1/hosts': () => [500, {}] });
+  assert.match(unknown('account').textContent, /could not be read/); assert.equal(unknown('list').children.length, 1);
+  let down = false;
+  const $ = await open({ '/link/v1/assistants': () => down ? [500, {}] : [200, one], '/link/v1/hosts': () => [200, { hosts: [] }], '/link/v1/assistants/revoke': () => { down = true; return [200, {}]; } });
+  assert.match($('account').textContent, /No computer is connected/);
+  await $('list').children[0].children[1].handlers.click();
+  assert.equal($('list').children.length, 0); assert.match($('account').textContent, /Access was removed/);
+});
+
+test('request records outlive every grant, and the hourly limit counts only what was sent', async () => {
+  let t = 1_800_000_000_000; const storage = new Storage(), store = createGoalAdmission(storage, { now: () => t, limits: { prefix: 'x:', perHour: 3, kept: 5 } });
+  const ask = id => store.reserve({ requestId: 'request-' + id, goalHash: 'h' });
+  assert.equal((await ask('1')).state, 'RESERVED');
+  t += 89 * 86400_000;
+  assert.deepEqual(await ask('1'), { state: 'DUPLICATE', outcome: 'UNKNOWN', goalId: null });
+  for (const id of ['2', '3']) assert.equal((await ask(id)).state, 'RESERVED');
+  await store.settle({ requestId: 'request-3', outcome: 'NOT_SENT' });
+  for (const id of ['3', '4']) assert.equal((await ask(id)).state, 'RESERVED');
+  assert.equal((await ask('5')).state, 'RATE_LIMITED');
+  t += 3600_000;
+  assert.equal((await ask('5')).state, 'RESERVED');
+  assert.equal((await ask('6')).state, 'RATE_LIMITED', 'full');
+  t += 2 * 86400_000; // the first record is now older than 90 days
+  assert.equal((await ask('6')).state, 'RESERVED');
+});
+
+test('terms are kept per account with version and time, need the full-access box, and gate pairing', async () => {
+  const w = world();
+  const post = (body, who = 'terms-a', origin = ORIGIN) => w.fetch('/link/v1/terms', { method: 'POST', headers: { origin, cookie: w.cookieFor(who), 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.deepEqual(await (await w.fetch('/link/v1/terms', { headers: { cookie: w.cookieFor('terms-a') } })).json(), { accepted: false, currentVersion: TERMS_VERSION });
+  const claim = who => w.fetch('/link/v1/claim', { method: 'POST', headers: { origin: ORIGIN, cookie: w.cookieFor(who), 'content-type': 'application/json' }, body: JSON.stringify({ code: 'a'.repeat(20) }) });
+  const refused = await claim('terms-a');
+  assert.equal(refused.status, 403);
+  assert.equal((await refused.json()).error, 'TERMS_REQUIRED');
+  assert.equal((await post({ version: TERMS_VERSION, read: true })).status, 400, 'full access must be ticked');
+  assert.equal((await post({ version: 'old', read: true, fullAccess: true })).status, 400, 'only the served version');
+  assert.equal((await post({ version: TERMS_VERSION, read: true, fullAccess: true }, 'terms-a', 'https://evil.example')).status, 403);
+  const ok = await (await post({ version: TERMS_VERSION, read: true, fullAccess: true })).json();
+  assert.equal(ok.accepted, true);
+  assert.match(ok.acceptedAt, /^\d{4}-\d\d-\d\dT/);
+  const seen = await (await w.fetch('/link/v1/terms', { headers: { cookie: w.cookieFor('terms-a') } })).json();
+  assert.equal(seen.accepted, true);
+  assert.equal(seen.version, TERMS_VERSION);
+  assert.equal((await (await w.fetch('/link/v1/terms', { headers: { cookie: w.cookieFor('terms-b') } })).json()).accepted, false, 'another account is not covered');
+  assert.notEqual((await claim('terms-a')).status, 403, 'an accepted account passes the terms gate');
+});
+
+test('shared memory and plan comments reach the computer through the memory scope only', async () => {
+  const w = world();
+  const pc = await w.pc('owner', async rpc => rpc.path.endsWith('/memory/read')
+    ? { status: 200, body: { success: true, entries: [{ id: 'm-1', at: '2026-12-13T10:00:00.000Z', kind: 'decision', chat: 'ChatGPT A', text: 'Use port 8080' }], total: 1 } }
+    : { status: 200, body: { success: true, entry: { id: 'm-2', at: '2026-12-13T10:01:00.000Z' }, comment: { id: 'c-1' } } });
+  const token = (await w.connect('owner')).tokens.access_token;
+  const read = await w.call(token, 'jaco_memory_read', { query: 'port', limit: '5' });
+  assert.equal(read.structuredContent.entries[0].text, 'Use port 8080');
+  assert.deepEqual(pc.seen[0].body, { query: 'port', limit: 5, since: '', kind: '', goalId: '' });
+  const wrote = await w.call(token, 'jaco_memory_write', { text: 'Decided: port 8080', kind: 'decision', chat: 'ChatGPT B' });
+  assert.deepEqual(wrote.structuredContent, { saved: true, id: 'm-2', at: '2026-12-13T10:01:00.000Z' });
+  assert.equal(pc.seen[1].path, '/api/aura/workbench/link/memory/write');
+  assert.equal((await w.call(token, 'jaco_memory_write', { text: 'key ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_MEMORY');
+  assert.equal((await w.call(token, 'jaco_plan_comment', { goalId: 'graph-1', text: 'Needs the API key first' })).structuredContent.id, 'c-1');
+  assert.equal(pc.seen.length, 3, 'the refused entry never reached the computer');
+  const noMemory = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
+  assert.equal((await w.call(noMemory, 'jaco_memory_write', { text: 'hello there' })).structuredContent.error, 'PERMISSION_MISSING');
+});
+
+test('a verified step carries its evidence references, and the operator\'s private vision and comments stay out', async () => {
+  const w = world();
+  await w.pc('owner', async () => ({ status: 200, body: { success: true, plans: [{ id: 'g1', title: 'T', intuition: 'private vision', status: 'ACTIVE', progress: { done: 1, total: 2 },
+    nodes: [{ key: 'a', title: 'Build page', status: 'VERIFIED', statusText: 'Done', evidenceRefs: ['receipt:abc', 'test:run-7'], updatedAt: 1765620000 }, { key: 'b', title: 'Deploy', status: 'READY', statusText: 'Ready', evidenceRefs: ['x'] }] }] } }));
+  const { goals } = (await w.call((await w.connect('owner')).tokens.access_token, 'jaco_plan')).structuredContent;
+  assert.deepEqual(goals[0].steps[0], { title: 'Build page', status: 'Done', verified: true, evidence: ['receipt:abc', 'test:run-7'], verifiedAt: '1765620000' });
+  assert.equal(goals[0].steps[1].evidence, undefined, 'only a verified step shows evidence');
+  assert.doesNotMatch(JSON.stringify(goals), /private/);
+});
+
+test('a personal token works like an assistant grant: needs the terms, hides itself after creation, is limited to its scopes and can be removed', async () => {
+  const w = world(), cookie = w.cookieFor('owner');
+  const make = body => w.fetch('/link/v1/assistants/token', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await make({ name: 'Muse', scopes: ['jaco.memory'] })).status, 403, 'terms first');
+  await w.fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
+  assert.equal((await w.fetch('/link/v1/assistants/token', { method: 'POST', headers: { origin: 'https://evil.example', cookie }, body: '{}' })).status, 403);
+  assert.equal((await make({ name: '', scopes: ['jaco.memory'] })).status, 400);
+  const made = await (await make({ name: 'Muse', scopes: ['jaco.memory', 'jaco.nothing'] })).json();
+  assert.match(made.token, /^jpat_/);
+  assert.deepEqual(made.scopes, ['jaco.read', 'jaco.memory']);
+  const pc = await w.pc('owner', async () => ({ status: 200, body: { success: true, entry: { id: 'm-9', at: 'now' } } }));
+  assert.equal((await w.call(made.token, 'jaco_memory_write', { text: 'from Muse' })).structuredContent.saved, true);
+  assert.equal((await w.call(made.token, 'jaco_submit_goal', { goal: 'Do something', requestId: 'request-9001' })).structuredContent.error, 'PERMISSION_MISSING');
+  assert.equal(pc.seen.length, 1);
+  assert.equal((await w.rpc(made.token + 'x', 'ping')).status, 401);
+  const list = await (await w.fetch('/link/v1/assistants', { headers: { cookie } })).json();
+  const row = list.assistants.find(a => a.clientName === 'Muse');
+  assert.ok(row);
+  assert.doesNotMatch(JSON.stringify(list), /jpat_/);
+  assert.equal((await (await w.fetch('/link/v1/assistants/revoke', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ id: row.id }) })).json()).revoked, true);
+  assert.equal((await w.rpc(made.token, 'ping')).status, 401);
+});
+
+test('Muse and Gemini register themselves, a requested client secret is answered with a public client, and the flow completes', async () => {
+  const w = world();
+  const register = body => w.fetch('/oauth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const MUSE = 'https://agent.meta.ai/api/hatch/oauth/callback';
+  const muse = await (await register({ client_name: 'whatever', redirect_uris: [MUSE], token_endpoint_auth_method: 'none' })).json();
+  assert.equal(muse.client_name, 'Muse');
+  const googleUris = ['https://oauth-redirect.googleusercontent.com/r/p1', 'https://oauth-redirect-sandbox.googleusercontent.com/r/p1', 'https://vertexaisearch.cloud.google.com/oauth-redirect', 'https://gemini.google.com/oauth-redirect',
+    'https://oauth-redirect-test.googleusercontent.com/r/p1', 'https://oauth-redirect.googleusercontent.com/r/p2'];
+  const res = await register({ redirect_uris: googleUris, token_endpoint_auth_method: 'client_secret_post' });
+  assert.equal(res.status, 201);
+  const gemini = await res.json();
+  assert.equal(gemini.client_name, 'Gemini'); assert.equal(gemini.token_endpoint_auth_method, 'none'); assert.equal(gemini.client_secret, undefined);
+  for (const bad of [['https://oauth-redirect.googleusercontent.com.evil.example/r/p'], ['https://agent.meta.ai/other'], ['https://gemini.google.com/other'], ['https://oauth-redirect.googleusercontent.com/x'], [MUSE, googleUris[0]]]) {
+    const r = await register({ redirect_uris: bad });
+    assert.equal(r.status, 400, bad[0]);
+  }
+  // The refused address is named so the person who sees the error can report it.
+  const refused = await (await register({ redirect_uris: ['https://unknown.example/cb'] })).json();
+  assert.match(refused.error_description, /unknown\.example/);
+  // A registered client may leave out "resource" (a wrong one is still refused); a pinned one may not.
+  const done = await w.connect('owner', { client: muse.client_id, redirect: MUSE, query: { resource: undefined } });
+  assert.equal(done.allowed.status, 302); assert.ok(done.tokens.access_token);
+  const wrong = await w.consent('owner', { client: muse.client_id, redirect: MUSE, query: { resource: 'https://other.example/mcp' } });
+  assert.equal(new URL(wrong.page.headers.get('location')).searchParams.get('error'), 'invalid_target');
+  // client_secret_basic: the id comes in the header, the secret is not used.
+  const basic = await w.connect('owner', { client: gemini.client_id, redirect: googleUris[0], noExchange: true });
+  const viaHeader = await w.fetch('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: 'Basic ' + btoa(encodeURIComponent(gemini.client_id) + ':ignored') },
+    body: new URLSearchParams({ grant_type: 'authorization_code', redirect_uri: googleUris[0], code: basic.back.searchParams.get('code'), code_verifier: basic.verifier }) });
+  assert.equal(viaHeader.status, 200); assert.ok((await viaHeader.json()).access_token);
+});
+
+
+const identity = version => async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version } }
+  : { status: 200, body: { connections: [], entries: [], total: 0, health: null, plans: [] } };
+
+test('capabilities: an older computer keeps a stable catalog, and is never told it is "too old"', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
+  const pc = await w.pc('owner', identity('0.23.1'));
+  const listed = (await (await w.rpc(token, 'tools/list')).json()).result.tools.map(t => t.name);
+  for (const name of ['jaco_account', 'jaco_identity', 'jaco_plan', 'jaco_submit_goal']) assert.ok(listed.includes(name), name);
+  assert.equal(listed.length, TOOLS.length, 'the catalog is stable for clients that cache it');
+  const before = pc.seen.length;
+  const answer = (await w.call(token, 'jaco_memory_write', { text: 'a decision' })).structuredContent;
+  assert.equal(answer.available, false); assert.equal(answer.updateAvailable, true);
+  assert.equal(pc.seen.slice(before).some(r => r.path.includes('/memory/')), false, 'nothing is sent to a computer that cannot take it');
+  const account = (await w.call(token, 'jaco_account')).structuredContent.computers[0];
+  assert.equal(account.version, '0.23.1'); assert.equal(account.updateAvailable, true); assert.ok(account.unavailableTools.includes('jaco_computer_health'));
+  assert.doesNotMatch(JSON.stringify([listed, answer, account]), /too old/i);
+});
+
+test('capabilities: a current computer, an unreadable one and several computers get every tool', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
+  const current = await w.pc('owner', identity('0.24.0'));
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length);
+  assert.equal((await w.call(token, 'jaco_memory_read')).structuredContent.available, undefined);
+  assert.equal((await w.call(token, 'jaco_account')).structuredContent.computers[0].updateAvailable, undefined);
+  current.host.close();
+  const silent = await w.pc('owner', async () => ({ status: 500, body: {} }), PC2);
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length, 'an unreadable version hides nothing');
+  silent.host.close();
+  await w.pc('owner', identity('0.23.1')); await w.pc('owner', identity('0.24.0'), 'cccdefghijklmnopqrst');
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length, 'with several computers the call decides');
+});
+
+test('capabilities: versions compare as numbers', () => {
+  assert.equal(versionAtLeast('0.24.0', '0.24.0'), true); assert.equal(versionAtLeast('0.23.9', '0.24.0'), false);
+  assert.equal(versionAtLeast('0.100.0', '0.24.0'), true); assert.equal(versionAtLeast('1.0.0', '0.24.0'), true);
+  assert.equal(versionAtLeast('0.24.1-beta', '0.24.0'), true); assert.equal(versionAtLeast('nonsense', '0.24.0'), null); assert.equal(versionAtLeast(undefined, '0.24.0'), null);
+});
+
+test('runtime compatibility matrix: current, two previous full releases, and the live legacy version', async () => {
+  for (const [version, supported] of [['0.24.0', true], ['0.23.3', false], ['0.23.2', false], ['0.23.1', false]]) {
+    const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
+    const token = (await w.connect('owner')).tokens.access_token;
+    const pc = await w.pc('owner', identity(version));
+    assert.equal((await w.call(token, 'jaco_account')).structuredContent.computers[0].version, version);
+    assert.deepEqual((await w.call(token, 'jaco_plan')).structuredContent.goals, []);
+    const before = pc.seen.length;
+    const memory = (await w.call(token, 'jaco_memory_read')).structuredContent;
+    assert.equal(pc.seen.slice(before).some(r => r.path.endsWith('/memory/read')), supported);
+    if (supported) assert.deepEqual(memory.entries, []);
+    else assert.equal(memory.reason, 'NOT_AVAILABLE_ON_THIS_COMPUTER_YET');
+    assert.doesNotMatch(JSON.stringify(memory), /too old|updates itself/i);
+  }
+});
+test('runtime capability probing is disabled by default', async () => {
+  const w = world();
+  const token = (await w.connect('owner')).tokens.access_token;
+  const pc = await w.pc('owner', identity('0.23.1'));
+  const listed = (await w.call(token, 'jaco_account')).structuredContent;
+  assert.equal(listed.computers[0].version, undefined);
+  assert.equal(pc.probes.length + pc.seen.length, 0);
+});
+
+test('two chat grants on one account share the direct read, goal receipt and scoped memory contract', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
+  const goalId = 'foundation-demo-fixture', receipt = 'fixture:read:line-count';
+  const plans = [], entries = [];
+  const ok = body => ({ status: 200, body: { success: true, ...body } });
+  const pc = await w.pc('owner', async ({ method, path, body }) => {
+    if (path === '/api/runtime/identity') return ok({ version: '0.24.0' });
+    if (path.endsWith('/connections/call')) return ok({ text: '3 lines', isError: false });
+    if (method === 'POST' && path === '/api/aura/workbench/start-goal') {
+      plans.push({ id: goalId, title: 'Count lines', status: 'ACTIVE', progress: { done: 0, total: 1 }, nodes: [] });
+      return { status: 201, body: { success: true, goal: { id: goalId } } };
+    }
+    if (path === '/api/aura/plan') return ok({ plans });
+    if (path.endsWith('/memory/write')) {
+      const entry = { id: 'm-fixture', at: '2026-12-13T21:24:00.000Z', ...body };
+      entries.push(entry);
+      return ok({ entry });
+    }
+    if (path.endsWith('/memory/read')) return ok({ entries: entries.filter(e => e.goalId === body.goalId), total: entries.length });
+    throw new Error('Unexpected fixture route: ' + method + ' ' + path);
+  });
+  const first = (await w.connect('owner')).tokens.access_token;
+  const second = (await w.connect('owner')).tokens.access_token;
+  const outsider = (await w.connect('different-owner')).tokens.access_token;
+  assert.equal((await w.call(first, 'jaco_account')).structuredContent.computers[0].computer, PC);
+  assert.equal((await w.call(second, 'jaco_account')).structuredContent.computers[0].computer, PC);
+  const direct = await w.call(first, 'jaco_use_connection', { connection: 'demo-docs', tool: 'count_lines', arguments: { file: 'sample.txt' } });
+  assert.equal(direct.content[0].text, '3 lines');
+  assert.equal(plans.length, 0, 'direct tools do not create background jobs');
+  const goal = await w.call(first, 'jaco_submit_goal', { goal: 'Count the lines of the demo sample.', requestId: 'foundation-demo-fixture-1' });
+  assert.equal(goal.structuredContent.state, 'ACCEPTED');
+  assert.equal(goal.structuredContent.goalId, goalId);
+  assert.equal((await w.call(second, 'jaco_plan')).structuredContent.goals[0].status, 'ACTIVE');
+  Object.assign(plans[0], { status: 'VERIFIED', progress: { done: 1, total: 1 },
+    nodes: [{ key: 'demo', title: 'Count sample', status: 'VERIFIED', statusText: 'Done', evidenceRefs: [receipt] }] });
+  assert.deepEqual((await w.call(second, 'jaco_plan')).structuredContent.goals[0].steps[0].evidence, [receipt]);
+  assert.equal((await w.call(second, 'jaco_memory_write', { text: '3 lines', kind: 'result', goalId })).structuredContent.saved, true);
+  assert.equal((await w.call(first, 'jaco_memory_read', { goalId })).structuredContent.entries[0].text, '3 lines');
+  assert.equal((await w.call(outsider, 'jaco_plan')).structuredContent.error, 'NO_COMPUTER');
+  assert.equal(pc.seen.filter(r => r.method === 'POST' && r.path === '/api/aura/workbench/start-goal').length, 1);
+});

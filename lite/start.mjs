@@ -33,6 +33,7 @@ export const HELP = [
   '  --verbose        also print the server log',
   '  (set JACO_LITE_NO_UPDATE_CHECK=1 to stop it looking for a newer download on jacocode.com)',
   '  --whatsapp +NN…  let agents message you on WhatsApp: shows a QR code to scan with the agent\'s phone, then starts as usual',
+  '  connect          (as  jaco-lite connect ) add JACO to Claude Desktop, Claude Code and Gemini CLI, once; see  connect --help',
   '  --whatsapp-check check that WhatsApp support and a voice engine are available, then exit',
   '  --help           print this text',
   '',
@@ -530,7 +531,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   // Pin the running launcher to the immutable version directory, never the movable current link.
   const installDir = deps.installDir ?? fs.realpathSync(path.dirname(fileURLToPath(import.meta.url)));
   const fsImpl = deps.fs ?? fs;
-  const args = parseArgs(argv);
+  // `jaco-lite connect ...` has its own options; it is handled by dist/connect-clients.mjs after the installation checks.
+  // (The launcher may put its own flags, such as --no-open on Android, before it.)
+  const connectAt = argv.findIndex(a => !String(a).startsWith('-'));
+  const connect = connectAt >= 0 && argv[connectAt] === 'connect';
+  const args = parseArgs(connect ? [] : argv);
   if (args.help) { out(HELP); return 0; }
   if (args.errors.length) { for (const e of args.errors) err(`jaco-lite: ${e}`); err('Try: node start.mjs --help'); return 2; }
   if (!nodeSupported(deps.nodeVersion)) {
@@ -549,6 +554,15 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     return 3;
   }
   const release = JSON.parse(fsImpl.readFileSync(path.join(installDir, 'release.json'), 'utf8'));
+  if (connect) {
+    const connector = path.join(installDir, 'dist', 'connect-clients.mjs');
+    if (!fsImpl.existsSync(connector)) { err('jaco-lite: this download has no connect support (dist/connect-clients.mjs is missing). Run: jaco-lite update'); return 3; }
+    // Point clients at the movable "current" build so a later update does not leave them on an old folder.
+    const current = env.JACO_LITE_HOME ? path.join(env.JACO_LITE_HOME, 'current', 'dist', 'jaco-editor.mjs') : '';
+    const entry = current && fsImpl.existsSync(current) ? current : path.join(installDir, 'dist', 'jaco-editor.mjs');
+    const run = (deps.spawnSync ?? spawnSync)(deps.execPath ?? process.execPath, [connector, ...argv.slice(connectAt + 1)], { stdio: 'inherit', cwd: installDir, env: { ...env, JACO_CONNECT_ENTRY: entry } });
+    return run.status ?? 1;
+  }
   childEnv = liteMobileEnv(childEnv, release, deps.platform ?? process.platform);
   // The WhatsApp voice channel (see src/server/connected/voiceChannel.mjs in the runtime): link once from the terminal.
   if (args.whatsappCheck || args.whatsapp) {

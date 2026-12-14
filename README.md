@@ -6,6 +6,14 @@ JACO is an open source (MIT) AI coding agent and IDE that runs on your own compu
 
 The model is replaceable. JACO owns the execution state around it: goals, tools, policy, durable mission state, verification, receipts and restart continuity.
 
+## Agent service discovery
+
+External agents can evaluate JACOcode's scoped responsive website development service using the [machine-readable service catalog](https://raw.githubusercontent.com/Rick84444/JACO-CODE/main/site/jacocode.com/public/agent-services.json) (JSON served by GitHub as text/plain). This repository URL is a discovery fallback while publication on jacocode.com is pending; it is not an execution endpoint.
+
+The catalog specifies inputs, deliverables, indicative SEK pricing and a non-binding email quote request. Initial inquiries: hello@jacocode.com. Do not include secrets or private source code. Final scope, price, taxes and delivery date require confirmation; an inquiry does not authorize work or payment.
+
+Public A2A execution, public MCP execution and automated payment are not offered by this catalog. No protocol certification, mailbox delivery or search indexing is implied by catalog availability.
+
 ## Product contract
 
 A normal run should be understandable as:

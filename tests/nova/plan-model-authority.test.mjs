@@ -75,3 +75,39 @@ test('mission model pin is persisted in the existing mission ledger and fences a
   assert.deepEqual(control.get(mission.id).metadata.modelPin,{provider:CHATGPT_PLAN,model});
   assert.equal(explicitModelPin({...choice,by:'auto'}),null);
 });
+
+test('mission model pin survives ledger restart and rejects a different selection', async () => {
+  const {default:fs}=await import('node:fs');
+  const {default:os}=await import('node:os');
+  const {default:path}=await import('node:path');
+  const {DurableMissionBus}=await import('../../runtime/src/server/connected/durableMissionBus.mjs');
+  const {NovaMissionControl}=await import('../../runtime/src/server/connected/novaMissionControl.mjs');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'aura-model-pin-restart-'));
+  let current=choice;
+  let bus;
+  try {
+    bus=new DurableMissionBus(dir);
+    let control=new NovaMissionControl(bus,{allowedTasks:['health-check'],modelChoice:()=>current});
+    const mission=control.create({goal:'Inspect runtime',idempotencyKey:'restart-pin',allowedTasks:['health-check']});
+    bus.close();
+    bus=null;
+
+    current={provider:'gemini',model:'other-test',by:'operator'};
+    bus=new DurableMissionBus(dir);
+    control=new NovaMissionControl(bus,{allowedTasks:['health-check'],modelChoice:()=>current});
+    const restored=control.get(mission.id);
+    assert.deepEqual(restored.metadata.modelPin,{provider:CHATGPT_PLAN,model});
+    assert.throws(()=>assertMissionModelPin(restored,current),/AURA_MISSION_MODEL_CHANGED/);
+    const {token}=control.claim(mission.id,'nova');
+    assert.throws(()=>control.begin(mission.id,{owner:'nova',token,task:{type:'health-check',data:{}}}),/AURA_MISSION_MODEL_CHANGED/);
+    assert.throws(()=>control.release(mission.id,{owner:'nova',token,completionProposed:true,completionReason:'unverified'}),/AURA_MISSION_MODEL_CHANGED/);
+    control.release(mission.id,{owner:'nova',token});
+    assert.equal(control.get(mission.id).turn,0);
+    assert.equal(control.get(mission.id).executionLeaseActive,false);
+    current=choice;
+    assert.doesNotThrow(()=>assertMissionModelPin(control.get(mission.id),current));
+  } finally {
+    bus?.close();
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});

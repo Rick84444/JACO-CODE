@@ -20,60 +20,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   verified-lite:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: runtime/package-lock.json
-      - name: Strict OpenSpec CLI validation of Pixel delivery contract
-        run: npx --yes --package=@fission-ai/openspec@1.16.1 openspec validate harden-pixel-avf-terminal-release --strict --no-interactive
-      - run: npm ci --prefix runtime
-      - run: node --test tests/nova/lite-chat-routing.test.mjs tests/nova/lite.test.mjs tests/nova/lite-install.test.mjs tests/nova/gameboard-mcp-access.test.mjs tests/nova/automatic-connections.test.mjs tests/nova/aura-provider-registry.test.mjs tests/nova/provider-env-selection.test.mjs tests/nova/jacocode-site.test.mjs tests/nova/jaco-link-saas.test.mjs
-      - run: npm run lint --prefix runtime
-      - name: Build the actual download from this commit
-        env:
-          JACO_BUILD_SOURCE_COMMIT: ${{ github.sha }}
-        run: node tools/build-lite.mjs
-      - name: Unpack and run the actual download
-        run: node tools/verify-lite.mjs build/lite/jaco-lite-*.zip
-      - name: Unpack and run the per-platform downloads
-        run: |
-          node tools/verify-lite.mjs build/lite/platforms/jaco-lite-windows-*.zip
-          node tools/verify-lite.mjs build/lite/platforms/jaco-lite-android-*.zip
-      - name: Install with install.sh from the built files, start it, update, uninstall
-        run: |
-          set -eu
-          SERVE="$RUNNER_TEMP/serve"; mkdir -p "$SERVE"
-          cp build/lite/jaco-lite-*.zip "$SERVE/jaco-lite.zip"
-          cp build/lite/latest.json lite/install.sh "$SERVE/"
-          node tools/serve-dir.mjs "$SERVE" 8791 > "$RUNNER_TEMP/serve.log" 2>&1 &
-          for i in 1 2 3 4 5 6 7 8 9 10; do grep -q ready "$RUNNER_TEMP/serve.log" && break; sleep 1; done
-          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME" "$RUNNER_TEMP/project"
-          export JACO_LITE_BASE_URL=http://127.0.0.1:8791 JACO_LITE_INSTALL_URL=http://127.0.0.1:8791/install.sh
-          sh lite/install.sh
-          export PATH="$HOME/.local/bin:$PATH"
-          cd "$RUNNER_TEMP/project" && git init -q .
-          jaco-lite doctor | tee "$RUNNER_TEMP/doctor.txt"
-          grep -q 'installation OK' "$RUNNER_TEMP/doctor.txt"   # start.mjs ran through the current symlink
-          sh "$HOME/.local/share/jaco-lite/install.sh" | grep -q "already up to date"
-          jaco-lite uninstall --yes
-          test ! -e "$HOME/.local/share/jaco-lite"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: verified-jaco-lite
-          path: |
-            build/lite/*.zip
-            build/lite/*.sha256
-            build/lite/*.receipt.json
-            build/lite/latest.json
-            build/lite/platforms/*.zip
-            build/lite/platforms/*.sha256
-            build/lite/platforms/*.receipt.json
-          if-no-files-found: error
+    uses: ./.github/workflows/lite-verification.yml
 
   pixel-arm64-smoke:
     needs: verified-lite
@@ -213,7 +160,9 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
     needs: [verified-lite, pixel-arm64-smoke, windows-lite-smoke]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -226,32 +175,97 @@ jobs:
           path: release
       # The site is served by the `jaco-site` Worker from site/jacocode.com/public. A deploy replaces every asset
       # there, so the downloads and the two installers have to be written in before wrangler runs.
-      - name: Prepare website download
+      # The three archives are 140-185 MiB and Cloudflare Workers accept assets of at most 25 MiB, so they are
+      # published as a GitHub release (lite-v<version>) and the Worker redirects /download/<name>.zip there.
+      # The site itself only carries latest.json, the checksum files and the two installers.
+      - name: Prepare website download and release assets
         run: |
           SITE=site/jacocode.com/public
           test -f "$SITE/index.html"
-          mkdir -p "$SITE/download"
-          cp "$(find release -maxdepth 1 -name 'jaco-lite-*.zip' | head -n1)" "$SITE/download/jaco-lite.zip"
-          sha256sum "$SITE/download/jaco-lite.zip" | awk '{print $1 "  jaco-lite.zip"}' > "$SITE/download/jaco-lite.zip.sha256"
-          for platform in windows android; do
-            cp "$(find release -path '*/platforms/jaco-lite-'$platform'-*.zip' | head -n1)" "$SITE/download/jaco-lite-$platform.zip"
-            sha256sum "$SITE/download/jaco-lite-$platform.zip" | awk -v n="jaco-lite-$platform.zip" '{print $1 "  " n}' > "$SITE/download/jaco-lite-$platform.zip.sha256"
-          done
+          mkdir -p "$SITE/download" release-assets
           cp "$(find release -name latest.json | head -n1)" "$SITE/download/latest.json"
+          VERSION="$(node -p 'JSON.parse(require("fs").readFileSync("'"$SITE"'/download/latest.json","utf8")).version')"
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+          export LITE_VERSION="$VERSION"
+          echo "LITE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          cp "$(find release -maxdepth 1 -name 'jaco-lite-*.zip' | head -n1)" "release-assets/jaco-lite-$VERSION.zip"
+          for platform in windows android; do
+            cp "$(find release -path '*/platforms/jaco-lite-'$platform'-*.zip' | head -n1)" "release-assets/jaco-lite-$platform-$VERSION.zip"
+          done
+          # Checksum files for the site are written under the stable names the installers read from latest.json.
+          sha256sum "release-assets/jaco-lite-$VERSION.zip" | awk '{print $1 "  jaco-lite.zip"}' > "$SITE/download/jaco-lite.zip.sha256"
+          for platform in windows android; do
+            sha256sum "release-assets/jaco-lite-$platform-$VERSION.zip" | awk -v n="jaco-lite-$platform.zip" '{print $1 "  " n}' > "$SITE/download/jaco-lite-$platform.zip.sha256"
+          done
           cp lite/install.sh lite/install.ps1 "$SITE/"
-          # latest.json is what both installers read: its checksums must match the files published beside it.
+          # latest.json is what both installers read: its checksums must match the archives the release will carry.
           node -e '
             const fs=require("fs"),crypto=require("crypto");
-            const dir="site/jacocode.com/public/download";
-            const m=JSON.parse(fs.readFileSync(dir+"/latest.json","utf8"));
+            const v=process.env.LITE_VERSION;
+            const m=JSON.parse(fs.readFileSync("site/jacocode.com/public/download/latest.json","utf8"));
+            const local={"jaco-lite.zip":"jaco-lite-"+v+".zip","jaco-lite-windows.zip":"jaco-lite-windows-"+v+".zip","jaco-lite-android.zip":"jaco-lite-android-"+v+".zip"};
             for(const [platform,entry] of Object.entries(m.files)){
-              const file=dir+"/"+entry.file, bytes=fs.readFileSync(file);
+              if(!local[entry.file]) throw new Error("LATEST_JSON_UNKNOWN_FILE:"+entry.file);
+              const bytes=fs.readFileSync("release-assets/"+local[entry.file]);
               const sha=crypto.createHash("sha256").update(bytes).digest("hex");
               if(sha!==entry.sha256||bytes.length!==entry.bytes) throw new Error("LATEST_JSON_MISMATCH:"+platform+" "+entry.file);
               console.log("ok",platform,entry.file,bytes.length,sha);
             }'
           # A deploy that lost the logo or the favicon would strip them from the live site.
           test -f "$SITE/brand/jaco-logo.png" && test -f "$SITE/brand/jaco-icon-192.png"
+      # A published release is immutable: its archives cannot be replaced, so a later main revision with the same
+      # version must not try. The site is then deployed against the archives that release already carries (its own
+      # latest.json and checksums), so the redirect and the checksums stay consistent. New archives need a new version.
+      - name: Reuse the archives of an already published release
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="lite-v$LITE_VERSION"
+          SITE=site/jacocode.com/public
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            mkdir -p published
+            gh release download "$TAG" --pattern latest.json --dir published --clobber
+            cp published/latest.json "$SITE/download/latest.json"
+            node -e '
+              const fs=require("fs"),m=JSON.parse(fs.readFileSync("published/latest.json","utf8"));
+              if(m.version!==process.env.LITE_VERSION) throw new Error("PUBLISHED_VERSION_MISMATCH");
+              for(const entry of Object.values(m.files)){
+                if(!/^jaco-lite(-windows|-android)?\.zip$/.test(entry.file)||!/^[0-9a-f]{64}$/.test(entry.sha256)) throw new Error("PUBLISHED_LATEST_JSON_INVALID");
+                fs.writeFileSync("site/jacocode.com/public/download/"+entry.file+".sha256",entry.sha256+"  "+entry.file+"\n");
+              }'
+            echo 'reuse=true' >> "$GITHUB_OUTPUT"
+            echo "::notice::$TAG is already published and immutable; deploying the site against its archives."
+          else
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish the archives as a GitHub release
+        if: steps.reuse.outputs.reuse != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="lite-v$LITE_VERSION"
+          cp site/jacocode.com/public/download/latest.json release-assets/latest.json
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Releases are immutable once published, so assets cannot be replaced. Keep the published archives
+            # for this version and point the site's latest.json and checksum files at them; a new Lite build
+            # ships by bumping the version. The site itself (pages, styles, scripts) still deploys below.
+            echo "::notice::Release $TAG already exists and is immutable; the site keeps serving its archives."
+            mkdir -p "$RUNNER_TEMP/published"
+            gh release download "$TAG" --pattern latest.json --dir "$RUNNER_TEMP/published" --clobber
+            cp "$RUNNER_TEMP/published/latest.json" site/jacocode.com/public/download/latest.json
+            node -e '
+              const fs=require("fs");
+              const m=JSON.parse(fs.readFileSync("site/jacocode.com/public/download/latest.json","utf8"));
+              for(const entry of Object.values(m.files)){
+                if(!/^[0-9a-f]{64}$/.test(entry.sha256)||!/^jaco-lite(-windows|-android)?\.zip$/.test(entry.file)) throw new Error("PUBLISHED_LATEST_JSON_INVALID:"+entry.file);
+                fs.writeFileSync("site/jacocode.com/public/download/"+entry.file+".sha256",entry.sha256+"  "+entry.file+"\n");
+              }'
+          else
+            # Never mark a Lite build as the repository's "latest" release: /download/JACO-Setup.exe redirects to releases/latest, which must stay the stable installer release.
+            gh release create "$TAG" release-assets/* --latest=false --title "JACO Lite $LITE_VERSION" --target "$GITHUB_SHA" \
+              --notes "Verified JACO Lite build from $GITHUB_SHA. jacocode.com/download redirects to these files; installers verify the SHA-256 in latest.json."
+          fi
       - name: Refuse to publish a superseded main revision
         id: freshness
         shell: bash
@@ -282,11 +296,10 @@ jobs:
           # `index.html` is fetched as `/`: Cloudflare's default HTML handling redirects the explicit path to the
           # clean one, and a comparison against a redirect body would fail the job after the site is already live.
           # --location covers the same redirect on any other path.
-          for file in download/jaco-lite.zip download/jaco-lite.zip.sha256 download/jaco-lite-windows.zip \
-                      download/jaco-lite-android.zip download/latest.json install.sh install.ps1 \
+          for file in download/jaco-lite.zip.sha256 download/jaco-lite-windows.zip.sha256 \
+                      download/jaco-lite-android.zip.sha256 download/latest.json install.sh install.ps1 \
                       index.html style.css brand/jaco-logo.png \
-                      agents.html agent-services.json llms.txt sitemap.xml \
-                      link/remote.html link/remote.js link/connect.html link/manifest.webmanifest; do
+                      agents.html agent-services.json llms.txt sitemap.xml; do
             case "$file" in index.html) url=''; ;; *) url="$file"; ;; esac
             out="$RUNNER_TEMP/public-$(echo "$file" | tr / -)"
             curl --fail --location --retry 4 --retry-delay 5 "https://jacocode.com/$url" --output "$out"
@@ -296,4 +309,20 @@ jobs:
               *.html) sed -i 's|<script type="module" async fetchpriority="low" src="https://jacocode\.com/\.webmcp/bridge\.js" data-packs="c2pa,mcp-server-client"></script>||g' "$out" ;;
             esac
             cmp "$out" "$SITE/$file"
+          done
+          # The archives are served through a redirect to the GitHub release: check the bytes against latest.json.
+          for name in jaco-lite jaco-lite-windows jaco-lite-android; do
+            out="$RUNNER_TEMP/$name.zip"
+            curl --fail --location --retry 4 --retry-delay 5 "https://jacocode.com/download/$name.zip" --output "$out"
+            want="$(node -p 'const m=JSON.parse(require("fs").readFileSync("'"$SITE"'/download/latest.json","utf8"));Object.values(m.files).find(e=>e.file==="'"$name"'.zip").sha256')"
+            got="$(sha256sum "$out" | cut -d" " -f1)"
+            test "$want" = "$got"
+          done
+          # /link/* sits behind Google sign-in (LINK_ENABLED=private), so an anonymous request is sent to the
+          # sign-in page and cannot be compared byte for byte. It must answer, either with the page or with that redirect.
+          # Cloudflare also redirects the .html name to its clean URL (307/308 to /link/remote); that is fine while it stays on jacocode.com.
+          for file in link/remote.html link/connect.html; do
+            result="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "https://jacocode.com/$file")"
+            code="${result%% *}"; target="${result#* }"
+            case "$code" in 200|401) ;; 301|302|303|307|308) case "$target" in https://jacocode.com/*) ;; *) echo "::error::/$file redirected away from jacocode.com"; exit 1 ;; esac ;; *) echo "::error::/$file answered $code"; exit 1 ;; esac
           done

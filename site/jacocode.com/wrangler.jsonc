@@ -14,7 +14,9 @@
   "migrations": [
     { "tag": "jaco-link-v1", "new_sqlite_classes": ["JacoLinkPairing", "JacoLinkRoom"] }
   ],
-  // Keep the dashboard-owned Link mode and owner settings across website releases.
+  // Keep the dashboard-owned Link mode and owner settings across website releases. They are deliberately not listed
+  // in "vars". LINK_ENABLED: "private" admits only LINK_OWNER_EMAIL (live since 2026-12-10), "1" admits every Google
+  // account, anything else answers 503. MCP_ENABLED: "1" also serves /mcp for ChatGPT, Claude and other assistants.
   "keep_vars": true,
   "assets": {
     "directory": "./public",

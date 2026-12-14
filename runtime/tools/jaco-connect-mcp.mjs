@@ -10,7 +10,7 @@
 //                                                    front of it to reach it from outside
 import { localServiceUrl } from '../../agents/lib/resolved-endpoints.mjs';
 import http from 'node:http';
-import { discoverPublicApi } from './jaco-public-api-discovery.mjs';
+import { discoverPublicApi, discoverJacoCode } from './jaco-public-api-discovery.mjs';
 import readline from 'node:readline';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -34,6 +34,11 @@ const text = value => (typeof value === 'string' ? value : JSON.stringify(value,
 const SERVICE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,60}$/;
 
 const TOOLS = [
+  { name: 'discover_jacocode', description: 'Read actual public JACOcode service discovery documents at the canonical origin. Distinguishes missing or invalid catalog from observed quote-only services. No execution, authentication or payment.', readOnly: true, inputSchema: { type: 'object', properties: {}, additionalProperties: false }, run: async args => {
+    if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length)throw Error('JACO_DISCOVERY_ARGUMENTS_INVALID');
+    return discoverJacoCode();
+  } },
+
   { name: 'discover_public_api', description: 'Discover public OpenAPI metadata via bounded guarded HTTPS probes. No credentials are acquired or sent. Falls back to scoped CDP documentation survey if no usable spec is observed.', readOnly: true, inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'], additionalProperties: false }, run: async ({url}) => discoverPublicApi(url) },
   {
     name: 'connect_provider',

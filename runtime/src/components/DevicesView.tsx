@@ -1,6 +1,7 @@
 import { readAuraResponse } from '../lib/auraApi.mjs';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import React, { useEffect, useRef, useState } from 'react';
+import { JacoLinkCard } from './JacoLinkCard';
 
 // Devices view: other computers and the phone that work with this hub (src/server/connected/deviceAccess.mjs).
 // Two kinds: 'nova' (the device runs its own Nova for missions routed to it) and 'ide' (a browser signed
@@ -181,6 +182,8 @@ export const DevicesView: React.FC<{ browser?: { targetCount: number; error: str
           </div>
         ))}
 
+        {/* Pairing with the jacocode.com control plane is local-only (server routes use requireLocalUiSameOrigin). */}
+        {!viewer.remote && <JacoLinkCard />}
         <section className="jaco-link-onboarding border border-neutral-800 bg-[#303133] rounded p-2 space-y-1.5 min-w-0" aria-label={tr('JACO mobilanslutning', 'JACO mobile connection')}>
           <div className="text-neutral-100 font-semibold">{tr('JACO på mobilen', 'JACO on your phone')}</div>
           <p className="text-neutral-300">{tr('Mobilen är en fjärrklient till samma Aura och samma uppdrag. Ingen egen agent eller Termux behöver installeras.', 'Your phone is a remote client to the same Aura and missions. No separate agent or Termux installation is needed.')}</p>
