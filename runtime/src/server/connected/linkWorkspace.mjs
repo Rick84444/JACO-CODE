@@ -11,7 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 export const WORKSPACE_ACCESS = ['off', 'read', 'act'];
-const MAX_READ = 64 * 1024, MAX_WRITE = 40 * 1024, MAX_ENTRIES = 200, MAX_OUTPUT = 12_000;
+const MAX_READ = 64 * 1024, MAX_WRITE = 40 * 1024, MAX_ENTRIES = 200, MAX_OUTPUT = 12_000, MAX_MATCHES = 60, MAX_FILES = 3000;
 // Same family of paths the Aura chat tools refuse, plus the operator's own state.
 const FORBIDDEN = /(^|[\\/])(\.git|\.jaco|\.ssh|node_modules)([\\/]|$)|(^|[\\/])\.env|secret|credential|\.pem$|\.key$|(^|[\\/])id_(rsa|ed25519|ecdsa)/i;
 const refuse = (code, status = 409) => Object.assign(new Error(code), { status });
@@ -115,6 +115,49 @@ export function createLinkWorkspace({ file, root, resolve, queue, find, readOnly
         patchDescription: `Proposed by ${chat || 'an assistant'} through JACO Link (${current === null ? 'new file' : 'whole file'}, ${content.split('\n').length} lines).` };
       queue(action);
       return { actionId: action.id, status: 'PENDING_APPROVAL', creates: current === null };
+    },
+    /** Plain-text search (case-insensitive) in text files of the workspace: file, line and the line itself. */
+    search({ query, path: rel = '.' }) {
+      need('read');
+      const needle = String(query ?? '').toLowerCase();
+      if (needle.length < 2 || needle.length > 200) throw refuse('QUERY_NOT_ALLOWED', 400);
+      const { full } = safe(rel);
+      const matches = []; let scanned = 0;
+      const walk = dir => {
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (matches.length >= MAX_MATCHES || scanned >= MAX_FILES) return;
+          if (FORBIDDEN.test(e.name)) continue;
+          const child = path.join(dir, e.name);
+          if (e.isDirectory()) { walk(child); continue; }
+          if (!e.isFile()) continue;
+          let stat; try { stat = fs.statSync(child); } catch { continue; }
+          if (stat.size > 256 * 1024) continue;
+          scanned++;
+          let body; try { body = fs.readFileSync(child); } catch { continue; }
+          if (body.includes(0)) continue;
+          const lines = body.toString('utf8').split('\n');
+          for (let i = 0; i < lines.length && matches.length < MAX_MATCHES; i++) {
+            if (lines[i].toLowerCase().includes(needle)) matches.push({ path: path.relative(root(), child).split(path.sep).join('/'), line: i + 1, text: lines[i].slice(0, 240) });
+          }
+        }
+      };
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) walk(full);
+      else { const l = fs.readFileSync(full, 'utf8').split('\n'); l.forEach((t, i) => { if (matches.length < MAX_MATCHES && t.toLowerCase().includes(needle)) matches.push({ path: safe(rel).rel, line: i + 1, text: t.slice(0, 240) }); }); }
+      return { query: String(query), matches, truncated: matches.length >= MAX_MATCHES || scanned >= MAX_FILES, filesScanned: scanned };
+    },
+    /** One exact replacement in an existing file, queued like a write. The text to replace must occur exactly once. */
+    proposeEdit({ path: rel, oldText, newText, chat }) {
+      need('act');
+      const { rel: shown, full } = safe(rel);
+      let current;
+      try { current = fs.readFileSync(full, 'utf8'); } catch { throw refuse('NOT_FOUND', 404); }
+      if (typeof oldText !== 'string' || !oldText.length || typeof newText !== 'string') throw refuse('EDIT_NOT_ALLOWED', 400);
+      const first = current.indexOf(oldText);
+      if (first < 0) throw refuse('EDIT_TEXT_NOT_FOUND', 409);
+      if (current.indexOf(oldText, first + 1) >= 0) throw refuse('EDIT_TEXT_NOT_UNIQUE', 409);
+      const next = current.slice(0, first) + newText + current.slice(first + oldText.length);
+      return this.proposeWrite({ path: shown, content: next, expectedHash: sha(current), chat });
     },
     /** A read-only command runs now; anything else waits for the operator's approval. */
     async proposeRun({ command, timeoutMs, chat }) {

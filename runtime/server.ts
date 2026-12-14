@@ -2930,6 +2930,8 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/workspace/read', requireLocalUi, workspaceRoute('read', req => linkWorkspace.read({ path: String(req.body?.path ?? '.'), offset: Number(req.body?.offset) || 0 })));
   app.post('/api/aura/workbench/link/workspace/write', requireLocalUi, workspaceRoute('write', req => linkWorkspace.proposeWrite({ path: String(req.body?.path || ''), content: req.body?.content, expectedHash: req.body?.expectedHash ? String(req.body.expectedHash).slice(0, 64) : '', chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/run', requireLocalUi, workspaceRoute('run', req => linkWorkspace.proposeRun({ command: String(req.body?.command || ''), timeoutMs: Number(req.body?.timeoutMs) || undefined, chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/search', requireLocalUi, workspaceRoute('search', req => linkWorkspace.search({ query: String(req.body?.query || ''), path: String(req.body?.path || '.') })));
+  app.post('/api/aura/workbench/link/workspace/edit', requireLocalUi, workspaceRoute('edit', req => linkWorkspace.proposeEdit({ path: String(req.body?.path || ''), oldText: req.body?.oldText, newText: req.body?.newText, chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/status', requireLocalUi, workspaceRoute('status', req => linkWorkspace.status(String(req.body?.actionId || ''))));
   app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access() })));
   app.post('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(req => {

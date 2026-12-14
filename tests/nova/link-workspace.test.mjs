@@ -67,3 +67,18 @@ test('the link may reach the workspace routes, and only those', () => {
   assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/link/workspace/access'), false, 'opening the tools is the operator’s own act');
   assert.equal(permittedRemoteCall('GET', '/api/aura/workbench/link/workspace/access'), false);
 });
+
+test('search finds text without leaking secrets, and an edit needs one exact match', t => {
+  const { ws, root, actions } = build(t); ws.setAccess('act');
+  fs.writeFileSync(path.join(root, '.env.local'), 'hello secret');
+  const found = ws.search({ query: 'HELLO' });
+  assert.deepEqual(found.matches.map(m => [m.path, m.line]), [['src/a.txt', 1]]);
+  refused(() => ws.search({ query: 'x' }), 'QUERY_NOT_ALLOWED');
+  const edit = ws.proposeEdit({ path: 'src/a.txt', oldText: 'hello', newText: 'bye' });
+  assert.equal(edit.status, 'PENDING_APPROVAL');
+  assert.equal(actions[0].newContent, 'bye\n'); assert.equal(fs.readFileSync(path.join(root, 'src', 'a.txt'), 'utf8'), 'hello\n');
+  refused(() => ws.proposeEdit({ path: 'src/a.txt', oldText: 'nope', newText: 'x' }), 'EDIT_TEXT_NOT_FOUND');
+  fs.writeFileSync(path.join(root, 'src', 'b.txt'), 'aa aa');
+  refused(() => ws.proposeEdit({ path: 'src/b.txt', oldText: 'aa', newText: 'x' }), 'EDIT_TEXT_NOT_UNIQUE');
+  refused(() => ws.proposeEdit({ path: '.env', oldText: 'K', newText: 'x' }), 'PATH_NOT_ALLOWED');
+});

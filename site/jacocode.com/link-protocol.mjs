@@ -33,6 +33,8 @@ const WRITES = new Set([
   '/api/aura/workbench/link/workspace/read', // a file or folder of the workspace; secrets and .git are refused
   '/api/aura/workbench/link/workspace/write', // queues a file change; only approval on the computer writes it
   '/api/aura/workbench/link/workspace/run', // queues a command; only a fixed set of read-only ones runs at once
+  '/api/aura/workbench/link/workspace/search', // plain-text search in workspace files
+  '/api/aura/workbench/link/workspace/edit', // queues one exact replacement; approval writes it
   '/api/aura/workbench/link/workspace/status', // what became of a queued change or command
   '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
 ]);
