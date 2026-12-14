@@ -638,6 +638,10 @@ test('capabilities: an older computer keeps a stable catalog, and is never told 
   assert.equal(answer.available, false); assert.equal(answer.updateAvailable, true);
   assert.equal(pc.seen.slice(before).some(r => r.path.includes('/memory/')), false, 'nothing is sent to a computer that cannot take it');
   const account = (await w.call(token, 'jaco_account')).structuredContent.computers[0];
+  assert.ok(account.routes.directCandidates.includes('jaco_plan'));
+  assert.ok(!account.routes.directCandidates.includes('jaco_memory_read'));
+  assert.ok(!account.routes.directCandidates.includes('jaco_submit_goal'));
+  assert.equal(account.routes.background, 'jaco_submit_goal');
   assert.equal(account.version, '0.23.1'); assert.equal(account.updateAvailable, true); assert.ok(account.unavailableTools.includes('jaco_computer_health'));
   assert.doesNotMatch(JSON.stringify([listed, answer, account]), /too old/i);
 });
@@ -724,6 +728,19 @@ test('two chat grants on one account share the direct read, goal receipt and sco
   assert.deepEqual((await w.call(second, 'jaco_plan')).structuredContent.goals[0].steps[0].evidence, [receipt]);
   assert.equal((await w.call(second, 'jaco_memory_write', { text: '3 lines', kind: 'result', goalId })).structuredContent.saved, true);
   assert.equal((await w.call(first, 'jaco_memory_read', { goalId })).structuredContent.entries[0].text, '3 lines');
+  const propose = (token, chat, proposal) => w.call(token, 'jaco_memory_write', {
+    chat, goalId, kind: 'note', text: JSON.stringify({ proposal, test: 'compare output', command: 'excluded' })
+  });
+  await propose(first, 'A', 'old');
+  await propose(second, 'B', 'check logs');
+  await propose(first, 'a', 'compare versions');
+  const view = { view: 'proposals', goalId };
+  const shared = (await w.call(second, 'jaco_memory_read', view)).structuredContent;
+  assert.equal(shared.authority, 'unverified_advice_only');
+  assert.deepEqual(shared.proposals.map(p => p.proposal), ['check logs', 'compare versions']);
+  assert.doesNotMatch(JSON.stringify(shared), /excluded/);
+  assert.equal((await w.call(first, 'jaco_memory_read', { view: 'proposals' })).structuredContent.error, 'GOAL_REQUIRED');
+  assert.equal((await w.call(outsider, 'jaco_memory_read', view)).structuredContent.error, 'NO_COMPUTER');
   assert.equal((await w.call(outsider, 'jaco_plan')).structuredContent.error, 'NO_COMPUTER');
   assert.equal(pc.seen.filter(r => r.method === 'POST' && r.path === '/api/aura/workbench/start-goal').length, 1);
 });

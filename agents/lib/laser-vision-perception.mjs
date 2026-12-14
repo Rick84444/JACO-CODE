@@ -100,7 +100,7 @@ export function frameSignature(image, { cols = 64, rows = 36 } = {}) {
 
 // Changed cells between two signatures of the same geometry, grouped into bounding boxes
 // (image pixel coordinates) by 8-connected flood fill.
-export function diffSignatures(before, after, { threshold = 6 } = {}) {
+export function diffSignatures(before, after, { threshold = 6, target = null } = {}) {
   if (!before || !after || before.cols !== after.cols || before.rows !== after.rows ||
       before.width !== after.width || before.height !== after.height) {
     return { comparable: false, changedFraction: 1, regions: [] };
@@ -109,6 +109,13 @@ export function diffSignatures(before, after, { threshold = 6 } = {}) {
   const changed = new Uint8Array(cols * rows);
   let count = 0;
   for (let i = 0; i < changed.length; i++) {
+    // Restrict cells before clustering and truncation. An enclosing box of
+    // unrelated changes must not count as a change inside a quiet window.
+    if (target) {
+      const x = i % cols, y = Math.floor(i / cols);
+      if (!intersects({ x: x * width / cols, y: y * height / rows,
+        width: width / cols, height: height / rows }, target)) continue;
+    }
     if (Math.abs(after.cells[i] - before.cells[i]) >= threshold) { changed[i] = 1; count++; }
   }
   const regions = [], seen = new Uint8Array(changed.length);
@@ -185,10 +192,13 @@ export function createLaserVisionPerception({
       const base = waiter.base;
       if (frame.seq <= waiter.sinceSeq) continue;
       if (frame.sessionId !== base.sessionId) { waiter.finish({ observed: false, reason: 'SCREEN_SESSION_CHANGED', frame }); continue; }
-      const diff = diffSignatures(base.signature, frame.signature, { threshold });
-      if (!diff.comparable) { waiter.finish({ observed: false, reason: 'CAPTURE_GEOMETRY_CHANGED', frame }); continue; }
+      if (['x','y','width','height'].some(k => base.capture[k] !== frame.capture[k])) {
+        waiter.finish({ observed: false, reason: 'CAPTURE_GEOMETRY_CHANGED', frame }); continue;
+      }
       const target = waiter.region ? screenToImage(waiter.region, frame) : null;
-      const hits = target ? diff.regions.filter(r => intersects(r, target)) : diff.regions;
+      const diff = diffSignatures(base.signature, frame.signature, { threshold, target });
+      if (!diff.comparable) { waiter.finish({ observed: false, reason: 'CAPTURE_GEOMETRY_CHANGED', frame }); continue; }
+      const hits = diff.regions;
       if (hits.length) waiter.finish({ observed: true, frame, diff, hits });
     }
   }
