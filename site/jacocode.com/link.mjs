@@ -98,6 +98,16 @@ export async function handleLink(request,env,url) {
       return json({error:'PAIRING_CREDENTIALS_REQUIRED'},401);
     return pending(env,code).fetch('https://internal/poll?hash='+encodeURIComponent(await sha(token.slice(7))));
   }
+  if (route==='/link/v1/enrollment/poll' && request.method==='POST') {
+    if(env.LINK_ACCOUNT_PAIRING!=='1')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    const auth=request.headers.get('authorization')||'';
+    const body=await safeJson(request).catch(()=>null);
+    if(!validCode(body?.requestId)||!/^Bearer [A-Za-z0-9_-]{43}$/.test(auth))
+      return json({error:'PAIRING_CREDENTIALS_REQUIRED'},401);
+    return pending(env,body.requestId).fetch('https://internal/enrollment/poll',{
+      method:'POST',body:JSON.stringify({hash:await sha(auth.slice(7))}),
+    });
+  }
   // All other account requests require the *existing Google* site session.
   const session=await signedIn(request,env);
   if (!session?.sub) return json({error:'ACCOUNT_LOGIN_REQUIRED'},401);
@@ -105,6 +115,52 @@ export async function handleLink(request,env,url) {
   if(owner && String(session.email).trim().toLowerCase()!==owner) return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
   if (route==='/link/v1/me' && request.method==='GET')
     return json({signedIn:true,name:session.name||'',email:session.email||''});
+  if (route.startsWith('/link/v1/enrollment/')) {
+    if(env.LINK_ACCOUNT_PAIRING!=='1')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    const account=room(env,session.sub);
+    if(route==='/link/v1/enrollment/pending' && request.method==='GET')
+      return account.fetch('https://internal/enrollment/pending');
+    if(request.method!=='POST')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    const data=await safeJson(request).catch(()=>null);
+    if(!data)return json({error:'INVALID_JSON'},400);
+    if(route==='/link/v1/enrollment/start'){
+      const name=cleanName(data.name,80), version=cleanName(data.version,32);
+      if(!name||!/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(version))
+        return json({error:'INVALID_DEVICE_METADATA'},400);
+      if(!(await quota(env,'enrollment:'+await sha(session.sub),8)).ok)
+        return json({error:'PAIRING_RATE_LIMITED'},429);
+      const requestId=random(18), pollToken=random(32), createdAt=Date.now(), until=createdAt+MAX_PAIR_AGE;
+      const started=await pending(env,requestId).fetch('https://internal/start',{
+        method:'POST',body:JSON.stringify({hash:await sha(pollToken),until,account:session.sub}),
+      });
+      if(!started.ok)return json({error:'PAIR_START_FAILED'},503);
+      const queued=await account.fetch('https://internal/enrollment/pending',{
+        method:'POST',body:JSON.stringify({requestId,name,version,createdAt,until}),
+      });
+      if(!queued.ok)return json({error:'PAIR_QUEUE_UNAVAILABLE'},503);
+      return json({requestId,pollToken,expiresAt:new Date(until).toISOString()},201);
+    }
+    if(route==='/link/v1/enrollment/approve'){
+      if(!validCode(data.requestId))return json({error:'PAIR_REQUEST_INVALID'},400);
+      if(!(await quota(env,'enrollment-approve:'+await sha(session.sub),30)).ok)
+        return json({error:'PAIRING_RATE_LIMITED'},429);
+      const terms=await (await account.fetch('https://internal/terms')).json();
+      if(!terms.accepted)return json({error:'TERMS_REQUIRED',version:TERMS_VERSION},403);
+      const now=Math.floor(Date.now()/1000);
+      const token=await signTicket({aud:'jaco-link',role:'host',sub:session.sub,did:data.requestId,iat:now,exp:now+TOKEN_AGE,
+        ...(owner?{pilot:await sha(owner)}:{})},env.LINK_SIGNING_KEY);
+      const result=await pending(env,data.requestId).fetch('https://internal/enrollment/approve',{
+        method:'POST',body:JSON.stringify({account:session.sub,token}),
+      });
+      if(!result.ok)return result;
+      await account.fetch('https://internal/enrollment/pending',{
+        method:'DELETE',body:JSON.stringify({requestId:data.requestId}),
+      });
+      return json({success:true});
+    }
+    return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+  }
   if (route==='/link/v1/claim' && request.method==='POST') {
     if (!originOk(request,env)) return json({error:'ORIGIN_DENIED'},403);
     const body=await safeJson(request);
@@ -229,13 +285,40 @@ export class JacoLinkPairing {
       if(!data.hash || !Number.isFinite(data.until)||data.until>Date.now()+MAX_PAIR_AGE+1000)
         return json({error:'BAD_PAIR'},400);
       if(await this.ctx.storage.get('pair'))return json({error:'DUPLICATE_PAIR'},409);
-      await this.ctx.storage.put('pair',{hash:data.hash,until:data.until,token:null,delivered:false});
+      await this.ctx.storage.put('pair',{hash:data.hash,until:data.until,token:null,delivered:false,...(data.account?{account:data.account}:{})});
       // Pairing attempts are short-lived. Remove stale DO state so unclaimed
       // customer codes do not create permanent storage cost.
       await this.ctx.storage.setAlarm(data.until+60_000);
       return json({ok:true});
     }
+    if(['/enrollment/approve','/enrollment/poll'].includes(url.pathname) && request.method==='POST'){
+      const data=await request.json();
+      return this.ctx.storage.transaction(async tx=>{
+        const current=await tx.get('pair');
+        if(!current?.account)return json({error:'PAIR_REQUEST_NOT_FOUND'},404);
+        if(url.pathname==='/enrollment/approve' && current.account!==data.account)
+          return json({error:'PAIR_REQUEST_NOT_FOUND'},404);
+        if(url.pathname==='/enrollment/poll'){
+          const hash=typeof data.hash==='string'?data.hash:'';
+          let diff=hash.length^current.hash.length;
+          for(let i=0;i<current.hash.length;i++)diff|=(hash.charCodeAt(i)||0)^current.hash.charCodeAt(i);
+          if(diff)return json({error:'POLL_UNAUTHORIZED'},401);
+        }
+        if(current.until<=Date.now())return json({error:'PAIR_EXPIRED'},410);
+        if(current.delivered)return json({error:'PAIR_ALREADY_DELIVERED'},410);
+        if(url.pathname==='/enrollment/approve'){
+          if(current.token)return json({error:'PAIR_USED'},409);
+          if(typeof data.token!=='string'||data.token.length>1500)return json({error:'TOKEN_INVALID'},400);
+          await tx.put('pair',{...current,token:data.token});
+          return json({ok:true});
+        }
+        if(!current.token)return json({state:'PENDING'});
+        await tx.put('pair',{...current,token:null,delivered:true});
+        return json({state:'APPROVED',hostToken:current.token});
+      });
+    }
     const value=await this.ctx.storage.get('pair');
+    if(value?.account)return json({error:'PAIR_REQUEST_NOT_FOUND'},404);
     if(!value || value.until<Date.now())return json({error:'PAIR_EXPIRED'},410);
     if(url.pathname==='/claim' && request.method==='POST') {
       if(value.token || value.delivered)return json({error:'PAIR_USED'},409);
@@ -291,6 +374,20 @@ export class JacoLinkRoom {
     const url=new URL(request.url);
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
     if(gateway)return gateway;
+    if(url.pathname==='/enrollment/pending'){
+      const data=request.method==='GET'?null:await request.json();
+      return this.ctx.storage.transaction(async tx=>{
+        let entries=(await tx.get('enrollments')||[]).filter(row=>row.until>Date.now());
+        if(request.method==='POST'){
+          if(entries.length>=8)return json({error:'TOO_MANY_PENDING'},429);
+          entries.push(data);
+        }else if(request.method==='DELETE'){
+          entries=entries.filter(row=>row.requestId!==data.requestId);
+        }else if(request.method!=='GET')return json({error:'METHOD_NOT_ALLOWED'},405);
+        await tx.put('enrollments',entries);
+        return json({pending:entries});
+      });
+    }
     if(url.pathname==='/usage'){await this.ready;return json(this.usage());}
     if(url.pathname==='/terms'){
       // Acceptance is kept per account: which version, when, and that full access was approved. A new version of the
