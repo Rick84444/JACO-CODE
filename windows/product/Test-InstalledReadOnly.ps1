@@ -31,7 +31,10 @@ try {
   if ((Get-Service seclogon).StartType -eq 'Disabled') { Set-Service seclogon -StartupType Manual }
   Start-Service seclogon
   $childFile = Join-Path $proofDir 'boot-standard.ps1'
-  if (!$ProfileOnly) { Copy-Item -LiteralPath $Installer -Destination (Join-Path $proofDir 'JACO-Setup.exe') }
+  if (!$ProfileOnly) {
+    Copy-Item -LiteralPath $Installer -Destination (Join-Path $proofDir 'JACO-Setup.exe')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Probe-InstalledEditorMcp.mjs') -Destination $proofDir
+  }
   @'
 param($InstallDir,$ProofDir,$ExpectedSid,$Mode)
 $ErrorActionPreference = 'Stop'
@@ -186,6 +189,23 @@ try {
     standardUser=$true; perUserSetupVerified=$true; installWriteDenied=$denied; dataRoot=$data; bootRoot=$bootRoot
   } | ConvertTo-Json -Compress) -Encoding UTF8
   & (Join-Path $bootRoot 'windows\product\Start-JACO.ps1') -NoBrowser
+  $node = Join-Path $bootRoot 'tools\node\node.exe'
+  $editor = Join-Path $bootRoot 'runtime\dist\jaco-editor.mjs'
+  if (!(Test-Path -LiteralPath $editor -PathType Leaf)) { throw 'CI_STANDARD_USER_EDITOR_MCP_MISSING' }
+  # The clean CI profile is a disposable workspace. No user files or external client settings are read.
+  $status = Get-Content -LiteralPath (Join-Path $data 'logs\startup\status.json') -Raw | ConvertFrom-Json
+  $ports = foreach ($serviceId in @('runtime', 'workplace')) {
+    $observed = @($status.services | Where-Object { $_.id -eq $serviceId -and $_.state -eq 'READY' })
+    if ($observed.Count -ne 1) { throw "CI_STANDARD_USER_EDITOR_MCP_SERVICE_NOT_READY:$serviceId" }
+    $url = [Uri]$observed[0].url
+    if ($url.Scheme -ne 'http' -or $url.Host -ne '127.0.0.1') { throw 'CI_STANDARD_USER_EDITOR_MCP_NOT_LOOPBACK' }
+    $url.Port
+  }
+  $editorProof = & $node (Join-Path $ProofDir 'Probe-InstalledEditorMcp.mjs') $editor $data $ports[0] $ports[1]
+  if ($LASTEXITCODE -ne 0 -or $editorProof -ne 'standard-user-editor-mcp-initialize-project-ok') {
+    throw 'CI_STANDARD_USER_EDITOR_MCP_PROTOCOL_PROOF_FAILED'
+  }
+  Set-Content -LiteralPath (Join-Path $ProofDir 'editor-mcp-ok.txt') -Value $editorProof
   exit 0
 } catch {
   Set-Content -LiteralPath (Join-Path $ProofDir 'failed.txt') -Value $_.Exception.Message -Encoding UTF8
@@ -244,6 +264,9 @@ try {
   }
   $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw | ConvertFrom-Json
   if (!$info.standardUser -or !$info.perUserSetupVerified) { throw 'CI_PER_USER_SETUP_NOT_VERIFIED' }
+  $editorProof = Get-Content -LiteralPath (Join-Path $proofDir 'editor-mcp-ok.txt') -ErrorAction SilentlyContinue
+  if ($editorProof -ne 'standard-user-editor-mcp-initialize-project-ok') { throw 'CI_STANDARD_USER_EDITOR_MCP_PROOF_MISSING' }
+  Write-Host 'JACO_STANDARD_USER_INSTALLED_EDITOR_MCP_INITIALIZE_PROJECT_VERIFIED'
   if (!$PerUserBoot -and !$info.installWriteDenied) { throw 'CI_STANDARD_USER_DENIAL_NOT_VERIFIED' }
   $profile = Get-CimInstance Win32_UserProfile -Filter "SID='$userSid'"
   $expectedBootRoot = if ($PerUserBoot) { Join-Path $profile.LocalPath 'AppData\Local\Programs\JACO CODE' } else { $install }

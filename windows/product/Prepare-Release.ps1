@@ -7,6 +7,8 @@ if ($Destination -eq $root -or -not $Destination.StartsWith((Join-Path $root 'bu
 $dist = Join-Path $root 'runtime\dist\server.cjs'
 if (-not (Test-Path $dist)) { throw 'PRODUCTION_SERVER_NOT_BUILT' }
 if (-not (Test-Path (Join-Path $root 'runtime\dist\index.html'))) { throw 'PRODUCTION_GUI_NOT_BUILT' }
+$editor = Join-Path $root 'runtime\dist\jaco-editor.mjs'
+if (!(Test-Path -LiteralPath $editor -PathType Leaf)) { throw 'PRODUCTION_EDITOR_MCP_NOT_BUILT' }
 $node = (Get-Command node.exe -ErrorAction Stop).Source
 if (-not $node) { throw 'NODE_NOT_FOUND' }
 $version = & $node -p "require('./runtime/package.json').version"
@@ -20,6 +22,8 @@ foreach ($name in $dirs) {
   if (-not (Test-Path $source)) { throw "RELEASE_DIRECTORY_MISSING:$name" }
   Copy-Item -LiteralPath $source -Destination (Join-Path $Destination $name) -Recurse -Force
 }
+$stagedEditor = Join-Path $Destination 'runtime\dist\jaco-editor.mjs'
+if ((Get-FileHash -LiteralPath $editor).Hash -ne (Get-FileHash -LiteralPath $stagedEditor).Hash) { throw 'PACKAGED_EDITOR_MCP_HASH_MISMATCH' }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'local-mcp-plugin') -Destination (Join-Path $Destination 'local-mcp-plugin') -Recurse -Force
 foreach ($name in @('package.json', 'package-lock.json')) {
   Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $Destination $name) -Force
