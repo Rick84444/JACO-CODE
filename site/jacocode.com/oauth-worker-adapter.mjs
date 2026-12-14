@@ -14,6 +14,7 @@ const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-
   '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token']);
 const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list'];
 const GOAL_OPS = ['reserve', 'settle'];
+const GOAL_INTAKE_OPS = [...GOAL_OPS, 'intake'];
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 
 export const gatewayEnabled = env => env?.MCP_ENABLED === '1' && linkEnabled(env) && privateLinkReady(env) &&
@@ -31,7 +32,7 @@ function overLimit(storage, grant) {
 /** Called only from JacoLinkRoom.fetch. The room is already the account: no operation names one. */
 export async function handleGatewayRoomRequest(storage, request, url) {
   const [store, ops] = url.pathname === '/oauth/grants' ? [createGrantStore(storage), GRANT_OPS]
-    : url.pathname === '/goals' ? [createGoalAdmission(storage), GOAL_OPS]
+    : url.pathname === '/goals' ? [createGoalAdmission(storage), GOAL_INTAKE_OPS]
       : url.pathname === '/changes' ? [createGoalAdmission(storage, { limits: CHANGES }), GOAL_OPS] : [];
   if (!store) return null;
   const { op, args } = await request.json();
@@ -81,10 +82,10 @@ export async function handleGateway(request, env, url) {
   }
   const issuer = issuerFor();
   const gateway = createMcpGateway({
-    origin, verify: issuer.verify, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1',
+    origin, verify: issuer.verify, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED === '1',
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt }),
     assistants: token => grants(token.sub).list({}),
-    goals: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/goals'),
+    goals: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_INTAKE_OPS, '/goals'),
     changes: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/changes'),
   });
   if (RESOURCE_METADATA.has(url.pathname)) return gateway.metadata(request);
