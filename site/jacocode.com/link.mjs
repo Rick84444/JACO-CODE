@@ -643,7 +643,8 @@ export class JacoLinkRoom {
       const store=createGrantStore(this.ctx.storage);
       if(value.type==='chats_revoke'&&typeof value.id==='string')await store.revoke({id:value.id.slice(0,64)});
       const assistants=(await store.list()).slice(0,20).map(({id,app,label,kind,scopes,createdAt,lastUsedAt,expiresAt})=>({id,app,label,kind,scopes,createdAt,lastUsedAt,expiresAt}));
-      this.send(ws,{type:'chats',assistants});
+      const requestId=typeof value.requestId==='string' && /^[a-f0-9-]{36}$/.test(value.requestId) ? value.requestId : null;
+      this.send(ws,{type:'chats',assistants,...(requestId?{requestId}:{})});
       return;
     }
     if(info?.role==='host' && value?.type==='host_health'){

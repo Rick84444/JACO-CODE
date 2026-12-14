@@ -44,6 +44,15 @@ test('the desktop reads the account\'s connected chats and disconnects one over 
   let pending = host.chats(); await pump(); let list = await pending;
   assert.deepEqual(list.assistants.map(a => a.label).sort(), ['ChatGPT', 'Claude']);
   assert.equal(JSON.stringify(list).includes('redirect'), false);
+  const first = host.chats(), second = host.chats();
+  const requests = wire.sent.splice(0).filter(m => m.type === 'chats_request');
+  assert.equal(requests.length, 2);
+  assert.notEqual(requests[0].requestId, requests[1].requestId);
+  for (const request of requests) await room.webSocketMessage(roomSocket, JSON.stringify(request));
+  const responses = roomSocket.sent.splice(0);
+  assert.deepEqual(responses.map(r => r.requestId), requests.map(r => r.requestId));
+  for (const response of responses.reverse()) wire.handlers.message(Buffer.from(JSON.stringify(response)));
+  for (const result of await Promise.all([first, second])) assert.equal(result.assistants.length, 2);
   pending = host.revokeChat(ids[0]); await pump(); list = await pending;
   assert.deepEqual(list.assistants.map(a => a.label), ['Claude']);
   await assert.rejects(host.revokeChat('../x'), /INVALID_CHAT_ID/);

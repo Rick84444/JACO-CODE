@@ -1,6 +1,7 @@
 // JACO Link host connector: outbound only. This is a transport for the one
 // Windows Aura, not a second executor or a cloud mirror of local memory.
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import WebSocket from 'ws';
 import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES } from '../../../../site/jacocode.com/link-protocol.mjs';
@@ -258,9 +259,11 @@ export function createJacoLinkHost({
         return;
       }
       if(payload?.type==='chats'&&Array.isArray(payload.assistants)){
-        chatsCache={at:Date.now(),assistants:payload.assistants.slice(0,20).map(a=>({id:String(a.id||'').slice(0,64),app:String(a.app||'other').slice(0,20),label:String(a.label||'').slice(0,60),kind:a.kind==='token'?'token':'oauth',
+        const waiter=chatWaiters.get(payload.requestId);
+        if(!waiter)return;
+        const result={at:Date.now(),assistants:payload.assistants.slice(0,20).map(a=>({id:String(a.id||'').slice(0,64),app:String(a.app||'other').slice(0,20),label:String(a.label||'').slice(0,60),kind:a.kind==='token'?'token':'oauth',
           scopes:(Array.isArray(a.scopes)?a.scopes:[]).slice(0,8).map(x=>String(x).slice(0,30)),createdAt:Number(a.createdAt)||0,lastUsedAt:Number(a.lastUsedAt)||0,expiresAt:Number(a.expiresAt)||0}))};
-        for(const wait of chatWaiters.splice(0))wait(chatsCache);
+        waiter.finish(null,result);
         return;
       }
       if(payload?.type==='wake_request'){void helpWake(candidate,payload);return;}
@@ -284,6 +287,7 @@ export function createJacoLinkHost({
       stopWakeReports();stopApprovalWatch();
       socket=null;
       unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
+      for(const waiter of chatWaiters.values())waiter.finish(new Error('CHATS_DISCONNECTED_OUTCOME_UNKNOWN'));
       if(code===4003){stopped=true;report('REVOKED','Device revoked');return;}
       if(!stopped){report('RECONNECTING');arm(connect,RETRY_MS);}
     });
@@ -310,14 +314,24 @@ export function createJacoLinkHost({
     healthTimer=setInterval(()=>void sendHealth(candidate),healthEveryMs);
     healthTimer.unref?.();
   }
-  // Connected chats (ChatGPT, Claude, ...) of this account, read over the host socket. Asking again is cheap; the answer is cached.
-  let chatsCache=null;const chatWaiters=[];
+  // Connected chats share the authenticated host socket; correlate one response to one operation.
+  const chatWaiters=new Map();
   function askChats(frame){
     return new Promise((resolve,reject)=>{
-      if(socket?.readyState!==1)return reject(new Error('LINK_NOT_CONNECTED'));
-      const timer=setTimeout(()=>{const i=chatWaiters.indexOf(done);if(i>=0)chatWaiters.splice(i,1);reject(new Error('CHATS_TIMEOUT'));},8000);
-      const done=value=>{clearTimeout(timer);resolve(value);};
-      chatWaiters.push(done);socket.send(json(frame));
+      const candidate=socket;
+      if(candidate?.readyState!==1)return reject(new Error('LINK_NOT_CONNECTED'));
+      if(chatWaiters.size>=32)return reject(new Error('CHATS_BUSY'));
+      const requestId=randomUUID();
+      const finish=(error,value)=>{
+        clearTimeout(timeout);
+        chatWaiters.delete(requestId);
+        if(error)reject(error);
+        else resolve(value);
+      };
+      const timeout=setTimeout(()=>finish(new Error('CHATS_TIMEOUT_OUTCOME_UNKNOWN')),8000);
+      chatWaiters.set(requestId,{finish});
+      try{candidate.send(json({...frame,requestId}));}
+      catch{finish(new Error('CHATS_SEND_FAILED_OUTCOME_UNKNOWN'));}
     });
   }
   const chats=()=>askChats({type:'chats_request'});
@@ -328,7 +342,7 @@ export function createJacoLinkHost({
     if(saved?.pending?.until>Date.now()) {report('AWAITING_ACCOUNT_APPROVAL');arm(()=>void poll(),1200);}
     else report('NOT_PAIRED');
   }
-  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
+  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');for(const waiter of chatWaiters.values())waiter.finish(new Error('CHATS_STOPPED_OUTCOME_UNKNOWN'));socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
   return {startPairing,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth,chats,revokeChat};
 }
