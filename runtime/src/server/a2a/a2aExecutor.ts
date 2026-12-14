@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { auraLegacyStatePath } from '../../lib/auraLegacyStatePath.mjs';
 import path from 'path';
 import {
   A2ATaskRequest,
@@ -21,7 +22,7 @@ const circuitBreakers = new Map<string, CircuitBreakerState>();
 const MAX_CONSECUTIVE_FAILURES = 3;
 
 function getQuarantineDir(): string {
-  const qDir = path.join(process.cwd(), '.jaco', 'quarantine');
+  const qDir = auraLegacyStatePath('quarantine');
   if (!fs.existsSync(qDir)) {
     fs.mkdirSync(qDir, { recursive: true });
   }

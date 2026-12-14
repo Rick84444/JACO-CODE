@@ -19,10 +19,10 @@ AppPublisher=JACO CODE
 AppPublisherURL=https://jacocode.com
 AppSupportURL=https://github.com/Rick84444/JACO-CODE/issues
 AppUpdatesURL=https://github.com/Rick84444/JACO-CODE/releases
-DefaultDirName={autopf}\JACO CODE
+DefaultDirName={localappdata}\Programs\JACO CODE
 DefaultGroupName=JACO CODE
 DisableProgramGroupPage=yes
-PrivilegesRequired=admin
+PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
@@ -35,7 +35,8 @@ LicenseFile={#SourcePath}terms-full-access.txt
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayName=JACO CODE
-UsePreviousAppDir=yes
+UsePreviousAppDir=no
+DisableDirPage=yes
 SetupLogging=yes
 SetupIconFile={#PayloadDir}\JACO.ico
 UninstallDisplayIcon={app}\JACO.ico
@@ -53,8 +54,8 @@ Source: "{#SourcePath}JACO-guardian-launch.vbs"; DestDir: "{app}\windows\product
 Source: "{#SourcePath}aura-computer\*.ps1"; DestDir: "{app}\windows\product\aura-computer"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\JACO CODE"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\JACO.ico"; Comment: "Open JACO CODE and Aura"
-Name: "{autodesktop}\JACO CODE"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\JACO.ico"; Tasks: desktopicon
+Name: "{userprograms}\JACO CODE"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\JACO.ico"; Comment: "Open JACO CODE and Aura"
+Name: "{userdesktop}\JACO CODE"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\JACO.ico"; Tasks: desktopicon
 ; Run the existing guardian after sign-in without opening GUI or granting new permissions.
 Name: "{userstartup}\JACO Health Guardian"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-guardian-launch.vbs"""; WorkingDir: "{app}"; Tasks: guardianautostart
 
@@ -65,7 +66,7 @@ Name: auracomputer; Description: "Create Aura's own Windows computer (VirtualBox
 Name: guardianautostart; Description: "Resume JACO background missions on Windows sign-in"; GroupDescription: "Background operation:"; Flags: checkedonce
 
 [Registry]
-Root: HKLM; Subkey: "Software\JACO CODE"; ValueType: string; ValueName: "InstallRoot"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\JACO CODE"; ValueType: string; ValueName: "InstallRoot"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JACO CODE"; ValueData: """{sys}\wscript.exe"" ""{app}\windows\product\JACO-launch.vbs"" --background"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
@@ -89,6 +90,15 @@ begin
     'The assistant you connect yourself (for example ChatGPT or Claude) gets full access to this computer through JACO: it can read, change and delete files and run actions as far as JACO allows. You can remove it at any time on jacocode.com.',
     False, False);
   FullAccessPage.Add('I give full access to this computer as described in section 2 of the terms, and I understand that the Owner bears none of my costs.');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  { Never upgrade the legacy machine-wide path in place, even with /DIR. }
+  if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')),
+      ExpandConstant('{localappdata}\Programs\JACO CODE')) <> 0 then
+    Result := 'JACO CODE must be installed in the current user''s Local AppData Programs directory.';
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;

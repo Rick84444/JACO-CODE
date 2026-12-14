@@ -185,3 +185,28 @@ test('raw input receipt carries the visual consequence; failed or unknown dispat
   const blind = await withVisualConsequence(task, {}, async () => ({ ok: true }), null);
   assert.equal(blind.visualConsequence, undefined);
 });
+
+test('target changes survive the region cap and a quiet center stays quiet', () => {
+  const grid = () => ({ cols: 40, rows: 10, width: 40, height: 10, cells: new Uint8Array(400) });
+  const a = grid(), b = grid();
+  for (let x = 0; x < 40; x += 2) b.cells[x] = 100;
+  b.cells[399] = 100;
+  assert.equal(diffSignatures(a, b, { target: { x: 39, y: 9, width: 1, height: 1 } }).regions.length, 1);
+  for (let i = 0; i < 10; i++) b.cells[40*i+i] = 100;
+  assert.equal(diffSignatures(a, b, { target: { x: 2, y: 7, width: 1, height: 1 } }).regions.length, 0);
+});
+
+test('moving a same-size capture invalidates action evidence', async () => {
+  const clock = fakeClock();
+  let x = 0;
+  const p = createLaserVisionPerception({ capture: async () => {
+    const frame = await shot(x ? dialog : blank)();
+    frame.capture.x = x;
+    return frame;
+  }, intervalMs: 400, ...clock });
+  p.start(); await clock.advance(1);
+  const wait = p.waitForChange({ sinceSeq: p.latest().seq, timeoutMs: 2000 });
+  x = 100; await clock.advance(400);
+  assert.equal((await wait).reason, 'CAPTURE_GEOMETRY_CHANGED');
+  p.stop();
+});

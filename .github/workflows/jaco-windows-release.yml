@@ -32,6 +32,8 @@ on:
       - 'gateway/src/seer.mjs'
       - 'gateway/src/seer-project.mjs'
       - 'tests/nova/reverse-goal-layout.test.mjs'
+      - 'runtime/src/server/workspace/**'
+      - 'runtime/src/lib/auraLegacyStatePath.mjs'
       - 'runtime/server.ts'
       - 'agents/lib/local-stack.mjs'
       - 'tests/nova/github-release-status.test.mjs'
@@ -98,6 +100,10 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version_changed=$changed" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Verify the disposable standard Windows profile before packaging
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./windows/product/Test-InstalledReadOnly.ps1 -ProfileOnly
       - name: Install locked dependencies
         shell: pwsh
         run: |
@@ -110,7 +116,7 @@ jobs:
       - name: Run Windows release contract tests
         shell: pwsh
         run: |
-          node --test tests/nova/github-release-status.test.mjs tests/nova/windows-product-install.test.mjs tests/nova/windows-local-mcp.test.mjs tests/nova/startup-safety.test.mjs tests/nova/capability-recovery.test.mjs tests/nova/agent-loop.test.mjs tests/nova/reverse-goal-layout.test.mjs tests/nova/ide-access.test.mjs tests/nova/local-memory-activity.test.mjs tests/nova/local-write.test.mjs
+          node --test tests/nova/github-release-status.test.mjs tests/nova/windows-product-install.test.mjs tests/nova/windows-local-mcp.test.mjs tests/nova/seer-aura-startup.test.mjs tests/nova/startup-safety.test.mjs tests/nova/capability-recovery.test.mjs tests/nova/agent-loop.test.mjs tests/nova/reverse-goal-layout.test.mjs tests/nova/ide-access.test.mjs tests/nova/local-memory-activity.test.mjs tests/nova/local-write.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_UPDATE_CONTRACT_FAILED' }
           node --test runtime/gateway/test/mcp-profile.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_MCP_PROFILE_TEST_FAILED' }
@@ -162,10 +168,14 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
-          $installDir = Join-Path $env:RUNNER_TEMP 'JACO-ProgramFiles-Test'
-          $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installDir")
-          $first = Start-Process -FilePath $exe -ArgumentList $args -Wait -PassThru
-          if ($first.ExitCode -ne 0) { throw "INSTALL_FAILED:$($first.ExitCode)" }
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\JACO CODE'
+          $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=guardianautostart')
+          $setupLog = Join-Path $env:RUNNER_TEMP 'jaco-setup-first.log'
+          $first = Start-Process -FilePath $exe -ArgumentList ($args + ('/LOG="{0}"' -f $setupLog)) -Wait -PassThru
+          if ($first.ExitCode -ne 0) {
+            Get-Content -LiteralPath $setupLog -Tail 30 -ErrorAction SilentlyContinue | Write-Host
+            throw "INSTALL_FAILED:$($first.ExitCode)"
+          }
           foreach ($file in @('runtime/dist/index.html','runtime/dist/server.cjs','tools/node/node.exe','windows/product/Start-JACO.ps1','windows/product/JACO-guardian-launch.vbs')) {
             if (-not (Test-Path (Join-Path $installDir $file))) { throw "INSTALLED_FILE_MISSING:$file" }
           }
@@ -179,7 +189,7 @@ jobs:
           $env:JACO_START_MODE = 'production'
           $result = & (Join-Path $installDir 'tools/node/node.exe') (Join-Path $installDir 'agents/lib/local-stack.mjs') --preflight | Out-String
           if ($LASTEXITCODE -ne 0 -or $result -notmatch 'jaco.startup-preflight/v1') { throw "PACKAGED_PREFLIGHT_FAILED:$result" }
-          if (Test-Path (Join-Path $installDir '.env')) { throw 'PRIVATE_ENV_IN_PROGRAM_FILES' }
+          if (Test-Path (Join-Path $installDir '.env')) { throw 'PRIVATE_ENV_IN_PAYLOAD' }
 
           # Boot the ACTUAL installed Core and request the real GUI, with no cloud model configured.
           # Assert the identity served by the installed payload, never a stale CI constant.
@@ -189,6 +199,13 @@ jobs:
           $env:JACO_RELEASE_ROOT = Join-Path $installDir 'runtime'
           $manifest = Get-Content (Join-Path $env:JACO_RELEASE_ROOT 'release.json') -Raw | ConvertFrom-Json
           if ($manifest.sourceCommit -ne $env:GITHUB_SHA -or $manifest.version -ne $expectedRuntimeVersion) { throw 'INSTALLED_SOURCE_COMMIT_MISMATCH' }
+          # Copy the resulting payload into Program Files (no machine-wide Setup).
+          $protected = Join-Path $env:ProgramFiles 'JACO-CI-Payload'
+          & robocopy.exe $installDir $protected /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NJH /NJS
+          if ($LASTEXITCODE -ge 8) { throw 'CI_PROTECTED_PAYLOAD_COPY_FAILED' }
+          & windows/product/Test-InstalledReadOnly.ps1 -InstallDir $protected -Installer $exe -ExpectedRuntimeVersion $expectedRuntimeVersion -ExpectedCommit $env:GITHUB_SHA
+          & windows/product/Test-InstalledReadOnly.ps1 -InstallDir $protected -Installer $exe -ExpectedRuntimeVersion $expectedRuntimeVersion -ExpectedCommit $env:GITHUB_SHA -PerUserBoot
+
           $env:JACO_GATEWAY_TOKEN = 'ci_test_operator_token_exceeding_twenty_four_chars'
           $env:JACO_MODEL_PROVIDER = 'aura'
           $env:NODE_ENV = 'production'

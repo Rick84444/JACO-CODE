@@ -22,10 +22,11 @@ followResolvedRuntime(process.env);
 const CDP_PORT = parseInt(process.env.CDP_PORT || "9222");
 const BRIDGE_PORT = parseInt(process.env.NOVA_BRIDGE_PORT || "4243");
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROUTES_FILE = join(__dirname, ".agent-state", "nova-routes.json");
+const STATE_DIR = process.env.NOVA_STATE_DIR || join(__dirname, ".agent-state");
+const ROUTES_FILE = join(STATE_DIR, "nova-routes.json");
 // Browser actions with an identity are journaled at the actuator, not merely the MCP facade.
 const browserActionJournal = createBrowserActionJournal(
-  process.env.JACO_CDP_ACTION_DIR || join(__dirname, ".agent-state", "cdp-actions")
+  process.env.JACO_CDP_ACTION_DIR || join(STATE_DIR, "cdp-actions")
 );
 const guardedBrowserWrite = (kind, payload, perform) =>
   payload.actionId === undefined ? perform() :
