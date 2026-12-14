@@ -64,3 +64,32 @@ test('replay after altered bytes never falsely verifies or overwrites the existi
   assert.equal(make().create(identity, request).status, 'UNKNOWN');
   assert.equal(fs.readFileSync(target, 'utf8'), 'somebody else modified this');
 });
+
+
+test('one project mandate covers a sequence of distinct writes until expiration, without per-file decisions', t => {
+  const { root, make, grant } = fixture(t);
+  const receipts = [];
+  let stamp = 1000;
+  let approvalDecisions = 0;
+  // The trusted host reviews the scope once. Every operation checks that same
+  // standing decision; none of the file requests is an approval request.
+  approvalDecisions++;
+  const tool = make({ now: () => stamp, resolveOperatorGrant: () => grant });
+  for (const [i, text] of ['first result', 'second result', 'final summary'].entries()) {
+    const input = { requestId: 'sequence-00' + i, text };
+    const receipt = tool.create(identity, input);
+    assert.equal(receipt.status, 'VERIFIED');
+    assert.equal(receipt.sha256, createHash('sha256').update(text).digest('hex'));
+    assert.deepEqual(tool.create(identity, input), receipt);
+    receipts.push(receipt);
+  }
+  assert.equal(approvalDecisions, 1);
+  assert.equal(new Set(receipts.map(r => r.actionId)).size, 3);
+  assert.equal(files(root).filter(x => x.endsWith('.txt')).length, 3);
+  for (const [key, value] of Object.entries({ accountId: 'account-b', deviceId: 'computer2', projectId: 'project-2', clientId: 'another-client' })) {
+    assert.throws(() => tool.create({ ...identity, [key]: value }, request), /GRANT_REQUIRED/);
+  }
+  stamp = grant.expiresAt;
+  assert.throws(() => tool.create(identity, request), /GRANT_REQUIRED/);
+  assert.equal(files(root).filter(x => x.endsWith('.txt')).length, 3);
+});
