@@ -353,6 +353,34 @@ test('no computer, offline, several computers and an old JACO each say what to d
   assert.equal(listed.computers.every(c => !c.online), true); assert.match(listed.installUrl, /\/link\/install\.html$/, 'paired computers that are all offline still get the link');
 });
 
+test('brief finds older goals and preserves late evidence and failures without private context', async () => {
+  const w = world();
+  const nodes = Array.from({ length: 60 }, (_, i) => ({ title: 'step ' + i, status: 'VERIFIED', prompt: 'private' }));
+  nodes[50].evidenceRefs = ['proof'];
+  nodes[52] = { status: 'FAILED', failure: 'missing file' };
+  nodes[59] = { status: 'READY', title: 'check' };
+  const plans = Array.from({ length: 12 }, (_, i) => ({ id: 'g' + i, nodes, needsApproval: [{ label: 'review' }] }));
+  await w.pc('owner', async () => ({ status: 200, body: { success: true, plans } }));
+  const token = (await w.connect('owner')).tokens.access_token;
+  const read = async args => (await w.call(token, 'jaco_plan', args)).structuredContent;
+  const original = await read({});
+  const brief = await read({ view: 'brief', goalId: 'g11' });
+  assert.equal(original.goals.length, 10);
+  assert.equal(brief.foundInSnapshot, true);
+  assert.equal(brief.goals.length, 1);
+  const goal = brief.goals[0];
+  assert.equal(goal.id, 'g11');
+  assert.equal(goal.stepsNotShown, 57);
+  assert.deepEqual(goal.steps.map(s => s.position), [51, 53, 60]);
+  assert.deepEqual(goal.steps[0].evidence, ['proof']);
+  assert.equal(goal.steps[1].failure, 'missing file');
+  assert.equal(goal.approvalCount, 1);
+  assert.doesNotMatch(JSON.stringify(brief), /private/);
+  assert.equal((await read({ goalId: 'absent' })).foundInSnapshot, false);
+  assert.equal((await read({ view: 'brief' })).goalsNotShown, 2);
+  assert.ok(JSON.stringify(brief).length < JSON.stringify(original).length / 10);
+});
+
 test('the plan is a bounded view without operator-only detail', async () => {
   const w = world(), plan = { id: 'g1', title: 'T', objective: 'O', intuition: 'private vision', status: 'ACTIVE', progress: { done: 1, total: 60 }, comments: [{ text: 'private comment' }], needsApproval: [{ kind: 'account', label: 'An account' }],
     nodes: Array.from({ length: 60 }, (_, i) => ({ key: 'n' + i, title: 'Step ' + i, statusText: 'Waiting', prompt: 'internal' })) };
@@ -726,32 +754,4 @@ test('two chat grants on one account share the direct read, goal receipt and sco
   assert.equal((await w.call(first, 'jaco_memory_read', { goalId })).structuredContent.entries[0].text, '3 lines');
   assert.equal((await w.call(outsider, 'jaco_plan')).structuredContent.error, 'NO_COMPUTER');
   assert.equal(pc.seen.filter(r => r.method === 'POST' && r.path === '/api/aura/workbench/start-goal').length, 1);
-});
-
-test('brief finds older goals and preserves late evidence and failures without private context', async () => {
-  const w = world();
-  const nodes = Array.from({ length: 60 }, (_, i) => ({ title: 'step ' + i, status: 'VERIFIED', prompt: 'private' }));
-  nodes[50].evidenceRefs = ['proof'];
-  nodes[52] = { status: 'FAILED', failure: 'missing file' };
-  nodes[59] = { status: 'READY', title: 'check' };
-  const plans = Array.from({ length: 12 }, (_, i) => ({ id: 'g' + i, nodes, needsApproval: [{ label: 'review' }] }));
-  await w.pc('owner', async () => ({ status: 200, body: { success: true, plans } }));
-  const token = (await w.connect('owner')).tokens.access_token;
-  const read = async args => (await w.call(token, 'jaco_plan', args)).structuredContent;
-  const original = await read({});
-  const brief = await read({ view: 'brief', goalId: 'g11' });
-  assert.equal(original.goals.length, 10);
-  assert.equal(brief.foundInSnapshot, true);
-  assert.equal(brief.goals.length, 1);
-  const goal = brief.goals[0];
-  assert.equal(goal.id, 'g11');
-  assert.equal(goal.stepsNotShown, 57);
-  assert.deepEqual(goal.steps.map(s => s.position), [51, 53, 60]);
-  assert.deepEqual(goal.steps[0].evidence, ['proof']);
-  assert.equal(goal.steps[1].failure, 'missing file');
-  assert.equal(goal.approvalCount, 1);
-  assert.doesNotMatch(JSON.stringify(brief), /private/);
-  assert.equal((await read({ goalId: 'absent' })).foundInSnapshot, false);
-  assert.equal((await read({ view: 'brief' })).goalsNotShown, 2);
-  assert.ok(JSON.stringify(brief).length < JSON.stringify(original).length / 10);
 });
