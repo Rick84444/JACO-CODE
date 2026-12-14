@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createLinkWorkspace, refuseLegacyLinkTerminalAction } from '../../runtime/src/server/connected/linkWorkspace.mjs';
+import { createLinkWorkspace, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from '../../runtime/src/server/connected/linkWorkspace.mjs';
 import { permittedRemoteCall, validateRemoteCall, REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../../site/jacocode.com/link-protocol.mjs';
 
 function build(t) {
@@ -33,7 +33,7 @@ test('reads stay inside the workspace and never show secrets', t => {
   assert.deepEqual(ws.read({ path: '.' }).entries.map(e => e.name).filter(n => n.startsWith('.')), [], 'secrets and .git are not even listed');
 });
 
-test('a write is queued, never made, and a stale hash is refused', t => {
+test('a write is queued, never made, and a stale hash is refused', async t => {
   const { ws, root, actions } = build(t); ws.setAccess('act');
   const hash = ws.read({ path: 'src/a.txt' }).sha256;
   const queued = ws.proposeWrite({ path: 'src/a.txt', content: 'changed\n', expectedHash: hash, chat: 'ChatGPT' });
@@ -45,7 +45,16 @@ test('a write is queued, never made, and a stale hash is refused', t => {
   refused(() => ws.proposeWrite({ path: 'src/a.txt', content: '' }), 'CONTENT_NOT_ALLOWED');
   assert.equal(ws.status(queued.actionId).status, 'PENDING_APPROVAL');
   actions[0].status = 'executed'; actions[0].result = { success: true, beforeHash: 'a', afterHash: 'b' };
-  assert.equal(ws.status(queued.actionId).afterHash, 'b');
+  assert.equal(ws.status(queued.actionId).status, 'UNKNOWN', 'legacy receipt is not proof');
+  assert.equal(ws.status(queued.actionId).afterHash, undefined);
+  const target = path.join(root, 'src', 'a.txt');
+  fs.writeFileSync(target, 'changed\n'); // simulate the approved executor, not the proposal
+  const proof = await verifyApprovedLinkWrite(target, 'changed\n');
+  actions[0].result = { success: true, beforeHash: hash, ...proof };
+  const receipt = ws.status(queued.actionId);
+  assert.equal(receipt.status, 'DONE');
+  assert.equal(receipt.verified, true);
+  assert.equal(receipt.afterHash, ws.read({ path: 'src/a.txt' }).sha256);
   refused(() => ws.status('action-1'), 'NOT_FOUND');
 });
 
