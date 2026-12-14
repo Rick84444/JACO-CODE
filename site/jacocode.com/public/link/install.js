@@ -1,59 +1,41 @@
-// First-run page. A chat that finds no computer gives the user this link. The page starts the installer download
-// by itself on Windows, then waits and shows when the computer has connected to the account.
+// Account presence does not identify this browser or prove an installation.
+// The native download link is the only way this page can start a download.
 const $ = id => document.getElementById(id);
-const FILE = '/download/JACO-Setup.exe';
-const params = new URLSearchParams(location.search);
 const platform = (navigator.userAgentData?.platform || navigator.platform || '') + ' ' + navigator.userAgent;
 const windows = /Win/i.test(platform) && !/Phone|Android/i.test(platform);
-const mobile = /Android|iPhone|iPad|iPod/i.test(platform);
-const mark = (id, cls) => $(id).classList.add(cls);
-
-function startDownload() {
-  const a = document.createElement('a');
-  a.href = FILE; a.download = 'JACO-Setup.exe'; a.hidden = true;
-  document.body.append(a); a.click(); a.remove();
-}
-function setup() {
-  mark('s-download', 'active');
-  if (!windows) {
-    $('download-text').textContent = mobile
-      ? 'JACO installs on a Windows computer. Open this page on that computer: ' + location.origin + '/link/install.html'
-      : 'JACO for this system is not started automatically. The Windows installer is below if you need it.';
-    return;
-  }
-  if (params.get('auto') === '0') { $('download-text').textContent = 'Press the button to download JACO.'; return; }
-  $('download-text').textContent = 'Your download starts in a moment.';
-  setTimeout(() => {
-    startDownload();
-    $('download-text').textContent = 'Downloading JACO-Setup.exe. Open it when it has finished. If nothing downloaded, press the button.';
-    mark('s-download', 'done'); mark('s-approve', 'active');
-  }, 1200);
-}
+if (!windows) $('download-text').textContent = 'On the Windows computer you want to connect, open this page. If JACO is installed there, start it from the Start menu instead.';
 
 async function poll() {
-  let r;
-  try { r = await fetch('/link/v1/hosts', { cache: 'no-store', credentials: 'same-origin' }); } catch { return; }
   const account = $('account');
-  if (r.status === 401) {
-    if (!account.querySelector('a')) {
+  try {
+    const r = await fetch('/link/v1/hosts', { cache: 'no-store', credentials: 'same-origin' });
+    if (r.status === 401) {
       const link = document.createElement('a');
-      link.href = '/auth/google?next=' + encodeURIComponent('/link/install.html'); link.textContent = 'Sign in with Google';
-      account.replaceChildren('Sign in first so this page can see your computer: ', link);
+      link.href = '/auth/google?next=' + encodeURIComponent('/link/install.html');
+      link.textContent = 'Sign in with Google';
+      account.replaceChildren('Sign in to check paired computers. Signing in does not download anything. ', link);
+      $('done-text').textContent = 'Account status is unavailable until you sign in.';
+      return;
     }
-    return;
+    if (!r.ok) throw Error('ACCOUNT_UNAVAILABLE');
+    const { hosts } = await r.json();
+    if (!Array.isArray(hosts)) throw Error('ACCOUNT_STATUS_INVALID');
+    account.textContent = '';
+    const online = hosts.filter(h => h?.online === true);
+    if (online.length) {
+      const labels = online.map(h => typeof h.label === 'string' && h.label ? h.label : 'Windows computer');
+      $('done-text').textContent = 'Online for this account: ' + labels.join(', ') + '. This does not confirm JACO is installed on this device. Ask your chat to check again.';
+    } else if (hosts.length) {
+      $('done-text').textContent = 'Previously paired computers are offline. Start JACO on the computer you want, then use Devices → JACO Link to reconnect. No reinstall is needed just because a computer is offline.';
+    } else {
+      $('done-text').textContent = 'No computers are paired with this account. Start JACO if it is already installed, then connect it from Devices → JACO Link.';
+    }
+  } catch {
+    account.textContent = 'Could not check the account right now.';
+    $('done-text').textContent = 'Account status could not be verified. No installation action was taken.';
   }
-  if (!r.ok) return;
-  account.textContent = '';
-  const { hosts = [] } = await r.json();
-  const online = hosts.filter(h => h.online);
-  if (online.length) {
-    mark('s-download', 'done'); mark('s-approve', 'done'); mark('s-done', 'done');
-    $('lead').textContent = 'Your computer is connected.';
-    $('approve-text').textContent = 'Approved.';
-    $('done-text').textContent = `Connected: ${online.map(h => h.label).join(', ')}. Go back to your chat and ask it to check again.`;
-    return true;
-  }
-  if (hosts.length) $('approve-text').textContent = 'You have paired a computer before, but it is not running now. Start JACO on it, or install it as above.';
 }
-setup();
-(async function loop() { if (await poll()) return; setTimeout(loop, 3000); })();
+(async function loop() {
+  await poll();
+  setTimeout(loop, 5000);
+})();
