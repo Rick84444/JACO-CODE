@@ -16,9 +16,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { standingToolAuthority, mcpAuthorityRoot, operatorTaskEnabled } from '../../../../agents/lib/standing-tool-authority.mjs';
 import path from 'node:path';
-import { HttpMcpClient } from './httpMcpClient.mjs';
+import { HttpMcpClient, mcpCredential } from './httpMcpClient.mjs';
 import {isOAuthReference,oauthDefinitionMatches,readonlyOAuthCredentials} from './oauthReadonlyCredentials.mjs';
-import { MCP_INTEGRATION_CATALOG, catalogDefinitionMatches, pluginLoginPreset } from '../../lib/mcpIntegrationCatalog.mjs';
+import { MCP_INTEGRATION_CATALOG, catalogDefinitionMatches, pluginLoginPreset, isGuidedCredentialRef, guidedCredentialMatches } from '../../lib/mcpIntegrationCatalog.mjs';
 
 const PROTOCOL_VERSION = '2025-06-18';
 // Classify a failed MCP child without leaking its stderr, which may contain
@@ -50,7 +50,7 @@ export const AGENT_ACCESS = ['off', 'read', 'write'];
 // Logos the IDE ships (src/components/mcpLogos.ts); anything else shows the MCP logo.
 export const ICONS = ['jaco', 'mcp', 'git', 'github', 'cloudflare', 'huggingface', 'nodejs'];
 // Paths an agent may never write through a tool, whatever the server's access.
-const PROTECTED_PATH = /(^|[\\/])(\.env(\.[^\\/]*)?|\.git|node_modules)([\\/]|$)|secret|credential|(^|[\\/])\.jaco[\\/](?:state[\\/](?:autonomy|capabilities\.json(?:\.initialized)?)|org[\\/]organization\.json|mcp[\\/]servers\.json)([\\/]|$)/i;
+const PROTECTED_PATH = /(^|[\\/])(\.env(\.[^\\/]*)?|\.git|node_modules)([\\/]|$)|secret|credential|(^|[\\/])\.jaco[\\/](?:state[\\/](?:autonomy|capabilities\.json(?:\.initialized)?)|org[\\/]organization\.json|mcp[\\/](?:servers|shared-connections)\.json)([\\/]|$)/i;
 
 function commercialDiscoveryServers() {
   return {
@@ -208,13 +208,14 @@ export function loadServerConfig({ configFile, repoRoot, runtimeRoot }) {
   for (const [id, s] of Object.entries(custom)) {
     if (!ID.test(id)) continue;
     if (s === null || s.enabled === false) { delete servers[id]; continue; }
-    if(id==='stripe-sandbox'&&s.transport!=='http'){servers[id]={name:'Stripe Sandbox',role:'',transport:'http',validationError:'MCP_CONFIGURATION_INVALID'};continue;}
+    if((id==='stripe-sandbox'||isGuidedCredentialRef(s.tokenEnv)||s.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY')&&s.transport!=='http'){servers[id]={name:'Stripe Sandbox',role:'',transport:'http',validationError:'MCP_CONFIGURATION_INVALID'};continue;}
     if (s.transport === 'http') {
       try {
       const url = new URL(s.url);
       if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw Error('MCP_HTTPS_URL_REQUIRED');
       if (s.tokenEnv && !/^[A-Z][A-Z0-9_]{0,79}$/.test(s.tokenEnv)) throw Error('MCP_TOKEN_ENV_INVALID');
       if(isOAuthReference(s.tokenEnv)&&(!oauthDefinitionMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write'))throw Error('MCP_OAUTH_CREDENTIAL_SCOPE_INVALID');
+      if(s.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY'||((id==='stripe-sandbox'||isGuidedCredentialRef(s.tokenEnv))&&(!guidedCredentialMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write')))throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
       servers[id] = withAccess({ name: String(s.name || id), role: String(s.role || ''), transport: 'http', url: url.toString(), tokenEnv: s.tokenEnv || null, allowOpenLogin: s.allowOpenLogin === true, icon: id === 'huggingface' ? 'huggingface' : undefined }, s);
       } catch { servers[id] = { name: String(s.name || id), role: '', transport: 'http', validationError: 'MCP_CONFIGURATION_INVALID' }; }
       continue;
@@ -260,9 +261,10 @@ export function validateServerEntry(id, s = {}) {
     if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw Error('MCP_HTTPS_URL_REQUIRED');
     if (s.tokenEnv && !/^[A-Z][A-Z0-9_]{0,79}$/.test(s.tokenEnv)) throw Error('MCP_TOKEN_ENV_INVALID');
       if(isOAuthReference(s.tokenEnv)&&(!oauthDefinitionMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write'))throw Error('MCP_OAUTH_CREDENTIAL_SCOPE_INVALID');
+      if(s.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY'||((id==='stripe-sandbox'||isGuidedCredentialRef(s.tokenEnv))&&(!guidedCredentialMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write')))throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
     return { ...common, transport: 'http', url: url.toString(), tokenEnv: s.tokenEnv || null, ...(s.allowOpenLogin === true ? {allowOpenLogin:true} : {}) };
   }
-  if(id==='stripe-sandbox')throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
+  if(id==='stripe-sandbox'||isGuidedCredentialRef(s.tokenEnv)||s.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY')throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
   const command = String(s.command || '').trim();
   if (!command || command.length > 300) throw Error('MCP_COMMAND_REQUIRED');
   if (!Array.isArray(s.args) || s.args.length > 40) throw Error('MCP_ARGS_INVALID');
@@ -414,6 +416,8 @@ export class StdioMcpHost {
     const temporary = `${this.configFile}.${process.pid}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(config, null, 2), { mode: 0o600 });
     fs.renameSync(temporary, this.configFile);
+    // Set by linkConnections: shares that no longer apply end here.
+    try { this.onConfigChange?.(); } catch { /* the configuration itself is saved */ }
   }
 
   configureHuggingFace({ enabled = true, tokenEnv = '' } = {}) {
@@ -478,6 +482,7 @@ export class StdioMcpHost {
     if (!current) throw Error(`MCP_SERVER_UNKNOWN:${id}`);
     if (agentAccess !== undefined && !AGENT_ACCESS.includes(agentAccess)) throw Error('MCP_AGENT_ACCESS_INVALID');
     if(isOAuthReference(current.tokenEnv)&&agentAccess==='write')throw Error('MCP_OAUTH_READ_ONLY');
+    if(isGuidedCredentialRef(current.tokenEnv)&&agentAccess==='write')throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
     if(allowOpenLogin!==undefined&&typeof allowOpenLogin!=='boolean')throw Error('MCP_LOGIN_OPT_IN_INVALID');
     if(allowOpenLogin===true&&!pluginLoginPreset(id,{...current,agentAccess:agentAccess??current.agentAccess}))throw Error('MCP_LOGIN_OPT_IN_NOT_SUPPORTED');
     const config = this.readConfig();
@@ -531,7 +536,7 @@ export class StdioMcpHost {
       });
       return { id, name: def.name, role: def.role, transport: def.transport || 'stdio', command: def.transport === 'http' ? new URL(def.url).origin + new URL(def.url).pathname : `${path.basename(def.command)} ${def.args.join(' ')}`.slice(0, 200),
         credentialEnv: def.tokenEnv || undefined,
-        credentialConfigured: oauthStatus?oauthStatus.credentialConfigured:def.tokenEnv ? Boolean(process.env[def.tokenEnv]) : null,
+        credentialConfigured: oauthStatus?oauthStatus.credentialConfigured:def.tokenEnv ? Boolean(mcpCredential(id, def)) : null,
         ...(oauthStatus?{oauthState:oauthStatus.state,accountVerifiedAt:oauthStatus.verifiedAt}:{}),
         allowOpenLogin: def.allowOpenLogin === true,
         catalogMatch: MCP_INTEGRATION_CATALOG.some(p=>p.id===id)?catalogDefinitionMatches(id,def):undefined,
@@ -607,7 +612,7 @@ export class StdioMcpHost {
     } catch (e) {
       const message = String(e.message || e).slice(0,300); done('failed',message);
       // A JSON-RPC protocol rejection (invalid params, unknown method) means the server ran nothing.
-      throw Object.assign(new Error(message),{dispatchState: e?.preDispatch === true ? 'NOT_DISPATCHED' : 'UNKNOWN'});
+      throw Object.assign(new Error(message),{dispatchState: e?.preDispatch === true ? 'NOT_DISPATCHED' : 'UNKNOWN', handedToServer: true});
     }
   }
 

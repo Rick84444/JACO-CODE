@@ -62,14 +62,14 @@ test('remote RPC allows only intentional Aura operator capabilities and exact pa
 
 test('remote status never treats missing or malformed source commit as proof of installation',()=>{
   const base={success:true,version:'0.23.1',executionProfile:'full'};
-  assert.match(runtimeIdentityLabel({...base,sourceCommit:'a'.repeat(40)}), /källcommit: a{12} \(självrapporterat\)/);
-  assert.match(runtimeIdentityLabel({...base,sourceCommit:null}), /källcommit: ej styrkt/);
-  assert.match(runtimeIdentityLabel({...base,sourceCommit:'not-a-commit'}), /källcommit: ej styrkt/);
-  assert.match(runtimeIdentityLabel({...base,executionProfile:'invalid'}), /okänt läge/);
+  assert.match(runtimeIdentityLabel({...base,sourceCommit:'a'.repeat(40)}), /source commit: a{12} \(self-reported\)/);
+  assert.match(runtimeIdentityLabel({...base,sourceCommit:null}), /source commit: unverified/);
+  assert.match(runtimeIdentityLabel({...base,sourceCommit:'not-a-commit'}), /source commit: unverified/);
+  assert.match(runtimeIdentityLabel({...base,executionProfile:'invalid'}), /unknown mode/);
   for(const invalid of [null,{}, {success:false,version:'0.23.1'},
     {success:true,version:'<script>alert(1)</script>'},
     {success:true,version:'7'.repeat(300)}])
-    assert.equal(runtimeIdentityLabel(invalid),'Runtime-identitet ej verifierad');
+    assert.equal(runtimeIdentityLabel(invalid),'Runtime identity not verified');
 });
 
 test('Google OAuth return path cannot redirect customers to attacker origin',()=>{
@@ -200,16 +200,16 @@ test('mobile app has real installable assets and actual branded memory icon',()=
   const manifest=JSON.parse(read(base+'manifest.webmanifest'));
   assert.equal(manifest.start_url,'/link/remote.html');
   assert.equal(manifest.display,'standalone');
-  for(const file of ['remote.html','connect.html','remote.js','runtime-identity.js','connect.js','style.css','icon.svg','memory-tree.png'])
+  for(const file of ['remote.html','connect.html','theme.css','desktop.css','aura-orb.webm','aura-orb-poster.webp','cosmos.js','jaco-logo.webp','jaco-core.webp','remote.js','runtime-identity.js','connect.js','style.css','icon.svg','memory-tree.png'])
     assert.ok(fs.statSync(base+file).size>100,file);
   assert.match(read(base+'remote.js'),/\/api\/aura\/workbench\/local-memory/);
   assert.match(read(base+'remote.js'),/\/api\/runtime\/identity/);
   // The self-reported label lives in runtime-identity.js; remote.js renders it from there.
   assert.match(read(base+'remote.js'),/import \{ runtimeIdentityLabel \} from '\.\/runtime-identity\.js'/);
-  assert.match(read(base+'runtime-identity.js'),/självrapporterat/);
+  assert.match(read(base+'runtime-identity.js'),/self-reported/);
   assert.match(read(base+'remote.js'),/activeView=view/);
   assert.match(read(base+'remote.js'),/refresh\(activeView\)/);
-  assert.match(read(base+'remote.js'),/Runtime-status inaktuell/);
+  assert.match(read(base+'remote.js'),/Runtime status out of date/);
   assert.match(read(base+'remote.html'),/id="runtimeIdentity"/);
   assert.match(read(base+'remote.js'),/\/api\/aura\/workbench\/missions\//);
   assert.match(read('runtime/src/components/DevicesView.tsx'),/jaco-link-onboarding/);
@@ -246,8 +246,8 @@ test('pending mutation outcome survives DO restart without retrying it',()=>{
 test('operator approval viewer consumes the canonical approval-center items and legal actions',()=>{
   const ui=fs.readFileSync('site/jacocode.com/public/link/remote.js','utf8');
   assert.match(ui,/Array\.isArray\(data\.items\)/);
-  assert.match(ui,/resume:'Återuppta'/);
-  assert.match(ui,/confirm:'Bekräfta'/);
+  assert.match(ui,/resume:'Resume'/);
+  assert.match(ui,/confirm:'Confirm'/);
   assert.match(ui,/a\.actions\.includes\(choice\)/);
 });
 
@@ -314,10 +314,103 @@ test('only a paired host can queue a per-account durable call, never falsely cla
 });
 
 
-test('current Render validation origin is trusted, but arbitrary Render services are not', t=>{
+test('only the Cloudflare control plane (jacocode.com) is a trusted Link origin; retired Render relays are not', t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-render-origin-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const file=path.join(dir,'host.json');
-  assert.doesNotThrow(()=>createJacoLinkHost({file,origin:'https://jaco-cloud-relay-validation.onrender.com'}));
-  assert.throws(()=>createJacoLinkHost({file,origin:'https://other-service.onrender.com'}),/LINK_ORIGIN_NOT_TRUSTED/);
+  assert.doesNotThrow(()=>createJacoLinkHost({file,origin:'https://jacocode.com'}));
+  for(const origin of ['https://jaco-cloud-relay-validation.onrender.com','https://jaco-cloud-validation.onrender.com','https://cloud.jacocode.com','https://other-service.onrender.com'])
+    assert.throws(()=>createJacoLinkHost({file,origin}),/LINK_ORIGIN_NOT_TRUSTED/,origin);
+});
+
+test('JACO Link Android chat keeps message text readable and visible above the keyboard',()=>{
+  const base='site/jacocode.com/public/link/';
+  const css=fs.readFileSync(base+'style.css','utf8');
+  const html=fs.readFileSync(base+'remote.html','utf8');
+  const mobile=css.slice(css.lastIndexOf('/* Android readability:'));
+  assert.match(mobile,/font:clamp\(17px,4.25vw,18px\)/,'mobile base text must not be smaller than 17px');
+  assert.match(mobile,/\.app\{height:100vh;height:100dvh;min-height:0/,'the shell must use the dynamic viewport');
+  assert.match(mobile,/\.messages\{flex:1 1 0;min-height:0/,'chat scroll area must shrink when Android keyboard opens');
+  assert.match(mobile,/\.msg\{[^}]*font-size:1rem/,'conversation text must use readable body size');
+  assert.match(mobile,/\.msg\{[^}]*line-height:1\.65/,'conversation lines must be comfortably spaced');
+  assert.match(mobile,/\.msg small\{[^}]*font-size:\.75rem/,'speaker labels must remain readable');
+  assert.match(html,/interactive-widget=resizes-content/,'Android keyboard must resize the layout viewport');
+});
+const machine='a'.repeat(32), otherMachine='b'.repeat(32);
+const req=(path,body)=>new Request('https://internal'+path,{method:'POST',body:JSON.stringify(body)});
+const hostsOf=async r=>(await(await r.instance.fetch(new Request('https://internal/hosts'))).json()).hosts;
+
+test('a computer shows its real name, and the owner can rename it',async()=>{
+  const r=room(),host=new Socket('host',did);r.sockets.push(host);
+  await r.storage.put('device:'+did,{createdAt:'2026-12-10T00:00:00Z'});
+  assert.equal((await hostsOf(r))[0].label,'Windows PC','an unidentified computer keeps the generic name');
+  await r.instance.webSocketMessage(host,JSON.stringify({type:'host_identity',name:'DESKTOP-GBV9PUQ',machineId:machine}));
+  assert.equal((await hostsOf(r))[0].label,'DESKTOP-GBV9PUQ');
+  assert.equal((await r.instance.fetch(req('/rename',{deviceId:did,name:'  Rick <b>desk</b>  '}))).status,200);
+  assert.equal((await hostsOf(r))[0].label,'Rick b desk /b','angle brackets are removed and the name is trimmed');
+  assert.equal((await hostsOf(r))[0].name,'DESKTOP-GBV9PUQ');
+  await r.instance.fetch(req('/rename',{deviceId:did,name:''}));
+  assert.equal((await hostsOf(r))[0].label,'DESKTOP-GBV9PUQ','an empty name goes back to the real name');
+  assert.equal((await r.instance.fetch(req('/rename',{deviceId:'zzzzzzzzzzzzzzzzzz',name:'x'}))).status,404);
+});
+
+test('pairing the same machine again replaces the old pairing and keeps the chosen name',async()=>{
+  const r=room(),oldId='oldoldoldoldoldoldold',newHost=new Socket('host',did);r.sockets.push(newHost);
+  await r.storage.put('device:'+oldId,{createdAt:'2026-12-06T00:00:00Z',machineId:machine,name:'DESKTOP-GBV9PUQ',customLabel:'Studio PC'});
+  await r.storage.put('health:'+oldId,{receivedAt:'x'});
+  await r.storage.put('device:'+did,{createdAt:'2026-12-10T00:00:00Z'});
+  await r.instance.webSocketMessage(newHost,JSON.stringify({type:'host_identity',name:'DESKTOP-GBV9PUQ',machineId:machine}));
+  const hosts=await hostsOf(r);
+  assert.deepEqual(hosts.map(h=>h.deviceId),[did]);
+  assert.equal(hosts[0].label,'Studio PC');
+  assert.equal(await r.storage.get('revoked:'+oldId),true,'the old pairing can never connect again');
+  assert.equal(await r.storage.get('health:'+oldId),undefined);
+});
+
+test('a different machine, or one that is online, is never replaced',async()=>{
+  const r=room(),a='aaaaaaaaaaaaaaaaaaaa',b='bbbbbbbbbbbbbbbbbbbb',c='cccccccccccccccccccc';
+  const hostC=new Socket('host',c),hostB=new Socket('host',b);r.sockets.push(hostC,hostB);
+  await r.storage.put('device:'+a,{createdAt:'1',machineId:otherMachine,name:'LAPTOP'});
+  await r.storage.put('device:'+b,{createdAt:'2',machineId:machine,name:'CLONE'});
+  await r.storage.put('device:'+c,{createdAt:'3'});
+  await r.instance.webSocketMessage(hostC,JSON.stringify({type:'host_identity',name:'DESKTOP',machineId:machine}));
+  assert.deepEqual((await hostsOf(r)).map(h=>h.deviceId).sort(),[a,b,c]);
+  await r.instance.webSocketMessage(hostC,JSON.stringify({type:'host_identity',name:'x',machineId:'not-a-hash'}));
+  assert.equal((await r.storage.get('device:'+c)).machineId,machine,'an invalid id is ignored');
+});
+
+test('another account\'s room is never touched by an identity report',async()=>{
+  const a=room(),b=room();
+  const host=new Socket('host',did);a.sockets.push(host);
+  await a.storage.put('device:'+did,{createdAt:'1'});
+  await b.storage.put('device:other0other0other0',{createdAt:'1',machineId:machine});
+  await a.instance.webSocketMessage(host,JSON.stringify({type:'host_identity',name:'PC',machineId:machine}));
+  assert.equal(await b.storage.get('revoked:other0other0other0'),undefined);
+  assert.ok(await b.storage.get('device:other0other0other0'));
+});
+
+test('an old pairing that never identified itself is marked as a possible duplicate, never removed by itself',async()=>{
+  const r=room(),host=new Socket('host',did);r.sockets.push(host);
+  await r.storage.put('device:'+did,{createdAt:'3',machineId:machine,name:'DESKTOP'});
+  await r.storage.put('device:legacylegacylegacy1',{createdAt:'1'});
+  const {computers}=await(await r.instance.fetch(new Request('https://internal/health'))).json();
+  assert.equal(computers.find(c=>c.deviceId==='legacylegacylegacy1').possibleDuplicate,true);
+  assert.equal(computers.find(c=>c.deviceId===did).possibleDuplicate,false);
+  assert.equal((await hostsOf(r)).length,2);
+});
+
+test('the host sends its identity once connected, and a missing identity never blocks the connection',async()=>{
+  const sockets=[];
+  class Ws extends EventEmitter{constructor(){super();this.readyState=0;this.sent=[];}send(v){this.sent.push(JSON.parse(v));}close(){}}
+  const file=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'jaco-id-')),'host.json');
+  fs.writeFileSync(file,JSON.stringify({hostToken:'x.y',deviceId:did,origin:'https://jacocode.com'}));
+  for(const provider of [async()=>({name:'DESKTOP-GBV9PUQ',machineId:machine}),async()=>{throw Error('no id');}]){
+    const link=createJacoLinkHost({file,websocketFactory:()=>{const w=new Ws();sockets.push(w);return w;},identityProvider:provider,schedule:()=>0,cancel:()=>{}});
+    link.resume();
+    const ws=sockets.at(-1);ws.readyState=1;ws.emit('open');
+    await new Promise(r=>setImmediate(r));
+    link.stop();
+  }
+  assert.deepEqual(sockets[0].sent,[{type:'host_identity',name:'DESKTOP-GBV9PUQ',machineId:machine}]);
+  assert.deepEqual(sockets[1].sent,[]);
 });

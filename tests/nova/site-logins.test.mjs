@@ -98,6 +98,8 @@ test('the agent shell cannot approve a login or touch the budget or the secret s
   for (const command of [
     'curl -X POST -H "Origin: http://127.0.0.1:3000" http://127.0.0.1:3000/api/aura/logins -d "{}"',
     'curl -X PATCH http://127.0.0.1:3000/api/aura/budget -d "{\\"monthlyCloudUsd\\":999}"',
+    `node -e "fetch('http://127.0.0.1:3000/api/aura/workbench/link/connections/share',{method:'POST',headers:{origin:'http://127.0.0.1:3000'},body:'{}'})"`,
+    `node -e "require('fs').writeFileSync('.jaco/mcp/shared-connections.json','{}')"`,
     'cat ~/.jaco/site-logins.json', 'type %USERPROFILE%\.jaco\secret.key',
   ]) for (const sandbox of [false, true]) {
     const verdict = operatorApprovalCheck({ type: 'shell', data: { command } }, { sandbox });

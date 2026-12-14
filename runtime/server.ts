@@ -73,6 +73,7 @@ hydrateEnvFromStore(process.env);
 const paidModelsAllowed = () => process.env.JACO_ALLOW_PAID_MODELS !== '0';
 import { createProjectRoot } from './src/server/projectRoot.mjs';
 import { createWorkbenchProjectBinding } from './src/server/workbenchProjectBinding.mjs';
+import { createGuidedMcpConnection } from './src/server/mcp/guidedMcpConnection.mjs';
 import { AuraMcpSourceRegistry } from './src/server/mcp/auraMcpSourceRegistry.js';
 
 const execAsync = util.promisify(exec);
@@ -121,6 +122,11 @@ import { AgentReputation, createAgentBoardRouter } from './src/server/connected/
 import { mountDeviceWorkplace } from './src/server/connected/deviceWorkplace.mjs';
 import { mountConnectionSetup } from './src/server/connected/connectionSetup.mjs';
 import { createJacoLinkHost } from './src/server/connected/jacoLinkHost.mjs';
+import { readMachineIdentity } from './src/server/connected/machineIdentity.mjs';
+import { createWakeSupport } from './src/server/connected/wakeSupport.mjs';
+import { createAuraCallBroker, mountAuraCallRoutes } from './src/server/connected/auraCallBroker.mjs';
+import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
+import { createComputerHealth } from './src/server/connected/computerHealth.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -139,6 +145,7 @@ import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } fro
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
 import { createPlanComments, planView } from "./src/server/connected/auraPlan.mjs";
+import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
@@ -1028,13 +1035,22 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // One Aura runtime remains the owner of local state and execution. JACO Link is
   // only an optional outbound customer transport; no local port or tunnel exposed.
   let jacoLink: ReturnType<typeof createJacoLinkHost> | null = null;
+  const computerHealth = createComputerHealth({
+    linkState: () => String(jacoLink?.status?.()?.state || ''),
+    reconnectLink: async () => { if (!jacoLink) throw new Error('LINK_HOST_UNAVAILABLE'); jacoLink.stop(); jacoLink.resume(); },
+    stateFile: path.join(WORKSPACE_ROOT, '.jaco', 'health', 'pending.json'), dir: WORKSPACE_ROOT,
+  });
   try {
     const linkOrigin = process.env.JACO_LINK_ORIGIN || 'https://jacocode.com';
-    const linkStateFile = linkOrigin === 'https://jacocode.com' ? 'host.json' : linkOrigin === 'https://cloud.jacocode.com' ? 'host-cloud.json' : 'host-render-validation.json';
+    // createJacoLinkHost rejects any origin other than https://jacocode.com (the Cloudflare control plane).
+    const linkStateFile = 'host.json';
     jacoLink = createJacoLinkHost({
       origin: linkOrigin,
       file: path.join(WORKSPACE_ROOT, '.jaco', 'link', linkStateFile),
       localBaseUrl: 'http://127.0.0.1:' + PORT,
+      wake: createWakeSupport(),
+      healthProvider: () => computerHealth.snapshot(),
+      identityProvider: () => readMachineIdentity(),
     });
     if (process.env.JACO_LINK_ENABLED !== '0') jacoLink.resume();
   } catch (error) {
@@ -1112,6 +1128,32 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // JACO_AURA_VOICE=piper puts the local voice first again.
   // Style is a bounded local preference in the canonical Continuum KnowledgeStore.
   // Never treat model-generated text or playback frequency as approval.
+  // Private optional stage media. No assets are placed in the public static tree.
+  const auraStageMediaDir = process.env.JACO_AURA_STAGE_MEDIA_DIR ??
+    (process.platform === 'win32' && process.env.LOCALAPPDATA && path.isAbsolute(process.env.LOCALAPPDATA)
+      ? path.join(process.env.LOCALAPPDATA, 'JACO', 'AuraStageMedia')
+      : undefined);
+  const auraStageMediaFiles = {
+    '/api/aura/stage-media/333e2.glb': ['AuraCam333E2-private.glb', 'model/gltf-binary'],
+    '/api/aura/stage-media/model.glb': ['AuraCam333E2-G-portrait.glb', 'model/gltf-binary'],
+    '/api/aura/stage-media/background.mp4': ['background.mp4', 'video/mp4'],
+  } as const;
+  for (const [route, [file, type]] of Object.entries(auraStageMediaFiles)) {
+    app.get(route, requireLocalUiSameOrigin, (req, res) => {
+      if (!/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(req.get('host') || '') ||
+          req.get('sec-fetch-site') === 'cross-site' || req.get('cf-connecting-ip') || req.get('forwarded')) {
+        return res.status(403).end();
+      }
+      if (!auraStageMediaDir || !path.isAbsolute(auraStageMediaDir)) return res.status(404).end();
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.type(type).sendFile(file, {root: auraStageMediaDir, cacheControl: false}, error => {
+        if (error && !res.headersSent) res.status(404).end();
+        else if (error) res.end();
+      });
+    });
+  }
   app.get('/api/aura/motion/style',requireLocalUiSameOrigin,(_req,res)=>{
     res.set('Cache-Control','no-store');
     try{return res.json({style:readMotionStyle(continuumSurface.runtime.knowledge)});}catch{return res.status(503).json({error:'STYLE_UNAVAILABLE'});}
@@ -1152,6 +1194,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
     res.setHeader('Cache-Control', 'no-store');
     res.json({ success: true, explicitSelection: true, engines: { gemini: Boolean(process.env.GEMINI_API_KEY), neural: 'not-probed', piper: piperVoice.available() } });
   });
+  mountAuraCallRoutes(app, createAuraCallBroker(), requireLocalUi);
   app.post('/api/aura/voice/speak', requireLocalUiSameOrigin, async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
     if (!text.trim() || text.length > 6000) return res.status(400).json({ success: false, error: 'VOICE_TEXT_INVALID' });
@@ -1581,7 +1624,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.23.1',
+    version: '0.24.0',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -1644,8 +1687,8 @@ const notifyPhone = async (action) => {
       sourceCommit,
       success: true,
       product: 'JACO Autonomus IDE',
-      version: JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version,
-      releaseId: 'jaco-code-0.23.1',
+      // One version source: runtime/package.json (kept equal to the root package.json).
+      ...(v => ({ version: v, releaseId: 'jaco-code-' + v }))(JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version),
       canonicalGui: 'JACO Autonomous IDE',
       executionProfile: process.env.JACO_LITE === '1' ? 'lite' : 'full',
       workplaceRequired: process.env.JACO_LITE === '1'
@@ -2797,6 +2840,25 @@ const notifyPhone = async (action) => {
   // Local Continuum knowledge, read-only and backed by the existing durable knowledge ledger.
   // Customer onboarding is local-only; no cloud account can create a new PC
   // pairing or read the temporary poll credential through the Remote UI.
+  // Computer Health. Reading is allowed over JACO Link; a chat can only queue a suggestion. Running an action
+  // needs a click in the local UI: that route is same-origin only and is not on the Link allowlist.
+  const healthRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.json({ success: true, ...await run(req) }); }
+    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'HEALTH_UNAVAILABLE' }); }
+  };
+  app.get('/api/aura/workbench/health', requireLocalUi, healthRoute(async () => ({ health: await computerHealth.snapshot() })));
+  app.post('/api/aura/workbench/health/suggest', requireLocalUi, healthRoute(async req => {
+    const queued = computerHealth.suggest({ action: String(req.body?.action || ''), reason: String(req.body?.reason || ''), from: String(req.body?.from || 'chat') });
+    seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'health.suggested', message: String(req.body?.action || '').slice(0, 40), verified: true, receipt: { action: String(req.body?.action || '').slice(0, 40) } });
+    return { ...queued, next: 'Waiting for the user to click Run in Computer Health on the computer.' };
+  }));
+  app.post('/api/aura/workbench/health/run', requireLocalUiSameOrigin, healthRoute(async req => {
+    const result = await computerHealth.run(String(req.body?.action || ''));
+    seerLiveWorkstream.record({ actor: 'Operator', type: 'health.action', message: result.action, verified: true, receipt: { action: result.action } });
+    return result;
+  }));
+  app.post('/api/aura/workbench/health/dismiss', requireLocalUiSameOrigin, healthRoute(async req => ({ dismissed: computerHealth.dismiss(String(req.body?.id || '').slice(0, 40)) })));
   app.get('/api/aura/workbench/link/status', requireLocalUiSameOrigin, (_req, res) => {
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
     return res.json({success:true,...jacoLink.status()});
@@ -2811,6 +2873,40 @@ const notifyPhone = async (action) => {
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
     jacoLink.stop();return res.json({success:true,...jacoLink.status()});
   });
+  // MCP connections for assistants on the operator's JACO account. Choosing what is shared happens only on this
+  // computer and is not part of the Link protocol; the other four are what JACO Link may call.
+  const linkConnections = createLinkConnections({
+    host: mcpHost, file: path.join(WORKSPACE_ROOT, '.jaco', 'mcp', 'shared-connections.json'),
+    canRead: () => connectedRuntime.capabilities?.isTaskEnabled?.('mcp-call') !== false && operatorTaskEnabled(mcpAuthorityRoot(mcpHost), 'mcp-call'),
+    canChange: () => connectedRuntime.capabilities?.isTaskEnabled?.('mcp-write') !== false && operatorTaskEnabled(mcpAuthorityRoot(mcpHost), 'mcp-write'),
+  });
+  const linkConnectionRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.json({ success: true, ...await run(req) }); }
+    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'LINK_CONNECTIONS_UNAVAILABLE' }); }
+  };
+  app.get('/api/aura/workbench/link/connections', requireLocalUi, linkConnectionRoute(() => ({ connections: linkConnections.shared() })));
+  app.post('/api/aura/workbench/link/connections/tools', requireLocalUi, linkConnectionRoute(req => linkConnections.tools(String(req.body?.connection || ''))));
+  const runLinkTool = (mode: 'call' | 'change') => linkConnectionRoute(async req => {
+    const connection = String(req.body?.connection || ''), tool = String(req.body?.tool || '').slice(0, 128);
+    try {
+      const result = await linkConnections[mode](connection, tool, req.body?.arguments ?? {});
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: !result.isError, receipt: { server: connection, tool, mode, isError: result.isError } });
+      return result;
+    } catch (error: any) {
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.refused', message: `${connection.slice(0, 60)}.${tool}: ${error?.message}`, verified: false, receipt: { server: connection.slice(0, 60), tool, mode, error: error?.message } });
+      throw error;
+    }
+  });
+  app.post('/api/aura/workbench/link/connections/call', requireLocalUi, runLinkTool('call'));
+  app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
+  app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices() })));
+  app.post('/api/aura/workbench/link/connections/share', requireLocalUiSameOrigin, linkConnectionRoute(req => {
+    // The operator's own act in JACO's page. operator-action-guard also stops the agent's shell from calling this.
+    const site = req.get('sec-fetch-site');
+    if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
+    return linkConnections.setShared(String(req.body?.connection || ''), String(req.body?.access || ''), String(req.body?.fingerprint || ''));
+  }));
 
   app.get('/api/aura/workbench/local-memory', requireLocalUi, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -2877,6 +2973,23 @@ const notifyPhone = async (action) => {
     try { res.json({ success: true, removed: removeSiteLogin(String(req.query.site || '')) }); }
     catch (error: any) { res.status(400).json({ success: false, error: String(error?.message || error).slice(0, 80) }); }
   });
+  // Shared memory for the chats on this account, kept on this computer. The three link routes are what JACO Link may
+  // call; listing and deleting for the operator is only available from JACO's own page.
+  const sharedMemory = createSharedMemory({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'shared-memory.json') });
+  const memoryRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.json({ success: true, ...await run(req) }); }
+    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'MEMORY_UNAVAILABLE' }); }
+  };
+  app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind, goalId: req.body?.goalId })));
+  app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId }) })));
+  app.post('/api/aura/workbench/link/plan-comment', requireLocalUi, memoryRoute(req => ({ comment: planComments.add({ graphId: req.body?.graphId, nodeKey: req.body?.nodeKey, text: req.body?.text, author: 'operator', source: `assistant ${String(req.body?.chat || '')}`.trim() }) })));
+  app.get('/api/aura/workbench/link/memory/entries', requireLocalUiSameOrigin, memoryRoute(() => sharedMemory.list({ limit: 50 })));
+  app.post('/api/aura/workbench/link/memory/delete', requireLocalUiSameOrigin, memoryRoute(req => {
+    const site = req.get('sec-fetch-site');
+    if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('MEMORY_DELETE_REQUIRES_INTERFACE'), { status: 403 });
+    return { removed: sharedMemory.remove(String(req.body?.id || '')) };
+  }));
   app.get('/api/aura/plan/comments', requireLocalUi, (req, res) => res.json({ success: true, comments: planComments.list(String(req.query.graphId || '') || undefined) }));
   app.post('/api/aura/plan/comments', requireLocalUi, (req, res) => {
     const origin = req.get('origin');
@@ -5800,16 +5913,21 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/chat/models', requireLocalUi, async (_req, res) => {
     const cloud = auraOllamaModelCatalog();
     const preferred = String(process.env.JACO_AURA_DEFAULT_MODEL || '');
-    // The models each connected provider really lists (same cached probe as Nova's planner choice), so the
-    // chat can pick any of them and not only the registered default.
-    const listed: Record<string, any> = await connectedPlannerChoices().catch(() => ({}));
+    // Keep the manual-provider catalogue for legacy clients, but project Aura's
+    // canonical selection from the same owner as /api/aura/model. A selection
+    // is not evidence that the provider is connected or ready to infer.
+    res.setHeader('Cache-Control', 'no-store');
+    const canonical = await plannerState().catch(() => null);
     const scan = await connectedRuntime.providers.scan();
     const providers = auraChatProviderCatalog(connectedRuntime.providers).map((p: any) => ({
       ...p, availability: scan.find((row: any)=>row.id===p.id)?.state || 'UNOBSERVED', observedAt: new Date().toISOString(),
       models: scan.find((row: any)=>row.id===p.id)?.modelIds || [], configuredModels: p.models,
     }));
     res.json({ success: true, default: cloud.includes(preferred) ? `ollama:${preferred}` : 'seer', cloud,
-      providers, dailyCapUsd: continuumSurface.runtime.economic.snapshot().policy.dailyCloudUsd, scope: 'manual-chat-only' });
+      providers, dailyCapUsd: continuumSurface.runtime.economic.snapshot().policy.dailyCloudUsd, scope: 'manual-chat-only',
+      canonicalChoice: canonical?.choice ?? null,
+      canonicalChoiceState: canonical === null ? 'UNAVAILABLE' : canonical.choice?.provider && canonical.choice?.model ? 'SELECTED' : 'UNSELECTED',
+      canonicalChoiceSource: '/api/aura/model' });
   });
 
   const costBalances = createBalanceFetcher({ env: process.env });
