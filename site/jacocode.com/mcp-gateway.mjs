@@ -409,8 +409,10 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     },
     async jaco_action_status(account, args) {
       const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/status', { body: { actionId: args.actionId } });
-      return answer({ actionId: args.actionId, status: text(body?.status, 30), type: text(body?.type, 10), path: text(body?.path, 300), command: text(body?.command, 300), exitCode: Number.isInteger(body?.exitCode) ? body.exitCode : undefined,
-        output: text(body?.output, 12000), outputTruncated: body?.truncated === true || undefined, beforeHash: text(body?.beforeHash, 64), afterHash: text(body?.afterHash, 64) });
+      const verified = body?.status === 'DONE' && body?.type === 'write' && body?.verified === true && /^[a-f0-9]{64}$/.test(body?.afterHash || '') && Number.isInteger(body?.bytes) && body.bytes >= 0 && body.bytes <= 40 * 1024;
+      const status = body?.status === 'DONE' && body?.type === 'write' && !verified ? 'UNKNOWN' : text(body?.status, 30);
+      return answer({ actionId: args.actionId, status, type: text(body?.type, 10), path: text(body?.path, 300), command: text(body?.command, 300), exitCode: Number.isInteger(body?.exitCode) ? body.exitCode : undefined,
+        output: text(body?.output, 12000), outputTruncated: body?.truncated === true || undefined, verified, ...(verified ? { bytes: body.bytes } : {}), beforeHash: text(body?.beforeHash, 64), afterHash: verified ? body.afterHash : undefined });
     },
     jaco_write_file(account, args, token) {
       if (SECRET.test(args.content)) throw new Refusal('SECRET_IN_FILE', 'The content looks like it contains a key or password. Remove it; the user can store secrets in JACO on the computer instead.');

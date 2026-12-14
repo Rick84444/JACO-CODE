@@ -778,10 +778,11 @@ test('two chat grants on one account share the direct read, goal receipt and sco
 
 test('computer tools: a file change is only proposed, once per requestId, and an old computer gets a plain answer', async () => {
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
+  let readbackVerified = false;
   const pc = await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.0' } }
     : rpc.path.endsWith('/workspace/write') ? { status: 200, body: { success: true, actionId: 'action-1765670400000-abcd1234', status: 'PENDING_APPROVAL' } }
     : rpc.path.endsWith('/workspace/read') ? { status: 200, body: { success: true, type: 'file', path: 'a.txt', size: 2, sha256: 'a'.repeat(64), offset: 0, content: 'hi', truncated: false } }
-    : { status: 200, body: { success: true, status: 'DONE', type: 'write', path: 'a.txt', afterHash: 'abc' } });
+    : { status: 200, body: { success: true, status: 'DONE', type: 'write', path: 'a.txt', ...(readbackVerified ? { verified: true, bytes: 3, afterHash: 'a'.repeat(64) } : { afterHash: 'abc' }) } });
   const read = (await w.call(token, 'jaco_read_file', { path: 'a.txt' })).structuredContent;
   assert.equal(read.content, 'hi'); assert.equal(read.sha256, 'a'.repeat(64));
   const args = { path: 'a.txt', content: 'new', expectedHash: 'a'.repeat(64), requestId: 'req-write-0001' };
@@ -791,7 +792,11 @@ test('computer tools: a file change is only proposed, once per requestId, and an
   assert.equal(again.duplicate, true); assert.equal(again.actionId, first.actionId);
   assert.equal(pc.seen.filter(r => r.path.endsWith('/workspace/write')).length, 1, 'never sent twice');
   assert.equal((await w.call(token, 'jaco_write_file', { ...args, requestId: 'req-write-0002', content: 'key ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_FILE');
-  assert.equal((await w.call(token, 'jaco_action_status', { actionId: first.actionId })).structuredContent.status, 'DONE');
+  const legacy = (await w.call(token, 'jaco_action_status', { actionId: first.actionId })).structuredContent;
+  assert.equal(legacy.status, 'UNKNOWN'); assert.equal(legacy.verified, false); assert.equal(legacy.afterHash, undefined);
+  readbackVerified = true;
+  const proven = (await w.call(token, 'jaco_action_status', { actionId: first.actionId })).structuredContent;
+  assert.equal(proven.status, 'DONE'); assert.equal(proven.verified, true); assert.equal(proven.bytes, 3); assert.equal(proven.afterHash, 'a'.repeat(64));
   const noWrite = (await w.connect('owner', { ticked: ['jaco.read', 'jaco.tools'] })).tokens.access_token;
   assert.equal((await w.call(noWrite, 'jaco_write_file', { ...args, requestId: 'req-write-0003' })).structuredContent.error, 'PERMISSION_MISSING');
   pc.host.close();

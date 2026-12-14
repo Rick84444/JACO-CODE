@@ -15,7 +15,31 @@ const MAX_READ = 64 * 1024, MAX_WRITE = 40 * 1024, MAX_ENTRIES = 200, MAX_OUTPUT
 // Same family of paths the Aura chat tools refuse, plus the operator's own state.
 const FORBIDDEN = /(^|[\\/])(\.git|\.jaco|\.agent-state|\.ssh|node_modules)([\\/]|$)|(^|[\\/])\.env|secret|credential|\.pem$|\.key$|(^|[\\/])id_(rsa|ed25519|ecdsa)/i;
 const refuse = (code, status = 409) => Object.assign(new Error(code), { status });
+// Independent receipt observation; only called after an approved write returns.
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
+export async function verifyApprovedLinkWrite(file, content) {
+  const expected = Buffer.from(content, 'utf8');
+  if (expected.length > MAX_WRITE) throw new Error('LINK_WRITE_READBACK_UNVERIFIED');
+  const before = await fs.promises.lstat(file);
+  if (!before.isFile() || before.nlink !== 1 || before.size !== expected.length) throw new Error('LINK_WRITE_READBACK_UNVERIFIED');
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== expected.length) throw new Error('LINK_WRITE_READBACK_UNVERIFIED');
+    const actual = Buffer.alloc(expected.length + 1);
+    let at = 0;
+    while (at < actual.length) {
+      const { bytesRead } = await handle.read(actual, at, actual.length - at, at);
+      if (!bytesRead) break;
+      at += bytesRead;
+    }
+    const after = await fs.promises.lstat(file);
+    if (!after.isFile() || after.nlink !== 1 || after.dev !== stat.dev || after.ino !== stat.ino ||
+        after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs ||
+        at !== expected.length || !expected.equals(actual.subarray(0, at))) throw new Error('LINK_WRITE_READBACK_UNVERIFIED');
+    return { afterHash: sha(actual.subarray(0, at)), bytes: at, independentlyReadBack: true };
+  } finally { await handle.close(); }
+}
 /** Block legacy Link terminal proposals before the common executor can inspect arguments or spawn. */
 export function refuseLegacyLinkTerminalAction(action) {
   if (action?.type !== 'terminal_exec' || action?.source !== 'link-assistant') return false;
@@ -190,8 +214,9 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
       if (!action || action.source !== 'link-assistant') throw refuse('NOT_FOUND', 404);
       const state = { pending: 'PENDING_APPROVAL', approved: 'RUNNING', rejected: 'REJECTED', executed: 'DONE', failed: 'FAILED' }[action.status] || 'UNKNOWN';
       const result = action.result && typeof action.result === 'object' ? action.result : null;
-      return { status: state, type: action.type === 'file_write' ? 'write' : 'run', path: action.targetFilePath || undefined, command: action.command || undefined,
-        ...(result ? { exitCode: result.exitCode ?? undefined, output: typeof result.output === 'string' ? result.output.slice(-MAX_OUTPUT) : undefined, truncated: result.truncated === true || undefined, beforeHash: result.beforeHash, afterHash: result.afterHash } : {}) };
+      const verified = state === 'DONE' && action.type === 'file_write' && result?.success === true && result.independentlyReadBack === true && /^[a-f0-9]{64}$/.test(result.afterHash || '') && Number.isInteger(result.bytes) && result.bytes >= 0 && result.bytes <= MAX_WRITE;
+      return { status: state === 'DONE' && action.type === 'file_write' && !verified ? 'UNKNOWN' : state, verified, ...(verified ? { bytes: result.bytes } : {}), type: action.type === 'file_write' ? 'write' : 'run', path: action.targetFilePath || undefined, command: action.command || undefined,
+        ...(result ? { exitCode: result.exitCode ?? undefined, output: typeof result.output === 'string' ? result.output.slice(-MAX_OUTPUT) : undefined, truncated: result.truncated === true || undefined, beforeHash: result.beforeHash, afterHash: verified ? result.afterHash : undefined } : {}) };
     },
   };
 }
