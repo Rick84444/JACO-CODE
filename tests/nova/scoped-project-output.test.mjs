@@ -70,10 +70,8 @@ test('one project mandate covers a sequence of distinct writes until expiration,
   const { root, make, grant } = fixture(t);
   const receipts = [];
   let stamp = 1000;
-  let approvalDecisions = 0;
   // The trusted host reviews the scope once. Every operation checks that same
   // standing decision; none of the file requests is an approval request.
-  approvalDecisions++;
   const tool = make({ now: () => stamp, resolveOperatorGrant: () => grant });
   for (const [i, text] of ['first result', 'second result', 'final summary'].entries()) {
     const input = { requestId: 'sequence-00' + i, text };
@@ -83,7 +81,6 @@ test('one project mandate covers a sequence of distinct writes until expiration,
     assert.deepEqual(tool.create(identity, input), receipt);
     receipts.push(receipt);
   }
-  assert.equal(approvalDecisions, 1);
   assert.equal(new Set(receipts.map(r => r.actionId)).size, 3);
   assert.equal(files(root).filter(x => x.endsWith('.txt')).length, 3);
   for (const [key, value] of Object.entries({ accountId: 'account-b', deviceId: 'computer2', projectId: 'project-2', clientId: 'another-client' })) {
