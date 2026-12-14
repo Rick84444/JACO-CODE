@@ -192,3 +192,19 @@ test('Windows, npm, Termux, Continuum and A2A advertise one product release vers
   const router = read('runtime/server.ts').match(/app\.use\(createA2ARouter\(\{([\s\S]*?)\n  \}\)\);/);
   assert.ok(router?.[1].includes("version: '" + version + "'"), 'A2A AgentCard product version');
 });
+
+test('Windows upgrades refuse a locked bundled Node unless the operator authorizes quiescing', () => {
+  const product = (file) => fs.readFileSync(new URL('../../windows/product/' + file, import.meta.url), 'utf8');
+  const setup = product('JACO.iss');
+  const guard = product('Upgrade-Preflight.cs');
+  const proof = product('Test-InstalledReadOnly.ps1');
+  assert.match(setup, /ExtractTemporaryFile\('JACO-Upgrade-Preflight.exe'\)/);
+  assert.match(setup, /JACO_SETUP_IN_USE/);
+  assert.match(setup, /JACOQUIESCE\|0/);
+  assert.match(setup, /InitializeUninstall/);
+  assert.match(guard, /QueryFullProcessImageName/);
+  assert.match(guard, /identity.User.Equals\(user\)/);
+  assert.match(guard, /TerminateProcess\(SafeWaitHandle process/);
+  assert.match(proof, /CI_SETUP_LOCK_EXPECTED_SAFE_REFUSAL/);
+  assert.match(proof, /CI_SETUP_LOCK_WRONG_PROCESS_OR_DATA_LOST/);
+});
