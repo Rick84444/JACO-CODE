@@ -1,0 +1,23 @@
+// Static contract of the setup step that closes an older JACO from another folder. It cannot run PowerShell or Inno
+// Setup here: what it checks is that the safety rules are in the files that ship.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const read = f => fs.readFileSync(new URL('../../windows/product/' + f, import.meta.url), 'utf8');
+const script = read('Stop-PreviousJaco.ps1'), iss = read('JACO.iss');
+
+test('the helper only touches JACO node processes of another folder and never deletes files', () => {
+  assert.match(script, /Name='node\.exe'/);
+  assert.match(script, /health-guardian\|local-stack/);
+  assert.match(script, /\$InstallRoot/, 'this installation is excluded');
+  assert.doesNotMatch(script, /Remove-Item|Set-Content|Out-File|Move-Item|Rename-Item/);
+  assert.match(script, /exit 10/); assert.match(script, /Sort-Object \{ -not \$_\.Guardian \}/, 'guardians first');
+});
+
+test('setup asks before closing anything, never does it silently, and ships the helper', () => {
+  assert.match(iss, /Source: "\{#SourcePath\}Stop-PreviousJaco\.ps1"/);
+  assert.match(iss, /CurStep = ssPostInstall\) and \(not WizardSilent\)/);
+  assert.match(iss, /MB_YESNO\) = IDYES/);
+  assert.ok(iss.indexOf("'-Report'") < iss.indexOf("'-Stop'"), 'report before stop');
+});
