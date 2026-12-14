@@ -79,16 +79,47 @@ test('Render is retired as a Link path: no live entry point or host trust points
   assert.match(readFileSync('docs/architecture/LINK_CONTROL_PLANE.md', 'utf8'), /Cloudflare is production/);
 });
 
-test('the install page starts the Windows installer download by itself and tells when the computer connected', () => {
+test('Windows setup is available by explicit click, never on a page visit', () => {
   const html = readFileSync('site/jacocode.com/public/link/install.html', 'utf8');
   const js = readFileSync('site/jacocode.com/public/link/install.js', 'utf8');
-  assert.match(html, /href="\/download\/JACO-Setup\.exe"/, 'the manual button points at the same installer');
-  assert.match(html, /src="\/link\/install\.js"/, 'no inline script: the site CSP only allows its own scripts');
-  assert.match(js, /FILE = '\/download\/JACO-Setup\.exe'/);
-  assert.match(js, /a\.click\(\)/, 'the download starts without a click');
-  assert.match(js, /!windows/, 'other systems are not given a Windows installer on their own');
-  assert.match(js, /\/link\/v1\/hosts/, 'the page waits for the computer to connect');
-  assert.doesNotMatch(html + js, /\.cmd/, 'a real setup program, not a script');
+  assert.match(html, /href="\/download\/JACO-Setup\.exe"/);
+  assert.match(html, /src="\/link\/install\.js"/);
+  assert.doesNotMatch(html + js, /\.click\(\)|download starts by itself|startDownload/);
+  assert.match(html, /Start JACO CODE from the Windows Start menu/);
+});
+
+test('install page never confuses account presence with this device, including repeat visits', async () => {
+  const js = readFileSync('site/jacocode.com/public/link/install.js', 'utf8');
+  const { runInNewContext } = await import('node:vm');
+  const cases = [
+    { status: 401, hosts: [], expected: /until you sign in/ },
+    { status: 200, hosts: [{ label: 'Offline PC', online: false }], expected: /No reinstall is needed/ },
+    { status: 200, hosts: [{ label: 'Another PC', online: true }], expected: /Another PC.*does not confirm JACO is installed on this device/ },
+    { status: 200, hosts: [], expected: /Start JACO if it is already installed/ },
+  ];
+  for (const { status, hosts, expected } of cases) {
+    for (let visit = 0; visit < 2; visit += 1) {
+      const nodes = new Map(), timers = [];
+      const document = {
+        createElement: () => ({}),
+        getElementById(id) {
+          if (!nodes.has(id)) nodes.set(id, { textContent: '', replaceChildren(...children) { this.children = children; } });
+          return nodes.get(id);
+        },
+      };
+      const fetch = async path => {
+        assert.equal(path, '/link/v1/hosts');
+        return { status, ok: status === 200, json: async () => ({ hosts }) };
+      };
+      await runInNewContext(js, {
+        document, fetch, navigator: { platform: 'Win32', userAgent: 'Windows' },
+        setTimeout: fn => timers.push(fn),
+      });
+      assert.match(nodes.get('done-text').textContent, expected);
+      assert.equal(timers.length, 1, 'polling stays useful after account status changes');
+      if (status === 401) assert.match(nodes.get('account').children[1].href, /^\/auth\/google\?next=/);
+    }
+  }
 });
 
 test('the Windows Setup shows the same terms and version as the site and asks for full access on its own page', async () => {
