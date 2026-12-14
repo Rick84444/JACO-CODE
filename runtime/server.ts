@@ -1,3 +1,4 @@
+import { readStartupChecklist } from './src/server/connected/startupChecklist.mjs';
 import {readMotionStyle,learnMotionStyle} from './src/server/auraMotionStyleMemory.mjs';
 import { createNeuralFaceHost } from './src/server/auraNeuralFaceHost.mjs';
 import { readRecordedMotionFile, readRecordedBodyFile } from './src/server/auraRecordedMotionHost.mjs';
@@ -2880,6 +2881,11 @@ const notifyPhone = async (action) => {
     return result;
   }));
   app.post('/api/aura/workbench/health/dismiss', requireLocalUiSameOrigin, healthRoute(async req => ({ dismissed: computerHealth.dismiss(String(req.body?.id || '').slice(0, 40)) })));
+  app.get('/api/aura/workbench/startup-checklist', requireLocalUiSameOrigin, async (_req, res) => {
+    const root = process.env.JACO_DATA_DIR || path.dirname(RELEASE_ROOT);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json(await readStartupChecklist(root, jacoLink?.status(), process.env.JACO_LINK_ENABLED === '0'));
+  });
   app.get('/api/aura/workbench/link/status', requireLocalUiSameOrigin, (_req, res) => {
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
     return res.json({success:true,...jacoLink.status()});
