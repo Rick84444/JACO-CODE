@@ -98,6 +98,39 @@ export async function handleLink(request,env,url) {
       return json({error:'PAIRING_CREDENTIALS_REQUIRED'},401);
     return pending(env,code).fetch('https://internal/poll?hash='+encodeURIComponent(await sha(token.slice(7))));
   }
+  if (route==='/link/v1/enrollment/attest' && request.method==='POST') {
+    if(env.LINK_ACCOUNT_PAIRING!=='1'||env.LINK_UPGRADE_ATTESTATION!=='1')
+      return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    const auth=request.headers.get('authorization')||'';
+    const claims=auth.startsWith('Bearer ')&&auth.length<1600
+      ? await checkTicket(auth.slice(7),env.LINK_SIGNING_KEY):null;
+    if(!claims)return json({error:'DEVICE_TOKEN_INVALID'},401);
+    const owner=env.LINK_ENABLED==='private'?privateOwner(env):'';
+    if(owner&&claims.pilot!==await sha(owner))return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
+    const data=await safeJson(request).catch(()=>null);
+    const version=cleanName(data?.version,32), issuedAt=data?.issuedAt, createdAt=Date.now();
+    if(!validCode(data?.nonce)||!/^[A-Za-z0-9_-]{43}$/.test(data?.pollHash||'')||
+       !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(version)||
+       !Number.isSafeInteger(issuedAt)||issuedAt<createdAt-60_000||issuedAt>createdAt+5_000)
+      return json({error:'INVALID_UPGRADE_REQUEST'},400);
+    if(!(await quota(env,'upgrade:'+await sha(claims.sub+':'+claims.did),12)).ok)
+      return json({error:'PAIRING_RATE_LIMITED'},429);
+    const requestId=random(18), until=createdAt+MAX_PAIR_AGE, account=room(env,claims.sub);
+    const reservation=await account.fetch('https://internal/enrollment/upgrade-reserve',{
+      method:'POST',body:JSON.stringify({deviceId:claims.did,nonce:data.nonce,issuedAt}),
+    });
+    if(!reservation.ok)return reservation;
+    const {name}=await reservation.json();
+    const started=await pending(env,requestId).fetch('https://internal/start',{
+      method:'POST',body:JSON.stringify({hash:data.pollHash,until,account:claims.sub,previousDevice:claims.did}),
+    });
+    if(!started.ok)return json({error:'PAIR_START_FAILED'},503);
+    const queued=await account.fetch('https://internal/enrollment/pending',{
+      method:'POST',body:JSON.stringify({requestId,name,version,createdAt,until,upgrade:true,previousDevice:claims.did}),
+    });
+    if(!queued.ok)return json({error:'PAIR_QUEUE_UNAVAILABLE'},503);
+    return json({requestId,expiresAt:new Date(until).toISOString()},201);
+  }
   if (route==='/link/v1/enrollment/poll' && request.method==='POST') {
     if(env.LINK_ACCOUNT_PAIRING!=='1')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
     const auth=request.headers.get('authorization')||'';
@@ -105,7 +138,7 @@ export async function handleLink(request,env,url) {
     if(!validCode(body?.requestId)||!/^Bearer [A-Za-z0-9_-]{43}$/.test(auth))
       return json({error:'PAIRING_CREDENTIALS_REQUIRED'},401);
     return pending(env,body.requestId).fetch('https://internal/enrollment/poll',{
-      method:'POST',body:JSON.stringify({hash:await sha(auth.slice(7))}),
+      method:'POST',body:JSON.stringify({hash:await sha(auth.slice(7)),allowUpgrade:env.LINK_UPGRADE_ATTESTATION==='1'}),
     });
   }
   // All other account requests require the *existing Google* site session.
@@ -118,8 +151,10 @@ export async function handleLink(request,env,url) {
   if (route.startsWith('/link/v1/enrollment/')) {
     if(env.LINK_ACCOUNT_PAIRING!=='1')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
     const account=room(env,session.sub);
-    if(route==='/link/v1/enrollment/pending' && request.method==='GET')
-      return account.fetch('https://internal/enrollment/pending');
+    if(route==='/link/v1/enrollment/pending' && request.method==='GET'){
+      const list=await (await account.fetch('https://internal/enrollment/pending')).json();
+      return json({pending:(list.pending||[]).filter(row=>!row.upgrade||env.LINK_UPGRADE_ATTESTATION==='1').map(({previousDevice:_source,...visible})=>visible)});
+    }
     if(request.method!=='POST')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
     if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
     const data=await safeJson(request).catch(()=>null);
@@ -146,12 +181,22 @@ export async function handleLink(request,env,url) {
       if(!(await quota(env,'enrollment-approve:'+await sha(session.sub),30)).ok)
         return json({error:'PAIRING_RATE_LIMITED'},429);
       const terms=await (await account.fetch('https://internal/terms')).json();
+
       if(!terms.accepted)return json({error:'TERMS_REQUIRED',version:TERMS_VERSION},403);
       const now=Math.floor(Date.now()/1000);
       const token=await signTicket({aud:'jaco-link',role:'host',sub:session.sub,did:data.requestId,iat:now,exp:now+TOKEN_AGE,
         ...(owner?{pilot:await sha(owner)}:{})},env.LINK_SIGNING_KEY);
+      const listing=await (await account.fetch('https://internal/enrollment/pending')).json();
+      const entry=listing.pending?.find(row=>row.requestId===data.requestId);
+      if(entry?.upgrade){
+        if(env.LINK_UPGRADE_ATTESTATION!=='1')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+        const source=await account.fetch('https://internal/enrollment/upgrade-source',{
+          method:'POST',body:JSON.stringify({deviceId:entry.previousDevice}),
+        });
+        if(!source.ok)return source;
+      }
       const result=await pending(env,data.requestId).fetch('https://internal/enrollment/approve',{
-        method:'POST',body:JSON.stringify({account:session.sub,token}),
+        method:'POST',body:JSON.stringify({account:session.sub,token,previousDevice:entry?.previousDevice}),
       });
       if(!result.ok)return result;
       await account.fetch('https://internal/enrollment/pending',{
@@ -285,7 +330,7 @@ export class JacoLinkPairing {
       if(!data.hash || !Number.isFinite(data.until)||data.until>Date.now()+MAX_PAIR_AGE+1000)
         return json({error:'BAD_PAIR'},400);
       if(await this.ctx.storage.get('pair'))return json({error:'DUPLICATE_PAIR'},409);
-      await this.ctx.storage.put('pair',{hash:data.hash,until:data.until,token:null,delivered:false,...(data.account?{account:data.account}:{})});
+      await this.ctx.storage.put('pair',{hash:data.hash,until:data.until,token:null,delivered:false,...(data.account?{account:data.account}:{}),...(data.previousDevice?{previousDevice:data.previousDevice}:{})});
       // Pairing attempts are short-lived. Remove stale DO state so unclaimed
       // customer codes do not create permanent storage cost.
       await this.ctx.storage.setAlarm(data.until+60_000);
@@ -299,6 +344,7 @@ export class JacoLinkPairing {
         if(url.pathname==='/enrollment/approve' && current.account!==data.account)
           return json({error:'PAIR_REQUEST_NOT_FOUND'},404);
         if(url.pathname==='/enrollment/poll'){
+          if(current.previousDevice && data.allowUpgrade!==true)return json({error:'LINK_ROUTE_NOT_FOUND'},404);
           const hash=typeof data.hash==='string'?data.hash:'';
           let diff=hash.length^current.hash.length;
           for(let i=0;i<current.hash.length;i++)diff|=(hash.charCodeAt(i)||0)^current.hash.charCodeAt(i);
@@ -307,6 +353,8 @@ export class JacoLinkPairing {
         if(current.until<=Date.now())return json({error:'PAIR_EXPIRED'},410);
         if(current.delivered)return json({error:'PAIR_ALREADY_DELIVERED'},410);
         if(url.pathname==='/enrollment/approve'){
+          if(current.previousDevice && current.previousDevice!==data.previousDevice)
+            return json({error:'UPGRADE_SOURCE_NOT_VERIFIED'},403);
           if(current.token)return json({error:'PAIR_USED'},409);
           if(typeof data.token!=='string'||data.token.length>1500)return json({error:'TOKEN_INVALID'},400);
           await tx.put('pair',{...current,token:data.token});
@@ -374,6 +422,23 @@ export class JacoLinkRoom {
     const url=new URL(request.url);
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
     if(gateway)return gateway;
+    if(['/enrollment/upgrade-reserve','/enrollment/upgrade-source'].includes(url.pathname) && request.method==='POST'){
+      const data=await request.json();
+      return this.ctx.storage.transaction(async tx=>{
+        const device=await tx.get('device:'+data.deviceId);
+        if(!device||await tx.get('revoked:'+data.deviceId))return json({error:'UPGRADE_SOURCE_NOT_VERIFIED'},403);
+        if(url.pathname==='/enrollment/upgrade-source')return json({name:displayName(device)});
+        if(!Number.isSafeInteger(data.issuedAt)||data.issuedAt<Date.now()-60_000||data.issuedAt>Date.now()+5_000)
+          return json({error:'INVALID_UPGRADE_REQUEST'},400);
+        const key='upgrade-nonces:'+data.deviceId;
+        const seen=(await tx.get(key)||[]).filter(row=>row.until>Date.now());
+        if(seen.some(row=>row.nonce===data.nonce))return json({error:'UPGRADE_REQUEST_REPLAY'},409);
+        if(seen.length>=12)return json({error:'PAIRING_RATE_LIMITED'},429);
+        seen.push({nonce:data.nonce,until:Date.now()+MAX_PAIR_AGE});
+        await tx.put(key,seen);
+        return json({name:displayName(device)});
+      });
+    }
     if(url.pathname==='/enrollment/pending'){
       const data=request.method==='GET'?null:await request.json();
       return this.ctx.storage.transaction(async tx=>{

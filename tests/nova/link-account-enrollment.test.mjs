@@ -77,3 +77,55 @@ test('expiry and missing terms fail closed',async()=>{
   assert.equal((await api('enrollment/approve',A,{requestId})).status,410);
   assert.equal((await api('enrollment/poll',null,{requestId},{authorization:'Bearer '+pollToken})).status,410);
 });
+
+async function registeredOldHost(env,sub,deviceId){
+  env.LINK_ROOMS.get('account:'+sub);
+  const localStore=env.LINK_ROOMS.entries.get('account:'+sub).storage;
+  await localStore.put('device:'+deviceId,{name:'RTX fixture',version:'0.23.1'});
+  const t=Math.floor(Date.now()/1000);
+  const body=Buffer.from(JSON.stringify({aud:'jaco-link',role:'host',sub,did:deviceId,iat:t,exp:t+600})).toString('base64url');
+  const key=await crypto.subtle.importKey('raw',enc.encode(env.LINK_SIGNING_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  return {localStore, ticket:body+'.'+Buffer.from(await crypto.subtle.sign('HMAC',key,enc.encode(body))).toString('base64url')};
+}
+
+test('attested upgrade uses old ticket account, requires mobile approval, rejects replay and hands off only new ticket',async()=>{
+  const {env,A,B,api,terms}=await fixture();
+  for(const session of [A,B])await api('terms',session,terms);
+  const old='old_Windows_fixture_123';
+  const {ticket,localStore}=await registeredOldHost(env,fakeA,old);
+  const clientSecret='a'.repeat(43);
+  const pollHash=Buffer.from(await crypto.subtle.digest('SHA-256',enc.encode(clientSecret))).toString('base64url');
+  const body={nonce:'nonce_upgrade_fixture_01',issuedAt:Date.now(),version:'0.25.1',name:'spoofed name',account:fakeB,pollHash};
+  const attest=(header=ticket,data=body)=>api('enrollment/attest',null,data,{authorization:'Bearer '+header});
+  assert.equal((await attest()).status,404);
+  env.LINK_UPGRADE_ATTESTATION='1';
+  assert.equal((await attest('tampered')).status,401);
+  const start=await attest();
+  assert.equal(start.status,201);
+  const {requestId}=await start.json();
+  assert.equal((await attest()).status,409);
+  assert.equal((await attest(ticket,{...body,nonce:'nonce_upgrade_fixture_02',issuedAt:Date.now()-65_000})).status,400);
+  const queue=await (await api('enrollment/pending',A)).json();
+  assert.equal(queue.pending[0].name,'RTX fixture');
+  assert.equal(queue.pending[0].upgrade,true);
+  assert.deepEqual((await (await api('enrollment/pending',B)).json()).pending,[]);
+  assert.equal((await api('enrollment/approve',B,{requestId})).status,404);
+  assert.equal((await api('enrollment/approve',A,{requestId})).status,200);
+  const receipt=await (await api('enrollment/poll',null,{requestId},{authorization:'Bearer '+clientSecret})).json();
+  assert.equal(receipt.state,'APPROVED');assert.notEqual(receipt.hostToken,ticket);
+  assert.equal(await localStore.get('revoked:'+old),undefined,'no revocation before live cutover');
+  assert.equal((await api('enrollment/poll',null,{requestId},{authorization:'Bearer '+clientSecret})).status,410);
+});
+
+test('revoked old identity can neither create nor finish an attested upgrade',async()=>{
+  const {env,A,api,terms}=await fixture();env.LINK_UPGRADE_ATTESTATION='1';await api('terms',A,terms);
+  const old='old_Windows_fixture_456';
+  const {ticket,localStore}=await registeredOldHost(env,fakeA,old);
+  const body={nonce:'nonce_upgrade_fixture_03',issuedAt:Date.now(),version:'0.25.1',pollHash:'a'.repeat(43)};
+  const attest=data=>api('enrollment/attest',null,data,{authorization:'Bearer '+ticket});
+  const r=await attest(body);assert.equal(r.status,201);
+  const {requestId}=await r.json();
+  await localStore.put('revoked:'+old,true);
+  assert.equal((await attest({...body,nonce:'nonce_upgrade_fixture_04'})).status,403);
+  assert.equal((await api('enrollment/approve',A,{requestId})).status,403);
+});
