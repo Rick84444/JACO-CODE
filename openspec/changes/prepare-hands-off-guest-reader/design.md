@@ -1,0 +1,6 @@
+## Trust boundary
+A future in-guest composition passes a trusted release identity (from the installed/verified image, not chat or a tool reply), a fresh CIM result, the runtime's existing mandate resolver, and HandsOffAgent's parameterless computerSessionStatus reader. No alternate entry permits a request to choose a target, reader, file or command.
+
+The adapter pins the first-party HandsOffAgent baseline: JACO 0.24.0, internal Hands-Off Agent v3.0, source commit 6a47aefa30b22aaa41a1c1ccc6ac0fc33046031a, entry blob a0b03d0f699c090b37832df3c7f1f7e47e35e782. Future installer wiring must establish this identity and validate all transitive package bytes; the adapter only compares trusted metadata and does not attest a release by itself. A future upgrade rotates the pin through review.
+
+The adapter reuses verifiedSandboxGuest and accepts Windows Hyper-V/VirtualBox only. Authenticated scope binds operator, guest and request nonce, expires within five minutes and is resolved again before returning. Live result is minimal (interactive true), not HWND, username, screen, paths or CIM. A SHA-256 receipt binds the observation and scope; it is not a signature, durable audit record, VM attestation or external acceptance. The guest handoff and durable store wiring are not part of this preparation.

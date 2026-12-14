@@ -1,0 +1,3 @@
+- [x] Adapter restricts operation, release, guest and mandate; focused local contract tests.
+- [ ] Guest composition uses verified release metadata and existing operator authority.
+- [ ] Guest acceptance using fresh receipts; same inputs denied on host. No fixture claim.
