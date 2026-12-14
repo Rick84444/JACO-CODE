@@ -26,12 +26,13 @@ export function desktopPreviewRows(kind, data) {
   return null;
 }
 
-export function mountDesktopPreview({document, root, read, getHost}) {
+export function mountDesktopPreview({document, root, read, getHost, renderSystemInsight}) {
   const bar=root.querySelector('[data-desktop-preview-taskbar]');
   const content=root.querySelector('[data-desktop-preview-content]');
   const status=root.querySelector('[data-desktop-preview-status]');
   let current='runtime', request=null;
-  const buttons = new Map(Object.entries(labels).map(([kind,label])=>{
+  const appLabels=renderSystemInsight?{...labels,systemInsight:'JACO system insight'}:labels;
+  const buttons = new Map(Object.entries(appLabels).map(([kind,label])=>{
     const button=makeDesktopTaskButton(document,label,()=>void open(kind));
     bar.append(button);return [kind,button];
   }));
@@ -47,11 +48,16 @@ export function mountDesktopPreview({document, root, read, getHost}) {
     }
   }
   async function open(kind=current) {
-    if(!Object.hasOwn(DESKTOP_PREVIEW_READS,kind))return;
+    if(!buttons.has(kind))return;
     current=kind;
     for(const [key,button] of buttons)desktopTaskButtonState(button,key===kind);
     const host=getHost(), attempt={};request=attempt;
     content.replaceChildren();
+    if(kind==='systemInsight'){
+      // Existing /health is not a suitable remote contract; do not query or expose it here.
+      status.textContent='Read-only preview · UNVERIFIED';
+      renderSystemInsight(document,content,null);return;
+    }
     if(!host){status.textContent='Computer not connected';return;}
     status.textContent='Reading from connected computer…';
     try {

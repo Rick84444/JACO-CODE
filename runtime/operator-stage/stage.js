@@ -1611,7 +1611,22 @@ function createGalleryDesktop(){
     if(id==='workspaces'){host.append($('workspaceSwitcher'));return;}
     if(id==='settings'){
       host.append(elem('h2','gallery-heading','System settings'),elem('p','gallery-subtitle','Connection, model and appearance.'));
-      const group=elem('div','settings-group');group.append($('setupBtn'),$('desktopModelBox'),$('desktopMotionBox'));host.append(group);return;
+      const group=elem('div','settings-group');group.append($('setupBtn'),$('desktopModelBox'),$('desktopMotionBox'));host.append(group);
+      const path='/api/aura/workbench/system-insight';
+      void (async()=>{
+        const available=await fetch(path,{method:'HEAD',credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(3000)});
+        if(available.status!==204)return;
+        const { SYSTEM_INSIGHT_PATH, renderSystemInsight }=await import('/vendor/system-insight.mjs');
+        const panel=elem('div','provider-section');
+        group.append(action('JACO system insight',()=>void (async()=>{
+          renderSystemInsight(document,panel,null);
+          try {
+            const reply=await get(SYSTEM_INSIGHT_PATH);
+            renderSystemInsight(document,panel,reply?.success===true?reply.insight:null);
+          } catch {renderSystemInsight(document,panel,null);}
+        })()),panel);
+      })().catch(()=>{});
+      return;
     }
     if(id==='remote'){host.append(elem('p','gallery-subtitle','Connect to your computer using the configured remote desktop service.'),$('remoteWindow'),$('remoteDone'));return;}
     if(id==='aura'){

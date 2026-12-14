@@ -356,7 +356,10 @@ async function initialize(){
     if(me?.features?.desktopPreview===true){
       try{
         const { mountDesktopPreview }=await import('./desktop-preview.mjs');
+        const systemInsight=me.features.systemInsightPreview===true
+          ? await import('./system-insight.mjs').catch(()=>null) : null;
         desktopPreview=mountDesktopPreview({document,root:$('desktop'),
+          renderSystemInsight:systemInsight?.renderSystemInsight,
           getHost:()=>socket?.readyState===WebSocket.OPEN?selected:null,
           read:path=>wsSend('GET',path,undefined,{timeout:15000}),
         });

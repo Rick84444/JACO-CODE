@@ -1,6 +1,7 @@
 import {readMotionStyle,learnMotionStyle} from './src/server/auraMotionStyleMemory.mjs';
 import { createNeuralFaceHost } from './src/server/auraNeuralFaceHost.mjs';
 import { readRecordedMotionFile, readRecordedBodyFile } from './src/server/auraRecordedMotionHost.mjs';
+import { SYSTEM_INSIGHT_PATH, projectSystemInsight } from '../site/jacocode.com/public/link/system-insight.mjs';
 import { readAuraServiceHealth } from '../agents/lib/aura-service-health.mjs';
 import { readAuraDesktopLiveFrame } from '../agents/lib/aura-desktop-live-view.mjs';
 import { missionScreenshotPath } from '../agents/lib/mission-screen-frame.mjs';
@@ -126,7 +127,7 @@ import { readMachineIdentity } from './src/server/connected/machineIdentity.mjs'
 import { createWakeSupport } from './src/server/connected/wakeSupport.mjs';
 import { createAuraCallBroker, mountAuraCallRoutes } from './src/server/connected/auraCallBroker.mjs';
 import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
-import { createComputerHealth } from './src/server/connected/computerHealth.mjs';
+import { createComputerHealth, readComputerResourceCounters } from './src/server/connected/computerHealth.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -2847,6 +2848,24 @@ const notifyPhone = async (action) => {
     try { res.json({ success: true, ...await run(req) }); }
     catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'HEALTH_UNAVAILABLE' }); }
   };
+  // Preview only; never on the pairing relay allowlist. Reject remote IDE and proxies too.
+  const gateSystemInsight = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (process.env.JACO_SYSTEM_INSIGHT_PREVIEW !== '1' || (req as any).ideSession)
+      return res.status(404).end();
+    return requireLocalUiSameOrigin(req, res, next);
+  };
+  app.head(SYSTEM_INSIGHT_PATH, gateSystemInsight, (_req, res) => res.status(204).end());
+  app.get(SYSTEM_INSIGHT_PATH, gateSystemInsight, (_req, res) => {
+    void (async () => {
+      let releaseVersion = null;
+      try { releaseVersion = JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version; } catch {}
+      const services = await auraServiceHealth();
+      const resources = readComputerResourceCounters({ dir: RELEASE_ROOT });
+      res.json({ success: true, insight: projectSystemInsight({ services, resources, releaseVersion,
+        profile: process.env.JACO_LITE === '1' ? 'lite' : 'full' }) });
+    })().catch(() => res.status(503).json({ success: false, error: 'SYSTEM_INSIGHT_UNAVAILABLE' }));
+  });
   app.get('/api/aura/workbench/health', requireLocalUi, healthRoute(async () => ({ health: await computerHealth.snapshot() })));
   app.post('/api/aura/workbench/health/suggest', requireLocalUi, healthRoute(async req => {
     const queued = computerHealth.suggest({ action: String(req.body?.action || ''), reason: String(req.body?.reason || ''), from: String(req.body?.from || 'chat') });

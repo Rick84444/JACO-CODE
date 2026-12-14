@@ -104,7 +104,7 @@ export async function handleLink(request,env,url) {
   const owner=env.LINK_ENABLED==='private'?privateOwner(env):'';
   if(owner && String(session.email).trim().toLowerCase()!==owner) return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
   if (route==='/link/v1/me' && request.method==='GET')
-    return json({signedIn:true,name:session.name||'',email:session.email||'',...(desktopLinkPreviewEnabled(env,session)?{features:{desktopPreview:true}}:{})});
+    return json({signedIn:true,name:session.name||'',email:session.email||'',...(desktopLinkPreviewEnabled(env,session)?{features:{desktopPreview:true,...(env.LINK_SYSTEM_INSIGHT_PREVIEW==='1'?{systemInsightPreview:true}:{})}}:{})});
   if (route==='/link/v1/claim' && request.method==='POST') {
     if (!originOk(request,env)) return json({error:'ORIGIN_DENIED'},403);
     const body=await safeJson(request);
