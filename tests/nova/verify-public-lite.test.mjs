@@ -38,7 +38,7 @@ async function fixture(t, override = () => undefined, badLength = false) {
     const url = new URL(req.url, 'http://127.0.0.1');
     const fresh = url.searchParams.has('_jaco_verify');
     const path = url.pathname === '/' ? '/index.html' : url.pathname.replace('/assets/', '/download/');
-    seen.push({ path, fresh });
+    seen.push({ path, fresh, cacheControl: req.headers['cache-control'] });
     res.setHeader('cf-cache-status', fresh ? 'MISS' : 'HIT');
     if (url.pathname === windowsZip) {
       res.writeHead(302, { location: '/assets/jaco-lite-windows.zip' + url.search });
@@ -76,6 +76,8 @@ test('retries HTTP-200 stale bytes and passes only after the canonical checksum 
   await f.verify();
   assert.ok(f.logs.some(line => line.includes(`PUBLIC_DIAGNOSTIC_ONLY ${checksum} cache-busted=match`)));
   assert.ok(f.logs.some(line => line.includes(`PUBLIC_CANONICAL_VERIFIED ${checksum} attempt=2`)));
+  assert.ok(f.seen.some(req => req.path === checksum && req.fresh && req.cacheControl === 'no-cache'));
+  assert.ok(f.seen.filter(req => req.path === checksum && !req.fresh).every(req => !req.cacheControl));
   assert.ok(f.logs.some(line => line.includes(`PUBLIC_CANONICAL_VERIFIED ${windowsZip} attempt=1`)));
 });
 

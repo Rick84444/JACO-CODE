@@ -23,9 +23,12 @@ function edgeDetails(response) {
   }).filter(Boolean).join(' ');
 }
 
-async function probe(url, asset, timeoutMs) {
+async function probe(url, asset, timeoutMs, diagnostic = false) {
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(timeoutMs),
+      ...(diagnostic ? { headers: { 'cache-control': 'no-cache', pragma: 'no-cache' } } : {}),
+    });
     const details = edgeDetails(response);
     if (!response.ok || !response.body) {
       await response.body?.cancel();
@@ -79,7 +82,7 @@ async function waitForCanonical(asset, { origin, log, timeoutMs, waitMs, delays 
     if (fresh === undefined && remaining() > 0) {
       const cacheBust = new URL(url);
       cacheBust.searchParams.set('_jaco_verify', randomUUID());
-      fresh = await probe(cacheBust, asset, remaining());
+      fresh = await probe(cacheBust, asset, remaining(), true);
       log(`PUBLIC_DIAGNOSTIC_ONLY ${asset.path} cache-busted=${fresh.ok ? 'match' : 'mismatch'} ${fresh.note}; canonical must still pass`);
     }
   }
