@@ -127,6 +127,7 @@ import { createWakeSupport } from './src/server/connected/wakeSupport.mjs';
 import { createAuraCallBroker, mountAuraCallRoutes } from './src/server/connected/auraCallBroker.mjs';
 import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
 import { createComputerHealth } from './src/server/connected/computerHealth.mjs';
+import { createLinkWorkspace } from './src/server/connected/linkWorkspace.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -1472,7 +1473,16 @@ const notifyPhone = async (action) => {
           }
         } catch { /* ignore */ }
 
-        await fs.promises.writeFile(safePath, action.newContent, 'utf8');
+        // An assistant's proposal names the file it was based on: if the file changed since, nothing is overwritten.
+        if ((action as any).expectedHash) {
+          const current = fs.existsSync(safePath) ? await fs.promises.readFile(safePath, 'utf8') : '';
+          if (crypto.createHash('sha256').update(current).digest('hex') !== (action as any).expectedHash) throw new Error('FILE_CHANGED_SINCE_PROPOSAL');
+        }
+        const temp = `${safePath}.${process.pid}.jaco-tmp`;
+        await fs.promises.writeFile(temp, action.newContent, 'utf8');
+        // The replacement keeps the file's permissions, for example the executable bit of a script.
+        try { await fs.promises.chmod(temp, (await fs.promises.stat(safePath)).mode & 0o7777); } catch { /* a new file keeps the default */ }
+        await fs.promises.rename(temp, safePath);
         const afterHash = crypto.createHash('sha256').update(action.newContent).digest('hex').substring(0, 16);
 
         const evidence: import('./src/types').LogEvidencePayload = {
@@ -2900,6 +2910,38 @@ const notifyPhone = async (action) => {
   });
   app.post('/api/aura/workbench/link/connections/call', requireLocalUi, runLinkTool('call'));
   app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
+  // The computer's own tools for assistants: read, and propose a change or a command. The operator opens them here
+  // (default off); a change or command runs only after approval in the Approval Center.
+  const linkWorkspace = createLinkWorkspace({
+    file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
+    root: () => projectRoot.get(), resolve: resolveWorkspacePath,
+    queue: (action: any) => { pendingActions.push(action as PendingAction); },
+    find: (id: string) => pendingActions.find(a => a.id === id),
+    readOnlyRun: (action: any) => executeTerminalAction(action as PendingAction),
+  });
+  const workspaceRoute = (name: string, run: (req: express.Request) => any) => linkConnectionRoute(async req => {
+    try {
+      const result = await run(req);
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'workspace.' + name, message: String(req.body?.path || req.body?.command || req.body?.actionId || '').slice(0, 120), verified: true, receipt: { tool: name, actionId: result?.actionId, path: String(req.body?.path || '').slice(0, 200) || undefined, status: result?.status } });
+      return result;
+    } catch (error: any) {
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'workspace.refused', message: `${name}: ${error?.message}`.slice(0, 160), verified: false, receipt: { tool: name, error: error?.message } });
+      throw error;
+    }
+  });
+  app.post('/api/aura/workbench/link/workspace/read', requireLocalUi, workspaceRoute('read', req => linkWorkspace.read({ path: String(req.body?.path ?? '.'), offset: Number(req.body?.offset) || 0 })));
+  app.post('/api/aura/workbench/link/workspace/write', requireLocalUi, workspaceRoute('write', req => linkWorkspace.proposeWrite({ path: String(req.body?.path || ''), content: req.body?.content, expectedHash: req.body?.expectedHash ? String(req.body.expectedHash).slice(0, 64) : '', chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/run', requireLocalUi, workspaceRoute('run', req => linkWorkspace.proposeRun({ command: String(req.body?.command || ''), timeoutMs: Number(req.body?.timeoutMs) || undefined, chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/search', requireLocalUi, workspaceRoute('search', req => linkWorkspace.search({ query: String(req.body?.query || ''), path: String(req.body?.path || '.') })));
+  app.post('/api/aura/workbench/link/workspace/edit', requireLocalUi, workspaceRoute('edit', req => linkWorkspace.proposeEdit({ path: String(req.body?.path || ''), oldText: req.body?.oldText, newText: req.body?.newText, chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/status', requireLocalUi, workspaceRoute('status', req => linkWorkspace.status(String(req.body?.actionId || ''))));
+  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access() })));
+  app.post('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(req => {
+    // The operator's own act in JACO's page, never another program on the computer.
+    const site = req.get('sec-fetch-site');
+    if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
+    return linkWorkspace.setAccess(String(req.body?.access || ''));
+  }));
   app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices() })));
   app.post('/api/aura/workbench/link/connections/share', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     // The operator's own act in JACO's page. operator-action-guard also stops the agent's shell from calling this.
