@@ -123,6 +123,8 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
   const done = nodes.filter(n => n.status === 'VERIFIED').length;
   const active = nodes.filter(n => !['SUPERSEDED', 'CANCELLED'].includes(n.status));
   return {
+    ...(typeof graph.policy?.strategic_goal_id === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(graph.policy.strategic_goal_id)
+      ? { strategicGoalId: graph.policy.strategic_goal_id } : {}),
     id: graph.id, title: productNames(graph.title), objective: productNames(graph.objective),
     intuition: productNames(intuition), intuitionId: graph?.policy?.intuition_id || null,
     status: graph.status,
