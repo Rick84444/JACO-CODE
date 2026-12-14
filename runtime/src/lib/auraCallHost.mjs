@@ -25,7 +25,9 @@ export function createAuraCallHost({
 
   const post = (path, body) => fetchImpl(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
+  let stopPortrait = () => {};
   async function hangUp(notify = true) {
+    stopPortrait();
     const id = callId, peer = pc;
     callId = null; pc = null; channel = null;
     for (const node of taps.values()) { try { node.disconnect(); } catch { /* already gone */ } }
@@ -54,11 +56,28 @@ export function createAuraCallHost({
     try {
       const video = canvas.captureStream(24).getVideoTracks()[0];
       peer.addTrack(video, new MediaStream([video]));
+      stopPortrait = () => { video.stop?.(); };
       ctx = new AudioContextImpl();
       dest = ctx.createMediaStreamDestination();
       peer.addTrack(dest.stream.getAudioTracks()[0], dest.stream);
       peer.addEventListener('datachannel', event => {
+        if (pc !== peer) return;
         channel = event.channel;
+        const link = channel;
+        // Only the original hash-checked portrait is eligible. No model bytes leave Windows.
+        let reported;
+        const report = () => {
+          if (peer !== pc || link.readyState !== 'open') return;
+          const version = canvas.dataset?.avatarVersion === '333E2' ? '333E2' : null;
+          if (reported === version) return;
+          try { link.send(JSON.stringify({ type: 'portrait', version })); reported = version; } catch { /* closing */ }
+        };
+        link.addEventListener('open', report);
+        const watcher = typeof MutationObserver === 'function' && canvas.nodeType === 1 ? new MutationObserver(report) : null;
+        watcher?.observe(canvas, { attributes: true, attributeFilter: ['data-avatar-version'] });
+        const previous = stopPortrait;
+        stopPortrait = () => { watcher?.disconnect(); previous(); };
+        if (link.readyState === 'open' && canvas.dataset) report();
         channel.addEventListener('message', message => {
           const parsed = parseCallMessage(message.data);
           if (parsed) onUserText(parsed.text);
