@@ -11,6 +11,7 @@ class Store{
   async get(k){return this.data.get(k);}
   async put(k,v){this.data.set(k,v);}
   async setAlarm(){}
+  async list({prefix=''}={}){return new Map([...this.data].filter(([key])=>key.startsWith(prefix)));}
   transaction(fn){const next=this.tail.then(()=>fn(this));this.tail=next.catch(()=>{});return next;}
 }
 const namespace=(build)=>{const entries=new Map();return {entries,idFromName:n=>n,get(n){if(!entries.has(n)){const storage=new Store();entries.set(n,{storage,instance:build(storage)});}return {fetch:(r,i)=>entries.get(n).instance.fetch(r instanceof Request?r:new Request(r,i))};}};};
@@ -128,4 +129,65 @@ test('revoked old identity can neither create nor finish an attested upgrade',as
   await localStore.put('revoked:'+old,true);
   assert.equal((await attest({...body,nonce:'nonce_upgrade_fixture_04'})).status,403);
   assert.equal((await api('enrollment/approve',A,{requestId})).status,403);
+});
+
+test('Windows compatibility connector bridges distinct local states without exposing old ticket',async t=>{
+  const {env,A,B,api,terms}=await fixture();env.LINK_UPGRADE_ATTESTATION='1';
+  await api('terms',A,terms);await api('terms',B,terms);
+  const old='old_Windows_fixture_789';
+  const {ticket,localStore}=await registeredOldHost(env,fakeA,old);
+  const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
+  const {createJacoLinkHost}=await import('../../runtime/src/server/connected/jacoLinkHost.mjs');
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'jaco-link-bridge-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const oldFile=path.join(dir,'old','host.json'),newFile=path.join(dir,'new','host.json');
+  await fs.mkdir(path.dirname(oldFile));
+  const baseline=JSON.stringify({hostToken:ticket,deviceId:old,origin});
+  await fs.writeFile(oldFile,baseline);
+  const requests=[], jobs=[];
+  const fetchImpl=(url,init)=>{
+    assert.equal(new URL(url).origin,origin);assert.equal(new URL(url).search,'');
+    assert.equal(init.redirect,'error');
+    requests.push({url,init});
+    return handleLink(new Request(url,init),env,new URL(url));
+  };
+  class FakeSocket{on(){} close(){}}
+  const opts={fetchImpl,websocketFactory:()=>new FakeSocket(),schedule:fn=>{jobs.push(fn);return jobs.length;},cancel:()=>{}};
+  const source=createJacoLinkHost({...opts,file:oldFile});
+  const alias=createJacoLinkHost({...opts,file:oldFile});
+  await assert.rejects(alias.beginUpgradeFrom(source,'0.25.1'),/UPGRADE_TARGET_ALREADY_CONFIGURED/);
+  const target=createJacoLinkHost({...opts,file:newFile});
+  const status=await target.beginUpgradeFrom(source,'0.25.1');
+  assert.equal(status.state,'AWAITING_ACCOUNT_APPROVAL');assert.equal(status.pairing,null);
+  assert.ok(status.upgradeApproval.expiresAt);
+  assert.doesNotMatch(JSON.stringify(status),/pollToken|hostToken/);
+  assert.equal(await fs.readFile(oldFile,'utf8'),baseline);
+  const pending=JSON.parse(await fs.readFile(newFile,'utf8')).pending;
+  const attest=JSON.parse(requests[0].init.body);
+  assert.notEqual(attest.pollHash,pending.pollToken);
+  assert.ok(!JSON.stringify(attest).includes(ticket));
+  assert.equal((await api('enrollment/approve',B,{requestId:pending.code})).status,404);
+  assert.equal((await api('enrollment/approve',A,{requestId:pending.code})).status,200);
+  jobs.shift()();
+  for(let n=0;n<40&&!target.status().configured;n++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(target.status().configured,true);
+  const result=JSON.parse(await fs.readFile(newFile,'utf8'));
+  assert.notEqual(result.hostToken,ticket);
+  assert.equal(await fs.readFile(oldFile,'utf8'),baseline);
+  assert.equal(await localStore.get('revoked:'+old),undefined);
+  assert.ok(requests.filter(q=>q.init.headers.authorization==='Bearer '+ticket).length===1);
+  source.stop();target.stop();
+});
+
+test('attested candidate and old runtime do not auto-retire each other on reconnect',async()=>{
+  const storage=new Store();
+  const room=new JacoLinkRoom({storage,getWebSockets:()=>[]},{});
+  const old='owner_old_machine_123',next='owner_new_machine_123',machineId='a'.repeat(32);
+  await storage.put('device:'+old,{name:'RTX',machineId});
+  await storage.put('device:'+next,{name:'RTX',upgradePending:true});
+  await room.saveIdentity({deviceId:next},{name:'RTX',machineId});
+  assert.equal(await storage.get('revoked:'+old),undefined);
+  await room.saveIdentity({deviceId:old},{name:'RTX',machineId});
+  assert.equal(await storage.get('revoked:'+next),undefined);
+  assert.equal((await storage.get('device:'+next)).upgradePending,true);
 });

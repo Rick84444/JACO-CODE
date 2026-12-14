@@ -184,10 +184,10 @@ export async function handleLink(request,env,url) {
 
       if(!terms.accepted)return json({error:'TERMS_REQUIRED',version:TERMS_VERSION},403);
       const now=Math.floor(Date.now()/1000);
-      const token=await signTicket({aud:'jaco-link',role:'host',sub:session.sub,did:data.requestId,iat:now,exp:now+TOKEN_AGE,
-        ...(owner?{pilot:await sha(owner)}:{})},env.LINK_SIGNING_KEY);
       const listing=await (await account.fetch('https://internal/enrollment/pending')).json();
       const entry=listing.pending?.find(row=>row.requestId===data.requestId);
+      const token=await signTicket({aud:'jaco-link',role:'host',sub:session.sub,did:data.requestId,iat:now,exp:now+TOKEN_AGE,
+        ...(entry?.upgrade ? {upgradePending:true} : {}),...(owner?{pilot:await sha(owner)}:{})},env.LINK_SIGNING_KEY);
       if(entry?.upgrade){
         if(env.LINK_UPGRADE_ATTESTATION!=='1')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
         const source=await account.fetch('https://internal/enrollment/upgrade-source',{
@@ -303,7 +303,7 @@ export async function handleLinkHostSocket(request,env,url) {
   const address=request.headers.get('cf-connecting-ip')||'';
   const net=address?await sha('net:'+address):'';
   return room(env,claims.sub).fetch(new Request('https://internal/ws',{
-    headers:{upgrade:'websocket','x-jaco-link-role':'host','x-jaco-link-device':claims.did,'x-jaco-link-token-exp':String(claims.exp),'x-jaco-link-net':net},
+    headers:{upgrade:'websocket','x-jaco-link-role':'host','x-jaco-link-device':claims.did,'x-jaco-link-token-exp':String(claims.exp),'x-jaco-link-net':net,'x-jaco-link-upgrade-pending':claims.upgradePending===true?'1':'0'},
   }));
 }
 
@@ -562,6 +562,7 @@ export class JacoLinkRoom {
       if(await this.ctx.storage.get('revoked:'+deviceId))return json({error:'DEVICE_REVOKED'},403);
       if(!(await this.ctx.storage.get('device:'+deviceId)))await this.ctx.storage.put('device:'+deviceId,{
         createdAt:new Date().toISOString(),
+        ...(request.headers.get('x-jaco-link-upgrade-pending')==='1'?{upgradePending:true}:{}),
       });
       for(const ws of this.sockets('host')){
         if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4001,'Host replaced');
@@ -600,10 +601,11 @@ export class JacoLinkRoom {
     if(!record)return;
     const name=cleanName(value?.name,64),machineId=MACHINE_ID.test(value?.machineId)?value.machineId:'';
     const next={...record,...(name?{name}:{}),...(machineId?{machineId}:{})};
-    if(machineId){
+    if(machineId && !record.upgradePending){
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       for(const [key,other] of await this.ctx.storage.list({prefix:'device:'})){
         const id=key.slice(7);
+        if(other?.upgradePending)continue;
         if(id===info.deviceId||other?.machineId!==machineId||online.has(id))continue;
         if(other.customLabel&&!next.customLabel)next.customLabel=other.customLabel;
         await this.removeDevice(id);
