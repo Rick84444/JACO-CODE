@@ -72,6 +72,27 @@ export function configuration(root = ROOT, inherited = process.env, overrides = 
   const file = path.join(dataRoot, '.env');
   const env = { ...(fs.existsSync(file) ? parse(fs.readFileSync(file)) : {}), ...inherited, ...overrides };
   env.JACO_DATA_DIR = dataRoot;
+  if (env.JACO_INSTALLED === '1') {
+    // All supervised children must resolve writable state outside the immutable
+    // payload. Keep explicit absolute, external locations and source defaults.
+    const outsidePackage = (key, fallback) => {
+      const dir = String(env[key] || fallback).trim();
+      const resolved = path.resolve(dir);
+      const relative = path.relative(root, resolved);
+      if (!path.isAbsolute(dir) || !relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))) {
+        throw new Error(`INSTALLED_STATE_PATH_OUTSIDE_PACKAGE_REQUIRED:${key}`);
+      }
+      return resolved;
+    };
+    env.JACO_DATA_DIR = outsidePackage('JACO_DATA_DIR', dataRoot);
+    const customSeer = Boolean(env.SEER_STATE_DIR);
+    env.SEER_STATE_DIR = outsidePackage('SEER_STATE_DIR', path.join(dataRoot, '.agent-state', 'seer'));
+    env.JACO_MEMORY_DIR = outsidePackage('JACO_MEMORY_DIR', customSeer
+      ? path.join(env.SEER_STATE_DIR, 'memory')
+      : path.join(dataRoot, '.jaco', 'memory', 'seer'));
+    env.NOVA_STATE_DIR = outsidePackage('NOVA_STATE_DIR', path.join(dataRoot, '.agent-state', 'nova'));
+    env.JACO_CDP_ACTION_DIR = outsidePackage('JACO_CDP_ACTION_DIR', path.join(env.NOVA_STATE_DIR, 'cdp-actions'));
+  }
   delete env.NODE_TLS_REJECT_UNAUTHORIZED;
   const runtime = runtimeDirectory(root, env.JACO_RUNTIME_DIR);
   const manifest = JSON.parse(fs.readFileSync(path.join(runtime, 'package.json'), 'utf8'));
@@ -209,7 +230,8 @@ export async function waitReady(s, token, timeout = 180000, { child = null, prob
     if (result.state === 'READY') return result;
     await sleep(1500);
   } while (Date.now() < deadline);
-  throw new Error(`SERVICE_NOT_READY:${s.id}:see logs/startup/${s.id}.err.log`);
+  const logService = s.id === 'seer' ? 'workplace' : s.id; // SEER inherits Workplace's stderr.
+  throw new Error(`SERVICE_NOT_READY:${s.id}:see logs/startup/${logService}.err.log`);
 }
 function launch(c, s) {
   const logs = path.join(c.dataRoot || c.root, 'logs', 'startup'); fs.mkdirSync(logs, { recursive: true });
