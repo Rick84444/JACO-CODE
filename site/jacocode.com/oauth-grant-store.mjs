@@ -98,7 +98,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         const g = await read(tx, id);
         const token = g && live(g, t) && (g.access || []).find(a => a.hash === accessHash && a.until > t);
         if (!token || !admitted(g, member)) return null;
-        if (t - g.lastUsedAt > 3600) await tx.put(PREFIX + id, { ...g, lastUsedAt: t, idleUntil: t + IDLE_SECONDS });
+        if (t - g.lastUsedAt > 3600) await tx.put(PREFIX + id, { ...g, lastUsedAt: t, idleUntil: g.clientId === 'personal-token' ? g.expiresAt : t + IDLE_SECONDS });
         return { scopes: g.scopes, expiresAt: token.until };
       });
     },
