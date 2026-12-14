@@ -16,6 +16,8 @@ jobs:
           cache-dependency-path: runtime/package-lock.json
       - name: Verify the account MCP contract across supported runtimes
         run: node --test tests/nova/account-mcp-gateway.test.mjs
+      - name: Verify post-deploy cache and byte-check behavior against a local fixture
+        run: node --test tests/nova/verify-public-lite.test.mjs
       - name: Strict OpenSpec CLI validation of Pixel delivery contract
         run: npx --yes --package=@fission-ai/openspec@1.16.1 openspec validate harden-pixel-avf-terminal-release --strict --no-interactive
       - run: npm ci --prefix runtime
