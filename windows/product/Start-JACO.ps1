@@ -50,7 +50,8 @@ try {
   $launchStarted = [DateTimeOffset]::UtcNow
   & $Node @args 2>&1 | Out-File -FilePath (Join-Path $DataRoot 'logs\startup\launcher.log') -Encoding utf8 -Append
   $launchExitCode = $LASTEXITCODE
-  if ($launchExitCode -ne 0) {
+  # A zero exit code alone cannot establish which build answered.
+  & {
     # Optional services can be DEGRADED during onboarding. A failed mandatory
     # service or a healthy server from a different installation is not success.
     $validCore = $false
@@ -62,7 +63,7 @@ try {
         $id = $_
         !($startup.services | Where-Object { $_.id -eq $id -and $_.state -eq 'READY' })
       }).Count -eq 0
-      if ($startup.schema -ne 'jaco.local-startup/v1' -or $startup.state -ne 'DEGRADED' -or
+      if ($startup.schema -ne 'jaco.local-startup/v1' -or ($startup.state -ne 'DEGRADED' -and ($startup.state -ne 'READY' -or $launchExitCode -ne 0)) -or
           [DateTimeOffset]::Parse($startup.completedAt) -lt $launchStarted -or !$observed -or
           !$mandatoryReady -or $startup.ui.state -ne 'HTTP_READY') { throw 'STARTUP_MANDATORY_SERVICES_NOT_READY' }
       $receipt = Get-Content -LiteralPath (Join-Path $logs 'runtime.process.json') -Raw | ConvertFrom-Json
@@ -80,6 +81,7 @@ try {
           $identity.sourceCommit -eq $expected.sourceCommit)
     } catch {}
     if (!$validCore) { throw "JACO startup blocked (exit $launchExitCode). See $DataRoot\logs\startup\launcher.log" }
+    if ($launchExitCode -eq 0) { return }
     Add-Content -Path (Join-Path $DataRoot 'logs\startup\launcher.log') -Value 'JACO Core is available for onboarding. Optional services are not fully READY.'
     $global:LASTEXITCODE = 0
   }
