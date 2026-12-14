@@ -75,7 +75,9 @@ test('untrusted keys, changed bytes, expiry, prereleases and rollback candidates
 });
 
 test('staging writes only exact verified bytes, refuses overwrite and leaves no failed artifact', async t => {
-  const updateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jaco-update-stage-'));
+  // Hosted Windows may expose its temporary directory through a junction. The
+  // updater takes the actual physical path of its own fixed staging directory.
+  const updateDir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'jaco-update-stage-'));
   t.after(() => fs.rm(updateDir, { recursive: true, force: true }));
   const candidate = verifyUpdateManifest(signed());
   const clock = () => now;
@@ -83,6 +85,14 @@ test('staging writes only exact verified bytes, refuses overwrite and leaves no 
   await assert.rejects(put([data, Buffer.from('x')]), /LENGTH_MISMATCH/);
   assert.deepEqual(await fs.readdir(updateDir), []);
   const staged = await put([data.subarray(0, 3), data.subarray(3)]);
+  const alias = path.join(updateDir, 'linked-stage');
+  const target = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'jaco-update-link-target-'));
+  t.after(() => fs.rm(target, { recursive: true, force: true }));
+  await fs.symlink(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    await assert.rejects(stageVerifiedWindowsUpdate({ candidate, chunks: [data], updateDir: alias, now: clock }), /STAGE_PATH_INVALID/);
+    assert.deepEqual(await fs.readdir(target), []);
+  } finally { await fs.unlink(alias); }
   const name = candidate.version + '-' + candidate.sha256 + '.zip';
   assert.equal(staged.status, 'STAGED_NOT_ACTIVATED');
   assert.deepEqual(await fs.readFile(path.join(updateDir, name)), data);
