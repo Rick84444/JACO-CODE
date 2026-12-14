@@ -48,8 +48,14 @@ export async function handleGateway(request, env, url) {
   const admits = session => !owner || String(session.email).trim().toLowerCase() === owner;
   const grants = sub => roomOperations(env.LINK_ROOMS, sub, GRANT_OPS, '/oauth/grants');
 
+  const termsAccepted = async sub => {
+    try {
+      const response = await env.LINK_ROOMS.get(env.LINK_ROOMS.idFromName('account:' + sub)).fetch('https://internal/terms');
+      return response.ok && (await response.json()).accepted === true;
+    } catch { return false; }
+  };
   const issuerFor = () => createIssuer({
-    origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants,
+    origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants, termsAccepted,
     member: async () => owner ? sha('owner:' + owner) : null,
     allow: async (identity, limit) => (await env.LINK_PAIRINGS.get(env.LINK_PAIRINGS.idFromName('quota:' + identity))
       .fetch('https://internal/quota', { method: 'POST', body: JSON.stringify({ limit }) })).ok,
@@ -62,8 +68,7 @@ export async function handleGateway(request, env, url) {
     if (url.pathname === '/link/v1/assistants/token') {
       if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
       if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
-      const terms = await env.LINK_ROOMS.get(env.LINK_ROOMS.idFromName('account:' + session.sub)).fetch('https://internal/terms').then(r => r.json()).catch(() => null);
-      if (!terms?.accepted) return json({ error: 'TERMS_REQUIRED' }, 403);
+      if (!await termsAccepted(session.sub)) return json({ error: 'TERMS_REQUIRED' }, 403);
       const body = await request.json().catch(() => null);
       const made = await issuerFor().personalToken(session.sub, { name: body?.name, scopes: body?.scopes });
       return made ? json(made) : json({ error: 'TOKEN_NOT_CREATED', message: 'Name 1-60 characters, at least one allowed scope, and room for another assistant (remove one first).' }, 400);
@@ -73,14 +78,6 @@ export async function handleGateway(request, env, url) {
     if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
     const body = await request.json().catch(() => null);
     return json({ revoked: await grants(session.sub).revoke({ id: String(body?.id || '').slice(0, 64) }) });
-  }
-  // The consent page for an assistant is shown only to an account that has accepted the current terms.
-  if (url.pathname === '/oauth/authorize' && request.method === 'GET' && url.search === '?resume=1') {
-    const session = await verifySiteSession(request, env.SESSION_SECRET);
-    if (session && admits(session)) {
-      const terms = await env.LINK_ROOMS.get(env.LINK_ROOMS.idFromName('account:' + session.sub)).fetch('https://internal/terms').then(r => r.json()).catch(() => null);
-      if (!terms?.accepted) return new Response(null, { status: 302, headers: { location: '/link/terms.html?next=' + encodeURIComponent('/oauth/authorize?resume=1'), 'cache-control': 'no-store' } });
-    }
   }
   const issuer = issuerFor();
   const gateway = createMcpGateway({

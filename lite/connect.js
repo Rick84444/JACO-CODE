@@ -12,7 +12,7 @@ const messages = {
   JACO_ALREADY_CONFIGURED: 'JACO is already in the client settings. Nothing was overwritten. Reload the client and test the connection. If it points to an older installation, the entry needs review.',
   CONFIG_NEEDS_REVIEW: 'The settings file needs review. JACO has not overwritten it.',
   CONFIG_CHANGED_RETRY: 'The settings changed at the same time. Check again before you try to save.',
-  MCP_NOT_INCLUDED: 'The installation is missing JACO Editor. Download the updated Lite version.',
+  MCP_NOT_INCLUDED: 'The installation is missing JACO Editor. Update your current JACO package.',
 };
 function error(e) { $('error').textContent = messages[e.message] || 'Could not confirm: ' + e.message + '. Check the status before you try again.'; }
 async function refresh() {

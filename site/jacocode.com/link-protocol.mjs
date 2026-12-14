@@ -1,5 +1,5 @@
 // JACO-LINK/1: shared transport contract. This is a *remote operator* interface,
-// not a second agent, shell, file editor or new mission owner.
+// not a second agent or new mission owner. Link can propose bounded file edits but cannot dispatch terminal commands.
 export const LINK_PROTOCOL = 'JACO-LINK/1';
 
 // This optional advertisement describes compatibility, never permissions. The exact
@@ -35,13 +35,15 @@ export function negotiateLinkCapabilities(message) {
   return {state:'advertised',protocol:LINK_PROTOCOL,runtimeVersion:message.runtimeVersion,
     capabilities:[...COMPATIBLE_READS].filter(([name])=>accepted.has(name)).map(([name,schema])=>({name,schema}))};
 }
+export const REMOTE_COMMAND_RETIRED = 'REMOTE_COMMAND_RETIRED';
+export const REMOTE_COMMAND_RETIRED_MESSAGE = 'Commands cannot be submitted from chat. Nothing was queued or run. Use the local JACO Terminal manually.';
 export const MAX_REQUEST_BYTES = 48 * 1024;
 export const MAX_MESSAGE_BYTES = 320 * 1024;
 export const MAX_RESPONSE_BYTES = 256 * 1024;
 const ID = /^[A-Za-z0-9_-]{8,100}$/;
 const DEVICE = /^[A-Za-z0-9_-]{8,100}$/;
 
-// Explicit API delegation; do not forward arbitrary /api, shell, Git or model credentials.
+// Explicit API delegation; do not forward arbitrary /api, Git or model credentials. No route here is a free shell.
 const READS = new Set([
   '/api/runtime/identity', // bounded read-only self-report; never an authorization grant
   '/api/aura/plan',
@@ -63,6 +65,11 @@ const WRITES = new Set([
   '/api/aura/workbench/link/memory/read', // shared notes of the account's chats, kept on the computer
   '/api/aura/workbench/link/memory/write',
   '/api/aura/workbench/link/plan-comment', // a chat's comment on a step of the plan
+  '/api/aura/workbench/link/workspace/read', // a file or folder of the workspace; secrets and .git are refused
+  '/api/aura/workbench/link/workspace/write', // queues a file change; only approval on the computer writes it
+  '/api/aura/workbench/link/workspace/search', // plain-text search in workspace files
+  '/api/aura/workbench/link/workspace/edit', // queues one exact replacement; approval writes it
+  '/api/aura/workbench/link/workspace/status', // what became of a queued change or command
   '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
 ]);
 const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;

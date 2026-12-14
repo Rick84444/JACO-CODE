@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { auraLegacyStatePath } from '../lib/auraLegacyStatePath.mjs';
 import path from 'path';
 import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
@@ -87,7 +88,7 @@ class RuntimeService {
   private autonomousGoal: string = 'Autonomous NPU-accelerated orchestration & A2A market monitoring';
 
   constructor() {
-    this.memoryDir = path.join(process.cwd(), '.jaco', 'memory', 'runtime');
+    this.memoryDir = auraLegacyStatePath('memory', 'runtime');
     try {
       if (!fs.existsSync(this.memoryDir)) {
         fs.mkdirSync(this.memoryDir, { recursive: true });

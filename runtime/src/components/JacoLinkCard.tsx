@@ -25,6 +25,7 @@ export const JacoLinkCard: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [connections, setConnections] = useState<LinkConnection[]>([]);
   const [shareError, setShareError] = useState('');
+  const [toolAccess, setToolAccess] = useState<'off' | 'read' | 'act'>('off');
 
   const load = async () => {
     try {
@@ -60,6 +61,26 @@ export const JacoLinkCard: React.FC = () => {
     } catch (e: any) { setShareError(String(e?.message || e)); }
   };
   useEffect(() => { void loadConnections(); }, [connected]);
+  useEffect(() => {
+    fetch('/api/aura/workbench/link/workspace/access', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse)
+      .then(body => { if (body.success) setToolAccess(body.access); }).catch(() => {});
+  }, []);
+  const chooseToolAccess = async (access: 'off' | 'read' | 'act') => {
+    setBusy(true);
+    try {
+      const body = await fetch('/api/aura/workbench/link/workspace/access', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access }) }).then(readAuraResponse);
+      if (!body.success) throw new Error(body.error || 'LINK_WORKSPACE_UNAVAILABLE');
+      setToolAccess(body.access); setShareError('');
+    } catch (e: any) {
+      const code = String(e?.message || e);
+      setShareError(code === 'WORKSPACE_PROJECT_NOT_SELECTED'
+        ? tr('Öppna en projektmapp i JACO innan du delar datorverktyg.', 'Open a project folder in JACO before sharing computer tools.')
+        : code === 'WORKSPACE_PROJECT_NOT_ALLOWED'
+          ? tr('Välj en separat projektmapp. JACO:s datamapp kan inte delas.', 'Choose a separate project folder. JACO data folders cannot be shared.')
+          : code);
+    }
+    finally { setBusy(false); }
+  };
   const share = async (c: LinkConnection, access: ShareAccess) => {
     setBusy(true);
     try {
@@ -99,6 +120,15 @@ export const JacoLinkCard: React.FC = () => {
           {status?.configured ? tr('Återanslut till jacocode.com', 'Reconnect to jacocode.com') : tr('Anslut datorn till jacocode.com', 'Connect this computer to jacocode.com')}
         </button>
       )}
+      <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
+        <legend className="text-neutral-200">{tr('Datorverktyg för assistenter', 'Computer tools for assistants')}</legend>
+        <p className="text-[10px] text-neutral-400">{tr('Låt ChatGPT, Claude och andra assistenter på ditt JACO-konto läsa filer och föreslå ändringar i projektmappen du har öppnat. Välj åtkomst på nytt om du byter projekt. Hemligheter, .git och JACO:s eget tillstånd är spärrade. Filändringar tillämpas först när du godkänner dem i Approval Center. Kör kommandon själv i JACO-terminalen.', 'Let ChatGPT, Claude and other assistants on your JACO account read files and propose changes in the project folder you opened. Choose access again after switching projects. Secrets, .git and JACO state are blocked. File changes apply only after you approve them in the Approval Center. Run commands yourself in the local JACO Terminal.')}</p>
+        <select aria-label={tr('Datorverktyg för assistenter', 'Computer tools for assistants')} value={toolAccess} onChange={e => void chooseToolAccess(e.target.value as 'off' | 'read' | 'act')} className="bg-neutral-800 text-neutral-100 rounded px-1 py-0.5">
+          <option value="off">{tr('Av', 'Off')}</option>
+          <option value="read">{tr('Läsa filer', 'Read files')}</option>
+          <option value="act">{tr('Föreslå filändringar (kräver godkännande)', 'Propose file changes (needs approval)')}</option>
+        </select>
+      </fieldset>
       {(connections.length > 0 || shareError) && (
         <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
           <legend className="text-neutral-200">{tr('Delas med assistenter', 'Shared with assistants')}</legend>

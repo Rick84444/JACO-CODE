@@ -9,6 +9,7 @@
  * Autonomous Lifecycle: Discover → Mount → Index → Reconcile → Start → Recover → Operate
  */
 
+import { auraLegacyStatePath, auraLegacyStateRoot } from '../../lib/auraLegacyStatePath.mjs';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -106,7 +107,7 @@ export class WorkspaceMountRegistry {
   private state: MountRegistryState;
 
   private constructor() {
-    this.statePath = path.resolve(process.cwd(), '.jaco', 'workspace', 'mounts.json');
+    this.statePath = auraLegacyStatePath('workspace', 'mounts.json');
     this.state = this.initDefaultState();
     this.loadState();
   }
@@ -125,7 +126,7 @@ export class WorkspaceMountRegistry {
       {
         id: 'jaco-primary',
         name: 'JACO Forge Primary Workspace (Active)',
-        path: process.cwd().includes('jaco') ? process.cwd() : path.join(termuxHome, 'jaco-app-next'),
+        path: process.env.JACO_INSTALLED === '1' ? auraLegacyStateRoot() : process.cwd().includes('jaco') ? process.cwd() : path.join(termuxHome, 'jaco-app-next'),
         type: 'SOURCE',
         relationship: 'ACTIVE_PRIMARY',
         primary: true,

@@ -1,3 +1,4 @@
+import { auraLegacyStateRoot } from '../../runtime/src/lib/auraLegacyStatePath.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -111,4 +112,99 @@ test('Lite and full Windows product changes build from the same main commits', (
   assert.match(payload,/sourceCommit=\$sourceCommit/);
   assert.match(full,/\$identity\.sourceCommit -eq \$env:GITHUB_SHA/);
   assert.match(lite,/needs: \[verified-lite, pixel-arm64-smoke, windows-lite-smoke\]/);
+});
+
+test('installed state requires a per-user data root outside the package', () => {
+  const packageDir = path.resolve('fixture-package');
+  const data = path.resolve('fixture-operator-data');
+  const env = { JACO_INSTALLED: '1', JACO_INSTALL_ROOT: packageDir, JACO_WORKSPACE_ROOT: packageDir };
+  assert.equal(auraLegacyStateRoot({ ...env, JACO_DATA_DIR: data }, path.join(packageDir, 'runtime')), data);
+  assert.throws(() => auraLegacyStateRoot(env, packageDir), /INSTALLED_DATA_ROOT_REQUIRED/);
+  assert.throws(() => auraLegacyStateRoot({ ...env, JACO_DATA_DIR: path.join(packageDir, 'user-data') }, packageDir), /INSTALLED_DATA_ROOT_MUST_BE_OUTSIDE_PACKAGE/);
+});
+test('release runs the installed launcher as a non-admin from real Program Files', () => {
+  const wf = fs.readFileSync(new URL('../../.github/workflows/jaco-windows-release.yml', import.meta.url), 'utf8');
+  const probe = fs.readFileSync(new URL('../../windows/product/Test-InstalledReadOnly.ps1', import.meta.url), 'utf8');
+  assert.match(wf, /Join-Path \$env:ProgramFiles 'JACO-CI-Payload'/);
+  assert.match(wf, /Test-InstalledReadOnly\.ps1 -InstallDir \$protected -Installer \$exe/);
+  assert.match(probe, /Start-Process .* -Credential \$credential -LoadUserProfile/);
+  assert.match(probe, /WindowsBuiltInRole\]::Administrator/);
+  assert.match(probe, /ProfileList.*\$ExpectedSid\) -Name ProfileImagePath/);
+  assert.match(probe, /CI_STANDARD_USER_PROFILE_NOT_LOADED/);
+  assert.match(probe, /JACO_STANDARD_USER_PROFILE_AND_LOCALAPPDATA_VERIFIED/);
+  assert.match(wf, /Test-InstalledReadOnly\.ps1 -ProfileOnly\r?\n\s*- name: Install locked dependencies/);
+  assert.match(probe, /GetFolderPath\(\$known, 'Create'\)/);
+  assert.match(probe, /Initialize-CiShellFolder 'LocalApplicationData' 'Local AppData' 'AppData\\Local'/);
+  assert.match(probe, /CI_STANDARD_USER_SHELL_FOLDER_REDIRECTED/);
+  assert.match(probe, /CI_STANDARD_USER_LOCALAPPDATA_OUTSIDE_PROFILE/);
+  assert.match(probe, /\$env:TMP = \$tempPath\r?\n\s*\$env:TEMP = \$tempPath/);
+  assert.match(probe, /JACO_STANDARD_USER_TEMP_WRITE_READ_VERIFIED/);
+  assert.match(probe, /JACO_SETUP_NO_LOG_CREATED/);
+  assert.match(probe, /CI_BOOT_PACKAGE_WAS_WRITABLE/);
+  assert.match(probe, /JACO_STANDARD_USER_INSTALL_REINSTALL_UNINSTALL_VERIFIED/);
+  assert.match(probe, /Start-JACO\.ps1'\) -NoBrowser/);
+  assert.match(probe, /CI_STANDARD_USER_RUNTIME_OWNER_MISMATCH/);
+  assert.match(wf, /Test-InstalledReadOnly\.ps1 [^\r\n]+ -PerUserBoot/);
+  assert.match(probe, /JACO_STANDARD_USER_INSTALLED_LOCALAPPDATA_BOOT_VERIFIED/);
+  assert.match(probe, /CI_STANDARD_USER_WRONG_RUNTIME_EXECUTABLE/);
+  assert.match(probe, /CI_STANDARD_USER_JOURNAL_NOT_IN_LOCALAPPDATA/);
+});
+
+test('Windows setup always uses current-user install, registry, and shortcuts', () => {
+  const setup=fs.readFileSync(new URL('../../windows/product/JACO.iss',import.meta.url),'utf8');
+  assert.match(setup, /^PrivilegesRequired=lowest$/m);
+  assert.ok(setup.includes(String.raw`DefaultDirName={localappdata}\Programs\JACO CODE`));
+  assert.match(setup, /PrepareToInstall/);
+  assert.ok(setup.includes(String.raw`Root: HKCU; Subkey: "Software\JACO CODE"`));
+  assert.doesNotMatch(setup, /PrivilegesRequiredOverridesAllowed|Root: HKLM|\{common(?:desktop|programs|startup)\}/);
+});
+
+test('installed launcher accepts optional DEGRADED only with all mandatory services and exact bundled identity', () => {
+  const script=fs.readFileSync(new URL('../../windows/product/Start-JACO.ps1',import.meta.url),'utf8');
+  assert.match(script, /\$startup\.state -ne 'DEGRADED'/);
+  assert.match(script, /'workplace', 'runtime', 'seer', 'nova'/);
+  assert.match(script, /\$startup\.ui\.state -ne 'HTTP_READY'/);
+  assert.match(script, /\$process\.ExecutablePath -eq \$Node/);
+  assert.match(script, /\$_\.OwningProcess -eq \[int\]\$receipt\.pid/);
+  assert.match(script, /\$identity\.sourceCommit -eq \$expected\.sourceCommit/);
+  assert.ok(script.includes(String.raw`runtime\release.json`));
+  assert.doesNotMatch(script, /CURRENT_RELEASE/);
+});
+
+test('Windows, npm, Termux, Continuum and A2A advertise one product release version', () => {
+  const read = relative => fs.readFileSync(new URL('../../' + relative, import.meta.url), 'utf8');
+  const json = relative => JSON.parse(read(relative));
+  const version = json('windows/product/version.json').version;
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  for (const relative of ['package.json', 'runtime/package.json', 'runtime/CURRENT_RELEASE.json']) {
+    assert.equal(json(relative).version, version, relative);
+  }
+  for (const relative of ['package-lock.json', 'runtime/package-lock.json']) {
+    const lock = json(relative);
+    assert.equal(lock.version, version, relative);
+    assert.equal(lock.packages[''].version, version, relative + ' root package');
+  }
+  const releaseId = 'jaco-code-' + version;
+  assert.equal(json('runtime/CURRENT_RELEASE.json').releaseId, releaseId);
+  assert.ok(read('runtime/index.html').includes('"softwareVersion": "' + version + '"'));
+  assert.ok(read('runtime/src/server/continuum/continuumRuntime.mjs').includes("releaseId:'" + releaseId + "',version:'" + version + "'"));
+  assert.ok(read('runtime/src/server/continuum/standalone-server.mjs').includes("version:'" + version + "',releaseId:'" + releaseId + "'"));
+  const router = read('runtime/server.ts').match(/app\.use\(createA2ARouter\(\{([\s\S]*?)\n  \}\)\);/);
+  assert.ok(router?.[1].includes("version: '" + version + "'"), 'A2A AgentCard product version');
+});
+
+test('Windows upgrades refuse a locked bundled Node unless the operator authorizes quiescing', () => {
+  const product = (file) => fs.readFileSync(new URL('../../windows/product/' + file, import.meta.url), 'utf8');
+  const setup = product('JACO.iss');
+  const guard = product('Upgrade-Preflight.cs');
+  const proof = product('Test-InstalledReadOnly.ps1');
+  assert.match(setup, /ExtractTemporaryFile\('JACO-Upgrade-Preflight.exe'\)/);
+  assert.match(setup, /JACO_SETUP_IN_USE/);
+  assert.match(setup, /JACOQUIESCE\|0/);
+  assert.match(setup, /InitializeUninstall/);
+  assert.match(guard, /QueryFullProcessImageName/);
+  assert.match(guard, /identity.User.Equals\(user\)/);
+  assert.match(guard, /TerminateProcess\(SafeWaitHandle process/);
+  assert.match(proof, /CI_SETUP_LOCK_EXPECTED_SAFE_REFUSAL/);
+  assert.match(proof, /CI_SETUP_LOCK_WRONG_PROCESS_OR_DATA_LOST/);
 });
