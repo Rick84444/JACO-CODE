@@ -23,11 +23,16 @@ export function createProjectRoot({ stateDir, fallbackRoot, env = process.env, f
   const stateRoot = path.resolve(stateDir);
   const file = path.join(stateRoot, 'project-root.json');
 
-  function get() {
-    // 1. persisted root, while it still exists as a directory
+  function selected() {
+    // Only the explicit choice persisted by the local project picker.
     const saved = readJson(file, null);
     const savedRoot = saved && typeof saved.root === 'string' ? saved.root : null;
-    if (savedRoot && isDirectory(savedRoot, fsImpl)) return path.resolve(savedRoot);
+    return savedRoot && path.isAbsolute(savedRoot) && isDirectory(savedRoot, fsImpl) ? path.resolve(savedRoot) : null;
+  }
+
+  function get() {
+    const explicit = selected();
+    if (explicit) return explicit;
 
     // 2. env override, when set and a directory
     const envRoot = env && typeof env.JACO_PROJECT_ROOT === 'string' ? env.JACO_PROJECT_ROOT.trim() : '';
@@ -68,5 +73,5 @@ export function createProjectRoot({ stateDir, fallbackRoot, env = process.env, f
     return list.filter((item) => typeof item === 'string').slice(0, HISTORY_LIMIT);
   }
 
-  return { get, set, resolve, history };
+  return { get, selected, set, resolve, history };
 }
