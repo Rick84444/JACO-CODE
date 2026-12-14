@@ -5,6 +5,7 @@ import { sanitizeHealth } from './computer-health.mjs';
 import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
+import { createGrantStore } from './oauth-grant-store.mjs';
 import { TERMS_VERSION } from './terms.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
@@ -636,6 +637,16 @@ export class JacoLinkRoom {
       return;
     }
     if(info?.role==='host' && value?.type==='wake_sent'){await this.wakeSent(info,value);return;}
+    // JACO Desktop shows which chats are connected to this account and can disconnect one. The room answers from this
+    // account's own grants; the list carries no tokens, hashes or redirect addresses.
+    if(info?.role==='host' && (value?.type==='chats_request'||value?.type==='chats_revoke')){
+      const store=createGrantStore(this.ctx.storage);
+      if(value.type==='chats_revoke'&&typeof value.id==='string')await store.revoke({id:value.id.slice(0,64)});
+      const assistants=(await store.list()).slice(0,20).map(({id,app,label,kind,scopes,createdAt,lastUsedAt,expiresAt})=>({id,app,label,kind,scopes,createdAt,lastUsedAt,expiresAt}));
+      const requestId=typeof value.requestId==='string' && /^[a-f0-9-]{36}$/.test(value.requestId) ? value.requestId : null;
+      this.send(ws,{type:'chats',assistants,...(requestId?{requestId}:{})});
+      return;
+    }
     if(info?.role==='host' && value?.type==='host_health'){
       const health=sanitizeHealth(value.health);
       if(!health)return;

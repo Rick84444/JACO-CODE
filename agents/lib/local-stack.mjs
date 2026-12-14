@@ -435,6 +435,8 @@ export function provisionLocalStartupCredential(c) {
   c.env.SEER_TOKEN = token;
   return { provisioned: true };
 }
+// A jaco:// link may ask for one fixed in-app view; only this allow-list reaches the address.
+const openPath = () => (process.env.JACO_OPEN_PATH === '/#devices' ? '/#devices' : '');
 export async function activate(c, { open = false } = {}) {
   if (fs.existsSync(path.join(c.dataRoot || c.root, '.jaco-emergency-stop.json'))) throw new Error('EMERGENCY_STOP_ACTIVE');
   if (!fs.existsSync(path.join(c.runtime, 'server.ts'))) throw new Error('RUNTIME_DIR_INVALID');
@@ -566,7 +568,7 @@ export async function activate(c, { open = false } = {}) {
       result.services.push({ id: s.id, state: state.state, url: s.url }); console.log(`READY ${s.id}`);
       // Product GUI stays usable for first-run model onboarding even if later workers are DEGRADED.
       if (open && process.platform === 'win32' && c.dataRoot !== c.root && s.id === 'runtime' && !installedGuiOpened) {
-        const browser = spawn('explorer.exe', [c.env.JACO_RUNTIME_URL], { windowsHide: true, detached: true, stdio: 'ignore' });
+        const browser = spawn('explorer.exe', [c.env.JACO_RUNTIME_URL + openPath()], { windowsHide: true, detached: true, stdio: 'ignore' });
         browser.unref();
         installedGuiOpened = true;
       }
@@ -644,7 +646,7 @@ export async function activate(c, { open = false } = {}) {
       }
     }
     result.state = result.warnings.length || (c.cdp && result.browserAttachment !== 'ATTACHED') ? 'DEGRADED' : 'READY'; result.completedAt = new Date().toISOString(); checkpoint('complete');
-    if (open && process.platform === 'win32' && !installedGuiOpened) { const child = spawn('explorer.exe', [c.env.JACO_RUNTIME_URL], { windowsHide: true, detached: true, stdio: 'ignore' }); child.unref(); }
+    if (open && process.platform === 'win32' && !installedGuiOpened) { const child = spawn('explorer.exe', [c.env.JACO_RUNTIME_URL + openPath()], { windowsHide: true, detached: true, stdio: 'ignore' }); child.unref(); }
     return result;
   } catch (error) { result.state = 'BLOCKED'; result.error = error.message; result.completedAt = new Date().toISOString(); checkpoint(result.phase); throw error; }
   finally { if (fs.existsSync(lock) && fs.readFileSync(lock, 'utf8') === String(process.pid)) fs.unlinkSync(lock); }

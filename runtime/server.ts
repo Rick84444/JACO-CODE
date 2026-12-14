@@ -2859,6 +2859,17 @@ const notifyPhone = async (action) => {
     return result;
   }));
   app.post('/api/aura/workbench/health/dismiss', requireLocalUiSameOrigin, healthRoute(async req => ({ dismissed: computerHealth.dismiss(String(req.body?.id || '').slice(0, 40)) })));
+  // Chats (ChatGPT, Claude, ...) connected to the account this computer is paired with. Local UI only; carries no tokens.
+  app.get('/api/aura/workbench/link/chats', requireLocalUiSameOrigin, async (_req, res) => {
+    if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
+    try { return res.json({success:true,...await jacoLink.chats()}); }
+    catch (e:any) { return res.status(503).json({success:false,error:String(e?.message||'CHATS_UNAVAILABLE').slice(0,80)}); }
+  });
+  app.post('/api/aura/workbench/link/chats/revoke', requireLocalUiSameOrigin, async (req, res) => {
+    if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
+    try { return res.json({success:true,...await jacoLink.revokeChat(String(req.body?.id||''))}); }
+    catch (e:any) { return res.status(String(e?.message).startsWith('INVALID')?400:503).json({success:false,error:String(e?.message||'CHATS_UNAVAILABLE').slice(0,80)}); }
+  });
   app.get('/api/aura/workbench/link/status', requireLocalUiSameOrigin, (_req, res) => {
     if (!jacoLink) return res.status(503).json({success:false,error:'LINK_HOST_UNAVAILABLE'});
     return res.json({success:true,...jacoLink.status()});
@@ -2900,7 +2911,7 @@ const notifyPhone = async (action) => {
   });
   app.post('/api/aura/workbench/link/connections/call', requireLocalUi, runLinkTool('call'));
   app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
-  app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices() })));
+  app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices(), local: linkConnections.local() })));
   app.post('/api/aura/workbench/link/connections/share', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     // The operator's own act in JACO's page. operator-action-guard also stops the agent's shell from calling this.
     const site = req.get('sec-fetch-site');
