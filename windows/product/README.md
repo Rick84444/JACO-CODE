@@ -35,3 +35,7 @@ The installer task *Create Aura's own Windows computer* runs `aura-computer/New-
 The same Setup payload contains `local-mcp-plugin`. It is a local distribution of the JACO plugin, not a second runtime or a service with a listening port. In a supported local desktop testing setup, import this folder as the JACO plugin. The plugin starts the bundled Node process using the current-user install path registered by Setup (with a read-only legacy registry fallback). Only `jaco_identity` is exposed; it checks that the fixed loopback runtime reports the same source commit and version as the installed build, without sending a token or reading private configuration.
 
 This does not silently authorize or install a ChatGPT plugin, and is not an ordinary web-chat connection. Public desktop-only MCP submission requires OpenAI eligibility, review and approval. Windows Authenticode signing is a separate release requirement.
+
+## Background release discovery
+
+The installed Windows guardian can check for published releases with the GUI closed. Enable discovery by setting `JACO_WINDOWS_BACKGROUND_UPDATE_CHECK=1` in the per-user JACO configuration, then restart the guardian. It is off by default. Local observations are read-only and cannot change the active version. A signed-manifest verifier is available for future staging; automatic installation is not enabled. Unsigned releases use the manual installer path.

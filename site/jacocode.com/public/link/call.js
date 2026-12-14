@@ -8,7 +8,7 @@ const STUN=[{urls:'stun:stun.cloudflare.com:3478'}];
 const ICE_WAIT=4000;
 const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
 export function callSupported(){return Boolean(window.RTCPeerConnection&&Recognition);}
-export function createCall({send,video,log,status,onEnd}){
+export function createCall({send,video,portrait,cover,log,status,onEnd}){
   let pc=null,channel=null,recognizer=null,callId=null,listening=false,resumeTimer=null,ended=false,screenLock=null;
   const line=(who,text)=>log(who,text);
   function listen(){
@@ -50,9 +50,21 @@ export function createCall({send,video,log,status,onEnd}){
     const peer=pc=new RTCPeerConnection({iceServers:STUN});
     peer.addTransceiver('video',{direction:'recvonly'});
     peer.addTransceiver('audio',{direction:'recvonly'});
+    const media=new MediaStream();
+    let original=false;
+    const paint=()=>{
+      if(pc!==peer)return;
+      const visible=original&&media.getVideoTracks().some(t=>t.readyState!=='ended'&&!t.muted);
+      video.classList.toggle('live',visible);
+      portrait.hidden=visible;cover.hidden=visible;
+      portrait.textContent=original?'Receiving Aura 333E2…':'Portrait · waiting for live 333E2';
+    };
+    paint();
     channel=peer.createDataChannel('chat');
     channel.addEventListener('message',e=>{
       let m;try{m=JSON.parse(e.data);}catch{return;}
+      if(pc!==peer)return;
+      if(m?.type==='portrait'){original=m.version==='333E2';paint();return;}
       if(m?.type!=='reply'||typeof m.text!=='string')return;
       line('aura',m.text);
       // Wait roughly as long as Aura speaks before the microphone opens again, so she does not hear herself.
@@ -60,20 +72,29 @@ export function createCall({send,video,log,status,onEnd}){
       if(listening)resumeTimer=setTimeout(listen,Math.min(25000,1500+m.text.length*75));
       status('Aura is speaking…');
     });
-    peer.addEventListener('track',e=>{video.srcObject=e.streams[0]||new MediaStream([e.track]);video.classList.add('live');void video.play().catch(()=>{});});
+    peer.addEventListener('track',({track})=>{
+      if(pc!==peer)return;
+      media.addTrack(track);
+      for(const event of ['unmute','mute','ended'])track.addEventListener(event,paint);
+      if(video.srcObject!==media)video.srcObject=media;
+      paint();void video.play().catch(()=>{if(pc===peer)video.controls=true;});
+    });
     peer.addEventListener('connectionstatechange',()=>{
+      if(pc!==peer)return;
       if(peer.connectionState==='connected'){status('Connected');mic(true);}
       if(['failed','closed'].includes(peer.connectionState)&&!ended)void hangUp('Call lost');
     });
     try{
       status('Calling Aura on your computer…');
       await peer.setLocalDescription(await peer.createOffer());
-      await gathered(peer);
+      await gathered(peer);if(pc!==peer)return;
       const answer=await send('POST','/api/aura/call/offer',{sdp:peer.localDescription.sdp});
+      if(pc!==peer)return;
       if(!answer?.sdp||!answer.callId)throw Error('NO_ANSWER');
       callId=answer.callId;
       await peer.setRemoteDescription({type:'answer',sdp:answer.sdp});
     }catch(e){
+      if(pc!==peer)return;
       const code=String(e?.message||'');
       await hangUp(code.includes('CALL_BUSY')?'A call is already running':code.includes('CALL_NOT_ANSWERED')?'Aura did not answer. Open Aura on the computer.':'Could not start the call: '+code.slice(0,80));
     }
@@ -83,9 +104,12 @@ export function createCall({send,video,log,status,onEnd}){
     ended=true;mic(false);
     const id=callId;callId=null;
     try{channel?.close();}catch{}try{pc?.close();}catch{}
-    pc=null;channel=null;video.srcObject=null;video.classList.remove('live');
-    try{await screenLock?.release();}catch{}screenLock=null;
-    if(id)await send('POST','/api/aura/call/end',{callId:id}).catch(()=>{});
+    pc=null;channel=null;video.controls=false;portrait.hidden=false;cover.hidden=false;portrait.textContent='Aura · 333E2';
+    video.srcObject=null;video.classList.remove('live');
+    const lock=screenLock;screenLock=null;
+    if(id)void send('POST','/api/aura/call/end',{callId:id}).catch(()=>{});
+    void lock?.release().catch(()=>{});
+
     status(message);onEnd();
   }
   return {start,hangUp,mic,get active(){return Boolean(pc);},get listening(){return listening;}};

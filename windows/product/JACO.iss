@@ -54,6 +54,7 @@ Source: "{#SourcePath}Start-JACO.ps1"; DestDir: "{app}\windows\product"; Flags: 
 Source: "{#SourcePath}JACO-launch.vbs"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}version.json"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}Stop-JACO-Guardian.ps1"; DestDir: "{app}\windows\product"; Flags: ignoreversion
+Source: "{#SourcePath}Stop-PreviousJaco.ps1"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}JACO-guardian-launch.vbs"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}aura-computer\*.ps1"; DestDir: "{app}\windows\product\aura-computer"; Flags: ignoreversion
 
@@ -99,10 +100,38 @@ begin
   end;
 end;
 
+procedure RunPreviousJaco(Mode: String; var ResultCode: Integer);
+begin
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\windows\product\Stop-PreviousJaco.ps1') + '" ' + Mode,
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then ResultCode := -1;
+end;
+
+procedure ClosePreviousJaco;
+var
+  Code: Integer;
+begin
+  { An older JACO from another folder (for example C:\JACO-CODE) would keep the ports and stop this one from starting.
+    Only a person can agree to close it: a silent install never stops anything. Files are never touched. }
+  if not WizardSilent then
+  begin
+    RunPreviousJaco('-Report', Code);
+    if Code = 10 then
+      if MsgBox('An older JACO from another folder is still running and holds the ports JACO needs. Close it so the new JACO can start?' + #13#10 + #13#10 +
+          'Only the running programs are closed. No file in that folder is changed or deleted. Save what you have open first.', mbConfirmation, MB_YESNO) = IDYES then
+      begin
+        RunPreviousJaco('-Stop', Code);
+        if Code <> 0 then
+          MsgBox('Some programs of the older JACO could not be closed. Close them in Task Manager, then start JACO from the Start menu.', mbInformation, MB_OK);
+      end;
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and not VerifyBundledNode then
     RaiseException('JACO_SETUP_NODE_HASH_MISMATCH: The installed Node file does not match this installer. Do not start JACO. Close JACO and retry Setup.');
+  if CurStep = ssPostInstall then ClosePreviousJaco;
 end;
 
 procedure InitializeWizard;

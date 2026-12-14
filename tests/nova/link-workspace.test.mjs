@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createLinkWorkspace, refuseLegacyLinkTerminalAction } from '../../runtime/src/server/connected/linkWorkspace.mjs';
+import { createLinkWorkspace, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from '../../runtime/src/server/connected/linkWorkspace.mjs';
 import { permittedRemoteCall, validateRemoteCall, REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../../site/jacocode.com/link-protocol.mjs';
 
 function build(t) {
@@ -33,7 +33,7 @@ test('reads stay inside the workspace and never show secrets', t => {
   assert.deepEqual(ws.read({ path: '.' }).entries.map(e => e.name).filter(n => n.startsWith('.')), [], 'secrets and .git are not even listed');
 });
 
-test('a write is queued, never made, and a stale hash is refused', t => {
+test('a write is queued, never made, and a stale hash is refused', async t => {
   const { ws, root, actions } = build(t); ws.setAccess('act');
   const hash = ws.read({ path: 'src/a.txt' }).sha256;
   const queued = ws.proposeWrite({ path: 'src/a.txt', content: 'changed\n', expectedHash: hash, chat: 'ChatGPT' });
@@ -45,7 +45,16 @@ test('a write is queued, never made, and a stale hash is refused', t => {
   refused(() => ws.proposeWrite({ path: 'src/a.txt', content: '' }), 'CONTENT_NOT_ALLOWED');
   assert.equal(ws.status(queued.actionId).status, 'PENDING_APPROVAL');
   actions[0].status = 'executed'; actions[0].result = { success: true, beforeHash: 'a', afterHash: 'b' };
-  assert.equal(ws.status(queued.actionId).afterHash, 'b');
+  assert.equal(ws.status(queued.actionId).status, 'UNKNOWN', 'legacy receipt is not proof');
+  assert.equal(ws.status(queued.actionId).afterHash, undefined);
+  const target = path.join(root, 'src', 'a.txt');
+  fs.writeFileSync(target, 'changed\n'); // simulate the approved executor, not the proposal
+  const proof = await verifyApprovedLinkWrite(target, 'changed\n');
+  actions[0].result = { success: true, beforeHash: hash, ...proof };
+  const receipt = ws.status(queued.actionId);
+  assert.equal(receipt.status, 'DONE');
+  assert.equal(receipt.verified, true);
+  assert.equal(receipt.afterHash, ws.read({ path: 'src/a.txt' }).sha256);
   refused(() => ws.status('action-1'), 'NOT_FOUND');
 });
 
@@ -118,4 +127,55 @@ test('review fixes: whole-file hash at an offset and no symlink bypass', async t
   try { fs.symlinkSync(path.join(root, '.env'), path.join(root, 'alias.txt')); } catch { return; }
   refused(() => ws.read({ path: 'alias.txt' }), 'PATH_NOT_ALLOWED');
   refused(() => ws.proposeWrite({ path: 'alias.txt', content: 'x' }), 'PATH_NOT_ALLOWED');
+});
+
+test('Link rejects launcher fallback and legacy unscoped grants; switching projects invalidates reads and approvals', t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-project-scope-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const state = path.join(parent, 'data'), projectA = path.join(parent, 'a'), projectB = path.join(parent, 'b');
+  for (const dir of [state, projectA, projectB]) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'README.md'), 'same fixture');
+  }
+  const accessFile = path.join(state, 'access.json'), pending = [];
+  let selected = null;
+  const ws = createLinkWorkspace({ file: accessFile, root: () => selected, protectedRoots: [state],
+    queue: x => pending.push(x), find: () => null });
+  fs.writeFileSync(accessFile, JSON.stringify({ access: 'act' }));
+  assert.equal(ws.access(), 'off');
+  refused(() => ws.read({ path: '.' }), 'WORKSPACE_PROJECT_NOT_SELECTED');
+  refused(() => ws.setAccess('read'), 'WORKSPACE_PROJECT_NOT_SELECTED');
+  for (const candidate of [state, parent]) {
+    selected = candidate;
+    refused(() => ws.setAccess('act'), 'WORKSPACE_PROJECT_NOT_ALLOWED');
+  }
+  selected = projectA;
+  refused(() => ws.read({ path: '.' }), 'WORKSPACE_TOOLS_OFF');
+  ws.setAccess('act');
+  const read = ws.read({ path: 'README.md' });
+  assert.equal(read.content, 'same fixture');
+  ws.proposeWrite({ path: 'README.md', content: 'updated', expectedHash: read.sha256 });
+  assert.equal(ws.approvalPath(pending[0]), path.join(projectA, 'README.md'));
+  selected = projectB;
+  assert.equal(ws.access(), 'off');
+  refused(() => ws.read({ path: 'README.md' }), 'WORKSPACE_PROJECT_CHANGED');
+  refused(() => ws.search({ query: 'fixture' }), 'WORKSPACE_PROJECT_CHANGED');
+  refused(() => ws.approvalPath(pending[0]), 'WORKSPACE_PROJECT_CHANGED');
+  ws.setAccess('act');
+  refused(() => ws.approvalPath(pending[0]), 'WORKSPACE_PROJECT_CHANGED');
+  assert.equal(ws.read({ path: 'README.md' }).content, 'same fixture');
+});
+
+test('Link rejects targets through a directory junction and excludes state from listings and searches', t => {
+  const { ws, root } = build(t);
+  ws.setAccess('act');
+  const state = path.join(root, '.agent-state');
+  fs.mkdirSync(state);
+  fs.writeFileSync(path.join(state, 'inside.txt'), 'private fixture');
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(state, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.ok(ws.read({ path: '.' }).entries.every(e => e.name !== '.agent-state' && e.name !== 'alias'));
+  assert.deepEqual(ws.search({ query: 'private fixture' }).matches, []);
+  refused(() => ws.read({ path: 'alias/inside.txt' }), 'PATH_NOT_ALLOWED');
+  refused(() => ws.proposeWrite({ path: 'alias/new.txt', content: 'x' }), 'PATH_NOT_ALLOWED');
 });

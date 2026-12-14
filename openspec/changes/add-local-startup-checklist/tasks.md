@@ -1,0 +1,3 @@
+- [ ] Project allowlisted launcher evidence and typed Link state.
+- [ ] Present both in the local GUI with safe status retry.
+- [ ] Run focused regression tests and live GUI validation separately.
