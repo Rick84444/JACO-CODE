@@ -129,6 +129,7 @@ import { createLinkConnections } from './src/server/connected/linkConnections.mj
 import { createComputerHealth } from './src/server/connected/computerHealth.mjs';
 import { createLinkWorkspace, refuseLegacyLinkTerminalAction } from './src/server/connected/linkWorkspace.mjs';
 import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../site/jacocode.com/link-protocol.mjs';
+import { withLinkWorkspaceAudit } from './src/server/connected/linkWorkspaceAudit.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -2921,16 +2922,8 @@ const notifyPhone = async (action) => {
     queue: (action: any) => { pendingActions.push(action as PendingAction); },
     find: (id: string) => pendingActions.find(a => a.id === id),
   });
-  const workspaceRoute = (name: string, run: (req: express.Request) => any) => linkConnectionRoute(async req => {
-    try {
-      const result = await run(req);
-      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'workspace.' + name, message: String(req.body?.path || req.body?.command || req.body?.actionId || '').slice(0, 120), verified: true, receipt: { tool: name, actionId: result?.actionId, path: String(req.body?.path || '').slice(0, 200) || undefined, status: result?.status } });
-      return result;
-    } catch (error: any) {
-      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'workspace.refused', message: `${name}: ${error?.message}`.slice(0, 160), verified: false, receipt: { tool: name, error: error?.message } });
-      throw error;
-    }
-  });
+  const workspaceRoute = (name: string, run: (req: express.Request) => any) =>
+    linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), run));
   app.post('/api/aura/workbench/link/workspace/read', requireLocalUi, workspaceRoute('read', req => linkWorkspace.read({ path: String(req.body?.path ?? '.'), offset: Number(req.body?.offset) || 0 })));
   app.post('/api/aura/workbench/link/workspace/write', requireLocalUi, workspaceRoute('write', req => linkWorkspace.proposeWrite({ path: String(req.body?.path || ''), content: req.body?.content, expectedHash: req.body?.expectedHash ? String(req.body.expectedHash).slice(0, 64) : '', chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/run', requireLocalUi, (_req, res) =>
