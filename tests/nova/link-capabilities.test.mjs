@@ -67,7 +67,9 @@ test('one signed-in account sees N and N-1 side by side without granting any new
     method:'POST',headers:{'content-type':'application/json',...(authorized?{authorization:'Bearer '+bearer}:{})},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),
   }));
-  assert.equal((await mcp('tools/call',{name:'jaco_account'},false)).status,401);
+  const anonymous=await mcp('tools/call',{name:'jaco_account'},false);
+  assert.equal(anonymous.status,200);
+  assert.equal((await anonymous.json()).result.isError,true);
   const report=(await(await mcp('tools/call',{name:'jaco_account',arguments:{}})).json()).result.structuredContent;
   assert.deepEqual(report.computers.map(row=>row.linkCapabilities.state),['advertised','legacy']);
   assert.equal((await(await mcp('tools/list',{})).json()).result.tools.some(row=>row.name==='terminal.exec'),false);
