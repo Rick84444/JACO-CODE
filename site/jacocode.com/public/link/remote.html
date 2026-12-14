@@ -14,7 +14,7 @@
 <div id="pairChats" class="chats-pair" hidden></div>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
-<button data-view="core" aria-current="page">Overview</button><button data-view="chat">Aura</button><button data-view="call">Call</button><button data-view="chats">Chats</button><button data-view="ide">IDE</button><button data-view="plan">Game plan</button><button data-view="memory">Memory</button><button data-view="decisions">Decisions</button></nav>
+<button data-view="core" aria-current="page">Overview</button><button data-view="chat">Aura</button><button data-view="call">Call</button><button data-view="chats">Chats</button><button data-view="ide">IDE</button><button data-view="desktop" hidden>Desktop</button><button data-view="plan">Game plan</button><button data-view="memory">Memory</button><button data-view="decisions">Decisions</button></nav>
 <section id="core" class="view core-view">
 <div class="hero"><h1 class="logo-hero"><img src="/link/jaco-logo.webp" alt="JACO" width="1578" height="336"></h1><p class="tagline">AUTONOMOUS SYSTEM OPERATOR</p>
 <div class="stage"><svg class="orbital" viewBox="0 0 400 400" aria-hidden="true"><defs><linearGradient id="og" x1="0" x2="1"><stop offset="0" stop-color="#5ad7ff"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
@@ -58,6 +58,13 @@
 <article class="card"><h3>Runs on your computer</h3><p>The IDE works on your files, so it opens in JACO on the computer or as the VS Code extension. It cannot be streamed into this page yet. Here you can follow and steer what Aura does in it.</p>
 <div class="actions"><button type="button" data-go="plan">Open Game plan</button><button type="button" data-go="chat">Give Aura a task</button></div></article>
 <article class="card"><h3>Open it in VS Code</h3><p>Install the JACO extension from the repository, then click JACO in the activity bar.</p><div class="actions"><a class="primary-link" href="https://github.com/Rick84444/JACO-CODE/tree/main/extensions/jaco-vscode" rel="noopener">JACO for VS Code</a></div></article></section>
+<section id="desktop" class="view" aria-label="Private Desktop preview" hidden>
+  <div class="desktop-preview-window">
+    <header class="desktop-preview-title"><strong>JACO Desktop</strong><small role="status" data-desktop-preview-status>Read-only preview</small></header>
+    <nav class="desktop-preview-taskbar" aria-label="Desktop preview taskbar" data-desktop-preview-taskbar></nav>
+    <div class="desktop-preview-content" data-desktop-preview-content></div>
+  </div>
+</section>
 <section id="plan" class="view" hidden><h2>Gameboard</h2><p>The real plan from the Windows runtime. You can steer and stop missions.</p><div id="plans"></div></section>
 <section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Saved knowledge items and evidence from your computer</p></div></div><div id="memories"></div></section>
 <section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>Nothing is approved automatically from the phone.</p><div id="approvals"></div></section>

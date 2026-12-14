@@ -11,6 +11,7 @@ const pending=new Map();
 var tel={calls:[],ok:0,fail:0,events:[]},cosmos=null;
 const LIMIT=80;
 const views=['core','chat','call','chats','ide','plan','memory','decisions'];
+let desktopPreview=null;
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
@@ -42,7 +43,7 @@ async function getHosts(){
     const response=await api('/hosts');
     hosts=(response.hosts||[]).filter(h=>h?.deviceId).slice(0,30);
     const active=hosts.filter(h=>h.online);
-    if(!active.some(h=>h.deviceId===selected))selected=active[0]?.deviceId||null;
+    if(!active.some(h=>h.deviceId===selected)){desktopPreview?.clear();selected=active[0]?.deviceId||null;}
     const picker=$('host');picker.replaceChildren();
     for(const h of hosts){const option=el('option','',(h.label||'Windows PC')+' · '+h.deviceId.slice(0,8)+(h.online?' · online':' · offline'));option.value=h.deviceId;option.disabled=!h.online;picker.append(option);}
     picker.hidden=hosts.length<2;
@@ -85,6 +86,7 @@ function connect(){
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
+    desktopPreview?.clear();
     online=false;state('Reconnecting…','Missions on the computer keep running even if the phone loses contact.');
     text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
     clearPending();reconnectTimer=setTimeout(connect,5000);
@@ -331,6 +333,7 @@ function selectView(view){
   if(from!=='core'&&view==='core'&&cosmos){const c=orbCenter();if(c){$('core').classList.add('assemble');cosmos.implode(c.x,c.y,c.r);setTimeout(()=>$('core').classList.remove('assemble'),900);}}
 }
 function showView(view){
+  if(activeView==='desktop'&&view!=='desktop')desktopPreview?.clear();
   activeView=view;
   for(const v of views)show(v,v===view);
   const shown=$(view);shown.classList.remove('enter');void shown.offsetWidth;shown.classList.add('enter');
@@ -340,6 +343,7 @@ function showView(view){
 async function refresh(view){
   if(view==='chats'){await loadChats();return;}
   if(!selected || socket?.readyState!==WebSocket.OPEN)return;
+  if(view==='desktop')return desktopPreview?.refresh();
   if(view==='core')return refreshCore();
   if(view==='chat')return refreshChat();
   if(view==='plan')return refreshPlan();
@@ -349,6 +353,17 @@ async function refresh(view){
 async function initialize(){
   try{
     const me=await api('/me');
+    if(me?.features?.desktopPreview===true){
+      try{
+        const { mountDesktopPreview }=await import('./desktop-preview.mjs');
+        desktopPreview=mountDesktopPreview({document,root:$('desktop'),
+          getHost:()=>socket?.readyState===WebSocket.OPEN?selected:null,
+          read:path=>wsSend('GET',path,undefined,{timeout:15000}),
+        });
+        document.querySelector('[data-view="desktop"]').hidden=false;
+        views.push('desktop');
+      }catch{ /* Preview never blocks signing in or existing Link views. */ }
+    }
     text($('pcstate'),'Signed in as '+me.email);
     show('login',false);show('signout',true);connect();void loadChats();await getHosts();
     openFromHash();
