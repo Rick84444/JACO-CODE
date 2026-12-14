@@ -6,7 +6,7 @@ import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { TERMS_VERSION } from './terms.mjs';
-import { NATIVE_NODE_PATH } from './local-native-read.mjs';
+import { NATIVE_GIT_PATH, isNativeReadPath } from './local-native-read.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
@@ -579,7 +579,8 @@ export class JacoLinkRoom {
       this.counters.set(ws,count);
       const valid=validateRemoteCall(value);
       if(!valid.ok)return this.send(ws,{type:'rpc_result',id:String(value?.id||''),status:403,body:{error:valid.error}});
-      if(valid.path===NATIVE_NODE_PATH && (!info.assistant || this.env?.MCP_NATIVE_READ_ENABLED!=='1'))
+      if(isNativeReadPath(valid.path) && (!info.assistant || this.env?.MCP_NATIVE_READ_ENABLED!=='1' ||
+         (valid.path===NATIVE_GIT_PATH && this.env?.MCP_NATIVE_GIT_FIXTURE_ENABLED!=='1')))
         return this.send(ws,{type:'rpc_result',id:valid.id,status:403,body:{error:'NATIVE_READ_UNAVAILABLE'}});
       const now=Date.now();
       const phones=this.sockets('phone');
@@ -626,7 +627,7 @@ export class JacoLinkRoom {
       const current=ws.deserializeAttachment();
       ws.serializeAttachment({...current,pending:[...(current.pending||[]),
         {id:valid.id,hostSessionId:hosts[0].deserializeAttachment().sessionId,at:now}]});
-      this.send(hosts[0],{type:'rpc',id:valid.id,method:valid.method,path:valid.path,...(valid.method==='POST'?{body:valid.body}:{}),...(valid.path===NATIVE_NODE_PATH?{target:valid.target}:{})});
+      this.send(hosts[0],{type:'rpc',id:valid.id,method:valid.method,path:valid.path,...(valid.method==='POST'?{body:valid.body}:{}),...(isNativeReadPath(valid.path)?{target:valid.target}:{})});
       return;
     }
     if(info?.role==='host'&&info.expiresAt&&info.expiresAt<=Date.now()){

@@ -1051,6 +1051,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       wake: createWakeSupport(),
       healthProvider: () => computerHealth.snapshot(),
       identityProvider: () => readMachineIdentity(),
+      nativeGitFixtureRoot: process.env.JACO_NATIVE_GIT_FIXTURE_ROOT,
       nativeReadEnabled: process.env.JACO_NATIVE_READ_ENABLED === '1',
     });
     if (process.env.JACO_LINK_ENABLED !== '0') jacoLink.resume();

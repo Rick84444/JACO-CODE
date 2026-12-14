@@ -782,3 +782,25 @@ test('browser session cannot dispatch assistant-only native read', async () => {
   assert.equal(results[0].status,403);
   assert.equal(pc.seen.length,0);
 });
+
+test('Git fixture status is separately opt-in, read-scoped and sanitized; not a git command tool', async () => {
+  const disabled = world({MCP_NATIVE_READ_ENABLED:'1'});
+  const disabledToken = (await disabled.connect('owner')).tokens.access_token;
+  const tool = 'jaco_git_fixture_status';
+  const args = {computer:PC,requestId:'synthetic-git-001'};
+  const disabledList = (await (await disabled.rpc(disabledToken,'tools/list')).json()).result.tools;
+  assert.equal(disabledList.some(t=>t.name===tool),false);
+  const w = world({MCP_NATIVE_READ_ENABLED:'1',MCP_NATIVE_GIT_FIXTURE_ENABLED:'1'});
+  const token = (await w.connect('owner',{scope:'jaco.read',ticked:['jaco.read']})).tokens.access_token;
+  const pc = await w.pc('owner',()=>({status:200,body:{status:'MODIFIED',path:'NO_PATH_DISCLOSURE'}}));
+  const result = await w.call(token,tool,args);
+  const content = JSON.parse(result.content[0].text);
+  assert.equal(content.operation,'git_fixture_status');
+  assert.equal(content.excerpt,'MODIFIED');
+  assert.ok(!JSON.stringify(result).includes('NO_PATH_DISCLOSURE'));
+  assert.equal((await (await w.rpc(token,'tools/call',{name:tool,arguments:{...args, flags:['--short']}})).json()).error.code,-32602);
+  assert.equal((await (await w.rpc(token,'tools/call',{name:'jaco_run',arguments:{...args,argv:['git','status']}})).json()).error.code,-32602);
+  assert.equal(pc.seen.length,1);
+  assert.equal(pc.seen[0].path,'/api/aura/workbench/link/native/git-fixture-status');
+  assert.deepEqual(pc.seen[0].body,{});
+});

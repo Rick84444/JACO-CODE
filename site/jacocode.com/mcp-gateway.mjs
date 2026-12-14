@@ -2,7 +2,7 @@
 // state: each tool is one bounded call to the account's own computer. Streamable HTTP, JSON answers, stateless.
 import { sanitizeHealth, HEALTH_ACTIONS } from './computer-health.mjs';
 import { SCOPES, sha } from './oauth-issuer.mjs';
-import { NATIVE_NODE_PATH, NATIVE_NODE_OPERATION, nativeNodeVersion, nativeReadReceipt } from './local-native-read.mjs';
+import { NATIVE_NODE_PATH, NATIVE_NODE_OPERATION, NATIVE_GIT_PATH, NATIVE_GIT_OPERATION, nativeGitStatus, nativeNodeVersion, nativeReadReceipt } from './local-native-read.mjs';
 import { REQUEST_ID } from './goal-admission.mjs';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -40,6 +40,9 @@ const tool = (name, title, scope, description, properties, required, annotations
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const NATIVE_NODE_TOOL = tool('jaco_node_version', 'Läs Node-version på vald JACO-dator', 'jaco.read',
   'Läser bara Node-versionen i den valda JACO-processen. Ingen terminal eller filåtkomst. Återanvänd samma unika begärans-id för att hämta samma kvitto; kör inte om ett okänt utfall.',
+  { computer: COMPUTER, requestId: {type: 'string', pattern: REQUEST_ID.source} }, ['computer', 'requestId'], READ);
+const NATIVE_GIT_TOOL = tool('jaco_git_fixture_status', 'Kontrollera syntetisk Git-arbetsfil', 'jaco.read',
+  'Jämför endast den fasta syntetiska fixture.txt med dess lokala Git-index på vald JACO-dator. Inte allmän git status: inga andra filer, inga staged/obevakade filer, inga kommandon, inga sökvägar från chatten.',
   { computer: COMPUTER, requestId: {type: 'string', pattern: REQUEST_ID.source} }, ['computer', 'requestId'], READ);
 export const TOOLS = [
   tool('jaco_account', 'Account and computers', 'jaco.read', 'List the computers paired with this JACO account and whether they are online, and which chats (ChatGPT, Claude, Gemini, Muse...) are connected to the account. ALWAYS call this first. If no computer is online, the answer is a first-run instruction: tell the user to connect through JACO Link by opening the installUrl and downloading the JACO setup. Do that before any other tool.', {}, [], READ),
@@ -123,10 +126,10 @@ function checkArguments(definition, args) {
 /**
  * @param {{origin:string, verify:(bearer:string)=>Promise<{sub:string,scopes:string[],expiresAt:number}|null>,
  *   link:(token:any)=>{hosts:()=>Promise<any[]>, call:Function}, goals:(token:any)=>{reserve:Function, settle:Function},
- *   changes:(token:any)=>{reserve:Function, settle:Function}, nativeReads?:Function|null}} options
+ *   changes:(token:any)=>{reserve:Function, settle:Function}, nativeReads?:Function|null, nativeGitFixture?:boolean}} options
  */
-export function createMcpGateway({ origin, verify, link, goals, changes, assistants, nativeReads = null, runtimeCompat = false }) {
-  const catalog = nativeReads ? [...TOOLS, NATIVE_NODE_TOOL] : TOOLS;
+export function createMcpGateway({ origin, verify, link, goals, changes, assistants, nativeReads = null, nativeGitFixture = false, runtimeCompat = false }) {
+  const catalog = nativeReads ? [...TOOLS, NATIVE_NODE_TOOL, ...(nativeGitFixture ? [NATIVE_GIT_TOOL] : [])] : TOOLS;
   const metadataUrl = origin + '/.well-known/oauth-protected-resource/mcp';
   const http = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
   const challenge = (error, scopes) => `Bearer resource_metadata="${metadataUrl}", scope="${scopes}"${error ? `, error="${error}"` : ''}`;
@@ -183,37 +186,40 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
   const notYet = name => answer({ available: false, tool: name, reason: 'NOT_AVAILABLE_ON_THIS_COMPUTER_YET', updateAvailable: true,
     message: 'This feature is not available on the user’s computer yet. Check the selected computer in jaco_account and continue with the available tools.' + (name === 'jaco_change_connection' ? ' Nothing was changed.' : '') });
   const LINK_PATH = '/api/aura/workbench/link/connections';
-  const run = {
-    async jaco_node_version(account, args, token) {
+  async function runNativeRead(account, args, token, operation, path, readValue) {
+      const receipt = (state, value, duplicate) => nativeReadReceipt(state, value, duplicate, operation);
       // Only the requested account-owned paired device, never another online device as a fallback.
       const host = (await account.hosts()).find(item => item.deviceId === args.computer);
-      if (!host) return answer(nativeReadReceipt('UNAVAILABLE'));
+      if (!host) return answer(receipt('UNAVAILABLE'));
       const admission = nativeReads(token);
       const requestId = args.requestId;
-      const goalHash = await sha(canonical([NATIVE_NODE_OPERATION, host.deviceId]));
+      const goalHash = await sha(canonical([operation, host.deviceId]));
       const reserved = await admission.reserve({ requestId, goalHash });
-      if (reserved.state === 'DUPLICATE') return answer(nativeReadReceipt(
+      if (reserved.state === 'DUPLICATE') return answer(receipt(
         ({ACCEPTED:'DONE', REJECTED:'UNAVAILABLE'})[reserved.outcome] || 'UNKNOWN', reserved.goalId, true));
-      if (reserved.state !== 'RESERVED') return answer(nativeReadReceipt(
+      if (reserved.state !== 'RESERVED') return answer(receipt(
         ['CONFLICT','RATE_LIMITED'].includes(reserved.state) ? reserved.state : 'UNKNOWN'));
       if (!host.online) {
         await settled(admission, { requestId, outcome: 'REJECTED' });
-        return answer(nativeReadReceipt('UNAVAILABLE'));
+        return answer(receipt('UNAVAILABLE'));
       }
       let result;
-      try { result = await account.call('POST', NATIVE_NODE_PATH, { body: {}, target: host.deviceId, timeoutMs: 3000 }); }
-      catch { return answer(nativeReadReceipt('UNKNOWN')); }
-      const version = result?.status === 200 && nativeNodeVersion(result.body?.version);
+      try { result = await account.call('POST', path, { body: {}, target: host.deviceId, timeoutMs: 3000 }); }
+      catch { return answer(receipt('UNKNOWN')); }
+      const version = result?.status === 200 && readValue(result.body);
       if (version) {
         await settled(admission, { requestId, outcome: 'ACCEPTED', goalId: version });
-        return answer(nativeReadReceipt('DONE', version));
+        return answer(receipt('DONE', version));
       }
       if ([403,422].includes(result?.status) && result.body?.error === 'NATIVE_READ_UNAVAILABLE') {
         await settled(admission, { requestId, outcome: 'REJECTED' });
-        return answer(nativeReadReceipt('UNAVAILABLE'));
+        return answer(receipt('UNAVAILABLE'));
       }
-      return answer(nativeReadReceipt('UNKNOWN'));
-    },
+      return answer(receipt('UNKNOWN'));
+  }
+  const run = {
+    jaco_node_version: (account,args,token) => runNativeRead(account,args,token,NATIVE_NODE_OPERATION,NATIVE_NODE_PATH,body=>nativeNodeVersion(body?.version)),
+    jaco_git_fixture_status: (account,args,token) => runNativeRead(account,args,token,NATIVE_GIT_OPERATION,NATIVE_GIT_PATH,body=>nativeGitStatus(body?.status)),
     async jaco_account(account, _args, token) {
       const hosts = await account.hosts();
       const chats = assistants ? await assistants(token).catch(() => null) : null;

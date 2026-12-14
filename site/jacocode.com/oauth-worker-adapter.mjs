@@ -90,6 +90,7 @@ export async function handleGateway(request, env, url) {
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt }),
     assistants: token => grants(token.sub).list({}),
     goals: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/goals'),
+    nativeGitFixture: env.MCP_NATIVE_GIT_FIXTURE_ENABLED === '1',
     nativeReads: env.MCP_NATIVE_READ_ENABLED === '1'
       ? token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/native-read')
       : null,
