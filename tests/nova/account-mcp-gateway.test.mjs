@@ -74,10 +74,12 @@ function world(overrides = {}) {
     });
     return { seen, probes, host };
   }
-  async function consent(sub, { client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal jaco.memory', email, query = {} } = {}) {
+  const acceptTerms = (sub, email) => fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie: cookieFor(sub, email), 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
+  async function consent(sub, { accept = true, client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal jaco.memory', email, query = {} } = {}) {
     const verifier = randomBytes(32).toString('base64url');
     const params = { client_id: client, redirect_uri: redirect, response_type: 'code', scope, resource: RESOURCE, code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'), state: 'fixture-state', ...query };
     for (const k of Object.keys(params)) if (params[k] === undefined) delete params[k];
+    if (accept) await acceptTerms(sub, email);
     const cookie = cookieFor(sub, email);
     const page = await fetch('/oauth/authorize?' + new URLSearchParams(params), { headers: { cookie } });
     const html = await page.text();
@@ -96,7 +98,7 @@ function world(overrides = {}) {
   const refresh = (token, client = CHATGPT) => post('/oauth/token', { grant_type: 'refresh_token', client_id: client, refresh_token: token, resource: RESOURCE });
   const rpc = async (token, method, params, id = 1) => fetch('/mcp', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(token ? { authorization: 'Bearer ' + token } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) });
   const call = async (token, name, args = {}) => (await (await rpc(token, 'tools/call', { name, arguments: args })).json()).result;
-  return { env, fetch, post, cookieFor, pc, consent, connect, refresh, rpc, call };
+  return { env, fetch, post, cookieFor, pc, consent, connect, refresh, rpc, call, acceptTerms };
 }
 const atLater = async (ms, run) => { const real = Date.now; try { Date.now = () => real() + ms; return await run(); } finally { Date.now = real; } };
 
@@ -190,7 +192,7 @@ test('sign-in keeps the request and the consent page lets the browser finish', a
   assert.equal(pending.returnTo, '/oauth/authorize?resume=1');
   // An account that has not accepted the terms is sent to them first, and the consent page follows the acceptance.
   const gated = await w.fetch('/oauth/authorize?resume=1', { headers: { cookie: held + '; ' + w.cookieFor('owner') } });
-  assert.equal(gated.status, 302);
+  assert.equal(gated.status, 303);
   assert.equal(gated.headers.get('location'), '/link/terms.html?next=%2Foauth%2Fauthorize%3Fresume%3D1');
   const accepted = await w.fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie: w.cookieFor('owner'), 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
   assert.equal(accepted.status, 200);
@@ -881,4 +883,46 @@ test('direct MCP tools share one workspace and one receipt per request without a
   assert.equal(actions.length, 2, 'only file proposals reached the queue');
   assert.equal(fs.readFileSync(filename, 'utf8'), file.content);
   assert.equal(pc.seen.some(r => r.path.endsWith('/start-goal')), false);
+});
+
+test('authorization requires terms before consent and before issuing a code', async () => {
+  const w = world();
+  const first = await w.consent('owner', { accept: false });
+  assert.equal(first.page.status, 303);
+  assert.equal(first.token, undefined);
+  const target = new URL(first.page.headers.get('location'), ORIGIN);
+  const resume = target.searchParams.get('next');
+  assert.equal(resume, '/oauth/authorize?resume=1');
+  const held = first.page.headers.get('set-cookie').split(';')[0];
+  assert.ok(held);
+  assert.equal((await w.acceptTerms('other')).status, 200);
+  assert.equal((await w.fetch(resume, { headers: { cookie: first.cookie + '; ' + held } })).status, 303);
+  assert.equal((await w.acceptTerms('owner')).status, 200);
+  const page = await w.fetch(resume, { headers: { cookie: first.cookie + '; ' + held } });
+  assert.equal(page.status, 200);
+  const approval = /name="consent" value="([^"]+)"/.exec(await page.text())[1];
+  const submit = () => w.post('/oauth/authorize', { consent: approval, decision: 'allow' }, { origin: ORIGIN, cookie: first.cookie });
+  const room = w.env.LINK_ROOMS.objects.get('account:owner');
+  await room.storage.delete('terms');
+  const denied = await submit();
+  assert.equal(denied.status, 303);
+  assert.equal((await room.storage.list({ prefix: 'oauth:v2:grant:' })).size, 0);
+  assert.equal((await w.acceptTerms('owner')).status, 200);
+  const issued = await submit();
+  const back = new URL(issued.headers.get('location'));
+  assert.equal(back.searchParams.get('state'), 'fixture-state');
+  assert.ok(back.searchParams.get('code'));
+  const exchange = await w.post('/oauth/token', { grant_type: 'authorization_code', client_id: first.client, redirect_uri: first.redirect, resource: RESOURCE, code: back.searchParams.get('code'), code_verifier: first.verifier });
+  assert.equal(exchange.status, 200);
+});
+
+test('personal token remains usable after 30 days idle and stops at 90 days', async () => {
+  const w = world(), cookie = w.cookieFor('owner');
+  await w.acceptTerms('owner');
+  const response = await w.fetch('/link/v1/assistants/token', { method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Test assistant', scopes: ['jaco.read'] }) });
+  assert.equal(response.status, 200);
+  const { token, expiresInDays } = await response.json();
+  assert.equal(expiresInDays, 90);
+  for (const days of [1, 32, 89]) assert.equal(await atLater(days * 86400_000, async () => (await w.rpc(token, 'ping')).status), 200);
+  assert.equal(await atLater(90 * 86400_000, async () => (await w.rpc(token, 'ping')).status), 401);
 });
