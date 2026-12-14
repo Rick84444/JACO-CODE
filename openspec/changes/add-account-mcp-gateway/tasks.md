@@ -1,0 +1,11 @@
+# Tasks
+- [ ] Merge the private-mode and control-plane fixes (#535, #538) so publishing `main` keeps the owner's Link
+- [x] Grant store, issuer, transport, MCP gateway and release gate, with regression tests
+- [x] Shared MCP connections on the computer: local choice of read or full access, calls, tests
+- [x] `/connect` page and truthful public copy
+- [x] Workerd run of the real Worker with a real local runtime
+- [x] Real Chrome run of consent, redirect, `/connect` and the sharing card (Google sign-in replaced by a local session)
+- [x] Adversarial review by separate model agents (not independent peer review): 21 findings, 20 fixed in code; the last one, public copy that assumes MCP is on, is handled by the deploy order below
+- [ ] CI green on the exact revision
+- [ ] Deploy in private mode with `MCP_ENABLED=1` set in the same step, then verify with ChatGPT and Claude on the owner account
+- [ ] Operator decision: open Link to every Google account (two-account test first)

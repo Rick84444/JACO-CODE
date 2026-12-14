@@ -22,7 +22,7 @@ import { buildSelfDevelopmentGraph } from './seer-self-development.mjs';
 import { createAutonomyLoop } from './seer-autonomy-loop.mjs';
 import { createAuraControlLoop } from './aura-control-loop.mjs';
 import { createAuraControlLease } from './aura-control-lease.mjs';
-import { createDevelopmentCycle, chooseGovernorFocus, governorBaseline } from './seer-development-cycle.mjs';
+import { createDevelopmentCycle, chooseGovernorFocus, governorBaseline, operatorGoalForPlanningTurn } from './seer-development-cycle.mjs';
 import { createExperienceStore } from './seer-experience-store.mjs';
 import { discoverSeerLocalProvider, invokeSeerProvider, callSeerGovernorProvider, extractGovernorJson, providerOutputTruncated, budgetSeerLocalPrompt, compactGovernorGoals, clipGoalStatement, resolveAuraPlanner, invokeAuraPlanner } from './seer-model-provider.mjs';
 import { createA2AColonyRevenueSync } from './a2acolony-revenue-sync.mjs';
@@ -1037,7 +1037,7 @@ const server = createServer(async (req, res) => {
           ...(Array.isArray(payload.invariants) ? payload.invariants.map(String).slice(0, 20) : []),
         ],
       });
-      memory.set('seer.operator_primary_goal', {
+      const admittedGoalContext = {
         id: goal.id,
         statement: goal.statement,
         invariants: goal.invariants,
@@ -1045,7 +1045,9 @@ const server = createServer(async (req, res) => {
         source: 'operator-start-prompt',
         tool_hint: toolHint,
         project_root: projectRoot,
-      }, 'operator');
+      };
+      memory.set('seer.operator_goal_context.' + goal.id, admittedGoalContext, 'operator');
+      memory.set('seer.operator_primary_goal', admittedGoalContext, 'operator');
       emit('strategy.operator_goal.activated', { goal_id: goal.id, statement: goal.statement });
       const development = developmentCycle.trigger('operator-goal', {
         eventKey: `operator-goal:${goal.id}`,
@@ -1388,7 +1390,7 @@ function resolveStrategicPrediction(graphId) {
   }
 }
 
-async function runGovernorTurn() {
+async function runGovernorTurn({reason,eventKey} = {}) {
   if (governorInFlight) return;
   governorInFlight = true;
   try {
@@ -1397,10 +1399,16 @@ async function runGovernorTurn() {
     const activeMissions = missions.list ? missions.list('active') : db.prepare("SELECT id,title,goal,status FROM missions WHERE status='active' LIMIT 10").all();
     const activeGraphs = missionGraph.list().filter(g => ['ACTIVE','NEEDS_REPLAN'].includes(g.status));
     const activeStrategicGoals = strategy.goals.list('active').slice(0, 10);
-    const operatorPrimaryGoal = activeOperatorPrimaryGoal();
+    const explicit = reason === 'operator-goal';
+    const operatorPrimaryGoal = operatorGoalForPlanningTurn({reason,eventKey,
+      readActiveGoal: id => strategy.goals.get(id),
+      readGoalContext: id => memory.get('seer.operator_goal_context.' + id),
+      readPrimary: activeOperatorPrimaryGoal,
+    });
+    if (explicit && !operatorPrimaryGoal) return {ok:true,skipped:'OPERATOR_GOAL_NOT_ACTIVE_OR_SCOPED'};
     const admission = chooseGovernorFocus(missionGraph.list(), {
       primary: operatorPrimaryGoal,
-      goals: strategy.goals.list('active'),
+      goals: explicit ? [] : strategy.goals.list('active'),
       waiting: new Set(graphsWaitingOnOperator.keys()),
       // Exhausted repairs and quarantined unknown outcomes do not hold an execution slot.
       // Unknown outcomes remain durably stopped; they must never be promoted to known failures.
@@ -1541,7 +1549,7 @@ If no new work is needed (system already has enough active work), respond with: 
 
     if (plan.skip) {
       emit('governor.skipped', { reason: plan.reason });
-      return;
+      return { ok:true, skipped:'MODEL_DID_NOT_PROPOSE_WORK' };
     }
 
     const rawCandidates = Array.isArray(plan.candidates) ? plan.candidates : [];
@@ -1619,14 +1627,14 @@ If no new work is needed (system already has enough active work), respond with: 
     // actually-chosen candidate, independent of decisions.decide's own execution_gate bookkeeping.
     if (chosen.external_spend > 0) {
       emit('governor.blocked_spend', { title: chosen.title, external_spend: chosen.external_spend, decision_id: decideResult.decision.id });
-      return;
+      return { ok:true, skipped:'EXTERNAL_SPEND_REQUIRES_APPROVAL' };
     }
 
     // Dedup: skip if an active graph with same title already exists
     const duplicate = activeGraphs.find(g => g.title?.toLowerCase() === chosen.title.toLowerCase());
     if (duplicate) {
       emit('governor.duplicate_skipped', { title: chosen.title, existing_graph_id: duplicate.id, decision_id: decideResult.decision.id });
-      return;
+      return { ok:true, skipped:'ALREADY_HAS_ACTIVE_GRAPH' };
     }
 
     const projectRoot = onPrimary && !focusGoal?.invariants?.includes('observation_only') ? operatorPrimaryGoal?.project_root || null : null;
@@ -1710,13 +1718,16 @@ const developmentCycle = createDevelopmentCycle({
     // capability ON DEMAND. Blocking it would accept an operator goal but never
     // plan it. Its model choice and the mission graph remain governed by Aura.
     emit('development_cycle.governor_turn', { reason, event_key: eventKey || null });
-    const result = await runGovernorTurn();
+    const result = await runGovernorTurn({reason,eventKey});
     if (result?.ok === false) throw new Error(result.error || 'GOVERNOR_TURN_FAILED');
     return result;
   },
   cooldownMs: Math.max(1_000, Math.min(60_000, Number(process.env.SEER_DEVELOPMENT_COOLDOWN_MS || 5_000))),
   backoffMs: Math.max(5_000, Math.min(300_000, Number(process.env.SEER_DEVELOPMENT_BACKOFF_MS || 15_000))),
 });
+
+// Resume only previously admitted operator work; never start an independent governor.
+developmentCycle.recoverPending();
 
 if (GOVERNOR_INTERVAL_MS > 0) {
   // The interval is a watchdog only. Mission terminal events drive normal progression.

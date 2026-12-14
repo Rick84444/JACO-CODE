@@ -1,4 +1,5 @@
 import { createInputBridgeDaemon } from './lib/input-bridge-daemon.mjs';
+import { createOperatorPresence } from './lib/operator-presence.mjs';
 import { compactPlannerStep, focusPlannerToolDescriptions } from './lib/context-packet.mjs';
 import { localCommandHint, shellHostGuidance } from './lib/local-command-inventory.mjs';
 import { PRE_APPROVABLE, HARD_LIMITS } from './lib/operator-action-guard.mjs';
@@ -773,12 +774,30 @@ function runBridge(args) {
 // Uses the same single serialized Win32 daemon as screenshot/input.
 export const computerSessionStatus = () => runBridge(['-Op', 'session_status']);
 
+// On the operator's own computer the operator always wins: touching the mouse or keyboard
+// pauses Aura's raw input until they have been idle for JACO_OPERATOR_RESUME_MS (default 10 s).
+// Idle time is read on its own read-only worker so it never queues behind an input dispatch.
+let hostPresence = null;
+function hostOperatorPresence() {
+  if (process.env.JACO_OPERATOR_YIELD === '0') return null;
+  if (hostPresence) return hostPresence;
+  let bridge = createInputBridgeDaemon(INPUT_BRIDGE), warm = false;
+  const readIdle = async () => {
+    const result = await bridge.send({ op: 'input_activity' }, warm ? 5000 : 30000);
+    if (result?.ok === true) warm = true;
+    else if (/^BRIDGE_/.test(String(result?.error || ''))) { bridge.close(); bridge = createInputBridgeDaemon(INPUT_BRIDGE); warm = false; }
+    return result;
+  };
+  const resumeAfterMs = Math.max(2000, Math.min(Number(process.env.JACO_OPERATOR_RESUME_MS || 10_000), 600_000));
+  hostPresence = createOperatorPresence({ readIdle, resumeAfterMs });
+  return hostPresence;
+}
+
 const computerTools = {
   // Raw actions consume only a receipt-bound target, never an arbitrary HWND.
   rawInput(task,mission) {
     let target;
     try {target=observedInputBinding(task,mission);} catch(error){return {ok:false,verified:false,outcomeUnknown:false,error:error.message};}
-    const data=task.data,op=task.type.replaceAll('-','_');
     // On this physical computer (operator opt-in) raw input goes only to a window of a granted process, and the bridge may bring
     // that observed window to the front first: it refuses input to anything that is not the foreground window.
     const hostMode=process.env.JACO_AURA_DESKTOP_SANDBOX==='host-operator'&&process.env.JACO_ALLOW_COORDINATE_FALLBACK==='1';
@@ -786,6 +805,15 @@ const computerTools = {
       const allowed=hostInputTargetAllowed(task,mission);
       if(!allowed.allowed)return {ok:false,verified:false,outcomeUnknown:false,error:allowed.reason+(allowed.process?':'+allowed.process:'')};
     }
+    const presence=hostMode?hostOperatorPresence():null;
+    if(presence)return presence.check().then(state=>state.active
+      ?{ok:false,verified:false,outcomeUnknown:false,error:state.reason==='OPERATOR_ACTIVE'?'OPERATOR_ACTIVE_AURA_YIELDED':state.reason}
+      :presence.dispatch(()=>computerTools.rawInputDispatch(task,target,hostMode)));
+    return computerTools.rawInputDispatch(task,target,hostMode);
+  },
+
+  rawInputDispatch(task,target,hostMode){
+    const data=task.data,op=task.type.replaceAll('-','_');
     const args=['-Op',op,'-ExpectedHwnd',target.hwnd,'-ExpectedPid',target.processId,
       '-ExpectedLeft',target.rect.x,'-ExpectedTop',target.rect.y,'-ExpectedWidth',target.rect.width,'-ExpectedHeight',target.rect.height,...(hostMode?['-Activate']:[])];
     if(op.startsWith('mouse_')) args.push('-X',data.x,'-Y',data.y);

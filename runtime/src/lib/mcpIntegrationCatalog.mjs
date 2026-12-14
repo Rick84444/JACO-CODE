@@ -63,7 +63,7 @@ export function catalogDefinitionMatches(id,definition){
   if(!preset || !definition || definition.transport!=='http' || definition.validationError) return false;
   try { if(new URL(definition.url).href!==new URL(preset.target).href) return false; } catch { return false; }
   const refs=id==='huggingface'?['','HF_TOKEN','HUGGINGFACE_TOKEN']:id==='linear'?['LINEAR_API_KEY','JACO_MCP_OAUTH_LINEAR']:[preset.tokenEnv||''];
-  return refs.includes(definition.tokenEnv||'');
+  return guidedCredentialMatches(id,definition) || refs.includes(definition.tokenEnv||'');
 }
 export function pluginLoginPreset(id,definition){
   if(!catalogDefinitionMatches(id,definition)||definition.agentAccess==='off')return null;
