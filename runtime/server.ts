@@ -1468,7 +1468,7 @@ const notifyPhone = async (action) => {
     try {
       if (action.fullPath && action.newContent) {
         // Enforce path inside workspace root
-        const safePath = resolveWorkspacePath(action.targetFilePath || path.relative(projectRoot.get(), action.fullPath));
+        const safePath = action.source === 'link-assistant' ? linkWorkspace.approvalPath(action) : resolveWorkspacePath(action.targetFilePath || path.relative(projectRoot.get(), action.fullPath));
         
         let beforeHash = '0000000000000000';
         try {
@@ -2925,7 +2925,8 @@ const notifyPhone = async (action) => {
   // (default off); a file change applies only after approval in the Approval Center.
   const linkWorkspace = createLinkWorkspace({
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
-    root: () => projectRoot.get(), resolve: resolveWorkspacePath,
+    root: () => projectRoot.selected(),
+    protectedRoots: [process.env.JACO_WORKSPACE_ROOT, process.env.JACO_DATA_DIR, process.env.JACO_STATE_DIR],
     queue: (action: any) => { pendingActions.push(action as PendingAction); },
     find: (id: string) => pendingActions.find(a => a.id === id),
   });

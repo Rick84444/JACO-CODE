@@ -6,13 +6,13 @@ import path from 'node:path';
 const root=process.cwd();
 const runtime=path.join(root,'runtime');
 
-test('Termux build avoids native server bundling while desktop keeps esbuild',()=>{
+test('Termux stays client-only while desktop bundles the server and Editor MCP',()=>{
   const pkg=JSON.parse(fs.readFileSync(path.join(runtime,'package.json'),'utf8'));
   // The client build also copies Aura's Operator Stage into dist/ (2026-11-25); still no native server bundling.
   assert.equal(pkg.scripts['build:client'],'vite build && node scripts/build-operator-stage.mjs');
   assert.doesNotMatch(pkg.scripts['build:client'],/esbuild/);
   assert.match(pkg.scripts['build:server'],/^esbuild server\.ts /);
-  assert.equal(pkg.scripts['build'],'npm run build:client && npm run build:server');
+  assert.equal(pkg.scripts['build'],'npm run build:client && npm run build:server && node scripts/build-editor-mcp.mjs');
   assert.equal(pkg.scripts['build:termux'],'npm run build:client');
   assert.doesNotMatch(pkg.scripts['build:termux'],/esbuild/);
 });

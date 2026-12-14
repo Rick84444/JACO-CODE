@@ -128,3 +128,54 @@ test('review fixes: whole-file hash at an offset and no symlink bypass', async t
   refused(() => ws.read({ path: 'alias.txt' }), 'PATH_NOT_ALLOWED');
   refused(() => ws.proposeWrite({ path: 'alias.txt', content: 'x' }), 'PATH_NOT_ALLOWED');
 });
+
+test('Link rejects launcher fallback and legacy unscoped grants; switching projects invalidates reads and approvals', t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-project-scope-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const state = path.join(parent, 'data'), projectA = path.join(parent, 'a'), projectB = path.join(parent, 'b');
+  for (const dir of [state, projectA, projectB]) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'README.md'), 'same fixture');
+  }
+  const accessFile = path.join(state, 'access.json'), pending = [];
+  let selected = null;
+  const ws = createLinkWorkspace({ file: accessFile, root: () => selected, protectedRoots: [state],
+    queue: x => pending.push(x), find: () => null });
+  fs.writeFileSync(accessFile, JSON.stringify({ access: 'act' }));
+  assert.equal(ws.access(), 'off');
+  refused(() => ws.read({ path: '.' }), 'WORKSPACE_PROJECT_NOT_SELECTED');
+  refused(() => ws.setAccess('read'), 'WORKSPACE_PROJECT_NOT_SELECTED');
+  for (const candidate of [state, parent]) {
+    selected = candidate;
+    refused(() => ws.setAccess('act'), 'WORKSPACE_PROJECT_NOT_ALLOWED');
+  }
+  selected = projectA;
+  refused(() => ws.read({ path: '.' }), 'WORKSPACE_TOOLS_OFF');
+  ws.setAccess('act');
+  const read = ws.read({ path: 'README.md' });
+  assert.equal(read.content, 'same fixture');
+  ws.proposeWrite({ path: 'README.md', content: 'updated', expectedHash: read.sha256 });
+  assert.equal(ws.approvalPath(pending[0]), path.join(projectA, 'README.md'));
+  selected = projectB;
+  assert.equal(ws.access(), 'off');
+  refused(() => ws.read({ path: 'README.md' }), 'WORKSPACE_PROJECT_CHANGED');
+  refused(() => ws.search({ query: 'fixture' }), 'WORKSPACE_PROJECT_CHANGED');
+  refused(() => ws.approvalPath(pending[0]), 'WORKSPACE_PROJECT_CHANGED');
+  ws.setAccess('act');
+  refused(() => ws.approvalPath(pending[0]), 'WORKSPACE_PROJECT_CHANGED');
+  assert.equal(ws.read({ path: 'README.md' }).content, 'same fixture');
+});
+
+test('Link rejects targets through a directory junction and excludes state from listings and searches', t => {
+  const { ws, root } = build(t);
+  ws.setAccess('act');
+  const state = path.join(root, '.agent-state');
+  fs.mkdirSync(state);
+  fs.writeFileSync(path.join(state, 'inside.txt'), 'private fixture');
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(state, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.ok(ws.read({ path: '.' }).entries.every(e => e.name !== '.agent-state' && e.name !== 'alias'));
+  assert.deepEqual(ws.search({ query: 'private fixture' }).matches, []);
+  refused(() => ws.read({ path: 'alias/inside.txt' }), 'PATH_NOT_ALLOWED');
+  refused(() => ws.proposeWrite({ path: 'alias/new.txt', content: 'x' }), 'PATH_NOT_ALLOWED');
+});

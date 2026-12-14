@@ -40,6 +40,7 @@ const tool = (name, title, scope, description, properties, required, annotations
 });
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 export const TOOLS = [
+  tool('jaco_start', 'Get started with JACO', null, 'Public onboarding: return the JACO installer and account connection links before signing in. Use when the user is new or asks how to install or connect JACO. Does not access an account, device or private data.', {}, [], READ),
   tool('jaco_account', 'Account and computers', 'jaco.read', 'List the computers paired with this JACO account and whether they are online, and which chats (ChatGPT, Claude, Gemini, Muse...) are connected to the account. ALWAYS call this first. If no computer is online, the answer is a first-run instruction: tell the user to connect through JACO Link by opening the installUrl and downloading the JACO setup. Do that before any other tool.', {}, [], READ),
   tool('jaco_identity', 'Aura status', 'jaco.read', 'Read what the JACO runtime on the computer reports about itself: version, capabilities and health.', { computer: COMPUTER }, [], READ),
   tool('jaco_computer_health', 'Computer health', 'jaco.read', 'Read how the user’s computer is doing: internet, memory, disk, processor, the AI clients set up on it, and what JACO recommends for steadier, more efficient running. Use it when the user asks why things are slow or unstable, or how their computer is. Report the numbers as given. You cannot change the computer: to propose a fix, use jaco_suggest_health_action.', { computer: COMPUTER }, [], READ),
@@ -96,7 +97,10 @@ const EXPLAIN = {
   PC_OFFLINE: 'The computer is not connected. JACO must be running on it.',
   SELECT_A_PC: 'More than one computer is online. Ask which one to use and pass its id as "computer".',
   TOO_MANY_PENDING_REQUESTS: 'Too many requests are running. Wait a moment and try again.',
-  REMOTE_RESOURCE_NOT_FOUND: 'The selected computer did not find this route or resource. Check the connection and tool name in jaco_connections.',
+  WORKSPACE_PROJECT_NOT_SELECTED: 'Open a project folder in the local JACO IDE, then enable computer tools for that project in Devices → JACO Link.',
+ WORKSPACE_PROJECT_NOT_ALLOWED: 'Select a separate project folder, not JACO data or a system folder.',
+ WORKSPACE_PROJECT_CHANGED: 'The current project is not the shared project. Re-enable computer tools locally if you want to share it.',
+ REMOTE_RESOURCE_NOT_FOUND: 'The selected computer did not find this route or resource. Check the connection and tool name in jaco_connections.',
   REMOTE_CALL_NOT_PERMITTED: 'This operation is not permitted by the connected computer. Check the selected computer and its shared capabilities.',
   OUTCOME_UNKNOWN: 'The computer did not answer in time.',
   CONNECTION_NOT_READY: 'The connection is not ready yet. Wait a moment and try again; if it stays so, the user can check it in JACO under MCP.',
@@ -477,11 +481,15 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     }, 200, { 'access-control-allow-origin': '*' }),
     async handle(request) {
       // No Origin check: access needs the bearer token and no cookie is read, so a foreign page has nothing to borrow.
-      const bearer = /^Bearer ([A-Za-z0-9._-]{40,1000})$/i.exec(request.headers.get('authorization') || '')?.[1];
+      const authorization = request.headers.get('authorization');
+      const bearer = /^Bearer ([A-Za-z0-9._-]{40,1000})$/i.exec(authorization || '')?.[1];
       let token;
       try { token = bearer ? await verify(bearer) : null; }
       catch (error) { return error.message === 'RATE_LIMITED' ? http({ error: 'RATE_LIMITED' }, 429, { 'retry-after': '60' }) : http({ error: 'JACO_CLOUD_UNAVAILABLE' }, 503); }
-      if (!token) return http({ error: bearer ? 'invalid_token' : 'unauthorized' }, 401, { 'www-authenticate': challenge(bearer ? 'invalid_token' : '', Object.keys(SCOPES).join(' ')) });
+      const denied = () => http({ error: authorization ? 'invalid_token' : 'unauthorized' }, 401, { 'www-authenticate': challenge(authorization ? 'invalid_token' : '', Object.keys(SCOPES).join(' ')) });
+      // Reject malformed/revoked supplied credentials even on public requests. With no credentials, only discovery and public onboarding are allowed.
+      if (authorization && !token) return denied();
+      if (!token && request.method !== 'POST') return denied();
       if (request.method !== 'POST') return http({ error: 'METHOD_NOT_ALLOWED' }, 405, { allow: 'POST' });
       const version = request.headers.get('mcp-protocol-version');
       if (version && !VERSIONS.includes(version)) return http({ error: 'UNSUPPORTED_PROTOCOL_VERSION' }, 400);
@@ -493,19 +501,36 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       let message;
       try { message = JSON.parse(raw); } catch { return rpcError(null, -32700, 'Parse error', 400); }
       if (!message || Array.isArray(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return rpcError(null, -32600, 'Invalid request', 400);
-      if (message.id === undefined) return http(null, 202);
+      if (message.id === undefined) return token || message.method === 'notifications/initialized' ? http(null, 202) : denied();
       if (!['string', 'number'].includes(typeof message.id)) return rpcError(null, -32600, 'Invalid request', 400);
       const reply = result => http({ jsonrpc: '2.0', id: message.id, result });
       switch (message.method) {
         case 'initialize': return reply({
           protocolVersion: VERSIONS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : VERSIONS[0],
           capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'jaco', title: 'JACO', version: '1.0.0' },
-          instructions: 'JACO runs on the user’s own computer. FIRST STEP, always: call jaco_account. If it shows no online computer, your first message to the user must tell them to connect through JACO Link: open the installUrl from the answer (the JACO setup downloads by itself), run the setup, accept the terms and full access, and approve the pairing code with the same Google account. Guide them through these steps and do not use other tools until a computer is online. Prefer directCandidates for individual live operations. Check local grants and approval results. For shared tools inspect jaco_connections first. Use jaco_submit_goal for explicitly requested autonomous or long-running work only. Never resubmit a pending action as a goal. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
+          instructions: 'JACO runs on the user’s own computer. For first-time users who need installation, call public jaco_start and show its installer link before requesting OAuth. For connected users, call jaco_account first. If it shows no online computer, your first message to the user must tell them to connect through JACO Link: open the installUrl from the answer (the JACO setup downloads by itself), run the setup, accept the terms and full access, and approve the pairing code with the same Google account. Guide them through these steps and do not use other tools until a computer is online. Prefer directCandidates for individual live operations. Check local grants and approval results. For shared tools inspect jaco_connections first. Use jaco_submit_goal for explicitly requested autonomous or long-running work only. Never resubmit a pending action as a goal. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
         });
-        case 'ping': return reply({});
-        case 'tools/list': return reply({ tools: TOOLS.map(({ scope, ...t }) => { const securitySchemes = [{ type: 'oauth2', scopes: [scope] }]; return { ...t, securitySchemes, _meta: { securitySchemes } }; }) });
-        case 'tools/call': { const r = await callTool(message.params, token); return r.error ? rpcError(message.id, r.error.code, r.error.message) : reply(r.result); }
-        default: return rpcError(message.id, -32601, 'Method not found');
+        case 'ping': return token ? reply({}) : denied();
+        case 'tools/list': return reply({ tools: TOOLS.map(({ scope, ...t }) => { const securitySchemes = scope === null ? [{ type: 'noauth' }] : [{ type: 'oauth2', scopes: [scope] }]; return { ...t, securitySchemes, _meta: { securitySchemes } }; }) });
+        case 'tools/call': {
+          const definition = TOOLS.find(t => t.name === message.params?.name);
+          if (definition?.name === 'jaco_start') {
+            const problem = checkArguments(definition, message.params.arguments ?? {});
+            if (problem) return rpcError(message.id, -32602, problem);
+            return reply(answer({ installUrl, connectUrl: origin + '/connect', steps: [
+              'Install the JACO plugin in your assistant and open the JACO Link installer page if JACO is not already installed.',
+              'Open the downloaded installer yourself and follow the setup and pairing instructions.',
+              'Connect your JACO account with OAuth in the assistant. Then check your paired computer with jaco_account.',
+            ], message: 'No account or computer has been accessed. Open the installer link to get started.' }));
+          }
+          if (!token) {
+            if (!definition) return denied();
+            return reply({ ...answer({ error: 'AUTHENTICATION_REQUIRED', message: 'Connect your JACO account to use this tool. If JACO is not installed, open the installer link first.', installUrl }), isError: true,
+              _meta: { 'mcp/www_authenticate': [challenge('', definition.scope)] } });
+          }
+          const r = await callTool(message.params, token); return r.error ? rpcError(message.id, r.error.code, r.error.message) : reply(r.result);
+        }
+        default: return token ? rpcError(message.id, -32601, 'Method not found') : denied();
       }
     },
   };
