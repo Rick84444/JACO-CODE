@@ -21,7 +21,9 @@ test('the helper only touches JACO node processes of another folder and never de
 
 test('setup asks before closing anything, never does it silently, and ships the helper', () => {
   assert.match(iss, /Source: "\{#SourcePath\}Stop-PreviousJaco\.ps1"/);
-  assert.match(iss, /CurStep = ssPostInstall\) and \(not WizardSilent\)/);
+  assert.equal((iss.match(/procedure CurStepChanged/g) || []).length, 1, 'Inno allows one CurStepChanged');
+  assert.match(iss, /if not WizardSilent then\s+begin\s+RunPreviousJaco\('-Report'/);
+  assert.match(iss, /if CurStep = ssPostInstall then ClosePreviousJaco/);
   assert.match(iss, /MB_YESNO\) = IDYES/);
   assert.ok(iss.indexOf("'-Report'") < iss.indexOf("'-Stop'"), 'report before stop');
 });
