@@ -122,7 +122,47 @@ try {
   $operations = if ($Mode -eq 'per-user') { @('INSTALL') } else { @('INSTALL','REINSTALL') }
   foreach ($operation in $operations) {
     $setupLog = Join-Path $ProofDir ("setup-$operation.log")
-    $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
+    if ($operation -eq 'REINSTALL') {
+      # Keep the actual installed executable running and an unrelated copy on the same account.
+      # Do not stop either before invoking the upgraded Setup.
+      $node = Join-Path $perUser 'tools\node\node.exe'
+      $otherDir = Join-Path $local 'JACO-CI-UnrelatedNode'
+      [void][IO.Directory]::CreateDirectory($otherDir)
+      $otherNode = Join-Path $otherDir 'node.exe'
+      Copy-Item -LiteralPath $node -Destination $otherNode
+      [void][IO.Directory]::CreateDirectory($data)
+      $marker = Join-Path $data 'setup-preserve-fixture.txt'
+      [IO.File]::WriteAllText($marker, 'preserve user data')
+      $locker = $null
+      $unrelated = $null
+      try {
+        $nodeArgs = @('-e', '"setInterval(() => {}, 60000)"')
+        $locker = Start-Process -FilePath $node -ArgumentList $nodeArgs -PassThru -WindowStyle Hidden
+        $unrelated = Start-Process -FilePath $otherNode -ArgumentList $nodeArgs -PassThru -WindowStyle Hidden
+        Start-Sleep -Milliseconds 500
+        if ($locker.HasExited -or $unrelated.HasExited) { throw 'CI_SETUP_LOCK_FIXTURE_NOT_RUNNING' }
+        $deniedLog = Join-Path $ProofDir 'setup-locked-no-consent.log'
+        $refused = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $deniedLog)) -PassThru -Wait
+        if ($refused.ExitCode -eq 0 -or $locker.HasExited -or $unrelated.HasExited -or
+            !(Select-String -Quiet -LiteralPath $deniedLog -Pattern 'JACO_SETUP_IN_USE')) {
+          throw 'CI_SETUP_LOCK_EXPECTED_SAFE_REFUSAL'
+        }
+        $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + '/JACOQUIESCE=1' + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
+        if (!$locker.WaitForExit(3000) -or $unrelated.HasExited -or
+            [IO.File]::ReadAllText($marker) -ne 'preserve user data') {
+          throw 'CI_SETUP_LOCK_WRONG_PROCESS_OR_DATA_LOST'
+        }
+        if ($result.ExitCode -eq 0) {
+          Set-Content -LiteralPath (Join-Path $ProofDir 'upgrade-lock-ok.txt') -Value 'standard-user-upgrade-lock-ok'
+        }
+      } finally {
+        foreach ($ownedFixture in @($locker, $unrelated)) {
+          if ($ownedFixture -and !$ownedFixture.HasExited) { $ownedFixture.Kill(); $ownedFixture.WaitForExit() }
+        }
+      }
+    } else {
+      $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
+    }
     if ($result.ExitCode -ne 0) { throw "CI_STANDARD_USER_SETUP_${operation}_FAILED:$($result.ExitCode)" }
     $startUp = Join-Path $startupDir 'JACO Health Guardian.lnk'
     $registeredPath = Get-ItemPropertyValue -Path 'HKCU:\Software\JACO CODE' -Name 'InstallRoot'
@@ -161,6 +201,12 @@ try {
   if (!$child.WaitForExit(600000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
   $tempVerified = (Get-Content -LiteralPath (Join-Path $proofDir 'temp-ok.txt') -ErrorAction SilentlyContinue) -eq 'standard-user-temp-ok'
   if ($tempVerified) { Write-Host 'JACO_STANDARD_USER_TEMP_WRITE_READ_VERIFIED' }
+  if ($child.ExitCode -eq 0 -and $mode -eq 'full') {
+    if ((Get-Content -LiteralPath (Join-Path $proofDir 'upgrade-lock-ok.txt')) -ne 'standard-user-upgrade-lock-ok') {
+      throw 'CI_STANDARD_USER_UPGRADE_LOCK_PROOF_MISSING'
+    }
+    Write-Host 'JACO_STANDARD_USER_UPGRADE_WITH_LOCK_AND_UNRELATED_NODE_VERIFIED'
+  }
   if ($child.ExitCode -ne 0) {
     $fail = Get-Content -LiteralPath (Join-Path $proofDir 'failed.txt') -ErrorAction SilentlyContinue
     if ($fail -match '^CI_STANDARD_USER_SETUP_(INSTALL|REINSTALL)_FAILED:') {

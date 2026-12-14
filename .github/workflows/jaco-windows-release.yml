@@ -159,7 +159,14 @@ jobs:
           $payload = (Resolve-Path 'build/windows/payload').Path
           $output = Join-Path (Get-Location) 'build/windows/output'
           New-Item -ItemType Directory -Force $output | Out-Null
-          & $env:ISCC "/DJacoVersion=$env:JACO_VERSION" "/DPayloadDir=$payload" "/DOutputDir=$output" 'windows/product/JACO.iss'
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $helperDir = Join-Path $payload 'windows\product'
+          New-Item -ItemType Directory -Force $helperDir | Out-Null
+          $helper = Join-Path $helperDir 'JACO-Upgrade-Preflight.exe'
+          & $compiler /nologo /target:winexe "/out:$helper" 'windows\product\Upgrade-Preflight.cs'
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $helper)) { throw 'WINDOWS_SETUP_PREFLIGHT_BUILD_FAILED' }
+          $nodeSha256 = (Get-FileHash -LiteralPath (Join-Path $payload 'tools\node\node.exe') -Algorithm SHA256).Hash
+          & $env:ISCC "/DJacoNodeSha256=$nodeSha256" "/DJacoVersion=$env:JACO_VERSION" "/DPayloadDir=$payload" "/DOutputDir=$output" 'windows/product/JACO.iss'
           if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_SETUP_COMPILE_FAILED' }
           $installer = Join-Path $output "JACO-Setup-$env:JACO_VERSION-win-x64.exe"
           if (-not (Test-Path $installer)) { throw 'WINDOWS_SETUP_BINARY_MISSING' }
