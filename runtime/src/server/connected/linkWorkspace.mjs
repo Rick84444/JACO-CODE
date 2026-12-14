@@ -21,6 +21,10 @@ const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const READ_ONLY_GIT = new Set(['status', 'log', 'diff', 'show']);
 const PLAIN_ARG = /^[\w./:@~^=,%+-]{1,200}$/;
 const RISKY_FLAG = /^(--output|--ext-diff|--textconv|--exec|--git-dir|--work-tree|--config|-c$|-C$|-O)/;
+// An automatic command may only name paths inside the workspace that the file tools would also allow. Any operand with
+// a drive, a leading slash, "..", a blocked name (also after "rev:") or git's --no-index is left for the operator.
+const BLOCKED_OPERAND = /(^|[\\/:])(\.git|\.jaco|\.ssh|node_modules)([\\/]|$)|(^|[\\/:])\.env|secret|credential|\.pem|\.key|id_(rsa|ed25519|ecdsa)/i;
+const operandAllowed = a => a === '--no-index' ? false : a.startsWith('-') ? true : !(path.isAbsolute(a) || /^[A-Za-z]:/.test(a) || a.split(/[\\/]/).includes('..') || BLOCKED_OPERAND.test(a));
 const SHELL_OPERATORS = /[;&|`$><\r\n\0]/;
 
 /** Splits a command line into words without a shell: quotes group words, nothing is expanded. */
@@ -42,7 +46,7 @@ export function splitCommand(line) {
 /** True only for a command that reads and cannot be made to write. */
 export function isReadOnlyCommand(words) {
   const [exe, ...args] = words;
-  if (!args.every(a => PLAIN_ARG.test(a) && !RISKY_FLAG.test(a))) return false;
+  if (!args.every(a => PLAIN_ARG.test(a) && !RISKY_FLAG.test(a) && operandAllowed(a))) return false;
   if (exe === 'pwd') return args.length === 0;
   if (exe === 'ls') return true;
   return exe === 'git' && READ_ONLY_GIT.has(args[0]);
@@ -66,6 +70,11 @@ export function createLinkWorkspace({ file, root, resolve, queue, find, readOnly
     if (FORBIDDEN.test(value)) throw refuse('PATH_NOT_ALLOWED', 403);
     let full;
     try { full = value === '.' ? root() : resolve(value); } catch { throw refuse('PATH_NOT_ALLOWED', 403); }
+    // A link inside the workspace must not lead to a blocked file either.
+    try {
+      const target = path.relative(fs.realpathSync(root()), fs.realpathSync(full));
+      if (FORBIDDEN.test(target)) throw refuse('PATH_NOT_ALLOWED', 403);
+    } catch (e) { if (e.message === 'PATH_NOT_ALLOWED') throw e; /* a file that does not exist yet has no target */ }
     return { rel: value, full };
   };
   const newId = () => `action-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
@@ -97,7 +106,7 @@ export function createLinkWorkspace({ file, root, resolve, queue, find, readOnly
         fs.readSync(fd, buffer, 0, buffer.length, start);
         if (buffer.includes(0)) throw refuse('BINARY_FILE', 415);
         // The hash covers the whole file, so it can be passed back as expectedHash when changing it.
-        const whole = stat.size <= MAX_READ ? buffer : fs.readFileSync(full);
+        const whole = start === 0 && stat.size <= MAX_READ ? buffer : fs.readFileSync(full);
         return { path: shown, type: 'file', size: stat.size, sha256: sha(whole), offset: start, content: buffer.toString('utf8'), truncated: start + buffer.length < stat.size };
       } finally { fs.closeSync(fd); }
     },

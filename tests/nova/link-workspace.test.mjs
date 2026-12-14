@@ -82,3 +82,14 @@ test('search finds text without leaking secrets, and an edit needs one exact mat
   refused(() => ws.proposeEdit({ path: 'src/b.txt', oldText: 'aa', newText: 'x' }), 'EDIT_TEXT_NOT_UNIQUE');
   refused(() => ws.proposeEdit({ path: '.env', oldText: 'K', newText: 'x' }), 'PATH_NOT_ALLOWED');
 });
+
+test('review fixes: whole-file hash at an offset, no automatic reads of secrets or outside paths, no symlink bypass', async t => {
+  const { ws, root } = build(t); ws.setAccess('act');
+  const whole = ws.read({ path: 'src/a.txt' }).sha256;
+  assert.equal(ws.read({ path: 'src/a.txt', offset: 2 }).sha256, whole, 'the hash always covers the whole file');
+  for (const bad of [['git', 'diff', '--no-index', '/dev/null', '.env'], ['ls', '/etc'], ['ls', '..'], ['git', 'show', 'HEAD:.env'], ['ls', 'C:/Windows']]) assert.equal(isReadOnlyCommand(bad), false, bad.join(' '));
+  assert.equal(isReadOnlyCommand(['ls', 'src']), true);
+  try { fs.symlinkSync(path.join(root, '.env'), path.join(root, 'alias.txt')); } catch { return; }
+  refused(() => ws.read({ path: 'alias.txt' }), 'PATH_NOT_ALLOWED');
+  refused(() => ws.proposeWrite({ path: 'alias.txt', content: 'x' }), 'PATH_NOT_ALLOWED');
+});

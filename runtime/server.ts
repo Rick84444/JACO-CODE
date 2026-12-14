@@ -1480,6 +1480,8 @@ const notifyPhone = async (action) => {
         }
         const temp = `${safePath}.${process.pid}.jaco-tmp`;
         await fs.promises.writeFile(temp, action.newContent, 'utf8');
+        // The replacement keeps the file's permissions, for example the executable bit of a script.
+        try { await fs.promises.chmod(temp, (await fs.promises.stat(safePath)).mode & 0o7777); } catch { /* a new file keeps the default */ }
         await fs.promises.rename(temp, safePath);
         const afterHash = crypto.createHash('sha256').update(action.newContent).digest('hex').substring(0, 16);
 
