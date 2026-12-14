@@ -41,7 +41,7 @@ test('the installed manifests declare only local stdio and resolve bundled Node 
   assert.deepEqual(portable['jaco-local'],{...legacy['jaco-local'],type:'stdio'});
   assert.equal(portable['jaco-local'].command,'powershell.exe');
   const command=portable['jaco-local'].args.at(-1);
-  assert.ok(command.includes('HKLM:'));
+  assert.ok(command.indexOf('HKCU:') >= 0 && command.indexOf('HKCU:') < command.indexOf('HKLM:'));
   assert.ok(command.includes('node.exe'));
   assert.ok(command.includes('mcp-windows-local.mjs'));
   assert.doesNotMatch(JSON.stringify(portable),/https?:|api.?key|token/i);

@@ -353,6 +353,34 @@ test('no computer, offline, several computers and an old JACO each say what to d
   assert.equal(listed.computers.every(c => !c.online), true); assert.match(listed.installUrl, /\/link\/install\.html$/, 'paired computers that are all offline still get the link');
 });
 
+test('brief finds older goals and preserves late evidence and failures without private context', async () => {
+  const w = world();
+  const nodes = Array.from({ length: 60 }, (_, i) => ({ title: 'step ' + i, status: 'VERIFIED', prompt: 'private' }));
+  nodes[50].evidenceRefs = ['proof'];
+  nodes[52] = { status: 'FAILED', failure: 'missing file' };
+  nodes[59] = { status: 'READY', title: 'check' };
+  const plans = Array.from({ length: 12 }, (_, i) => ({ id: 'g' + i, nodes, needsApproval: [{ label: 'review' }] }));
+  await w.pc('owner', async () => ({ status: 200, body: { success: true, plans } }));
+  const token = (await w.connect('owner')).tokens.access_token;
+  const read = async args => (await w.call(token, 'jaco_plan', args)).structuredContent;
+  const original = await read({});
+  const brief = await read({ view: 'brief', goalId: 'g11' });
+  assert.equal(original.goals.length, 10);
+  assert.equal(brief.foundInSnapshot, true);
+  assert.equal(brief.goals.length, 1);
+  const goal = brief.goals[0];
+  assert.equal(goal.id, 'g11');
+  assert.equal(goal.stepsNotShown, 57);
+  assert.deepEqual(goal.steps.map(s => s.position), [51, 53, 60]);
+  assert.deepEqual(goal.steps[0].evidence, ['proof']);
+  assert.equal(goal.steps[1].failure, 'missing file');
+  assert.equal(goal.approvalCount, 1);
+  assert.doesNotMatch(JSON.stringify(brief), /private/);
+  assert.equal((await read({ goalId: 'absent' })).foundInSnapshot, false);
+  assert.equal((await read({ view: 'brief' })).goalsNotShown, 2);
+  assert.ok(JSON.stringify(brief).length < JSON.stringify(original).length / 10);
+});
+
 test('the plan is a bounded view without operator-only detail', async () => {
   const w = world(), plan = { id: 'g1', title: 'T', objective: 'O', intuition: 'private vision', status: 'ACTIVE', progress: { done: 1, total: 60 }, comments: [{ text: 'private comment' }], needsApproval: [{ kind: 'account', label: 'An account' }],
     nodes: Array.from({ length: 60 }, (_, i) => ({ key: 'n' + i, title: 'Step ' + i, statusText: 'Waiting', prompt: 'internal' })) };
@@ -638,6 +666,10 @@ test('capabilities: an older computer keeps a stable catalog, and is never told 
   assert.equal(answer.available, false); assert.equal(answer.updateAvailable, true);
   assert.equal(pc.seen.slice(before).some(r => r.path.includes('/memory/')), false, 'nothing is sent to a computer that cannot take it');
   const account = (await w.call(token, 'jaco_account')).structuredContent.computers[0];
+  assert.ok(account.routes.directCandidates.includes('jaco_plan'));
+  assert.ok(!account.routes.directCandidates.includes('jaco_memory_read'));
+  assert.ok(!account.routes.directCandidates.includes('jaco_submit_goal'));
+  assert.equal(account.routes.background, 'jaco_submit_goal');
   assert.equal(account.version, '0.23.1'); assert.equal(account.updateAvailable, true); assert.ok(account.unavailableTools.includes('jaco_computer_health'));
   assert.doesNotMatch(JSON.stringify([listed, answer, account]), /too old/i);
 });
@@ -724,6 +756,19 @@ test('two chat grants on one account share the direct read, goal receipt and sco
   assert.deepEqual((await w.call(second, 'jaco_plan')).structuredContent.goals[0].steps[0].evidence, [receipt]);
   assert.equal((await w.call(second, 'jaco_memory_write', { text: '3 lines', kind: 'result', goalId })).structuredContent.saved, true);
   assert.equal((await w.call(first, 'jaco_memory_read', { goalId })).structuredContent.entries[0].text, '3 lines');
+  const propose = (token, chat, proposal) => w.call(token, 'jaco_memory_write', {
+    chat, goalId, kind: 'note', text: JSON.stringify({ proposal, test: 'compare output', command: 'excluded' })
+  });
+  await propose(first, 'A', 'old');
+  await propose(second, 'B', 'check logs');
+  await propose(first, 'a', 'compare versions');
+  const view = { view: 'proposals', goalId };
+  const shared = (await w.call(second, 'jaco_memory_read', view)).structuredContent;
+  assert.equal(shared.authority, 'unverified_advice_only');
+  assert.deepEqual(shared.proposals.map(p => p.proposal), ['check logs', 'compare versions']);
+  assert.doesNotMatch(JSON.stringify(shared), /excluded/);
+  assert.equal((await w.call(first, 'jaco_memory_read', { view: 'proposals' })).structuredContent.error, 'GOAL_REQUIRED');
+  assert.equal((await w.call(outsider, 'jaco_memory_read', view)).structuredContent.error, 'NO_COMPUTER');
   assert.equal((await w.call(outsider, 'jaco_plan')).structuredContent.error, 'NO_COMPUTER');
   assert.equal(pc.seen.filter(r => r.method === 'POST' && r.path === '/api/aura/workbench/start-goal').length, 1);
 });

@@ -1,15 +1,16 @@
 import fs from 'fs';
+import { auraLegacyStatePath } from '../../lib/auraLegacyStatePath.mjs';
 import path from 'path';
 import { A2AAgentCard, A2APeerNode, A2ASkillCapability } from './a2aTypes';
 import { listInstalledSkills } from './skillStore';
 
-const PEERS_FILE = path.join(process.cwd(), '.jaco', 'a2a_peers.json');
-const NODE_CONFIG_FILE = path.join(process.cwd(), '.jaco', 'node_identity.json');
+const PEERS_FILE = auraLegacyStatePath('a2a_peers.json');
+const NODE_CONFIG_FILE = auraLegacyStatePath('node_identity.json');
 
 const startTime = Date.now();
 
 function ensureJacoDir() {
-  const dir = path.join(process.cwd(), '.jaco');
+  const dir = auraLegacyStatePath();
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
