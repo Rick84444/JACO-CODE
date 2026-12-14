@@ -6,7 +6,7 @@ import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { TERMS_VERSION } from './terms.mjs';
-import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
+import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest, negotiateLinkCapabilities } from './link-protocol.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
 
@@ -307,9 +307,13 @@ export class JacoLinkRoom {
       return json({accepted:ok,currentVersion:TERMS_VERSION,...(ok?{version:saved.version,acceptedAt:saved.acceptedAt}:{})});
     }
     if(url.pathname==='/hosts'){
-      const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
+      const online=new Map(this.sockets('host').map(ws=>{const attachment=ws.deserializeAttachment();return [attachment.deviceId,attachment];}));
       const devices=await this.ctx.storage.list({prefix:'device:'});
-      const hosts=[...devices].map(([key,value])=>({deviceId:key.slice(7),online:online.has(key.slice(7)),label:displayName(value),name:value?.name||'',createdAt:value?.createdAt}));
+      const hosts=[...devices].map(([key,value])=>{
+        const deviceId=key.slice(7), attachment=online.get(deviceId);
+        return {deviceId,online:Boolean(attachment),label:displayName(value),name:value?.name||'',createdAt:value?.createdAt,
+          ...(this.env?.LINK_CAPABILITIES==='1'&&attachment?{linkCapabilities:attachment.linkCapabilities??negotiateLinkCapabilities()}: {})};
+      });
       return json({hosts,online:online.size>0});
     }
     if(url.pathname==='/health' && request.method==='GET'){
@@ -630,6 +634,11 @@ export class JacoLinkRoom {
       ws.close(4003,'Credential expired');this.webSocketClose(ws);return;
     }
     if(info?.role==='host' && value?.type==='host_identity'){await this.saveIdentity(info,value);return;}
+    if(info?.role==='host' && value?.type==='host_capabilities'){
+      if(this.env?.LINK_CAPABILITIES==='1'&&!info.linkCapabilities)
+        ws.serializeAttachment({...info,linkCapabilities:negotiateLinkCapabilities(value)});
+      return;
+    }
     if(info?.role==='host' && value?.type==='wake_profile'){await this.saveWakeProfile(info,value);return;}
     if(info?.role==='host' && value?.type==='notify'){
       if(typeof value.kind==='string'&&['DECISION_NEEDED','MISSION_DONE'].includes(value.kind))void this.pushPhones(value.kind).catch(()=>{});

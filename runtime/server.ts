@@ -1051,6 +1051,10 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       wake: createWakeSupport(),
       healthProvider: () => computerHealth.snapshot(),
       identityProvider: () => readMachineIdentity(),
+      // Optional, additive metadata only. Read the same bundled release version used by runtime identity.
+      capabilityVersion: process.env.JACO_LINK_CAPABILITIES === '1'
+        ? () => JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version
+        : null,
     });
     if (process.env.JACO_LINK_ENABLED !== '0') jacoLink.resume();
   } catch (error) {
