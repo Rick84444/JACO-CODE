@@ -3,6 +3,7 @@ import { HeartPulse, MessageSquare, Code2, Eye, ShieldCheck, Folder, GitBranch, 
 import { JacoWordmark } from './JacoWordmark';
 import { GameboardMark } from './GameboardMark';
 import { CostChip } from './CostChip';
+import { JacoStartupChecklist } from './JacoStartupChecklist';
 import { JacoWindowsUpdates } from './JacoWindowsUpdates';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import type { AuraPortraitChat } from './AuraPortrait';
@@ -136,6 +137,7 @@ export function CognitiveWorkspace(props:Props) {
       <div className="cognitive-top-actions">
         <CostChip onOpen={()=>props.onCanvas('economy')}/>
         <JacoWindowsUpdates/>
+        {!props.remoteMode && <JacoStartupChecklist openConnections={()=>props.onCanvas('connections')}/>}
         <button type="button" data-testid="aura-live-terminal-toggle" aria-expanded={props.liveTerminalOpen}
           aria-controls="aura-live-terminal" aria-label={tr('Öppna Aura Live Terminal', 'Open Aura Live Terminal')}
           title={tr('Aura Live Terminal', 'Aura Live Terminal')} onClick={props.onToggleLiveTerminal}><TerminalSquare size={16}/></button>
