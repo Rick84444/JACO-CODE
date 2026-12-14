@@ -13,9 +13,33 @@ import { REMOTE_COMMAND_RETIRED } from '../../../../site/jacocode.com/link-proto
 export const WORKSPACE_ACCESS = ['off', 'read', 'act'];
 const MAX_READ = 64 * 1024, MAX_WRITE = 40 * 1024, MAX_ENTRIES = 200, MAX_OUTPUT = 12_000, MAX_MATCHES = 60, MAX_FILES = 3000;
 // Same family of paths the Aura chat tools refuse, plus the operator's own state.
-const FORBIDDEN = /(^|[\\/])(\.git|\.jaco|\.ssh|node_modules)([\\/]|$)|(^|[\\/])\.env|secret|credential|\.pem$|\.key$|(^|[\\/])id_(rsa|ed25519|ecdsa)/i;
+const FORBIDDEN = /(^|[\\/])(\.git|\.jaco|\.agent-state|\.ssh|node_modules)([\\/]|$)|(^|[\\/])\.env|secret|credential|\.pem$|\.key$|(^|[\\/])id_(rsa|ed25519|ecdsa)/i;
 const refuse = (code, status = 409) => Object.assign(new Error(code), { status });
+// Independent receipt observation; only called after an approved write returns.
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
+export async function verifyApprovedLinkWrite(file, content) {
+  const expected = Buffer.from(content, 'utf8');
+  if (expected.length > MAX_WRITE) throw new Error('LINK_WRITE_READBACK_UNVERIFIED');
+  const before = await fs.promises.lstat(file);
+  if (!before.isFile() || before.nlink !== 1 || before.size !== expected.length) throw new Error('LINK_WRITE_READBACK_UNVERIFIED');
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== expected.length) throw new Error('LINK_WRITE_READBACK_UNVERIFIED');
+    const actual = Buffer.alloc(expected.length + 1);
+    let at = 0;
+    while (at < actual.length) {
+      const { bytesRead } = await handle.read(actual, at, actual.length - at, at);
+      if (!bytesRead) break;
+      at += bytesRead;
+    }
+    const after = await fs.promises.lstat(file);
+    if (!after.isFile() || after.nlink !== 1 || after.dev !== stat.dev || after.ino !== stat.ino ||
+        after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs ||
+        at !== expected.length || !expected.equals(actual.subarray(0, at))) throw new Error('LINK_WRITE_READBACK_UNVERIFIED');
+    return { afterHash: sha(actual.subarray(0, at)), bytes: at, independentlyReadBack: true };
+  } finally { await handle.close(); }
+}
 /** Block legacy Link terminal proposals before the common executor can inspect arguments or spawn. */
 export function refuseLegacyLinkTerminalAction(action) {
   if (action?.type !== 'terminal_exec' || action?.source !== 'link-assistant') return false;
@@ -25,38 +49,82 @@ export function refuseLegacyLinkTerminalAction(action) {
   }
   return true;
 }
+const inside = (base, target) => {
+  const relative = path.relative(base, target);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+};
 /**
- * @param {{file:string, root:()=>string, resolve:(rel:string)=>string, queue:(action:any)=>void, find:(id:string)=>any}} options
+ * @param {{file:string, root:()=>string|null, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any}} options
  */
-export function createLinkWorkspace({ file, root, resolve, queue, find }) {
-  const access = () => {
-    try { const value = JSON.parse(fs.readFileSync(file, 'utf8'))?.access; return WORKSPACE_ACCESS.includes(value) ? value : 'off'; }
-    catch { return 'off'; } // unreadable means closed
+export function createLinkWorkspace({ file, root, protectedRoots = [], queue, find }) {
+  const currentGrant = () => {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+    catch { return null; }
   };
+  const activeProject = () => {
+    const selected = root();
+    if (!selected) throw refuse('WORKSPACE_PROJECT_NOT_SELECTED', 403);
+    let canonical;
+    try {
+      canonical = fs.realpathSync(selected);
+      if (path.relative(selected, canonical) || !fs.lstatSync(selected).isDirectory()) throw Error();
+    } catch { throw refuse('WORKSPACE_PROJECT_NOT_ALLOWED', 403); }
+    const blocked = protectedRoots.filter(Boolean).flatMap(dir => {
+      try { return [path.resolve(dir), fs.realpathSync(dir)]; }
+      catch { return [path.resolve(dir)]; }
+    });
+    if (canonical === path.parse(canonical).root || FORBIDDEN.test(canonical)
+      || blocked.some(dir => inside(dir, canonical) || inside(canonical, dir))) {
+      throw refuse('WORKSPACE_PROJECT_NOT_ALLOWED', 403);
+    }
+    return canonical;
+  };
+  const readAccess = grant => WORKSPACE_ACCESS.includes(grant?.access) ? grant.access : 'off';
   const need = level => {
-    const have = access();
-    if (have === 'off' || (level === 'act' && have !== 'act')) throw refuse(have === 'off' ? 'WORKSPACE_TOOLS_OFF' : 'WORKSPACE_TOOLS_READ_ONLY', 403);
+    const project = activeProject(), grant = currentGrant(), have = readAccess(grant);
+    if (have === 'off' || typeof grant?.project !== 'string' || !path.isAbsolute(grant.project)) throw refuse('WORKSPACE_TOOLS_OFF', 403);
+    if (path.relative(project, grant.project)) throw refuse('WORKSPACE_PROJECT_CHANGED', 403);
+    if (level === 'act' && have !== 'act') throw refuse('WORKSPACE_TOOLS_READ_ONLY', 403);
+  };
+  const access = () => {
+    try { need('read'); return readAccess(currentGrant()); }
+    catch { return 'off'; }
   };
   const safe = rel => {
+    const project = activeProject();
     const value = String(rel ?? '').replace(/\\/g, '/').replace(/^\.\//, '') || '.';
-    if (FORBIDDEN.test(value)) throw refuse('PATH_NOT_ALLOWED', 403);
-    let full;
-    try { full = value === '.' ? root() : resolve(value); } catch { throw refuse('PATH_NOT_ALLOWED', 403); }
-    // A link inside the workspace must not lead to a blocked file either.
-    try {
-      const target = path.relative(fs.realpathSync(root()), fs.realpathSync(full));
-      if (FORBIDDEN.test(target)) throw refuse('PATH_NOT_ALLOWED', 403);
-    } catch (e) { if (e.message === 'PATH_NOT_ALLOWED') throw e; /* a file that does not exist yet has no target */ }
-    return { rel: value, full };
+    if (FORBIDDEN.test(value) || path.isAbsolute(value) || /[:\0]/.test(value)) throw refuse('PATH_NOT_ALLOWED', 403);
+    const full = path.resolve(project, value);
+    if (!inside(project, full)) throw refuse('PATH_NOT_ALLOWED', 403);
+    let cursor = project;
+    for (const part of path.relative(project, full).split(path.sep).filter(Boolean)) {
+      if (FORBIDDEN.test(part) || /[. ]$/.test(part)) throw refuse('PATH_NOT_ALLOWED', 403);
+      cursor = path.join(cursor, part);
+      try {
+        const stat = fs.lstatSync(cursor);
+        if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink !== 1)) throw refuse('PATH_NOT_ALLOWED', 403);
+      } catch (e) {
+        if (e.code !== 'ENOENT') throw refuse('PATH_NOT_ALLOWED', 403);
+        break;
+      }
+    }
+    return { rel: value, full, project };
   };
   const newId = () => `action-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
   return {
     access,
+    approvalPath(action) {
+      need('act');
+      const { full, project } = safe(action?.targetFilePath);
+      if (action?.linkProjectRoot !== project || action?.fullPath !== full) throw refuse('WORKSPACE_PROJECT_CHANGED', 409);
+      return full;
+    },
     setAccess(value) {
       if (!WORKSPACE_ACCESS.includes(value)) throw refuse('INVALID_ACCESS', 400);
+      const project = value === 'off' ? null : activeProject();
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const temp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, JSON.stringify({ access: value }) + '\n', { mode: 0o600 });
+      fs.writeFileSync(temp, JSON.stringify({ access: value, project }) + '\n', { mode: 0o600 });
       fs.renameSync(temp, file);
       return { access: value };
     },
@@ -67,7 +135,7 @@ export function createLinkWorkspace({ file, root, resolve, queue, find }) {
       let stat;
       try { stat = fs.statSync(full); } catch { throw refuse('NOT_FOUND', 404); }
       if (stat.isDirectory()) {
-        const names = fs.readdirSync(full, { withFileTypes: true }).filter(e => !FORBIDDEN.test(e.name)).slice(0, MAX_ENTRIES);
+        const names = fs.readdirSync(full, { withFileTypes: true }).filter(e => !FORBIDDEN.test(e.name) && (e.isDirectory() || e.isFile())).slice(0, MAX_ENTRIES);
         return { path: shown, type: 'directory', entries: names.map(e => ({ name: e.name, type: e.isDirectory() ? 'directory' : 'file' })), truncated: names.length >= MAX_ENTRIES };
       }
       if (!stat.isFile()) throw refuse('NOT_A_FILE', 400);
@@ -85,13 +153,13 @@ export function createLinkWorkspace({ file, root, resolve, queue, find }) {
     /** Queues a whole-file write. Nothing is written until the operator approves it. */
     proposeWrite({ path: rel, content, expectedHash, chat }) {
       need('act');
-      const { rel: shown, full } = safe(rel);
+      const { rel: shown, full, project } = safe(rel);
       if (typeof content !== 'string' || !content.length || Buffer.byteLength(content) > MAX_WRITE) throw refuse('CONTENT_NOT_ALLOWED', 400);
       let current = null;
       try { if (fs.statSync(full).isFile()) current = fs.readFileSync(full, 'utf8'); else throw refuse('NOT_A_FILE', 400); } catch (e) { if (e.message === 'NOT_A_FILE') throw e; }
       if (expectedHash && sha(current ?? '') !== expectedHash) throw refuse('FILE_CHANGED', 409);
       const action = { id: newId(), type: 'file_write', createdAt: new Date().toISOString(), status: 'pending', source: 'link-assistant',
-        label: `${chat || 'An assistant'} wants to ${current === null ? 'create' : 'change'} ${shown}`, targetFilePath: shown, fullPath: full,
+        label: `${chat || 'An assistant'} wants to ${current === null ? 'create' : 'change'} ${shown}`, targetFilePath: shown, fullPath: full, linkProjectRoot: project,
         currentCode: current ?? '', newContent: content, expectedHash: expectedHash || null,
         patchDescription: `Proposed by ${chat || 'an assistant'} through JACO Link (${current === null ? 'new file' : 'whole file'}, ${content.split('\n').length} lines).` };
       queue(action);
@@ -109,6 +177,7 @@ export function createLinkWorkspace({ file, root, resolve, queue, find }) {
           if (matches.length >= MAX_MATCHES || scanned >= MAX_FILES) return;
           if (FORBIDDEN.test(e.name)) continue;
           const child = path.join(dir, e.name);
+          try { safe(path.relative(activeProject(), child)); } catch { continue; }
           if (e.isDirectory()) { walk(child); continue; }
           if (!e.isFile()) continue;
           let stat; try { stat = fs.statSync(child); } catch { continue; }
@@ -145,8 +214,9 @@ export function createLinkWorkspace({ file, root, resolve, queue, find }) {
       if (!action || action.source !== 'link-assistant') throw refuse('NOT_FOUND', 404);
       const state = { pending: 'PENDING_APPROVAL', approved: 'RUNNING', rejected: 'REJECTED', executed: 'DONE', failed: 'FAILED' }[action.status] || 'UNKNOWN';
       const result = action.result && typeof action.result === 'object' ? action.result : null;
-      return { status: state, type: action.type === 'file_write' ? 'write' : 'run', path: action.targetFilePath || undefined, command: action.command || undefined,
-        ...(result ? { exitCode: result.exitCode ?? undefined, output: typeof result.output === 'string' ? result.output.slice(-MAX_OUTPUT) : undefined, truncated: result.truncated === true || undefined, beforeHash: result.beforeHash, afterHash: result.afterHash } : {}) };
+      const verified = state === 'DONE' && action.type === 'file_write' && result?.success === true && result.independentlyReadBack === true && /^[a-f0-9]{64}$/.test(result.afterHash || '') && Number.isInteger(result.bytes) && result.bytes >= 0 && result.bytes <= MAX_WRITE;
+      return { status: state === 'DONE' && action.type === 'file_write' && !verified ? 'UNKNOWN' : state, verified, ...(verified ? { bytes: result.bytes } : {}), type: action.type === 'file_write' ? 'write' : 'run', path: action.targetFilePath || undefined, command: action.command || undefined,
+        ...(result ? { exitCode: result.exitCode ?? undefined, output: typeof result.output === 'string' ? result.output.slice(-MAX_OUTPUT) : undefined, truncated: result.truncated === true || undefined, beforeHash: result.beforeHash, afterHash: verified ? result.afterHash : undefined } : {}) };
     },
   };
 }
