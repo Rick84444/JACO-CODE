@@ -6,22 +6,28 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { needsFor } from '../../../../agents/lib/capability-needs.mjs';
 
+import { planCommentAuthor } from '../../../../agents/lib/live-plan-context.mjs';
+
 export function createPlanComments({ file, now = () => new Date() }) {
   const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { comments: [] }; } };
   const write = state => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n'); fs.renameSync(tmp, file); };
-  return {
-    list(graphId) { return read().comments.filter(c => !graphId || c.graphId === graphId); },
-    add({ graphId, nodeKey = null, text, author = 'operator', source = '' }) {
+  const store = {
+    list(graphId) { return read().comments.filter(c => !graphId || c.graphId === graphId).map(c => ({ ...c, author: planCommentAuthor(c) })); },
+    addAssistant({ graphId, nodeKey, text, chat }) {
+      return store.add({ graphId, nodeKey, text, author: 'assistant', source: ('assistant ' + String(chat || '')).trim() });
+    },
+    add({ graphId, nodeKey = null, text, author = 'unknown', source = '' }) {
       const t = String(text || '').trim();
       if (!graphId || typeof graphId !== 'string') throw new Error('PLAN_COMMENT_GRAPH_REQUIRED');
       if (t.length < 2 || t.length > 2000) throw new Error('PLAN_COMMENT_TEXT_INVALID');
       const state = read();
-      const comment = { id: `c-${crypto.randomBytes(4).toString('hex')}`, graphId, nodeKey: nodeKey ? String(nodeKey).slice(0, 120) : null, text: t, author: author === 'aura' ? 'aura' : 'operator', ...(source ? { source: String(source).replace(/[^\w .:#-]/g, '').slice(0, 60) } : {}), at: now().toISOString() };
+      const comment = { id: `c-${crypto.randomBytes(4).toString('hex')}`, graphId, nodeKey: nodeKey ? String(nodeKey).slice(0, 120) : null, text: t, author: planCommentAuthor({ author, source }), ...(source ? { source: String(source).replace(/[^\w .:#-]/g, '').slice(0, 60) } : {}), at: now().toISOString() };
       state.comments.push(comment);
       state.comments = state.comments.slice(-500);
       write(state); return comment;
     },
   };
+  return store;
 }
 
 const SETTLED_STEP = new Set(['VERIFIED', 'SUPERSEDED', 'CANCELLED', 'FAILED']);

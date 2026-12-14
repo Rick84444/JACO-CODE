@@ -15,7 +15,7 @@ jobs:
           cache: npm
           cache-dependency-path: runtime/package-lock.json
       - name: Verify the account MCP contract across supported runtimes
-        run: node --test tests/nova/account-mcp-gateway.test.mjs
+        run: node --test tests/nova/account-mcp-gateway.test.mjs tests/nova/live-plan-context.test.mjs tests/nova/shared-memory.test.mjs
       - name: Verify post-deploy cache and byte-check behavior against a local fixture
         run: node --test tests/nova/verify-public-lite.test.mjs
       - name: Strict OpenSpec CLI validation of Pixel delivery contract

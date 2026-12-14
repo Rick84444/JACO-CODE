@@ -1,7 +1,10 @@
 ; Native Windows setup, built on windows-latest with the exact verified payload.
-; Build: ISCC.exe /DJacoVersion=0.25.1 /DPayloadDir=C:\...\payload /DOutputDir=C:\...\out JACO.iss
+; Build: ISCC.exe /DJacoVersion=0.25.2 /DJacoNodeSha256=<sha256> /DPayloadDir=C:\...\payload /DOutputDir=C:\...\out JACO.iss
 #ifndef JacoVersion
   #error JacoVersion is required
+#endif
+#ifndef JacoNodeSha256
+  #error JacoNodeSha256 is required
 #endif
 #ifndef PayloadDir
   #error PayloadDir is required
@@ -45,6 +48,7 @@ VersionInfoVersion={#JacoVersion}.0
 ; All running components are unelevated and keep their data in %LOCALAPPDATA%\JACO.
 
 [Files]
+Source: "{#PayloadDir}\windows\product\JACO-Upgrade-Preflight.exe"; Flags: dontcopy
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: ".env,.git\*,logs\*,.jaco\*,*.log"
 Source: "{#SourcePath}Start-JACO.ps1"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}JACO-launch.vbs"; DestDir: "{app}\windows\product"; Flags: ignoreversion
@@ -73,7 +77,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 ; Long-running and visible: installs VirtualBox if needed, builds the VM and reports progress.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -NoExit -File ""{app}\windows\product\aura-computer\New-AuraComputer.ps1"""; Description: "Create Aura's computer now"; Flags: postinstall skipifsilent runasoriginaluser nowait; Tasks: auracomputer
-Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; Description: "Launch JACO CODE"; Flags: postinstall skipifsilent runasoriginaluser nowait
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; Description: "Launch JACO CODE"; Flags: postinstall skipifsilent runasoriginaluser nowait; Check: VerifyBundledNode
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\windows\product\Stop-JACO-Guardian.ps1"""; Flags: runhidden
@@ -81,6 +85,26 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 [Code]
 var
   FullAccessPage: TInputOptionWizardPage;
+
+function VerifyBundledNode: Boolean;
+var
+  NodeFile: String;
+begin
+  NodeFile := ExpandConstant('{app}\tools\node\node.exe');
+  Result := False;
+  try
+    if FileExists(NodeFile) then
+      Result := CompareText(GetSHA256OfFile(NodeFile), '{#JacoNodeSha256}') = 0;
+  except
+    Log('JACO_SETUP_NODE_HASH_UNAVAILABLE');
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and not VerifyBundledNode then
+    RaiseException('JACO_SETUP_NODE_HASH_MISMATCH: The installed Node file does not match this installer. Do not start JACO. Close JACO and retry Setup.');
+end;
 
 procedure InitializeWizard;
 begin
@@ -93,13 +117,62 @@ begin
   FullAccessPage.Add('I give full access to this computer as described in section 2 of the terms, and I understand that the Owner bears none of my costs.');
 end;
 
+function QuiesceBundledRuntime(Helper: String; Silent: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if not Exec(Helper, 'probe', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := 20;
+  if Code = 0 then Exit;
+  if Code <> 10 then
+  begin
+    Result := 'JACO_SETUP_PREFLIGHT_FAILED: Setup could not verify the installed Node file. No files were replaced.';
+    Exit;
+  end;
+  if Silent then
+  begin
+    if ExpandConstant('{param:JACOQUIESCE|0}') <> '1' then
+    begin
+      Result := 'JACO_SETUP_IN_USE: Close JACO, or authorize stopping JACO with /JACOQUIESCE=1 after its jobs finish.';
+      Exit;
+    end;
+  end
+  else if MsgBox('JACO is still running or its bundled Node file is in use. Make sure your JACO jobs have finished. May Setup stop this installation''s background processes now? Other Node installations and your saved data are not touched.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+  begin
+    Result := 'JACO_SETUP_IN_USE: Close JACO after your jobs finish, then run Setup again.';
+    Exit;
+  end;
+  if not Exec(Helper, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    Result := 'JACO_SETUP_FILE_LOCKED: The bundled Node file is still in use or cannot be replaced. Restart Windows, then run Setup before starting JACO. Do not skip files.';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   { Never upgrade the legacy machine-wide path in place, even with /DIR. }
   if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')),
       ExpandConstant('{localappdata}\Programs\JACO CODE')) <> 0 then
-    Result := 'JACO CODE must be installed in the current user''s Local AppData Programs directory.';
+    Result := 'JACO CODE must be installed in the current user''s Local AppData Programs directory.'
+  else
+  begin
+    ExtractTemporaryFile('JACO-Upgrade-Preflight.exe');
+    Result := QuiesceBundledRuntime(ExpandConstant('{tmp}\JACO-Upgrade-Preflight.exe'), WizardSilent);
+    if Result <> '' then Log(Result);
+  end;
+end;
+
+function InitializeUninstall: Boolean;
+var
+  Failure: String;
+begin
+  Failure := QuiesceBundledRuntime(ExpandConstant('{app}\windows\product\JACO-Upgrade-Preflight.exe'), UninstallSilent);
+  Result := Failure = '';
+  if not Result then
+  begin
+    Log(Failure);
+    SuppressibleMsgBox(Failure, mbError, MB_OK, IDOK);
+  end;
 end;
 
 procedure RunPreviousJaco(Mode: String; var ResultCode: Integer);

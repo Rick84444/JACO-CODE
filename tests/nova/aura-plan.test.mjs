@@ -102,7 +102,8 @@ test('Aura notes are kept apart from the operator comments', () => {
   try {
     const c = createPlanComments({ file: path.join(d, 'c.json') });
     assert.equal(c.add({ graphId: 'g', nodeKey: 'a', text: 'Hittade tre forum', author: 'aura' }).author, 'aura');
-    assert.equal(c.add({ graphId: 'g', text: 'Bra', author: 'something-else' }).author, 'operator');
+    assert.equal(c.add({ graphId: 'g', text: 'Human note', author: 'operator' }).author, 'operator');
+    assert.equal(c.add({ graphId: 'g', text: 'Bra', author: 'something-else' }).author, 'unknown');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 

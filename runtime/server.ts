@@ -127,7 +127,7 @@ import { createWakeSupport } from './src/server/connected/wakeSupport.mjs';
 import { createAuraCallBroker, mountAuraCallRoutes } from './src/server/connected/auraCallBroker.mjs';
 import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
 import { createComputerHealth } from './src/server/connected/computerHealth.mjs';
-import { createLinkWorkspace, refuseLegacyLinkTerminalAction } from './src/server/connected/linkWorkspace.mjs';
+import { createLinkWorkspace, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from './src/server/connected/linkWorkspace.mjs';
 import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../site/jacocode.com/link-protocol.mjs';
 import { withLinkWorkspaceAudit } from './src/server/connected/linkWorkspaceAudit.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
@@ -1464,10 +1464,11 @@ const notifyPhone = async (action) => {
   };
 
   const executeFileWriteAction = async (action: PendingAction) => {
+    let applied = false;
     try {
       if (action.fullPath && action.newContent) {
         // Enforce path inside workspace root
-        const safePath = resolveWorkspacePath(action.targetFilePath || path.relative(projectRoot.get(), action.fullPath));
+        const safePath = action.source === 'link-assistant' ? linkWorkspace.approvalPath(action) : resolveWorkspacePath(action.targetFilePath || path.relative(projectRoot.get(), action.fullPath));
         
         let beforeHash = '0000000000000000';
         try {
@@ -1487,7 +1488,9 @@ const notifyPhone = async (action) => {
         // The replacement keeps the file's permissions, for example the executable bit of a script.
         try { await fs.promises.chmod(temp, (await fs.promises.stat(safePath)).mode & 0o7777); } catch { /* a new file keeps the default */ }
         await fs.promises.rename(temp, safePath);
-        const afterHash = crypto.createHash('sha256').update(action.newContent).digest('hex').substring(0, 16);
+        applied = true;
+        const readback = action.source === 'link-assistant' ? await verifyApprovedLinkWrite(safePath, action.newContent) : null;
+        const afterHash = readback?.afterHash ?? crypto.createHash('sha256').update(action.newContent).digest('hex').substring(0, 16);
 
         const evidence: import('./src/types').LogEvidencePayload = {
           category: 'FILE_DIFF',
@@ -1499,7 +1502,7 @@ const notifyPhone = async (action) => {
         };
 
         action.status = "executed";
-        action.result = { success: true, beforeHash, afterHash };
+        action.result = { success: true, beforeHash, afterHash, ...(readback || {}) };
         pushLog("success", `Wrote patch to ${action.targetFilePath} [SHA256: ${beforeHash} ➔ ${afterHash}]`, "file-write", evidence);
       } else {
         action.status = "failed";
@@ -1508,7 +1511,11 @@ const notifyPhone = async (action) => {
     } catch (e: any) {
       action.status = "failed";
       action.result = { success: false, output: e.message };
-      pushLog("error", "Failed to write file: " + e.message, "file-write");
+      if (applied && action.source === 'link-assistant') {
+        action.status = 'executed';
+        action.result = { success: false, output: 'Write outcome unverified. Do not retry; inspect the file first.' };
+      }
+      pushLog('error', applied ? 'Write outcome unverified' : 'Failed to write file: ' + e.message, 'file-write');
     }
   };
 
@@ -1638,7 +1645,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.1',
+    version: '0.25.2',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -2918,7 +2925,8 @@ const notifyPhone = async (action) => {
   // (default off); a file change applies only after approval in the Approval Center.
   const linkWorkspace = createLinkWorkspace({
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
-    root: () => projectRoot.get(), resolve: resolveWorkspacePath,
+    root: () => projectRoot.selected(),
+    protectedRoots: [process.env.JACO_WORKSPACE_ROOT, process.env.JACO_DATA_DIR, process.env.JACO_STATE_DIR],
     queue: (action: any) => { pendingActions.push(action as PendingAction); },
     find: (id: string) => pendingActions.find(a => a.id === id),
   });
@@ -3023,7 +3031,7 @@ const notifyPhone = async (action) => {
   };
   app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind, goalId: req.body?.goalId })));
   app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId }) })));
-  app.post('/api/aura/workbench/link/plan-comment', requireLocalUi, memoryRoute(req => ({ comment: planComments.add({ graphId: req.body?.graphId, nodeKey: req.body?.nodeKey, text: req.body?.text, author: 'operator', source: `assistant ${String(req.body?.chat || '')}`.trim() }) })));
+  app.post('/api/aura/workbench/link/plan-comment', requireLocalUi, memoryRoute(req => ({ comment: planComments.addAssistant(req.body || {}) })));
   app.get('/api/aura/workbench/link/memory/entries', requireLocalUiSameOrigin, memoryRoute(() => sharedMemory.list({ limit: 50 })));
   app.post('/api/aura/workbench/link/memory/delete', requireLocalUiSameOrigin, memoryRoute(req => {
     const site = req.get('sec-fetch-site');
@@ -3034,7 +3042,7 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/plan/comments', requireLocalUi, (req, res) => {
     const origin = req.get('origin');
     if (!origin || new URL(origin).host !== req.get('host')) return res.status(403).json({ success: false, error: 'PLAN_COMMENT_REQUIRES_INTERFACE' });
-    try { res.status(201).json({ success: true, comment: planComments.add(req.body || {}) }); }
+    try { res.status(201).json({ success: true, comment: planComments.add({ graphId: req.body?.graphId, nodeKey: req.body?.nodeKey, text: req.body?.text, author: 'operator' }) }); }
     catch (error: any) { res.status(400).json({ success: false, error: error?.message || String(error) }); }
   });
 
