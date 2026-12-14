@@ -14,7 +14,7 @@ try {
     await page.route('**/*',async route=>{
       const {pathname,origin}=new URL(route.request().url());
       if(origin!=='https://remote.test')return route.abort();
-      if(pathname.startsWith('/link/v1/'))return route.fulfill({json:{email:'fixture@example.invalid',hosts:[{label:'Test PC',deviceId:'abcdefghijklmnopqr',online:true}],assistants:[]}});
+      if(pathname.startsWith('/link/v1/'))return route.fulfill({json:{email:'fixture@example.invalid',hosts:[{label:'Test PC',deviceId:'abcdefghijklmnopqr',online:true},...(width<760?[{label:'Other PC',deviceId:'qrstuvwxyzabcdefgh',online:true}]:[])],assistants:[]}});
       const path=pathname.slice(1);
       const mime={mjs:'text/javascript',js:'text/javascript',html:'text/html',css:'text/css',webp:'image/webp',png:'image/png'};
       try {await route.fulfill({body:await readFile(new URL(path,root)),contentType:mime[path.split('.').pop()]||'application/octet-stream'});}
@@ -32,6 +32,10 @@ try {
       };
     });
     await page.goto('https://remote.test/link/remote.html');
+    if(width<760){
+      await page.waitForSelector('#host option[value="abcdefghijklmnopqr"]',{state:'attached'});
+      await page.selectOption('#host','abcdefghijklmnopqr');
+    }
     await page.waitForSelector('#workspace:visible');
     await page.click('[data-view="call"]');
     await page.locator('#auraCover').evaluate(img=>img.decode());

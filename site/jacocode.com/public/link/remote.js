@@ -288,6 +288,7 @@ async function setupPush(){
   if(!('serviceWorker' in navigator)){ $('updateCheck').onclick=refreshIdentity;return; }
   let registration;
   try{registration=await navigator.serviceWorker.register('/link/sw.js',{scope:'/link/',updateViaCache:'none'});}catch{text($('updateState'),'Remote updates unavailable.');$('updateCheck').onclick=refreshIdentity;return;}
+  if(!registration){text($('updateState'),'Browser updates unavailable.');$('updateCheck').onclick=refreshIdentity;return;}
   let wasControlled=Boolean(navigator.serviceWorker.controller);
   const ready=()=>{$('applyRemote').hidden=false;text($('updateState'),'New Remote ready. Finish active work before reloading.');};
   navigator.serviceWorker.addEventListener('controllerchange',()=>{if(wasControlled)ready();wasControlled=true;});
@@ -303,7 +304,7 @@ async function setupPush(){
     if(call?.active||chatBusy||goalBusy||pending.size||$('question').value.trim())return text($('updateState'),'Finish the call, requests or message first.');
     if(confirm('Reload Remote? Open terminal history will be cleared.'))location.reload();
   };
-  if(!('PushManager' in window)||!('Notification' in window))return;
+  if(!registration.pushManager||!('PushManager' in window)||!('Notification' in window))return;
   const button=$('notify');
   const existing=await registration.pushManager.getSubscription().catch(()=>null);
   if(existing&&Notification.permission==='granted'){button.hidden=true;return;}
@@ -417,7 +418,11 @@ $('signout').addEventListener('click',()=>{
   fetch('/auth/logout',{method:'POST',credentials:'same-origin'}).finally(()=>location.reload());
 });
 $('retry').addEventListener('click',()=>{if(socket?.readyState!==1)connect();void getHosts();});
-$('host').addEventListener('change',event=>{preferred=event.target.value;changeDevice(preferred);void refreshIdentity();void refresh(activeView);});
+$('host').addEventListener('change',event=>{preferred=event.target.value;
+  if(!hosts.some(host=>host.online&&host.deviceId===preferred))return;
+  changeDevice(preferred);
+  show('workspace',true);show('pair',false);$('revoke').hidden=false;
+  void getHosts();});
 $('send').addEventListener('click',()=>void sendChat());
 $('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void sendChat();}});
 $('start').addEventListener('click',()=>void startGoal());
