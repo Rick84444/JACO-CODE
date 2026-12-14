@@ -1,6 +1,40 @@
 // JACO-LINK/1: shared transport contract. This is a *remote operator* interface,
 // not a second agent or new mission owner. Link can propose bounded file edits but cannot dispatch terminal commands.
 export const LINK_PROTOCOL = 'JACO-LINK/1';
+
+// This optional advertisement describes compatibility, never permissions. The exact
+// RPC allowlist below and host/account authorization remain the source of authority.
+const CAPABILITY_MANIFEST_SCHEMA = 1;
+const COMPATIBLE_READS = new Map([
+  ['runtime.identity', 1],
+  ['gameboard.plan', 1],
+]);
+const RUNTIME_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[\w.-]{1,20})?$/;
+const MAX_ADVERTISED_CAPABILITIES = 16;
+
+export function makeLinkCapabilityAdvertisement(runtimeVersion) {
+  if(typeof runtimeVersion!=='string'||!RUNTIME_VERSION.test(runtimeVersion))return null;
+  return {type:'host_capabilities',manifestSchema:CAPABILITY_MANIFEST_SCHEMA,protocol:LINK_PROTOCOL,
+    runtimeVersion,capabilities:[...COMPATIBLE_READS].map(([name,schema])=>({name,schema}))};
+}
+
+export function negotiateLinkCapabilities(message) {
+  if(message===undefined)
+    // N-1 has no manifest. Only the identity read is a safe discovery fallback;
+    // absence never implies every current tool is available.
+    return {state:'legacy',protocol:LINK_PROTOCOL,runtimeVersion:null,capabilities:[{name:'runtime.identity',schema:1}]};
+  const unsupported={state:'unsupported',protocol:null,runtimeVersion:null,capabilities:[]};
+  if(message?.type!=='host_capabilities'||message.manifestSchema!==CAPABILITY_MANIFEST_SCHEMA||
+    message.protocol!==LINK_PROTOCOL||typeof message.runtimeVersion!=='string'||!RUNTIME_VERSION.test(message.runtimeVersion)||
+    !Array.isArray(message.capabilities)||message.capabilities.length>MAX_ADVERTISED_CAPABILITIES)return unsupported;
+  const accepted=new Set();
+  for(const entry of message.capabilities) {
+    if(typeof entry?.name!=='string'||!Number.isSafeInteger(entry.schema))return unsupported;
+    if(COMPATIBLE_READS.get(entry.name)===entry.schema)accepted.add(entry.name);
+  }
+  return {state:'advertised',protocol:LINK_PROTOCOL,runtimeVersion:message.runtimeVersion,
+    capabilities:[...COMPATIBLE_READS].filter(([name])=>accepted.has(name)).map(([name,schema])=>({name,schema}))};
+}
 export const REMOTE_COMMAND_RETIRED = 'REMOTE_COMMAND_RETIRED';
 export const REMOTE_COMMAND_RETIRED_MESSAGE = 'Commands cannot be submitted from chat. Nothing was queued or run. Use the local JACO Terminal manually.';
 export const MAX_REQUEST_BYTES = 48 * 1024;

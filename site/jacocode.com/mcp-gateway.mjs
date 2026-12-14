@@ -280,6 +280,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const listed = hosts.slice(0, 20);
       const versions = runtimeCompat ? await Promise.all(listed.map(h => h.online === true ? runtimeVersion(account, h.deviceId) : null)) : [];
             return answer({ ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in' })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
+          ...(h.linkCapabilities?{linkCapabilities:h.linkCapabilities}:{}),
           ...(versions[i] ? { version: versions[i],
             // Discovery only. Local grants and approval checks still apply on every call.
             routes: {

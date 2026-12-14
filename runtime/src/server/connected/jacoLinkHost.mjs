@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
-import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES } from '../../../../site/jacocode.com/link-protocol.mjs';
+import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, makeLinkCapabilityAdvertisement } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
 // Cloudflare (jacocode.com) is the only production Link control plane: it owns account rooms,
@@ -55,12 +55,13 @@ const isLocal = input => {
  *   healthProvider?: (()=>Promise<any>)|null,
  *   healthEveryMs?: number,
  *   identityProvider?: (()=>Promise<{name:string, machineId:string}>)|null
+ *   capabilityVersion?: (()=>string|Promise<string>)|null
  * }} [options]
  */
 export function createJacoLinkHost({
   file, localBaseUrl='http://127.0.0.1:3000', origin=DEFAULT_ORIGIN,
   fetchImpl=fetch, websocketFactory=(url,options)=>new WebSocket(url,options),
-  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, identityProvider=null,
+  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, identityProvider=null, capabilityVersion=null,
 }={}) {
   if(!file || !isLocal(localBaseUrl)) throw Error('LINK_REQUIRES_LOCAL_AURA');
   if(!TRUSTED_ORIGINS.has(origin))
@@ -284,7 +285,7 @@ export function createJacoLinkHost({
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
     socket=candidate;
-    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
+    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);void sendCapabilities(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
       if(raw.length>64*1024)return;
@@ -323,6 +324,13 @@ export function createJacoLinkHost({
       if(code===4003){stopped=true;report('REVOKED','Device revoked');return;}
       if(!stopped){report('RECONNECTING');arm(connect,RETRY_MS);}
     });
+  }
+  async function sendCapabilities(candidate){
+    if(!capabilityVersion)return;
+    try{
+      const payload=makeLinkCapabilityAdvertisement(await capabilityVersion());
+      if(payload&&socket===candidate&&candidate.readyState===1)candidate.send(json(payload));
+    }catch{/* Optional metadata must not prevent a legacy host session from working. */}
   }
   // The computer's real name and machine id go first, so jacocode.com can name it and replace an older pairing of it.
   async function sendIdentity(candidate){
