@@ -11,6 +11,29 @@ param(
 $ErrorActionPreference = 'Stop'
 if (!$env:GITHUB_ACTIONS -or $env:RUNNER_OS -ne 'Windows') { throw 'CI_WINDOWS_RUNNER_REQUIRED' }
 $install = $null
+if ($ProfileOnly) {
+  & {
+    . (Join-Path $PSScriptRoot 'Test-UpgradeReady.ps1')
+    $now = [DateTime]::UtcNow
+    $record = @{ pid = 123; birth = $now.ToString('o') }
+    $info = @{ ProcessId = 123; CreationDate = $now; ExecutablePath = $node
+      CommandLine = '"' + $node + '" dist/server.cjs' }
+    if (!(Test-Owner $record $info 'dist/server.cjs')) { throw 'OWN_RUNTIME_REJECTED' }
+    foreach ($change in @(@{ProcessId=124}, @{CreationDate=$now.AddSeconds(1)},
+        @{ExecutablePath='C:\other\node.exe'}, @{CommandLine='"' + $node + '" other.js dist/server.cjs'})) {
+      $copy = $info.Clone()
+      foreach ($key in $change.Keys) { $copy[$key] = $change[$key] }
+      if (Test-Owner $record $copy 'dist/server.cjs') { throw 'FOREIGN_RUNTIME_ACCEPTED' }
+    }
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 3000)
+    try {
+      $listener.Start()
+      & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-UpgradeReady.ps1')
+      if ($LASTEXITCODE -ne 31 -or !$listener.Server.IsBound) { throw 'FOREIGN_PORT_NOT_PROTECTED' }
+      $global:LASTEXITCODE = 0
+    } finally { $listener.Stop() }
+  }
+}
 if (!$ProfileOnly) {
   $install = (Resolve-Path -LiteralPath $InstallDir).Path
   $programFiles = [IO.Path]::GetFullPath($env:ProgramFiles).TrimEnd('\') + '\'
