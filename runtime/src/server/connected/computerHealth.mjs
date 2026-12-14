@@ -57,6 +57,13 @@ function diskOf(dir, fsImpl) {
   } catch { return { totalGb: null, freeGb: null, usedPct: null }; }
 }
 
+// Numeric OS counters only. No hostnames, integrations, pending notes, network or process enumeration.
+export function readComputerResourceCounters({ dir = process.cwd(), osImpl = os, fsImpl = fs, platform = process.platform } = {}) {
+  const total = osImpl.totalmem(), free = osImpl.freemem(), cores = osImpl.cpus().length || 1;
+  return { cpuCores: cores, cpuLoadPct: platform === 'win32' ? null : Math.min(100, (osImpl.loadavg()[0] / cores) * 100),
+    memoryUsedPct: total ? (1 - free / total) * 100 : null, diskUsedPct: diskOf(dir, fsImpl).usedPct };
+}
+
 export function recommend(h) {
   const out = [];
   const add = (id, level, title, detail, action = null) => out.push({ id, level, title, detail, action: action ? { id: action, label: HEALTH_ACTIONS[action] } : null });
