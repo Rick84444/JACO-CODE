@@ -305,7 +305,8 @@ test('MCP handshake, tool list and protocol errors', async () => {
   const { tools } = (await (await w.rpc(token, 'tools/list')).json()).result;
   assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
-  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_write_file', 'jaco_edit_file', 'jaco_run', 'jaco_submit_goal']);
+  assert.equal(tools.some(t => t.name === 'jaco_run'), false, 'retired command tool is not advertised');
+  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_write_file', 'jaco_edit_file', 'jaco_submit_goal']);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
   assert.equal((await raw('{')).status, 400);
@@ -773,11 +774,10 @@ test('two chat grants on one account share the direct read, goal receipt and sco
   assert.equal(pc.seen.filter(r => r.method === 'POST' && r.path === '/api/aura/workbench/start-goal').length, 1);
 });
 
-test('computer tools: a file change or command is only proposed, once per requestId, and an old computer gets a plain answer', async () => {
+test('computer tools: a file change is only proposed, once per requestId, and an old computer gets a plain answer', async () => {
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
   const pc = await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.0' } }
     : rpc.path.endsWith('/workspace/write') ? { status: 200, body: { success: true, actionId: 'action-1765670400000-abcd1234', status: 'PENDING_APPROVAL' } }
-    : rpc.path.endsWith('/workspace/run') ? { status: 403, body: { success: false, error: 'WORKSPACE_TOOLS_OFF' } }
     : rpc.path.endsWith('/workspace/read') ? { status: 200, body: { success: true, type: 'file', path: 'a.txt', size: 2, sha256: 'a'.repeat(64), offset: 0, content: 'hi', truncated: false } }
     : { status: 200, body: { success: true, status: 'DONE', type: 'write', path: 'a.txt', afterHash: 'abc' } });
   const read = (await w.call(token, 'jaco_read_file', { path: 'a.txt' })).structuredContent;
@@ -789,14 +789,12 @@ test('computer tools: a file change or command is only proposed, once per reques
   assert.equal(again.duplicate, true); assert.equal(again.actionId, first.actionId);
   assert.equal(pc.seen.filter(r => r.path.endsWith('/workspace/write')).length, 1, 'never sent twice');
   assert.equal((await w.call(token, 'jaco_write_file', { ...args, requestId: 'req-write-0002', content: 'key ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_FILE');
-  const off = await w.call(token, 'jaco_run', { command: 'npm test', requestId: 'req-run-0001' });
-  assert.equal(off.isError, true); assert.equal(off.structuredContent.error, 'WORKSPACE_TOOLS_OFF'); assert.match(off.structuredContent.message, /Computer tools for assistants/);
   assert.equal((await w.call(token, 'jaco_action_status', { actionId: first.actionId })).structuredContent.status, 'DONE');
   const noWrite = (await w.connect('owner', { ticked: ['jaco.read', 'jaco.tools'] })).tokens.access_token;
-  assert.equal((await w.call(noWrite, 'jaco_run', { command: 'ls', requestId: 'req-run-0003' })).structuredContent.error, 'PERMISSION_MISSING');
+  assert.equal((await w.call(noWrite, 'jaco_write_file', { ...args, requestId: 'req-write-0003' })).structuredContent.error, 'PERMISSION_MISSING');
   pc.host.close();
   await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.24.0' } } : { status: 200, body: {} });
-  const old = (await w.call(token, 'jaco_run', { command: 'ls', requestId: 'req-run-0004' })).structuredContent;
+  const old = (await w.call(token, 'jaco_write_file', { ...args, requestId: 'req-write-0004' })).structuredContent;
   assert.equal(old.available, false); assert.doesNotMatch(JSON.stringify(old), /too old/i);
 });
 
@@ -848,14 +846,13 @@ test('direct MCP tools share one workspace and one receipt per request without a
       return file;
     },
     queue: a => actions.push(a), find: id => actions.find(a => a.id === id),
-    readOnlyRun: async () => { throw new Error('no execution expected'); },
   });
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
   const token = (await w.connect('owner')).tokens.access_token;
   const pc = await w.pc('owner', async rpc => {
     const ok = data => ({ status: 200, body: { success: true, ...data } });
     if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.0' });
-    const fn = { read: 'read', search: 'search', edit: 'proposeEdit', write: 'proposeWrite', run: 'proposeRun', status: 'status' }[rpc.path.split('/').pop()];
+    const fn = { read: 'read', search: 'search', edit: 'proposeEdit', write: 'proposeWrite', status: 'status' }[rpc.path.split('/').pop()];
     assert.ok(fn && rpc.path.includes('/workspace/'));
     return ok(await ws[fn](fn === 'status' ? rpc.body.actionId : rpc.body));
   });
@@ -875,8 +872,13 @@ test('direct MCP tools share one workspace and one receipt per request without a
   actions[0].status = 'rejected';
   assert.equal((await call('jaco_action_status', { actionId: proposal.actionId })).status, 'REJECTED');
   assert.equal((await call('jaco_write_file', { path: 'sample.txt', expectedHash: file.sha256, content: 'next', requestId: 'fixture-write-0001' })).state, 'PENDING_APPROVAL');
-  assert.equal((await call('jaco_run', { command: 'npm test', requestId: 'fixture-run-0001' })).state, 'PENDING_APPROVAL');
-  assert.equal(actions.length, 3);
+  const callsBefore = pc.seen.length;
+  const retired = await w.call(token, 'jaco_run', { command: 'git status', requestId: 'fixture-run-0001' });
+  assert.equal(retired.isError, true);
+  assert.equal(retired.structuredContent.error, 'REMOTE_COMMAND_RETIRED');
+  assert.match(retired.structuredContent.message, /local JACO Terminal/);
+  assert.equal(pc.seen.length, callsBefore, 'no host lookup or dispatch for a cached jaco_run call');
+  assert.equal(actions.length, 2, 'only file proposals reached the queue');
   assert.equal(fs.readFileSync(filename, 'utf8'), file.content);
   assert.equal(pc.seen.some(r => r.path.endsWith('/start-goal')), false);
 });

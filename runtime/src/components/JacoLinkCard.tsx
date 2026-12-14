@@ -115,11 +115,11 @@ export const JacoLinkCard: React.FC = () => {
       )}
       <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
         <legend className="text-neutral-200">{tr('Datorverktyg för assistenter', 'Computer tools for assistants')}</legend>
-        <p className="text-[10px] text-neutral-400">{tr('Låt ChatGPT, Claude och andra assistenter på ditt JACO-konto läsa filer i arbetsytan och föreslå filändringar och kommandon. Hemligheter, .git och JACO:s eget tillstånd är spärrade. Ändringar och kommandon körs först när du godkänner dem i Approval Center.', 'Let ChatGPT, Claude and other assistants on your JACO account read files in the workspace and propose file changes and commands. Secrets, .git and JACO state are blocked. Changes and commands run only after you approve them in the Approval Center.')}</p>
+        <p className="text-[10px] text-neutral-400">{tr('Låt ChatGPT, Claude och andra assistenter på ditt JACO-konto läsa filer i arbetsytan och föreslå filändringar. Hemligheter, .git och JACO:s eget tillstånd är spärrade. Filändringar tillämpas först när du godkänner dem i Approval Center. Kör kommandon själv i JACO-terminalen.', 'Let ChatGPT, Claude and other assistants on your JACO account read files in the workspace and propose file changes. Secrets, .git and JACO state are blocked. File changes apply only after you approve them in the Approval Center. Run commands yourself in the local JACO Terminal.')}</p>
         <select aria-label={tr('Datorverktyg för assistenter', 'Computer tools for assistants')} value={toolAccess} onChange={e => void chooseToolAccess(e.target.value as 'off' | 'read' | 'act')} className="bg-neutral-800 text-neutral-100 rounded px-1 py-0.5">
           <option value="off">{tr('Av', 'Off')}</option>
           <option value="read">{tr('Läsa filer', 'Read files')}</option>
-          <option value="act">{tr('Filer och kommandon (kräver godkännande)', 'Files and commands (needs approval)')}</option>
+          <option value="act">{tr('Föreslå filändringar (kräver godkännande)', 'Propose file changes (needs approval)')}</option>
         </select>
       </fieldset>
       {(connections.length > 0 || shareError) && (

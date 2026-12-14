@@ -127,7 +127,8 @@ import { createWakeSupport } from './src/server/connected/wakeSupport.mjs';
 import { createAuraCallBroker, mountAuraCallRoutes } from './src/server/connected/auraCallBroker.mjs';
 import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
 import { createComputerHealth } from './src/server/connected/computerHealth.mjs';
-import { createLinkWorkspace } from './src/server/connected/linkWorkspace.mjs';
+import { createLinkWorkspace, refuseLegacyLinkTerminalAction } from './src/server/connected/linkWorkspace.mjs';
+import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../site/jacocode.com/link-protocol.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -820,6 +821,7 @@ interface PendingAction {
   type: "terminal_exec" | "file_write";
   createdAt: string;
   status: "pending" | "approved" | "rejected" | "executed" | "failed";
+  source?: string;
   label: string;
   // terminal_exec
   command?: string; // Legacy string command
@@ -1368,6 +1370,7 @@ const notifyPhone = async (action) => {
 
   // Actually runs an approved shell command safely using spawn with timeout and strict validation.
   const executeTerminalAction = (action: PendingAction) => {
+    if (refuseLegacyLinkTerminalAction(action)) return Promise.resolve();
     return new Promise<void>((resolve) => {
       let executable = action.executable;
       let args = action.args || [];
@@ -2910,14 +2913,13 @@ const notifyPhone = async (action) => {
   });
   app.post('/api/aura/workbench/link/connections/call', requireLocalUi, runLinkTool('call'));
   app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
-  // The computer's own tools for assistants: read, and propose a change or a command. The operator opens them here
-  // (default off); a change or command runs only after approval in the Approval Center.
+  // The computer's own tools for assistants: read and propose file changes. The operator opens them here
+  // (default off); a file change applies only after approval in the Approval Center.
   const linkWorkspace = createLinkWorkspace({
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
     root: () => projectRoot.get(), resolve: resolveWorkspacePath,
     queue: (action: any) => { pendingActions.push(action as PendingAction); },
     find: (id: string) => pendingActions.find(a => a.id === id),
-    readOnlyRun: (action: any) => executeTerminalAction(action as PendingAction),
   });
   const workspaceRoute = (name: string, run: (req: express.Request) => any) => linkConnectionRoute(async req => {
     try {
@@ -2931,7 +2933,10 @@ const notifyPhone = async (action) => {
   });
   app.post('/api/aura/workbench/link/workspace/read', requireLocalUi, workspaceRoute('read', req => linkWorkspace.read({ path: String(req.body?.path ?? '.'), offset: Number(req.body?.offset) || 0 })));
   app.post('/api/aura/workbench/link/workspace/write', requireLocalUi, workspaceRoute('write', req => linkWorkspace.proposeWrite({ path: String(req.body?.path || ''), content: req.body?.content, expectedHash: req.body?.expectedHash ? String(req.body.expectedHash).slice(0, 64) : '', chat: String(req.body?.chat || '').slice(0, 60) })));
-  app.post('/api/aura/workbench/link/workspace/run', requireLocalUi, workspaceRoute('run', req => linkWorkspace.proposeRun({ command: String(req.body?.command || ''), timeoutMs: Number(req.body?.timeoutMs) || undefined, chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/run', requireLocalUi, (_req, res) =>
+    res.status(410).set('Cache-Control', 'no-store').json({
+      success: false, error: REMOTE_COMMAND_RETIRED, message: REMOTE_COMMAND_RETIRED_MESSAGE,
+    }));
   app.post('/api/aura/workbench/link/workspace/search', requireLocalUi, workspaceRoute('search', req => linkWorkspace.search({ query: String(req.body?.query || ''), path: String(req.body?.path || '.') })));
   app.post('/api/aura/workbench/link/workspace/edit', requireLocalUi, workspaceRoute('edit', req => linkWorkspace.proposeEdit({ path: String(req.body?.path || ''), oldText: req.body?.oldText, newText: req.body?.newText, chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/status', requireLocalUi, workspaceRoute('status', req => linkWorkspace.status(String(req.body?.actionId || ''))));

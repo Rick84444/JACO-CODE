@@ -1,14 +1,14 @@
 // The computer's own tools for assistants on the operator's JACO account (ChatGPT, Claude, Gemini, ...): read a file or
-// folder in the workspace, propose a file change, propose a command. Nothing here needs another MCP server.
+// folder in the workspace or propose a file change. Nothing here needs another MCP server.
 //
 // Rules that hold whatever an assistant asks:
-//  - The operator chooses, on this computer only, what is open: off (default), read, or act (read plus proposals).
+//  - The operator chooses, on this computer only, what is open: off (default), read, or act (read plus file-change proposals).
 //  - Everything stays inside the workspace root; secrets, .git and .jaco are never readable or writable.
-//  - A change or a command never runs on the assistant's word. It becomes a pending action in the Approval Center
-//    and runs only after the operator approves it there. Only a short list of read-only commands runs at once.
+//  - A file change waits for approval. Terminal commands cannot be submitted by a Link assistant.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { REMOTE_COMMAND_RETIRED } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 export const WORKSPACE_ACCESS = ['off', 'read', 'act'];
 const MAX_READ = 64 * 1024, MAX_WRITE = 40 * 1024, MAX_ENTRIES = 200, MAX_OUTPUT = 12_000, MAX_MATCHES = 60, MAX_FILES = 3000;
@@ -16,47 +16,19 @@ const MAX_READ = 64 * 1024, MAX_WRITE = 40 * 1024, MAX_ENTRIES = 200, MAX_OUTPUT
 const FORBIDDEN = /(^|[\\/])(\.git|\.jaco|\.ssh|node_modules)([\\/]|$)|(^|[\\/])\.env|secret|credential|\.pem$|\.key$|(^|[\\/])id_(rsa|ed25519|ecdsa)/i;
 const refuse = (code, status = 409) => Object.assign(new Error(code), { status });
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
-// Commands that cannot change anything run without asking. Each argument is a plain word: no flag that writes,
-// loads a helper program or points git somewhere else.
-const READ_ONLY_GIT = new Set(['status', 'log', 'diff', 'show']);
-const PLAIN_ARG = /^[\w./:@~^=,%+-]{1,200}$/;
-const RISKY_FLAG = /^(--output|--ext-diff|--textconv|--exec|--git-dir|--work-tree|--config|-c$|-C$|-O)/;
-// An automatic command may only name paths inside the workspace that the file tools would also allow. Any operand with
-// a drive, a leading slash, "..", a blocked name (also after "rev:") or git's --no-index is left for the operator.
-const BLOCKED_OPERAND = /(^|[\\/:])(\.git|\.jaco|\.ssh|node_modules)([\\/]|$)|(^|[\\/:])\.env|secret|credential|\.pem|\.key|id_(rsa|ed25519|ecdsa)/i;
-const operandAllowed = a => a === '--no-index' ? false : a.startsWith('-') ? true : !(path.isAbsolute(a) || /^[A-Za-z]:/.test(a) || a.split(/[\\/]/).includes('..') || BLOCKED_OPERAND.test(a));
-const SHELL_OPERATORS = /[;&|`$><\r\n\0]/;
-
-/** Splits a command line into words without a shell: quotes group words, nothing is expanded. */
-export function splitCommand(line) {
-  const text = String(line ?? '').trim();
-  if (!text || text.length > 2000 || SHELL_OPERATORS.test(text)) throw refuse('COMMAND_NOT_ALLOWED', 400);
-  const words = []; let current = '', quote = null, started = false;
-  for (const ch of text) {
-    if (quote) { if (ch === quote) quote = null; else current += ch; }
-    else if (ch === '"' || ch === "'") { quote = ch; started = true; }
-    else if (/\s/.test(ch)) { if (started || current) words.push(current); current = ''; started = false; }
-    else current += ch;
+/** Block legacy Link terminal proposals before the common executor can inspect arguments or spawn. */
+export function refuseLegacyLinkTerminalAction(action) {
+  if (action?.type !== 'terminal_exec' || action?.source !== 'link-assistant') return false;
+  if (action.status === 'pending' || action.status === 'approved') {
+    action.status = 'rejected';
+    action.result = { success: false, error: REMOTE_COMMAND_RETIRED, output: 'This legacy Link proposal was rejected without running. Use the local JACO Terminal manually.' };
   }
-  if (quote) throw refuse('COMMAND_NOT_ALLOWED', 400);
-  if (started || current) words.push(current);
-  if (!words.length || words.length > 40) throw refuse('COMMAND_NOT_ALLOWED', 400);
-  return words;
+  return true;
 }
-/** True only for a command that reads and cannot be made to write. */
-export function isReadOnlyCommand(words) {
-  const [exe, ...args] = words;
-  if (!args.every(a => PLAIN_ARG.test(a) && !RISKY_FLAG.test(a) && operandAllowed(a))) return false;
-  if (exe === 'pwd') return args.length === 0;
-  if (exe === 'ls') return true;
-  return exe === 'git' && READ_ONLY_GIT.has(args[0]);
-}
-
 /**
- * @param {{file:string, root:()=>string, resolve:(rel:string)=>string, queue:(action:any)=>void, find:(id:string)=>any,
- *   readOnlyRun:(action:any)=>Promise<void>}} options
+ * @param {{file:string, root:()=>string, resolve:(rel:string)=>string, queue:(action:any)=>void, find:(id:string)=>any}} options
  */
-export function createLinkWorkspace({ file, root, resolve, queue, find, readOnlyRun }) {
+export function createLinkWorkspace({ file, root, resolve, queue, find }) {
   const access = () => {
     try { const value = JSON.parse(fs.readFileSync(file, 'utf8'))?.access; return WORKSPACE_ACCESS.includes(value) ? value : 'off'; }
     catch { return 'off'; } // unreadable means closed
@@ -167,21 +139,6 @@ export function createLinkWorkspace({ file, root, resolve, queue, find, readOnly
       if (current.indexOf(oldText, first + 1) >= 0) throw refuse('EDIT_TEXT_NOT_UNIQUE', 409);
       const next = current.slice(0, first) + newText + current.slice(first + oldText.length);
       return this.proposeWrite({ path: shown, content: next, expectedHash: sha(current), chat });
-    },
-    /** A read-only command runs now; anything else waits for the operator's approval. */
-    async proposeRun({ command, timeoutMs, chat }) {
-      need('act');
-      const words = splitCommand(command);
-      const action = { id: newId(), type: 'terminal_exec', createdAt: new Date().toISOString(), status: 'pending', source: 'link-assistant',
-        label: `${chat || 'An assistant'} wants to run: ${words.join(' ').slice(0, 120)}`, command: words.join(' '), executable: words[0], args: words.slice(1),
-        timeoutMs: Math.min(Math.max(Number(timeoutMs) || 30_000, 1000), 120_000) };
-      if (isReadOnlyCommand(words)) {
-        action.status = 'approved'; queue(action);
-        await readOnlyRun(action);
-        return { actionId: action.id, ...this.status(action.id), ranWithoutApproval: true };
-      }
-      queue(action);
-      return { actionId: action.id, status: 'PENDING_APPROVAL' };
     },
     status(id) {
       const action = find(String(id ?? ''));

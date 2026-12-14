@@ -1,7 +1,8 @@
 // JACO-LINK/1: shared transport contract. This is a *remote operator* interface,
-// not a second agent or new mission owner. The workspace tools are bounded proposals: a change or command runs only
-// after the operator approves it on the computer.
+// not a second agent or new mission owner. Link can propose bounded file edits but cannot dispatch terminal commands.
 export const LINK_PROTOCOL = 'JACO-LINK/1';
+export const REMOTE_COMMAND_RETIRED = 'REMOTE_COMMAND_RETIRED';
+export const REMOTE_COMMAND_RETIRED_MESSAGE = 'Commands cannot be submitted from chat. Nothing was queued or run. Use the local JACO Terminal manually.';
 export const MAX_REQUEST_BYTES = 48 * 1024;
 export const MAX_MESSAGE_BYTES = 320 * 1024;
 export const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -32,7 +33,6 @@ const WRITES = new Set([
   '/api/aura/workbench/link/plan-comment', // a chat's comment on a step of the plan
   '/api/aura/workbench/link/workspace/read', // a file or folder of the workspace; secrets and .git are refused
   '/api/aura/workbench/link/workspace/write', // queues a file change; only approval on the computer writes it
-  '/api/aura/workbench/link/workspace/run', // queues a command; only a fixed set of read-only ones runs at once
   '/api/aura/workbench/link/workspace/search', // plain-text search in workspace files
   '/api/aura/workbench/link/workspace/edit', // queues one exact replacement; approval writes it
   '/api/aura/workbench/link/workspace/status', // what became of a queued change or command
