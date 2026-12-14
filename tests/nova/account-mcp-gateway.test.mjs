@@ -353,6 +353,27 @@ test('no computer, offline, several computers and an old JACO each say what to d
   assert.equal(listed.computers.every(c => !c.online), true); assert.match(listed.installUrl, /\/link\/install\.html$/, 'paired computers that are all offline still get the link');
 });
 
+
+test('submitted goal resolves its graphs through runtime and MCP without guessing by title', async () => {
+  const { planView } = await import('../../runtime/src/server/connected/auraPlan.mjs');
+  const graph = (id, goal) => planView({ id, title: 'Same title', objective: 'Check', nodes: [],
+    policy: { strategic_goal_id: goal, intuition_statement: 'private' } });
+  const plans = [graph('g1', 's1'), graph('g2', 's1'), graph('g3', 'g1'), graph('g4', 'invalid value')];
+  assert.equal(plans[3].strategicGoalId, undefined);
+  const w = world();
+  await w.pc('owner', async () => ({ status: 200, body: { success: true, plans } }));
+  const token = (await w.connect('owner')).tokens.access_token;
+  const read = async args => (await w.call(token, 'jaco_plan', args)).structuredContent;
+  for (const opts of [{}, { view: 'brief' }]) {
+    const linked = await read({ goalId: 's1', ...opts });
+    assert.deepEqual(linked.goals.map(g => g.id), ['g1', 'g2']);
+    assert.equal(linked.goals[0].strategicGoalId, 's1');
+    assert.doesNotMatch(JSON.stringify(linked), /private/);
+    assert.deepEqual((await read({ goalId: 'g1', ...opts })).goals.map(g => g.id), ['g1']);
+    assert.equal((await read({ goalId: 'absent', ...opts })).foundInSnapshot, false);
+  }
+});
+
 test('brief finds older goals and preserves late evidence and failures without private context', async () => {
   const w = world();
   const nodes = Array.from({ length: 60 }, (_, i) => ({ title: 'step ' + i, status: 'VERIFIED', prompt: 'private' }));
