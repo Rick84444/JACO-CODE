@@ -69,20 +69,27 @@ try {
       $receipt = Get-Content -LiteralPath (Join-Path $logs 'runtime.process.json') -Raw | ConvertFrom-Json
       $process = Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$receipt.pid)" -ErrorAction Stop
       $runtimeUrl = [Uri]$observed.url
-      if ($runtimeUrl.Port -ne 3000 -or $runtimeUrl.AbsolutePath -ne '/api/runtime/identity' -or !$runtimeUrl.IsLoopback -or $runtimeUrl.Scheme -ne 'http') { throw 'STARTUP_IDENTITY_NOT_LOCAL' }
+      if ($runtimeUrl.Host -ne '127.0.0.1' -or $runtimeUrl.AbsolutePath -ne '/api/runtime/identity' -or !$runtimeUrl.IsLoopback -or $runtimeUrl.Scheme -ne 'http') { throw 'STARTUP_IDENTITY_NOT_LOCAL' }
       $listener = @(Get-NetTCPConnection -LocalPort $runtimeUrl.Port -State Listen | Where-Object {
         $_.OwningProcess -eq [int]$receipt.pid -and $_.LocalAddress -eq '127.0.0.1'
       })
-      $identity = Invoke-RestMethod -Uri $runtimeUrl -TimeoutSec 5
+      if (!$process -or $process.ExecutablePath -ne $Node -or $listener.Count -ne 1) { throw 'STARTUP_RUNTIME_OWNER_MISMATCH' }
+      $identity = Invoke-RestMethod -Uri $runtimeUrl -TimeoutSec 5 -MaximumRedirection 0
       $expected = Get-Content -LiteralPath (Join-Path $InstallRoot 'runtime\release.json') -Raw | ConvertFrom-Json
       $validCore = ($process -and $process.ExecutablePath -eq $Node -and $listener.Count -eq 1 -and
           $expected.schema -eq 'jaco.full-release/v1' -and $expected.sourceCommit -match '^[a-f0-9]{40}$' -and
           $identity.success -eq $true -and $identity.version -eq $expected.version -and
           $identity.sourceCommit -eq $expected.sourceCommit)
-    } catch {}
+    } catch {
+      Add-Content -LiteralPath (Join-Path $logs 'launcher.log') -Value ("STARTUP_CHECK_FAILED " + $_.Exception.GetType().Name + " line " + $_.InvocationInfo.ScriptLineNumber)
+    }
     if (!$validCore) { throw "JACO startup blocked (exit $launchExitCode). See $DataRoot\logs\startup\launcher.log" }
+    if ($runtimeUrl.Port -ne 3000) {
+      Add-Content -LiteralPath (Join-Path $logs 'launcher.log') -Value "VERIFIED_RUNTIME_ALTERNATE_PORT $($runtimeUrl.Port)"
+    }
     if ($launchExitCode -eq 0) { return }
     Add-Content -Path (Join-Path $DataRoot 'logs\startup\launcher.log') -Value 'JACO Core is available for onboarding. Optional services are not fully READY.'
     $global:LASTEXITCODE = 0
   }
 } finally { Pop-Location }
+exit 0
