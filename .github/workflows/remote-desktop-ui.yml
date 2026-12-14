@@ -1,0 +1,32 @@
+name: Remote desktop UI
+on:
+  pull_request:
+    paths:
+      - 'site/jacocode.com/public/link/**'
+      - 'runtime/src/lib/auraCallHost.mjs'
+      - 'tests/nova/remote-desktop.browser.mjs'
+      - '.github/workflows/remote-desktop-ui.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test tests/nova/remote-windows.test.mjs tests/nova/aura-phone-call.test.mjs tests/link-background.test.mjs
+      - run: |
+          npm install --prefix "$RUNNER_TEMP/jaco-browser" --no-package-lock --no-audit --no-fund playwright@1.62.1
+          node "$RUNNER_TEMP/jaco-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          JACO_PLAYWRIGHT_MODULE="$RUNNER_TEMP/jaco-browser/node_modules/playwright/index.mjs" node tests/nova/remote-desktop.browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remote-desktop-fixtures
+          path: test-results/remote-desktop
+          if-no-files-found: ignore

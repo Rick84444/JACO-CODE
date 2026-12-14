@@ -1,21 +1,23 @@
+import { desktop } from './windows.mjs';
+import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
-import { startCosmos } from './cosmos.js';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
 const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
+let preferred=null;
 let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='core';
 const pending=new Map();
-var tel={calls:[],ok:0,fail:0,events:[]},cosmos=null;
+var tel={calls:[],ok:0,fail:0,events:[]};
 const LIMIT=80;
 const views=['core','chat','call','chats','ide','plan','memory','decisions'];
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
 function error(message){const value=String(message||'');show('error',Boolean(value));text($('error'),value);}
-function state(label,details){if($('state').textContent!==label&&typeof logEvent==='function')logEvent(/No computer|Reconnect|required/.test(label)?'bad':'ok',label);text($('state'),label);if(details!==undefined)text($('pcstate'),details);}
+function state(label,details){$('state').dataset.connected=String(label==='Connected');if($('state').textContent!==label&&typeof logEvent==='function')logEvent(/No computer|Reconnect|required/.test(label)?'bad':'ok',label);text($('state'),label);if(details!==undefined)text($('pcstate'),details);}
 async function api(route,options={}){
   const response=await fetch('/link/v1'+route,{credentials:'same-origin',cache:'no-store',redirect:'error',...options});
   const result=await response.json().catch(()=>({error:'INVALID_SERVER_RESPONSE'}));
@@ -37,20 +39,30 @@ function wsSend(method,path,body=undefined,{timeout=95000}={}){
 function clearPending(){
   for(const [id,request] of pending){clearTimeout(request.timer);request.reject(Error('CONNECTION_LOST_RESULT_UNKNOWN'));pending.delete(id);}
 }
+let hostRequest=0;
 async function getHosts(){
+  const request=++hostRequest;
   try{
     const response=await api('/hosts');
+    if(request!==hostRequest)return;
     hosts=(response.hosts||[]).filter(h=>h?.deviceId).slice(0,30);
     const active=hosts.filter(h=>h.online);
-    if(!active.some(h=>h.deviceId===selected))selected=active[0]?.deviceId||null;
+    if(!active.some(h=>h.deviceId===selected)){
+      if(selected)preferred=selected;
+      const back=active.find(h=>h.deviceId===preferred);
+      changeDevice(back?.deviceId||(!preferred&&active.length===1?active[0].deviceId:null));
+    }
     const picker=$('host');picker.replaceChildren();
     for(const h of hosts){const option=el('option','',(h.label||'Windows PC')+' · '+h.deviceId.slice(0,8)+(h.online?' · online':' · offline'));option.value=h.deviceId;option.disabled=!h.online;picker.append(option);}
-    picker.hidden=hosts.length<2;
+    if(!selected&&active.length){
+      const choice=el('option','','Choose a computer');choice.value='';choice.disabled=true;picker.prepend(choice);picker.value='';
+    }
+    picker.hidden=hosts.length<2&&Boolean(selected);
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
-    show('pair',!selected);show('workspace',Boolean(selected));drawChats();void refreshWake();
-    state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':'No computer',
-      selected?'JACO account · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Open JACO Link on Windows to pair.');
+    show('pair',!selected&&!active.length);show('workspace',Boolean(selected));drawChats();void refreshWake();
+    state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':active.length?'Choose a computer':'No computer',
+      selected?'PC · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):active.length?'Select the computer you want to use.':'Open JACO Link on Windows to pair.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
     else text($('runtimeIdentity'),'Runtime not connected');
   }catch(e){error('Could not read computers: '+e.message);}
@@ -65,7 +77,7 @@ async function refreshIdentity(){
   try {
     const data=await wsSend('GET','/api/runtime/identity',undefined,{timeout:15000});
     if(selected!==hostAtStart)return; // never attribute an old reply to another computer
-    text($('runtimeIdentity'),runtimeIdentityLabel(data));
+    text($('runtimeIdentity'),runtimeIdentityLabel(data));text($('buildInfo'),runtimeIdentityLabel(data));
   } catch {
     if(selected===hostAtStart)text($('runtimeIdentity'),'Runtime identity not verified; status may be out of date');
   }
@@ -85,7 +97,7 @@ function connect(){
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
-    online=false;state('Reconnecting…','Missions on the computer keep running even if the phone loses contact.');
+    online=false;text($('buildInfo'),'Disconnected');state('Reconnecting…','Missions on the computer keep running even if the phone loses contact.');
     text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
     clearPending();reconnectTimer=setTimeout(connect,5000);
   });
@@ -273,10 +285,26 @@ function sendWake(){
 // Offline shell and push notifications. The notification text is generic; the decision itself is read in the app.
 const b64bytes=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
 async function setupPush(){
-  if(!('serviceWorker' in navigator))return;
+  if(!('serviceWorker' in navigator)){ $('updateCheck').onclick=refreshIdentity;return; }
   let registration;
-  try{registration=await navigator.serviceWorker.register('/link/sw.js',{scope:'/link/'});}catch{return;}
-  if(!('PushManager' in window)||!('Notification' in window))return;
+  try{registration=await navigator.serviceWorker.register('/link/sw.js',{scope:'/link/',updateViaCache:'none'});}catch{text($('updateState'),'Remote updates unavailable.');$('updateCheck').onclick=refreshIdentity;return;}
+  if(!registration){text($('updateState'),'Browser updates unavailable.');$('updateCheck').onclick=refreshIdentity;return;}
+  let wasControlled=Boolean(navigator.serviceWorker.controller);
+  const ready=()=>{$('applyRemote').hidden=false;text($('updateState'),'New Remote ready. Finish active work before reloading.');};
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(wasControlled)ready();wasControlled=true;});
+  $('updateCheck').onclick=async()=>{
+    text($('updateState'),'Checking…');
+    try{
+      await Promise.all([registration.update(),refreshIdentity()]);
+      if(registration.installing||registration.waiting)text($('updateState'),'Updating Remote…');
+      else if($('applyRemote').hidden)text($('updateState'),'Remote checked. Windows Setup is installed separately.');
+    }catch{text($('updateState'),'Check failed. Reconnect and try again.');}
+  };
+  $('applyRemote').onclick=()=>{
+    if(call?.active||chatBusy||goalBusy||pending.size||$('question').value.trim())return text($('updateState'),'Finish the call, requests or message first.');
+    if(confirm('Reload Remote? Open terminal history will be cleared.'))location.reload();
+  };
+  if(!registration.pushManager||!('PushManager' in window)||!('Notification' in window))return;
   const button=$('notify');
   const existing=await registration.pushManager.getSubscription().catch(()=>null);
   if(existing&&Notification.permission==='granted'){button.hidden=true;return;}
@@ -299,6 +327,7 @@ async function setupPush(){
 let call=null,micOn=true;
 function callUi(){
   const on=Boolean(call?.active);
+  $('callReturn').hidden=!on;
   $('callStart').hidden=on;$('callEnd').hidden=!on;$('callMic').hidden=!on;
 }
 function callStatus(message){text($('callStatus'),message);}
@@ -310,36 +339,42 @@ function callLog(who,message){
 }
 function setupCall(){
   if(!callSupported()){$('callStart').disabled=true;callStatus('This browser cannot do voice calls. Use Chrome on Android.');return;}
-  call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,onEnd:callUi});
-  $('callStart').addEventListener('click',async()=>{$('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;text($('callMic'),'Mute microphone');await call.start();callUi();});
+  $('callReturn').onclick=()=>selectView('call');
+  call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,portrait:$('portraitWait'),cover:$('auraCover'),onEnd:callUi});
+  $('callStart').addEventListener('click',async()=>{$('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;$('callReturn').hidden=false;text($('callMic'),'Mute microphone');await call.start();callUi();});
   $('callEnd').addEventListener('click',()=>void call.hangUp());
   $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),micOn?'Mute microphone':'Unmute microphone');});
 }
 function openFromHash(){const view=location.hash.slice(1);if(views.includes(view)&&selected)selectView(view);}
 window.addEventListener('hashchange',openFromHash);
-function orbCenter(){const v=document.querySelector('#core .orb-video');if(!v)return null;const r=v.getBoundingClientRect();return r.width?{x:r.left+r.width/2,y:r.top+r.height*.45,r:r.width*.32}:null;}
-let switching=false;
-function selectView(view){
-  if(!views.includes(view)||switching)return;
-  const from=activeView;
-  // Core -> chat: the sphere dissolves into particles and the terminals slide in. Back again: particles gather into the sphere.
-  if(from==='core'&&view==='chat'&&cosmos){
-    const c=orbCenter();if(c){switching=true;$('core').classList.add('dissolve');cosmos.burst(c.x,c.y,c.r);
-      setTimeout(()=>{switching=false;$('core').classList.remove('dissolve');showView(view);},420);return;}
-  }
-  showView(view);
-  if(from!=='core'&&view==='core'&&cosmos){const c=orbCenter();if(c){$('core').classList.add('assemble');cosmos.implode(c.x,c.y,c.r);setTimeout(()=>$('core').classList.remove('assemble'),900);}}
-}
-function showView(view){
-  activeView=view;
-  for(const v of views)show(v,v===view);
-  const shown=$(view);shown.classList.remove('enter');void shown.offsetWidth;shown.classList.add('enter');
-  document.querySelectorAll('[data-view]').forEach(button=>{button.setAttribute('aria-current',button.dataset.view===view?'page':'false');});
-  void refresh(view).catch(e=>error('No answer from the computer: '+e.message));
+function selectView(view){if(views.includes(view))desk.open(view);}
+function changeDevice(next){
+  if(selected===next)return;
+  desk.reset();clearPending();
+  $('updateState').textContent='';
+  for(const id of ['plans','messages','memories','approvals','callLog','sharedTools'])$(id).replaceChildren();
+  $('question').value='';$('buildInfo').textContent='';
+  core={plan:null,approvals:null,memory:null};tel={calls:[],ok:0,fail:0,events:[]};
+  selected=next;drawCore();
 }
 async function refresh(view){
   if(view==='chats'){await loadChats();return;}
   if(!selected || socket?.readyState!==WebSocket.OPEN)return;
+  if(view==='ide'){
+    const host=selected,area=$('sharedTools');
+    try{
+      const data=await wsSend('GET','/api/aura/workbench/link/connections',undefined,{timeout:15000});
+      if(host!==selected)return;
+      area.replaceChildren();
+      for(const row of (data.connections||[]).slice(0,20)){
+        if(typeof row.connection!=='string')continue;
+        const b=el('button','',(row.name||row.connection)+' · '+(row.status||'unknown'));
+        b.onclick=()=>{if(host===selected)desk.open('terminal','tools '+row.connection);};area.append(b);
+      }
+      if(!area.children.length)text(area,'No tools shared yet.');
+    }catch{if(host===selected)text(area,'Shared tools unavailable. Check JACO Link on Windows.');}
+    return;
+  }
   if(view==='core')return refreshCore();
   if(view==='chat')return refreshChat();
   if(view==='plan')return refreshPlan();
@@ -358,28 +393,51 @@ async function initialize(){
   }
 }
 document.querySelectorAll('[data-view]').forEach(btn=>btn.addEventListener('click',()=>selectView(btn.dataset.view)));
+const desk=desktop({
+  activate(view){
+    const changed=activeView!==view;
+    activeView=view;
+    document.querySelectorAll('[data-view]').forEach(button=>button.setAttribute('aria-current',button.dataset.view===view?'page':'false'));
+    if(changed&&view!=='terminal')void refresh(view).catch(e=>error(e.message));
+  },
+  closeCall(){if(call?.active)void call.hangUp();},
+  createConsole:(view,initial)=>localConsole(view,wsSend,initial)
+});
+document.querySelectorAll('[data-local]').forEach(btn=>btn.onclick=()=>desk.open('terminal',btn.dataset.local));
 $('revoke').addEventListener('click',async()=>{
   if(!selected)return;
   if(!confirm('Revoke access for this Windows computer to JACO Link? It will have to be paired again.'))return;
   try{
     await api('/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({deviceId:selected})});
-    selected=null;error('');await getHosts();
+    preferred=null;changeDevice(null);error('');await getHosts();
   }catch(e){error('The revocation could not be confirmed: '+e.message);}
 });
 $('signout').addEventListener('click',()=>{
   // Ends only this browser's site session. Paired computers stay paired; use Remove to revoke one.
-  $('signout').disabled=true;socket?.close();
+  changeDevice(null);$('signout').disabled=true;socket?.close();
   fetch('/auth/logout',{method:'POST',credentials:'same-origin'}).finally(()=>location.reload());
 });
 $('retry').addEventListener('click',()=>{if(socket?.readyState!==1)connect();void getHosts();});
-$('host').addEventListener('change',event=>{selected=event.target.value;void refreshIdentity();void refresh(activeView);});
+$('host').addEventListener('change',event=>{preferred=event.target.value;
+  if(!hosts.some(host=>host.online&&host.deviceId===preferred))return;
+  changeDevice(preferred);
+  show('workspace',true);show('pair',false);$('revoke').hidden=false;
+  void getHosts();});
 $('send').addEventListener('click',()=>void sendChat());
 $('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void sendChat();}});
 $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
 setInterval(()=>{if(document.visibilityState==='visible'&&online){void getHosts();void loadChats();}},30000);
-cosmos=startCosmos($('cosmos'));
+let installEvent;
+window.addEventListener('beforeinstallprompt',event=>{
+  event.preventDefault();installEvent=event;$('installRemote').hidden=false;
+});
+$('installRemote').onclick=async()=>{
+  const prompt=installEvent;installEvent=null;$('installRemote').hidden=true;
+  try{await prompt?.prompt();}catch{text($('updateState'),'Open the browser menu and choose Add to Home screen.');}
+};
+window.addEventListener('appinstalled',()=>{$('installRemote').hidden=true;installEvent=null;});
 setupCall();
 void setupPush();
 // ---- Connected chats: which chat apps (ChatGPT, Claude, Gemini, Muse...) are signed in to this account. Read from the OAuth grants on the server.
@@ -447,11 +505,13 @@ function telemetry(ok,started,path){
 function logEvent(kind,message){tel.events.unshift({t:new Date(),kind,message:String(message).slice(0,80)});if(tel.events.length>8)tel.events.pop();if(activeView==='core')drawEvents();}
 var core={plan:null,approvals:null,memory:null};
 async function refreshCore(){
+  const target=selected;
   drawCore();
   const [plan,approvals,memory]=await Promise.allSettled([
     wsSend('GET','/api/aura/plan',undefined,{timeout:25000}),
     wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000}),
     wsSend('GET','/api/aura/workbench/local-memory',undefined,{timeout:20000})]);
+  if(target!==selected)return;
   core.plan=plan.status==='fulfilled'?plan.value:null;core.approvals=approvals.status==='fulfilled'?approvals.value:null;core.memory=memory.status==='fulfilled'?memory.value:null;
   drawCore();
 }
@@ -506,5 +566,5 @@ addEventListener('resize',()=>{if(activeView==='core')drawFlow();});
 $('wakeButton').addEventListener('click',sendWake);
 void initialize();
 
-// Decorative orb: stay still for people who ask for less motion.
-if(matchMedia('(prefers-reduced-motion: reduce)').matches)document.querySelectorAll('.orb-video,.orb-mini').forEach(v=>{v.removeAttribute('autoplay');v.pause();});
+
+
