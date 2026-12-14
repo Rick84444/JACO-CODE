@@ -15,7 +15,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCod
 export const SCOPES = Object.freeze({
   'jaco.read': { sv: 'Se dina datorer, Auras status och planen på din Gameboard', en: 'See your computers, Aura’s status and the plan on your Gameboard' },
   'jaco.tools': { sv: 'Läsa genom de MCP-kopplingar du själv delar på datorn, och läsa filer där om du öppnar datorverktyg', en: 'Read through the MCP connections you share on the computer, and read files there if you open computer tools' },
-  'jaco.write': { sv: 'Ändra och ta bort genom de MCP-kopplingar som du har gett full access på datorn, och föreslå filändringar och kommandon där som du godkänner först', en: 'Change and delete through the MCP connections you gave full access on the computer, and propose file changes and commands there that you approve first' },
+  'jaco.write': { sv: 'Ändra och ta bort genom de MCP-kopplingar som du har gett full access på datorn, och föreslå filändringar där som du godkänner först', en: 'Change and delete through the MCP connections you gave full access on the computer, and propose file changes there that you approve first' },
   'jaco.goal': { sv: 'Ge Aura nya mål. Aura kan börja arbeta på datorn enligt dina befintliga regler', en: 'Give Aura new goals. Aura may start working on the computer under your existing rules' },
   'jaco.memory': { sv: 'Läsa och skriva det gemensamma minnet som dina chattar delar, och kommentera planen', en: 'Read and write the shared memory your chats use, and comment on the plan' },
 });
