@@ -25,6 +25,7 @@ export const JacoLinkCard: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [connections, setConnections] = useState<LinkConnection[]>([]);
   const [shareError, setShareError] = useState('');
+  const [toolAccess, setToolAccess] = useState<'off' | 'read' | 'act'>('off');
 
   const load = async () => {
     try {
@@ -60,6 +61,19 @@ export const JacoLinkCard: React.FC = () => {
     } catch (e: any) { setShareError(String(e?.message || e)); }
   };
   useEffect(() => { void loadConnections(); }, [connected]);
+  useEffect(() => {
+    fetch('/api/aura/workbench/link/workspace/access', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse)
+      .then(body => { if (body.success) setToolAccess(body.access); }).catch(() => {});
+  }, []);
+  const chooseToolAccess = async (access: 'off' | 'read' | 'act') => {
+    setBusy(true);
+    try {
+      const body = await fetch('/api/aura/workbench/link/workspace/access', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ access }) }).then(readAuraResponse);
+      if (!body.success) throw new Error(body.error || 'LINK_WORKSPACE_UNAVAILABLE');
+      setToolAccess(body.access); setShareError('');
+    } catch (e: any) { setShareError(String(e?.message || e)); }
+    finally { setBusy(false); }
+  };
   const share = async (c: LinkConnection, access: ShareAccess) => {
     setBusy(true);
     try {
@@ -99,6 +113,15 @@ export const JacoLinkCard: React.FC = () => {
           {status?.configured ? tr('Återanslut till jacocode.com', 'Reconnect to jacocode.com') : tr('Anslut datorn till jacocode.com', 'Connect this computer to jacocode.com')}
         </button>
       )}
+      <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
+        <legend className="text-neutral-200">{tr('Datorverktyg för assistenter', 'Computer tools for assistants')}</legend>
+        <p className="text-[10px] text-neutral-400">{tr('Låt ChatGPT, Claude och andra assistenter på ditt JACO-konto läsa filer i arbetsytan och föreslå filändringar och kommandon. Hemligheter, .git och JACO:s eget tillstånd är spärrade. Ändringar och kommandon körs först när du godkänner dem i Approval Center.', 'Let ChatGPT, Claude and other assistants on your JACO account read files in the workspace and propose file changes and commands. Secrets, .git and JACO state are blocked. Changes and commands run only after you approve them in the Approval Center.')}</p>
+        <select aria-label={tr('Datorverktyg för assistenter', 'Computer tools for assistants')} value={toolAccess} onChange={e => void chooseToolAccess(e.target.value as 'off' | 'read' | 'act')} className="bg-neutral-800 text-neutral-100 rounded px-1 py-0.5">
+          <option value="off">{tr('Av', 'Off')}</option>
+          <option value="read">{tr('Läsa filer', 'Read files')}</option>
+          <option value="act">{tr('Filer och kommandon (kräver godkännande)', 'Files and commands (needs approval)')}</option>
+        </select>
+      </fieldset>
       {(connections.length > 0 || shareError) && (
         <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
           <legend className="text-neutral-200">{tr('Delas med assistenter', 'Shared with assistants')}</legend>
