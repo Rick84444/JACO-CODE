@@ -755,6 +755,23 @@ test('computer tools: a file change or command is only proposed, once per reques
   assert.equal(old.available, false); assert.doesNotMatch(JSON.stringify(old), /too old/i);
 });
 
+test('context reports permission gaps without dispatching ungranted reads', async () => {
+  for (const ticked of [['jaco.read'], ['jaco.tools'], ['jaco.memory']]) {
+    const w = world(), token = (await w.connect('owner', { ticked })).tokens.access_token;
+    const pc = await w.pc('owner', async () => ({ status: 200, body: { success: true, entries: [], version: '0.25.0' } }));
+    const result = (await w.call(token, 'jaco_context')).structuredContent;
+    assert.equal(result.computer, PC);
+    assert.ok(Number.isFinite(Date.parse(result.observedAt)));
+    assert.equal(result.parts.plan.reason, 'NO_DATA');
+    for (const [part, scope] of [['memory', 'jaco.memory'], ['workspace', 'jaco.tools']]) {
+      const allowed = ticked.includes(scope);
+      assert.equal(pc.seen.some(r => r.path.endsWith('/' + part + '/read')), allowed);
+      assert.equal(result.parts[part].status, allowed ? 'received' : 'unavailable');
+      if (!allowed) assert.equal(result.parts[part].reason, 'PERMISSION_MISSING');
+    }
+  }
+});
+
 test('jaco_context gives one briefing and names what is missing instead of failing', async () => {
   const w = world(), token = (await w.connect('owner')).tokens.access_token;
   await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.0' } }

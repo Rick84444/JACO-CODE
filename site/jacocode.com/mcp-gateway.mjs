@@ -311,17 +311,34 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       if (SECRET.test(args.newText)) throw new Refusal('SECRET_IN_FILE', 'The new text looks like it contains a key or password. Remove it.');
       return propose(account, args, token, '/edit', { path: args.path, oldText: args.oldText, newText: args.newText, chat: args.chat || '' });
     },
-    async jaco_context(account, args) {
-      const wanted = args.computer, missing = [];
-      const part = async (name, fn) => { try { return await fn(); } catch (e) { missing.push({ part: name, reason: e?.value?.error || 'UNAVAILABLE', ...(name === 'workspace' && e?.value?.error === 'WORKSPACE_TOOLS_OFF' ? { hint: EXPLAIN.WORKSPACE_TOOLS_OFF } : {}) }); return null; } };
+    async jaco_context(account, args, token) {
+      const wanted = await computer(account, args.computer);
+      const parts = {}, missing = [];
+      const part = async (name, fn) => {
+        const scope = name === 'memory' ? 'jaco.memory' : name === 'workspace' ? 'jaco.tools' : 'jaco.read';
+        const unavailable = reason => {
+          parts[name] = { scope, status: 'unavailable', reason };
+          missing.push({ part: name, reason, ...(name === 'workspace' && reason === 'WORKSPACE_TOOLS_OFF' ? { hint: EXPLAIN.WORKSPACE_TOOLS_OFF } : {}) });
+          return null;
+        };
+        if (!token.scopes.includes(scope)) return unavailable('PERMISSION_MISSING');
+        try {
+          const value = await fn();
+          if (value == null) return unavailable('NO_DATA');
+          parts[name] = { scope, status: 'received' };
+          return value;
+        } catch (e) { return unavailable(e?.value?.error || 'UNAVAILABLE'); }
+      };
       const [identity, health, plan, memory, workspace] = await Promise.all([
         part('identity', () => ask(account, wanted, 'GET', '/api/runtime/identity')),
         part('health', async () => sanitizeHealth((await ask(account, wanted, 'GET', '/api/aura/workbench/health'))?.health)),
-        part('plan', async () => ((await ask(account, wanted, 'GET', '/api/aura/plan'))?.plans || []).slice(0, 5).map(projectPlan)),
-        part('memory', async () => ((await ask(account, wanted, 'POST', '/api/aura/workbench/link/memory/read', { body: { query: '', limit: 10, since: '', kind: '', goalId: '' } }))?.entries || []).slice(0, 10).map(e => ({ at: text(e?.at, 40), kind: text(e?.kind, 20), chat: text(e?.chat, 60), text: text(e?.text, 600) }))),
+        part('plan', async () => ((await ask(account, wanted, 'GET', '/api/aura/plan'))?.plans)?.slice(0, 5).map(projectPlan)),
+        part('memory', async () => ((await ask(account, wanted, 'POST', '/api/aura/workbench/link/memory/read', { body: { query: '', limit: 10, since: '', kind: '', goalId: '' } }))?.entries)?.slice(0, 10).map(e => ({ at: text(e?.at, 40), kind: text(e?.kind, 20), chat: text(e?.chat, 60), text: text(e?.text, 600) }))),
         part('workspace', async () => (await ask(account, wanted, 'POST', WORKSPACE_PATH + '/read', { body: { path: '.' } }))?.entries?.slice(0, 80)),
       ]);
-      return answer({ identity, health, goals: plan, memory, workspaceRoot: workspace, ...(missing.length ? { missing } : {}), next: 'Work from this. Use jaco_search_files and jaco_read_file to look closer, jaco_edit_file or jaco_run to change things (the user approves), and jaco_memory_write to leave notes for the user’s other chats.' });
+      return answer({ computer: wanted, observedAt: new Date().toISOString(), parts,
+        identity, health, goals: plan, memory, workspaceRoot: workspace, ...(missing.length ? { missing } : {}),
+        next: workspace == null ? 'Check missing parts before requesting workspace access.' : 'Inspect files with jaco_search_files or jaco_read_file. Check approval and action status separately.' });
     },
     async jaco_action_status(account, args) {
       const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/status', { body: { actionId: args.actionId } });
