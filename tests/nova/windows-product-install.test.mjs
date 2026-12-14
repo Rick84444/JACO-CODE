@@ -170,3 +170,25 @@ test('installed launcher accepts optional DEGRADED only with all mandatory servi
   assert.ok(script.includes(String.raw`runtime\release.json`));
   assert.doesNotMatch(script, /CURRENT_RELEASE/);
 });
+
+test('Windows, npm, Termux, Continuum and A2A advertise one product release version', () => {
+  const read = relative => fs.readFileSync(new URL('../../' + relative, import.meta.url), 'utf8');
+  const json = relative => JSON.parse(read(relative));
+  const version = json('windows/product/version.json').version;
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  for (const relative of ['package.json', 'runtime/package.json', 'runtime/CURRENT_RELEASE.json']) {
+    assert.equal(json(relative).version, version, relative);
+  }
+  for (const relative of ['package-lock.json', 'runtime/package-lock.json']) {
+    const lock = json(relative);
+    assert.equal(lock.version, version, relative);
+    assert.equal(lock.packages[''].version, version, relative + ' root package');
+  }
+  const releaseId = 'jaco-code-' + version;
+  assert.equal(json('runtime/CURRENT_RELEASE.json').releaseId, releaseId);
+  assert.ok(read('runtime/index.html').includes('"softwareVersion": "' + version + '"'));
+  assert.ok(read('runtime/src/server/continuum/continuumRuntime.mjs').includes("releaseId:'" + releaseId + "',version:'" + version + "'"));
+  assert.ok(read('runtime/src/server/continuum/standalone-server.mjs').includes("version:'" + version + "',releaseId:'" + releaseId + "'"));
+  const router = read('runtime/server.ts').match(/app\.use\(createA2ARouter\(\{([\s\S]*?)\n  \}\)\);/);
+  assert.ok(router?.[1].includes("version: '" + version + "'"), 'A2A AgentCard product version');
+});
