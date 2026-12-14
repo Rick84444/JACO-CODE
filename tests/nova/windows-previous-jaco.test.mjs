@@ -10,6 +10,10 @@ const script = read('Stop-PreviousJaco.ps1'), iss = read('JACO.iss');
 test('the helper only touches JACO node processes of another folder and never deletes files', () => {
   assert.match(script, /Name='node\.exe'/);
   assert.match(script, /health-guardian\|local-stack/);
+  assert.match(script, /process\.json/, 'service receipts name the survivors of a launcher that exited');
+  assert.match(script, /identity.*success|success.*version/s, 'the port owner counts only when it answers like JACO');
+  assert.match(script, /\["\\s\]\|\$\)/, 'a folder matches at a directory boundary');
+  assert.match(script, /Test-PortHeld/, 'success also means the port is free');
   assert.match(script, /\$InstallRoot/, 'this installation is excluded');
   assert.doesNotMatch(script, /Remove-Item|Set-Content|Out-File|Move-Item|Rename-Item/);
   assert.match(script, /exit 10/); assert.match(script, /Sort-Object \{ -not \$_\.Guardian \}/, 'guardians first');
