@@ -6,6 +6,7 @@ import { createGrantStore } from './oauth-grant-store.mjs';
 import { createGoalAdmission, CHANGES } from './goal-admission.mjs';
 import { createIssuer, sha } from './oauth-issuer.mjs';
 import { createAccountLink, roomOperations } from './oauth-link-transport.mjs';
+import { NATIVE_READ_ADMISSION } from './local-native-read.mjs';
 import { createMcpGateway } from './mcp-gateway.mjs';
 
 const ORIGIN = 'https://jacocode.com';
@@ -32,7 +33,8 @@ function overLimit(storage, grant) {
 export async function handleGatewayRoomRequest(storage, request, url) {
   const [store, ops] = url.pathname === '/oauth/grants' ? [createGrantStore(storage), GRANT_OPS]
     : url.pathname === '/goals' ? [createGoalAdmission(storage), GOAL_OPS]
-      : url.pathname === '/changes' ? [createGoalAdmission(storage, { limits: CHANGES }), GOAL_OPS] : [];
+      : url.pathname === '/changes' ? [createGoalAdmission(storage, { limits: CHANGES }), GOAL_OPS]
+        : url.pathname === '/native-read' ? [createGoalAdmission(storage, { limits: NATIVE_READ_ADMISSION }), GOAL_OPS] : [];
   if (!store) return null;
   const { op, args } = await request.json();
   if (!ops.includes(op)) return json({ error: 'OPERATION_UNKNOWN' }, 400);
@@ -88,6 +90,9 @@ export async function handleGateway(request, env, url) {
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt }),
     assistants: token => grants(token.sub).list({}),
     goals: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/goals'),
+    nativeReads: env.MCP_NATIVE_READ_ENABLED === '1'
+      ? token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/native-read')
+      : null,
     changes: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/changes'),
   });
   if (RESOURCE_METADATA.has(url.pathname)) return gateway.metadata(request);

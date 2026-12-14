@@ -3,6 +3,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import WebSocket from 'ws';
+import { NATIVE_NODE_PATH, nativeNodeVersion } from '../../../../site/jacocode.com/local-native-read.mjs';
+import { createLocalReadToolHandlers } from './localReadTools.mjs';
 import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
@@ -52,13 +54,14 @@ const isLocal = input => {
  *   wake?: {describe:()=>Promise<any>, wake:(mac:string)=>Promise<any>}|null
  *   healthProvider?: (()=>Promise<any>)|null,
  *   healthEveryMs?: number,
+ *   nativeReadEnabled?: boolean,
  *   identityProvider?: (()=>Promise<{name:string, machineId:string}>)|null
  * }} [options]
  */
 export function createJacoLinkHost({
   file, localBaseUrl='http://127.0.0.1:3000', origin=DEFAULT_ORIGIN,
   fetchImpl=fetch, websocketFactory=(url,options)=>new WebSocket(url,options),
-  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, identityProvider=null,
+  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, identityProvider=null, nativeReadEnabled=false,
 }={}) {
   if(!file || !isLocal(localBaseUrl)) throw Error('LINK_REQUIRES_LOCAL_AURA');
   if(!TRUSTED_ORIGINS.has(origin))
@@ -261,6 +264,20 @@ export function createJacoLinkHost({
       const valid=validateRemoteCall(payload);
       if(!valid.ok){
         if(typeof payload?.id==='string')candidate.send(json({type:'rpc_result',id:payload.id,status:403,body:{error:valid.error}}));
+        return;
+      }
+      if (valid.path === NATIVE_NODE_PATH) {
+        const response = (status, body) => {
+          if (socket === candidate && candidate.readyState === 1)
+            candidate.send(json({type:'rpc_result',id:valid.id,status,body}));
+        };
+        if (!nativeReadEnabled || !saved?.deviceId || valid.target !== saved.deviceId)
+          return response(403,{error:'NATIVE_READ_UNAVAILABLE'});
+        void createLocalReadToolHandlers().node_version({}).then(result => {
+          const version = result?.ok === true && nativeNodeVersion(result.data?.version);
+          if (!version) return response(422,{error:'NATIVE_READ_UNAVAILABLE'});
+          response(200,{version});
+        }).catch(() => response(503,{error:'NATIVE_READ_UNKNOWN'}));
         return;
       }
       void respond(valid.id,valid);

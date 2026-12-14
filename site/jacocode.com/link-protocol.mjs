@@ -1,5 +1,6 @@
 // JACO-LINK/1: shared transport contract. This is a *remote operator* interface,
 // not a second agent, shell, file editor or new mission owner.
+import { NATIVE_NODE_PATH } from './local-native-read.mjs';
 export const LINK_PROTOCOL = 'JACO-LINK/1';
 export const MAX_REQUEST_BYTES = 48 * 1024;
 export const MAX_MESSAGE_BYTES = 320 * 1024;
@@ -18,6 +19,7 @@ const READS = new Set([
   '/api/aura/workbench/health', // read-only Computer Health report
 ]);
 const WRITES = new Set([
+  NATIVE_NODE_PATH, // typed read carried in a POST; assistant scope and device enforced separately
   '/api/aura/chat',
   '/api/aura/call/offer', // phone starts an Aura call; the answer carries only a WebRTC description
   '/api/aura/call/end',
@@ -54,6 +56,9 @@ export function validateRemoteCall(value) {
   } catch {return {ok:false,error:'REMOTE_CALL_INVALID'};}
   if (value.method === 'POST' && (!value.body || typeof value.body !== 'object' ||
       Array.isArray(value.body))) return {ok:false,error:'REMOTE_BODY_REQUIRED'};
+  if (value.path === NATIVE_NODE_PATH &&
+      (typeof value.target !== 'string' || Object.keys(value.body).length !== 0))
+    return {ok:false,error:'REMOTE_CALL_NOT_PERMITTED'};
   return {ok:true,method:value.method,path:value.path,id:value.id,body:value.body||null,target:value.target||null};
 }
 export function validateHostResponse(value) {

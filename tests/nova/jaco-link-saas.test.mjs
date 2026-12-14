@@ -414,3 +414,35 @@ test('the host sends its identity once connected, and a missing identity never b
   assert.deepEqual(sockets[0].sent,[{type:'host_identity',name:'DESKTOP-GBV9PUQ',machineId:machine}]);
   assert.deepEqual(sockets[1].sent,[]);
 });
+
+test('native read on host requires opt-in and its own explicit device; never uses loopback proxy',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-native-host-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'host.json');
+  fs.writeFileSync(file,JSON.stringify({hostToken:'fixture-token',deviceId:did,origin:'https://jacocode.com'}));
+  const nativePath='/api/aura/workbench/link/native/node-version';
+  let fetchCalls=0;
+  for(const optIn of [false,true]){
+    class Ws extends EventEmitter{
+      constructor(){super();this.readyState=1;this.sent=[];}
+      send(raw){this.sent.push(JSON.parse(raw));}
+      close(){this.readyState=3;}
+    }
+    const ws=new Ws();
+    const host=createJacoLinkHost({file,nativeReadEnabled:optIn,websocketFactory:()=>ws,
+      fetchImpl:async()=>{fetchCalls++;throw Error('must not fetch');}});
+    host.resume();
+    async function send({ target=did,body={} }={}){
+      ws.emit('message',Buffer.from(JSON.stringify({type:'rpc',id,method:'POST',path:nativePath,target,body})));
+      await new Promise(resolve=>setImmediate(resolve));
+      return ws.sent.at(-1);
+    }
+    assert.equal((await send({target:'wrong-device-001'})).status,403);
+    assert.equal((await send({body:{argument:'ignored-not-allowed'}})).status,403);
+    const correct=await send();
+    assert.equal(correct.status,optIn?200:403);
+    if(optIn)assert.deepEqual(correct.body,{version:process.versions.node});
+    host.stop();
+  }
+  assert.equal(fetchCalls,0);
+});

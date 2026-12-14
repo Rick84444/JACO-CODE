@@ -23,7 +23,7 @@ class Storage {
   async setAlarm() {}
   transaction(fn) { const run = this.queue.then(() => fn(this)); this.queue = run.catch(() => {}); return run; }
 }
-function namespace(Class) {
+function namespace(Class, envFor = () => undefined) {
   const objects = new Map();
   return {
     objects, idFromName: name => name,
@@ -45,7 +45,7 @@ function namespace(Class) {
             close: () => { if (sockets.includes(server)) sockets.splice(sockets.indexOf(server), 1); },
           } };
         } };
-        const object = new Class(ctx);
+        const object = new Class(ctx, envFor());
         objects.set(name, { object, storage, socket });
       }
       const { object } = objects.get(name);
@@ -55,7 +55,7 @@ function namespace(Class) {
 }
 function world(overrides = {}) {
   const env = { LINK_ENABLED: '1', MCP_ENABLED: '1', SESSION_SECRET: 'fixture-session', LINK_SIGNING_KEY: 'fixture-signing-key-that-is-long-enough', GOOGLE_CLIENT_ID: 'x', GOOGLE_CLIENT_SECRET: 'x',
-    LINK_ROOMS: namespace(JacoLinkRoom), LINK_PAIRINGS: namespace(JacoLinkPairing), ASSETS: { fetch: async () => new Response('asset') }, ...overrides };
+    LINK_ROOMS: namespace(JacoLinkRoom, () => env), LINK_PAIRINGS: namespace(JacoLinkPairing), ASSETS: { fetch: async () => new Response('asset') }, ...overrides };
   const cookieFor = (sub, email = sub + '@example.invalid') => {
     const body = Buffer.from(JSON.stringify({ sub, email, name: sub, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
     return 'jaco_session=' + body + '.' + createHmac('sha256', env.SESSION_SECRET).update(body).digest('base64url');
@@ -726,4 +726,59 @@ test('two chat grants on one account share the direct read, goal receipt and sco
   assert.equal((await w.call(first, 'jaco_memory_read', { goalId })).structuredContent.entries[0].text, '3 lines');
   assert.equal((await w.call(outsider, 'jaco_plan')).structuredContent.error, 'NO_COMPUTER');
   assert.equal(pc.seen.filter(r => r.method === 'POST' && r.path === '/api/aura/workbench/start-goal').length, 1);
+});
+
+test('native read is absent by default and has no dispatch route', async () => {
+  const w = world(), token = (await w.connect('owner')).tokens.access_token;
+  const pc = await w.pc('owner', () => { throw Error('unexpected dispatch'); });
+  const result = await (await w.rpc(token, 'tools/call', {name:'jaco_node_version', arguments:{computer:PC,requestId:'default-001'}})).json();
+  assert.equal(result.error.code, -32602);
+  assert.equal(pc.seen.length, 0);
+});
+
+test('native read dispatches once to the explicit paired device; stores only a bounded receipt', async () => {
+  const w = world({MCP_NATIVE_READ_ENABLED:'1'}), token = (await w.connect('owner')).tokens.access_token;
+  const a = await w.pc('owner', () => ({status:200,body:{version:'24.24.0',token:'NEVER_SHOW_RAW'}}));
+  const b = await w.pc('owner', () => ({status:200,body:{version:'24.24.0'}}), PC2);
+  const tool = 'jaco_node_version', args = {computer:PC,requestId:'native-one-001'};
+  const content = r => JSON.parse(r.content[0].text);
+  const listed = (await (await w.rpc(token,'tools/list')).json()).result.tools.find(t=>t.name===tool);
+  assert.deepEqual(listed.securitySchemes[0].scopes,['jaco.read']);
+  const [first,concurrent] = await Promise.all([w.call(token,tool,args),w.call(token,tool,args)]);
+  assert.ok([first,concurrent].some(r=>content(r).state==='DONE'));
+  const replay = content(await w.call(token,tool,args));
+  assert.deepEqual(replay,{operation:'node_version',state:'DONE',exit:0,excerpt:'24.24.0',duplicate:true,message:'Node-versionen lästes på vald JACO-dator.'});
+  assert.equal(a.seen.length,1);
+  assert.equal(a.seen[0].target,PC);
+  assert.deepEqual(a.seen[0].body,{});
+  assert.equal((await w.env.LINK_ROOMS.objects.get('account:owner').storage.get('native-read:v1:'+args.requestId)).goalId,'24.24.0');
+  assert.equal(content(await w.call(token,tool,{...args,computer:PC2})).state,'CONFLICT');
+  assert.equal(b.seen.length,0);
+  assert.equal((await (await w.rpc(token,'tools/call',{name:tool,arguments:{...args,command:'test'}})).json()).error.code,-32602);
+  const other = (await w.connect('other')).tokens.access_token;
+  assert.equal(content(await w.call(other,tool,args)).state,'UNAVAILABLE');
+});
+
+test('native unknown sanitizes the PC output and replay does not redispatch', async () => {
+  const w = world({MCP_NATIVE_READ_ENABLED:'1'}), token = (await w.connect('owner')).tokens.access_token;
+  const pc = await w.pc('owner', () => ({status:200,body:{version:'invalid-private-output'}}));
+  const args = {computer:PC,requestId:'unknown-001'};
+  const first = await w.call(token,'jaco_node_version',args);
+  const second = await w.call(token,'jaco_node_version',args);
+  assert.equal(JSON.parse(first.content[0].text).state,'UNKNOWN');
+  assert.equal(JSON.parse(second.content[0].text).duplicate,true);
+  assert.ok(!JSON.stringify([first,second]).includes('invalid-private-output'));
+  assert.equal(pc.seen.length,1);
+});
+
+test('browser session cannot dispatch assistant-only native read', async () => {
+  const w = world({MCP_NATIVE_READ_ENABLED:'1'});
+  const pc = await w.pc('owner',()=>{ throw Error('unexpected'); });
+  const room = w.env.LINK_ROOMS.objects.get('account:owner');
+  const results = [];
+  const phone = room.socket({role:'phone',pending:[]}, raw=>results.push(JSON.parse(raw)));
+  await room.object.webSocketMessage(phone, JSON.stringify({type:'rpc',id:'phone-native-1',method:'POST',
+    path:'/api/aura/workbench/link/native/node-version',target:PC,body:{}}));
+  assert.equal(results[0].status,403);
+  assert.equal(pc.seen.length,0);
 });
