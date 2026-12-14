@@ -40,7 +40,10 @@ test('refuses secrets, bad kinds, empty or oversized text, a full memory; the op
 
 test('a plan comment records which chat wrote it; the link may call exactly the memory routes', () => {
   const c = createPlanComments({ file: path.join(dir(), 'c.json') });
-  assert.equal(c.add({ graphId: 'g1', text: 'Needs the key', source: 'assistant ChatGPT A' }).source, 'assistant ChatGPT A');
+  const saved = c.addAssistant({ graphId: 'g1', text: 'Test observation', chat: 'ChatGPT A', author: 'operator' });
+  assert.equal(saved.source, 'assistant ChatGPT A');
+  assert.equal(saved.author, 'assistant');
+  assert.equal(c.list('g1')[0].author, 'assistant');
   for (const p of ['/api/aura/workbench/link/memory/read', '/api/aura/workbench/link/memory/write', '/api/aura/workbench/link/plan-comment'])
     assert.equal(permittedRemoteCall('POST', p), true, p);
   for (const p of ['/api/aura/workbench/link/memory/delete', '/api/aura/workbench/link/memory/entries'])
