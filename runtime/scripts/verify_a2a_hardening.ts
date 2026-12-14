@@ -227,6 +227,15 @@ async function main(): Promise<void> {
     if (provided !== process.env.GATEWAY_TOKEN) return res.status(401).json({ success: false, error: 'gateway authentication required' });
     next();
   };
+  let discoveryReadCount = 0;
+  let discoverySawAuthorization = false;
+  let requirePublicCardAuth = false;
+  app.get('/.well-known/agent.json', (req, res, next) => {
+    discoveryReadCount++;
+    discoverySawAuthorization ||= Boolean(req.headers.authorization);
+    if (requirePublicCardAuth) return res.sendStatus(401);
+    next();
+  });
   app.use(createA2ARouter({ workspaceRoot: workspace, host: '0.0.0.0', version: '0.17.1-verify', requireMutationAuth }));
 
   const server = app.listen(0, '127.0.0.1');
@@ -322,6 +331,7 @@ async function main(): Promise<void> {
     const priorLoopback = process.env.JACO_A2A_ALLOW_LOOPBACK_PEERS;
     process.env.JACO_A2A_ALLOW_LOOPBACK_PEERS = 'true';
     try {
+      const discoveryStart = discoveryReadCount;
       for (const [label, bearerToken] of [['invalid', 'deliberately-invalid-test-token'], ['valid', String(process.env.A2A_BEARER_TOKEN)]]) {
         const response = await fetch(`${base}/api/a2a/handshake`, {
           method: 'POST',
@@ -335,7 +345,19 @@ async function main(): Promise<void> {
           Boolean(result.report?.steps?.some(step => step.step === 'Peer authentication' && step.status === 'warning')),
           `status=${result.report?.overallStatus} tokenValidated=${result.tokenValidated}`);
       }
+      requirePublicCardAuth = true;
+      const denied = await fetch(`${base}/api/a2a/handshake`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-gateway-token': String(process.env.GATEWAY_TOKEN) },
+        body: JSON.stringify({ targetEndpoint: base, bearerToken: String(process.env.A2A_BEARER_TOKEN) }),
+      });
+      const refused = await denied.json() as { tokenValidated?: boolean; report?: { overallStatus?: string } };
+      record('http.public-discovery-never-sends-bearer', 'all discovery requests omit the credential, including HTTP 401',
+        discoveryReadCount === discoveryStart + 3 && !discoverySawAuthorization &&
+        denied.ok && refused.report?.overallStatus === 'degraded' && refused.tokenValidated === false,
+        `observed=${discoveryReadCount - discoveryStart} leaked=${discoverySawAuthorization} status=${refused.report?.overallStatus}`);
     } finally {
+      requirePublicCardAuth = false;
       if (priorLoopback === undefined) delete process.env.JACO_A2A_ALLOW_LOOPBACK_PEERS;
       else process.env.JACO_A2A_ALLOW_LOOPBACK_PEERS = priorLoopback;
     }
