@@ -1,0 +1,1 @@
+Use the existing same-origin local UI boundary and launcher receipt, not a second supervisor. Keep receipt timestamps and distinguish them from live Link state. Retry only the read; Link pairing remains in the existing Connections UI. No automatic restart, process actions, secret exposure, or action targeting arbitrary services.
