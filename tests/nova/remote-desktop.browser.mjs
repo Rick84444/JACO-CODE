@@ -1,0 +1,63 @@
+import { pathToFileURL } from 'node:url';
+import { readFile, mkdir } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+const { chromium } = await import(pathToFileURL(process.env.JACO_PLAYWRIGHT_MODULE).href);
+const browser = await chromium.launch();
+const root = new URL('../../site/jacocode.com/public/',import.meta.url);
+await mkdir('test-results/remote-desktop',{recursive:true});
+try {
+  for(const [width,height] of [[1440,900],[390,844]]){
+    const page=await browser.newPage({viewport:{width,height},serviceWorkers:'block'});
+    page.setDefaultTimeout(7500);
+    const errors=[];
+    page.on('pageerror',err=>errors.push(err.message));
+    await page.route('**/*',async route=>{
+      const {pathname,origin}=new URL(route.request().url());
+      if(origin!=='https://remote.test')return route.abort();
+      if(pathname.startsWith('/link/v1/'))return route.fulfill({json:{email:'fixture@example.invalid',hosts:[{label:'Test PC',deviceId:'abcdefghijklmnopqr',online:true},...(width<760?[{label:'Other PC',deviceId:'qrstuvwxyzabcdefgh',online:true}]:[])],assistants:[]}});
+      const path=pathname.slice(1);
+      const mime={mjs:'text/javascript',js:'text/javascript',html:'text/html',css:'text/css',webp:'image/webp',png:'image/png'};
+      try {await route.fulfill({body:await readFile(new URL(path,root)),contentType:mime[path.split('.').pop()]||'application/octet-stream'});}
+      catch{await route.abort();}
+    });
+    await page.addInitScript(()=>{
+      window.WebSocket=class extends EventTarget{
+        static OPEN=1;
+        constructor(){super();this.readyState=0;setTimeout(()=>{this.readyState=1;this.dispatchEvent(new Event('open'));},10);}
+        send(s){
+          const {id,path}=JSON.parse(s);
+          const body=path==='/api/runtime/identity'?{success:true,version:'0.25.1',executionProfile:'full'}:{entries:[],items:[],plans:[],connections:[],messages:[]};
+          queueMicrotask(()=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({id,type:'rpc_result',status:200,body})})));
+        }
+      };
+    });
+    await page.goto('https://remote.test/link/remote.html');
+    if(width<760){
+      await page.waitForSelector('#host option[value="abcdefghijklmnopqr"]',{state:'attached'});
+      await page.selectOption('#host','abcdefghijklmnopqr');
+    }
+    await page.waitForSelector('#workspace:visible');
+    await page.click('[data-view="call"]');
+    await page.locator('#auraCover').evaluate(img=>img.decode());
+    assert.equal(await page.locator('#auraCover').evaluate(el=>el.naturalWidth),1536);
+    assert.ok(await page.locator('#callStart').evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return r.bottom<=document.getElementById('surface').getBoundingClientRect().bottom && r.height>=40;
+    }));
+    await page.screenshot({path:'test-results/remote-desktop/call-'+width+'.png'});
+    await page.click('#newTerminal');await page.click('#newTerminal');
+    assert.equal(await page.locator('#running button').count(),3);
+    const input=page.locator('.front input');
+    await input.fill('version');await input.press('Enter');
+    await page.locator('.front pre').filter({hasText:'0.25.1'}).waitFor();
+    if(width>760)await page.click('#tile');
+    await page.screenshot({path:'test-results/remote-desktop/tools-'+width+'.png'});
+    await page.click('[aria-label="Minimize Terminal 2"]');
+    await page.getByRole('button',{name:'Terminal 2',exact:true}).click();
+    await page.click('[aria-label="Close Terminal 2"]');
+    assert.equal(await page.locator('#running button').count(),2);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(errors,[]);
+    await page.close();
+  }
+} finally { await browser.close(); }
