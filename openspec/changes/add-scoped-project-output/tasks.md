@@ -1,4 +1,4 @@
 - [x] Define local create-only contract before implementation.
-- [ ] Verify scope denial, mandatory prior authorization, file readback, retries and unknown outcomes.
+- [x] Verify scope denial, mandatory prior authorization, file readback, retries and unknown outcomes.
 - [ ] Integrate existing approved per-project grants and same-device account proof in Link.
 - [ ] Verify live from an authorized chat on the target device without duplicate side effects.
