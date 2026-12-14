@@ -40,6 +40,10 @@ try {
     await page.click('[data-view="call"]');
     await page.locator('#auraCover').evaluate(img=>img.decode());
     assert.equal(await page.locator('#auraCover').evaluate(el=>el.naturalWidth),1536);
+    assert.ok(await page.locator('#callStart').evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return r.bottom<=document.getElementById('surface').getBoundingClientRect().bottom && r.height>=40;
+    }));
     await page.screenshot({path:'test-results/remote-desktop/call-'+width+'.png'});
     await page.click('#newTerminal');await page.click('#newTerminal');
     assert.equal(await page.locator('#running button').count(),3);

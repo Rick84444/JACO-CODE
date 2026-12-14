@@ -14,7 +14,7 @@
 <div id="pairChats" class="chats-pair" hidden></div>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
-<button data-view="core" aria-current="page">Desktop</button><button data-view="chat">Aura</button><button data-view="call">Call</button><button data-view="chats">Chats</button><button data-view="ide">Tools</button><button data-view="plan">Game plan</button><button data-view="memory">Memory</button><button data-view="decisions">Decisions</button></nav>
+<button data-view="core" aria-current="page">Desktop</button><button data-view="chat">Aura</button><button data-view="call">Call</button><button data-view="chats">Chats</button><button data-view="ide">Tools</button><button data-view="plan">Plan</button><button data-view="memory">Memory</button><button data-view="decisions">Approvals</button></nav>
 <div id="surface"><section id="core" class="view core-view">
 <div class="desktop-launch"><button data-go="call" class="contact"><img src="/link/aura-96d5e9ec.webp" width="72" height="72" alt=""><span>Aura<small>Start a call</small></span></button>
 <button data-go="chat">Chat<small>New mission</small></button><button data-go="plan">Gameboard<small>Track work</small></button><button data-go="ide">Local tools<small>Files &amp; system</small></button></div>
@@ -45,7 +45,7 @@
 <button id="start" type="button" class="secondary">Start mission</button></div>
 <small class="composer-hint">Send may use the chat's read tools when needed. Start mission runs the work in the background.</small></div>
 </section>
-<section id="call" class="view call-view" hidden><h2>Call Aura</h2>
+<section id="call" class="view call-view" hidden>
 <div class="portrait-frame"><img id="auraCover" src="/link/aura-96d5e9ec.webp" alt="Aura" width="1536" height="1536"><span id="portraitWait">Aura · 333E2</span><video id="callVideo" class="call-video" playsinline autoplay></video></div>
 <p id="callStatus" role="status" aria-live="polite">Aura appears here while the call runs. Open the Aura portrait on your computer to start a call.</p>
 <div class="actions"><button id="callStart" type="button" class="send">Call Aura</button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>

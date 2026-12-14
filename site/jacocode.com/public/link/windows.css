@@ -31,7 +31,32 @@
 #auraCover{width:100%;height:auto;max-height:45dvh;object-fit:contain;background:#232428}
 #portraitWait{position:absolute;bottom:10px;left:12px;padding:5px 10px;font-size:12px;line-height:1.4;background:#080b10cc;color:#e3edf8;border-radius:20px}
 #call .portrait-frame{min-height:0}
-#call .call-log{min-height:70px}
+#call .call-log{min-height:52px}
+#call .call-log:empty{display:none}
+#callStatus{margin:0;text-align:center}
+.pane:has(#call){container-type:size}
+#call .portrait-frame{width:100%;height:clamp(115px,calc(100cqh - 193px),540px)}
+#call #auraCover,#call #callVideo.live{height:100%;width:100%;min-height:0;max-height:100%;object-fit:contain;position:absolute;inset:0}
+#portraitWait{z-index:1}
+#call .actions button{flex:1;min-height:46px;font-weight:600}
+#call .actions #callStart{background:#96d6fb;color:#102334;border:0}
+#call .actions #callEnd{background:#592937;color:#ffdcdf}
+#call .actions #callMic{background:#243548;color:#d4e6f4}
+#app .state[data-connected=true]::before{background:#8ed8bf}
+#workspace .tabs{margin:0}
+#app .connection #revoke{font-size:12px}
+@media(max-width:600px){
+ #workspace .tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:4px 8px}
+ #workspace .tabs button{padding:5px 1px;font-size:12px;min-height:38px;overflow:hidden}
+ #app .connection #pcstate{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ #app .connection #host{max-width:38%;font-size:12px}
+ #app .connection #runtimeIdentity{display:none}
+ #app .connection>div{min-width:84px}
+ #app .connection #revoke{min-width:0}
+ #app .top{min-height:46px}
+ #app .connection #pcstate{margin:0}
+ #app #workspace .taskline button{padding:7px 10px}
+}
 #surface #core{display:block;box-sizing:border-box}
 #core>.hero,#core>.hud,#core>.duo,#core>.kpis{margin-bottom:12px}
 #app .connection select{min-width:0}

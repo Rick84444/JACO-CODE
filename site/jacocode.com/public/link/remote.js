@@ -17,7 +17,7 @@ function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
 function error(message){const value=String(message||'');show('error',Boolean(value));text($('error'),value);}
-function state(label,details){if($('state').textContent!==label&&typeof logEvent==='function')logEvent(/No computer|Reconnect|required/.test(label)?'bad':'ok',label);text($('state'),label);if(details!==undefined)text($('pcstate'),details);}
+function state(label,details){$('state').dataset.connected=String(label==='Connected');if($('state').textContent!==label&&typeof logEvent==='function')logEvent(/No computer|Reconnect|required/.test(label)?'bad':'ok',label);text($('state'),label);if(details!==undefined)text($('pcstate'),details);}
 async function api(route,options={}){
   const response=await fetch('/link/v1'+route,{credentials:'same-origin',cache:'no-store',redirect:'error',...options});
   const result=await response.json().catch(()=>({error:'INVALID_SERVER_RESPONSE'}));
@@ -62,7 +62,7 @@ async function getHosts(){
     if(selected)picker.value=selected;
     show('pair',!selected&&!active.length);show('workspace',Boolean(selected));drawChats();void refreshWake();
     state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':active.length?'Choose a computer':'No computer',
-      selected?'JACO account · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):active.length?'Select the computer you want to use.':'Open JACO Link on Windows to pair.');
+      selected?'PC · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):active.length?'Select the computer you want to use.':'Open JACO Link on Windows to pair.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
     else text($('runtimeIdentity'),'Runtime not connected');
   }catch(e){error('Could not read computers: '+e.message);}
