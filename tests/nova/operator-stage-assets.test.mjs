@@ -11,8 +11,9 @@ const runtimeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 // (this failed the Desktop AgentOS Gate twice). The tests therefore run against a temporary runtime root holding
 // copies of the REAL stage files and a small stand-in for three.js; nothing here depends on an install.
 import os from 'node:os';
-const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-stage-src-'));
-process.on('exit', () => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
+const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-stage-src-'));
+const fixtureRoot = path.join(fixtureDir,'runtime');
+process.on('exit', () => fs.rmSync(fixtureDir, { recursive: true, force: true }));
 for (const rel of ['operator-stage/index.html', 'operator-stage/stage.css', 'operator-stage/stage.js', 'operator-stage/setup.js', 'operator-stage/setupSteps.mjs',
   'src/lib/auraRigLightform.mjs', 'src/lib/workspaceActions.mjs', 'src/lib/speechParts.mjs',...Object.values(AURA_STAGE_FILES)]) {
   fs.mkdirSync(path.dirname(path.join(fixtureRoot, rel)), { recursive: true });
@@ -31,7 +32,7 @@ const threeInstalled = true;
 
 test('the stage page and the modules it shares with the IDE resolve to real files', () => {
   assert.equal(assets.available(), true);
-  for (const p of ['/', '/stage.js', '/stage.css', '/vendor/aura-rig.mjs', '/vendor/workspace-actions.mjs', '/vendor/speech-parts.mjs']) {
+  for (const p of ['/', '/stage.js', '/stage.css', '/vendor/aura-rig.mjs', '/vendor/workspace-actions.mjs', '/vendor/speech-parts.mjs', '/vendor/desktop-taskbar.mjs']) {
     assert.ok(assets.resolve(p), p);
   }
   assert.match(assets.resolve('/vendor/aura-rig.mjs').file, /src[\\/]lib[\\/]auraRigLightform\.mjs$/);
