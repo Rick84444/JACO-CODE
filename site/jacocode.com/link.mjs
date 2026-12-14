@@ -22,6 +22,10 @@ const TOKEN_AGE = 5 * 365 * 86400;
 const FREE_CALLS = 10000;
 const QUOTA_MESSAGE = 'You have used your free calls. Connect payment to keep controlling your computer; your computer is not disconnected.';
 const ORIGIN = 'https://jacocode.com';
+// Production can only run the enrollment pilot in the existing owner-only mode;
+// a dashboard switch cannot open it to every Google account by accident.
+const accountEnrollmentEnabled = env => env.LINK_ACCOUNT_PAIRING==='1' &&
+  ((env.PUBLIC_ORIGIN||ORIGIN)!==ORIGIN || (env.LINK_ENABLED==='private' && Boolean(privateOwner(env))));
 const random = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
 const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const unb64 = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c=>c.charCodeAt(0));
@@ -99,7 +103,7 @@ export async function handleLink(request,env,url) {
     return pending(env,code).fetch('https://internal/poll?hash='+encodeURIComponent(await sha(token.slice(7))));
   }
   if (route==='/link/v1/enrollment/attest' && request.method==='POST') {
-    if(env.LINK_ACCOUNT_PAIRING!=='1'||env.LINK_UPGRADE_ATTESTATION!=='1')
+    if(!accountEnrollmentEnabled(env)||env.LINK_UPGRADE_ATTESTATION!=='1')
       return json({error:'LINK_ROUTE_NOT_FOUND'},404);
     const auth=request.headers.get('authorization')||'';
     const claims=auth.startsWith('Bearer ')&&auth.length<1600
@@ -132,7 +136,7 @@ export async function handleLink(request,env,url) {
     return json({requestId,expiresAt:new Date(until).toISOString()},201);
   }
   if (route==='/link/v1/enrollment/poll' && request.method==='POST') {
-    if(env.LINK_ACCOUNT_PAIRING!=='1')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    if(!accountEnrollmentEnabled(env))return json({error:'LINK_ROUTE_NOT_FOUND'},404);
     const auth=request.headers.get('authorization')||'';
     const body=await safeJson(request).catch(()=>null);
     if(!validCode(body?.requestId)||!/^Bearer [A-Za-z0-9_-]{43}$/.test(auth))
@@ -149,7 +153,7 @@ export async function handleLink(request,env,url) {
   if (route==='/link/v1/me' && request.method==='GET')
     return json({signedIn:true,name:session.name||'',email:session.email||''});
   if (route.startsWith('/link/v1/enrollment/')) {
-    if(env.LINK_ACCOUNT_PAIRING!=='1')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    if(!accountEnrollmentEnabled(env))return json({error:'LINK_ROUTE_NOT_FOUND'},404);
     const account=room(env,session.sub);
     if(route==='/link/v1/enrollment/pending' && request.method==='GET'){
       const list=await (await account.fetch('https://internal/enrollment/pending')).json();

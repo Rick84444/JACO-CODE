@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleLink, JacoLinkPairing, JacoLinkRoom } from '../../site/jacocode.com/link.mjs';
 import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
-const origin='https://jacocode.com';
+const origin='https://link-fixture.example.invalid';
 const accountSecret='test-session-secret-not-used-outside-tests';
 const enc=new TextEncoder();
 const fakeA='google-fixture-a', fakeB='google-fixture-b';
@@ -142,11 +142,11 @@ test('Windows compatibility connector bridges distinct local states without expo
   t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   const oldFile=path.join(dir,'old','host.json'),newFile=path.join(dir,'new','host.json');
   await fs.mkdir(path.dirname(oldFile));
-  const baseline=JSON.stringify({hostToken:ticket,deviceId:old,origin});
+  const baseline=JSON.stringify({hostToken:ticket,deviceId:old,origin:'https://jacocode.com'});
   await fs.writeFile(oldFile,baseline);
   const requests=[], jobs=[];
   const fetchImpl=(url,init)=>{
-    assert.equal(new URL(url).origin,origin);assert.equal(new URL(url).search,'');
+    assert.equal(new URL(url).origin,'https://jacocode.com');assert.equal(new URL(url).search,'');
     assert.equal(init.redirect,'error');
     requests.push({url,init});
     return handleLink(new Request(url,init),env,new URL(url));
@@ -190,4 +190,12 @@ test('attested candidate and old runtime do not auto-retire each other on reconn
   await room.saveIdentity({deviceId:old},{name:'RTX',machineId});
   assert.equal(await storage.get('revoked:'+next),undefined);
   assert.equal((await storage.get('device:'+next)).upgradePending,true);
+});
+
+test('production refuses preview when Link is open to all Google accounts',async()=>{
+  const {env,A,api}=await fixture();
+  env.PUBLIC_ORIGIN='https://jacocode.com';
+  env.LINK_UPGRADE_ATTESTATION='1';
+  assert.equal((await api('enrollment/pending',A)).status,404);
+  assert.equal((await api('enrollment/poll',null,{requestId:'valid_enrollment_id_123'})).status,404);
 });
