@@ -1,0 +1,6 @@
+## Boundary
+The host chooses the isolated fixture directory in trusted configuration; a remote request never supplies a root, command, service port or URL. Scope is single-level names and file metadata in that dedicated directory, not arbitrary repository, project or user files. Deploy only with a host-owned fixture folder that the remote caller cannot modify. Root ancestor and realpath checks refuse symlinks/junctions; inode checks refuse moved or replaced roots during observation. The handlers never open file contents. Outside the configured fixture only ancestor metadata necessary to validate the boundary is read. A bounded list skips anything other than regular single-link files with portable public basenames.
+
+Node version returns the JACO process build string without executing a subprocess. Owned health uses a trusted in-process reader and projects only known state/version, with a deadline; it never invokes a caller-specified HTTP client.
+
+The caller supplies separately verified operator authorization and device binding; a successful handler output is not by itself a delivery receipt. These handlers remain unwired without an explicit, default-off route flag. All errors are stable codes; no raw path, stack, command output or credential leaves the handler.

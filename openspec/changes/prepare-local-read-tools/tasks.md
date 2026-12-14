@@ -1,0 +1,3 @@
+- [x] Verify handlers using isolated contract fixtures and a Windows junction.
+- [ ] Integrate with Link transport, capability negotiation and per-device mandate.
+- [ ] Verify actual paired device and issue a new scoped receipt.
