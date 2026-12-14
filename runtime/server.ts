@@ -6,6 +6,7 @@ import { readAuraServiceHealth } from '../agents/lib/aura-service-health.mjs';
 import { readAuraDesktopLiveFrame } from '../agents/lib/aura-desktop-live-view.mjs';
 import { missionScreenshotPath } from '../agents/lib/mission-screen-frame.mjs';
 import { laserVisionStreamDir } from '../agents/lib/laser-vision-perception.mjs';
+import { readWindowsUpdateObservation } from '../agents/lib/windows-update-observer.mjs';
 import { githubWindowsReleaseStatus } from './src/server/updates/githubRelease.mjs';
 import { sharedObservation } from './src/server/connected/sharedObservation.mjs';
 import { readMissionReview } from './src/server/connected/missionReview.mjs';
@@ -8422,7 +8423,10 @@ const notifyPhone = async (action) => {
       installed: process.env.JACO_INSTALLED === '1'
     });
     res.setHeader('Cache-Control', 'private, no-store');
-    res.status(result.success ? 200 : 503).json(result);
+    const updatesEnabled = process.platform === 'win32' && process.env.JACO_INSTALLED === '1' &&
+      process.env.JACO_WINDOWS_BACKGROUND_UPDATE_CHECK === '1' && Boolean(process.env.JACO_DATA_DIR);
+    const observation = updatesEnabled ? await readWindowsUpdateObservation(process.env.JACO_DATA_DIR!, currentVersion) : null;
+    res.status(result.success ? 200 : 503).json({ ...result, backgroundCheck: observation });
   });
 
   // An unknown API path is a 404, not the SPA's index.html with status 200.
