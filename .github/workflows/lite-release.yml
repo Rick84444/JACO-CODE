@@ -1,7 +1,7 @@
 name: JACO Lite download
 on:
   pull_request:
-    paths: ['lite/**', 'tools/build-lite.mjs', 'tools/verify-lite.mjs', 'tools/serve-dir.mjs', 'tests/nova/lite-install.test.mjs', 'tests/nova/*connections*', 'tests/nova/lite.test.mjs', 'tests/nova/gameboard-mcp-access.test.mjs', 'tests/nova/lite-chat-routing.test.mjs', 'tests/nova/jacocode-site.test.mjs', 'tests/nova/jaco-link-saas.test.mjs', 'site/**', 'agents/lib/aura-seer-chat.mjs', 'runtime/**', 'agents/**', 'gateway/**', 'package.json', 'package-lock.json', 'tests/nova/pixel-avf-contract.test.mjs', 'openspec/changes/harden-pixel-avf-terminal-release/**', '.github/workflows/lite-release.yml']
+    paths: ['lite/**', 'tools/build-lite.mjs', 'tools/verify-lite.mjs', 'tools/verify-public-lite.mjs', 'tests/nova/verify-public-lite.test.mjs', 'tools/serve-dir.mjs', 'tests/nova/lite-install.test.mjs', 'tests/nova/*connections*', 'tests/nova/lite.test.mjs', 'tests/nova/gameboard-mcp-access.test.mjs', 'tests/nova/lite-chat-routing.test.mjs', 'tests/nova/jacocode-site.test.mjs', 'tests/nova/jaco-link-saas.test.mjs', 'site/**', 'agents/lib/aura-seer-chat.mjs', 'runtime/**', 'agents/**', 'gateway/**', 'package.json', 'package-lock.json', 'tests/nova/pixel-avf-contract.test.mjs', 'openspec/changes/harden-pixel-avf-terminal-release/**', '.github/workflows/lite-release.yml']
   push:
     branches: [main]
     paths: ['runtime/**', 'agents/**', 'gateway/**', 'lite/**', 'windows/product/**', 'tools/**', 'scripts/**', 'skills/**', 'public/**', 'site/**', 'extensions/**', 'package.json', 'package-lock.json', '.github/workflows/lite-release.yml', '.github/workflows/jaco-windows-release.yml']
@@ -292,32 +292,7 @@ jobs:
       - name: Verify the public site matches what was published
         if: steps.freshness.outputs.publish == 'true'
         run: |
-          SITE=site/jacocode.com/public
-          # `index.html` is fetched as `/`: Cloudflare's default HTML handling redirects the explicit path to the
-          # clean one, and a comparison against a redirect body would fail the job after the site is already live.
-          # --location covers the same redirect on any other path.
-          for file in download/jaco-lite.zip.sha256 download/jaco-lite-windows.zip.sha256 \
-                      download/jaco-lite-android.zip.sha256 download/latest.json install.sh install.ps1 \
-                      index.html style.css brand/jaco-logo.png \
-                      agents.html agent-services.json llms.txt sitemap.xml; do
-            case "$file" in index.html) url=''; ;; *) url="$file"; ;; esac
-            out="$RUNNER_TEMP/public-$(echo "$file" | tr / -)"
-            curl --fail --location --retry 4 --retry-delay 5 "https://jacocode.com/$url" --output "$out"
-            # Cloudflare can insert its WebMCP bridge into HTML at the edge.
-            # Strip only the exact known HTML tag; keep byte-for-byte verification for everything else.
-            case "$file" in
-              *.html) sed -i 's|<script type="module" async fetchpriority="low" src="https://jacocode\.com/\.webmcp/bridge\.js" data-packs="c2pa,mcp-server-client"></script>||g' "$out" ;;
-            esac
-            cmp "$out" "$SITE/$file"
-          done
-          # The archives are served through a redirect to the GitHub release: check the bytes against latest.json.
-          for name in jaco-lite jaco-lite-windows jaco-lite-android; do
-            out="$RUNNER_TEMP/$name.zip"
-            curl --fail --location --retry 4 --retry-delay 5 "https://jacocode.com/download/$name.zip" --output "$out"
-            want="$(node -p 'const m=JSON.parse(require("fs").readFileSync("'"$SITE"'/download/latest.json","utf8"));Object.values(m.files).find(e=>e.file==="'"$name"'.zip").sha256')"
-            got="$(sha256sum "$out" | cut -d" " -f1)"
-            test "$want" = "$got"
-          done
+          node tools/verify-public-lite.mjs site/jacocode.com/public
           # /link/* sits behind Google sign-in (LINK_ENABLED=private), so an anonymous request is sent to the
           # sign-in page and cannot be compared byte for byte. It must answer, either with the page or with that redirect.
           # Cloudflare also redirects the .html name to its clean URL (307/308 to /link/remote); that is fine while it stays on jacocode.com.
