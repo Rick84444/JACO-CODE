@@ -45,6 +45,7 @@ VersionInfoVersion={#JacoVersion}.0
 ; All running components are unelevated and keep their data in %LOCALAPPDATA%\JACO.
 
 [Files]
+Source: "{#SourcePath}Test-UpgradeReady.ps1"; Flags: dontcopy
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: ".env,.git\*,logs\*,.jaco\*,*.log"
 Source: "{#SourcePath}Start-JACO.ps1"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}JACO-launch.vbs"; DestDir: "{app}\windows\product"; Flags: ignoreversion
@@ -93,12 +94,25 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
 begin
   Result := '';
   { Never upgrade the legacy machine-wide path in place, even with /DIR. }
   if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')),
       ExpandConstant('{localappdata}\Programs\JACO CODE')) <> 0 then
     Result := 'JACO CODE must be installed in the current user''s Local AppData Programs directory.';
+  if Result <> '' then Exit;
+  ExtractTemporaryFile('Test-UpgradeReady.ps1');
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+      ExpandConstant('{tmp}\Test-UpgradeReady.ps1') + '"', ExpandConstant('{tmp}'),
+      SW_HIDE, ewWaitUntilTerminated, Code) then
+    Result := 'Cannot run the JACO upgrade check. No files replaced.'
+  else if Code = 31 then
+    Result := 'Port 3000 has an unverified owner. Close the previous application using this port and retry. No processes stopped.'
+  else if Code <> 0 then
+    Result := 'JACO could not confirm shutdown. Close JACO and retry. Check code ' + IntToStr(Code) + '.';
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
