@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROOT, configuration, inspectStatus, activate, processBirth, restartOwnedUnhealthyRuntime } from './local-stack.mjs';
 
+import { createWindowsUpdateObserver } from './windows-update-observer.mjs';
+
 const INTERVAL_MS = 30_000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const nowIso = () => new Date().toISOString();
@@ -103,6 +105,8 @@ export async function main() {
   if (process.platform !== 'win32' || process.env.JACO_INSTALLED !== '1') throw Error('INSTALLED_WINDOWS_ONLY');
   const c = configuration(ROOT, process.env);
   if (c.dataRoot === c.root) throw Error('GUARDIAN_DATA_ROOT_REQUIRED');
+  const updates = createWindowsUpdateObserver({ root: c.dataRoot, installed: true, enabled: c.env.JACO_WINDOWS_BACKGROUND_UPDATE_CHECK === '1' });
+  const checkUpdates = () => { void updates.tick(c.version).catch(() => {}); };
   const lock = acquire(c.dataRoot);
   if (!lock) return;
   const logPath = path.join(c.dataRoot, 'logs/startup/guardian.log');
@@ -111,10 +115,13 @@ export async function main() {
   };
   const state = { unhealthySinceByService: {}, failures: 0, nextAttemptAt: 0 };
   try {
+    checkUpdates();
     // The launcher already performed the first activation; do not race its lock.
     while (fs.existsSync(path.join(c.runtime, 'dist/server.cjs')) &&
            !fs.existsSync(path.join(c.dataRoot, '.jaco-emergency-stop.json'))) {
       await sleep(INTERVAL_MS);
+      if (fs.existsSync(path.join(c.dataRoot, '.jaco-emergency-stop.json'))) break;
+      checkUpdates();
       // Re-read the persisted ports and operator settings on every tick.
       const result = await Promise.resolve().then(() => guardianTick(configuration(ROOT, process.env), state)).catch(error => ({ kind: 'ERROR', error: String(error?.message || error).slice(0, 240) }));
       if (result.kind !== 'HEALTHY' && result.kind !== 'COOLDOWN') log(result);
