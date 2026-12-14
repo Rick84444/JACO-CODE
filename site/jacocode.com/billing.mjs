@@ -1,20 +1,21 @@
-// JACO Link plan: 10 000 free calls per Google account, then 150 kr gives unlimited calls for 25 days on up to
-// 3 computers. Stripe Checkout takes the payment; only a Stripe webhook whose signature verifies against the
+// JACO Link plan: 10 000 free calls per Google account, then 179 kr including VAT gives unlimited calls for 30 days on
+// up to 3 computers, with no automatic renewal. Stripe Checkout takes the payment; only a Stripe webhook whose signature verifies against the
 // worker secret STRIPE_WEBHOOK_SECRET can extend the paid period. Nothing the browser sends can.
 const enc = new TextEncoder();
 
-export const PRICE_ORE = 15000; // 150 kr, in öre as Stripe expects
+export const PRICE_ORE = 17900; // 179 kr including VAT, in öre as Stripe expects
 export const CURRENCY = 'sek';
-export const PAID_DAYS = 25;
+export const PAID_DAYS = 30;
 export const PAID_MS = PAID_DAYS * 86400_000;
 export const MAX_DEVICES = 3;
 export const SIGNATURE_TOLERANCE_S = 300;
-export const PLAN_TEXT = `150 kr gives unlimited calls for ${PAID_DAYS} days on up to ${MAX_DEVICES} computers.`;
+export const PLAN_TEXT = `179 kr (VAT included) gives unlimited calls for ${PAID_DAYS} days on up to ${MAX_DEVICES} computers.`;
 export const FREE_USED_MESSAGE = `You have used your free calls. ${PLAN_TEXT} Your computer stays connected.`;
 export const PAID_ENDED_MESSAGE = `Your ${PAID_DAYS} days have ended. ${PLAN_TEXT} Your computer stays connected.`;
 export const DEVICE_LIMIT_MESSAGE = `Your account already has ${MAX_DEVICES} computers. Remove one under Your computers before you add another.`;
 
-export const billingConfigured = env => Boolean(env?.STRIPE_SECRET_KEY && env?.STRIPE_WEBHOOK_SECRET);
+// Payment is off until the owner turns it on with LINK_BILLING_ENABLED=1, even when the Stripe secrets exist.
+export const billingConfigured = env => env?.LINK_BILLING_ENABLED === '1' && Boolean(env?.STRIPE_SECRET_KEY && env?.STRIPE_WEBHOOK_SECRET);
 
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 function sameText(a, b) {
@@ -55,6 +56,7 @@ export async function createCheckout(env, account, origin, fetchImpl = fetch) {
     'line_items[0][quantity]': '1',
     'line_items[0][price_data][currency]': CURRENCY,
     'line_items[0][price_data][unit_amount]': String(PRICE_ORE),
+    'line_items[0][price_data][tax_behavior]': 'inclusive',
     'line_items[0][price_data][product_data][name]': `JACO Link – ${PAID_DAYS} days`,
     'line_items[0][price_data][product_data][description]': PLAN_TEXT,
     'metadata[jaco_account]': account,

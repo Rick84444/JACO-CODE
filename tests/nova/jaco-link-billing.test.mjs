@@ -1,4 +1,4 @@
-// JACO Link payment: 10 000 free calls, then 150 kr (Stripe Checkout) gives unlimited calls for 25 days on up to
+// JACO Link payment: 10 000 free calls, then 179 kr including VAT (Stripe Checkout) gives unlimited calls for 30 days on up to
 // 3 computers. Only a webhook whose Stripe signature verifies can add paid time; a replay adds nothing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,7 +36,7 @@ function account(env = {}) {
 }
 function linkEnv(rooms) {
   return {
-    LINK_ENABLED: '1', LINK_SIGNING_KEY: 'k', SESSION_SECRET: 's', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: SECRET,
+    LINK_ENABLED: '1', LINK_SIGNING_KEY: 'k', SESSION_SECRET: 's', LINK_BILLING_ENABLED: '1', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: SECRET,
     LINK_PAIRINGS: { idFromName: n => n, get: () => ({ fetch: async () => new Response('{}') }) },
     LINK_ROOMS: { idFromName: n => n, get: id => ({ fetch: (u, init) => rooms(id).fetch(u instanceof Request ? u : new Request(u, init)) }) },
   };
@@ -53,7 +53,7 @@ test('Stripe signature: valid passes; wrong secret, changed body and an old time
   assert.equal(await verifyStripeSignature(body, '', SECRET), false);
 });
 
-test('only a paid 150 kr checkout counts; other amounts, currencies and unpaid sessions are ignored', () => {
+test('only a paid 179 kr checkout counts; other amounts, currencies and unpaid sessions are ignored', () => {
   assert.deepEqual(paidPlanFromEvent(paidEvent()), { sessionId: 'cs_test_1', account: 'google-sub-1' });
   assert.equal(paidPlanFromEvent(paidEvent({ amount_total: 100 })), null);
   assert.equal(paidPlanFromEvent(paidEvent({ currency: 'usd' })), null);
@@ -62,7 +62,7 @@ test('only a paid 150 kr checkout counts; other amounts, currencies and unpaid s
   assert.equal(paidPlanFromEvent({ ...paidEvent(), type: 'charge.refunded' }), null);
 });
 
-test('a verified webhook gives 25 days of unlimited calls once; a replay and a forged one add nothing', async () => {
+test('a verified webhook gives 30 days of unlimited calls once; a replay and a forged one add nothing', async () => {
   const acct = account({ LINK_FREE_CALLS: '1' });
   const env = linkEnv(id => { assert.equal(id, 'account:google-sub-1'); return acct.room; });
   const body = JSON.stringify(paidEvent());
@@ -74,7 +74,7 @@ test('a verified webhook gives 25 days of unlimited calls once; a replay and a f
   const before = Date.now();
   const first = await (await webhook(env, body, sign(body))).json();
   assert.equal(first.plan, 'paid');
-  assert.equal(first.daysLeft, 25);
+  assert.equal(first.daysLeft, 30);
   const paidUntil = Date.parse(first.paidUntil);
   assert.ok(paidUntil >= before + PAID_MS && paidUntil <= Date.now() + PAID_MS);
 
@@ -97,7 +97,7 @@ test('while paid, calls past the free limit reach the computer; when the period 
 
   const ended = planState({ used: 6, credits: 0, paidUntil: Date.now() - 1000 }, 1);
   assert.equal(ended.allowed, false);
-  assert.match(ended.message, /25 days have ended/);
+  assert.match(ended.message, /30 days have ended/);
   assert.match(ended.message, /stays connected/);
 });
 
@@ -129,7 +129,7 @@ test('a fourth computer cannot be paired, and the three already paired stay', as
   assert.equal((await acct.storage.list({ prefix: 'device:' })).size, 3, 'no paired computer was removed');
 });
 
-test('checkout asks Stripe for exactly 150 kr with the account in metadata and returns only a Stripe URL', async () => {
+test('checkout asks Stripe for exactly 179 kr including VAT with the account in metadata and returns only a Stripe URL', async () => {
   let sent;
   const url = await createCheckout({ STRIPE_SECRET_KEY: 'sk_test_x' }, 'google-sub-1', 'https://jacocode.com', async (u, init) => {
     sent = { u, init, form: new URLSearchParams(init.body) };
@@ -138,7 +138,8 @@ test('checkout asks Stripe for exactly 150 kr with the account in metadata and r
   assert.equal(url, 'https://checkout.stripe.com/c/pay/cs_test_1');
   assert.equal(sent.u, 'https://api.stripe.com/v1/checkout/sessions');
   assert.equal(sent.init.headers.authorization, 'Bearer sk_test_x');
-  assert.equal(sent.form.get('line_items[0][price_data][unit_amount]'), '15000');
+  assert.equal(sent.form.get('line_items[0][price_data][unit_amount]'), '17900');
+  assert.equal(sent.form.get('line_items[0][price_data][tax_behavior]'), 'inclusive');
   assert.equal(sent.form.get('line_items[0][price_data][currency]'), 'sek');
   assert.equal(sent.form.get('metadata[jaco_account]'), 'google-sub-1');
   assert.equal(sent.form.get('success_url'), 'https://jacocode.com/link/remote.html?paid=1');
@@ -150,4 +151,14 @@ test('without Stripe secrets the webhook refuses instead of pretending', async (
   const env = { ...linkEnv(() => account().room), STRIPE_WEBHOOK_SECRET: '' };
   const r = await webhook(env, '{}', 't=1,v1=x');
   assert.equal(r.status, 503);
+});
+
+test('with Stripe secrets but without LINK_BILLING_ENABLED=1, payment stays off and a valid webhook grants nothing', async () => {
+  const acct = account({ LINK_FREE_CALLS: '1' });
+  const env = { ...linkEnv(() => acct.room), LINK_BILLING_ENABLED: '' };
+  const body = JSON.stringify(paidEvent());
+  const r = await webhook(env, body, sign(body));
+  assert.equal(r.status, 503);
+  assert.equal((await r.json()).error, 'BILLING_NOT_CONFIGURED');
+  assert.equal((await acct.room.fetch(new Request('https://internal/usage')).then(x => x.json())).plan, 'free');
 });

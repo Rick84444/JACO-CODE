@@ -52,7 +52,7 @@ test('calls up to the limit reach the computer, the next is refused with a messa
   assert.equal(refusal.type, 'rpc_result');
   assert.equal(refusal.status, 402);
   assert.equal(refusal.body.error, 'QUOTA_EXCEEDED');
-  assert.match(refusal.body.message, /150 kr gives unlimited calls for 25 days on up to 3 computers/);
+  assert.match(refusal.body.message, /179 kr \(VAT included\) gives unlimited calls for 30 days on up to 3 computers/);
   assert.match(refusal.body.message, /stays connected/);
   assert.equal(host.sent.filter(m => m.type === 'rpc').length, 3, 'nothing reached the computer');
   assert.equal((await storage.get('usage')).used, 3, 'a refused call is not counted');
