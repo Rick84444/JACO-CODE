@@ -828,3 +828,55 @@ test('jaco_context gives one briefing and names what is missing instead of faili
   const ws = c.missing.find(m => m.part === 'workspace');
   assert.equal(ws.reason, 'WORKSPACE_TOOLS_OFF'); assert.match(ws.hint, /Computer tools for assistants/);
 });
+
+test('direct MCP tools share one workspace and one receipt per request without a background goal', async t => {
+  const { createLinkWorkspace } = await import('../../runtime/src/server/connected/linkWorkspace.mjs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'jaco-mcp-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'workspace');
+  fs.mkdirSync(root);
+  const filename = path.join(root, 'sample.txt');
+  fs.writeFileSync(filename, 'one\nneedle\n');
+  const actions = [];
+  const ws = createLinkWorkspace({
+    file: path.join(dir, 'access.json'), root: () => root,
+    resolve(rel) {
+      const file = path.resolve(root, rel);
+      if (!file.startsWith(root + path.sep)) throw new Error('outside fixture');
+      return file;
+    },
+    queue: a => actions.push(a), find: id => actions.find(a => a.id === id),
+    readOnlyRun: async () => { throw new Error('no execution expected'); },
+  });
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
+  const token = (await w.connect('owner')).tokens.access_token;
+  const pc = await w.pc('owner', async rpc => {
+    const ok = data => ({ status: 200, body: { success: true, ...data } });
+    if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.0' });
+    const fn = { read: 'read', search: 'search', edit: 'proposeEdit', write: 'proposeWrite', run: 'proposeRun', status: 'status' }[rpc.path.split('/').pop()];
+    assert.ok(fn && rpc.path.includes('/workspace/'));
+    return ok(await ws[fn](fn === 'status' ? rpc.body.actionId : rpc.body));
+  });
+  const call = async (name, args) => (await w.call(token, name, args)).structuredContent;
+  ws.setAccess('read');
+  const result = await call('jaco_search_files', { query: 'needle' });
+  assert.equal(result.matches[0].line, 2);
+  const file = await call('jaco_read_file', { path: result.matches[0].path });
+  assert.equal(file.sha256, createHash('sha256').update(fs.readFileSync(filename)).digest('hex'));
+  ws.setAccess('act');
+  const edit = { path: 'sample.txt', oldText: 'needle', newText: 'changed', requestId: 'fixture-edit-0001' };
+  const proposal = await call('jaco_edit_file', edit);
+  assert.equal(proposal.state, 'PENDING_APPROVAL');
+  assert.equal((await call('jaco_edit_file', edit)).actionId, proposal.actionId);
+  assert.equal(actions.length, 1);
+  assert.equal((await call('jaco_action_status', { actionId: proposal.actionId })).status, 'PENDING_APPROVAL');
+  actions[0].status = 'rejected';
+  assert.equal((await call('jaco_action_status', { actionId: proposal.actionId })).status, 'REJECTED');
+  assert.equal((await call('jaco_write_file', { path: 'sample.txt', expectedHash: file.sha256, content: 'next', requestId: 'fixture-write-0001' })).state, 'PENDING_APPROVAL');
+  assert.equal((await call('jaco_run', { command: 'npm test', requestId: 'fixture-run-0001' })).state, 'PENDING_APPROVAL');
+  assert.equal(actions.length, 3);
+  assert.equal(fs.readFileSync(filename, 'utf8'), file.content);
+  assert.equal(pc.seen.some(r => r.path.endsWith('/start-goal')), false);
+});
