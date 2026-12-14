@@ -15,6 +15,28 @@ function fixture(t, env = {}) {
  fs.mkdirSync(path.join(root,'dist'));fs.writeFileSync(path.join(root,'dist/server.cjs'),'');fs.writeFileSync(path.join(root,'dist/index.html'),'');
  return configuration(root,{JACO_RUNTIME_DIR:root,JACO_GATEWAY_TOKEN:'test-only-token-with-24-characters',JACO_MODEL_PROVIDER:'fixture',...env});
 }
+test('installed Workplace and Core inherit separate writable agent state', t => {
+ const data=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-user-state-'));
+ t.after(()=>fs.rmSync(data,{recursive:true,force:true}));
+ const installed={JACO_INSTALLED:'1',JACO_DATA_DIR:data};
+ const c=fixture(t,installed);
+ const workplace=serviceEnvironment(c,'workplace');
+ assert.equal(workplace.SEER_STATE_DIR,path.join(data,'.agent-state','seer'));
+ assert.equal(workplace.JACO_MEMORY_DIR,path.join(data,'.jaco','memory','seer'));
+ assert.equal(workplace.NOVA_STATE_DIR,path.join(data,'.agent-state','nova'));
+ assert.equal(serviceEnvironment(c,'runtime').NOVA_STATE_DIR,workplace.NOVA_STATE_DIR);
+ assert.equal(workplace.JACO_CDP_ACTION_DIR,path.join(workplace.NOVA_STATE_DIR,'cdp-actions'));
+ const external=path.join(data,'older-custom-seer');
+ const custom=fixture(t,{...installed,SEER_STATE_DIR:external});
+ assert.equal(custom.env.SEER_STATE_DIR,external);
+ assert.equal(custom.env.JACO_MEMORY_DIR,path.join(external,'memory'));
+ for (const key of ['SEER_STATE_DIR','JACO_MEMORY_DIR','NOVA_STATE_DIR','JACO_CDP_ACTION_DIR']) {
+   assert.throws(()=>configuration(c.root,{...installed,[key]:path.join(c.root,'.bad')}),new RegExp(`INSTALLED_STATE_PATH_OUTSIDE_PACKAGE_REQUIRED:${key}`));
+ }
+ assert.throws(()=>fixture(t,{JACO_INSTALLED:'1'}),/INSTALLED_STATE_PATH_OUTSIDE_PACKAGE_REQUIRED:JACO_DATA_DIR/);
+ assert.equal(fixture(t).env.SEER_STATE_DIR,undefined);
+});
+
 test('validates ports and preserves spending authorization',t=>{
  assert.throws(()=>fixture(t,{PORT:'invalid'}),/INVALID_PORT:PORT/);
  const c=fixture(t,{PORT:'33123',JACO_ALLOW_PAID_MODELS:'0'});

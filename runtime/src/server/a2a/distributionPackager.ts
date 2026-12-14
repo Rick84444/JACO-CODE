@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { auraLegacyStatePath } from '../../lib/auraLegacyStatePath.mjs';
 import path from 'path';
 import crypto from 'crypto';
 
@@ -25,7 +26,7 @@ export function generateDistributablePackages(): {
   packages: DistributableSkillPackage[];
   totalPackages: number;
 } {
-  const exportDir = path.join(process.cwd(), 'dist', 'skill-packages');
+  const exportDir = process.env.JACO_INSTALLED === '1' ? auraLegacyStatePath('exports', 'skill-packages') : path.join(process.cwd(), 'dist', 'skill-packages');
   if (!fs.existsSync(exportDir)) {
     fs.mkdirSync(exportDir, { recursive: true });
   }

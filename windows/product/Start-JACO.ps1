@@ -1,5 +1,5 @@
 # JACO CODE installed Windows launcher. Always runs unelevated after setup.
-# Code is installed under Program Files; secrets, workspaces and logs stay under LocalAppData.
+# Code and data use separate roots; secrets, workspaces and logs stay under LocalAppData\JACO.
 param([switch]$NoBrowser)
 $ErrorActionPreference = 'Stop'
 $InstallRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $InstallRoot 'runtime\dist\server.cj
 New-Item -ItemType Directory -Force -Path $DataRoot | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $DataRoot 'logs\startup') | Out-Null
 
-# Preserve existing credentials/settings on upgrades. Do not make a writable .env in Program Files.
+# Preserve existing credentials/settings on upgrades. Do not make a writable .env in the application payload.
 if (-not (Test-Path -LiteralPath $EnvPath)) {
   $bytes = New-Object byte[] 32
   $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
@@ -29,6 +29,7 @@ if (-not (Test-Path -LiteralPath $EnvPath)) {
 $env:JACO_DATA_DIR = $DataRoot
 $env:JACO_START_MODE = 'production'
 $env:JACO_INSTALLED = '1'
+$env:JACO_RUNTIME_DIR = Join-Path $InstallRoot 'runtime'
 $env:JACO_NODE_EXECUTABLE = $Node
 $env:PATH = (Split-Path $Node -Parent) + [System.IO.Path]::PathSeparator + $env:PATH
 $entry = Join-Path $InstallRoot 'agents\lib\local-stack.mjs'
@@ -46,26 +47,40 @@ if (Test-Path -LiteralPath $guardian) {
 }
 Push-Location $InstallRoot
 try {
+  $launchStarted = [DateTimeOffset]::UtcNow
   & $Node @args 2>&1 | Out-File -FilePath (Join-Path $DataRoot 'logs\startup\launcher.log') -Encoding utf8 -Append
-  if ($LASTEXITCODE -ne 0) {
-    # Optional model/CDP workers may be unavailable on first install. Accept DEGRADED
-    # onboarding only if Core is really owned by the installed product, never by another checkout.
+  $launchExitCode = $LASTEXITCODE
+  if ($launchExitCode -ne 0) {
+    # Optional services can be DEGRADED during onboarding. A failed mandatory
+    # service or a healthy server from a different installation is not success.
     $validCore = $false
     try {
-      $receipt = Get-Content (Join-Path $DataRoot 'logs\startup\runtime.process.json') -Raw | ConvertFrom-Json
+      $logs = Join-Path $DataRoot 'logs\startup'
+      $startup = Get-Content -LiteralPath (Join-Path $logs 'status.json') -Raw | ConvertFrom-Json
+      $observed = @($startup.services | Where-Object { $_.id -eq 'runtime' -and $_.state -eq 'READY' })[0]
+      $mandatoryReady = @('workplace', 'runtime', 'seer', 'nova' | Where-Object {
+        $id = $_
+        !($startup.services | Where-Object { $_.id -eq $id -and $_.state -eq 'READY' })
+      }).Count -eq 0
+      if ($startup.schema -ne 'jaco.local-startup/v1' -or $startup.state -ne 'DEGRADED' -or
+          [DateTimeOffset]::Parse($startup.completedAt) -lt $launchStarted -or !$observed -or
+          !$mandatoryReady -or $startup.ui.state -ne 'HTTP_READY') { throw 'STARTUP_MANDATORY_SERVICES_NOT_READY' }
+      $receipt = Get-Content -LiteralPath (Join-Path $logs 'runtime.process.json') -Raw | ConvertFrom-Json
       $process = Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$receipt.pid)" -ErrorAction Stop
-      # The runtime may have been moved off port 3000 because another program held it.
-      $runtimeUrl = 'http://127.0.0.1:3000'
-      try {
-        $startup = Get-Content (Join-Path $DataRoot 'logs\startup\status.json') -Raw | ConvertFrom-Json
-        $observed = @($startup.services | Where-Object { $_.id -eq 'runtime' -and $_.url })[0]
-        if ($observed) { $runtimeUrl = ([Uri]$observed.url).GetLeftPart([UriPartial]::Authority) }
-      } catch {}
-      $identity = Invoke-RestMethod -Uri ($runtimeUrl + '/api/runtime/identity') -TimeoutSec 5
-      $expected = (Get-Content (Join-Path $InstallRoot 'runtime\CURRENT_RELEASE.json') -Raw | ConvertFrom-Json).releaseId
-      $validCore = ($process -and $process.CommandLine.Contains($InstallRoot) -and $identity.success -eq $true -and $identity.releaseId -eq $expected)
+      $runtimeUrl = [Uri]$observed.url
+      if (!$runtimeUrl.IsLoopback -or $runtimeUrl.Scheme -ne 'http') { throw 'STARTUP_IDENTITY_NOT_LOCAL' }
+      $listener = @(Get-NetTCPConnection -LocalPort $runtimeUrl.Port -State Listen | Where-Object {
+        $_.OwningProcess -eq [int]$receipt.pid -and $_.LocalAddress -eq '127.0.0.1'
+      })
+      $identity = Invoke-RestMethod -Uri $runtimeUrl -TimeoutSec 5
+      $expected = Get-Content -LiteralPath (Join-Path $InstallRoot 'runtime\release.json') -Raw | ConvertFrom-Json
+      $validCore = ($process -and $process.ExecutablePath -eq $Node -and $listener.Count -eq 1 -and
+          $expected.schema -eq 'jaco.full-release/v1' -and $expected.sourceCommit -match '^[a-f0-9]{40}$' -and
+          $identity.success -eq $true -and $identity.version -eq $expected.version -and
+          $identity.sourceCommit -eq $expected.sourceCommit)
     } catch {}
-    if (-not $validCore) { throw "JACO startup blocked (exit $LASTEXITCODE). See $DataRoot\logs\startup\launcher.log" }
+    if (!$validCore) { throw "JACO startup blocked (exit $launchExitCode). See $DataRoot\logs\startup\launcher.log" }
     Add-Content -Path (Join-Path $DataRoot 'logs\startup\launcher.log') -Value 'JACO Core is available for onboarding. Optional services are not fully READY.'
+    $global:LASTEXITCODE = 0
   }
 } finally { Pop-Location }
