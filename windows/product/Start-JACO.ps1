@@ -65,11 +65,11 @@ try {
       }).Count -eq 0
       if ($startup.schema -ne 'jaco.local-startup/v1' -or ($startup.state -ne 'DEGRADED' -and ($startup.state -ne 'READY' -or $launchExitCode -ne 0)) -or
           [DateTimeOffset]::Parse($startup.completedAt) -lt $launchStarted -or !$observed -or
-          !$mandatoryReady -or $startup.ui.state -ne 'HTTP_READY') { throw 'STARTUP_MANDATORY_SERVICES_NOT_READY' }
+          !$mandatoryReady -or ((!$NoBrowser -or $launchExitCode -ne 0) -and $startup.ui.state -ne 'HTTP_READY')) { throw 'STARTUP_MANDATORY_SERVICES_NOT_READY' }
       $receipt = Get-Content -LiteralPath (Join-Path $logs 'runtime.process.json') -Raw | ConvertFrom-Json
       $process = Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$receipt.pid)" -ErrorAction Stop
       $runtimeUrl = [Uri]$observed.url
-      if (!$runtimeUrl.IsLoopback -or $runtimeUrl.Scheme -ne 'http') { throw 'STARTUP_IDENTITY_NOT_LOCAL' }
+      if ($runtimeUrl.Port -ne 3000 -or $runtimeUrl.AbsolutePath -ne '/api/runtime/identity' -or !$runtimeUrl.IsLoopback -or $runtimeUrl.Scheme -ne 'http') { throw 'STARTUP_IDENTITY_NOT_LOCAL' }
       $listener = @(Get-NetTCPConnection -LocalPort $runtimeUrl.Port -State Listen | Where-Object {
         $_.OwningProcess -eq [int]$receipt.pid -and $_.LocalAddress -eq '127.0.0.1'
       })
