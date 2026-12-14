@@ -137,7 +137,7 @@ export function CognitiveWorkspace(props:Props) {
       <div className="cognitive-top-actions">
         <CostChip onOpen={()=>props.onCanvas('economy')}/>
         <JacoWindowsUpdates/>
-        {!props.remoteMode && <JacoStartupChecklist openConnections={()=>props.onCanvas('connections')}/>}
+        {!props.remoteMode && <JacoStartupChecklist openDevices={()=>openPanel('devices')}/>}
         <button type="button" data-testid="aura-live-terminal-toggle" aria-expanded={props.liveTerminalOpen}
           aria-controls="aura-live-terminal" aria-label={tr('Öppna Aura Live Terminal', 'Open Aura Live Terminal')}
           title={tr('Aura Live Terminal', 'Aura Live Terminal')} onClick={props.onToggleLiveTerminal}><TerminalSquare size={16}/></button>
