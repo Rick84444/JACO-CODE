@@ -1,3 +1,5 @@
+import { desktop } from './windows.mjs';
+import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
 
@@ -57,15 +59,17 @@ setupAndroidInstall();
 const $=id=>document.getElementById(id);
 const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
-let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='chat';
+let preferred=null;
+let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='core';
 const pending=new Map();
+var tel={calls:[],ok:0,fail:0,events:[]};
 const LIMIT=80;
-const views=['chat','call','plan','memory','decisions'];
+const views=['core','chat','call','chats','ide','plan','memory','decisions'];
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
 function error(message){const value=String(message||'');show('error',Boolean(value));text($('error'),value);}
-function state(label,details){text($('state'),label);if(details!==undefined)text($('pcstate'),details);}
+function state(label,details){$('state').dataset.connected=String(label==='Connected');if($('state').textContent!==label&&typeof logEvent==='function')logEvent(/No computer|Reconnect|required/.test(label)?'bad':'ok',label);text($('state'),label);if(details!==undefined)text($('pcstate'),details);}
 async function api(route,options={}){
   const response=await fetch('/link/v1'+route,{credentials:'same-origin',cache:'no-store',redirect:'error',...options});
   const result=await response.json().catch(()=>({error:'INVALID_SERVER_RESPONSE'}));
@@ -76,46 +80,56 @@ function wsSend(method,path,body=undefined,{timeout=95000}={}){
   if(!socket||socket.readyState!==WebSocket.OPEN||!selected)
     return Promise.reject(Error('PC_OFFLINE'));
   if(pending.size>LIMIT)return Promise.reject(Error('REMOTE_BUSY'));
-  const id=crypto.randomUUID();
+  const id=crypto.randomUUID(),started=performance.now();
   return new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>{pending.delete(id);reject(Error(method==='POST'?'OUTCOME_UNKNOWN_CHECK_PC':'REQUEST_TIMEOUT'));},timeout);
     pending.set(id,{resolve,reject,timer});
     try{socket.send(JSON.stringify({type:'rpc',id,target:selected,method,path,...(body!==undefined?{body}:{})}));}
     catch(cause){clearTimeout(timer);pending.delete(id);reject(cause);}
-  });
+  }).then(v=>{telemetry(true,started,path);return v;},e=>{telemetry(false,started,path);throw e;});
 }
 function clearPending(){
   for(const [id,request] of pending){clearTimeout(request.timer);request.reject(Error('CONNECTION_LOST_RESULT_UNKNOWN'));pending.delete(id);}
 }
+let hostRequest=0;
 async function getHosts(){
+  const request=++hostRequest;
   try{
     const response=await api('/hosts');
+    if(request!==hostRequest)return;
     hosts=(response.hosts||[]).filter(h=>h?.deviceId).slice(0,30);
     const active=hosts.filter(h=>h.online);
-    if(!active.some(h=>h.deviceId===selected))selected=active[0]?.deviceId||null;
+    if(!active.some(h=>h.deviceId===selected)){
+      if(selected)preferred=selected;
+      const back=active.find(h=>h.deviceId===preferred);
+      changeDevice(back?.deviceId||(!preferred&&active.length===1?active[0].deviceId:null));
+    }
     const picker=$('host');picker.replaceChildren();
     for(const h of hosts){const option=el('option','',(h.label||'Windows PC')+' · '+h.deviceId.slice(0,8)+(h.online?' · online':' · offline'));option.value=h.deviceId;option.disabled=!h.online;picker.append(option);}
-    picker.hidden=hosts.length<2;
+    if(!selected&&active.length){
+      const choice=el('option','','Choose a computer');choice.value='';choice.disabled=true;picker.prepend(choice);picker.value='';
+    }
+    picker.hidden=hosts.length<2&&Boolean(selected);
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
-    show('pair',!selected);show('workspace',Boolean(selected));void refreshWake();
-    state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':'No computer',
-      selected?'JACO-konto · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):'Open JACO Link on Windows to pair.');
+    show('pair',!selected&&!active.length);show('workspace',Boolean(selected));drawChats();void refreshWake();
+    state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':active.length?'Choose a computer':'No computer',
+      selected?'PC · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):active.length?'Select the computer you want to use.':'Open JACO Link on Windows to pair.');
     if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
-    else text($('runtimeIdentity'),'Runtime ej ansluten');
+    else text($('runtimeIdentity'),'Runtime not connected');
   }catch(e){error('Could not read computers: '+e.message);}
 }
 async function refreshIdentity(){
   const hostAtStart=selected;
   if(!hostAtStart || socket?.readyState!==WebSocket.OPEN) {
-    text($('runtimeIdentity'),'Runtime ej ansluten');
+    text($('runtimeIdentity'),'Runtime not connected');
     return;
   }
   text($('runtimeIdentity'),'Kontrollerar runtime-version…');
   try {
     const data=await wsSend('GET','/api/runtime/identity',undefined,{timeout:15000});
     if(selected!==hostAtStart)return; // never attribute an old reply to another computer
-    text($('runtimeIdentity'),runtimeIdentityLabel(data));
+    text($('runtimeIdentity'),runtimeIdentityLabel(data));text($('buildInfo'),runtimeIdentityLabel(data));
   } catch {
     if(selected===hostAtStart)text($('runtimeIdentity'),'Runtime identity not verified; status may be out of date');
   }
@@ -135,7 +149,7 @@ function connect(){
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
-    online=false;state('Reconnecting…','Missions on the computer keep running even if the phone loses contact.');
+    online=false;text($('buildInfo'),'Disconnected');state('Reconnecting…','Missions on the computer keep running even if the phone loses contact.');
     text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
     clearPending();reconnectTimer=setTimeout(connect,5000);
   });
@@ -155,9 +169,9 @@ function controls(container,items){
   }
   container.append(row);
 }
-function insertMessage(role,content){
+function insertMessage(role,content){if(typeof logEvent==='function')logEvent('ok',(role==='operator'?'You: ':'Aura: ')+content);
   const node=el('article','msg '+role);
-  node.append(el('small','',role==='operator'?'YOU':'AURA'),el('div','',content));
+  node.append(el('small','',role==='operator'?'You':'Aura'),el('div','',content));
   $('messages').append(node);
   while($('messages').children.length>60)$('messages').firstChild.remove();
   $('messages').scrollTop=$('messages').scrollHeight;
@@ -323,10 +337,26 @@ function sendWake(){
 // Offline shell and push notifications. The notification text is generic; the decision itself is read in the app.
 const b64bytes=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
 async function setupPush(){
-  if(!('serviceWorker' in navigator))return;
+  if(!('serviceWorker' in navigator)){ $('updateCheck').onclick=refreshIdentity;return; }
   let registration;
-  try{registration=await navigator.serviceWorker.register('/link/sw.js',{scope:'/link/'});}catch{return;}
-  if(!('PushManager' in window)||!('Notification' in window))return;
+  try{registration=await navigator.serviceWorker.register('/link/sw.js',{scope:'/link/',updateViaCache:'none'});}catch{text($('updateState'),'Remote updates unavailable.');$('updateCheck').onclick=refreshIdentity;return;}
+  if(!registration){text($('updateState'),'Browser updates unavailable.');$('updateCheck').onclick=refreshIdentity;return;}
+  let wasControlled=Boolean(navigator.serviceWorker.controller);
+  const ready=()=>{$('applyRemote').hidden=false;text($('updateState'),'New Remote ready. Finish active work before reloading.');};
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(wasControlled)ready();wasControlled=true;});
+  $('updateCheck').onclick=async()=>{
+    text($('updateState'),'Checking…');
+    try{
+      await Promise.all([registration.update(),refreshIdentity()]);
+      if(registration.installing||registration.waiting)text($('updateState'),'Updating Remote…');
+      else if($('applyRemote').hidden)text($('updateState'),'Remote checked. Windows Setup is installed separately.');
+    }catch{text($('updateState'),'Check failed. Reconnect and try again.');}
+  };
+  $('applyRemote').onclick=()=>{
+    if(call?.active||chatBusy||goalBusy||pending.size||$('question').value.trim())return text($('updateState'),'Finish the call, requests or message first.');
+    if(confirm('Reload Remote? Open terminal history will be cleared.'))location.reload();
+  };
+  if(!registration.pushManager||!('PushManager' in window)||!('Notification' in window))return;
   const button=$('notify');
   const existing=await registration.pushManager.getSubscription().catch(()=>null);
   if(existing&&Notification.permission==='granted'){button.hidden=true;return;}
@@ -349,33 +379,55 @@ async function setupPush(){
 let call=null,micOn=true;
 function callUi(){
   const on=Boolean(call?.active);
+  $('callReturn').hidden=!on;
   $('callStart').hidden=on;$('callEnd').hidden=!on;$('callMic').hidden=!on;
 }
 function callStatus(message){text($('callStatus'),message);}
 function callLog(who,message){
   const node=el('article','msg '+(who==='you'?'operator':'aura'));
-  node.append(el('small','',who==='you'?'YOU':'AURA'),el('div','',message));
+  node.append(el('small','',who==='you'?'You':'Aura'),el('div','',message));
   $('callLog').append(node);while($('callLog').children.length>30)$('callLog').firstChild.remove();
   $('callLog').scrollTop=$('callLog').scrollHeight;
 }
 function setupCall(){
   if(!callSupported()){$('callStart').disabled=true;callStatus('This browser cannot do voice calls. Use Chrome on Android.');return;}
-  call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,onEnd:callUi});
-  $('callStart').addEventListener('click',async()=>{$('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;text($('callMic'),'Mute microphone');await call.start();callUi();});
+  $('callReturn').onclick=()=>selectView('call');
+  call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,portrait:$('portraitWait'),cover:$('auraCover'),onEnd:callUi});
+  $('callStart').addEventListener('click',async()=>{$('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;$('callReturn').hidden=false;text($('callMic'),'Mute microphone');await call.start();callUi();});
   $('callEnd').addEventListener('click',()=>void call.hangUp());
   $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),micOn?'Mute microphone':'Unmute microphone');});
 }
 function openFromHash(){const view=location.hash.slice(1);if(views.includes(view)&&selected)selectView(view);}
 window.addEventListener('hashchange',openFromHash);
-function selectView(view){
-  if(!views.includes(view))return;
-  activeView=view;
-  for(const v of views)show(v,v===view);
-  document.querySelectorAll('[data-view]').forEach(button=>{button.setAttribute('aria-current',button.dataset.view===view?'page':'false');});
-  void refresh(view).catch(e=>error('Datorns svar saknas: '+e.message));
+function selectView(view){if(views.includes(view))desk.open(view);}
+function changeDevice(next){
+  if(selected===next)return;
+  desk.reset();clearPending();
+  $('updateState').textContent='';
+  for(const id of ['plans','messages','memories','approvals','callLog','sharedTools'])$(id).replaceChildren();
+  $('question').value='';$('buildInfo').textContent='';
+  core={plan:null,approvals:null,memory:null};tel={calls:[],ok:0,fail:0,events:[]};
+  selected=next;drawCore();
 }
 async function refresh(view){
+  if(view==='chats'){await loadChats();return;}
   if(!selected || socket?.readyState!==WebSocket.OPEN)return;
+  if(view==='ide'){
+    const host=selected,area=$('sharedTools');
+    try{
+      const data=await wsSend('GET','/api/aura/workbench/link/connections',undefined,{timeout:15000});
+      if(host!==selected)return;
+      area.replaceChildren();
+      for(const row of (data.connections||[]).slice(0,20)){
+        if(typeof row.connection!=='string')continue;
+        const b=el('button','',(row.name||row.connection)+' · '+(row.status||'unknown'));
+        b.onclick=()=>{if(host===selected)desk.open('terminal','tools '+row.connection);};area.append(b);
+      }
+      if(!area.children.length)text(area,'No tools shared yet.');
+    }catch{if(host===selected)text(area,'Shared tools unavailable. Check JACO Link on Windows.');}
+    return;
+  }
+  if(view==='core')return refreshCore();
   if(view==='chat')return refreshChat();
   if(view==='plan')return refreshPlan();
   if(view==='memory')return refreshMemory();
@@ -384,8 +436,8 @@ async function refresh(view){
 async function initialize(){
   try{
     const me=await api('/me');
-    text($('pcstate'),'Inloggad som '+me.email);
-    show('login',false);show('signout',true);connect();await getHosts();
+    text($('pcstate'),'Signed in as '+me.email);
+    show('login',false);show('signout',true);connect();void loadChats();await getHosts();
     openFromHash();
   }catch(e){
     show('login',true);show('signout',false);show('workspace',false);show('pair',false);
@@ -393,31 +445,178 @@ async function initialize(){
   }
 }
 document.querySelectorAll('[data-view]').forEach(btn=>btn.addEventListener('click',()=>selectView(btn.dataset.view)));
+const desk=desktop({
+  activate(view){
+    const changed=activeView!==view;
+    activeView=view;
+    document.querySelectorAll('[data-view]').forEach(button=>button.setAttribute('aria-current',button.dataset.view===view?'page':'false'));
+    if(changed&&view!=='terminal')void refresh(view).catch(e=>error(e.message));
+  },
+  closeCall(){if(call?.active)void call.hangUp();},
+  createConsole:(view,initial)=>localConsole(view,wsSend,initial)
+});
+document.querySelectorAll('[data-local]').forEach(btn=>btn.onclick=()=>desk.open('terminal',btn.dataset.local));
 $('revoke').addEventListener('click',async()=>{
   if(!selected)return;
   if(!confirm('Revoke access for this Windows computer to JACO Link? It will have to be paired again.'))return;
   try{
     await api('/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({deviceId:selected})});
-    selected=null;error('');await getHosts();
+    preferred=null;changeDevice(null);error('');await getHosts();
   }catch(e){error('The revocation could not be confirmed: '+e.message);}
 });
 $('signout').addEventListener('click',()=>{
   // Ends only this browser's site session. Paired computers stay paired; use Remove to revoke one.
-  $('signout').disabled=true;socket?.close();
+  changeDevice(null);$('signout').disabled=true;socket?.close();
   fetch('/auth/logout',{method:'POST',credentials:'same-origin'}).finally(()=>location.reload());
 });
 $('retry').addEventListener('click',()=>{if(socket?.readyState!==1)connect();void getHosts();});
-$('host').addEventListener('change',event=>{selected=event.target.value;void refreshIdentity();void refresh(activeView);});
+$('host').addEventListener('change',event=>{preferred=event.target.value;
+  if(!hosts.some(host=>host.online&&host.deviceId===preferred))return;
+  changeDevice(preferred);
+  show('workspace',true);show('pair',false);$('revoke').hidden=false;
+  void getHosts();});
 $('send').addEventListener('click',()=>void sendChat());
 $('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void sendChat();}});
 $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
-setInterval(()=>{if(document.visibilityState==='visible'&&online)void getHosts();},30000);
+setInterval(()=>{if(document.visibilityState==='visible'&&online){void getHosts();void loadChats();}},30000);
+let installEvent;
+window.addEventListener('beforeinstallprompt',event=>{
+  event.preventDefault();installEvent=event;$('installRemote').hidden=false;
+});
+$('installRemote').onclick=async()=>{
+  const prompt=installEvent;installEvent=null;$('installRemote').hidden=true;
+  try{await prompt?.prompt();}catch{text($('updateState'),'Open the browser menu and choose Add to Home screen.');}
+};
+window.addEventListener('appinstalled',()=>{$('installRemote').hidden=true;installEvent=null;});
 setupCall();
 void setupPush();
+// ---- Connected chats: which chat apps (ChatGPT, Claude, Gemini, Muse...) are signed in to this account. Read from the OAuth grants on the server.
+var chats=null,chatsFailed=false;
+const ago=t=>{const s=Math.max(0,Math.floor(Date.now()/1000-t));return s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<129600?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago';};
+const day=t=>new Date(t*1000).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'});
+const SCOPE_TEXT={'jaco.read':'see status and plan','jaco.tools':'read through shared connections','jaco.write':'change through connections with full access','jaco.goal':'give Aura goals','jaco.memory':'shared memory'};
+async function loadChats(){
+  try{chats=(await api('/assistants')).assistants||[];chatsFailed=false;}catch{chatsFailed=true;}
+  drawChats();
+}
+function chatChip(c){
+  const li=el('li','chat-chip');li.dataset.app=c.app||'other';
+  const live=Date.now()/1000-c.lastUsedAt<900;
+  li.append(el('i','chat-glyph',(c.label||'?').slice(0,1).toUpperCase()),el('span','',c.label||'Chat'),el('em','',(live?'active · ':'')+ago(c.lastUsedAt)));
+  if(live)li.classList.add('live');
+  return li;
+}
+function disconnectButton(c){
+  const b=el('button','danger','Disconnect');b.type='button';b.setAttribute('aria-label','Disconnect '+c.label);
+  b.addEventListener('click',async()=>{
+    if(!confirm('Disconnect '+c.label+'? It loses access to your JACO account at once. You can connect it again later.'))return;
+    b.disabled=true;
+    try{await api('/assistants/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:c.id})});error('');await loadChats();}
+    catch(e){b.disabled=false;error('The chat could not be disconnected: '+e.message);}
+  });
+  return b;
+}
+function chatCard(c){
+  const row=el('article','card chat-card');row.dataset.app=c.app||'other';
+  const head=el('div','chat-head');head.append(el('i','chat-glyph',(c.label||'?').slice(0,1).toUpperCase()),el('h3','',c.label||'Chat'));
+  const how=c.kind==='token'?'Personal token':'Signed in';
+  row.append(head,el('p','','Connected '+day(c.createdAt)+' · last used '+ago(c.lastUsedAt)+' · '+how),
+    el('small','','Can: '+(c.scopes||[]).map(x=>SCOPE_TEXT[x]||x).join(', ')+(c.expiresAt?' · access ends '+day(c.expiresAt)+'':'')));
+  const actions=el('div','actions');actions.append(disconnectButton(c));row.append(actions);
+  return row;
+}
+function drawChats(){
+  const list=Array.isArray(chats)?chats:[];
+  const note=chatsFailed?'Chat connections could not be read right now.':'';
+  const empty='No chat is connected yet. Add ChatGPT, Claude, Gemini or Muse so they can work with your computer.';
+  const strip=$('chatStrip');
+  if(strip){strip.replaceChildren();
+    if(list.length)for(const c of list.slice(0,8))strip.append(chatChip(c));
+    else strip.append(el('li','chat-empty',note||empty));}
+  const full=$('chatList');
+  if(full){full.replaceChildren();
+    if(list.length)for(const c of list)full.append(chatCard(c));
+    else full.append(card(note?'Unavailable':'No chats connected',note||empty));}
+  const pair=$('pairChats');
+  if(pair){pair.hidden=Boolean(selected);pair.replaceChildren();
+    const box=el('div','hud chats-pair-box');box.append(el('h3','','CONNECTED CHATS'));
+    if(list.length){const ul=el('ul','chat-strip');for(const c of list.slice(0,8))ul.append(chatChip(c));box.append(ul);
+      const a=el('a','link-btn','Manage chats');a.href='/link/assistants.html';box.append(a);}
+    else{box.append(el('p','',note||empty));const a=el('a','link-btn','Connect a chat');a.href='/link/assistants.html';box.append(a);}
+    pair.append(box);}
+}
+// ---- Core: live command deck. Every number here is measured in this browser or read from the computer; nothing is invented.
+function telemetry(ok,started,path){
+  const ms=Math.round(performance.now()-started);tel.calls.push({t:Date.now(),ms,ok});if(tel.calls.length>60)tel.calls.shift();
+  const stage=document.querySelector('.stage');if(stage){stage.classList.remove('pulse');void stage.offsetWidth;stage.classList.add('pulse');}
+  if(ok)tel.ok++;else{tel.fail++;logEvent('bad','Request failed · '+String(path).split('/').slice(-2).join('/'));}
+  if(activeView==='core')drawCore();
+}
+function logEvent(kind,message){tel.events.unshift({t:new Date(),kind,message:String(message).slice(0,80)});if(tel.events.length>8)tel.events.pop();if(activeView==='core')drawEvents();}
+var core={plan:null,approvals:null,memory:null};
+async function refreshCore(){
+  const target=selected;
+  drawCore();
+  const [plan,approvals,memory]=await Promise.allSettled([
+    wsSend('GET','/api/aura/plan',undefined,{timeout:25000}),
+    wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000}),
+    wsSend('GET','/api/aura/workbench/local-memory',undefined,{timeout:20000})]);
+  if(target!==selected)return;
+  core.plan=plan.status==='fulfilled'?plan.value:null;core.approvals=approvals.status==='fulfilled'?approvals.value:null;core.memory=memory.status==='fulfilled'?memory.value:null;
+  drawCore();
+}
+function setKpi(id,value,sub,tone){const box=$(id);if(!box)return;text(box.querySelector('b'),value);text(box.querySelector('em'),sub);box.dataset.tone=tone||'';}
+function drawCore(){
+  if(!$('core'))return;
+  const host=hosts.find(h=>h.deviceId===selected);const up=Boolean(host&&socket?.readyState===WebSocket.OPEN);
+  setKpi('kpiPc',up?'Online':'Offline',(host?.label||'Windows PC').slice(0,22),up?'ok':'bad');
+  const nodes=(core.plan?.plans||[]).flatMap(p=>Array.isArray(p.nodes)?p.nodes:[]);
+  const st=s=>String(s.status||'').toUpperCase();
+  const done=nodes.filter(n=>/DONE|COMPLETE|SUCCE|VERIFIED/.test(st(n))).length;
+  const running=nodes.filter(n=>/RUN|ACTIVE|PROGRESS|EXECUT/.test(st(n))).length;
+  const waiting=nodes.length-done-running;
+  setKpi('kpiMissions',core.plan?String(running):'—',core.plan?done+'/'+nodes.length+' steps done':'waiting for computer',running?'ok':'');
+  const pend=Array.isArray(core.approvals?.items)?core.approvals.items.length:null;
+  setKpi('kpiDecisions',pend===null?'—':String(pend),pend?'needs you':'nothing waiting',pend?'warn':'ok');
+  const mem=Array.isArray(core.memory?.entries)?core.memory.entries.length:null;
+  setKpi('kpiMemory',mem===null?'—':String(mem),'knowledge items','');
+  const recent=tel.calls.filter(c=>c.ok).slice(-10);const avg=recent.length?Math.round(recent.reduce((a,c)=>a+c.ms,0)/recent.length):null;
+  text($('latency'),avg===null?'—':avg+' ms');text($('latencyNote'),avg===null?'no round trips yet':avg<400?'Fast':avg<1500?'OK':'Slow');
+  const total=tel.ok+tel.fail;const integrity=total?Math.round(tel.ok/total*1000)/10:null;
+  text($('integrity'),integrity===null?'—':integrity+'%');
+  $('integrityRing').style.setProperty('--p',String(integrity??0));
+  const rows={matrixAnalyze:waiting,matrixDecide:pend??0,matrixExecute:running};
+  for(const [id,v] of Object.entries(rows))text($(id),core.plan||id==='matrixDecide'&&pend!==null?String(v):'—');
+  const proto=[['protoTls','Active','ok'],['protoManual','Active','ok'],
+    ['protoPush',typeof Notification!=='undefined'&&Notification.permission==='granted'?'On':'Off',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ok':'off'],
+    ['protoRuntime',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'Unverified':'Reported',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'off':'ok']];
+  for(const [id,v,tone] of proto){const n=$(id);text(n,v);n.dataset.tone=tone;}
+  drawFlow();drawEvents();
+}
+function drawFlow(){
+  const c=$('flow');if(!c)return;const r=c.getBoundingClientRect();const dpr=Math.min(2,devicePixelRatio||1);
+  c.width=Math.max(1,r.width*dpr);c.height=Math.max(1,r.height*dpr);const g=c.getContext('2d');g.scale(dpr,dpr);
+  const w=r.width,h=r.height,pts=tel.calls.slice(-40);
+  g.strokeStyle='rgba(168,184,196,.13)';g.lineWidth=1;for(let i=1;i<4;i++){g.beginPath();g.moveTo(0,h*i/4);g.lineTo(w,h*i/4);g.stroke();}
+  if(pts.length<2){g.fillStyle='rgba(143,162,196,.7)';g.font='11px system-ui';g.fillText('Activity appears as Aura and the phone talk',8,h/2+4);return;}
+  const max=Math.max(200,...pts.map(p=>p.ms));const x=i=>i/(pts.length-1)*w,y=p=>h-6-(p.ms/max)*(h-14);
+  const grad=g.createLinearGradient(0,0,w,0);grad.addColorStop(0,'#8ac5f6');grad.addColorStop(1,'#79baff');
+  g.beginPath();pts.forEach((p,i)=>i?g.lineTo(x(i),y(p)):g.moveTo(x(i),y(p)));g.strokeStyle=grad;g.lineWidth=2;g.shadowBlur=0;g.stroke();
+  g.lineTo(w,h);g.lineTo(0,h);g.closePath();const fill=g.createLinearGradient(0,0,0,h);fill.addColorStop(0,'rgba(138,197,246,.18)');fill.addColorStop(1,'rgba(138,197,246,0)');g.shadowBlur=0;g.fillStyle=fill;g.fill();
+  pts.forEach((p,i)=>{if(!p.ok){g.fillStyle='#f87171';g.beginPath();g.arc(x(i),y(p),3,0,7);g.fill();}});
+}
+function drawEvents(){
+  const list=$('events');if(!list)return;list.replaceChildren();
+  if(!tel.events.length){list.append(el('li','empty','No events yet in this session.'));return;}
+  for(const e of tel.events){const li=el('li',e.kind);li.append(el('time','',e.t.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})),el('i','',e.kind==='bad'?'!':'✓'),el('span','',e.message));list.append(li);}
+}
+document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>selectView(b.dataset.go)));
+addEventListener('resize',()=>{if(activeView==='core')drawFlow();});
+
 $('wakeButton').addEventListener('click',sendWake);
 void initialize();
 
-// Decorative orb: stay still for people who ask for less motion.
-if(matchMedia('(prefers-reduced-motion: reduce)').matches)document.querySelectorAll('.orb-video,.orb-mini').forEach(v=>{v.removeAttribute('autoplay');v.pause();});
+
+

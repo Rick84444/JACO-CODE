@@ -6,23 +6,32 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { needsFor } from '../../../../agents/lib/capability-needs.mjs';
 
+import { planCommentAuthor } from '../../../../agents/lib/live-plan-context.mjs';
+
 export function createPlanComments({ file, now = () => new Date() }) {
   const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { comments: [] }; } };
   const write = state => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n'); fs.renameSync(tmp, file); };
-  return {
-    list(graphId) { return read().comments.filter(c => !graphId || c.graphId === graphId); },
-    add({ graphId, nodeKey = null, text, author = 'operator', source = '' }) {
+  const store = {
+    list(graphId) { return read().comments.filter(c => !graphId || c.graphId === graphId).map(c => ({ ...c, author: planCommentAuthor(c) })); },
+    addAssistant({ graphId, nodeKey, text, chat }) {
+      return store.add({ graphId, nodeKey, text, author: 'assistant', source: ('assistant ' + String(chat || '')).trim() });
+    },
+    add({ graphId, nodeKey = null, text, author = 'unknown', source = '' }) {
       const t = String(text || '').trim();
       if (!graphId || typeof graphId !== 'string') throw new Error('PLAN_COMMENT_GRAPH_REQUIRED');
       if (t.length < 2 || t.length > 2000) throw new Error('PLAN_COMMENT_TEXT_INVALID');
       const state = read();
-      const comment = { id: `c-${crypto.randomBytes(4).toString('hex')}`, graphId, nodeKey: nodeKey ? String(nodeKey).slice(0, 120) : null, text: t, author: author === 'aura' ? 'aura' : 'operator', ...(source ? { source: String(source).replace(/[^\w .:#-]/g, '').slice(0, 60) } : {}), at: now().toISOString() };
+      const comment = { id: `c-${crypto.randomBytes(4).toString('hex')}`, graphId, nodeKey: nodeKey ? String(nodeKey).slice(0, 120) : null, text: t, author: planCommentAuthor({ author, source }), ...(source ? { source: String(source).replace(/[^\w .:#-]/g, '').slice(0, 60) } : {}), at: now().toISOString() };
       state.comments.push(comment);
       state.comments = state.comments.slice(-500);
       write(state); return comment;
     },
   };
+  return store;
 }
+
+const SETTLED_STEP = new Set(['VERIFIED', 'SUPERSEDED', 'CANCELLED', 'FAILED']);
+const ENDED_GOAL = new Set(['VERIFIED', 'COMPLETED', 'CANCELLED', 'SUPERSEDED']);
 
 const STATUS = {
   sv: { BLOCKED: 'Väntar', READY: 'Redo', DISPATCHED: 'Startad', RUNNING: 'Pågår', VERIFIED: 'Klart', FAILED: 'Misslyckades', SUPERSEDED: 'Ersatt', CANCELLED: 'Avbruten' },
@@ -96,8 +105,12 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
   const intuition = typeof graph?.policy?.intuition_statement === 'string' && graph.policy.intuition_statement.trim()
     ? graph.policy.intuition_statement.slice(0, 1500)
     : graph.objective;
+  // A cancelled goal is ended: a step that was still waiting or running when it was cancelled is shown as cancelled,
+  // not as in progress. Steps that finished or were replaced keep their own status and evidence.
+  const goalCancelled = graph?.status === 'CANCELLED';
+  const stepStatus = n => goalCancelled && !SETTLED_STEP.has(n.status) ? 'CANCELLED' : n.status;
   const nodes = (graph.nodes || []).map(n => ({
-    key: n.key, title: productNames(n.title), objective: productNames(n.objective), status: n.status, statusText: words[n.status] || n.status,
+    key: n.key, title: productNames(n.title), objective: productNames(n.objective), status: stepStatus(n), statusText: words[stepStatus(n)] || stepStatus(n),
     dependencies: n.dependencies || [], missionId: n.nova_mission_id || null, failure: productNames(n.failure_reason || null),
     // Evidence comes from Aura's persisted mission graph node record. It is never inferred
     // from text, capability registration, simulation, or an asserted status.
@@ -114,7 +127,9 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
     intuition: productNames(intuition), intuitionId: graph?.policy?.intuition_id || null,
     status: graph.status,
     progress: { done, total: active.length },
-    needsApproval: [...new Map(nodes.flatMap(n => n.needs.filter(x => x.approval)).map(x => [x.kind, x])).values()],
+    // Approvals are asked for the steps still ahead. A goal that has ended asks for nothing, and a finished step has
+    // already had its approvals.
+    needsApproval: ENDED_GOAL.has(graph.status) ? [] : [...new Map(open.flatMap(n => n.needs.filter(x => x.approval)).map(x => [x.kind, x])).values()],
     nodes,
     changes: (graph.replans || []).map(r => ({ at: Number.isFinite(r.created_at) ? new Date(r.created_at * 1000).toISOString() : null, reason: r.reason || null, replaced: r.failed_node_key || null, replacement: r.replacement_node_key || null })),
     comments: comments.filter(c => !c.nodeKey),

@@ -1,0 +1,59 @@
+name: Required CI
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+      - id: scope
+        name: Classify changes without path-filtered workflow skips
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: node scripts/required-ci-policy.mjs scope
+  contract-gate:
+    needs: scope
+    if: needs.scope.outputs.docs_only == 'false'
+    uses: ./.github/workflows/autonomous-coding-contract.yml
+  verified-lite:
+    needs: scope
+    if: needs.scope.outputs.docs_only == 'false'
+    uses: ./.github/workflows/lite-verification.yml
+  check-new-debt:
+    uses: ./.github/workflows/technical-debt-gate.yml
+  secret-scan:
+    uses: ./.github/workflows/secret-scan.yml
+  required-ci-aggregator:
+    name: required-ci-aggregator
+    if: always()
+    needs: [scope, contract-gate, verified-lite, check-new-debt, secret-scan]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+      - name: Require each applicable suite to succeed
+        env:
+          DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          CONTRACT_RESULT: ${{ needs.contract-gate.result }}
+          LITE_RESULT: ${{ needs.verified-lite.result }}
+          DEBT_RESULT: ${{ needs.check-new-debt.result }}
+          SECRET_RESULT: ${{ needs.secret-scan.result }}
+        run: node scripts/required-ci-policy.mjs verdict

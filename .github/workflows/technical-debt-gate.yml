@@ -1,5 +1,6 @@
 name: Technical Debt Steward Gate
 on:
+  workflow_call:
   pull_request:
   push:
     branches: [main]
@@ -24,5 +25,5 @@ jobs:
           node scripts/audit-repository-structure.mjs
       - name: Refuse new unresolved debt in changed code
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: node scripts/verify-technical-debt.mjs "$BASE_SHA"

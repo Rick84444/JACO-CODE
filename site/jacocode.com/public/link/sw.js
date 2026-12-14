@@ -1,12 +1,18 @@
 // JACO Remote service worker: an offline app shell and Web Push. It never caches account data: the Link API,
 // the WebSocket and sign-in always go to the network, and notifications carry only a generic title.
-const CACHE = 'jaco-remote-v2';
-const SHELL = ['/link/remote.html', '/link/remote.js', '/link/call.js', '/link/runtime-identity.js', '/link/style.css', '/link/theme.css', '/link/aura-orb.webm', '/link/aura-orb-poster.webp', '/link/icon.svg', '/link/manifest.webmanifest', '/link/memory-tree.png'];
+const CACHE = 'jaco-remote-v6';
+const SHELL = ['/link/remote.html', '/link/remote.js', '/link/call.js', '/link/runtime-identity.js', '/link/style.css', '/link/theme.css', '/link/desktop.css', '/brand/jaco-logo.png', '/link/aura-96d5e9ec.webp', '/link/windows.mjs', '/link/desktop-taskbar.mjs', '/link/local-tools.mjs', '/link/windows.css', '/link/hub.css', '/link/icon.svg', '/link/manifest.webmanifest', '/link/memory-tree.png'];
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then(async cache => {
+    await Promise.all(SHELL.map(async path => {
+      const response=await fetch(path,{cache:'reload'});
+      if(!response.ok||response.redirected)throw Error('Remote asset unavailable: '+path);
+      await cache.put(path,response);
+    }));
+  }).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('jaco-remote-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', event => {
   const request = event.request, url = new URL(request.url);
@@ -14,9 +20,9 @@ self.addEventListener('fetch', event => {
       url.pathname.startsWith('/link/v1/') || url.pathname === '/link/ws' || url.pathname === '/link/sw.js') return;
   // Fresh when online, the last good copy when offline.
   event.respondWith(fetch(request).then(response => {
-    if (response.ok && SHELL.includes(url.pathname)) { const copy = response.clone(); event.waitUntil(caches.open(CACHE).then(c => c.put(request, copy))); }
+    if (response.ok && !response.redirected && !url.search && SHELL.includes(url.pathname)) { const copy = response.clone(); event.waitUntil(caches.open(CACHE).then(c => c.put(request, copy))); }
     return response;
-  }).catch(() => caches.match(request, { ignoreSearch: true }).then(hit => hit || (request.mode === 'navigate' ? caches.match('/link/remote.html') : Response.error()))));
+  }).catch(() => caches.open(CACHE).then(c => c.match(request)).then(hit => hit || (request.mode === 'navigate' && ['/link/remote','/link/remote.html'].includes(url.pathname) ? caches.open(CACHE).then(c=>c.match('/link/remote.html')) : Response.error()))));
 });
 self.addEventListener('push', event => {
   let data = {};

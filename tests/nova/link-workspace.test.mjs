@@ -1,0 +1,181 @@
+// The computer's own tools for assistants: closed by default, workspace-only, and nothing changes without approval.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createLinkWorkspace, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from '../../runtime/src/server/connected/linkWorkspace.mjs';
+import { permittedRemoteCall, validateRemoteCall, REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../../site/jacocode.com/link-protocol.mjs';
+
+function build(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-ws-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'src')); fs.mkdirSync(path.join(root, '.git')); fs.writeFileSync(path.join(root, 'src', 'a.txt'), 'hello\n'); fs.writeFileSync(path.join(root, '.env'), 'KEY=1');
+  const actions = [];
+  const resolve = rel => { const full = path.resolve(root, rel); if (path.relative(root, full).startsWith('..') || path.isAbsolute(rel)) throw new Error('Path escapes workspace'); return full; };
+  const ws = createLinkWorkspace({ file: path.join(root, 'state', 'ws.json'), root: () => root, resolve, queue: a => actions.push(a), find: id => actions.find(a => a.id === id) });
+  return { ws, root, actions };
+}
+const refused = (fn, code) => assert.throws(fn, e => e.message === code);
+
+test('closed by default, then read, then act', t => {
+  const { ws } = build(t);
+  refused(() => ws.read({ path: 'src/a.txt' }), 'WORKSPACE_TOOLS_OFF');
+  ws.setAccess('read');
+  assert.equal(ws.read({ path: 'src/a.txt' }).content, 'hello\n');
+  refused(() => ws.proposeWrite({ path: 'src/a.txt', content: 'x' }), 'WORKSPACE_TOOLS_READ_ONLY');
+  assert.throws(() => ws.setAccess('root'), /INVALID_ACCESS/);
+});
+
+test('reads stay inside the workspace and never show secrets', t => {
+  const { ws } = build(t); ws.setAccess('read');
+  for (const p of ['../outside.txt', '/etc/passwd', '.env', '.git/config', 'src/../.env']) refused(() => ws.read({ path: p }), 'PATH_NOT_ALLOWED');
+  assert.deepEqual(ws.read({ path: '.' }).entries.map(e => e.name).filter(n => n.startsWith('.')), [], 'secrets and .git are not even listed');
+});
+
+test('a write is queued, never made, and a stale hash is refused', async t => {
+  const { ws, root, actions } = build(t); ws.setAccess('act');
+  const hash = ws.read({ path: 'src/a.txt' }).sha256;
+  const queued = ws.proposeWrite({ path: 'src/a.txt', content: 'changed\n', expectedHash: hash, chat: 'ChatGPT' });
+  assert.equal(queued.status, 'PENDING_APPROVAL');
+  assert.equal(fs.readFileSync(path.join(root, 'src', 'a.txt'), 'utf8'), 'hello\n', 'nothing is written before approval');
+  assert.equal(actions[0].type, 'file_write'); assert.equal(actions[0].status, 'pending'); assert.equal(actions[0].currentCode, 'hello\n');
+  refused(() => ws.proposeWrite({ path: 'src/a.txt', content: 'x', expectedHash: 'f'.repeat(64) }), 'FILE_CHANGED');
+  refused(() => ws.proposeWrite({ path: '.env', content: 'x' }), 'PATH_NOT_ALLOWED');
+  refused(() => ws.proposeWrite({ path: 'src/a.txt', content: '' }), 'CONTENT_NOT_ALLOWED');
+  assert.equal(ws.status(queued.actionId).status, 'PENDING_APPROVAL');
+  actions[0].status = 'executed'; actions[0].result = { success: true, beforeHash: 'a', afterHash: 'b' };
+  assert.equal(ws.status(queued.actionId).status, 'UNKNOWN', 'legacy receipt is not proof');
+  assert.equal(ws.status(queued.actionId).afterHash, undefined);
+  const target = path.join(root, 'src', 'a.txt');
+  fs.writeFileSync(target, 'changed\n'); // simulate the approved executor, not the proposal
+  const proof = await verifyApprovedLinkWrite(target, 'changed\n');
+  actions[0].result = { success: true, beforeHash: hash, ...proof };
+  const receipt = ws.status(queued.actionId);
+  assert.equal(receipt.status, 'DONE');
+  assert.equal(receipt.verified, true);
+  assert.equal(receipt.afterHash, ws.read({ path: 'src/a.txt' }).sha256);
+  refused(() => ws.status('action-1'), 'NOT_FOUND');
+});
+
+test('Link workspace has no terminal proposal method or queue, even with act access', t => {
+  const { ws, actions } = build(t);
+  ws.setAccess('act');
+  assert.equal(Object.hasOwn(ws, 'proposeRun'), false);
+  assert.deepEqual(actions, []);
+});
+
+test('legacy Link terminal proposals are blocked even after approval, preserving completed receipts', t => {
+  const { ws, actions } = build(t);
+  const old = { id: 'legacy-terminal', type: 'terminal_exec', source: 'link-assistant', status: 'approved', command: 'git status' };
+  const terminal = { id: 'manual-terminal', type: 'terminal_exec', status: 'approved', command: 'git status' };
+  const write = { id: 'legacy-edit', type: 'file_write', source: 'link-assistant', status: 'approved' };
+  assert.equal(refuseLegacyLinkTerminalAction(old), true);
+  assert.equal(old.status, 'rejected');
+  assert.equal(old.result.error, REMOTE_COMMAND_RETIRED);
+  assert.match(old.result.output, /local JACO Terminal/);
+  assert.equal(refuseLegacyLinkTerminalAction(terminal), false);
+  assert.equal(terminal.status, 'approved');
+  assert.equal(refuseLegacyLinkTerminalAction(write), false);
+  assert.equal(write.status, 'approved');
+  const historic = { ...old, id: 'historic-terminal', status: 'executed', result: { exitCode: 0, output: 'observed fixture' } };
+  actions.push(historic);
+  assert.equal(refuseLegacyLinkTerminalAction(historic), true);
+  assert.equal(ws.status(historic.id).status, 'DONE');
+  assert.equal(ws.status(historic.id).output, 'observed fixture');
+});
+
+test('local HTTP run endpoint cannot dispatch or queue commands and the common executor blocks legacy proposals', () => {
+  const server = fs.readFileSync(new URL('../../runtime/server.ts', import.meta.url), 'utf8');
+  const route = server.slice(server.indexOf("app.post('/api/aura/workbench/link/workspace/run'"), server.indexOf("app.post('/api/aura/workbench/link/workspace/search'"));
+  assert.match(route, /res\.status\(410\).*\.json\(\{/);
+  assert.match(route, /REMOTE_COMMAND_RETIRED_MESSAGE/);
+  assert.doesNotMatch(route, /execute|req\.body|propose|queue/);
+  assert.match(REMOTE_COMMAND_RETIRED_MESSAGE, /Nothing was queued or run/);
+  const executor = server.slice(server.indexOf('const executeTerminalAction'), server.indexOf('const child = spawn(executable'));
+  assert.ok(executor.includes('if (refuseLegacyLinkTerminalAction(action)) return Promise.resolve();'));
+  assert.ok(executor.indexOf('refuseLegacyLinkTerminalAction(action)') < executor.indexOf('let executable'));
+});
+test('the link may reach the workspace routes, and only those', () => {
+  for (const r of ['read', 'search', 'write', 'edit', 'status']) assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/link/workspace/' + r), true);
+  const retiredPath = '/api/aura/workbench/link/workspace/run';
+  assert.equal(permittedRemoteCall('POST', retiredPath), false);
+  assert.equal(validateRemoteCall({ type: 'rpc', id: 'legacy-run-1234', method: 'POST', path: retiredPath, body: { command: 'git status' } }).ok, false);
+  assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/link/workspace/access'), false, 'opening the tools is the operator’s own act');
+  assert.equal(permittedRemoteCall('GET', '/api/aura/workbench/link/workspace/access'), false);
+});
+
+test('search finds text without leaking secrets, and an edit needs one exact match', t => {
+  const { ws, root, actions } = build(t); ws.setAccess('act');
+  fs.writeFileSync(path.join(root, '.env.local'), 'hello secret');
+  const found = ws.search({ query: 'HELLO' });
+  assert.deepEqual(found.matches.map(m => [m.path, m.line]), [['src/a.txt', 1]]);
+  refused(() => ws.search({ query: 'x' }), 'QUERY_NOT_ALLOWED');
+  const edit = ws.proposeEdit({ path: 'src/a.txt', oldText: 'hello', newText: 'bye' });
+  assert.equal(edit.status, 'PENDING_APPROVAL');
+  assert.equal(actions[0].newContent, 'bye\n'); assert.equal(fs.readFileSync(path.join(root, 'src', 'a.txt'), 'utf8'), 'hello\n');
+  refused(() => ws.proposeEdit({ path: 'src/a.txt', oldText: 'nope', newText: 'x' }), 'EDIT_TEXT_NOT_FOUND');
+  fs.writeFileSync(path.join(root, 'src', 'b.txt'), 'aa aa');
+  refused(() => ws.proposeEdit({ path: 'src/b.txt', oldText: 'aa', newText: 'x' }), 'EDIT_TEXT_NOT_UNIQUE');
+  refused(() => ws.proposeEdit({ path: '.env', oldText: 'K', newText: 'x' }), 'PATH_NOT_ALLOWED');
+});
+
+test('review fixes: whole-file hash at an offset and no symlink bypass', async t => {
+  const { ws, root } = build(t); ws.setAccess('act');
+  const whole = ws.read({ path: 'src/a.txt' }).sha256;
+  assert.equal(ws.read({ path: 'src/a.txt', offset: 2 }).sha256, whole, 'the hash always covers the whole file');
+  try { fs.symlinkSync(path.join(root, '.env'), path.join(root, 'alias.txt')); } catch { return; }
+  refused(() => ws.read({ path: 'alias.txt' }), 'PATH_NOT_ALLOWED');
+  refused(() => ws.proposeWrite({ path: 'alias.txt', content: 'x' }), 'PATH_NOT_ALLOWED');
+});
+
+test('Link rejects launcher fallback and legacy unscoped grants; switching projects invalidates reads and approvals', t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-project-scope-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const state = path.join(parent, 'data'), projectA = path.join(parent, 'a'), projectB = path.join(parent, 'b');
+  for (const dir of [state, projectA, projectB]) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'README.md'), 'same fixture');
+  }
+  const accessFile = path.join(state, 'access.json'), pending = [];
+  let selected = null;
+  const ws = createLinkWorkspace({ file: accessFile, root: () => selected, protectedRoots: [state],
+    queue: x => pending.push(x), find: () => null });
+  fs.writeFileSync(accessFile, JSON.stringify({ access: 'act' }));
+  assert.equal(ws.access(), 'off');
+  refused(() => ws.read({ path: '.' }), 'WORKSPACE_PROJECT_NOT_SELECTED');
+  refused(() => ws.setAccess('read'), 'WORKSPACE_PROJECT_NOT_SELECTED');
+  for (const candidate of [state, parent]) {
+    selected = candidate;
+    refused(() => ws.setAccess('act'), 'WORKSPACE_PROJECT_NOT_ALLOWED');
+  }
+  selected = projectA;
+  refused(() => ws.read({ path: '.' }), 'WORKSPACE_TOOLS_OFF');
+  ws.setAccess('act');
+  const read = ws.read({ path: 'README.md' });
+  assert.equal(read.content, 'same fixture');
+  ws.proposeWrite({ path: 'README.md', content: 'updated', expectedHash: read.sha256 });
+  assert.equal(ws.approvalPath(pending[0]), path.join(projectA, 'README.md'));
+  selected = projectB;
+  assert.equal(ws.access(), 'off');
+  refused(() => ws.read({ path: 'README.md' }), 'WORKSPACE_PROJECT_CHANGED');
+  refused(() => ws.search({ query: 'fixture' }), 'WORKSPACE_PROJECT_CHANGED');
+  refused(() => ws.approvalPath(pending[0]), 'WORKSPACE_PROJECT_CHANGED');
+  ws.setAccess('act');
+  refused(() => ws.approvalPath(pending[0]), 'WORKSPACE_PROJECT_CHANGED');
+  assert.equal(ws.read({ path: 'README.md' }).content, 'same fixture');
+});
+
+test('Link rejects targets through a directory junction and excludes state from listings and searches', t => {
+  const { ws, root } = build(t);
+  ws.setAccess('act');
+  const state = path.join(root, '.agent-state');
+  fs.mkdirSync(state);
+  fs.writeFileSync(path.join(state, 'inside.txt'), 'private fixture');
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(state, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.ok(ws.read({ path: '.' }).entries.every(e => e.name !== '.agent-state' && e.name !== 'alias'));
+  assert.deepEqual(ws.search({ query: 'private fixture' }).matches, []);
+  refused(() => ws.read({ path: 'alias/inside.txt' }), 'PATH_NOT_ALLOWED');
+  refused(() => ws.proposeWrite({ path: 'alias/new.txt', content: 'x' }), 'PATH_NOT_ALLOWED');
+});

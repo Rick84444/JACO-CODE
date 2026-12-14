@@ -2,6 +2,7 @@
 // Windows Aura, not a second executor or a cloud mirror of local memory.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
 import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES } from '../../../../site/jacocode.com/link-protocol.mjs';
 
@@ -11,6 +12,7 @@ const DEFAULT_ORIGIN = 'https://jacocode.com';
 const TRUSTED_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
 const RETRY_MS = 10_000;
+const localUpgradeFiles = new WeakMap();
 const json = (value) => JSON.stringify(value);
 const validHostToken = x => typeof x==='string' && x.length>80 && x.length<1600;
 const fileSafe = file => {
@@ -51,13 +53,14 @@ const isLocal = input => {
  *   cancel?: typeof clearTimeout,
  *   wake?: {describe:()=>Promise<any>, wake:(mac:string)=>Promise<any>}|null
  *   healthProvider?: (()=>Promise<any>)|null,
- *   healthEveryMs?: number
+ *   healthEveryMs?: number,
+ *   identityProvider?: (()=>Promise<{name:string, machineId:string}>)|null
  * }} [options]
  */
 export function createJacoLinkHost({
   file, localBaseUrl='http://127.0.0.1:3000', origin=DEFAULT_ORIGIN,
   fetchImpl=fetch, websocketFactory=(url,options)=>new WebSocket(url,options),
-  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000,
+  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, identityProvider=null,
 }={}) {
   if(!file || !isLocal(localBaseUrl)) throw Error('LINK_REQUIRES_LOCAL_AURA');
   if(!TRUSTED_ORIGINS.has(origin))
@@ -71,9 +74,11 @@ export function createJacoLinkHost({
   const status=()=>({
     state,error,configured:Boolean(saved?.hostToken),
     deviceId:saved?.deviceId||null,
-    pairing:saved?.pending && saved.pending.until>Date.now()
+    pairing:saved?.pending && saved.pending.mode!=='upgrade' && saved.pending.until>Date.now()
       ? {code:saved.pending.code,approvalUrl:origin+'/link/connect.html?code='+encodeURIComponent(saved.pending.code),expiresAt:new Date(saved.pending.until).toISOString()}
       : null,
+    upgradeApproval:saved?.pending?.mode==='upgrade' && saved.pending.until>Date.now()
+      ? {expiresAt:new Date(saved.pending.until).toISOString()} : null,
     pendingCalls,
     remoteUrl:origin+'/link/remote.html',
     // Never return tokens or device secrets from the local status route.
@@ -90,6 +95,7 @@ export function createJacoLinkHost({
   async function startPairing() {
     stopped=false;
     if(saved?.hostToken){connect();return status();}
+    if(saved?.pending?.mode==='upgrade' && saved.pending.until>Date.now())throw Error('UPGRADE_TARGET_ALREADY_CONFIGURED');
     const result=await exchange('/start',{method:'POST'});
     if(!CODE.test(String(result.code||'')) || typeof result.pollToken!=='string' ||
         result.pollToken.length<30 || Number(result.expiresIn)!==600)throw Error('LINK_PAIR_RESPONSE_INVALID');
@@ -99,12 +105,49 @@ export function createJacoLinkHost({
     arm(()=>{void poll().catch(e=>{report('PAIRING_ERROR',String(e.message).slice(0,130));arm(()=>void poll().catch(()=>{}),RETRY_MS);});},2500);
     return status();
   }
+  // Called only by the local upgrade controller. No remote RPC or generic
+  // credential accessor exposes the existing ticket or the new polling secret.
+  let preparingUpgrade=false;
+  async function issueUpgradeAttestation({version,nonce,pollHash,issuedAt}={}){
+    if(!saved?.hostToken)throw Error('UPGRADE_SOURCE_NOT_PAIRED');
+    if(!CODE.test(String(nonce||''))||!/^[A-Za-z0-9_-]{43}$/.test(pollHash||'')||
+       !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(version||'')||!Number.isSafeInteger(issuedAt))
+      throw Error('INVALID_UPGRADE_REQUEST');
+    const result=await exchange('/enrollment/attest',{
+      method:'POST',headers:{authorization:'Bearer '+saved.hostToken,'content-type':'application/json'},
+      body:json({version,nonce,pollHash,issuedAt}),
+    });
+    return {requestId:result.requestId,expiresAt:result.expiresAt};
+  }
+  async function beginUpgradeFrom(source,version){
+    if(preparingUpgrade||saved?.hostToken||saved?.pending?.until>Date.now())throw Error('UPGRADE_TARGET_ALREADY_CONFIGURED');
+    if(typeof source?.issueUpgradeAttestation!=='function'||source===api||localUpgradeFiles.get(source)===localUpgradeFiles.get(api))throw Error('UPGRADE_SOURCE_INVALID');
+    // Reserve the one active request before the asynchronous cloud operation.
+    preparingUpgrade=true;
+    try{
+      const pollToken=randomBytes(32).toString('base64url'), issuedAt=Date.now();
+      const request=await source.issueUpgradeAttestation({
+        version,nonce:randomBytes(18).toString('base64url'),pollHash:createHash('sha256').update(pollToken).digest('base64url'),issuedAt,
+      });
+      const until=Date.parse(request?.expiresAt);
+      if(!CODE.test(String(request?.requestId||''))||!Number.isFinite(until)||until<=Date.now()||until>issuedAt+610_000)
+        throw Error('LINK_PAIR_RESPONSE_INVALID');
+      persist({pending:{mode:'upgrade',code:request.requestId,pollToken,until}});
+      stopped=false;
+      report('AWAITING_ACCOUNT_APPROVAL');
+      arm(()=>void poll(),1200);
+      return status();
+    } finally {preparingUpgrade=false;}
+  }
   async function poll() {
     if(!saved?.pending || stopped)return;
     if(saved.pending.until<Date.now()){persist({});report('PAIRING_EXPIRED');return;}
     try{
       const p=saved.pending;
-      const r=await exchange('/poll?code='+encodeURIComponent(p.code),{
+      const r=p.mode==='upgrade'?await exchange('/enrollment/poll',{
+        method:'POST',headers:{authorization:'Bearer '+p.pollToken,'content-type':'application/json'},
+        body:json({requestId:p.code}),
+      }):await exchange('/poll?code='+encodeURIComponent(p.code),{
         headers:{authorization:'Bearer '+p.pollToken},
       });
       if(r.state==='APPROVED') {
@@ -241,7 +284,7 @@ export function createJacoLinkHost({
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
     socket=candidate;
-    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
+    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
       if(raw.length>64*1024)return;
@@ -281,6 +324,14 @@ export function createJacoLinkHost({
       if(!stopped){report('RECONNECTING');arm(connect,RETRY_MS);}
     });
   }
+  // The computer's real name and machine id go first, so jacocode.com can name it and replace an older pairing of it.
+  async function sendIdentity(candidate){
+    if(!identityProvider)return;
+    try{
+      const {name,machineId}=await identityProvider();
+      if(candidate.readyState===1&&(name||machineId))candidate.send(json({type:'host_identity',name:String(name||'').slice(0,64),machineId:String(machineId||'')}));
+    }catch{/* An unnamed computer is shown as "Windows PC" until it can say who it is. */}
+  }
   // Computer Health: a small summary (numbers and short labels, see computer-health.mjs) goes over the same
   // host socket when it connects and every few minutes, so jacocode.com can show this computer's state.
   let healthTimer=null;
@@ -303,5 +354,7 @@ export function createJacoLinkHost({
   }
   function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
-  return {startPairing,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth};
+  const api={startPairing,beginUpgradeFrom,issueUpgradeAttestation,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth};
+  localUpgradeFiles.set(api,process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file));
+  return api;
 }

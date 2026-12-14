@@ -16,6 +16,10 @@ const RELEASE_ZIPS = new Map([
   ['/download/jaco-lite-windows.zip', 'jaco-lite-windows'],
   ['/download/jaco-lite-android.zip', 'jaco-lite-android'],
 ]);
+// The Windows Setup is built by the "JACO Windows installer" workflow and published on a GitHub release. The release
+// also carries a copy under this fixed name, so "latest" always resolves to the newest stable Setup.
+const SETUP_EXE = '/download/JACO-Setup.exe';
+const SETUP_URL = 'https://github.com/Rick84444/JACO-CODE/releases/latest/download/JACO-Setup-win-x64.exe';
 const LINK_ENTRY = new Set(['/login', '/login/', '/link', '/link/']);
 const RELEASES = 'https://github.com/Rick84444/JACO-CODE/releases/download';
 
@@ -38,7 +42,7 @@ export function withHeaders(response, pathname, { noStore = false } = {}) {
   res.headers.set('x-content-type-options', 'nosniff');
   res.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
   // Only the signed-in remote page may ask for the microphone (voice calls with Aura); speech is turned into text on the phone.
-  res.headers.set('permissions-policy', `camera=(), microphone=(${pathname === LINK_REMOTE ? 'self' : ''}), geolocation=()`);
+  res.headers.set('permissions-policy', `camera=(), microphone=(${(pathname === LINK_REMOTE || pathname === '/link/remote') ? 'self' : ''}), geolocation=()`);
   if (noStore) {
     res.headers.set('cache-control', 'no-store');
     return res;
@@ -118,6 +122,7 @@ export default {
     if (LINK_ENTRY.has(url.pathname)) return Response.redirect(url.origin + LINK_REMOTE, 302);
     if (url.pathname === '/health') return Response.json({ ok: true, service: 'jaco-site' });
     if (url.pathname === '/robots.txt') return new Response(ROBOTS, { headers: { 'content-type': 'text/plain' } });
+    if (url.pathname === SETUP_EXE) return Response.redirect(SETUP_URL, 302);
     // Resolve the release version from the deployed manifest; the installers still verify the SHA-256.
     if (RELEASE_ZIPS.has(url.pathname)) {
       const asset = await env.ASSETS.fetch(request);

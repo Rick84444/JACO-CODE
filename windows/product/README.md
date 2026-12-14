@@ -4,15 +4,16 @@ This is the canonical **full runtime** Windows product, not the portable JACO Li
 A Windows GitHub Actions runner installs Node 24 dependencies, builds the real runtime,
 assembles a production payload and compiles an Inno Setup \`JACO-Setup-X.Y.Z-win-x64.exe\`.
 
-- Setup requires **Windows UAC administrator consent**; binaries install under
-  \`%ProgramFiles%\JACO CODE\`. The running JACO application never requires admin rights.
+- Setup installs for the **current Windows user**, without an administrator prompt.
+  Binaries live in `%LOCALAPPDATA%\Programs\JACO CODE`; any previous machine-wide
+  `%ProgramFiles%\JACO CODE` installation is not overwritten or removed.
 - Start menu and optional Desktop shortcut: **JACO CODE**.
 - Initial app state, private tokens, mission ledger and startup logs: \`%LOCALAPPDATA%\JACO\`.
   **Uninstall does not erase user data**. Reinstallation reuses existing settings.
 - The GUI checks the GitHub Releases *stable* channel, not unmerged commits or
   the development branch. A **new signed-off Windows installer artifact** is required.
 - The update announcement opens the official GitHub installer download. Installer execution
-  requires the user's explicit action and Windows UAC; no model can silently elevate.
+  requires the user's explicit action. Optional VirtualBox setup remains separate and can require administrator approval.
 - A tag \`vX.Y.Z\` must match \`windows/product/version.json.version\` before publishing. The Windows desktop distribution version is separate from the canonical Android/Termux runtime identity.
   A checked Windows artifact and accompanying SHA256 checksum are attached to that release.
 - CI cannot guarantee trust by itself: configure Authenticode signing and perform a clean
@@ -31,6 +32,6 @@ Do not point the installed \`JACO_DATA_DIR\` into Program Files.
 The installer task *Create Aura's own Windows computer* runs `aura-computer/New-AuraComputer.ps1`. It installs VirtualBox if needed, downloads the Windows 11 Enterprise evaluation ISO from Microsoft (or uses `-IsoPath`), creates a VM with an unattended install and bootstraps JACO, Chrome and the Chrome Remote Desktop host inside it. Aura then works in that VM with continuous Laser Vision. Needs about 41 GB free disk and 8 GB RAM. The only manual step is signing in to Chrome Remote Desktop inside the VM. Windows is not redistributed; the evaluation runs 90 days, after which a licensed ISO is needed.
 ### Local JACO plugin candidate (Windows desktop only)
 
-The same Setup payload contains `local-mcp-plugin`. It is a local distribution of the JACO plugin, not a second runtime or a service with a listening port. In a supported local desktop testing setup, import this folder as the JACO plugin. The plugin starts the bundled Node process using the machine-scoped install path registered by Setup. Only `jaco_identity` is exposed; it checks that the fixed loopback runtime reports the same source commit and version as the installed build, without sending a token or reading private configuration.
+The same Setup payload contains `local-mcp-plugin`. It is a local distribution of the JACO plugin, not a second runtime or a service with a listening port. In a supported local desktop testing setup, import this folder as the JACO plugin. The plugin starts the bundled Node process using the current-user install path registered by Setup (with a read-only legacy registry fallback). Only `jaco_identity` is exposed; it checks that the fixed loopback runtime reports the same source commit and version as the installed build, without sending a token or reading private configuration.
 
 This does not silently authorize or install a ChatGPT plugin, and is not an ordinary web-chat connection. Public desktop-only MCP submission requires OpenAI eligibility, review and approval. Windows Authenticode signing is a separate release requirement.

@@ -16,7 +16,7 @@ import { GameboardMark } from './GameboardMark';
 // what it builds on and leads to, what it needs, and the notes Aura and its helpers left; the operator can answer
 // there, and Aura takes it into the next steps.
 type Need = { kind: string; label: string; approval: boolean; state?: 'have' | 'missing' | 'approval' | null };
-type Comment = { id: string; nodeKey: string | null; text: string; at: string; author?: 'aura' | 'operator' };
+type Comment = { id: string; nodeKey: string | null; text: string; at: string; author?: 'aura' | 'operator' | 'assistant' | 'unknown' };
 type Node = { key: string; title: string; objective: string; status: string; statusText: string; failure: string | null; dependencies: string[]; needs: Need[]; comments: Comment[]; missionId?: string | null; evidenceRefs?: string[]; updatedAt?: number | string | null };
 // A decision waiting for the operator (the runtime's approval center), tied to a step through its mission.
 export type Decision = { id: string; kind: string; title: string; risk: string; reason: string; actions: string[]; details?: Record<string, any> };
@@ -159,7 +159,7 @@ function Notes({ comments }: { comments: Comment[] }) {
   if (!comments.length) return null;
   return <div className="mt-3 space-y-1.5">{comments.map(c => <div key={c.id} className="flex gap-1.5 text-sm">
     {c.author === 'aura' ? <img src="/branding/aura-memory.png" alt="" aria-hidden="true" width={20} height={20} className="mt-0.5 h-5 w-5 shrink-0 rounded-full" title={tr('Sparat i minnet', 'Saved to memory')} /> : <MessageSquare size={14} className="mt-0.5 text-neutral-300" />}
-    <span><strong className="font-medium">{c.author === 'aura' ? 'Aura' : tr('Du', 'You')}:</strong> {c.text}</span>
+    <span><strong className="font-medium">{c.author === 'aura' ? 'Aura' : c.author === 'operator' ? tr('Du', 'You') : tr('Observation', 'Observation')}:</strong> {c.text}</span>
   </div>)}</div>;
 }
 
@@ -249,7 +249,7 @@ function DecisionRow({ decision, onDone, compact = false }: { decision: Decision
 function AllowNeed({ graphId, node, need, onSaved }: { graphId: string; node: Node; need: Need; onSaved: () => void }) {
   const { tr } = useUiLanguage();
   const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const allowed = node.comments.some(c => c.author !== 'aura' && c.text.includes(need.label) && /^(Ja|Yes):/.test(c.text));
+  const allowed = node.comments.some(c => c.author === 'operator' && c.text.includes(need.label) && /^(Ja|Yes):/.test(c.text));
   if (allowed || state === 'saved') return <span className="rounded bg-emerald-950 px-2 py-0.5 text-xs text-emerald-200">{need.label}: {tr('ditt ja finns', 'you said yes')}</span>;
   const text = need.kind === 'payment'
     ? tr(`Ja: ${need.label} får förberedas i det här steget. Fråga mig vid själva betalningen.`, `Yes: ${need.label} may be prepared in this step. Ask me at the payment itself.`)

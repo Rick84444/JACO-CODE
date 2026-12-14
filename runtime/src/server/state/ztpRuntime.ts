@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { auraLegacyStatePath } from '../../lib/auraLegacyStatePath.mjs';
 import fs from 'fs';
 import path from 'path';
 
@@ -350,7 +351,7 @@ let globalZTPInstance: ZTPRuntime | null = null;
 
 export function getZTPRuntime(): ZTPRuntime {
   if (!globalZTPInstance) {
-    const defaultJournalPath = path.join(process.cwd(), '.jaco', 'data', 'ztp-main.journal');
+    const defaultJournalPath = auraLegacyStatePath('data', 'ztp-main.journal');
     globalZTPInstance = new ZTPRuntime('jaco_studio_main', defaultJournalPath);
 
     // Initialize base system state if empty

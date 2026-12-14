@@ -102,7 +102,8 @@ test('Aura notes are kept apart from the operator comments', () => {
   try {
     const c = createPlanComments({ file: path.join(d, 'c.json') });
     assert.equal(c.add({ graphId: 'g', nodeKey: 'a', text: 'Hittade tre forum', author: 'aura' }).author, 'aura');
-    assert.equal(c.add({ graphId: 'g', text: 'Bra', author: 'something-else' }).author, 'operator');
+    assert.equal(c.add({ graphId: 'g', text: 'Human note', author: 'operator' }).author, 'operator');
+    assert.equal(c.add({ graphId: 'g', text: 'Bra', author: 'something-else' }).author, 'unknown');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
@@ -141,4 +142,28 @@ test('an API need is had only when an MCP tool is observed answering, and missin
   assert.equal(needStatus({ kind: 'api' }, { observed: { usable: ['web-fetch'], blocked: [] } }), 'missing', 'a built-in task is not a service connection');
   assert.equal(needStatus({ kind: 'api' }, { observed: { usable: ['mcp:git.git_log'], blocked: [] } }), 'have');
   assert.equal(needStatus({ kind: 'api' }, { observed: { usable: ['mcp:git.git_log'], blocked: [{ tool: 'mcp:git.git_push' }] } }), 'missing', 'one observed failure is reported, not hidden');
+});
+
+test('a goal that has ended asks for no approval, and a cancelled goal cancels the steps that were still open', () => {
+  const csv = { id: 'g-csv', title: 'Fraktklar CSV', objective: 'Make the freight CSV and test it locally with the price column', status: 'VERIFIED',
+    nodes: [
+      { key: 'a', title: 'Write the CSV exporter', objective: 'Export orders with a price column', status: 'VERIFIED' },
+      { key: 'b', title: 'Sell nothing: test locally', objective: 'Run the local CSV test', status: 'VERIFIED' },
+    ] };
+  const done = planView(csv, { language: 'en' });
+  assert.deepEqual(done.needsApproval, [], 'a verified goal has nothing waiting for approval');
+  assert.ok(!needsFor('Export orders with a price column').some(n => n.kind === 'payment'), 'a price column is not a payment');
+  assert.ok(needsFor('Take payment with Stripe').some(n => n.kind === 'payment' && n.approval));
+
+  const live = planView({ ...csv, status: 'ACTIVE', nodes: [{ key: 'p', title: 'Take payment with Stripe', objective: '', status: 'READY' }] }, { language: 'en' });
+  assert.ok(live.needsApproval.some(n => n.kind === 'payment'), 'an open step still asks');
+  const finishedStepOnly = planView({ ...csv, status: 'ACTIVE', nodes: [{ key: 'p', title: 'Take payment with Stripe', objective: '', status: 'VERIFIED' }, { key: 'q', title: 'Write notes', objective: '', status: 'READY' }] }, { language: 'en' });
+  assert.deepEqual(finishedStepOnly.needsApproval, [], 'a finished step has had its approval');
+
+  const cancelled = planView({ id: 'g-cap', title: 'Capital Mission 001', objective: 'x', status: 'CANCELLED',
+    nodes: [{ key: 'a', title: 'Run', objective: '', status: 'RUNNING' }, { key: 'b', title: 'Done before', objective: '', status: 'VERIFIED', evidence_refs: ['r1'] }, { key: 'c', title: 'Old', objective: '', status: 'SUPERSEDED' }] }, { language: 'en' });
+  assert.deepEqual(cancelled.nodes.map(n => n.status), ['CANCELLED', 'VERIFIED', 'SUPERSEDED']);
+  assert.equal(cancelled.nodes[0].statusText, 'Cancelled');
+  assert.deepEqual(cancelled.progress, { done: 1, total: 1 });
+  assert.deepEqual(cancelled.needsApproval, []);
 });

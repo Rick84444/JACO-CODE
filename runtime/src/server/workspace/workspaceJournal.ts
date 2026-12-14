@@ -4,6 +4,7 @@
  * schema versioning (jaco.workspace.v1), sequence counters, and state reduction.
  */
 
+import { auraLegacyStatePath } from '../../lib/auraLegacyStatePath.mjs';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -117,7 +118,7 @@ export class WorkspaceJournal {
   private reducedState: WorkspaceState;
 
   private constructor() {
-    this.storageDir = path.join(process.cwd(), '.jaco', 'workspace');
+    this.storageDir = auraLegacyStatePath('workspace');
     this.journalFile = path.join(this.storageDir, 'events.ndjson');
 
     // Calculate schema hash deterministically

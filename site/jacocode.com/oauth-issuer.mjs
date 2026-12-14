@@ -14,8 +14,8 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCod
 
 export const SCOPES = Object.freeze({
   'jaco.read': { sv: 'Se dina datorer, Auras status och planen på din Gameboard', en: 'See your computers, Aura’s status and the plan on your Gameboard' },
-  'jaco.tools': { sv: 'Läsa genom de MCP-kopplingar du själv delar på datorn', en: 'Read through the MCP connections you share on the computer' },
-  'jaco.write': { sv: 'Ändra och ta bort genom de MCP-kopplingar som du har gett full access på datorn', en: 'Change and delete through the MCP connections you gave full access on the computer' },
+  'jaco.tools': { sv: 'Läsa genom de MCP-kopplingar du själv delar på datorn, och läsa filer där om du öppnar datorverktyg', en: 'Read through the MCP connections you share on the computer, and read files there if you open computer tools' },
+  'jaco.write': { sv: 'Ändra och ta bort genom de MCP-kopplingar som du har gett full access på datorn, och föreslå filändringar där som du godkänner först', en: 'Change and delete through the MCP connections you gave full access on the computer, and propose file changes there that you approve first' },
   'jaco.goal': { sv: 'Ge Aura nya mål. Aura kan börja arbeta på datorn enligt dina befintliga regler', en: 'Give Aura new goals. Aura may start working on the computer under your existing rules' },
   'jaco.memory': { sv: 'Läsa och skriva det gemensamma minnet som dina chattar delar, och kommentera planen', en: 'Read and write the shared memory your chats use, and comment on the plan' },
 });
@@ -49,6 +49,12 @@ const registrable = uri => {
     if (u.hostname === 'chatgpt.com' && (u.pathname === '/connector_platform_oauth_redirect' || /^\/connector\/oauth\/[A-Za-z0-9_-]{1,120}$/.test(u.pathname))) return 'ChatGPT';
     if (u.hostname === 'chat.openai.com' && /^\/aip\/[A-Za-z0-9_-]{1,120}\/oauth\/callback$/.test(u.pathname)) return 'ChatGPT';
     if (u.hostname === 'claude.ai' && u.pathname === '/api/mcp/auth_callback') return 'Claude';
+    // Meta Muse (published by services that support it; Muse registers itself with exactly this address).
+    if (u.hostname === 'agent.meta.ai' && u.pathname === '/api/hatch/oauth/callback') return 'Muse';
+    // Gemini (consumer app and Enterprise). Google-owned hosts only, fixed paths. Not confirmed from Google's own documentation:
+    // the first registration seen in the log decides whether this list is complete.
+    if (['oauth-redirect.googleusercontent.com', 'oauth-redirect-sandbox.googleusercontent.com', 'oauth-redirect-test.googleusercontent.com'].includes(u.hostname) && /^\/r\/[A-Za-z0-9_-]{1,120}$/.test(u.pathname)) return 'Gemini';
+    if (['vertexaisearch.cloud.google.com', 'gemini.google.com'].includes(u.hostname) && u.pathname === '/oauth-redirect') return 'Gemini';
   } catch { /* not a URL */ }
   return null;
 };
@@ -97,6 +103,15 @@ function single(params) {
   for (const [k, v] of params) { if (Object.hasOwn(out, k)) return null; out[k] = v; }
   return out;
 }
+/** client_secret_basic: a client that asked for a secret may send its id in the Authorization header. The secret is not used. */
+function withBasicClient(request, q) {
+  const m = /^Basic ([A-Za-z0-9+/=]{1,6000})$/.exec(request.headers.get('authorization') || '');
+  if (!m || q.client_id !== undefined) return q;
+  try {
+    const id = decodeURIComponent(atob(m[1]).split(':')[0]);
+    return id ? { ...q, client_id: id } : q;
+  } catch { return q; }
+}
 async function form(request, limit = 8192) {
   if ((request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') return null;
   if (Number(request.headers.get('content-length') || 0) > limit) return null;
@@ -109,7 +124,7 @@ async function form(request, limit = 8192) {
  * @param {{origin:string, secret:string, sessionSecret:string, admits:(session:any)=>boolean, member:()=>Promise<string|null>,
  *   grants:(sub:string)=>any, allow?:(identity:string, limit:number)=>Promise<boolean>}} options
  */
-export function createIssuer({ origin, secret, sessionSecret, admits, member, grants, allow = async () => true }) {
+export function createIssuer({ origin, secret, sessionSecret, admits, member, grants, termsAccepted = async () => false, allow = async () => true }) {
   const resource = origin + '/mcp';
   /** A pinned metadata-document client, or a client that registered itself through /oauth/register. */
   async function clientFor(clientId) {
@@ -128,13 +143,16 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     try { body = text.length > 4096 ? null : JSON.parse(text); } catch { body = null; }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return fail('invalid_client_metadata', 'Invalid JSON');
     const uris = body.redirect_uris;
-    if (!Array.isArray(uris) || !uris.length || uris.length > 5 || !uris.every(u => typeof u === 'string' && u.length <= 300)) return fail('invalid_redirect_uri', 'redirect_uris must list 1 to 5 addresses');
+    if (!Array.isArray(uris) || !uris.length || uris.length > 10 || !uris.every(u => typeof u === 'string' && u.length <= 300)) return fail('invalid_redirect_uri', 'redirect_uris must list 1 to 10 addresses');
     const names = new Set(uris.map(registrable));
-    if (names.has(null) || names.size !== 1) return fail('invalid_redirect_uri', 'Unsupported redirect address');
-    if (body.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== 'none') return fail('invalid_client_metadata', 'Only public clients (none) are supported');
+    if (names.has(null) || names.size !== 1) return fail('invalid_redirect_uri', 'Unsupported redirect address: ' + String(uris.find(u => !registrable(u)) ?? uris[0]).replace(/[^\x21-\x7e]/g, '?').slice(0, 120));
+    // Some clients ask for a client secret by default. RFC 7591 3.2.1 lets the server answer with what it will do: a public client, PKCE.
+    if (body.token_endpoint_auth_method !== undefined && !['none', 'client_secret_post', 'client_secret_basic'].includes(body.token_endpoint_auth_method)) return fail('invalid_client_metadata', 'Unsupported token_endpoint_auth_method');
     const name = [...names][0], redirects = [...new Set(uris)];
+    const sealed = await seal(secret, 'client', { r: redirects, n: name });
+    if (sealed.length > 4000) return fail('invalid_redirect_uri', 'Too many or too long redirect addresses');
     return json({
-      client_id: DCR_PREFIX + await seal(secret, 'client', { r: redirects, n: name }), client_id_issued_at: Math.floor(Date.now() / 1000),
+      client_id: DCR_PREFIX + sealed, client_id_issued_at: Math.floor(Date.now() / 1000),
       client_name: name, redirect_uris: redirects, token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'], scope: ALL_SCOPES.join(' '),
     }, 201);
@@ -167,16 +185,22 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     const q = single(params);
     if (!q) return bad('Assistenten skickade en ogiltig begäran.', 'The assistant sent an invalid request.');
     const client = await clientFor(q.client_id);
-    if (!client) return bad('Assistenten stöds inte ännu. ChatGPT, Claude, Claude Code och VS Code stöds.', 'This assistant is not supported yet. ChatGPT, Claude, Claude Code and VS Code are supported.');
+    if (!client) return bad('Assistenten stöds inte ännu. ChatGPT, Claude, Claude Code, VS Code, Gemini och Muse stöds.', 'This assistant is not supported yet. ChatGPT, Claude, Claude Code, VS Code, Gemini and Muse are supported.');
     if (!client.redirect(q.redirect_uri)) return bad('Assistentens returadress stämmer inte.', 'The assistant’s return address does not match.');
     const refuse = error => ({ response: back(q.redirect_uri, { error, state: String(q.state || '').slice(0, 1024) }) });
     if (q.response_type !== 'code') return refuse('unsupported_response_type');
     if (q.code_challenge_method !== 'S256' || !SECRET.test(q.code_challenge || '') || String(q.state || '').length > 1024) return refuse('invalid_request');
     // Required: a client sent here by another server's metadata does not name this resource (RFC 8707, mix-up).
-    if (q.resource !== resource) return refuse('invalid_target');
+    // Registered clients (Gemini, Muse) may not name it; a wrong value is still refused, and PKCE and the pinned address still apply.
+    if (q.resource !== resource && !(q.resource === undefined && String(q.client_id).startsWith(DCR_PREFIX))) return refuse('invalid_target');
     const asked = String(q.scope || '').split(/\s+/).filter(s => ALL_SCOPES.includes(s));
     return { request: { c: q.client_id, r: q.redirect_uri, h: q.code_challenge, t: q.state || '', p: ALL_SCOPES.filter(s => s === 'jaco.read' || asked.includes(s)) } };
   }
+  const requestFor = q => seal(secret, 'request', { q, e: Date.now() + REQUEST_SECONDS * 1000 });
+  const termsRedirect = cookie => new Response(null, { status: 303, headers: {
+    location: '/link/terms.html?next=' + encodeURIComponent('/oauth/authorize?resume=1'),
+    'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': requestCookie(cookie),
+  } });
   async function authorize(request, url) {
     const lang = language(request), sv = lang === 'sv';
     let pending;
@@ -189,13 +213,14 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
       if (read.response) return read.response;
       pending = read.request;
     }
-    const cookie = await seal(secret, 'request', { q: pending, e: Date.now() + REQUEST_SECONDS * 1000 });
+    const cookie = await requestFor(pending);
     const login = '/auth/google?next=' + encodeURIComponent('/oauth/authorize?resume=1');
     const session = await verifySiteSession(request, sessionSecret);
     if (!session) return new Response(null, { status: 302, headers: { location: login, 'cache-control': 'no-store', 'set-cookie': requestCookie(cookie) } });
     const account = `${sv ? 'Inloggad som' : 'Signed in as'} <strong>${esc(session.email)}</strong>. <a href="${esc(login)}">${sv ? 'Byt konto' : 'Switch account'}</a>`;
     if (!SUB.test(session.sub) || !admits(session)) return page(lang, sv ? 'Kontot har inte tillgång än' : 'This account does not have access yet',
       `<p>${sv ? 'JACO Cloud är i privat förhandsversion.' : 'JACO Cloud is in private preview.'}</p><p>${account}</p>`, { status: 403, cookie });
+    if (!await termsAccepted(session.sub)) return termsRedirect(cookie);
     const client = await clientFor(pending.c);
     const consent = await seal(secret, 'consent', { q: pending, s: session.sub, g: random(24), e: Date.now() + REQUEST_SECONDS * 1000 });
     const boxes = pending.p.map(s => `<label><input type="checkbox" name="scope" value="${esc(s)}" checked${s === 'jaco.read' ? ' disabled' : ''}><span>${esc(SCOPES[s][lang])}</span></label>`).join('');
@@ -215,6 +240,7 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     if (!held || held.e < Date.now() || !session || session.sub !== held.s || !admits(session)) return again();
     const q = held.q;
     if (fields.get('decision') !== 'allow') return back(q.r, { error: 'access_denied', state: q.t });
+    if (!await termsAccepted(session.sub)) return termsRedirect(await requestFor(q));
     if (!await allow('mcp-consent:' + await sha(session.sub), 30)) return back(q.r, { error: 'temporarily_unavailable', state: q.t });
     const ticked = fields.getAll('scope');
     const code = await mint('code', session.sub, held.g);
@@ -223,7 +249,7 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     return issued ? back(q.r, { code: code.token, state: q.t }) : again();
   }
   async function token(request) {
-    const raw = await form(request), q = raw && single(raw);
+    const raw = await form(request), q = raw && single(raw) && withBasicClient(request, single(raw));
     if (!q) return oauthError('invalid_request');
     if (q.resource !== undefined && q.resource !== resource) return oauthError('invalid_target');
     if (!await clientFor(q.client_id)) return oauthError('invalid_client', 401);
@@ -231,6 +257,7 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     if (!code && q.grant_type !== 'refresh_token') return oauthError('unsupported_grant_type');
     const held = await open(code ? 'code' : 'refresh', code ? q.code : q.refresh_token);
     if (!held || (code && !/^[A-Za-z0-9._~-]{43,128}$/.test(q.code_verifier || ''))) return oauthError('invalid_grant');
+    if (code && !await termsAccepted(held.sub)) return oauthError('invalid_grant');
     const access = await mint('access', held.sub, held.grant), refresh = await mint('refresh', held.sub, held.grant);
     const common = { id: held.grant, clientId: q.client_id, access: access.hash, refresh: refresh.hash, member: await member() };
     const store = grants(held.sub);
@@ -241,7 +268,7 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     return json({ access_token: access.token, token_type: 'Bearer', expires_in: Math.max(1, result.expiresAt - Math.floor(Date.now() / 1000)), refresh_token: refresh.token, scope: result.scopes.join(' ') });
   }
   async function revoke(request) {
-    const raw = await form(request), q = raw && single(raw);
+    const raw = await form(request), q = raw && single(raw) && withBasicClient(request, single(raw));
     if (!q) return oauthError('invalid_request');
     if (!await clientFor(q.client_id)) return oauthError('invalid_client', 401);
     const held = await open('refresh', q.token) || await open('access', q.token);

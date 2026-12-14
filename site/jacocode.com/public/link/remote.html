@@ -1,35 +1,69 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-<meta name="theme-color" content="#070b14"><meta name="robots" content="noindex,nofollow">
-<link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css"><link rel="stylesheet" href="/link/theme.css">
-<title>JACO Remote — Aura</title></head>
+<meta name="theme-color" content="#0d1014"><meta name="robots" content="noindex,nofollow">
+<link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css"><link rel="stylesheet" href="/link/desktop.css"><link rel="stylesheet" href="/link/hub.css">
+<title>JACO Remote — Aura</title><link rel="stylesheet" href="/link/windows.css"></head>
 <body><div id="app" class="app">
-<header class="top"><div class="brand"><span class="brand-mark">J</span><span>JACO <em>REMOTE</em></span></div>
-<div class="top-right"><div id="state" class="state" role="status" aria-live="polite">Connecting…</div><button id="signout" class="signout" type="button" hidden>Sign out</button></div></header>
-<section class="connection"><video class="orb-mini" src="/link/aura-orb.webm" poster="/link/aura-orb-poster.webp" autoplay loop muted playsinline aria-hidden="true" tabindex="-1"></video><div><strong>Aura on your computer</strong><p id="pcstate">Checking your JACO account…</p><small id="runtimeIdentity" role="status" aria-live="polite">Runtime not verified yet</small></div>
+<header class="top"><div class="brand"><img class="logo-sm" src="/brand/jaco-logo.png" alt="JACO" width="480" height="160"><em>Remote</em></div>
+<div class="top-right"><div class="status-pill"><span>SYSTEM</span><div id="state" class="state" role="status" aria-live="polite">Connecting…</div></div><button id="callReturn" hidden>Call</button><button id="signout" class="signout" type="button" hidden aria-label="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></svg></button></div></header>
+<section class="connection"><div><strong>Aura · Windows computer</strong><p id="pcstate">Checking your JACO account…</p><small id="runtimeIdentity" role="status" aria-live="polite">Runtime not verified yet</small></div>
 <select id="host" aria-label="Choose computer" hidden></select><button id="revoke" type="button" aria-label="Revoke this computer's access" hidden>Remove</button><button id="retry" type="button" aria-label="Refresh connection">↻</button><button id="notify" type="button" hidden>Notify me</button></section>
 <section id="login" class="notice" hidden><h1>Your Aura. All your devices.</h1><p>Sign in to your JACO account to reach your Windows computer. No tunnel or separate Android agent needed.</p>
 <a class="primary-link" href="/auth/google?next=%2Flink%2Fremote.html">Sign in with Google</a></section>
-<section id="pair" class="notice" hidden><h2>No computer connected</h2><p>Open JACO on your Windows computer → Devices → JACO Link → Connect phone. Approve the computer with the same JACO account.</p><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
+<section id="pair" class="notice" hidden><h2>Connect your computer</h2><a class="primary-link" href="/link/install.html">Set up JACO Link on Windows</a><p>Open JACO on your Windows computer → Devices → JACO Link → Connect phone. Approve the computer with the same JACO account.</p><div class="actions"><a class="primary-link" href="/link/install.html">Install JACO on Windows</a><a class="jd-btn" href="/link/health.html">Your computers</a></div><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
+<div id="pairChats" class="chats-pair" hidden></div>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
-<button data-view="chat" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0-7.8 13.5L3 21l4.6-1.2A9 9 0 1 0 12 3Z"/></svg><span>Aura</span></button><button data-view="call"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2Z"/></svg><span>Call</span></button><button data-view="plan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6v6H4zM14 5h6v6h-6zM9 15h6v4H9z"/><path d="M7 11v2h10v-2M12 13v2"/></svg><span>Game plan</span></button><button data-view="memory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a4 4 0 0 0-4 4 4 4 0 0 0-3 6.5A4 4 0 0 0 9 20h6a4 4 0 0 0 4-6.5A4 4 0 0 0 16 7a4 4 0 0 0-4-4Z"/><path d="M12 8v12"/></svg><span>Memory</span></button><button data-view="decisions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg><span>Decisions</span></button></nav>
-<section id="chat" class="view chat-view">
+<button data-view="core" aria-current="page">Desktop</button><button data-view="chat">Aura</button><button data-view="call">Call</button><button data-view="chats">Chats</button><button data-view="ide">Tools</button><button data-view="plan">Plan</button><button data-view="memory">Memory</button><button data-view="decisions">Approvals</button></nav>
+<div id="surface"><section id="core" class="view core-view">
+<div class="desktop-launch"><button data-go="call" class="contact"><img src="/link/aura-96d5e9ec.webp" width="72" height="72" alt=""><span>Aura<small>Start a call</small></span></button>
+<button data-go="chat">Chat<small>New mission</small></button><button data-go="plan">Gameboard<small>Track work</small></button><button data-go="ide">Local tools<small>Files &amp; system</small></button></div>
+<article class="hud chats-hud" aria-labelledby="chatsTitle"><h3 id="chatsTitle">CONNECTED CHATS <button type="button" class="link-btn" data-go="chats">MANAGE</button></h3><ul id="chatStrip" class="chat-strip"></ul></article>
+<div class="kpis">
+<article id="kpiPc" class="kpi"><h3>Computer</h3><b>—</b><em>checking</em></article>
+<article id="kpiMissions" class="kpi"><h3>Active missions</h3><b>—</b><em>waiting for computer</em></article>
+<article id="kpiDecisions" class="kpi"><h3>Decisions</h3><b>—</b><em>waiting for computer</em></article>
+<article id="kpiMemory" class="kpi"><h3>Memory</h3><b>—</b><em>knowledge items</em></article>
+</div>
+<div class="duo">
+<article class="hud gauge"><h3>Link integrity</h3><div id="integrityRing" class="ring"><b id="integrity">—</b></div><small>answered requests, this session</small></article>
+<article class="hud"><h3>Response time</h3><b id="latency" class="metric">—</b><em id="latencyNote" class="metric-note">no round trips yet</em><h3 class="sub">Aura pipeline</h3>
+<ul class="matrix"><li><i class="m1"></i>Analyzing<b id="matrixAnalyze">—</b></li><li><i class="m2"></i>Waiting for you<b id="matrixDecide">—</b></li><li><i class="m3"></i>Executing<b id="matrixExecute">—</b></li></ul></article>
+</div>
+<article class="hud"><h3>Activity <span class="live">Live</span></h3><canvas id="flow" class="flow" aria-label="Round-trip time of each request to your computer"></canvas></article>
+<article class="hud"><h3>Security</h3><ul class="protocols">
+<li>TLS transport<b id="protoTls">—</b></li><li>Manual approvals only<b id="protoManual">—</b></li><li>Push alerts<b id="protoPush">—</b></li><li>Runtime identity<b id="protoRuntime">—</b></li></ul></article>
+<article class="hud"><h3>Event log</h3><ul id="events" class="events"></ul></article>
+
+</section>
+</div>
+<div class="taskline"><button id="newTerminal">＋ Terminal</button><button id="tile">Tile</button><div id="running" aria-label="Running apps"></div></div>
+<section id="chat" class="view chat-view" hidden>
 <div id="messages" class="messages" role="log" aria-label="Aura conversation" aria-live="polite"></div>
 <div class="composer"><textarea id="question" rows="2" placeholder="Message Aura..." aria-label="Message or mission for Aura"></textarea>
 <div class="composer-actions"><button id="send" type="button" class="send">Send</button>
 <button id="start" type="button" class="secondary">Start mission</button></div>
 <small class="composer-hint">Send may use the chat's read tools when needed. Start mission runs the work in the background.</small></div>
 </section>
-<section id="call" class="view call-view" hidden><h2>Call Aura</h2>
-<video class="orb-video" src="/link/aura-orb.webm" poster="/link/aura-orb-poster.webp" autoplay loop muted playsinline aria-hidden="true" tabindex="-1"></video><video id="callVideo" class="call-video" playsinline autoplay></video>
-<p id="callStatus" role="status" aria-live="polite">Aura appears here while the call runs. Open Aura on your computer first.</p>
+<section id="call" class="view call-view" hidden>
+<div class="portrait-frame"><img id="auraCover" src="/link/aura-96d5e9ec.webp" alt="Aura" width="1536" height="1536"><span id="portraitWait">Aura · 333E2</span><video id="callVideo" class="call-video" playsinline autoplay></video></div>
+<p id="callStatus" role="status" aria-live="polite">Aura appears here while the call runs. Open the Aura portrait on your computer to start a call.</p>
 <div class="actions"><button id="callStart" type="button" class="send">Call Aura</button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
 <div id="callLog" class="messages call-log" role="log" aria-live="polite"></div></section>
+<section id="chats" class="view" hidden><h2>Connected chats</h2><p>These chats can reach your computer through your JACO account. Disconnect one and it loses access at once.</p><div id="chatList"></div>
+<div class="actions"><a class="primary-link" href="/link/assistants.html">Connect another chat</a></div></section>
+<section id="ide" class="view" hidden><h2>Local workspace</h2><div id="sharedTools" class="launch-grid"></div>
+<p>Choose a tool on your paired computer. Open a terminal for each task. Commands here read data only.</p>
+<div class="launch-grid"><button data-local="ls">Files</button><button data-local="health">System health</button><button data-local="tools">Shared tools</button><button data-local="version">Runtime</button></div>
+<article class="card"><h3>Connect once</h3><p>On Windows open JACO Link → Computer tools for assistants → Read files. Select the connections you want to share.</p>
+<div class="actions"><a class="primary-link" href="/link/assistants.html">ChatGPT · Claude · other chats</a><button data-go="decisions">Approval Center</button></div></article>
+<article class="card"><h3>Updates</h3><p id="buildInfo"></p><button id="installRemote" hidden>Install Remote</button><button id="updateCheck">Check Remote &amp; runtime</button>
+<p id="updateState" role="status"></p><button id="applyRemote" hidden>Reload Remote</button>
+<a class="primary-link" href="/download/JACO-Setup.exe">Get Windows Setup on PC</a></article></section>
 <section id="plan" class="view" hidden><h2>Gameboard</h2><p>The real plan from the Windows runtime. You can steer and stop missions.</p><div id="plans"></div></section>
 <section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Saved knowledge items and evidence from your computer</p></div></div><div id="memories"></div></section>
 <section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>Nothing is approved automatically from the phone.</p><div id="approvals"></div></section>
 </main>
 <div id="error" class="error" role="alert" hidden></div>
-<footer>JACO LINK · One Aura · Your local memory · Your control</footer>
+<footer>JACO CODE · Remote</footer>
 </div><script type="module" src="/link/remote.js"></script></body></html>
