@@ -115,7 +115,7 @@ work against the same memory and plans.
 
 | Part | State in the code |
 | --- | --- |
-| Direct tool access | **Partly.** `jaco_connections`, `jaco_use_connection` and `jaco_change_connection` reach MCP connections the user chooses to share from the computer (Read or Full access per connection, set in JACO on the computer). Anything such a connection can do, including creating and running things, is reachable. There is **no built-in** shell, file or run-command tool of Jaco's own: `link-protocol.mjs` states the link is "not a second agent, shell or file editor". So direct control today depends on the user having shared a connection that offers it. |
+| Direct tool access | **Yes, bounded.** `jaco_read_file` reads a file or folder in the workspace, `jaco_write_file` proposes a whole-file change, `jaco_edit_file` proposes one exact replacement (cheaper than rewriting a file), `jaco_search_files` finds text in the workspace, `jaco_context` returns one briefing (computer, health, goals, memory, workspace root) in a single call, and `jaco_action_status` reports what became of a proposal. The user opens these on the computer (Devices, JACO Link, "Computer tools for assistants": Off by default, Read files, or Propose file changes). File changes apply only after the user approves them in the Approval Center. Secrets, `.git` and JACO state are refused. Commands cannot be submitted from chat; use the local JACO Terminal manually. Historical action receipts remain readable. Separately, `jaco_connections`, `jaco_use_connection` and `jaco_change_connection` reach MCP connections the user shares. Needs JACO 0.25.0 or newer on the computer; older ones answer that the feature is not available yet. |
 | Long missions | **Yes.** `jaco_submit_goal` starts an Aura mission under the user's rules; `jaco_plan` follows it. Steering and cancelling a mission are allowed by the relay but still have **no MCP tool**. |
 | Shared plan | **Read and comment.** `jaco_plan` shows goals for every chat of the account; `jaco_plan_comment` adds a comment on a goal or step, stored on the computer with the chat that wrote it. |
 | Shared memory | **Built (this PR).** `jaco_memory_read` and `jaco_memory_write` (scope `jaco.memory`). Entries (note, decision, fact, todo, result; max 2000 characters, max 1000 entries) are kept in `.jaco/state/shared-memory.json` on the computer, each with the writing chat's name and the time. Secrets are refused on both the cloud and the computer. The operator-only routes `GET .../link/memory/entries` and `POST .../link/memory/delete` list and delete entries; they are not reachable from the link. |
@@ -142,8 +142,8 @@ proved it*. The shared memory (section 7) is a separate notes file; it is not ye
 
 **Aura** is the single root agent on the computer. Its desktop control (Laser Vision, mouse, keyboard, UI
 Automation) is the *Aura Desktop* skill (`skills/aura-desktop`), run under signed mandates through ModelRelay,
-local only. No MCP tool exposes it to a chat today, and the link protocol deliberately forbids a shell or free
-input. A chat reaches desktop work only by giving Aura a goal (`jaco_submit_goal`). I found no existing feature
+local only. No MCP tool exposes it to a chat today, and the link protocol offers no free shell or free
+input (only the bounded, approval-gated workspace tools above). A chat reaches desktop work only by giving Aura a goal (`jaco_submit_goal`). I found no existing feature
 where Aura types into the user's own chat window through a browser window; that is to be designed.
 
 **Other assistants.** The OAuth issuer accepts only pinned clients: ChatGPT, Claude, Claude Code, VS Code.

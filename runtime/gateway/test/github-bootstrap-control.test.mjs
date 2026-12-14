@@ -846,14 +846,14 @@ test('corrupt legacy state fails closed instead of dropping deduplication histor
 });
 
 
-test('Sentinel activation receipt remains compatible with actual 0.24.0 cognitive runtime contract', async () => {
+test('Sentinel activation receipt remains compatible with actual 0.25.2 cognitive runtime contract', async () => {
   // Read the runtime release instead of confusing it with gateway (0.22.0)
   // or monorepo CLI (0.21.0) package versions.
   const runtimePkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
   const release = JSON.parse(readFileSync(new URL('../../CURRENT_RELEASE.json', import.meta.url), 'utf8'));
   assert.equal(runtimePkg.version, release.version);
   assert.equal(release.releaseId, 'jaco-code-' + runtimePkg.version);
-  assert.equal(runtimePkg.version, '0.24.0'); // current target of this regression
+  assert.equal(runtimePkg.version, '0.25.2'); // current target of this regression
   assert.equal(release.canonical, false); // release candidate is not an installed host proof
   const file = stateFile(), id='real-runtime-version-contract-0231';
   const issue = reliabilityIssue(923, id), comments=[];

@@ -14,8 +14,8 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCod
 
 export const SCOPES = Object.freeze({
   'jaco.read': { sv: 'Se dina datorer, Auras status och planen på din Gameboard', en: 'See your computers, Aura’s status and the plan on your Gameboard' },
-  'jaco.tools': { sv: 'Läsa genom de MCP-kopplingar du själv delar på datorn', en: 'Read through the MCP connections you share on the computer' },
-  'jaco.write': { sv: 'Ändra och ta bort genom de MCP-kopplingar som du har gett full access på datorn', en: 'Change and delete through the MCP connections you gave full access on the computer' },
+  'jaco.tools': { sv: 'Läsa genom de MCP-kopplingar du själv delar på datorn, och läsa filer där om du öppnar datorverktyg', en: 'Read through the MCP connections you share on the computer, and read files there if you open computer tools' },
+  'jaco.write': { sv: 'Ändra och ta bort genom de MCP-kopplingar som du har gett full access på datorn, och föreslå filändringar där som du godkänner först', en: 'Change and delete through the MCP connections you gave full access on the computer, and propose file changes there that you approve first' },
   'jaco.goal': { sv: 'Ge Aura nya mål. Aura kan börja arbeta på datorn enligt dina befintliga regler', en: 'Give Aura new goals. Aura may start working on the computer under your existing rules' },
   'jaco.memory': { sv: 'Läsa och skriva det gemensamma minnet som dina chattar delar, och kommentera planen', en: 'Read and write the shared memory your chats use, and comment on the plan' },
 });
@@ -124,7 +124,7 @@ async function form(request, limit = 8192) {
  * @param {{origin:string, secret:string, sessionSecret:string, admits:(session:any)=>boolean, member:()=>Promise<string|null>,
  *   grants:(sub:string)=>any, allow?:(identity:string, limit:number)=>Promise<boolean>}} options
  */
-export function createIssuer({ origin, secret, sessionSecret, admits, member, grants, allow = async () => true }) {
+export function createIssuer({ origin, secret, sessionSecret, admits, member, grants, termsAccepted = async () => false, allow = async () => true }) {
   const resource = origin + '/mcp';
   /** A pinned metadata-document client, or a client that registered itself through /oauth/register. */
   async function clientFor(clientId) {
@@ -196,6 +196,11 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     const asked = String(q.scope || '').split(/\s+/).filter(s => ALL_SCOPES.includes(s));
     return { request: { c: q.client_id, r: q.redirect_uri, h: q.code_challenge, t: q.state || '', p: ALL_SCOPES.filter(s => s === 'jaco.read' || asked.includes(s)) } };
   }
+  const requestFor = q => seal(secret, 'request', { q, e: Date.now() + REQUEST_SECONDS * 1000 });
+  const termsRedirect = cookie => new Response(null, { status: 303, headers: {
+    location: '/link/terms.html?next=' + encodeURIComponent('/oauth/authorize?resume=1'),
+    'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'set-cookie': requestCookie(cookie),
+  } });
   async function authorize(request, url) {
     const lang = language(request), sv = lang === 'sv';
     let pending;
@@ -208,13 +213,14 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
       if (read.response) return read.response;
       pending = read.request;
     }
-    const cookie = await seal(secret, 'request', { q: pending, e: Date.now() + REQUEST_SECONDS * 1000 });
+    const cookie = await requestFor(pending);
     const login = '/auth/google?next=' + encodeURIComponent('/oauth/authorize?resume=1');
     const session = await verifySiteSession(request, sessionSecret);
     if (!session) return new Response(null, { status: 302, headers: { location: login, 'cache-control': 'no-store', 'set-cookie': requestCookie(cookie) } });
     const account = `${sv ? 'Inloggad som' : 'Signed in as'} <strong>${esc(session.email)}</strong>. <a href="${esc(login)}">${sv ? 'Byt konto' : 'Switch account'}</a>`;
     if (!SUB.test(session.sub) || !admits(session)) return page(lang, sv ? 'Kontot har inte tillgång än' : 'This account does not have access yet',
       `<p>${sv ? 'JACO Cloud är i privat förhandsversion.' : 'JACO Cloud is in private preview.'}</p><p>${account}</p>`, { status: 403, cookie });
+    if (!await termsAccepted(session.sub)) return termsRedirect(cookie);
     const client = await clientFor(pending.c);
     const consent = await seal(secret, 'consent', { q: pending, s: session.sub, g: random(24), e: Date.now() + REQUEST_SECONDS * 1000 });
     const boxes = pending.p.map(s => `<label><input type="checkbox" name="scope" value="${esc(s)}" checked${s === 'jaco.read' ? ' disabled' : ''}><span>${esc(SCOPES[s][lang])}</span></label>`).join('');
@@ -234,6 +240,7 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     if (!held || held.e < Date.now() || !session || session.sub !== held.s || !admits(session)) return again();
     const q = held.q;
     if (fields.get('decision') !== 'allow') return back(q.r, { error: 'access_denied', state: q.t });
+    if (!await termsAccepted(session.sub)) return termsRedirect(await requestFor(q));
     if (!await allow('mcp-consent:' + await sha(session.sub), 30)) return back(q.r, { error: 'temporarily_unavailable', state: q.t });
     const ticked = fields.getAll('scope');
     const code = await mint('code', session.sub, held.g);
@@ -250,6 +257,7 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     if (!code && q.grant_type !== 'refresh_token') return oauthError('unsupported_grant_type');
     const held = await open(code ? 'code' : 'refresh', code ? q.code : q.refresh_token);
     if (!held || (code && !/^[A-Za-z0-9._~-]{43,128}$/.test(q.code_verifier || ''))) return oauthError('invalid_grant');
+    if (code && !await termsAccepted(held.sub)) return oauthError('invalid_grant');
     const access = await mint('access', held.sub, held.grant), refresh = await mint('refresh', held.sub, held.grant);
     const common = { id: held.grant, clientId: q.client_id, access: access.hash, refresh: refresh.hash, member: await member() };
     const store = grants(held.sub);

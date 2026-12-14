@@ -127,6 +127,9 @@ import { createWakeSupport } from './src/server/connected/wakeSupport.mjs';
 import { createAuraCallBroker, mountAuraCallRoutes } from './src/server/connected/auraCallBroker.mjs';
 import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
 import { createComputerHealth } from './src/server/connected/computerHealth.mjs';
+import { createLinkWorkspace, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from './src/server/connected/linkWorkspace.mjs';
+import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../site/jacocode.com/link-protocol.mjs';
+import { withLinkWorkspaceAudit } from './src/server/connected/linkWorkspaceAudit.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -819,6 +822,7 @@ interface PendingAction {
   type: "terminal_exec" | "file_write";
   createdAt: string;
   status: "pending" | "approved" | "rejected" | "executed" | "failed";
+  source?: string;
   label: string;
   // terminal_exec
   command?: string; // Legacy string command
@@ -1367,6 +1371,7 @@ const notifyPhone = async (action) => {
 
   // Actually runs an approved shell command safely using spawn with timeout and strict validation.
   const executeTerminalAction = (action: PendingAction) => {
+    if (refuseLegacyLinkTerminalAction(action)) return Promise.resolve();
     return new Promise<void>((resolve) => {
       let executable = action.executable;
       let args = action.args || [];
@@ -1459,10 +1464,11 @@ const notifyPhone = async (action) => {
   };
 
   const executeFileWriteAction = async (action: PendingAction) => {
+    let applied = false;
     try {
       if (action.fullPath && action.newContent) {
         // Enforce path inside workspace root
-        const safePath = resolveWorkspacePath(action.targetFilePath || path.relative(projectRoot.get(), action.fullPath));
+        const safePath = action.source === 'link-assistant' ? linkWorkspace.approvalPath(action) : resolveWorkspacePath(action.targetFilePath || path.relative(projectRoot.get(), action.fullPath));
         
         let beforeHash = '0000000000000000';
         try {
@@ -1472,8 +1478,19 @@ const notifyPhone = async (action) => {
           }
         } catch { /* ignore */ }
 
-        await fs.promises.writeFile(safePath, action.newContent, 'utf8');
-        const afterHash = crypto.createHash('sha256').update(action.newContent).digest('hex').substring(0, 16);
+        // An assistant's proposal names the file it was based on: if the file changed since, nothing is overwritten.
+        if ((action as any).expectedHash) {
+          const current = fs.existsSync(safePath) ? await fs.promises.readFile(safePath, 'utf8') : '';
+          if (crypto.createHash('sha256').update(current).digest('hex') !== (action as any).expectedHash) throw new Error('FILE_CHANGED_SINCE_PROPOSAL');
+        }
+        const temp = `${safePath}.${process.pid}.jaco-tmp`;
+        await fs.promises.writeFile(temp, action.newContent, 'utf8');
+        // The replacement keeps the file's permissions, for example the executable bit of a script.
+        try { await fs.promises.chmod(temp, (await fs.promises.stat(safePath)).mode & 0o7777); } catch { /* a new file keeps the default */ }
+        await fs.promises.rename(temp, safePath);
+        applied = true;
+        const readback = action.source === 'link-assistant' ? await verifyApprovedLinkWrite(safePath, action.newContent) : null;
+        const afterHash = readback?.afterHash ?? crypto.createHash('sha256').update(action.newContent).digest('hex').substring(0, 16);
 
         const evidence: import('./src/types').LogEvidencePayload = {
           category: 'FILE_DIFF',
@@ -1485,7 +1502,7 @@ const notifyPhone = async (action) => {
         };
 
         action.status = "executed";
-        action.result = { success: true, beforeHash, afterHash };
+        action.result = { success: true, beforeHash, afterHash, ...(readback || {}) };
         pushLog("success", `Wrote patch to ${action.targetFilePath} [SHA256: ${beforeHash} ➔ ${afterHash}]`, "file-write", evidence);
       } else {
         action.status = "failed";
@@ -1494,7 +1511,11 @@ const notifyPhone = async (action) => {
     } catch (e: any) {
       action.status = "failed";
       action.result = { success: false, output: e.message };
-      pushLog("error", "Failed to write file: " + e.message, "file-write");
+      if (applied && action.source === 'link-assistant') {
+        action.status = 'executed';
+        action.result = { success: false, output: 'Write outcome unverified. Do not retry; inspect the file first.' };
+      }
+      pushLog('error', applied ? 'Write outcome unverified' : 'Failed to write file: ' + e.message, 'file-write');
     }
   };
 
@@ -1624,7 +1645,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.24.0',
+    version: '0.25.2',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -2900,6 +2921,33 @@ const notifyPhone = async (action) => {
   });
   app.post('/api/aura/workbench/link/connections/call', requireLocalUi, runLinkTool('call'));
   app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
+  // The computer's own tools for assistants: read and propose file changes. The operator opens them here
+  // (default off); a file change applies only after approval in the Approval Center.
+  const linkWorkspace = createLinkWorkspace({
+    file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
+    root: () => projectRoot.selected(),
+    protectedRoots: [process.env.JACO_WORKSPACE_ROOT, process.env.JACO_DATA_DIR, process.env.JACO_STATE_DIR],
+    queue: (action: any) => { pendingActions.push(action as PendingAction); },
+    find: (id: string) => pendingActions.find(a => a.id === id),
+  });
+  const workspaceRoute = (name: string, run: (req: express.Request) => any) =>
+    linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), run));
+  app.post('/api/aura/workbench/link/workspace/read', requireLocalUi, workspaceRoute('read', req => linkWorkspace.read({ path: String(req.body?.path ?? '.'), offset: Number(req.body?.offset) || 0 })));
+  app.post('/api/aura/workbench/link/workspace/write', requireLocalUi, workspaceRoute('write', req => linkWorkspace.proposeWrite({ path: String(req.body?.path || ''), content: req.body?.content, expectedHash: req.body?.expectedHash ? String(req.body.expectedHash).slice(0, 64) : '', chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/run', requireLocalUi, (_req, res) =>
+    res.status(410).set('Cache-Control', 'no-store').json({
+      success: false, error: REMOTE_COMMAND_RETIRED, message: REMOTE_COMMAND_RETIRED_MESSAGE,
+    }));
+  app.post('/api/aura/workbench/link/workspace/search', requireLocalUi, workspaceRoute('search', req => linkWorkspace.search({ query: String(req.body?.query || ''), path: String(req.body?.path || '.') })));
+  app.post('/api/aura/workbench/link/workspace/edit', requireLocalUi, workspaceRoute('edit', req => linkWorkspace.proposeEdit({ path: String(req.body?.path || ''), oldText: req.body?.oldText, newText: req.body?.newText, chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/status', requireLocalUi, workspaceRoute('status', req => linkWorkspace.status(String(req.body?.actionId || ''))));
+  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access() })));
+  app.post('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(req => {
+    // The operator's own act in JACO's page, never another program on the computer.
+    const site = req.get('sec-fetch-site');
+    if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
+    return linkWorkspace.setAccess(String(req.body?.access || ''));
+  }));
   app.get('/api/aura/workbench/link/connections/choices', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ connections: linkConnections.choices() })));
   app.post('/api/aura/workbench/link/connections/share', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     // The operator's own act in JACO's page. operator-action-guard also stops the agent's shell from calling this.
@@ -2983,7 +3031,7 @@ const notifyPhone = async (action) => {
   };
   app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind, goalId: req.body?.goalId })));
   app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId }) })));
-  app.post('/api/aura/workbench/link/plan-comment', requireLocalUi, memoryRoute(req => ({ comment: planComments.add({ graphId: req.body?.graphId, nodeKey: req.body?.nodeKey, text: req.body?.text, author: 'operator', source: `assistant ${String(req.body?.chat || '')}`.trim() }) })));
+  app.post('/api/aura/workbench/link/plan-comment', requireLocalUi, memoryRoute(req => ({ comment: planComments.addAssistant(req.body || {}) })));
   app.get('/api/aura/workbench/link/memory/entries', requireLocalUiSameOrigin, memoryRoute(() => sharedMemory.list({ limit: 50 })));
   app.post('/api/aura/workbench/link/memory/delete', requireLocalUiSameOrigin, memoryRoute(req => {
     const site = req.get('sec-fetch-site');
@@ -2994,7 +3042,7 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/plan/comments', requireLocalUi, (req, res) => {
     const origin = req.get('origin');
     if (!origin || new URL(origin).host !== req.get('host')) return res.status(403).json({ success: false, error: 'PLAN_COMMENT_REQUIRES_INTERFACE' });
-    try { res.status(201).json({ success: true, comment: planComments.add(req.body || {}) }); }
+    try { res.status(201).json({ success: true, comment: planComments.add({ graphId: req.body?.graphId, nodeKey: req.body?.nodeKey, text: req.body?.text, author: 'operator' }) }); }
     catch (error: any) { res.status(400).json({ success: false, error: error?.message || String(error) }); }
   });
 

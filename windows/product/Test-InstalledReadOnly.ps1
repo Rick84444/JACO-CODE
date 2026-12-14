@@ -31,7 +31,10 @@ try {
   if ((Get-Service seclogon).StartType -eq 'Disabled') { Set-Service seclogon -StartupType Manual }
   Start-Service seclogon
   $childFile = Join-Path $proofDir 'boot-standard.ps1'
-  if (!$ProfileOnly) { Copy-Item -LiteralPath $Installer -Destination (Join-Path $proofDir 'JACO-Setup.exe') }
+  if (!$ProfileOnly) {
+    Copy-Item -LiteralPath $Installer -Destination (Join-Path $proofDir 'JACO-Setup.exe')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Probe-InstalledEditorMcp.mjs') -Destination $proofDir
+  }
   @'
 param($InstallDir,$ProofDir,$ExpectedSid,$Mode)
 $ErrorActionPreference = 'Stop'
@@ -122,7 +125,47 @@ try {
   $operations = if ($Mode -eq 'per-user') { @('INSTALL') } else { @('INSTALL','REINSTALL') }
   foreach ($operation in $operations) {
     $setupLog = Join-Path $ProofDir ("setup-$operation.log")
-    $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
+    if ($operation -eq 'REINSTALL') {
+      # Keep the actual installed executable running and an unrelated copy on the same account.
+      # Do not stop either before invoking the upgraded Setup.
+      $node = Join-Path $perUser 'tools\node\node.exe'
+      $otherDir = Join-Path $local 'JACO-CI-UnrelatedNode'
+      [void][IO.Directory]::CreateDirectory($otherDir)
+      $otherNode = Join-Path $otherDir 'node.exe'
+      Copy-Item -LiteralPath $node -Destination $otherNode
+      [void][IO.Directory]::CreateDirectory($data)
+      $marker = Join-Path $data 'setup-preserve-fixture.txt'
+      [IO.File]::WriteAllText($marker, 'preserve user data')
+      $locker = $null
+      $unrelated = $null
+      try {
+        $nodeArgs = @('-e', '"setInterval(() => {}, 60000)"')
+        $locker = Start-Process -FilePath $node -ArgumentList $nodeArgs -PassThru -WindowStyle Hidden
+        $unrelated = Start-Process -FilePath $otherNode -ArgumentList $nodeArgs -PassThru -WindowStyle Hidden
+        Start-Sleep -Milliseconds 500
+        if ($locker.HasExited -or $unrelated.HasExited) { throw 'CI_SETUP_LOCK_FIXTURE_NOT_RUNNING' }
+        $deniedLog = Join-Path $ProofDir 'setup-locked-no-consent.log'
+        $refused = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $deniedLog)) -PassThru -Wait
+        if ($refused.ExitCode -eq 0 -or $locker.HasExited -or $unrelated.HasExited -or
+            !(Select-String -Quiet -LiteralPath $deniedLog -Pattern 'JACO_SETUP_IN_USE')) {
+          throw 'CI_SETUP_LOCK_EXPECTED_SAFE_REFUSAL'
+        }
+        $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + '/JACOQUIESCE=1' + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
+        if (!$locker.WaitForExit(3000) -or $unrelated.HasExited -or
+            [IO.File]::ReadAllText($marker) -ne 'preserve user data') {
+          throw 'CI_SETUP_LOCK_WRONG_PROCESS_OR_DATA_LOST'
+        }
+        if ($result.ExitCode -eq 0) {
+          Set-Content -LiteralPath (Join-Path $ProofDir 'upgrade-lock-ok.txt') -Value 'standard-user-upgrade-lock-ok'
+        }
+      } finally {
+        foreach ($ownedFixture in @($locker, $unrelated)) {
+          if ($ownedFixture -and !$ownedFixture.HasExited) { $ownedFixture.Kill(); $ownedFixture.WaitForExit() }
+        }
+      }
+    } else {
+      $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
+    }
     if ($result.ExitCode -ne 0) { throw "CI_STANDARD_USER_SETUP_${operation}_FAILED:$($result.ExitCode)" }
     $startUp = Join-Path $startupDir 'JACO Health Guardian.lnk'
     $registeredPath = Get-ItemPropertyValue -Path 'HKCU:\Software\JACO CODE' -Name 'InstallRoot'
@@ -146,6 +189,23 @@ try {
     standardUser=$true; perUserSetupVerified=$true; installWriteDenied=$denied; dataRoot=$data; bootRoot=$bootRoot
   } | ConvertTo-Json -Compress) -Encoding UTF8
   & (Join-Path $bootRoot 'windows\product\Start-JACO.ps1') -NoBrowser
+  $node = Join-Path $bootRoot 'tools\node\node.exe'
+  $editor = Join-Path $bootRoot 'runtime\dist\jaco-editor.mjs'
+  if (!(Test-Path -LiteralPath $editor -PathType Leaf)) { throw 'CI_STANDARD_USER_EDITOR_MCP_MISSING' }
+  # The clean CI profile is a disposable workspace. No user files or external client settings are read.
+  $status = Get-Content -LiteralPath (Join-Path $data 'logs\startup\status.json') -Raw | ConvertFrom-Json
+  $ports = foreach ($serviceId in @('runtime', 'workplace')) {
+    $observed = @($status.services | Where-Object { $_.id -eq $serviceId -and $_.state -eq 'READY' })
+    if ($observed.Count -ne 1) { throw "CI_STANDARD_USER_EDITOR_MCP_SERVICE_NOT_READY:$serviceId" }
+    $url = [Uri]$observed[0].url
+    if ($url.Scheme -ne 'http' -or $url.Host -ne '127.0.0.1') { throw 'CI_STANDARD_USER_EDITOR_MCP_NOT_LOOPBACK' }
+    $url.Port
+  }
+  $editorProof = & $node (Join-Path $ProofDir 'Probe-InstalledEditorMcp.mjs') $editor $data $ports[0] $ports[1]
+  if ($LASTEXITCODE -ne 0 -or $editorProof -ne 'standard-user-editor-mcp-initialize-project-ok') {
+    throw 'CI_STANDARD_USER_EDITOR_MCP_PROTOCOL_PROOF_FAILED'
+  }
+  Set-Content -LiteralPath (Join-Path $ProofDir 'editor-mcp-ok.txt') -Value $editorProof
   exit 0
 } catch {
   Set-Content -LiteralPath (Join-Path $ProofDir 'failed.txt') -Value $_.Exception.Message -Encoding UTF8
@@ -161,6 +221,12 @@ try {
   if (!$child.WaitForExit(600000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
   $tempVerified = (Get-Content -LiteralPath (Join-Path $proofDir 'temp-ok.txt') -ErrorAction SilentlyContinue) -eq 'standard-user-temp-ok'
   if ($tempVerified) { Write-Host 'JACO_STANDARD_USER_TEMP_WRITE_READ_VERIFIED' }
+  if ($child.ExitCode -eq 0 -and $mode -eq 'full') {
+    if ((Get-Content -LiteralPath (Join-Path $proofDir 'upgrade-lock-ok.txt')) -ne 'standard-user-upgrade-lock-ok') {
+      throw 'CI_STANDARD_USER_UPGRADE_LOCK_PROOF_MISSING'
+    }
+    Write-Host 'JACO_STANDARD_USER_UPGRADE_WITH_LOCK_AND_UNRELATED_NODE_VERIFIED'
+  }
   if ($child.ExitCode -ne 0) {
     $fail = Get-Content -LiteralPath (Join-Path $proofDir 'failed.txt') -ErrorAction SilentlyContinue
     if ($fail -match '^CI_STANDARD_USER_SETUP_(INSTALL|REINSTALL)_FAILED:') {
@@ -198,6 +264,9 @@ try {
   }
   $info = Get-Content -LiteralPath (Join-Path $proofDir 'identity.json') -Raw | ConvertFrom-Json
   if (!$info.standardUser -or !$info.perUserSetupVerified) { throw 'CI_PER_USER_SETUP_NOT_VERIFIED' }
+  $editorProof = Get-Content -LiteralPath (Join-Path $proofDir 'editor-mcp-ok.txt') -ErrorAction SilentlyContinue
+  if ($editorProof -ne 'standard-user-editor-mcp-initialize-project-ok') { throw 'CI_STANDARD_USER_EDITOR_MCP_PROOF_MISSING' }
+  Write-Host 'JACO_STANDARD_USER_INSTALLED_EDITOR_MCP_INITIALIZE_PROJECT_VERIFIED'
   if (!$PerUserBoot -and !$info.installWriteDenied) { throw 'CI_STANDARD_USER_DENIAL_NOT_VERIFIED' }
   $profile = Get-CimInstance Win32_UserProfile -Filter "SID='$userSid'"
   $expectedBootRoot = if ($PerUserBoot) { Join-Path $profile.LocalPath 'AppData\Local\Programs\JACO CODE' } else { $install }

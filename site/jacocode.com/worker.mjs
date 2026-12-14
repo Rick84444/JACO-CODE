@@ -42,7 +42,7 @@ export function withHeaders(response, pathname, { noStore = false } = {}) {
   res.headers.set('x-content-type-options', 'nosniff');
   res.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
   // Only the signed-in remote page may ask for the microphone (voice calls with Aura); speech is turned into text on the phone.
-  res.headers.set('permissions-policy', `camera=(), microphone=(${pathname === LINK_REMOTE ? 'self' : ''}), geolocation=()`);
+  res.headers.set('permissions-policy', `camera=(), microphone=(${(pathname === LINK_REMOTE || pathname === '/link/remote') ? 'self' : ''}), geolocation=()`);
   if (noStore) {
     res.headers.set('cache-control', 'no-store');
     return res;

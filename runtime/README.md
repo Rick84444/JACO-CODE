@@ -1,6 +1,6 @@
 # JACO Cognitive Runtime
 
-**Version:** 0.24.0 — the single product version, from `package.json` and `runtime/package.json`; `/api/runtime/identity` reports it.
+**Version:** 0.25.2 — the single product version, from `package.json` and `runtime/package.json`; `/api/runtime/identity` reports it.
 
 This document describes the runtime architecture. The reflective multi-agent governance, reversible risk isolation, A2A trust/dispatch and rolling futures window described below were introduced in 0.21 ("Reflective Futures"); later sections that mention 0.21 or 0.20 are historical provenance, not the current version.
 
