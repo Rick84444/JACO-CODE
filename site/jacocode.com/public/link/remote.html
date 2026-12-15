@@ -46,8 +46,8 @@
 <small class="composer-hint">Send may use the chat's read tools when needed. Start mission runs the work in the background.</small></div>
 </section>
 <section id="call" class="view call-view" hidden>
-<div class="portrait-frame"><img id="auraCover" src="/link/aura-96d5e9ec.webp" alt="Aura" width="1536" height="1536"><span id="portraitWait">Aura · 333E2</span><video id="callVideo" class="call-video" playsinline autoplay></video></div>
-<p id="callStatus" role="status" aria-live="polite">Aura appears here while the call runs. Open the Aura portrait on your computer to start a call.</p>
+<div class="portrait-frame"><div id="auraVoiceOrb" class="aura-voice-orb" role="img" aria-label="Aura voice indicator"></div><audio id="callAudio" autoplay hidden></audio></div>
+<p id="callStatus" role="status" aria-live="polite">Open Aura on your computer to start a call.</p>
 <div class="actions"><button id="callStart" type="button" class="send">Call Aura</button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
 <div id="callLog" class="messages call-log" role="log" aria-live="polite"></div></section>
 <section id="chats" class="view" hidden><h2>Connected chats</h2><p>These chats can reach your computer through your JACO account. Disconnect one and it loses access at once.</p><div id="chatList"></div>

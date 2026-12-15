@@ -341,7 +341,7 @@ function callLog(who,message){
 function setupCall(){
   if(!callSupported()){$('callStart').disabled=true;callStatus('This browser cannot do voice calls. Use Chrome on Android.');return;}
   $('callReturn').onclick=()=>selectView('call');
-  call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,portrait:$('portraitWait'),cover:$('auraCover'),onEnd:callUi});
+  call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),audio:$('callAudio'),orb:$('auraVoiceOrb'),log:callLog,status:callStatus,onEnd:callUi});
   $('callStart').addEventListener('click',async()=>{$('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;$('callReturn').hidden=false;text($('callMic'),'Mute microphone');await call.start();callUi();});
   $('callEnd').addEventListener('click',()=>void call.hangUp());
   $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),micOn?'Mute microphone':'Unmute microphone');});
@@ -578,6 +578,3 @@ addEventListener('resize',()=>{if(activeView==='core')drawFlow();});
 
 $('wakeButton').addEventListener('click',sendWake);
 void initialize();
-
-
-
