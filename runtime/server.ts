@@ -1663,7 +1663,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.4',
+    version: '0.25.3',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -4518,7 +4518,7 @@ const notifyPhone = async (action) => {
 
   // A known or custom URL can be verified with an explicitly supplied one-time key.
   // Do not persist a submitted key unless model discovery succeeds.
-  app.post('/api/aura/workbench/providers/connect', requireLocalUi, async (req, res) => {
+  app.post('/api/aura/workbench/providers/connect', requireLocalUiSameOrigin, async (req, res) => {
     try {
       const submittedKey = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
       const found: any = await discoverProvider(req.body?.url, {
@@ -4548,7 +4548,7 @@ const notifyPhone = async (action) => {
   // Paste an API key and nothing else: JACO works out which service it belongs to, checks it against that
   // service only, and stores and registers it only when the service accepts it. An ambiguous key shape
   // answers with the candidates (pass `provider` to choose). The key is never echoed back.
-  app.post('/api/aura/workbench/providers/key', requireLocalUi, async (req, res) => {
+  app.post('/api/aura/workbench/providers/key', requireLocalUiSameOrigin, async (req, res) => {
     try {
       const found: any = await identifyKey(req.body?.key, { provider: String(req.body?.provider || '') });
       let provider = null;

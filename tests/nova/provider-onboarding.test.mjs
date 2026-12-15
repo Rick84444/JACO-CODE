@@ -112,3 +112,11 @@ test('operator custom endpoints isolate credentials by address and accept keyles
   assert.equal(local.requiresKey,false);
   assert.equal(local.defaultModel,'arbitrary-model');
 });
+
+test('provider key entry is local same-origin only, never a remote IDE session', () => {
+  const source = fs.readFileSync(path.resolve('runtime/server.ts'), 'utf8');
+  for (const route of ['providers/connect', 'providers/key']) {
+    assert.match(source, new RegExp("app\\.post\\('/api/aura/workbench/" + route + "', requireLocalUiSameOrigin,"));
+    assert.doesNotMatch(source, new RegExp("app\\.post\\('/api/aura/workbench/" + route + "', requireLocalUi,"));
+  }
+});
