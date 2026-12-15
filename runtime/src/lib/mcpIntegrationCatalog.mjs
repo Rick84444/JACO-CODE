@@ -5,7 +5,6 @@ export const MCP_INTEGRATION_CATALOG = Object.freeze([
   {id:'microsoft-learn',name:'Microsoft Learn',target:'https://learn.microsoft.com/api/mcp',icon:'mcp',tokenEnv:'',auth:'Public documentation',docs:'https://learn.microsoft.com/en-us/training/support/mcp-developer-reference'},
   {id:'cloudflare-docs',name:'Cloudflare docs',target:'https://docs.mcp.cloudflare.com/mcp',icon:'cloudflare',tokenEnv:'',auth:'Documentation; server may request authentication',docs:'https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/'},
   {loginUrl:'https://github.com/settings/tokens',id:'github-remote',name:'GitHub remote',target:'https://api.githubcopilot.com/mcp/',icon:'github',tokenEnv:'GITHUB_TOKEN',auth:'Operator-provided token reference; OAuth not yet supported by JACO MCP host',docs:'https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/customize-copilot/extend-copilot-with-tools-and-context/set-up-the-github-mcp-server'},
-  {loginUrl:'https://dashboard.render.com/',id:'render',name:'Render',target:'https://mcp.render.com/mcp',icon:'mcp',tokenEnv:'RENDER_API_KEY',auth:'Operator-provided API-key reference; OAuth not yet supported by JACO MCP host',docs:'https://render.com/docs/mcp-server'},
   {loginUrl:'https://huggingface.co/settings/tokens',id:'huggingface',name:'Hugging Face',target:'https://huggingface.co/mcp',icon:'huggingface',tokenEnv:'',auth:'Public tools; optional HF_TOKEN for authenticated access',docs:'https://huggingface.co/docs/hub/hf-mcp-server'},
   {id:'cloudflare-api',name:'Cloudflare API',target:'https://mcp.cloudflare.com/mcp',icon:'cloudflare',tokenEnv:'CLOUDFLARE_API_TOKEN',loginUrl:'https://dash.cloudflare.com/',auth:'Scoped API token; Code Mode execution requires existing write authority',docs:'https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/'},
   {id:'linear',name:'Linear',target:'https://mcp.linear.app/mcp',icon:'mcp',tokenEnv:'LINEAR_API_KEY',loginUrl:'https://linear.app/',auth:'Read-only account sign-in via local OAuth preview; existing manual configurations are preserved',docs:'https://linear.app/docs/mcp'},
@@ -40,7 +39,6 @@ export function mcpConnectionState(provider, observed=true) {
 // Guided setup is implemented only for explicitly reviewed provider contracts.
 export const GUIDED_MCP_PROBES=Object.freeze({
   'github-remote':Object.freeze({tool:'get_me',credentialRef:'JACO_MCP_GUIDED_GITHUB_REMOTE'}),
-  render:Object.freeze({tool:'list_workspaces',credentialRef:'JACO_MCP_GUIDED_RENDER'}),
   'stripe-sandbox':Object.freeze({tool:'get_stripe_account_info',credentialRef:'JACO_MCP_GUIDED_STRIPE_SANDBOX'})
 });
 export function guidedMcpPreset(id){
@@ -114,7 +112,7 @@ export const MARKETPLACE_DIRECTORY=Object.freeze([
   {"id":"wise","name":"Wise","category":"finance","purpose":"International account and currency reporting","status":"ADAPTER_REQUIRED","docs":"https://docs.wise.com/"},
   {"id":"x402","name":"x402","category":"finance","purpose":"Machine-readable payment protocol; no outgoing payment adapter","status":"ADAPTER_REQUIRED","docs":"https://www.x402.org/"}
 ].map(item=>Object.freeze(item)));
-export const pluginCategory=p=>p.category || (p.id==='stripe'?'finance':['render','cloudflare-api','cloudflare-docs'].includes(p.id)?'cloud':'development');
+export const pluginCategory=p=>p.category || (p.id==='stripe'?'finance':['cloudflare-api','cloudflare-docs'].includes(p.id)?'cloud':'development');
 export function marketplaceEntries(providers=[]){
   return MARKETPLACE_DIRECTORY.map(p=>({...p,state:p.status==='EXISTING_HOST'?mcpConnectionState(providers.find(v=>v.id===p.id)):p.status}));
 }
