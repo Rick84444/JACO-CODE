@@ -184,10 +184,10 @@ async function refreshPlan(){
       if(node.missionId){
         controls(item,[
           {label:'Change direction',run:async()=>{const instruction=prompt('Instruction for Aura about this mission:');if(!instruction?.trim())return;
-            try{await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(node.missionId)+'/steer',{instruction:instruction.trim(),requestId:crypto.randomUUID()});await refreshPlan();}
+            try{await wsSend('POST','/api/aura/workbench/missions/'+linkPathId(node.missionId)+'/steer',{instruction:instruction.trim(),requestId:crypto.randomUUID()});await refreshPlan();}
             catch(e){error('The change could not be confirmed: '+e.message);}}},
           {label:'Stop',danger:true,run:async()=>{if(!confirm('Request stop of mission '+node.missionId+'?'))return;
-            try{await wsSend('POST','/api/aura/workbench/missions/'+encodeURIComponent(node.missionId)+'/cancel',{});await refreshPlan();}
+            try{await wsSend('POST','/api/aura/workbench/missions/'+linkPathId(node.missionId)+'/cancel',{});await refreshPlan();}
             catch(e){error('The stop could not be confirmed. Check Windows: '+e.message);}}}
         ]);
       }
@@ -207,6 +207,13 @@ async function refreshMemory(){
     if(evidence.length)info.append(el('small','','Evidence: '+evidence.join(', ').slice(0,800)));
     info.append(el('small','','Source: '+m.source+' · '+m.id));area.append(info);
   }
+}
+// JACO-LINK/1 refuses any path containing '%', so ids are sent raw after the same check the protocol applies.
+// Encoding would turn "mission:abc" into "mission%3Aabc" and every phone decision would fail as REMOTE_CALL_NOT_PERMITTED.
+function linkPathId(id){
+  const value=String(id??'');
+  if(!/^[A-Za-z0-9_.:-]{1,120}$/.test(value))throw new Error('INVALID_ID');
+  return value;
 }
 async function refreshDecisions(){
   const data=await wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000});
@@ -233,7 +240,7 @@ async function decision(a,choice){
   if(!confirm('Beslut: '+choice+' · '+(a.title||a.id)+' · Risk: '+(a.risk||'UNKNOWN')+'\n'+
     String(a.reason||'').slice(0,700)+'\n\nCarry out this decision on the Windows computer?'))return;
   try{
-    await wsSend('POST','/api/aura/workbench/approvals/'+encodeURIComponent(a.id)+'/decision',{
+    await wsSend('POST','/api/aura/workbench/approvals/'+linkPathId(a.id)+'/decision',{
       decision:choice,note:'Decision made by the operator in JACO Link Android',
     });error('');await refreshDecisions();
   }catch(e){error('The decision could not be confirmed. Check Windows: '+e.message);}

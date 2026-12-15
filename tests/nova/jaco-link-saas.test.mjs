@@ -414,3 +414,18 @@ test('the host sends its identity once connected, and a missing identity never b
   assert.deepEqual(sockets[0].sent,[{type:'host_identity',name:'DESKTOP-GBV9PUQ',machineId:machine}]);
   assert.deepEqual(sockets[1].sent,[]);
 });
+
+test('phone decisions and mission controls build paths JACO-LINK/1 accepts', () => {
+  const source = fs.readFileSync(new URL('../../site/jacocode.com/public/link/remote.js', import.meta.url), 'utf8');
+  // Encoding "mission:abc" to "mission%3Aabc" made every phone decision fail with REMOTE_CALL_NOT_PERMITTED.
+  assert.doesNotMatch(source, /wsSend\([^)]*encodeURIComponent/, 'Link RPC paths must not be percent-encoded');
+  const helper = /function linkPathId\(id\)\{[\s\S]*?\n\}/.exec(source)?.[0];
+  assert.ok(helper, 'remote.js keeps one path-id helper');
+  const linkPathId = new Function(`${helper}; return linkPathId;`)();
+  for (const id of ['mission:aura-goal-1797335741859', 'action:a1b2c3', 'job:42', 'mcp-source:github.remote']) {
+    assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/approvals/' + linkPathId(id) + '/decision'), true, id);
+  }
+  assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/missions/' + linkPathId('mission-1797.a') + '/cancel'), true);
+  assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/approvals/' + encodeURIComponent('mission:abc') + '/decision'), false, 'the protocol still refuses encoded paths');
+  for (const bad of ['../file', 'a/b', 'x%3A', '', 'a'.repeat(121)]) assert.throws(() => linkPathId(bad), /INVALID_ID/, bad);
+});
