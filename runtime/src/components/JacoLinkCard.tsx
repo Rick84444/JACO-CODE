@@ -87,8 +87,8 @@ export const JacoLinkCard: React.FC = () => {
       setToolAccess(body.access); setShareError('');
     } catch (e: any) {
       const code = String(e?.message || e);
-      setShareError(code === 'WORKSPACE_PROJECT_NOT_SELECTED'
-        ? tr('Datorverktygen kunde inte skapa standardmappen. Öppna en projektmapp i JACO.', 'Computer tools could not create the default folder. Open a project folder in JACO.')
+      setShareError(code === 'WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE' || code === 'WORKSPACE_PROJECT_NOT_SELECTED'
+        ? tr('Datorverktygen kunde inte skapa standardmappen JACO Workspace. Öppna en projektmapp i JACO.', 'Computer tools could not create the default JACO Workspace folder. Open a project folder in JACO.')
         : code === 'WORKSPACE_PROJECT_NOT_ALLOWED'
           ? tr('Välj en separat projektmapp. JACO:s datamapp kan inte delas.', 'Choose a separate project folder. JACO data folders cannot be shared.')
           : code);

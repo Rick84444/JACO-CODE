@@ -337,7 +337,7 @@ test('MCP handshake, tool list and protocol errors', async () => {
   assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, t.name === 'jaco_start' ? 'noauth' : 'oauth2'); assert.equal(t.scope, undefined); }
   assert.equal(tools.some(t => t.name === 'jaco_run'), false, 'retired command tool is not advertised');
-  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_write_file', 'jaco_edit_file', 'jaco_submit_goal']);
+  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_write_file', 'jaco_edit_file', 'jaco_update_install', 'jaco_submit_goal']);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
   assert.equal((await raw('{')).status, 400);
@@ -729,7 +729,7 @@ test('capabilities: an older computer keeps a stable catalog, and is never told 
 
 test('capabilities: a current computer, an unreadable one and several computers get every tool', async () => {
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
-  const current = await w.pc('owner', identity('0.25.0'));
+  const current = await w.pc('owner', identity('0.25.4'));
   assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length);
   assert.equal((await w.call(token, 'jaco_memory_read')).structuredContent.available, undefined);
   assert.equal((await w.call(token, 'jaco_account')).structuredContent.computers[0].updateAvailable, undefined);
@@ -884,6 +884,20 @@ test('jaco_context gives one briefing and names what is missing instead of faili
   assert.equal(ws.reason, 'WORKSPACE_TOOLS_OFF'); assert.match(ws.hint, /Computer tools for assistants/);
 });
 
+test('jaco_context explains a default folder that could not be made, and an old runtime without one, as different things', async () => {
+  for (const [error, pattern] of [['WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE', /could not create its default folder/], ['WORKSPACE_PROJECT_NOT_SELECTED', /Update JACO/]]) {
+    const w = world(), token = (await w.connect('owner')).tokens.access_token;
+    await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.3' } }
+      : rpc.path.includes('/workspace/') ? { status: error === 'WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE' ? 503 : 403, body: { success: false, error } }
+      : rpc.path.endsWith('/memory/read') ? { status: 200, body: { success: true, entries: [] } }
+      : { status: 200, body: { success: true, plans: [] } });
+    const ws = (await w.call(token, 'jaco_context')).structuredContent.missing.find(m => m.part === 'workspace');
+    assert.equal(ws.reason, error); assert.match(ws.hint, pattern);
+    const direct = await w.call(token, 'jaco_search_files', { query: 'jaco' });
+    assert.equal(direct.isError, true); assert.equal(direct.structuredContent.error, error); assert.match(direct.structuredContent.message, pattern);
+  }
+});
+
 test('direct MCP tools share one workspace and one receipt per request without a background goal', async t => {
   const { createLinkWorkspace } = await import('../../runtime/src/server/connected/linkWorkspace.mjs');
   const { tmpdir } = await import('node:os');
@@ -985,4 +999,25 @@ test('personal token remains usable after 30 days idle and stops at 90 days', as
   assert.equal(expiresInDays, 90);
   for (const days of [1, 32, 89]) assert.equal(await atLater(days * 86400_000, async () => (await w.rpc(token, 'ping')).status), 200);
   assert.equal(await atLater(90 * 86400_000, async () => (await w.rpc(token, 'ping')).status), 401);
+});
+
+test('update tools are listed in every chat and always answer with a receipt', async () => {
+  const w = world(), token = (await w.connect('owner')).tokens.access_token;
+  const listed = (await (await w.rpc(token, 'tools/list')).json()).result.tools.map(t => t.name);
+  assert.ok(listed.includes('jaco_update_status')); assert.ok(listed.includes('jaco_update_install'));
+  const receipt = { actionId: 'update-1-abcd1234', action: 'check', state: 'CHECKED', versionBefore: '0.25.3',
+    versionAfter: '0.25.3', latestVersion: '0.25.4', status: 'available', backgroundDiscovery: 'on' };
+  const pc = await w.pc('owner', async rpc => rpc.path === '/api/aura/workbench/link/update'
+    ? { status: 200, body: { success: true, receipt: rpc.body.action === 'install'
+        ? { ...receipt, action: 'install', state: 'FAILED', error: 'UPDATE_SIGNATURE_MISSING', message: 'nothing was downloaded or installed' }
+        : receipt } }
+    : { status: 200, body: {} });
+  const checked = (await w.call(token, 'jaco_update_status', {})).structuredContent.receipt;
+  assert.equal(checked.state, 'CHECKED'); assert.equal(checked.latestVersion, '0.25.4'); assert.equal(checked.backgroundDiscovery, 'on');
+  const refused = (await w.call(token, 'jaco_update_install', { requestId: 'req-update-gw-0001' })).structuredContent.receipt;
+  assert.equal(refused.state, 'FAILED'); assert.equal(refused.error, 'UPDATE_SIGNATURE_MISSING');
+  assert.equal(refused.versionBefore, '0.25.3'); assert.equal(refused.versionAfter, '0.25.3');
+  const repeat = (await w.call(token, 'jaco_update_install', { requestId: 'req-update-gw-0001' })).structuredContent;
+  assert.equal(repeat.state, 'ALREADY_SENT'); assert.equal(repeat.duplicate, true);
+  assert.equal(pc.seen.filter(r => r.body?.action === 'install').length, 1, 'install is sent at most once per requestId');
 });
