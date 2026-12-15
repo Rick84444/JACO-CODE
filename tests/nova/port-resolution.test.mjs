@@ -113,3 +113,18 @@ test('a moved service that is already running keeps its port, and a still-busy r
   assert.ok(!moves.some(m => m.reclaimed));
   assert.equal(busy.ports.runtime, moved);
 });
+
+test('an unhealthy but owned fallback listener prevents reclaim and duplicate runtime startup', async () => {
+  const { config } = stack();
+  const first = config();
+  const requested = first.ports.runtime;
+  await resolveServicePorts(first, { probe: unreachable, occupied: async p => p === requested, owns: () => false, bindable: free });
+  const recovering = config();
+  const fallback = recovering.ports.runtime;
+  assert.notEqual(fallback, requested);
+  assert.deepEqual(await resolveServicePorts(recovering, {
+    probe: unreachable, occupied: async p => p === fallback,
+    owns: (_, service) => service.id === 'runtime', bindable: free,
+  }), []);
+  assert.equal(recovering.ports.runtime, fallback);
+});

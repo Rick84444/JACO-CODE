@@ -423,7 +423,7 @@ export async function resolveServicePorts(c, io = {}) {
     const requested = c.requestedPorts?.[key];
     if (Number.isInteger(requested) && requested !== port
         && !Object.entries(c.ports).some(([other, p]) => other !== key && p === requested)
-        && !(await isOccupied(requested)) && await bindable(requested)) {
+        && !(await isOccupied(port)) && !(await isOccupied(requested)) && await bindable(requested)) {
       c.ports[key] = requested;
       moves.push({ service: key, from: port, to: requested, reclaimed: true });
       continue;
