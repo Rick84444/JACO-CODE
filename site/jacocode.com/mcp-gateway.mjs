@@ -54,7 +54,7 @@ export const TOOLS = [
   tool('jaco_suggest_health_action', 'Suggest a health action', 'jaco.memory', 'Suggest one of the computer’s health actions (' + Object.keys(HEALTH_ACTIONS).join(', ') + ') from the recommendations in jaco_computer_health. This does not run anything: it adds a suggestion that the user sees in JACO on the computer, under Computer Health, and nothing happens until they click Run. Tell the user to look there.',
     { action: { type: 'string', enum: Object.keys(HEALTH_ACTIONS), description: 'The action id from a recommendation.' }, reason: { type: 'string', minLength: 2, maxLength: 300, description: 'Why, in one sentence, for the user.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, for example ChatGPT.' }, computer: COMPUTER }, ['action', 'reason'],
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }),
-  tool('jaco_plan', 'Gameboard progress', 'jaco.read', 'Read the goals on the user’s Gameboard: status, progress, steps, failures and what waits for approval. Use it to check a goal after jaco_submit_goal. Use goalId to locate a goal beyond the first ten. Start with view=brief for approvals, last failure in plan order, first pending/running/ready step and last verified step with evidence. Historical failures may be resolved. Omit view for the first 40 steps.', {
+  tool('jaco_plan', 'Gameboard progress', 'jaco.read', 'Read the goals on the user’s Gameboard: status, progress, steps, failures and what waits for approval. Use it to check a goal after jaco_submit_goal. Use goalId to locate a goal beyond the first ten. Start with view=brief for approvals, last failure in plan order, first pending/running/ready step and last verified step with evidence. Historical failures may be resolved. Omit view for the first 40 steps. A very large plan returns a truncated summary (truncated:true) with goal ids and verified evidence kept.', {
       computer: COMPUTER,
       goalId: { type: 'string', pattern: GOAL.source, maxLength: 160, description: 'Graph id or strategic goal id from jaco_submit_goal. A missing match in this snapshot does not imply failure.' },
       view: { type: 'string', pattern: '^brief$', description: 'brief returns at most three selected steps per goal.' },
@@ -164,7 +164,9 @@ export function projectPlan(plan) {
     steps: nodes.slice(0, 40).map(n => ({ title: text(n?.title, 200), status: text(n?.statusText || n?.status, 60),
       ...(n?.status === 'VERIFIED' ? { verified: true, evidence: (Array.isArray(n?.evidenceRefs) ? n.evidenceRefs : []).slice(0, 5).map(r => text(r, 160)).filter(Boolean), verifiedAt: text(String(n?.updatedAt ?? ''), 40) } : {}),
       ...(n?.failure ? { failure: text(typeof n.failure === 'string' ? n.failure : JSON.stringify(n.failure), 300) } : {}) })),
-    ...(nodes.length > 40 ? { stepsNotShown: nodes.length - 40 } : {}),
+    // A truncated summary from the computer already omitted steps; say so instead of implying completeness.
+    ...((nodes.length > 40 || Number(plan?.nodesNotShown) > 0)
+      ? { stepsNotShown: Math.max(0, nodes.length - 40) + (Number(plan?.nodesNotShown) || 0) } : {}),
   };
 }
 
@@ -204,6 +206,9 @@ function planView(body, args) {
     };
   });
   return { goals, ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
+    ...(body?.truncated === true ? { truncated: true,
+      truncation: { reason: text(body?.truncation?.reason, 60), originalBytes: Number(body?.truncation?.originalBytes) || null,
+        plansTotal: Number(body?.truncation?.plansTotal) || plans.length, plansShown: Number(body?.truncation?.plansShown) || plans.length } } : {}),
     ...(args.view === 'brief' ? { goalsNotShown: selected.length - goals.length } : {}) };
 }
 
