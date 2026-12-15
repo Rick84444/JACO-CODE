@@ -151,7 +151,8 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
       fs.writeFileSync(temp, JSON.stringify(grant) + '\n', { mode: 0o600 });
       fs.renameSync(temp, file);
     },
-    /** The mandate the user approved in chat: purpose and intention, remembered. Scope governs, not a workspace. */
+    /** The mandate the user approved in chat: purpose and intention, remembered. Scope governs, not a workspace.
+     * @param {{purpose?:string, scope?:string[], folder?:string, chat?:string}} [input] */
     setMandate({ purpose, scope = ['read', 'write', 'edit'], folder, chat } = {}) {
       if (typeof purpose !== 'string' || !purpose.trim() || purpose.length > 500) throw refuse('MANDATE_PURPOSE_REQUIRED', 400);
       if (!Array.isArray(scope) || !scope.length || scope.some(x => !MANDATE_SCOPE.includes(x))) throw refuse('MANDATE_SCOPE_INVALID', 400);
