@@ -179,3 +179,34 @@ test('Link rejects targets through a directory junction and excludes state from 
   refused(() => ws.read({ path: 'alias/inside.txt' }), 'PATH_NOT_ALLOWED');
   refused(() => ws.proposeWrite({ path: 'alias/new.txt', content: 'x' }), 'PATH_NOT_ALLOWED');
 });
+
+test('one approval per mission: changes apply inside it, never outside, and it ends with access', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-mission-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'a.txt'), 'one\n');
+  const actions = [], applied = [];
+  const ws = createLinkWorkspace({ file: path.join(root, '.state', 'ws.json'), root: () => root, protectedRoots: [],
+    queue: a => actions.push(a), find: id => actions.find(a => a.id === id), onMissionAction: a => applied.push(a.id) });
+  refused(() => ws.startMission({ goal: 'x' }), 'MISSION_GOAL_REQUIRED');
+  ws.setAccess('act');
+  const plain = ws.proposeWrite({ path: 'a.txt', content: 'two\n' });
+  assert.equal(plain.status, 'PENDING_APPROVAL');
+  assert.equal(ws.mission(), null);
+  const started = ws.startMission({ goal: 'Refactor the notes folder', hours: 1 });
+  assert.equal(ws.mission().goal, 'Refactor the notes folder');
+  const done = ws.proposeWrite({ path: 'a.txt', content: 'three\n' });
+  assert.equal(done.status, 'RUNNING');
+  assert.equal(actions.at(-1).missionId, started.mission.id);
+  assert.equal(actions.at(-1).status, 'approved');
+  assert.deepEqual(applied, [actions.at(-1).id]);
+  refused(() => ws.proposeWrite({ path: '.env', content: 'x=1' }), 'PATH_NOT_ALLOWED');
+  refused(() => ws.proposeWrite({ path: '../x.txt', content: 'x' }), 'PATH_NOT_ALLOWED');
+  ws.setAccess('read');
+  assert.equal(ws.mission(), null);
+  ws.setAccess('act');
+  assert.equal(ws.proposeWrite({ path: 'a.txt', content: 'four\n' }).status, 'PENDING_APPROVAL');
+  ws.startMission({ goal: 'Another mission', hours: 1 });
+  ws.endMission();
+  assert.equal(ws.mission(), null);
+  assert.equal(ws.access(), 'act');
+});
