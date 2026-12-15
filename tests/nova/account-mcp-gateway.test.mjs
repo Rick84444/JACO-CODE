@@ -1021,3 +1021,73 @@ test('update tools are listed in every chat and always answer with a receipt', a
   assert.equal(repeat.state, 'ALREADY_SENT'); assert.equal(repeat.duplicate, true);
   assert.equal(pc.seen.filter(r => r.body?.action === 'install').length, 1, 'install is sent at most once per requestId');
 });
+
+test('durable intake is visible to both grants before a runtime graph, and never claims verification', async () => {
+  const w = world({ MCP_GOAL_INTAKE_ENABLED: '1' });
+  let graph = false, calls = 0;
+  const goalId = 'strategic-intake-proof';
+  const respond = rpc => rpc.path === '/api/aura/workbench/start-goal'
+    ? (++calls, { status: 201, body: { success: true, goal: { id: goalId } } })
+    : { status: 200, body: { plans: graph && rpc.target !== PC2 ? [{
+      id: 'graph-first', strategicGoalId: goalId, status: 'VERIFIED',
+      nodes: [{ title: 'Confirmed', status: 'VERIFIED', evidenceRefs: ['receipt:first'] }],
+    }] : [] } };
+  await w.pc('intake', respond);
+  await w.pc('intake', () => ({ status: 200, body: { plans: [] } }), PC2);
+  await w.pc('stranger', () => ({ status: 200, body: { plans: [] } }));
+  const a = (await w.connect('intake')).tokens.access_token;
+  const b = (await w.connect('intake')).tokens.access_token;
+  const other = (await w.connect('stranger')).tokens.access_token;
+  const request = { computer: PC, requestId: 'intake-proof-request', goal: 'An isolated test goal.' };
+  const submit = args => w.call(a, 'jaco_submit_goal', args);
+  const plan = (token, computer, focused = true) => w.call(token, 'jaco_plan', { computer, view: 'brief', ...(focused ? { goalId } : {}) });
+  const result = await submit(request);
+  assert.equal(result.structuredContent.state, 'ACCEPTED');
+  assert.equal(result.structuredContent.goalId, goalId);
+  for (const token of [a, b]) {
+    const row = (await plan(token, PC)).structuredContent.goals[0];
+    assert.equal(row.id, goalId);
+    assert.equal(row.status, 'RECEIVED_NOT_VERIFIED');
+    assert.equal(row.evidenceCount, 0);
+    assert.deepEqual(row.steps, []);
+  }
+  assert.equal((await plan(b, PC, false)).structuredContent.goals[0].id, goalId);
+  assert.equal((await plan(b, PC2)).structuredContent.foundInSnapshot, false);
+  assert.equal((await plan(other, PC)).structuredContent.foundInSnapshot, false);
+  assert.equal((await submit({ ...request, computer: PC2 })).structuredContent.error, 'GOAL_CONFLICT');
+  assert.equal((await submit(request)).structuredContent.duplicate, true);
+  assert.equal(calls, 1);
+  graph = true;
+  for (const token of [a, b]) {
+    const rows = (await plan(token, PC)).structuredContent.goals;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].strategicGoalId, goalId);
+    assert.deepEqual(rows[0].steps[0].evidence, ['receipt:first']);
+  }
+});
+
+test('missing goal ID or a failed intake write never yields ACCEPTED or dispatches the same request twice', async () => {
+  for (const missing of [true, false]) {
+    const w = world({ MCP_GOAL_INTAKE_ENABLED: '1' });
+    let calls = 0;
+    const token = (await w.connect('intake-failure')).tokens.access_token;
+    w.env.LINK_ROOMS.get('account:intake-failure');
+    const room = w.env.LINK_ROOMS.objects.get('account:intake-failure');
+    const original = room.storage.put.bind(room.storage);
+    room.storage.put = async (k, v) => {
+      if (k.startsWith('accepted-intake:v1:')) throw new Error('test storage failure');
+      return original(k, v);
+    };
+    await w.pc('intake-failure', rpc => {
+      if (rpc.path === '/api/aura/workbench/start-goal') calls++;
+      return { status: 201, body: { success: true, goal: missing ? {} : { id: 'strategic-pending' } } };
+    });
+    const args = { computer: PC, goal: 'Fixed harmless test', requestId: 'intake-fail-request' };
+    const first = await w.call(token, 'jaco_submit_goal', args);
+    assert.equal(first.structuredContent.state, 'UNKNOWN');
+    const duplicate = await w.call(token, 'jaco_submit_goal', args);
+    assert.equal(duplicate.structuredContent.state, 'UNKNOWN');
+    assert.equal(duplicate.structuredContent.duplicate, true);
+    assert.equal(calls, 1);
+  }
+});

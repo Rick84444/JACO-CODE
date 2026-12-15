@@ -63,7 +63,7 @@ export const TOOLS = [
   tool('jaco_suggest_health_action', 'Suggest a health action', 'jaco.memory', 'Suggest one of the computer’s health actions (' + Object.keys(HEALTH_ACTIONS).join(', ') + ') from the recommendations in jaco_computer_health. This does not run anything: it adds a suggestion that the user sees in JACO on the computer, under Computer Health, and nothing happens until they click Run. Tell the user to look there.',
     { action: { type: 'string', enum: Object.keys(HEALTH_ACTIONS), description: 'The action id from a recommendation.' }, reason: { type: 'string', minLength: 2, maxLength: 300, description: 'Why, in one sentence, for the user.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, for example ChatGPT.' }, computer: COMPUTER }, ['action', 'reason'],
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }),
-  tool('jaco_plan', 'Gameboard progress', 'jaco.read', 'Read the goals on the user’s Gameboard: status, progress, steps, failures and what waits for approval. Use it to check a goal after jaco_submit_goal. Use goalId to locate a goal beyond the first ten. Start with view=brief for approvals, last failure in plan order, first pending/running/ready step and last verified step with evidence. Historical failures may be resolved. Omit view for the first 40 steps.', {
+  tool('jaco_plan', 'Gameboard progress', 'jaco.read', 'Read the goals on the user’s Gameboard: status, progress, steps, failures and what waits for approval. Use it to check a goal after jaco_submit_goal. Use goalId to locate a goal beyond the first ten. Start with view=brief for approvals, last failure in plan order, first pending/running/ready step and last verified step with evidence. Historical failures may be resolved. Omit view for the first 40 steps. A very large plan returns a truncated summary (truncated:true) with goal ids and verified evidence kept.', {
       computer: COMPUTER,
       goalId: { type: 'string', pattern: GOAL.source, maxLength: 160, description: 'Graph id or strategic goal id from jaco_submit_goal. A missing match in this snapshot does not imply failure.' },
       view: { type: 'string', pattern: '^brief$', description: 'brief returns at most three selected steps per goal.' },
@@ -174,7 +174,9 @@ export function projectPlan(plan) {
     steps: nodes.slice(0, 40).map(n => ({ title: text(n?.title, 200), status: text(n?.statusText || n?.status, 60),
       ...(n?.status === 'VERIFIED' ? { verified: true, evidence: (Array.isArray(n?.evidenceRefs) ? n.evidenceRefs : []).slice(0, 5).map(r => text(r, 160)).filter(Boolean), verifiedAt: text(String(n?.updatedAt ?? ''), 40) } : {}),
       ...(n?.failure ? { failure: text(typeof n.failure === 'string' ? n.failure : JSON.stringify(n.failure), 300) } : {}) })),
-    ...(nodes.length > 40 ? { stepsNotShown: nodes.length - 40 } : {}),
+    // A truncated summary from the computer already omitted steps; say so instead of implying completeness.
+    ...((nodes.length > 40 || Number(plan?.nodesNotShown) > 0)
+      ? { stepsNotShown: Math.max(0, nodes.length - 40) + (Number(plan?.nodesNotShown) || 0) } : {}),
   };
 }
 
@@ -214,6 +216,9 @@ function planView(body, args) {
     };
   });
   return { goals, ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
+    ...(body?.truncated === true ? { truncated: true,
+      truncation: { reason: text(body?.truncation?.reason, 60), originalBytes: Number(body?.truncation?.originalBytes) || null,
+        plansTotal: Number(body?.truncation?.plansTotal) || plans.length, plansShown: Number(body?.truncation?.plansShown) || plans.length } } : {}),
     ...(args.view === 'brief' ? { goalsNotShown: selected.length - goals.length } : {}) };
 }
 
@@ -235,7 +240,7 @@ function checkArguments(definition, args) {
  *   link:(token:any)=>{hosts:()=>Promise<any[]>, call:Function}, goals:(token:any)=>{reserve:Function, settle:Function},
  *   changes:(token:any)=>{reserve:Function, settle:Function}}} options
  */
-export function createMcpGateway({ origin, verify, link, goals, changes, assistants, runtimeCompat = false }) {
+export function createMcpGateway({ origin, verify, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true }) {
   const metadataUrl = origin + '/.well-known/oauth-protected-resource/mcp';
   const http = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
   const challenge = (error, scopes) => `Bearer resource_metadata="${metadataUrl}", scope="${scopes}"${error ? `, error="${error}"` : ''}`;
@@ -370,9 +375,14 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const body = await ask(account, args.computer, 'POST', '/api/aura/workbench/health/suggest', { body: { action: args.action, reason: args.reason, from: args.chat || 'chat' } });
       return answer({ queued: true, id: text(body?.id, 40), duplicate: body?.duplicate === true, next: 'Nothing has run. Ask the user to open Computer Health in JACO on the computer and click Run.' });
     },
-    async jaco_plan(account, args) {
-      const body = await ask(account, args.computer, 'GET', '/api/aura/plan');
-      return answer(planView(body, args));
+    async jaco_plan(account, args, token) {
+      if (!goalIntake) return answer(planView(await ask(account, args.computer, 'GET', '/api/aura/plan'), args));
+      const target = await computer(account, args.computer);
+      const [body, intake] = await Promise.all([ask(account, target, 'GET', '/api/aura/plan'), goals(token).intake({ target })]);
+      const plans = Array.isArray(body?.plans) ? body.plans : [];
+      const awaitingGraph = intake.filter(row => !plans.some(plan => plan?.id === row.id || plan?.strategicGoalId === row.id))
+        .map(row => ({ id: row.id, title: 'Goal received', status: 'RECEIVED_NOT_VERIFIED', nodes: [] }));
+      return answer(planView({ plans: [...awaitingGraph, ...plans] }, args));
     },
     async jaco_memory_read(account, args) {
       if (args.view && !args.goalId) throw new Refusal('GOAL_REQUIRED', 'Specify a goalId for proposals.');
@@ -524,7 +534,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       if (SECRET.test(args.goal)) throw new Refusal('SECRET_IN_GOAL', 'The goal looks like it contains a key or password. Remove it; the user can store it in JACO on the computer instead.');
       const target = await computer(account, args.computer);
       const admission = goals(token), requestId = args.requestId;
-      const reserved = await admission.reserve({ requestId, goalHash: await sha(args.goal.trim()) });
+      const reserved = await admission.reserve({ requestId, goalHash: await sha(args.goal.trim()), ...(goalIntake ? { target } : {}) });
       if (reserved.state === 'DUPLICATE') return answer({ state: reserved.outcome, goalId: reserved.goalId || null, duplicate: true,
         message: reserved.outcome === 'ACCEPTED' ? 'This goal was already sent. Nothing was sent again.' : reserved.outcome === 'REJECTED' ? 'JACO refused this request earlier. Use a new requestId for a changed goal.' : 'This request was already sent and its outcome is unknown. Nothing was sent again. Check jaco_plan.' });
       if (reserved.state !== 'RESERVED') throw new Refusal('GOAL_' + reserved.state, reserved.state === 'CONFLICT' ? conflict(reserved, 'goal', 'jaco_plan') : reserved.state === 'RATE_LIMITED' ? 'Too many goals were sent in the last hour.' : 'The requestId is not valid.');
@@ -540,7 +550,14 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       }
       if (result && result.status >= 200 && result.status < 300 && result.body?.success !== false) {
         const goalId = text(result.body?.goal?.id || result.body?.mission?.id, 160);
-        await settled(admission, { requestId, outcome: 'ACCEPTED', goalId });
+        if (goalIntake) {
+          let saved = false;
+          if (goalId && GOAL.test(goalId)) {
+            try { saved = await admission.settle({ requestId, outcome: 'ACCEPTED', goalId }); } catch { /* do not confirm or resend */ }
+          }
+          if (saved !== true) return answer({ state: 'UNKNOWN', goalId: goalId && GOAL.test(goalId) ? goalId : null,
+            message: 'A durable receipt could not be confirmed. Do not send this request again. Check jaco_plan.' });
+        } else await settled(admission, { requestId, outcome: 'ACCEPTED', goalId });
         return answer({ state: 'ACCEPTED', goalId, message: 'Aura has the goal. It is not done yet: follow it with jaco_plan.' });
       }
       if (result && result.status >= 400 && result.status < 500) {
