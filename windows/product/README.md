@@ -38,4 +38,6 @@ This does not silently authorize or install a ChatGPT plugin, and is not an ordi
 
 ## Background release discovery
 
-The installed Windows guardian can check for published releases with the GUI closed. Enable discovery by setting `JACO_WINDOWS_BACKGROUND_UPDATE_CHECK=1` in the per-user JACO configuration, then restart the guardian. It is off by default. Local observations are read-only and cannot change the active version. A signed-manifest verifier is available for future staging; automatic installation is not enabled. Unsigned releases use the manual installer path.
+The installed Windows guardian checks for published releases with the GUI closed. Discovery is **on by default**; opt out by setting `JACO_WINDOWS_BACKGROUND_UPDATE_CHECK=0` in the per-user JACO configuration, then restart the guardian. Local observations are read-only and cannot change the active version.
+
+Chats connected through JACO Link see `jaco_update_status` (check now, or read the last receipt) and `jaco_update_install` in every chat. Every check and install attempt returns and persists an action receipt with the version before/after and the exact error on failure — never a silent result. Installation runs only through the signed update path: a publisher-signed manifest and payload must verify (`signedWindowsUpdate.mjs`) before anything is activated. Until signed manifests and a trusted update key ship, install fails closed with `UPDATE_SIGNATURE_MISSING`, downloads nothing, and points at the manual installer path for unsigned releases.

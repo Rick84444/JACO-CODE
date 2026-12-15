@@ -9,7 +9,12 @@ const states = new Set(['available', 'current', 'unpublished', 'installer_missin
 const cadenceMs = 30 * 60_000;
 const receiptFile = root => path.join(root, 'logs', 'startup', 'windows-update-observation.json');
 
-export function createWindowsUpdateObserver({ root, discover = githubWindowsReleaseStatus, now = Date.now, enabled = false,
+/** Background discovery is on by default; only an explicit opt-out turns it off. */
+export function backgroundUpdateCheckEnabled(env = process.env) {
+  return !/^(0|false|off|no)$/i.test(String(env?.JACO_WINDOWS_BACKGROUND_UPDATE_CHECK ?? '').trim());
+}
+
+export function createWindowsUpdateObserver({ root, discover = githubWindowsReleaseStatus, now = Date.now, enabled = true,
   platform = process.platform, installed = false }) {
   let due = 0, pending = null;
   return {
