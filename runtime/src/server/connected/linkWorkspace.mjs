@@ -307,13 +307,15 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
       const next = current.slice(0, first) + newText + current.slice(first + oldText.length);
       return this.proposeWrite({ path: shown, content: next, expectedHash: sha(current), chat, viaEdit: true });
     },
-    /** Processes with RAM per process, largest first. Reading needs the same open tools as file reads. */
+    /** Processes with RAM per process, largest first. Reading needs the same open tools as file reads.
+     * @param {{limit?:number}} [input] */
     async processes({ limit } = {}) {
       need('read');
       return processTools.list({ limit });
     },
     /** Stop one process, only inside a mandate whose scope includes "processes". Outside: stop, nothing killed.
-     *  Protected system/JACO processes are refused by processTools whatever the mandate says. Receipt is queued. */
+     *  Protected system/JACO processes are refused by processTools whatever the mandate says. Receipt is queued.
+     * @param {{pid?:number, expectedName?:string, chat?:string}} [input] */
     async killProcess({ pid, expectedName = '', chat } = {}) {
       const { mandate } = need('act');
       if (!(mandate && mandate.scope.includes('processes'))) throw refuse('MANDATE_REQUIRED', 403);
