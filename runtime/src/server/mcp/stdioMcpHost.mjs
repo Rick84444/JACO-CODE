@@ -117,6 +117,10 @@ export function defaultServers({ repoRoot, runtimeRoot }) {
       name: 'Git', role: `git status, diff, log, fetch, pull, commit and fast-forward merge in ${repoRoot}`, icon: 'git', agentAccess: 'write', deny: ['git_reset', 'git_checkout', 'git_init'],
       command: process.execPath, args: [path.join(runtimeRoot, 'tools', 'jaco-git-mcp.mjs'), repoRoot],
       cwd: runtimeRoot, env: { JACO_GIT_WORKSPACE: repoRoot },
+      // READY must mean git actually answers in this workspace. initialize/tools/list never
+      // touch the git binary, the repository or the remote, so without this probe the IDE
+      // showed Git READY while every git call failed (no repo, no git, no credentials).
+      probe: { tool: 'git_status', args: {} },
     },
     fetch: {
       name: 'Fetch', role: 'fetch web pages as text', icon: 'mcp', agentAccess: 'read',
@@ -345,6 +349,19 @@ class StdioClient {
         inputSchema: t.inputSchema || { type: 'object', properties: {} },
         readOnly: t.annotations?.readOnlyHint === true,
       }));
+      // A server with a probe is READY only when a real read call answers. Handshake and
+      // tool discovery alone proved nothing about the underlying service (Git showed READY
+      // with no repository, no git binary and no credentials behind it).
+      if (this.def.probe?.tool) {
+        const probeTool = this.def.probe.tool;
+        if (!this.tools.some(t => t.name === probeTool)) throw Error(`MCP_PROBE_TOOL_MISSING:${this.id}.${probeTool}`);
+        const probed = await this.request('tools/call', { name: probeTool, arguments: this.def.probe.args || {} }, 30_000);
+        if (this.proc !== proc) throw Error(`MCP_START_SUPERSEDED:${this.id}`);
+        if (probed?.isError === true || !Array.isArray(probed?.content)) {
+          const detail = String((probed?.content || []).map(x => x?.text || '').join(' ')).replace(/\s+/g, ' ').slice(0, 200);
+          throw Error(`MCP_PROBE_FAILED:${this.id}.${probeTool}${detail ? `: ${detail}` : ''}`);
+        }
+      }
       this.error = null; this.initialized = true;
       return this;
     })().catch(e => { if (this.proc === startingProc) { this.error = String(e.message || e); this.stop(); } throw e; });
@@ -387,7 +404,7 @@ class StdioClient {
 }
 
 // What restarts a server: changing its command, not its access settings.
-const launchKey = def => JSON.stringify([def.transport, def.command, def.args, def.env, def.cwd, def.url, def.tokenEnv]);
+const launchKey = def => JSON.stringify([def.transport, def.command, def.args, def.env, def.cwd, def.url, def.tokenEnv, def.probe || null]);
 
 export class StdioMcpHost {
   constructor({ configFile, repoRoot, runtimeRoot, log = () => {}, now = () => Date.now(), oauthCredentials = readonlyOAuthCredentials }) {
