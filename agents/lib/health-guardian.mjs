@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROOT, configuration, inspectStatus, activate, processBirth, restartOwnedUnhealthyRuntime } from './local-stack.mjs';
 
-import { createWindowsUpdateObserver } from './windows-update-observer.mjs';
+import { backgroundUpdateCheckEnabled, createWindowsUpdateObserver } from './windows-update-observer.mjs';
 
 const INTERVAL_MS = 30_000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -105,7 +105,7 @@ export async function main() {
   if (process.platform !== 'win32' || process.env.JACO_INSTALLED !== '1') throw Error('INSTALLED_WINDOWS_ONLY');
   const c = configuration(ROOT, process.env);
   if (c.dataRoot === c.root) throw Error('GUARDIAN_DATA_ROOT_REQUIRED');
-  const updates = createWindowsUpdateObserver({ root: c.dataRoot, installed: true, enabled: c.env.JACO_WINDOWS_BACKGROUND_UPDATE_CHECK === '1' });
+  const updates = createWindowsUpdateObserver({ root: c.dataRoot, installed: true, enabled: backgroundUpdateCheckEnabled(c.env) });
   const checkUpdates = () => { void updates.tick(c.version).catch(() => {}); };
   const lock = acquire(c.dataRoot);
   if (!lock) return;
