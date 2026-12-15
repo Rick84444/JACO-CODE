@@ -55,14 +55,32 @@ export function refuseLegacyLinkTerminalAction(action) {
   }
   return true;
 }
+/**
+ * The folder computer tools use when no project is open: JACO_LINK_DEFAULT_FOLDER, else ~/JACO Workspace, made on first use.
+ * A folder that cannot be made is its own refusal, so an assistant is not told to open a project that the update removed the need for.
+ * @param {{env?:Record<string,string|undefined>, homedir?:()=>string, mkdir?:(dir:string)=>void}} [deps]
+ */
+export function prepareDefaultLinkFolder({ env = process.env, homedir = os.homedir, mkdir = dir => fs.mkdirSync(dir, { recursive: true }) } = {}) {
+  const configured = String(env.JACO_LINK_DEFAULT_FOLDER || '').trim();
+  let dir;
+  try {
+    dir = path.resolve(configured || path.join(homedir(), 'JACO Workspace'));
+    mkdir(dir);
+    if (!fs.statSync(dir).isDirectory()) throw Object.assign(new Error('not a directory'), { code: 'ENOTDIR' });
+  } catch (error) {
+    throw Object.assign(refuse('WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE', 503), { cause: String(error?.code || 'UNKNOWN'), folder: configured ? 'JACO_LINK_DEFAULT_FOLDER' : '~/JACO Workspace' });
+  }
+  return dir;
+}
 const inside = (base, target) => {
   const relative = path.relative(base, target);
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 /**
- * @param {{file:string, root:()=>string|null, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, processTools?:any}} options
+ * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, processTools?:any}} options
+ *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, protectedRoots = [], queue, find, onMissionAction = () => {}, processTools = createProcessTools() }) {
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue, find, onMissionAction = () => {}, processTools = createProcessTools() }) {
   const currentGrant = () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch { return null; }
@@ -73,11 +91,6 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
       || !Array.isArray(m.scope) || !m.scope.length || m.scope.some(x => !MANDATE_SCOPE.includes(x))
       || typeof m.folder !== 'string' || !path.isAbsolute(m.folder)) return null;
     return m;
-  };
-  const defaultFolder = () => {
-    const dir = path.resolve(process.env.JACO_LINK_DEFAULT_FOLDER || path.join(os.homedir(), 'JACO Workspace'));
-    fs.mkdirSync(dir, { recursive: true });
-    return dir;
   };
   const canonicalFolder = selected => {
     let canonical;
