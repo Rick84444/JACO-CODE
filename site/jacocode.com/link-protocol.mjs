@@ -71,6 +71,7 @@ const WRITES = new Set([
   '/api/aura/workbench/link/workspace/edit', // queues one exact replacement; approval writes it
   '/api/aura/workbench/link/workspace/status', // what became of a queued change or command
   '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
+  '/api/aura/workbench/link/update', // update check/status/install; install is signed-only and always receipts
 ]);
 const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;
 const APPROVAL = /^\/api\/aura\/workbench\/approvals\/([A-Za-z0-9_.:-]{1,120})\/decision$/;
