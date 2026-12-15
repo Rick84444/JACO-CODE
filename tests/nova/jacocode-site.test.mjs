@@ -146,6 +146,23 @@ test('worker serves robots.txt with the sitemap, redirects www and adds security
 });
 
 
+test('OpenAI domain challenge serves only the worker variable, exact plain text, and 404s when unset', async () => {
+  const route = `${ORIGIN}/.well-known/openai-apps-challenge`;
+  const value = 'test-challenge-value';
+  const ok = await worker.fetch(new Request(route), { OPENAI_APPS_CHALLENGE: value });
+  assert.equal(ok.status, 200);
+  assert.equal(await ok.text(), value);
+  assert.equal(ok.headers.get('content-type'), 'text/plain; charset=utf-8');
+  assert.equal(ok.headers.get('cache-control'), 'no-store');
+  for (const env of [{}, { OPENAI_APPS_CHALLENGE: '' }]) {
+    const missing = await worker.fetch(new Request(route), env);
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.get('cache-control'), 'no-store');
+  }
+  const post = await worker.fetch(new Request(route, { method: 'POST' }), { OPENAI_APPS_CHALLENGE: value });
+  assert.equal(post.status, 405);
+});
+
 test('JACO Cloud preview has a downloadable Windows launcher and a fixed authenticated app destination', async () => {
   assert.match(html, /href="\/cloud">JACO Cloud</);
   assert.match(html, /href="\/download\/JACO-Cloud\.cmd" download/);
