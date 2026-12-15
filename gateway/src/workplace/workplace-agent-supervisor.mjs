@@ -491,7 +491,14 @@ export function createWorkplaceAgentSupervisor({
       if (stopping) return;
 
       aggregateState = 'WAITING_SEER';
-      await ensureSeer(waitMs);
+      try {
+        await ensureSeer(waitMs);
+      } catch (cause) {
+        // Planner failure is visible degradation, never a startup gate: the
+        // executor still starts, mandate/approval gates stay fail-closed.
+        seerState = 'UNAVAILABLE';
+        error(`[JACO Workplace] SEER unavailable, continuing degraded: ${cause?.message || cause}`);
+      }
       if (stopping) return;
 
       if (auraOwnsRuntime) {
@@ -511,6 +518,7 @@ export function createWorkplaceAgentSupervisor({
       }
 
       // Legacy compatibility profile: retain historical inference-before-executor gate.
+      if (seerState !== 'READY') { if (superviseNova) { aggregateState = 'STARTING_NOVA'; await launchNova(); } else aggregateState = 'RUNNING'; return; }
       aggregateState = 'VERIFYING_SEER_BRAIN';
       const brain = await waitForSeerBrain(waitMs);
       if (stopping) return;
