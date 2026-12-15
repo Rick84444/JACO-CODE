@@ -9,6 +9,7 @@ import { laserVisionStreamDir } from '../agents/lib/laser-vision-perception.mjs'
 import { backgroundUpdateCheckEnabled, readWindowsUpdateObservation } from '../agents/lib/windows-update-observer.mjs';
 import { githubWindowsReleaseStatus } from './src/server/updates/githubRelease.mjs';
 import { createWindowsUpdateAction } from './src/server/updates/windowsUpdateAction.mjs';
+import { createSignedUpdateInstaller } from './src/server/updates/signedUpdateInstall.mjs';
 import { sharedObservation } from './src/server/connected/sharedObservation.mjs';
 import { readMissionReview } from './src/server/connected/missionReview.mjs';
 import { createMissionWorktrees } from '../agents/lib/mission-worktree.mjs';
@@ -2980,9 +2981,14 @@ const notifyPhone = async (action) => {
   // without a publisher-signed manifest it fails closed and changes nothing.
   app.post('/api/aura/workbench/link/update', requireLocalUi, linkConnectionRoute(async req => {
     const versionFile = path.join(RELEASE_ROOT, '..', 'windows', 'product', 'version.json');
+    const dataRoot = process.env.JACO_DATA_DIR || path.join(WORKSPACE_ROOT, '.jaco');
     const action = createWindowsUpdateAction({
-      root: process.env.JACO_DATA_DIR || path.join(WORKSPACE_ROOT, '.jaco'),
+      root: dataRoot,
       installed: process.env.JACO_INSTALLED === '1',
+      installSigned: createSignedUpdateInstaller({
+        dataRoot,
+        installRoot: path.join(RELEASE_ROOT, '..'),
+      }),
       currentVersion: () => process.env.JACO_INSTALLED === '1' && fs.existsSync(versionFile)
         ? JSON.parse(fs.readFileSync(versionFile, 'utf8')).version
         : JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version,

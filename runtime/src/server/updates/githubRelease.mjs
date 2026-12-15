@@ -26,6 +26,30 @@ export function verifiedWindowsAsset(release, tag) {
   } catch { return null; }
 }
 
+/** Signed auto-update assets of a release, exact names/URLs only. The
+ * manifest signature is verified against pinned keys before any of these
+ * bytes are trusted; discovery alone never authorizes an install. */
+export function signedWindowsAssets(release, tag) {
+  const version = tag.slice(1);
+  const names = {
+    payload: `JACO-Payload-${version}-win-x64.zip`,
+    manifest: `JACO-Payload-${version}-win-x64.manifest.json`,
+    signature: `JACO-Payload-${version}-win-x64.manifest.sig`,
+    keyId: `JACO-Payload-${version}-win-x64.manifest.keyid`,
+  };
+  const found = {};
+  for (const [kind, name] of Object.entries(names)) {
+    const asset = Array.isArray(release?.assets) ? release.assets.find(item => item?.name === name) : null;
+    if (!asset || asset.state !== 'uploaded') return null;
+    try {
+      const url = new URL(String(asset.browser_download_url || ''));
+      if (url.origin !== 'https://github.com' || url.pathname !== `/${REPO}/releases/download/${tag}/${name}`) return null;
+      found[kind] = { name, url: url.href, size: Number(asset.size) || 0 };
+    } catch { return null; }
+  }
+  return found;
+}
+
 export async function githubWindowsReleaseStatus({ currentVersion = '', platform = process.platform, installed = false, fetchImpl = fetch } = {}) {
   const base = { success: true, installed, platform, currentVersion: String(currentVersion || ''), source: LATEST_URL };
   if (platform !== 'win32') return { ...base, status: 'unsupported' };
@@ -45,7 +69,8 @@ export async function githubWindowsReleaseStatus({ currentVersion = '', platform
     const releaseUrl = `https://github.com/${REPO}/releases/tag/${tag}`;
     if (comparison <= 0) return { ...base, status: 'current', latestVersion: tag.slice(1), releaseUrl };
     if (!asset) return { ...base, status: 'installer_missing', latestVersion: tag.slice(1), releaseUrl };
-    return { ...base, status: 'available', latestVersion: tag.slice(1), releaseUrl, installer: asset };
+    return { ...base, status: 'available', latestVersion: tag.slice(1), releaseUrl, installer: asset,
+      signedAssets: signedWindowsAssets(release, tag) };
   } catch {
     return { ...base, success: false, status: 'unreachable' };
   }
