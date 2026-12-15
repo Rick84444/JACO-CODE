@@ -456,3 +456,24 @@ test('Aura unified startup launches the executor without Ollama or an inference 
   assert.equal(failures.length, 0);
   assert.ok(!calls.some(url => url.endsWith('/cortex/brain') || url.endsWith('/api/tags') || url.endsWith('/models')));
 });
+
+test('dead SEER degrades unified startup but executor still starts', async t => {
+  const spawns = [], failures = [];
+  const supervisor = createWorkplaceAgentSupervisor({
+    env: { JACO_AURA_UNIFIED_RUNTIME: '1', JACO_WORKPLACE_SUPERVISE_SEER: '1',
+      JACO_WORKPLACE_SUPERVISE_NOVA: '1', JACO_GATEWAY_TOKEN: 'fixture-token',
+      JACO_WORKPLACE_DEPENDENCY_WAIT_MS: '40' },
+    spawnImpl: (cmd, args) => { const child = fakeChild(16000 + spawns.length);
+      spawns.push({ cmd, args, child }); queueMicrotask(() => child.emit('spawn')); return child; },
+    fetchImpl: async url => String(url).endsWith('/api/runtime/identity')
+      ? jsonResponse({ success: true }) : jsonResponse({}, false, 503),
+    log: () => {}, error: value => failures.push(String(value)),
+  });
+  t.after(() => supervisor.stop());
+  await supervisor.start('http://127.0.0.1:2995');
+  for (let n=0;n<200 && !spawns.some(x=>x.args.includes('agents/hands-off-agent.mjs'));n++)
+    await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(spawns.some(x=>x.args.includes('agents/hands-off-agent.mjs')), 'executor starts despite dead SEER');
+  assert.equal(supervisor.snapshot().seer.state, 'UNAVAILABLE');
+  assert.ok(failures.some(f=>f.includes('SEER unavailable')), 'exact degradation is visible, never silent');
+});
