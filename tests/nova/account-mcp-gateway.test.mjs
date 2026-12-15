@@ -884,6 +884,20 @@ test('jaco_context gives one briefing and names what is missing instead of faili
   assert.equal(ws.reason, 'WORKSPACE_TOOLS_OFF'); assert.match(ws.hint, /Computer tools for assistants/);
 });
 
+test('jaco_context explains a default folder that could not be made, and an old runtime without one, as different things', async () => {
+  for (const [error, pattern] of [['WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE', /could not create its default folder/], ['WORKSPACE_PROJECT_NOT_SELECTED', /Update JACO/]]) {
+    const w = world(), token = (await w.connect('owner')).tokens.access_token;
+    await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.3' } }
+      : rpc.path.includes('/workspace/') ? { status: error === 'WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE' ? 503 : 403, body: { success: false, error } }
+      : rpc.path.endsWith('/memory/read') ? { status: 200, body: { success: true, entries: [] } }
+      : { status: 200, body: { success: true, plans: [] } });
+    const ws = (await w.call(token, 'jaco_context')).structuredContent.missing.find(m => m.part === 'workspace');
+    assert.equal(ws.reason, error); assert.match(ws.hint, pattern);
+    const direct = await w.call(token, 'jaco_search_files', { query: 'jaco' });
+    assert.equal(direct.isError, true); assert.equal(direct.structuredContent.error, error); assert.match(direct.structuredContent.message, pattern);
+  }
+});
+
 test('direct MCP tools share one workspace and one receipt per request without a background goal', async t => {
   const { createLinkWorkspace } = await import('../../runtime/src/server/connected/linkWorkspace.mjs');
   const { tmpdir } = await import('node:os');

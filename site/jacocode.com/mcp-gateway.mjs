@@ -103,7 +103,9 @@ const EXPLAIN = {
   PC_OFFLINE: 'The computer is not connected. JACO must be running on it.',
   SELECT_A_PC: 'More than one computer is online. Ask which one to use and pass its id as "computer".',
   TOO_MANY_PENDING_REQUESTS: 'Too many requests are running. Wait a moment and try again.',
-  WORKSPACE_PROJECT_NOT_SELECTED: 'JACO could not prepare its default folder. No selected workspace is required; check the computer, then try again.',
+  // Only JACO before the default folder (0.25.3 and older) still answers this; newer runtimes fall back to ~/JACO Workspace.
+  WORKSPACE_PROJECT_NOT_SELECTED: 'No project folder is open and this JACO version has no default folder. Update JACO on the computer (newer versions use ~/JACO Workspace), or open a project folder in the local JACO IDE.',
+  WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE: 'JACO could not create its default folder (~/JACO Workspace, or JACO_LINK_DEFAULT_FOLDER) on the computer. Check that the folder can be created there, or open a project folder in the local JACO IDE.',
   MANDATE_REQUIRED: 'This is outside the mandate the user approved in chat. Nothing was written. Ask the user to approve a larger mandate in chat (purpose and scope), then try again.',
  WORKSPACE_PROJECT_NOT_ALLOWED: 'Select a separate project folder, not JACO data or a system folder.',
  WORKSPACE_PROJECT_CHANGED: 'The current project is not the shared project. Re-enable computer tools locally if you want to share it.',
@@ -413,7 +415,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         const scope = name === 'memory' ? 'jaco.memory' : name === 'workspace' ? 'jaco.tools' : 'jaco.read';
         const unavailable = reason => {
           parts[name] = { scope, status: 'unavailable', reason };
-          missing.push({ part: name, reason, ...(name === 'workspace' && reason === 'WORKSPACE_TOOLS_OFF' ? { hint: EXPLAIN.WORKSPACE_TOOLS_OFF } : {}) });
+          missing.push({ part: name, reason, ...(name === 'workspace' && /^WORKSPACE_/.test(reason) && EXPLAIN[reason] ? { hint: EXPLAIN[reason] } : {}) });
           return null;
         };
         if (!token.scopes.includes(scope)) return unavailable('PERMISSION_MISSING');

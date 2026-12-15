@@ -2947,11 +2947,8 @@ const notifyPhone = async (action) => {
   // reads and writes run directly with a receipt, no workspace lock and no per-action approval.
   const linkWorkspace = createLinkWorkspace({
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
-    // No project open? Assistants still get tools: a plain folder, ~/JACO Workspace (or JACO_LINK_DEFAULT_FOLDER), made on first use.
-    root: () => projectRoot.selected() || (() => {
-      try { const dir = path.resolve(process.env.JACO_LINK_DEFAULT_FOLDER || path.join(os.homedir(), 'JACO Workspace')); fs.mkdirSync(dir, { recursive: true }); return dir; }
-      catch { return null; }
-    })(),
+    // Only the open project. With none, linkWorkspace uses the mandate folder, else ~/JACO Workspace (prepareDefaultLinkFolder).
+    root: () => projectRoot.selected(),
     protectedRoots: [process.env.JACO_WORKSPACE_ROOT, process.env.JACO_DATA_DIR, process.env.JACO_STATE_DIR],
     queue: (action: any) => { pendingActions.push(action as PendingAction); },
     find: (id: string) => pendingActions.find(a => a.id === id),
