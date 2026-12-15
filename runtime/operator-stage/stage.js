@@ -3,6 +3,7 @@
 // uses it or talks about it, then fades; she looks at it, then back at the operator. Everything shown comes from
 // real runtime receipts (MCP call log, live mission stream, gameboard, browser frames) and the IDE's chat session.
 import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText, DESKTOP_WORKSPACES_KEY, normalizeDesktopWorkspaces, createDesktopWorkspace, saveDesktopWorkspaceLayout, chooseDesktopPlan, DESKTOP_APPS, DESKTOP_CONTROL_INSTRUCTION, desktopAppCatalog, parseDesktopCommand, parseDesktopDirectives, validateDesktopWindow, summarizeTaskProgress, providerDesktopStatus, liveGameboardProjection } from '/vendor/workspace-actions.mjs';
+import { makeDesktopTaskButton, desktopTaskButtonState } from '/vendor/desktop-taskbar.mjs';
 import { createPerformancePlan, createCueGate } from '/vendor/auraPerformance.mjs';
 import { analyzeAuraSpeech } from '/vendor/auraSpeechAnalysis.mjs';
 import { pcmSamples, recognitionText, createSpeechTurn, createConversationSpeech } from '/vendor/speech-parts.mjs';
@@ -1585,8 +1586,8 @@ function createGalleryDesktop(){
         continue;
       }
       let button=taskButtons.get(id);
-      if(!button){button=action(w.title,()=>toggle(id));if(id==='mission')button.append(gameboardMark(20));taskButtons.set(id,button);host.append(button);}
-      button.dataset.windowState=w.state;button.setAttribute('aria-pressed',String(activeId===id&&w.state==='open'));
+      if(!button){button=makeDesktopTaskButton(document,w.title,()=>toggle(id));if(id==='mission')button.append(gameboardMark(20));taskButtons.set(id,button);host.append(button);}
+      desktopTaskButtonState(button,activeId===id,w.state);
       if(approvalItems.has(id)){button.style.borderColor='#a7575e';button.style.color='#ffb9bd';button.title='Väntar på godkännande';}
       button.title=w.state==='minimized'?'Restore '+w.title:'Switch to '+w.title;
     }
