@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { HEALTH_SCHEMA, HEALTH_ACTIONS, sanitizeHealth } from '../../../../site/jacocode.com/computer-health.mjs';
+import { createProcessTools } from './processTools.mjs';
 
 // Computer Health: a read-only summary of this computer (internet, memory, disk, CPU, which AI clients are
 // connected) with recommendations. Nothing here changes the computer. The only changes are the named actions in
@@ -62,8 +63,10 @@ export function recommend(h) {
   const add = (id, level, title, detail, action = null) => out.push({ id, level, title, detail, action: action ? { id: action, label: HEALTH_ACTIONS[action] } : null });
   if (!h.internet.ok) add('internet-down', 'critical', 'No internet connection', 'JACO could not reach jacocode.com. Chats that use JACO Link cannot reach this computer until the connection is back.', 'recheck');
   else if (h.internet.latencyMs > 1500) add('internet-slow', 'warn', 'Slow internet', `jacocode.com answered in ${Math.round(h.internet.latencyMs)} ms. Chat actions on this computer will feel slow. A wired connection or a closer Wi-Fi spot usually helps.`, 'recheck');
-  if (h.memory.usedPct >= 90) add('memory-critical', 'critical', 'Memory is almost full', `${Math.round(h.memory.usedPct)}% of memory is in use. Close large programs and browser tabs you do not need. JACO does not close programs for you.`);
-  else if (h.memory.usedPct >= 80) add('memory-high', 'warn', 'Memory use is high', `${Math.round(h.memory.usedPct)}% of memory is in use. Closing unused browser tabs and programs keeps JACO responsive.`);
+  const top = (h.topProcesses || []).find(p => !p.protected);
+  const topNote = top ? ` Largest stoppable process: ${top.name} (pid ${top.pid}, ${Math.round(top.ramMb)} MB). A chat can stop it inside a mandate with the "processes" scope.` : '';
+  if (h.memory.usedPct >= 90) add('memory-critical', 'critical', 'Memory is almost full', `${Math.round(h.memory.usedPct)}% of memory is in use. Close large programs and browser tabs you do not need.${topNote}`);
+  else if (h.memory.usedPct >= 80) add('memory-high', 'warn', 'Memory use is high', `${Math.round(h.memory.usedPct)}% of memory is in use. Closing unused browser tabs and programs keeps JACO responsive.${topNote}`);
   if (h.disk.usedPct >= 95) add('disk-critical', 'critical', 'Disk is almost full', `${h.disk.freeGb.toFixed(1)} GB free. Free some space; builds, updates and model downloads can fail without it.`);
   else if (h.disk.usedPct >= 85) add('disk-high', 'warn', 'Disk space is getting low', `${h.disk.freeGb.toFixed(1)} GB free. Plan to clear downloads or old projects.`);
   if (h.cpu.loadPct !== null && h.cpu.loadPct >= 90) add('cpu-high', 'warn', 'The processor is busy', `Load is about ${Math.round(h.cpu.loadPct)}% of ${h.cpu.cores} cores. Heavy background programs slow JACO down.`);
@@ -82,7 +85,8 @@ export function recommend(h) {
  *   home?: string, env?: NodeJS.ProcessEnv, platform?: string }} options
  */
 export function createComputerHealth({ linkState = () => '', reconnectLink = async () => { throw Error('LINK_HOST_UNAVAILABLE'); }, stateFile, dir = process.cwd(),
-  fetchImpl = fetch, pingUrl = 'https://jacocode.com/', now = Date.now, osImpl = os, fsImpl = fs, home = osImpl.homedir(), env = process.env, platform = process.platform } = {}) {
+  fetchImpl = fetch, pingUrl = 'https://jacocode.com/', now = Date.now, osImpl = os, fsImpl = fs, home = osImpl.homedir(), env = process.env, platform = process.platform,
+  processTools = createProcessTools({ platform }) } = {}) {
   let pending = [];
   try { const saved = stateFile && readJson(stateFile, { fsImpl }); if (Array.isArray(saved?.pending)) pending = saved.pending.slice(-MAX_PENDING); } catch { /* start empty */ }
   const save = () => {
@@ -103,6 +107,8 @@ export function createComputerHealth({ linkState = () => '', reconnectLink = asy
       internet: await internet({ fetchImpl, url: pingUrl, now }),
       link: { state: String(linkState() || '') },
       clients: localClients({ home, env, platform, fsImpl }),
+      // Largest processes by RAM, so critical memory names its cause. A failed list never blocks health.
+      topProcesses: await processTools.list({ limit: 15 }).then(r => r.processes).catch(() => []),
       pending,
     };
     raw.recommendations = recommend(raw);

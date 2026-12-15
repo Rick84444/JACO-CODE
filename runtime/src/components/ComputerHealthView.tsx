@@ -16,6 +16,7 @@ interface Health {
   internet: { ok: boolean; latencyMs: number | null };
   link: { state: string };
   clients: { id: string; name: string; kind: string; connected: boolean }[];
+  topProcesses?: { pid: number; name: string; ramMb: number; protected: boolean }[];
   recommendations: Recommendation[];
   pending: Suggestion[];
 }
@@ -94,6 +95,13 @@ export const ComputerHealthView: React.FC = () => {
             </ul>
             <div className="text-neutral-500 mt-1">{tr('Webbchattar som ChatGPT och claude.ai syns på jacocode.com/link/health.html.', 'Web chats such as ChatGPT and claude.ai are listed at jacocode.com/link/health.html.')}</div>
           </div>
+
+          {Boolean(health.topProcesses?.length) && <div>
+            <div className="uppercase tracking-wider text-neutral-300 mb-1">{tr('Största processer efter minne', 'Largest processes by memory')}</div>
+            <ul className="space-y-1">
+              {health.topProcesses!.map(p => <li key={p.pid} className="flex justify-between gap-2"><span className="break-words">{p.name} <span className="text-neutral-500">pid {p.pid}</span></span><span className={p.protected ? 'text-amber-300' : 'text-neutral-300'}>{Math.round(p.ramMb)} MB{p.protected ? ' · ' + tr('skyddad', 'protected') : ''}</span></li>)}
+            </ul>
+          </div>}
 
           {health.pending.length > 0 && <div>
             <div className="uppercase tracking-wider text-neutral-300 mb-1">{tr('Förslag från dina chattar', 'Suggested by your chats')}</div>
