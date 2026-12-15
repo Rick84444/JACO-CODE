@@ -26,6 +26,19 @@ export const JacoLinkCard: React.FC = () => {
   const [connections, setConnections] = useState<LinkConnection[]>([]);
   const [shareError, setShareError] = useState('');
   const [toolAccess, setToolAccess] = useState<'off' | 'read' | 'act'>('off');
+  const [mission, setMission] = useState<{ goal: string; expiresAt: string } | null>(null);
+  const [missionGoal, setMissionGoal] = useState('');
+  const loadMission = () => fetch('/api/aura/workbench/link/workspace/mission', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse)
+    .then(body => { if (body.success) setMission(body.mission || null); }).catch(() => {});
+  const changeMission = async (start: boolean) => {
+    setBusy(true);
+    try {
+      const body = await fetch('/api/aura/workbench/link/workspace/mission', { method: start ? 'POST' : 'DELETE', headers: { 'content-type': 'application/json' }, body: start ? JSON.stringify({ goal: missionGoal, hours: 4 }) : undefined }).then(readAuraResponse);
+      if (!body.success) throw new Error(body.error || 'LINK_MISSION_UNAVAILABLE');
+      setShareError(''); setMissionGoal(''); await loadMission();
+    } catch (e: any) { setShareError(String(e?.message || e)); }
+    finally { setBusy(false); }
+  };
 
   const load = async () => {
     try {
@@ -64,6 +77,7 @@ export const JacoLinkCard: React.FC = () => {
   useEffect(() => {
     fetch('/api/aura/workbench/link/workspace/access', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse)
       .then(body => { if (body.success) setToolAccess(body.access); }).catch(() => {});
+    void loadMission();
   }, []);
   const chooseToolAccess = async (access: 'off' | 'read' | 'act') => {
     setBusy(true);
@@ -74,7 +88,7 @@ export const JacoLinkCard: React.FC = () => {
     } catch (e: any) {
       const code = String(e?.message || e);
       setShareError(code === 'WORKSPACE_PROJECT_NOT_SELECTED'
-        ? tr('Öppna en projektmapp i JACO innan du delar datorverktyg.', 'Open a project folder in JACO before sharing computer tools.')
+        ? tr('Datorverktygen kunde inte skapa standardmappen. Öppna en projektmapp i JACO.', 'Computer tools could not create the default folder. Open a project folder in JACO.')
         : code === 'WORKSPACE_PROJECT_NOT_ALLOWED'
           ? tr('Välj en separat projektmapp. JACO:s datamapp kan inte delas.', 'Choose a separate project folder. JACO data folders cannot be shared.')
           : code);
@@ -128,6 +142,18 @@ export const JacoLinkCard: React.FC = () => {
           <option value="read">{tr('Läsa filer', 'Read files')}</option>
           <option value="act">{tr('Ändra filer inom mandat', 'Change files within mandate')}</option>
         </select>
+        {toolAccess === 'act' && (mission ? (
+          <div className="text-[10px] text-neutral-300 space-y-1">
+            <p>{tr('Uppdrag godkänt: ', 'Mission approved: ')}{mission.goal} ({tr('till ', 'until ')}{new Date(mission.expiresAt).toLocaleTimeString()}). {tr('Ändringar i mappen tillämpas direkt med backup och kvitto.', 'Changes in the folder apply at once, with a backup and a receipt.')}</p>
+            <button type="button" onClick={() => void changeMission(false)} className="bg-neutral-800 rounded px-1.5 py-0.5">{tr('Avsluta uppdraget', 'End mission')}</button>
+          </div>
+        ) : (
+          <div className="text-[10px] text-neutral-300 space-y-1">
+            <p>{tr('Godkänn ett uppdrag en gång (4 timmar) i stället för varje ändring. Kvitton och vad som godkändes sparas som minne.', 'Approve one mission (4 hours) instead of every change. Receipts and what was approved are kept as memory.')}</p>
+            <input value={missionGoal} onChange={e => setMissionGoal(e.target.value)} maxLength={500} aria-label={tr('Uppdrag', 'Mission')} placeholder={tr('Vad ska göras?', 'What is the mission?')} className="bg-neutral-800 text-neutral-100 rounded px-1 py-0.5 w-full" />
+            <button type="button" disabled={missionGoal.trim().length < 5} onClick={() => void changeMission(true)} className="bg-neutral-800 rounded px-1.5 py-0.5">{tr('Godkänn uppdrag', 'Approve mission')}</button>
+          </div>
+        ))}
       </fieldset>
       {(connections.length > 0 || shareError) && (
         <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>

@@ -59,9 +59,9 @@ const inside = (base, target) => {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 /**
- * @param {{file:string, root:()=>string|null, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any}} options
+ * @param {{file:string, root:()=>string|null, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void}} options
  */
-export function createLinkWorkspace({ file, root, protectedRoots = [], queue, find }) {
+export function createLinkWorkspace({ file, root, protectedRoots = [], queue, find, onMissionAction = () => {} }) {
   const currentGrant = () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch { return null; }
@@ -105,6 +105,16 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
     if (path.relative(project, grant.project)) throw refuse('WORKSPACE_PROJECT_CHANGED', 403);
     if (level === 'act' && have !== 'act') throw refuse('WORKSPACE_TOOLS_READ_ONLY', 403);
     return { project, grant, mandate: null };
+  };
+  // One approval per mission: the operator approves a goal for one project folder and a time window, on this computer.
+  // While it runs, the assistant's file changes in that folder apply at once (backup + receipt kept by the host).
+  // It is never started by an assistant, and it ends on its own, when the project changes or access is turned off.
+  const missionNow = () => {
+    const grant = currentGrant(), m = grant?.mission;
+    if (!m || readAccess(grant) !== 'act' || typeof m.id !== 'string' || typeof grant.project !== 'string') return null;
+    if (!(Date.parse(m.expiresAt) > Date.now())) return null;
+    try { if (path.relative(activeProject(), grant.project)) return null; } catch { return null; }
+    return m;
   };
   const access = () => {
     try { need('read'); return readAccess(currentGrant()); }
@@ -171,6 +181,28 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
       const m = mandateOf(currentGrant());
       return m ? { mandateId: m.id, purpose: m.purpose, scope: m.scope, folder: m.folder, approvedAt: m.approvedAt } : null;
     },
+    mission() { const m = missionNow(); return m ? { id: m.id, goal: m.goal, approvedAt: m.approvedAt, expiresAt: m.expiresAt } : null; },
+    startMission({ goal, hours = 4 }) {
+      const text = String(goal ?? '').trim();
+      if (text.length < 5 || text.length > 500) throw refuse('MISSION_GOAL_REQUIRED', 400);
+      const span = Math.min(24, Math.max(0.25, Number(hours) || 4));
+      const project = activeProject();
+      const now = Date.now();
+      const mission = { id: `mission-${now}-${crypto.randomUUID().slice(0, 8)}`, goal: text, approvedAt: new Date(now).toISOString(), expiresAt: new Date(now + span * 3600_000).toISOString() };
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const temp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify({ access: 'act', project, mission }) + '\n', { mode: 0o600 });
+      fs.renameSync(temp, file);
+      return { access: 'act', mission };
+    },
+    endMission() {
+      const grant = currentGrant();
+      if (!grant) return { access: 'off' };
+      const temp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify({ access: readAccess(grant), project: grant.project ?? null }) + '\n', { mode: 0o600 });
+      fs.renameSync(temp, file);
+      return { access: readAccess(grant) };
+    },
     /** A file (text, up to 64 KB from an offset) or a folder (names, up to 200). */
     read({ path: rel, offset = 0 }) {
       const { project } = need('read');
@@ -196,12 +228,25 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
     /** Inside the mandate: written directly, receipt linked to the mandate id. Outside: stopped, no proposal. */
     proposeWrite({ path: rel, content, expectedHash, chat, viaEdit = false }) {
       const { project, mandate } = need('act');
-      if (!mandate || !(mandate.scope.includes('write') || (viaEdit && mandate.scope.includes('edit')))) throw refuse('MANDATE_REQUIRED', 403);
+      const inMandate = mandate && (mandate.scope.includes('write') || (viaEdit && mandate.scope.includes('edit')));
+      const mission = inMandate ? null : missionNow();
+      if (!inMandate && !mission) throw refuse('MANDATE_REQUIRED', 403);
       const { rel: shown, full } = safe(rel, project);
       if (typeof content !== 'string' || !content.length || Buffer.byteLength(content) > MAX_WRITE) throw refuse('CONTENT_NOT_ALLOWED', 400);
       let current = null;
       try { if (fs.statSync(full).isFile()) current = fs.readFileSync(full, 'utf8'); else throw refuse('NOT_A_FILE', 400); } catch (e) { if (e.message === 'NOT_A_FILE') throw e; }
       if (expectedHash && sha(current ?? '') !== expectedHash) throw refuse('FILE_CHANGED', 409);
+      if (!inMandate) {
+        // Mission from #620: one operator approval for the folder and window; the host applies with backup + receipt.
+        const action = { id: newId(), type: 'file_write', createdAt: new Date().toISOString(), status: 'approved', source: 'link-assistant',
+          label: `${chat || 'An assistant'} wants to ${current === null ? 'create' : 'change'} ${shown}`, targetFilePath: shown, fullPath: full, linkProjectRoot: project,
+          missionId: mission.id, missionGoal: mission.goal,
+          currentCode: current ?? '', newContent: content, expectedHash: expectedHash || null,
+          patchDescription: `Proposed by ${chat || 'an assistant'} through JACO Link (${current === null ? 'new file' : 'whole file'}, ${content.split('\n').length} lines).` };
+        queue(action);
+        onMissionAction(action);
+        return { actionId: action.id, status: 'RUNNING', creates: current === null, mission: { id: mission.id, goal: mission.goal, expiresAt: mission.expiresAt } };
+      }
       fs.mkdirSync(path.dirname(full), { recursive: true });
       const temp = `${full}.${process.pid}.tmp`;
       fs.writeFileSync(temp, content, { mode: 0o600 });
@@ -250,7 +295,7 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
     /** One exact replacement in an existing file, queued like a write. The text to replace must occur exactly once. */
     proposeEdit({ path: rel, oldText, newText, chat }) {
       const { project, mandate } = need('act');
-      if (!mandate || !(mandate.scope.includes('edit') || mandate.scope.includes('write'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!(mandate && (mandate.scope.includes('edit') || mandate.scope.includes('write'))) && !missionNow()) throw refuse('MANDATE_REQUIRED', 403);
       const { rel: shown, full } = safe(rel, project);
       let current;
       try { current = fs.readFileSync(full, 'utf8'); } catch { throw refuse('NOT_FOUND', 404); }
