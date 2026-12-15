@@ -121,6 +121,14 @@ export default {
     if (url.pathname === '/connect' || url.pathname === '/connect/') return Response.redirect(url.origin + '/link/assistants.html', 302);
     if (LINK_ENTRY.has(url.pathname)) return Response.redirect(url.origin + LINK_REMOTE, 302);
     if (url.pathname === '/health') return Response.json({ ok: true, service: 'jaco-site' });
+    // OpenAI domain verification for the plugin listing: the challenge value lives only in the
+    // OPENAI_APPS_CHALLENGE worker variable (keep_vars), never in the repository. Unset means 404.
+    if (url.pathname === '/.well-known/openai-apps-challenge') {
+      if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET' } });
+      const challenge = env.OPENAI_APPS_CHALLENGE;
+      if (typeof challenge !== 'string' || challenge === '') return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
+      return new Response(challenge, { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+    }
     if (url.pathname === '/robots.txt') return new Response(ROBOTS, { headers: { 'content-type': 'text/plain' } });
     if (url.pathname === SETUP_EXE) return Response.redirect(SETUP_URL, 302);
     // Resolve the release version from the deployed manifest; the installers still verify the SHA-256.
