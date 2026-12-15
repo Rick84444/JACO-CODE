@@ -440,3 +440,23 @@ test('non-MCP Node script exits with an actionable handshake error, not a mislea
     assert.equal(state.error,'MCP_SERVER_EXITED:demo:NO_MCP_HANDSHAKE');
   } finally {host.stopAll()}
 });
+
+// Dick 2026-12-15: Git showed READY in Integrations while git did not connect. initialize and
+// tools/list never touch the git binary, the repository or credentials, so READY was unproven.
+test('git is READY only when a real git call answers, never on handshake alone', async () => {
+  const notRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-not-a-repo-'));
+  const broken = new StdioMcpHost({ configFile: path.join(dir, 'none.json'), repoRoot: notRepo, runtimeRoot: path.resolve('runtime') });
+  try {
+    await assert.rejects(broken.start('git'), /MCP_PROBE_FAILED:git\.git_status/);
+    const state = broken.status().find(x => x.id === 'git');
+    assert.equal(state.status, 'FAILED', 'a workspace git cannot answer in is not READY');
+    assert.match(state.error, /MCP_PROBE_FAILED:git\.git_status/);
+    assert.deepEqual(state.tools, []);
+  } finally { broken.stopAll(); fs.rmSync(notRepo, { recursive: true, force: true }); }
+  const working = new StdioMcpHost({ configFile: path.join(dir, 'none.json'), repoRoot: path.resolve('.'), runtimeRoot: path.resolve('runtime') });
+  try {
+    const tools = await working.start('git');
+    assert.ok(tools.some(t => t.name === 'git_status'));
+    assert.equal(working.status().find(x => x.id === 'git').status, 'READY', 'verified git_status earns READY');
+  } finally { working.stopAll(); }
+});

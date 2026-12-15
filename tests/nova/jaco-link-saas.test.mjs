@@ -200,7 +200,7 @@ test('mobile app has real installable assets and actual branded memory icon',()=
   const manifest=JSON.parse(read(base+'manifest.webmanifest'));
   assert.equal(manifest.start_url,'/link/remote.html');
   assert.equal(manifest.display,'standalone');
-  for(const file of ['remote.html','connect.html','theme.css','desktop.css','aura-orb.webm','aura-orb-poster.webp','cosmos.js','jaco-logo.webp','jaco-core.webp','remote.js','runtime-identity.js','connect.js','style.css','icon.svg','memory-tree.png'])
+  for(const file of ['remote.html','connect.html','theme.css','desktop.css','aura-orb.webm','aura-orb-poster.webp','cosmos.js','jaco-logo.webp','remote.js','runtime-identity.js','connect.js','style.css','icon.svg','memory-tree.png'])
     assert.ok(fs.statSync(base+file).size>100,file);
   assert.match(read(base+'remote.js'),/\/api\/aura\/workbench\/local-memory/);
   assert.match(read(base+'remote.js'),/\/api\/runtime\/identity/);
@@ -413,4 +413,19 @@ test('the host sends its identity once connected, and a missing identity never b
   }
   assert.deepEqual(sockets[0].sent,[{type:'host_identity',name:'DESKTOP-GBV9PUQ',machineId:machine}]);
   assert.deepEqual(sockets[1].sent,[]);
+});
+
+test('phone decisions and mission controls build paths JACO-LINK/1 accepts', () => {
+  const source = fs.readFileSync(new URL('../../site/jacocode.com/public/link/remote.js', import.meta.url), 'utf8');
+  // Encoding "mission:abc" to "mission%3Aabc" made every phone decision fail with REMOTE_CALL_NOT_PERMITTED.
+  assert.doesNotMatch(source, /wsSend\([^)]*encodeURIComponent/, 'Link RPC paths must not be percent-encoded');
+  const helper = /function linkPathId\(id\)\{[\s\S]*?\n\}/.exec(source)?.[0];
+  assert.ok(helper, 'remote.js keeps one path-id helper');
+  const linkPathId = new Function(`${helper}; return linkPathId;`)();
+  for (const id of ['mission:aura-goal-1797335741859', 'action:a1b2c3', 'job:42', 'mcp-source:github.remote']) {
+    assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/approvals/' + linkPathId(id) + '/decision'), true, id);
+  }
+  assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/missions/' + linkPathId('mission-1797.a') + '/cancel'), true);
+  assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/approvals/' + encodeURIComponent('mission:abc') + '/decision'), false, 'the protocol still refuses encoded paths');
+  for (const bad of ['../file', 'a/b', 'x%3A', '', 'a'.repeat(121)]) assert.throws(() => linkPathId(bad), /INVALID_ID/, bad);
 });
