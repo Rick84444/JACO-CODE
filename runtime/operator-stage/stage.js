@@ -347,11 +347,13 @@ function renderDesktopWorkspaces(){
     const b=document.createElement('button');b.type='button';b.textContent=w.name;b.setAttribute('aria-pressed',String(w.id===active.id));b.addEventListener('click',()=>switchDesktopWorkspace(w.id));return b;
   }));updateWorkspaceChoices();
 }
+let returnToChatOnce = new URLSearchParams(location.search).get('view') === 'chat';
 function applyDesktopWorkspace(){
   const w=activeDesktop();if(!w)return;desktopApplying=true;
   try{
     const l=w.layout;preferredTerminal=l.terminal;
-    expand(null);unfocus();setBoardWindow(l.board);setIde(l.ide);workLayoutPinned=l.work;
+    const returnToChat = returnToChatOnce; returnToChatOnce = false;
+    expand(null);unfocus();setBoardWindow(!returnToChat && l.board);setIde(!returnToChat && l.ide);workLayoutPinned=!returnToChat && l.work;
     selectWorkTerminal(PANELS[preferredTerminal]?preferredTerminal:'tools');
     setSceneMode(workLayoutPinned?'idle':'talk');
     if(l.split>0)document.documentElement.style.setProperty('--split',Math.min(l.split,innerWidth)+'px');else document.documentElement.style.removeProperty('--split');
@@ -1491,6 +1493,8 @@ addEventListener('click', e => { if (!$('modelPop').hidden && !e.target.closest(
 // ---------- The IDE beside Aura (same origin, local only) ----------
 const savedSplit = (() => { try { return Number(localStorage.getItem('jaco.stage.split')) || 0; } catch { return 0; } })();
 if (savedSplit >= 320) document.documentElement.style.setProperty('--split', savedSplit + 'px');
+const desktopIdeUrl = '/ide?view=code&from=desktop';
+const openIdePage = () => window.location.assign(desktopIdeUrl);
 function setIde(open) {
   if(gallery){if(open)gallery.open('ide');else gallery.visibility('ide','closed');return;}
   if ($('idePane').hidden === !open) return;
@@ -1499,10 +1503,10 @@ function setIde(open) {
   $('ideToggle').setAttribute('aria-pressed', String(open));
   $('ideToggle').textContent = open ? 'Full Aura' : 'Open IDE';
   if (!open) aura.setCompact(false);
-  if (open && !$('ideFrame').src) $('ideFrame').src = '/ide?view=code';
+  if (open && !$('ideFrame').getAttribute('src')) $('ideFrame').src = desktopIdeUrl;
   saveWorkspaceLayout();
 }
-$('ideToggle').addEventListener('click', () => setIde($('idePane').hidden));
+$('ideToggle').addEventListener('click', openIdePage);
 $('ideClose').addEventListener('click', () => setIde(false));
 $('ideResize').addEventListener('pointerdown', e => {
   e.preventDefault(); document.body.classList.add('resizing'); $('ideResize').setPointerCapture(e.pointerId);
@@ -1622,7 +1626,7 @@ function createGalleryDesktop(){
       return;
     }
     if(id==='chat'){host.append($('log'),$('composer'),$('voiceNote'),$('stageAlert'));return;}
-    if(id==='ide'){const frame=$('ideFrame');host.append(frame);if(!frame.getAttribute('src'))frame.src='/ide?view=code';return;}
+    if(id==='ide'){const frame=$('ideFrame');host.append(frame);if(!frame.getAttribute('src'))frame.src=desktopIdeUrl;return;}
     if(id==='files'){fileView(host);return;}
     if(id==='agents'){dataView(host,'agents');return;}
     if(id==='plugins'){dataView(host,'plugins');return;}
@@ -2104,8 +2108,8 @@ if (detached) {
   $('taskTerminal').addEventListener('click',showTerminal);
   $('startTerminal').addEventListener('click',()=>{showTerminal();closeStart();});
   $('taskAura').addEventListener('click',()=>{setIde(false);workLayoutPinned=false;setSceneMode('talk');$('input').focus();saveWorkspaceLayout();});
-  $('taskIde').addEventListener('click',()=>setIde($('idePane').hidden));
-  $('startIde').addEventListener('click',()=>{setIde(true);closeStart();});
+  $('taskIde').addEventListener('click',openIdePage);
+  $('startIde').addEventListener('click',()=>{closeStart();openIdePage();});
   $('startBrowser').addEventListener('click',()=>{openViewer();closeStart();});
   $('startSettings').addEventListener('click',()=>{$('setupBtn').click();closeStart();});
   document.addEventListener('pointerdown',e=>{if(!$('desktopStart').contains(e.target))closeStart();});

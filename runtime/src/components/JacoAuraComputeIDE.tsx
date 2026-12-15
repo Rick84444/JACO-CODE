@@ -323,6 +323,8 @@ export const JacoAuraComputeIDE: React.FC = () => {
   // Presentation only: both desktop and remote use the same chat, missions,
   // approvals and runtime. A URL parameter never grants additional authority.
   const remoteMode = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('remote') === '1';
+  const desktopCode = !remoteMode && typeof window !== 'undefined' && window.location.pathname.replace(/\/$/, '') === '/ide'
+    && new URLSearchParams(window.location.search).get('from') === 'desktop';
   const chatSession = useAuraChatSession();
   const { tr } = useUiLanguage();
   const activation = useActivationReport();
@@ -434,7 +436,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const [connectionsTab,setConnectionsTab]=useState('models');
   const [sidebar, setSidebar] = useState<SidebarView>('explorer');
   const [terminalMode, setTerminalMode] = useState<TerminalMode>('raw');
-  const [bottomPanel, setBottomPanel] = useState<BottomPanel>('missions');
+  const [bottomPanel, setBottomPanel] = useState<BottomPanel>(() => desktopCode ? 'terminal' : 'missions');
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [selectedTool, setSelectedTool] = useState<AuraSelectedTool | null>(null);
   const [mcpGitUrl, setMcpGitUrl] = useState('');
@@ -1861,7 +1863,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       {runtimeError&&<div role="alert" className="cognitive-operation-notice">{runtimeError}<button type="button" onClick={()=>setRuntimeError(null)} aria-label="Dismiss error message"><X size={13}/></button></div>}
       <div className="cognitive-editor-body">
         {editorFile && <div className="cognitive-editor-session" hidden={!fileView}><React.Suspense fallback={<div className="cognitive-empty-detail">Opening code editor…</div>}><AuraCodeEditor file={editorFile} draft={drafts[editorFile.path]} onDraftChange={updateDraft} onSaved={handleSaved}/></React.Suspense></div>}
-        {!fileView && <div className="cognitive-empty-detail"><FileCode2 size={30}/><h2>{selectedFile ? 'Opening '+selectedFile+'…' : 'The code, when you need it.'}</h2><p>Open a file from the project or from an event in the conversation.</p><button type="button" className="cognitive-primary-outline" onClick={() => { setSidebar('explorer'); setSidePanelOpen(true); }}>Show project files</button></div>}
+        {!fileView && <div className="cognitive-empty-detail"><FileCode2 size={30}/><h2>{selectedFile ? 'Opening '+selectedFile+'…' : 'The code, when you need it.'}</h2><p>{desktopCode ? tr('Välj en fil i ditt projekt.', 'Open a file from your project.') : 'Open a file from the project or from an event in the conversation.'}</p><button type="button" className="cognitive-primary-outline" onClick={() => { setSidebar('explorer'); setSidePanelOpen(true); }}>Show project files</button></div>}
       </div>
       <button type="button" className="cognitive-dock-toggle" aria-expanded={showTerminal} onClick={() => setShowTerminal(v => !v)}><Terminal size={13}/>{showTerminal ? 'Hide terminal & details' : 'Open terminal & details'}</button>
       {showTerminal && (            <div className="cognitive-terminal-dock min-h-0 min-w-0 flex flex-col">
@@ -1873,7 +1875,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                     ['problems','PROBLEMS'],
                     ['output','OUTPUT'],
                     ['evidence','EVIDENCE'],
-                  ] as const).map(([id,label]) => (
+                  ] as const).filter(([id]) => !desktopCode || (id !== 'missions' && id !== 'evidence')).map(([id,label]) => (
                     <button
                       key={id}
                       onClick={() => setBottomPanel(id)}
@@ -2008,7 +2010,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
     {draftStorageError&&<div role="alert" className="cognitive-operation-notice">{draftStorageError}</div>}
     {draftNotice&&<div role="status" className="cognitive-operation-notice">{draftNotice}</div>}
     {externalFile&&externalFile.path===selectedFile&&<div role="alert" className="cognitive-operation-notice">The file changed in the workspace. Your draft is preserved.<button type="button" onClick={acceptExternalFile}>Load latest file</button></div>}
-    <div className="cognitive-detail-body">{canvasDetail}</div>
+    <div className="cognitive-detail-body">{desktopCode ? codeWorkspace : canvasDetail}</div>
   </div>;
   const attention = !pendingDecision && (snapshot?.seer?.blocker || runtimeError) ? <section className="cognitive-decision" aria-label="This needs attention">
     <div className="cognitive-decision-title"><ShieldAlert size={18}/><strong>The work needs help</strong></div>
@@ -2019,6 +2021,21 @@ export const JacoAuraComputeIDE: React.FC = () => {
       {runtimeError && <button type="button" onClick={() => setRuntimeError(null)}>Dismiss message</button>}
     </div>
   </section> : null;
+  // This is a presentation of the existing workspace, not a second chat or runtime.
+  if (desktopCode) return <section className="h-full min-h-0 flex flex-col bg-[#1f2022]" aria-label="JACO IDE">
+    <header className="shrink-0 flex flex-wrap items-center gap-3 px-4 py-2 border-b border-[#404143] text-xs">
+      <a href="/?view=chat" target="_top" className="cognitive-primary-outline">{tr('Tillbaka till Desktop', 'Back to Desktop')}</a>
+      <strong>{projectName || tr('Arbetsyta', 'Workspace')}</strong>
+      <span>{snapshot?.git?.available && snapshot.git.branch ? snapshot.git.branch : tr('Git-gren ej verifierad', 'Git branch not verified')}</span>
+      <button type="button" aria-pressed={sidePanelOpen && sidebar === 'explorer'} onClick={() => {setSidebar('explorer'); setSidePanelOpen(!sidePanelOpen || sidebar !== 'explorer');}}>{tr('Filer', 'Files')}</button>
+      <button type="button" aria-pressed={sidePanelOpen && sidebar === 'source-control'} onClick={() => {setSidebar('source-control'); setSidePanelOpen(!sidePanelOpen || sidebar !== 'source-control');}}>{tr('Git och diff', 'Git and diff')}</button>
+      <button type="button" onClick={() => {setShowTerminal(true); setBottomPanel('terminal');}}>{tr('Terminal och tester', 'Terminal and tests')}</button>
+    </header>
+    <div className="flex flex-1 min-h-0">
+      {sidePanelOpen && (sidebar === 'explorer' || sidebar === 'source-control') && <aside className="w-64 max-w-[42%] min-h-0 overflow-auto shrink-0 border-r border-[#404143]" aria-label={tr('Projekt', 'Project')}>{renderSidebar()}</aside>}
+      <div className="flex-1 min-h-0 min-w-0 overflow-hidden">{detail}</div>
+    </div>
+  </section>;
   return <>
     <AuraTerminalDock events={cognitiveEvents}/>
     <CognitiveWorkspace remoteMode={remoteMode} attention={attention}
