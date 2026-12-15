@@ -230,7 +230,7 @@ function checkArguments(definition, args) {
  *   link:(token:any)=>{hosts:()=>Promise<any[]>, call:Function}, goals:(token:any)=>{reserve:Function, settle:Function},
  *   changes:(token:any)=>{reserve:Function, settle:Function}}} options
  */
-export function createMcpGateway({ origin, verify, link, goals, changes, assistants, runtimeCompat = false }) {
+export function createMcpGateway({ origin, verify, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true }) {
   const metadataUrl = origin + '/.well-known/oauth-protected-resource/mcp';
   const http = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
   const challenge = (error, scopes) => `Bearer resource_metadata="${metadataUrl}", scope="${scopes}"${error ? `, error="${error}"` : ''}`;
@@ -353,9 +353,14 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const body = await ask(account, args.computer, 'POST', '/api/aura/workbench/health/suggest', { body: { action: args.action, reason: args.reason, from: args.chat || 'chat' } });
       return answer({ queued: true, id: text(body?.id, 40), duplicate: body?.duplicate === true, next: 'Nothing has run. Ask the user to open Computer Health in JACO on the computer and click Run.' });
     },
-    async jaco_plan(account, args) {
-      const body = await ask(account, args.computer, 'GET', '/api/aura/plan');
-      return answer(planView(body, args));
+    async jaco_plan(account, args, token) {
+      if (!goalIntake) return answer(planView(await ask(account, args.computer, 'GET', '/api/aura/plan'), args));
+      const target = await computer(account, args.computer);
+      const [body, intake] = await Promise.all([ask(account, target, 'GET', '/api/aura/plan'), goals(token).intake({ target })]);
+      const plans = Array.isArray(body?.plans) ? body.plans : [];
+      const awaitingGraph = intake.filter(row => !plans.some(plan => plan?.id === row.id || plan?.strategicGoalId === row.id))
+        .map(row => ({ id: row.id, title: 'Goal received', status: 'RECEIVED_NOT_VERIFIED', nodes: [] }));
+      return answer(planView({ plans: [...awaitingGraph, ...plans] }, args));
     },
     async jaco_memory_read(account, args) {
       if (args.view && !args.goalId) throw new Refusal('GOAL_REQUIRED', 'Specify a goalId for proposals.');
@@ -507,7 +512,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       if (SECRET.test(args.goal)) throw new Refusal('SECRET_IN_GOAL', 'The goal looks like it contains a key or password. Remove it; the user can store it in JACO on the computer instead.');
       const target = await computer(account, args.computer);
       const admission = goals(token), requestId = args.requestId;
-      const reserved = await admission.reserve({ requestId, goalHash: await sha(args.goal.trim()) });
+      const reserved = await admission.reserve({ requestId, goalHash: await sha(args.goal.trim()), ...(goalIntake ? { target } : {}) });
       if (reserved.state === 'DUPLICATE') return answer({ state: reserved.outcome, goalId: reserved.goalId || null, duplicate: true,
         message: reserved.outcome === 'ACCEPTED' ? 'This goal was already sent. Nothing was sent again.' : reserved.outcome === 'REJECTED' ? 'JACO refused this request earlier. Use a new requestId for a changed goal.' : 'This request was already sent and its outcome is unknown. Nothing was sent again. Check jaco_plan.' });
       if (reserved.state !== 'RESERVED') throw new Refusal('GOAL_' + reserved.state, reserved.state === 'CONFLICT' ? conflict(reserved, 'goal', 'jaco_plan') : reserved.state === 'RATE_LIMITED' ? 'Too many goals were sent in the last hour.' : 'The requestId is not valid.');
@@ -523,7 +528,14 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       }
       if (result && result.status >= 200 && result.status < 300 && result.body?.success !== false) {
         const goalId = text(result.body?.goal?.id || result.body?.mission?.id, 160);
-        await settled(admission, { requestId, outcome: 'ACCEPTED', goalId });
+        if (goalIntake) {
+          let saved = false;
+          if (goalId && GOAL.test(goalId)) {
+            try { saved = await admission.settle({ requestId, outcome: 'ACCEPTED', goalId }); } catch { /* do not confirm or resend */ }
+          }
+          if (saved !== true) return answer({ state: 'UNKNOWN', goalId: goalId && GOAL.test(goalId) ? goalId : null,
+            message: 'A durable receipt could not be confirmed. Do not send this request again. Check jaco_plan.' });
+        } else await settled(admission, { requestId, outcome: 'ACCEPTED', goalId });
         return answer({ state: 'ACCEPTED', goalId, message: 'Aura has the goal. It is not done yet: follow it with jaco_plan.' });
       }
       if (result && result.status >= 400 && result.status < 500) {
