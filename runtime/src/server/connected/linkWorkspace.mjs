@@ -54,9 +54,9 @@ const inside = (base, target) => {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 /**
- * @param {{file:string, root:()=>string|null, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any}} options
+ * @param {{file:string, root:()=>string|null, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void}} options
  */
-export function createLinkWorkspace({ file, root, protectedRoots = [], queue, find }) {
+export function createLinkWorkspace({ file, root, protectedRoots = [], queue, find, onMissionAction = () => {} }) {
   const currentGrant = () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch { return null; }
@@ -85,6 +85,16 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
     if (have === 'off' || typeof grant?.project !== 'string' || !path.isAbsolute(grant.project)) throw refuse('WORKSPACE_TOOLS_OFF', 403);
     if (path.relative(project, grant.project)) throw refuse('WORKSPACE_PROJECT_CHANGED', 403);
     if (level === 'act' && have !== 'act') throw refuse('WORKSPACE_TOOLS_READ_ONLY', 403);
+  };
+  // One approval per mission: the operator approves a goal for one project folder and a time window, on this computer.
+  // While it runs, the assistant's file changes in that folder apply at once (backup + receipt kept by the host).
+  // It is never started by an assistant, and it ends on its own, when the project changes or access is turned off.
+  const missionNow = () => {
+    const grant = currentGrant(), m = grant?.mission;
+    if (!m || readAccess(grant) !== 'act' || typeof m.id !== 'string' || typeof grant.project !== 'string') return null;
+    if (!(Date.parse(m.expiresAt) > Date.now())) return null;
+    try { if (path.relative(activeProject(), grant.project)) return null; } catch { return null; }
+    return m;
   };
   const access = () => {
     try { need('read'); return readAccess(currentGrant()); }
@@ -128,6 +138,28 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
       fs.renameSync(temp, file);
       return { access: value };
     },
+    mission() { const m = missionNow(); return m ? { id: m.id, goal: m.goal, approvedAt: m.approvedAt, expiresAt: m.expiresAt } : null; },
+    startMission({ goal, hours = 4 }) {
+      const text = String(goal ?? '').trim();
+      if (text.length < 5 || text.length > 500) throw refuse('MISSION_GOAL_REQUIRED', 400);
+      const span = Math.min(24, Math.max(0.25, Number(hours) || 4));
+      const project = activeProject();
+      const now = Date.now();
+      const mission = { id: `mission-${now}-${crypto.randomUUID().slice(0, 8)}`, goal: text, approvedAt: new Date(now).toISOString(), expiresAt: new Date(now + span * 3600_000).toISOString() };
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const temp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify({ access: 'act', project, mission }) + '\n', { mode: 0o600 });
+      fs.renameSync(temp, file);
+      return { access: 'act', mission };
+    },
+    endMission() {
+      const grant = currentGrant();
+      if (!grant) return { access: 'off' };
+      const temp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify({ access: readAccess(grant), project: grant.project ?? null }) + '\n', { mode: 0o600 });
+      fs.renameSync(temp, file);
+      return { access: readAccess(grant) };
+    },
     /** A file (text, up to 64 KB from an offset) or a folder (names, up to 200). */
     read({ path: rel, offset = 0 }) {
       need('read');
@@ -162,7 +194,10 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
         label: `${chat || 'An assistant'} wants to ${current === null ? 'create' : 'change'} ${shown}`, targetFilePath: shown, fullPath: full, linkProjectRoot: project,
         currentCode: current ?? '', newContent: content, expectedHash: expectedHash || null,
         patchDescription: `Proposed by ${chat || 'an assistant'} through JACO Link (${current === null ? 'new file' : 'whole file'}, ${content.split('\n').length} lines).` };
+      const mission = missionNow();
+      if (mission) { action.status = 'approved'; action.missionId = mission.id; action.missionGoal = mission.goal; }
       queue(action);
+      if (mission) { onMissionAction(action); return { actionId: action.id, status: 'RUNNING', creates: current === null, mission: { id: mission.id, goal: mission.goal, expiresAt: mission.expiresAt } }; }
       return { actionId: action.id, status: 'PENDING_APPROVAL', creates: current === null };
     },
     /** Plain-text search (case-insensitive) in text files of the workspace: file, line and the line itself. */

@@ -1489,6 +1489,16 @@ const notifyPhone = async (action) => {
           const current = fs.existsSync(safePath) ? await fs.promises.readFile(safePath, 'utf8') : '';
           if (crypto.createHash('sha256').update(current).digest('hex') !== (action as any).expectedHash) throw new Error('FILE_CHANGED_SINCE_PROPOSAL');
         }
+        // Inside an approved mission the old file is kept so every change can be undone by hand.
+        if ((action as any).missionId) {
+          try {
+            const dir = path.join(WORKSPACE_ROOT, '.jaco', 'state', 'missions', String((action as any).missionId).replace(/[^\w-]/g, ''), 'backups');
+            if (fs.existsSync(safePath)) {
+              await fs.promises.mkdir(dir, { recursive: true });
+              await fs.promises.copyFile(safePath, path.join(dir, `${Date.now()}-${path.basename(safePath)}`));
+            }
+          } catch { /* the write still has its expectedHash guard; the receipt says whether a backup exists */ }
+        }
         const temp = `${safePath}.${process.pid}.jaco-tmp`;
         await fs.promises.writeFile(temp, action.newContent, 'utf8');
         // The replacement keeps the file's permissions, for example the executable bit of a script.
@@ -2936,10 +2946,25 @@ const notifyPhone = async (action) => {
   // (default off); a file change applies only after approval in the Approval Center.
   const linkWorkspace = createLinkWorkspace({
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
-    root: () => projectRoot.selected(),
+    // No project open? Assistants still get tools: a plain folder, ~/JACO Workspace (or JACO_LINK_DEFAULT_FOLDER), made on first use.
+    root: () => projectRoot.selected() || (() => {
+      try { const dir = path.resolve(process.env.JACO_LINK_DEFAULT_FOLDER || path.join(os.homedir(), 'JACO Workspace')); fs.mkdirSync(dir, { recursive: true }); return dir; }
+      catch { return null; }
+    })(),
     protectedRoots: [process.env.JACO_WORKSPACE_ROOT, process.env.JACO_DATA_DIR, process.env.JACO_STATE_DIR],
     queue: (action: any) => { pendingActions.push(action as PendingAction); },
     find: (id: string) => pendingActions.find(a => a.id === id),
+    // An approved mission applies the assistant's change now and remembers what was approved and what was done.
+    onMissionAction: (action: any) => {
+      void executeFileWriteAction(action as PendingAction).then(async () => {
+        try {
+          const dir = path.join(WORKSPACE_ROOT, '.jaco', 'state', 'missions');
+          await fs.promises.mkdir(dir, { recursive: true });
+          const file = path.join(dir, `${String(action.missionId).replace(/[^\w-]/g, '')}.jsonl`);
+          await fs.promises.appendFile(file, JSON.stringify({ at: new Date().toISOString(), mission: action.missionId, goal: action.missionGoal, action: action.id, file: action.targetFilePath, status: action.status, result: action.result }) + '\n');
+        } catch { /* memory is best effort; the action log has the receipt */ }
+      });
+    },
   });
   const workspaceRoute = (name: string, run: (req: express.Request) => any) =>
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), run));
@@ -2952,6 +2977,14 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/workspace/search', requireLocalUi, workspaceRoute('search', req => linkWorkspace.search({ query: String(req.body?.query || ''), path: String(req.body?.path || '.') })));
   app.post('/api/aura/workbench/link/workspace/edit', requireLocalUi, workspaceRoute('edit', req => linkWorkspace.proposeEdit({ path: String(req.body?.path || ''), oldText: req.body?.oldText, newText: req.body?.newText, chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/status', requireLocalUi, workspaceRoute('status', req => linkWorkspace.status(String(req.body?.actionId || ''))));
+  // One approval per mission, given by the operator in JACO's own page on this computer.
+  const missionOperatorOnly = (req: express.Request) => {
+    const site = req.get('sec-fetch-site');
+    if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
+  };
+  app.get('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ mission: linkWorkspace.mission() })));
+  app.post('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(req => { missionOperatorOnly(req); return linkWorkspace.startMission({ goal: req.body?.goal, hours: req.body?.hours }); }));
+  app.delete('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(req => { missionOperatorOnly(req); return linkWorkspace.endMission(); }));
   app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access() })));
   app.post('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     // The operator's own act in JACO's page, never another program on the computer.
