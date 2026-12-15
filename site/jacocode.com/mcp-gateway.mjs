@@ -25,6 +25,7 @@ export const TOOL_MIN_VERSION = Object.freeze({
   jaco_computer_health: '0.24.0', jaco_suggest_health_action: '0.24.0', jaco_memory_read: '0.24.0', jaco_memory_write: '0.24.0',
   jaco_plan_comment: '0.24.0', jaco_connections: '0.24.0', jaco_use_connection: '0.24.0', jaco_change_connection: '0.24.0',
   jaco_read_file: '0.25.0', jaco_write_file: '0.25.0', jaco_action_status: '0.25.0', jaco_search_files: '0.25.0', jaco_edit_file: '0.25.0',
+  jaco_processes: '0.25.4', jaco_kill_process: '0.25.4',
 });
 const parts = v => /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})/.exec(String(v ?? ''))?.slice(1).map(Number) ?? null;
 /** True/false when both versions are readable, null when the computer did not say what it runs. */
@@ -44,6 +45,11 @@ export const TOOLS = [
   tool('jaco_account', 'Account and computers', 'jaco.read', 'List the computers paired with this JACO account and whether they are online, and which chats (ChatGPT, Claude, Gemini, Muse...) are connected to the account. ALWAYS call this first. If no computer is online, the answer is a first-run instruction: tell the user to connect through JACO Link by opening the installUrl, starting JACO if it is already installed and choosing Setup only for a fresh installation. Do that before any other tool.', {}, [], READ),
   tool('jaco_identity', 'Aura status', 'jaco.read', 'Read what the JACO runtime on the computer reports about itself: version, capabilities and health.', { computer: COMPUTER }, [], READ),
   tool('jaco_computer_health', 'Computer health', 'jaco.read', 'Read how the user’s computer is doing: internet, memory, disk, processor, the AI clients set up on it, and what JACO recommends for steadier, more efficient running. Use it when the user asks why things are slow or unstable, or how their computer is. Report the numbers as given. You cannot change the computer: to propose a fix, use jaco_suggest_health_action.', { computer: COMPUTER }, [], READ),
+  tool('jaco_processes', 'Processes and memory per process', 'jaco.tools', 'List the processes running on the user’s computer with RAM per process, largest first, and which ones are protected (system and JACO itself can never be stopped). Use it when memory is critical or the user asks what is eating RAM. Report pid, name and ramMb as given. To stop one, use jaco_kill_process inside the mandate.',
+    { limit: { type: 'string', pattern: '^[0-9]{1,3}$', description: 'How many processes, largest first. Up to 200, default 60.' }, computer: COMPUTER }, [], { ...READ, idempotentHint: false }),
+  tool('jaco_kill_process', 'Stop a process', 'jaco.write', 'Stop one process by pid, directly, inside the mandate the user approved in chat (its scope must include "processes"). No per-action approval: DONE with pid, name, ramMbBefore and mandateId is the receipt, verified by re-listing. Pass expectedName from jaco_processes so a reused pid is never stopped. Protected system and JACO processes are always refused. MANDATE_REQUIRED means outside the mandate: stop and ask the user to approve a larger mandate in chat, never retry silently. Only stop what the user asked to stop.',
+    { pid: { type: 'string', pattern: '^[0-9]{1,10}$', description: 'Process id from jaco_processes.' }, expectedName: { type: 'string', minLength: 1, maxLength: 80, description: 'Process name from jaco_processes, checked again before stopping.' }, requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new request. Reuse it only to ask again about the same request: it is never sent twice.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, shown to the user.' }, computer: COMPUTER }, ['pid', 'expectedName', 'requestId'],
+    { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }),
   tool('jaco_suggest_health_action', 'Suggest a health action', 'jaco.memory', 'Suggest one of the computer’s health actions (' + Object.keys(HEALTH_ACTIONS).join(', ') + ') from the recommendations in jaco_computer_health. This does not run anything: it adds a suggestion that the user sees in JACO on the computer, under Computer Health, and nothing happens until they click Run. Tell the user to look there.',
     { action: { type: 'string', enum: Object.keys(HEALTH_ACTIONS), description: 'The action id from a recommendation.' }, reason: { type: 'string', minLength: 2, maxLength: 300, description: 'Why, in one sentence, for the user.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, for example ChatGPT.' }, computer: COMPUTER }, ['action', 'reason'],
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }),
@@ -114,6 +120,11 @@ const EXPLAIN = {
   FILE_CHANGED: 'The file changed since you read it. Read it again with jaco_read_file and base the new content on that.',
   COMMAND_NOT_ALLOWED: 'Use one program and its arguments: no pipes, redirects, chaining or variables.',
   BINARY_FILE: 'This is not a text file.',
+  PROCESS_PROTECTED: 'That is a protected system process. It is never stopped this way. Nothing was stopped.',
+  PROCESS_PROTECTED_JACO: 'That is JACO itself or one of its critical processes. It is never stopped this way. Nothing was stopped.',
+  PROCESS_NOT_FOUND: 'No process with that pid is running. List again with jaco_processes. Nothing was stopped.',
+  PROCESS_CHANGED: 'That pid now belongs to a different process than expectedName. List again with jaco_processes. Nothing was stopped.',
+  PROCESS_PID_INVALID: 'The pid is not valid. Nothing was stopped.',
   MCP_TOOL_NOT_READ_ONLY: 'This tool changes something. Use jaco_change_connection, which needs full access to the connection.',
 };
 const explain = code => EXPLAIN[code] || 'JACO on the computer could not do this.';
@@ -270,6 +281,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const state = text(result.body.status, 30) || 'PENDING_APPROVAL';
       return answer({ state, actionId,
         verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80), sha256: text(result.body.sha256, 64), bytes: Number.isInteger(result.body.bytes) ? result.body.bytes : undefined,
+        ...(Number.isInteger(result.body.pid) ? { pid: result.body.pid, name: text(result.body.name, 80), ramMbBefore: Number(result.body.ramMbBefore) || 0, result: text(result.body.result, 40), error: text(result.body.error, 300) } : {}),
         ...(state === 'PENDING_APPROVAL' ? { next: 'Historical proposal from an older computer. Nothing has happened yet; the user still has to approve it there.' } : { output: text(result.body.output, 12000), exitCode: Number.isInteger(result.body.exitCode) ? result.body.exitCode : undefined, ranWithoutApproval: result.body.ranWithoutApproval === true }) });
     }
     return answer({ state: 'UNKNOWN', actionId: null, message: 'It is not known whether the computer queued this. Do not send it again. Ask the user what is waiting in JACO on the computer.' });
@@ -299,6 +311,14 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const health = sanitizeHealth(body?.health);
       if (!health) throw new Refusal('HEALTH_UNAVAILABLE', 'The computer did not return a health report. Continue without the health report or check JACO on the selected computer.');
       return answer({ health });
+    },
+    async jaco_processes(account, args) {
+      const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/processes', { body: { limit: Number(args.limit) || 60 } });
+      return answer({ processes: (Array.isArray(body?.processes) ? body.processes : []).slice(0, 200).map(p => ({ pid: Number(p?.pid) || 0, name: text(p?.name, 80), ramMb: Number(p?.ramMb) || 0, protected: p?.protected === true, ...(p?.protectedReason ? { protectedReason: text(p.protectedReason, 40) } : {}) })),
+        total: Number(body?.total) || 0, totalRamMb: Number(body?.totalRamMb) || 0, truncated: body?.truncated === true, collectedAt: text(body?.collectedAt, 40) });
+    },
+    jaco_kill_process(account, args, token) {
+      return propose(account, args, token, '/kill-process', { pid: Number(args.pid), expectedName: args.expectedName, chat: args.chat || '' });
     },
     async jaco_suggest_health_action(account, args) {
       if (SECRET.test(args.reason)) throw new Refusal('SECRET_IN_REASON', 'The reason looks like it contains a key or password. Remove it.');
@@ -419,7 +439,8 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const verified = body?.status === 'DONE' && body?.type === 'write' && body?.verified === true && /^[a-f0-9]{64}$/.test(body?.afterHash || '') && Number.isInteger(body?.bytes) && body.bytes >= 0 && body.bytes <= 40 * 1024;
       const status = body?.status === 'DONE' && body?.type === 'write' && !verified ? 'UNKNOWN' : text(body?.status, 30);
       return answer({ actionId: args.actionId, status, type: text(body?.type, 10), path: text(body?.path, 300), command: text(body?.command, 300), exitCode: Number.isInteger(body?.exitCode) ? body.exitCode : undefined,
-        output: text(body?.output, 12000), outputTruncated: body?.truncated === true || undefined, verified, ...(verified ? { bytes: body.bytes } : {}), beforeHash: text(body?.beforeHash, 64), afterHash: verified ? body.afterHash : undefined, mandateId: text(body?.mandateId, 80) });
+        output: text(body?.output, 12000), outputTruncated: body?.truncated === true || undefined, verified, ...(verified ? { bytes: body.bytes } : {}), beforeHash: text(body?.beforeHash, 64), afterHash: verified ? body.afterHash : undefined, mandateId: text(body?.mandateId, 80),
+        ...(Number.isInteger(body?.pid) ? { pid: body.pid, name: text(body?.name, 80), ramMbBefore: Number(body?.ramMbBefore) || 0, result: text(body?.result, 40), error: text(body?.error, 300) } : {}) });
     },
     jaco_write_file(account, args, token) {
       if (SECRET.test(args.content)) throw new Refusal('SECRET_IN_FILE', 'The content looks like it contains a key or password. Remove it; the user can store secrets in JACO on the computer instead.');
