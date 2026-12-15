@@ -76,6 +76,7 @@ export async function readUpdatePointer(dataRoot) {
  * activation helper is spawned; the helper writes the final DONE/FAILED
  * receipt (with rollback) into the same receipt store.
  */
+/** @param {{dataRoot:string, installRoot:string, fetchImpl?:Function, keys?:Map<string,any>, extract?:Function, spawnHelper?:Function, now?:()=>number}} options */
 export function createSignedUpdateInstaller({
   dataRoot,
   installRoot,
