@@ -73,6 +73,9 @@ const WRITES = new Set([
   '/api/aura/workbench/link/workspace/processes', // processes with RAM per process; protected ones are marked
   '/api/aura/workbench/link/workspace/kill-process', // stop one process inside the mandate; protected ones always refused
   '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
+  '/api/aura/workbench/link/workspace/activate', // activate local JACO inside mandate; receipt AKTIVERAD or exact error
+  '/api/aura/workbench/link/workspace/command', // one named command inside mandate; no shell, no free text
+  '/api/aura/workbench/link/workspace/eyes-hands', // LaserVision/HandsOff/Nova unified status
   '/api/aura/workbench/link/update', // update check/status/install; install is signed-only and always receipts
 ]);
 const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;

@@ -269,3 +269,30 @@ test('the runtime passes only the open project as root, so a mandate folder is n
   assert.match(wiring, /root: \(\) => projectRoot\.selected\(\),/);
   assert.doesNotMatch(wiring, /JACO Workspace'\)|mkdirSync/, 'the default folder has one owner: prepareDefaultLinkFolder');
 });
+
+test('activate, named command and eyes-hands run only inside their mandate scopes, with receipts', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-etapp3-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const project = path.join(dir, 'project'); fs.mkdirSync(project);
+  const actions = [];
+  const ws = createLinkWorkspace({ file: path.join(dir, 'state', 'access.json'), root: () => project,
+    protectedRoots: [path.join(dir, 'state')], queue: a => actions.push(a), find: id => actions.find(a => a.id === id),
+    runtimeInfo: () => ({ version: '0.25.4' }),
+    eyesHandsStatus: async () => ({ laserVision: { streamDir: 'x' }, handsOff: { android: { evidenceState: 'UNAVAILABLE' } }, nova: { plans: [] }, browser: { evidenceState: 'UNAVAILABLE' } }),
+    runNamed: async () => ({ exitCode: 0, output: '## main\n' }) });
+  ws.setMandate({ purpose: 'etapp3', scope: ['read', 'write'], folder: project, chat: 'test' });
+  await assert.rejects(() => ws.activate({ chat: 'test' }), e => e.message === 'MANDATE_REQUIRED');
+  await assert.rejects(() => ws.command({ name: 'git_status', chat: 'test' }), e => e.message === 'MANDATE_REQUIRED');
+  ws.setMandate({ purpose: 'etapp3 full', scope: ['read', 'activate', 'command', 'screen'], folder: project, chat: 'test' });
+  const act = await ws.activate({ chat: 'test' });
+  assert.equal(act.status, 'DONE'); assert.equal(act.receipt.state, 'AKTIVERAD');
+  assert.equal(act.receipt.port, 3000); assert.equal(act.receipt.version, '0.25.4');
+  assert.equal(act.receipt.heartbeat, 'verified'); assert.ok(act.receipt.mandateId.startsWith('mandate-'));
+  const cmd = await ws.command({ name: 'git_status', chat: 'test' });
+  assert.equal(cmd.status, 'DONE'); assert.equal(cmd.exitCode, 0); assert.match(cmd.output, /main/);
+  await assert.rejects(() => ws.command({ name: 'rm_rf', chat: 'test' }), e => e.message === 'COMMAND_NOT_ALLOWED');
+  const eyes = await ws.eyesHands();
+  assert.equal(eyes.state, 'OK'); assert.equal(eyes.handsOff.android.evidenceState, 'UNAVAILABLE');
+  assert.equal(actions.filter(a => a.type === 'activate').length, 1);
+  assert.equal(actions.filter(a => a.type === 'named_command').length, 1);
+});

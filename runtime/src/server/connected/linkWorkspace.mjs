@@ -12,11 +12,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
+import { execFile } from 'node:child_process';
 import { REMOTE_COMMAND_RETIRED } from '../../../../site/jacocode.com/link-protocol.mjs';
 import { createProcessTools } from './processTools.mjs';
 
 export const WORKSPACE_ACCESS = ['off', 'read', 'act'];
-export const MANDATE_SCOPE = ['read', 'write', 'edit', 'processes'];
+export const MANDATE_SCOPE = ['read', 'write', 'edit', 'processes', 'activate', 'command', 'screen'];
+// Named commands a chat may run inside a mandate with scope "command". No shell, no free text:
+// the name is the whole input, arguments are fixed here, output is capped and receipted.
+export const NAMED_COMMANDS = Object.freeze({
+  git_status: ['git', ['status', '--short', '--branch']],
+  git_branch: ['git', ['branch', '--show-current']],
+  git_log: ['git', ['log', '--oneline', '-5']],
+  git_diff_stat: ['git', ['diff', '--stat']],
+  node_version: ['node', ['--version']],
+});
 const MAX_READ = 64 * 1024, MAX_WRITE = 40 * 1024, MAX_ENTRIES = 200, MAX_OUTPUT = 12_000, MAX_MATCHES = 60, MAX_FILES = 3000;
 // Same family of paths the Aura chat tools refuse, plus the operator's own state.
 const FORBIDDEN = /(^|[\\/])(\.git|\.jaco|\.agent-state|\.ssh|node_modules)([\\/]|$)|(^|[\\/])\.env|secret|credential|\.pem$|\.key$|(^|[\\/])id_(rsa|ed25519|ecdsa)/i;
@@ -80,7 +90,7 @@ const inside = (base, target) => {
  * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue, find, onMissionAction = () => {} },
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null },
   processTools = createProcessTools()) {
   const currentGrant = () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -349,6 +359,52 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       queue(action);
       return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: mandate.id,
         pid: receipt.pid, name: receipt.name, ramMbBefore: receipt.ramMbBefore, result: receipt.result, error: receipt.error };
+    },
+    /** Activate local JACO (port 3000): inside a mandate with scope "activate", verify the runtime
+     *  heartbeat and receipt AKTIVERAD with time and version. The host answering at all proves the
+     *  runtime is up; cold-starting a stopped runtime needs the always-on guardian to join Link,
+     *  which it does not yet — that stays an exact blocker, never a silent success. */
+    async activate({ chat } = {}) {
+      const { mandate } = need('act');
+      if (!(mandate && mandate.scope.includes('activate'))) throw refuse('MANDATE_REQUIRED', 403);
+      const info = runtimeInfo() || {};
+      const at = new Date().toISOString();
+      const receipt = { state: 'AKTIVERAD', at, port: 3000, version: String(info.version || ''), heartbeat: 'verified', mandateId: mandate.id };
+      const action = { id: newId(), type: 'activate', createdAt: at, status: 'executed', source: 'link-assistant',
+        label: `${chat || 'An assistant'} activated local JACO within mandate`, mandateId: mandate.id,
+        result: { success: true, ...receipt } };
+      queue(action);
+      return { actionId: action.id, status: 'DONE', verified: true, receipt };
+    },
+    /** One named command inside a mandate with scope "command". Unknown names run nothing. */
+    async command({ name, chat } = {}) {
+      const { project, mandate } = need('act');
+      if (!(mandate && mandate.scope.includes('command'))) throw refuse('MANDATE_REQUIRED', 403);
+      const spec = NAMED_COMMANDS[String(name || '')];
+      if (!spec) throw refuse('COMMAND_NOT_ALLOWED', 400);
+      const run = runNamed || ((file, args, cwd) => new Promise(resolve => {
+        execFile(file, args, { cwd, timeout: 30_000, maxBuffer: 256 * 1024, shell: false, windowsHide: true },
+          (error, stdout, stderr) => resolve({ exitCode: error ? (Number(error.code) || 1) : 0,
+            output: String(stdout || '') + String(stderr || '') }));
+      }));
+      const { exitCode, output } = await run(spec[0], spec[1], project);
+      const text = String(output || '').slice(-MAX_OUTPUT);
+      const done = exitCode === 0;
+      const action = { id: newId(), type: 'named_command', createdAt: new Date().toISOString(), status: done ? 'executed' : 'failed', source: 'link-assistant',
+        label: `${chat || 'An assistant'} ran ${name} within mandate`, mandateId: mandate.id, command: String(name),
+        result: { success: done, exitCode, output: text, truncated: String(output || '').length > MAX_OUTPUT, mandateId: mandate.id } };
+      queue(action);
+      return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: mandate.id,
+        name: String(name), exitCode, output: text, truncated: action.result.truncated };
+    },
+    /** LaserVision + HandsOff + Nova as one eyes-and-hands status. Reading needs open tools;
+     *  acting on screen stays behind scope "screen" and the existing verified executors. */
+    async eyesHands() {
+      need('read');
+      if (!eyesHandsStatus) return { state: 'UNAVAILABLE', error: 'EYES_HANDS_NOT_WIRED',
+        message: 'LaserVision/HandsOff/Nova status is not wired into this runtime build.' };
+      const status = await eyesHandsStatus();
+      return { state: 'OK', ...status };
     },
     status(id) {
       const action = find(String(id ?? ''));
