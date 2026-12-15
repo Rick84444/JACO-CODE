@@ -283,6 +283,22 @@ export function pendingProcess(c, id) {
 export function recoverableListener(ownedPid,listenerPid) {
   return Number.isInteger(ownedPid)&&ownedPid>0&&ownedPid===listenerPid;
 }
+// Evidence only: does not change listener ownership or authorize termination.
+export function preflightListenerEvidence(service, reason, listenerIds = []) {
+  const url = new URL(service.url);
+  const pids = [...new Set(listenerIds.filter(pid => Number.isSafeInteger(pid) && pid > 0))].sort((a, b) => a - b);
+  return { service: service.id, port: Number(url.port), reason, pids };
+}
+function inspectPreflightListener(service, reason) {
+  const evidence = preflightListenerEvidence(service, reason);
+  if (process.platform !== 'win32') return evidence;
+  try {
+    const ids = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `Get-NetTCPConnection -LocalPort ${evidence.port} -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '127.0.0.1' -or $_.LocalAddress -eq '0.0.0.0' -or $_.LocalAddress -eq '::' } | Select-Object -ExpandProperty OwningProcess`],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 }).trim().split(/\s+/).map(Number);
+    return preflightListenerEvidence(service, reason, ids);
+  } catch { return evidence; }
+}
 function ownsListener(c,s) {
   const pid=pendingProcess(c,s.id);
   if(!pid||process.platform!=='win32')return false;
@@ -514,7 +530,10 @@ export async function activate(c, { open = false } = {}) {
       try {
       const observed = await probe(service, c.env.GATEWAY_TOKEN);
       // A different checkout of the same JACO release must not impersonate this installed product.
-      if (c.dataRoot !== c.root && observed.state === 'READY' && !ownsListener(c, service)) throw new Error(`OTHER_JACO_INSTANCE_RUNNING:${service.id}:stop old checkout before launching installed JACO`);
+      if (c.dataRoot !== c.root && observed.state === 'READY' && !ownsListener(c, service)) {
+        result.blocker = inspectPreflightListener(service, 'OTHER_JACO_INSTANCE_RUNNING');
+        throw new Error(`OTHER_JACO_INSTANCE_RUNNING:${service.id}:stop old checkout before launching installed JACO (port ${result.blocker.port}, PID ${result.blocker.pids.join(',') || 'unknown'})`);
+      }
       if (observed.state !== 'READY' && await occupied(service.url) && !ownsListener(c,service)) {
         if (!optionalStartupService(service.id)) throw new Error(`PORT_CONFLICT_OR_UNHEALTHY:${service.id}`);
         result.warnings.push(`OPTIONAL_PORT_CONFLICT:${service.id}`);
