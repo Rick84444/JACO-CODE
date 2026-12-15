@@ -13,6 +13,7 @@ const pending=new Map();
 var tel={calls:[],ok:0,fail:0,events:[]};
 const LIMIT=80;
 const views=['core','chat','call','chats','ide','plan','memory','decisions'];
+let desktopPreview=null;
 function text(el,value){el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
@@ -97,7 +98,7 @@ function connect(){
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
-    online=false;text($('buildInfo'),'Disconnected');state('Reconnecting…','Missions on the computer keep running even if the phone loses contact.');
+    desktopPreview?.clear();online=false;text($('buildInfo'),'Disconnected');state('Reconnecting…','Missions on the computer keep running even if the phone loses contact.');
     text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
     clearPending();reconnectTimer=setTimeout(connect,5000);
   });
@@ -360,6 +361,7 @@ function changeDevice(next){
 async function refresh(view){
   if(view==='chats'){await loadChats();return;}
   if(!selected || socket?.readyState!==WebSocket.OPEN)return;
+  if(view==='desktop')return desktopPreview?.refresh();
   if(view==='ide'){
     const host=selected,area=$('sharedTools');
     try{
@@ -384,6 +386,17 @@ async function refresh(view){
 async function initialize(){
   try{
     const me=await api('/me');
+    if(me?.features?.desktopPreview===true){
+      try{
+        const { mountDesktopPreview }=await import('./desktop-preview.mjs');
+        desktopPreview=mountDesktopPreview({document,root:$('desktop'),
+          getHost:()=>socket?.readyState===WebSocket.OPEN?selected:null,
+          read:path=>wsSend('GET',path,undefined,{timeout:15000}),
+        });
+        document.querySelector('[data-view="desktop"]').hidden=false;
+        views.push('desktop');
+      }catch{ /* Preview never blocks signing in or existing Link views. */ }
+    }
     text($('pcstate'),'Signed in as '+me.email);
     show('login',false);show('signout',true);connect();void loadChats();await getHosts();
     openFromHash();

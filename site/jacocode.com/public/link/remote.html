@@ -14,7 +14,7 @@
 <div id="pairChats" class="chats-pair" hidden></div>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
-<button data-view="core" aria-current="page">Desktop</button><button data-view="chat">Aura</button><button data-view="call">Call</button><button data-view="chats">Chats</button><button data-view="ide">Tools</button><button data-view="plan">Plan</button><button data-view="memory">Memory</button><button data-view="decisions">Approvals</button></nav>
+<button data-view="core" aria-current="page">Desktop</button><button data-view="chat">Aura</button><button data-view="call">Call</button><button data-view="chats">Chats</button><button data-view="ide">Tools</button><button data-view="desktop" hidden>Desktop preview</button><button data-view="plan">Plan</button><button data-view="memory">Memory</button><button data-view="decisions">Approvals</button></nav>
 <div id="surface"><section id="core" class="view core-view">
 <div class="desktop-launch"><button data-go="call" class="contact"><img src="/link/aura-96d5e9ec.webp" width="72" height="72" alt=""><span>Aura<small>Start a call</small></span></button>
 <button data-go="chat">Chat<small>New mission</small></button><button data-go="plan">Gameboard<small>Track work</small></button><button data-go="ide">Local tools<small>Files &amp; system</small></button></div>
@@ -60,6 +60,13 @@
 <article class="card"><h3>Updates</h3><p id="buildInfo"></p><button id="installRemote" hidden>Install Remote</button><button id="updateCheck">Check Remote &amp; runtime</button>
 <p id="updateState" role="status"></p><button id="applyRemote" hidden>Reload Remote</button>
 <a class="primary-link" href="/download/JACO-Setup.exe">Get Windows Setup on PC</a></article></section>
+<section id="desktop" class="view" aria-label="Private Desktop preview" hidden>
+  <div class="desktop-preview-window">
+    <header class="desktop-preview-title"><strong>JACO Desktop</strong><small role="status" data-desktop-preview-status>Read-only preview</small></header>
+    <nav class="desktop-preview-taskbar" aria-label="Desktop preview taskbar" data-desktop-preview-taskbar></nav>
+    <div class="desktop-preview-content" data-desktop-preview-content></div>
+  </div>
+</section>
 <section id="plan" class="view" hidden><h2>Gameboard</h2><p>The real plan from the Windows runtime. You can steer and stop missions.</p><div id="plans"></div></section>
 <section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Saved knowledge items and evidence from your computer</p></div></div><div id="memories"></div></section>
 <section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>Nothing is approved automatically from the phone.</p><div id="approvals"></div></section>
