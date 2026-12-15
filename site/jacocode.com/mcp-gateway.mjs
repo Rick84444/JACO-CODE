@@ -27,6 +27,7 @@ export const TOOL_MIN_VERSION = Object.freeze({
   jaco_read_file: '0.25.0', jaco_write_file: '0.25.0', jaco_action_status: '0.25.0', jaco_search_files: '0.25.0', jaco_edit_file: '0.25.0',
   jaco_update_status: '0.25.4', jaco_update_install: '0.25.4',
   jaco_processes: '0.25.4', jaco_kill_process: '0.25.4',
+  jaco_activate: '0.25.4', jaco_command: '0.25.4', jaco_eyes_hands: '0.25.4',
 });
 const parts = v => /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})/.exec(String(v ?? ''))?.slice(1).map(Number) ?? null;
 /** True/false when both versions are readable, null when the computer did not say what it runs. */
@@ -51,10 +52,18 @@ export const TOOLS = [
   tool('jaco_kill_process', 'Stop a process', 'jaco.write', 'Stop one process by pid, directly, inside the mandate the user approved in chat (its scope must include "processes"). No per-action approval: DONE with pid, name, ramMbBefore and mandateId is the receipt, verified by re-listing. Pass expectedName from jaco_processes so a reused pid is never stopped. Protected system and JACO processes are always refused. MANDATE_REQUIRED means outside the mandate: stop and ask the user to approve a larger mandate in chat, never retry silently. Only stop what the user asked to stop.',
     { pid: { type: 'string', pattern: '^[0-9]{1,10}$', description: 'Process id from jaco_processes.' }, expectedName: { type: 'string', minLength: 1, maxLength: 80, description: 'Process name from jaco_processes, checked again before stopping.' }, requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new request. Reuse it only to ask again about the same request: it is never sent twice.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, shown to the user.' }, computer: COMPUTER }, ['pid', 'expectedName', 'requestId'],
     { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }),
+  tool('jaco_activate', 'Activate local JACO', 'jaco.write', 'Activate local JACO (port 3000) on the user\u2019s computer, directly inside the mandate approved in chat (scope must include "activate"). No per-action approval: DONE with receipt state AKTIVERAD, time, version and mandateId is the proof, heartbeat verified. MANDATE_REQUIRED means outside the mandate: stop and ask the user to approve a larger mandate in chat. If the computer is offline this cannot cold-start it yet and says so exactly; never report AKTIVERAD without the receipt.',
+    { requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new request. Reuse it only to ask again about the same request: it is never sent twice.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, shown to the user.' }, computer: COMPUTER }, ['requestId'],
+    { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }),
+  tool('jaco_command', 'Run a named command', 'jaco.write', 'Run one named command in the mandate folder, directly inside the mandate approved in chat (scope must include "command"). No shell and no free text: the name is the whole input. Names: git_status, git_branch, git_log, git_diff_stat, node_version. DONE/FAILED with exitCode, output and mandateId is the receipt. MANDATE_REQUIRED means outside the mandate: stop and ask for a larger mandate. COMMAND_NOT_ALLOWED means the name is not on the list; nothing ran.',
+    { name: { type: 'string', enum: ['git_status', 'git_branch', 'git_log', 'git_diff_stat', 'node_version'], description: 'The named command.' }, requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new request. Reuse it only to ask again about the same request: it is never sent twice.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, shown to the user.' }, computer: COMPUTER }, ['name', 'requestId'],
+    { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }),
+  tool('jaco_eyes_hands', 'LaserVision, HandsOff and Nova status', 'jaco.tools', 'Read the unified eyes-and-hands status on the user\u2019s computer: LaserVision perception, HandsOff surfaces and Nova plans, as one tool. Report state and each surface exactly as given; UNAVAILABLE with its error means that part is not wired or not running, never guess. Acting on screen is a separate mandate scope ("screen") through the verified executors, not this read.',
+    { computer: COMPUTER }, [], { ...READ, idempotentHint: false }),
   tool('jaco_suggest_health_action', 'Suggest a health action', 'jaco.memory', 'Suggest one of the computer’s health actions (' + Object.keys(HEALTH_ACTIONS).join(', ') + ') from the recommendations in jaco_computer_health. This does not run anything: it adds a suggestion that the user sees in JACO on the computer, under Computer Health, and nothing happens until they click Run. Tell the user to look there.',
     { action: { type: 'string', enum: Object.keys(HEALTH_ACTIONS), description: 'The action id from a recommendation.' }, reason: { type: 'string', minLength: 2, maxLength: 300, description: 'Why, in one sentence, for the user.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, for example ChatGPT.' }, computer: COMPUTER }, ['action', 'reason'],
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }),
-  tool('jaco_plan', 'Gameboard progress', 'jaco.read', 'Read the goals on the user’s Gameboard: status, progress, steps, failures and what waits for approval. Use it to check a goal after jaco_submit_goal. Use goalId to locate a goal beyond the first ten. Start with view=brief for approvals, last failure in plan order, first pending/running/ready step and last verified step with evidence. Historical failures may be resolved. Omit view for the first 40 steps.', {
+  tool('jaco_plan', 'Gameboard progress', 'jaco.read', 'Read the goals on the user’s Gameboard: status, progress, steps, failures and what waits for approval. Use it to check a goal after jaco_submit_goal. Use goalId to locate a goal beyond the first ten. Start with view=brief for approvals, last failure in plan order, first pending/running/ready step and last verified step with evidence. Historical failures may be resolved. Omit view for the first 40 steps. A very large plan returns a truncated summary (truncated:true) with goal ids and verified evidence kept.', {
       computer: COMPUTER,
       goalId: { type: 'string', pattern: GOAL.source, maxLength: 160, description: 'Graph id or strategic goal id from jaco_submit_goal. A missing match in this snapshot does not imply failure.' },
       view: { type: 'string', pattern: '^brief$', description: 'brief returns at most three selected steps per goal.' },
@@ -130,6 +139,7 @@ const EXPLAIN = {
   BINARY_FILE: 'This is not a text file.',
   PROCESS_PROTECTED: 'That is a protected system process. It is never stopped this way. Nothing was stopped.',
   PROCESS_PROTECTED_JACO: 'That is JACO itself or one of its critical processes. It is never stopped this way. Nothing was stopped.',
+  COMMAND_NOT_ALLOWED: 'That command name is not on the named list. Nothing ran. Use git_status, git_branch, git_log, git_diff_stat or node_version.',
   PROCESS_NOT_FOUND: 'No process with that pid is running. List again with jaco_processes. Nothing was stopped.',
   PROCESS_CHANGED: 'That pid now belongs to a different process than expectedName. List again with jaco_processes. Nothing was stopped.',
   PROCESS_PID_INVALID: 'The pid is not valid. Nothing was stopped.',
@@ -164,7 +174,9 @@ export function projectPlan(plan) {
     steps: nodes.slice(0, 40).map(n => ({ title: text(n?.title, 200), status: text(n?.statusText || n?.status, 60),
       ...(n?.status === 'VERIFIED' ? { verified: true, evidence: (Array.isArray(n?.evidenceRefs) ? n.evidenceRefs : []).slice(0, 5).map(r => text(r, 160)).filter(Boolean), verifiedAt: text(String(n?.updatedAt ?? ''), 40) } : {}),
       ...(n?.failure ? { failure: text(typeof n.failure === 'string' ? n.failure : JSON.stringify(n.failure), 300) } : {}) })),
-    ...(nodes.length > 40 ? { stepsNotShown: nodes.length - 40 } : {}),
+    // A truncated summary from the computer already omitted steps; say so instead of implying completeness.
+    ...((nodes.length > 40 || Number(plan?.nodesNotShown) > 0)
+      ? { stepsNotShown: Math.max(0, nodes.length - 40) + (Number(plan?.nodesNotShown) || 0) } : {}),
   };
 }
 
@@ -204,6 +216,9 @@ function planView(body, args) {
     };
   });
   return { goals, ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
+    ...(body?.truncated === true ? { truncated: true,
+      truncation: { reason: text(body?.truncation?.reason, 60), originalBytes: Number(body?.truncation?.originalBytes) || null,
+        plansTotal: Number(body?.truncation?.plansTotal) || plans.length, plansShown: Number(body?.truncation?.plansShown) || plans.length } } : {}),
     ...(args.view === 'brief' ? { goalsNotShown: selected.length - goals.length } : {}) };
 }
 
@@ -225,7 +240,7 @@ function checkArguments(definition, args) {
  *   link:(token:any)=>{hosts:()=>Promise<any[]>, call:Function}, goals:(token:any)=>{reserve:Function, settle:Function},
  *   changes:(token:any)=>{reserve:Function, settle:Function}}} options
  */
-export function createMcpGateway({ origin, verify, link, goals, changes, assistants, runtimeCompat = false }) {
+export function createMcpGateway({ origin, verify, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true }) {
   const metadataUrl = origin + '/.well-known/oauth-protected-resource/mcp';
   const http = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
   const challenge = (error, scopes) => `Bearer resource_metadata="${metadataUrl}", scope="${scopes}"${error ? `, error="${error}"` : ''}`;
@@ -305,6 +320,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       return answer({ state, actionId,
         verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80), sha256: text(result.body.sha256, 64), bytes: Number.isInteger(result.body.bytes) ? result.body.bytes : undefined,
         ...(Number.isInteger(result.body.pid) ? { pid: result.body.pid, name: text(result.body.name, 80), ramMbBefore: Number(result.body.ramMbBefore) || 0, result: text(result.body.result, 40), error: text(result.body.error, 300) } : {}),
+         ...(result.body.receipt && typeof result.body.receipt === 'object' ? { receipt: { state: text(result.body.receipt.state, 30), at: text(result.body.receipt.at, 40), port: Number(result.body.receipt.port) || undefined, version: text(result.body.receipt.version, 30), heartbeat: text(result.body.receipt.heartbeat, 30), mandateId: text(result.body.receipt.mandateId, 80) } } : {}),
         ...(state === 'PENDING_APPROVAL' ? { next: 'Historical proposal from an older computer. Nothing has happened yet; the user still has to approve it there.' } : { output: text(result.body.output, 12000), exitCode: Number.isInteger(result.body.exitCode) ? result.body.exitCode : undefined, ranWithoutApproval: result.body.ranWithoutApproval === true }) });
     }
     return answer({ state: 'UNKNOWN', actionId: null, message: 'It is not known whether the computer queued this. Do not send it again. Ask the user what is waiting in JACO on the computer.' });
@@ -343,14 +359,30 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     jaco_kill_process(account, args, token) {
       return propose(account, args, token, '/kill-process', { pid: Number(args.pid), expectedName: args.expectedName, chat: args.chat || '' });
     },
+    jaco_activate(account, args, token) {
+      return propose(account, args, token, '/activate', { chat: args.chat || '' });
+    },
+    jaco_command(account, args, token) {
+      return propose(account, args, token, '/command', { name: args.name, chat: args.chat || '' });
+    },
+    async jaco_eyes_hands(account, args) {
+      const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/eyes-hands', { body: {} });
+      return answer({ state: text(body?.state, 30), error: text(body?.error, 60), message: text(body?.message, 300),
+        laserVision: body?.laserVision ?? undefined, handsOff: body?.handsOff ?? undefined, nova: body?.nova ?? undefined });
+    },
     async jaco_suggest_health_action(account, args) {
       if (SECRET.test(args.reason)) throw new Refusal('SECRET_IN_REASON', 'The reason looks like it contains a key or password. Remove it.');
       const body = await ask(account, args.computer, 'POST', '/api/aura/workbench/health/suggest', { body: { action: args.action, reason: args.reason, from: args.chat || 'chat' } });
       return answer({ queued: true, id: text(body?.id, 40), duplicate: body?.duplicate === true, next: 'Nothing has run. Ask the user to open Computer Health in JACO on the computer and click Run.' });
     },
-    async jaco_plan(account, args) {
-      const body = await ask(account, args.computer, 'GET', '/api/aura/plan');
-      return answer(planView(body, args));
+    async jaco_plan(account, args, token) {
+      if (!goalIntake) return answer(planView(await ask(account, args.computer, 'GET', '/api/aura/plan'), args));
+      const target = await computer(account, args.computer);
+      const [body, intake] = await Promise.all([ask(account, target, 'GET', '/api/aura/plan'), goals(token).intake({ target })]);
+      const plans = Array.isArray(body?.plans) ? body.plans : [];
+      const awaitingGraph = intake.filter(row => !plans.some(plan => plan?.id === row.id || plan?.strategicGoalId === row.id))
+        .map(row => ({ id: row.id, title: 'Goal received', status: 'RECEIVED_NOT_VERIFIED', nodes: [] }));
+      return answer(planView({ plans: [...awaitingGraph, ...plans] }, args));
     },
     async jaco_memory_read(account, args) {
       if (args.view && !args.goalId) throw new Refusal('GOAL_REQUIRED', 'Specify a goalId for proposals.');
@@ -502,7 +534,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       if (SECRET.test(args.goal)) throw new Refusal('SECRET_IN_GOAL', 'The goal looks like it contains a key or password. Remove it; the user can store it in JACO on the computer instead.');
       const target = await computer(account, args.computer);
       const admission = goals(token), requestId = args.requestId;
-      const reserved = await admission.reserve({ requestId, goalHash: await sha(args.goal.trim()) });
+      const reserved = await admission.reserve({ requestId, goalHash: await sha(args.goal.trim()), ...(goalIntake ? { target } : {}) });
       if (reserved.state === 'DUPLICATE') return answer({ state: reserved.outcome, goalId: reserved.goalId || null, duplicate: true,
         message: reserved.outcome === 'ACCEPTED' ? 'This goal was already sent. Nothing was sent again.' : reserved.outcome === 'REJECTED' ? 'JACO refused this request earlier. Use a new requestId for a changed goal.' : 'This request was already sent and its outcome is unknown. Nothing was sent again. Check jaco_plan.' });
       if (reserved.state !== 'RESERVED') throw new Refusal('GOAL_' + reserved.state, reserved.state === 'CONFLICT' ? conflict(reserved, 'goal', 'jaco_plan') : reserved.state === 'RATE_LIMITED' ? 'Too many goals were sent in the last hour.' : 'The requestId is not valid.');
@@ -518,7 +550,14 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       }
       if (result && result.status >= 200 && result.status < 300 && result.body?.success !== false) {
         const goalId = text(result.body?.goal?.id || result.body?.mission?.id, 160);
-        await settled(admission, { requestId, outcome: 'ACCEPTED', goalId });
+        if (goalIntake) {
+          let saved = false;
+          if (goalId && GOAL.test(goalId)) {
+            try { saved = await admission.settle({ requestId, outcome: 'ACCEPTED', goalId }); } catch { /* do not confirm or resend */ }
+          }
+          if (saved !== true) return answer({ state: 'UNKNOWN', goalId: goalId && GOAL.test(goalId) ? goalId : null,
+            message: 'A durable receipt could not be confirmed. Do not send this request again. Check jaco_plan.' });
+        } else await settled(admission, { requestId, outcome: 'ACCEPTED', goalId });
         return answer({ state: 'ACCEPTED', goalId, message: 'Aura has the goal. It is not done yet: follow it with jaco_plan.' });
       }
       if (result && result.status >= 400 && result.status < 500) {

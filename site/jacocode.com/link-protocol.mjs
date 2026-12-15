@@ -40,6 +40,64 @@ export const REMOTE_COMMAND_RETIRED_MESSAGE = 'Commands cannot be submitted from
 export const MAX_REQUEST_BYTES = 48 * 1024;
 export const MAX_MESSAGE_BYTES = 320 * 1024;
 export const MAX_RESPONSE_BYTES = 256 * 1024;
+
+// A Gameboard plan grows without bound (comments, needs, objectives per step), but a Link answer may not.
+// When the full plan does not fit, the host sends this summary instead of refusing the read: same shape and
+// field names, goal ids and verified evidence kept first, long text truncated, and truncation stated plainly.
+// Nothing is deleted on the computer; the full plan stays available locally.
+const planBytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+const planText = (value, max) => typeof value === 'string' ? value.slice(0, max) : value ?? null;
+const planNodeRank = node =>
+  node?.status === 'VERIFIED' && Array.isArray(node.evidenceRefs) && node.evidenceRefs.length ? 0 :
+  node?.status === 'FAILED' || node?.failure ? 1 :
+  ['RUNNING', 'READY', 'PENDING', 'BLOCKED', 'DISPATCHED'].includes(node?.status) ? 2 :
+  node?.status === 'VERIFIED' ? 3 : 4;
+export function boundPlanResponse(body, maxBytes = MAX_RESPONSE_BYTES) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.plans)) return null;
+  const originalBytes = planBytes(body);
+  if (originalBytes <= maxBytes) return body;
+  const summarize = (plansShown, nodesShown, textScale) => ({
+    success: body.success !== false,
+    truncated: true,
+    truncation: { reason: 'LOCAL_RESPONSE_TOO_LARGE', originalBytes, maxBytes,
+      plansTotal: body.plans.length, plansShown: Math.min(plansShown, body.plans.length) },
+    plans: body.plans.slice(0, plansShown).map(plan => {
+      const nodes = Array.isArray(plan?.nodes) ? plan.nodes : [];
+      const picked = nodes.map((node, index) => ({ node, index }))
+        .sort((a, b) => planNodeRank(a.node) - planNodeRank(b.node) || a.index - b.index)
+        .slice(0, nodesShown).sort((a, b) => a.index - b.index).map(({ node }) => node);
+      return {
+        ...(typeof plan?.strategicGoalId === 'string' ? { strategicGoalId: plan.strategicGoalId.slice(0, 160) } : {}),
+        id: planText(plan?.id, 160), title: planText(plan?.title, 200 * textScale),
+        objective: planText(plan?.objective, 800 * textScale), intuition: planText(plan?.intuition, 300 * textScale),
+        intuitionId: planText(plan?.intuitionId, 160), status: planText(plan?.status, 40),
+        progress: { done: Number(plan?.progress?.done) || 0, total: Number(plan?.progress?.total) || 0 },
+        needsApproval: (Array.isArray(plan?.needsApproval) ? plan.needsApproval : []).slice(0, 10)
+          .map(n => ({ kind: planText(n?.kind, 40), label: planText(n?.label, 200 * textScale), text: planText(n?.text, 200 * textScale) })),
+        nodes: picked.map(node => ({
+          key: planText(node?.key, 120), title: planText(node?.title, 200 * textScale),
+          objective: planText(node?.objective, 300 * textScale), status: planText(node?.status, 40),
+          statusText: planText(node?.statusText, 60),
+          dependencies: (Array.isArray(node?.dependencies) ? node.dependencies : []).slice(0, 20).map(d => planText(d, 120)),
+          missionId: planText(node?.missionId, 160), failure: planText(node?.failure, 300 * textScale),
+          evidenceRefs: (Array.isArray(node?.evidenceRefs) ? node.evidenceRefs : []).slice(0, 5).map(r => planText(r, 160)),
+          updatedAt: node?.updatedAt ?? null, needs: [], comments: [],
+        })),
+        nodesNotShown: nodes.length - picked.length,
+        changes: [], comments: [], abilities: null, truncated: true,
+      };
+    }),
+  });
+  // Keep every goal id if at all possible: shrink steps and text before dropping a goal.
+  for (const [plansShown, nodesShown, textScale] of [
+    [10, 60, 1], [10, 40, 1], [10, 20, 1], [10, 40, 0.5], [10, 20, 0.5], [10, 10, 0.5], [10, 10, 0.25], [10, 5, 0.25], [10, 2, 0.25],
+    [5, 5, 0.25], [3, 5, 0.25], [1, 5, 0.25], [1, 1, 0.1],
+  ]) {
+    const summary = summarize(plansShown, nodesShown, textScale);
+    if (planBytes(summary) <= maxBytes) return summary;
+  }
+  return null;
+}
 const ID = /^[A-Za-z0-9_-]{8,100}$/;
 const DEVICE = /^[A-Za-z0-9_-]{8,100}$/;
 
@@ -73,6 +131,9 @@ const WRITES = new Set([
   '/api/aura/workbench/link/workspace/processes', // processes with RAM per process; protected ones are marked
   '/api/aura/workbench/link/workspace/kill-process', // stop one process inside the mandate; protected ones always refused
   '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
+  '/api/aura/workbench/link/workspace/activate', // activate local JACO inside mandate; receipt AKTIVERAD or exact error
+  '/api/aura/workbench/link/workspace/command', // one named command inside mandate; no shell, no free text
+  '/api/aura/workbench/link/workspace/eyes-hands', // LaserVision/HandsOff/Nova unified status
   '/api/aura/workbench/link/update', // update check/status/install; install is signed-only and always receipts
 ]);
 const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;
