@@ -14,13 +14,14 @@ const receiptFile = root => path.join(root, 'logs', 'startup', 'windows-update-a
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
 /**
- * installSigned({ currentVersion, latestVersion, installer }) is the only way
- * an install can succeed. It must verify the publisher-signed manifest and
- * payload (verifyUpdateManifest/verifyUpdatePayload/stageVerifiedWindowsUpdate
- * in signedWindowsUpdate.mjs) before activating anything, and return
- * { versionAfter, sha256? }. The default refuses: this build ships no trusted
- * update key and releases publish no signed manifest yet, so there is nothing
- * safe to install automatically. The manual installer path stays available.
+ * installSigned({ currentVersion, latestVersion, installer, signedAssets })
+ * is the only way an install can succeed. It must verify the publisher-signed
+ * manifest and payload (signedWindowsUpdate.mjs) before activating anything,
+ * and return { versionAfter, sha256? } once the new version is verified, or
+ * { pendingRestart: true, versionAfter: currentVersion, sha256 } when the
+ * verified payload is staged and a detached helper performs the restart and
+ * writes the final DONE/FAILED receipt. Without a pinned trusted key or a
+ * signed manifest it throws UPDATE_SIGNATURE_MISSING and changes nothing.
  */
 /** @param {{root:string, currentVersion:string|(()=>string), env?:object, platform?:string, installed?:boolean, discover?:Function, installSigned?:Function|null, now?:()=>number}} options */
 export function createWindowsUpdateAction({
@@ -121,7 +122,17 @@ export function createWindowsUpdateAction({
           'JACO ' + receipt.latestVersion + ' is published, but no publisher-signed update manifest is available to verify, ' +
           'so nothing was downloaded or installed. Use the manual installer from the release page, or wait for signed updates.');
       }
-      const done = await installSigned({ currentVersion: before, latestVersion: receipt.latestVersion, installer: result.installer || null });
+      const done = await installSigned({ currentVersion: before, latestVersion: receipt.latestVersion,
+        installer: result.installer || null, signedAssets: result.signedAssets || null });
+      if (done?.pendingRestart === true) {
+        receipt.state = 'RESTARTING';
+        receipt.versionAfter = before;
+        if (/^[a-f0-9]{64}$/.test(done.sha256 || '')) receipt.sha256 = done.sha256;
+        receipt.message = 'Verified signed payload for JACO ' + receipt.latestVersion +
+          ' is staged; JACO now restarts into it. The final receipt (DONE, or FAILED with rollback) ' +
+          'is written after the new version answers; ask for update status after the restart.';
+        return persist(receipt);
+      }
       if (!releaseVersion(done?.versionAfter) || done.versionAfter !== receipt.latestVersion) {
         throw fail('UPDATE_VERSION_NOT_VERIFIED',
           'The signed installer did not verify version ' + receipt.latestVersion + ' after installing. ' +
