@@ -418,6 +418,16 @@ export async function resolveServicePorts(c, io = {}) {
   for (const { key, service } of checks) {
     const port = c.ports[key];
     if ((await probeService(service)).state === 'READY') continue;
+    // A move is a fallback, not a new default: return to the requested port (3000 for the GUI)
+    // as soon as the foreign listener that forced the move is gone.
+    const requested = c.requestedPorts?.[key];
+    if (Number.isInteger(requested) && requested !== port
+        && !Object.entries(c.ports).some(([other, p]) => other !== key && p === requested)
+        && !(await isOccupied(requested)) && await bindable(requested)) {
+      c.ports[key] = requested;
+      moves.push({ service: key, from: port, to: requested, reclaimed: true });
+      continue;
+    }
     if (!(await isOccupied(port))) continue;
     try { if (await owns(c, service)) continue; }
     catch (error) {
@@ -431,7 +441,10 @@ export async function resolveServicePorts(c, io = {}) {
   }
   if (!moves.length) return moves;
   const stored = readResolvedPorts(c.dataRoot);
-  for (const m of moves) stored[m.service] = { requested: c.requestedPorts?.[m.service] ?? m.from, port: m.to };
+  for (const m of moves) {
+    if (m.reclaimed) delete stored[m.service];
+    else stored[m.service] = { requested: c.requestedPorts?.[m.service] ?? m.from, port: m.to };
+  }
   const file = resolvedPortsFile(c.dataRoot);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file + '.tmp', JSON.stringify({ schema: 'jaco.resolved-ports/v1', updatedAt: new Date().toISOString(), ports: stored }, null, 2));

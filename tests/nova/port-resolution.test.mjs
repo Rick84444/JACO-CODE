@@ -81,3 +81,35 @@ test('a real foreign socket on the runtime port is routed around', async () => {
     assert.ok(foreign.listening, 'the foreign listener is left running');
   } finally { foreign.close(); }
 });
+
+test('a moved service returns to its requested port once the foreign listener is gone', async () => {
+  const { config, dataRoot } = stack();
+  const first = config();
+  const requested = first.ports.runtime;
+  await resolveServicePorts(first, { probe: unreachable, occupied: async p => p === requested, owns: () => false, bindable: free });
+  const moved = first.ports.runtime;
+  assert.notEqual(moved, requested);
+  const second = config();
+  assert.equal(second.ports.runtime, moved, 'the stored fallback applies until startup checks again');
+  const moves = await resolveServicePorts(second, { probe: unreachable, occupied: async () => false, owns: () => false, bindable: free });
+  assert.deepEqual(moves, [{ service: 'runtime', from: moved, to: requested, reclaimed: true }]);
+  assert.equal(second.ports.runtime, requested);
+  assert.equal(second.env.JACO_RUNTIME_URL, `http://127.0.0.1:${requested}`);
+  assert.equal(readResolvedPorts(dataRoot).runtime, undefined, 'the stale fallback is forgotten');
+  assert.equal(config().ports.runtime, requested);
+});
+
+test('a moved service that is already running keeps its port, and a still-busy requested port is not reclaimed', async () => {
+  const { config } = stack();
+  const first = config();
+  const requested = first.ports.runtime;
+  await resolveServicePorts(first, { probe: unreachable, occupied: async p => p === requested, owns: () => false, bindable: free });
+  const running = config();
+  const moved = running.ports.runtime;
+  assert.deepEqual(await resolveServicePorts(running, { probe: async s => ({ id: s.id, state: 'READY' }), occupied: async () => false, owns: () => false, bindable: free }), []);
+  assert.equal(running.ports.runtime, moved);
+  const busy = config();
+  const moves = await resolveServicePorts(busy, { probe: unreachable, occupied: async p => p === requested, owns: () => false, bindable: free });
+  assert.ok(!moves.some(m => m.reclaimed));
+  assert.equal(busy.ports.runtime, moved);
+});
