@@ -2932,8 +2932,8 @@ const notifyPhone = async (action) => {
   });
   app.post('/api/aura/workbench/link/connections/call', requireLocalUi, runLinkTool('call'));
   app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
-  // The computer's own tools for assistants: read and propose file changes. The operator opens them here
-  // (default off); a file change applies only after approval in the Approval Center.
+  // The computer's own tools for assistants. A mandate approved in chat governs scope; inside it
+  // reads and writes run directly with a receipt, no workspace lock and no per-action approval.
   const linkWorkspace = createLinkWorkspace({
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
     root: () => projectRoot.selected(),
@@ -2952,7 +2952,13 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/workspace/search', requireLocalUi, workspaceRoute('search', req => linkWorkspace.search({ query: String(req.body?.query || ''), path: String(req.body?.path || '.') })));
   app.post('/api/aura/workbench/link/workspace/edit', requireLocalUi, workspaceRoute('edit', req => linkWorkspace.proposeEdit({ path: String(req.body?.path || ''), oldText: req.body?.oldText, newText: req.body?.newText, chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/status', requireLocalUi, workspaceRoute('status', req => linkWorkspace.status(String(req.body?.actionId || ''))));
-  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access() })));
+  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access(), mandate: linkWorkspace.mandate() })));
+  app.post('/api/aura/workbench/link/workspace/mandate', requireLocalUiSameOrigin, linkConnectionRoute(req => {
+    const site = req.get('sec-fetch-site');
+    if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
+    return req.body?.revoke ? linkWorkspace.revokeMandate()
+      : linkWorkspace.setMandate({ purpose: String(req.body?.purpose || ''), scope: req.body?.scope, folder: req.body?.folder ? String(req.body.folder) : undefined, chat: String(req.body?.chat || '').slice(0, 60) });
+  }));
   app.post('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     // The operator's own act in JACO's page, never another program on the computer.
     const site = req.get('sec-fetch-site');

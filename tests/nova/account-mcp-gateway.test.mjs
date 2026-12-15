@@ -911,7 +911,8 @@ test('direct MCP tools share one workspace and one receipt per request without a
     if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.0' });
     const fn = { read: 'read', search: 'search', edit: 'proposeEdit', write: 'proposeWrite', status: 'status' }[rpc.path.split('/').pop()];
     assert.ok(fn && rpc.path.includes('/workspace/'));
-    return ok(await ws[fn](fn === 'status' ? rpc.body.actionId : rpc.body));
+    try { return ok(await ws[fn](fn === 'status' ? rpc.body.actionId : rpc.body)); }
+    catch (e) { return { status: e.status || 500, body: { success: false, error: e.message } }; }
   });
   const call = async (name, args) => (await w.call(token, name, args)).structuredContent;
   ws.setAccess('read');
@@ -921,22 +922,26 @@ test('direct MCP tools share one workspace and one receipt per request without a
   assert.equal(file.sha256, createHash('sha256').update(fs.readFileSync(filename)).digest('hex'));
   ws.setAccess('act');
   const edit = { path: 'sample.txt', oldText: 'needle', newText: 'changed', requestId: 'fixture-edit-0001' };
+  const refusedEdit = await w.call(token, 'jaco_edit_file', { ...edit, requestId: 'fixture-edit-0000' });
+  assert.equal(refusedEdit.isError, true);
+  assert.equal(refusedEdit.structuredContent.error, 'MANDATE_REQUIRED');
+  const mandate = ws.setMandate({ purpose: 'Gateway mandate fixture', scope: ['read', 'write', 'edit'] });
   const proposal = await call('jaco_edit_file', edit);
-  assert.equal(proposal.state, 'PENDING_APPROVAL');
+  assert.equal(proposal.state, 'DONE'); assert.equal(proposal.verified, true); assert.equal(proposal.mandateId, mandate.mandateId);
   assert.equal((await call('jaco_edit_file', edit)).actionId, proposal.actionId);
   assert.equal(actions.length, 1);
-  assert.equal((await call('jaco_action_status', { actionId: proposal.actionId })).status, 'PENDING_APPROVAL');
-  actions[0].status = 'rejected';
-  assert.equal((await call('jaco_action_status', { actionId: proposal.actionId })).status, 'REJECTED');
-  assert.equal((await call('jaco_write_file', { path: 'sample.txt', expectedHash: file.sha256, content: 'next', requestId: 'fixture-write-0001' })).state, 'PENDING_APPROVAL');
+  const receipt = await call('jaco_action_status', { actionId: proposal.actionId });
+  assert.equal(receipt.status, 'DONE'); assert.equal(receipt.verified, true); assert.equal(receipt.mandateId, mandate.mandateId);
+  const written = await call('jaco_write_file', { path: 'sample.txt', expectedHash: proposal.sha256, content: 'next', requestId: 'fixture-write-0001' });
+  assert.equal(written.state, 'DONE'); assert.equal(written.mandateId, mandate.mandateId);
   const callsBefore = pc.seen.length;
   const retired = await w.call(token, 'jaco_run', { command: 'git status', requestId: 'fixture-run-0001' });
   assert.equal(retired.isError, true);
   assert.equal(retired.structuredContent.error, 'REMOTE_COMMAND_RETIRED');
   assert.match(retired.structuredContent.message, /local JACO Terminal/);
   assert.equal(pc.seen.length, callsBefore, 'no host lookup or dispatch for a cached jaco_run call');
-  assert.equal(actions.length, 2, 'only file proposals reached the queue');
-  assert.equal(fs.readFileSync(filename, 'utf8'), file.content);
+  assert.equal(actions.length, 2, 'only mandated file receipts reached the queue');
+  assert.equal(fs.readFileSync(filename, 'utf8'), 'next', 'mandated writes landed directly');
   assert.equal(pc.seen.some(r => r.path.endsWith('/start-goal')), false);
 });
 

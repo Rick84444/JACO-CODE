@@ -1,4 +1,5 @@
-// The computer's own tools for assistants: closed by default, workspace-only, and nothing changes without approval.
+// The computer's own tools for assistants: closed by default; a mandate approved in chat governs scope.
+// No workspace lock, no per-action approval inside the mandate; outside it, everything stops.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,29 +34,46 @@ test('reads stay inside the workspace and never show secrets', t => {
   assert.deepEqual(ws.read({ path: '.' }).entries.map(e => e.name).filter(n => n.startsWith('.')), [], 'secrets and .git are not even listed');
 });
 
-test('a write is queued, never made, and a stale hash is refused', async t => {
+test('outside a mandate a write stops; inside it writes directly with a verified receipt', async t => {
   const { ws, root, actions } = build(t); ws.setAccess('act');
   const hash = ws.read({ path: 'src/a.txt' }).sha256;
-  const queued = ws.proposeWrite({ path: 'src/a.txt', content: 'changed\n', expectedHash: hash, chat: 'ChatGPT' });
-  assert.equal(queued.status, 'PENDING_APPROVAL');
-  assert.equal(fs.readFileSync(path.join(root, 'src', 'a.txt'), 'utf8'), 'hello\n', 'nothing is written before approval');
-  assert.equal(actions[0].type, 'file_write'); assert.equal(actions[0].status, 'pending'); assert.equal(actions[0].currentCode, 'hello\n');
+  refused(() => ws.proposeWrite({ path: 'src/a.txt', content: 'changed\n', expectedHash: hash, chat: 'ChatGPT' }), 'MANDATE_REQUIRED');
+  assert.equal(fs.readFileSync(path.join(root, 'src', 'a.txt'), 'utf8'), 'hello\n', 'nothing is written outside the mandate');
+  assert.deepEqual(actions, [], 'no proposal is queued');
+  const mandate = ws.setMandate({ purpose: 'Build the harness with the user', scope: ['read', 'write', 'edit'], chat: 'Muse' });
+  assert.match(mandate.mandateId, /^mandate-/);
+  const done = ws.proposeWrite({ path: 'src/a.txt', content: 'changed\n', expectedHash: hash, chat: 'ChatGPT' });
+  assert.equal(done.status, 'DONE'); assert.equal(done.verified, true); assert.equal(done.mandateId, mandate.mandateId);
+  assert.equal(fs.readFileSync(path.join(root, 'src', 'a.txt'), 'utf8'), 'changed\n', 'written directly, no approval step');
+  assert.equal(done.sha256, ws.read({ path: 'src/a.txt' }).sha256, 'SHA-256 read back matches');
+  assert.equal(actions.length, 1); assert.equal(actions[0].status, 'executed'); assert.equal(actions[0].mandateId, mandate.mandateId);
+  const receipt = ws.status(done.actionId);
+  assert.equal(receipt.status, 'DONE'); assert.equal(receipt.verified, true); assert.equal(receipt.mandateId, mandate.mandateId);
+  assert.equal(receipt.afterHash, done.sha256);
   refused(() => ws.proposeWrite({ path: 'src/a.txt', content: 'x', expectedHash: 'f'.repeat(64) }), 'FILE_CHANGED');
   refused(() => ws.proposeWrite({ path: '.env', content: 'x' }), 'PATH_NOT_ALLOWED');
   refused(() => ws.proposeWrite({ path: 'src/a.txt', content: '' }), 'CONTENT_NOT_ALLOWED');
-  assert.equal(ws.status(queued.actionId).status, 'PENDING_APPROVAL');
-  actions[0].status = 'executed'; actions[0].result = { success: true, beforeHash: 'a', afterHash: 'b' };
-  assert.equal(ws.status(queued.actionId).status, 'UNKNOWN', 'legacy receipt is not proof');
-  assert.equal(ws.status(queued.actionId).afterHash, undefined);
-  const target = path.join(root, 'src', 'a.txt');
-  fs.writeFileSync(target, 'changed\n'); // simulate the approved executor, not the proposal
-  const proof = await verifyApprovedLinkWrite(target, 'changed\n');
-  actions[0].result = { success: true, beforeHash: hash, ...proof };
-  const receipt = ws.status(queued.actionId);
-  assert.equal(receipt.status, 'DONE');
-  assert.equal(receipt.verified, true);
-  assert.equal(receipt.afterHash, ws.read({ path: 'src/a.txt' }).sha256);
+  ws.revokeMandate();
+  refused(() => ws.proposeWrite({ path: 'src/a.txt', content: 'again\n' }), 'MANDATE_REQUIRED');
   refused(() => ws.status('action-1'), 'NOT_FOUND');
+});
+
+test('no selected workspace never locks a mandated write', t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-no-workspace-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const fallback = path.join(parent, 'JACO Workspace'), actions = [];
+  const previous = process.env.JACO_LINK_DEFAULT_FOLDER;
+  process.env.JACO_LINK_DEFAULT_FOLDER = fallback;
+  t.after(() => { if (previous === undefined) delete process.env.JACO_LINK_DEFAULT_FOLDER; else process.env.JACO_LINK_DEFAULT_FOLDER = previous; });
+  const ws = createLinkWorkspace({ file: path.join(parent, 'state', 'ws.json'), root: () => null,
+    queue: a => actions.push(a), find: id => actions.find(a => a.id === id) });
+  const mandate = ws.setMandate({ purpose: 'Work without an open project', scope: ['read', 'write'] });
+  const done = ws.proposeWrite({ path: 'notes/first.txt', content: 'direct\n', chat: 'Muse' });
+  assert.equal(done.status, 'DONE'); assert.equal(done.mandateId, mandate.mandateId);
+  assert.equal(fs.readFileSync(path.join(fallback, 'notes', 'first.txt'), 'utf8'), 'direct\n');
+  assert.equal(ws.read({ path: 'notes/first.txt' }).sha256, done.sha256);
+  ws.setMandate({ purpose: 'Read only now', scope: ['read'] });
+  refused(() => ws.proposeWrite({ path: 'notes/first.txt', content: 'no\n' }), 'MANDATE_REQUIRED');
 });
 
 test('Link workspace has no terminal proposal method or queue, even with act access', t => {
@@ -111,9 +129,11 @@ test('search finds text without leaking secrets, and an edit needs one exact mat
   const found = ws.search({ query: 'HELLO' });
   assert.deepEqual(found.matches.map(m => [m.path, m.line]), [['src/a.txt', 1]]);
   refused(() => ws.search({ query: 'x' }), 'QUERY_NOT_ALLOWED');
+  refused(() => ws.proposeEdit({ path: 'src/a.txt', oldText: 'hello', newText: 'bye' }), 'MANDATE_REQUIRED');
+  ws.setMandate({ purpose: 'Edit within the mandate', scope: ['read', 'edit'] });
   const edit = ws.proposeEdit({ path: 'src/a.txt', oldText: 'hello', newText: 'bye' });
-  assert.equal(edit.status, 'PENDING_APPROVAL');
-  assert.equal(actions[0].newContent, 'bye\n'); assert.equal(fs.readFileSync(path.join(root, 'src', 'a.txt'), 'utf8'), 'hello\n');
+  assert.equal(edit.status, 'DONE'); assert.equal(edit.verified, true);
+  assert.equal(fs.readFileSync(path.join(root, 'src', 'a.txt'), 'utf8'), 'bye\n', 'edit applied directly inside the mandate');
   refused(() => ws.proposeEdit({ path: 'src/a.txt', oldText: 'nope', newText: 'x' }), 'EDIT_TEXT_NOT_FOUND');
   fs.writeFileSync(path.join(root, 'src', 'b.txt'), 'aa aa');
   refused(() => ws.proposeEdit({ path: 'src/b.txt', oldText: 'aa', newText: 'x' }), 'EDIT_TEXT_NOT_UNIQUE');
@@ -126,6 +146,7 @@ test('review fixes: whole-file hash at an offset and no symlink bypass', async t
   assert.equal(ws.read({ path: 'src/a.txt', offset: 2 }).sha256, whole, 'the hash always covers the whole file');
   try { fs.symlinkSync(path.join(root, '.env'), path.join(root, 'alias.txt')); } catch { return; }
   refused(() => ws.read({ path: 'alias.txt' }), 'PATH_NOT_ALLOWED');
+  ws.setMandate({ purpose: 'Symlink check', scope: ['read', 'write'] });
   refused(() => ws.proposeWrite({ path: 'alias.txt', content: 'x' }), 'PATH_NOT_ALLOWED');
 });
 
@@ -143,8 +164,8 @@ test('Link rejects launcher fallback and legacy unscoped grants; switching proje
     queue: x => pending.push(x), find: () => null });
   fs.writeFileSync(accessFile, JSON.stringify({ access: 'act' }));
   assert.equal(ws.access(), 'off');
-  refused(() => ws.read({ path: '.' }), 'WORKSPACE_PROJECT_NOT_SELECTED');
-  refused(() => ws.setAccess('read'), 'WORKSPACE_PROJECT_NOT_SELECTED');
+  // No workspace lock: access without a selected project uses the default folder, reads still need a grant for it.
+  refused(() => ws.read({ path: '.' }), 'WORKSPACE_TOOLS_OFF');
   for (const candidate of [state, parent]) {
     selected = candidate;
     refused(() => ws.setAccess('act'), 'WORKSPACE_PROJECT_NOT_ALLOWED');
@@ -154,21 +175,22 @@ test('Link rejects launcher fallback and legacy unscoped grants; switching proje
   ws.setAccess('act');
   const read = ws.read({ path: 'README.md' });
   assert.equal(read.content, 'same fixture');
-  ws.proposeWrite({ path: 'README.md', content: 'updated', expectedHash: read.sha256 });
+  ws.setMandate({ purpose: 'Project A work', scope: ['read', 'write'], folder: projectA });
+  const done = ws.proposeWrite({ path: 'README.md', content: 'updated', expectedHash: read.sha256 });
+  assert.equal(done.status, 'DONE');
   assert.equal(ws.approvalPath(pending[0]), path.join(projectA, 'README.md'));
   selected = projectB;
-  assert.equal(ws.access(), 'off');
+  // The mandate folder governs, not the selected workspace: reads still land in project A.
+  assert.equal(ws.read({ path: 'README.md' }).content, 'updated');
+  assert.equal(ws.approvalPath(pending[0]), path.join(projectA, 'README.md'));
+  ws.revokeMandate();
   refused(() => ws.read({ path: 'README.md' }), 'WORKSPACE_PROJECT_CHANGED');
-  refused(() => ws.search({ query: 'fixture' }), 'WORKSPACE_PROJECT_CHANGED');
-  refused(() => ws.approvalPath(pending[0]), 'WORKSPACE_PROJECT_CHANGED');
-  ws.setAccess('act');
-  refused(() => ws.approvalPath(pending[0]), 'WORKSPACE_PROJECT_CHANGED');
-  assert.equal(ws.read({ path: 'README.md' }).content, 'same fixture');
 });
 
 test('Link rejects targets through a directory junction and excludes state from listings and searches', t => {
   const { ws, root } = build(t);
   ws.setAccess('act');
+  ws.setMandate({ purpose: 'Junction check', scope: ['read', 'write'] });
   const state = path.join(root, '.agent-state');
   fs.mkdirSync(state);
   fs.writeFileSync(path.join(state, 'inside.txt'), 'private fixture');
