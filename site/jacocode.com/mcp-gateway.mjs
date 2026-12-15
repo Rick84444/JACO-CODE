@@ -97,7 +97,7 @@ const EXPLAIN = {
   PC_OFFLINE: 'The computer is not connected. JACO must be running on it.',
   SELECT_A_PC: 'More than one computer is online. Ask which one to use and pass its id as "computer".',
   TOO_MANY_PENDING_REQUESTS: 'Too many requests are running. Wait a moment and try again.',
-  WORKSPACE_PROJECT_NOT_SELECTED: 'Open a project folder in the local JACO IDE, then enable computer tools for that project in Devices → JACO Link.',
+  WORKSPACE_PROJECT_NOT_SELECTED: 'JACO could not prepare its default folder (~/JACO Workspace). Open a project folder in the local JACO IDE, then enable computer tools in Devices → JACO Link.',
  WORKSPACE_PROJECT_NOT_ALLOWED: 'Select a separate project folder, not JACO data or a system folder.',
  WORKSPACE_PROJECT_CHANGED: 'The current project is not the shared project. Re-enable computer tools locally if you want to share it.',
  REMOTE_RESOURCE_NOT_FOUND: 'The selected computer did not find this route or resource. Check the connection and tool name in jaco_connections.',
