@@ -22,6 +22,7 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
  * update key and releases publish no signed manifest yet, so there is nothing
  * safe to install automatically. The manual installer path stays available.
  */
+/** @param {{root:string, currentVersion:string|(()=>string), env?:object, platform?:string, installed?:boolean, discover?:Function, installSigned?:Function|null, now?:()=>number}} options */
 export function createWindowsUpdateAction({
   root,
   currentVersion,
