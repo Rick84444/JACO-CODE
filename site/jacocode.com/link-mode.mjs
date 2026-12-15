@@ -2,3 +2,10 @@
 export function privateOwner(env) { return typeof env?.LINK_OWNER_EMAIL === 'string' ? env.LINK_OWNER_EMAIL.trim().toLowerCase() : ''; }
 export function linkEnabled(env) { return env?.LINK_ENABLED === '1' || env?.LINK_ENABLED === 'private'; }
 export function privateLinkReady(env) { return env?.LINK_ENABLED !== 'private' || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(privateOwner(env)); }
+
+export function desktopLinkPreviewEnabled(env,session) {
+  const owner=privateOwner(env);
+  return env?.LINK_DESKTOP_PREVIEW==='1' && linkEnabled(env)
+    && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(owner) && Boolean(session?.sub)
+    && typeof session.email==='string' && session.email.trim().toLowerCase()===owner;
+}

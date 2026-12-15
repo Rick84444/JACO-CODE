@@ -1,0 +1,6 @@
+# Private Desktop-on-Link preview
+Phase 1 reuses the real Operator Stage taskbar control component and the current Link design. It shows Runtime, Gameboard & receipts, and Memory from the selected paired computer. The preview itself cannot start, stop, change, or approve missions.
+
+Off by default. To enable after normal review, set `LINK_DESKTOP_PREVIEW=1` on the intended Link worker and set `LINK_OWNER_EMAIL` to the pilot account. The flag is advertised only for that existing signed-in account; no new API, scope, host, pairing, credentials, or data store is introduced. Clearing the flag restores the normal Link UI. This preview does not show the Windows screen, send input or alter Aura's avatar.
+
+Targeted test: `node --test tests/nova/desktop-on-link-preview.test.mjs`. For an authenticated acceptance test, compare the ordinary Link tab list with the flag removed, sign into the pilot account with it set, and check the Desktop tab surfaces the same reported version and known plan/memory references as the existing Link screens. Switch to another paired host or disconnect during refresh and confirm the prior host's record is not redrawn. No external deployment or host verification is represented by the fixture.

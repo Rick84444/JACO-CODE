@@ -3,7 +3,7 @@
 // Nothing on this cloud worker executes Aura, reads local files, or owns missions.
 import { sanitizeHealth } from './computer-health.mjs';
 import { verifySiteSession } from './auth.mjs';
-import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
+import { linkEnabled, privateOwner, privateLinkReady, desktopLinkPreviewEnabled } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { TERMS_VERSION } from './terms.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest, negotiateLinkCapabilities } from './link-protocol.mjs';
@@ -151,7 +151,7 @@ export async function handleLink(request,env,url) {
   const owner=env.LINK_ENABLED==='private'?privateOwner(env):'';
   if(owner && String(session.email).trim().toLowerCase()!==owner) return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
   if (route==='/link/v1/me' && request.method==='GET')
-    return json({signedIn:true,name:session.name||'',email:session.email||''});
+    return json({signedIn:true,name:session.name||'',email:session.email||'',...(desktopLinkPreviewEnabled(env,session)?{features:{desktopPreview:true}}:{})});
   if (route.startsWith('/link/v1/enrollment/')) {
     if(!accountEnrollmentEnabled(env))return json({error:'LINK_ROUTE_NOT_FOUND'},404);
     const account=room(env,session.sub);
