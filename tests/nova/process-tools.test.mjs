@@ -82,8 +82,8 @@ function workspace(t, processTools) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-proc-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const actions = [];
-  const ws = createLinkWorkspace({ file: path.join(root, 'state', 'ws.json'), root: () => root, processTools,
-    queue: a => actions.push(a), find: id => actions.find(a => a.id === id) });
+  const ws = createLinkWorkspace({ file: path.join(root, 'state', 'ws.json'), root: () => root,
+    queue: a => actions.push(a), find: id => actions.find(a => a.id === id) }, processTools);
   return { ws, actions };
 }
 
