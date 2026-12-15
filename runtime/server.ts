@@ -2993,6 +2993,8 @@ const notifyPhone = async (action) => {
     if (mode === 'install') return { receipt: await action.install({ requestId: String(req.body?.requestId || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) }) };
     throw Object.assign(new Error('UPDATE_ACTION_INVALID'), { status: 400 });
   }));
+  app.post('/api/aura/workbench/link/workspace/processes', requireLocalUi, workspaceRoute('processes', req => linkWorkspace.processes({ limit: Number(req.body?.limit) || 60 })));
+  app.post('/api/aura/workbench/link/workspace/kill-process', requireLocalUi, workspaceRoute('kill-process', req => linkWorkspace.killProcess({ pid: Number(req.body?.pid), expectedName: String(req.body?.expectedName || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) })));
   // One approval per mission, given by the operator in JACO's own page on this computer.
   const missionOperatorOnly = (req: express.Request) => {
     const site = req.get('sec-fetch-site');

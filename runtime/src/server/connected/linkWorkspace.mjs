@@ -13,9 +13,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { REMOTE_COMMAND_RETIRED } from '../../../../site/jacocode.com/link-protocol.mjs';
+import { createProcessTools } from './processTools.mjs';
 
 export const WORKSPACE_ACCESS = ['off', 'read', 'act'];
-export const MANDATE_SCOPE = ['read', 'write', 'edit'];
+export const MANDATE_SCOPE = ['read', 'write', 'edit', 'processes'];
 const MAX_READ = 64 * 1024, MAX_WRITE = 40 * 1024, MAX_ENTRIES = 200, MAX_OUTPUT = 12_000, MAX_MATCHES = 60, MAX_FILES = 3000;
 // Same family of paths the Aura chat tools refuse, plus the operator's own state.
 const FORBIDDEN = /(^|[\\/])(\.git|\.jaco|\.agent-state|\.ssh|node_modules)([\\/]|$)|(^|[\\/])\.env|secret|credential|\.pem$|\.key$|(^|[\\/])id_(rsa|ed25519|ecdsa)/i;
@@ -79,7 +80,8 @@ const inside = (base, target) => {
  * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue, find, onMissionAction = () => {} }) {
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue, find, onMissionAction = () => {} },
+  processTools = createProcessTools()) {
   const currentGrant = () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch { return null; }
@@ -319,11 +321,46 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const next = current.slice(0, first) + newText + current.slice(first + oldText.length);
       return this.proposeWrite({ path: shown, content: next, expectedHash: sha(current), chat, viaEdit: true });
     },
+    /** Processes with RAM per process, largest first. Reading needs the same open tools as file reads.
+     * @param {{limit?:number}} [input] */
+    async processes({ limit } = {}) {
+      need('read');
+      return processTools.list({ limit });
+    },
+    /** Stop one process, only inside a mandate whose scope includes "processes". Outside: stop, nothing killed.
+     *  Protected system/JACO processes are refused by processTools whatever the mandate says. Receipt is queued.
+     * @param {{pid?:number, expectedName?:string, chat?:string}} [input] */
+    async killProcess({ pid, expectedName = '', chat } = {}) {
+      const { mandate } = need('act');
+      if (!(mandate && mandate.scope.includes('processes'))) throw refuse('MANDATE_REQUIRED', 403);
+      let receipt;
+      try { receipt = await processTools.kill({ pid, expectedName }); }
+      catch (e) {
+        const action = { id: newId(), type: 'process_kill', createdAt: new Date().toISOString(), status: 'failed', source: 'link-assistant',
+          label: `${chat || 'An assistant'} could not stop process ${Number(pid) || '?'} (${e.message}) within mandate`, mandateId: mandate.id,
+          result: { success: false, error: e.message, pid: e.pid ?? Number(pid) ?? null, name: e.name || null, ramMbBefore: e.ramMbBefore ?? null, mandateId: mandate.id } };
+        queue(action);
+        throw Object.assign(refuse(e.message, e.status || 409), { actionId: action.id, pid: action.result.pid, name: action.result.name, ramMbBefore: action.result.ramMbBefore });
+      }
+      const done = receipt.result === 'terminated' && receipt.verified === true;
+      const action = { id: newId(), type: 'process_kill', createdAt: new Date().toISOString(), status: done ? 'executed' : 'failed', source: 'link-assistant',
+        label: `${chat || 'An assistant'} ${done ? 'stopped' : 'tried to stop'} ${receipt.name} (pid ${receipt.pid}, ${receipt.ramMbBefore} MB) within mandate`, mandateId: mandate.id,
+        result: { success: done, ...receipt, mandateId: mandate.id } };
+      queue(action);
+      return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: mandate.id,
+        pid: receipt.pid, name: receipt.name, ramMbBefore: receipt.ramMbBefore, result: receipt.result, error: receipt.error };
+    },
     status(id) {
       const action = find(String(id ?? ''));
       if (!action || action.source !== 'link-assistant') throw refuse('NOT_FOUND', 404);
       const state = { pending: 'PENDING_APPROVAL', approved: 'RUNNING', rejected: 'REJECTED', executed: 'DONE', failed: 'FAILED' }[action.status] || 'UNKNOWN';
       const result = action.result && typeof action.result === 'object' ? action.result : null;
+      if (action.type === 'process_kill') {
+        const verified = state === 'DONE' && result?.success === true && result.verified === true;
+        return { status: state === 'DONE' && !verified ? 'UNKNOWN' : state, verified, mandateId: action.mandateId || result?.mandateId || undefined,
+          type: 'process_kill', pid: result?.pid ?? undefined, name: result?.name ?? undefined,
+          ramMbBefore: result?.ramMbBefore ?? undefined, result: result?.result ?? undefined, error: result?.error ?? undefined };
+      }
       const verified = state === 'DONE' && action.type === 'file_write' && result?.success === true && result.independentlyReadBack === true && /^[a-f0-9]{64}$/.test(result.afterHash || '') && Number.isInteger(result.bytes) && result.bytes >= 0 && result.bytes <= MAX_WRITE;
       return { status: state === 'DONE' && action.type === 'file_write' && !verified ? 'UNKNOWN' : state, verified, mandateId: action.mandateId || result?.mandateId || undefined, ...(verified ? { bytes: result.bytes } : {}), type: action.type === 'file_write' ? 'write' : 'run', path: action.targetFilePath || undefined, command: action.command || undefined,
         ...(result ? { exitCode: result.exitCode ?? undefined, output: typeof result.output === 'string' ? result.output.slice(-MAX_OUTPUT) : undefined, truncated: result.truncated === true || undefined, beforeHash: result.beforeHash, afterHash: verified ? result.afterHash : undefined } : {}) };
