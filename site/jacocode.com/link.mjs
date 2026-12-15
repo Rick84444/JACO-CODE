@@ -6,7 +6,7 @@ import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady, desktopLinkPreviewEnabled } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { TERMS_VERSION } from './terms.mjs';
-import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
+import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest, negotiateLinkCapabilities } from './link-protocol.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
 
@@ -22,6 +22,10 @@ const TOKEN_AGE = 5 * 365 * 86400;
 const FREE_CALLS = 10000;
 const QUOTA_MESSAGE = 'You have used your free calls. Connect payment to keep controlling your computer; your computer is not disconnected.';
 const ORIGIN = 'https://jacocode.com';
+// Production can only run the enrollment pilot in the existing owner-only mode;
+// a dashboard switch cannot open it to every Google account by accident.
+const accountEnrollmentEnabled = env => env.LINK_ACCOUNT_PAIRING==='1' &&
+  ((env.PUBLIC_ORIGIN||ORIGIN)!==ORIGIN || (env.LINK_ENABLED==='private' && Boolean(privateOwner(env))));
 const random = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
 const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const unb64 = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c=>c.charCodeAt(0));
@@ -98,6 +102,49 @@ export async function handleLink(request,env,url) {
       return json({error:'PAIRING_CREDENTIALS_REQUIRED'},401);
     return pending(env,code).fetch('https://internal/poll?hash='+encodeURIComponent(await sha(token.slice(7))));
   }
+  if (route==='/link/v1/enrollment/attest' && request.method==='POST') {
+    if(!accountEnrollmentEnabled(env)||env.LINK_UPGRADE_ATTESTATION!=='1')
+      return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    const auth=request.headers.get('authorization')||'';
+    const claims=auth.startsWith('Bearer ')&&auth.length<1600
+      ? await checkTicket(auth.slice(7),env.LINK_SIGNING_KEY):null;
+    if(!claims)return json({error:'DEVICE_TOKEN_INVALID'},401);
+    const owner=env.LINK_ENABLED==='private'?privateOwner(env):'';
+    if(owner&&claims.pilot!==await sha(owner))return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
+    const data=await safeJson(request).catch(()=>null);
+    const version=cleanName(data?.version,32), issuedAt=data?.issuedAt, createdAt=Date.now();
+    if(!validCode(data?.nonce)||!/^[A-Za-z0-9_-]{43}$/.test(data?.pollHash||'')||
+       !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(version)||
+       !Number.isSafeInteger(issuedAt)||issuedAt<createdAt-60_000||issuedAt>createdAt+5_000)
+      return json({error:'INVALID_UPGRADE_REQUEST'},400);
+    if(!(await quota(env,'upgrade:'+await sha(claims.sub+':'+claims.did),12)).ok)
+      return json({error:'PAIRING_RATE_LIMITED'},429);
+    const requestId=random(18), until=createdAt+MAX_PAIR_AGE, account=room(env,claims.sub);
+    const reservation=await account.fetch('https://internal/enrollment/upgrade-reserve',{
+      method:'POST',body:JSON.stringify({deviceId:claims.did,nonce:data.nonce,issuedAt}),
+    });
+    if(!reservation.ok)return reservation;
+    const {name}=await reservation.json();
+    const started=await pending(env,requestId).fetch('https://internal/start',{
+      method:'POST',body:JSON.stringify({hash:data.pollHash,until,account:claims.sub,previousDevice:claims.did}),
+    });
+    if(!started.ok)return json({error:'PAIR_START_FAILED'},503);
+    const queued=await account.fetch('https://internal/enrollment/pending',{
+      method:'POST',body:JSON.stringify({requestId,name,version,createdAt,until,upgrade:true,previousDevice:claims.did}),
+    });
+    if(!queued.ok)return json({error:'PAIR_QUEUE_UNAVAILABLE'},503);
+    return json({requestId,expiresAt:new Date(until).toISOString()},201);
+  }
+  if (route==='/link/v1/enrollment/poll' && request.method==='POST') {
+    if(!accountEnrollmentEnabled(env))return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    const auth=request.headers.get('authorization')||'';
+    const body=await safeJson(request).catch(()=>null);
+    if(!validCode(body?.requestId)||!/^Bearer [A-Za-z0-9_-]{43}$/.test(auth))
+      return json({error:'PAIRING_CREDENTIALS_REQUIRED'},401);
+    return pending(env,body.requestId).fetch('https://internal/enrollment/poll',{
+      method:'POST',body:JSON.stringify({hash:await sha(auth.slice(7)),allowUpgrade:env.LINK_UPGRADE_ATTESTATION==='1'}),
+    });
+  }
   // All other account requests require the *existing Google* site session.
   const session=await signedIn(request,env);
   if (!session?.sub) return json({error:'ACCOUNT_LOGIN_REQUIRED'},401);
@@ -105,6 +152,64 @@ export async function handleLink(request,env,url) {
   if(owner && String(session.email).trim().toLowerCase()!==owner) return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
   if (route==='/link/v1/me' && request.method==='GET')
     return json({signedIn:true,name:session.name||'',email:session.email||'',...(desktopLinkPreviewEnabled(env,session)?{features:{desktopPreview:true}}:{})});
+  if (route.startsWith('/link/v1/enrollment/')) {
+    if(!accountEnrollmentEnabled(env))return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    const account=room(env,session.sub);
+    if(route==='/link/v1/enrollment/pending' && request.method==='GET'){
+      const list=await (await account.fetch('https://internal/enrollment/pending')).json();
+      return json({pending:(list.pending||[]).filter(row=>!row.upgrade||env.LINK_UPGRADE_ATTESTATION==='1').map(({previousDevice:_source,...visible})=>visible)});
+    }
+    if(request.method!=='POST')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    const data=await safeJson(request).catch(()=>null);
+    if(!data)return json({error:'INVALID_JSON'},400);
+    if(route==='/link/v1/enrollment/start'){
+      const name=cleanName(data.name,80), version=cleanName(data.version,32);
+      if(!name||!/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(version))
+        return json({error:'INVALID_DEVICE_METADATA'},400);
+      if(!(await quota(env,'enrollment:'+await sha(session.sub),8)).ok)
+        return json({error:'PAIRING_RATE_LIMITED'},429);
+      const requestId=random(18), pollToken=random(32), createdAt=Date.now(), until=createdAt+MAX_PAIR_AGE;
+      const started=await pending(env,requestId).fetch('https://internal/start',{
+        method:'POST',body:JSON.stringify({hash:await sha(pollToken),until,account:session.sub}),
+      });
+      if(!started.ok)return json({error:'PAIR_START_FAILED'},503);
+      const queued=await account.fetch('https://internal/enrollment/pending',{
+        method:'POST',body:JSON.stringify({requestId,name,version,createdAt,until}),
+      });
+      if(!queued.ok)return json({error:'PAIR_QUEUE_UNAVAILABLE'},503);
+      return json({requestId,pollToken,expiresAt:new Date(until).toISOString()},201);
+    }
+    if(route==='/link/v1/enrollment/approve'){
+      if(!validCode(data.requestId))return json({error:'PAIR_REQUEST_INVALID'},400);
+      if(!(await quota(env,'enrollment-approve:'+await sha(session.sub),30)).ok)
+        return json({error:'PAIRING_RATE_LIMITED'},429);
+      const terms=await (await account.fetch('https://internal/terms')).json();
+
+      if(!terms.accepted)return json({error:'TERMS_REQUIRED',version:TERMS_VERSION},403);
+      const now=Math.floor(Date.now()/1000);
+      const listing=await (await account.fetch('https://internal/enrollment/pending')).json();
+      const entry=listing.pending?.find(row=>row.requestId===data.requestId);
+      const token=await signTicket({aud:'jaco-link',role:'host',sub:session.sub,did:data.requestId,iat:now,exp:now+TOKEN_AGE,
+        ...(entry?.upgrade ? {upgradePending:true} : {}),...(owner?{pilot:await sha(owner)}:{})},env.LINK_SIGNING_KEY);
+      if(entry?.upgrade){
+        if(env.LINK_UPGRADE_ATTESTATION!=='1')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+        const source=await account.fetch('https://internal/enrollment/upgrade-source',{
+          method:'POST',body:JSON.stringify({deviceId:entry.previousDevice}),
+        });
+        if(!source.ok)return source;
+      }
+      const result=await pending(env,data.requestId).fetch('https://internal/enrollment/approve',{
+        method:'POST',body:JSON.stringify({account:session.sub,token,previousDevice:entry?.previousDevice}),
+      });
+      if(!result.ok)return result;
+      await account.fetch('https://internal/enrollment/pending',{
+        method:'DELETE',body:JSON.stringify({requestId:data.requestId}),
+      });
+      return json({success:true});
+    }
+    return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+  }
   if (route==='/link/v1/claim' && request.method==='POST') {
     if (!originOk(request,env)) return json({error:'ORIGIN_DENIED'},403);
     const body=await safeJson(request);
@@ -202,7 +307,7 @@ export async function handleLinkHostSocket(request,env,url) {
   const address=request.headers.get('cf-connecting-ip')||'';
   const net=address?await sha('net:'+address):'';
   return room(env,claims.sub).fetch(new Request('https://internal/ws',{
-    headers:{upgrade:'websocket','x-jaco-link-role':'host','x-jaco-link-device':claims.did,'x-jaco-link-token-exp':String(claims.exp),'x-jaco-link-net':net},
+    headers:{upgrade:'websocket','x-jaco-link-role':'host','x-jaco-link-device':claims.did,'x-jaco-link-token-exp':String(claims.exp),'x-jaco-link-net':net,'x-jaco-link-upgrade-pending':claims.upgradePending===true?'1':'0'},
   }));
 }
 
@@ -229,13 +334,43 @@ export class JacoLinkPairing {
       if(!data.hash || !Number.isFinite(data.until)||data.until>Date.now()+MAX_PAIR_AGE+1000)
         return json({error:'BAD_PAIR'},400);
       if(await this.ctx.storage.get('pair'))return json({error:'DUPLICATE_PAIR'},409);
-      await this.ctx.storage.put('pair',{hash:data.hash,until:data.until,token:null,delivered:false});
+      await this.ctx.storage.put('pair',{hash:data.hash,until:data.until,token:null,delivered:false,...(data.account?{account:data.account}:{}),...(data.previousDevice?{previousDevice:data.previousDevice}:{})});
       // Pairing attempts are short-lived. Remove stale DO state so unclaimed
       // customer codes do not create permanent storage cost.
       await this.ctx.storage.setAlarm(data.until+60_000);
       return json({ok:true});
     }
+    if(['/enrollment/approve','/enrollment/poll'].includes(url.pathname) && request.method==='POST'){
+      const data=await request.json();
+      return this.ctx.storage.transaction(async tx=>{
+        const current=await tx.get('pair');
+        if(!current?.account)return json({error:'PAIR_REQUEST_NOT_FOUND'},404);
+        if(url.pathname==='/enrollment/approve' && current.account!==data.account)
+          return json({error:'PAIR_REQUEST_NOT_FOUND'},404);
+        if(url.pathname==='/enrollment/poll'){
+          if(current.previousDevice && data.allowUpgrade!==true)return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+          const hash=typeof data.hash==='string'?data.hash:'';
+          let diff=hash.length^current.hash.length;
+          for(let i=0;i<current.hash.length;i++)diff|=(hash.charCodeAt(i)||0)^current.hash.charCodeAt(i);
+          if(diff)return json({error:'POLL_UNAUTHORIZED'},401);
+        }
+        if(current.until<=Date.now())return json({error:'PAIR_EXPIRED'},410);
+        if(current.delivered)return json({error:'PAIR_ALREADY_DELIVERED'},410);
+        if(url.pathname==='/enrollment/approve'){
+          if(current.previousDevice && current.previousDevice!==data.previousDevice)
+            return json({error:'UPGRADE_SOURCE_NOT_VERIFIED'},403);
+          if(current.token)return json({error:'PAIR_USED'},409);
+          if(typeof data.token!=='string'||data.token.length>1500)return json({error:'TOKEN_INVALID'},400);
+          await tx.put('pair',{...current,token:data.token});
+          return json({ok:true});
+        }
+        if(!current.token)return json({state:'PENDING'});
+        await tx.put('pair',{...current,token:null,delivered:true});
+        return json({state:'APPROVED',hostToken:current.token});
+      });
+    }
     const value=await this.ctx.storage.get('pair');
+    if(value?.account)return json({error:'PAIR_REQUEST_NOT_FOUND'},404);
     if(!value || value.until<Date.now())return json({error:'PAIR_EXPIRED'},410);
     if(url.pathname==='/claim' && request.method==='POST') {
       if(value.token || value.delivered)return json({error:'PAIR_USED'},409);
@@ -291,6 +426,37 @@ export class JacoLinkRoom {
     const url=new URL(request.url);
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
     if(gateway)return gateway;
+    if(['/enrollment/upgrade-reserve','/enrollment/upgrade-source'].includes(url.pathname) && request.method==='POST'){
+      const data=await request.json();
+      return this.ctx.storage.transaction(async tx=>{
+        const device=await tx.get('device:'+data.deviceId);
+        if(!device||await tx.get('revoked:'+data.deviceId))return json({error:'UPGRADE_SOURCE_NOT_VERIFIED'},403);
+        if(url.pathname==='/enrollment/upgrade-source')return json({name:displayName(device)});
+        if(!Number.isSafeInteger(data.issuedAt)||data.issuedAt<Date.now()-60_000||data.issuedAt>Date.now()+5_000)
+          return json({error:'INVALID_UPGRADE_REQUEST'},400);
+        const key='upgrade-nonces:'+data.deviceId;
+        const seen=(await tx.get(key)||[]).filter(row=>row.until>Date.now());
+        if(seen.some(row=>row.nonce===data.nonce))return json({error:'UPGRADE_REQUEST_REPLAY'},409);
+        if(seen.length>=12)return json({error:'PAIRING_RATE_LIMITED'},429);
+        seen.push({nonce:data.nonce,until:Date.now()+MAX_PAIR_AGE});
+        await tx.put(key,seen);
+        return json({name:displayName(device)});
+      });
+    }
+    if(url.pathname==='/enrollment/pending'){
+      const data=request.method==='GET'?null:await request.json();
+      return this.ctx.storage.transaction(async tx=>{
+        let entries=(await tx.get('enrollments')||[]).filter(row=>row.until>Date.now());
+        if(request.method==='POST'){
+          if(entries.length>=8)return json({error:'TOO_MANY_PENDING'},429);
+          entries.push(data);
+        }else if(request.method==='DELETE'){
+          entries=entries.filter(row=>row.requestId!==data.requestId);
+        }else if(request.method!=='GET')return json({error:'METHOD_NOT_ALLOWED'},405);
+        await tx.put('enrollments',entries);
+        return json({pending:entries});
+      });
+    }
     if(url.pathname==='/usage'){await this.ready;return json(this.usage());}
     if(url.pathname==='/terms'){
       // Acceptance is kept per account: which version, when, and that full access was approved. A new version of the
@@ -307,9 +473,13 @@ export class JacoLinkRoom {
       return json({accepted:ok,currentVersion:TERMS_VERSION,...(ok?{version:saved.version,acceptedAt:saved.acceptedAt}:{})});
     }
     if(url.pathname==='/hosts'){
-      const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
+      const online=new Map(this.sockets('host').map(ws=>{const attachment=ws.deserializeAttachment();return [attachment.deviceId,attachment];}));
       const devices=await this.ctx.storage.list({prefix:'device:'});
-      const hosts=[...devices].map(([key,value])=>({deviceId:key.slice(7),online:online.has(key.slice(7)),label:displayName(value),name:value?.name||'',createdAt:value?.createdAt}));
+      const hosts=[...devices].map(([key,value])=>{
+        const deviceId=key.slice(7), attachment=online.get(deviceId);
+        return {deviceId,online:Boolean(attachment),label:displayName(value),name:value?.name||'',createdAt:value?.createdAt,
+          ...(this.env?.LINK_CAPABILITIES==='1'&&attachment?{linkCapabilities:attachment.linkCapabilities??negotiateLinkCapabilities()}: {})};
+      });
       return json({hosts,online:online.size>0});
     }
     if(url.pathname==='/health' && request.method==='GET'){
@@ -400,6 +570,7 @@ export class JacoLinkRoom {
       if(await this.ctx.storage.get('revoked:'+deviceId))return json({error:'DEVICE_REVOKED'},403);
       if(!(await this.ctx.storage.get('device:'+deviceId)))await this.ctx.storage.put('device:'+deviceId,{
         createdAt:new Date().toISOString(),
+        ...(request.headers.get('x-jaco-link-upgrade-pending')==='1'?{upgradePending:true}:{}),
       });
       for(const ws of this.sockets('host')){
         if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4001,'Host replaced');
@@ -438,10 +609,11 @@ export class JacoLinkRoom {
     if(!record)return;
     const name=cleanName(value?.name,64),machineId=MACHINE_ID.test(value?.machineId)?value.machineId:'';
     const next={...record,...(name?{name}:{}),...(machineId?{machineId}:{})};
-    if(machineId){
+    if(machineId && !record.upgradePending){
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       for(const [key,other] of await this.ctx.storage.list({prefix:'device:'})){
         const id=key.slice(7);
+        if(other?.upgradePending)continue;
         if(id===info.deviceId||other?.machineId!==machineId||online.has(id))continue;
         if(other.customLabel&&!next.customLabel)next.customLabel=other.customLabel;
         await this.removeDevice(id);
@@ -630,6 +802,11 @@ export class JacoLinkRoom {
       ws.close(4003,'Credential expired');this.webSocketClose(ws);return;
     }
     if(info?.role==='host' && value?.type==='host_identity'){await this.saveIdentity(info,value);return;}
+    if(info?.role==='host' && value?.type==='host_capabilities'){
+      if(this.env?.LINK_CAPABILITIES==='1'&&!info.linkCapabilities)
+        ws.serializeAttachment({...info,linkCapabilities:negotiateLinkCapabilities(value)});
+      return;
+    }
     if(info?.role==='host' && value?.type==='wake_profile'){await this.saveWakeProfile(info,value);return;}
     if(info?.role==='host' && value?.type==='notify'){
       if(typeof value.kind==='string'&&['DECISION_NEEDED','MISSION_DONE'].includes(value.kind))void this.pushPhones(value.kind).catch(()=>{});
