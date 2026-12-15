@@ -1,7 +1,9 @@
 // Computer Health: the shape a computer reports about itself, shared by the local runtime (which builds it)
 // and the Cloudflare worker (which validates and stores the latest one per computer).
-// It is a small summary of numbers and short labels. It never holds file names, paths, process names,
+// It is a small summary of numbers and short labels. It never holds file names, paths, process arguments,
 // environment values or tokens, and the worker rebuilds it field by field, so nothing else can pass through.
+// The one process detail is topProcesses: name, pid and RAM of the largest processes, so a full memory
+// can be explained and acted on; protected marks the ones that can never be stopped through JACO.
 export const HEALTH_SCHEMA = 'jaco.computer-health/v1';
 export const MAX_HEALTH_BYTES = 12 * 1024;
 
@@ -43,6 +45,10 @@ export function sanitizeHealth(value) {
       id: ID.test(r?.id) ? r.id : '', level: LEVELS.has(r?.level) ? r.level : 'info', title: text(r?.title, 120), detail: text(r?.detail, 400),
       action: Object.hasOwn(HEALTH_ACTIONS, r?.action?.id) ? { id: r.action.id, label: HEALTH_ACTIONS[r.action.id] } : null,
     })).filter(r => r.id && r.title),
+    topProcesses: (Array.isArray(value.topProcesses) ? value.topProcesses : []).slice(0, 60).map(p => ({
+      pid: Number.isInteger(p?.pid) && p.pid > 0 ? p.pid : 0, name: text(p?.name, 80),
+      ramMb: num(p?.ramMb, 0, 1e7), protected: bool(p?.protected),
+    })).filter(p => p.pid && p.name).slice(0, 15),
     pending: (Array.isArray(value.pending) ? value.pending : []).slice(0, 8).map(p => ({
       id: text(p?.id, 40), action: Object.hasOwn(HEALTH_ACTIONS, p?.action) ? p.action : '', reason: text(p?.reason, 300),
       from: text(p?.from, 60), at: Number.isFinite(Date.parse(p?.at)) ? new Date(Date.parse(p.at)).toISOString() : null,

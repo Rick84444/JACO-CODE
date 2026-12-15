@@ -167,3 +167,38 @@ test('a goal that has ended asks for no approval, and a cancelled goal cancels t
   assert.deepEqual(cancelled.progress, { done: 1, total: 1 });
   assert.deepEqual(cancelled.needsApproval, []);
 });
+
+test('a plan too large for Link returns a bounded summary with goal ids and receipts, not LOCAL_RESPONSE_TOO_LARGE', async () => {
+  const { boundPlanResponse, MAX_RESPONSE_BYTES } = await import('../../site/jacocode.com/link-protocol.mjs');
+  const big = 'å'.repeat(4000);
+  const plans = Array.from({ length: 10 }, (_, g) => ({
+    id: 'graph-' + g, strategicGoalId: 'goal-' + g, title: 'Goal ' + g + big, objective: big, status: 'ACTIVE',
+    progress: { done: 5, total: 80 }, needsApproval: [{ kind: 'account', label: big }],
+    nodes: Array.from({ length: 80 }, (_, i) => ({
+      key: 'n' + i, title: 'Step ' + i + big, objective: big,
+      status: i < 5 ? 'VERIFIED' : i === 5 ? 'FAILED' : 'READY', statusText: 'x',
+      dependencies: ['n0'], missionId: 'm-' + g + '-' + i, failure: i === 5 ? big : null,
+      evidenceRefs: i < 5 ? ['receipt-' + g + '-' + i] : [], updatedAt: '2026-12-15T00:00:00Z',
+      needs: [{ kind: 'code', label: big }], comments: [{ text: big }],
+    })),
+    comments: [{ text: big }], changes: [{ reason: big }],
+  }));
+  const body = { success: true, plans };
+  const before = Buffer.byteLength(JSON.stringify(body));
+  assert.ok(before > MAX_RESPONSE_BYTES, 'the fixture really is too large: ' + before);
+  const summary = boundPlanResponse(body);
+  const after = Buffer.byteLength(JSON.stringify(summary));
+  assert.ok(after <= MAX_RESPONSE_BYTES, `summary fits the Link limit: ${before} -> ${after} bytes`);
+  assert.equal(summary.truncated, true);
+  assert.equal(summary.truncation.reason, 'LOCAL_RESPONSE_TOO_LARGE');
+  assert.equal(summary.truncation.originalBytes, before);
+  assert.deepEqual(summary.plans.map(p => p.id), plans.map(p => p.id), 'every goal id survives');
+  assert.deepEqual(summary.plans.map(p => p.strategicGoalId), plans.map(p => p.strategicGoalId));
+  const receipts = summary.plans.flatMap(p => p.nodes.flatMap(n => n.evidenceRefs));
+  assert.equal(receipts.length, 50, 'every verified receipt survives');
+  assert.ok(receipts.includes('receipt-9-4'));
+  assert.ok(summary.plans.every(p => p.nodes.some(n => n.status === 'FAILED')), 'the failure step survives');
+  assert.ok(summary.plans.every(p => p.nodesNotShown > 0), 'omitted steps are counted, not hidden');
+  assert.equal(boundPlanResponse({ success: true, plans: [] }).truncated, undefined, 'a small plan is unchanged');
+  assert.equal(boundPlanResponse({ nope: true }), null, 'a non-plan body still fails closed');
+});

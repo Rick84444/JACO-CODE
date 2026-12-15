@@ -3,8 +3,26 @@
 param([switch]$NoBrowser)
 $ErrorActionPreference = 'Stop'
 $InstallRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$Node = Join-Path $InstallRoot 'tools\node\node.exe'
 $DataRoot = Join-Path $env:LOCALAPPDATA 'JACO'
+# Signed auto-update activates a side-by-side payload by pointer; user data
+# stays under $DataRoot either way. A pointer that does not verify against
+# the payload's own release identity is ignored, never trusted blindly.
+try {
+  $pointerFile = Join-Path $DataRoot 'updates\current.json'
+  if (Test-Path -LiteralPath $pointerFile) {
+    $pointer = Get-Content -LiteralPath $pointerFile -Raw | ConvertFrom-Json
+    $candidate = [string]$pointer.root
+    if ($candidate -and $candidate -ne $InstallRoot -and
+        (Test-Path -LiteralPath (Join-Path $candidate 'runtime\dist\server.cjs')) -and
+        (Test-Path -LiteralPath (Join-Path $candidate 'tools\node\node.exe'))) {
+      $release = Get-Content -LiteralPath (Join-Path $candidate 'runtime\release.json') -Raw | ConvertFrom-Json
+      if ($release.version -eq [string]$pointer.version -and $release.sourceCommit -match '^[a-f0-9]{40}$') {
+        $InstallRoot = $candidate
+      }
+    }
+  }
+} catch {}
+$Node = Join-Path $InstallRoot 'tools\node\node.exe'
 $EnvPath = Join-Path $DataRoot '.env'
 if (-not (Test-Path -LiteralPath $Node)) { throw "JACO bundled Node.js is missing: $Node" }
 if (-not (Test-Path -LiteralPath (Join-Path $InstallRoot 'runtime\dist\server.cjs'))) { throw 'JACO production runtime is missing.' }

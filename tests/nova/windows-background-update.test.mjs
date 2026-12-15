@@ -5,7 +5,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { createWindowsUpdateObserver, readWindowsUpdateObservation } from '../../agents/lib/windows-update-observer.mjs';
+import { backgroundUpdateCheckEnabled, createWindowsUpdateObserver, readWindowsUpdateObservation } from '../../agents/lib/windows-update-observer.mjs';
+import { createWindowsUpdateAction } from '../../runtime/src/server/updates/windowsUpdateAction.mjs';
 import { stageVerifiedWindowsUpdate, verifyUpdateManifest, verifyUpdatePayload } from '../../runtime/src/server/updates/signedWindowsUpdate.mjs';
 
 const now = 1800000000000;
@@ -22,7 +23,7 @@ const signed = (overrides = {}) => {
     trustedKeys: new Map([['fixture-key', publicKey]]), now, currentVersion: '0.25.1' };
 };
 
-test('background discovery is off unless installed Windows opts in', async () => {
+test('background discovery runs only on installed Windows, and only when not opted out', async () => {
   const deny = async () => { throw Error('must not fetch'); };
   for (const flags of [{ enabled: false }, { platform: 'linux' }, { installed: false }]) {
     const observer = createWindowsUpdateObserver({ root: 'unused', discover: deny, enabled: true, installed: true, platform: 'win32', ...flags });
@@ -98,4 +99,58 @@ test('staging writes only exact verified bytes, refuses overwrite and leaves no 
   assert.deepEqual(await fs.readFile(path.join(updateDir, name)), data);
   await assert.rejects(put([data]), { code: 'EEXIST' });
   assert.deepEqual(await fs.readdir(updateDir), [name]);
+});
+
+test('background discovery is on by default and opt-out is explicit', () => {
+  for (const env of [{}, { JACO_WINDOWS_BACKGROUND_UPDATE_CHECK: '1' }, { JACO_WINDOWS_BACKGROUND_UPDATE_CHECK: '' }]) {
+    assert.equal(backgroundUpdateCheckEnabled(env), true);
+  }
+  for (const value of ['0', 'false', 'off', 'no', ' OFF ']) {
+    assert.equal(backgroundUpdateCheckEnabled({ JACO_WINDOWS_BACKGROUND_UPDATE_CHECK: value }), false);
+  }
+});
+
+test('update action receipts: check, status, fail-closed install, idempotent repeat', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jaco-update-action-'));
+  t.after(() => fs.rm(root, { force: true, recursive: true }));
+  const available = async () => ({ success: true, status: 'available', latestVersion: '0.25.4',
+    releaseUrl: 'https://github.com/Rick84444/JACO-CODE/releases/tag/v0.25.4', installer: { name: 'JACO-Setup-0.25.4-win-x64.exe' } });
+  const action = createWindowsUpdateAction({ root, currentVersion: '0.25.3', env: {}, platform: 'win32', installed: true, discover: available, now: () => now });
+  assert.equal((await action.status()).state, 'NO_RECEIPT_YET');
+  const checked = await action.check();
+  assert.equal(checked.state, 'CHECKED');
+  assert.equal(checked.versionBefore, '0.25.3'); assert.equal(checked.versionAfter, '0.25.3');
+  assert.equal(checked.latestVersion, '0.25.4'); assert.equal(checked.backgroundDiscovery, 'on');
+  // No signed manifest/trusted key in this build: exact refusal, nothing installed, receipt persisted.
+  const refused = await action.install({ requestId: 'req-update-0001', chat: 'test' });
+  assert.equal(refused.state, 'FAILED'); assert.equal(refused.error, 'UPDATE_SIGNATURE_MISSING');
+  assert.equal(refused.versionBefore, '0.25.3'); assert.equal(refused.versionAfter, '0.25.3');
+  assert.match(refused.message, /nothing was downloaded or installed/);
+  const repeat = await action.install({ requestId: 'req-update-0001' });
+  assert.equal(repeat.duplicate, true); assert.equal(repeat.actionId, refused.actionId);
+  const status = await action.status();
+  assert.equal(status.lastReceipt.actionId, refused.actionId);
+  assert.equal(status.backgroundDiscovery, 'on');
+});
+
+test('update action: already current, discovery failure and signed install verify the version after', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jaco-update-action2-'));
+  t.after(() => fs.rm(root, { force: true, recursive: true }));
+  const base = { root, currentVersion: '0.25.3', env: { JACO_WINDOWS_BACKGROUND_UPDATE_CHECK: '0' }, platform: 'win32', installed: true, now: () => now };
+  const current = createWindowsUpdateAction({ ...base, discover: async () => ({ success: true, status: 'current', latestVersion: '0.25.3' }) });
+  const already = await current.install({ requestId: 'req-update-0002' });
+  assert.equal(already.state, 'ALREADY_CURRENT'); assert.equal(already.backgroundDiscovery, 'off');
+  const offline = createWindowsUpdateAction({ ...base, discover: async () => { throw Error('socket closed'); } });
+  const failed = await offline.check();
+  assert.equal(failed.state, 'FAILED'); assert.equal(failed.error, 'UPDATE_CHECK_UNREACHABLE');
+  assert.match(failed.message, /socket closed/);
+  const available = async () => ({ success: true, status: 'available', latestVersion: '0.25.4' });
+  const signed = createWindowsUpdateAction({ ...base, discover: available,
+    installSigned: async ({ latestVersion }) => ({ versionAfter: latestVersion, sha256: 'a'.repeat(64) }) });
+  const done = await signed.install({ requestId: 'req-update-0003' });
+  assert.equal(done.state, 'DONE'); assert.equal(done.versionBefore, '0.25.3'); assert.equal(done.versionAfter, '0.25.4');
+  const unverified = createWindowsUpdateAction({ ...base, discover: available,
+    installSigned: async () => ({ versionAfter: '0.25.3' }) });
+  const bad = await unverified.install({ requestId: 'req-update-0004' });
+  assert.equal(bad.state, 'FAILED'); assert.equal(bad.error, 'UPDATE_VERSION_NOT_VERIFIED'); assert.equal(bad.versionAfter, '0.25.3');
 });

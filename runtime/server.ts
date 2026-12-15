@@ -6,8 +6,10 @@ import { readAuraServiceHealth } from '../agents/lib/aura-service-health.mjs';
 import { readAuraDesktopLiveFrame } from '../agents/lib/aura-desktop-live-view.mjs';
 import { missionScreenshotPath } from '../agents/lib/mission-screen-frame.mjs';
 import { laserVisionStreamDir } from '../agents/lib/laser-vision-perception.mjs';
-import { readWindowsUpdateObservation } from '../agents/lib/windows-update-observer.mjs';
+import { backgroundUpdateCheckEnabled, readWindowsUpdateObservation } from '../agents/lib/windows-update-observer.mjs';
 import { githubWindowsReleaseStatus } from './src/server/updates/githubRelease.mjs';
+import { createWindowsUpdateAction } from './src/server/updates/windowsUpdateAction.mjs';
+import { createSignedUpdateInstaller } from './src/server/updates/signedUpdateInstall.mjs';
 import { sharedObservation } from './src/server/connected/sharedObservation.mjs';
 import { readMissionReview } from './src/server/connected/missionReview.mjs';
 import { createMissionWorktrees } from '../agents/lib/mission-worktree.mjs';
@@ -2950,6 +2952,17 @@ const notifyPhone = async (action) => {
     root: () => projectRoot.selected(),
     protectedRoots: [process.env.JACO_WORKSPACE_ROOT, process.env.JACO_DATA_DIR, process.env.JACO_STATE_DIR],
     queue: (action: any) => { pendingActions.push(action as PendingAction); },
+    runtimeInfo: () => { try { return { version: JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version }; } catch { return {}; } },
+    // One eyes-and-hands status from the existing surfaces; nothing new is started here.
+    eyesHandsStatus: async () => {
+      const part = async (run: () => Promise<any>) => { try { return await run(); } catch (error: any) { return { evidenceState: 'UNAVAILABLE', error: String(error?.message || error).slice(0, 200) }; } };
+      return {
+        laserVision: { streamDir: laserVisionStreamDir(), perception: 'agents/lib/laser-vision-perception.mjs' },
+        handsOff: { android: await part(() => handsOff.status()), desktop: await part(() => desktopHandsOff.status()) },
+        nova: { plans: handsOffPlans.list(5) },
+        browser: await part(async () => { const client = browserSurface.sessions.getClient(); return client ? { session: browserSurface.sessions.snapshot(), ...(await client.status()) } : { evidenceState: 'UNAVAILABLE', session: browserSurface.sessions.snapshot() }; }),
+      };
+    },
     find: (id: string) => pendingActions.find(a => a.id === id),
     // An approved mission applies the assistant's change now and remembers what was approved and what was done.
     onMissionAction: (action: any) => {
@@ -2974,6 +2987,34 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/workspace/search', requireLocalUi, workspaceRoute('search', req => linkWorkspace.search({ query: String(req.body?.query || ''), path: String(req.body?.path || '.') })));
   app.post('/api/aura/workbench/link/workspace/edit', requireLocalUi, workspaceRoute('edit', req => linkWorkspace.proposeEdit({ path: String(req.body?.path || ''), oldText: req.body?.oldText, newText: req.body?.newText, chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/status', requireLocalUi, workspaceRoute('status', req => linkWorkspace.status(String(req.body?.actionId || ''))));
+  // Update check/status/install for chats. Every call answers with a persisted action receipt
+  // (version before/after, exact error). Install only ever runs through the signed update path;
+  // without a publisher-signed manifest it fails closed and changes nothing.
+  app.post('/api/aura/workbench/link/update', requireLocalUi, linkConnectionRoute(async req => {
+    const versionFile = path.join(RELEASE_ROOT, '..', 'windows', 'product', 'version.json');
+    const dataRoot = process.env.JACO_DATA_DIR || path.join(WORKSPACE_ROOT, '.jaco');
+    const action = createWindowsUpdateAction({
+      root: dataRoot,
+      installed: process.env.JACO_INSTALLED === '1',
+      installSigned: createSignedUpdateInstaller({
+        dataRoot,
+        installRoot: path.join(RELEASE_ROOT, '..'),
+      }),
+      currentVersion: () => process.env.JACO_INSTALLED === '1' && fs.existsSync(versionFile)
+        ? JSON.parse(fs.readFileSync(versionFile, 'utf8')).version
+        : JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version,
+    });
+    const mode = String(req.body?.action || '');
+    if (mode === 'check') return { receipt: await action.check() };
+    if (mode === 'status') return { receipt: await action.status() };
+    if (mode === 'install') return { receipt: await action.install({ requestId: String(req.body?.requestId || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) }) };
+    throw Object.assign(new Error('UPDATE_ACTION_INVALID'), { status: 400 });
+  }));
+  app.post('/api/aura/workbench/link/workspace/activate', requireLocalUi, workspaceRoute('activate', req => linkWorkspace.activate({ chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/command', requireLocalUi, workspaceRoute('command', req => linkWorkspace.command({ name: String(req.body?.name || ''), chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/eyes-hands', requireLocalUi, workspaceRoute('eyes-hands', () => linkWorkspace.eyesHands()));
+  app.post('/api/aura/workbench/link/workspace/processes', requireLocalUi, workspaceRoute('processes', req => linkWorkspace.processes({ limit: Number(req.body?.limit) || 60 })));
+  app.post('/api/aura/workbench/link/workspace/kill-process', requireLocalUi, workspaceRoute('kill-process', req => linkWorkspace.killProcess({ pid: Number(req.body?.pid), expectedName: String(req.body?.expectedName || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) })));
   // One approval per mission, given by the operator in JACO's own page on this computer.
   const missionOperatorOnly = (req: express.Request) => {
     const site = req.get('sec-fetch-site');
@@ -8464,7 +8505,7 @@ const notifyPhone = async (action) => {
     });
     res.setHeader('Cache-Control', 'private, no-store');
     const updatesEnabled = process.platform === 'win32' && process.env.JACO_INSTALLED === '1' &&
-      process.env.JACO_WINDOWS_BACKGROUND_UPDATE_CHECK === '1' && Boolean(process.env.JACO_DATA_DIR);
+      backgroundUpdateCheckEnabled(process.env) && Boolean(process.env.JACO_DATA_DIR);
     const observation = updatesEnabled ? await readWindowsUpdateObservation(process.env.JACO_DATA_DIR!, currentVersion) : null;
     res.status(result.success ? 200 : 503).json({ ...result, backgroundCheck: observation });
   });

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
-import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, makeLinkCapabilityAdvertisement } from '../../../../site/jacocode.com/link-protocol.mjs';
+import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
 // Cloudflare (jacocode.com) is the only production Link control plane: it owns account rooms,
@@ -176,12 +176,16 @@ export function createJacoLinkHost({
       const r=await fetchImpl(url,{...options,signal:AbortSignal.timeout(method==='GET'?15000:
         request.path==='/api/aura/chat'?265000:90000)});
       const text=await r.text();
-      let body;
-      if(text.length>MAX_RESPONSE_BYTES)body={error:'LOCAL_RESPONSE_TOO_LARGE'};
+      let body,status=r.status;
+      if(text.length>MAX_RESPONSE_BYTES){
+        // The plan is a read that must stay readable as it grows: send the bounded
+        // summary (goal ids and verified evidence first) instead of refusing it.
+        // Every other oversized answer still fails closed.
+        try{body=request.path==='/api/aura/plan'&&r.ok?boundPlanResponse(JSON.parse(text)):null;}catch{body=null;}
+        if(!body){body={error:'LOCAL_RESPONSE_TOO_LARGE'};status=502;}
+      }
       else try{body=JSON.parse(text);}catch{body={error:'LOCAL_RESPONSE_INVALID_JSON'};}
-      socket?.readyState===1 && socket.send(json({
-        type:'rpc_result',id,status:text.length>MAX_RESPONSE_BYTES?502:r.status,body,
-      }));
+      socket?.readyState===1 && socket.send(json({type:'rpc_result',id,status,body}));
     }catch(e){
       socket?.readyState===1 && socket.send(json({
         type:'rpc_result',id,status:503,body:{

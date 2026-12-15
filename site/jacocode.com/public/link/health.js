@@ -66,6 +66,12 @@ function card(c, assistantsOnly) {
   for (const client of h.clients) { const li = el('li'); li.append(el('span', client.name), el('span', client.connected ? 'Set up' : 'Installed, not set up', 'badge ' + (client.connected ? 'ok' : 'warn'))); clients.append(li); }
   if (!h.clients.length) clients.append(el('li', 'None found. Run jaco-lite connect on the computer.'));
   box.append(clients);
+  if (h.topProcesses?.length) {
+    box.append(el('h3', 'Largest processes by memory'));
+    const procs = el('ul');
+    for (const proc of h.topProcesses) { const li = el('li'); li.append(el('span', `${proc.name} (pid ${proc.pid})`), el('span', `${Math.round(proc.ramMb)} MB${proc.protected ? ' · protected' : ''}`, 'badge ' + (proc.protected ? 'warn' : 'ok'))); procs.append(li); }
+    box.append(procs);
+  }
   box.append(el('h3', 'What JACO recommends'));
   const recs = el('ul', undefined, 'recs');
   for (const r of h.recommendations) { const li = el('li'); li.append(el('strong', r.title), el('small', r.detail)); recs.append(li); }
