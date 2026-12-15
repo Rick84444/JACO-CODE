@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createLinkWorkspace, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from '../../runtime/src/server/connected/linkWorkspace.mjs';
+import { createLinkWorkspace, prepareDefaultLinkFolder, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from '../../runtime/src/server/connected/linkWorkspace.mjs';
 import { permittedRemoteCall, validateRemoteCall, REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../../site/jacocode.com/link-protocol.mjs';
 
 function build(t) {
@@ -230,4 +230,42 @@ test('one approval per mission: changes apply inside it, never outside, and it e
   ws.endMission();
   assert.equal(ws.mission(), null);
   assert.equal(ws.access(), 'act');
+});
+
+test('no open project: computer tools use ~/JACO Workspace, and a folder that cannot be made has its own code', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const made = prepareDefaultLinkFolder({ env: {}, homedir: () => home });
+  assert.equal(made, path.join(home, 'JACO Workspace'));
+  assert.ok(fs.statSync(made).isDirectory());
+  assert.equal(prepareDefaultLinkFolder({ env: {}, homedir: () => home }), made, 'second call reuses the folder');
+  const custom = path.join(home, 'custom', 'tools');
+  assert.equal(prepareDefaultLinkFolder({ env: { JACO_LINK_DEFAULT_FOLDER: custom }, homedir: () => home }), custom);
+
+  // A file where the folder should be, or a mkdir the OS refuses, is reported as such, not as "no project selected".
+  fs.writeFileSync(path.join(home, 'blocked'), 'x');
+  assert.throws(() => prepareDefaultLinkFolder({ env: { JACO_LINK_DEFAULT_FOLDER: path.join(home, 'blocked') }, homedir: () => home }),
+    e => e.message === 'WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE' && e.status === 503 && e.folder === 'JACO_LINK_DEFAULT_FOLDER' && typeof e.cause === 'string');
+  assert.throws(() => prepareDefaultLinkFolder({ env: {}, homedir: () => home, mkdir: () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); } }),
+    e => e.message === 'WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE' && e.cause === 'EPERM' && e.folder === '~/JACO Workspace');
+
+  // Wired as the runtime wires it: no open project and no mandate falls back to the default folder.
+  const state = path.join(home, 'state');
+  let fallback = () => prepareDefaultLinkFolder({ env: {}, homedir: () => home });
+  const ws = createLinkWorkspace({ file: path.join(state, 'access.json'), root: () => null, defaultFolder: () => fallback(), protectedRoots: [state], queue: () => {}, find: () => null });
+  refused(() => ws.read({ path: '.' }), 'WORKSPACE_TOOLS_OFF');
+  ws.setAccess('read');
+  fs.writeFileSync(path.join(made, 'note.txt'), 'in default folder');
+  assert.equal(ws.read({ path: 'note.txt' }).content, 'in default folder');
+  // Default folder gone and impossible to recreate: the specific refusal reaches the caller; access reads as off.
+  fallback = () => prepareDefaultLinkFolder({ env: {}, homedir: () => home, mkdir: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } });
+  refused(() => ws.read({ path: '.' }), 'WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE');
+  assert.equal(ws.access(), 'off');
+});
+
+test('the runtime passes only the open project as root, so a mandate folder is not shadowed by the default folder', () => {
+  const server = fs.readFileSync(new URL('../../runtime/server.ts', import.meta.url), 'utf8');
+  const wiring = server.slice(server.indexOf('createLinkWorkspace({'), server.indexOf('protectedRoots:', server.indexOf('createLinkWorkspace({')));
+  assert.match(wiring, /root: \(\) => projectRoot\.selected\(\),/);
+  assert.doesNotMatch(wiring, /JACO Workspace'\)|mkdirSync/, 'the default folder has one owner: prepareDefaultLinkFolder');
 });
