@@ -2,7 +2,8 @@ const TOOLS = new Set(['read', 'search', 'write', 'edit', 'run', 'status']);
 const ACTION_ID = /^action-[0-9]{12,16}-[a-f0-9]{8}$/;
 const messages = Object.freeze({
   PENDING: 'Workspace request is pending; no result yet.',
-  PENDING_APPROVAL: 'Workspace request awaits operator approval.',
+  PENDING_APPROVAL: 'Historical workspace proposal awaits operator approval.',
+  MANDATE_REQUIRED: 'Outside the mandate approved in chat; stopped, nothing written.',
   ACCEPTED: 'Workspace request accepted; no result yet.',
   RUNNING: 'Workspace action is running; no result yet.',
   REJECTED: 'Workspace request was rejected.',

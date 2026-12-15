@@ -2,15 +2,20 @@
 // folder in the workspace or propose a file change. Nothing here needs another MCP server.
 //
 // Rules that hold whatever an assistant asks:
-//  - The operator chooses, on this computer only, what is open: off (default), read, or act (read plus file-change proposals).
-//  - Everything stays inside the workspace root; secrets, .git and .jaco are never readable or writable.
-//  - A file change waits for approval. Terminal commands cannot be submitted by a Link assistant.
+//  - A mandate approved in chat is a memory decision about purpose and intention. It, not a selected
+//    workspace, governs scope: inside the mandate reads and writes run directly, with a receipt
+//    linked to the mandate id. There is no per-action approval and no PENDING_APPROVAL proposal.
+//  - No selected project never locks the tools: the mandate folder, or ~/JACO Workspace, is used.
+//  - Outside the mandate everything stops and asks for a larger mandate, never silently.
+//  - Secrets, .git and .jaco are never readable or writable. Terminal commands cannot be submitted.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import { REMOTE_COMMAND_RETIRED } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 export const WORKSPACE_ACCESS = ['off', 'read', 'act'];
+export const MANDATE_SCOPE = ['read', 'write', 'edit'];
 const MAX_READ = 64 * 1024, MAX_WRITE = 40 * 1024, MAX_ENTRIES = 200, MAX_OUTPUT = 12_000, MAX_MATCHES = 60, MAX_FILES = 3000;
 // Same family of paths the Aura chat tools refuse, plus the operator's own state.
 const FORBIDDEN = /(^|[\\/])(\.git|\.jaco|\.agent-state|\.ssh|node_modules)([\\/]|$)|(^|[\\/])\.env|secret|credential|\.pem$|\.key$|(^|[\\/])id_(rsa|ed25519|ecdsa)/i;
@@ -61,13 +66,23 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch { return null; }
   };
-  const activeProject = () => {
-    const selected = root();
-    if (!selected) throw refuse('WORKSPACE_PROJECT_NOT_SELECTED', 403);
+  const mandateOf = grant => {
+    const m = grant?.mandate;
+    if (!m || typeof m.id !== 'string' || !m.id.startsWith('mandate-') || typeof m.purpose !== 'string' || !m.purpose.trim()
+      || !Array.isArray(m.scope) || !m.scope.length || m.scope.some(x => !MANDATE_SCOPE.includes(x))
+      || typeof m.folder !== 'string' || !path.isAbsolute(m.folder)) return null;
+    return m;
+  };
+  const defaultFolder = () => {
+    const dir = path.resolve(process.env.JACO_LINK_DEFAULT_FOLDER || path.join(os.homedir(), 'JACO Workspace'));
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  const canonicalFolder = selected => {
     let canonical;
     try {
       canonical = fs.realpathSync(selected);
-      if (path.relative(selected, canonical) || !fs.lstatSync(selected).isDirectory()) throw Error();
+      if (!fs.lstatSync(selected).isDirectory()) throw Error();
     } catch { throw refuse('WORKSPACE_PROJECT_NOT_ALLOWED', 403); }
     const blocked = protectedRoots.filter(Boolean).flatMap(dir => {
       try { return [path.resolve(dir), fs.realpathSync(dir)]; }
@@ -79,12 +94,17 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
     }
     return canonical;
   };
+  // No workspace lock: selected project if there is one, else the mandate folder, else the default folder.
+  const activeProject = () => canonicalFolder(root() || mandateOf(currentGrant())?.folder || defaultFolder());
   const readAccess = grant => WORKSPACE_ACCESS.includes(grant?.access) ? grant.access : 'off';
   const need = level => {
-    const project = activeProject(), grant = currentGrant(), have = readAccess(grant);
+    const grant = currentGrant(), mandate = mandateOf(grant);
+    if (mandate) return { project: canonicalFolder(mandate.folder), grant, mandate };
+    const project = activeProject(), have = readAccess(grant);
     if (have === 'off' || typeof grant?.project !== 'string' || !path.isAbsolute(grant.project)) throw refuse('WORKSPACE_TOOLS_OFF', 403);
     if (path.relative(project, grant.project)) throw refuse('WORKSPACE_PROJECT_CHANGED', 403);
     if (level === 'act' && have !== 'act') throw refuse('WORKSPACE_TOOLS_READ_ONLY', 403);
+    return { project, grant, mandate: null };
   };
   // One approval per mission: the operator approves a goal for one project folder and a time window, on this computer.
   // While it runs, the assistant's file changes in that folder apply at once (backup + receipt kept by the host).
@@ -100,8 +120,7 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
     try { need('read'); return readAccess(currentGrant()); }
     catch { return 'off'; }
   };
-  const safe = rel => {
-    const project = activeProject();
+  const safe = (rel, project = activeProject()) => {
     const value = String(rel ?? '').replace(/\\/g, '/').replace(/^\.\//, '') || '.';
     if (FORBIDDEN.test(value) || path.isAbsolute(value) || /[:\0]/.test(value)) throw refuse('PATH_NOT_ALLOWED', 403);
     const full = path.resolve(project, value);
@@ -124,19 +143,43 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
   return {
     access,
     approvalPath(action) {
-      need('act');
-      const { full, project } = safe(action?.targetFilePath);
+      const { project: governed } = need('act');
+      const { full, project } = safe(action?.targetFilePath, governed);
       if (action?.linkProjectRoot !== project || action?.fullPath !== full) throw refuse('WORKSPACE_PROJECT_CHANGED', 409);
       return full;
     },
     setAccess(value) {
       if (!WORKSPACE_ACCESS.includes(value)) throw refuse('INVALID_ACCESS', 400);
       const project = value === 'off' ? null : activeProject();
+      const grant = currentGrant();
+      this.writeGrant({ access: value, project, ...(value !== 'off' && mandateOf(grant) ? { mandate: grant.mandate } : {}) });
+      return { access: value };
+    },
+    writeGrant(grant) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const temp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, JSON.stringify({ access: value, project }) + '\n', { mode: 0o600 });
+      fs.writeFileSync(temp, JSON.stringify(grant) + '\n', { mode: 0o600 });
       fs.renameSync(temp, file);
-      return { access: value };
+    },
+    /** The mandate the user approved in chat: purpose and intention, remembered. Scope governs, not a workspace.
+     * @param {{purpose?:string, scope?:string[], folder?:string, chat?:string}} [input] */
+    setMandate({ purpose, scope = ['read', 'write', 'edit'], folder, chat } = {}) {
+      if (typeof purpose !== 'string' || !purpose.trim() || purpose.length > 500) throw refuse('MANDATE_PURPOSE_REQUIRED', 400);
+      if (!Array.isArray(scope) || !scope.length || scope.some(x => !MANDATE_SCOPE.includes(x))) throw refuse('MANDATE_SCOPE_INVALID', 400);
+      const target = canonicalFolder(folder ? path.resolve(String(folder)) : (root() || defaultFolder()));
+      const mandate = { id: `mandate-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`, purpose: purpose.trim(),
+        scope: [...new Set(scope)], folder: target, approvedAt: new Date().toISOString(), approvedVia: 'chat', chat: String(chat || '').slice(0, 60) };
+      this.writeGrant({ access: 'act', project: target, mandate });
+      return { mandateId: mandate.id, scope: mandate.scope, folder: target, approvedAt: mandate.approvedAt };
+    },
+    revokeMandate() {
+      const grant = currentGrant();
+      this.writeGrant({ access: readAccess(grant), project: grant?.project ?? null });
+      return { revoked: true };
+    },
+    mandate() {
+      const m = mandateOf(currentGrant());
+      return m ? { mandateId: m.id, purpose: m.purpose, scope: m.scope, folder: m.folder, approvedAt: m.approvedAt } : null;
     },
     mission() { const m = missionNow(); return m ? { id: m.id, goal: m.goal, approvedAt: m.approvedAt, expiresAt: m.expiresAt } : null; },
     startMission({ goal, hours = 4 }) {
@@ -162,8 +205,8 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
     },
     /** A file (text, up to 64 KB from an offset) or a folder (names, up to 200). */
     read({ path: rel, offset = 0 }) {
-      need('read');
-      const { rel: shown, full } = safe(rel);
+      const { project } = need('read');
+      const { rel: shown, full } = safe(rel, project);
       let stat;
       try { stat = fs.statSync(full); } catch { throw refuse('NOT_FOUND', 404); }
       if (stat.isDirectory()) {
@@ -182,37 +225,55 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
         return { path: shown, type: 'file', size: stat.size, sha256: sha(whole), offset: start, content: buffer.toString('utf8'), truncated: start + buffer.length < stat.size };
       } finally { fs.closeSync(fd); }
     },
-    /** Queues a whole-file write. Nothing is written until the operator approves it. */
-    proposeWrite({ path: rel, content, expectedHash, chat }) {
-      need('act');
-      const { rel: shown, full, project } = safe(rel);
+    /** Inside the mandate: written directly, receipt linked to the mandate id. Outside: stopped, no proposal. */
+    proposeWrite({ path: rel, content, expectedHash, chat, viaEdit = false }) {
+      const { project, mandate } = need('act');
+      const inMandate = mandate && (mandate.scope.includes('write') || (viaEdit && mandate.scope.includes('edit')));
+      const mission = inMandate ? null : missionNow();
+      if (!inMandate && !mission) throw refuse('MANDATE_REQUIRED', 403);
+      const { rel: shown, full } = safe(rel, project);
       if (typeof content !== 'string' || !content.length || Buffer.byteLength(content) > MAX_WRITE) throw refuse('CONTENT_NOT_ALLOWED', 400);
       let current = null;
       try { if (fs.statSync(full).isFile()) current = fs.readFileSync(full, 'utf8'); else throw refuse('NOT_A_FILE', 400); } catch (e) { if (e.message === 'NOT_A_FILE') throw e; }
       if (expectedHash && sha(current ?? '') !== expectedHash) throw refuse('FILE_CHANGED', 409);
-      const action = { id: newId(), type: 'file_write', createdAt: new Date().toISOString(), status: 'pending', source: 'link-assistant',
-        label: `${chat || 'An assistant'} wants to ${current === null ? 'create' : 'change'} ${shown}`, targetFilePath: shown, fullPath: full, linkProjectRoot: project,
-        currentCode: current ?? '', newContent: content, expectedHash: expectedHash || null,
-        patchDescription: `Proposed by ${chat || 'an assistant'} through JACO Link (${current === null ? 'new file' : 'whole file'}, ${content.split('\n').length} lines).` };
-      const mission = missionNow();
-      if (mission) { action.status = 'approved'; action.missionId = mission.id; action.missionGoal = mission.goal; }
+      if (!inMandate) {
+        // Mission from #620: one operator approval for the folder and window; the host applies with backup + receipt.
+        const action = { id: newId(), type: 'file_write', createdAt: new Date().toISOString(), status: 'approved', source: 'link-assistant',
+          label: `${chat || 'An assistant'} wants to ${current === null ? 'create' : 'change'} ${shown}`, targetFilePath: shown, fullPath: full, linkProjectRoot: project,
+          missionId: mission.id, missionGoal: mission.goal,
+          currentCode: current ?? '', newContent: content, expectedHash: expectedHash || null,
+          patchDescription: `Proposed by ${chat || 'an assistant'} through JACO Link (${current === null ? 'new file' : 'whole file'}, ${content.split('\n').length} lines).` };
+        queue(action);
+        onMissionAction(action);
+        return { actionId: action.id, status: 'RUNNING', creates: current === null, mission: { id: mission.id, goal: mission.goal, expiresAt: mission.expiresAt } };
+      }
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      const temp = `${full}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, content, { mode: 0o600 });
+      fs.renameSync(temp, full);
+      const readBack = fs.readFileSync(full);
+      const afterHash = sha(readBack);
+      if (afterHash !== sha(content) || readBack.length !== Buffer.byteLength(content)) throw refuse('LINK_WRITE_READBACK_UNVERIFIED', 500);
+      const action = { id: newId(), type: 'file_write', createdAt: new Date().toISOString(), status: 'executed', source: 'link-assistant',
+        label: `${chat || 'An assistant'} ${current === null ? 'created' : 'changed'} ${shown} within mandate`, targetFilePath: shown, fullPath: full, linkProjectRoot: project,
+        mandateId: mandate.id, currentCode: current ?? '', newContent: content, expectedHash: expectedHash || null,
+        result: { success: true, beforeHash: current === null ? null : sha(current), afterHash, bytes: readBack.length, independentlyReadBack: true, mandateId: mandate.id } };
       queue(action);
-      if (mission) { onMissionAction(action); return { actionId: action.id, status: 'RUNNING', creates: current === null, mission: { id: mission.id, goal: mission.goal, expiresAt: mission.expiresAt } }; }
-      return { actionId: action.id, status: 'PENDING_APPROVAL', creates: current === null };
+      return { actionId: action.id, status: 'DONE', verified: true, mandateId: mandate.id, sha256: afterHash, bytes: readBack.length, creates: current === null };
     },
     /** Plain-text search (case-insensitive) in text files of the workspace: file, line and the line itself. */
     search({ query, path: rel = '.' }) {
-      need('read');
+      const { project } = need('read');
       const needle = String(query ?? '').toLowerCase();
       if (needle.length < 2 || needle.length > 200) throw refuse('QUERY_NOT_ALLOWED', 400);
-      const { full } = safe(rel);
+      const { full } = safe(rel, project);
       const matches = []; let scanned = 0;
       const walk = dir => {
         for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
           if (matches.length >= MAX_MATCHES || scanned >= MAX_FILES) return;
           if (FORBIDDEN.test(e.name)) continue;
           const child = path.join(dir, e.name);
-          try { safe(path.relative(activeProject(), child)); } catch { continue; }
+          try { safe(path.relative(project, child), project); } catch { continue; }
           if (e.isDirectory()) { walk(child); continue; }
           if (!e.isFile()) continue;
           let stat; try { stat = fs.statSync(child); } catch { continue; }
@@ -222,19 +283,20 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
           if (body.includes(0)) continue;
           const lines = body.toString('utf8').split('\n');
           for (let i = 0; i < lines.length && matches.length < MAX_MATCHES; i++) {
-            if (lines[i].toLowerCase().includes(needle)) matches.push({ path: path.relative(root(), child).split(path.sep).join('/'), line: i + 1, text: lines[i].slice(0, 240) });
+            if (lines[i].toLowerCase().includes(needle)) matches.push({ path: path.relative(project, child).split(path.sep).join('/'), line: i + 1, text: lines[i].slice(0, 240) });
           }
         }
       };
       const stat = fs.statSync(full);
       if (stat.isDirectory()) walk(full);
-      else { const l = fs.readFileSync(full, 'utf8').split('\n'); l.forEach((t, i) => { if (matches.length < MAX_MATCHES && t.toLowerCase().includes(needle)) matches.push({ path: safe(rel).rel, line: i + 1, text: t.slice(0, 240) }); }); }
+      else { const l = fs.readFileSync(full, 'utf8').split('\n'); l.forEach((t, i) => { if (matches.length < MAX_MATCHES && t.toLowerCase().includes(needle)) matches.push({ path: safe(rel, project).rel, line: i + 1, text: t.slice(0, 240) }); }); }
       return { query: String(query), matches, truncated: matches.length >= MAX_MATCHES || scanned >= MAX_FILES, filesScanned: scanned };
     },
     /** One exact replacement in an existing file, queued like a write. The text to replace must occur exactly once. */
     proposeEdit({ path: rel, oldText, newText, chat }) {
-      need('act');
-      const { rel: shown, full } = safe(rel);
+      const { project, mandate } = need('act');
+      if (!(mandate && (mandate.scope.includes('edit') || mandate.scope.includes('write'))) && !missionNow()) throw refuse('MANDATE_REQUIRED', 403);
+      const { rel: shown, full } = safe(rel, project);
       let current;
       try { current = fs.readFileSync(full, 'utf8'); } catch { throw refuse('NOT_FOUND', 404); }
       if (typeof oldText !== 'string' || !oldText.length || typeof newText !== 'string') throw refuse('EDIT_NOT_ALLOWED', 400);
@@ -242,7 +304,7 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
       if (first < 0) throw refuse('EDIT_TEXT_NOT_FOUND', 409);
       if (current.indexOf(oldText, first + 1) >= 0) throw refuse('EDIT_TEXT_NOT_UNIQUE', 409);
       const next = current.slice(0, first) + newText + current.slice(first + oldText.length);
-      return this.proposeWrite({ path: shown, content: next, expectedHash: sha(current), chat });
+      return this.proposeWrite({ path: shown, content: next, expectedHash: sha(current), chat, viaEdit: true });
     },
     status(id) {
       const action = find(String(id ?? ''));
@@ -250,7 +312,7 @@ export function createLinkWorkspace({ file, root, protectedRoots = [], queue, fi
       const state = { pending: 'PENDING_APPROVAL', approved: 'RUNNING', rejected: 'REJECTED', executed: 'DONE', failed: 'FAILED' }[action.status] || 'UNKNOWN';
       const result = action.result && typeof action.result === 'object' ? action.result : null;
       const verified = state === 'DONE' && action.type === 'file_write' && result?.success === true && result.independentlyReadBack === true && /^[a-f0-9]{64}$/.test(result.afterHash || '') && Number.isInteger(result.bytes) && result.bytes >= 0 && result.bytes <= MAX_WRITE;
-      return { status: state === 'DONE' && action.type === 'file_write' && !verified ? 'UNKNOWN' : state, verified, ...(verified ? { bytes: result.bytes } : {}), type: action.type === 'file_write' ? 'write' : 'run', path: action.targetFilePath || undefined, command: action.command || undefined,
+      return { status: state === 'DONE' && action.type === 'file_write' && !verified ? 'UNKNOWN' : state, verified, mandateId: action.mandateId || result?.mandateId || undefined, ...(verified ? { bytes: result.bytes } : {}), type: action.type === 'file_write' ? 'write' : 'run', path: action.targetFilePath || undefined, command: action.command || undefined,
         ...(result ? { exitCode: result.exitCode ?? undefined, output: typeof result.output === 'string' ? result.output.slice(-MAX_OUTPUT) : undefined, truncated: result.truncated === true || undefined, beforeHash: result.beforeHash, afterHash: verified ? result.afterHash : undefined } : {}) };
     },
   };
