@@ -70,6 +70,11 @@ test('operational Shack closes actual failing code through SEER HTTP -> Nova -> 
     assert.ok(response.ok, JSON.stringify(data));
     return data;
   }
+  // The test takes the Aura control lease, as Aura Core does, so SEER's own timer stops planning and every
+  // dispatch happens on a turn this test asks for. Left to the 3 s timer, a turn could land while repair
+  // awaited verification and dispatch polish ahead of deliver (MISSION_NOT_CURRENT in CI, 2026-12-15).
+  const auraLease = await request('/cortex/aura/control/claim', { owner: 'aura-core' });
+  const turn = () => request('/cortex/aura/control/tick', { token: auraLease.token });
   fs.mkdirSync(path.join(root, 'src'));
   fs.mkdirSync(path.join(root, 'tests'));
   fs.writeFileSync(path.join(root, 'src/value.mjs'), 'export const value = 1;\n');
@@ -121,7 +126,7 @@ test('operational Shack closes actual failing code through SEER HTTP -> Nova -> 
     return result;
   }
   async function complete(key, write = false) {
-    const node = await until(async () => (await request(route)).nodes.find(node => node.key === key), node => Boolean(node.nova_mission_id));
+    const node = await until(async () => { await turn(); return (await request(route)).nodes.find(node => node.key === key); }, node => Boolean(node.nova_mission_id));
     const mission = control.get(node.nova_mission_id);
     assert.equal(mission.metadata.parent.strategicBoard.schema, 'jaco.aura-strategic-board/v1');
     assert.equal(mission.metadata.parent.selectedMove.stepId, key);
