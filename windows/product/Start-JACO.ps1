@@ -76,7 +76,8 @@ try {
       $logs = Join-Path $DataRoot 'logs\startup'
       $startup = Get-Content -LiteralPath (Join-Path $logs 'status.json') -Raw | ConvertFrom-Json
       $observed = @($startup.services | Where-Object { $_.id -eq 'runtime' -and $_.state -eq 'READY' })[0]
-      $mandatoryReady = @('workplace', 'runtime', 'seer', 'nova' | Where-Object {
+      # SEER/Nova degrade visibly; only Workplace+Runtime gate Desktop/Link start.
+      $mandatoryReady = @('workplace', 'runtime' | Where-Object {
         $id = $_
         !($startup.services | Where-Object { $_.id -eq $id -and $_.state -eq 'READY' })
       }).Count -eq 0

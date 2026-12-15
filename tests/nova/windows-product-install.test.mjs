@@ -162,7 +162,8 @@ test('Windows setup always uses current-user install, registry, and shortcuts', 
 test('installed launcher accepts optional DEGRADED only with all mandatory services and exact bundled identity', () => {
   const script=fs.readFileSync(new URL('../../windows/product/Start-JACO.ps1',import.meta.url),'utf8');
   assert.match(script, /\$startup\.state -ne 'DEGRADED'/);
-  assert.match(script, /'workplace', 'runtime', 'seer', 'nova'/);
+  assert.match(script, /'workplace', 'runtime' \|/);
+  assert.doesNotMatch(script, /'workplace', 'runtime', 'seer'/); // SEER degrades, never gates Desktop/Link
   assert.match(script, /\$startup\.ui\.state -ne 'HTTP_READY'/);
   assert.match(script, /\$process\.ExecutablePath -eq \$Node/);
   assert.match(script, /\$_\.OwningProcess -eq \[int\]\$receipt\.pid/);
