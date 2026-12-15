@@ -299,7 +299,41 @@ function inspectPreflightListener(service, reason) {
     return preflightListenerEvidence(service, reason, ids);
   } catch { return evidence; }
 }
+// SEER is a direct Workplace child, so it has no independent startup receipt.
+// Only the canonical launch command and a birth-verified live parent can prove ownership.
+export function verifiedWorkplaceSeer({ workplacePid, workplaceBirth, node, parent, child }) {
+  const identity = value => String(value || '').replaceAll('/', '\\').toLowerCase();
+  const exactCommand = (processInfo, entry) => {
+    if (!node || identity(processInfo.exe) !== identity(node)) return false;
+    const match = /^\s*(?:"([^"]+)"|(\S+))\s+--experimental-sqlite\s+(?:"([^"]+)"|(\S+))\s*$/i.exec(processInfo.command || '');
+    return Boolean(match && identity(match[1] || match[2]) === identity(node)
+      && identity(match[3] || match[4]) === identity(entry));
+  };
+  return Number.isInteger(workplacePid) && workplacePid > 0
+    && Boolean(workplaceBirth && parent && child && parent.birth === workplaceBirth)
+    && parent.pid === workplacePid && child.ppid === workplacePid
+    && Number.isInteger(child.pid) && child.pid > 0 && child.pid !== workplacePid
+    && Date.parse(child.birth) > Date.parse(parent.birth)
+    && exactCommand(parent, 'gateway/src/workplace/workplace-server.mjs')
+    && exactCommand(child, 'gateway/src/seer-start.mjs');
+}
+function ownsWorkplaceSeer(c, port) {
+  const workplacePid = pendingProcess(c, 'workplace');
+  if (!workplacePid || !Number.isInteger(port) || !Number.isInteger(c.ports.workplace)) return false;
+  const workplaceBirth = processBirth(workplacePid);
+  if (!workplaceBirth || pendingProcess(c, 'workplace') !== workplacePid) return false;
+  const ps = "function Get-Listener($port) { @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '127.0.0.1' } | Select-Object -ExpandProperty OwningProcess -Unique) }; " +
+    "function Get-Snapshot($id) { $p=Get-CimInstance Win32_Process -Filter ('ProcessId=' + $id); if ($p) { @{pid=[int]$p.ProcessId;ppid=[int]$p.ParentProcessId;exe=$p.ExecutablePath;command=$p.CommandLine;birth=$p.CreationDate.ToUniversalTime().ToString('o')} } }; " +
+    " $wp=@(Get-Listener " + c.ports.workplace + "); $se=@(Get-Listener " + port + "); if ($wp.Count -eq 1 -and $wp[0] -eq " + workplacePid + " -and $se.Count -eq 1) { @{parent=(Get-Snapshot $wp[0]);child=(Get-Snapshot $se[0])} | ConvertTo-Json -Compress }";
+  try {
+    const seen = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 }).trim());
+    return verifiedWorkplaceSeer({ ...seen, workplacePid, workplaceBirth, node: process.execPath })
+      && pendingProcess(c, 'workplace') === workplacePid && processBirth(workplacePid) === workplaceBirth;
+  } catch { return false; }
+}
 function ownsListener(c,s) {
+  if (s.id === 'seer' && process.platform === 'win32' && c.dataRoot !== c.root) return ownsWorkplaceSeer(c, Number(new URL(s.url).port));
   const pid=pendingProcess(c,s.id);
   if(!pid||process.platform!=='win32')return false;
   const port=Number(new URL(s.url).port);
