@@ -41,3 +41,19 @@ test('Desktop and IDE dispatch normal turns without a browser-local model overri
  assert.match(ide,/onClick=\{applyModel\}/);
  assert.equal(ide.match(/fetch\('\/api\/aura\/model'/g)?.length,1);
 });
+
+test('Desktop opens a local focused IDE page, not another chat or a second runtime', () => {
+ const stage=readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
+ const ide=readFileSync(new URL('../../runtime/src/components/JacoAuraComputeIDE.tsx',import.meta.url),'utf8');
+ assert.match(stage,/const desktopIdeUrl = '\/ide\?view=code&from=desktop'/);
+ assert.match(stage,/window\.location\.assign\(desktopIdeUrl\)/);
+ assert.match(stage,/taskIde'\)\.addEventListener\('click',openIdePage\)/);
+ assert.match(ide,/desktopCode = !remoteMode/);
+ const focused=ide.split('if (desktopCode) return <section')[1]?.split('return <>')[0];
+ assert.ok(focused,'found focused return before the full legacy workspace');
+ assert.match(focused,/href="\/\?view=chat" target="_top"/);
+ assert.match(focused,/renderSidebar\(\)/);
+ assert.match(focused,/setBottomPanel\('terminal'\)/);
+ assert.doesNotMatch(focused,/AuraChatPanel|FirstRunGuide|CognitiveWorkspace/);
+ assert.match(ide,/desktopCode \? codeWorkspace : canvasDetail/);
+});
