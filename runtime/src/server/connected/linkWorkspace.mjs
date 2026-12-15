@@ -80,7 +80,8 @@ const inside = (base, target) => {
  * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue, find, onMissionAction = () => {} }, processTools = createProcessTools()) {
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue, find, onMissionAction = () => {} },
+  processTools = createProcessTools()) {
   const currentGrant = () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch { return null; }
