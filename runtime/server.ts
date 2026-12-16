@@ -3696,7 +3696,7 @@ const notifyPhone = async (action) => {
           if (action.type === 'terminal_exec') await executeTerminalAction(action);
           else if (action.type === 'file_write') await executeFileWriteAction(action);
           const result: any = (action as any).result;
-          if (action.status === 'executed' && result?.success !== false) outcome = 'applied';
+          if ((action.status as string) === 'executed' && result?.success !== false) outcome = 'applied';
           else {
             outcome = 'failed';
             outcomeError = String(result?.output || result?.error || 'APPLY_FAILED');
