@@ -7,24 +7,18 @@ conversation targets. No new scheduler, database or agent process is created.
 
 The legacy `gateway/src/seer.mjs` service maintains the existing mission graph,
 beliefs, checkpoints and strategic API for compatibility, but it no longer
-registers `seer` in Workplace or as its own agent registry identity.
-Dispatch uses authenticated **read-only Workplace discovery** and ignores any
-historical SEER sessions. The executor's legacy `stableId=nova` remains unchanged
-so saved leases and Workplace identities are not orphaned; its agent card is
-presented as **Aura**. The operator agent constellation has one Aura root
-and models old SEER/Nova services as internal capabilities.
-
-Legacy `SEER_GOVERNOR_INTERVAL_MS` is **not sufficient** to start the
-self-scheduled SEER model governor, even on upgraded installations that still
-have `300000` saved. Background strategic reasoning requires the **new**
-explicit `JACO_AURA_LEGACY_GOVERNOR=1` opt-in *and* a positive interval.
-This opt-in is not the recommended Aura-only mode.
+registers `seer` as an independent agent. Authenticated Workplace discovery
+returns SEER/Nova transport records separately as `capabilityHosts` owned by
+Aura; they are not dispatch candidates. The legacy `stableId=nova` and internal
+lease records remain so existing missions and receipts survive. A tool cannot
+originate a Workplace mission, publish a decision or gain deployment rights.
+The old environment flags for a self-scheduled SEER model governor no longer
+enable it.
 
 An **operator-issued** Full Autonomous goal still goes through
 `/cortex/strategy/start` → `developmentCycle.trigger('operator-goal')`
 → a **single on-demand Aura strategy planning call**; blocking this trigger
-would falsely acknowledge the user's goal without building a plan. All other
-unsolicited governor triggers skip model inference with legacy mode disabled.
+would falsely acknowledge the user's goal without building a plan. All unsolicited triggers skip model inference, including after an upgrade.
 The existing mission graph's deterministic reconciliation/dispatch loop remains
 operational. Process/service names and compatible `/cortex/*` endpoints are
 migration internals, not user-visible agent identities.

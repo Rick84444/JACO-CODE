@@ -55,7 +55,7 @@ async function handle(req,res){
   if(req.method==='GET'&&url.pathname==='/api/continuum/leases')return ok(res,{leases:runtime.leases.list({activeOnly:url.searchParams.get('active')==='true'})});
   if(req.method==='POST'&&url.pathname==='/api/continuum/leases')return ok(res,{lease:runtime.leases.issue(b,actor(req,b))},201);
   if(req.method==='POST'&&/^\/api\/continuum\/leases\/[^/]+\/revoke$/.test(url.pathname)){const lid=url.pathname.split('/').at(-2);return ok(res,{lease:runtime.leases.revoke(lid,actor(req,b),b.reason)})}
-  if(req.method==='GET'&&url.pathname==='/api/continuum/hub/agents')return ok(res,{agents:runtime.hub.listAgents()});
+  if(req.method==='GET'&&url.pathname==='/api/continuum/hub/agents')return ok(res,{...runtime.hub.listParticipants()});
   if(req.method==='POST'&&url.pathname==='/api/continuum/hub/agents')return ok(res,{agent:runtime.hub.registerAgent(b,actor(req,b))},201);
   if(req.method==='POST'&&/^\/api\/continuum\/hub\/agents\/[^/]+\/heartbeat$/.test(url.pathname)){const aid=url.pathname.split('/').at(-2);return ok(res,{agent:runtime.hub.heartbeat(aid,b)})}
   if(req.method==='GET'&&/^\/api\/continuum\/hub\/agents\/[^/]+\/inbox$/.test(url.pathname)){const aid=url.pathname.split('/').at(-2);return ok(res,{messages:runtime.hub.inbox(aid,{after:url.searchParams.get('after'),limit:Number(url.searchParams.get('limit')||100)})})}

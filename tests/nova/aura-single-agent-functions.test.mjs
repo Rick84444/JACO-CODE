@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { RuntimeHub } from '../../runtime/src/server/continuum/runtimeHub.mjs';
 import { AURA_FUNCTION_DEFINITIONS, projectAuraFunctions } from '../../runtime/src/server/connected/auraFunctions.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from '../../runtime/src/server/connected/cognitiveQuestionToolbox.mjs';
 
@@ -17,7 +19,7 @@ const read = rel => fs.readFileSync(path.join(process.cwd(),rel),'utf8');
 
 test('Aura is exactly one operator identity with six stable internal functions, not six agents', () => {
   const f=projectAuraFunctions({ now });
-  assert.deepEqual(f.identity,{ id:'aura',name:'Aura',agentCount:1,meaning:'operator-facing-identity-only' });
+  assert.deepEqual(f.identity,{ id:'aura',name:'Aura',agentCount:1,meaning:'sole-built-in-agent' });
   assert.equal(f.runtimeConsolidated,false,'do not claim the services have been merged into one OS process');
   assert.deepEqual(f.functions.map(x=>x.id),['reason','plan','execute','memory','tools','verify']);
   assert.deepEqual(new Set(AURA_FUNCTION_DEFINITIONS.map(x=>x.id)).size,6);
@@ -239,4 +241,17 @@ test('Target Track refuses ambiguous, stale, unsupported and failed reads withou
 
 test('production chat toolbox is wired through existing mandate gate',()=>{
   assert.match(read('runtime/server.ts'),/withPerceptionTools\(gateAgentTools\(box\.tools,agentOrganization\)\)/);
+});
+
+test('Continuum exposes SEER and Nova as Aura tools without deleting their worker state', t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-tool-roster-'));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  const hub=new RuntimeHub(root,{append(){}});
+  hub.registerAgent({id:'jaco-seer',name:'SEER',role:'seer'});
+  hub.registerAgent({id:'jaco-nova',name:'Nova',role:'nova'});
+  hub.registerAgent({id:'aura',name:'Aura',role:'operator-agent'});
+  const roster=hub.listParticipants();
+  assert.deepEqual(roster.agents.map(item => item.id),['aura']);
+  assert.deepEqual(roster.capabilityHosts.map(item => [item.toolId,item.owner]),[['seer','aura'],['nova','aura']]);
+  assert.equal(hub.listAgents().length,3);
 });

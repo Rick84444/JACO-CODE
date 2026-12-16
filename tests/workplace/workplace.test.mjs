@@ -110,7 +110,7 @@ test('work requires READY; a newly registered session can go straight to READY w
   // DEGRADED_UNSYNCED whenever a live sync round trip failed, even though sync/ack still work and
   // still deliver missed events -- READY just no longer depends on having completed one first).
   const store = withStore(t);
-  const existing = boot(store, 'Seer');
+  const existing = boot(store, 'Aura');
   store.postEvent({ ...existing.auth, kind: 'DECISION', body: 'decision the newcomer must see' });
 
   const reg = store.registerAgent(card('Newcomer'));
@@ -196,7 +196,7 @@ test('permissions come from server policy, DONE needs evidence and retries are i
 
 test('decisions are included in sync context and session end releases claims and revokes the session', t => {
   const store = withStore(t);
-  const a = boot(store, 'Seer');
+  const a = boot(store, 'Aura');
   const b = boot(store, 'Nova');
 
   store.postEvent({ ...a.auth, kind: 'DECISION', thread: 'desktop-control', body: 'Remote Desktop is the primary desktop surface' });
@@ -280,4 +280,18 @@ test('HTTP server and client complete the bootstrap and reject session spoofing'
   assert.equal((await grant({ 'x-jaco-operator-token': 'permission-admin-token-0987654321' })).status, 200);
   const unauth = await fetch(`${baseUrl}/v1/agents`);
   assert.equal(unauth.status, 401);
+});
+
+test('Aura tools preserve their leases but cannot be granted independent mission or deployment authority', t => {
+  const store = withStore(t);
+  const a = boot(store, 'Nova');
+  const role = store.setPermissions(a.agentId, {'mission.create':true,'decision.publish':true,'deployment.execute':true});
+  for (const permission of ['mission.create','decision.publish','deployment.execute']) {
+    assert.equal(role.permissions[permission],false);
+  }
+  assert.throws(() => store.postEvent({...a.auth,kind:'MISSION',body:'never originated by a tool'}), /PERMISSION_DENIED/);
+  assert.throws(() => store.postEvent({...a.auth,kind:'DECISION',body:'never a tool decision'}), /PERMISSION_DENIED/);
+  assert.ok(store.claim({...a.auth,resource:'disposable-fixture'}).claimId);
+  assert.deepEqual(store.listParticipants().agents,[]);
+  assert.equal(store.listParticipants().capabilityHosts[0].owner,'aura');
 });

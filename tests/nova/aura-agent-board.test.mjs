@@ -54,9 +54,9 @@ test('team counts live identities once and does not count offline work reports',
     {agentId:'b',stableId:'seer',role:'strategic-governor',name:'SEER',status:'READY',liveSessions:1,sessions:[{status:'READY'}]},
     {agentId:'c',name:'Old Codex',status:'BUSY',liveSessions:0,sessions:[{status:'OFFLINE'}]},
   ]}});
-  assert.deepEqual(result.summary,{connected:1,reportingWork:1,offline:1,activeMissions:0});
-  assert.equal(result.agents.length,2);
-  assert.equal(result.agents[0].name,'Aura');
+  assert.deepEqual(result.summary,{connected:0,reportingWork:0,offline:1,activeMissions:0});
+  assert.deepEqual(result.agents.map(agent => agent.name), ['Old Codex']);
+  assert.ok(result.toolsUnderAura.some(tool => tool.id === 'nova' && tool.owner === 'aura' && tool.state === 'OBSERVED'));
   assert.equal(result.network.nodes.filter(node=>node.kind==='coordinator').length,1);
   assert.equal(result.network.nodes[0].name,'Aura');
   assert.equal(buildAgentBoard({bus,control,workplace:{reachable:false}}).summary,null);

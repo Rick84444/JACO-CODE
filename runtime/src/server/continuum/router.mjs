@@ -47,7 +47,7 @@ export function createContinuumRouter({workspaceRoot,browserSessions,requireAuth
   router.post('/leases',(req,res)=>{try{res.status(201).json({success:true,lease:runtime.leases.issue(req.body||{},bodyActor(req))})}catch(e){fail(res,e)}});
   router.post('/leases/:id/revoke',(req,res)=>{try{res.json({success:true,lease:runtime.leases.revoke(req.params.id,bodyActor(req),req.body?.reason)})}catch(e){fail(res,e)}});
 
-  router.get('/hub/agents',(_req,res)=>res.json({success:true,agents:runtime.hub.listAgents()}));
+  router.get('/hub/agents',(_req,res)=>res.json({success:true,...runtime.hub.listParticipants()}));
   router.post('/hub/agents',(req,res)=>{try{res.status(201).json({success:true,agent:runtime.hub.registerAgent(req.body||{},bodyActor(req))})}catch(e){fail(res,e)}});
   router.post('/hub/agents/:id/heartbeat',(req,res)=>{try{res.json({success:true,agent:runtime.hub.heartbeat(req.params.id,req.body||{})})}catch(e){fail(res,e)}});
   router.get('/hub/agents/:id/inbox',(req,res)=>{try{res.json({success:true,messages:runtime.hub.inbox(req.params.id,{after:req.query.after||null,limit:Number(req.query.limit||100)})})}catch(e){fail(res,e)}});

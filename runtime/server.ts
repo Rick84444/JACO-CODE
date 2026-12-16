@@ -136,6 +136,7 @@ import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../site/
 import { withLinkWorkspaceAudit } from './src/server/connected/linkWorkspaceAudit.mjs';
 import { projectLinkReceipts } from './src/server/connected/linkReceipts.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
+import { auraToolIdentity } from "../gateway/src/workplace/aura-tool-identity.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
 import { COMMERCIAL_CLOCK, commercialAuthorized, reconcileCommercialClock, archiveCommercialBatch } from "./src/server/autonomy/commercialClock.mjs";
@@ -2171,7 +2172,7 @@ const notifyPhone = async (action) => {
       const response = await fetch(`${base}/v1/overview`, { headers, signal: AbortSignal.timeout(2500) });
       if (!response.ok) throw new Error(`HTTP_${response.status}`);
       const payload: any = await response.json();
-      const rows = Array.isArray(payload?.agents) ? payload.agents : [];
+      const rows = [...(Array.isArray(payload?.agents) ? payload.agents : []), ...(Array.isArray(payload?.capabilityHosts) ? payload.capabilityHosts : [])];
       const agents = rows.map((agent: any) => {
         const sessions = Array.isArray(agent?.sessions) ? agent.sessions : [];
         const live = sessions.filter((session: any) => ['READY','AVAILABLE','BUSY'].includes(String(session?.status || '')));
@@ -2208,9 +2209,9 @@ const notifyPhone = async (action) => {
           tools,
         };
       });
-      return { reachable: true, status: 'OBSERVED', agents, memory: payload.memory || [], memoryState: payload.memoryState || null, error: null };
+      return { reachable: true, status: 'OBSERVED', agents: agents.filter((entry: any) => !auraToolIdentity(entry)), capabilityHosts: agents.filter(auraToolIdentity), memory: payload.memory || [], memoryState: payload.memoryState || null, error: null };
     } catch (error: any) {
-      return { reachable: false, status: 'UNAVAILABLE', agents: [], error: error?.message || String(error) };
+      return { reachable: false, status: 'UNAVAILABLE', agents: [], capabilityHosts: [], error: error?.message || String(error) };
     }
   };
 
@@ -2613,11 +2614,11 @@ const notifyPhone = async (action) => {
 
     const activeAgentTools = new Set<string>();
     const tools: Array<{id:string,source:'agent-card'|'mission-contract',owner:string,available:boolean}> = [];
-    for (const agent of workplace.agents as any[]) {
+    for (const agent of [...workplace.agents, ...workplace.capabilityHosts] as any[]) {
       if (agent.liveSessions <= 0) continue;
       for (const id of agent.tools || []) {
         activeAgentTools.add(String(id));
-        tools.push({ id: String(id), source: 'agent-card', owner: agent.name || agent.agentId, available: true });
+        tools.push({ id: String(id), source: 'agent-card', owner: auraToolIdentity(agent) ? 'Aura' : (agent.name || agent.agentId), available: true });
       }
     }
     for (const id of Array.isArray(mission?.allowedTasks) ? mission.allowedTasks : []) {
@@ -4736,7 +4737,7 @@ const notifyPhone = async (action) => {
       const response = await fetch(`${workplaceBase}/v1/agents`, { headers, signal: AbortSignal.timeout(2500) });
       if (!response.ok) throw new Error(`HTTP_${response.status}`);
       const payload: any = await response.json();
-      const agents = Array.isArray(payload?.agents) ? payload.agents : [];
+      const agents = (Array.isArray(payload?.agents) ? payload.agents : []).filter((entry: any) => !auraToolIdentity(entry));
       const sanitized = agents.map((agent: any) => {
         const sessions = Array.isArray(agent?.sessions) ? agent.sessions : [];
         const liveSessions = sessions.filter((session: any) => ['READY', 'AVAILABLE', 'BUSY'].includes(String(session?.status || '')));
@@ -4769,7 +4770,8 @@ const notifyPhone = async (action) => {
         objective: AURA_CANONICAL_OBJECTIVE,
         role: 'operator-ide-surface',
         strategicAuthority: 'JACO',
-        executionAuthority: 'Durable Nova / AgentOS / ModelRelay',
+        executionAuthority: 'Aura mandate and mission lease',
+        internalTools: { planning: 'SEER', execution: 'Nova' },
         completionRule: 'verified evidence or receipt required'
       },
       workplace,
