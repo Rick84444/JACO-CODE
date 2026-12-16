@@ -1,7 +1,7 @@
 export interface AuraCallHostOptions {
   getCanvas: () => HTMLCanvasElement | null;
   onUserText: (text: string) => void;
-  onState?: (state: 'connecting' | 'active' | 'idle') => void;
+  onState?: (state: 'connecting' | 'active' | 'idle' | 'error', detail?: string) => void;
   fetchImpl?: typeof fetch;
   PeerConnection?: typeof RTCPeerConnection;
   AudioContextImpl?: typeof AudioContext;

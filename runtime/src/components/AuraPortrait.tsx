@@ -63,6 +63,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
   const callHost = useRef<ReturnType<typeof createAuraCallHost> | null>(null);
   const callActive = useRef(false);
   const [callState, setCallState] = useState('idle');
+  const [callError, setCallError] = useState('');
   const latestRef = useRef(latestReply);
   latestRef.current = latestReply;
   const phoneText = useRef<(text: string) => void>(() => {});
@@ -75,10 +76,11 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
     const host = createAuraCallHost({
       getCanvas: () => canvas.current,
       onUserText: text => phoneText.current(text),
-      onState: state => {
+      onState: (state, detail) => {
         callActive.current = state === 'active' || state === 'connecting';
         if (callActive.current) lastRead.current = latestRef.current?.id; // never read old history into a new call
         setCallState(state);
+        setCallError(state === 'error' ? String(detail || 'CALL_FAILED') : '');
       },
     });
     callHost.current = host;
@@ -412,7 +414,8 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
         aria-label={tr('Auras tredimensionella porträtt', 'Aura’s three-dimensional portrait')}/>
     </div>
     {maskError && <p role="status">{tr('Den tredimensionella gestalten kunde inte laddas. Chatten är fortfarande tillgänglig.', 'The 3D lightform could not load. Chat remains available.')}</p>}
-    {callState !== 'idle' && <p role="status" data-call={callState}>{callState === 'active' ? tr('Samtal med telefonen pågår', 'Phone call in progress') : tr('Ansluter samtal från telefonen…', 'Connecting phone call…')}
+    {callState === 'error' && <p role="alert" data-call="error">{tr('Samtalet kunde inte tas emot: ', 'The call could not be taken: ')}{callError}</p>}
+    {(callState === 'active' || callState === 'connecting') && <p role="status" data-call={callState}>{callState === 'active' ? tr('Samtal med telefonen pågår', 'Phone call in progress') : tr('Ansluter samtal från telefonen…', 'Connecting phone call…')}
       <button type="button" onClick={() => void callHost.current?.hangUp()}>{tr('Lägg på', 'Hang up')}</button></p>}
     <p data-tone={tone}>{label}</p>
     {bodyMotionReady&&<div className="aura-portrait-controls" aria-label={tr('Auras rörelser','Aura motion')}>

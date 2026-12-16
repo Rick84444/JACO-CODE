@@ -232,6 +232,41 @@ test('one approval per mission: changes apply inside it, never outside, and it e
   assert.equal(ws.access(), 'act');
 });
 
+test('mission transitions never wipe the mandate; the write receipt carries its mandateId', t => {
+  const { ws, actions } = build(t); ws.setAccess('act');
+  const mandate = ws.setMandate({ purpose: 'Build the harness with the user', scope: ['read', 'write', 'edit'], chat: 'Muse' });
+  ws.startMission({ goal: 'A separate mission', hours: 1 });
+  assert.equal(ws.mandate().mandateId, mandate.mandateId, 'starting a mission keeps the mandate');
+  ws.endMission();
+  assert.equal(ws.mandate().mandateId, mandate.mandateId, 'ending a mission keeps the mandate');
+  const hash = ws.read({ path: 'src/a.txt' }).sha256;
+  const done = ws.proposeWrite({ path: 'src/a.txt', content: 'mandated\n', expectedHash: hash, chat: 'Muse' });
+  assert.equal(done.status, 'DONE'); assert.equal(done.verified, true);
+  assert.equal(done.mandateId, mandate.mandateId, 'receipt mandateId is filled, never null');
+  assert.equal(actions.at(-1).mandateId, mandate.mandateId);
+  const receipt = ws.status(done.actionId);
+  assert.equal(receipt.status, 'DONE'); assert.equal(receipt.verified, true);
+  assert.equal(receipt.mandateId, mandate.mandateId); assert.equal(receipt.afterHash, done.sha256);
+  ws.revokeMandate();
+  refused(() => ws.proposeWrite({ path: 'src/a.txt', content: 'outside\n' }), 'MANDATE_REQUIRED');
+});
+
+test('a mission-only write receipt carries missionId and no invented mandateId', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-mission-receipt-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'a.txt'), 'one\n');
+  const actions = [];
+  const ws = createLinkWorkspace({ file: path.join(root, '.state', 'ws.json'), root: () => root, protectedRoots: [],
+    queue: a => actions.push(a), find: id => actions.find(a => a.id === id), onMissionAction: () => {} });
+  ws.setAccess('act');
+  const started = ws.startMission({ goal: 'Mission only', hours: 1 });
+  const running = ws.proposeWrite({ path: 'a.txt', content: 'two\n' });
+  assert.equal(running.status, 'RUNNING'); assert.equal(running.mission.id, started.mission.id);
+  const receipt = ws.status(running.actionId);
+  assert.equal(receipt.missionId, started.mission.id);
+  assert.equal(receipt.mandateId, undefined, 'no mandate, no mandateId: never fabricated');
+});
+
 test('no open project: computer tools use ~/JACO Workspace, and a folder that cannot be made has its own code', t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-home-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

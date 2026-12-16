@@ -36,7 +36,7 @@ export function createAuraCallHost({
     try { await ctx?.close(); } catch { /* already closed */ }
     ctx = null; dest = null;
     if (id && notify) { try { await post('/api/aura/call/end', { callId: id }); } catch { /* phone already gone */ } }
-    if (id) onState('idle');
+    if (id && notify) onState('idle');
   }
 
   const gathered = peer => new Promise(resolve => {
@@ -47,9 +47,15 @@ export function createAuraCallHost({
     });
   });
 
+  const reasonCode = error => String(error?.name || error?.message || 'CALL_ACCEPT_FAILED').toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 60) || 'CALL_ACCEPT_FAILED';
   async function accept(call) {
     const canvas = getCanvas();
-    if (!canvas?.captureStream || !PeerConnection) { await post('/api/aura/call/end', { callId: call.callId }).catch(() => {}); return; }
+    if (!canvas?.captureStream || !PeerConnection) {
+      const reason = !PeerConnection ? 'AURA_WEBRTC_UNAVAILABLE' : 'AURA_PORTRAIT_UNAVAILABLE';
+      onState('error', reason);
+      await post('/api/aura/call/end', { callId: call.callId, reason }).catch(() => {});
+      return;
+    }
     callId = call.callId;
     onState('connecting');
     const peer = pc = new PeerConnection({ iceServers: CALL_ICE_SERVERS });
@@ -96,21 +102,31 @@ export function createAuraCallHost({
       if (pc !== peer) return;
       const response = await post('/api/aura/call/answer', { callId: call.callId, sdp: peer.localDescription.sdp });
       const result = await response.json().catch(() => ({}));
-      if (!result.accepted) await hangUp(false);
-    } catch {
-      await hangUp();
+      if (!result.accepted) { onState('error', 'AURA_ANSWER_REJECTED'); await hangUp(false); }
+    } catch (error) {
+      const reason = reasonCode(error);
+      onState('error', reason);
+      const id = callId;
+      await hangUp(false);
+      if (id) await post('/api/aura/call/end', { callId: id, reason }).catch(() => {});
     }
   }
 
+  let pollError = null;
   async function poll() {
     if (busy || pc || stopped) return;
     busy = true;
     try {
       const response = await fetchImpl('/api/aura/call/pending', { cache: 'no-store' });
+      if (response.ok === false) throw Object.assign(new Error('CALL_PENDING_HTTP_' + response.status), { name: 'CALL_PENDING_HTTP_' + response.status });
       const data = await response.json();
+      if (pollError) { pollError = null; onState('idle'); }
       if (data?.call?.callId && data.call.sdp) await accept(data.call);
-    } catch { /* The local server is restarting or unreachable: try again on the next tick. */ }
-    finally { busy = false; }
+    } catch (error) {
+      // Visible, not silent: the portrait shows why a ringing call cannot be seen. Retried next tick.
+      const reason = reasonCode(error);
+      if (reason !== pollError) { pollError = reason; onState('error', reason); }
+    } finally { busy = false; }
   }
 
   return {

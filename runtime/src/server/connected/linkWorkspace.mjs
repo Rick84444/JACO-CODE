@@ -194,12 +194,14 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const target = canonicalFolder(folder ? path.resolve(String(folder)) : (root() || defaultFolder()));
       const mandate = { id: `mandate-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`, purpose: purpose.trim(),
         scope: [...new Set(scope)], folder: target, approvedAt: new Date().toISOString(), approvedVia: 'chat', chat: String(chat || '').slice(0, 60) };
-      this.writeGrant({ access: 'act', project: target, mandate });
+      // A mandate and a mission are separate approvals; neither transition may wipe the other.
+      const grant = currentGrant();
+      this.writeGrant({ access: 'act', project: target, mandate, ...(grant?.mission ? { mission: grant.mission } : {}) });
       return { mandateId: mandate.id, scope: mandate.scope, folder: target, approvedAt: mandate.approvedAt };
     },
     revokeMandate() {
       const grant = currentGrant();
-      this.writeGrant({ access: readAccess(grant), project: grant?.project ?? null });
+      this.writeGrant({ access: readAccess(grant), project: grant?.project ?? null, ...(grant?.mission ? { mission: grant.mission } : {}) });
       return { revoked: true };
     },
     mandate() {
@@ -216,7 +218,8 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const mission = { id: `mission-${now}-${crypto.randomUUID().slice(0, 8)}`, goal: text, approvedAt: new Date(now).toISOString(), expiresAt: new Date(now + span * 3600_000).toISOString() };
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const temp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, JSON.stringify({ access: 'act', project, mission }) + '\n', { mode: 0o600 });
+      const grant = currentGrant();
+      fs.writeFileSync(temp, JSON.stringify({ access: 'act', project, mission, ...(mandateOf(grant) ? { mandate: grant.mandate } : {}) }) + '\n', { mode: 0o600 });
       fs.renameSync(temp, file);
       return { access: 'act', mission };
     },
@@ -224,7 +227,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const grant = currentGrant();
       if (!grant) return { access: 'off' };
       const temp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, JSON.stringify({ access: readAccess(grant), project: grant.project ?? null }) + '\n', { mode: 0o600 });
+      fs.writeFileSync(temp, JSON.stringify({ access: readAccess(grant), project: grant.project ?? null, ...(mandateOf(grant) ? { mandate: grant.mandate } : {}) }) + '\n', { mode: 0o600 });
       fs.renameSync(temp, file);
       return { access: readAccess(grant) };
     },
@@ -418,7 +421,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
           ramMbBefore: result?.ramMbBefore ?? undefined, result: result?.result ?? undefined, error: result?.error ?? undefined };
       }
       const verified = state === 'DONE' && action.type === 'file_write' && result?.success === true && result.independentlyReadBack === true && /^[a-f0-9]{64}$/.test(result.afterHash || '') && Number.isInteger(result.bytes) && result.bytes >= 0 && result.bytes <= MAX_WRITE;
-      return { status: state === 'DONE' && action.type === 'file_write' && !verified ? 'UNKNOWN' : state, verified, mandateId: action.mandateId || result?.mandateId || undefined, ...(verified ? { bytes: result.bytes } : {}), type: action.type === 'file_write' ? 'write' : 'run', path: action.targetFilePath || undefined, command: action.command || undefined,
+      return { status: state === 'DONE' && action.type === 'file_write' && !verified ? 'UNKNOWN' : state, verified, mandateId: action.mandateId || result?.mandateId || undefined, missionId: action.missionId || undefined, ...(verified ? { bytes: result.bytes } : {}), type: action.type === 'file_write' ? 'write' : 'run', path: action.targetFilePath || undefined, command: action.command || undefined,
         ...(result ? { exitCode: result.exitCode ?? undefined, output: typeof result.output === 'string' ? result.output.slice(-MAX_OUTPUT) : undefined, truncated: result.truncated === true || undefined, beforeHash: result.beforeHash, afterHash: verified ? result.afterHash : undefined } : {}) };
     },
   };
