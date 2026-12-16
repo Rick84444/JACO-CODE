@@ -1,5 +1,8 @@
 // Aura phone call, desktop side. The phone sends a WebRTC offer through JACO Link; this host answers it
-// from the open Aura portrait window and streams the live portrait canvas and Aura's voice back.
+// from the open Aura window and streams Aura's voice back, plus the live portrait
+// canvas only when the avatar gate has enabled it. With the avatar off (release
+// gate) the call is answered audio-only: ringing, answering and hang-up must
+// never depend on a portrait model being loaded.
 // Phone speech arrives as text over a data channel and goes through the normal chat composer, so the
 // call adds no second agent, planner or voice engine. Nothing is recorded or stored.
 const POLL_MS = 2000;
@@ -50,8 +53,8 @@ export function createAuraCallHost({
   const reasonCode = error => String(error?.name || error?.message || 'CALL_ACCEPT_FAILED').toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 60) || 'CALL_ACCEPT_FAILED';
   async function accept(call) {
     const canvas = getCanvas();
-    if (!canvas?.captureStream || !PeerConnection) {
-      const reason = !PeerConnection ? 'AURA_WEBRTC_UNAVAILABLE' : 'AURA_PORTRAIT_UNAVAILABLE';
+    if (!PeerConnection) {
+      const reason = 'AURA_WEBRTC_UNAVAILABLE';
       onState('error', reason);
       await post('/api/aura/call/end', { callId: call.callId, reason }).catch(() => {});
       return;
@@ -60,9 +63,12 @@ export function createAuraCallHost({
     onState('connecting');
     const peer = pc = new PeerConnection({ iceServers: CALL_ICE_SERVERS });
     try {
-      const video = canvas.captureStream(24).getVideoTracks()[0];
-      peer.addTrack(video, new MediaStream([video]));
-      stopPortrait = () => { video.stop?.(); };
+      // Avatar off => no canvas => audio-only answer, never a declined call.
+      const video = canvas?.captureStream ? canvas.captureStream(24).getVideoTracks()[0] : null;
+      if (video) {
+        peer.addTrack(video, new MediaStream([video]));
+        stopPortrait = () => { video.stop?.(); };
+      }
       ctx = new AudioContextImpl();
       dest = ctx.createMediaStreamDestination();
       peer.addTrack(dest.stream.getAudioTracks()[0], dest.stream);
@@ -74,16 +80,16 @@ export function createAuraCallHost({
         let reported;
         const report = () => {
           if (peer !== pc || link.readyState !== 'open') return;
-          const version = canvas.dataset?.avatarVersion === '333E2' ? '333E2' : null;
+          const version = canvas?.dataset?.avatarVersion === '333E2' ? '333E2' : null;
           if (reported === version) return;
           try { link.send(JSON.stringify({ type: 'portrait', version })); reported = version; } catch { /* closing */ }
         };
         link.addEventListener('open', report);
-        const watcher = typeof MutationObserver === 'function' && canvas.nodeType === 1 ? new MutationObserver(report) : null;
-        watcher?.observe(canvas, { attributes: true, attributeFilter: ['data-avatar-version'] });
+        const watcher = typeof MutationObserver === 'function' && canvas?.nodeType === 1 ? new MutationObserver(report) : null;
+        if (canvas) watcher?.observe(canvas, { attributes: true, attributeFilter: ['data-avatar-version'] });
         const previous = stopPortrait;
         stopPortrait = () => { watcher?.disconnect(); previous(); };
-        if (link.readyState === 'open' && canvas.dataset) report();
+        if (link.readyState === 'open') report();
         channel.addEventListener('message', message => {
           const parsed = parseCallMessage(message.data);
           if (parsed) onUserText(parsed.text);
