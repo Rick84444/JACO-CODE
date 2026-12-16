@@ -318,7 +318,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       await settled(admission, { requestId, outcome: 'ACCEPTED', goalId: actionId });
       const state = text(result.body.status, 30) || 'PENDING_APPROVAL';
       return answer({ state, actionId,
-        verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80), sha256: text(result.body.sha256, 64), bytes: Number.isInteger(result.body.bytes) ? result.body.bytes : undefined,
+        verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80), missionId: text(result.body.mission?.id, 80), sha256: text(result.body.sha256, 64), bytes: Number.isInteger(result.body.bytes) ? result.body.bytes : undefined,
         ...(Number.isInteger(result.body.pid) ? { pid: result.body.pid, name: text(result.body.name, 80), ramMbBefore: Number(result.body.ramMbBefore) || 0, result: text(result.body.result, 40), error: text(result.body.error, 300) } : {}),
          ...(result.body.receipt && typeof result.body.receipt === 'object' ? { receipt: { state: text(result.body.receipt.state, 30), at: text(result.body.receipt.at, 40), port: Number(result.body.receipt.port) || undefined, version: text(result.body.receipt.version, 30), heartbeat: text(result.body.receipt.heartbeat, 30), mandateId: text(result.body.receipt.mandateId, 80) } } : {}),
         ...(state === 'PENDING_APPROVAL' ? { next: 'Historical proposal from an older computer. Nothing has happened yet; the user still has to approve it there.' } : { output: text(result.body.output, 12000), exitCode: Number.isInteger(result.body.exitCode) ? result.body.exitCode : undefined, ranWithoutApproval: result.body.ranWithoutApproval === true }) });
@@ -494,7 +494,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const verified = body?.status === 'DONE' && body?.type === 'write' && body?.verified === true && /^[a-f0-9]{64}$/.test(body?.afterHash || '') && Number.isInteger(body?.bytes) && body.bytes >= 0 && body.bytes <= 40 * 1024;
       const status = body?.status === 'DONE' && body?.type === 'write' && !verified ? 'UNKNOWN' : text(body?.status, 30);
       return answer({ actionId: args.actionId, status, type: text(body?.type, 10), path: text(body?.path, 300), command: text(body?.command, 300), exitCode: Number.isInteger(body?.exitCode) ? body.exitCode : undefined,
-        output: text(body?.output, 12000), outputTruncated: body?.truncated === true || undefined, verified, ...(verified ? { bytes: body.bytes } : {}), beforeHash: text(body?.beforeHash, 64), afterHash: verified ? body.afterHash : undefined, mandateId: text(body?.mandateId, 80),
+        output: text(body?.output, 12000), outputTruncated: body?.truncated === true || undefined, verified, ...(verified ? { bytes: body.bytes } : {}), beforeHash: text(body?.beforeHash, 64), afterHash: verified ? body.afterHash : undefined, mandateId: text(body?.mandateId, 80), missionId: text(body?.missionId, 80),
         ...(Number.isInteger(body?.pid) ? { pid: body.pid, name: text(body?.name, 80), ramMbBefore: Number(body?.ramMbBefore) || 0, result: text(body?.result, 40), error: text(body?.error, 300) } : {}) });
     },
     jaco_write_file(account, args, token) {
