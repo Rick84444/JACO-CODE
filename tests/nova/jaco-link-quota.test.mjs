@@ -71,3 +71,41 @@ test('only verified paid credit raises the limit, and the client cannot set it',
   assert.equal(host.sent.filter(m => m.type === 'rpc').length, 2);
   assert.deepEqual(await (await restarted.fetch(new Request('https://internal/usage'))).json(), { used: 2, limit: 6 });
 });
+
+test('private mode room is owner-exempt: usage says exempt and calls past the limit are not refused or counted', async () => {
+  const { room, host, phone, storage } = setup({ LINK_ENABLED: 'private', LINK_OWNER_EMAIL: 'owner@example.com', LINK_FREE_CALLS: '1' });
+  await room.ready;
+  assert.deepEqual(await (await room.fetch(new Request('https://internal/usage'))).json(), { used: 0, limit: 1, exempt: true });
+  phone.attachment.ownerExempt = true; // set by the room from the internal header at connect time
+  for (let i = 0; i < 3; i++) { room.webSocketMessage(phone, call()); await settle(phone); phone.attachment.pending = []; }
+  assert.equal(host.sent.filter(m => m.type === 'rpc').length, 3);
+  assert.equal(phone.sent.filter(m => m.status === 402).length, 0, 'no QUOTA_EXCEEDED, no payment banner');
+  assert.equal((await storage.get('usage'))?.used ?? 0, 0, 'exempt calls are not counted');
+});
+
+test('public mode: only the internal owner header exempts, a client cannot set it', async () => {
+  const { room, phone } = setup({ LINK_ENABLED: '1', LINK_FREE_CALLS: '1' });
+  await room.ready;
+  assert.deepEqual(await (await room.fetch(new Request('https://internal/usage'))).json(), { used: 0, limit: 1 });
+  assert.deepEqual(await (await room.fetch(new Request('https://internal/usage', { headers: { 'x-jaco-link-owner-exempt': '1' } }))).json(),
+    { used: 0, limit: 1, exempt: true }, 'worker-set internal header (verified owner session/grant)');
+  // Non-owner phone socket without the attachment flag is still refused at the limit.
+  room.webSocketMessage(phone, call()); await settle(phone); phone.attachment.pending = [];
+  room.webSocketMessage(phone, call());
+  assert.equal((await settle(phone)).body.error, 'QUOTA_EXCEEDED');
+});
+
+test('owner grant flag survives issue and verify, non-owner grant is not exempt', async () => {
+  const { createGrantStore } = await import('../../site/jacocode.com/oauth-grant-store.mjs');
+  const data = new Map();
+  const storage = { transaction: async fn => fn({
+    get: async k => data.get(k), put: async (k, v) => data.set(k, v), delete: async k => data.delete(k),
+    list: async ({ prefix }) => new Map([...data].filter(([k]) => k.startsWith(prefix))),
+  }) };
+  const store = createGrantStore(storage);
+  const hash = 'A'.repeat(43);
+  assert.equal(await store.issueToken({ id: 'B'.repeat(22), hash, clientName: 'Owner chat', scopes: ['jaco.read'], exempt: true }), true);
+  assert.equal((await store.verify({ id: 'B'.repeat(22), accessHash: hash })).exempt, true);
+  assert.equal(await store.issueToken({ id: 'C'.repeat(22), hash, clientName: 'Customer chat', scopes: ['jaco.read'] }), true);
+  assert.equal((await store.verify({ id: 'C'.repeat(22), accessHash: hash })).exempt, false);
+});
