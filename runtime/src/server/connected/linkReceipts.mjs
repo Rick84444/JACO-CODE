@@ -36,3 +36,93 @@ export function projectLinkReceipts(actions, statusOf, limit = 20) {
       };
     });
 }
+
+// Durable receipt ledger: append-only JSONL beside the grant file
+// (.jaco/state/link-receipts.jsonl). Receipts used to live only in the
+// in-memory pendingActions list, so a restart or upgrade turned a DONE
+// receipt into NOT_FOUND. Only the sanitized record below is persisted:
+// never file content, full paths, command output or mission goal text.
+// A missing mandateId/hash/bytes stays null and is shown as missing;
+// an unknown status stays UNKNOWN and is never projected as green.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const str = (value, cap = 240) => typeof value === 'string' && value ? value.slice(0, cap) : null;
+const hashOrNull = value => SHA256.test(value || '') ? value : null;
+const intOrNull = value => Number.isInteger(value) && value >= 0 ? value : null;
+const codeOrNull = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{2,80}$/.test(value) ? value : null;
+// Relative workspace path only; an absolute path is reduced to its basename.
+const relPathOrNull = value => {
+  if (typeof value !== 'string' || !value) return null;
+  const shown = value.replace(/\\/g, '/');
+  return (path.isAbsolute(value) || /^[A-Za-z]:\//.test(shown) ? shown.split('/').pop() : shown).slice(0, 300) || null;
+};
+
+export function sanitizeLinkReceipt(action) {
+  if (!action || action.source !== 'link-assistant' || typeof action.id !== 'string' || !action.id) return null;
+  const r = action.result && typeof action.result === 'object' ? action.result : {};
+  return {
+    id: action.id,
+    source: 'link-assistant',
+    createdAt: str(action.createdAt, 40),
+    type: str(action.type, 60),
+    label: str(action.label) || '',
+    status: str(action.status, 60),
+    targetFilePath: relPathOrNull(action.targetFilePath),
+    mandateId: str(action.mandateId, 120) || str(r.mandateId, 120),
+    missionId: str(action.missionId, 120),
+    command: str(action.command, 60),
+    result: {
+      success: r.success === true,
+      verified: r.verified === true,
+      independentlyReadBack: r.independentlyReadBack === true,
+      beforeHash: hashOrNull(r.beforeHash),
+      afterHash: hashOrNull(r.afterHash),
+      bytes: intOrNull(r.bytes),
+      exitCode: Number.isInteger(r.exitCode) ? r.exitCode : null,
+      truncated: r.truncated === true,
+      error: codeOrNull(r.error) || codeOrNull(r.output),
+      pid: intOrNull(r.pid),
+      name: str(r.name, 120),
+      ramMbBefore: typeof r.ramMbBefore === 'number' && Number.isFinite(r.ramMbBefore) ? r.ramMbBefore : null,
+      result: str(r.result, 60),
+      state: str(r.state, 60),
+      at: str(r.at, 40),
+      version: str(r.version, 60),
+      heartbeat: str(r.heartbeat, 60),
+    },
+  };
+}
+
+const MAX_LOADED = 1000;
+
+/** Append-only durable store. Broken lines are skipped, never fatal and
+ *  never invented into a receipt. Latest record per action id wins. */
+export function createLinkReceiptStore(file) {
+  const byId = new Map();
+  try {
+    if (!file) throw new Error('no ledger file');
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-MAX_LOADED);
+    for (const line of lines) {
+      let record = null;
+      try { record = sanitizeLinkReceipt(JSON.parse(line)); } catch { record = null; }
+      if (record) { byId.delete(record.id); byId.set(record.id, record); }
+    }
+  } catch { /* no ledger yet: first receipt creates it */ }
+  return {
+    file,
+    append(action) {
+      const record = sanitizeLinkReceipt(action);
+      if (!record) return null;
+      if (file) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.appendFileSync(file, JSON.stringify(record) + '\n', { mode: 0o600 });
+      }
+      byId.delete(record.id);
+      byId.set(record.id, record);
+      return record;
+    },
+    get: id => byId.get(String(id ?? '')) || null,
+    list: () => [...byId.values()],
+  };
+}
