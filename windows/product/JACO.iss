@@ -72,6 +72,12 @@ Name: guardianautostart; Description: "Resume JACO background missions on Window
 
 [Registry]
 Root: HKCU; Subkey: "Software\JACO CODE"; ValueType: string; ValueName: "InstallRoot"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+; Protocol handler (deep link): jacocode.com can start the installed Desktop with jaco://start.
+; The handler only launches Desktop; the URL is never passed to a shell or executed as a command.
+Root: HKCU; Subkey: "Software\Classes\jaco"; ValueType: string; ValueName: ""; ValueData: "URL:JACO Desktop"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\jaco"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\jaco\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\JACO.ico"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\jaco\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{sys}\wscript.exe"" ""{app}\windows\product\JACO-launch.vbs"" ""%1"""; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JACO CODE"; ValueData: """{sys}\wscript.exe"" ""{app}\windows\product\JACO-launch.vbs"" --background"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]

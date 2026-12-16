@@ -10,7 +10,7 @@
 <select id="host" aria-label="Choose computer" hidden></select><button id="revoke" type="button" aria-label="Revoke this computer's access" hidden>Remove</button><button id="retry" type="button" aria-label="Refresh connection">↻</button><button id="notify" type="button" hidden>Notify me</button></section>
 <section id="login" class="notice" hidden><h1>Your Aura. All your devices.</h1><p>Sign in to your JACO account to reach your Windows computer. No tunnel or separate Android agent needed.</p>
 <a class="primary-link" href="/auth/google?next=%2Flink%2Fremote.html">Sign in with Google</a></section>
-<section id="pair" class="notice" hidden><h2>Connect your computer</h2><a class="primary-link" href="/link/install.html">Set up JACO Link on Windows</a><p>Open JACO on your Windows computer → Devices → JACO Link → Connect phone. Approve the computer with the same JACO account.</p><div class="actions"><a class="primary-link" href="/link/install.html">Install JACO on Windows</a><a class="jd-btn" href="/link/health.html">Your computers</a></div><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
+<section id="pair" class="notice" hidden><h2>Connect your computer</h2><a class="primary-link" href="/link/install.html">Set up JACO Link on Windows</a><p>JACO Desktop on your computer is the main system; this page only opens it and shows its status. Press Start to open Desktop on this computer, then approve the computer with the same JACO account. If nothing happens, JACO is not installed here yet — install it below.</p><div class="actions"><a class="primary-link" href="jaco://start">Starta JACO Desktop · Start JACO Desktop</a></div><div class="actions"><a class="primary-link" href="/link/install.html">Install JACO on Windows</a><a class="jd-btn" href="/link/health.html">Your computers</a></div><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
 <div id="pairChats" class="chats-pair" hidden></div>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Remote navigation">
@@ -69,7 +69,7 @@
 </section>
 <section id="plan" class="view" hidden><h2>Gameboard</h2><p>The real plan from the Windows runtime. You can steer and stop missions.</p><div id="plans"></div></section>
 <section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Saved knowledge items and evidence from your computer</p></div></div><div id="memories"></div></section>
-<section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>Nothing is approved automatically from the phone.</p><div id="approvals"></div></section>
+<section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>You can approve here from your phone or the cloud page. The approval follows your account, not the device, and no agent can stop it. Nothing is approved automatically — only your press counts.</p><p id="approval-chain" role="status" aria-live="polite" hidden></p><div id="approvals"></div></section>
 </main>
 <div id="error" class="error" role="alert" hidden></div>
 <footer>JACO CODE · Remote</footer>
