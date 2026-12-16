@@ -3683,6 +3683,11 @@ const notifyPhone = async (action) => {
         ? `Operator explicitly confirmed ${decision} for ${rawId}: ${confirmation.statement}`
         : requestedNote;
 
+      // The decision response must carry the execution outcome: a failed
+      // execution (e.g. FILE_CHANGED_SINCE_PROPOSAL) also leaves the pending
+      // list, so clients must never infer "applied" from disappearance.
+      let outcome: string = 'recorded';
+      let outcomeError: string | null = null;
       if (kind === 'action') {
         const action = pendingActions.find(item => item.id === id);
         if (!action || action.status !== 'pending') throw new Error('ACTION_NOT_PENDING');
@@ -3690,8 +3695,15 @@ const notifyPhone = async (action) => {
           action.status = 'approved';
           if (action.type === 'terminal_exec') await executeTerminalAction(action);
           else if (action.type === 'file_write') await executeFileWriteAction(action);
+          const result: any = (action as any).result;
+          if (action.status === 'executed' && result?.success !== false) outcome = 'applied';
+          else {
+            outcome = 'failed';
+            outcomeError = String(result?.output || result?.error || 'APPLY_FAILED');
+          }
         } else if (decision === 'reject') {
           action.status = 'rejected';
+          outcome = 'rejected';
         } else throw new Error('INVALID_ACTION_DECISION');
       } else if (kind === 'job') {
         if (decision === 'approve') {
@@ -3749,12 +3761,15 @@ const notifyPhone = async (action) => {
 
       seerLiveWorkstream.record({
         actor: 'Aura Approval Center',
-        type: 'operator.approval.resolved',
-        message: `${rawId} → ${decision}`,
-        verified: true,
-        receipt: { approvalId: rawId, decision, confirmation },
+        type: outcome === 'failed' ? 'operator.approval.apply-failed' : 'operator.approval.resolved',
+        message: `${rawId} → ${decision}${outcome === 'failed' ? ` (not applied: ${outcomeError})` : ''}`,
+        verified: outcome !== 'failed',
+        receipt: { approvalId: rawId, decision, confirmation, outcome, error: outcomeError },
       });
-      res.json({ success: true, approvalId: rawId, decision, confirmation, approvals: buildAuraApprovalCenter() });
+      if (outcome === 'failed') {
+        return res.status(409).json({ success: false, outcome, error: outcomeError, approvalId: rawId, decision, confirmation, approvals: buildAuraApprovalCenter() });
+      }
+      res.json({ success: true, outcome, approvalId: rawId, decision, confirmation, approvals: buildAuraApprovalCenter() });
     } catch (error: any) {
       res.status(409).json({ success: false, error: error?.message || String(error) });
     }

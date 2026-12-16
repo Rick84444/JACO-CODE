@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  projectDesktopStart, desktopStartText, approvalChainText,
+  projectDesktopStart, desktopStartText, approvalChainText, projectApprovalOutcome,
   DESKTOP_START_URL, START_TIMEOUT_MS,
 } from '../../site/jacocode.com/public/link/start-state.mjs';
 
@@ -69,7 +69,7 @@ test('remote approval chain is visible and follows the account, never silent', (
   assert.match(approvalChainText({ phase: 'approved-waiting', at, device: 'JACO Link', lang: 'sv-SE' }), /Godkänt .*väntar på datorn/);
   assert.match(approvalChainText({ phase: 'applied', at, lang: 'sv-SE' }), /tillämpat på datorn.*[Kk]vitto/);
   assert.match(approvalChainText({ phase: 'still-pending', at, lang: 'sv-SE' }), /ännu inte tillämpat/);
-  assert.match(approvalChainText({ phase: 'failed', lang: 'sv-SE' }), /kunde inte bekräftas.*inget har godkänts automatiskt/i);
+  assert.match(approvalChainText({ phase: 'failed', lang: 'sv-SE' }), /Utfallet är okänt.*Tryck INTE igen/);
   const remoteJs = read('site/jacocode.com/public/link/remote.js');
   assert.match(remoteJs, /approvalChainText/);
   assert.match(remoteJs, /approved-waiting/);
@@ -83,4 +83,64 @@ test('agents are told to guide via the start button and plain status', () => {
   const gateway = read('site/jacocode.com/mcp-gateway.mjs');
   assert.match(gateway, /Start JACO Desktop button/);
   assert.match(gateway, /online, off, or not installed/);
+});
+
+test('failed approval is never shown as applied (no false receipt)', () => {
+  const at = Date.parse('2026-12-16T19:00:00+01:00');
+  // Runtime says execution failed: exact failure, even though the item is
+  // gone from the pending list.
+  const failed = projectApprovalOutcome({ response: { success: false, outcome: 'failed', error: 'FILE_CHANGED_SINCE_PROPOSAL' }, stillPending: false });
+  assert.equal(failed.phase, 'apply-failed');
+  assert.equal(failed.reason, 'FILE_CHANGED_SINCE_PROPOSAL');
+  const text = approvalChainText({ phase: failed.phase, reason: failed.reason, at, lang: 'sv-SE' });
+  assert.match(text, /kunde INTE tillämpa.*FILE_CHANGED_SINCE_PROPOSAL/);
+  assert.match(text, /inget kvitto/i);
+  assert.doesNotMatch(text, /tillämpat på datorn\. Kvitto/);
+  // Transport refusal with exact code is also apply-failed, not applied.
+  assert.deepEqual(projectApprovalOutcome({ transportError: Error('FILE_CHANGED_SINCE_PROPOSAL') }),
+    { phase: 'apply-failed', reason: 'FILE_CHANGED_SINCE_PROPOSAL' });
+  // Only explicit runtime outcome counts as applied.
+  assert.equal(projectApprovalOutcome({ response: { success: true, outcome: 'applied' }, stillPending: false }).phase, 'applied');
+  assert.equal(projectApprovalOutcome({ response: { success: true, outcome: 'rejected' }, stillPending: false }).phase, 'applied');
+  // Negative: disappearance without outcome proof (old runtime) is unknown.
+  assert.equal(projectApprovalOutcome({ response: { success: true }, stillPending: false }).phase, 'unknown');
+  assert.equal(projectApprovalOutcome({ response: { success: true, outcome: 'recorded' }, stillPending: false }).phase, 'recorded');
+  assert.equal(projectApprovalOutcome({ response: { success: true }, stillPending: true }).phase, 'still-pending');
+  // Remote client must use the projection, never infer applied from pending.
+  const remoteJs = read('site/jacocode.com/public/link/remote.js');
+  assert.match(remoteJs, /projectApprovalOutcome/);
+  assert.doesNotMatch(remoteJs, /still\?'still-pending':'applied'/);
+  // Runtime decision route carries outcome and fails closed on apply failure.
+  const server = read('runtime/server.ts');
+  assert.match(server, /outcome = 'failed'/);
+  assert.match(server, /status\(409\)\.json\(\{ success: false, outcome, error: outcomeError/);
+  assert.match(server, /verified: outcome !== 'failed'/);
+});
+
+test('unknown outcome never claims pending or urges retry', () => {
+  for (const code of ['OUTCOME_UNKNOWN_CHECK_PC', 'CONNECTION_LOST_RESULT_UNKNOWN', 'REQUEST_TIMEOUT']) {
+    const outcome = projectApprovalOutcome({ transportError: Error(code) });
+    assert.equal(outcome.phase, 'unknown', code);
+    const sv = approvalChainText({ phase: outcome.phase, lang: 'sv-SE' });
+    assert.match(sv, /Utfallet är okänt/);
+    assert.match(sv, /Tryck INTE igen/);
+    assert.doesNotMatch(sv, /ligger kvar|försök igen —/);
+    const en = approvalChainText({ phase: outcome.phase, lang: 'en' });
+    assert.match(en, /outcome is unknown/i);
+    assert.match(en, /Do NOT press again/);
+  }
+  // Never sent is the only case that may say it stays pending.
+  assert.equal(projectApprovalOutcome({ transportError: Error('PC_OFFLINE') }).phase, 'not-sent');
+  assert.match(approvalChainText({ phase: 'not-sent', lang: 'sv-SE' }), /skickades aldrig.*ligger kvar/);
+});
+
+test('service worker offline shell includes start-state.mjs', () => {
+  const sw = read('site/jacocode.com/public/link/sw.js');
+  assert.match(sw, /'\/link\/start-state\.mjs'/);
+  // Every module remote.js imports must be in the offline shell, or the
+  // Remote PWA breaks offline.
+  const remoteJs = read('site/jacocode.com/public/link/remote.js');
+  const imports = [...remoteJs.matchAll(/from '\.\/([a-z0-9-]+\.(?:js|mjs))'/g)].map(m => '/link/' + m[1]);
+  assert.ok(imports.length >= 4, imports.join(','));
+  for (const path of imports) assert.ok(sw.includes(`'${path}'`), `missing in SHELL: ${path}`);
 });

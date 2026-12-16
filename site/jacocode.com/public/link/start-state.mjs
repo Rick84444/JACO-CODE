@@ -85,7 +85,7 @@ export function desktopStartText(projection, lang = 'en') {
 // computer -> applied -> receipt. Approving requires the computer online
 // today because the decision is applied by the runtime; if it is offline the
 // chain must say so exactly instead of failing silently.
-export function approvalChainText({ phase, decision = 'approve', at = null, device = null, lang = 'en' } = {}) {
+export function approvalChainText({ phase, decision = 'approve', at = null, device = null, lang = 'en', reason = null } = {}) {
   const sv = String(lang || 'en').toLowerCase().startsWith('sv');
   const when = at ? new Date(at).toLocaleTimeString(sv ? 'sv-SE' : 'en-GB', { hour: '2-digit', minute: '2-digit' }) : '';
   const from = device ? (sv ? ` från ${device}` : ` from ${device}`) : '';
@@ -105,10 +105,55 @@ export function approvalChainText({ phase, decision = 'approve', at = null, devi
       ? `${approved ? 'Godkänt' : 'Beslutat'} ${when}${from} — datorn har ännu inte tillämpat det. Det ligger kvar som väntande; inget har utförts dubbelt.`
       : `${approved ? 'Approved' : 'Decided'} ${when}${from} — the computer has not applied it yet. It stays pending; nothing ran twice.`;
   }
-  if (phase === 'failed') {
+  if (phase === 'apply-failed') {
+    const code = reason ? ` (${reason})` : '';
     return sv
-      ? 'Beslutet kunde inte bekräftas. Inget har godkänts automatiskt. Kontrollera att datorn är online och försök igen — beslutet ligger kvar.'
-      : 'The decision could not be confirmed. Nothing was approved automatically. Check that the computer is online and try again — the decision is still there.';
+      ? `${approved ? 'Godkänt' : 'Beslutat'} ${when}${from} — datorn kunde INTE tillämpa det${code}. Inget har utförts och det är inget kvitto. Ett nytt förslag behövs innan du godkänner igen.`
+      : `${approved ? 'Approved' : 'Decided'} ${when}${from} — the computer could NOT apply it${code}. Nothing was carried out and this is not a receipt. A new proposal is needed before you approve again.`;
+  }
+  if (phase === 'recorded') {
+    return sv
+      ? `${approved ? 'Godkänt' : 'Beslutat'} ${when}${from} — beslutet är registrerat på datorn. Följ kvittot i Desktop/Gameboard; det är ännu inte bevisat tillämpat.`
+      : `${approved ? 'Approved' : 'Decided'} ${when}${from} — the decision is recorded on the computer. Follow the receipt in Desktop/Gameboard; it is not yet proven applied.`;
+  }
+  if (phase === 'not-sent') {
+    return sv
+      ? 'Beslutet skickades aldrig — datorn var inte nåbar. Det ligger kvar som väntande och du kan försöka igen när datorn är online.'
+      : 'The decision was never sent — the computer was not reachable. It stays pending and you can try again when the computer is online.';
+  }
+  if (phase === 'failed' || phase === 'unknown') {
+    // The answer was lost on the way: the decision may already have reached
+    // the computer and been applied. Never claim it is still pending and
+    // never urge a retry before the pending list / receipt is checked.
+    return sv
+      ? 'Utfallet är okänt — svaret tappades på vägen. Beslutet kan redan ha nått datorn och tillämpats. Tryck INTE igen förrän du kontrollerat väntande beslut och kvittot i Desktop/Gameboard.'
+      : 'The outcome is unknown — the answer was lost on the way. The decision may already have reached the computer and been applied. Do NOT press again until you have checked the pending decisions and the receipt in Desktop/Gameboard.';
   }
   return sv ? 'Väntar på ditt beslut.' : 'Waiting for your decision.';
+}
+
+// Project the approval chain from proof, never from disappearance. An item
+// leaving the pending list is NOT proof it was applied: a failed execution
+// (e.g. FILE_CHANGED_SINCE_PROPOSAL) also leaves the list. Only an explicit
+// outcome from the runtime counts as applied; anything else is unknown.
+export function projectApprovalOutcome({ response = null, stillPending = null, transportError = null } = {}) {
+  if (transportError) {
+    const code = String(transportError?.message || transportError);
+    // Never sent: safe to say it stays pending. Exact runtime refusal: the
+    // computer answered and did not apply it. Anything else: unknown.
+    if (code === 'PC_OFFLINE' || code === 'REMOTE_BUSY') return { phase: 'not-sent', reason: code };
+    if (/^[A-Z][A-Z0-9_]{2,}$/.test(code) && !code.includes('UNKNOWN') && code !== 'CONNECTION_LOST_RESULT_UNKNOWN' && code !== 'REQUEST_TIMEOUT') {
+      return { phase: 'apply-failed', reason: code };
+    }
+    return { phase: 'unknown', reason: code };
+  }
+  const outcome = response?.outcome;
+  if (outcome === 'failed' || response?.success === false) {
+    return { phase: 'apply-failed', reason: response?.error || 'APPLY_FAILED' };
+  }
+  if (outcome === 'applied' || outcome === 'rejected') return { phase: 'applied', reason: null };
+  if (stillPending === true) return { phase: 'still-pending', reason: null };
+  if (outcome === 'recorded') return { phase: 'recorded', reason: null };
+  // Gone from pending without outcome proof (old runtime): unknown, never applied.
+  return { phase: 'unknown', reason: 'NO_OUTCOME_PROOF' };
 }

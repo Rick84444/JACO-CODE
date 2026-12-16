@@ -2,7 +2,7 @@ import { desktop } from './windows.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
-import { approvalChainText } from './start-state.mjs';
+import { approvalChainText, projectApprovalOutcome } from './start-state.mjs';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
@@ -245,17 +245,28 @@ async function decision(a,choice){
   // whole chain visibly: APPROVED (time/device) -> waiting -> applied.
   const at=Date.now(), lang=navigator.language||'en';
   const chain=$('approval-chain');
-  const showChain=phase=>{ if(chain){chain.hidden=false;chain.textContent=approvalChainText({phase,decision:choice,at,device:'JACO Link',lang});} };
+  const showChain=(phase,reason=null)=>{ if(chain){chain.hidden=false;chain.textContent=approvalChainText({phase,decision:choice,at,device:'JACO Link',lang,reason});} };
   showChain('approved-waiting');
   try{
-    await wsSend('POST','/api/aura/workbench/approvals/'+linkPathId(a.id)+'/decision',{
+    const response=await wsSend('POST','/api/aura/workbench/approvals/'+linkPathId(a.id)+'/decision',{
       decision:choice,note:'Decision made by the operator in JACO Link (phone/cloud)',
     });error('');
-    const data=await wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000});
-    const still=(Array.isArray(data.items)?data.items:[]).some(item=>item.id===a.id);
-    showChain(still?'still-pending':'applied');
+    // Disappearing from pending is not proof of applied: a failed execution
+    // leaves the list too. Only the runtime outcome counts.
+    let still=null;
+    try{
+      const data=await wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000});
+      still=(Array.isArray(data.items)?data.items:[]).some(item=>item.id===a.id);
+    }catch{ /* outcome from the decision response still decides */ }
+    const outcome=projectApprovalOutcome({response,stillPending:still});
+    showChain(outcome.phase,outcome.reason);
+    if(outcome.phase==='apply-failed'||outcome.phase==='unknown')error(approvalChainText({phase:outcome.phase,decision:choice,at,device:'JACO Link',lang,reason:outcome.reason}));
     await refreshDecisions();
-  }catch(e){showChain('failed');error(approvalChainText({phase:'failed',lang})+' ('+e.message+')');}
+  }catch(e){
+    const outcome=projectApprovalOutcome({transportError:e});
+    showChain(outcome.phase,outcome.reason);
+    error(approvalChainText({phase:outcome.phase,decision:choice,at,device:'JACO Link',lang,reason:outcome.reason}));
+  }
 }
 // Wake a sleeping or switched-off computer. JACO picks another of your devices on the same home network by itself.
 const WAKE_ADVICE={
