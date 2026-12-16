@@ -5,6 +5,29 @@ const valid=/^[A-Za-z0-9_-]{18,28}$/.test(code);
 $('paircode').textContent=valid?'Pairing code: '+code:'The pairing code is missing or invalid.';
 if(!valid)document.getElementById("authorize").hidden=true;
 const next=valid?'/link/connect.html?code='+encodeURIComponent(code):'/link/connect.html';
+// Pairing approval is not proof of an online host or working MCP tools.
+async function showConnectionState(deviceId){
+  $('response').textContent='Pairing approved. Waiting for this computer to connect.';
+  if(!/^[A-Za-z0-9_-]{18,28}$/.test(deviceId||'')){
+    $('response').textContent='Pairing approved. Connection not yet verified. Return to your chat and test the connection.';
+    return;
+  }
+  for(let attempt=0;attempt<6;attempt++){
+    try{
+      const r=await fetch('/link/v1/hosts',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(3000)});
+      if(r.status===401||r.status===403)break;
+      if(r.ok){
+        const {hosts=[]}=await r.json();
+        if(Array.isArray(hosts)&&hosts.some(host=>host.deviceId===deviceId&&host.online===true)){
+          $('response').textContent='This computer is online. Return to your chat and test a JACO tool. Tool readiness has not yet been verified.';
+          return;
+        }
+      }
+    }catch{/* Approval succeeded; a failed connection check must not repeat the claim. */}
+    if(attempt<5)await new Promise(resolve=>setTimeout(resolve,2000));
+  }
+  $('response').textContent='Pairing approved. Connection not yet verified. Check JACO on Windows, then test the connection in your chat.';
+}
 async function run(){
 
   try{
@@ -35,7 +58,7 @@ $('authorize').addEventListener('click',async()=>{
     });
     const result=await r.json();
     if(!r.ok)throw Error(result.error||'PAIRING_FAILED');
-    $('response').textContent='Approved. The Windows computer connects automatically. Now open JACO Remote on your phone with the same account.';
+    await showConnectionState(result.deviceId);
   }catch(e){$('response').textContent='The pairing could not be confirmed: '+e.message;$('authorize').disabled=false;}
 });
 let busy=false;
@@ -61,8 +84,8 @@ async function showInbox(){
       try{
         const response=await fetch('/link/v1/enrollment/approve',{method:'POST',credentials:'same-origin',
           headers:{'content-type':'application/json'},body:JSON.stringify({requestId:item.requestId})});
-        $('response').textContent=response.ok?'Approved. Waiting for the computer to connect.':
-          response.status===410?'This request expired. Start a new request on the computer.':'Could not approve this computer.';
+        if(response.ok)await showConnectionState(item.requestId);
+        else $('response').textContent=response.status===410?'This request expired. Start a new request on the computer.':'Could not approve this computer.';
       }catch{$('response').textContent='Could not reach JACO Link.';}
       finally{busy=false;await showInbox().catch(()=>{});}
     });
