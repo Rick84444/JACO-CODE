@@ -23,7 +23,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
   });
   const granted = g => ({ scopes: g.scopes, expiresAt: g.access.at(-1).until });
   return {
-    async issue({ id, codeHash, challenge, clientId, clientName, redirectUri, scopes, member, codeSeconds = 120 }) {
+    async issue({ id, codeHash, challenge, clientId, clientName, redirectUri, scopes, member, exempt, codeSeconds = 120 }) {
       if (!ID.test(String(id || '')) || !HASH.test(String(codeHash || '')) || !HASH.test(String(challenge || '')) ||
           !Array.isArray(scopes) || !scopes.length) return false;
       const t = now();
@@ -39,13 +39,13 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         kept.sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
         while (kept.length >= MAX_GRANTS) await tx.delete(kept.shift()[0]);
         await tx.put(PREFIX + id, { id, codeHash, codeUntil: t + codeSeconds, codeUsed: false, challenge, clientId, clientName, redirectUri,
-          scopes, member: member || null, createdAt: t, lastUsedAt: t, idleUntil: t + IDLE_SECONDS, expiresAt: t + TOTAL_SECONDS,
+          scopes, member: member || null, exempt: exempt === true, createdAt: t, lastUsedAt: t, idleUntil: t + IDLE_SECONDS, expiresAt: t + TOTAL_SECONDS,
           access: [], refresh: [], used: [], previous: null });
         return true;
       });
     },
     /** A personal access token: a grant with no sign-in flow. Only its hash is stored; it ends at the owner's removal or at expiry. */
-    async issueToken({ id, hash, clientName, scopes, member, seconds = TOTAL_SECONDS }) {
+    async issueToken({ id, hash, clientName, scopes, member, exempt, seconds = TOTAL_SECONDS }) {
       if (!ID.test(String(id || '')) || !HASH.test(String(hash || '')) || !Array.isArray(scopes) || !scopes.length) return false;
       const t = now();
       return storage.transaction(async tx => {
@@ -54,7 +54,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         kept.sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
         if (kept.length >= MAX_GRANTS) return false; // a token never pushes an assistant out; the owner removes one first
         await tx.put(PREFIX + id, { id, codeHash: '', codeUntil: t + seconds, codeUsed: true, challenge: '', clientId: 'personal-token', clientName: String(clientName).slice(0, 60),
-          redirectUri: '', scopes, member: member || null, createdAt: t, lastUsedAt: t, idleUntil: t + seconds, expiresAt: t + seconds,
+          redirectUri: '', scopes, member: member || null, exempt: exempt === true, createdAt: t, lastUsedAt: t, idleUntil: t + seconds, expiresAt: t + seconds,
           access: [{ hash, until: t + seconds }], refresh: [], used: [], previous: null });
         return true;
       });
@@ -99,7 +99,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         const token = g && live(g, t) && (g.access || []).find(a => a.hash === accessHash && a.until > t);
         if (!token || !admitted(g, member)) return null;
         if (t - g.lastUsedAt > 3600) await tx.put(PREFIX + id, { ...g, lastUsedAt: t, idleUntil: g.clientId === 'personal-token' ? g.expiresAt : t + IDLE_SECONDS });
-        return { scopes: g.scopes, expiresAt: token.until };
+        return { scopes: g.scopes, expiresAt: token.until, exempt: g.exempt === true };
       });
     },
     async revokeToken({ id, hash, clientId }) {
