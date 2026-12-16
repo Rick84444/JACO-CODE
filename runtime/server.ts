@@ -2968,6 +2968,10 @@ const notifyPhone = async (action) => {
     // An approved mission applies the assistant's change now and remembers what was approved and what was done.
     onMissionAction: (action: any) => {
       void executeFileWriteAction(action as PendingAction).then(async () => {
+        // The executed/failed mission state is a receipt update: persist it in
+        // the durable ledger so status survives restart and upgrade.
+        try { linkWorkspace.recordReceipt(action); }
+        catch { console.warn('[link] mission receipt could not be persisted:', action.id); }
         try {
           const dir = path.join(WORKSPACE_ROOT, '.jaco', 'state', 'missions');
           await fs.promises.mkdir(dir, { recursive: true });
@@ -3178,9 +3182,9 @@ const notifyPhone = async (action) => {
         primaryGoal: (await seerOperatorGoal()) || live.primaryGoal || connectedRuntime.novaMissions.current()?.goal || null,
       });
       // The same chat receipts the harness reports, so Desktop shows the identical
-      // actionId/status/SHA-256/mandateId. In-memory store: after a restart the list
-      // is empty and the UI says so exactly instead of showing stale proof.
-      const linkReceipts = projectLinkReceipts(pendingActions, (id: string) => linkWorkspace.status(id));
+      // actionId/status/SHA-256/mandateId. Durable ledger: receipts survive
+      // restart and upgrade instead of answering NOT_FOUND.
+      const linkReceipts = projectLinkReceipts(linkWorkspace.receiptActions(), (id: string) => linkWorkspace.status(id));
       res.json({ success: true, ...projection, financialOptions: financialOptions(mcpHost.status()), exchange: gameboardExchange.position('global'), linkReceipts });
     } catch (error: any) { res.status(503).json({ success: false, error: String(error?.message || error) }); }
   });

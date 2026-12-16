@@ -15,6 +15,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { REMOTE_COMMAND_RETIRED } from '../../../../site/jacocode.com/link-protocol.mjs';
 import { createProcessTools } from './processTools.mjs';
+import { createLinkReceiptStore } from './linkReceipts.mjs';
 
 export const WORKSPACE_ACCESS = ['off', 'read', 'act'];
 export const MANDATE_SCOPE = ['read', 'write', 'edit', 'processes', 'activate', 'command', 'screen'];
@@ -90,8 +91,20 @@ const inside = (base, target) => {
  * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null },
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null },
   processTools = createProcessTools()) {
+  // Durable receipts beside the grant file (.jaco/state/link-receipts.jsonl):
+  // a restart or upgrade must not turn a DONE receipt into NOT_FOUND.
+  const receiptStore = createLinkReceiptStore(typeof file === 'string' && file ? path.join(path.dirname(file), 'link-receipts.jsonl') : null);
+  const queuedActions = [];
+  const recordReceipt = action => {
+    try { receiptStore.append(action); }
+    catch { throw refuse('RECEIPT_PERSIST_FAILED', 500); }
+    const at = queuedActions.findIndex(a => a.id === action.id);
+    if (at >= 0) queuedActions.splice(at, 1);
+    queuedActions.push(action);
+  };
+  const queue = action => { recordReceipt(action); if (queueAction) queueAction(action); };
   const currentGrant = () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch { return null; }
@@ -167,6 +180,14 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
   const newId = () => `action-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
   return {
     access,
+    /** Persist a later state of an already queued action (mission execution updates). */
+    recordReceipt,
+    /** Every link-assistant action this runtime knows, durable ones included, oldest first. */
+    receiptActions() {
+      const byId = new Map(receiptStore.list().map(a => [a.id, a]));
+      for (const action of queuedActions) { byId.delete(action.id); byId.set(action.id, action); }
+      return [...byId.values()];
+    },
     approvalPath(action) {
       const { project: governed } = need('act');
       const { full, project } = safe(action?.targetFilePath, governed);
@@ -410,7 +431,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       return { state: 'OK', ...status };
     },
     status(id) {
-      const action = find(String(id ?? ''));
+      const action = (find ? find(String(id ?? '')) : null) || receiptStore.get(id);
       if (!action || action.source !== 'link-assistant') throw refuse('NOT_FOUND', 404);
       const state = { pending: 'PENDING_APPROVAL', approved: 'RUNNING', rejected: 'REJECTED', executed: 'DONE', failed: 'FAILED' }[action.status] || 'UNKNOWN';
       const result = action.result && typeof action.result === 'object' ? action.result : null;
