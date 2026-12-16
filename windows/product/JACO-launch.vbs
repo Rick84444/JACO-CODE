@@ -8,6 +8,9 @@ root = fso.GetParentFolderName(WScript.ScriptFullName)
 background = False
 If WScript.Arguments.Count > 0 Then
   If WScript.Arguments(0) = "--background" Then background = True
+  ' Protocol handler (jaco://start from jacocode.com): the URL only means
+  ' "open Desktop". It is never passed to PowerShell or any shell, and no
+  ' part of it is executed, so a web page cannot smuggle a command in.
 End If
 command = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " & Chr(34) & root & "\Start-JACO.ps1" & Chr(34)
 If background Then command = command & " -NoBrowser"

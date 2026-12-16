@@ -89,7 +89,11 @@ test('Windows setup is available by explicit click, never on a page visit', () =
 });
 
 test('install page never confuses account presence with this device, including repeat visits', async () => {
-  const js = readFileSync('site/jacocode.com/public/link/install.js', 'utf8');
+  const rawJs = readFileSync('site/jacocode.com/public/link/install.js', 'utf8');
+  // install.js imports the pure start-state projection; inline it for the VM.
+  const projection = readFileSync('site/jacocode.com/public/link/start-state.mjs', 'utf8')
+    .replace(/^export /gm, '');
+  const js = projection + rawJs.replace(/^import .*$/m, '');
   const { runInNewContext } = await import('node:vm');
   const cases = [
     { status: 401, hosts: [], expected: /until you sign in/ },
@@ -103,7 +107,7 @@ test('install page never confuses account presence with this device, including r
       const document = {
         createElement: () => ({}),
         getElementById(id) {
-          if (!nodes.has(id)) nodes.set(id, { textContent: '', replaceChildren(...children) { this.children = children; } });
+          if (!nodes.has(id)) nodes.set(id, { textContent: '', addEventListener() {}, replaceChildren(...children) { this.children = children; } });
           return nodes.get(id);
         },
       };

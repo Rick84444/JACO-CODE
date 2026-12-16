@@ -249,7 +249,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
   const installUrl = origin + '/link/install.html';
   const CONNECT = () => ({
     firstRun: true,
-    doThisFirst: `Before anything else, lead the user to connect their computer through JACO Link. Tell them, in their own language: (1) open ${installUrl}; if already installed, start JACO CODE and reconnect in Devices. For a fresh installation, press Download JACO for Windows; (2) open the downloaded JACO-Setup.exe, accept the terms and confirm full access to the computer in the setup wizard; (3) JACO starts and shows a code, approve it in the browser with the same Google account as in this chat; (4) come back and say "check again". Do not call other JACO tools until jaco_account lists an online computer.`,
+    doThisFirst: `Before anything else, lead the user to connect their computer through JACO Link. Tell them, in their own language: (1) open ${installUrl}; if already installed, press the big Start JACO Desktop button on that page (it opens the installed Desktop; the page shows in plain language whether the computer is online, off, or not installed), then reconnect in Devices if asked. For a fresh installation, press Download JACO for Windows; (2) open the downloaded JACO-Setup.exe, accept the terms and confirm full access to the computer in the setup wizard; (3) JACO starts and shows a code, approve it in the browser with the same Google account as in this chat; (4) come back and say "check again". Do not call other JACO tools until jaco_account lists an online computer.`,
     installUrl, steps: PAIRING_STEPS,
   });
   async function computer(account, wanted) {
