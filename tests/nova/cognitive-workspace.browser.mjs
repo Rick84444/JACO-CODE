@@ -100,8 +100,9 @@ app.post('/api/aura/voice/speak',(req,res)=>{
   res.setHeader('content-type','audio/wav');res.end(speechWav());
 });
 app.use('/api',(_req,res)=>res.status(503).json({success:false,error:'TEST_ENDPOINT_UNAVAILABLE'}));
-app.use(express.static(path.join(release,'dist')));
-app.get('*',(_req,res)=>res.sendFile(path.join(release,'dist/index.html')));
+const clientDist=process.env.JACO_UI_DIST || path.join(release,'dist');
+app.use(express.static(clientDist));
+app.get('*',(_req,res)=>res.sendFile(path.join(clientDist,'index.html')));
 const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
 const base='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({headless:true,...(process.env.JACO_BROWSER_EXECUTABLE?{executablePath:process.env.JACO_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage','--enable-unsafe-swiftshader','--use-angle=swiftshader']}: {})});
@@ -142,7 +143,7 @@ const canvas = label => ({ click: async () => {
     else await page.getByRole('navigation', { name: 'Arbetsyta' }).getByRole('button', { name: label, exact: true }).click();
     return;
   }
-  if (['Samtal', 'Arbete', 'Agenter'].includes(label)) {
+  if (['Samtal', 'Arbete', 'Driftstatus'].includes(label)) {
     await page.getByRole('navigation', { name: 'Mobilnavigation' }).getByRole('button', { name: label, exact: true }).click();
     return;
   }
@@ -164,6 +165,14 @@ try {
     await english.goto(base,{waitUntil:'domcontentloaded'});
     assert.equal(await english.evaluate(() => document.documentElement.lang),'en','English must be the default on a fresh browser');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Work',exact:true}).waitFor();
+    await english.getByRole('textbox',{name:'Message to JACO'}).fill('Keep the same Aura draft');
+    await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Runtime details',exact:true}).click();
+    await english.getByTestId('agent-board').waitFor();
+    assert.equal(await english.getByRole('button',{name:'New mission',exact:true}).count(),0);
+    await english.getByRole('button',{name:'Open Aura conversation',exact:true}).click();
+    assert.equal(await english.getByRole('textbox',{name:'Message to JACO'}).inputValue(),'Keep the same Aura draft');
+    assert.equal(requests.some(r=>r.kind==='goal'),false,'runtime details must not start a parallel mission');
+    passed('Runtime details shares the original Aura conversation without a second goal composer');
     await english.getByRole('combobox',{name:'Language'}).selectOption('sv');
     await english.getByRole('navigation',{name:'Arbetsyta'}).getByRole('button',{name:'Arbete',exact:true}).waitFor();
     await english.reload({waitUntil:'domcontentloaded'});

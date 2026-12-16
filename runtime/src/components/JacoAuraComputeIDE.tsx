@@ -62,7 +62,6 @@ import { AuraProjectPicker } from './AuraProjectPicker';
 import { canSwitchProject } from '../lib/auraProject.mjs';
 import { readWorkspaceDrafts, writeWorkspaceDrafts } from '../lib/auraRecovery.mjs';
 import { AuraIntegrationsPanel } from './AuraIntegrationsPanel';
-import { NovaPlannerCard } from './NovaPlannerCard';
 import { ActivationCard, useActivationReport } from './ActivationCard';
 import { FirstRunGuide } from './FirstRunGuide';
 // Loaded only when the operator opens this workspace; idle Aura stays small.
@@ -490,11 +489,9 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const [fileMutationBusy, setFileMutationBusy] = useState(false);
   const [fileMutationNotice, setFileMutationNotice] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [goal, setGoal] = useState('');
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [missionSubmitting, setMissionSubmitting] = useState(false);
-  const [missionNotice, setMissionNotice] = useState<string | null>(null);
   const [showApprovals, setShowApprovals] = useState(false);
   useEffect(() => {
     if (!showApprovals) return;
@@ -755,7 +752,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       }).then(json);
       setMcpGitUrl('');
       setMcpGitRef('');
-      setMissionNotice(`MCP source staged: ${data?.source?.id || repoUrl}. Approval is required before activation.`);
+      setIntegrationNotice(`MCP source staged: ${data?.source?.id || repoUrl}. Approval is required before activation.`);
       setShowApprovals(true);
       await refresh();
     } catch (error: any) {
@@ -980,11 +977,10 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const missionGoals = new Map(missions.map(m => [m.id, m.goal]));
   const missionPhase = String(mission?.phase || mission?.status || (latestMission ? `NO ACTIVE MISSION (latest ${latestMission.status})` : 'NO ACTIVE MISSION'));
 
-  const startGoal = async (explicitGoal?: string, toolHint?: AuraSelectedTool | null, attachmentIds?: string[], executionMode?: 'autonomous', harnessModel?: {providerId:string;model:string}) => {
-    const trimmed = String(explicitGoal ?? goal).trim();
+  const startGoal = async (explicitGoal: string, toolHint?: AuraSelectedTool | null, attachmentIds?: string[], executionMode?: 'autonomous', harnessModel?: {providerId:string;model:string}) => {
+    const trimmed = explicitGoal.trim();
     if (!trimmed || missionSubmitting) return;
     setMissionSubmitting(true);
-    setMissionNotice(null);
     try {
       const data = await fetch('/api/aura/workbench/start-goal', {
         method: 'POST',
@@ -1002,15 +998,10 @@ export const JacoAuraComputeIDE: React.FC = () => {
           } : null,
         }),
       }).then(json);
-      if (explicitGoal == null) setGoal('');
       const acceptedGoal = data.goal || data.mission;
       if (!acceptedGoal?.id) throw new Error('GOAL_ACKNOWLEDGEMENT_INVALID');
-      setMissionNotice(data.degraded ? `SEER unavailable. Nova registered this mission: ${acceptedGoal.id}` : `Mission registered: ${acceptedGoal.id}`);
       void refresh({ includeFiles: false }).catch(() => {});
       return { ...data, goal: acceptedGoal };
-    } catch (error: any) {
-      setMissionNotice(`Mission registration could not be confirmed: ${error?.message || String(error)}`);
-      throw error;
     } finally {
       setMissionSubmitting(false);
     }
@@ -1110,7 +1101,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       const chosen = planner?.choice?.model || model;
       try { localStorage.setItem('jaco:aura:chat-provider:v2', JSON.stringify({ provider: provider.id, model: chosen })); } catch { /* the chat then keeps its own choice */ }
       window.dispatchEvent(new Event('jaco:aura:provider-chosen'));
-      setUseResult(current => ({ ...current, [provider.id]: { ok: true, text: `${provider.id} / ${chosen} verified (${tested.result.latencyMs ?? '?'} ms) and now used for chat and Nova` } }));
+      setUseResult(current => ({ ...current, [provider.id]: { ok: true, text: `${provider.id} / ${chosen} verified (${tested.result.latencyMs ?? '?'} ms) and now selected for Aura chat and work` } }));
     } catch (error: any) {
       const code = String(error?.message || error);
       const why = /PLANNER_KEY_MISSING/.test(code) ? 'key missing, add it under Add API key'
@@ -1375,13 +1366,13 @@ export const JacoAuraComputeIDE: React.FC = () => {
                 ['Remote', snapshot?.integrations?.remote?.state || 'UNOBSERVED', () => selectMcpToolByName('remote','remote_status'), `${snapshot?.integrations?.remote?.windowsObserved ?? 0} window(s)`],
                 ['CDP', snapshot?.integrations?.cdp?.state || 'UNOBSERVED', () => selectMcpToolByName('cdp','nova_targets'), `${snapshot?.integrations?.cdp?.targetCount ?? 0} target(s)`],
                 ['VS Code', snapshot?.integrations?.vscode?.state || 'UNOBSERVED', () => selectMcpToolByName('remote','remote_windows'), snapshot?.integrations?.vscode?.note || (snapshot?.integrations?.vscode?.mcpConfigured ? 'MCP configured; no live window observed' : 'MCP client not observed')],
-                ['ChatGPT', snapshot?.integrations?.chatgpt?.state || 'UNOBSERVED', () => {}, snapshot?.integrations?.chatgpt?.note || 'not observed'],
-              ] as Array<[string,string,()=>void,string]>).map(([label,state,action,detail]) => (
-                <button
+                ['ChatGPT', snapshot?.integrations?.chatgpt?.state || 'UNOBSERVED', null, snapshot?.integrations?.chatgpt?.note || 'not observed'],
+              ] as Array<[string,string,(()=>void)|null,string]>).map(([label,state,action,detail]) => {
+                const Element = action ? 'button' : 'div';
+                return <Element
                   key={label}
-                  type="button"
-                  onClick={action}
-                  className="text-left border border-[#535456] bg-[#27282a] rounded p-2 hover:border-[#8d8e90] min-w-0"
+                  {...(action ? { type: 'button' as const, onClick: action } : {})}
+                  className={`text-left border border-[#535456] bg-[#27282a] rounded p-2 min-w-0 ${action ? 'hover:border-[#8d8e90]' : ''}`}
                   title={detail}
                 >
                   <div className="flex items-center justify-between gap-1">
@@ -1389,11 +1380,11 @@ export const JacoAuraComputeIDE: React.FC = () => {
                     <span className={`text-[7px] border rounded px-1 ${statusClass(state)}`}>{state}</span>
                   </div>
                   <div className="mt-1 text-[7px] text-neutral-500 truncate">{detail}</div>
-                </button>
-              ))}
+                </Element>;
+              })}
             </div>
 
-            <div className="px-3 py-1.5 text-[9px] uppercase tracking-wider text-neutral-500">Live agent tools</div>
+            <div className="px-3 py-1.5 text-[9px] uppercase tracking-wider text-neutral-500">Live execution tools</div>
             {(snapshot?.workplace?.agents || []).filter(agent => agent.liveSessions > 0).map(agent => (
               <div key={agent.agentId} className="border-b border-[#414244]">
                 <div className="px-3 py-1.5 flex items-center gap-2 bg-[#2d2e30]">
@@ -1528,7 +1519,6 @@ export const JacoAuraComputeIDE: React.FC = () => {
       <>
         <div className="px-3 py-2 text-[11px] uppercase tracking-wider text-neutral-300">Providers</div>
         <div className="flex-1 overflow-auto px-2 space-y-2">
-          <NovaPlannerCard />
           {(snapshot?.providers || []).map(provider => {
             const receipt = probeReceipts[provider.id];
             return (
@@ -1971,6 +1961,14 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const sideMission = currentMission;
   const sideObservation = sideMission ? stageEvents.filter(event=>event.missionId===sideMission.id).at(-1)?.text ?? null : null;
   const stage = <div className="aura-stage-column">
+    <section className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs" aria-label={tr('Auras uppdrag', 'Aura missions')}>
+      <span>{snapshot && !connectionError && cognitiveLive.connection === 'live'
+        ? tr(`Aktiva: ${missions.filter(item => item.status === 'ACTIVE').length} · Behöver ses över: ${missions.filter(item => item.status === 'BLOCKED' || item.status === 'AWAITING_VERIFICATION').length}`,
+          `Active: ${missions.filter(item => item.status === 'ACTIVE').length} · Need review: ${missions.filter(item => item.status === 'BLOCKED' || item.status === 'AWAITING_VERIFICATION').length}`)
+        : tr('Aktuellt uppdragsläge har inte bekräftats.', 'Current mission status is not confirmed.')}</span>
+      <button type="button" className="underline" onClick={()=>setWorkspaceView('evidence')}>{tr('Visa uppdrag och kvitton','View missions and receipts')}</button>
+      <button type="button" className="underline" onClick={()=>{setConnectionsTab('routines');setWorkspaceView('connections');}}>{tr('Schemalagda rutiner','Scheduled routines')}</button>
+    </section>
     {sideMission&&<details className="aura-stage-mission-details"><summary>Mission · {sideMission.goal}</summary><MissionCard mission={sideMission as any} presence={presence} observation={sideObservation} onCancel={cancelMission} onEndGoal={endMissionGoal} onOpenWork={id=>{setReviewMissionId(id||null);setWorkspacePinned(false);setWorkspaceView('stage');}}/></details>}
     <AuraLiveStage projectRevision={projectKey} candidate={selectedStage} events={stageEvents} liveConnection={cognitiveLive.connection} preview={stagePreview}
     previewError={fileReadError?.path===stagePath?fileReadError.message:null} onRetryPreview={()=>setFileReadRevision(value=>value+1)}
@@ -1997,7 +1995,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
     {workspaceView==='economy'&&<React.Suspense fallback={<div className="cognitive-empty-detail">Opening economy…</div>}><EconomyView/></React.Suspense>}
     {workspaceView==='connections'&&<ConnectionsWorkspace initialTab={connectionsTab} onTabChange={setConnectionsTab} onSelectTool={(provider:any,tool:any)=>{selectMcpTool(provider,tool);setWorkspaceView('conversation');}}/>}
     {(codeOpened||workspaceView==='code')&&<div className="cognitive-cached-code" hidden={workspaceView!=='code'}>{codeWorkspace}</div>}
-    {workspaceView==='agents'&&<React.Suspense fallback={<div className="cognitive-empty-detail">Opening agent map…</div>}><AuraAgentWorkspace goal={goal} onGoalChange={setGoal} onStartGoal={()=>{void startGoal().catch(()=>{});}} submitting={missionSubmitting} notice={missionNotice} onReview={()=>setWorkspaceView('evidence')} onCancelMission={cancelMission}/></React.Suspense>}
+    {workspaceView==='agents'&&<React.Suspense fallback={<div className="cognitive-empty-detail">Opening Aura runtime details…</div>}><AuraAgentWorkspace onOpenConversation={openChat} onReview={()=>setWorkspaceView('evidence')} onCancelMission={cancelMission}/></React.Suspense>}
     {workspaceView==='voice'&&<React.Suspense fallback={<div className="cognitive-empty-detail">Opening voice channel…</div>}><VoiceChannel/></React.Suspense>}
     {workspaceView==='preview'&&<CognitivePreview path={selectedFile} content={fileView ? (drafts[fileView.path] ?? fileView.content) : null} files={files} events={cognitiveEvents} onOpenFile={path => { openFile(path); setWorkspaceView('preview'); }}/>}
     {workspaceView==='evidence'&&<div className="cognitive-evidence-scroll"><MissionReview missions={missions} preferredMissionId={reviewMissionId} onDecisions={()=>setShowApprovals(true)}/><CognitiveEvidence events={cognitiveEvents} selected={selectedEvidence} onSelect={setSelectedEvidence} onOpenFile={openFile}/>

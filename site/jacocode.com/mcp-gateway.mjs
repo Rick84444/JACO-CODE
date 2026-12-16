@@ -249,7 +249,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
   const installUrl = origin + '/link/install.html';
   const CONNECT = () => ({
     firstRun: true,
-    doThisFirst: `Before anything else, lead the user to connect their computer through JACO Link. Tell them, in their own language: (1) open ${installUrl}; if already installed, start JACO CODE and reconnect in Devices. For a fresh installation, press Download JACO for Windows; (2) open the downloaded JACO-Setup.exe, accept the terms and confirm full access to the computer in the setup wizard; (3) JACO starts and shows a code, approve it in the browser with the same Google account as in this chat; (4) come back and say "check again". Do not call other JACO tools until jaco_account lists an online computer.`,
+    doThisFirst: `Before anything else, lead the user to connect their computer through JACO Link. Tell them, in their own language: (1) open ${installUrl}; if already installed, start JACO CODE and reconnect in Devices. For a fresh installation, press Download JACO for Windows; (2) open the downloaded JACO-Setup.exe, review Setup. Connecting a chat is optional and separate from installation; (3) JACO starts and shows a code, approve it in the browser with the same Google account as used for JACO authorization in this chat, then review the OAuth permissions and local mandate; (4) come back and say "check again". Do not call other JACO tools until jaco_account lists an online computer.`,
     installUrl, steps: PAIRING_STEPS,
   });
   async function computer(account, wanted) {
@@ -332,7 +332,12 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const chats = assistants ? await assistants(token).catch(() => null) : null;
       const listed = hosts.slice(0, 20);
       const versions = runtimeCompat ? await Promise.all(listed.map(h => h.online === true ? runtimeVersion(account, h.deviceId) : null)) : [];
-            return answer({ ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in' })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
+      const grantedScopes = Object.keys(SCOPES).filter(scope => token.scopes.includes(scope));
+      const scopeCandidates = TOOLS.filter(tool => tool.scope !== null && grantedScopes.includes(tool.scope));
+      return answer({ toolAccess: {
+        catalogTotal: TOOLS.length, grantedScopes, scopeCandidates: scopeCandidates.map(tool => tool.name),
+        note: 'OAuth scope is not a local grant or a readiness check. The selected computer, mandate and connection permissions still apply.',
+      }, ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in' })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
           ...(h.linkCapabilities?{linkCapabilities:h.linkCapabilities}:{}),
           ...(versions[i] ? { version: versions[i],
             // Discovery only. Local grants and approval checks still apply on every call.
@@ -481,7 +486,11 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const [identity, health, plan, memory, workspace] = await Promise.all([
         part('identity', () => ask(account, wanted, 'GET', '/api/runtime/identity')),
         part('health', async () => sanitizeHealth((await ask(account, wanted, 'GET', '/api/aura/workbench/health'))?.health)),
-        part('plan', async () => ((await ask(account, wanted, 'GET', '/api/aura/plan'))?.plans)?.slice(0, 5).map(projectPlan)),
+        part('plan', async () => {
+          const snapshot = await ask(account, wanted, 'GET', '/api/aura/plan');
+          if (snapshot?.degraded === true) throw new Refusal('SEER_PLAN_UNAVAILABLE', 'Planning is temporarily unavailable.');
+          return snapshot?.plans?.slice(0, 5).map(projectPlan);
+        }),
         part('memory', async () => ((await ask(account, wanted, 'POST', '/api/aura/workbench/link/memory/read', { body: { query: '', limit: 10, since: '', kind: '', goalId: '' } }))?.entries)?.slice(0, 10).map(e => ({ at: text(e?.at, 40), kind: text(e?.kind, 20), chat: text(e?.chat, 60), text: text(e?.text, 600) }))),
         part('workspace', async () => (await ask(account, wanted, 'POST', WORKSPACE_PATH + '/read', { body: { path: '.' } }))?.entries?.slice(0, 80)),
       ]);
@@ -629,7 +638,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         case 'initialize': return reply({
           protocolVersion: VERSIONS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : VERSIONS[0],
           capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'jaco', title: 'JACO', version: '1.0.0' },
-          instructions: 'JACO runs on the user’s own computer. For first-time users who need installation, call public jaco_start and show its installer link before requesting OAuth. For connected users, call jaco_account first. If it shows no online computer, your first message to the user must tell them to connect through JACO Link: open the installUrl from the answer, start JACO CODE from Windows Start if already installed and reconnect in Devices, or explicitly download and run Setup for a fresh installation. Accept the terms and full access where needed, and approve the pairing with the same Google account. Guide them through these steps and do not use other tools until a computer is online. Prefer directCandidates for individual live operations. Check local grants and approval results. For shared tools inspect jaco_connections first. Use jaco_submit_goal for explicitly requested autonomous or long-running work only. Never resubmit a pending action as a goal. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
+          instructions: 'JACO runs on the user’s own computer. For first-time users who need installation, call public jaco_start and show its installer link before requesting OAuth. For connected users, call jaco_account first. If it shows no online computer, your first message to the user must tell them to connect through JACO Link: open the installUrl from the answer, start JACO CODE from Windows Start if already installed and reconnect in Devices, or explicitly download and run Setup for a fresh installation. Review Link terms and approve pairing with the same Google account used for JACO authorization. OAuth scopes and local mandates must be approved separately; never request API keys in chat. Guide them through these steps and do not use other tools until a computer is online. Prefer directCandidates for individual live operations. Check local grants and approval results. For shared tools inspect jaco_connections first. Use jaco_submit_goal for explicitly requested autonomous or long-running work only. Never resubmit a pending action as a goal. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
         });
         case 'ping': return token ? reply({}) : denied();
         case 'tools/list': return reply({ tools: TOOLS.map(({ scope, ...t }) => { const securitySchemes = scope === null ? [{ type: 'noauth' }] : [{ type: 'oauth2', scopes: [scope] }]; return { ...t, securitySchemes, _meta: { securitySchemes } }; }) });

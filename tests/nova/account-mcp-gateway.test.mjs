@@ -350,6 +350,24 @@ test('MCP handshake, tool list and protocol errors', async () => {
   assert.equal((await (await w.rpc(token, 'resources/list')).json()).error.code, -32601);
 });
 
+test('preview consent starts with base access and scope view is not a local grant', async () => {
+  const w = world();
+  const { html, tokens } = await w.connect('owner', { ticked: [] });
+  assert.match(html, /value="jaco\.read" checked disabled/);
+  for (const scope of ['jaco.tools', 'jaco.write', 'jaco.goal', 'jaco.memory']) {
+    assert.ok(html.includes(`value="${scope}">`), scope);
+    assert.ok(!html.includes(`value="${scope}" checked`), scope);
+  }
+  assert.equal(tokens.scope, 'jaco.read');
+  const account = (await w.call(tokens.access_token, 'jaco_account')).structuredContent;
+  assert.equal(account.toolAccess.catalogTotal, TOOLS.length);
+  assert.deepEqual(account.toolAccess.grantedScopes, ['jaco.read']);
+  for (const tool of ['jaco_submit_goal', 'jaco_write_file', 'jaco_memory_write', 'jaco_read_file']) {
+    assert.ok(!account.toolAccess.scopeCandidates.includes(tool), tool);
+  }
+  assert.match(account.toolAccess.note, /not a local grant/);
+});
+
 test('a permission the user unticked is not used', async () => {
   const w = world(), pc = await w.pc('owner', async () => ({ status: 200, body: {} }));
   const { tokens } = await w.connect('owner', { ticked: ['jaco.tools'] });
@@ -366,7 +384,7 @@ test('no computer, offline, several computers and an old JACO each say what to d
   assert.deepEqual(none.structuredContent.computers, []); assert.equal(none.structuredContent.steps.length, 3);
   assert.match(none.structuredContent.installUrl, /^https:\/\/[^/]+\/link\/install\.html$/, 'a chat that finds no computer hands the user the install page');
   assert.equal(none.structuredContent.firstRun, true);
-  assert.match(none.structuredContent.doThisFirst, /JACO Link[\s\S]*JACO-Setup\.exe[\s\S]*full access[\s\S]*same Google account/, 'the chat is told every step of the first run');
+  assert.match(none.structuredContent.doThisFirst, /JACO Link[\s\S]*JACO-Setup\.exe[\s\S]*optional[\s\S]*same Google account/, 'the chat is told every step of the first run');
   const refused = (await w.call(token, 'jaco_plan')).structuredContent;
   assert.equal(refused.error, 'NO_COMPUTER'); assert.equal(refused.installUrl, none.structuredContent.installUrl);
   const pc = await w.pc('owner', async () => ({ status: 403, body: { error: 'REMOTE_CALL_NOT_PERMITTED' } }));
@@ -870,6 +888,17 @@ test('context reports permission gaps without dispatching ungranted reads', asyn
       if (!allowed) assert.equal(result.parts[part].reason, 'PERMISSION_MISSING');
     }
   }
+});
+
+test('context does not interpret a degraded plan as an empty plan', async () => {
+  const w = world();
+  await w.pc('owner', async rpc => ({
+    status: 200, body: rpc.path === '/api/aura/plan' ? { plans: [], degraded: true } : {},
+  }));
+  const token = (await w.connect('owner', { ticked: [] })).tokens.access_token;
+  const context = (await w.call(token, 'jaco_context')).structuredContent;
+  assert.equal(context.goals, null);
+  assert.equal(context.parts.plan.reason, 'SEER_PLAN_UNAVAILABLE');
 });
 
 test('jaco_context gives one briefing and names what is missing instead of failing', async () => {
