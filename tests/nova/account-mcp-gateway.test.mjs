@@ -9,6 +9,7 @@ import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
 import { knownClient } from '../../site/jacocode.com/oauth-issuer.mjs';
 import { TOOLS, versionAtLeast } from '../../site/jacocode.com/mcp-gateway.mjs';
 import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
+import { createComputerHealth } from '../../runtime/src/server/connected/computerHealth.mjs';
 
 const ORIGIN = 'https://jacocode.com', RESOURCE = ORIGIN + '/mcp';
 const CHATGPT = 'https://chatgpt.com/oauth/client.json', CHATGPT_BACK = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -1090,4 +1091,44 @@ test('missing goal ID or a failed intake write never yields ACCEPTED or dispatch
     assert.equal(duplicate.structuredContent.duplicate, true);
     assert.equal(calls, 1);
   }
+});
+
+test('MCP returns opted-in Termux battery only from the selected account device', async () => {
+  const w = world();
+  const measuredAt = '2026-12-16T19:00:00.000Z';
+  let permissionGranted = true;
+  let observations = 0;
+  const androidHealth = createComputerHealth({
+    platform: 'android',
+    env: { PREFIX: '/data/data/com.termux/files/usr', JACO_TERMUX_BATTERY_SHARE: '1' },
+    now: () => Date.parse(measuredAt),
+    fetchImpl: async () => ({ status: 200 }),
+    processTools: { list: async () => ({ processes: [] }) },
+    execFileImpl: async () => {
+      observations++;
+      if (!permissionGranted) throw Error('Android permission denied');
+      return { stdout: '{"percentage":47,"rawOutput":"never shared"}' };
+    },
+  });
+  const phone = await w.pc('owner', async rpc => ({ status: 200, body: rpc.path === '/api/runtime/identity'
+    ? { version: '0.25.5' }
+    : { health: await androidHealth.snapshot({ includeAndroidBattery: true }) } }), PC);
+  const desktop = await w.pc('owner', rpc => ({ status: 200, body: rpc.path === '/api/runtime/identity'
+    ? { version: '0.25.5' } : { health: { schema: 'jaco.computer-health/v1', collectedAt: measuredAt } } }), PC2);
+  const owner = (await w.connect('owner')).tokens.access_token;
+  const other = (await w.connect('other')).tokens.access_token;
+  const wanted = await w.call(owner, 'jaco_computer_health', { computer: PC });
+  assert.deepEqual(wanted.structuredContent.health.android.battery, { source: 'termux-api', state: 'measured', percentage: 47, measuredAt });
+  assert.equal(phone.seen.filter(rpc => rpc.path === '/api/aura/workbench/health').length, 1);
+  assert.equal(desktop.seen.filter(rpc => rpc.path === '/api/aura/workbench/health').length, 0);
+
+  const denied = await w.call(other, 'jaco_computer_health', { computer: PC });
+  assert.equal(denied.isError, true);
+  assert.equal(phone.seen.filter(rpc => rpc.path === '/api/aura/workbench/health').length, 1);
+  assert.equal((await w.call(owner, 'jaco_computer_health', { computer: PC2 })).structuredContent.health.android, undefined);
+
+  assert.equal(observations, 1, 'other accounts and selected desktops must not probe the phone');
+  permissionGranted = false;
+  const unavailable = await w.call(owner, 'jaco_computer_health', { computer: PC });
+  assert.deepEqual(unavailable.structuredContent.health.android.battery, { source: 'termux-api', state: 'unavailable' });
 });

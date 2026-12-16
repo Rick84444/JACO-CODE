@@ -2887,7 +2887,7 @@ const notifyPhone = async (action) => {
     try { res.json({ success: true, ...await run(req) }); }
     catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'HEALTH_UNAVAILABLE' }); }
   };
-  app.get('/api/aura/workbench/health', requireLocalUi, healthRoute(async () => ({ health: await computerHealth.snapshot() })));
+  app.get('/api/aura/workbench/health', requireLocalUi, healthRoute(async () => ({ health: await computerHealth.snapshot({ includeAndroidBattery: true }) })));
   app.post('/api/aura/workbench/health/suggest', requireLocalUi, healthRoute(async req => {
     const queued = computerHealth.suggest({ action: String(req.body?.action || ''), reason: String(req.body?.reason || ''), from: String(req.body?.from || 'chat') });
     seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'health.suggested', message: String(req.body?.action || '').slice(0, 40), verified: true, receipt: { action: String(req.body?.action || '').slice(0, 40) } });

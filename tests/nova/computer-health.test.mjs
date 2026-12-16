@@ -139,3 +139,52 @@ test('the account room keeps the latest report per computer, marks old ones stal
   await room.fetch(new Request('https://internal/revoke', { method: 'POST', body: JSON.stringify({ deviceId: did }) }));
   assert.equal(await storage.get('health:' + did), undefined);
 });
+
+test('opted-in Android samples a fresh Termux battery only on request, and zero is valid', async () => {
+  const PREFIX = '/data/data/com.termux/files/usr';
+  const env = { PREFIX, JACO_TERMUX_BATTERY_SHARE: '1' };
+  const at = Date.parse('2026-12-16T19:00:00Z');
+  const calls = [];
+  let percentage = 0;
+  const health = build({ env, platform: 'android', now: () => at, execFileImpl: async (...args) => {
+    calls.push(args);
+    return { stdout: JSON.stringify({ percentage, private: 'not shared' }) };
+  } });
+  assert.equal((await health.snapshot()).android, undefined);
+  assert.equal(calls.length, 0);
+  assert.deepEqual((await health.snapshot({ includeAndroidBattery: true })).android, {
+    battery: { source: 'termux-api', state: 'measured', percentage: 0, measuredAt: new Date(at).toISOString() },
+  });
+  assert.deepEqual(calls, [[PREFIX + '/bin/termux-battery-status', [], { timeout: 2000, maxBuffer: 8192, encoding: 'utf8' }]]);
+  percentage = 68;
+  assert.equal((await health.snapshot({ includeAndroidBattery: true })).android.battery.percentage, 68);
+  delete env.JACO_TERMUX_BATTERY_SHARE;
+  assert.equal((await health.snapshot({ includeAndroidBattery: true })).android, undefined);
+  assert.equal(calls.length, 2);
+});
+
+test('wrong platform, invalid prefix and absent local sharing never launch the Termux battery tool', async () => {
+  let calls = 0;
+  const execFileImpl = async () => { calls++; return { stdout: '{"percentage":55}' }; };
+  for (const [platform, env] of [
+    ['win32', { PREFIX: '/data/data/com.termux/files/usr', JACO_TERMUX_BATTERY_SHARE: '1' }],
+    ['linux', { PREFIX: '/usr', JACO_TERMUX_BATTERY_SHARE: '1' }],
+    ['android', { PREFIX: '/data/data/com.termux/files/usr' }],
+  ]) {
+    assert.equal((await build({ platform, env, execFileImpl }).snapshot({ includeAndroidBattery: true })).android, undefined);
+  }
+  assert.equal(calls, 0, 'battery probe must not run');
+});
+
+test('permission errors, timeouts and malformed or out-of-range readings are unavailable with no fallback', async () => {
+  const env = { PREFIX: '/data/user/10/com.termux/files/usr', JACO_TERMUX_BATTERY_SHARE: '1' };
+  for (const input of ['NO', '{}', '{"percentage":"80"}', '{"percentage":101}', '{"percentage":-1}', '{"percentage":null}']) {
+    const report = await build({ env, execFileImpl: async () => ({ stdout: input }) }).snapshot({ includeAndroidBattery: true });
+    assert.deepEqual(report.android.battery, { source: 'termux-api', state: 'unavailable' });
+  }
+  for (const code of ['EACCES', 'ENOENT', 'ETIMEDOUT']) {
+    const report = await build({ env, execFileImpl: async () => { throw Object.assign(Error('private path'), { code }); } }).snapshot({ includeAndroidBattery: true });
+    assert.deepEqual(report.android.battery, { source: 'termux-api', state: 'unavailable' });
+    assert.equal(JSON.stringify(report).includes('private path'), false);
+  }
+});

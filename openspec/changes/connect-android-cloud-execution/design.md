@@ -20,3 +20,7 @@ Start with a named Git-status preset and scratch-file write/read-back. Expand by
 ## First proof and falsifier
 
 Use one physical Android device and the existing Link UI with Windows unavailable. The same paired device in Link and its local runtime must agree on identity and receipt ID. Compare a Termux:API battery result with Android's battery UI (allow normal short-term percentage variation, track time); disable the capability and verify that the same probe returns unavailable, not zero or cached success. A routed request or fixture alone fails the acceptance test. For later cloud and shell tests, use the same scratch task and record target, source SHA, exit status, artifact hash and elapsed time. Compare on matched inputs. Report Android process interruption honestly rather than forcing identical platform results.
+
+## Implemented first slice
+
+The existing authenticated `jaco_computer_health` call is the initial read-only carrier. On a Termux runtime with `JACO_TERMUX_BATTERY_SHARE=1` configured in the runtime environment on-device (restart the runtime to apply a configuration change), the explicit health endpoint runs one fixed `termux-battery-status` probe. Periodic Link health broadcasts do not sample it. The optional report contains a source, measured/unavailable state, percentage and measurement time when valid. No Android permission is granted by JACO; missing or denied access yields no percentage. This first slice does not publish a new device capability advertisement, write a Gameboard receipt, or add battery rendering to the Link page.

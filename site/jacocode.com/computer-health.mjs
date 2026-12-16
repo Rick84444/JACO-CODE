@@ -54,6 +54,15 @@ export function sanitizeHealth(value) {
       from: text(p?.from, 60), at: Number.isFinite(Date.parse(p?.at)) ? new Date(Date.parse(p.at)).toISOString() : null,
     })).filter(p => p.id && p.action),
   };
+  const battery = value.android?.battery;
+  if (battery?.source === 'termux-api') {
+    const at = typeof battery.measuredAt === 'string' ? Date.parse(battery.measuredAt) : NaN;
+    const valid = battery.state === 'measured' && Number.isInteger(battery.percentage)
+      && battery.percentage >= 0 && battery.percentage <= 100 && Number.isFinite(at);
+    out.android = { battery: valid
+      ? { source: 'termux-api', state: 'measured', percentage: battery.percentage, measuredAt: new Date(at).toISOString() }
+      : { source: 'termux-api', state: 'unavailable' } };
+  }
   if (JSON.stringify(out).length > MAX_HEALTH_BYTES) return null;
   return out;
 }

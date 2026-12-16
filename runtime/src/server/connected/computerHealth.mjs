@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { HEALTH_SCHEMA, HEALTH_ACTIONS, sanitizeHealth } from '../../../../site/jacocode.com/computer-health.mjs';
 import { createProcessTools } from './processTools.mjs';
 
@@ -16,6 +18,26 @@ const CLIENTS = [
   { id: 'claude-code', name: 'Claude Code' },
   { id: 'gemini', name: 'Gemini CLI' },
 ];
+
+const execFileAsync = promisify(execFile);
+const TERMUX_PREFIX = /^\/data\/(?:data|user\/\d+)\/com\.termux\/files\/usr$/;
+
+/** Read one locally opted-in measurement; never run commands supplied by the request. */
+async function readAndroidBattery({ env, platform, now, execFileImpl }) {
+  if (env.JACO_TERMUX_BATTERY_SHARE !== '1' || !['android', 'linux'].includes(platform) ||
+      !TERMUX_PREFIX.test(env.PREFIX || '')) return undefined;
+  const unavailable = { source: 'termux-api', state: 'unavailable' };
+  try {
+    const { stdout } = await execFileImpl(path.join(env.PREFIX, 'bin', 'termux-battery-status'), [],
+      { timeout: 2000, maxBuffer: 8 * 1024, encoding: 'utf8' });
+    const percentage = JSON.parse(stdout)?.percentage;
+    if (!Number.isInteger(percentage) || percentage < 0 || percentage > 100) return unavailable;
+    return { source: 'termux-api', state: 'measured', percentage, measuredAt: new Date(now()).toISOString() };
+  } catch {
+    // Missing add-on, permission denial and timeouts are not zero-percent or cached success.
+    return unavailable;
+  }
+}
 
 function readJson(file, { fsImpl = fs } = {}) {
   try {
@@ -82,11 +104,11 @@ export function recommend(h) {
 /**
  * @param {{ linkState?: ()=>string, reconnectLink?: ()=>void|Promise<void>, stateFile?: string, dir?: string,
  *   fetchImpl?: typeof fetch, pingUrl?: string, now?: ()=>number, osImpl?: typeof os, fsImpl?: typeof fs,
- *   home?: string, env?: NodeJS.ProcessEnv, platform?: string }} options
+ *   home?: string, env?: NodeJS.ProcessEnv, platform?: string, execFileImpl?: typeof execFileAsync }} options
  */
 export function createComputerHealth({ linkState = () => '', reconnectLink = async () => { throw Error('LINK_HOST_UNAVAILABLE'); }, stateFile, dir = process.cwd(),
   fetchImpl = fetch, pingUrl = 'https://jacocode.com/', now = Date.now, osImpl = os, fsImpl = fs, home = osImpl.homedir(), env = process.env, platform = process.platform,
-  processTools = createProcessTools({ platform }) } = {}) {
+  processTools = createProcessTools({ platform }), execFileImpl = execFileAsync } = {}) {
   let pending = [];
   try { const saved = stateFile && readJson(stateFile, { fsImpl }); if (Array.isArray(saved?.pending)) pending = saved.pending.slice(-MAX_PENDING); } catch { /* start empty */ }
   const save = () => {
@@ -94,7 +116,7 @@ export function createComputerHealth({ linkState = () => '', reconnectLink = asy
     try { fsImpl.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 }); fsImpl.writeFileSync(stateFile, JSON.stringify({ pending }), { mode: 0o600 }); } catch { /* the queue still works in memory */ }
   };
 
-  async function snapshot() {
+  async function snapshot({ includeAndroidBattery = false } = {}) {
     const total = osImpl.totalmem(), free = osImpl.freemem(), cores = osImpl.cpus().length || 1;
     // loadavg() is always 0 on Windows, so load is unknown there rather than reported as idle.
     const load = platform === 'win32' ? null : Math.min(100, (osImpl.loadavg()[0] / cores) * 100);
@@ -111,6 +133,8 @@ export function createComputerHealth({ linkState = () => '', reconnectLink = asy
       topProcesses: await processTools.list({ limit: 15 }).then(r => r.processes).catch(() => []),
       pending,
     };
+    const battery = includeAndroidBattery ? await readAndroidBattery({ env, platform, now, execFileImpl }) : undefined;
+    if (battery) raw.android = { battery };
     raw.recommendations = recommend(raw);
     const clean = sanitizeHealth(raw);
     if (!clean) throw Error('HEALTH_UNAVAILABLE');
