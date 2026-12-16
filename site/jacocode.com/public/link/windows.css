@@ -29,15 +29,12 @@
 #ide .card{display:grid;gap:12px}
 .portrait-frame{position:relative;flex:none;display:grid;place-items:center;min-height:160px;background:linear-gradient(160deg,#30353c,#14161b);border-radius:12px;text-align:center;overflow:hidden}
 #auraCover{width:100%;height:auto;max-height:45dvh;object-fit:contain;background:#232428}
-#portraitWait{position:absolute;bottom:10px;left:12px;padding:5px 10px;font-size:12px;line-height:1.4;background:#080b10cc;color:#e3edf8;border-radius:20px}
 #call .portrait-frame{min-height:0}
 #call .call-log{min-height:52px}
 #call .call-log:empty{display:none}
 #callStatus{margin:0;text-align:center}
 .pane:has(#call){container-type:size}
 #call .portrait-frame{width:100%;height:clamp(115px,calc(100cqh - 193px),540px)}
-#call #auraCover,#call #callVideo.live{height:100%;width:100%;min-height:0;max-height:100%;object-fit:contain;position:absolute;inset:0}
-#portraitWait{z-index:1}
 #call .actions button{flex:1;min-height:46px;font-weight:600}
 #call .actions #callStart{background:#96d6fb;color:#102334;border:0}
 #call .actions #callEnd{background:#592937;color:#ffdcdf}
@@ -99,3 +96,7 @@
 #callReturn::before{content:'● ';color:#83e5bb}
 #callReturn[hidden]{display:none}
 @media(max-width:520px){.top:has(#callReturn:not([hidden])) .brand em,.top:has(#callReturn:not([hidden])) .status-pill{display:none}}
+
+/* Aura's voice changes the blue fill only. The white glow and geometry stay fixed. */
+#call .aura-voice-orb{--aura-voice-level:0;position:relative;isolation:isolate;width:clamp(64px,18vmin,136px);aspect-ratio:1;border-radius:50%;background:hsl(216 95% calc(26% + 33% * var(--aura-voice-level)));box-shadow:0 0 18px 5px #ffffff49,0 0 47px 11px #ffffff25}
+#call #callAudio:not([hidden]){position:absolute;bottom:8px;max-width:96%}
