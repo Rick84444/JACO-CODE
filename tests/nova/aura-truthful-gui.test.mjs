@@ -87,18 +87,32 @@ test('canonical Aura is a writable IDE workspace rather than a read-only dashboa
   assert.doesNotMatch(source, /ChatGPT\s+CONNECTED|VS Code\s+CONNECTED|MCP\s+6\/6/i);
 });
 
-test('the Aura runtime nucleus is an observation projection, not decorative telemetry', () => {
-  const source = read(path.join(runtimeRoot, 'src/components/AuraRuntimeNucleus.tsx'));
+test('dead IDE components stay removed and SEER/Nova status is observed, never invented', () => {
+  // AuraRuntimeNucleus and BuildView had no importers (verified by code search on
+  // main 7d8f8eb: only themselves, this test and a workflow path filter). They must
+  // not come back as decorative surfaces; status comes from the workbench snapshot.
+  for (const dead of ['AuraRuntimeNucleus.tsx', 'BuildView.tsx']) {
+    assert.equal(fs.existsSync(path.join(runtimeRoot, 'src/components', dead)), false, dead + ' must stay removed');
+  }
   const workbench = read(path.join(runtimeRoot, 'src/components/JacoAuraComputeIDE.tsx'));
+  const workspace = read(path.join(runtimeRoot, 'src/components/CognitiveWorkspace.tsx'));
+  assert.doesNotMatch(workbench + workspace, /AuraRuntimeNucleus|BuildView/);
   assert.match(workbench, /<CognitiveWorkspace/);
   const live = read(path.join(runtimeRoot, 'src/hooks/useCognitiveLive.ts'));
   assert.match(live, /new EventSource\('\/api\/aura\/workbench\/live'\)/);
-  assert.match(source, /mission\.receipts\.filter/);
-  assert.match(source, /mcpProviders.*filter/);
-  assert.match(source, /approvalCount/);
-  assert.match(source, /OBSERVED.*VERIFIED.*AWAITING_REVIEW.*UNOBSERVED/s);
-  assert.match(source, /observation projection/);
-  assert.doesNotMatch(source, /Math\.random|SIMULATED|setInterval|fake/i);
+  // SEER degrade is visible with the exact observed blocker; unobserved stays
+  // UNOBSERVED instead of a guessed READY. Nova shows observed mission/runtime state.
+  assert.match(workbench, /DEGRADED — ' \+ snapshot\.seer\.blocker/);
+  assert.match(workbench, /'UNOBSERVED'/);
+  assert.doesNotMatch(workbench, /seer:.*'READY'/);
+  assert.match(workspace, /data-system-status/);
+  assert.match(workspace, /SEER: \{props\.systemStatus\?\.seer \?\? 'UNOBSERVED'\}/);
+  // Opening the portrait must never be silent: no null Suspense fallback.
+  assert.doesNotMatch(workspace, /Suspense fallback=\{null\}/);
+  // The IDE is the developer view, not the product's only surface.
+  const app = read(path.join(runtimeRoot, 'src/App.tsx'));
+  assert.doesNotMatch(app, /only surface/);
+  assert.match(app, /developer view/);
 });
 
 test('canonical Workbench routes use live runtime objects and remain local-only', () => {

@@ -2028,6 +2028,11 @@ export const JacoAuraComputeIDE: React.FC = () => {
         onClose={()=>setLiveTerminalOpen(false)}/>}
       canvas={workspaceView} onCanvas={chooseWorkspace} conversation={renderChatContent()} detail={detail}
       portraitChat={chatSession}
+      systemStatus={{
+        seer: !snapshot ? 'UNOBSERVED' : snapshot.seer?.blocker ? 'DEGRADED — ' + snapshot.seer.blocker : snapshot.seer?.phase || 'UNOBSERVED',
+        nova: !snapshot ? 'UNOBSERVED' : (snapshot.missions?.filter(mission => mission.status === 'ACTIVE').length ?? 0) + ' active mission(s), runtime ' + (snapshot.runtime?.running ? 'running' : 'not running'),
+        degraded: Boolean(snapshot?.seer?.blocker),
+      }}
       stage={stage} stagePinned={workspacePinned} onTogglePin={()=>setWorkspacePinned(value=>!value)}
       sidebar={sidebar} sidePanelOpen={sidePanelOpen} sidePanel={renderSidebar()}
       onSidebar={view => { if(workspaceView==='gameboard')setWorkspaceView('conversation'); if(['tools','providers','skills'].includes(view)){setConnectionsTab(view==='tools'?'capabilities':view==='providers'?'models':'skills');setWorkspaceView('connections');setSidePanelOpen(false);}else{setSidebar(view);setSidePanelOpen(current => sidebar === view ? !current : true);} }}
