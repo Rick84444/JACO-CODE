@@ -87,4 +87,6 @@ test('nova brain falls back to direct providers when SEER completion fails',()=>
   const agent=fs.readFileSync(new URL('../../agents/hands-off-agent.mjs',import.meta.url),'utf8');
   assert.match(agent,/SEER brain unavailable, direct provider fallback/);
   assert.match(agent,/SEER chat unavailable, direct provider fallback/);
+  // SEER answering all_providers_failed already tried the providers: no direct retry.
+  assert.equal((agent.match(/all_providers_failed\\b/g)||[]).length,2);
 });

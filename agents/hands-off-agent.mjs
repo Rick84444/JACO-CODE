@@ -1889,7 +1889,9 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
       } catch (error) {
         // Dead/slow SEER must not stop planning: fall through to the direct
         // provider candidates below. A selected plan model stays authoritative.
-        if (planModel) throw error;
+        // But all_providers_failed means SEER answered and already tried the
+        // providers: retrying them directly would repeat the failure (and cost).
+        if (planModel || /^all_providers_failed\b/.test(String(error?.message || error))) throw error;
         log('warn', 'brain', `SEER brain unavailable, direct provider fallback: ${String(error?.message || error).slice(0, 300)}`);
         break;
       }
@@ -2670,7 +2672,10 @@ async function callLLM(system, user) {
   })).text;
   if (process.env.NOVA_BRAIN_MODE !== 'direct') {
     try { return await seerCompletion({system,user,max_tokens:512}); }
-    catch (error) { log('warn', 'brain', `SEER chat unavailable, direct provider fallback: ${String(error?.message || error).slice(0, 300)}`); }
+    catch (error) {
+      if (/^all_providers_failed\b/.test(String(error?.message || error))) throw error;
+      log('warn', 'brain', `SEER chat unavailable, direct provider fallback: ${String(error?.message || error).slice(0, 300)}`);
+    }
   }
   // The legacy inbox must obey the same exact candidate fence as mission planning.
   for (const provider of brainCandidates()) {
