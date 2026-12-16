@@ -3,7 +3,7 @@
 // behavioural change is the Sitemap line in robots.txt.
 import { handleAuth, verifySiteSession } from './auth.mjs';
 import { handleLink, handleLinkHostSocket, JacoLinkRoom, JacoLinkPairing } from './link.mjs';
-import { privateOwner, privateLinkReady } from './link-mode.mjs';
+import { privateOwner, privateLinkReady, linkEnabled } from './link-mode.mjs';
 import { handleGateway } from './oauth-worker-adapter.mjs';
 import { LINK_REMOTE, ROBOTS } from './site-routes.mjs';
 // workerd refuses to start when the entry module exports anything but handlers and classes.
@@ -114,8 +114,12 @@ export default {
       if(!session)return withHeaders(Response.redirect(new URL('/auth/google?next='+encodeURIComponent(next),url.origin),302),url.pathname,{noStore:true});
       if(String(session.email).trim().toLowerCase()!==privateOwner(env))return withHeaders(new Response('JACO Cloud is in private preview and this Google account does not have access yet.\n\nSign in with another account: '+url.origin+'/auth/google?next='+encodeURIComponent(next)+'\n',{status:403,headers:{'content-type':'text/plain; charset=utf-8'}}),url.pathname,{noStore:true});
     }
-    // /cloud is the older customer entry point; it now lands on the same Cloudflare Link app as /login.
-    if (url.pathname === '/cloud' || url.pathname === '/cloud/') return Response.redirect(url.origin + LINK_REMOTE, 302);
+    // /cloud is the older customer entry point. Cloudflare only, fail closed: when Link is off or
+    // incompletely configured it answers 503 with no Location. There is no Render relay fallback.
+    if (url.pathname === '/cloud' || url.pathname === '/cloud/') {
+      if (!linkEnabled(env) || !privateLinkReady(env)) return withHeaders(new Response('Link not configured', { status: 503 }), url.pathname, { noStore: true });
+      return Response.redirect(url.origin + LINK_REMOTE, 302);
+    }
     // One memorable JACO Link sign-in address. remote.html owns the sign-in, pairing and workspace states;
     // it is the same origin the Windows host pairs with by default (JACO_LINK_ORIGIN).
     if (url.pathname === '/connect' || url.pathname === '/connect/') return Response.redirect(url.origin + '/link/assistants.html', 302);

@@ -24,6 +24,10 @@ interface Props {
   attention?:React.ReactNode;
   liveTerminalOpen:boolean;onToggleLiveTerminal:()=>void;liveTerminal:React.ReactNode;
   portraitChat?: AuraPortraitChat;
+  // Observed SEER/Nova/runtime status from the existing workbench snapshot projection.
+  // Text is derived by the caller from observed fields only; degraded means an exact
+  // observed blocker, never a guessed failure. Absent means unobserved, shown as such.
+  systemStatus?: { seer: string; nova: string; degraded: boolean };
 }
 const views=[['conversation',MessageSquare,'Samtal'],['agents',Bot,'Agenter'],['code',Code2,'Kod'],['connections',PlugZap,'Anslutningar'],['economy',CircleDollarSign,'Ekonomi'],['preview',Eye,'Förhandsvisa'],['evidence',ShieldCheck,'Belägg'],['gameboard',GameboardMark,'Spelplan'],['voice',Smartphone,'WhatsApp']] as const;
 const tools=[['explorer',Folder,'Projektfiler'],['source-control',GitBranch,'Git & ändringar'],['tools',Wrench,'Verktyg'],['skills',BookOpen,'Färdigheter'],['providers',PlugZap,'Modellanslutningar'],['devices',MonitorSmartphone,'Enheter'],['health',HeartPulse,'Computer Health']] as const;
@@ -146,7 +150,7 @@ export function CognitiveWorkspace(props:Props) {
         <button type="button" aria-label={tr('Sök verktyg och kommandon', 'Search tools and commands')} title={tr('Sök', 'Search')+' · Ctrl+Shift+P'} onClick={props.onCommands}><Search size={16}/></button>
       </div>
     </header>
-    {portraitOpen && <React.Suspense fallback={null}>
+    {portraitOpen && <React.Suspense fallback={<div role="status" className="cognitive-operation-notice">{tr('Öppnar Auras porträtt…','Opening Aura portrait…')}</div>}>
       <AuraPortrait tone={props.status.tone} label={L(props.status.label)} chat={props.portraitChat} onClose={() => setPortraitOpen(false)}/>
     </React.Suspense>}
     {props.remoteMode && <nav className="cognitive-remote-navigation" aria-label="Remote control">
@@ -203,7 +207,7 @@ export function CognitiveWorkspace(props:Props) {
             <div className="cognitive-canvas-content">{hasDetail?props.detail:props.stage}</div>
           </aside>
         </main>
-        <footer className="cognitive-footbar"><span><span className="cognitive-footer-dot"/>JACO CODE · Aura</span><span>{props.lastObservedAt ? tr('Senast observerat','Last observed')+' '+new Date(props.lastObservedAt).toLocaleTimeString(language === 'sv' ? 'sv-SE' : 'en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit'}) : tr('Väntar på första observationen', 'Waiting for first observation')}</span></footer>
+        <footer className="cognitive-footbar"><span><span className="cognitive-footer-dot"/>JACO CODE · Aura</span><span role="status" data-system-status="true" data-degraded={props.systemStatus?.degraded ? 'true' : 'false'}>SEER: {props.systemStatus?.seer ?? 'UNOBSERVED'} · Nova: {props.systemStatus?.nova ?? 'UNOBSERVED'}</span><span>{props.lastObservedAt ? tr('Senast observerat','Last observed')+' '+new Date(props.lastObservedAt).toLocaleTimeString(language === 'sv' ? 'sv-SE' : 'en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit'}) : tr('Väntar på första observationen', 'Waiting for first observation')}</span></footer>
       </div>
       {props.sidePanelOpen&&<>
         <button type="button" className="cognitive-sidebar-scrim" aria-label={tr('Stäng projektpanelen','Close project panel')} onClick={props.onCloseSidebar}/>
