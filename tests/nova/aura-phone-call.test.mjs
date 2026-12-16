@@ -114,21 +114,55 @@ test('decline reason reaches the phone instead of a silent generic failure', asy
   await assert.rejects(again, /^Error: CALL_DECLINED$/);
 });
 
-test('host reports the exact reason when it cannot take a call', async () => {
-  const posts = [], states = [];
-  let tick, polled = 0;
+test('host answers audio-only when the avatar is off (no portrait canvas)', async () => {
+  const posts = [], states = [], tracks = [];
+  let tick, polled = 0, channelHandler;
+  class FakePeer {
+    constructor() { this.iceGatheringState = 'complete'; this.connectionState = 'new'; this.localDescription = { sdp: SDP }; }
+    addTrack(t) { tracks.push(t.kind); }
+    addEventListener(name, fn) { if (name === 'datachannel') this.onChannel = fn; }
+    async setRemoteDescription() {}
+    async createAnswer() { return { type: 'answer', sdp: SDP }; }
+    async setLocalDescription() {}
+    close() {}
+  }
+  class FakeAudio { createMediaStreamDestination() { return { stream: { getAudioTracks: () => [{ kind: 'audio' }] } }; } async close() {} }
+  globalThis.MediaStream = class { constructor(t) { this.t = t; } };
   const host = createAuraCallHost({
     getCanvas: () => null, onUserText() {}, onState: (s, d) => states.push([s, d]),
     fetchImpl: async (path, options) => {
       if (path === '/api/aura/call/pending') return { ok: true, json: async () => (polled++ ? {} : { call: { callId: 'call-id-0002', sdp: SDP } }) };
       posts.push([path, JSON.parse(options.body)]);
-      return { ok: true, json: async () => ({}) };
+      return { ok: true, json: async () => ({ accepted: true }) };
     },
-    PeerConnection: class {}, setRepeat: fn => { tick = fn; return 1; }, clearRepeat() {},
+    PeerConnection: FakePeer, AudioContextImpl: FakeAudio,
+    setRepeat: fn => { tick = fn; return 1; }, clearRepeat() {}, setTimer: fn => { fn(); return 1; }, clearTimer() {},
   });
   host.start(); tick(); await new Promise(r => setTimeout(r, 10));
-  assert.deepEqual(states, [['error', 'AURA_PORTRAIT_UNAVAILABLE']]);
-  assert.deepEqual(posts, [['/api/aura/call/end', { callId: 'call-id-0002', reason: 'AURA_PORTRAIT_UNAVAILABLE' }]]);
+  // Answered, not declined: no AURA_PORTRAIT_UNAVAILABLE, audio track only.
+  assert.deepEqual(posts, [['/api/aura/call/answer', { callId: 'call-id-0002', sdp: SDP }]]);
+  assert.deepEqual(tracks, ['audio']);
+  assert.equal(host.active, true);
+  assert.ok(!states.some(([, d]) => d === 'AURA_PORTRAIT_UNAVAILABLE'));
+  await host.hangUp();
+  assert.equal(host.active, false);
+});
+
+test('host reports the exact reason when WebRTC itself is unavailable', async () => {
+  const posts = [], states = [];
+  let tick, polled = 0;
+  const host = createAuraCallHost({
+    getCanvas: () => null, onUserText() {}, onState: (s, d) => states.push([s, d]),
+    fetchImpl: async (path, options) => {
+      if (path === '/api/aura/call/pending') return { ok: true, json: async () => (polled++ ? {} : { call: { callId: 'call-id-0003', sdp: SDP } }) };
+      posts.push([path, JSON.parse(options.body)]);
+      return { ok: true, json: async () => ({}) };
+    },
+    PeerConnection: undefined, setRepeat: fn => { tick = fn; return 1; }, clearRepeat() {},
+  });
+  host.start(); tick(); await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(states, [['error', 'AURA_WEBRTC_UNAVAILABLE']]);
+  assert.deepEqual(posts, [['/api/aura/call/end', { callId: 'call-id-0003', reason: 'AURA_WEBRTC_UNAVAILABLE' }]]);
   assert.equal(host.active, false);
 });
 
