@@ -86,6 +86,9 @@ export function createWorkplaceAgentSupervisor({
   let stopping = false;
   let endpointFollower = null;
   let restartTimer = null;
+  let seerRestartTimer = null;
+  let seerRestartAttempts = 0;
+  let seerRecovery = null;
   let launching = false;
   let restartAttempts = 0;
   let lastHealthyAt = 0;
@@ -332,6 +335,33 @@ export function createWorkplaceAgentSupervisor({
     return provider;
   }
 
+  function scheduleSeer(waitMs) {
+    if (stopping || !superviseSeer || seerRestartTimer) return;
+    const delay = Math.min(60_000, restartDelayMs * (2 ** Math.min(seerRestartAttempts++, 6)));
+    seerRestartTimer = setTimeout(() => {
+      seerRestartTimer = null;
+      void recoverSeer(waitMs);
+    }, delay);
+    seerRestartTimer.unref?.();
+  }
+
+  async function recoverSeer(waitMs) {
+    if (stopping || seerRecovery) return;
+    seerRecovery = ensureSeer(waitMs);
+    try {
+      await seerRecovery;
+      if (!stopping && seerState === 'READY') seerRestartAttempts = 0;
+    } catch (cause) {
+      if (!stopping) {
+        seerState = 'UNAVAILABLE';
+        error(`[JACO Workplace] SEER unavailable: ${cause?.message || cause}`);
+        scheduleSeer(waitMs);
+      }
+    } finally {
+      seerRecovery = null;
+    }
+  }
+
   async function ensureSeer(waitMs) {
     const healthy = await probe(`${seerUrl}/health`, fetchImpl);
     if (stopping) return;
@@ -370,26 +400,21 @@ export function createWorkplaceAgentSupervisor({
           return;
         }
         seerState = 'RESTARTING';
-        aggregateState = 'RECOVERING_SEER';
-        error(`[JACO Workplace] SEER exited code=${code} signal=${signal || 'none'}; stopping Nova and recovering`);
-        void terminate(novaChild).finally(() => {
-          novaChild = null;
-          novaState = 'STOPPED';
-          schedule(launch);
-        });
+        error(`[JACO Workplace] SEER exited code=${code} signal=${signal || 'none'}; recovering SEER only`);
+        scheduleSeer(waitMs);
       });
       child.once('error', cause => {
         error(`[JACO Workplace] SEER spawn error: ${cause?.message || cause}`);
         if (seerChild === child && child.pid == null) {
           seerChild = null;
           seerState = stopping ? 'STOPPED' : 'RESTARTING';
-          schedule(launch);
+          scheduleSeer(waitMs);
         }
       });
     }
 
     await waitForJson(`${seerUrl}/health`, fetchImpl, waitMs);
-    seerState = 'READY';
+    if (!stopping) seerState = 'READY';
   }
 
   async function waitForSeerBrain(waitMs) {
@@ -490,27 +515,27 @@ export function createWorkplaceAgentSupervisor({
       await ensureModel(waitMs);
       if (stopping) return;
 
-      aggregateState = 'WAITING_SEER';
-      await ensureSeer(waitMs);
-      if (stopping) return;
-
       if (auraOwnsRuntime) {
-        // Critical: executor lifecycle is NOT an inference request. A slow/missing
-        // operator model must never prevent Aura's mission executor from starting.
-        // Actual model errors surface on mission turns, with receipts and no unapproved fallback.
-        // No startup /cortex/brain call can hang this chain or trigger a stale Ollama model.
+        // Keep planning capability health out of the executor lifecycle.
         modelState = 'SELECTED_MODEL_UNVERIFIED';
         modelProvider = null;
         if (superviseNova) {
-          aggregateState = 'STARTING_AURA_EXECUTOR';
+          if (!novaChild) aggregateState = 'STARTING_AURA_EXECUTOR';
           await launchNova();
+          if (novaState === 'RUNNING') aggregateState = 'RUNNING';
         } else {
           aggregateState = 'RUNNING';
         }
+        void recoverSeer(waitMs);
         return;
       }
 
+      aggregateState = 'WAITING_SEER';
+      await recoverSeer(waitMs);
+      if (stopping) return;
+
       // Legacy compatibility profile: retain historical inference-before-executor gate.
+      if (seerState !== 'READY') { if (superviseNova) { aggregateState = 'STARTING_NOVA'; await launchNova(); } else aggregateState = 'RUNNING'; return; }
       aggregateState = 'VERIFYING_SEER_BRAIN';
       const brain = await waitForSeerBrain(waitMs);
       if (stopping) return;
@@ -553,6 +578,8 @@ export function createWorkplaceAgentSupervisor({
     endpointFollower = null;
     if (restartTimer) clearTimeout(restartTimer);
     restartTimer = null;
+    if (seerRestartTimer) clearTimeout(seerRestartTimer);
+    seerRestartTimer = null;
 
     await terminate(novaChild);
     novaChild = null;

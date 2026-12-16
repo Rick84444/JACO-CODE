@@ -28,6 +28,8 @@ export const JacoLinkCard: React.FC = () => {
   const [toolAccess, setToolAccess] = useState<'off' | 'read' | 'act'>('off');
   const [mission, setMission] = useState<{ goal: string; expiresAt: string } | null>(null);
   const [missionGoal, setMissionGoal] = useState('');
+  const [mandate, setMandate] = useState<{ mandateId: string; purpose: string; scope: string[] } | null>(null);
+  const [mandatePurpose, setMandatePurpose] = useState('');
   const loadMission = () => fetch('/api/aura/workbench/link/workspace/mission', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse)
     .then(body => { if (body.success) setMission(body.mission || null); }).catch(() => {});
   const changeMission = async (start: boolean) => {
@@ -36,6 +38,20 @@ export const JacoLinkCard: React.FC = () => {
       const body = await fetch('/api/aura/workbench/link/workspace/mission', { method: start ? 'POST' : 'DELETE', headers: { 'content-type': 'application/json' }, body: start ? JSON.stringify({ goal: missionGoal, hours: 4 }) : undefined }).then(readAuraResponse);
       if (!body.success) throw new Error(body.error || 'LINK_MISSION_UNAVAILABLE');
       setShareError(''); setMissionGoal(''); await loadMission();
+    } catch (e: any) { setShareError(String(e?.message || e)); }
+    finally { setBusy(false); }
+  };
+  // The mandate the user approved in chat, registered here by the user: purpose and scope govern,
+  // receipts carry its mandateId. An assistant can never sign its own mandate.
+  const changeMandate = async (approve: boolean) => {
+    setBusy(true);
+    try {
+      const body = await fetch('/api/aura/workbench/link/workspace/mandate', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(approve ? { purpose: mandatePurpose, scope: ['read', 'write', 'edit', 'processes', 'activate', 'command'], chat: 'Desktop' } : { revoke: true }) }).then(readAuraResponse);
+      if (!body.success) throw new Error(body.error || 'LINK_MANDATE_UNAVAILABLE');
+      setShareError(''); setMandatePurpose('');
+      setMandate(approve ? { mandateId: body.mandateId, purpose: mandatePurpose.trim(), scope: body.scope } : null);
+      if (approve) setToolAccess('act');
     } catch (e: any) { setShareError(String(e?.message || e)); }
     finally { setBusy(false); }
   };
@@ -76,7 +92,7 @@ export const JacoLinkCard: React.FC = () => {
   useEffect(() => { void loadConnections(); }, [connected]);
   useEffect(() => {
     fetch('/api/aura/workbench/link/workspace/access', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse)
-      .then(body => { if (body.success) setToolAccess(body.access); }).catch(() => {});
+      .then(body => { if (body.success) { setToolAccess(body.access); setMandate(body.mandate || null); } }).catch(() => {});
     void loadMission();
   }, []);
   const chooseToolAccess = async (access: 'off' | 'read' | 'act') => {
@@ -142,6 +158,18 @@ export const JacoLinkCard: React.FC = () => {
           <option value="read">{tr('Läsa filer', 'Read files')}</option>
           <option value="act">{tr('Ändra filer inom mandat', 'Change files within mandate')}</option>
         </select>
+        {toolAccess === 'act' && (mandate ? (
+          <div className="text-[10px] text-neutral-300 space-y-1">
+            <p>{tr('Mandat godkänt: ', 'Mandate approved: ')}{mandate.purpose} <span className="font-mono break-all">{mandate.mandateId}</span> ({mandate.scope.join(', ')}). {tr('Kvitton bär detta mandateId.', 'Receipts carry this mandateId.')}</p>
+            <button type="button" onClick={() => void changeMandate(false)} className="bg-neutral-800 rounded px-1.5 py-0.5">{tr('Återkalla mandat', 'Revoke mandate')}</button>
+          </div>
+        ) : (
+          <div className="text-[10px] text-neutral-300 space-y-1">
+            <p>{tr('Utan mandat stoppas skrivningar (MANDATE_REQUIRED) eller går som uppdrag utan mandateId i kvittot. Godkänn mandatet du bestämt i chatten:', 'Without a mandate, writes stop (MANDATE_REQUIRED) or run as a mission with no mandateId on the receipt. Approve the mandate you decided in chat:')}</p>
+            <input value={mandatePurpose} onChange={e => setMandatePurpose(e.target.value)} maxLength={500} aria-label={tr('Mandatets syfte', 'Mandate purpose')} placeholder={tr('Syfte, t.ex. bygg harnesset med mig', 'Purpose, e.g. build the harness with me')} className="bg-neutral-800 text-neutral-100 rounded px-1 py-0.5 w-full" />
+            <button type="button" disabled={!mandatePurpose.trim()} onClick={() => void changeMandate(true)} className="bg-neutral-800 rounded px-1.5 py-0.5">{tr('Godkänn mandat', 'Approve mandate')}</button>
+          </div>
+        ))}
         {toolAccess === 'act' && (mission ? (
           <div className="text-[10px] text-neutral-300 space-y-1">
             <p>{tr('Uppdrag godkänt: ', 'Mission approved: ')}{mission.goal} ({tr('till ', 'until ')}{new Date(mission.expiresAt).toLocaleTimeString()}). {tr('Ändringar i mappen tillämpas direkt med backup och kvitto.', 'Changes in the folder apply at once, with a backup and a receipt.')}</p>

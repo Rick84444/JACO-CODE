@@ -25,9 +25,10 @@ export function createCall({send,video,portrait,cover,log,status,onEnd}){
       if(reason==='not-allowed'||reason==='service-not-allowed'){listening=false;status('Microphone blocked. Allow the microphone for jacocode.com in Chrome site settings.');}
       else if(reason==='network')status('The phone speech service is unreachable. Check your connection.');
       else if(reason==='audio-capture')status('No microphone found.');
+      else if(reason&&reason!=='no-speech'&&reason!=='aborted')status('Speech recognition failed: '+reason);
       // no-speech and aborted are normal: the loop in onend listens again.
     };
-    try{r.start();status('Listening…');}catch{recognizer=null;}
+    try{r.start();status('Listening…');}catch(e){recognizer=null;status('Speech recognition could not start: '+String(e?.name||e?.message||'unknown').slice(0,80));}
   }
   function mic(on){
     listening=on;clearTimeout(resumeTimer);
@@ -45,58 +46,66 @@ export function createCall({send,video,portrait,cover,log,status,onEnd}){
   }
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&pc&&(!screenLock||screenLock.released))void holdScreen();});
   async function start(){
-    if(pc)return;
-    ended=false;void holdScreen();
-    const peer=pc=new RTCPeerConnection({iceServers:STUN});
-    peer.addTransceiver('video',{direction:'recvonly'});
-    peer.addTransceiver('audio',{direction:'recvonly'});
-    const media=new MediaStream();
-    let original=false;
-    const paint=()=>{
-      if(pc!==peer)return;
-      const visible=original&&media.getVideoTracks().some(t=>t.readyState!=='ended'&&!t.muted);
-      video.classList.toggle('live',visible);
-      portrait.hidden=visible;cover.hidden=visible;
-      portrait.textContent=original?'Receiving Aura 333E2…':'Portrait · waiting for live 333E2';
-    };
-    paint();
-    channel=peer.createDataChannel('chat');
-    channel.addEventListener('message',e=>{
-      let m;try{m=JSON.parse(e.data);}catch{return;}
-      if(pc!==peer)return;
-      if(m?.type==='portrait'){original=m.version==='333E2';paint();return;}
-      if(m?.type!=='reply'||typeof m.text!=='string')return;
-      line('aura',m.text);
-      // Wait roughly as long as Aura speaks before the microphone opens again, so she does not hear herself.
-      clearTimeout(resumeTimer);
-      if(listening)resumeTimer=setTimeout(listen,Math.min(25000,1500+m.text.length*75));
-      status('Aura is speaking…');
-    });
-    peer.addEventListener('track',({track})=>{
-      if(pc!==peer)return;
-      media.addTrack(track);
-      for(const event of ['unmute','mute','ended'])track.addEventListener(event,paint);
-      if(video.srcObject!==media)video.srcObject=media;
-      paint();void video.play().catch(()=>{if(pc===peer)video.controls=true;});
-    });
-    peer.addEventListener('connectionstatechange',()=>{
-      if(pc!==peer)return;
-      if(peer.connectionState==='connected'){status('Connected');mic(true);}
-      if(['failed','closed'].includes(peer.connectionState)&&!ended)void hangUp('Call lost');
-    });
+    // A press always answers at once: connecting state first, exact error if anything fails.
+    if(pc){status('A call is already connecting or running.');return;}
+    ended=false;status('Calling Aura on your computer…');void holdScreen();
+    let peer=null;
     try{
-      status('Calling Aura on your computer…');
+      peer=pc=new RTCPeerConnection({iceServers:STUN});
+      peer.addTransceiver('video',{direction:'recvonly'});
+      peer.addTransceiver('audio',{direction:'recvonly'});
+      const media=new MediaStream();
+      let original=false;
+      const paint=()=>{
+        if(pc!==peer)return;
+        const visible=original&&media.getVideoTracks().some(t=>t.readyState!=='ended'&&!t.muted);
+        video.classList.toggle('live',visible);
+        portrait.hidden=visible;cover.hidden=visible;
+        portrait.textContent=original?'Receiving Aura 333E2…':'Portrait · waiting for live 333E2';
+      };
+      paint();
+      channel=peer.createDataChannel('chat');
+      channel.addEventListener('message',e=>{
+        let m;try{m=JSON.parse(e.data);}catch{return;}
+        if(pc!==peer)return;
+        if(m?.type==='portrait'){original=m.version==='333E2';paint();return;}
+        if(m?.type!=='reply'||typeof m.text!=='string')return;
+        line('aura',m.text);
+        // Wait roughly as long as Aura speaks before the microphone opens again, so she does not hear herself.
+        clearTimeout(resumeTimer);
+        if(listening)resumeTimer=setTimeout(listen,Math.min(25000,1500+m.text.length*75));
+        status('Aura is speaking…');
+      });
+      peer.addEventListener('track',({track})=>{
+        if(pc!==peer)return;
+        media.addTrack(track);
+        for(const event of ['unmute','mute','ended'])track.addEventListener(event,paint);
+        if(video.srcObject!==media)video.srcObject=media;
+        paint();void video.play().catch(()=>{if(pc===peer)video.controls=true;});
+      });
+      peer.addEventListener('connectionstatechange',()=>{
+        if(pc!==peer)return;
+        if(peer.connectionState==='connected'){status('Connected');mic(true);}
+        else if(peer.connectionState==='connecting')status('Connecting to Aura…');
+        else if(peer.connectionState==='disconnected'&&!ended)status('Connection interrupted. Waiting for it to return…');
+        else if(['failed','closed'].includes(peer.connectionState)&&!ended)void hangUp('Call lost: connection '+peer.connectionState);
+      });
       await peer.setLocalDescription(await peer.createOffer());
       await gathered(peer);if(pc!==peer)return;
       const answer=await send('POST','/api/aura/call/offer',{sdp:peer.localDescription.sdp});
       if(pc!==peer)return;
       if(!answer?.sdp||!answer.callId)throw Error('NO_ANSWER');
       callId=answer.callId;
+      status('Aura answered. Connecting…');
       await peer.setRemoteDescription({type:'answer',sdp:answer.sdp});
     }catch(e){
-      if(pc!==peer)return;
-      const code=String(e?.message||'');
-      await hangUp(code.includes('CALL_BUSY')?'A call is already running':code.includes('CALL_NOT_ANSWERED')?'Aura did not answer. Open Aura on the computer.':'Could not start the call: '+code.slice(0,80));
+      if(peer&&pc!==peer)return;
+      const code=String(e?.message||e?.name||'unknown');
+      const declined=code.match(/CALL_DECLINED:([A-Z0-9_]+)/);
+      await hangUp(code.includes('CALL_BUSY')?'A call is already running on the computer (CALL_BUSY)'
+        :code.includes('CALL_NOT_ANSWERED')?'Aura did not answer. Open Aura on the computer. (CALL_NOT_ANSWERED)'
+        :declined?'Aura could not take the call: '+declined[1]
+        :'Could not start the call: '+code.slice(0,120));
     }
   }
   async function hangUp(message='Call ended'){

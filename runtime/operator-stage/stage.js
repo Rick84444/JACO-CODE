@@ -2,7 +2,7 @@
 // what she works with: the strategy board, her browser and the tools she calls. A panel lights up blue while she
 // uses it or talks about it, then fades; she looks at it, then back at the operator. Everything shown comes from
 // real runtime receipts (MCP call log, live mission stream, gameboard, browser frames) and the IDE's chat session.
-import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText, DESKTOP_WORKSPACES_KEY, normalizeDesktopWorkspaces, createDesktopWorkspace, saveDesktopWorkspaceLayout, chooseDesktopPlan, DESKTOP_APPS, DESKTOP_CONTROL_INSTRUCTION, desktopAppCatalog, parseDesktopCommand, parseDesktopDirectives, validateDesktopWindow, summarizeTaskProgress, providerDesktopStatus, liveGameboardProjection } from '/vendor/workspace-actions.mjs';
+import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText, DESKTOP_WORKSPACES_KEY, normalizeDesktopWorkspaces, createDesktopWorkspace, saveDesktopWorkspaceLayout, chooseDesktopPlan, DESKTOP_APPS, DESKTOP_CONTROL_INSTRUCTION, desktopAppCatalog, parseDesktopCommand, parseDesktopDirectives, validateDesktopWindow, summarizeTaskProgress, providerDesktopStatus, liveGameboardProjection, linkContactState, dedupeProviders } from '/vendor/workspace-actions.mjs';
 import { makeDesktopTaskButton, desktopTaskButtonState } from '/vendor/desktop-taskbar.mjs';
 import { createPerformancePlan, createCueGate } from '/vendor/auraPerformance.mjs';
 import { analyzeAuraSpeech } from '/vendor/auraSpeechAnalysis.mjs';
@@ -1776,9 +1776,14 @@ function createGalleryDesktop(){
             btn('Test response',()=>void run(async()=>{const r=await post(PLAN+'/test',{model:select.value});if(!r.verifiedAt)throw Error('NO_RESPONSE_RECEIPT');return 'Model response verified: '+r.model+' at '+new Date(r.verifiedAt).toLocaleTimeString();}),!state.models.length),
             btn('Refresh models',()=>void run(async()=>{await post(PLAN+'/models');return 'Models refreshed.';})));
         }else actions.append(btn('Sign in with ChatGPT',login,state.account==='WAITING'));
-        extra.replaceChildren(section('JACO Link / ChatGPT plugin',elem('p','gallery-subtitle','Local relay: '+state.relay+'. A paired relay does not prove that the ChatGPT plugin can invoke Aura.')),
+        const relay=linkContactState({success:true,state:state.relay});
+        extra.replaceChildren(section('JACO Link / ChatGPT plugin',elem('p','gallery-subtitle','Local relay: '+state.relay+'. '+relay.message+' A paired relay does not prove that the ChatGPT plugin can invoke Aura.')),
           external('Open ChatGPT ? manage JACO plugin','https://chatgpt.com/'),
           external('Open JACO remote control','https://jacocode.com/link/remote.html'));
+        if(relay.action==='connect')extra.append(btn('Koppla datorn',()=>void run(async()=>{
+          await post('/api/aura/workbench/link/start');
+          return 'Parkoppling startad. Godkänn koden under Integrations → Koppla datorn.';
+        })));
         if(state.verifiedAt)extra.append(elem('small','gallery-subtitle','Last model response: '+new Date(state.verifiedAt).toLocaleString()));
       }else{
         if(state.account==='API_AVAILABLE')actions.append(btn('Use in Aura',()=>void run(useSelected),!state.models.length),
@@ -1890,9 +1895,55 @@ function createGalleryDesktop(){
     if(summary.truncated)panel.append(elem('small','gallery-subtitle','Mission list is truncated by runtime.'));
     host.append(panel);
   }
+  // Koppla datorn: the one contact surface in Desktop. Same Link state and
+  // routes as IDE Devices (JacoLinkCard) and jacocode.com. A press always
+  // reacts at once; AUTH_REQUIRED shows the exact action, never silence.
+  function linkContactView(host){
+    const box=elem('section','gallery-data-row'),title=elem('strong','','Koppla datorn · JACO Link'),
+      line=elem('p','gallery-subtitle','Kontrollerar kopplingen…'),feedback=elem('p','gallery-subtitle');
+    feedback.setAttribute('role','status');
+    const row=elem('div','provider-actions');
+    box.append(title,line,row,feedback);host.append(box);
+    let busy=false,poll=0;
+    const post=async url=>{
+      const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(30000)});
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok||data.success!==true)throw Error(String(data.error||'HTTP '+res.status));
+      return data;
+    };
+    async function draw(){
+      let link=null;
+      try{link=await get('/api/aura/workbench/link/status');}
+      catch(e){line.textContent='Kopplingen kunde inte läsas: '+String(e.message||e).slice(0,160);return;}
+      const c=linkContactState(link);
+      line.textContent=(c.online?'Online · ':'Offline · ')+c.state+' — '+c.message;
+      row.replaceChildren();
+      if(c.pairing){
+        row.append(elem('strong','',c.pairing.code));
+        if(c.pairing.approvalUrl){
+          const a=elem('a','provider-link','Godkänn på jacocode.com (Google)');a.href=c.pairing.approvalUrl;a.target='_blank';a.rel='noopener noreferrer';row.append(a);
+        }
+        clearTimeout(poll);poll=setTimeout(()=>void draw(),3000);
+      }else if(c.action==='connect'){
+        const b=action(link.configured?'Återanslut datorn':'Koppla datorn',async()=>{
+          if(busy)return;busy=true;b.disabled=true;feedback.textContent='Startar parkoppling…';
+          try{await post('/api/aura/workbench/link/start');feedback.textContent='Parkoppling startad. Godkänn koden som visas.';}
+          catch(e){feedback.textContent='Kunde inte koppla: '+String(e.message||e).slice(0,200);}
+          finally{busy=false;await draw();}
+        });
+        row.append(b);
+      }else if(c.online){
+        const a=elem('a','provider-link','Öppna JACO Link');a.href=link.remoteUrl||'https://jacocode.com/link/remote.html';a.target='_blank';a.rel='noopener noreferrer';row.append(a);
+      }
+    }
+    void draw();
+    return draw;
+  }
   function dataView(host,kind){
     const status=elem('p','gallery-subtitle'),list=elem('div','gallery-list');
-    const refresh=action('Refresh',()=>void load());host.append(refresh,status,list);
+    const refresh=action('Refresh',()=>void load());host.append(refresh);
+    if(kind!=='agents')linkContactView(host);
+    host.append(status,list);
     let loading=false,observed=null;
     async function load(){
       if(loading)return;
@@ -1912,10 +1963,11 @@ function createGalleryDesktop(){
           observed=data.observedAt||new Date().toISOString();
           status.textContent='Runtime snapshot: '+new Date(observed).toLocaleTimeString();
         }else{
-          for(const p of data.providers||[])list.append(elem('div','gallery-data-row',(p.name||p.id)+' | '+(p.status||'UNKNOWN')));
+          const providers=dedupeProviders(data.providers||[]);
+          for(const p of providers)list.append(elem('div','gallery-data-row',(p.name||p.id)+' | '+(p.status||'UNKNOWN')));
           status.textContent='Observed MCP providers';
           list.append(elem('h3','','Application call contracts'));
-          for(const app of desktopAppCatalog(data.providers||[])){
+          for(const app of desktopAppCatalog(providers)){
             const row=elem('div','gallery-data-row');
             row.append(elem('strong','',app.title),elem('div','',app.command));
             for(const call of app.calls){

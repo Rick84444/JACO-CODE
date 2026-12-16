@@ -221,6 +221,38 @@ export function providerDesktopStatus(id,{plan=null,models=null,brains=null,link
     observedAt:p?.observedAt||null};
 }
 
+// One contact surface for this computer: the same Link state Desktop, IDE and
+// jacocode.com show. AUTH_REQUIRED and friends are never a dead end: they map
+// to the one action that fixes them, connect this computer, with the exact
+// state visible. Only CONNECTED counts as online.
+export function linkContactState(link=null){
+  const state=link?.success===true?String(link.state||'UNKNOWN'):'UNKNOWN';
+  const pairing=link?.success===true&&link.pairing&&typeof link.pairing.code==='string'
+    ?{code:link.pairing.code,approvalUrl:String(link.pairing.approvalUrl||''),expiresAt:link.pairing.expiresAt||null}:null;
+  if(state==='CONNECTED')return {state,online:true,action:null,pairing:null,
+    message:'Datorn är kopplad och online på ditt JACO-konto.'};
+  if(pairing)return {state,online:false,action:'approve',pairing,
+    message:'Godkänn parkopplingskoden på jacocode.com med samma Google-konto. Koden gäller i 10 minuter.'};
+  if(state==='AUTH_REQUIRED')return {state,online:false,action:'connect',pairing:null,
+    message:'Reläet kräver inloggning (AUTH_REQUIRED). Tryck Koppla datorn, logga in med Google och godkänn koden.'};
+  if(state==='CONNECTING'||state==='PAIRING_RETRY'||state==='AWAITING_ACCOUNT_APPROVAL')
+    return {state,online:false,action:null,pairing,message:'Kopplar datorn… väntar på godkännande.'};
+  return {state,online:false,action:'connect',pairing:null,
+    message:'Datorn är inte kopplad ('+state+'). Tryck Koppla datorn för att para den med ditt JACO-konto.'};
+}
+
+// The observed provider list can carry the same server twice (Remote Bridge
+// was listed two times). One row per provider id, else per name.
+export function dedupeProviders(providers=[]){
+  const seen=new Set(),out=[];
+  for(const p of Array.isArray(providers)?providers:[]){
+    const key=String(p?.id||p?.name||'').trim().toLowerCase();
+    if(!key||seen.has(key))continue;
+    seen.add(key);out.push(p);
+  }
+  return out;
+}
+
 // Read-only unified workbench. Identity joins only; never attribute a shell call by its time.
 export function liveGameboardProjection(board, plan, taskData, terminals, calls){
   const list=x=>Array.isArray(x)?x:[];

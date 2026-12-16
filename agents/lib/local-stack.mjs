@@ -212,7 +212,10 @@ async function occupied(url) {
   });
 }
 export function optionalStartupService(id) {
-  return ['remote', 'a2a', 'novaBridge', 'cdp', 'gateway', 'tunnel'].includes(id);
+  // SEER is the planner, not the product surface: a dead or blocked planner must
+  // degrade startup with its exact error visible, never stop Desktop or Link.
+  // Destructive execution stays fail-closed behind mandate/approval elsewhere.
+  return ['seer', 'nova', 'nova-supervisor', 'nova-session', 'remote', 'a2a', 'novaBridge', 'cdp', 'gateway', 'tunnel'].includes(id);
 }
 export function classifyStartupServices(observed) {
   const failed = observed.filter(s => s.state !== 'READY');
@@ -601,18 +604,27 @@ export async function activate(c, { open = false } = {}) {
       } catch (error) {
         if (!optionalStartupService(s.id)) throw error;
         result.services.push({ id: s.id, state: 'UNAVAILABLE', url: s.url });
-        result.warnings.push(`OPTIONAL_SERVICE_UNAVAILABLE:${s.id}`);
+        result.warnings.push(`OPTIONAL_SERVICE_UNAVAILABLE:${s.id}:${String(error?.message || error).slice(0, 200)}`);
         checkpoint(`degraded:${s.id}`);
       }
     }
     checkpoint('nova');
+    let novaReady = true;
     for (const check of novaReadiness(c)) {
       checkpoint(`service:${check.id}`);
       console.log(`WAITING ${check.id}`);
-      await waitReady(check, c.env.GATEWAY_TOKEN);
-      console.log(`READY ${check.id}`);
+      try {
+        await waitReady(check, c.env.GATEWAY_TOKEN, 30000);
+        console.log(`READY ${check.id}`);
+      } catch (error) {
+        // Executor readiness degrades startup; it never blocks Desktop/Link.
+        novaReady = false;
+        result.warnings.push(`OPTIONAL_SERVICE_UNAVAILABLE:${check.id}:${String(error?.message || error).slice(0, 200)}`);
+        checkpoint(`degraded:${check.id}`);
+        break;
+      }
     }
-    result.services.push({ id: 'nova', state: 'READY', owner: 'workplace' });
+    result.services.push({ id: 'nova', state: novaReady ? 'READY' : 'UNAVAILABLE', owner: 'workplace' });
     if (c.cdp) {
       checkpoint('browser-attachment');
       if (!chromeAvailable) {

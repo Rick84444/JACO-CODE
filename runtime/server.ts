@@ -134,6 +134,7 @@ import { createComputerHealth } from './src/server/connected/computerHealth.mjs'
 import { createLinkWorkspace, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from './src/server/connected/linkWorkspace.mjs';
 import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../site/jacocode.com/link-protocol.mjs';
 import { withLinkWorkspaceAudit } from './src/server/connected/linkWorkspaceAudit.mjs';
+import { projectLinkReceipts } from './src/server/connected/linkReceipts.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
@@ -1663,7 +1664,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.4',
+    version: '0.25.5',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -3171,7 +3172,11 @@ const notifyPhone = async (action) => {
         events: connectedRuntime.bus.listEvents(100),
         primaryGoal: (await seerOperatorGoal()) || live.primaryGoal || connectedRuntime.novaMissions.current()?.goal || null,
       });
-      res.json({ success: true, ...projection, financialOptions: financialOptions(mcpHost.status()), exchange: gameboardExchange.position('global') });
+      // The same chat receipts the harness reports, so Desktop shows the identical
+      // actionId/status/SHA-256/mandateId. In-memory store: after a restart the list
+      // is empty and the UI says so exactly instead of showing stale proof.
+      const linkReceipts = projectLinkReceipts(pendingActions, (id: string) => linkWorkspace.status(id));
+      res.json({ success: true, ...projection, financialOptions: financialOptions(mcpHost.status()), exchange: gameboardExchange.position('global'), linkReceipts });
     } catch (error: any) { res.status(503).json({ success: false, error: String(error?.message || error) }); }
   });
 
