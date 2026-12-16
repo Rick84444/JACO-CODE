@@ -27,3 +27,14 @@ test('private mode requires owner configuration and authentication',async()=>{
  const ws=req('/link/ws?role=host');
  assert.equal((await handleLinkHostSocket(ws,env,new URL(ws.url))).status,426);
 });
+
+test('/cloud fails closed with no Location when Link is off or incomplete; never a Render relay',async()=>{
+ for(const bad of [{...env,LINK_ENABLED:'0'},{...env,LINK_ENABLED:undefined},{...env,LINK_OWNER_EMAIL:''}]){
+  const r=await worker.fetch(req('/cloud'),bad);
+  assert.equal(r.status,503);
+  assert.equal(r.headers.get('location'),null);
+ }
+ const ok=await worker.fetch(req('/cloud'),env);
+ assert.equal(ok.status,302);
+ assert.doesNotMatch(ok.headers.get('location'),/onrender\.com/);
+});
