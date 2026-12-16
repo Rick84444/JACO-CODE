@@ -61,3 +61,30 @@ test('legacy workbench entry cannot bypass the canonical model/workspace admissi
   assert.match(server,/targetWorkspace:req\.body\?\.targetWorkspace,requestId:chatGoalRequestId/);
   assert.match(server,/approvedRoots: projectRoot\.history\(\)/);
 });
+
+test('dead SEER intake falls back to durable local mission, never loses the goal',async()=>{
+  const result=await admitAuraGoal({goal:'Build test',projectRoot:project,workspaceRoot:root,lite:false,requestId:'chat-99',
+    callStrategy:async()=>{throw new Error('SEER_HTTP_503')},
+    createLite:args=>{assert.equal(args.idempotencyKey,'chat-99');return {ok:true,mission:{id:'m-fallback'}}}});
+  assert.equal(result.goalId,'m-fallback');assert.equal(result.degraded,true);assert.match(result.seerError,/SEER_HTTP_503/);
+});
+test('slow SEER intake timeout also falls back; both routes down rethrows exact SEER error',async()=>{
+  const slow=await admitAuraGoal({goal:'x',projectRoot:project,workspaceRoot:root,lite:false,
+    callStrategy:async()=>{throw new Error('TimeoutError')},
+    createLite:()=>({ok:true,mission:{id:'m-slow'}})});
+  assert.equal(slow.goalId,'m-slow');
+  await assert.rejects(admitAuraGoal({goal:'x',projectRoot:project,workspaceRoot:root,lite:false,
+    callStrategy:async()=>{throw new Error('SEER_HTTP_503')},
+    createLite:()=>({ok:false,code:'PROJECT_NOT_GIT'})}),/SEER_HTTP_503/);
+});
+test('plan read degrades with graphError instead of 503 when SEER is dead',()=>{
+  const server=fs.readFileSync(new URL('../../runtime/server.ts',import.meta.url),'utf8');
+  const plan=server.slice(server.indexOf("app.get('/api/aura/plan'"),server.indexOf("app.post('/api/aura/plan/notes'"));
+  assert.match(plan,/degraded: true, graphError/);
+  assert.doesNotMatch(plan,/res\.status\(503\)/);
+});
+test('nova brain falls back to direct providers when SEER completion fails',()=>{
+  const agent=fs.readFileSync(new URL('../../agents/hands-off-agent.mjs',import.meta.url),'utf8');
+  assert.match(agent,/SEER brain unavailable, direct provider fallback/);
+  assert.match(agent,/SEER chat unavailable, direct provider fallback/);
+});

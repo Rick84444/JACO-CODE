@@ -1879,11 +1879,20 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
       const image=process.env.NOVA_ALLOW_CLOUD_IMAGES==='1'?frame?.url:undefined;
       const visualNote=frame&&!image?'\nLaser Vision frame not forwarded through the model router; use semantic observations.':'';
       const prompts={system,user:userMsg + correction + visualNote,image,max_tokens:2048};
-      const text = planModel
-        ? (await completeSelectedPlan({...prompts,model:planModel},{
-            runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',fetchImpl:rawFetch,
-          })).text
-        : await seerCompletion(prompts, fetchImpl);
+      let text;
+      try {
+        text = planModel
+          ? (await completeSelectedPlan({...prompts,model:planModel},{
+              runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',fetchImpl:rawFetch,
+            })).text
+          : await seerCompletion(prompts, fetchImpl);
+      } catch (error) {
+        // Dead/slow SEER must not stop planning: fall through to the direct
+        // provider candidates below. A selected plan model stays authoritative.
+        if (planModel) throw error;
+        log('warn', 'brain', `SEER brain unavailable, direct provider fallback: ${String(error?.message || error).slice(0, 300)}`);
+        break;
+      }
       try {
         const proposal = extractJsonObject(text.replace(/^```(?:json)?\s*|```$/g, '').trim());
         if (proposal?.complete !== true && proposal?.blocked !== true && proposal?.replan !== true && !planTasks(proposal).length) throw new Error('INVALID_PLAN');
@@ -2659,7 +2668,10 @@ async function callLLM(system, user) {
   if(planModel) return (await completeSelectedPlan({model:planModel,system,user},{
     runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',
   })).text;
-  if (process.env.NOVA_BRAIN_MODE !== 'direct') return seerCompletion({system,user,max_tokens:512});
+  if (process.env.NOVA_BRAIN_MODE !== 'direct') {
+    try { return await seerCompletion({system,user,max_tokens:512}); }
+    catch (error) { log('warn', 'brain', `SEER chat unavailable, direct provider fallback: ${String(error?.message || error).slice(0, 300)}`); }
+  }
   // The legacy inbox must obey the same exact candidate fence as mission planning.
   for (const provider of brainCandidates()) {
     if (provider.envKey && !provider.free && !paidModelsAllowed()) continue;
