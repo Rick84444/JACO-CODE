@@ -24,6 +24,9 @@ const decisionMission = (d: Decision): string | null => d.details?.missionId || 
 // A mission as the board observes it (from /api/aura/workbench/gameboard): its ledger state decides which operator
 // controls the board may offer. Nothing here is inferred from the goal's wording.
 type TacticalStrategy = { status: 'HOLD' | 'RECOMMENDATION_ONLY'; reason: string; receiptCount: number; steeringRevision: number; recommendedMove: string | null; moves: Array<{ id: string; title: string; score: number; preferred: boolean }> };
+// A chat receipt as the runtime projects it: the identical actionId/status/SHA-256/mandateId
+// the chat harness reports. Null hash or mandateId is shown as missing, never filled in.
+export type LinkReceipt = { actionId: string; createdAt: string | null; type: string | null; label: string; status: string; verified: boolean; sha256: string | null; mandateId: string | null; path: string | null; bytes: number | null };
 export type ObservedMission = { tacticalStrategy?: TacticalStrategy; identity: string; goal: string; status: string; verifiedActions: number; paused?: { at: string | null } | null; cancelRequested?: boolean; steeringRevision?: number | null; graphId?: string | null };
 export type MissionControlState = { live: boolean; pause: boolean; resume: boolean; steer: boolean; end: boolean; endGoal: boolean; state: 'working' | 'paused' | 'blocked' | 'verifying' | 'ending' | 'closed' };
 // Pure, so the rules are testable: pause only while Aura may act, resume only while paused, a change only while the
@@ -474,7 +477,7 @@ const short = (text: string, max = 70) => text.length > max ? text.slice(0, max 
 export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose, eventRevision = null, liveConnection = 'unavailable' }: { focusPlanId?: string | null; focusNodeKey?: string | null; onClose?: () => void; eventRevision?: string | null; liveConnection?: string }) {
   const { tr, language } = useUiLanguage();
   const [plans, setPlans] = useState<Plan[] | null>(null);
-  const [observed, setObserved] = useState<{operatorGoal?:{statement:string}|null;missions?:ObservedMission[];next?:{text:string};financialOptions?:FinancialOptions}|null>(null);
+  const [observed, setObserved] = useState<{operatorGoal?:{statement:string}|null;missions?:ObservedMission[];next?:{text:string};financialOptions?:FinancialOptions;linkReceipts?:LinkReceipt[]}|null>(null);
   const [error, setError] = useState('');
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [chosen, setChosen] = useState<string | null>(focusPlanId);
@@ -558,6 +561,18 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       <div className="text-xs font-semibold uppercase tracking-widest text-neutral-400">{tr('Pågående uppdrag', 'Missions in progress')} ({liveMissions.length})</div>
       {liveMissions.map(m => <React.Fragment key={m.identity}><MissionControls mission={m} onDone={() => void load()} /></React.Fragment>)}
     </section>}
+    <section aria-label={tr('Senaste kvitton från chattar', 'Latest receipts from chats')} data-testid="gameboard-link-receipts" className="space-y-2">
+      <div className="text-xs font-semibold uppercase tracking-widest text-neutral-400">{tr('Senaste kvitton från chattar', 'Latest receipts from chats')}</div>
+      {observed?.linkReceipts?.length ? observed.linkReceipts.slice(0, 10).map(receipt => <article key={receipt.actionId} className="rounded border border-neutral-700 bg-[#0b192b] p-2 text-xs space-y-1">
+        <div className="flex flex-wrap justify-between gap-2">
+          <code className="break-all text-neutral-100">{receipt.actionId}</code>
+          <span className={receipt.status === 'DONE' && receipt.verified ? 'text-emerald-300' : receipt.status === 'FAILED' || receipt.status === 'REJECTED' ? 'text-rose-300' : 'text-amber-300'}>{receipt.status} · {tr('Verifierad', 'Verified')}: {receipt.verified ? tr('ja', 'yes') : tr('nej', 'no')}</span>
+        </div>
+        <div className="text-neutral-300 break-words">{receipt.label}{receipt.path ? ` · ${receipt.path}` : ''}{receipt.bytes !== null ? ` · ${receipt.bytes} byte` : ''}</div>
+        <div className="text-neutral-400">SHA-256: {receipt.sha256 ? <code className="break-all text-neutral-200">{receipt.sha256}</code> : tr('saknas i kvittot', 'missing in receipt')}</div>
+        <div className="text-neutral-400">mandateId: {receipt.mandateId ? <code className="break-all text-neutral-200">{receipt.mandateId}</code> : tr('saknas i kvittot', 'missing in receipt')}{receipt.createdAt ? ` · ${new Date(receipt.createdAt).toLocaleString()}` : ''}</div>
+      </article>) : <p className="text-xs text-neutral-400">{tr('Inga kvitton från chattar i den här körningen ännu. Skriv en fil från en chatt inom mandatet, så visas samma kvitto här.', 'No receipts from chats in this run yet. Write a file from a chat inside the mandate and the same receipt appears here.')}</p>}
+    </section>
     {error && <p role="alert" className="text-sm text-amber-300">{tr('Planen kunde inte läsas just nu.', 'The plan could not be read right now.')} ({error})</p>}
     {plans && plans.length === 0 && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
       <div className="flex flex-col items-center gap-3"><div>
