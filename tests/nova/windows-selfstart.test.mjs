@@ -42,3 +42,10 @@ test('every installer entry that names a task refers to a defined task', () => {
   assert.ok(used.length > 0);
   for (const task of used) assert.ok(defined.has(task), `task ${task} is used but not defined in [Tasks]`);
 });
+
+test('interactive start failure shows the exact reason, never only a log path', () => {
+  const vbs = read('windows/product/JACO-launch.vbs');
+  assert.match(vbs, /Reason \(last log lines\)/);
+  assert.match(vbs, /launcher\.log/);
+  assert.doesNotMatch(vbs, /could not start\. See/);
+});
