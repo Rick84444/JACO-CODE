@@ -287,7 +287,7 @@ export function McpServersPanel({ providers, recentCalls, busy, selectedToolId, 
         </select>
       </div>
       {/^https:\/\//i.test(draft.target.trim())&&<label className="block text-xs text-neutral-300">Bearer credential environment variable (optional)
-        <input aria-label="Credential environment variable" value={draft.tokenEnv} onChange={e=>setDraft({...draft,tokenEnv:e.target.value,allowOpenLogin:false})} placeholder="e.g. RENDER_API_KEY" className="block w-full rounded border border-neutral-700 bg-[#1d1e20] px-2 py-1"/>
+        <input aria-label="Credential environment variable" value={draft.tokenEnv} onChange={e=>setDraft({...draft,tokenEnv:e.target.value,allowOpenLogin:false})} placeholder="e.g. CLOUDFLARE_API_TOKEN" className="block w-full rounded border border-neutral-700 bg-[#1d1e20] px-2 py-1"/>
       </label>}
       {MCP_INTEGRATION_CATALOG.some(p=>p.id===draft.id && p.target===draft.target && p.loginUrl) && <label className="flex items-start gap-2 text-xs text-neutral-300"><input type="checkbox" checked={draft.allowOpenLogin} onChange={e=>setDraft({...draft,allowOpenLogin:e.target.checked})}/>Allow Aura to open this provider's official sign-in page when authentication is needed. Does not grant access to passwords, consent or new scopes.</label>}
       <p className="text-xs text-neutral-400">Use an existing environment variable name, never paste the secret here. Remote writes require explicit server write access and an applicable signed operator mandate. For supported account sign-in, use the provider dialog.</p>

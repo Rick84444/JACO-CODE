@@ -1664,7 +1664,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.4',
+    version: '0.25.3',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -8221,7 +8221,6 @@ const notifyPhone = async (action) => {
       { key: "ZAPIER_MCP_TOKEN", label: "Zapier MCP Connect Token", service: "Zapier Automated Workflows" },
       { key: "APOLLO_API_KEY", label: "Apollo B2B API Key", service: "Apollo B2B Data & Prospecting" },
       { key: "TWILIO_AUTH_TOKEN", label: "Twilio Auth Token", service: "Twilio SMS & Voice Alerts" },
-      { key: "RENDER_API_KEY", label: "Render Deployment Key", service: "Render Cloud Hosting & Microservices" },
       { key: "GITHUB_TOKEN", label: "GitHub Access Token", service: "GitHub Repo Integration & A2A Publishing" },
       { key: "OPENCLAW_API_KEY", label: "OpenClaw API Key", service: "OpenClaw Web Scraping & Execution" },
       { key: "OLLAMA_API_KEY", label: "Ollama / OpenClaw Token", service: "Local LLM & NPU Inference" },

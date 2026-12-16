@@ -14,7 +14,7 @@ interface Login { state: 'WAITING' | 'TERMINAL'; url?: string | null; command?: 
 type Provider = 'openai' | 'anthropic' | 'gemini' | 'other';
 type PlanStatus = { success: boolean; connected?: boolean; verifiedAt?: string | null; state?: string; error?: string; models?: {id:string;label:string}[];
   account?: string; use?: { enabled: boolean; model: string; backgroundAllowed: boolean }; revoked?: boolean | null };
-const BRANDS: {id:Provider; label:string; brain?:Brain['id']}[] = [{id:'openai',label:'OpenAI',brain:'codex'},{id:'anthropic',label:'Claude',brain:'claude'},{id:'gemini',label:'Gemini',brain:'gemini'},{id:'other',label:'',}];
+const BRANDS: {id:Provider; label:string; brain?:Brain['id']}[] = [{id:'openai',label:'ChatGPT',brain:'codex'},{id:'anthropic',label:'Claude',brain:'claude'},{id:'gemini',label:'Gemini',brain:'gemini'},{id:'other',label:'',}];
 
 // Simplified marks, flat and quiet; they are not the vendors' official artwork.
 const Logo: React.FC<{ id: Brain['id'] }> = ({ id }) => {
