@@ -39,11 +39,14 @@ export function createAuraCallBroker({ now = () => Date.now(), randomId = () => 
     entry.resolve({ callId: entry.id, sdp });
     return true;
   }
-  function end(callId) {
+  function end(callId, reason) {
     if (!call || (callId && call.id !== callId)) return false;
     const entry = call;
     clear();
-    if (entry.state === 'ringing') entry.reject(Object.assign(new Error('CALL_DECLINED'), { status: 410 }));
+    if (entry.state === 'ringing') {
+      const code = typeof reason === 'string' && /^[A-Z0-9_]{3,60}$/.test(reason) ? ':' + reason : '';
+      entry.reject(Object.assign(new Error('CALL_DECLINED' + code), { status: 410 }));
+    }
     return true;
   }
   const state = () => (call ? { callId: call.id, state: call.state } : { state: 'idle' });
@@ -60,7 +63,7 @@ export function mountAuraCallRoutes(app, broker, requireLocalUi) {
   app.post('/api/aura/call/end', requireLocalUi, (req, res) => {
     const id = req.body?.callId;
     if (id !== undefined && !ID.test(String(id))) return res.status(400).json({ success: false, error: 'CALL_ID_INVALID' });
-    res.json({ success: true, ended: broker.end(id) });
+    res.json({ success: true, ended: broker.end(id, req.body?.reason) });
   });
   // Local Aura window only.
   app.get('/api/aura/call/pending', requireLocalUi, (_req, res) => res.json({ success: true, call: broker.pending(), ...broker.state() }));

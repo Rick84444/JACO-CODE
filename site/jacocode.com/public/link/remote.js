@@ -361,7 +361,13 @@ function setupCall(){
   if(!callSupported()){$('callStart').disabled=true;callStatus('This browser cannot do voice calls. Use Chrome on Android.');return;}
   $('callReturn').onclick=()=>selectView('call');
   call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,portrait:$('portraitWait'),cover:$('auraCover'),onEnd:callUi});
-  $('callStart').addEventListener('click',async()=>{$('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;$('callReturn').hidden=false;text($('callMic'),'Mute microphone');await call.start();callUi();});
+  $('callStart').addEventListener('click',async()=>{
+    callStatus('Calling Aura on your computer…');
+    $('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;$('callReturn').hidden=false;text($('callMic'),'Mute microphone');
+    try{await call.start();}
+    catch(e){callStatus('Could not start the call: '+String(e?.message||e?.name||'unknown').slice(0,120));}
+    finally{callUi();}
+  });
   $('callEnd').addEventListener('click',()=>void call.hangUp());
   $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),micOn?'Mute microphone':'Unmute microphone');});
 }
