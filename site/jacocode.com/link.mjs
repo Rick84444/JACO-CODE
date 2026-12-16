@@ -3,7 +3,7 @@
 // Nothing on this cloud worker executes Aura, reads local files, or owns missions.
 import { sanitizeHealth } from './computer-health.mjs';
 import { verifySiteSession } from './auth.mjs';
-import { linkEnabled, privateOwner, privateLinkReady, desktopLinkPreviewEnabled } from './link-mode.mjs';
+import { linkEnabled, privateOwner, privateLinkReady, desktopLinkPreviewEnabled, isOwnerSession } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { TERMS_VERSION } from './terms.mjs';
 import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest, negotiateLinkCapabilities } from './link-protocol.mjs';
@@ -240,7 +240,8 @@ export async function handleLink(request,env,url) {
     })});
   }
   if (route==='/link/v1/usage' && request.method==='GET')
-    return room(env,session.sub).fetch('https://internal/usage');
+    return room(env,session.sub).fetch(new Request('https://internal/usage',{
+      headers:isOwnerSession(env,session)?{'x-jaco-link-owner-exempt':'1'}:{}}));
   if (route==='/link/v1/hosts' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/hosts');
   if (route==='/link/v1/push/key' && request.method==='GET')
@@ -284,7 +285,7 @@ export async function handleLink(request,env,url) {
     if (role==='phone') {
       if(!originOk(request,env))return socketError('ORIGIN_DENIED');
       return room(env,session.sub).fetch(new Request('https://internal/ws',{
-        headers:{upgrade:'websocket','x-jaco-link-role':'phone','x-jaco-link-session-exp':String(session.expiresAt)},
+        headers:{upgrade:'websocket','x-jaco-link-role':'phone','x-jaco-link-session-exp':String(session.expiresAt),...(isOwnerSession(env,session)?{'x-jaco-link-owner-exempt':'1'}:{})},
       }));
     }
   }
@@ -419,8 +420,13 @@ export class JacoLinkRoom {
   sockets(role) {
     return this.ctx.getWebSockets().filter(ws=>ws.deserializeAttachment()?.role===role);
   }
-  usage() {
-    return {used:this.usageState.used,limit:this.freeCalls+this.usageState.credits};
+  // Private mode admits only the owner, so its room is always exempt. In public mode the Worker sets the
+  // internal exempt header only from a verified owner session or an owner grant; a client header is never forwarded.
+  ownerExempt(request) {
+    return this.env?.LINK_ENABLED==='private' || request?.headers?.get('x-jaco-link-owner-exempt')==='1';
+  }
+  usage(exempt=false) {
+    return {used:this.usageState.used,limit:this.freeCalls+this.usageState.credits,...(exempt?{exempt:true}:{})};
   }
   async fetch(request) {
     const url=new URL(request.url);
@@ -457,7 +463,7 @@ export class JacoLinkRoom {
         return json({pending:entries});
       });
     }
-    if(url.pathname==='/usage'){await this.ready;return json(this.usage());}
+    if(url.pathname==='/usage'){await this.ready;return json(this.usage(this.ownerExempt(request)));}
     if(url.pathname==='/terms'){
       // Acceptance is kept per account: which version, when, and that full access was approved. A new version of the
       // terms needs a new acceptance. The client can only say yes to the version this Worker serves.
@@ -582,7 +588,7 @@ export class JacoLinkRoom {
     if(role==='phone'&&this.sockets('phone').filter(ws=>Boolean(ws.deserializeAttachment().assistant)===assistant).length>=(assistant?MAX_ASSISTANT_CALLS:MAX_BROWSERS))
       return json({error:'TOO_MANY_PHONES'},429);
     const sessionExpiry=Number(request.headers.get('x-jaco-link-session-exp')||0);
-    const attachment={role,...(assistant?{assistant}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
+    const attachment={role,...(assistant?{assistant}:{}),...(role==='phone'&&this.ownerExempt(request)?{ownerExempt:true}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
       ...(role==='host'?{netId:(request.headers.get('x-jaco-link-net')||'').slice(0,64)}:{}),
       expiresAt:role==='host'?expiresAt:(sessionExpiry||null),pending:[]};
     // Render injects an HTTPS/WSS adapter; Cloudflare keeps its native upgrade.
@@ -778,8 +784,8 @@ export class JacoLinkRoom {
         body:{error:hosts.length?'SELECT_A_PC':'PC_OFFLINE'}});
       // Quota per Google account instead of a time limit. The call is refused with an explicit message before it is
       // reserved or sent, so nothing is half-executed, and the computer stays connected.
-      const quota=this.usage();
-      if(quota.used>=quota.limit)return this.send(ws,{type:'rpc_result',id:valid.id,status:402,
+      const quota=this.usage(info.ownerExempt===true);
+      if(!quota.exempt&&quota.used>=quota.limit)return this.send(ws,{type:'rpc_result',id:valid.id,status:402,
         body:{error:'QUOTA_EXCEEDED',message:QUOTA_MESSAGE,used:quota.used,limit:quota.limit}});
       // Render persists mutation admission before network delivery. A restart or
       // timeout cannot turn a previous unknown write into a fresh dispatch.
@@ -790,8 +796,10 @@ export class JacoLinkRoom {
         if(!admitted)return this.send(ws,{type:'rpc_result',id:valid.id,status:409,body:{error:'DUPLICATE_REQUEST_ID'}});
         if(!this.sockets('host').includes(hosts[0])||!this.sockets('phone').includes(ws))return this.send(ws,{type:'rpc_result',id:valid.id,status:503,body:{error:'PC_DISCONNECTED_OUTCOME_UNKNOWN'}});
       }
-      this.usageState.used=quota.used+1;
-      void Promise.resolve(this.ctx.storage.put('usage',{used:this.usageState.used,credits:this.usageState.credits})).catch(()=>{});
+      if(!quota.exempt){
+        this.usageState.used=quota.used+1;
+        void Promise.resolve(this.ctx.storage.put('usage',{used:this.usageState.used,credits:this.usageState.credits})).catch(()=>{});
+      }
       const current=ws.deserializeAttachment();
       ws.serializeAttachment({...current,pending:[...(current.pending||[]),
         {id:valid.id,hostSessionId:hosts[0].deserializeAttachment().sessionId,at:now}]});
