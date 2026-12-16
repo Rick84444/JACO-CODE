@@ -2,6 +2,58 @@ import { desktop } from './windows.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
+
+// Android installation is independent of account, pairing and push permissions.
+function setupAndroidInstall(){
+  const standalone=matchMedia('(display-mode: standalone)');
+  const brand=document.querySelector('.top .brand');
+  if(!brand || standalone.matches || !(/Android/i.test(navigator.userAgent)||navigator.userAgentData?.platform==='Android'))return;
+  const sv=navigator.language.startsWith('sv');
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='brand';
+  const mark=brand.querySelector('.brand-mark').cloneNode(true);
+  mark.textContent='↓';
+  mark.setAttribute('aria-hidden','true');
+  const label=document.createElement('span');
+  label.textContent='JACO';
+  const action=document.createElement('em');
+  action.textContent=sv?'Installera':'Install';
+  label.append(action);
+  button.append(mark,label);
+  brand.replaceWith(button);
+  let pending=null;
+  function offer(event){event.preventDefault();pending=event;}
+  function finish(){
+    pending=null;
+    button.replaceWith(brand);
+    window.removeEventListener('beforeinstallprompt',offer);
+    window.removeEventListener('appinstalled',finish);
+    standalone.removeEventListener('change',changed);
+  }
+  function changed(){if(standalone.matches)finish();}
+  function help(){
+    window.alert(sv?
+      'Öppna sidan i Chrome på Android. Tryck på ⋮ och välj Lägg till på startskärmen. Välj Installera app om det visas, annars Skapa genväg. Du kan också använda JACO direkt här i webbläsaren.':
+      'Open this page in Chrome on Android. Tap ⋮ → Add to Home screen. Choose Install app if available or Create shortcut. You can also use JACO directly in this browser.');
+  }
+  window.addEventListener('beforeinstallprompt',offer);
+  window.addEventListener('appinstalled',finish);
+  standalone.addEventListener('change',changed);
+  button.addEventListener('click',async()=>{
+    if(!pending){help();return;}
+    const offerEvent=pending;
+    pending=null;
+    button.disabled=true;
+    try{
+      await offerEvent.prompt();
+      if((await offerEvent.userChoice).outcome==='accepted')finish();
+    }catch{if(button.isConnected)help();}
+    finally{button.disabled=false;}
+  });
+}
+setupAndroidInstall();
+
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
