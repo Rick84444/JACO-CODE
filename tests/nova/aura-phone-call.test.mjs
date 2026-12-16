@@ -158,7 +158,9 @@ test('host reports the exact reason when WebRTC itself is unavailable', async ()
       posts.push([path, JSON.parse(options.body)]);
       return { ok: true, json: async () => ({}) };
     },
-    PeerConnection: undefined, setRepeat: fn => { tick = fn; return 1; }, clearRepeat() {},
+    // null, not undefined: undefined would fall back to globalThis.RTCPeerConnection,
+    // which another test in this file sets, making this case order-dependent.
+    PeerConnection: null, setRepeat: fn => { tick = fn; return 1; }, clearRepeat() {},
   });
   host.start(); tick(); await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(states, [['error', 'AURA_WEBRTC_UNAVAILABLE']]);
