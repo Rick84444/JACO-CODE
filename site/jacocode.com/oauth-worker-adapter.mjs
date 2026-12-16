@@ -1,6 +1,6 @@
 // Release gate and composition of the account MCP gateway. The Worker sends its routes here; JacoLinkRoom sends its
 // internal state operations to handleGatewayRoomRequest.
-import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
+import { linkEnabled, privateOwner, privateLinkReady, isOwnerSession } from './link-mode.mjs';
 import { verifySiteSession } from './auth.mjs';
 import { createGrantStore } from './oauth-grant-store.mjs';
 import { createGoalAdmission, CHANGES } from './goal-admission.mjs';
@@ -56,7 +56,7 @@ export async function handleGateway(request, env, url) {
     } catch { return false; }
   };
   const issuerFor = () => createIssuer({
-    origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants, termsAccepted,
+    origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants, termsAccepted, isOwner: session => isOwnerSession(env, session),
     member: async () => owner ? sha('owner:' + owner) : null,
     allow: async (identity, limit) => (await env.LINK_PAIRINGS.get(env.LINK_PAIRINGS.idFromName('quota:' + identity))
       .fetch('https://internal/quota', { method: 'POST', body: JSON.stringify({ limit }) })).ok,
@@ -71,7 +71,7 @@ export async function handleGateway(request, env, url) {
       if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
       if (!await termsAccepted(session.sub)) return json({ error: 'TERMS_REQUIRED' }, 403);
       const body = await request.json().catch(() => null);
-      const made = await issuerFor().personalToken(session.sub, { name: body?.name, scopes: body?.scopes });
+      const made = await issuerFor().personalToken(session.sub, { name: body?.name, scopes: body?.scopes }, session);
       return made ? json(made) : json({ error: 'TOKEN_NOT_CREATED', message: 'Name 1-60 characters, at least one allowed scope, and room for another assistant (remove one first).' }, 400);
     }
     if (request.method !== (list ? 'GET' : 'POST')) return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
@@ -83,7 +83,7 @@ export async function handleGateway(request, env, url) {
   const issuer = issuerFor();
   const gateway = createMcpGateway({
     origin, verify: issuer.verify, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
-    link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt }),
+    link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt, exempt: token.exempt === true }),
     assistants: token => grants(token.sub).list({}),
     goals: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_INTAKE_OPS, '/goals'),
     changes: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/changes'),
