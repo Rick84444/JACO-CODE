@@ -471,9 +471,92 @@ test('dead SEER degrades unified startup but executor still starts', async t => 
   });
   t.after(() => supervisor.stop());
   await supervisor.start('http://127.0.0.1:2995');
-  for (let n=0;n<200 && !spawns.some(x=>x.args.includes('agents/hands-off-agent.mjs'));n++)
+  for (let n=0;n<200 && (supervisor.snapshot().seer.state !== 'UNAVAILABLE' || !spawns.some(x=>x.args.includes('agents/hands-off-agent.mjs')));n++)
     await new Promise(resolve=>setTimeout(resolve,5));
   assert.ok(spawns.some(x=>x.args.includes('agents/hands-off-agent.mjs')), 'executor starts despite dead SEER');
   assert.equal(supervisor.snapshot().seer.state, 'UNAVAILABLE');
   assert.ok(failures.some(f=>f.includes('SEER unavailable')), 'exact degradation is visible, never silent');
+});
+
+async function waitForIsolation(predicate, description) {
+  const end = Date.now() + 2_000;
+  do {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  } while (Date.now() < end);
+  assert.fail(description);
+}
+
+function seerIsolationFixture({ holdSeer = false } = {}) {
+  const seer = [];
+  const nova = [];
+  let release;
+  const seerGate = new Promise(resolve => { release = resolve; });
+  const supervisor = createWorkplaceAgentSupervisor({
+    restartDelayMs: 15,
+    env: {
+      JACO_AURA_UNIFIED_RUNTIME: '1',
+      JACO_WORKPLACE_SUPERVISE_NOVA: '1',
+      JACO_WORKPLACE_SUPERVISE_SEER: '1',
+      JACO_WORKPLACE_DEPENDENCY_WAIT_MS: '1000',
+    },
+    log() {},
+    error() {},
+    fetchImpl: async url => {
+      if (new URL(url).pathname !== '/health') return { ok: true };
+      if (holdSeer) await seerGate;
+      return { ok: Boolean(seer.at(-1) && seer.at(-1).exitCode == null) };
+    },
+    spawnImpl: (_exe, args) => {
+      const group = args.includes('gateway/src/seer-start.mjs') ? seer : nova;
+      const child = new EventEmitter();
+      child.pid = 20_000 + seer.length + nova.length;
+      child.exitCode = null;
+      child.killCalls = 0;
+      child.exit = code => {
+        child.exitCode = code;
+        child.emit('exit', code, null);
+      };
+      child.kill = () => {
+        child.killCalls++;
+        child.exit(0);
+        return true;
+      };
+      group.push(child);
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    },
+  });
+  return { supervisor, seer, nova, release };
+}
+
+test('Nova starts without waiting for SEER health in unified Aura runtime', async () => {
+  const { supervisor, nova, release } = seerIsolationFixture({ holdSeer: true });
+  try {
+    await supervisor.start('http://127.0.0.1:2998');
+    await waitForIsolation(() => nova.length === 1, 'Nova must start before SEER replies');
+    assert.equal(supervisor.snapshot().nova.state, 'RUNNING');
+    assert.notEqual(supervisor.snapshot().seer.state, 'READY');
+  } finally {
+    release();
+    await supervisor.stop();
+  }
+});
+
+test('SEER crash restarts only SEER, with the original Nova process still running', async () => {
+  const { supervisor, nova, seer } = seerIsolationFixture();
+  try {
+    await supervisor.start('http://127.0.0.1:2998');
+    await waitForIsolation(() => supervisor.snapshot().seer.state === 'READY' && nova.length === 1, 'both services should become ready');
+    const original = nova[0];
+    seer[0].exit(1);
+    assert.equal(original.killCalls, 0, 'SEER must not stop Nova');
+    await waitForIsolation(() => seer.length === 2 && supervisor.snapshot().seer.state === 'READY', 'SEER should recover independently');
+    assert.equal(nova.length, 1, 'no second Nova process');
+    assert.equal(supervisor.snapshot().nova.pid, original.pid);
+    assert.equal(supervisor.snapshot().nova.state, 'RUNNING');
+    assert.equal(supervisor.snapshot().seer.lastExit.code, 1);
+  } finally {
+    await supervisor.stop();
+  }
 });
