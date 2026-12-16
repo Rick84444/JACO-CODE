@@ -215,7 +215,7 @@ function planView(body, args) {
       stepsNotShown: nodes.length - steps.length,
     };
   });
-  return { goals, ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
+  return { goals, ...(body?.degraded === true ? { degraded: true, graphError: 'SEER_PLAN_UNAVAILABLE' } : {}), ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
     ...(body?.truncated === true ? { truncated: true,
       truncation: { reason: text(body?.truncation?.reason, 60), originalBytes: Number(body?.truncation?.originalBytes) || null,
         plansTotal: Number(body?.truncation?.plansTotal) || plans.length, plansShown: Number(body?.truncation?.plansShown) || plans.length } } : {}),
@@ -382,7 +382,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const plans = Array.isArray(body?.plans) ? body.plans : [];
       const awaitingGraph = intake.filter(row => !plans.some(plan => plan?.id === row.id || plan?.strategicGoalId === row.id))
         .map(row => ({ id: row.id, title: 'Goal received', status: 'RECEIVED_NOT_VERIFIED', nodes: [] }));
-      return answer(planView({ plans: [...awaitingGraph, ...plans] }, args));
+      return answer(planView({ ...body, plans: [...awaitingGraph, ...plans] }, args));
     },
     async jaco_memory_read(account, args) {
       if (args.view && !args.goalId) throw new Refusal('GOAL_REQUIRED', 'Specify a goalId for proposals.');
@@ -539,7 +539,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         message: reserved.outcome === 'ACCEPTED' ? 'This goal was already sent. Nothing was sent again.' : reserved.outcome === 'REJECTED' ? 'JACO refused this request earlier. Use a new requestId for a changed goal.' : 'This request was already sent and its outcome is unknown. Nothing was sent again. Check jaco_plan.' });
       if (reserved.state !== 'RESERVED') throw new Refusal('GOAL_' + reserved.state, reserved.state === 'CONFLICT' ? conflict(reserved, 'goal', 'jaco_plan') : reserved.state === 'RATE_LIMITED' ? 'Too many goals were sent in the last hour.' : 'The requestId is not valid.');
       let result;
-      try { result = await account.call('POST', '/api/aura/workbench/start-goal', { body: { goal: args.goal.trim() }, target, timeoutMs: 50_000 }); }
+      try { result = await account.call('POST', '/api/aura/workbench/start-goal', { body: { goal: args.goal.trim(), requestId: 'mcp-' + await sha(canonical([target, requestId, args.goal.trim()])) }, target, timeoutMs: 50_000 }); }
       catch (error) {
         if (error.message !== 'OUTCOME_UNKNOWN') { await settled(admission, { requestId, outcome: 'NOT_SENT' }); throw new Refusal(error.message, explain(error.message) + ' The goal was not sent.'); }
       }
@@ -549,7 +549,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         throw new Refusal(code, explain(code) + ' The goal was not sent.');
       }
       if (result && result.status >= 200 && result.status < 300 && result.body?.success !== false) {
-        const goalId = text(result.body?.goal?.id || result.body?.mission?.id, 160);
+        const goalId = text(result.body?.goalId || result.body?.goal?.id || result.body?.mission?.id, 160);
         if (goalIntake) {
           let saved = false;
           if (goalId && GOAL.test(goalId)) {
@@ -558,7 +558,10 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
           if (saved !== true) return answer({ state: 'UNKNOWN', goalId: goalId && GOAL.test(goalId) ? goalId : null,
             message: 'A durable receipt could not be confirmed. Do not send this request again. Check jaco_plan.' });
         } else await settled(admission, { requestId, outcome: 'ACCEPTED', goalId });
-        return answer({ state: 'ACCEPTED', goalId, message: 'Aura has the goal. It is not done yet: follow it with jaco_plan.' });
+        const degraded = result.body?.degraded === true && result.body?.engine === 'nova';
+        return answer({ state: 'ACCEPTED', goalId,
+          ...(degraded ? { engine: 'nova', degraded: true, seerError: 'SEER_UNREACHABLE' } : {}),
+          message: degraded ? 'SEER is unavailable. Nova has the goal; execution is not verified.' : 'Aura has the goal. It is not done yet: follow it with jaco_plan.' });
       }
       if (result && result.status >= 400 && result.status < 500) {
         await settled(admission, { requestId, outcome: 'REJECTED' });

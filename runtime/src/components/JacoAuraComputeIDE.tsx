@@ -1005,7 +1005,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       if (explicitGoal == null) setGoal('');
       const acceptedGoal = data.goal || data.mission;
       if (!acceptedGoal?.id) throw new Error('GOAL_ACKNOWLEDGEMENT_INVALID');
-      setMissionNotice(`Mission registered: ${acceptedGoal.id}`);
+      setMissionNotice(data.degraded ? `SEER unavailable. Nova registered this mission: ${acceptedGoal.id}` : `Mission registered: ${acceptedGoal.id}`);
       void refresh({ includeFiles: false }).catch(() => {});
       return { ...data, goal: acceptedGoal };
     } catch (error: any) {

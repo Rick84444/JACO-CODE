@@ -15,9 +15,10 @@
 // name pattern *.pem) for the GitHub Actions secret JACO_UPDATE_SIGNING_KEY
 // and prints the public pin for trustedUpdateKeys.mjs. The private key is
 // never printed.
-import { createHash, createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { trustedUpdateKeys } from '../runtime/src/server/updates/trustedUpdateKeys.mjs';
 
 const fail = code => { console.error(code); process.exit(1); };
 const args = process.argv.slice(2);
@@ -55,6 +56,16 @@ try {
   privateKey = createPrivateKey(rawKey.includes('BEGIN') ? rawKey : Buffer.from(rawKey, 'base64'));
 } catch { fail('UPDATE_SIGNING_KEY_INVALID'); }
 if (privateKey.asymmetricKeyType !== 'ed25519') fail('UPDATE_SIGNING_KEY_NOT_ED25519');
+if (args.includes('--require-pinned-key')) {
+  const pin = trustedUpdateKeys().get(keyId);
+  if (!pin) fail('UPDATE_SIGNING_PUBLIC_KEY_NOT_PINNED');
+  try {
+    const pinned = createPublicKey(pin).export({ type: 'spki', format: 'der' });
+    const derived = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+    if (!pinned.equals(derived)) fail('UPDATE_SIGNING_PUBLIC_KEY_MISMATCH');
+  } catch { fail('UPDATE_SIGNING_PUBLIC_KEY_INVALID'); }
+}
+
 
 const bytes = fs.readFileSync(payload);
 const now = Date.now();

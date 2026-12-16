@@ -1091,3 +1091,36 @@ test('missing goal ID or a failed intake write never yields ACCEPTED or dispatch
     assert.equal(calls, 1);
   }
 });
+
+
+test('Nova admission retains its mission ID and degraded plan visibility through the paired gateway', async () => {
+  const w = world({ MCP_GOAL_INTAKE_ENABLED: '1' });
+  const goalId = 'nova-fallback-test';
+  let calls = 0;
+  await w.pc('degraded-intake', rpc => {
+    if (rpc.path === '/api/aura/workbench/start-goal') {
+      calls++;
+      assert.match(rpc.body.requestId, /^mcp-[A-Za-z0-9_-]{20,96}$/);
+      return { status: 201, body: { success: true, goalId, engine: 'nova', degraded: true, execution: 'NOT_VERIFIED' } };
+    }
+    return { status: 200, body: { plans: [], degraded: true, graphError: 'raw runtime detail' } };
+  });
+  const a = (await w.connect('degraded-intake')).tokens.access_token;
+  const b = (await w.connect('degraded-intake')).tokens.access_token;
+  const args = { computer: PC, requestId: 'degraded-intake-request', goal: 'Count lines in the sample.' };
+  const submission = (await w.call(a, 'jaco_submit_goal', args)).structuredContent;
+  assert.equal(submission.state, 'ACCEPTED');
+  assert.equal(submission.goalId, goalId);
+  assert.equal(submission.engine, 'nova');
+  assert.equal(submission.degraded, true);
+  const retry = (await w.call(a, 'jaco_submit_goal', args)).structuredContent;
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.goalId, goalId);
+  assert.equal(calls, 1);
+  const plan = (await w.call(b, 'jaco_plan', { computer: PC, goalId, view: 'brief' })).structuredContent;
+  assert.equal(plan.degraded, true);
+  assert.equal(plan.graphError, 'SEER_PLAN_UNAVAILABLE');
+  assert.equal(plan.goals[0].id, goalId);
+  assert.equal(plan.goals[0].status, 'RECEIVED_NOT_VERIFIED');
+  assert.equal(plan.goals[0].evidenceCount, 0);
+});
