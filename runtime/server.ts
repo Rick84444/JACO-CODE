@@ -3081,7 +3081,12 @@ const notifyPhone = async (action) => {
       };
       const plans = graphs.slice(0, 10).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }));
       res.json({ success: true, plans });
-    } catch (error: any) { res.status(503).json({ success: false, error: String(error?.message || error) }); }
+    } catch (error: any) {
+      // Dead SEER degrades the graph, never the whole plan read: intake and
+      // receipts live in the runtime, so answer 200 with the exact graph
+      // error instead of a 503 that hides everything else.
+      res.json({ success: true, plans: [], degraded: true, graphError: String(error?.message || error) });
+    }
   });
   // Aura's own notes on a step (what it found, why it stopped, which helpers it created). Token-protected: only the
   // local executor writes them, and they are marked as Aura's so they are never mistaken for the operator's direction.

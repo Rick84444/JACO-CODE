@@ -40,13 +40,24 @@ export async function admitAuraGoal({goal, projectRoot, workspaceRoot, targetWor
     if (!created.mission?.id) throw new Error('AURA_MISSION_REGISTRATION_UNCONFIRMED');
     return {lite:true,goalId:String(created.mission.id),created};
   }
-  const result=await callStrategy({
-    goal:text,priority:1,horizon,
-    ...(observationOnly?{invariants:['observation_only']}:{}),
-    tool_hint:toolHint?.toolName ? toolHint : null,
-    project_root:path.resolve(projectRoot)===path.resolve(workspaceRoot)?null:projectRoot,
-    ...(requestId?{request_id:requestId}:{}),
-  });
+  let result;
+  try {
+    result=await callStrategy({
+      goal:text,priority:1,horizon,
+      ...(observationOnly?{invariants:['observation_only']}:{}),
+      tool_hint:toolHint?.toolName ? toolHint : null,
+      project_root:path.resolve(projectRoot)===path.resolve(workspaceRoot)?null:projectRoot,
+      ...(requestId?{request_id:requestId}:{}),
+    });
+  } catch (error) {
+    // SEER is an observer/optimizer, never the intake gate: a dead or slow
+    // strategy service must not lose the operator's goal. Fall back to the
+    // durable local mission engine (same path Lite uses) and say so.
+    if (typeof createLite !== 'function') throw error;
+    const created=await createLite({goal:text,projectRoot,initGit,...(requestId?{idempotencyKey:requestId}:{})});
+    if (!created?.ok || !created.mission?.id) throw error;
+    return {lite:true,degraded:true,seerError:String(error?.message||error),goalId:String(created.mission.id),created};
+  }
   if(result?.schema!=='jaco.operator-goal/v1'||!result?.goal?.id) throw new Error('AURA_CANONICAL_GOAL_REJECTED');
   return {lite:false,goalId:String(result.goal.id),result};
 }
