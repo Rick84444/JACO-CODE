@@ -82,7 +82,7 @@ export function recommend(h) {
 /**
  * @param {{ linkState?: ()=>string, reconnectLink?: ()=>void|Promise<void>, stateFile?: string, dir?: string,
  *   fetchImpl?: typeof fetch, pingUrl?: string, now?: ()=>number, osImpl?: typeof os, fsImpl?: typeof fs,
- *   home?: string, env?: NodeJS.ProcessEnv, platform?: string }} options
+ *   home?: string, env?: NodeJS.ProcessEnv, platform?: string, jacoVersion?: string }} options
  */
 export function createComputerHealth({ linkState = () => '', reconnectLink = async () => { throw Error('LINK_HOST_UNAVAILABLE'); }, stateFile, dir = process.cwd(),
   fetchImpl = fetch, pingUrl = 'https://jacocode.com/', now = Date.now, osImpl = os, fsImpl = fs, home = osImpl.homedir(), env = process.env, platform = process.platform,
