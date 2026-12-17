@@ -220,9 +220,17 @@ try {
 
   await step('real packaged Gameboard HTTP and JacoEdit MCP share persisted agent mathematics', async () => {
     const url = `${base}/api/aura/workbench/gameboard`;
-    const before = await getJson(url);
+    let before = await getJson(url);
     must(before.res.ok && before.body?.schema === 'jaco.gameboard-fabric/v1', 'Gameboard API absent in actual packaged runtime');
-    must(before.body?.graphSource === 'UNAVAILABLE', 'Lite without SEER must never simulate a live graph');
+    // Lite runs its bundled SEER inside the server: a new project reads as an observed empty graph once
+    // SEER answers. Without the bundle it stays UNAVAILABLE. A new project never shows a graph.
+    const bundledSeer = fs.existsSync(path.join(installDir, 'dist', 'seer.mjs'));
+    for (let i = 0; bundledSeer && before.body?.graphSource === 'UNAVAILABLE' && i < 120; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      before = await getJson(url);
+    }
+    must(before.body?.graphSource === (bundledSeer ? 'OBSERVED_EMPTY' : 'UNAVAILABLE'),
+      'Lite graph source on a new project: expected '+(bundledSeer ? 'OBSERVED_EMPTY from the bundled SEER' : 'UNAVAILABLE without SEER')+', got '+before.body?.graphSource+' ('+String(before.body?.graphError || '').slice(0, 160)+')');
     must(before.body?.exchange?.revision === 0, 'unexpected nonempty shared Gameboard on new workspace');
     must(Array.isArray(before.body.tools) && Array.isArray(before.body.agents), 'numeric identity registry missing');
     must([...before.body.tools, ...before.body.agents].every(t => Number.isSafeInteger(t.numericId)), 'numeric ID is not JSON-safe');
