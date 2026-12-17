@@ -6,6 +6,7 @@ import { takePerformancePlan, createCueGate } from '../lib/auraPerformance.mjs';
 import { analyzeAuraSpeech } from '../lib/auraSpeechAnalysis.mjs';
 import { createAuraCallHost } from '../lib/auraCallHost.mjs';
 import { AuraButton } from './AuraButton';
+import { auraAvatarGate } from '../lib/auraAvatarGate.mjs';
 
 export interface AuraPortraitChat {
   input: string;
@@ -39,6 +40,9 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
   onClose: () => void;
 }) {
   const { tr, language } = useUiLanguage();
+  // Fail closed: no portrait model (and no silent fallback) until the correct
+  // Blender Aura is hash-verified. Call/voice below stay fully answerable.
+  const avatar = auraAvatarGate();
   const dialog = useRef<HTMLDialogElement>(null);
   const dictation = useRef<Dictation | null>(null);
   // The reply currently being read aloud: the neural voice (audio element) or the browser fallback.
@@ -382,6 +386,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
       <h2 id="aura-portrait-title">Aura</h2>
       <button type="button" onClick={onClose} aria-label={tr('Stäng Aura', 'Close Aura')}><X size={20}/></button>
     </header>
+    {!avatar.enabled && <p role="status" data-avatar="off" data-avatar-reason={avatar.reason}>{tr('Avatar avstängd: rätt Blender-Aura är inte hash-verifierad ännu, så ingen reservavatar visas. Samtal och röst fungerar utan porträtt.', 'Avatar off: the correct Blender Aura is not hash-verified yet, so no fallback avatar is shown. Calls and voice work without the portrait.')}</p>}
     <div className="aura-portrait-scene">
       <AuraButton size="large" state={callState==='error'||voiceError?'error':listening?'listening':speaking||active?'working':conversation?'connecting':'idle'}
         label={callState==='error'?callError:undefined}
@@ -391,8 +396,6 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
     {(callState === 'active' || callState === 'connecting') && <p role="status" data-call={callState}>{callState === 'active' ? tr('Samtal med telefonen pågår', 'Phone call in progress') : tr('Ansluter samtal från telefonen…', 'Connecting phone call…')}
       <button type="button" onClick={() => void callHost.current?.hangUp()}>{tr('Lägg på', 'Hang up')}</button></p>}
     <p data-tone={tone}>{label}</p>
-      {motionFeedback&&<span role="status">{motionFeedback}</span>}
-    </div>}
     {chat && <div className="aura-portrait-conversation">
       {latestReply && <div className="aura-portrait-reply" aria-live="polite">{workspaceReplyText(latestReply.content)}</div>}
       <textarea value={chat.input} onChange={event => { const text = event.currentTarget.value; chat.setInput(() => text); }}

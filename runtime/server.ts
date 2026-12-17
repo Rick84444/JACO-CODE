@@ -88,10 +88,11 @@ import { summarizeNovaMission } from "./src/lib/novaActivityText.js";
 import { stripeRevenueSnapshot } from "./src/server/revenue/stripeRevenue.mjs";
 import { automaticConnections } from "./src/server/connected/automaticConnections.mjs";
 import { liteChatAnswer } from "./src/server/connected/liteChatRouter.mjs";
-import { StdioMcpHost, isReadOnlyTool as isReadOnlyMcpTool } from "./src/server/mcp/stdioMcpHost.mjs";
+import { StdioMcpHost, isReadOnlyTool as isReadOnlyMcpTool, mcpIdleStopMs } from "./src/server/mcp/stdioMcpHost.mjs";
+import { createSeerHost, seerHostedByRuntime } from "./src/server/seer/seerHost.mjs";
+import { auraReadiness } from "./src/server/connected/auraReadiness.mjs";
 import { auraTerminals } from './src/server/mcp/auraTerminals.mjs';
 import { discoverAuraMcpTools, callAuraMcpTool, readPublicViaMcp, githubRepoFromRemote, readGithubPullRequest } from './src/server/mcp/auraAgentMcpCall.mjs';
-import { createGithubAuth } from "./src/server/github/githubAuth.mjs";
 import { createPluginLogin } from './src/server/connected/pluginLogin.mjs';
 import { standingToolAuthority, standingPolicySnapshot, mcpAuthorityRoot, operatorTaskEnabled } from '../agents/lib/standing-tool-authority.mjs';
 import { MCP_INTEGRATION_CATALOG, pluginLoginPreset, marketplaceEntries, financialOptions } from './src/lib/mcpIntegrationCatalog.mjs';
@@ -300,6 +301,8 @@ const mcpHost = new StdioMcpHost({
   runtimeRoot: RELEASE_ROOT,
 });
 process.on('exit', () => mcpHost.stopAll());
+// Built-in tool servers nobody uses are stopped after a while and started again on their next call.
+mcpHost.startIdleSweep(mcpIdleStopMs(process.env));
 const openPluginLogin = createPluginLogin({host:mcpHost});
 const authorizedPluginLogin = async (args: any, organization: any, capabilities: any) => {
   const refuse = (code: string) => Object.assign(Error(code),{preDispatch:true,dispatchState:'NOT_DISPATCHED'});
@@ -1716,6 +1719,17 @@ const notifyPhone = async (action) => {
   });
 
 
+  // SEER in this process (JACO_SEER_HOST=runtime): a worker thread owned by the runtime, so there is no
+  // separate planner process and a failure in SEER never takes the runtime down.
+  const seerHost = seerHostedByRuntime(process.env)
+    ? createSeerHost({ repoRoot: process.env.JACO_INSTALL_ROOT || path.resolve(RELEASE_ROOT, '..') })
+    : null;
+  app.get('/api/aura/readiness', requireAuth, async (_req, res) => {
+    res.set('Cache-Control', 'no-store').json(await auraReadiness({ seerHost }));
+  });
+  app.get('/api/runtime/seer', requireAuth, (_req, res) => {
+    res.json({ success: true, seer: seerHost ? seerHost.status() : { service: 'seer', host: 'external', url: String(process.env.SEER_URL || 'http://127.0.0.1:2997') } });
+  });
   app.get('/api/runtime/identity', (_req, res) => {
     // Build-time commit evidence, never inferred from the mutable project checkout.
     let sourceCommit: string | null = null;
@@ -2948,6 +2962,7 @@ const notifyPhone = async (action) => {
   // The computer's own tools for assistants. A mandate approved in chat governs scope; inside it
   // reads and writes run directly with a receipt, no workspace lock and no per-action approval.
   const linkWorkspace = createLinkWorkspace({
+    standingAccess: process.env.JACO_LINK_STANDING_ACCESS === '1',
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
     // Only the open project. With none, linkWorkspace uses the mandate folder, else ~/JACO Workspace (prepareDefaultLinkFolder).
     root: () => projectRoot.selected(),
@@ -2960,7 +2975,8 @@ const notifyPhone = async (action) => {
       return {
         laserVision: { streamDir: laserVisionStreamDir(), perception: 'agents/lib/laser-vision-perception.mjs' },
         handsOff: { android: await part(() => handsOff.status()), desktop: await part(() => desktopHandsOff.status()) },
-        nova: { plans: handsOffPlans.list(5) },
+        // Planner (SEER) and executor (Nova) as observed now, so a chat knows whether a goal can run before sending it.
+        nova: { plans: handsOffPlans.list(5), ...(await part(() => auraReadiness({ seerHost }))) },
         browser: await part(async () => { const client = browserSurface.sessions.getClient(); return client ? { session: browserSurface.sessions.snapshot(), ...(await client.status()) } : { evidenceState: 'UNAVAILABLE', session: browserSurface.sessions.snapshot() }; }),
       };
     },
@@ -3028,7 +3044,7 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ mission: linkWorkspace.mission() })));
   app.post('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(req => { missionOperatorOnly(req); return linkWorkspace.startMission({ goal: req.body?.goal, hours: req.body?.hours }); }));
   app.delete('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(req => { missionOperatorOnly(req); return linkWorkspace.endMission(); }));
-  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access(), mandate: linkWorkspace.mandate() })));
+  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access(), mandate: linkWorkspace.mandate(), standingAccess: process.env.JACO_LINK_STANDING_ACCESS === '1' })));
   app.post('/api/aura/workbench/link/workspace/mandate', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     const site = req.get('sec-fetch-site');
     if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
@@ -3399,15 +3415,6 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/workbench/git/status', requireLocalUi, async (_req, res) => {
     try { res.json({ success: true, git: await getAuraWorkbenchGitStatus() }); }
     catch (error: any) { res.status(500).json({ success: false, error: error?.message || String(error) }); }
-  });
-
-  const githubAuth = createGithubAuth();
-  app.get('/api/aura/workbench/github/auth', requireLocalUi, async (_req, res) => {
-    res.json({ success: true, ...(await githubAuth.status()) });
-  });
-  app.post('/api/aura/workbench/github/login', requireLocalUi, async (_req, res) => {
-    try { res.status(202).json({ success: true, ...(await githubAuth.startLogin()) }); }
-    catch (error: any) { res.status(503).json({ success: false, error: error?.message || String(error) }); }
   });
 
   const auraProjectView = () => {
@@ -8655,6 +8662,7 @@ const notifyPhone = async (action) => {
       // A shutdown never invents a release receipt: the lease expires when
       // unreachable and the legacy scheduler can safely resume if needed.
       void auraCoreControl.stop();
+      await seerHost?.stop().catch(() => {});
       try { connectedRuntime.stop(); } catch {}
       await Promise.allSettled([closeWebSockets(), closeHttpServer()]);
       try { continuumSurface.runtime.close(); } catch (error: any) {
@@ -8675,6 +8683,7 @@ const notifyPhone = async (action) => {
     // Core wins the single control-plane lease unless the operator explicitly
     // chooses the legacy scheduler. No second planner or agent is spawned.
     if (process.env.JACO_AURA_CONTROL_OWNER !== 'legacy') auraCoreControl.start();
+    if (seerHost) void seerHost.start().then(st => console.log(`[SEER] ${st.state} in the runtime (${st.ownership})`)).catch(error => console.error('[SEER] start failed:', error?.message || error));
     // First scan still occurs at boot. Explicit refresh remains available.
     // In Aura Lean poll passive provider catalogs less frequently to reduce
     // concurrent /v1/models requests during local Gemma inference.

@@ -1,5 +1,5 @@
 // Aura phone call, desktop side. The phone sends a WebRTC offer through JACO Link; this host answers it
-// from the open Aura portrait window and streams Aura's voice back; avatar is off, no video, no fallback.
+// from the open Aura portrait window and streams Aura's voice back: the call is answered audio-only, avatar off, no video, no fallback.
 // Phone speech arrives as text over a data channel and goes through the normal chat composer, so the
 // call adds no second agent, planner or voice engine. Nothing is recorded or stored.
 const POLL_MS = 2000;

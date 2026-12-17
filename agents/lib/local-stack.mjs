@@ -121,7 +121,7 @@ export function configuration(root = ROOT, inherited = process.env, overrides = 
   const gateway = env.JACO_ENABLE_CHATGPT_GATEWAY === '1' || env.JACO_ENABLE_CDP === '1';
   const enabledPorts = Object.entries(ports).filter(([key]) => key === 'gateway' ? gateway : ['chrome','cdp','novaBridge'].includes(key) ? cdp : true).map(([, value]) => value);
   if (new Set(enabledPorts).size !== enabledPorts.length) throw new Error('DUPLICATE_LISTENER_PORT');
-  Object.assign(env, { HOST: '127.0.0.1', JACO_WORKPLACE_HOST: '127.0.0.1', JACO_A2A_HOST: '127.0.0.1', GATEWAY_TOKEN: env.JACO_GATEWAY_TOKEN || env.GATEWAY_TOKEN || '', SEER_TOKEN: env.JACO_GATEWAY_TOKEN || env.GATEWAY_TOKEN || '', DISABLE_HMR: 'true', JACO_WORKPLACE_SUPERVISE_NOVA: '1', JACO_WORKPLACE_SUPERVISE_SEER: '1', JACO_WORKPLACE_REQUIRED: '1', JACO_MCP_REPO_ROOT: root, JACO_INSTALL_ROOT: root, JACO_RUNTIME_DIR: runtime });
+  Object.assign(env, { HOST: '127.0.0.1', JACO_WORKPLACE_HOST: '127.0.0.1', JACO_A2A_HOST: '127.0.0.1', GATEWAY_TOKEN: env.JACO_GATEWAY_TOKEN || env.GATEWAY_TOKEN || '', SEER_TOKEN: env.JACO_GATEWAY_TOKEN || env.GATEWAY_TOKEN || '', DISABLE_HMR: 'true', JACO_WORKPLACE_SUPERVISE_NOVA: '1', JACO_WORKPLACE_SUPERVISE_SEER: '0', JACO_SEER_HOST: 'runtime', JACO_WORKPLACE_REQUIRED: '1', JACO_MCP_REPO_ROOT: root, JACO_INSTALL_ROOT: root, JACO_RUNTIME_DIR: runtime });
   // Single Aura runtime: SEER (strategy) and Nova (execution) are internal capabilities.
   // Do not spin up or pin Ollama simply because it happens to be installed.
   // Reject the retired independent-model profile, rather than silently changing its security policy.
@@ -233,7 +233,7 @@ export async function waitReady(s, token, timeout = 180000, { child = null, prob
     if (result.state === 'READY') return result;
     await sleep(1500);
   } while (Date.now() < deadline);
-  const logService = s.id === 'seer' ? 'workplace' : s.id; // SEER inherits Workplace's stderr.
+  const logService = s.id === 'seer' ? 'runtime' : s.id; // SEER runs in the runtime process and writes to its log.
   throw new Error(`SERVICE_NOT_READY:${s.id}:see logs/startup/${logService}.err.log`);
 }
 function launch(c, s) {
@@ -579,7 +579,7 @@ export async function activate(c, { open = false } = {}) {
       let child = null;
       if (state.state !== 'READY' && !chromeAvailable && ['novaBridge','cdp'].includes(s.id)) throw new Error('BROWSER_CHROME_UNAVAILABLE');
       if (state.state !== 'READY') {
-        // Workplace exclusively owns SEER and Nova. Never launch a second copy.
+        // The runtime owns SEER (JACO_SEER_HOST=runtime) and Workplace owns Nova. Never launch a second copy.
         if (s.id !== 'seer') {
           if (await occupied(s.url) && !ownsListener(c,s)) throw new Error(`PORT_CONFLICT_OR_UNHEALTHY:${s.id}`);
           const pending = pendingProcess(c, s.id);
