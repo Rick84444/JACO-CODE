@@ -17,7 +17,7 @@
 <nav class="tabs" aria-label="JACO Remote navigation">
 <button data-view="core" aria-current="page">Desktop</button><button data-view="chat">Aura</button><button data-view="call">Call</button><button data-view="chats">Chats</button><button data-view="ide">Tools</button><button data-view="desktop" hidden>Desktop preview</button><button data-view="plan">Plan</button><button data-view="memory">Memory</button><button data-view="decisions">Approvals</button></nav>
 <div id="surface"><section id="core" class="view core-view">
-<div class="desktop-launch"><button data-go="call" class="contact"><img src="/link/aura-96d5e9ec.webp" width="72" height="72" alt=""><span>Aura<small>Start a call</small></span></button>
+<div class="desktop-launch"><button data-go="call" class="contact"><jaco-aura-button visual size="small" state="idle"></jaco-aura-button><span>Aura<small>Start a call</small></span></button>
 <button data-go="chat">Chat<small>New mission</small></button><button data-go="plan">Gameboard<small>Track work</small></button><button data-go="ide">Local tools<small>Files &amp; system</small></button></div>
 <article class="hud chats-hud" aria-labelledby="chatsTitle"><h3 id="chatsTitle">CONNECTED CHATS <button type="button" class="link-btn" data-go="chats">MANAGE</button></h3><ul id="chatStrip" class="chat-strip"></ul></article>
 <div class="kpis">
@@ -47,9 +47,9 @@
 <small class="composer-hint">Send may use the chat's read tools when needed. Start mission runs the work in the background.</small></div>
 </section>
 <section id="call" class="view call-view" hidden>
-<div class="portrait-frame"><img id="auraCover" src="/link/aura-96d5e9ec.webp" alt="Aura" width="1536" height="1536"><span id="portraitWait">Aura · 333E2</span><video id="callVideo" class="call-video" playsinline autoplay></video></div>
-<p id="callStatus" role="status" aria-live="polite">Aura appears here while the call runs. Open the Aura portrait on your computer to start a call.</p>
-<div class="actions"><button id="callStart" type="button" class="send">Call Aura</button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
+<div class="portrait-frame"><jaco-aura-button id="auraCover" size="large" state="idle"></jaco-aura-button><span id="portraitWait">Aura · Redo</span><video id="callVideo" class="call-video" playsinline autoplay></video></div>
+<p id="callStatus" role="status" aria-live="polite">Press Aura to call your computer.</p>
+<div class="actions"><jaco-aura-button id="callStart" state="idle" label="Call Aura"></jaco-aura-button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
 <div id="callLog" class="messages call-log" role="log" aria-live="polite"></div></section>
 <section id="chats" class="view" hidden><h2>Connected chats</h2><p>These chats can reach your computer through your JACO account. Disconnect one and it loses access at once.</p><div id="chatList"></div>
 <div class="actions"><a class="primary-link" href="/link/assistants.html">Connect another chat</a></div></section>
