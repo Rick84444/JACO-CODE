@@ -58,7 +58,7 @@ import { mountVscodeEmbedHeaders } from './src/server/security/vscodeEmbed.mjs';
 import { githubGuiAuth } from './src/server/connected/githubGuiAuth.mjs';
 import { normalizeAuraChatMode, normalizeAuraMissionMode } from './src/lib/auraRunModes.mjs';
 import { parseAuraMissionCommand } from './src/lib/auraChatCommands.mjs';
-import { validateOperatorConfirmation } from './src/lib/operatorApproval.mjs';
+import { missionNeedsOperatorDecision, operatorApprovalSnapshot, validateOperatorConfirmation } from './src/lib/operatorApproval.mjs';
 import { cognitiveActivationPreview } from './src/lib/auraCognitiveActivation.mjs';
 import { liveMissionView } from './src/server/connected/liveMission.mjs';
 import { discoverProvider, identifyKey } from './src/server/connected/providerDiscovery.mjs';
@@ -2324,7 +2324,7 @@ const notifyPhone = async (action) => {
         kind: 'MISSION',
         source: 'durable-nova',
         title: mission.goal || mission.id,
-        status: 'REVIEW',
+        status: missionNeedsOperatorDecision({ pendingAction, uncertain, confirmable }) ? 'REVIEW' : 'BLOCKER',
         risk: uncertain || pendingAction ? 'HIGH' : 'MEDIUM',
         reason: confirmable
           ? 'JACO proposes that the mission is complete. Check the result and confirm or end the mission.'
@@ -2360,7 +2360,7 @@ const notifyPhone = async (action) => {
           kind: 'MANDATE',
           source: 'model-relay',
           title: mandate?.name || 'Autonomy mandate',
-          status: 'REVIEW',
+          status: mandate ? 'REVIEW' : 'BLOCKER',
           risk: 'HIGH',
           reason: mandate
             ? 'The mission mandate is unsigned, disabled or expired. Check its scope before you approve.'
@@ -2379,13 +2379,7 @@ const notifyPhone = async (action) => {
       }
     }
 
-    return {
-      schema: 'jaco.operator-approval-center/v1',
-      count: items.length,
-      actionRequired: items.length > 0,
-      items,
-      activeMandates,
-    };
+    return operatorApprovalSnapshot(items, activeMandates);
   };
 
   const callCanonicalSeer = async (route: string, payload: any) => {

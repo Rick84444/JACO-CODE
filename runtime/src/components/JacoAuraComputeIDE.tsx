@@ -5,7 +5,7 @@ import { AuraTerminalDock } from './AuraTerminalDock';
 import { MissionReview } from './MissionReview';
 import { ConnectionsWorkspace } from './ConnectionsWorkspace';
 import { readAuraResponse as json, acknowledgeSavedDraft } from '../lib/auraApi.mjs';
-import { buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
+import { approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
 import { InlineAuraApproval } from './InlineAuraApproval';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -160,6 +160,8 @@ interface ApprovalCenterSnapshot {
   count: number;
   actionRequired: boolean;
   items: OperatorApproval[];
+  decisions?: OperatorApproval[];
+  blockers?: OperatorApproval[];
   activeMandates: Array<{ id: string; name: string; mission: string; expiresAt: string }>;
 }
 
@@ -1599,7 +1601,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
     await refresh({ includeFiles: false });
   };
 
-  const pendingDecision = snapshot?.approvals?.items?.[0];
+  const pendingDecision: OperatorApproval | undefined = approvalDecisions(snapshot?.approvals)[0];
   const renderChatContent = () => (
     <>
       {needsModel && !guideClosed && <FirstRunGuide onConnected={() => activation.read()} onClose={() => setGuideClosed(true)} />}
@@ -1737,12 +1739,12 @@ export const JacoAuraComputeIDE: React.FC = () => {
 
           <div className="flex-1 overflow-auto p-4 space-y-3">
             {approvalError && <p role="alert" className="text-sm text-amber-300">{approvalError}</p>}
-            {(snapshot?.approvals?.items || []).map(approval => (
+            {[...(snapshot?.approvals?.decisions ?? snapshot?.approvals?.items ?? []), ...(snapshot?.approvals?.blockers ?? [])].map(approval => (
               <div key={approval.id} className="border border-[#5a5b5d] bg-[#2c2d2f] rounded-lg p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="text-[9px] px-1.5 py-0.5 rounded border border-neutral-600 text-neutral-300">{approval.kind}</span>
+                      <span className="text-[9px] px-1.5 py-0.5 rounded border border-neutral-600 text-neutral-300">{approval.status === 'BLOCKER' ? tr('Hinder', 'Blocker') : approval.kind}</span>
                       <span className={`text-[9px] px-1.5 py-0.5 rounded border ${approval.risk === 'HIGH' || approval.risk === 'CRITICAL' ? 'border-red-900 text-red-300' : 'border-amber-900 text-amber-300'}`}>{approval.risk}</span>
                     </div>
                     <div className="text-xs font-semibold text-white mt-2 break-words">{approval.title}</div>
