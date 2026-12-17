@@ -20,25 +20,31 @@ function scripted(replies, cost = 0.01) {
 }
 const broken = 'export function parseCsv(text) { return text.split("\\n").filter(Boolean).map(l => l.split(",")); }\n';
 
-test('every task review accepts its reference tool and rejects an empty module (oracle and negative control)', () => {
+test('every task review accepts its reference (or host-engine control) and rejects an empty module', async () => {
   const dir = tmp();
   const empty = path.join(dir, 'empty.mjs'); fs.writeFileSync(empty, 'export const nothing = 1;\n');
-  assert.deepEqual(listTasks(), ['cron-next', 'csv-parse', 'expr-eval', 'http-retry', 'json-patch', 'lru-ttl', 'token-bucket']);
+  assert.deepEqual(listTasks(), ['cron-next', 'csv-parse', 'expr-eval', 'http-retry', 'js-interpreter', 'json-patch', 'line-diff', 'lru-ttl', 'regex-engine', 'token-bucket']);
   for (const id of listTasks()) {
     const task = loadTask(id);
-    const file = path.join(dir, `${id}.mjs`); fs.writeFileSync(file, reference(id));
-    const good = reviewCandidate(task, file);
-    assert.equal(good.accepted, true, `${id}: ${JSON.stringify(good.cases.filter(c => !c.passed))}`);
-    assert.equal(reviewCandidate(task, empty).passed, 0, id);
+    // Tasks that reimplement a host engine use the host engine as oracle; their control wraps it, so it must pass
+    // every behavioural case and fail only the source rule.
+    const native = fs.existsSync(path.join(fixtures, `${id}.native.mjs`));
+    const file = path.join(dir, `${id}.mjs`);
+    fs.writeFileSync(file, fs.readFileSync(path.join(fixtures, native ? `${id}.native.mjs` : `${id}.mjs`), 'utf8'));
+    const good = await reviewCandidate(task, file);
+    const failed = good.cases.filter(c => !c.passed).map(c => c.name);
+    assert.deepEqual(failed, native ? ['source rules'] : [], `${id}: ${JSON.stringify(good.cases.filter(c => !c.passed))}`);
+    const behaviour = (await reviewCandidate(task, empty)).cases.filter(c => c.name !== 'source rules');
+    assert.equal(behaviour.filter(c => c.passed).length, 0, id);
   }
 });
 
-test('the sandbox stops candidate code from writing files or starting processes', () => {
+test('the sandbox stops candidate code from writing files or starting processes', async () => {
   const dir = tmp();
   const marker = path.join(os.tmpdir(), `jaco-escape-${process.pid}`);
   const file = path.join(dir, 'escape.mjs');
   fs.writeFileSync(file, `${reference('csv-parse')}\nconst fs = await import('node:' + 'fs'); fs.writeFileSync(${JSON.stringify(marker)}, 'x');\n`);
-  const report = reviewCandidate(loadTask('csv-parse'), file);
+  const report = await reviewCandidate(loadTask('csv-parse'), file);
   assert.equal(report.accepted, false);
   assert.match(report.cases[0].error, /ERR_ACCESS_DENIED|denied|restricted/i);
   assert.equal(fs.existsSync(marker), false);
@@ -130,6 +136,15 @@ test('policy, missing code, repeats, stalls and budget stop or redirect the loop
   const budget = await runToolLoop({ state: tmp(), taskId: 'csv-parse', budgetUsd: 0.015, client: scripted([fence(broken), fence(broken + '// a\n'), fence(broken + '// b\n')]) });
   assert.equal(budget.stopReason, 'budget');
   assert.equal(budget.modelCalls, 2);
+});
+
+test('a candidate that hangs is a review failure fed back to the model, not a crash', async () => {
+  const hang = 'export function createTokenBucket() { for (;;) {} }\n';
+  const client = scripted([fence(hang), fence(reference('token-bucket')), '- Bound every loop.']);
+  const r = await runToolLoop({ state: tmp(), taskId: 'token-bucket', client, reviewTimeoutMs: 3000 });
+  assert.equal(r.accepted, true);
+  assert.equal(r.attempts[0].passed, 0);
+  assert.match(client.prompts[1].prompt, /infinite loop or far too slow/);
 });
 
 test('module extraction and the static policy', () => {

@@ -8,6 +8,7 @@ import { LocalMemoryPanel } from './LocalMemoryPanel';
 import { MetaLessonsPanel } from './MetaLessonsPanel';
 import { ReverseGoalCanvas } from './ReverseGoalCanvas';
 import { GameboardMark } from './GameboardMark';
+import { ToolWorkshopPanel } from './ToolWorkshopPanel';
 
 // The Gameboard: one plan at a time, drawn like a family tree read backwards. The goal (what the operator wants) is
 // always first, at the top. Below it hang the subgoals that lead to it, and below each subgoal what it needs first;
@@ -448,6 +449,7 @@ function GoalCard({ plan, missions, onClose, onSaved }: { plan: Plan; missions: 
     {plan.needsApproval.length > 0 && <p className="mt-3 flex items-center gap-1.5 text-sm text-amber-300"><ShieldAlert size={14} />{tr('Behöver ditt godkännande när det blir aktuellt', 'Needs your approval when the time comes')}: {plan.needsApproval.map(n => n.label).join(', ')}</p>}
     {plan.changes.length > 0 && <div className="mt-4"><div className="flex items-center gap-1 text-xs uppercase tracking-widest text-neutral-400"><GitBranch size={12} />{tr('Ändringar i planen', 'Changes to the plan')}</div>
       {plan.changes.map((c, i) => <p key={i} className="mt-1 text-sm text-neutral-300">{c.reason}</p>)}</div>}
+    <ToolWorkshopPanel goalId={plan.id} />
     <Notes comments={plan.comments} />
     <CommentBox graphId={plan.id} nodeKey={null} onSaved={onSaved} />
   </Card>;

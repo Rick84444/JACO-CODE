@@ -32,7 +32,7 @@ export async function runSandboxReview(taskDir, candidateFile) {
     task: path.basename(taskDir),
     codeHash: sha(fs.readFileSync(candidateFile)),
     reviewHash: sha(fs.readFileSync(reviewFile)),
-    total: review.cases.length,
+    total: review.cases.length + (typeof review.source === 'function' ? 1 : 0),
     passed: 0,
     accepted: false,
     cases: [],
@@ -51,6 +51,13 @@ export async function runSandboxReview(taskDir, candidateFile) {
       report.cases.push(ok === true ? { name: testCase.name, passed: true }
         : { name: testCase.name, passed: false, error: typeof ok === 'string' ? ok.slice(0, 240) : 'assertion failed' });
     } catch (error) { report.cases.push({ name: testCase.name, passed: false, error: short(error) }); }
+  }
+  if (typeof review.source === 'function') {
+    // Optional rule on the candidate's source text, e.g. "do not use the built-in engine you are reimplementing".
+    let verdict;
+    try { verdict = review.source(fs.readFileSync(candidateFile, 'utf8')); } catch (error) { verdict = short(error); }
+    report.cases.push(verdict === true ? { name: 'source rules', passed: true }
+      : { name: 'source rules', passed: false, error: typeof verdict === 'string' ? verdict.slice(0, 240) : 'source rule failed' });
   }
   report.passed = report.cases.filter(c => c.passed).length;
   report.accepted = report.passed === report.total;

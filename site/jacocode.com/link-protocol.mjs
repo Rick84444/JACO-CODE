@@ -135,6 +135,9 @@ const WRITES = new Set([
   '/api/aura/workbench/link/workspace/command', // one named command inside mandate; no shell, no free text
   '/api/aura/workbench/link/workspace/eyes-hands', // LaserVision/HandsOff/Nova unified status
   '/api/aura/workbench/link/update', // update check/status/install; install is signed-only and always receipts
+  '/api/aura/workbench/link/develop/start', // tool workshop job on this computer; needs "act" access, one job at a time
+  '/api/aura/workbench/link/develop/test', // test a chat's module against a task's hidden review in the sandbox
+  '/api/aura/workbench/link/develop/status', // a job's state and result, or the task catalog and recent jobs
 ]);
 const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;
 const APPROVAL = /^\/api\/aura\/workbench\/approvals\/([A-Za-z0-9_.:-]{1,120})\/decision$/;

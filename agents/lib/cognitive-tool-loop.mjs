@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CYCLE_ZERO_HASH, hashCycleEvent, parseCycleLedger } from './cognitive-cycle-ledger.mjs';
 import { CognitiveProgressGovernor } from './cognitive-progress.mjs';
@@ -28,6 +28,7 @@ const TASK_ID = /^[a-z][a-z0-9-]{0,47}$/;
 const ROLES = new Set(['operator', 'developer-model', 'reviewer', 'runtime']);
 const MAX_CODE_BYTES = 60_000;
 const MAX_LESSONS = 8;
+const REVIEW_TIMEOUT_MS = 60_000;
 
 // Static policy checked before anything runs. The sandbox enforces the same at run time; this gives the model a
 // clear reason instead of a permission error.
@@ -68,20 +69,37 @@ export function listTasks(tasksDir = DEFAULT_TASKS_DIR) {
 function permissionFlag() {
   return process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
 }
-/** Run the hidden review in a separate, permission-restricted Node process. */
-export function reviewCandidate(task, candidateFile) {
-  const result = spawnSync(process.execPath, [permissionFlag(), `--allow-fs-read=${labDir}`, `--allow-fs-read=${task.dir}`,
-    `--allow-fs-read=${path.dirname(candidateFile)}`, '--max-old-space-size=256', reviewerPath, task.dir, candidateFile], {
-    encoding: 'utf8', timeout: 90_000, maxBuffer: 1_000_000, cwd: path.dirname(candidateFile),
-    env: { PATH: process.env.PATH || '', HOME: os.tmpdir(), NODE_NO_WARNINGS: '1' },
+/** Run the hidden review in a separate, permission-restricted Node process (asynchronous: never blocks a server). */
+export function reviewCandidate(task, candidateFile, { timeoutMs = REVIEW_TIMEOUT_MS } = {}) {
+  const args = [permissionFlag(), `--allow-fs-read=${labDir}`, `--allow-fs-read=${task.dir}`,
+    `--allow-fs-read=${path.dirname(candidateFile)}`, '--max-old-space-size=256', reviewerPath, task.dir, candidateFile];
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { cwd: path.dirname(candidateFile), stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH || '', HOME: os.tmpdir(), NODE_NO_WARNINGS: '1' }, windowsHide: true });
+    let stdout = '', stderr = '', timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs);
+    child.stdout.on('data', d => { stdout += d; if (stdout.length > 1_000_000) child.kill('SIGKILL'); });
+    child.stderr.on('data', d => { if (stderr.length < 20_000) stderr += d; });
+    child.on('error', error => { clearTimeout(timer); reject(new Error(`REVIEW_PROCESS_FAILED:${error.message}`)); });
+    child.on('close', status => {
+      clearTimeout(timer);
+      try {
+        if (timedOut) {
+          // The candidate hung or was far too slow (synchronous code cannot be interrupted per case). This is a
+          // review failure the developer must fix, not an infrastructure error.
+          return resolve({ schema: 'jaco.sandbox-review/v1', task: task.id, codeHash: shaFile(candidateFile), reviewHash: task.reviewHash,
+            total: 1, passed: 0, accepted: false, timedOut: true,
+            cases: [{ name: 'whole review', passed: false, error: `review stopped after ${timeoutMs / 1000} s: an infinite loop or far too slow code` }] });
+        }
+        if (![0, 2].includes(status)) throw new Error(`REVIEW_PROCESS_FAILED:${status}:${stderr.slice(0, 300)}`);
+        const report = JSON.parse(stdout.trim().split('\n').at(-1));
+        if (report.codeHash !== shaFile(candidateFile) || report.reviewHash !== task.reviewHash ||
+            report.passed !== report.cases.filter(c => c.passed).length || report.accepted !== (report.passed === report.total) ||
+            (status === 0) !== report.accepted) throw new Error('REVIEW_EVIDENCE_INCONSISTENT');
+        resolve(report);
+      } catch (error) { reject(error); }
+    });
   });
-  if (result.error) throw new Error(`REVIEW_PROCESS_FAILED:${result.error.message}`);
-  if (![0, 2].includes(result.status)) throw new Error(`REVIEW_PROCESS_FAILED:${result.status}:${(result.stderr || '').slice(0, 300)}`);
-  const report = JSON.parse(result.stdout.trim().split('\n').at(-1));
-  if (report.codeHash !== shaFile(candidateFile) || report.reviewHash !== task.reviewHash ||
-      report.passed !== report.cases.filter(c => c.passed).length || report.accepted !== (report.passed === report.total) ||
-      (result.status === 0) !== report.accepted) throw new Error('REVIEW_EVIDENCE_INCONSISTENT');
-  return report;
 }
 
 function openJournal(root) {
@@ -149,7 +167,7 @@ const LESSON_SYSTEM = 'You extract reusable engineering lessons. Reply with 1 to
  * One task, one loop. Returns a report; throws only on infrastructure failure (the journal keeps what happened).
  */
 export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TASKS_DIR, maxIterations = 5, maxStalls = 2,
-  budgetUsd = 1, useMemory = true, recordLessons = true, log = () => {} }) {
+  budgetUsd = 1, useMemory = true, recordLessons = true, reviewTimeoutMs = REVIEW_TIMEOUT_MS, log = () => {} }) {
   if (!client?.complete) throw new Error('TOOL_LOOP_MODEL_REQUIRED');
   if (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 20) throw new Error('TOOL_LOOP_ITERATIONS_INVALID');
   if (!(budgetUsd > 0)) throw new Error('TOOL_LOOP_BUDGET_INVALID');
@@ -187,7 +205,7 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
       // Self-improvement of an existing tool: re-verify it against the current tests before any model call.
       const file = path.join(runDir, '0.mjs');
       fs.copyFileSync(prior.toolFile, file);
-      const report = reviewCandidate(task, file);
+      const report = await reviewCandidate(task, file, { timeoutMs: reviewTimeoutMs });
       const reviewEvent = journal.append('review.completed', 'reviewer', { runId, task: task.id, iteration: 0, source: 'promoted-tool',
         codeHash: report.codeHash, reviewHash: report.reviewHash, passed: report.passed, total: report.total, accepted: report.accepted,
         failed: report.cases.filter(c => !c.passed).map(c => c.name) });
@@ -228,7 +246,7 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
         previous = { code, repeated: true, report: previous?.report };
         continue;
       }
-      const report = reviewCandidate(task, file);
+      const report = await reviewCandidate(task, file, { timeoutMs: reviewTimeoutMs });
       fs.writeFileSync(path.join(runDir, `${iteration}.review.json`), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
       const reviewEvent = journal.append('review.completed', 'reviewer', { runId, task: task.id, iteration, source: 'model',
         codeHash, reviewHash: report.reviewHash, passed: report.passed, total: report.total, accepted: report.accepted,

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * node agents/cognitive-lab/tool-loop.mjs run --task csv-parse [--all] [--state DIR] [--provider claude-cli|codex-cli|gemini-cli|anthropic|openai-compatible]
+ * node agents/cognitive-lab/tool-loop.mjs run --task csv-parse[,json-patch…] [--all] [--state DIR] [--provider claude-cli|codex-cli|gemini-cli]
  *   [--model NAME] [--max-iterations 5] [--budget-usd 1] [--no-memory] [--tasks-dir DIR]
  * node agents/cognitive-lab/tool-loop.mjs inspect [--state DIR]
  * node agents/cognitive-lab/tool-loop.mjs experiment [--tasks a,b] [--repeats 1] [--state DIR] ...
@@ -19,7 +19,7 @@ const flag = name => argv.includes(`--${name}`);
 const state = path.resolve(opt('state', '.jaco/tool-loop'));
 const tasksDir = path.resolve(opt('tasks-dir', DEFAULT_TASKS_DIR));
 const log = line => process.stderr.write(`[tool-loop] ${line}\n`);
-const client = () => createModelClient({ provider: opt('provider'), model: opt('model'), command: opt('command') });
+const client = () => createModelClient({ provider: opt('provider', 'claude-cli'), model: opt('model') });
 const loopOptions = () => ({ maxIterations: Number(opt('max-iterations', 5)), budgetUsd: Number(opt('budget-usd', 1)), log });
 
 async function runTasks(tasks, stateDir, useMemory, model) {
@@ -41,7 +41,7 @@ const summary = r => r.skipped ? { task: r.task, skipped: r.skipped } : { task: 
 
 try {
   if (command === 'run') {
-    const tasks = flag('all') ? listTasks(tasksDir) : [opt('task')];
+    const tasks = flag('all') ? listTasks(tasksDir) : String(opt('task', '')).split(',').filter(Boolean);
     if (!tasks[0]) throw new Error('Give --task NAME or --all');
     const { reports, spentUsd } = await runTasks(tasks, state, !flag('no-memory'), client());
     console.log(JSON.stringify({ state, spentUsd, results: reports.map(summary) }, null, 2));
