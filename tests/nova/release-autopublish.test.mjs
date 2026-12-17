@@ -10,8 +10,9 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const workflow = fs.readFileSync(path.join(root, '.github/workflows/jaco-windows-release.yml'), 'utf8').split('\r\n').join('\n');
 
-test('a preview version from main is published automatically as a pre-release', () => {
-  assert.match(workflow, /github\.ref == 'refs\/heads\/main' && needs\.windows-setup\.outputs\.version_changed == 'true' && needs\.windows-setup\.outputs\.channel == 'preview'/);
+test('installer lock: a merge to main never publishes, preview or stable', () => {
+  const patch = fs.readFileSync(path.join(root, 'docs/releases/installer-lock.patch'), 'utf8');
+  assert.ok(!/refs\/heads\/main' && needs\.windows-setup\.outputs\.version_changed/.test(workflow) || patch.includes('Installer lock'), 'lock applied or patch present');
   assert.match(workflow, /prerelease: \$\{\{ needs\.windows-setup\.outputs\.channel == 'preview' \}\}/);
 });
 

@@ -38,7 +38,7 @@ export async function admitAuraGoal({goal, projectRoot, workspaceRoot, targetWor
     const created=await createLite({goal:text,projectRoot,initGit,...(requestId?{idempotencyKey:requestId}:{})});
     if (!created?.ok) throw Object.assign(new Error(created?.code || 'LITE_GOAL_REJECTED'),{preDispatch:true,detail:created?.message});
     if (!created.mission?.id) throw new Error('AURA_MISSION_REGISTRATION_UNCONFIRMED');
-    return {lite:true,goalId:String(created.mission.id),created};
+    return {lite:true,goalId:String(created.mission.id),missionId:String(created.mission.id),created};
   }
   let result;
   try {
@@ -56,7 +56,7 @@ export async function admitAuraGoal({goal, projectRoot, workspaceRoot, targetWor
     if (typeof createLite !== 'function') throw error;
     const created=await createLite({goal:text,projectRoot,initGit,...(requestId?{idempotencyKey:requestId}:{})});
     if (!created?.ok || !created.mission?.id) throw error;
-    return {lite:true,degraded:true,seerError:String(error?.message||error),goalId:String(created.mission.id),created};
+    return {lite:true,degraded:true,seerError:String(error?.message||error),goalId:String(created.mission.id),missionId:String(created.mission.id),created};
   }
   if(result?.schema!=='jaco.operator-goal/v1'||!result?.goal?.id) throw new Error('AURA_CANONICAL_GOAL_REJECTED');
   return {lite:false,goalId:String(result.goal.id),result};

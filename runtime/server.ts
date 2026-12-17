@@ -1668,7 +1668,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.5',
+    version: '0.25.6',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -3619,10 +3619,23 @@ const notifyPhone = async (action) => {
       // A task of the same kind finished in the last day is reported with the answer, so the work is not repeated without a reason.
       // (Near-identical open missions are already answered with the existing one by NovaMissionControl.create.)
       const similar = connectedRuntime.novaMissions.findSimilar(goal);
-      const {result}: any = await submitAuraGoal({
+      const admittedGoal: any = await submitAuraGoal({
         goal, projectRoot: openProject, targetWorkspace: req.body?.targetWorkspace, horizon: req.body?.horizon || 'medium',
         observationOnly: req.body?.observationOnly === true, toolHint,
       });
+      if (admittedGoal.degraded) {
+        // SEER (strategy) was unavailable: Nova owns this mission. Never log a
+        // SEER activation or drop the mission id / degraded state on the floor.
+        seerLiveWorkstream.update({ primaryGoal: goal, activeModule: 'Nova' });
+        seerLiveWorkstream.record({ actor: 'Aura Workbench', type: 'nova.mission.created',
+          message: `SEER unavailable (${admittedGoal.seerError}); goal started as Nova mission ${admittedGoal.missionId} in degraded mode`,
+          verified: true, receipt: { missionId: admittedGoal.missionId, goalId: admittedGoal.goalId, degraded: true, seerError: admittedGoal.seerError } });
+        return res.status(201).json({ success: true, lite: true, degraded: true, seerError: admittedGoal.seerError,
+          goalId: admittedGoal.goalId, missionId: admittedGoal.missionId, mission: admittedGoal.created?.mission,
+          executionMode, ...(similar.done.length ? { similarDone: similar.done.slice(0, 3) } : {}),
+          ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
+      }
+      const result = admittedGoal.result;
       seerLiveWorkstream.update({ primaryGoal: goal, activeModule: 'SEER' });
       seerLiveWorkstream.record({
         actor: 'Aura Workbench',
@@ -4563,7 +4576,7 @@ const notifyPhone = async (action) => {
 
   // A known or custom URL can be verified with an explicitly supplied one-time key.
   // Do not persist a submitted key unless model discovery succeeds.
-  app.post('/api/aura/workbench/providers/connect', requireLocalUi, async (req, res) => {
+  app.post('/api/aura/workbench/providers/connect', requireLocalUiSameOrigin, async (req, res) => {
     try {
       const submittedKey = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
       const found: any = await discoverProvider(req.body?.url, {
@@ -4593,7 +4606,7 @@ const notifyPhone = async (action) => {
   // Paste an API key and nothing else: JACO works out which service it belongs to, checks it against that
   // service only, and stores and registers it only when the service accepts it. An ambiguous key shape
   // answers with the candidates (pass `provider` to choose). The key is never echoed back.
-  app.post('/api/aura/workbench/providers/key', requireLocalUi, async (req, res) => {
+  app.post('/api/aura/workbench/providers/key', requireLocalUiSameOrigin, async (req, res) => {
     try {
       const found: any = await identifyKey(req.body?.key, { provider: String(req.body?.provider || '') });
       let provider = null;
@@ -6319,8 +6332,8 @@ const notifyPhone = async (action) => {
         const admitted: any = await submitAuraGoal({goal:scopedGoal,projectRoot:chatProjectRoot,targetWorkspace:req.body?.targetWorkspace,requestId:chatGoalRequestId});
         const goalId = admitted.goalId;
         if (!admitted.result?.replayed) seerLiveWorkstream.update({ primaryGoal: goal, activeModule: admitted.lite ? 'Nova' : 'SEER' });
-        seerLiveWorkstream.record({actor:'Aura Chat',type:admitted.lite?'nova.mission.created':'strategy.operator_goal.activated',message:'Goal registered: '+goalId,verified:true,receipt:{goalId}});
-        return {accepted:true,goalId,status:admitted.result?.replayed?'ALREADY_REGISTERED':'ACCEPTED',execution:'NOT_VERIFIED',route:admitted.lite?'aura-lite':'aura-seer-strategy'};
+        seerLiveWorkstream.record({actor:'Aura Chat',type:admitted.lite?'nova.mission.created':'strategy.operator_goal.activated',message:admitted.degraded?`SEER unavailable (${admitted.seerError}); goal registered as Nova mission ${admitted.missionId} in degraded mode`:'Goal registered: '+goalId,verified:true,receipt:{goalId,missionId:admitted.missionId||null,degraded:admitted.degraded===true,seerError:admitted.seerError||null}});
+        return {accepted:true,goalId,missionId:admitted.missionId||null,degraded:admitted.degraded===true,seerError:admitted.seerError||null,status:admitted.result?.replayed?'ALREADY_REGISTERED':'ACCEPTED',execution:'NOT_VERIFIED',route:admitted.degraded?'aura-nova-degraded':admitted.lite?'aura-lite':'aura-seer-strategy'};
       };
       // Explicit operator commands must work even when no model is connected.
       const chatCommand = parseAuraMissionCommand(userMsg);
