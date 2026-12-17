@@ -55,7 +55,7 @@ test('phone speech is bounded text, nothing else', () => {
   assert.equal(parseCallMessage('{"type":"say","text":"' + 'a'.repeat(5000) + '"}'), null);
 });
 
-test('host answers a ringing call with the portrait stream and relays phone text', async () => {
+test('host answers a ringing call audio-only, avatar off and relays phone text', async () => {
   const posts = [];
   const listeners = {};
   let channelHandler;
@@ -79,7 +79,7 @@ test('host answers a ringing call with the portrait stream and relays phone text
     return { json: async () => ({ accepted: true }) };
   };
   let tick;
-  const host = createAuraCallHost({ getCanvas: () => canvas, onUserText: t => texts.push(t), onState: s => states.push(s), fetchImpl,
+  const host = createAuraCallHost({ getCanvas: () => null, onUserText: t => texts.push(t), onState: s => states.push(s), fetchImpl,
     PeerConnection: FakePeer, AudioContextImpl: FakeAudio, setRepeat: fn => { tick = fn; return 1; }, clearRepeat() {}, setTimer: fn => { fn(); return 1; }, clearTimer() {} });
   host.start();
   tick(); await new Promise(r => setTimeout(r, 10));
@@ -107,8 +107,8 @@ test('decline reason reaches the phone instead of a silent generic failure', asy
   const broker = createAuraCallBroker({ timeoutMs: 1000 });
   const offered = broker.offer(SDP);
   const id = broker.pending().callId;
-  assert.equal(broker.end(id, 'AURA_PORTRAIT_UNAVAILABLE'), true);
-  await assert.rejects(offered, /CALL_DECLINED:AURA_PORTRAIT_UNAVAILABLE/);
+  assert.equal(broker.end(id, 'AURA_WEBRTC_UNAVAILABLE'), true);
+  await assert.rejects(offered, /CALL_DECLINED:AURA_WEBRTC_UNAVAILABLE/);
   const again = broker.offer(SDP);
   broker.end(broker.pending().callId, 'not a code!');
   await assert.rejects(again, /^Error: CALL_DECLINED$/);
@@ -124,11 +124,11 @@ test('host reports the exact reason when it cannot take a call', async () => {
       posts.push([path, JSON.parse(options.body)]);
       return { ok: true, json: async () => ({}) };
     },
-    PeerConnection: class {}, setRepeat: fn => { tick = fn; return 1; }, clearRepeat() {},
+    PeerConnection: null, setRepeat: fn => { tick = fn; return 1; }, clearRepeat() {},
   });
   host.start(); tick(); await new Promise(r => setTimeout(r, 10));
-  assert.deepEqual(states, [['error', 'AURA_PORTRAIT_UNAVAILABLE']]);
-  assert.deepEqual(posts, [['/api/aura/call/end', { callId: 'call-id-0002', reason: 'AURA_PORTRAIT_UNAVAILABLE' }]]);
+  assert.deepEqual(states, [['error', 'AURA_WEBRTC_UNAVAILABLE']]);
+  assert.deepEqual(posts, [['/api/aura/call/end', { callId: 'call-id-0002', reason: 'AURA_WEBRTC_UNAVAILABLE' }]]);
   assert.equal(host.active, false);
 });
 
@@ -181,9 +181,9 @@ test('a press on Call Aura answers at once and every failure shows its exact cau
 
   // Decline with reason from the computer.
   statuses.length = 0;
-  sendImpl = async () => { throw Error('CALL_DECLINED:AURA_PORTRAIT_UNAVAILABLE'); };
+  sendImpl = async () => { throw Error('CALL_DECLINED:AURA_WEBRTC_UNAVAILABLE'); };
   await make().start();
-  assert.match(statuses.at(-1), /AURA_PORTRAIT_UNAVAILABLE/);
+  assert.match(statuses.at(-1), /AURA_WEBRTC_UNAVAILABLE/);
 
   // Setup itself throws (previously outside the try: silent, button stuck hidden).
   statuses.length = 0;
