@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
     paths: ['runtime/**', 'agents/**', 'gateway/**', 'lite/**', 'windows/product/**', 'tools/**', 'scripts/**', 'skills/**', 'public/**', 'site/**', 'extensions/**', 'package.json', 'package-lock.json', '.github/workflows/lite-release.yml', '.github/workflows/jaco-windows-release.yml']
-  # Every affected main revision builds, verifies and publishes the same checked downloads.
+  # Every affected main revision builds and verifies the downloads. Publication respects the candidate hold.
   # Manual dispatch remains available to recover or explicitly republish main.
   workflow_dispatch:
     inputs:
@@ -157,7 +157,7 @@ jobs:
   # Publishing waits for the Windows run: a broken Windows download must not go live before the check that finds it.
   publish:
     # Only a verified main build can change the existing website; PRs and feature branches never publish.
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && (needs.verified-lite.outputs.auto_publish == 'true' || (github.event_name == 'workflow_dispatch' && inputs.publish))
     needs: [verified-lite, pixel-arm64-smoke, windows-lite-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 30

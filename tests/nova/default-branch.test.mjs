@@ -68,12 +68,21 @@ test('publishing the public site is restricted to verified current main (push or
   const gate = /^\s*if:\s*(.+)$/m.exec(job[1]);
   assert.ok(gate, 'the publish job has no `if` gate at all');
   const condition = gate[1];
-  // #323 deliberately enabled verified main pushes; preserve every other publication gate.
-  assert.equal(condition.trim(),"github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))");
+  // Preserve the main-only and explicit dispatch gates; a candidate can hold automatic publication.
+  assert.equal(condition.trim(),"github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && (needs.verified-lite.outputs.auto_publish == 'true' || (github.event_name == 'workflow_dispatch' && inputs.publish))");
   assert.match(job[1], /needs: \[verified-lite, pixel-arm64-smoke, windows-lite-smoke\]/);
   assert.match(job[1], /git ls-remote origin refs\/heads\/main/);
   assert.match(job[1], /if \[ "\$current" = "\$GITHUB_SHA" \]/);
   assert.match(job[1], /name: Publish existing jacocode\.com Worker\s+if: steps\.freshness\.outputs\.publish == 'true'/);
+});
+
+test('this candidate explicitly holds Lite release and deploy on a main push', () => {
+  const product = JSON.parse(fs.readFileSync(path.join(root, 'windows/product/version.json'), 'utf8'));
+  assert.equal(product.holdLiteAutoPublish, true);
+  const verification = read('lite-verification.yml');
+  assert.match(verification, /value: \$\{\{ jobs\.verified-lite\.outputs\.auto_publish \}\}/);
+  assert.match(verification, /auto_publish: \$\{\{ steps\.publication_policy\.outputs\.auto_publish \}\}/);
+  assert.match(verification, /"auto_publish=" \+ \(holdLiteAutoPublish !== true\)/);
 });
 
 test('nova delivery asks the repository for its base branch instead of assuming one', () => {

@@ -1,5 +1,6 @@
 {
   "version": "0.25.6",
   "channel": "stable",
+  "holdLiteAutoPublish": true,
   "target": "win-x64"
 }
