@@ -18,6 +18,7 @@ function relay(devices,enabled=true){
   const storage = {
     get:async k=>values.get(k),put:async (k,v)=>values.set(k,v),
     list:async ({prefix})=>new Map([...values].filter(([key])=>key.startsWith(prefix))),
+    transaction:async fn=>fn(storage),
   };
   const sockets=[];
   const ctx={storage,getWebSockets:()=>sockets};
