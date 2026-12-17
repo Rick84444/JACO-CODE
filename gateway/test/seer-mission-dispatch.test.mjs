@@ -161,3 +161,16 @@ test('prepared binding cannot replace a different mission', async t => {
   assert.throws(()=>s.graph.linkPreparedDispatch(entry.idempotency_key,'mission-two'),/DISPATCH_BINDING_MISMATCH/);
   assert.equal(s.graph.get(graph.id).nodes[0].nova_mission_id,'mission-one');
 });
+
+
+test('a pending dispatch is not created or replayed when the graph outcome is unknown', async t => {
+  const s=fixture(t), graph=s.create();
+  const pending=s.graph.prepareDispatch(graph.id,'a');
+  s.graph.quarantine(graph.id,'a','UNCERTAIN_EXTERNAL_ACTION');
+  let calls=0;
+  const errors=await s.dispatcher({createNova:async()=>{calls++;throw Error('must not dispatch');}}).reconcile();
+  assert.equal(calls,0); assert.match(errors[0].error,/GRAPH_OUTCOME_UNKNOWN/);
+  s.reopen();
+  assert.equal(s.graph.pendingDispatches()[0].idempotency_key,pending.idempotency_key);
+  assert.ok(s.graph.get(graph.id).policy.outcome_unknown);
+});

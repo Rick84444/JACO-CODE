@@ -7,6 +7,11 @@ export function createMissionDispatcher({ missionGraph, createNova, cancelNova, 
     const run = (async () => {
       let nova = { id: entry.nova_mission_id };
       if (!nova.id) {
+        // A pending dispatch may have lost its response. Do not create or replay it
+        // while the graph is quarantined for an unknown outcome.
+        const before = missionGraph.get(entry.graph_id);
+        if (!before) throw new Error('MISSION_GRAPH_NOT_FOUND');
+        if (before.policy?.outcome_unknown) throw new Error('GRAPH_OUTCOME_UNKNOWN');
         nova = await createNova(entry.spec);
         if (!nova?.id) throw new Error('NOVA_MISSION_ID_MISSING');
         missionGraph.recordDispatch(entry.idempotency_key, nova.id);

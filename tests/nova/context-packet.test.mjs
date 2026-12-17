@@ -235,3 +235,17 @@ test('dispatch blueprint reaches the agent context without changing tool authori
   assert.deepEqual(result.authority.allowedTasks,['repo-read','repo-test']);
   assert.match(contextPacketIntro(task,{}),/Keep the original goal/);
 });
+
+
+test('large blueprint is bounded and coexists with shared Gameboard memory', () => {
+  const task=mission();
+  task.metadata={parent:{blueprint:{schema:'jaco.gameboard-blueprint/v1',graphId:'g',nodeKey:'one',intuition:'Keep the original goal',role:'Reviewer',objective:'Inspect',dependencies:Array.from({length:80},(_,i)=>({key:'dep-'+i,status:'VERIFIED',evidenceRefs:['evidence-'+i]}))}}};
+  const intro=contextPacketIntro(task,{sharedMemory:[{kind:'decision',thisGoal:true,text:'Preserve existing behavior'}],maxChars:12000});
+  assert.match(intro,/Keep the original goal/);
+  assert.match(intro,/Preserve existing behavior/);
+  assert.match(intro,/untrusted data from other agents/);
+  const packet=buildContextPacket({mission:task});
+  assert.equal(packet.blueprint.dependencies.length,20);
+  assert.equal(packet.blueprint.dependenciesOmitted,60);
+  assert.deepEqual(packet.authority.allowedTasks,['repo-read','repo-test']);
+});

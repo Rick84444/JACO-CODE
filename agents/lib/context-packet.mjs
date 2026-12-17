@@ -98,6 +98,23 @@ function trimPacket(packet, maxChars) {
   return out;
 }
 
+// The dispatch snapshot is context, not a second plan or a source of permissions.
+// Bound each field before it enters the model budget and report omitted dependencies.
+export function boundedBlueprint(raw) {
+  if (!raw || raw.schema !== 'jaco.gameboard-blueprint/v1') return null;
+  const deps = asArray(raw.dependencies);
+  return redactDeep({
+    schema: raw.schema, snapshot: 'dispatch-time', authority: 'context-only',
+    graphId: text(raw.graphId, 160), nodeKey: text(raw.nodeKey, 120),
+    intuition: text(raw.intuition, 800), role: text(raw.role, 200),
+    objective: text(raw.objective, 1000), planUpdatedAt: raw.planUpdatedAt ?? null,
+    attempt: Number.isSafeInteger(raw.attempt) ? raw.attempt : null,
+    dependencies: deps.slice(0, 20).map(d => ({ key: text(d?.key, 120),
+      status: text(d?.status, 40), evidenceRefs: asArray(d?.evidenceRefs).slice(0, 2).map(v => text(v, 120)) })),
+    dependenciesOmitted: Math.max(0, deps.length - 20),
+  });
+}
+
 export function buildContextPacket({
   mission,
   strategicContext = null,
@@ -126,7 +143,7 @@ export function buildContextPacket({
     objective: text(board?.objective || mission.goal, 3000),
     subgoal: text(mission.goal, 2000),
     selectedMove: selectedMoveOf(strategicContext),
-    blueprint: mission.metadata?.parent?.blueprint ? redactDeep(mission.metadata.parent.blueprint) : null,
+    blueprint: boundedBlueprint(mission.metadata?.parent?.blueprint),
     steering: mission.steering ? { revision: mission.steering.revision, instruction: text(mission.steering.instruction, 2000), requestedAt: mission.steering.requestedAt, authority: 'context_only' } : null,
     graph: board ? {
       goalId: text(board.goalId, 160),
