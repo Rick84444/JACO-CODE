@@ -43,3 +43,18 @@ private account details to the report.
 - For optional LaserVision, only the explicitly approved foreground window, at most 800 × 600 and 512 KiB, goes to the pinned direct model. Prove two visual changes in order with the model (not the viewer), no fallback to another window or text-only visual work, and no new images after focus loss or stop. Pause the executor separately. External MCP model visibility remains unverified and is not included in the stream preview.
 - Before signing or publishing, review Link’s idle quota cost, the distinction between reported results and proof in Link, and whether the remote approval interface matches the scoped permissions described during Setup. A reviewer must not have to guess which computer launched or why a control is disabled.
 - Use test dispatch with `verify_update_key` to match the release secret to the public pin without creating a signed update. `sign_setup` separately builds a signed, unpublished Setup. Do not add a release tag during the rehearsal.
+
+### Claude workshop follow-up (combined candidate)
+
+- The workshop is a separate capability, not a requirement for first launch.
+  Test it off/unauthorized, against an installed 0.25.5 host, and in a bounded
+  approved dry run on the combined build. Confirm a repeat request does not
+  spawn a second job, interrupted work comes back UNKNOWN, and two jobs for
+  the same task each keep their own verified tool hash and bytes.
+- Before enabling remote workshop by default, require an explicit operator
+  choice for the provider and spend limit, prove stop/revoke behavior, and
+  distinguish measured costs from unavailable cost metadata. A per-job requested
+  budget is not proof of consent or a hard provider billing cap.
+- Confirm a combined turn carries both bounded Gameboard context and the approved
+  fresh image to the selected model. Images are not a grant for input or proof
+  that an action succeeded; a missing frame must not cause text-only visual work.

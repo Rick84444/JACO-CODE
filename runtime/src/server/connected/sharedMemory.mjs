@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 
 export const MEMORY_MAX_ENTRIES = 1000;
 export const MEMORY_MAX_TEXT = 2000;
+export const AGENT_MEMORY_MAX = 20, AGENT_MEMORY_TEXT = 500;
 const KINDS = new Set(['note', 'decision', 'fact', 'todo', 'result']);
 // The same families of secrets the cloud refuses in a goal; a key must not end up in notes that other chats read.
 const SECRET = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:sk|pk|rk)[-_](?:live|test|proj|ant|or)[-_][A-Za-z0-9_-]{12,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}|\bAIza[A-Za-z0-9_-]{30,}|\bAKIA[A-Z0-9]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}/;
@@ -48,6 +49,20 @@ export function createSharedMemory({ file, now = () => new Date() }) {
         (!kind || e.kind === kind) && (!goalId || e.goalId === String(goalId)) && (Number.isNaN(from) || Date.parse(e.at) >= from));
       const n = Math.min(50, Math.max(1, Number(limit) || 20));
       return { entries: rows.slice(-n), total: rows.length };
+    },
+    /**
+     * What a running agent (an Aura mission, a tool-workshop job) is shown: the goal's latest entries and the newest
+     * decisions and facts from any goal, at most AGENT_MEMORY_MAX entries, text clipped. Advice, never authority.
+     * @param {{goalId?:any}} [input]
+     */
+    forAgent({ goalId = '' } = {}) {
+      const entries = read().entries;
+      const goal = goalId ? String(goalId) : '';
+      const mine = goal ? entries.filter(e => e.goalId === goal).slice(-12) : [];
+      const taken = new Set(mine.map(e => e.id));
+      const general = entries.filter(e => !taken.has(e.id) && (e.kind === 'decision' || e.kind === 'fact')).slice(-(AGENT_MEMORY_MAX - mine.length));
+      return [...general, ...mine].sort((a, b) => String(a.at).localeCompare(String(b.at)))
+        .map(e => ({ at: e.at, kind: e.kind, chat: e.chat, source: e.source, ...(e.goalId ? { goalId: e.goalId, thisGoal: e.goalId === goal } : {}), text: e.text.slice(0, AGENT_MEMORY_TEXT) }));
     },
     count() { return read().entries.length; },
     remove(id) {

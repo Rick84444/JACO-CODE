@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
+import { contextPacketIntro } from '../../agents/lib/agent-loop.mjs';
 import { collectModelVisionFrame } from '../../agents/lib/model-vision-feed.mjs';
 import { modelTurnFrameMessages, permittedFrameMessages } from '../../agents/lib/mission-screen-frame.mjs';
 
@@ -91,4 +92,16 @@ test('armed low-resolution turn fails closed instead of planning with text', asy
   const openai={name:'openai',url:'https://api.openai.com/v1/chat/completions'};
   assert.equal(modelTurnFrameMessages(messages,frame,openai,true,f.env).at(-1).content.at(-1).image_url.detail,'low');
   assert.equal(modelTurnFrameMessages(messages,frame,f.provider,true,f.env).at(-1).content.at(-1).image_url.detail,undefined);
+});
+
+test('one model request can keep bounded shared Gameboard memory and the approved low-resolution image', async () => {
+  const f=fixture();
+  const context=contextPacketIntro({...f.mission, goal:'Read the approved window'}, { sharedMemory:[{ kind:'decision', thisGoal:true, text:'Check the blue label first.', source:'fixture' }] });
+  const messages=[{role:'user', content:context}];
+  const frame=await collectModelVisionFrame(f);
+  const turn=modelTurnFrameMessages(messages,frame,f.provider,true,f.env);
+  assert.match(turn.at(-1).content[0].text,/Check the blue label first/);
+  assert.match(turn.at(-1).content[0].text,/untrusted data from other agents/);
+  assert.equal(turn.at(-1).content.filter(p=>p.type==='image_url').length,1);
+  assert.equal(modelTurnFrameMessages(messages,null,f.provider,true,f.env),null);
 });

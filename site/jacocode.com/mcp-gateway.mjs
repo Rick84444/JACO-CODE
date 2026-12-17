@@ -28,6 +28,7 @@ export const TOOL_MIN_VERSION = Object.freeze({
   jaco_update_status: '0.25.4', jaco_update_install: '0.25.4',
   jaco_processes: '0.25.4', jaco_kill_process: '0.25.4',
   jaco_activate: '0.25.4', jaco_command: '0.25.4', jaco_eyes_hands: '0.25.4',
+  jaco_develop_start: '0.25.6', jaco_develop_test: '0.25.6', jaco_develop_status: '0.25.6',
 });
 const parts = v => /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})/.exec(String(v ?? ''))?.slice(1).map(Number) ?? null;
 /** True/false when both versions are readable, null when the computer did not say what it runs. */
@@ -101,6 +102,23 @@ export const TOOLS = [
   tool('jaco_update_install', 'Install a JACO update', 'jaco.write', 'Install the published JACO update on the user’s computer, only when the user asked for the update. Installation runs only through the signed update path: if no publisher-signed update can be verified, nothing is downloaded or installed and the receipt says exactly that (UPDATE_SIGNATURE_MISSING) with the manual installer as the next step. Always returns an action receipt with version before/after and the exact error on failure; DONE means the new version was verified after installing. Reuse requestId only to ask again about the same install: it is never run twice.',
     { requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new install request. Reuse it only to ask again about the same request.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, shown on the receipt.' }, computer: COMPUTER }, ['requestId'],
     { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }),
+  tool('jaco_develop_status', 'Tool workshop: tasks and jobs', 'jaco.read', 'Without jobId: list the tool tasks you can develop against (each with its spec; the tests stay hidden) and the latest development jobs on the computer. With jobId: the job\u2019s state (RUNNING, ACCEPTED, NOT_ACCEPTED, FAILED, UNKNOWN), attempts, cost and, when ACCEPTED, the verified tool code. UNKNOWN means JACO stopped during the job: report it, do not start the same job again without asking. Needs "Computer tools for assistants" on the computer.',
+    { jobId: { type: 'string', pattern: '^job-[a-f0-9-]{36}$', description: 'Job id from jaco_develop_start.' }, computer: COMPUTER }, [], READ),
+  tool('jaco_develop_test', 'Tool workshop: test your code', 'jaco.write', 'You are the developer: run your own ES module against a task\u2019s hidden tests in JACO\u2019s sandbox on the computer (no file writes, no processes, no environment) and get back which cases failed and why. Use it in a loop: fix, test again. taskRef is a task id from jaco_develop_status or a job id. Nothing is installed or promoted. The module must not import fs, child_process or similar, read process.env or use eval. Needs "Computer tools for assistants" set to act.',
+    { taskRef: { type: 'string', pattern: '^(?:[a-z][a-z0-9-]{0,47}|job-[a-f0-9-]{36})$', description: 'Task id or job id.' }, code: { type: 'string', minLength: 1, maxLength: 40000, description: 'The whole ES module.' }, computer: COMPUTER }, ['taskRef', 'code'],
+    { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }),
+  tool('jaco_develop_start', 'Tool workshop: give Aura a development job', 'jaco.goal', 'Let a model on the user\u2019s computer (the user\u2019s signed-in Claude, Codex or Gemini CLI) develop a tool in a real loop: it writes the module, JACO runs hidden tests in a sandbox and feeds failures back until every case passes or a limit stops it. Either name an existing task (task.ref = task id or earlier job id) or give a new task: task.id, task.spec (what to build) and task.review (an ES module exporting entry and cases: [{ name, run: m => true | "why it failed" }]). You write the tests and the model on the computer writes the code, so the tests are independent. Use goalId to report the result on that Gameboard goal. Uses the user\u2019s model quota: start only jobs the user asked for. One job runs at a time. A new requestId for every new job; reuse it only to ask about the same job. Follow it with jaco_develop_status.',
+    { requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new job. Reuse it only to ask again about the same job: it is never started twice.' }, task: { type: 'object', additionalProperties: false, properties: {
+        ref: { type: 'string', pattern: '^(?:[a-z][a-z0-9-]{0,47}|job-[a-f0-9-]{36})$', description: 'Existing task id or job id.' },
+        id: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,47}$', description: 'New task id.' },
+        spec: { type: 'string', maxLength: 12000, description: 'What to build (shown to the developing model).' },
+        review: { type: 'string', maxLength: 30000, description: 'Hidden tests: ES module exporting entry and cases.' } } },
+      provider: { type: 'string', enum: ['claude-cli', 'codex-cli', 'gemini-cli'], description: 'Which signed-in CLI on the computer writes the code (default claude-cli).' },
+      model: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$', description: 'Model name for that CLI, e.g. haiku or sonnet.' },
+      maxIterations: { type: 'integer', minimum: 1, maximum: 12, description: 'Attempts before stopping (default 6).' },
+      budgetUsd: { type: 'number', exclusiveMinimum: 0, maximum: 10, description: 'Spend limit when the CLI reports cost (default 1).' },
+      goalId: { type: 'string', pattern: GOAL.source, maxLength: 160, description: 'Gameboard goal to report the result on (id from jaco_plan).' }, chat: { type: 'string', maxLength: 60, description: 'A short name for this chat.' }, computer: COMPUTER }, ['requestId', 'task'],
+    { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }),
   tool('jaco_submit_goal', 'Give Aura a goal', 'jaco.goal', 'Send a goal to Aura on the user’s computer. Aura plans and works there under the user’s existing rules and approvals. Use it only when the user asked for this goal. ACCEPTED means Aura received it, not that it is done: follow it with jaco_plan. Never put passwords or keys in the goal.',
     { goal: { type: 'string', minLength: 3, maxLength: 8000, description: 'The goal in the user’s words, with the context Aura needs.' }, requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new goal. Reuse the same id only to ask again about the same request: it is never run twice.' }, computer: COMPUTER }, ['goal', 'requestId'],
     { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }),
@@ -410,6 +428,23 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
           proposals: [...latest.values()].slice(-8), omittedLabels: Math.max(0, latest.size - 8) });
       }
       return answer({ entries: (Array.isArray(body?.entries) ? body.entries : []).slice(0, 50).map(e => ({ id: text(e?.id, 40), ...(e?.goalId ? { goalId: text(e.goalId, 160) } : {}), at: text(e?.at, 40), kind: text(e?.kind, 20), chat: text(e?.chat, 60), text: text(e?.text, 2000) })), total: Number(body?.total) || 0 });
+    },
+    async jaco_develop_status(account, args) {
+      return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/status', { body: args.jobId ? { jobId: args.jobId } : {} }));
+    },
+    async jaco_develop_test(account, args) {
+      if (SECRET.test(args.code)) throw new Refusal('SECRET_IN_CODE', 'The module looks like it contains a key or password. Remove it.');
+      return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/test', { body: { taskRef: args.taskRef, code: args.code }, timeoutMs: 90_000 }));
+    },
+    async jaco_develop_start(account, args) {
+      const task = args.task || {};
+      if (!task.ref && !(task.id && task.spec && task.review)) throw new Refusal('TASK_INCOMPLETE', 'Give task.ref, or task.id, task.spec and task.review.');
+      if (SECRET.test(String(task.spec || '') + String(task.review || ''))) throw new Refusal('SECRET_IN_TASK', 'The task looks like it contains a key or password. Remove it.');
+      const body = await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/start', { body: { requestId: args.requestId, task,
+        provider: args.provider, model: args.model, maxIterations: args.maxIterations, budgetUsd: args.budgetUsd, goalId: args.goalId, chat: args.chat || '' } });
+      const job = body?.job || {};
+      return answer({ state: text(job.state, 20), jobId: text(job.id, 60), duplicate: job.duplicate === true,
+        message: job.duplicate ? 'This requestId already has a job; nothing new was started. Read it with jaco_develop_status.' : 'The job runs on the computer. It is not done yet: follow it with jaco_develop_status.' });
     },
     async jaco_memory_write(account, args) {
       if (SECRET.test(args.text)) throw new Refusal('SECRET_IN_MEMORY', 'The entry looks like it contains a key or password. Remove it; shared memory is read by other chats.');
