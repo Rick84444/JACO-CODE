@@ -11,7 +11,7 @@ const ID = /^[A-Za-z0-9_-]{22,43}$/, HASH = /^[A-Za-z0-9_-]{43}$/;
 const admitted = (g, member) => !member || g.member === member;
 const live = (g, now) => Boolean(g) && g.expiresAt > now && g.idleUntil > now && (g.refresh.length > 0 || g.codeUntil > now);
 const summary = g => ({ id: g.id, clientId: g.clientId, clientName: g.clientName, scopes: g.scopes,
-  createdAt: g.createdAt, lastUsedAt: g.lastUsedAt, expiresAt: g.expiresAt, ...identifyAssistant(g) });
+  createdAt: g.createdAt, lastUsedAt: g.lastUsedAt, expiresAt: g.expiresAt, quotaExempt: g.exempt === true, ...identifyAssistant(g) });
 
 /** @param {{transaction:(fn:(tx:any)=>Promise<any>)=>Promise<any>}} storage */
 export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 1000) } = {}) {

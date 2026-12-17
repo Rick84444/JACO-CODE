@@ -31,6 +31,7 @@ export function sanitizeHealth(value) {
     computer: {
       name: text(value.computer?.name, 80), platform: text(value.computer?.platform, 20), arch: text(value.computer?.arch, 20),
       node: text(value.computer?.node, 20), uptimeHours: num(value.computer?.uptimeHours, 0, 100000),
+      jaco: /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(value.computer?.jaco || '') ? value.computer.jaco : '',
     },
     memory: { totalMb: num(value.memory?.totalMb, 0, 1e7), freeMb: num(value.memory?.freeMb, 0, 1e7), usedPct: pct(value.memory?.usedPct) },
     cpu: { cores: num(value.cpu?.cores, 0, 1024), loadPct: pct(value.cpu?.loadPct) },

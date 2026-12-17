@@ -86,7 +86,7 @@ export function recommend(h) {
  */
 export function createComputerHealth({ linkState = () => '', reconnectLink = async () => { throw Error('LINK_HOST_UNAVAILABLE'); }, stateFile, dir = process.cwd(),
   fetchImpl = fetch, pingUrl = 'https://jacocode.com/', now = Date.now, osImpl = os, fsImpl = fs, home = osImpl.homedir(), env = process.env, platform = process.platform,
-  processTools = createProcessTools({ platform }) } = {}) {
+  processTools = createProcessTools({ platform }), jacoVersion = '' } = {}) {
   let pending = [];
   try { const saved = stateFile && readJson(stateFile, { fsImpl }); if (Array.isArray(saved?.pending)) pending = saved.pending.slice(-MAX_PENDING); } catch { /* start empty */ }
   const save = () => {
@@ -100,7 +100,7 @@ export function createComputerHealth({ linkState = () => '', reconnectLink = asy
     const load = platform === 'win32' ? null : Math.min(100, (osImpl.loadavg()[0] / cores) * 100);
     const raw = {
       schema: HEALTH_SCHEMA, collectedAt: new Date(now()).toISOString(),
-      computer: { name: osImpl.hostname(), platform, arch: osImpl.arch(), node: process.version, uptimeHours: osImpl.uptime() / 3600 },
+      computer: { name: osImpl.hostname(), platform, arch: osImpl.arch(), node: process.version, uptimeHours: osImpl.uptime() / 3600, jaco: String(jacoVersion || '') },
       memory: { totalMb: total / MB, freeMb: free / MB, usedPct: total ? (1 - free / total) * 100 : null },
       cpu: { cores, loadPct: load },
       disk: diskOf(dir, fsImpl),
