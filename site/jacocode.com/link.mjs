@@ -411,6 +411,7 @@ export class JacoLinkRoom {
       // A call counted before the stored value arrived is never forgotten.
       this.usageState={used:Math.max(this.usageState.used,Number.isSafeInteger(state?.used)&&state.used>0?state.used:0),
         credits:Number.isSafeInteger(state?.credits)&&state.credits>0?state.credits:0};
+      this.ownerMark=await ctx.storage.get('owner-account');
     };
     this.ready=typeof ctx.blockConcurrencyWhile==='function'?ctx.blockConcurrencyWhile(load):load();
     // Pending RPC ownership is stored in each phone WebSocket attachment, which
@@ -422,8 +423,18 @@ export class JacoLinkRoom {
   }
   // Private mode admits only the owner, so its room is always exempt. In public mode the Worker sets the
   // internal exempt header only from a verified owner session or an owner grant; a client header is never forwarded.
-  ownerExempt(request) {
-    return this.env?.LINK_ENABLED==='private' || request?.headers?.get('x-jaco-link-owner-exempt')==='1';
+  // A verified owner session also marks the account, so assistants approved before the mark existed are exempt too.
+  // The mark holds a hash of the owner email and stops counting when LINK_OWNER_EMAIL changes.
+  async ownerExempt(request) {
+    if(this.env?.LINK_ENABLED==='private')return true;
+    await this.ready;
+    const owner=privateOwner(this.env), mark=owner?await sha('owner:'+owner):null;
+    if(request?.headers?.get('x-jaco-link-owner-exempt')!=='1')return mark!==null&&this.ownerMark===mark;
+    if(mark&&this.ownerMark!==mark&&request.headers.get('x-jaco-link-client')!=='assistant'){
+      this.ownerMark=mark;
+      await this.ctx.storage.put('owner-account',mark);
+    }
+    return true;
   }
   usage(exempt=false) {
     return {used:this.usageState.used,limit:this.freeCalls+this.usageState.credits,...(exempt?{exempt:true}:{})};
@@ -463,7 +474,7 @@ export class JacoLinkRoom {
         return json({pending:entries});
       });
     }
-    if(url.pathname==='/usage'){await this.ready;return json(this.usage(this.ownerExempt(request)));}
+    if(url.pathname==='/usage'){const exempt=await this.ownerExempt(request);return json(this.usage(exempt));}
     if(url.pathname==='/terms'){
       // Acceptance is kept per account: which version, when, and that full access was approved. A new version of the
       // terms needs a new acceptance. The client can only say yes to the version this Worker serves.
@@ -588,7 +599,8 @@ export class JacoLinkRoom {
     if(role==='phone'&&this.sockets('phone').filter(ws=>Boolean(ws.deserializeAttachment().assistant)===assistant).length>=(assistant?MAX_ASSISTANT_CALLS:MAX_BROWSERS))
       return json({error:'TOO_MANY_PHONES'},429);
     const sessionExpiry=Number(request.headers.get('x-jaco-link-session-exp')||0);
-    const attachment={role,...(assistant?{assistant}:{}),...(role==='phone'&&this.ownerExempt(request)?{ownerExempt:true}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
+    const ownerExempt=role==='phone'&&await this.ownerExempt(request);
+    const attachment={role,...(assistant?{assistant}:{}),...(ownerExempt?{ownerExempt:true}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
       ...(role==='host'?{netId:(request.headers.get('x-jaco-link-net')||'').slice(0,64)}:{}),
       expiresAt:role==='host'?expiresAt:(sessionExpiry||null),pending:[]};
     // Render injects an HTTPS/WSS adapter; Cloudflare keeps its native upgrade.
