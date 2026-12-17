@@ -140,6 +140,17 @@ public class WinInput {
 
   [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd,IntPtr hdc,uint flags);
+  public static int[] WindowSurfaceRect() {
+    AssertTarget(false); RECT r;
+    if(IsIconic(target)||!GetWindowRect(target,out r))throw new InvalidOperationException("MODEL_WINDOW_NOT_VISIBLE");
+    return new int[]{r.Left,r.Top,r.Right-r.Left,r.Bottom-r.Top};
+  }
+  public static void CopyWindowSurface(IntPtr hdc) {
+    AssertTarget(false);
+    if(!PrintWindow(target,hdc,2))throw new InvalidOperationException("MODEL_WINDOW_CAPTURE_FAILED");
+    AssertTarget(false);
+  }
   [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd,int cmd);
   [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hwnd);
   [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -485,6 +496,35 @@ function Do-Screenshot($outFile, $cropX, $cropY, $cropWidth, $cropHeight, $maxWi
   } | ConvertTo-Json -Depth 4 -Compress
 }
 
+# This captures only the target's own window surface. Never use CopyFromScreen
+# here: a foreground overlay can contain pixels from another process.
+function Do-ModelWindowFrame($OutFile,$TargetHwnd,$TargetPid,$Left,$Top,$Width,$Height) {
+  $session=[WinInput]::InteractiveSessionId()
+  Add-Type -AssemblyName System.Drawing
+  [WinInput]::Configure($TargetHwnd,$TargetPid,$Left,$Top,$Width,$Height,$false,0,0,$false)
+  $bounds=[WinInput]::WindowSurfaceRect()
+  if($bounds[2] -lt 1 -or $bounds[3] -lt 1 -or [long]$bounds[2]*$bounds[3] -gt 12000000){throw 'MODEL_WINDOW_SIZE_REFUSED'}
+  $source=New-Object System.Drawing.Bitmap($bounds[2],$bounds[3])
+  try {
+    $gfx=[System.Drawing.Graphics]::FromImage($source)
+    try {
+      $gfx.Clear([System.Drawing.Color]::Black)
+      $dc=$gfx.GetHdc()
+      try {[WinInput]::CopyWindowSurface($dc)} finally {$gfx.ReleaseHdc($dc)}
+    } finally {$gfx.Dispose()}
+    $scale=[Math]::Min(1.0,[Math]::Min(800.0/$bounds[2],600.0/$bounds[3]))
+    $w=[Math]::Max(1,[int][Math]::Round($bounds[2]*$scale))
+    $h=[Math]::Max(1,[int][Math]::Round($bounds[3]*$scale))
+    $image=New-Object System.Drawing.Bitmap($source,$w,$h)
+    try {
+      $after=[WinInput]::WindowSurfaceRect()
+      if(($after -join ',') -ne ($bounds -join ',') -or [WinInput]::InteractiveSessionId() -ne $session){throw 'MODEL_WINDOW_CHANGED'}
+      $image.Save($OutFile,[System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {$image.Dispose()}
+    [ordered]@{ok=$true;verified=$true;scope='window-only';hwnd=$TargetHwnd;pid=$TargetPid;sessionId=$session;rect=[ordered]@{x=$Left;y=$Top;width=$Width;height=$Height}} | ConvertTo-Json -Compress -Depth 4
+  } finally {$source.Dispose()}
+}
+
 function Do-GetCursor {
   [void][WinInput]::InteractiveSessionId()
   $p = New-Object WinInput+POINT
@@ -608,6 +648,7 @@ if($mutating){
   if(-not [WinInput]::EnableDpiV2()){throw 'DPI_CONTEXT_UNVERIFIED'}
   switch($Op){
     'screenshot' {Do-Screenshot $OutFile $CropX $CropY $CropWidth $CropHeight $MaxWidth $MaxHeight}
+    'window_frame' {Do-ModelWindowFrame $OutFile $ExpectedHwnd $ExpectedPid $ExpectedLeft $ExpectedTop $ExpectedWidth $ExpectedHeight}
     'get_cursor' {Do-GetCursor}
     'session_status' {
       $sessionId=[WinInput]::InteractiveSessionId()
@@ -648,7 +689,7 @@ while($null -ne ($line=[Console]::ReadLine())){
       if($name -in @('Double','MeasureEntropy','Activate') -and $property.Value -isnot [bool]){throw 'BRIDGE_INVALID_FLAG'}
       $bound[$name]=$property.Value
     }
-    if($bound.Op -notin @('mouse_move','mouse_click','mouse_scroll','key_press','type_text','get_cursor','screenshot','session_status','input_activity','self_test')){throw 'UNKNOWN_INPUT_OPERATION'}
+    if($bound.Op -notin @('mouse_move','mouse_click','mouse_scroll','key_press','type_text','get_cursor','screenshot','window_frame','session_status','input_activity','self_test')){throw 'UNKNOWN_INPUT_OPERATION'}
     if(-not $bound.DeadlineMs -or [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$bound.DeadlineMs){throw 'BRIDGE_REQUEST_EXPIRED'}
     $mutation=$bound.Op -in @('mouse_move','mouse_click','mouse_scroll','key_press','type_text')
     $started=$true
