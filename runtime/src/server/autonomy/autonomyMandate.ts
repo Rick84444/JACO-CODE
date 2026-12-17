@@ -49,7 +49,11 @@ const DEFAULT_DECISIONS: Record<ConsequenceClass, MandateDecision> = {
 // The relay refreshes them before each authorized action; no adapter needs an
 // imaginary year-9999 deadline or becomes a second mandate authority.
 export function actuatorGrantExpiry(mandate: Pick<AutonomyMandate, 'expiresAt'>, nowMs = Date.now()): string {
-  return mandate.expiresAt ?? new Date(nowMs + 5 * 60_000).toISOString();
+  const limit = nowMs + 5 * 60_000;
+  if (!mandate.expiresAt) return new Date(limit).toISOString();
+  const expiry = Date.parse(mandate.expiresAt);
+  if (!Number.isFinite(expiry)) throw new Error('MANDATE_EXPIRY_INVALID');
+  return new Date(Math.min(expiry, limit)).toISOString();
 }
 
 function atomicWrite(file: string, value: unknown): void {
