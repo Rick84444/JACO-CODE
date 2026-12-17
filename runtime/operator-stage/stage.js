@@ -3,7 +3,9 @@
 // uses it or talks about it, then fades; she looks at it, then back at the operator. Everything shown comes from
 // real runtime receipts (MCP call log, live mission stream, gameboard, browser frames) and the IDE's chat session.
 import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText, DESKTOP_WORKSPACES_KEY, normalizeDesktopWorkspaces, createDesktopWorkspace, saveDesktopWorkspaceLayout, chooseDesktopPlan, DESKTOP_APPS, DESKTOP_CONTROL_INSTRUCTION, desktopAppCatalog, parseDesktopCommand, parseDesktopDirectives, validateDesktopWindow, summarizeTaskProgress, providerDesktopStatus, liveGameboardProjection, linkContactState, dedupeProviders } from '/vendor/workspace-actions.mjs';
+import { hasVerifiedReceipt } from '/vendor/reverseGoalLayout.mjs';
 import { makeDesktopTaskButton, desktopTaskButtonState } from '/vendor/desktop-taskbar.mjs';
+import '/vendor/aura-button.mjs';
 import { createPerformancePlan, createCueGate } from '/vendor/auraPerformance.mjs';
 import { analyzeAuraSpeech } from '/vendor/auraSpeechAnalysis.mjs';
 import { pcmSamples, recognitionText, createSpeechTurn, createConversationSpeech } from '/vendor/speech-parts.mjs';
@@ -20,8 +22,7 @@ function gameboardMark(size=26){
   // A 2D copy of the approved sphere is visible immediately. Do not start a second
   // WebGL renderer while the larger avatar is being decoded.
   const activate=()=>{if(!canvas.isConnected)return;requestAnimationFrame(()=>{if(!canvas.isConnected)return;(gameboardModule??=import('/vendor/gameboard-mark.mjs')).then(m=>m.attachGameboardMark(canvas)).catch(()=>{});});};
-  if($('aura')?.dataset.cameraState==='active')activate();
-  else addEventListener('jaco:aura-camera-active',activate,{once:true});
+  activate();
   return mark;
 }
 for(const id of ['startGameboard','taskBoard']){const b=$(id);if(b)b.prepend(gameboardMark(20));}
@@ -43,39 +44,15 @@ const aura = (() => {
   const apply = () => rig?.setState({ active: state.active, conversation: state.conversation });
   let loading=false,attempt=0,generation=0,retryTimer=0;
   function cameraStatus(status){
-    $('aura').dataset.cameraState=status;
-    if(status==='active')dispatchEvent(new Event('jaco:aura-camera-active'));
-    const label=$('auraCameraStatus');if(label)label.textContent=({active:'Live camera',loading:'Connecting camera',recovering:'Restoring graphics',failed:'Camera unavailable',suspended:'Camera minimized'})[status]||status;
-    const retry=$('auraRetry');if(retry)retry.hidden=!['failed','recovering'].includes(status);
+    $('aura').dataset.cameraState='off';
+    const label=$('auraCameraStatus');if(label)label.textContent=({active:'Aura · Arbetar',loading:'Aura · Ansluter…',failed:'Aura · Fel',suspended:'Aura · Redo'})[status]||'Aura · Redo';
+    $('auraButton')?.setState?.(status==='failed'?'error':status==='loading'?'connecting':status==='active'?'working':'idle');
   }
   function recover(){
     if(compact||attempt>=1)return;
     attempt++;clearTimeout(retryTimer);retryTimer=setTimeout(()=>void bootRig(),1500);
   }
-  async function bootRig(){
-    if(detached||loading||compact)return;
-    loading=true;const serial=++generation;cameraStatus('loading');
-    if(rig){rig.dispose();rig=null;}
-    const old=$('orb');
-    // Replace a previously used canvas: never reuse a failed WebGL context.
-    if(old.dataset.rigAttempted){const fresh=old.cloneNode(false);for(const key of Object.keys(fresh.dataset))delete fresh.dataset[key];old.replaceWith(fresh);}
-    const canvas=$('orb');canvas.dataset.rigAttempted='true';
-    let failure=null;
-    try{
-      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=aura-333e2-ide-2');
-      const instance=await createAuraRigLightform(canvas,{trackPointer:false,stars:false,fullFigure:true,operatorStudio:true,webcam:true,
-        onRenderStatus:status=>{if(serial===generation)cameraStatus(status);},
-        onError:error=>{if(serial!==generation)return;failure=error;cameraStatus('failed');if(!loading)recover();}
-      });
-      if(serial!==generation){instance.dispose();return;}
-      if(failure){instance.dispose();throw failure;}
-      rig=instance;document.body.classList.toggle('full-body',['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion));
-      if(canvas.dataset.avatarVersion==='333E2-G')document.body.classList.add('full-body');
-      rig.setSuspended(compact);rig.setEconomy(economy);rig.setState(state);
-    }catch(error){if(serial===generation){console.warn('Aura camera unavailable:',error?.message||error);cameraStatus('failed');recover();}}
-    finally{if(serial===generation)loading=false;}
-  }
-  if(!detached)queueMicrotask(()=>void bootRig());
+  async function bootRig(){cameraStatus('suspended');}
   return {
     setWorkView(on) { state.workView = on; rig?.setState({workView:on}); },
     setEconomy(on) { economy = on; rig?.setEconomy(on); fallback?.setEconomy(on); },
@@ -83,25 +60,7 @@ const aura = (() => {
     isCompact(){return compact;},
     setCompact(on) {
       if($('auraCall')?.open)on=false;
-      if (!gallery && on && !compact && rig && $('orb').dataset.studio === 'operator') {
-        const canvas = $('orb'), bounds = canvas.getBoundingClientRect();
-        const avatar = $('aura').getBoundingClientRect();
-        const headTop = Number(canvas.dataset.headTop) || .045;
-        const size = Math.min(canvas.width, canvas.height * (Number(canvas.dataset.headSize) || .27));
-        if (bounds.width && size > 0) {
-          const center = (avatar.left + avatar.width / 2 - bounds.left) * canvas.width / bounds.width;
-          const portrait = document.createElement('canvas');
-          portrait.width = portrait.height = 128;
-          try {
-            portrait.getContext('2d').drawImage(canvas, center - size / 2, canvas.height * headTop, size, size, 0, 0, 128, 128);
-            $('auraStill').src = portrait.toDataURL('image/png');
-          } catch { /* The bundled still remains available. */ }
-        }
-      }
       compact = on;
-      rig?.setSuspended(on);
-      fallback?.setSuspended(on);
-      if(!on&&!rig&&!loading)void bootRig();
     },
     pulse(amount = 0.6) {
       fallback?.pulse(amount);
@@ -115,13 +74,13 @@ const aura = (() => {
     async motionStyle(feedback){return (await rig?.motionStyleFeedback(feedback))===true;},
     expression(value){rig?.setState({presentationTone:value});},
     clearPresentation(){speechGaze=false;clearTimeout(gazeTimer);rig?.setState({x:0,y:0,presentationTone:'neutral'});},
-    present(el){if(!el)return false;const a=$('orb').getBoundingClientRect(),b=el.getBoundingClientRect();return rig?.requestMotion(b.left+b.width/2<a.left+a.width/2?'present-left':'present-right')===true;},
+    present(el){if(!el)return false;const a=$('auraButton').getBoundingClientRect(),b=el.getBoundingClientRect();return rig?.requestMotion(b.left+b.width/2<a.left+a.width/2?'present-left':'present-right')===true;},
     listening(on) { state.listening = on; rig?.setState({ listening: on }); },
     // Turn toward an element on screen, hold, then look straight ahead again.
     lookAt(el, ms = 2400, priority=false) {
       if(speechGaze&&!priority)return;
       if(priority)speechGaze=true;
-      const c = $('orb').getBoundingClientRect(), r = el.getBoundingClientRect();
+      const c = $('auraButton').getBoundingClientRect(), r = el.getBoundingClientRect();
       const x = Math.max(-1, Math.min(1, ((r.left + r.width / 2) - (c.left + c.width / 2)) / (innerWidth / 2)));
       // Seen whole, her eyes are near the top of the canvas, not in its middle.
       const eyes = gallery ? 0.25 : document.body.classList.contains('full-body') ? 0.12 : 0.5;
@@ -663,7 +622,7 @@ function renderBoard(plan, subs) {
   if (key === boardKey) return;
   boardKey = key;
   const nodes = plan.nodes;
-  const completed = nodes.filter(n => ['VERIFIED', 'DONE'].includes(n.status)).length;
+  const verified = nodes.filter(hasVerifiedReceipt).length;
   const node = (tag, cls, value) => {
     const el = document.createElement(tag); el.className = cls;
     if (value !== undefined) el.textContent = String(value);
@@ -672,9 +631,9 @@ function renderBoard(plan, subs) {
   const blueprint = node('h3','gb-live-heading','01 / Blueprint');
   const source = node('p','gb-live-muted','Aura Strategy Runtime | '+plan.status+' | '+plan.identity);
   const objective = node('div', 'board-objective', plan.objective || 'Current mission');
-  const summary = node('div', 'board-summary', completed + ' / ' + nodes.length + ' completed');
+  const summary = node('div', 'board-summary', verified + ' / ' + nodes.length + ' verified');
   const progress = document.createElement('progress'); progress.className = 'board-progress';
-  progress.max = nodes.length; progress.value = completed; progress.setAttribute('aria-label', 'Mission steps completed');
+  progress.max = nodes.length; progress.value = verified; progress.setAttribute('aria-label', 'Verified mission steps');
   const list = node('div', 'board-steps'); list.setAttribute('role', 'list');
   const seenRunning = nodes.findIndex(n => n.status === 'RUNNING');
   nodes.forEach((n, i) => {
@@ -891,7 +850,7 @@ const voice = (() => {
         if(capabilities.engines?.[engine]===false)throw Error('VOICE_ENGINE_NOT_CONFIGURED');
       }
       // Keep streamed voice on the legacy view; V31 and explicit cues use measured PCM and actual audio-clock timing.
-      const from = engine==='gemini'&&!['V31','V39.1','V40','333E2-G'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
+      const from = engine==='gemini'&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
       if(current!==handle||from>=parts.length)return;
       let next = synth(parts[from].text);
       for (let i = from; i < parts.length; i++) {
@@ -1030,16 +989,19 @@ function installAuraCall(){
       !talking?(state==='error'?mic.title:'Mikrofonen är av. Kontrollera behörigheten.'):
       ({listening:'Lyssnar',hearing:'Hör dig',processing:'Bearbetar',retry:'Återansluter',error:mic.title}[state]||'Ansluter…');
     end.textContent=talking?'Lägg på':'Stäng';
+    const buttonState=!Recognition||state==='error'?'error':talking?'listening':'connecting';
+    $('auraButton')?.setState?.(buttonState,buttonState==='error'?status.textContent:'');
+    $('callAura')?.setState?.(buttonState,buttonState==='error'?status.textContent:'');
   }
   new MutationObserver(refresh).observe(mic,{attributes:true,attributeFilter:['data-speech-state','aria-pressed']});
-  $('callAura').addEventListener('click',async()=>{
+  const openCall=async()=>{
     if(panel.open)return;
     panel.showModal();
     previous=voice.on;
     wasCompact=aura.isCompact();
-    const canvas=$('orb');
-    home=canvas.parentNode;
-    viewport.append(canvas);
+    const button=$('auraButton');button.setState('connecting');$('callAura')?.setState?.('connecting');
+    home=button.parentNode;
+    viewport.append(button);
     aura.setCompact(false);
     dispatchEvent(new Event('resize'));
     if(Recognition){
@@ -1047,7 +1009,9 @@ function installAuraCall(){
       if(!talking){const ready=setTalking(true);refresh();await ready;}
     }
     refresh();
-  });
+  };
+  $('callAura').addEventListener('aura-press',openCall);
+  $('auraButton').addEventListener('aura-press',openCall);
   function hangUp(){
     if(!panel.open)return;
     if(Recognition){
@@ -1056,7 +1020,7 @@ function installAuraCall(){
       voice.on=previous;
     }
     panel.close();
-    home.prepend($('orb'));
+    home.prepend($('auraButton'));$('auraButton')?.setState?.('idle');$('callAura')?.setState?.('idle');
     aura.setCompact(wasCompact);
     dispatchEvent(new Event('resize'));
   }

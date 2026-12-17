@@ -245,11 +245,11 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
   const http = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
   const challenge = (error, scopes) => `Bearer resource_metadata="${metadataUrl}", scope="${scopes}"${error ? `, error="${error}"` : ''}`;
 
-  // A chat cannot open a browser itself, so it hands the user this link. The page starts the download on its own.
+  // Hand the user the setup link. Download and Desktop launch each require the user to click.
   const installUrl = origin + '/link/install.html';
   const CONNECT = () => ({
     firstRun: true,
-    doThisFirst: `Before anything else, lead the user to connect their computer through JACO Link. Tell them, in their own language: (1) open ${installUrl}; if already installed, press the Start JACO Desktop button on that page, then reconnect in Devices if asked. The page shows whether the computer is online, off, or not installed. For a fresh installation, press Download JACO for Windows; (2) open the downloaded JACO-Setup.exe, review Setup. Connecting a chat is optional and separate from installation; (3) JACO starts and shows a code, approve it in the browser with the same Google account as used for JACO authorization in this chat, then review the OAuth permissions and local mandate; (4) come back and say "check again". Do not call other JACO tools until jaco_account lists an online computer.`,
+    doThisFirst: `Before anything else, lead the user to connect their computer through JACO Link. Tell them, in their own language: (1) open ${installUrl}; if already installed, press the Start JACO Desktop button on that page, then reconnect in Devices if asked. The page shows which computers are online for the account. It cannot confirm installation or launch on this device. For a fresh installation, press Download JACO for Windows; (2) open the downloaded JACO-Setup.exe, review Setup. Connecting a chat is optional and separate from installation; (3) JACO starts and shows a code, approve it in the browser with the same Google account as used for JACO authorization in this chat, then review the OAuth permissions and local mandate; (4) come back and say "check again". Do not call other JACO tools until jaco_account lists an online computer.`,
     installUrl, steps: PAIRING_STEPS,
   });
   async function computer(account, wanted) {

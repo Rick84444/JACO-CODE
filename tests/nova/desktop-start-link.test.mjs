@@ -14,28 +14,31 @@ test('plain-language Desktop states: online, off, not paired, signed out, error'
   assert.equal(projectDesktopStart({ hosts: [] }).state, 'NO_COMPUTER');
   assert.equal(projectDesktopStart({ signedIn: false, hosts: null }).state, 'NOT_SIGNED_IN');
   assert.equal(projectDesktopStart({ hosts: null }).state, 'STATUS_ERROR');
+  assert.equal(projectDesktopStart({ hosts: null, checking: true }).state, 'CHECKING');
   assert.equal(projectDesktopStart({ hosts: [{ online: false }], windows: false }).state, 'NOT_WINDOWS');
   // Swedish first for a Swedish amateur, English otherwise; never empty.
   const off = projectDesktopStart({ hosts: [{ online: false }] });
-  assert.match(desktopStartText(off, 'sv-SE'), /avstängd.*stora knappen/);
-  assert.match(desktopStartText(off, 'en'), /off.*big button/);
+  assert.match(desktopStartText(off, 'sv-SE'), /offline.*Windows-datorn/);
+  assert.match(desktopStartText(off, 'en'), /offline.*Windows computer/);
   for (const hosts of [[], null, [{ online: true }], [{ online: false }]]) {
     const p = projectDesktopStart({ hosts });
     assert.ok(p.sv.length > 20 && p.en.length > 20 && p.action, p.state);
   }
 });
 
-test('start press answers at once, then exact timeout instead of silence', () => {
+test('a local start request is never confirmed by an account heartbeat', () => {
   const t0 = 1_000_000;
   const starting = projectDesktopStart({ hosts: [{ online: false }], startPressedAt: t0, now: t0 + 1000 });
   assert.equal(starting.state, 'STARTING');
-  assert.match(starting.sv, /Startar JACO Desktop/);
+  assert.match(starting.sv, /Start begärd/);
   const timeout = projectDesktopStart({ hosts: [{ online: false }], startPressedAt: t0, now: t0 + START_TIMEOUT_MS });
   assert.equal(timeout.state, 'START_TIMEOUT');
-  assert.match(timeout.sv, /inte installerat|avböjde/);
-  assert.match(timeout.sv, /Inget har gått sönder/);
-  // Online always wins over a pending start press.
-  assert.equal(projectDesktopStart({ hosts: [{ label: 'PC', online: true }], startPressedAt: t0, now: t0 + 999999 }).state, 'ONLINE');
+  assert.match(timeout.sv, /kan inte bekräfta.*Start-menyn/);
+  const remoteHosts = [{ label: 'Different PC', online: true }];
+  assert.equal(projectDesktopStart({ hosts: remoteHosts, startPressedAt: t0, now: t0 + 1 }).state, 'STARTING');
+  assert.equal(projectDesktopStart({ hosts: remoteHosts, startPressedAt: t0, now: t0 + START_TIMEOUT_MS }).state, 'START_TIMEOUT');
+  assert.equal(projectDesktopStart({ signedIn: false, startPressedAt: t0, now: t0 + 1 }).state, 'STARTING');
+  assert.match(desktopStartText(projectDesktopStart({ hosts: remoteHosts }), 'en'), /does not confirm.*Different PC/);
   assert.equal(DESKTOP_START_URL, 'jaco://start');
 });
 
@@ -60,8 +63,10 @@ test('web pages show one big start path and Desktop as the main system', () => {
   assert.match(js, /projectDesktopStart/);
   assert.doesNotMatch(js, /\.click\(\)/);
   const remote = read('site/jacocode.com/public/link/remote.html');
-  assert.match(remote, /href="jaco:\/\/start"/);
-  assert.match(remote, /main system; this page only opens it/);
+  assert.equal([...remote.matchAll(/href="\/link\/install\.html"/g)].length, 1);
+  assert.doesNotMatch(remote, /href="jaco:\/\/start"/);
+  assert.match(js, /clearTimeout\(startTimer\)/);
+  assert.doesNotMatch(js, /if \(online.length\) \{\s*startPressedAt = null/);
 });
 
 test('remote approval chain is visible and follows the account, never silent', () => {
@@ -82,7 +87,7 @@ test('remote approval chain is visible and follows the account, never silent', (
 test('agents are told to guide via the start button and plain status', () => {
   const gateway = read('site/jacocode.com/mcp-gateway.mjs');
   assert.match(gateway, /Start JACO Desktop button/);
-  assert.match(gateway, /online, off, or not installed/);
+  assert.match(gateway, /cannot confirm installation or launch on this device/);
 });
 
 test('failed approval is never shown as applied (no false receipt)', () => {

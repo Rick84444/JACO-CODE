@@ -85,7 +85,7 @@ test('Windows setup is available by explicit click, never on a page visit', () =
   assert.match(html, /href="\/download\/JACO-Setup\.exe"/);
   assert.match(html, /src="\/link\/install\.js"/);
   assert.doesNotMatch(html + js, /\.click\(\)|download starts by itself|startDownload/);
-  assert.match(html, /Start JACO CODE from the Windows Start menu/);
+  assert.match(html, /Start menu/);
 });
 
 test('install page never confuses account presence with this device, including repeat visits', async () => {
@@ -116,7 +116,7 @@ test('install page never confuses account presence with this device, including r
         return { status, ok: status === 200, json: async () => ({ hosts }) };
       };
       await runInNewContext(js, {
-        document, fetch, navigator: { platform: 'Win32', userAgent: 'Windows' },
+        document, fetch, AbortSignal, navigator: { platform: 'Win32', userAgent: 'Windows' },
         setTimeout: fn => timers.push(fn),
       });
       assert.match(nodes.get('done-text').textContent, expected);

@@ -179,6 +179,34 @@ try {
     assert.equal(await english.evaluate(() => document.documentElement.lang),'sv','Operator language preference must persist');
     passed('New IDE sessions default to English; Swedish toggle persists across reload');
   } finally { await english.close(); }
+  // The host can be paired while the workspace access endpoint is temporarily down.
+  // Recovery must not require refreshing the IDE or change any consent setting.
+  const devicesPage = await browser.newPage({viewport:{width:1366,height:768}});
+  try {
+    let accessReads=0;
+    await devicesPage.route('**/api/aura/workbench/link/status', route => route.fulfill({json:{success:true,state:'CONNECTED',configured:true,pairing:null,remoteUrl:'https://jacocode.com/link/remote.html'}}));
+    await devicesPage.route('**/api/aura/workbench/link/workspace/access', route => {
+      assert.equal(route.request().method(),'GET');
+      accessReads++;
+      return accessReads===1
+        ? route.fulfill({status:503,json:{success:false,error:'TEST_ACCESS_DOWN'}})
+        : route.fulfill({json:{success:true,access:'read',mandate:null,standingAccess:false}});
+    });
+    await devicesPage.goto(base,{waitUntil:'domcontentloaded'});
+    await devicesPage.getByRole('navigation',{name:'Project tools'}).getByRole('button',{name:'Devices',exact:true}).click();
+    const card=devicesPage.getByRole('region',{name:'JACO Link',exact:true});
+    const retry=card.getByRole('button',{name:'Retry loading permissions'});
+    await retry.waitFor();
+    assert.match(await card.textContent(),/TEST_ACCESS_DOWN/);
+    const tools=card.getByRole('combobox',{name:'Computer tools for assistants'});
+    assert.equal(await tools.count(),0,'no controls until authoritative access is loaded');
+    await retry.click();
+    await tools.waitFor();
+    assert.equal(await tools.inputValue(),'read');
+    assert.equal(await tools.isEnabled(),true);
+    assert.equal(accessReads,2);
+    passed('Devices recovers workspace permission loading without an IDE restart or extra consent');
+  } finally { await devicesPage.close(); }
   // Remote is a view of this SAME production UI and fixture runtime, never
   // a parallel mission service. Exercise the actual 393px phone viewport.
   const remote = await browser.newPage({viewport:{width:393,height:852},deviceScaleFactor:1});
@@ -271,7 +299,7 @@ try {
   }
   await page.setViewportSize({width:1440,height:960});
   passed('Canonical mobile controls remain within the viewport at three phone sizes');
-  const portraitTrigger=page.getByRole('button',{name:'Öppna Auras porträtt'});
+  const portraitTrigger=page.locator('.cognitive-brand jaco-aura-button').getByRole('button',{name:'Öppna Aura'});
   const portrait=page.getByRole('dialog',{name:'Aura',exact:true});
   await input().fill('Porträttet bevarar utkastet');
   await page.emulateMedia({reducedMotion:'reduce'});
@@ -287,7 +315,8 @@ try {
     assert.match(await off.textContent(),/Avatar avstängd: rätt Blender-Aura är inte hash-verifierad/,'visible avatar-off reason at '+width);
     assert.equal(await off.getAttribute('data-avatar-reason'),'not-hash-verified');
     assert.equal(await portrait.locator('canvas').count(),0,'no portrait canvas/model while avatar is off');
-    assert.equal(await portrait.locator('.aura-portrait-scene').count(),0,'no silent fallback scene while avatar is off');
+    // The scene holds only the glass Aura button (#683), never a canvas, model or photograph.
+    assert.equal(await portrait.locator('.aura-portrait-scene jaco-aura-button').count(),1,'the glass Aura button stands in the scene');
     assert.equal(await portrait.locator('img').count(),0,'no fallback photograph while avatar is off');
     const bounds=await portrait.boundingBox();
     assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width,'portrait dialog fits viewport at '+width);
@@ -335,6 +364,7 @@ try {
   await page.getByRole('region',{name:'Minnets innehåll och beslut'}).waitFor();
   await page.getByTestId('memory-gameboard').getByRole('button',{name:'Stäng minnet'}).click();
   // The operator-facing blueprint is primary; the technical simulator opens on demand.
+  assert.equal(await page.locator('section[aria-label="Shared gameboard"]').count(),0);
   await page.getByText(/^(Teknisk vy|Technical view)$/).click();
   await page.locator('section[aria-label="Shared gameboard"]').waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Gameboard must not overflow Android-size viewport');
@@ -352,6 +382,13 @@ try {
   await page.getByTestId('gameboard-durable-evidence').waitFor();
   await page.getByText('Optional scenario laboratory · simulation only').click();
   await page.locator('section[aria-label="Shared gameboard"] input[list="gameboard-tools"]').first().fill('mcp:git:git_status');
+  const technical = page.getByText(/^(Teknisk vy|Technical view)$/);
+  const simulator = page.locator('section[aria-label="Shared gameboard"]');
+  await technical.click();
+  await simulator.waitFor({state:'hidden'});
+  await technical.click();
+  await simulator.waitFor();
+  assert.equal(await simulator.locator('input[list="gameboard-tools"]').first().inputValue(),'mcp:git:git_status');
   await page.getByRole('button',{name:'Simulate without execution'}).click();
   await page.getByText('Executed: no', {exact:false}).waitFor();
   assert.equal(bus.listMissions(10).length,0,'a hypothetical strategy cannot create a mission');
@@ -520,7 +557,7 @@ try {
   passed('Live connection interruption preserves the draft, exposes uncertainty and reconnects without duplicates');
   await portraitTrigger.click();
   await portrait.locator('p[data-tone="active"]').filter({hasText:'Arbetar'}).waitFor();
-  await portrait.getByRole('button',{name:'Stäng Auras porträtt'}).click();
+  await portrait.getByRole('button',{name:'Stäng Aura',exact:true}).click();
   await portrait.waitFor({state:'detached'});
   assert.equal(await input().inputValue(),'Ett bevarat utkast');
   assert.equal(bus.listMissions(30).find(item=>item.id===mission.id).status,'ACTIVE');
@@ -659,7 +696,7 @@ try {
   voiceAudio=false;
   const voiceRequestsAfterReply=requests.filter(request=>request.kind==='voice').length;
   passed('Controlled speech reply is delivered with the avatar off and no fallback model');
-  await portrait.getByRole('button',{name:'Stäng Auras porträtt'}).click();
+  await portrait.getByRole('button',{name:'Stäng Aura',exact:true}).click();
   passed('Portrait dictation uses the canonical chat and reads its new reply with a controlled speech adapter');
   // A browser engine may report an error without an end event. Late callbacks
   // from that abandoned recording must never modify the shared draft.
@@ -682,7 +719,7 @@ try {
   assert.equal(await portraitInput.inputValue(),'Behåll detta utkast');
   await portrait.getByRole('button',{name:'Diktera',exact:true}).click();
   assert.equal(await portrait.getByRole('button',{name:'Sluta lyssna',exact:true}).getAttribute('aria-pressed'),'true');
-  await portrait.getByRole('button',{name:'Stäng Auras porträtt'}).click();
+  await portrait.getByRole('button',{name:'Stäng Aura',exact:true}).click();
   await portrait.waitFor({state:'detached'});
   await page.evaluate(()=>window.auraTestRecording.onresult({results:[[{transcript:'AFTER_CLOSE'}]]}));
   await canvas('Samtal').click();

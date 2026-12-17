@@ -33,3 +33,10 @@ test('manual signing produces a unpublished test artifact, not a public release'
   assert.match(signing, /verify \/pa/);
   assert.match(workflow.split('  publish-github-release:')[1], /if: github\.event_name == 'push'/);
 });
+
+test('manual update-key check cannot package a distributable update', () => {
+  const probe = workflow.split('Verify the update signing key without publishing')[1].split('Package and sign Windows update')[0];
+  assert.match(probe, /github\.event_name == 'workflow_dispatch' && inputs\.verify_update_key == true/);
+  assert.match(probe, /--check-pinned-key --key-id/);
+  assert.doesNotMatch(probe, /--payload|--out-dir|upload-artifact/);
+});

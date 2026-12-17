@@ -15,7 +15,7 @@ const COLUMN_GAP = 36;
 const text = value => typeof value === 'string' ? value.slice(0, 1200) : '';
 const array = value => Array.isArray(value) ? value : [];
 export const isActiveNode = node => ACTIVE.has(String(node?.status || '').toUpperCase());
-export const hasVerifiedReceipt = node => String(node?.status || '').toUpperCase() === 'VERIFIED' && array(node?.evidenceRefs).length > 0;
+export const hasVerifiedReceipt = node => String(node?.status || '').toUpperCase() === 'VERIFIED' && array(node?.evidenceRefs).some(ref => typeof ref === 'string' && ref.trim() !== '');
 export function nodeVisualState(node, awaitingApproval = false) {
   if (awaitingApproval) return 'approval';
   const status = String(node?.status || '').toUpperCase();

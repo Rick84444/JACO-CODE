@@ -28,6 +28,8 @@ export const JacoLinkCard: React.FC = () => {
   const [standingAccess, setStandingAccess] = useState(false);
   const [toolAccess, setToolAccess] = useState<'off' | 'read' | 'act'>('off');
   const [accessKnown, setAccessKnown] = useState(false);
+  const [accessError, setAccessError] = useState('');
+  const [accessAttempt, setAccessAttempt] = useState(0);
   const [setupMode, setSetupMode] = useState<'local' | 'manual' | 'guided'>('local');
   const [pendingWriteConnection, setPendingWriteConnection] = useState<LinkConnection | null>(null);
   const [mission, setMission] = useState<{ goal: string; expiresAt: string } | null>(null);
@@ -94,13 +96,26 @@ export const JacoLinkCard: React.FC = () => {
     } catch (e: any) { setShareError(String(e?.message || e)); }
   };
   useEffect(() => { if (connected) void loadConnections(); }, [connected]);
+  useEffect(() => { if (connected) void loadMission(); }, [connected]);
   useEffect(() => {
     setAccessKnown(false);
+    setAccessError('');
     if (!connected) return;
-    fetch('/api/aura/workbench/link/workspace/access', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse)
-      .then(body => { if (body.success) { setToolAccess(body.access); setMandate(body.mandate || null); setStandingAccess(body.standingAccess === true); setAccessKnown(true); } }).catch(() => {});
-    void loadMission();
-  }, [connected]);
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    fetch('/api/aura/workbench/link/workspace/access', { signal }).then(readAuraResponse)
+      .then(body => {
+        if (controller.signal.aborted) return;
+        if (!body.success || !['off', 'read', 'act'].includes(body.access)) throw new Error('LINK_WORKSPACE_UNAVAILABLE');
+        setToolAccess(body.access);
+        setMandate(body.mandate || null);
+        setStandingAccess(body.standingAccess === true);
+        setAccessKnown(true);
+      }).catch(e => {
+        if (!controller.signal.aborted) setAccessError(String(e?.message || e));
+      });
+    return () => controller.abort();
+  }, [connected, accessAttempt]);
   const chooseToolAccess = async (access: 'off' | 'read' | 'act') => {
     if (access === 'read' && mandate) return;
     setBusy(true);
@@ -175,7 +190,13 @@ export const JacoLinkCard: React.FC = () => {
         </>}
         </div>
       )}
-      {connected && <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy || !accessKnown}>
+      {connected && !accessKnown && (accessError ? (
+        <div className="text-amber-300 break-words">
+          <p role="status">{tr('Kunde inte läsa datorverktygens behörigheter.', 'Could not load computer tool permissions.')} {accessError}</p>
+          <button type="button" disabled={busy} onClick={() => setAccessAttempt(previous => previous + 1)}>{tr('Försök läsa behörigheter igen', 'Retry loading permissions')}</button>
+        </div>
+      ) : <p role="status">{tr('Läser datorverktygens behörigheter…', 'Loading computer tool permissions…')}</p>)}
+      {connected && accessKnown && <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
         <legend className="text-neutral-200">{tr('Datorverktyg för assistenter', 'Computer tools for assistants')}</legend>
         <p className="text-[10px] text-neutral-400">{tr('Parkoppling ger inget nytt filmandat. Välj Av eller Läs filer. För ändringar väljer du att visa godkännanden och godkänner sedan ett separat mandat eller uppdrag. Hemligheter, .git och JACO:s tillstånd är spärrade.', 'Pairing does not create a file mandate. Choose Off or Read files. For changes, show the approval controls and then separately approve a mandate or mission. Secrets, .git and JACO state are blocked.')}</p>
         <select aria-label={tr('Datorverktyg för assistenter', 'Computer tools for assistants')} value={toolAccess} onChange={e => void chooseToolAccess(e.target.value as 'off' | 'read' | 'act')} className="bg-neutral-800 text-neutral-100 rounded px-1 py-0.5">

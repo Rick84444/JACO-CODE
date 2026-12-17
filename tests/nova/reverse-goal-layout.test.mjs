@@ -112,3 +112,9 @@ test('senior audit: an offline runtime must stop blue motion, while retaining th
   assert.equal(stale.nodes.find(n=>n.id==='run').status,'stale');
   assert.deepEqual(stale.nodes.map(({id,x,y})=>[id,x,y]),live.nodes.map(({id,x,y})=>[id,x,y]));
 });
+
+test('verified counters require explicit verified status and a non-empty reference', () => {
+  assert.equal(hasVerifiedReceipt(node('a',[],'VERIFIED',['', ' '])),false);
+  assert.equal(hasVerifiedReceipt(node('a',[],'DONE',['receipt:123'])),false);
+  assert.equal(hasVerifiedReceipt(node('a',[],'VERIFIED',['receipt:123'])),true);
+});

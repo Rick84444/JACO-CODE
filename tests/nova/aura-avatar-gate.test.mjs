@@ -22,12 +22,12 @@ test('avatar stays off on hash mismatch and only opens on exact verified hash', 
 test('IDE portrait fails closed with visible reason and never loads the rig when off', () => {
   const portrait = read('runtime/src/components/AuraPortrait.tsx');
   assert.match(portrait, /auraAvatarGate\(\)/);
-  assert.match(portrait, /if\(!avatar\.enabled\)return;/);
   assert.match(portrait, /data-avatar="off"/);
   assert.match(portrait, /Avatar avstängd: rätt Blender-Aura är inte hash-verifierad/);
   assert.match(portrait, /Samtal och röst fungerar utan porträtt/);
-  // Scene/canvas only render behind the gate; call host is not gated.
-  assert.match(portrait, /\{avatar\.enabled && <div className="aura-portrait-scene"/);
+  // With the avatar off the scene holds the glass Aura button, never the rig or a canvas; call host is not gated.
+  assert.match(portrait, /<div className="aura-portrait-scene">\s*<AuraButton size="large"/);
+  assert.doesNotMatch(portrait, /auraRigLightform|<canvas/);
   assert.match(portrait, /createAuraCallHost/);
   assert.doesNotMatch(portrait, /avatar\.enabled[^\n]*createAuraCallHost/);
 });

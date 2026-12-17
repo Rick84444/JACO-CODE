@@ -14,7 +14,7 @@ const intId=(value:number)=>String(value).padStart(15,'0');
 const probability=(v:number|undefined)=>Number.isFinite(v)?(Number(v)*100).toFixed(1)+' %':'Unknown';
 const asError=(e:unknown)=>e instanceof Error?e.message:String(e);
 
-export function CognitiveGameboard() {
+export function CognitiveGameboard({ active = true }: { active?: boolean }) {
   const [position,setPosition]=useState<Position|null>(null);
   const [error,setError]=useState<string|null>(null);
   const [loading,setLoading]=useState(false);
@@ -32,7 +32,17 @@ export function CognitiveGameboard() {
       setPosition(data);setError(null);
     } catch(e){setError(asError(e));}
   },[]);
-  useEffect(()=>{void refresh();const interval=window.setInterval(()=>void refresh(),10000);return()=>window.clearInterval(interval);},[refresh]);
+  useEffect(() => {
+    if (!active) return;
+    const visible = () => { if (!document.hidden) void refresh(); };
+    visible();
+    const interval = window.setInterval(visible, 10000);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', visible);
+    };
+  }, [active, refresh]);
   const simulate=async()=>{
     if(!first) return;
     setLoading(true);setSimulationError(null);

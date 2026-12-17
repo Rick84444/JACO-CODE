@@ -13,24 +13,29 @@ export const DESKTOP_START_URL = 'jaco://start';
 export const START_TIMEOUT_MS = 45000;
 
 const TEXT = {
+  CHECKING: {
+    sv: 'Kontrollerar vilka datorer som är online för kontot…',
+    en: 'Checking which computers are online for this account…',
+    action: 'wait',
+  },
   ONLINE: {
-    sv: 'JACO Desktop är online. Allt är igång — gå tillbaka till chatten eller öppna Remote.',
-    en: 'JACO Desktop is online. Everything is running — go back to your chat or open Remote.',
+    sv: 'En dator är online för kontot. Det bekräftar inte att JACO är installerat eller startat på den här datorn.',
+    en: 'A computer is online for this account. This does not confirm that JACO is installed or running on this device.',
     action: 'open-remote',
   },
   STARTING: {
-    sv: 'Startar JACO Desktop på datorn… Godkänn i webbläsaren om den frågar. Den här sidan uppdateras själv när datorn är online.',
-    en: 'Starting JACO Desktop on the computer… Approve in the browser if it asks. This page updates itself when the computer is online.',
+    sv: 'Start begärd. Välj Öppna JACO om webbläsaren frågar. Om Desktop öppnas, fortsätt där.',
+    en: 'Start requested. Choose Open JACO if your browser asks. If Desktop opens, continue there.',
     action: 'wait',
   },
   START_TIMEOUT: {
-    sv: 'Datorn svarade inte. JACO är troligen inte installerat på den här datorn, eller så avböjde webbläsaren starten. Installera nedan, eller starta JACO CODE från Start-menyn. Inget har gått sönder.',
-    en: 'The computer did not answer. JACO is probably not installed on this computer, or the browser declined the start. Install below, or start JACO CODE from the Start menu. Nothing is broken.',
+    sv: 'Webbsidan kan inte bekräfta att Desktop öppnades på den här datorn. Ser du inte JACO? Sök efter JACO CODE i Start-menyn. Ladda bara ned Setup om JACO CODE inte finns installerat.',
+    en: 'This page cannot confirm Desktop opened on this device. If you do not see JACO, look for JACO CODE in the Windows Start menu. Download Setup only if it is not installed.',
     action: 'install-or-start-menu',
   },
   PAIRED_OFFLINE: {
-    sv: 'Din dator är kopplad men JACO Desktop är avstängd. Tryck på den stora knappen så startar den. Ingen ominstallation behövs.',
-    en: 'Your computer is paired but JACO Desktop is off. Press the big button to start it. No reinstall is needed.',
+    sv: 'Kontots kopplade datorer är offline. Klicka Starta JACO Desktop om du sitter vid Windows-datorn du vill använda. Du behöver inte installera om bara för att en dator visas som offline.',
+    en: 'This account’s paired computers are offline. Click Start JACO Desktop if you are on the Windows computer you want to use. Offline status alone does not mean you need to reinstall.',
     action: 'start-desktop',
   },
   NO_COMPUTER: {
@@ -56,18 +61,20 @@ const TEXT = {
 };
 
 // hosts: account hosts from /link/v1/hosts (null = not checked / error).
-// signedIn: false only on a verified 401. startPressedAt: ms epoch or null.
-export function projectDesktopStart({ signedIn = true, hosts = null, windows = true, startPressedAt = null, now = Date.now() } = {}) {
+// The protocol handler sends no acknowledgement back to this page.
+// An account heartbeat is never treated as proof of this local launch.
+export function projectDesktopStart({ signedIn = true, hosts = null, windows = true, checking = false, startPressedAt = null, now = Date.now() } = {}) {
   let state;
   const online = Array.isArray(hosts) ? hosts.filter(h => h?.online === true) : [];
-  if (online.length) state = 'ONLINE';
-  else if (!signedIn) state = 'NOT_SIGNED_IN';
-  else if (startPressedAt != null && windows) {
+  if (startPressedAt != null && windows) {
     state = now - startPressedAt >= START_TIMEOUT_MS ? 'START_TIMEOUT' : 'STARTING';
-  } else if (!windows && Array.isArray(hosts) && hosts.length && !online.length) state = 'NOT_WINDOWS';
+  } else if (online.length) state = 'ONLINE';
+  else if (!signedIn) state = 'NOT_SIGNED_IN';
+  else if (checking) state = 'CHECKING';
+  else if (!windows) state = 'NOT_WINDOWS';
   else if (!Array.isArray(hosts)) state = 'STATUS_ERROR';
-  else if (hosts.length) state = windows ? 'PAIRED_OFFLINE' : 'NOT_WINDOWS';
-  else state = windows ? 'NO_COMPUTER' : 'NOT_WINDOWS';
+  else if (hosts.length) state = 'PAIRED_OFFLINE';
+  else state = 'NO_COMPUTER';
   const labels = online.map(h => (typeof h.label === 'string' && h.label ? h.label : 'Windows computer'));
   return { state, ...TEXT[state], onlineLabels: labels };
 }

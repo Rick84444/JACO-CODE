@@ -38,17 +38,9 @@ if (args.includes('--generate-key')) {
   process.exit(0);
 }
 
-const payload = opt('payload');
-const version = opt('version');
-const sourceCommit = opt('source-commit');
+const checkPinnedOnly = args.includes('--check-pinned-key');
 const keyId = opt('key-id');
-const outDir = opt('out-dir') || path.dirname(path.resolve(payload || '.'));
-if (!payload || !fs.existsSync(payload)) fail('PAYLOAD_MISSING');
-if (!/^\d+\.\d+\.\d+$/.test(version)) fail('VERSION_INVALID');
-if (!/^[a-f0-9]{40}$/.test(sourceCommit)) fail('SOURCE_COMMIT_INVALID');
 if (!/^[A-Za-z0-9_.-]{1,64}$/.test(keyId)) fail('KEY_ID_INVALID');
-const file = 'JACO-Payload-' + version + '-win-x64.zip';
-if (path.basename(payload) !== file) fail('PAYLOAD_NAME_INVALID expected=' + file);
 const rawKey = String(process.env.JACO_UPDATE_SIGNING_KEY || '').trim();
 if (!rawKey) fail('UPDATE_SIGNING_KEY_MISSING');
 let privateKey;
@@ -56,7 +48,7 @@ try {
   privateKey = createPrivateKey(rawKey.includes('BEGIN') ? rawKey : Buffer.from(rawKey, 'base64'));
 } catch { fail('UPDATE_SIGNING_KEY_INVALID'); }
 if (privateKey.asymmetricKeyType !== 'ed25519') fail('UPDATE_SIGNING_KEY_NOT_ED25519');
-if (args.includes('--require-pinned-key')) {
+if (checkPinnedOnly || args.includes('--require-pinned-key')) {
   const pin = trustedUpdateKeys().get(keyId);
   if (!pin) fail('UPDATE_SIGNING_PUBLIC_KEY_NOT_PINNED');
   try {
@@ -66,6 +58,20 @@ if (args.includes('--require-pinned-key')) {
   } catch { fail('UPDATE_SIGNING_PUBLIC_KEY_INVALID'); }
 }
 
+if (checkPinnedOnly) {
+  console.log('UPDATE_SIGNING_PIN_VERIFIED keyId=' + keyId);
+  process.exit(0);
+}
+
+const payload = opt('payload');
+const version = opt('version');
+const sourceCommit = opt('source-commit');
+const outDir = opt('out-dir') || path.dirname(path.resolve(payload || '.'));
+if (!payload || !fs.existsSync(payload)) fail('PAYLOAD_MISSING');
+if (!/^\d+\.\d+\.\d+$/.test(version)) fail('VERSION_INVALID');
+if (!/^[a-f0-9]{40}$/.test(sourceCommit)) fail('SOURCE_COMMIT_INVALID');
+const file = 'JACO-Payload-' + version + '-win-x64.zip';
+if (path.basename(payload) !== file) fail('PAYLOAD_NAME_INVALID expected=' + file);
 
 const bytes = fs.readFileSync(payload);
 const now = Date.now();

@@ -1,3 +1,4 @@
+import { collectModelVisionFrame, modelVisionFeedEnabled } from './lib/model-vision-feed.mjs';
 import { laserVisionCapture } from './lib/laser-vision-capture.mjs';
 import { createLaserVisionPerception, laserVisionStreamDir, continuousPerceptionEnabled, clearPublishedFrame } from './lib/laser-vision-perception.mjs';
 import { virtualInputGrant } from './lib/aura-desktop-virtual-input.mjs';
@@ -31,7 +32,7 @@ import 'dotenv/config';
 import {Agent} from 'undici';
 import {webFetchTimeoutMs} from './lib/web-fetch-policy.mjs';
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, renameSync, statSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, renameSync, statSync, mkdtempSync, rmSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { execSync, execFileSync } from "child_process";
@@ -55,7 +56,7 @@ hydrateEnvFromStore(process.env);
 import { redactDeep, takeHeld, generateSecret, validateVaultKey, holdValue } from './lib/secret-capture.mjs';
 import { readInbox, inboxDomain } from './lib/inbox.mjs';
 import { selectPerceptionRegion, captureMetrics } from './lib/adaptive-perception.mjs';
-import { freshMissionFrame, permittedFrameMessages, observedInputBinding, missionScreenshotPath } from './lib/mission-screen-frame.mjs';
+import { freshMissionFrame, modelTurnFrameMessages, permittedFrameMessages, observedInputBinding, missionScreenshotPath } from './lib/mission-screen-frame.mjs';
 import { createGithubNovaControlInbox } from './lib/github-control-inbox.mjs';
 import { enqueueVerifiedReceiptPromotion, flushLivingCorePromotions, ensureLivingCorePromotionState } from './lib/living-core-promotion.mjs';
 import { TASK_FIELDS, taskContract } from './lib/task-fields.mjs';
@@ -757,6 +758,55 @@ const INPUT_BRIDGE = join(__dirname, "input-bridge.ps1");
 export const computerScreenshotPath = () => missionScreenshotPath();
 
 const inputBridgeDaemon=createInputBridgeDaemon(INPUT_BRIDGE);
+// Isolate a timed-out capture from the actuator. This second bridge is only
+// called with the fixed read-only window_frame operation below.
+const modelVisionBridge=createInputBridgeDaemon(INPUT_BRIDGE);
+function modelVisionStopped(env){
+  return Boolean((env.JACO_KILL_SWITCH_FILE && existsSync(env.JACO_KILL_SWITCH_FILE)) ||
+    existsSync(join(STATE_DIR,'laser-vision-feed.stop')));
+}
+function modelVisionTransport(frame,provider,fetchImpl,env=process.env){
+  if(!frame?.modelFeed)return fetchImpl;
+  return (url,options)=>{
+    if(String(url)===provider.url){
+      const age=Date.now()-Date.parse(frame.at);
+      if(!(age>=0 && age<=5000 && Date.parse(env.JACO_LASER_VISION_FEED_EXPIRES_AT)>Date.now()) ||
+        env.NOVA_ALLOW_CLOUD_IMAGES!=='1' || modelVisionStopped(env))throw Error('MODEL_VISION_FEED_STOPPED_OR_STALE');
+    }
+    return fetchImpl(url,{...options,redirect:'error'});
+  };
+}
+async function modelVisionForTurn(mission, provider, allowedTasks, env = process.env) {
+  if(process.platform!=='win32' || DEVICE_MODE ||
+    (provider.name==='gemini' && isJacoComputeModel(provider.model))) return null;
+  const stopped=()=>modelVisionStopped(env);
+  return collectModelVisionFrame({mission,provider,allowedTasks,env,stopped,
+    permitted:async binding=>{
+      const current=await missionClient.current();
+      if(current?.id!==mission.id || current.status!=='ACTIVE' ||
+        (current.steering?.revision||0)!==(mission.steering?.revision||0)) return false;
+      assertMissionModelPin(current,readPlannerChoice(plannerChoiceFile(env)));
+      const {status}=await runtime.desktopStatus();
+      return status?.grantActive===true && status?.evidenceState==='OBSERVED' &&
+        Array.isArray(status.grant?.allowed_processes) &&
+        status.grant.allowed_processes.some(name=>String(name).toLowerCase().replace(/\.exe$/,'')===binding.processName);
+    },
+    observe:async hwnd=>(await runtime.desktopObserve(hwnd))?.observation,
+    capture:async binding=>{
+      ensureStateDir();
+      const dir=mkdtempSync(join(STATE_DIR,'live-window-'));
+      try {
+        const file=join(dir,'frame.png');
+        const result=await modelVisionBridge.send({op:'window_frame',OutFile:file,
+          ExpectedHwnd:binding.hwnd,ExpectedPid:binding.pid,
+          ExpectedLeft:binding.x,ExpectedTop:binding.y,ExpectedWidth:binding.width,ExpectedHeight:binding.height},2500);
+        if(!result?.ok || !result.verified || statSync(file).size>512*1024)return null;
+        return {...result,bytes:readFileSync(file)};
+      } finally {rmSync(dir,{recursive:true,force:true});}
+    },
+  });
+}
+
 function runBridge(args) {
   if(process.platform!=='win32'||!existsSync(INPUT_BRIDGE))return Promise.resolve({ok:false,verified:false,error:'WINDOWS_INPUT_BRIDGE_UNAVAILABLE',outcomeUnknown:false});
   const payload={};
@@ -1863,7 +1913,8 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
   // With native tools the MCP catalog is in the tool list itself, with full schemas.
   const { mcpTools: _catalog, learnedTaskNotes: _notes, ...nativeCtx } = ctx;
   const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + correctionHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
-  const frame = freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
+  const feedEnabled=modelVisionFeedEnabled(process.env,mission);
+  const frame = feedEnabled ? null : freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
   const originalSystem = brainSystemFor(planningAllowedTasks, Boolean(mission?.metadata?.parent?.graphId)) + (mission?.contract ? "\n" + CODING_CYCLE + "\n" + codingCycleContext(mission) : "");
   const operatorRuleRoot = process.env.JACO_WORKSPACE_ROOT || process.env.JACO_NOVA_CODING_ROOT || process.cwd();
   const standingRules = standingOperatorRules(operatorRuleRoot);
@@ -1874,7 +1925,8 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
     + standingRules.slice(0, process.env.JACO_AURA_LEAN === '1' ? 700 : 4000)
     : originalSystem;
   state.plannerInputMetrics.systemChars=system.length;
-  if (planModel || process.env.NOVA_BRAIN_MODE !== 'direct') {
+  if (feedEnabled && planModel) return { blocked: true, reason: 'MODEL_VISION_FEED_UNSUPPORTED_TRANSPORT' };
+  if (planModel || (!feedEnabled && process.env.NOVA_BRAIN_MODE !== 'direct')) {
     let correction = '';
     for (let attempt = 0; attempt < 2; attempt++) {
       // Retry only a rejected proposal, never an execution or an uncertain request.
@@ -1955,11 +2007,14 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
     state.plannerInputMetrics.nativeToolsCount=native?.tools.length||0;
     state.plannerInputMetrics.nativeToolsChars=native?JSON.stringify(native.tools).length:0;
     try {
+      const turnFrame=feedEnabled ? await modelVisionForTurn(mission,provider,planningAllowedTasks) : frame;
+      const messages=modelTurnFrameMessages([{ role: "user", content: userText(Boolean(native)) }],turnFrame,provider,feedEnabled);
+      if (!messages) return { blocked: true, reason: 'MODEL_VISION_FEED_FRESH_FRAME_REQUIRED' };
       const requestBody = {
           model: provider.model,
           messages: [
             { role: "system", content: native ? system + NATIVE_TOOLS_NOTE : system },
-            ...permittedFrameMessages([{ role: "user", content: userText(Boolean(native)) }],frame,provider),
+            ...messages,
           ],
           ...(native ? { tools: native.tools, tool_choice: "auto" } : {}),
           // Local models cannot leave the plan's structure: decoding is constrained to the schema.
@@ -1976,11 +2031,12 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
           ...(provider.name === "groq" ? { reasoning_effort: process.env.GROQ_REASONING_EFFORT || "low" } : {}),
         };
       const requestSignal = AbortSignal.timeout(Math.min(timing.requestMs, Math.max(5000, planDeadline - Date.now())));
+      const send=modelVisionTransport(turnFrame,provider,fetchImpl);
       const cloudResult = isPaidProvider(provider)
         ? await budgetedNovaOllamaCall({ provider: { ...provider, key }, requestBody, runtimeUrl: CONFIG.runtimeUrl,
-          token: process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '', fetchImpl, signal: requestSignal })
+          token: process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '', fetchImpl:send, signal: requestSignal })
         : null;
-      const res = cloudResult?.response || await fetchImpl(provider.url, {
+      const res = cloudResult?.response || await send(provider.url, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
         body: JSON.stringify(requestBody),
@@ -1988,6 +2044,7 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
         signal: requestSignal,
       });
       const rawBody = cloudResult?.rawBody ?? await res.text();
+      if (feedEnabled && modelVisionStopped(process.env)) return { blocked: true, reason: 'MODEL_VISION_FEED_STOPPED' };
       let data = cloudResult?.data; if (!cloudResult) { try { data = JSON.parse(rawBody); } catch { data = null; } }
       // A provider or model that rejects the schema constraint is asked again without it.
       if (!native && schemaOutputFor(provider) && res.status === 400 && /response_format|json_schema|schema/i.test(rawBody)) {
@@ -2007,9 +2064,9 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
       const text = message?.content;
       const toolPlan = native && res.ok ? planFromToolCalls(message, native.resolve) : null;
       if (!text && !toolPlan) {
-        if (res.status === 429) parkOn429(provider, res, rawBody);
+        if (res.status === 429) parkOn429(provider, res, turnFrame?.modelFeed ? '' : rawBody);
         else parkProvider(provider, providerParkMs({ status: res.status }), `HTTP ${res.status}`);
-        log("warn", "brain", `${provider.name}/${provider.model} empty content: status=${res.status} ok=${res.ok} finish=${data?.choices?.[0]?.finish_reason || 'n/a'} error=${JSON.stringify(data?.error || null).slice(0,150)} raw=${rawBody.slice(0, 300)}`);
+        log("warn", "brain", `${provider.name}/${provider.model} empty content: status=${res.status} ok=${res.ok} finish=${data?.choices?.[0]?.finish_reason || 'n/a'} error=${turnFrame?.modelFeed ? 'image-request' : JSON.stringify(data?.error || null).slice(0,150)} raw=${turnFrame?.modelFeed ? '' : rawBody.slice(0, 300)}`);
         continue;
       }
 
@@ -2029,6 +2086,7 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
       assertPlanTaskAllowed(proposal, mission);
       return proposal;
     } catch (e) {
+      if (/^MODEL_VISION_FEED_/.test(e.message)) return { blocked: true, reason: e.message };
       if (/^PLAN_/.test(e.message)) rejectedPlans.push(e.message.slice(0, 200));
       parkProvider(provider, providerParkMs({ error: e, url: provider.url }), e.message.slice(0, 80));
       log("warn", "brain", `${provider.name} failed: ${e.message.slice(0, 80)}`);
@@ -2178,8 +2236,9 @@ const TEMPORARY_MODEL_LIMIT = /:(429|COOLDOWN|AUTONOMOUS_CLOUD_BURST_LIMIT)\b/;
 // One model turn with native tools: the first available provider in Nova's chain answers.
 export async function agentChat({ messages, tools, mission }, rawFetch = fetch, env = process.env) {
   assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(env)));
-  if(selectedPlanModel(env)) throw new Error('NO_PLANNER_AVAILABLE:SELECTED_MODEL_NATIVE_TOOLS_UNSUPPORTED');
-  const frame=freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
+  const feedEnabled=modelVisionFeedEnabled(env,mission);
+  if(selectedPlanModel(env)) throw new Error(feedEnabled ? 'MODEL_VISION_FEED_UNSUPPORTED_TRANSPORT' : 'NO_PLANNER_AVAILABLE:SELECTED_MODEL_NATIVE_TOOLS_UNSUPPORTED');
+  const frame=feedEnabled ? null : freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
   const fetchImpl = withLocalOllamaContext(rawFetch, env);
   // A chosen connected provider may not be in the fixed provider list. Native
   // turns must refresh the same discovered registry as structured turns before
@@ -2202,6 +2261,7 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
     // Gemini computer-use models speak only the native protocol; the adapter translates their UI
     // actions into the same bound input tasks. Same budget reservation, same image opt-in.
     if (provider.name === 'gemini' && isJacoComputeModel(provider.model)) {
+      if (feedEnabled) throw new Error('MODEL_VISION_FEED_UNSUPPORTED_TRANSPORT');
       try {
         const url = jacoComputeEndpoint(provider.model);
         const signal = AbortSignal.timeout(novaTiming().requestMs);
@@ -2235,27 +2295,32 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
         continue;
       }
     }
+    const turnFrame=feedEnabled ? await modelVisionForTurn(mission,provider,capsuleAllowedTasks(mission),env) : frame;
+    const turnMessages=modelTurnFrameMessages(messages,turnFrame,provider,feedEnabled,env);
+    if (!turnMessages) throw new Error('MODEL_VISION_FEED_FRESH_FRAME_REQUIRED');
     const requestBody = {
-      model: provider.model, messages:permittedFrameMessages(messages,frame,provider,env), tools, tool_choice: "auto", temperature: 0.2,
+      model: provider.model, messages:turnMessages, tools, tool_choice: "auto", temperature: 0.2,
       max_tokens: provider.name === "deepseek" ? Number(env.JACO_DEEPSEEK_MAX_TOKENS) || 32768 : 8192,
       ...(provider.name === "groq" ? { reasoning_effort: env.GROQ_REASONING_EFFORT || "low" } : {}),
     };
     try {
       const signal = AbortSignal.timeout(novaTiming().requestMs);
+      const send=modelVisionTransport(turnFrame,provider,fetchImpl,env);
       const cloud = isPaidProvider(provider)
         ? await budgetedNovaOllamaCall({ provider: { ...provider, key }, requestBody, runtimeUrl: CONFIG.runtimeUrl,
-          token: env.GATEWAY_TOKEN || env.JACO_GATEWAY_TOKEN || '', fetchImpl, signal })
+          token: env.GATEWAY_TOKEN || env.JACO_GATEWAY_TOKEN || '', fetchImpl:send, signal })
         : null;
-      const res = cloud?.response || await fetchImpl(provider.url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, body: JSON.stringify(requestBody), signal });
+      const res = cloud?.response || await send(provider.url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, body: JSON.stringify(requestBody), signal });
       const raw = cloud?.rawBody ?? await res.text();
+      if (feedEnabled && modelVisionStopped(env)) throw new Error('MODEL_VISION_FEED_STOPPED');
       let data = cloud?.data; if (!cloud) { try { data = JSON.parse(raw); } catch { data = null; } }
       if (res.status === 400 && /tool|function/i.test(raw)) { agentToolsUnsupported.add(id); failures.push(`${provider.name}:NO_TOOLS`); continue; }
-      if (res.status === 429) { parkOn429(provider, res, raw); failures.push(`${provider.name}:429`); continue; }
+      if (res.status === 429) { parkOn429(provider, res, turnFrame?.modelFeed ? '' : raw); failures.push(`${provider.name}:429`); continue; }
       const message = data?.choices?.[0]?.message;
       if (!res.ok || !message) {
         parkProvider(provider, providerParkMs({ status: res.status }), `HTTP ${res.status}`);
         // The status alone left 1018 identical gemini:HTTP_400 lines with no cause (2026-10-31).
-        log("warn", "brain", `${id} HTTP ${res.status}: ${String(data?.error?.message || raw || '').replace(/\s+/g, ' ').slice(0, 300)}`);
+        log("warn", "brain", `${id} HTTP ${res.status}: ${String(turnFrame?.modelFeed ? 'image-request' : (data?.error?.message || raw || '')).replace(/\s+/g, ' ').slice(0, 300)}`);
         failures.push(`${provider.name}:HTTP_${res.status}`);
         continue;
       }
@@ -2263,6 +2328,7 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
       log("info", "brain", `${id} answered: ${message.tool_calls?.length || 0} tool call(s), prompt ${data?.usage?.prompt_tokens ?? "?"} tokens`);
       return { content: message.content || '', tool_calls: message.tool_calls || [], provider: id };
     } catch (error) {
+      if (/^MODEL_VISION_FEED_/.test(String(error?.message || error))) throw error;
       parkProvider(provider, providerParkMs({ error, url: provider.url }), String(error?.message || error).slice(0, 80));
       failures.push(`${provider.name}:${providerFailureLabel(error, provider.url)}`);
     }

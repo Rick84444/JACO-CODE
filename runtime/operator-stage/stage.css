@@ -944,3 +944,8 @@ body.gallery-desktop #galleryDesktop{background:radial-gradient(ellipse at 76% 0
 .call-controls{display:flex;align-items:center;gap:12px;padding:14px;flex-wrap:wrap}
 #callState{color:#d2d7de;flex:1;font-size:14px}
 #hangUp{background:#b12c3c;color:white;border:none;border-radius:24px;padding:10px 16px;cursor:pointer}
+/* Aura glass button (avatar off, no fallback): one shared component. */
+#auraButton{display:grid;place-items:center;margin:18px auto 6px}
+#callViewport{display:grid;place-items:center;min-height:min(70dvh,560px)}
+#callViewport #auraButton{margin:auto}
+body.split #auraButton{display:none}

@@ -7,6 +7,7 @@ import { JacoStartupChecklist } from './JacoStartupChecklist';
 import { JacoWindowsUpdates } from './JacoWindowsUpdates';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import type { AuraPortraitChat } from './AuraPortrait';
+import { AuraButton } from './AuraButton';
 
 const VSCODE_OPEN_URL = 'vscode://jacocode.jaco-cognitive-ide/open';
 const AuraPortrait = React.lazy(() => import('./AuraPortrait'));
@@ -134,8 +135,7 @@ export function CognitiveWorkspace(props:Props) {
   return <div className="cognitive-workspace" data-cognitive-workspace="true" data-remote-mode={props.remoteMode ? "true" : "false"}>
     <header className="cognitive-topbar">
       <div className="cognitive-brand"><JacoWordmark/><span className="cognitive-brand-divider"/>
-        <button type="button" className="cognitive-product aura-portrait-trigger" aria-haspopup="dialog"
-          aria-label={tr('Öppna Auras porträtt', 'Open Aura portrait')} onClick={() => setPortraitOpen(true)}>Aura</button>
+        <AuraButton size="small" label={tr('Öppna Aura','Open Aura')} onPress={() => setPortraitOpen(true)}/>
       </div>
       <button type="button" className="cognitive-project" aria-label={`${tr('Öppna projekt', 'Open project')}: ${props.projectName}`} onClick={()=>openPanel('explorer')}><Folder size={14}/><span>{props.projectName}</span><ChevronRight size={12}/><span className="cognitive-branch">{props.branch || tr('Projekt', 'Project')}</span></button>
       <div className="cognitive-top-actions">
@@ -150,7 +150,7 @@ export function CognitiveWorkspace(props:Props) {
         <button type="button" aria-label={tr('Sök verktyg och kommandon', 'Search tools and commands')} title={tr('Sök', 'Search')+' · Ctrl+Shift+P'} onClick={props.onCommands}><Search size={16}/></button>
       </div>
     </header>
-    {portraitOpen && <React.Suspense fallback={<div role="status" className="cognitive-operation-notice">{tr('Öppnar Auras porträtt…','Opening Aura portrait…')}</div>}>
+    {portraitOpen && <React.Suspense fallback={<div role="status" className="cognitive-operation-notice">{tr('Öppnar Aura…','Opening Aura…')}</div>}>
       <AuraPortrait tone={props.status.tone} label={L(props.status.label)} chat={props.portraitChat} onClose={() => setPortraitOpen(false)}/>
     </React.Suspense>}
     {props.remoteMode && <nav className="cognitive-remote-navigation" aria-label="Remote control">

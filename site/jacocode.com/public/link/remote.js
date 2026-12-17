@@ -1,4 +1,5 @@
 import { desktop } from './windows.mjs';
+import '/link/aura-button.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
@@ -389,7 +390,7 @@ function callUi(){
   $('callReturn').hidden=!on;
   $('callStart').hidden=on;$('callEnd').hidden=!on;$('callMic').hidden=!on;
 }
-function callStatus(message){text($('callStatus'),message);}
+function callStatus(message){text($('callStatus'),message);const b=$('auraCover'),start=$('callStart');const state=/could not|failed|blocked|lost|unavailable|did not/i.test(message)?'error':/listening/i.test(message)?'listening':/speaking|thinking|connected/i.test(message)?'working':/calling|connecting/i.test(message)?'connecting':'idle';b?.setState?.(state,state==='error'?message:'');start?.setState?.(state,state==='error'?message:'');}
 function callLog(who,message){
   const node=el('article','msg '+(who==='you'?'operator':'aura'));
   node.append(el('small','',who==='you'?'You':'Aura'),el('div','',message));
@@ -397,16 +398,17 @@ function callLog(who,message){
   $('callLog').scrollTop=$('callLog').scrollHeight;
 }
 function setupCall(){
-  if(!callSupported()){$('callStart').disabled=true;callStatus('This browser cannot do voice calls. Use Chrome on Android.');return;}
+  if(!callSupported()){$('callStart').setState('error','This browser cannot do voice calls. Use Chrome on Android.');callStatus('This browser cannot do voice calls. Use Chrome on Android.');return;}
   $('callReturn').onclick=()=>selectView('call');
   call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,portrait:$('portraitWait'),cover:$('auraCover'),onEnd:callUi});
-  $('callStart').addEventListener('click',async()=>{
+  $('callStart').addEventListener('aura-press',async()=>{
     callStatus('Calling Aura on your computer…');
     $('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;$('callReturn').hidden=false;text($('callMic'),'Mute microphone');
     try{await call.start();}
     catch(e){callStatus('Could not start the call: '+String(e?.message||e?.name||'unknown').slice(0,120));}
     finally{callUi();}
   });
+  $('auraCover').addEventListener('aura-press',()=>{if(!call?.active)$('callStart').dispatchEvent(new CustomEvent('aura-press'));});
   $('callEnd').addEventListener('click',()=>void call.hangUp());
   $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),micOn?'Mute microphone':'Unmute microphone');});
 }

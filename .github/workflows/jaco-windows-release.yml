@@ -7,6 +7,10 @@ on:
         description: Require a verified publisher signature for the unpublished test artifact
         type: boolean
         default: false
+      verify_update_key:
+        description: Validate the private update key against this branch's public pin without signing an update
+        type: boolean
+        default: false
   push:
     branches: [main]
     tags:
@@ -278,6 +282,15 @@ jobs:
             & $signtool.FullName verify /pa $exe
             if ($LASTEXITCODE -ne 0) { throw 'SIGNTOOL_VERIFY_FAILED' }
           } finally { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
+      - name: Verify the update signing key without publishing
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_update_key == true
+        shell: pwsh
+        env:
+          JACO_UPDATE_SIGNING_KEY: ${{ secrets.JACO_UPDATE_SIGNING_KEY }}
+          JACO_UPDATE_SIGNING_KEY_ID: ${{ vars.JACO_UPDATE_SIGNING_KEY_ID }}
+        run: |
+          node scripts/sign-windows-update.mjs --check-pinned-key --key-id $env:JACO_UPDATE_SIGNING_KEY_ID
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_UPDATE_KEY_PREFLIGHT_FAILED' }
       - name: Package and sign Windows update (required for stable tags)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
