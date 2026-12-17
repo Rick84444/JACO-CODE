@@ -1,3 +1,6 @@
+import { laserVisionCapture } from './lib/laser-vision-capture.mjs';
+import { createLaserVisionPerception, laserVisionStreamDir, continuousPerceptionEnabled, clearPublishedFrame } from './lib/laser-vision-perception.mjs';
+import { virtualInputGrant } from './lib/aura-desktop-virtual-input.mjs';
 import { createInputBridgeDaemon } from './lib/input-bridge-daemon.mjs';
 import { createOperatorPresence } from './lib/operator-presence.mjs';
 import { compactPlannerStep, focusPlannerToolDescriptions } from './lib/context-packet.mjs';
@@ -2867,6 +2870,28 @@ export async function main() {
 
   try { await flushRelayReceipts(workplace.client); }
   catch (error) { log("warn", "workplace", `ChatGPT receipt pending: ${error.message}`); }
+  let laserWatcher = null;
+  let laserAttemptAt = 0;
+  async function ensureLaserWatcher() {
+    if (laserWatcher || DEVICE_MODE || process.env.JACO_AURA_DESKTOP_SANDBOX !== 'host-operator' || Date.now() - laserAttemptAt < 30_000) return;
+    laserAttemptAt = Date.now();
+    try {
+      const session = await computerSessionStatus();
+      const grant = virtualInputGrant({ session });
+      if (continuousPerceptionEnabled(grant)) {
+        ensureStateDir();
+        const maxWidth = Math.max(640, Math.min(Number(process.env.JACO_LASER_VISION_MAX_WIDTH || 1280), 1920));
+        const capture = laserVisionCapture({ script: INPUT_BRIDGE, scratch: join(STATE_DIR, 'laser-vision-capture.png'), maxWidth });
+        const publishDir = laserVisionStreamDir();
+        laserWatcher = createLaserVisionPerception({ capture, intervalMs: Number(process.env.JACO_LASER_VISION_INTERVAL_MS || 400), publishDir,
+          onError: error => log('warn', 'laser-vision', String(error?.message || error).slice(0, 180)) });
+        const stop = laserWatcher.stop;
+        laserWatcher.stop = async () => { await stop(); capture.close(); clearPublishedFrame(publishDir); };
+        laserWatcher.start();
+      } else log('warn', 'laser-vision', grant.reason);
+    } catch (error) { log('warn', 'laser-vision', String(error?.message || error).slice(0, 180)); }
+    }
+  await ensureLaserWatcher();
   const githubControlTimer = startGithubControlPolling(state);
   activeWorkplace = workplace;
   if (workplace.registration?.agentId) state.agentId = workplace.registration.agentId;
@@ -2896,6 +2921,7 @@ export async function main() {
       continue;
     }
     if (pausedForWorkplace) { log("ok", "agent", "Workplace READY again; resuming"); pausedForWorkplace = false; }
+    await ensureLaserWatcher();
     // A temporary post failure must not lose the receipt after bootstrap ACK.
     // Idempotent Workplace event IDs permit safe retry without duplicate events.
     if (relayReceipts.size) {
@@ -2912,6 +2938,7 @@ export async function main() {
     await new Promise(r => setTimeout(r, novaLoopDelay(turn)));
   }
 
+  if (laserWatcher) await laserWatcher.stop();
   if (executorHeartbeat) clearInterval(executorHeartbeat);
   if (githubControlTimer) clearInterval(githubControlTimer);
   if (livingCorePromotionTimer) clearInterval(livingCorePromotionTimer);
