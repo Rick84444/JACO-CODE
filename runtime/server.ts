@@ -93,7 +93,6 @@ import { createSeerHost, seerHostedByRuntime } from "./src/server/seer/seerHost.
 import { auraReadiness } from "./src/server/connected/auraReadiness.mjs";
 import { auraTerminals } from './src/server/mcp/auraTerminals.mjs';
 import { discoverAuraMcpTools, callAuraMcpTool, readPublicViaMcp, githubRepoFromRemote, readGithubPullRequest } from './src/server/mcp/auraAgentMcpCall.mjs';
-import { createGithubAuth } from "./src/server/github/githubAuth.mjs";
 import { createPluginLogin } from './src/server/connected/pluginLogin.mjs';
 import { standingToolAuthority, standingPolicySnapshot, mcpAuthorityRoot, operatorTaskEnabled } from '../agents/lib/standing-tool-authority.mjs';
 import { MCP_INTEGRATION_CATALOG, pluginLoginPreset, marketplaceEntries, financialOptions } from './src/lib/mcpIntegrationCatalog.mjs';
@@ -3416,15 +3415,6 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/workbench/git/status', requireLocalUi, async (_req, res) => {
     try { res.json({ success: true, git: await getAuraWorkbenchGitStatus() }); }
     catch (error: any) { res.status(500).json({ success: false, error: error?.message || String(error) }); }
-  });
-
-  const githubAuth = createGithubAuth();
-  app.get('/api/aura/workbench/github/auth', requireLocalUi, async (_req, res) => {
-    res.json({ success: true, ...(await githubAuth.status()) });
-  });
-  app.post('/api/aura/workbench/github/login', requireLocalUi, async (_req, res) => {
-    try { res.status(202).json({ success: true, ...(await githubAuth.startLogin()) }); }
-    catch (error: any) { res.status(503).json({ success: false, error: error?.message || String(error) }); }
   });
 
   const auraProjectView = () => {

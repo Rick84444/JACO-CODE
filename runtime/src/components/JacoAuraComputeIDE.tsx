@@ -78,6 +78,7 @@ import { McpServersPanel, type McpCallRecord } from './McpServersPanel';
 import { describeNovaResult, describeNovaTask, type NovaMissionSummary } from '../lib/novaActivityText';
 import { AURA_PRODUCT_TOOLS, type AuraProductTool } from '../lib/auraToolRegistry';
 import { useUiLanguage } from '../i18n/UiLanguage';
+import { GitHubLoginPanel } from './GitHubLoginPanel';
 
 
 interface WorkbenchAgent {
@@ -472,20 +473,6 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const [gitActionNotice, setGitActionNotice] = useState<string | null>(null);
   const [gitCommitMessage, setGitCommitMessage] = useState('');
   const [gitBusy, setGitBusy] = useState<string | null>(null);
-  const [githubAuth, setGithubAuth] = useState<{ available: boolean; accounts: string[]; credentialStored: boolean; loginInProgress: boolean; lastError: string | null } | null>(null);
-  const refreshGithubAuth = async () => {
-    try {
-      const result = await fetch('/api/aura/workbench/github/auth').then(json);
-      setGithubAuth(result);
-    } catch (error: any) { setGitActionNotice(`GitHub status: ${error?.message || String(error)}`); }
-  };
-  const loginGithub = async () => {
-    try {
-      const result = await fetch('/api/aura/workbench/github/login', { method: 'POST' }).then(json);
-      setGitActionNotice(result.started ? 'GitHub login opened in your browser. Refresh the account status after signing in.' : result.reason);
-      await refreshGithubAuth();
-    } catch (error: any) { setGitActionNotice(/NOT_FOUND/.test(error?.message || '') ? 'GitHub sign-in is missing from the running backend version. Update and restart the Aura server; reloading the GUI is not enough.' : `GitHub login: ${error?.message || String(error)}`); }
-  };
   const [fileMutation, setFileMutation] = useState<{ mode: 'create' | 'rename' | 'delete'; value: string } | null>(null);
   const [fileMutationBusy, setFileMutationBusy] = useState(false);
   const [fileMutationNotice, setFileMutationNotice] = useState<string | null>(null);
@@ -1237,12 +1224,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
             <span className="text-[9px] text-neutral-500">{snapshot?.git?.branch || 'no branch observed'}{snapshot?.git?.tracking ? ` → ${snapshot.git.tracking}` : ''}</span>
           </div>
           <div className="px-3 py-2 border-b border-[#414244] text-[10px] space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-neutral-400">GitHub</span>
-              <span className="text-neutral-200">{githubAuth?.credentialStored ? githubAuth.accounts.join(', ') : githubAuth?.loginInProgress ? 'Signing in…' : githubAuth?.available ? 'No account stored' : 'Check account status'}</span>
-              <button type="button" onClick={() => void refreshGithubAuth()} className="text-neutral-200">Refresh</button>
-              <button type="button" onClick={() => void loginGithub()} disabled={githubAuth?.loginInProgress} className="text-neutral-200 disabled:opacity-30">Sign in</button>
-            </div>
+            <GitHubLoginPanel />
             <div className="flex items-center justify-between">
               <span className="text-neutral-400">Repository</span>
               <span className={snapshot?.git?.available ? 'text-emerald-400' : 'text-amber-400'}>
