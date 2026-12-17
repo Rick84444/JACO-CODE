@@ -22,3 +22,5 @@ Run `node openspec/changes/aura-tool-authority/lab/race-probe.mjs` for the curre
 ## Consequence
 
 The existing graph and mission use separate SQLite owners. A pure decision function cannot commit both atomically. Before release, design and test a durable admission fence that prevents an unbound mission from starting, preserves already-running Nova work and the operator's stop control, and reconciles unknown outcomes without replay. Verify concurrent workers, process termination at each handoff, restart, original intuition, actual side effects and model substitution using real runtime evidence. Keep the candidate in the lab until those conditions are demonstrated.
+
+Hashes above are of the observed Windows working-file bytes. Git line-ending conversion may alter bytes on another checkout, so verify the checkout hashes before comparing them to this run.
