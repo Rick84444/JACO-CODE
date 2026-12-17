@@ -158,7 +158,7 @@ import { createPlanComments, planView } from "./src/server/connected/auraPlan.mj
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
-import { createToolWorkshop, reportToMemory } from './src/server/connected/toolWorkshop.mjs';
+import { createToolWorkshop, reportToMemory, workshopConsent } from './src/server/connected/toolWorkshop.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
 import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest } from "../agents/lib/plan-model-authority.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
@@ -3159,6 +3159,12 @@ const notifyPhone = async (action) => {
       if (job.goalId) { try { planComments.addAssistant({ graphId: job.goalId, nodeKey: undefined, text: summary, chat: 'Tool workshop' }); } catch { /* the job outcome stays recorded */ } }
       seerLiveWorkstream.record({ actor: 'Tool workshop', type: 'tool_workshop.job.finished', message: summary, verified: job.state === 'ACCEPTED' && Boolean(job.result?.codeHash), receipt: { jobId: job.id, state: job.state, task: job.task.id, codeHash: job.result?.codeHash ?? null } });
     } });
+  const requireWorkshopOptIn = (remote: boolean) => {
+    const policy = workshopConsent();
+    if (!(remote ? policy.remoteEnabled : policy.localEnabled)) {
+      throw Object.assign(new Error('WORKSHOP_PREVIEW_DISABLED'), { status: 403 });
+    }
+  };
   const workshopAccess = (level: 'read' | 'act') => {
     const have = linkWorkspace.access();
     if (have === 'off' || (level === 'act' && have !== 'act')) throw Object.assign(new Error(have === 'off' ? 'WORKSPACE_TOOLS_OFF' : 'WORKSPACE_TOOLS_READ_ONLY'), { status: 403 });
@@ -3171,12 +3177,12 @@ const notifyPhone = async (action) => {
   const workshopJob = (req: express.Request, origin: string) => toolWorkshop.start({ requestId: req.body?.requestId, task: req.body?.task,
     provider: req.body?.provider, model: req.body?.model, maxIterations: req.body?.maxIterations, budgetUsd: req.body?.budgetUsd, goalId: req.body?.goalId, origin });
   const workshopChat = (req: express.Request) => 'chat:' + String(req.body?.chat || 'assistant').replace(/[^\w .-]/g, '').slice(0, 60);
-  app.post('/api/aura/workbench/link/develop/start', requireLocalUi, workshopRoute(req => { workshopAccess('act'); return { job: workshopJob(req, workshopChat(req)) }; }));
-  app.post('/api/aura/workbench/link/develop/test', requireLocalUi, workshopRoute(async req => { workshopAccess('act'); return { review: await toolWorkshop.test({ taskRef: req.body?.taskRef, code: req.body?.code }) }; }));
-  app.post('/api/aura/workbench/link/develop/status', requireLocalUi, workshopRoute(req => { workshopAccess('read'); return req.body?.jobId ? { job: toolWorkshop.status(req.body.jobId) } : toolWorkshop.catalog(); }));
-  app.get('/api/aura/workbench/develop', requireLocalUiSameOrigin, workshopRoute(() => toolWorkshop.catalog()));
+  app.post('/api/aura/workbench/link/develop/start', requireLocalUi, workshopRoute(req => { workshopAccess('act'); requireWorkshopOptIn(true); return { job: workshopJob(req, workshopChat(req)) }; }));
+  app.post('/api/aura/workbench/link/develop/test', requireLocalUi, workshopRoute(async req => { workshopAccess('act'); requireWorkshopOptIn(true); return { review: await toolWorkshop.test({ taskRef: req.body?.taskRef, code: req.body?.code }) }; }));
+  app.post('/api/aura/workbench/link/develop/status', requireLocalUi, workshopRoute(req => { workshopAccess('read'); return req.body?.jobId ? { job: toolWorkshop.status(req.body.jobId) } : { ...toolWorkshop.catalog(), enabled: workshopConsent().remoteEnabled }; }));
+  app.get('/api/aura/workbench/develop', requireLocalUiSameOrigin, workshopRoute(() => ({ ...toolWorkshop.catalog(), enabled: workshopConsent().localEnabled })));
   app.get('/api/aura/workbench/develop/:id', requireLocalUiSameOrigin, workshopRoute(req => ({ job: toolWorkshop.status(req.params.id) })));
-  app.post('/api/aura/workbench/develop/start', requireLocalUiSameOrigin, workshopRoute(req => ({ job: workshopJob(req, 'gameboard') })));
+  app.post('/api/aura/workbench/develop/start', requireLocalUiSameOrigin, workshopRoute(req => { requireWorkshopOptIn(false); return { job: workshopJob(req, 'gameboard') }; }));
   app.get('/api/aura/plan/comments', requireLocalUi, (req, res) => res.json({ success: true, comments: planComments.list(String(req.query.graphId || '') || undefined) }));
   app.post('/api/aura/plan/comments', requireLocalUi, (req, res) => {
     const origin = req.get('origin');

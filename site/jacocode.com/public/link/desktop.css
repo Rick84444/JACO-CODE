@@ -168,3 +168,6 @@ a.jd-btn,a.primary-link{display:inline-flex;align-items:center;justify-content:c
 
 [data-view="desktop"][hidden],#desktop[hidden]{display:none!important;}
 .billing [hidden]{display:none}
+
+.proof-detail,#receipt-status{overflow-wrap:anywhere;white-space:pre-wrap}
+#receipt-id{max-width:100%;min-width:0;font:inherit}

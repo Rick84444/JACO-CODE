@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { createToolWorkshop, reportToMemory } from '../../runtime/src/server/connected/toolWorkshop.mjs';
+import { createToolWorkshop, reportToMemory, workshopConsent } from '../../runtime/src/server/connected/toolWorkshop.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, '..', 'cognitive-lab', 'fixtures', 'tool-loop');
@@ -141,4 +141,11 @@ test('old job reads return their own tested code even after the same tool runs a
   const c=w.start({ requestId: 'snapshot-003', task: { ref: 'csv-parse' } });
   end(calls[2].child,{ accepted:true, codeHash:codeDigest(b1) });
   assert.equal(w.status(c.id).state,'FAILED','different bytes cannot be accepted for this job');
+});
+
+test('workshop is opt-in and remote development requires its own separate opt-in', () => {
+  assert.deepEqual(workshopConsent({}), { localEnabled:false, remoteEnabled:false });
+  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP:'1'}), { localEnabled:false, remoteEnabled:false });
+  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_TOOL_WORKSHOP:'1'}), { localEnabled:true, remoteEnabled:false });
+  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_TOOL_WORKSHOP:'1',JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP:'1'}), { localEnabled:true, remoteEnabled:true });
 });

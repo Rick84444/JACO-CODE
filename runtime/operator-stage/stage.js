@@ -3,7 +3,7 @@
 // uses it or talks about it, then fades; she looks at it, then back at the operator. Everything shown comes from
 // real runtime receipts (MCP call log, live mission stream, gameboard, browser frames) and the IDE's chat session.
 import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText, DESKTOP_WORKSPACES_KEY, normalizeDesktopWorkspaces, createDesktopWorkspace, saveDesktopWorkspaceLayout, chooseDesktopPlan, DESKTOP_APPS, DESKTOP_CONTROL_INSTRUCTION, desktopAppCatalog, parseDesktopCommand, parseDesktopDirectives, validateDesktopWindow, summarizeTaskProgress, providerDesktopStatus, liveGameboardProjection, linkContactState, dedupeProviders } from '/vendor/workspace-actions.mjs';
-import { hasVerifiedReceipt } from '/vendor/reverseGoalLayout.mjs';
+import { verifiedPlanProgress } from '/vendor/reverseGoalLayout.mjs';
 import { makeDesktopTaskButton, desktopTaskButtonState } from '/vendor/desktop-taskbar.mjs';
 import '/vendor/aura-button.mjs';
 import { createPerformancePlan, createCueGate } from '/vendor/auraPerformance.mjs';
@@ -622,7 +622,7 @@ function renderBoard(plan, subs) {
   if (key === boardKey) return;
   boardKey = key;
   const nodes = plan.nodes;
-  const verified = nodes.filter(hasVerifiedReceipt).length;
+  const { verified, total } = verifiedPlanProgress(nodes);
   const node = (tag, cls, value) => {
     const el = document.createElement(tag); el.className = cls;
     if (value !== undefined) el.textContent = String(value);
@@ -631,9 +631,9 @@ function renderBoard(plan, subs) {
   const blueprint = node('h3','gb-live-heading','01 / Blueprint');
   const source = node('p','gb-live-muted','Aura Strategy Runtime | '+plan.status+' | '+plan.identity);
   const objective = node('div', 'board-objective', plan.objective || 'Current mission');
-  const summary = node('div', 'board-summary', verified + ' / ' + nodes.length + ' verified');
+  const summary = node('div', 'board-summary', verified + ' / ' + total + ' verified');
   const progress = document.createElement('progress'); progress.className = 'board-progress';
-  progress.max = nodes.length; progress.value = verified; progress.setAttribute('aria-label', 'Verified mission steps');
+  progress.max = Math.max(1, total); progress.hidden = total === 0; progress.value = verified; progress.setAttribute('aria-label', 'Verified mission steps');
   const list = node('div', 'board-steps'); list.setAttribute('role', 'list');
   const seenRunning = nodes.findIndex(n => n.status === 'RUNNING');
   nodes.forEach((n, i) => {

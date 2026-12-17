@@ -948,6 +948,7 @@ test('jaco_context explains a default folder that could not be made, and an old 
 });
 
 test('direct MCP tools share one workspace and one receipt per request without a background goal', async t => {
+  const { projectLinkReceipts } = await import('../../runtime/src/server/connected/linkReceipts.mjs');
   const { createLinkWorkspace } = await import('../../runtime/src/server/connected/linkWorkspace.mjs');
   const { tmpdir } = await import('node:os');
   const path = await import('node:path');
@@ -958,7 +959,7 @@ test('direct MCP tools share one workspace and one receipt per request without a
   const filename = path.join(root, 'sample.txt');
   fs.writeFileSync(filename, 'one\nneedle\n');
   const actions = [];
-  const ws = createLinkWorkspace({
+  const openWorkspace = () => createLinkWorkspace({
     file: path.join(dir, 'access.json'), root: () => root,
     resolve(rel) {
       const file = path.resolve(root, rel);
@@ -967,11 +968,12 @@ test('direct MCP tools share one workspace and one receipt per request without a
     },
     queue: a => actions.push(a), find: id => actions.find(a => a.id === id),
   });
+  let ws = openWorkspace();
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
   const token = (await w.connect('owner')).tokens.access_token;
   const pc = await w.pc('owner', async rpc => {
     const ok = data => ({ status: 200, body: { success: true, ...data } });
-    if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.0' });
+    if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.6' });
     const fn = { read: 'read', search: 'search', edit: 'proposeEdit', write: 'proposeWrite', status: 'status' }[rpc.path.split('/').pop()];
     assert.ok(fn && rpc.path.includes('/workspace/'));
     try { return ok(await ws[fn](fn === 'status' ? rpc.body.actionId : rpc.body)); }
@@ -1006,6 +1008,21 @@ test('direct MCP tools share one workspace and one receipt per request without a
   assert.equal(actions.length, 2, 'only mandated file receipts reached the queue');
   assert.equal(fs.readFileSync(filename, 'utf8'), 'next', 'mandated writes landed directly');
   assert.equal(pc.seen.some(r => r.path.endsWith('/start-goal')), false);
+  // Reopen the durable workspace with a fresh process-local queue. The original
+  // result must still match a second independent chat and the IDE projection.
+  ws = openWorkspace();
+  const second = (await w.connect('owner')).tokens.access_token;
+  const fromSecond=(await w.call(second,'jaco_action_status',{actionId:proposal.actionId})).structuredContent;
+  const fromBoard=projectLinkReceipts(ws.receiptActions(), id=>ws.status(id)).find(r=>r.actionId===proposal.actionId);
+  assert.equal(fromSecond.verified,true);
+  assert.deepEqual([fromSecond.afterHash,fromSecond.mandateId],[proposal.sha256,mandate.mandateId]);
+  assert.deepEqual([fromBoard.actionId,fromBoard.sha256,fromBoard.mandateId],[proposal.actionId,proposal.sha256,mandate.mandateId]);
+  assert.equal(fromBoard.verified,true);
+  const denied=await w.call(second,'jaco_write_file',{path:'../never-created.txt',content:'no',requestId:'fixture-outside-01'});
+  assert.ok(denied.isError || denied.structuredContent?.success===false);
+  assert.equal(fs.existsSync(path.join(dir,'never-created.txt')),false);
+  assert.equal(fs.readFileSync(filename,'utf8'),'next');
+
 });
 
 test('authorization requires terms before consent and before issuing a code', async () => {

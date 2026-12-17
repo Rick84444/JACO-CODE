@@ -20,7 +20,7 @@ async function run(){
     const terms=await fetch('/link/v1/terms',{credentials:'same-origin',cache:'no-store'}).then(x=>x.ok?x.json():null);
     if(!terms)throw Error('TERMS_UNAVAILABLE');
     if(!terms.accepted){
-      const link=document.createElement('a');link.href='/link/terms.html?next='+encodeURIComponent(next);link.textContent='Read and accept the terms and full access';
+      const link=document.createElement('a');link.href='/link/terms.html?next='+encodeURIComponent(next);link.textContent='Review the connection terms and permissions';
       $('account').append('Before the computer can be paired you must accept the terms: ',link);return;
     }
     if(valid)$('authorize').disabled=false; else await showInbox();

@@ -58,3 +58,10 @@ private account details to the report.
 - Confirm a combined turn carries both bounded Gameboard context and the approved
   fresh image to the selected model. Images are not a grant for input or proof
   that an action succeeded; a missing frame must not cause text-only visual work.
+
+### Product closure checks
+
+- While Link is idle in the foreground, account presence can update but the computer receives zero quota-bearing reads. Check a plan or receipt only when opening that view or requesting a refresh. Move the account's active host while a delayed result is in flight: no result or approval from the previous host may transfer to the new host.
+- A temporary Gameboard feed failure must not imply "no receipts" or "no approvals." Independently load available data, label the last confirmed snapshot, and disable actions from stale approvals. A denied 401/403 view must clear previously visible data.
+- Legacy browser auto-approval preferences confer no authority. Confirm each separate out-of-mandate decision, and verify one narrowly scoped Desktop mandate still covers related approved file work without more prompts. The scoped connection acknowledgement does not create that mandate.
+- Test the workshop with a scripted local model first. Keep both start and test experimental; workshop opt-in on the host is independent of the file mandate, with a second explicit opt-in for remote experiments. Check that the normal workspace still works before enabling anything. No network or provider charges are needed for the development-loop fixture.

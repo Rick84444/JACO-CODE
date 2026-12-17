@@ -24,6 +24,13 @@ const refuse = (code, status = 400) => Object.assign(new Error(code), { status }
 const sha = text => createHash('sha256').update(text).digest('hex');
 const text = value => { if (typeof value !== 'string') throw refuse('FIELD_INVALID'); return value; };
 
+// Preview defaults to no model execution. An existing workspace file mandate
+// is not consent for paid development or for executing assistant-written tests.
+export function workshopConsent(env = process.env) {
+  const localEnabled = env.JACO_EXPERIMENTAL_TOOL_WORKSHOP === '1';
+  return { localEnabled, remoteEnabled: localEnabled && env.JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP === '1' };
+}
+
 function writeJson(file, value) {
   const temp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
@@ -185,7 +192,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
         finish(id, { state: result.accepted ? 'ACCEPTED' : 'NOT_ACCEPTED',
           result: { codeHash: result.accepted ? result.codeHash : null, stopReason: result.stopReason, iterations: result.iterations, firstPass: result.firstPass, total: result.total,
             lessonsRecorded: result.lessonsRecorded, lessons: Array.isArray(result.lessons) ? result.lessons.slice(0, 3).map(l => String(l).slice(0, 300)) : [],
-            hintsOffered: Number(result.hintsOffered) || 0, spentUsd: result.spentUsd, durationMs: result.durationMs,
+            hintsOffered: Number(result.hintsOffered) || 0, spentUsd: result.spentUsd, costComplete: result.costComplete === true, durationMs: result.durationMs,
             progress: log.split('\n').filter(l => l.startsWith('[tool-loop]')).slice(-12) } });
       });
       return project(job);

@@ -20,6 +20,7 @@
 <div class="desktop-launch"><button data-go="call" class="contact"><jaco-aura-button visual size="small" state="idle"></jaco-aura-button><span>Aura<small>Start a call</small></span></button>
 <button data-go="chat">Chat<small>New mission</small></button><button data-go="plan">Gameboard<small>Track work</small></button><button data-go="ide">Local tools<small>Files &amp; system</small></button></div>
 <article class="hud chats-hud" aria-labelledby="chatsTitle"><h3 id="chatsTitle">CONNECTED CHATS <button type="button" class="link-btn" data-go="chats">MANAGE</button></h3><ul id="chatStrip" class="chat-strip"></ul></article>
+<div class="actions"><button id="refresh-dashboard" type="button">Read dashboard</button><small id="dashboard-status" role="status">Computer presence updates automatically. Read the dashboard to load runtime details.</small></div>
 <div class="kpis">
 <article id="kpiPc" class="kpi"><h3>Computer</h3><b>—</b><em>checking</em></article>
 <article id="kpiMissions" class="kpi"><h3>Active missions</h3><b>—</b><em>waiting for computer</em></article>
@@ -68,9 +69,10 @@
     <div class="desktop-preview-content" data-desktop-preview-content></div>
   </div>
 </section>
-<section id="plan" class="view" hidden><h2>Gameboard</h2><p>The real plan from the Windows runtime, refreshed live every few seconds. You can steer and stop missions.</p><div id="plans"></div></section>
+<section id="plan" class="view" hidden><h2>Gameboard</h2><p>Read the plan from your Windows computer. You can steer and stop missions.</p><div class="actions"><button id="refresh-plan" type="button">Refresh plan</button></div><p id="plan-status" role="status"></p><div id="plans"></div>
+<form id="receipt-lookup" class="card"><h3>Check a receipt from a chat</h3><label for="receipt-id">Action ID</label><input id="receipt-id" name="actionId" required maxlength="32" pattern="action-[0-9]{10,16}-[a-f0-9]{8}" placeholder="action-…" autocomplete="off" spellcheck="false"><div class="actions"><button id="read-receipt" type="submit">Read receipt</button></div><p id="receipt-status" role="status"></p></form></section>
 <section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Saved knowledge items and evidence from your computer</p></div></div><div id="memories"></div></section>
-<section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>You can approve here from your phone or the cloud page. The approval follows your account, not the device, and no agent can stop it. Your press counts, unless you switch on automatic approval below.</p><label class="auto"><input type="checkbox" id="auto-approve"> Approve everything automatically (never anything involving money) while this page is open</label><p id="approval-chain" role="status" aria-live="polite" hidden></p><div id="approvals"></div></section>
+<section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>You can approve here from your phone or the cloud page. Each decision applies only to the action shown. Existing scoped access on your computer is unchanged.</p><div class="actions"><button id="refresh-approvals" type="button">Refresh approvals</button></div><p id="approvals-status" role="status"></p><p id="approval-chain" role="status" aria-live="polite" hidden></p><div id="approvals"></div></section>
 </main>
 <div id="error" class="error" role="alert" hidden></div>
 <footer>JACO CODE · Remote</footer>

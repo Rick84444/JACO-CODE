@@ -171,3 +171,24 @@ test('module extraction and the static policy', () => {
   assert.equal(policyViolations("import { exec } from 'node:child_process';").length, 1);
   assert.equal(policyViolations('const k = process.env.KEY;').length, 1);
 });
+
+test('Claude workshop does not send a second model call after unknown cost', async () => {
+  const state = tmp();
+  const client = scripted([fence(broken), fence(reference('csv-parse'))], null);
+  const out = await runToolLoop({ state, taskId: 'csv-parse', client, budgetUsd: 1 });
+  assert.equal(out.accepted, false);
+  assert.equal(out.stopReason, 'cost-unavailable');
+  assert.equal(out.costComplete, false);
+  assert.equal(out.modelCalls, 1);
+  assert.equal(client.prompts.length, 1);
+});
+
+test('passing a tool with unreported cost does not send a lesson call or claim free cost', async () => {
+  const state = tmp();
+  const client = scripted([fence(reference('csv-parse'))], NaN);
+  const out = await runToolLoop({ state, taskId: 'csv-parse', client, budgetUsd: 1 });
+  assert.equal(out.accepted, true);
+  assert.equal(out.costComplete, false);
+  assert.equal(out.modelCalls, 1);
+  assert.match(out.verifiedCodeHash, /^[a-f0-9]{64}$/);
+});

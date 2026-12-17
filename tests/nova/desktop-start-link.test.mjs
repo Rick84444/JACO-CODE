@@ -80,7 +80,7 @@ test('remote approval chain is visible and follows the account, never silent', (
   assert.match(remoteJs, /approved-waiting/);
   const remoteHtml = read('site/jacocode.com/public/link/remote.html');
   assert.match(remoteHtml, /approve here from your phone or the cloud page/);
-  assert.match(remoteHtml, /no agent can stop it/);
+  assert.match(remoteHtml, /Each decision applies only to the action shown/);
   assert.match(remoteHtml, /id="approval-chain"/);
 });
 
