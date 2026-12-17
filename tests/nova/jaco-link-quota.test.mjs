@@ -109,3 +109,16 @@ test('owner grant flag survives issue and verify, non-owner grant is not exempt'
   assert.equal(await store.issueToken({ id: 'C'.repeat(22), hash, clientName: 'Customer chat', scopes: ['jaco.read'] }), true);
   assert.equal((await store.verify({ id: 'C'.repeat(22), accessHash: hash })).exempt, false);
 });
+
+test('a verified owner session marks the account, so an assistant grant without the flag is exempt too', async () => {
+  const env = { LINK_ENABLED: '1', LINK_OWNER_EMAIL: 'owner@example.com', LINK_FREE_CALLS: '1' };
+  const { room, storage } = setup(env);
+  const usage = async (target, headers = {}) => (await target.fetch(new Request('https://internal/usage', { headers }))).json();
+  await usage(room, { 'x-jaco-link-owner-exempt': '1', 'x-jaco-link-client': 'assistant' });
+  assert.equal((await usage(room)).exempt, undefined, 'an assistant request never creates the mark');
+  await usage(room, { 'x-jaco-link-owner-exempt': '1' });
+  assert.equal((await usage(room, { 'x-jaco-link-client': 'assistant' })).exempt, true);
+  assert.equal((await usage(new JacoLinkRoom(room.ctx, env))).exempt, true, 'the mark survives a restart');
+  assert.equal((await usage(new JacoLinkRoom(room.ctx, { ...env, LINK_OWNER_EMAIL: 'other@example.com' }))).exempt, undefined);
+  assert.ok(!String(await storage.get('owner-account')).includes('@'), 'no email is stored');
+});
