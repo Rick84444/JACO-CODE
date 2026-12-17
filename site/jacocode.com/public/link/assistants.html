@@ -35,13 +35,14 @@
 <li data-sv="Starta servern och godkänn inloggningen.">Start the server and approve the sign-in.</li></ol></details></section>
 
 <section aria-labelledby="share"><h2 id="share" data-sv="Välj vad assistenten får göra">Choose what the assistant may do</h2>
+<p data-sv="Börja med att läsa kontostatus och plan. Google identifierar ditt konto; inloggningen godkänner inte filändringar. Därutöver väljer du behörighet per assistent och lokalt mandat på datorn. Lägg aldrig API-nycklar i chatten.">Start by checking account status and the plan. Google identifies your account; signing in does not approve edits. Separately, choose each assistant’s permissions and its mandate on the computer. Never paste API keys into a chat.</p>
 <p data-sv="Ingen av dina MCP-kopplingar delas från början. I JACO på datorn: öppna Enheter, sedan JACO Link, och välj Läsa eller Full access för varje koppling under ”Delas med assistenter”. Med full access kan assistenten även ändra och ta bort. Betalningsverktyg som JACO känner igen är spärrade.">None of your MCP connections is shared at first. In JACO on the computer, open Devices, then JACO Link, and choose Read or Full access for each connection under “Shared with assistants”. With full access the assistant can also change and delete. Payment tools that JACO recognises are blocked.</p></section>
 
 <section aria-labelledby="pat"><h2 id="pat" data-sv="Assistenter utan inloggning (token)">Assistants without sign-in (token)</h2>
 <p data-sv="För assistenter som inte kan logga in med OAuth, till exempel Gemini CLI: skapa en personlig token, ge assistenten adressen ovan och skicka token som headern Authorization: Bearer. Token visas bara en gång, gäller 90 dagar och kan tas bort nedan. Behandla den som ett lösenord.">For assistants that cannot sign in with OAuth, for example Gemini CLI: create a personal token, give the assistant the address above and send the token as the header Authorization: Bearer. It is shown once, lasts 90 days and can be removed below. Treat it like a password.</p>
 <form id="tokenform"><label><span data-sv="Namn">Name</span> <input id="tokenname" maxlength="60" required placeholder="Gemini CLI"></label>
-<label><input type="checkbox" name="tscope" value="jaco.tools" checked> <span data-sv="Läsa genom delade kopplingar">Read through shared connections</span></label>
-<label><input type="checkbox" name="tscope" value="jaco.memory" checked> <span data-sv="Gemensamt minne och plankommentarer">Shared memory and plan comments</span></label>
+<label><input type="checkbox" name="tscope" value="jaco.tools"> <span data-sv="Läsa genom delade kopplingar">Read through shared connections</span></label>
+<label><input type="checkbox" name="tscope" value="jaco.memory"> <span data-sv="Gemensamt minne och plankommentarer">Shared memory and plan comments</span></label>
 <label><input type="checkbox" name="tscope" value="jaco.write"> <span data-sv="Ändra genom kopplingar med full access">Change through connections with full access</span></label>
 <label><input type="checkbox" name="tscope" value="jaco.goal"> <span data-sv="Ge Aura mål">Give Aura goals</span></label>
 <button id="tokenmake" class="secondary" type="submit" data-sv="Skapa token">Create token</button></form>

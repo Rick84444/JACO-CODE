@@ -437,7 +437,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           const accepted=await onStartGoal(controlCommand.goal,selectedTool,attachments.map(item=>item.id),'autonomous',harnessModel);
           if(!accepted?.goal?.id) throw new Error('MISSION_REGISTRATION_NOT_CONFIRMED');
           setAttachments([]);
-          await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdraget registrerat.','Mission registered.'),meta:'Goal '+accepted.goal.id});
+          await appendMessage({id:crypto.randomUUID(),role:'system',content:accepted.degraded === true ? tr('Aura tog emot uppdraget via lokal körning. Planeringstjänsten svarar inte just nu. Arbetet är ännu inte verifierat.', 'Aura registered the mission through local execution. The planning service is unavailable. Work is not verified yet.') : tr('Uppdraget registrerat.','Mission registered.'),meta:'Goal '+accepted.goal.id});
           return;
         }
         const target='target' in controlCommand ? controlCommand.target?.toLowerCase() : undefined;
@@ -751,7 +751,8 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       if(!accepted?.goal?.id)throw new Error(tr('Runtime bekräftade inte uppdragets ID.', 'Runtime did not confirm the mission ID.'));
       const routed = accepted.harnessModel?.choice;
       await appendMessage({id:crypto.randomUUID(),role:'system',
-        content: routed ? tr(`Uppdraget är registrerat med vald modell ${routed.provider}/${routed.model}. Planering och resultat visas här när runtime rapporterar dem.`, `Mission registered with the chosen model ${routed.provider}/${routed.model}. Planning and results appear here when the runtime reports them.`)
+        content: accepted.degraded === true ? tr('Aura tog emot uppdraget via lokal körning. Planeringstjänsten svarar inte just nu. Arbetet är ännu inte verifierat.', 'Aura registered the mission through local execution. The planning service is unavailable. Work is not verified yet.')
+          : routed ? tr(`Uppdraget är registrerat med vald modell ${routed.provider}/${routed.model}. Planering och resultat visas här när runtime rapporterar dem.`, `Mission registered with the chosen model ${routed.provider}/${routed.model}. Planning and results appear here when the runtime reports them.`)
           : tr('Uppdraget är registrerat. Planering och resultat visas här när runtime rapporterar dem.', 'Mission registered. Planning and results appear here when the runtime reports them.'),
         meta:tr('Uppdrag', 'Mission')+': '+accepted.goal.id});
     } catch(error:any) {

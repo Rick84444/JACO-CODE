@@ -25,7 +25,7 @@ foreach ($name in $dirs) {
 $stagedEditor = Join-Path $Destination 'runtime\dist\jaco-editor.mjs'
 if ((Get-FileHash -LiteralPath $editor).Hash -ne (Get-FileHash -LiteralPath $stagedEditor).Hash) { throw 'PACKAGED_EDITOR_MCP_HASH_MISMATCH' }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'local-mcp-plugin') -Destination (Join-Path $Destination 'local-mcp-plugin') -Recurse -Force
-foreach ($name in @('package.json', 'package-lock.json')) {
+foreach ($name in @('package.json', 'package-lock.json', 'LICENSE')) {
   Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $Destination $name) -Force
 }
 # Both release families carry the immutable commit of the product build.

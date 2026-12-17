@@ -96,7 +96,7 @@ test('Live Stage is one-click discoverable, with touch-first work navigation', (
   assert.match(ui, /\['code', Code2, 'Kod'\]/);
   assert.match(ui, /\['preview', Eye, 'Förhandsvisa'\]/);
   assert.match(ui, /aria-pressed=\{props\.canvas===view/);
-  assert.match(ui, /\['stage', Eye, 'Arbete'\], \['agents', Bot, 'Agenter'\]/);
+  assert.match(ui, /\['stage', Eye, 'Arbete'\], \['agents', Bot, 'Driftstatus'\]/);
   assert.match(ui, /views\.filter\(\(\[id\]\)=>!\['conversation','agents'\]\.includes\(id\)\)/);
   assert.match(css, /\.cognitive-stage-switcher button\[aria-pressed=true\]/);
   assert.match(css, /@media\(max-width:767px\)\{\s*\.cognitive-stage-switcher\{display:none\}/);
@@ -125,4 +125,20 @@ test('routine reads of HTML and images never replace the material being delivere
 test('history orders groups by their latest actual occurrence, including interleaved repeats',()=>{
  const history=auraStageHistory([event('a1','action','Läs A'),event('b1','action','Läs B'),event('a2','action','Läs A')]);
  assert.deepEqual(history.map(entry=>[entry.event.id,entry.count]),[['a2',2],['b1',1]]);
+});
+
+
+test('Aura presents one conversation and one start flow while keeping runtime observations', () => {
+  const component = name => fs.readFileSync(new URL('../../runtime/src/components/'+name+'.tsx', import.meta.url), 'utf8');
+  const ide = component('JacoAuraComputeIDE');
+  const board = component('AuraAgentBoard');
+  const chat = component('AuraChatPanel');
+  assert.match(ide, /<AuraAgentWorkspace onOpenConversation=\{openChat\}/);
+  assert.doesNotMatch(ide, /<NovaPlannerCard/);
+  assert.doesNotMatch(board, /Goal for new mission|onStartGoal|Give JACO the mission/);
+  assert.match(board, /SEER supports planning and Nova supports execution/);
+  assert.match(board, /Observed service status is not proof of a completed mission/);
+  assert.match(chat, /Work is not verified yet/);
+  assert.match(ide, /Current mission status is not confirmed/);
+  assert.match(ide, /setConnectionsTab\('routines'\)/);
 });

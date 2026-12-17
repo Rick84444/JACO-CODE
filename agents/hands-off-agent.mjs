@@ -2968,13 +2968,12 @@ export function novaAgentCard(surfaces = {}) {
   if (android) tools.push("android-status", "android-observe", "android-begin", "android-target", "android-open-app", "android-tap", "android-type", "android-scroll", "android-back", "android-home");
   // The input bridge is a Windows PowerShell script; other platforms cannot run these tasks.
   if (process.platform === "win32") tools.push("mouse-move", "mouse-click", "mouse-scroll", "key-press", "type-text", "screenshot", "get-cursor");
-  return buildAgentCard({
-    // Keep the legacy stable ID to preserve Workplace sessions and mission
-    // owner/lease continuity. Externally this is Aura's execution capability.
+  const card = buildAgentCard({
+    // Keep the stable transport ID for existing mission receipts and leases.
     stableId: "nova",
-    name: "Aura",
-    agentType: "runtime",
-    role: "execution",
+    name: "Nova",
+    agentType: "aura-tool",
+    role: "aura-executor",
     description: "Aura execution capability: executes one contract-checked task at a time from the existing durable mission store.",
     capabilities: {
       reasoning: true,
@@ -3003,6 +3002,7 @@ export function novaAgentCard(surfaces = {}) {
     preferredTasks: ["contract-bound autonomous coding", "repository verification", "browser execution", "desktop execution", "Android accessibility execution", "verified task receipts"],
     version: "3.0",
   });
+  return { ...card, communication: { ...card.communication, can_receive_missions: false, can_be_mentioned: false } };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

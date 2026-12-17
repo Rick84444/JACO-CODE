@@ -8,6 +8,13 @@ assembles a production payload and compiles an Inno Setup \`JACO-Setup-X.Y.Z-win
   Binaries live in `%LOCALAPPDATA%\Programs\JACO CODE`; any previous machine-wide
   `%ProgramFiles%\JACO CODE` installation is not overwritten or removed.
 - Start menu and optional Desktop shortcut: **JACO CODE**.
+- Setup is local by default. It requires no Link account, model provider or remote
+  assistant grant. Existing installations retain their settings. Start with a model
+  under **Connections → Models**. The opted-in Windows Credential Manager import
+  under **Connections → API & Vault** is separate from signing in to Link with Google
+  and separately authorizing an assistant through OAuth. On a new Link connection,
+  authorize workspace reads only if needed; grant a write mandate or mission
+  separately from **Devices → JACO Link**.
 - Initial app state, private tokens, mission ledger and startup logs: \`%LOCALAPPDATA%\JACO\`.
   **Uninstall does not erase user data**. Reinstallation reuses existing settings.
 - The GUI checks the GitHub Releases *stable* channel, not unmerged commits or

@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'dotenv';
 import { ensureGatewayToken } from '../../scripts/setup.mjs';
+import { auraToolIdentity } from '../../gateway/src/workplace/aura-tool-identity.mjs';
 import { readStartupEvidence } from './startup-evidence.mjs';
 import { WORKER_WITHHELD_KEY } from './planner-choice.mjs';
 import { executable, chromeExecutable, chromeLaunchArgs } from './chrome-bootstrap.mjs';
@@ -333,7 +334,7 @@ function novaReadiness(c) {
   const workplace = definitions(c).find(s => s.id === 'workplace');
   return [
     { ...workplace, id: 'nova-supervisor', accept: d => d.supervisedAgents?.nova?.supervised === true && d.supervisedAgents.nova.state === 'RUNNING' },
-    { id: 'nova-session', token: c.env.JACO_WORKPLACE_TOKEN || '', url: c.env.JACO_WORKPLACE_URL + '/v1/agents', accept: d => d.agents?.some(a => (c.env.JACO_EXECUTOR === 'desktop-agentos' ? a.requestedName === 'Desktop AgentOS' : ['Nova', 'Aura'].includes(a.requestedName)) && a.sessions?.some(s => ['READY', 'BUSY', 'AVAILABLE'].includes(s.status))) },
+    { id: 'nova-session', token: c.env.JACO_WORKPLACE_TOKEN || '', url: c.env.JACO_WORKPLACE_URL + '/v1/agents', accept: d => (c.env.JACO_EXECUTOR === 'desktop-agentos' ? (d.agents || []).filter(a => a.requestedName === 'Desktop AgentOS') : [...(d.capabilityHosts || []), ...(d.agents || [])].filter(a => auraToolIdentity(a) === 'nova')).some(a => a.sessions?.some(s => ['READY', 'BUSY', 'AVAILABLE'].includes(s.status))) },
   ];
 }
 // HTTP delivery proof only: this does not claim that React has rendered on a device.

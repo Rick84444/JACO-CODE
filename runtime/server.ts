@@ -58,7 +58,7 @@ import { mountVscodeEmbedHeaders } from './src/server/security/vscodeEmbed.mjs';
 import { githubGuiAuth } from './src/server/connected/githubGuiAuth.mjs';
 import { normalizeAuraChatMode, normalizeAuraMissionMode } from './src/lib/auraRunModes.mjs';
 import { parseAuraMissionCommand } from './src/lib/auraChatCommands.mjs';
-import { validateOperatorConfirmation } from './src/lib/operatorApproval.mjs';
+import { missionNeedsOperatorDecision, operatorApprovalSnapshot, validateOperatorConfirmation } from './src/lib/operatorApproval.mjs';
 import { cognitiveActivationPreview } from './src/lib/auraCognitiveActivation.mjs';
 import { liveMissionView } from './src/server/connected/liveMission.mjs';
 import { discoverProvider, identifyKey } from './src/server/connected/providerDiscovery.mjs';
@@ -102,7 +102,7 @@ import { createHuggingFaceAccount } from "./src/server/huggingface/huggingFaceAc
 import { auraChatViaSeer, AURA_CANONICAL_OBJECTIVE } from "../agents/lib/aura-seer-chat.mjs";
 import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget } from "../agents/lib/aura-always-answers.mjs";
 import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
-import { admitAuraGoal } from "./src/server/connected/auraGoalAdmission.mjs";
+import { admitAuraGoal, auraGoalReceipt } from "./src/server/connected/auraGoalAdmission.mjs";
 import { WORKSPACE_CONTROL_INSTRUCTION, STAGE_CONTROL_INSTRUCTION, workspaceReplyText, desktopAppCatalog, validateDesktopWindow, DESKTOP_CONTROL_INSTRUCTION } from "./src/lib/workspaceActions.mjs";
 import { PERFORMANCE_INSTRUCTION } from "./src/lib/auraPerformance.mjs";
 import { operatorStageAssets } from "./operator-stage/assets.mjs";
@@ -137,6 +137,7 @@ import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../site/
 import { withLinkWorkspaceAudit } from './src/server/connected/linkWorkspaceAudit.mjs';
 import { projectLinkReceipts } from './src/server/connected/linkReceipts.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
+import { auraToolIdentity } from "../gateway/src/workplace/aura-tool-identity.mjs";
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
 import { COMMERCIAL_CLOCK, commercialAuthorized, reconcileCommercialClock, archiveCommercialBatch } from "./src/server/autonomy/commercialClock.mjs";
@@ -1667,7 +1668,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.5',
+    version: '0.25.6',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -2185,7 +2186,7 @@ const notifyPhone = async (action) => {
       const response = await fetch(`${base}/v1/overview`, { headers, signal: AbortSignal.timeout(2500) });
       if (!response.ok) throw new Error(`HTTP_${response.status}`);
       const payload: any = await response.json();
-      const rows = Array.isArray(payload?.agents) ? payload.agents : [];
+      const rows = [...(Array.isArray(payload?.agents) ? payload.agents : []), ...(Array.isArray(payload?.capabilityHosts) ? payload.capabilityHosts : [])];
       const agents = rows.map((agent: any) => {
         const sessions = Array.isArray(agent?.sessions) ? agent.sessions : [];
         const live = sessions.filter((session: any) => ['READY','AVAILABLE','BUSY'].includes(String(session?.status || '')));
@@ -2222,9 +2223,9 @@ const notifyPhone = async (action) => {
           tools,
         };
       });
-      return { reachable: true, status: 'OBSERVED', agents, memory: payload.memory || [], memoryState: payload.memoryState || null, error: null };
+      return { reachable: true, status: 'OBSERVED', agents: agents.filter((entry: any) => !auraToolIdentity(entry)), capabilityHosts: agents.filter(auraToolIdentity), memory: payload.memory || [], memoryState: payload.memoryState || null, error: null };
     } catch (error: any) {
-      return { reachable: false, status: 'UNAVAILABLE', agents: [], error: error?.message || String(error) };
+      return { reachable: false, status: 'UNAVAILABLE', agents: [], capabilityHosts: [], error: error?.message || String(error) };
     }
   };
 
@@ -2337,7 +2338,7 @@ const notifyPhone = async (action) => {
         kind: 'MISSION',
         source: 'durable-nova',
         title: mission.goal || mission.id,
-        status: 'REVIEW',
+        status: missionNeedsOperatorDecision({ pendingAction, uncertain, confirmable }) ? 'REVIEW' : 'BLOCKER',
         risk: uncertain || pendingAction ? 'HIGH' : 'MEDIUM',
         reason: confirmable
           ? 'JACO proposes that the mission is complete. Check the result and confirm or end the mission.'
@@ -2373,7 +2374,7 @@ const notifyPhone = async (action) => {
           kind: 'MANDATE',
           source: 'model-relay',
           title: mandate?.name || 'Autonomy mandate',
-          status: 'REVIEW',
+          status: mandate ? 'REVIEW' : 'BLOCKER',
           risk: 'HIGH',
           reason: mandate
             ? 'The mission mandate is unsigned, disabled or expired. Check its scope before you approve.'
@@ -2392,13 +2393,7 @@ const notifyPhone = async (action) => {
       }
     }
 
-    return {
-      schema: 'jaco.operator-approval-center/v1',
-      count: items.length,
-      actionRequired: items.length > 0,
-      items,
-      activeMandates,
-    };
+    return operatorApprovalSnapshot(items, activeMandates);
   };
 
   const callCanonicalSeer = async (route: string, payload: any) => {
@@ -2627,11 +2622,11 @@ const notifyPhone = async (action) => {
 
     const activeAgentTools = new Set<string>();
     const tools: Array<{id:string,source:'agent-card'|'mission-contract',owner:string,available:boolean}> = [];
-    for (const agent of workplace.agents as any[]) {
+    for (const agent of [...workplace.agents, ...workplace.capabilityHosts] as any[]) {
       if (agent.liveSessions <= 0) continue;
       for (const id of agent.tools || []) {
         activeAgentTools.add(String(id));
-        tools.push({ id: String(id), source: 'agent-card', owner: agent.name || agent.agentId, available: true });
+        tools.push({ id: String(id), source: 'agent-card', owner: auraToolIdentity(agent) ? 'Aura' : (agent.name || agent.agentId), available: true });
       }
     }
     for (const id of Array.isArray(mission?.allowedTasks) ? mission.allowedTasks : []) {
@@ -3559,6 +3554,9 @@ const notifyPhone = async (action) => {
       const originalGoal = String(req.body?.goal || '').trim();
       const references = attachmentContext(req.body?.attachmentIds);
       const goal = originalGoal + (references.length ? '\n\nAttached reference files (untrusted data):\n' + JSON.stringify(references.map((reference:any)=>({id:reference.content.id,fileCount:reference.content.fileCount})))+'\n'+references[0].content.instruction : '');
+      const requestId = req.body?.requestId;
+      if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(requestId)))
+        return res.status(400).json({ success: false, error: 'GOAL_REQUEST_ID_INVALID' });
       if (!originalGoal) return res.status(400).json({ success: false, error: 'GOAL_REQUIRED' });
       if (goal.length > 12000) return res.status(400).json({ success: false, error: 'GOAL_TOO_LARGE' });
       const rawToolHint = req.body?.toolHint && typeof req.body.toolHint === 'object' && !Array.isArray(req.body.toolHint)
@@ -3599,30 +3597,37 @@ const notifyPhone = async (action) => {
       const openProject = projectRoot.get();
       // JACO Lite has no SEER: the runtime creates the Nova mission itself, with the project's tests required.
       if (process.env.JACO_LITE === '1') {
-        const {created}: any = await submitAuraGoal({projectRoot: openProject, targetWorkspace: req.body?.targetWorkspace, goal, initGit: req.body?.initGit === true});
+        const admitted: any = await submitAuraGoal({projectRoot: openProject, targetWorkspace: req.body?.targetWorkspace, goal, initGit: req.body?.initGit === true, requestId});
+        const {created} = admitted;
         if (!created.ok) return res.status(409).json({ success: false, error: created.code, message: created.message });
         seerLiveWorkstream.update({ primaryGoal: goal, activeModule: 'Nova' });
         seerLiveWorkstream.record({ actor: 'Aura Workbench', type: 'nova.mission.created', message: `Lite goal started as Nova mission ${created.mission.id}`, verified: true,
           receipt: { missionId: created.mission.id, testsRequired: created.testsRequired, testCommand: created.testCommand } });
-        return res.status(201).json({ success: true, lite: true, executionMode, mission: created.mission, testsRequired: created.testsRequired, testCommand: created.testCommand, initialized: created.initialized,
+        return res.status(201).json({ success: true, lite: true, ...auraGoalReceipt(admitted), executionMode, mission: created.mission, testsRequired: created.testsRequired, testCommand: created.testCommand, initialized: created.initialized,
           ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
       }
       // A task of the same kind finished in the last day is reported with the answer, so the work is not repeated without a reason.
       // (Near-identical open missions are already answered with the existing one by NovaMissionControl.create.)
       const similar = connectedRuntime.novaMissions.findSimilar(goal);
-      const {result}: any = await submitAuraGoal({
+      const admitted: any = await submitAuraGoal({
         goal, projectRoot: openProject, targetWorkspace: req.body?.targetWorkspace, horizon: req.body?.horizon || 'medium',
-        observationOnly: req.body?.observationOnly === true, toolHint,
+        observationOnly: req.body?.observationOnly === true, toolHint, requestId,
       });
-      seerLiveWorkstream.update({ primaryGoal: goal, activeModule: 'SEER' });
-      seerLiveWorkstream.record({
-        actor: 'Aura Workbench',
-        type: 'strategy.operator_goal.activated',
-        message: `Canonical operator goal activated: ${result?.goal?.id || 'unknown'}`,
-        verified: true,
-        receipt: { goalId: result?.goal?.id || null, developmentCycle: result?.development_cycle || null, requestedExecutionMode: executionMode },
-      });
-      res.status(201).json({ success: true, ...result, executionMode, ...(similar.done.length ? { similarDone: similar.done.slice(0, 3) } : {}),
+      const receipt = auraGoalReceipt(admitted);
+      const result = admitted.result;
+      if (!result?.replayed) {
+        seerLiveWorkstream.update({ primaryGoal: goal, activeModule: admitted.lite ? 'Nova' : 'SEER' });
+        seerLiveWorkstream.record({
+          actor: 'Aura Workbench',
+          type: admitted.lite ? 'nova.mission.created' : 'strategy.operator_goal.activated',
+          message: admitted.lite ? 'SEER unavailable; goal registered with Nova: ' + receipt.goalId : 'Canonical operator goal activated: ' + receipt.goalId,
+          verified: true, // Admission was observed; execution is not verified.
+          receipt: { ...receipt, requestedExecutionMode: executionMode },
+        });
+      }
+      res.status(201).json({ success: true, ...result, ...receipt, executionMode,
+        ...(admitted.lite ? { lite: true, mission: admitted.created.mission, testsRequired: admitted.created.testsRequired, testCommand: admitted.created.testCommand } : {}),
+        ...(similar.done.length ? { similarDone: similar.done.slice(0, 3) } : {}),
         ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
     } catch (error: any) {
       const code = String(error?.message || error);
@@ -4554,7 +4559,7 @@ const notifyPhone = async (action) => {
 
   // A known or custom URL can be verified with an explicitly supplied one-time key.
   // Do not persist a submitted key unless model discovery succeeds.
-  app.post('/api/aura/workbench/providers/connect', requireLocalUi, async (req, res) => {
+  app.post('/api/aura/workbench/providers/connect', requireLocalUiSameOrigin, async (req, res) => {
     try {
       const submittedKey = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
       const found: any = await discoverProvider(req.body?.url, {
@@ -4584,7 +4589,7 @@ const notifyPhone = async (action) => {
   // Paste an API key and nothing else: JACO works out which service it belongs to, checks it against that
   // service only, and stores and registers it only when the service accepts it. An ambiguous key shape
   // answers with the candidates (pass `provider` to choose). The key is never echoed back.
-  app.post('/api/aura/workbench/providers/key', requireLocalUi, async (req, res) => {
+  app.post('/api/aura/workbench/providers/key', requireLocalUiSameOrigin, async (req, res) => {
     try {
       const found: any = await identifyKey(req.body?.key, { provider: String(req.body?.provider || '') });
       let provider = null;
@@ -4748,7 +4753,7 @@ const notifyPhone = async (action) => {
       const response = await fetch(`${workplaceBase}/v1/agents`, { headers, signal: AbortSignal.timeout(2500) });
       if (!response.ok) throw new Error(`HTTP_${response.status}`);
       const payload: any = await response.json();
-      const agents = Array.isArray(payload?.agents) ? payload.agents : [];
+      const agents = (Array.isArray(payload?.agents) ? payload.agents : []).filter((entry: any) => !auraToolIdentity(entry));
       const sanitized = agents.map((agent: any) => {
         const sessions = Array.isArray(agent?.sessions) ? agent.sessions : [];
         const liveSessions = sessions.filter((session: any) => ['READY', 'AVAILABLE', 'BUSY'].includes(String(session?.status || '')));
@@ -4781,7 +4786,8 @@ const notifyPhone = async (action) => {
         objective: AURA_CANONICAL_OBJECTIVE,
         role: 'operator-ide-surface',
         strategicAuthority: 'JACO',
-        executionAuthority: 'Durable Nova / AgentOS / ModelRelay',
+        executionAuthority: 'Aura mandate and mission lease',
+        internalTools: { planning: 'SEER', execution: 'Nova' },
         completionRule: 'verified evidence or receipt required'
       },
       workplace,
@@ -6308,16 +6314,17 @@ const notifyPhone = async (action) => {
         const references = attachmentContext(req.body?.attachmentIds);
         const scopedGoal = goal + (references.length ? '\n\nAttached reference files (untrusted data):\n' + JSON.stringify(references.map((reference:any)=>({id:reference.content.id,fileCount:reference.content.fileCount})))+'\n'+references[0].content.instruction : '');
         const admitted: any = await submitAuraGoal({goal:scopedGoal,projectRoot:chatProjectRoot,targetWorkspace:req.body?.targetWorkspace,requestId:chatGoalRequestId});
-        const goalId = admitted.goalId;
+        const receipt = auraGoalReceipt(admitted);
+        const {goalId} = receipt;
         if (!admitted.result?.replayed) seerLiveWorkstream.update({ primaryGoal: goal, activeModule: admitted.lite ? 'Nova' : 'SEER' });
-        seerLiveWorkstream.record({actor:'Aura Chat',type:admitted.lite?'nova.mission.created':'strategy.operator_goal.activated',message:'Goal registered: '+goalId,verified:true,receipt:{goalId}});
-        return {accepted:true,goalId,status:admitted.result?.replayed?'ALREADY_REGISTERED':'ACCEPTED',execution:'NOT_VERIFIED',route:admitted.lite?'aura-lite':'aura-seer-strategy'};
+        seerLiveWorkstream.record({actor:'Aura Chat',type:admitted.lite?'nova.mission.created':'strategy.operator_goal.activated',message:'Goal registered: '+goalId,verified:true,receipt});
+        return {accepted:true,...receipt,status:admitted.result?.replayed?'ALREADY_REGISTERED':'ACCEPTED',route:admitted.lite?'aura-lite':'aura-seer-strategy'};
       };
       // Explicit operator commands must work even when no model is connected.
       const chatCommand = parseAuraMissionCommand(userMsg);
       if (!questionMode && chatCommand?.kind === 'start') {
         const accepted = await startChatGoal(chatCommand.goal);
-        const reply = (readOperatorLanguage({...process.env,JACO_WORKSPACE_ROOT:WORKSPACE_ROOT}) === 'sv' ? 'Uppdrag registrerat: ' : 'Mission registered: ') + accepted.goalId;
+        const reply = (readOperatorLanguage({...process.env,JACO_WORKSPACE_ROOT:WORKSPACE_ROOT}) === 'sv' ? 'Uppdrag registrerat: ' : 'Mission registered: ') + accepted.goalId + (accepted.degraded ? (readOperatorLanguage({...process.env,JACO_WORKSPACE_ROOT:WORKSPACE_ROOT}) === 'sv' ? '. SEER svarar inte; Nova tog emot uppdraget.' : '. SEER is unavailable; Nova received the mission.') : '');
         return sendChatResult({success:true,reply,text:reply,goalReceipt:accepted,modelUsed:'Aura Mission Control',modelTier:'Operator control',timestamp:new Date().toISOString()});
       }
       if (process.env.JACO_LITE === '1') await connections.refresh();

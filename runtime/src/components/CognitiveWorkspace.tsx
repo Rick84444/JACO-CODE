@@ -29,12 +29,12 @@ interface Props {
   // observed blocker, never a guessed failure. Absent means unobserved, shown as such.
   systemStatus?: { seer: string; nova: string; degraded: boolean };
 }
-const views=[['conversation',MessageSquare,'Samtal'],['agents',Bot,'Agenter'],['code',Code2,'Kod'],['connections',PlugZap,'Anslutningar'],['economy',CircleDollarSign,'Ekonomi'],['preview',Eye,'Förhandsvisa'],['evidence',ShieldCheck,'Belägg'],['gameboard',GameboardMark,'Spelplan'],['voice',Smartphone,'WhatsApp']] as const;
+const views=[['conversation',MessageSquare,'Samtal'],['agents',Bot,'Driftstatus'],['code',Code2,'Kod'],['connections',PlugZap,'Anslutningar'],['economy',CircleDollarSign,'Ekonomi'],['preview',Eye,'Förhandsvisa'],['evidence',ShieldCheck,'Belägg'],['gameboard',GameboardMark,'Spelplan'],['voice',Smartphone,'WhatsApp']] as const;
 const tools=[['explorer',Folder,'Projektfiler'],['source-control',GitBranch,'Git & ändringar'],['tools',Wrench,'Verktyg'],['skills',BookOpen,'Färdigheter'],['providers',PlugZap,'Modellanslutningar'],['devices',MonitorSmartphone,'Enheter'],['health',HeartPulse,'Computer Health']] as const;
 
 const EN_LABELS: Record<string, string> = {
   "Samtal": "Conversation",
-  "Agenter": "Agents",
+  "Driftstatus": "Runtime details",
   "Kod": "Code",
   "Anslutningar": "Connections",
   "Förhandsvisa": "Preview",
@@ -175,7 +175,7 @@ export function CognitiveWorkspace(props:Props) {
         <div className="cognitive-contextbar">
           {props.status.tone !== 'idle' && <div className="cognitive-status" data-tone={props.status.tone} role="status"><span/>{L(props.status.label)}</div>}
           <nav className="cognitive-stage-switcher" aria-label={tr('Arbetsyta','Workspace')}>
-            {([['stage', Eye, 'Arbete'], ['agents', Bot, 'Agenter'], ['code', Code2, 'Kod'], ['preview', Eye, 'Förhandsvisa'], ['evidence', ShieldCheck, 'Belägg'], ['connections', PlugZap, 'Anslutningar'], ['economy', CircleDollarSign, 'Ekonomi'], ['gameboard', GameboardMark, 'Spelplan']] as const).map(([view, Icon, label]) =>
+            {([['stage', Eye, 'Arbete'], ['agents', Bot, 'Driftstatus'], ['code', Code2, 'Kod'], ['preview', Eye, 'Förhandsvisa'], ['evidence', ShieldCheck, 'Belägg'], ['connections', PlugZap, 'Anslutningar'], ['economy', CircleDollarSign, 'Ekonomi'], ['gameboard', GameboardMark, 'Spelplan']] as const).map(([view, Icon, label]) =>
               <button key={view} type="button" title={L(label)+(({stage:1,code:2,preview:3,evidence:4} as Record<string,number>)[view] ? ' · Ctrl/Cmd+Shift+'+({stage:1,code:2,preview:3,evidence:4} as Record<string,number>)[view] : '')} aria-pressed={props.canvas===view || (view==='stage' && props.canvas==='conversation')} onClick={()=>props.onCanvas(view)}><Icon size={14}/><span>{L(label)}</span></button>)}
           </nav>
           <button type="button" className="cognitive-mobile-focus" onClick={()=>props.onCanvas(showStage?'conversation':'stage')}>
@@ -218,7 +218,7 @@ export function CognitiveWorkspace(props:Props) {
       </>}
     </div>
     <nav className="cognitive-mobile-nav" aria-label={tr('Mobilnavigation','Mobile navigation')}>
-      {([['conversation', MessageSquare, 'Samtal'], ['stage', Eye, 'Arbete'], ['agents', Bot, 'Agenter']] as const).map(([id, Icon, label]) =>
+      {([['conversation', MessageSquare, 'Samtal'], ['stage', Eye, 'Arbete'], ['agents', Bot, 'Driftstatus']] as const).map(([id, Icon, label]) =>
         <button key={id} type="button" aria-pressed={!props.sidePanelOpen && props.canvas===id} onClick={()=>navigate(id)}><Icon size={21}/><span>{L(label)}</span></button>)}
       <button type="button" aria-pressed={props.sidePanelOpen && props.sidebar==='explorer'} onClick={()=>openPanel('explorer')}><Folder size={21}/><span>{L('Filer')}</span></button>
       <button type="button" aria-label={tr('Fler funktioner','More features')} onClick={()=>menu.current?.showModal()}><MoreHorizontal size={21}/><span>{L('Mer')}</span></button>

@@ -2,6 +2,11 @@ name: JACO Windows installer
 
 on:
   workflow_dispatch:
+    inputs:
+      sign_setup:
+        description: Require a verified publisher signature for the unpublished test artifact
+        type: boolean
+        default: false
   push:
     branches: [main]
     tags:
@@ -53,7 +58,6 @@ jobs:
       version: ${{ steps.product-version.outputs.version }}
       version_changed: ${{ steps.product-version.outputs.version_changed }}
       channel: ${{ steps.product-version.outputs.channel }}
-      release_missing: ${{ steps.product-version.outputs.release_missing }}
     env:
       PUPPETEER_SKIP_DOWNLOAD: '1'
     steps:
@@ -93,11 +97,6 @@ jobs:
               if ($version -ne $oldVersion) { $changed = 'true' }
             }
           }
-          # A stable version on main with no v-tag yet is released by this same run (tags made with GITHUB_TOKEN do not
-          # start other workflows, so the build and the publish must be one run).
-          $missing = 'false'
-          if ($env:GITHUB_REF -eq 'refs/heads/main' -and -not (& git tag --list "v$version")) { $missing = 'true' }
-          "release_missing=$missing" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "JACO_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version_changed=$changed" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -260,13 +259,14 @@ jobs:
           if ($remove.ExitCode -ne 0) { throw "UNINSTALL_FAILED:$($remove.ExitCode)" }
           if (Test-Path -LiteralPath $autostart) { throw 'JACO_GUARDIAN_AUTOSTART_LEFT_BEHIND' }
           Write-Host 'JACO_WINDOWS_INSTALL_REINSTALL_UNINSTALL_VERIFIED'
-      - name: Sign Setup EXE (only when the owner's code-signing certificate is configured)
+      - name: Sign Setup EXE (stable tags or explicitly signed test artifact)
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.sign_setup == true)
         shell: pwsh
         env:
           CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
           CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
         run: |
-          if (-not $env:CODESIGN_PFX_BASE64) { Write-Host 'WINDOWS_SETUP_UNSIGNED: no WINDOWS_CODESIGN_PFX_BASE64 secret, Windows SmartScreen will warn'; exit 0 }
+          if (-not $env:CODESIGN_PFX_BASE64) { throw 'WINDOWS_STABLE_CODESIGN_REQUIRED' }
           $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
           $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64))
@@ -278,6 +278,21 @@ jobs:
             & $signtool.FullName verify /pa $exe
             if ($LASTEXITCODE -ne 0) { throw 'SIGNTOOL_VERIFY_FAILED' }
           } finally { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
+      - name: Package and sign Windows update (required for stable tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          JACO_UPDATE_SIGNING_KEY: ${{ secrets.JACO_UPDATE_SIGNING_KEY }}
+          JACO_UPDATE_SIGNING_KEY_ID: ${{ vars.JACO_UPDATE_SIGNING_KEY_ID }}
+        run: |
+          if (-not $env:JACO_UPDATE_SIGNING_KEY -or -not $env:JACO_UPDATE_SIGNING_KEY_ID) { throw 'WINDOWS_STABLE_UPDATE_SIGNING_REQUIRED' }
+          $dir = 'build/windows/output'
+          $zip = Join-Path $dir "JACO-Payload-$env:JACO_VERSION-win-x64.zip"
+          # Archive contents at the root and retain dot-prefixed payload entries.
+          tar.exe -a -cf $zip -C build/windows/payload .
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_UPDATE_ARCHIVE_FAILED' }
+          node scripts/sign-windows-update.mjs --payload $zip --version $env:JACO_VERSION --source-commit $env:GITHUB_SHA --key-id $env:JACO_UPDATE_SIGNING_KEY_ID --out-dir $dir --require-pinned-key
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_STABLE_UPDATE_SIGNING_FAILED' }
       - name: SHA256 release manifest
         shell: pwsh
         run: |
@@ -295,11 +310,12 @@ jobs:
             build/windows/output/JACO-Setup-*-win-x64.exe
             build/windows/output/JACO-Setup-*-win-x64.exe.sha256
             build/windows/output/JACO-Setup-*-win-x64.exe.receipt.json
+            build/windows/output/JACO-Payload-*-win-x64.*
           if-no-files-found: error
 
   publish-github-release:
     name: Publish verified Windows installer
-    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && needs.windows-setup.outputs.version_changed == 'true' && needs.windows-setup.outputs.channel == 'preview') || (github.ref == 'refs/heads/main' && needs.windows-setup.outputs.channel == 'stable' && needs.windows-setup.outputs.release_missing == 'true'))
+    if: github.event_name == 'push' && ((startsWith(github.ref, 'refs/tags/v') && needs.windows-setup.outputs.channel == 'stable') || (github.ref == 'refs/heads/main' && needs.windows-setup.outputs.version_changed == 'true' && needs.windows-setup.outputs.channel == 'preview'))
     needs: windows-setup
     runs-on: ubuntu-latest
     permissions:
@@ -325,3 +341,4 @@ jobs:
             release/JACO-Setup-win-x64.exe
             release/JACO-Setup-*-win-x64.exe.sha256
             release/JACO-Setup-*-win-x64.exe.receipt.json
+            release/JACO-Payload-*-win-x64.*

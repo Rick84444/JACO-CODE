@@ -118,6 +118,15 @@ test('Aura strategy discovers READY Workplace agents without ever registering SE
     stableId:'seer', name:'SEER', agentType:'strategic', role:'strategic-governor',
     description:'historical agent row',capabilities:{browser_control:true},
   }), { baseUrl: wp.url, token: TRANSPORT });
+  const { client: novaTool, registration: novaRegistration } = await bootstrapJacoAgent(
+    novaAgentCard({runtime:true,nova:true,browser:true,desktop:false}), { baseUrl: wp.url, token: TRANSPORT });
+  assert.equal(novaRegistration.permissions['mission.create'], false);
+  assert.equal(novaRegistration.permissions['decision.publish'], false);
+  assert.equal(novaRegistration.permissions['deployment.execute'], false);
+  assert.equal(novaRegistration.permissions['workplace.claim'], true);
+  const registry = await observer.agents();
+  assert.ok(!registry.agents.some(agent => agent.agentId === novaTool.agentId));
+  assert.ok(registry.capabilityHosts.some(tool => tool.agentId === novaTool.agentId && tool.toolId === 'nova' && tool.owner === 'aura'));
   const { client: browserAgent } = await bootstrapJacoAgent(card('browser-agent'), { baseUrl: wp.url, token: TRANSPORT });
   const unsynced = new JacoWorkplaceClient({ baseUrl: wp.url, token: TRANSPORT });
   await unsynced.register(card('never-ready'));
@@ -132,6 +141,7 @@ test('Aura strategy discovers READY Workplace agents without ever registering SE
 
   await browserAgent.end();
   assert.equal((await dispatch(['browser_control'])).body.candidates.length, 0);
+  await novaTool.end();
   await legacySeer.end();
 
   // Local legacy registry route must not allow SEER to reappear as an agent.
@@ -140,6 +150,12 @@ test('Aura strategy discovers READY Workplace agents without ever registering SE
     body: JSON.stringify({id:'seer',name:'SEER'}),
   });
   assert.equal(refused.status,409);
+  const novaRefused = await fetch(base+'/cortex/agents/ping', { method:'POST',
+    headers:{authorization:`Bearer ${SEER_TOKEN}`,'content-type':'application/json'},
+    body: JSON.stringify({id:'nova',name:'Nova'}),
+  });
+  assert.equal(novaRefused.status,409);
+  assert.equal((await novaRefused.json()).error, 'NOVA_INTERNAL_CAPABILITY_NOT_AGENT');
   const listed = await fetch(base+'/cortex/agents',{headers:{authorization:`Bearer ${SEER_TOKEN}`}});
   assert.ok(!(await listed.json()).some(item=>item.id==='seer'));
 

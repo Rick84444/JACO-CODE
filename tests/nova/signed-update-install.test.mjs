@@ -55,6 +55,12 @@ test('sign script produces a manifest the verifier accepts, key only from env', 
   const candidate = verifyUpdateManifest({ bytes, signature: sig, keyId: 'fixture-key',
     trustedKeys: new Map([['fixture-key', publicKey]]), currentVersion: '0.25.3', now: Date.now() });
   assert.equal(candidate.version, '0.25.4');
+  // A generated but untrusted fixture key is never enough for a stable release.
+  assert.throws(() => execFileSync(process.execPath, [path.join(root, 'scripts/sign-windows-update.mjs'),
+    '--payload', zip, '--version', '0.25.4', '--source-commit', 'b'.repeat(40),
+    '--key-id', 'unpublished-local-fixture', '--require-pinned-key'],
+    { env: { ...process.env, JACO_UPDATE_SIGNING_KEY: pem }, encoding: 'utf8', stdio: 'pipe' }),
+  /UPDATE_SIGNING_PUBLIC_KEY_NOT_PINNED/);
   // Without the env key the script refuses and writes nothing new.
   assert.throws(() => execFileSync(process.execPath, [path.join(root, 'scripts/sign-windows-update.mjs'),
     '--payload', zip, '--version', '0.25.4', '--source-commit', 'b'.repeat(40), '--key-id', 'fixture-key'],

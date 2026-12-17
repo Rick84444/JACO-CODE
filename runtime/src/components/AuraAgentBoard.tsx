@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, Plus, ListChecks, X } from 'lucide-react';
+import { Bot, MessageSquare, ListChecks, X } from 'lucide-react';
 import { AgentConstellation, type AgentNetworkSnapshot } from './AgentConstellation';
 import { readAuraResponse } from '../lib/auraApi.mjs';
 import { AutonomousCyclesPanel } from './AutonomousCyclesPanel';
@@ -40,15 +40,14 @@ export interface AgentBoardSnapshot {
 }
 interface Props {
   snapshot: AgentBoardSnapshot | null; error: string | null;
-  goal: string; onGoalChange: (value: string) => void; onStartGoal: () => void;
-  submitting: boolean; notice: string | null; onReview: () => void;
+  onOpenConversation: () => void; onReview: () => void;
   onCancelMission: (id: string) => Promise<void>;
 }
 const COLUMNS = [{ id: 'queue', name: 'Queue' }, { id: 'running', name: 'Running' }, { id: 'blocked', name: 'Blocked' }, { id: 'review', name: 'Review' }, { id: 'done', name: 'Done' }];
 const time = (value: string | null | undefined) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('en-US') : 'Not observed';
 const resultLabel = (r: BoardReceipt | null) => !r ? 'No result observed' : r.outcomeUnknown ? 'Unknown outcome' : !r.ok ? 'Step failed' : r.verified ? 'Tool step reported verified' : 'Step succeeded, not verified';
 
-export function AuraAgentBoard({ snapshot, error, goal, onGoalChange, onStartGoal, submitting, notice, onReview, onCancelMission }: Props) {
+export function AuraAgentBoard({ snapshot, error, onOpenConversation, onReview, onCancelMission }: Props) {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
   async function cancelSelected(id: string) {
@@ -64,7 +63,6 @@ export function AuraAgentBoard({ snapshot, error, goal, onGoalChange, onStartGoa
   const [mobileColumn, setMobileColumn] = useState('queue');
   const [showOffline, setShowOffline] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
-  const [newGoal, setNewGoal] = useState(false);
   const selected = snapshot?.missions.find(m => m.id === selectedId) || null;
   const missions = (snapshot?.missions || []).filter(m => (filter === 'cancelled' ? m.column === 'cancelled' : filter === 'all' || !['cancelled','done'].includes(m.column)) && `${m.goal} ${m.executor || ''} ${m.id}`.toLowerCase().includes(search.toLowerCase()));
   const columns = filter === 'cancelled' ? [{ id: 'cancelled', name: 'Cancelled' }] : [...COLUMNS, ...(missions.some(m => m.column === 'unknown') ? [{ id: 'unknown', name: 'Unknown state' }] : [])];
@@ -74,9 +72,9 @@ export function AuraAgentBoard({ snapshot, error, goal, onGoalChange, onStartGoa
     <div className="h-full min-h-0 flex flex-col bg-[#0f1012] text-neutral-200" data-testid="agent-board">
       <header className="p-3 border-b border-[#123047] space-y-2 shrink-0">
         <div className="flex items-center gap-2 flex-wrap">
-          <Bot className="w-4 h-4 text-neutral-200" /><h2 className="font-semibold text-sm">Aura · functions and missions</h2>
+          <Bot className="w-4 h-4 text-neutral-200" /><h2 className="font-semibold text-sm">Aura · runtime details</h2>
           <span className="text-xs text-neutral-400">{snapshot?.total ?? '?'} missions total</span>
-          <button className="ml-auto border border-neutral-800 rounded px-2 py-1 text-xs flex gap-1 items-center" onClick={() => setNewGoal(!newGoal)}><Plus className="w-3 h-3" />New mission</button>
+          <button className="ml-auto border border-neutral-800 rounded px-2 py-1 text-xs flex gap-1 items-center" onClick={onOpenConversation}><MessageSquare className="w-3 h-3" />Open Aura conversation</button>
           <button className="border border-[#123047] rounded px-2 py-1 text-xs" onClick={onReview}>Review results</button>
         </div>
         <div className="agent-board-view-switch" role="group" aria-label="Show Aura functions, missions or technical map">
@@ -89,7 +87,7 @@ export function AuraAgentBoard({ snapshot, error, goal, onGoalChange, onStartGoa
         <div className={`text-xs ${stale ? 'text-amber-300' : 'text-neutral-400'}`} role="status">
           {stale ? 'Stale observation — ' : 'Observed: '}{time(snapshot?.observedAt)}{error ? ` · ${error}` : ''}
         </div>
-        {!snapshot && !error && <p className="text-xs text-neutral-400">Fetching the agents' actual state…</p>}
+        {!snapshot && !error && <p className="text-xs text-neutral-400">Reading the current runtime observations…</p>}
         {snapshot && Object.entries(snapshot.sources).filter(([,source]) => !source.available).map(([name,source]) => <p key={name} className="text-xs text-amber-300">{name === 'workplace' ? 'Workplace' : 'Mission store'} is unavailable ({source.error}). Last successful observation: {time(source.observedAt)}. State is unknown.</p>)}
         {view==='missions' && snapshot?.truncated && <p className="text-xs text-amber-300">Showing the {snapshot.limit} latest missions of {snapshot.total}. Columns apply to the visible list.</p>}
         {view==='missions' && <div className="grid grid-cols-3 gap-2" aria-label="Current team status">
@@ -97,11 +95,6 @@ export function AuraAgentBoard({ snapshot, error, goal, onGoalChange, onStartGoa
         </div>}
         {view==='missions' && <p className="text-xs text-neutral-300">Work is the agents' own status report. Mission steps and receipts show what was actually observed.</p>}
         {view==='missions' && snapshot?.statusCounts && <p className="text-[11px] text-neutral-400">Whole store: {Object.entries(snapshot.statusCounts).map(([status,count]) => `${status}: ${count}`).join(' · ')}</p>}
-        {newGoal && <form onSubmit={e => { e.preventDefault(); onStartGoal(); }} className="flex gap-2">
-          <input aria-label="Goal for new mission" value={goal} onChange={e => onGoalChange(e.target.value)} maxLength={12000} placeholder="What should the mission achieve?" className="min-w-0 flex-1 bg-[#1d1e20] border border-[#123047] rounded p-2 text-xs" />
-          <button disabled={submitting || !goal.trim()} className="px-3 text-xs border border-neutral-800 rounded disabled:opacity-40">{submitting ? 'Creating…' : 'Give JACO the mission'}</button>
-        </form>}
-        {notice && <p role="status" className="text-xs text-neutral-200">{notice}</p>}
         {view==='missions' && <div className="flex gap-2">
           <input aria-label="Search missions" placeholder="Search missions or executor" value={search} onChange={e => setSearch(e.target.value)} className="min-w-0 flex-1 bg-[#1d1e20] border border-[#123047] rounded px-2 py-1 text-xs" />
           <select aria-label="Filter missions" value={filter} onChange={e => setFilter(e.target.value)} className="bg-[#1d1e20] border border-[#123047] rounded px-2 text-xs"><option value="open">Open</option><option value="all">All except cancelled</option><option value="cancelled">Cancelled</option></select>
@@ -111,7 +104,7 @@ export function AuraAgentBoard({ snapshot, error, goal, onGoalChange, onStartGoa
       : view==='functions' ? <div className="flex-1 min-h-0 overflow-auto p-3 space-y-3" data-testid="aura-functions">
         <section className="rounded border border-neutral-800 bg-[#1d1e20] p-4">
           <h3 className="text-base font-semibold text-neutral-200">Aura</h3>
-          <p className="text-xs text-neutral-200 mt-1">Your single operator agent. Reasoning, planning, execution, memory, tools and verification are her functions.</p>
+          <p className="text-xs text-neutral-200 mt-1">Your only assistant here. SEER supports planning and Nova supports execution inside Aura’s workflow. Neither has a separate chat.</p>
           <p className="text-xs text-neutral-400 mt-2">Function status comes from observed services and receipts, not from claims that a model is working.</p>
         </section>
         {snapshot?.aura?.oversight && <section aria-label="Aura operations overview" className="rounded border border-[#123047] bg-[#151618] p-3 space-y-2">
@@ -143,7 +136,7 @@ export function AuraAgentBoard({ snapshot, error, goal, onGoalChange, onStartGoa
           {snapshot && !snapshot.aura && <p className="text-xs text-amber-300">The installed runtime version does not yet report Aura's function status.</p>}
           {!snapshot && <p className="text-xs text-neutral-300">Fetching observed function status…</p>}
         </section>
-        <p className="text-xs text-neutral-400">SEER, Nova and Workplace are still internal runtime services. They have not been merged into one OS process. Earlier missions and receipts remain under Missions and results.</p>
+        <p className="text-xs text-neutral-400">The planner, executor and Workplace remain separate internal services. Earlier missions and receipts remain under Missions and results.</p>
       </div> : view==='cycles' ? <AutonomousCyclesPanel /> : view==='network' ? <AgentConstellation network={snapshot?.network || null} error={error} memory={snapshot?.memory || []}
         onSelectMission={id=>{setSelectedId(id);setView('missions');}}/> : <div className="flex-1 min-h-0 overflow-auto">
         <details className="p-3 border-b border-[#123047]" aria-label="Technical Workplace sessions">
@@ -200,7 +193,7 @@ export function AuraAgentBoard({ snapshot, error, goal, onGoalChange, onStartGoa
           {selected.blocker && <p className="text-amber-300 mt-2">Blocker: {selected.blocker}</p>}
           <p className="mt-3 text-neutral-300">Machine gate: {selected.contractStatus ? selected.contractStatus.machineVerified ? 'Satisfied per contract check' : `Missing: ${selected.contractStatus.missing.join(', ')}` : 'No code contract check observed'}</p>
           {selected.preflight && <p className="mt-2">Preflight: {selected.preflight.status} · {time(selected.preflight.at)} · {selected.preflight.knowledgeRecords} prior lessons{selected.preflight.blockers.length ? ` · Blockers: ${selected.preflight.blockers.join(', ')}` : ''}</p>}
-          {selected.replanRequest && <div className="mt-2 text-amber-200"><p>Replan requested from SEER: {selected.replanRequest.reason}</p>{selected.replanRequest.subgoals.length > 0 && <ol className="list-decimal pl-5 mt-1">{selected.replanRequest.subgoals.map((s,i)=><li key={i}><strong>{s.title}</strong> — {s.objective}</li>)}</ol>}<p className="text-neutral-300 mt-1">The request is saved. Execution and verification are reported in the missions' own receipts.</p></div>}
+          {selected.replanRequest && <div className="mt-2 text-amber-200"><p>Replan requested from the planning service (SEER): {selected.replanRequest.reason}</p>{selected.replanRequest.subgoals.length > 0 && <ol className="list-decimal pl-5 mt-1">{selected.replanRequest.subgoals.map((s,i)=><li key={i}><strong>{s.title}</strong> — {s.objective}</li>)}</ol>}<p className="text-neutral-300 mt-1">The request is saved. Execution and verification are reported in the missions' own receipts.</p></div>}
           {selected.execution && <p className="mt-2">Latest saved receipts: {selected.execution.verifiedActions} verified steps · Failed: {selected.execution.failedActions} · Remaining: {selected.execution.remaining.join(', ') || 'No missing machine gates'}</p>}
           {selected.execution?.recovery && <p className="mt-2 text-amber-300">Recovery: {selected.execution.recovery.code} · {selected.execution.recovery.next}</p>}
           <p className="mt-2 text-neutral-400">Verified tool steps and HTTP status do not by themselves prove the main goal is met.</p>

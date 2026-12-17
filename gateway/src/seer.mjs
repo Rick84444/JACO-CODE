@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, unlinkSync, renameSync } from 'node:fs';
 import { hubDeviceLinked } from '../../agents/lib/workplace-session.mjs';
 import { JacoWorkplaceClient } from './workplace/workplace-client.mjs';
+import { auraToolIdentity } from './workplace/aura-tool-identity.mjs';
 import { plannerChoiceFile, readPlannerChoice } from '../../agents/lib/planner-choice.mjs';
 import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan } from '../../agents/lib/plan-model-authority.mjs';
 import { createStrategicKernel, SEER_PURPOSE, goalTaskScope } from './seer-strategy.mjs';
@@ -404,7 +405,7 @@ const agentRegistry = {
     db.prepare("UPDATE agents SET status='stale' WHERE last_ping < ? AND status='active'").run(cutoff);
     // Legacy versions registered SEER as an agent. Keep the historical row
     // (audit compatibility), but never expose it as an independent agent.
-    return db.prepare("SELECT * FROM agents WHERE id <> 'seer'").all()
+    return db.prepare("SELECT * FROM agents").all().filter(agent => !auraToolIdentity(agent))
       .map(agent => ({ ...agent, capabilities: jp(agent.capabilities, []) }));
   },
 };
@@ -888,7 +889,7 @@ const server = createServer(async (req, res) => {
       // agent. A stale timer setting alone cannot activate autonomous reasoning.
       agent_identity: 'aura',
       capability: 'strategy',
-      independent_governor_enabled: GOVERNOR_INTERVAL_MS > 0,
+      independent_governor_enabled: false,
       aura_control: { ...auraControlLoop.state(), ...auraControlLease.state(), interval_ms: AURA_CONTROL_CADENCE_MS },
       purpose_id: state.purpose?.id || null,
       open_predictions: state.open_predictions.length,
@@ -1208,8 +1209,9 @@ const server = createServer(async (req, res) => {
     if (GET && path === '/cortex/agents') return json(res, agentRegistry.list());
     if (POST && path === '/cortex/agents/ping') {
       const entry = await body(req);
-      if (String(entry?.id || '').toLowerCase() === 'seer') {
-        return json(res, { error: 'SEER_INTERNAL_CAPABILITY_NOT_AGENT' }, 409);
+      const toolId = auraToolIdentity(entry);
+      if (toolId) {
+        return json(res, { error: `${toolId.toUpperCase()}_INTERNAL_CAPABILITY_NOT_AGENT` }, 409);
       }
       agentRegistry.ping(entry);
       return json(res, { ok: true, strategic_context: { owner: 'aura', path: '/cortex/strategic-board',
@@ -1233,8 +1235,7 @@ const server = createServer(async (req, res) => {
       const candidates = agents
         // Old SEER sessions may remain stored until expiry after an upgrade.
         // They are not executors and must never be advertised for dispatch.
-        .filter(agent => agent?.card?.identity?.stable_id !== 'seer'
-          && agent?.card?.role?.primary !== 'strategic-governor')
+        .filter(agent => !auraToolIdentity(agent) && agent?.card?.role?.primary !== 'strategic-governor')
         .map(agent => ({ ...agent, working: agent.sessions.filter(session => ['READY', 'AVAILABLE'].includes(session.status)) }))
         .filter(agent => agent.working.length && requires.every(required => agent.card?.capabilities?.[required] === true))
         .map(agent => ({
@@ -1337,16 +1338,9 @@ server.listen(PORT, '127.0.0.1', () => {
 // ── Autonomous Governor Loop ───────────────────────────────────────────────────
 // Periodically: observe system state → ask LLM what the highest-value next goal is
 // → if novel and passes execution gate, create a Mission Graph automatically.
-// Disabled by default; explicit SEER_GOVERNOR_INTERVAL_MS enables legacy mode.
-// Aura owns all independent reasoning. Old installations can still contain
-// SEER_GOVERNOR_INTERVAL_MS=300000; that setting alone must not reactivate
-// SEER's autonomous LLM loop on upgrade. Require a distinct explicit legacy
-// opt-in to preserve advanced deployments without silently creating an agent.
-const LEGACY_GOVERNOR_ENABLED = process.env.JACO_AURA_LEGACY_GOVERNOR === '1';
-const GOVERNOR_INTERVAL_MS = LEGACY_GOVERNOR_ENABLED
-  ? Math.max(0, Number(process.env.SEER_GOVERNOR_INTERVAL_MS || 0)) : 0;
+// Aura is the only agent. Legacy governor flags cannot start a second
+// model loop. The same planner is still callable for admitted operator goals.
 let governorInFlight = false;
-let governorTimer = null;
 
 const GOVERNOR_SYSTEM = `You are Aura's strategic planning capability, not a separate agent.
 Purpose: ${SEER_PURPOSE.statement}
@@ -1702,16 +1696,9 @@ const developmentCycle = createDevelopmentCycle({
   memory,
   emit,
   runTurn: async ({ reason, eventKey }) => {
-    // An explicitly enabled historical governor must not become a competing
-    // scheduler while Aura Core owns the control lease. Operator-goal planning
-    // remains an on-demand Aura function, not a separate agent heartbeat.
-    if (auraControlLease.externallyOwned() && reason !== 'operator-goal') {
-      return { ok: true, skipped: true, reason: 'AURA_CORE_OWNS_STRATEGY' };
-    }
-    // Operator mission/graph callbacks remain active, but they must not create
-    // an independent LLM reasoning turn merely because strategy state changed.
-    // A legacy governor requires an explicit opt-in, not an implicit timer.
-    if (!(GOVERNOR_INTERVAL_MS > 0) && reason !== 'operator-goal') {
+    // Mission reconciliation can continue, but only admitted operator goals
+    // invoke the planning tool. No timer or startup callback can originate work.
+    if (reason !== 'operator-goal') {
       return { ok: true, skipped: true, reason: 'AURA_SINGLE_AGENT_BACKGROUND_GOVERNOR_DISABLED' };
     }
     // The explicit Full Autonomous start-goal path invokes Aura's strategy
@@ -1728,17 +1715,6 @@ const developmentCycle = createDevelopmentCycle({
 
 // Resume only previously admitted operator work; never start an independent governor.
 developmentCycle.recoverPending();
-
-if (GOVERNOR_INTERVAL_MS > 0) {
-  // The interval is a watchdog only. Mission terminal events drive normal progression.
-  governorTimer = setInterval(() => {
-    developmentCycle.watchdog({ staleAfterMs: GOVERNOR_INTERVAL_MS });
-  }, GOVERNOR_INTERVAL_MS);
-  governorTimer.unref?.();
-  setTimeout(() => {
-    developmentCycle.trigger('startup', { eventKey: `startup:${process.pid}:${Date.now()}` });
-  }, 1500).unref?.();
-}
 
 // Inert until A2ACOLONY_API_KEY is set (createA2AColonyRevenueSync no-ops without it). When a key
 // is present it polls real acquisitions on that marketplace into strategy.economy so the governor
@@ -1758,7 +1734,6 @@ if (A2ACOLONY_SYNC_INTERVAL_MS > 0) {
 }
 
 const shutdown = async () => {
-  if (governorTimer) clearInterval(governorTimer);
   if (a2acolonySyncTimer) clearInterval(a2acolonySyncTimer);
   db.close();
   process.exit(0);

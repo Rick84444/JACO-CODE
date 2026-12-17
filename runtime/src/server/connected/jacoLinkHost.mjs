@@ -260,7 +260,7 @@ export function createJacoLinkHost({
     try {
       const r=await fetchImpl(localBaseUrl.replace(/\/$/,'')+'/api/aura/workbench/approvals',{redirect:'error',signal:AbortSignal.timeout(10000)});
       const data=JSON.parse(await r.text());
-      const ids=new Set((Array.isArray(data?.items)?data.items:[]).map(a=>String(a?.id||'')).filter(Boolean));
+      const ids=new Set((Array.isArray(data?.decisions)?data.decisions:Array.isArray(data?.items)?data.items:[]).map(a=>String(a?.id||'')).filter(Boolean));
       const fresh=seenApprovals?[...ids].some(id=>!seenApprovals.has(id)):false;
       seenApprovals=ids;
       if(fresh&&socket===target&&target.readyState===1)target.send(json({type:'notify',kind:'DECISION_NEEDED'}));

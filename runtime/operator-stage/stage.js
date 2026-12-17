@@ -1526,8 +1526,8 @@ function createGalleryDesktop(){
   const desktop=$('galleryDesktop'),wins=new Map();let z=1,activeId=null;
   const specs=DESKTOP_APPS;
   const approvalItems=new Map(), approvalState=new Map();
-  const approvalPrefix='approval:';
-  let approvalLoading=false, approvalFresh=false;
+  let approvalLoading=false, approvalFresh=false, selectedApproval=null;
+  const approvalSpec={title:'Beslut och hinder',icon:'terminal',w:560,h:450};
   const approvalLabels={approve:'Godkänn',confirm:'Bekräfta',resume:'Återuppta',reject:'Avvisa',cancel:'Avbryt'};
   const positiveApproval=new Set(['approve','confirm','resume']);
   const icons={grid:'\u25a6',person:'\u25cf',chat:'\u25a4',plan:'\u25ce',terminal:'>_',folder:'\u25b0',agents:'\u25c8',plug:'\u2295',code:'</>',web:'\u25cb',settings:'\u2699',screen:'\u25a3'};
@@ -1581,14 +1581,13 @@ function createGalleryDesktop(){
     const host=$('galleryRunning');
     $('taskGallery').setAttribute('aria-pressed',String(activeId==='apps'&&wins.get('apps')?.state==='open'));
     for(const [id,w] of wins){
-      if(id==='apps'||w.state==='closed'){
+      if(id==='apps'||id==='approvals'||w.state==='closed'){
         const button=taskButtons.get(id);if(button){button.remove();taskButtons.delete(id);}
         continue;
       }
       let button=taskButtons.get(id);
       if(!button){button=makeDesktopTaskButton(document,w.title,()=>toggle(id));if(id==='mission')button.append(gameboardMark(20));taskButtons.set(id,button);host.append(button);}
       desktopTaskButtonState(button,activeId===id,w.state);
-      if(approvalItems.has(id)){button.style.borderColor='#a7575e';button.style.color='#ffb9bd';button.title='Väntar på godkännande';}
       button.title=w.state==='minimized'?'Restore '+w.title:'Switch to '+w.title;
     }
   }
@@ -1600,12 +1599,12 @@ function createGalleryDesktop(){
 
     }
     if(id==='mission')boardWindow=state;
-    if(state==='open')w.refreshData?.();
+    if(state==='open'){w.refreshData?.();if(id==='approvals')renderApprovalQueue(w.body);}
     if(state!=='open'&&activeId===id)nextFocus();else running();
     if(gallery&&(id==='mission'||id==='ide'))saveWorkspaceLayout();
   }
   function mount(id,host){
-    if(approvalItems.has(id)){renderApproval(id,host);return;}
+    if(id==='approvals'){renderApprovalQueue(host);return;}
     if(id==='apps'){renderGallery(host);return;}
     if(['chatgpt','claude','gemini'].includes(id)){providerView(id,host);return;}
     if(id==='workspaces'){host.append($('workspaceSwitcher'));return;}
@@ -1632,17 +1631,16 @@ function createGalleryDesktop(){
     }
   }
   function open(id){
-    if(!approvalItems.has(id)&&!Object.hasOwn(specs,id)&&!Object.hasOwn(PANELS,id))return false;
+    if(id!=='approvals'&&!Object.hasOwn(specs,id)&&!Object.hasOwn(PANELS,id))return false;
     let w=wins.get(id);
     if(!w){
-      const isApproval=approvalItems.has(id);
-      const spec=isApproval?{title:'Väntar på godkännande',icon:'terminal',w:560,h:410}:specs[id]||{title:PANELS[id].title,icon:'terminal',w:540,h:360};
+      const spec=id==='approvals'?approvalSpec:specs[id]||{title:PANELS[id].title,icon:'terminal',w:540,h:360};
       const el=elem('section','gallery-window'),head=elem('header','gallery-title'),body=elem('div','gallery-content');
       el.dataset.app=id;el.setAttribute('aria-label',spec.title);
       const title=elem('strong','',spec.title);
       w={id,el,head,body,title:spec.title,state:'open',max:false,restore:null};
       wins.set(id,w);
-      const min=action('\u2212',()=>visibility(id,'minimized')),max=action('\u25a1',()=>maximize(w)),close=action('\u00d7',()=>visibility(id,isApproval?'minimized':'closed'));
+      const min=action('\u2212',()=>visibility(id,'minimized')),max=action('\u25a1',()=>maximize(w)),close=action('\u00d7',()=>visibility(id,'closed'));
       min.title='Minimize';max.title='Maximize / restore';close.title='Close';
       min.setAttribute('aria-label','Minimize '+spec.title);max.setAttribute('aria-label','Maximize '+spec.title);close.setAttribute('aria-label','Close '+spec.title);
       if(id==='mission')title.append(gameboardMark(24));
@@ -1668,7 +1666,7 @@ function createGalleryDesktop(){
         };
         head.addEventListener('pointermove',move);head.addEventListener('pointerup',done);head.addEventListener('pointercancel',done);
       });
-      if(isApproval){
+      if(id==='approvals'){
         el.style.borderColor='#773c45';el.style.boxShadow='0 0 25px 3px rgba(180,35,48,.22)';
         if(!reduceMotion&&typeof el.animate==='function')w.approvalPulse=el.animate([{boxShadow:'0 0 14px 1px rgba(180,35,48,.13)'},{boxShadow:'0 0 36px 5px rgba(180,35,48,.34)'}],{duration:2200,direction:'alternate',iterations:Infinity,easing:'ease-in-out'});
         close.title='Minimera väntande beslut';
@@ -1989,7 +1987,34 @@ function createGalleryDesktop(){
     void load();
   }
 
-  // Present the canonical approval queue in native desktop terminal windows.
+  // One desktop queue, never a new window for every entry.
+  function renderApprovalQueue(host){
+    const list=elem('div','gallery-list');
+    const chosen=approvalItems.get(selectedApproval);
+    if(chosen){
+      list.append(action('Till listan',()=>{selectedApproval=null;renderApprovalQueue(host);}));
+      const detail=elem('div','');list.append(detail);renderApproval(selectedApproval,detail);
+    }else{
+      const entries=[...approvalItems.values()];
+      for(const [section,group] of [
+        ['Beslut som väntar', entries.filter(a=>a.status!=='BLOCKER'&&a.actions?.length)],
+        ['Hinder och återställning', entries.filter(a=>a.status==='BLOCKER'||!a.actions?.length)],
+      ]){
+        if(!group.length)continue;
+        list.append(elem('h2','gallery-heading',section));
+        for(const a of group)list.append(action(a.title||a.id,()=>{selectedApproval=a.id;renderApprovalQueue(host);}));
+      }
+      if(!entries.length)list.append(elem('p','gallery-subtitle',approvalFresh?'Inga beslut eller hinder.':'Kan inte läsa beslut från JACO just nu.'));
+    }
+    host.replaceChildren(list);
+  }
+  function refreshApprovalView(){
+    const w=wins.get('approvals');
+    if(w?.state==='open')renderApprovalQueue(w.body);
+    const count=[...approvalItems.values()].filter(a=>a.status!=='BLOCKER'&&a.actions?.length).length;
+    approvalButton.textContent=count?'Beslut ('+count+')':'Beslut och hinder';
+  }
+
   // Never grant permission from presentation state. All decisions use the server gate.
   function renderApproval(id,host){
     const a=approvalItems.get(id),state=approvalState.get(id);
@@ -2000,16 +2025,17 @@ function createGalleryDesktop(){
       row.append(elem('strong','',label),elem('div','',String(value||'Inte angivet av runtime')));
       row.style.whiteSpace='pre-wrap';row.style.overflowWrap='anywhere';return row;
     };
-    const status=elem('p','',approvalFresh?'OPERATÖRSBESLUT KRÄVS':'ANSLUTNING SAKNAS – senaste kända beslut');
+    const status=elem('p','',approvalFresh?(a.status==='BLOCKER'?'UPPDRAGET HAR ETT HINDER':'OPERATÖRSBESLUT KRÄVS'):'ANSLUTNING SAKNAS · senaste kända status');
     status.setAttribute('role','status');status.style.color='#ffb4ba';
     const panel=elem('div','gallery-list');
     panel.style.fontFamily='ui-monospace, monospace';
-    const mission=d.missionId||d.mission?.id;
+    const mission=d.missionIds?.join(', ')||d.missionId||d.mission?.id;
     const target=d.goal||d.mission?.goal||d.objective||d.jobId||d.actionId||mission;
-    panel.append(status,field('Gäller',a.title||a.id),field('Varför beslut krävs',a.reason),
+    panel.append(status,field('Gäller',a.title||a.id),field(a.status==='BLOCKER'?'Vad som hindrar uppdraget':'Varför beslut krävs',a.reason),
       field('Blockerar',target||('Beslut för: '+(a.title||a.id)+(a.reason?' — '+a.reason:''))),
       field('Källa / risk / status',[a.source,a.kind,a.risk,a.status].filter(Boolean).join(' / ')));
     if(mission)panel.append(field('Uppdrags-ID',mission));
+    if(d.latestReceipt?.error)panel.append(field('Senaste felet',d.latestReceipt.error));
     if(a.createdAt)panel.append(field('Begärt',a.createdAt));
     const missing=[d.error,d.code,d.errorCode,d.latestReceipt?.error,d.latestReceipt?.code].includes('NOVA_MISSION_NOT_FOUND');
     if(missing)panel.append(elem('p','task-blocker','Uppdraget finns inte i exekveraren. Beslut kan inte skickas.'));
@@ -2026,14 +2052,14 @@ function createGalleryDesktop(){
     host.replaceChildren(panel);
   }
   async function decideApproval(id,choice){
-    const a=approvalItems.get(id),state=approvalState.get(id),w=wins.get(id);
+    const a=approvalItems.get(id),state=approvalState.get(id);
     if(!approvalFresh||!a||!state||state.busy||state.submitted||!a.actions?.includes(choice))return;
     const d=a.details||{};
     if([d.error,d.code,d.errorCode,d.latestReceipt?.error,d.latestReceipt?.code].includes('NOVA_MISSION_NOT_FOUND'))return;
     const positive=positiveApproval.has(choice);
     // Explicit, scoped confirmation; never auto-approve or bypass server policy.
     if(!window.confirm(approvalLabels[choice]+': '+(a.title||a.id)+'\nRisk: '+(a.risk||'UNKNOWN')+'\n'+(a.reason||'')+'\n\nBeslutet gäller endast denna begäran.'))return;
-    state.busy=true;state.message='Skickar beslut till runtime…';renderApproval(id,w.body);
+    state.busy=true;state.message='Skickar beslut till runtime…';refreshApprovalView();
     try{
       const data=await api('/api/aura/workbench/approvals/'+encodeURIComponent(a.id)+'/decision',{
         decision:choice,note:'Explicit operator decision from JACO Desktop approval terminal',
@@ -2042,7 +2068,7 @@ function createGalleryDesktop(){
       if(data.success===false)throw Error('Decision rejected');
       state.submitted=true;state.message='Beslut skickat. Väntar på verifierad uppdatering.';
     }catch(error){state.message='Beslutet är inte verifierat: '+String(error.message||error);}
-    finally{state.busy=false;if(approvalItems.has(id))renderApproval(id,w.body);void refreshApprovals();}
+    finally{state.busy=false;refreshApprovalView();void refreshApprovals();}
   }
   async function refreshApprovals(){
     if(approvalLoading)return;
@@ -2050,29 +2076,29 @@ function createGalleryDesktop(){
     try{
       const data=await get('/api/aura/workbench/approvals');
       if(data.schema!=='jaco.operator-approval-center/v1'||!Array.isArray(data.items))throw Error('Invalid approval snapshot');
-      const wasFresh=approvalFresh;approvalFresh=true;
+      let changed=!approvalFresh;approvalFresh=true;
       const live=new Set();
       for(const a of data.items){
-        if(!a||typeof a.id!=='string'||!a.id)continue;
-        const id=approvalPrefix+a.id;live.add(id);
-        const previous=approvalItems.get(id),changed=JSON.stringify(previous)!==JSON.stringify(a);
+        if(!a||typeof a.id!=='string'||!a.id||live.has(a.id))continue;
+        const id=a.id;live.add(id);
+        const previous=approvalItems.get(id);
         approvalItems.set(id,a);
         if(!previous){
-          approvalState.set(id,{busy:false,submitted:false,message:''});open(id);
-        }else if(changed||!wasFresh){
-          if(changed){const state=approvalState.get(id);if(state&&!state.busy){state.submitted=false;state.message='';}}
-          const w=wins.get(id);if(w)renderApproval(id,w.body);
+          approvalState.set(id,{busy:false,submitted:false,message:''});changed=true;
+        }else if(JSON.stringify(previous)!==JSON.stringify(a)){
+          const state=approvalState.get(id);if(state&&!state.busy){state.submitted=false;state.message='';}
+          changed=true;
         }
       }
       for(const id of approvalItems.keys()){
         if(live.has(id))continue;
-        const w=wins.get(id);
-        // Only a successful authoritative snapshot may remove a pending window.
-        if(w){w.approvalPulse?.cancel();visibility(id,'closed');w.el.remove();wins.delete(id);}
         approvalItems.delete(id);approvalState.delete(id);
+        if(selectedApproval===id)selectedApproval=null;
+        changed=true;
       }
+      if(changed)refreshApprovalView();
     }catch(error){
-      if(approvalFresh){approvalFresh=false;for(const id of approvalItems.keys()){const w=wins.get(id);if(w)renderApproval(id,w.body);}}
+      if(approvalFresh){approvalFresh=false;refreshApprovalView();}
     }finally{approvalLoading=false;}
   }
 
@@ -2107,6 +2133,8 @@ function createGalleryDesktop(){
   bind('taskGallery',()=>toggle('apps'));
   // Keep the existing single conversation; it is available from the launcher,
   // not artificially counted as a running application on startup.
+  const approvalButton=makeDesktopTaskButton(document,'Beslut och hinder',()=>toggle('approvals'));
+  $('galleryRunning').append(approvalButton);
   open('apps');open('aura');
   void refreshApprovals();
   setInterval(()=>void refreshApprovals(),1500);
