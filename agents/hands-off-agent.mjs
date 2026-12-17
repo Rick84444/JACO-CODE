@@ -2871,7 +2871,10 @@ export async function main() {
   try { await flushRelayReceipts(workplace.client); }
   catch (error) { log("warn", "workplace", `ChatGPT receipt pending: ${error.message}`); }
   let laserWatcher = null;
-  if (!DEVICE_MODE && process.env.JACO_AURA_DESKTOP_SANDBOX === 'host-operator') {
+  let laserAttemptAt = 0;
+  async function ensureLaserWatcher() {
+    if (laserWatcher || DEVICE_MODE || process.env.JACO_AURA_DESKTOP_SANDBOX !== 'host-operator' || Date.now() - laserAttemptAt < 30_000) return;
+    laserAttemptAt = Date.now();
     try {
       const session = await computerSessionStatus();
       const grant = virtualInputGrant({ session });
@@ -2887,7 +2890,8 @@ export async function main() {
         laserWatcher.start();
       } else log('warn', 'laser-vision', grant.reason);
     } catch (error) { log('warn', 'laser-vision', String(error?.message || error).slice(0, 180)); }
-  }
+    }
+  await ensureLaserWatcher();
   const githubControlTimer = startGithubControlPolling(state);
   activeWorkplace = workplace;
   if (workplace.registration?.agentId) state.agentId = workplace.registration.agentId;
@@ -2917,6 +2921,7 @@ export async function main() {
       continue;
     }
     if (pausedForWorkplace) { log("ok", "agent", "Workplace READY again; resuming"); pausedForWorkplace = false; }
+    await ensureLaserWatcher();
     // A temporary post failure must not lose the receipt after bootstrap ACK.
     // Idempotent Workplace event IDs permit safe retry without duplicate events.
     if (relayReceipts.size) {
