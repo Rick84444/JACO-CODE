@@ -2,7 +2,8 @@
 //   providers  known local endpoints and providers whose key is already configured are probed; a chat model is
 //              adopted only when the operator chose none
 //   tools      every MCP server that is not switched off and not waiting for a missing credential is started; one
-//              that stopped or crashed is started again, with a growing pause between attempts
+//              that stopped or crashed is started again, with a growing pause between attempts. One stopped for being
+//              idle (status IDLE) is left alone: its next call starts it
 // No key guessing, account creation, downloads or purchases (JACO Connect does those, on request). Listing models
 // is not a tool-capability test. What cannot be fixed here is reported with what the operator can do about it.
 const RETRY_FROM_MS = 30_000, RETRY_MAX_MS = 10 * 60_000, START_CONCURRENCY = 3;
@@ -43,6 +44,8 @@ export function automaticConnections({ registry, mcpHost, env = process.env, now
       // Off is an operator boundary, including failed configurations.
       if (s.agentAccess === 'off') { retry.delete(s.id); out.push({id:s.id,state:'INVALID',tools:[],remedy:'Disabled server; inspect its configuration in Integrations.'}); continue; }
       if (s.status === 'READY') { retry.delete(s.id); out.push({ id: s.id, state: 'CONNECTED', tools: s.tools.map(t => t.name) }); continue; }
+      // Stopped for being idle, with its verified tools: the next call starts it. Restarting it here would undo that.
+      if (s.status === 'IDLE') { retry.delete(s.id); out.push({ id: s.id, state: 'IDLE', tools: s.tools.map(t => t.name) }); continue; }
       if (s.oauthState && s.credentialConfigured === false) {
         retry.delete(s.id);
         const refreshing=s.oauthState==='REFRESHING';

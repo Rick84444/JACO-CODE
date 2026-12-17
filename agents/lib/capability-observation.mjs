@@ -92,7 +92,9 @@ export function observationsFromMissions({ agentId = 'aura', tools = [], mcpServ
     const key = mcpToolKey(s.id, t.name);
     registered.add(key);
     enabled.set(key, s.agentAccess !== 'off' && t.agentAllowed !== false);
-    probes.set(key, { ok: s.status === 'READY', at: new Date(now).toISOString(), source: `mcp-host:${s.id}`, error: s.status === 'READY' ? null : (s.error || s.status) });
+    // IDLE: verified, then stopped for lack of use; the next call starts it again.
+    const usable = s.status === 'READY' || s.status === 'IDLE';
+    probes.set(key, { ok: usable, at: new Date(now).toISOString(), source: `mcp-host:${s.id}`, error: usable ? null : (s.error || s.status) });
   }
   return [...new Set([...registered, ...latest.keys()])].filter(t => ID.test(t)).sort().map(tool =>
     observe({ agentId, tool, registered: registered.has(tool), operatorEnabled: enabled.has(tool) ? enabled.get(tool) : isEnabled(tool),

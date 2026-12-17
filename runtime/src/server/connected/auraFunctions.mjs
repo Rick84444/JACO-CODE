@@ -29,7 +29,7 @@ export function projectAuraFunctions({ workplace = null, coordinator = null, gra
     return Number.isFinite(at) && Number.isFinite(Date.parse(now)) && Date.parse(now) - at >= 0 && Date.parse(now) - at <= 180000;
   }).length;
   const toolRows = Array.isArray(tools) ? tools : null;
-  const connectedTools = toolRows?.filter(tool => tool.status === 'READY').length ?? null;
+  const connectedTools = toolRows?.filter(tool => tool.status === 'READY' || tool.status === 'IDLE').length ?? null;
   const states = {
     reason: chosen ? 'OBSERVED' : seerReachable ? observed(Boolean(model?.model), 'NO_MODEL_OBSERVED') : 'UNAVAILABLE',
     plan: !seerReachable ? 'UNAVAILABLE' : observed(Array.isArray(graphs), 'UNOBSERVED'),
