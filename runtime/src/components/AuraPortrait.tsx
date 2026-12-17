@@ -136,7 +136,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
     const plan=takePerformancePlan(latestReply.id,text);
     const gate=createCueGate((cue:{type:string;value:string})=>{
       void cue;
-      
+
     });
     const token=gate.begin();let cueIndex=0;
     // Aura's own female neural voice (the same engine as her voice notes), played through an audio element so
@@ -201,7 +201,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
       gate.play(token,cueIndex,parts[cueIndex]?.cues);
       let tap: MediaStream | null=null;
       try{tap=(audio as HTMLAudioElement & {captureStream?:()=>MediaStream}).captureStream?.()??null;}catch{/* PCM analysis works without captureStream. */}
-      
+
       callHost.current?.attachAudio(audio);
     };
     const playPart = (part: Awaited<ReturnType<typeof synthesize>>) => new Promise<void>((resolve, reject) => {
@@ -210,7 +210,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
       // Join late analysis against currentTime, never restart or delay audible speech.
       void part.analysis.then(timeline=>{
         if(!timeline||controller.signal.aborted||utterance.current!==handle||generation!==partGeneration)return;
-        
+
       });
       const finish=(error?:unknown)=>{controller.signal.removeEventListener('abort',cancel);clearPlayback();error?reject(error):resolve();};
       const cancel=()=>finish(new Error('VOICE_CANCELLED'));
