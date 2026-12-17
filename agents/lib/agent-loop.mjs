@@ -429,7 +429,7 @@ export async function runAgentMission({
           return end({ deferred: true, recovery: 'WAIT_PROVIDER', reason: modelIssue }, {});
         }
         // Configuration, credentials and policies remain explicit blockers.
-        if (/^AURA_(MODEL_SELECTION_REQUIRED|SELECTED_MODEL_UNAVAILABLE)/.test(modelIssue)) {
+        if (/^(?:AURA_(?:MODEL_SELECTION_REQUIRED|SELECTED_MODEL_UNAVAILABLE)|MODEL_VISION_FEED_)/.test(modelIssue)) {
           return end({ blocked: true, reason: modelIssue }, { error: `PLANNER_BLOCKED:${modelIssue}` });
         }
         // No model answered at all: give the mission back untouched; the next tick tries again.

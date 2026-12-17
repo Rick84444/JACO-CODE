@@ -170,3 +170,22 @@ För valfritt sista oberoende filbevis kan gästproben anropas med `-MissionId`,
 - Ursprunglig implementation: [PR #362](https://github.com/Rick84444/JACO-CODE/pull/362).
 
 **Begränsning:** Denna manual är rekonstruerad och granskad mot incheckad kod. Den dokumenterar **inte** någon redan uppmätt installation på användarens Windows-dator. Godkänd GitHub Actions-CI är inte ett verkligt Chrome Remote Desktop-/Hyper-V-slutprov.
+
+## Pilot: automatic window images for an active planner
+
+This is not video streaming into a normal ChatGPT conversation. Local Desktop preview is unchanged. For one explicitly armed mission, the selected JACO planner can get one new image per inference turn, without proposing a screenshot task or waking the model in the background. The feed does not grant click authority or verify that an action succeeded.
+
+For a supervised first Windows test, use a disposable Notepad window containing only test text. Arm the pilot **locally**, never by a chat instruction, with:
+
+- `JACO_LASER_VISION_MODEL_FEED=1` and the separate cloud-image consent `NOVA_ALLOW_CLOUD_IMAGES=1`.
+- `JACO_LASER_VISION_FEED_MISSION`: the exact active mission ID. The mission needs its operator-selected model pin and normal screenshot permission.
+- `JACO_LASER_VISION_FEED_HWND`, `JACO_LASER_VISION_FEED_PID`, `JACO_LASER_VISION_FEED_PROCESS`: the approved foreground window and process, with an active Desktop grant for that process.
+- `JACO_LASER_VISION_FEED_EXPIRES_AT`: expiry in ISO 8601, no more than ten minutes ahead.
+
+Use a compatible vision model explicitly selected in JACO on the direct OpenAI or Gemini chat-completions API route. The subscription-based ChatGPT planner, the external Harness chat, and the Gemini native Computer Use adapter do not gain this feed. The feed makes no extra model calls, but images count toward the chosen model's normal budget. Only the exact pinned provider can receive them; no redirect or send to an alternate model is allowed by the feed.
+
+The feed reads only the named window's own surface, not a crop of the monitor. Changed focus, a mismatched process, a revoked grant, a changed mission, a paused/stopped executor or an expired test blocks further captures or delivery. Use the existing kill switch or create `laser-vision-feed.stop` in the executor's state directory to stop the feed. A stopped provider turn cannot recall an image already sent. Images are not stored in mission receipts; they are ephemeral in the executor, and the provider still receives the image when allowed.
+
+Acceptance: with only test text, independently change the visible text twice during two planned turns. Verify the selected model receives the new window image each time without calling screenshot. Switch foreground, revoke the grant and use the stop file in separate cases; no later turn should get pixels. Reopening or moving the window is not permission to bind a replacement. Run on Windows against the exact candidate before calling the feed live.
+
+For the armed pilot mission, a missing or stale frame blocks that planning turn instead of sending a text-only request. OpenAI direct uses low image detail. Set up a disposable Windows window, display two unpredictable short labels in order and have the selected model report each without asking for a screenshot. Then switch focus or stop the feed: no new image should be sent and visual work must block. Test executor pause independently. Ordinary external ChatGPT sessions through JACO Harness are not part of this image path.

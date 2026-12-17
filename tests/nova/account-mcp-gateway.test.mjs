@@ -350,6 +350,24 @@ test('MCP handshake, tool list and protocol errors', async () => {
   assert.equal((await (await w.rpc(token, 'resources/list')).json()).error.code, -32601);
 });
 
+test('preview consent starts with base access and scope view is not a local grant', async () => {
+  const w = world();
+  const { html, tokens } = await w.connect('owner', { ticked: [] });
+  assert.match(html, /value="jaco\.read" checked disabled/);
+  for (const scope of ['jaco.tools', 'jaco.write', 'jaco.goal', 'jaco.memory']) {
+    assert.ok(html.includes(`value="${scope}">`), scope);
+    assert.ok(!html.includes(`value="${scope}" checked`), scope);
+  }
+  assert.equal(tokens.scope, 'jaco.read');
+  const account = (await w.call(tokens.access_token, 'jaco_account')).structuredContent;
+  assert.equal(account.toolAccess.catalogTotal, TOOLS.length);
+  assert.deepEqual(account.toolAccess.grantedScopes, ['jaco.read']);
+  for (const tool of ['jaco_submit_goal', 'jaco_write_file', 'jaco_memory_write', 'jaco_read_file']) {
+    assert.ok(!account.toolAccess.scopeCandidates.includes(tool), tool);
+  }
+  assert.match(account.toolAccess.note, /not a local grant/);
+});
+
 test('a permission the user unticked is not used', async () => {
   const w = world(), pc = await w.pc('owner', async () => ({ status: 200, body: {} }));
   const { tokens } = await w.connect('owner', { ticked: ['jaco.tools'] });
@@ -366,7 +384,7 @@ test('no computer, offline, several computers and an old JACO each say what to d
   assert.deepEqual(none.structuredContent.computers, []); assert.equal(none.structuredContent.steps.length, 3);
   assert.match(none.structuredContent.installUrl, /^https:\/\/[^/]+\/link\/install\.html$/, 'a chat that finds no computer hands the user the install page');
   assert.equal(none.structuredContent.firstRun, true);
-  assert.match(none.structuredContent.doThisFirst, /JACO Link[\s\S]*JACO-Setup\.exe[\s\S]*full access[\s\S]*same Google account/, 'the chat is told every step of the first run');
+  assert.match(none.structuredContent.doThisFirst, /JACO Link[\s\S]*JACO-Setup\.exe[\s\S]*optional[\s\S]*same Google account/, 'the chat is told every step of the first run');
   const refused = (await w.call(token, 'jaco_plan')).structuredContent;
   assert.equal(refused.error, 'NO_COMPUTER'); assert.equal(refused.installUrl, none.structuredContent.installUrl);
   const pc = await w.pc('owner', async () => ({ status: 403, body: { error: 'REMOTE_CALL_NOT_PERMITTED' } }));
@@ -892,6 +910,17 @@ test('context reports permission gaps without dispatching ungranted reads', asyn
   }
 });
 
+test('context does not interpret a degraded plan as an empty plan', async () => {
+  const w = world();
+  await w.pc('owner', async rpc => ({
+    status: 200, body: rpc.path === '/api/aura/plan' ? { plans: [], degraded: true } : {},
+  }));
+  const token = (await w.connect('owner', { ticked: [] })).tokens.access_token;
+  const context = (await w.call(token, 'jaco_context')).structuredContent;
+  assert.equal(context.goals, null);
+  assert.equal(context.parts.plan.reason, 'SEER_PLAN_UNAVAILABLE');
+});
+
 test('jaco_context gives one briefing and names what is missing instead of failing', async () => {
   const w = world(), token = (await w.connect('owner')).tokens.access_token;
   await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.0' } }
@@ -919,6 +948,7 @@ test('jaco_context explains a default folder that could not be made, and an old 
 });
 
 test('direct MCP tools share one workspace and one receipt per request without a background goal', async t => {
+  const { projectLinkReceipts } = await import('../../runtime/src/server/connected/linkReceipts.mjs');
   const { createLinkWorkspace } = await import('../../runtime/src/server/connected/linkWorkspace.mjs');
   const { tmpdir } = await import('node:os');
   const path = await import('node:path');
@@ -929,7 +959,7 @@ test('direct MCP tools share one workspace and one receipt per request without a
   const filename = path.join(root, 'sample.txt');
   fs.writeFileSync(filename, 'one\nneedle\n');
   const actions = [];
-  const ws = createLinkWorkspace({
+  const openWorkspace = () => createLinkWorkspace({
     file: path.join(dir, 'access.json'), root: () => root,
     resolve(rel) {
       const file = path.resolve(root, rel);
@@ -938,11 +968,12 @@ test('direct MCP tools share one workspace and one receipt per request without a
     },
     queue: a => actions.push(a), find: id => actions.find(a => a.id === id),
   });
+  let ws = openWorkspace();
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
   const token = (await w.connect('owner')).tokens.access_token;
   const pc = await w.pc('owner', async rpc => {
     const ok = data => ({ status: 200, body: { success: true, ...data } });
-    if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.0' });
+    if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.6' });
     const fn = { read: 'read', search: 'search', edit: 'proposeEdit', write: 'proposeWrite', status: 'status' }[rpc.path.split('/').pop()];
     assert.ok(fn && rpc.path.includes('/workspace/'));
     try { return ok(await ws[fn](fn === 'status' ? rpc.body.actionId : rpc.body)); }
@@ -977,6 +1008,21 @@ test('direct MCP tools share one workspace and one receipt per request without a
   assert.equal(actions.length, 2, 'only mandated file receipts reached the queue');
   assert.equal(fs.readFileSync(filename, 'utf8'), 'next', 'mandated writes landed directly');
   assert.equal(pc.seen.some(r => r.path.endsWith('/start-goal')), false);
+  // Reopen the durable workspace with a fresh process-local queue. The original
+  // result must still match a second independent chat and the IDE projection.
+  ws = openWorkspace();
+  const second = (await w.connect('owner')).tokens.access_token;
+  const fromSecond=(await w.call(second,'jaco_action_status',{actionId:proposal.actionId})).structuredContent;
+  const fromBoard=projectLinkReceipts(ws.receiptActions(), id=>ws.status(id)).find(r=>r.actionId===proposal.actionId);
+  assert.equal(fromSecond.verified,true);
+  assert.deepEqual([fromSecond.afterHash,fromSecond.mandateId],[proposal.sha256,mandate.mandateId]);
+  assert.deepEqual([fromBoard.actionId,fromBoard.sha256,fromBoard.mandateId],[proposal.actionId,proposal.sha256,mandate.mandateId]);
+  assert.equal(fromBoard.verified,true);
+  const denied=await w.call(second,'jaco_write_file',{path:'../never-created.txt',content:'no',requestId:'fixture-outside-01'});
+  assert.ok(denied.isError || denied.structuredContent?.success===false);
+  assert.equal(fs.existsSync(path.join(dir,'never-created.txt')),false);
+  assert.equal(fs.readFileSync(filename,'utf8'),'next');
+
 });
 
 test('authorization requires terms before consent and before issuing a code', async () => {
@@ -1112,6 +1158,39 @@ test('missing goal ID or a failed intake write never yields ACCEPTED or dispatch
   }
 });
 
+
+test('Nova admission retains its mission ID and degraded plan visibility through the paired gateway', async () => {
+  const w = world({ MCP_GOAL_INTAKE_ENABLED: '1' });
+  const goalId = 'nova-fallback-test';
+  let calls = 0;
+  await w.pc('degraded-intake', rpc => {
+    if (rpc.path === '/api/aura/workbench/start-goal') {
+      calls++;
+      assert.match(rpc.body.requestId, /^mcp-[A-Za-z0-9_-]{20,96}$/);
+      return { status: 201, body: { success: true, goalId, engine: 'nova', degraded: true, execution: 'NOT_VERIFIED' } };
+    }
+    return { status: 200, body: { plans: [], degraded: true, graphError: 'raw runtime detail' } };
+  });
+  const a = (await w.connect('degraded-intake')).tokens.access_token;
+  const b = (await w.connect('degraded-intake')).tokens.access_token;
+  const args = { computer: PC, requestId: 'degraded-intake-request', goal: 'Count lines in the sample.' };
+  const submission = (await w.call(a, 'jaco_submit_goal', args)).structuredContent;
+  assert.equal(submission.state, 'ACCEPTED');
+  assert.equal(submission.goalId, goalId);
+  assert.equal(submission.engine, 'nova');
+  assert.equal(submission.degraded, true);
+  const retry = (await w.call(a, 'jaco_submit_goal', args)).structuredContent;
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.goalId, goalId);
+  assert.equal(calls, 1);
+  const plan = (await w.call(b, 'jaco_plan', { computer: PC, goalId, view: 'brief' })).structuredContent;
+  assert.equal(plan.degraded, true);
+  assert.equal(plan.graphError, 'SEER_PLAN_UNAVAILABLE');
+  assert.equal(plan.goals[0].id, goalId);
+  assert.equal(plan.goals[0].status, 'RECEIVED_NOT_VERIFIED');
+  assert.equal(plan.goals[0].evidenceCount, 0);
+});
+
 test('tool workshop: a chat develops against hidden tests or hands the job to the computer, once per requestId', async () => {
   const w = world();
   const pc = await w.pc('owner', async rpc => rpc.path.endsWith('/develop/start')
@@ -1134,4 +1213,17 @@ test('tool workshop: a chat develops against hidden tests or hands the job to th
   assert.equal(pc.seen.length, before, 'refused requests never reach the computer');
   const readOnly = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
   assert.equal((await w.call(readOnly, 'jaco_develop_start', { requestId: 'request-four1', task: { ref: 'csv-parse' } })).structuredContent.error, 'PERMISSION_MISSING');
+});
+
+test('workshop is not sent to an installed 0.25.5 computer', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
+  const pc = await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity'
+    ? { status: 200, body: { success: true, version: '0.25.5' } }
+    : { status: 200, body: { success: true } });
+  const token = (await w.connect('owner')).tokens.access_token;
+  const args = { computer: PC, requestId: 'request-old-workshop', task: { ref: 'csv-parse' } };
+  const old = (await w.call(token, 'jaco_develop_start', args)).structuredContent;
+  assert.equal(old.available, false);
+  assert.equal(old.reason, 'NOT_AVAILABLE_ON_THIS_COMPUTER_YET');
+  assert.equal(pc.seen.some(r => r.path.includes('/develop/')), false);
 });

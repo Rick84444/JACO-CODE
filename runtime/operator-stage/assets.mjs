@@ -17,6 +17,7 @@ export const AURA_STAGE_FILES=Object.freeze({
   'vendor/aura334.webp':'operator-stage/aura334.webp',
   'vendor/blink334.webp':'operator-stage/blink334.webp',
   "vendor/gameboard-mark.mjs": "public/branding/gameboard-mark.mjs",
+  "vendor/reverseGoalLayout.mjs": "src/lib/reverseGoalLayout.mjs",
   "vendor/auraSpeechTimeline.mjs": "src/lib/auraSpeechTimeline.mjs",
   "vendor/auraSpeechAnalysis.mjs": "src/lib/auraSpeechAnalysis.mjs",
   "vendor/auraFaceCoordination.mjs": "src/lib/auraFaceCoordination.mjs",

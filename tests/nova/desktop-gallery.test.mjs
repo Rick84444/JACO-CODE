@@ -75,7 +75,7 @@ test('one application launcher; dynamic terminals do not duplicate catalogue ent
  assert.ok(!ids.includes('term:node'));
  assert.equal(f.$('desktopStart').hidden,true);
  assert.equal(f.$('taskAura').hidden,true);
- assert.deepEqual(f.$('galleryRunning').children.map(e=>e.textContent),['Aura']);
+ assert.deepEqual(f.$('galleryRunning').children.map(e=>e.textContent),['Beslut och hinder','Aura']);
  // Aura is initially foreground: first click focuses the launcher, second minimizes it.
  f.$('taskGallery').events.click({preventDefault(){},stopImmediatePropagation(){}});
  assert.equal(f.g.isOpen('apps'),true);

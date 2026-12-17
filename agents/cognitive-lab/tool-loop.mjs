@@ -26,27 +26,29 @@ const loopOptions = () => ({ maxIterations: Number(opt('max-iterations', 5)), bu
 
 async function runTasks(tasks, stateDir, useMemory, model) {
   const reports = [];
-  let spent = 0;
+  let spent = 0, costComplete = true;
   const budget = Number(opt('budget-usd', 1));
   for (const taskId of tasks) {
+    if (!costComplete) { reports.push({ task: taskId, skipped: 'cost-unavailable' }); continue; }
     const remaining = budget - spent;
     if (remaining <= 0) { reports.push({ task: taskId, skipped: 'budget' }); continue; }
     const report = await runToolLoop({ state: stateDir, taskId, tasksDir, client: model, useMemory, ...loopOptions(), budgetUsd: remaining });
     spent += report.spentUsd;
+    costComplete = costComplete && report.costComplete === true;
     reports.push(report);
   }
-  return { reports, spentUsd: Number(spent.toFixed(6)) };
+  return { reports, spentUsd: Number(spent.toFixed(6)), costComplete };
 }
 const summary = r => r.skipped ? { task: r.task, skipped: r.skipped } : { task: r.task, accepted: r.accepted, stopReason: r.stopReason,
-  iterations: r.iterationsUsed, firstPass: r.attempts.find(a => a.iteration === 1)?.passed ?? null, total: r.attempts.find(a => a.total)?.total ?? null,
-  lessonsOffered: r.lessonsOffered, lessonsRecorded: r.lessonsRecorded, lessons: r.lessons ?? [], hintsOffered: r.hintsOffered ?? 0, spentUsd: r.spentUsd, durationMs: r.durationMs };
+  codeHash: r.verifiedCodeHash, iterations: r.iterationsUsed, firstPass: r.attempts.find(a => a.iteration === 1)?.passed ?? null, total: r.attempts.find(a => a.total)?.total ?? null,
+  lessonsOffered: r.lessonsOffered, lessonsRecorded: r.lessonsRecorded, lessons: r.lessons ?? [], hintsOffered: r.hintsOffered ?? 0, spentUsd: r.spentUsd, costComplete: r.costComplete === true, durationMs: r.durationMs };
 
 try {
   if (command === 'run') {
     const tasks = flag('all') ? listTasks(tasksDir) : String(opt('task', '')).split(',').filter(Boolean);
     if (!tasks[0]) throw new Error('Give --task NAME or --all');
-    const { reports, spentUsd } = await runTasks(tasks, state, !flag('no-memory'), client());
-    console.log(JSON.stringify({ state, spentUsd, results: reports.map(summary) }, null, 2));
+    const { reports, spentUsd, costComplete } = await runTasks(tasks, state, !flag('no-memory'), client());
+    console.log(JSON.stringify({ state, spentUsd, costComplete, results: reports.map(summary) }, null, 2));
     if (reports.some(r => !r.accepted)) process.exitCode = 2;
   } else if (command === 'inspect') {
     const k = verifiedKnowledge(state);

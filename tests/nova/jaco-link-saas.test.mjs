@@ -208,7 +208,10 @@ test('mobile app has real installable assets and actual branded memory icon',()=
   assert.match(read(base+'remote.js'),/import \{ runtimeIdentityLabel \} from '\.\/runtime-identity\.js'/);
   assert.match(read(base+'runtime-identity.js'),/self-reported/);
   assert.match(read(base+'remote.js'),/activeView=view/);
-  assert.match(read(base+'remote.js'),/refresh\(activeView\)/);
+  assert.match(read(base+'remote.js'),/if\(changed&&view!=='terminal'\)void refresh\(view\)/);
+  assert.match(read(base+'remote.js'),/manualButton\('refresh-dashboard',refreshCore\)/);
+  const presence = read(base+'remote.js').split('async function getHosts(){')[1].split('async function refreshIdentity(){')[0];
+  assert.doesNotMatch(presence, /wsSend\(|refreshIdentity\(|refresh\(activeView\)/, 'idle presence must not spend runtime quota');
   assert.match(read(base+'remote.js'),/Runtime status out of date/);
   assert.match(read(base+'remote.html'),/id="runtimeIdentity"/);
   assert.match(read(base+'remote.js'),/\/api\/aura\/workbench\/missions\//);

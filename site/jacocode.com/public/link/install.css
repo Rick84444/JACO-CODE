@@ -6,3 +6,5 @@
 .install .step p{margin:6px 0}.install .step small,.install .fine{color:var(--muted)}
 .install .btn{display:inline-block;padding:12px 18px;border-radius:12px;background:var(--grad);color:#07101f;font-weight:700;text-decoration:none}
 .install .btn:focus-visible{outline:3px solid #84e3f3;outline-offset:2px}
+
+.install .btn[hidden]{display:none}

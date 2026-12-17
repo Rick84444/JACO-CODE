@@ -2,10 +2,12 @@ import { FinancialOptionsPanel, type FinancialOptions } from './FinancialOptions
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, ShieldAlert, MessageSquare, GitBranch, X } from 'lucide-react';
 import { readAuraResponse } from '../lib/auraApi.mjs';
-import { buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
+import { createBoardFeedReader, updateBoardFeed } from '../lib/gameboardFeeds.mjs';
+import { approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import { LocalMemoryPanel } from './LocalMemoryPanel';
 import { MetaLessonsPanel } from './MetaLessonsPanel';
+import { verifiedPlanProgress } from '../lib/reverseGoalLayout.mjs';
 import { ReverseGoalCanvas } from './ReverseGoalCanvas';
 import { GameboardMark } from './GameboardMark';
 import { ToolWorkshopPanel } from './ToolWorkshopPanel';
@@ -392,10 +394,10 @@ function Card({ label, onClose, children }: { label: string; onClose: () => void
   </div>;
 }
 
-function StepCard({ plan, node, decisions, missions, onPick, onClose, onSaved }: { plan: Plan; node: Node; decisions: Decision[]; missions: ObservedMission[]; onPick: (key: string | null) => void; onClose: () => void; onSaved: () => void }) {
+function StepCard({ plan, node, planCurrent, decisions, missions, onPick, onClose, onSaved }: { plan: Plan; node: Node; planCurrent: boolean; decisions: Decision[]; missions: ObservedMission[]; onPick: (key: string | null) => void; onClose: () => void; onSaved: () => void }) {
   const { tr } = useUiLanguage();
   const waiting = decisions.filter(d => node.missionId && decisionMission(d) === node.missionId);
-  const askYes = node.needs.filter(x => x.approval || x.state === 'approval');
+  const askYes = planCurrent ? node.needs.filter(x => x.approval || x.state === 'approval') : [];
   const receipts = node.evidenceRefs || [];
   const stepMission = missions.find(m => node.missionId && m.identity === node.missionId && missionControlState(m).live) || null;
   const reportedWithoutReceipt = node.status === 'VERIFIED' && receipts.length === 0;
@@ -436,11 +438,12 @@ function StepCard({ plan, node, decisions, missions, onPick, onClose, onSaved }:
   </Card>;
 }
 
-function GoalCard({ plan, missions, onClose, onSaved }: { plan: Plan; missions: ObservedMission[]; onClose: () => void; onSaved: () => void }) {
+function GoalCard({ plan, planCurrent, missions, onClose, onSaved }: { plan: Plan; planCurrent: boolean; missions: ObservedMission[]; onClose: () => void; onSaved: () => void }) {
   const { tr } = useUiLanguage();
+  const progress = verifiedPlanProgress(plan.nodes);
   const mine = missions.filter(m => missionControlState(m).live && plan.nodes.some(n => n.missionId === m.identity));
   return <Card label={plan.objective} onClose={onClose}>
-    <div className="flex items-center gap-2 text-xs uppercase tracking-widest text-yellow-300"><GoalMark size={40} />{tr('Målet', 'The goal')} · {tr('Klart', 'Done')} {plan.progress.done}/{plan.progress.total}</div>
+    <div className="flex items-center gap-2 text-xs uppercase tracking-widest text-yellow-300"><GoalMark size={40} />{tr('Målet', 'The goal')} · {tr('Verifierat', 'Verified')} {progress.verified}/{progress.total}</div>
     <h3 className="mt-1 pr-6 text-xl font-semibold leading-snug">{plan.intuition || plan.objective}</h3>
     {plan.intuition && plan.intuition !== plan.objective && <p className="mt-3 rounded border border-neutral-700 p-2 text-xs text-neutral-300">{tr('Nuvarande strategiskt delmål','Current strategic subgoal')}: {plan.objective}</p>}
     {plan.abilities && <p className={`mt-3 text-sm ${plan.abilities.missing.length ? 'text-amber-200' : 'text-emerald-300'}`} data-testid="aura-abilities">{plan.abilities.text}</p>}
@@ -449,7 +452,7 @@ function GoalCard({ plan, missions, onClose, onSaved }: { plan: Plan; missions: 
     {plan.needsApproval.length > 0 && <p className="mt-3 flex items-center gap-1.5 text-sm text-amber-300"><ShieldAlert size={14} />{tr('Behöver ditt godkännande när det blir aktuellt', 'Needs your approval when the time comes')}: {plan.needsApproval.map(n => n.label).join(', ')}</p>}
     {plan.changes.length > 0 && <div className="mt-4"><div className="flex items-center gap-1 text-xs uppercase tracking-widest text-neutral-400"><GitBranch size={12} />{tr('Ändringar i planen', 'Changes to the plan')}</div>
       {plan.changes.map((c, i) => <p key={i} className="mt-1 text-sm text-neutral-300">{c.reason}</p>)}</div>}
-    <ToolWorkshopPanel goalId={plan.id} />
+    {planCurrent && <ToolWorkshopPanel goalId={plan.id} />}
     <Notes comments={plan.comments} />
     <CommentBox graphId={plan.id} nodeKey={null} onSaved={onSaved} />
   </Card>;
@@ -476,48 +479,88 @@ function Branch({ item, order, onPick, lit = '', waitingOn }: { item: TreeItem; 
 
 const short = (text: string, max = 70) => text.length > max ? text.slice(0, max - 1) + '…' : text;
 
+type BoardFeed<T> = { status: 'loading' | 'fresh' | 'stale' | 'unavailable'; data: T | null; error: string };
+type BoardPosition = { operatorGoal?: { statement: string } | null; missions: ObservedMission[]; next?: { text: string }; financialOptions?: FinancialOptions; linkReceipts: LinkReceipt[] };
+const unreadBoardFeed = { status: 'loading', data: null, error: '' } as const;
+
+async function readBoardSource(path: string, signal: AbortSignal) {
+  const response = await fetch(path, { cache: 'no-store', signal });
+  if (response.status === 401 || response.status === 403) {
+    throw Object.assign(new Error('HTTP_' + response.status), { status: response.status });
+  }
+  return readAuraResponse(response);
+}
+
 export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose, eventRevision = null, liveConnection = 'unavailable' }: { focusPlanId?: string | null; focusNodeKey?: string | null; onClose?: () => void; eventRevision?: string | null; liveConnection?: string }) {
   const { tr, language } = useUiLanguage();
-  const [plans, setPlans] = useState<Plan[] | null>(null);
-  const [observed, setObserved] = useState<{operatorGoal?:{statement:string}|null;missions?:ObservedMission[];next?:{text:string};financialOptions?:FinancialOptions;linkReceipts?:LinkReceipt[]}|null>(null);
-  const [error, setError] = useState('');
-  const [decisions, setDecisions] = useState<Decision[]>([]);
+  const [planFeed, setPlanFeed] = useState<BoardFeed<Plan[]>>(unreadBoardFeed);
+  const [positionFeed, setPositionFeed] = useState<BoardFeed<BoardPosition>>(unreadBoardFeed);
+  const [approvalFeed, setApprovalFeed] = useState<BoardFeed<Decision[]>>(unreadBoardFeed);
   const [chosen, setChosen] = useState<string | null>(focusPlanId);
   const [pinned, setPinned] = useState(Boolean(focusPlanId));
-  const readGeneration = useRef(0);
-  // The open card: a step's key, 'goal' for the goal, or nothing.
+  const readers = useRef<ReturnType<typeof createBoardFeedReader>[]>([]);
+  const eventRefresh = useRef<number | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => { if (focusPlanId) { setChosen(focusPlanId); setPinned(true); } setOpen(focusNodeKey); }, [focusPlanId,focusNodeKey]);
-  const load = useCallback(async () => {
-    const generation = ++readGeneration.current;
-    // Planning may be late or unavailable while the operator's goal and durable
-    // missions are already recorded. Read both sources independently.
-    const [planned, position, approvals] = await Promise.allSettled([
-      fetch(`/api/aura/plan?language=${encodeURIComponent(language)}`, {cache:'no-store'}).then(readAuraResponse),
-      fetch('/api/aura/workbench/gameboard', {cache:'no-store'}).then(readAuraResponse),
-      fetch('/api/aura/workbench/approvals', {cache:'no-store'}).then(readAuraResponse),
-    ]);
-    if (generation !== readGeneration.current) return;
-    if (planned.status === 'fulfilled' && planned.value?.success !== false) { setPlans(planned.value.plans || []); setError(''); }
-    else { setPlans(current=>current??[]); setError(planned.status === 'rejected' ? String(planned.reason?.message || planned.reason) : String(planned.value?.error || 'PLAN_UNAVAILABLE')); }
-    if (position.status === 'fulfilled' && position.value?.schema === 'jaco.gameboard-fabric/v1') setObserved(position.value);
-    else setObserved(null);
-    setDecisions(approvals.status === 'fulfilled' && Array.isArray(approvals.value?.items) ? approvals.value.items : []);
-  }, [language]);
+  const load = useCallback(() => readers.current.forEach(reader => reader.refresh()), []);
   useEffect(() => {
-    void load();
-    const t=window.setInterval(()=>{if(document.visibilityState==='visible')void load();},10000);
-    const visible=()=>{if(document.visibilityState==='visible')void load();};
-    document.addEventListener('visibilitychange',visible);
-    return ()=>{window.clearInterval(t);document.removeEventListener('visibilitychange',visible);readGeneration.current++;};
-  },[load]);
-  // Reuse the EXISTING Aura live stream; don't open another SSE connection.
-  // Debounce bursts so one logical mission update results in one graph refresh.
-  useEffect(()=>{
-    if(!eventRevision||document.visibilityState!=='visible')return;
-    const id=window.setTimeout(()=>void load(),450);
-    return ()=>window.clearTimeout(id);
-  },[eventRevision,load]);
+    readers.current = [
+      createBoardFeedReader({
+        read: async (signal: AbortSignal) => {
+          const value = await readBoardSource(`/api/aura/plan?language=${encodeURIComponent(language)}`, signal);
+          if (!Array.isArray(value.plans)) throw new Error('PLAN_FEED_INVALID');
+          return value.plans;
+        },
+        publish: result => setPlanFeed(previous => updateBoardFeed(previous, result)),
+      }),
+      createBoardFeedReader({
+        read: async (signal: AbortSignal) => {
+          const value = await readBoardSource('/api/aura/workbench/gameboard', signal);
+          if (value.schema !== 'jaco.gameboard-fabric/v1' || !Array.isArray(value.missions) || !Array.isArray(value.linkReceipts)) {
+            throw new Error('GAMEBOARD_POSITION_INVALID');
+          }
+          return value;
+        },
+        publish: result => setPositionFeed(previous => updateBoardFeed(previous, result)),
+      }),
+      createBoardFeedReader({
+        read: async (signal: AbortSignal) => {
+          const value = await readBoardSource('/api/aura/workbench/approvals', signal);
+          if (!Array.isArray(value.decisions) && !Array.isArray(value.items)) throw new Error('APPROVAL_FEED_INVALID');
+          return approvalDecisions(value);
+        },
+        publish: result => setApprovalFeed(previous => updateBoardFeed(previous, result)),
+      }),
+    ];
+    const visible = () => { if (!document.hidden) load(); };
+    visible();
+    const t = window.setInterval(visible, 10000);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      window.clearInterval(t);
+      if (eventRefresh.current !== null) window.clearTimeout(eventRefresh.current);
+      eventRefresh.current = null;
+      document.removeEventListener('visibilitychange', visible);
+      readers.current.forEach(reader => reader.stop());
+      readers.current = [];
+    };
+  }, [language, load]);
+  // Use the existing stream. A fixed coalescing window, unlike a resetting
+  // debounce, still refreshes when missions continuously emit revisions.
+  useEffect(() => {
+    if (!eventRevision || document.hidden || eventRefresh.current !== null) return;
+    eventRefresh.current = window.setTimeout(() => {
+      eventRefresh.current = null;
+      if (!document.hidden) load();
+    }, 450);
+  }, [eventRevision, load]);
+  const plans = planFeed.data;
+  const observed = positionFeed.data;
+  const decisions = approvalFeed.data || [];
+  const approvalsCurrent = approvalFeed.status === 'fresh';
+  const positionCurrent = positionFeed.status === 'fresh';
+  const planCurrent = planFeed.status === 'fresh';
+  const toolMissions = positionCurrent ? observed?.missions || [] : [];
   // Follow the live working graph as Aura evolves it; only an explicit
   // operator selection pins a historical graph. Never silently replace a
   // manually selected intuition while the person is reading it.
@@ -526,10 +569,10 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
   // Tree layout is derived by ReverseGoalCanvas from the canonical DAG.
   const planMissions = new Set((plan?.nodes || []).map(n => n.missionId).filter((m): m is string => Boolean(m)));
   // Decisions for this plan's missions, and a tool Aura proposes for herself, which belongs to no single step.
-  const planDecisions = decisions.filter(d => d.kind === 'TOOL' || planMissions.has(decisionMission(d) || ''));
-  const waitingOn = new Set<string>(planDecisions.map(d => String(decisionMission(d) || '')).filter(Boolean));
+  const planDecisions = decisions.filter(d => !plan || d.kind === 'TOOL' || planMissions.has(decisionMission(d) || ''));
+  const waitingOn = new Set<string>(approvalsCurrent ? planDecisions.map(d => String(decisionMission(d) || '')).filter(Boolean) : []);
   // Missions the operator can act on from the board: the plan's own first, then any other live mission.
-  const liveMissions = (observed?.missions || []).filter(m => missionControlState(m).live)
+  const liveMissions = toolMissions.filter(m => missionControlState(m).live)
     .sort((a, b) => Number(planMissions.has(b.identity)) - Number(planMissions.has(a.identity))).slice(0, 6);
   // Never infer an active line from a tool registration or simulation.
   const node = plan && open && open !== 'goal' ? plan.nodes.find(n => n.key === open) || null : null;
@@ -554,17 +597,25 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       </div>
     </header>
     <p className="text-center text-xs text-neutral-400">{tr('Intuitionen är målet. Aura härleder förutsättningarna baklänges och utför dem i verklig beroendeordning. Klicka på ett steg för att granska varför det behövs.', 'Intuition is the goal. Aura derives prerequisites backwards and executes them in real dependency order. Select a step to inspect why it is needed.')}</p>
-    <FinancialOptionsPanel options={observed?.financialOptions} missions={liveMissions.filter(m=>missionControlState(m).steer)} onSaved={()=>void load()}/>
-    {planDecisions.length > 0 && <section aria-label={tr('Väntar på dig', 'Waiting for you')} className="space-y-2">
-      <div className="text-xs font-semibold uppercase tracking-widest text-amber-300">{tr('Väntar på dig', 'Waiting for you')} ({planDecisions.length})</div>
-      {planDecisions.map(d => <React.Fragment key={d.id}><DecisionRow decision={d} onDone={() => void load()} /></React.Fragment>)}
+    {positionCurrent && <FinancialOptionsPanel options={observed?.financialOptions} missions={liveMissions.filter(m=>missionControlState(m).steer)} onSaved={load}/>}
+    {(planDecisions.length > 0 || approvalFeed.error) && <section aria-label={tr('Godkännanden', 'Approvals')} data-testid="gameboard-approvals" data-feed-state={approvalFeed.status} className="space-y-2">
+      {approvalsCurrent && <div className="text-xs font-semibold uppercase tracking-widest text-amber-300">{tr('Väntar på dig', 'Waiting for you')} ({planDecisions.length})</div>}
+      {approvalFeed.error && <p role="status" className="text-xs text-amber-300">{approvalFeed.status === 'stale'
+        ? tr('Senast kända godkännanden visas. Uppdatera innan du fattar ett beslut.', 'Showing last known approvals. Refresh before making a decision.')
+        : tr('Godkännanden kan inte läsas just nu.', 'Approvals cannot be read right now.')} ({approvalFeed.error})</p>}
+      {planDecisions.map(d => <React.Fragment key={d.id}>{approvalsCurrent ? <DecisionRow decision={d} onDone={load}/>
+        : <p className="text-sm text-neutral-300">{d.title}</p>}</React.Fragment>)}
     </section>}
     {liveMissions.length > 0 && <section aria-label={tr('Pågående uppdrag', 'Missions in progress')} data-testid="gameboard-mission-controls" className="space-y-2">
       <div className="text-xs font-semibold uppercase tracking-widest text-neutral-400">{tr('Pågående uppdrag', 'Missions in progress')} ({liveMissions.length})</div>
       {liveMissions.map(m => <React.Fragment key={m.identity}><MissionControls mission={m} onDone={() => void load()} /></React.Fragment>)}
     </section>}
-    <section aria-label={tr('Senaste kvitton från chattar', 'Latest receipts from chats')} data-testid="gameboard-link-receipts" className="space-y-2">
+    <section aria-label={tr('Senaste kvitton från chattar', 'Latest receipts from chats')} data-testid="gameboard-link-receipts" data-feed-state={positionFeed.status} className="space-y-2">
       <div className="text-xs font-semibold uppercase tracking-widest text-neutral-400">{tr('Senaste kvitton från chattar', 'Latest receipts from chats')}</div>
+      {positionFeed.error && <p role="status" className="text-xs text-amber-300">{positionFeed.status === 'stale'
+        ? tr('Senast kända kvitton visas. Aktuellt uppdragsläge kan inte bekräftas.', 'Showing last known receipts. Current mission status cannot be confirmed.')
+        : tr('Kvitton och uppdragsläge kan inte läsas just nu.', 'Receipts and mission status cannot be read right now.')} ({positionFeed.error})</p>}
+      {positionFeed.status === 'loading' && <p role="status" className="text-xs text-neutral-400">{tr('Läser kvitton…', 'Reading receipts…')}</p>}
       {observed?.linkReceipts?.length ? observed.linkReceipts.slice(0, 10).map(receipt => <article key={receipt.actionId} className="rounded border border-neutral-700 bg-[#0b192b] p-2 text-xs space-y-1">
         <div className="flex flex-wrap justify-between gap-2">
           <code className="break-all text-neutral-100">{receipt.actionId}</code>
@@ -573,21 +624,24 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
         <div className="text-neutral-300 break-words">{receipt.label}{receipt.path ? ` · ${receipt.path}` : ''}{receipt.bytes !== null ? ` · ${receipt.bytes} byte` : ''}</div>
         <div className="text-neutral-400">SHA-256: {receipt.sha256 ? <code className="break-all text-neutral-200">{receipt.sha256}</code> : tr('saknas i kvittot', 'missing in receipt')}</div>
         <div className="text-neutral-400">mandateId: {receipt.mandateId ? <code className="break-all text-neutral-200">{receipt.mandateId}</code> : tr('saknas i kvittot', 'missing in receipt')}{receipt.createdAt ? ` · ${new Date(receipt.createdAt).toLocaleString()}` : ''}</div>
-      </article>) : <p className="text-xs text-neutral-400">{tr('Inga kvitton från chattar i den här körningen ännu. Skriv en fil från en chatt inom mandatet, så visas samma kvitto här.', 'No receipts from chats in this run yet. Write a file from a chat inside the mandate and the same receipt appears here.')}</p>}
+      </article>) : positionCurrent && <p className="text-xs text-neutral-400">{tr('Inga kvitton från chattar i den här körningen ännu. Skriv en fil från en chatt inom mandatet, så visas samma kvitto här.', 'No receipts from chats in this run yet. Write a file from a chat inside the mandate and the same receipt appears here.')}</p>}
     </section>
-    {error && <p role="alert" className="text-sm text-amber-300">{tr('Planen kunde inte läsas just nu.', 'The plan could not be read right now.')} ({error})</p>}
-    {plans && plans.length === 0 && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
+    {planFeed.error && <p role="status" data-testid="gameboard-plan-error" className="text-sm text-amber-300">{planFeed.status === 'stale'
+      ? tr('Senast kända plan visas. En ny läsning misslyckades.', 'Showing the last known plan. A new read failed.')
+      : tr('Planen kunde inte läsas just nu.', 'The plan could not be read right now.')} ({planFeed.error})</p>}
+    {planFeed.status === 'loading' && <p role="status" className="text-xs text-neutral-400">{tr('Läser planen…', 'Reading the plan…')}</p>}
+    {!plan && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
       <div className="flex flex-col items-center gap-3"><div>
         <div className="text-xs uppercase tracking-widest text-sky-300">INTUITION · {tr('registrerat mål','recorded goal')}</div>
         <div className="text-sm font-semibold text-white">{observed?.operatorGoal?.statement || observed?.missions?.[0]?.goal}</div>
       </div></div>
-      <p className="text-xs text-amber-200">{tr('Målet finns, men Aura har ännu inte rapporterat en plan med verifierbara delsteg. Inga steg hittas på.', 'The goal exists, but Aura has not yet reported a plan with verifiable steps. No steps are fabricated.')}</p>
+      <p className="text-xs text-amber-200">{planCurrent ? tr('Målet finns, men Aura har ännu inte rapporterat en plan med verifierbara delsteg.', 'The goal exists, but Aura has not yet reported a plan with verifiable steps.') : tr('Målet finns, men planen är inte bekräftad för tillfället.', 'The recorded goal is available, but its plan is not currently confirmed.')}</p>
       {observed?.missions?.filter(m=>!missionControlState(m).live).slice(0,4).map(m=><div key={m.identity} className="rounded border border-neutral-700 p-2 text-xs">
         <div className="text-neutral-100">{m.goal}</div><div className="text-neutral-400">{m.status} · {m.verifiedActions} {tr('verifierade verktygssteg', 'verified tool actions')}</div>
       </div>)}
       {observed?.next?.text&&<p className="text-xs text-neutral-300">{observed.next.text}</p>}
-    </article>:<p className="text-sm text-neutral-300">{tr('Inget aktivt mål eller plan observerat. Ge Aura ett mål i chatten.', 'No active goal or plan observed. Give Aura a goal in the chat.')}</p>)}
-    {plan && <div data-testid="plan-tree"><ReverseGoalCanvas plan={plan} executionFresh={!error && liveConnection==='live'} waitingOn={waitingOn} onGoal={()=>setOpen('goal')} onSelect={setOpen}/></div>}
+    </article>:planCurrent && positionCurrent && <p className="text-sm text-neutral-300">{tr('Inget aktivt mål eller plan observerat. Ge Aura ett mål i chatten.', 'No active goal or plan observed. Give Aura a goal in the chat.')}</p>)}
+    {plan && <div data-testid="plan-tree"><ReverseGoalCanvas plan={plan} executionFresh={planCurrent && liveConnection==='live'} waitingOn={waitingOn} onGoal={()=>setOpen('goal')} onSelect={setOpen}/></div>}
     {plan?.changes?.length>0 && <details className="rounded border border-neutral-800 p-3 text-xs text-neutral-300" data-testid="gameboard-plan-history">
       <summary className="cursor-pointer">{tr('Planens versionshistorik','Plan revision history')} · {plan.changes.length}</summary>
       <div className="mt-2 space-y-2">{plan.changes.map((change,i)=><p key={i}>{change.at?new Date(change.at).toLocaleString():tr('Tid okänd','Time unknown')} · {change.reason || tr('Ändring utan orsak','Change without reason')}</p>)}</div>
@@ -600,7 +654,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       <summary className="cursor-pointer">{tr('Auras lärdomar om sina beslut','Aura’s lessons about her decisions')}</summary>
       <div className="mt-3"><MetaLessonsPanel /></div>
     </details>
-    {plan && open === 'goal' && <GoalCard plan={plan} missions={observed?.missions || []} onClose={close} onSaved={load} />}
-    {plan && node && <StepCard plan={plan} node={node} decisions={decisions} missions={observed?.missions || []} onPick={key => setOpen(key ?? 'goal')} onClose={close} onSaved={load} />}
+    {plan && open === 'goal' && <GoalCard plan={plan} planCurrent={planCurrent} missions={toolMissions} onClose={close} onSaved={load} />}
+    {plan && node && <StepCard plan={plan} node={node} planCurrent={planCurrent} decisions={approvalsCurrent ? decisions : []} missions={toolMissions} onPick={key => setOpen(key ?? 'goal')} onClose={close} onSaved={load} />}
   </section>;
 }

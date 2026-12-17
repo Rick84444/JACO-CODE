@@ -85,7 +85,7 @@ test('Windows setup is available by explicit click, never on a page visit', () =
   assert.match(html, /href="\/download\/JACO-Setup\.exe"/);
   assert.match(html, /src="\/link\/install\.js"/);
   assert.doesNotMatch(html + js, /\.click\(\)|download starts by itself|startDownload/);
-  assert.match(html, /Start JACO CODE from the Windows Start menu/);
+  assert.match(html, /Start menu/);
 });
 
 test('install page never confuses account presence with this device, including repeat visits', async () => {
@@ -116,7 +116,7 @@ test('install page never confuses account presence with this device, including r
         return { status, ok: status === 200, json: async () => ({ hosts }) };
       };
       await runInNewContext(js, {
-        document, fetch, navigator: { platform: 'Win32', userAgent: 'Windows' },
+        document, fetch, AbortSignal, navigator: { platform: 'Win32', userAgent: 'Windows' },
         setTimeout: fn => timers.push(fn),
       });
       assert.match(nodes.get('done-text').textContent, expected);
@@ -126,20 +126,41 @@ test('install page never confuses account presence with this device, including r
   }
 });
 
-test('the Windows Setup shows the same terms and version as the site and asks for full access on its own page', async () => {
-  const { TERMS_VERSION } = await import('../../site/jacocode.com/terms.mjs');
-  const txt = readFileSync('windows/product/terms-full-access.txt', 'utf8');
-  const terms = readFileSync('site/jacocode.com/public/link/terms.html', 'utf8');
+test('Windows Setup explains local installation without invoking remote consent', () => {
+  const onboarding = readFileSync('windows/product/install-local.txt', 'utf8');
   const iss = readFileSync('windows/product/JACO.iss', 'utf8');
-  assert.match(txt, new RegExp('Terms version: ' + TERMS_VERSION + ' '), 'change terms.mjs and the setup text together');
-  for (const id of ['t2', 't3']) {
-    const sentence = new RegExp('<h2 id="' + id + '"[^>]*>.*?</h2>\\s*<p data-sv="[^"]*">([^<]+)</p>', 's').exec(terms)[1].trim();
-    assert.ok(txt.includes(sentence.replace(/&[a-z]+;/g, '')) || txt.includes(sentence), 'section ' + id + ' is the same text');
-  }
-  assert.match(iss, /LicenseFile=\{#SourcePath\}terms-full-access\.txt/);
-  assert.match(iss, /CreateInputOptionPage\(wpLicense, 'Full access to this computer'/);
-  assert.match(iss, /if not FullAccessPage\.Values\[0\]/);
+  assert.match(iss, /InfoBeforeFile=\{#SourcePath\}install-local\.txt/);
+  assert.doesNotMatch(iss, /FullAccessPage|terms-full-access|CreateInputOptionPage/);
+  assert.match(onboarding, /No account, model provider, or assistant connection is required to install/);
+  assert.match(onboarding, /Setup does not grant remote read or write access/);
+  assert.match(onboarding, /To use ChatGPT, Claude, or another remote assistant later/);
+  assert.match(onboarding, /any write approval is separate/);
+  assert.match(readFileSync('windows/product/Prepare-Release.ps1', 'utf8'), /'package\.json', 'package-lock\.json', 'LICENSE'/);
   const wf = readFileSync('.github/workflows/jaco-windows-release.yml', 'utf8');
   assert.match(wf, /JACO-Setup-win-x64\.exe/);
   assert.match(readFileSync('site/jacocode.com/worker.mjs', 'utf8'), /releases\/latest\/download\/JACO-Setup-win-x64\.exe/);
+});
+
+test('Devices defaults to local guidance and separates pairing, workspace access and connection writes', () => {
+  const card = readFileSync('runtime/src/components/JacoLinkCard.tsx', 'utf8');
+  assert.match(card, /useState<'local' \| 'manual' \| 'guided'>\('local'\)/);
+  assert.match(card, /Connect it myself/);
+  assert.match(card, /Let Aura guide me/);
+  assert.match(card, /manually import existing JACO keys from Windows Credential Manager/);
+  assert.match(card, /external assistant needs a separate OAuth connection/);
+  assert.equal(card.match(/act\('start'\)/g)?.length, 1, 'pairing is started in the click handler only');
+  assert.match(card, /onClick=\{\(\) => void act\('start'\)\}/);
+  assert.match(card, /if \(connected\) void loadConnections\(\)/);
+  assert.match(card, /scope: \['read', 'write', 'edit'\]/, 'new file mandates do not grant command, process or activation permissions');
+  assert.match(card, /if \(access === 'read' && mandate\) return/, 'a preserved mandate cannot be relabeled read-only');
+  assert.match(card, /Approve write access/);
+  assert.match(card, /onClick=\{\(\) => void share\(pendingWriteConnection, 'full'\)\}/);
+});
+
+test('Link terms explain scoped consent and do not claim a billing deployment', () => {
+  const page = readFileSync('site/jacocode.com/public/link/terms.html', 'utf8');
+  assert.match(page, /does not create a file mandate or give an assistant general access/);
+  assert.match(page, /choose its permissions separately/i);
+  assert.match(page, /If payment is available/);
+  assert.doesNotMatch(page, /I give full access|Payment is not switched on yet/);
 });

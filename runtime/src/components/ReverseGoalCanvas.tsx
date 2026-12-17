@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Focus, Maximize2, Minus, Plus, ShieldCheck, GitBranch, AlertTriangle } from 'lucide-react';
 import { useUiLanguage } from '../i18n/UiLanguage';
-import { reverseGoalLayout, REVERSE_GOAL_ROOT } from '../lib/reverseGoalLayout.mjs';
+import { reverseGoalLayout, REVERSE_GOAL_ROOT, verifiedPlanProgress } from '../lib/reverseGoalLayout.mjs';
 
 type Step = { key:string;title:string;objective:string;status:string;statusText:string;dependencies:string[];missionId?:string|null;evidenceRefs?:string[] };
 type Plan = { id:string;objective:string;status:string;progress:{done:number;total:number};nodes:Step[];changes?:Array<{reason?:string|null}> };
@@ -54,6 +54,7 @@ export function ReverseGoalCanvas({
   },[plan,collapsed,activeOnly,waitingOn,executionFresh]);
   const ready = 'nodes' in layout ? layout as Layout : null;
   const error = 'error' in layout ? layout.error : null;
+  const progress = useMemo(() => verifiedPlanProgress(plan.nodes), [plan.nodes]);
   // The root must visually share the logo's exact center regardless of how
   // wide the SEER graph happens to be. Zoom-to-fit applies only when the
   // selected goal changes, never on receipt updates.
@@ -94,7 +95,7 @@ export function ReverseGoalCanvas({
     <style>{CANVAS_STYLE}</style>
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#101419] px-3 py-2">
       <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-300">
-        <span><strong className="text-white">{plan.progress.done}/{plan.progress.total}</strong> {tr('rapporterade verifierade steg','reported verified steps')}</span>
+        <span><strong className="text-white">{progress.verified}/{progress.total}</strong> {tr('steg verifierade med kvitto','steps verified with evidence')}</span>
         <span className="text-sky-300">{ready?.activeCount??0} {tr('aktiva','active')}</span>
         <span>{ready?.revisionCount??0} {tr('omplaneringar','replans')}</span>
       </div>

@@ -102,12 +102,12 @@ export const TOOLS = [
   tool('jaco_update_install', 'Install a JACO update', 'jaco.write', 'Install the published JACO update on the user’s computer, only when the user asked for the update. Installation runs only through the signed update path: if no publisher-signed update can be verified, nothing is downloaded or installed and the receipt says exactly that (UPDATE_SIGNATURE_MISSING) with the manual installer as the next step. Always returns an action receipt with version before/after and the exact error on failure; DONE means the new version was verified after installing. Reuse requestId only to ask again about the same install: it is never run twice.',
     { requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new install request. Reuse it only to ask again about the same request.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, shown on the receipt.' }, computer: COMPUTER }, ['requestId'],
     { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }),
-  tool('jaco_develop_status', 'Tool workshop: tasks and jobs', 'jaco.read', 'Without jobId: list the tool tasks you can develop against (each with its spec; the tests stay hidden) and the latest development jobs on the computer. With jobId: the job\u2019s state (RUNNING, ACCEPTED, NOT_ACCEPTED, FAILED, UNKNOWN), attempts, cost and, when ACCEPTED, the verified tool code. UNKNOWN means JACO stopped during the job: report it, do not start the same job again without asking. Needs "Computer tools for assistants" on the computer.',
+  tool('jaco_develop_status', 'Tool workshop: tasks and jobs', 'jaco.read', 'Without jobId: list the tool tasks you can develop against (each with its spec; the tests stay hidden) and the latest development jobs and whether the preview is enabled on the computer. With jobId: the job\u2019s state (RUNNING, ACCEPTED, NOT_ACCEPTED, FAILED, UNKNOWN), attempts, cost and, when ACCEPTED, the verified tool code. UNKNOWN means JACO stopped during the job: report it, do not start the same job again without asking. Needs "Computer tools for assistants" on the computer.',
     { jobId: { type: 'string', pattern: '^job-[a-f0-9-]{36}$', description: 'Job id from jaco_develop_start.' }, computer: COMPUTER }, [], READ),
-  tool('jaco_develop_test', 'Tool workshop: test your code', 'jaco.write', 'You are the developer: run your own ES module against a task\u2019s hidden tests in JACO\u2019s sandbox on the computer (no file writes, no processes, no environment) and get back which cases failed and why. Use it in a loop: fix, test again. taskRef is a task id from jaco_develop_status or a job id. Nothing is installed or promoted. The module must not import fs, child_process or similar, read process.env or use eval. Needs "Computer tools for assistants" set to act.',
+  tool('jaco_develop_test', 'Tool workshop: test your code', 'jaco.write', 'You are the developer: run your own ES module against a task\u2019s hidden tests in JACO\u2019s sandbox on the computer (no file writes, no processes, no environment) and get back which cases failed and why. Use it in a loop: fix, test again. taskRef is a task id from jaco_develop_status or a job id. Nothing is installed or promoted. The module must not import fs, child_process or similar, read process.env or use eval. Needs "Computer tools for assistants" set to act and a separate local opt-in for remote workshop experiments. Off by default.',
     { taskRef: { type: 'string', pattern: '^(?:[a-z][a-z0-9-]{0,47}|job-[a-f0-9-]{36})$', description: 'Task id or job id.' }, code: { type: 'string', minLength: 1, maxLength: 40000, description: 'The whole ES module.' }, computer: COMPUTER }, ['taskRef', 'code'],
     { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }),
-  tool('jaco_develop_start', 'Tool workshop: give Aura a development job', 'jaco.goal', 'Let a model on the user\u2019s computer (the user\u2019s signed-in Claude, Codex or Gemini CLI) develop a tool in a real loop: it writes the module, JACO runs hidden tests in a sandbox and feeds failures back until every case passes or a limit stops it. Either name an existing task (task.ref = task id or earlier job id) or give a new task: task.id, task.spec (what to build) and task.review (an ES module exporting entry and cases: [{ name, run: m => true | "why it failed" }]). You write the tests and the model on the computer writes the code, so the tests are independent. Use goalId to report the result on that Gameboard goal. Uses the user\u2019s model quota: start only jobs the user asked for. One job runs at a time. A new requestId for every new job; reuse it only to ask about the same job. Follow it with jaco_develop_status.',
+  tool('jaco_develop_start', 'Tool workshop: give Aura a development job', 'jaco.goal', 'Let a model on the user\u2019s computer (the user\u2019s signed-in Claude, Codex or Gemini CLI) develop a tool in a real loop: it writes the module, JACO runs hidden tests in a sandbox and feeds failures back until every case passes or a limit stops it. Either name an existing task (task.ref = task id or earlier job id) or give a new task: task.id, task.spec (what to build) and task.review (an ES module exporting entry and cases: [{ name, run: m => true | "why it failed" }]). You write the tests and the model on the computer writes the code, so the tests are independent. Use goalId to report the result on that Gameboard goal. Uses the user\u2019s model quota: starts only with separate remote workshop opt-in and explicit user intent. It stops before another model call if cost metadata is unavailable. One job runs at a time. A new requestId for every new job; reuse it only to ask about the same job. Follow it with jaco_develop_status.',
     { requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new job. Reuse it only to ask again about the same job: it is never started twice.' }, task: { type: 'object', additionalProperties: false, properties: {
         ref: { type: 'string', pattern: '^(?:[a-z][a-z0-9-]{0,47}|job-[a-f0-9-]{36})$', description: 'Existing task id or job id.' },
         id: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,47}$', description: 'New task id.' },
@@ -150,6 +150,7 @@ const EXPLAIN = {
   CONNECTION_IS_READ_ONLY: 'This connection is shared for reading only. The user can choose "Full access" for it in JACO on the computer: Devices, JACO Link.',
   PAYMENT_NEEDS_OPERATOR: 'Payments are not made this way. The user has to do this themselves.',
   WORKSPACE_TOOLS_OFF: 'The user has not opened computer tools for assistants. They choose in JACO on the computer: Devices, JACO Link, "Computer tools for assistants". Tell them where, then try again.',
+  WORKSHOP_PREVIEW_DISABLED: 'The tool workshop is off on this computer. The normal workspace remains available; ask the user before enabling any experimental development access.',
   WORKSPACE_TOOLS_READ_ONLY: 'The user opened computer tools for reading only. Writing needs a mandate approved in chat.',
   PATH_NOT_ALLOWED: 'This path is outside the workspace or holds secrets (.env, keys, .git, JACO state). It is never read or written.',
   FILE_CHANGED: 'The file changed since you read it. Read it again with jaco_read_file and base the new content on that.',
@@ -233,7 +234,7 @@ function planView(body, args) {
       stepsNotShown: nodes.length - steps.length,
     };
   });
-  return { goals, ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
+  return { goals, ...(body?.degraded === true ? { degraded: true, graphError: 'SEER_PLAN_UNAVAILABLE' } : {}), ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
     ...(body?.truncated === true ? { truncated: true,
       truncation: { reason: text(body?.truncation?.reason, 60), originalBytes: Number(body?.truncation?.originalBytes) || null,
         plansTotal: Number(body?.truncation?.plansTotal) || plans.length, plansShown: Number(body?.truncation?.plansShown) || plans.length } } : {}),
@@ -263,11 +264,11 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
   const http = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
   const challenge = (error, scopes) => `Bearer resource_metadata="${metadataUrl}", scope="${scopes}"${error ? `, error="${error}"` : ''}`;
 
-  // A chat cannot open a browser itself, so it hands the user this link. The page starts the download on its own.
+  // Hand the user the setup link. Download and Desktop launch each require the user to click.
   const installUrl = origin + '/link/install.html';
   const CONNECT = () => ({
     firstRun: true,
-    doThisFirst: `Before anything else, lead the user to connect their computer through JACO Link. Tell them, in their own language: (1) open ${installUrl}; if already installed, press the big Start JACO Desktop button on that page (it opens the installed Desktop; the page shows in plain language whether the computer is online, off, or not installed), then reconnect in Devices if asked. For a fresh installation, press Download JACO for Windows; (2) open the downloaded JACO-Setup.exe, accept the terms and confirm full access to the computer in the setup wizard; (3) JACO starts and shows a code, approve it in the browser with the same Google account as in this chat; (4) come back and say "check again". Do not call other JACO tools until jaco_account lists an online computer.`,
+    doThisFirst: `Before anything else, lead the user to connect their computer through JACO Link. Tell them, in their own language: (1) open ${installUrl}; if already installed, press the Start JACO Desktop button on that page, then reconnect in Devices if asked. The page shows which computers are online for the account. It cannot confirm installation or launch on this device. For a fresh installation, press Download JACO for Windows; (2) open the downloaded JACO-Setup.exe, review Setup. Connecting a chat is optional and separate from installation; (3) JACO starts and shows a code, approve it in the browser with the same Google account as used for JACO authorization in this chat, then review the OAuth permissions and local mandate; (4) come back and say "check again". Do not call other JACO tools until jaco_account lists an online computer.`,
     installUrl, steps: PAIRING_STEPS,
   });
   async function computer(account, wanted) {
@@ -350,7 +351,12 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const chats = assistants ? await assistants(token).catch(() => null) : null;
       const listed = hosts.slice(0, 20);
       const versions = runtimeCompat ? await Promise.all(listed.map(h => h.online === true ? runtimeVersion(account, h.deviceId) : null)) : [];
-            return answer({ ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in' })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
+      const grantedScopes = Object.keys(SCOPES).filter(scope => token.scopes.includes(scope));
+      const scopeCandidates = TOOLS.filter(tool => tool.scope !== null && grantedScopes.includes(tool.scope));
+      return answer({ toolAccess: {
+        catalogTotal: TOOLS.length, grantedScopes, scopeCandidates: scopeCandidates.map(tool => tool.name),
+        note: 'OAuth scope is not a local grant or a readiness check. The selected computer, mandate and connection permissions still apply.',
+      }, ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in' })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
           ...(h.linkCapabilities?{linkCapabilities:h.linkCapabilities}:{}),
           ...(versions[i] ? { version: versions[i],
             // Discovery only. Local grants and approval checks still apply on every call.
@@ -400,7 +406,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const plans = Array.isArray(body?.plans) ? body.plans : [];
       const awaitingGraph = intake.filter(row => !plans.some(plan => plan?.id === row.id || plan?.strategicGoalId === row.id))
         .map(row => ({ id: row.id, title: 'Goal received', status: 'RECEIVED_NOT_VERIFIED', nodes: [] }));
-      return answer(planView({ plans: [...awaitingGraph, ...plans] }, args));
+      return answer(planView({ ...body, plans: [...awaitingGraph, ...plans] }, args));
     },
     async jaco_memory_read(account, args) {
       if (args.view && !args.goalId) throw new Refusal('GOAL_REQUIRED', 'Specify a goalId for proposals.');
@@ -516,7 +522,11 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const [identity, health, plan, memory, workspace] = await Promise.all([
         part('identity', () => ask(account, wanted, 'GET', '/api/runtime/identity')),
         part('health', async () => sanitizeHealth((await ask(account, wanted, 'GET', '/api/aura/workbench/health'))?.health)),
-        part('plan', async () => ((await ask(account, wanted, 'GET', '/api/aura/plan'))?.plans)?.slice(0, 5).map(projectPlan)),
+        part('plan', async () => {
+          const snapshot = await ask(account, wanted, 'GET', '/api/aura/plan');
+          if (snapshot?.degraded === true) throw new Refusal('SEER_PLAN_UNAVAILABLE', 'Planning is temporarily unavailable.');
+          return snapshot?.plans?.slice(0, 5).map(projectPlan);
+        }),
         part('memory', async () => ((await ask(account, wanted, 'POST', '/api/aura/workbench/link/memory/read', { body: { query: '', limit: 10, since: '', kind: '', goalId: '' } }))?.entries)?.slice(0, 10).map(e => ({ at: text(e?.at, 40), kind: text(e?.kind, 20), chat: text(e?.chat, 60), text: text(e?.text, 600) }))),
         part('workspace', async () => (await ask(account, wanted, 'POST', WORKSPACE_PATH + '/read', { body: { path: '.' } }))?.entries?.slice(0, 80)),
       ]);
@@ -578,7 +588,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         message: reserved.outcome === 'ACCEPTED' ? 'This goal was already sent. Nothing was sent again.' : reserved.outcome === 'REJECTED' ? 'JACO refused this request earlier. Use a new requestId for a changed goal.' : 'This request was already sent and its outcome is unknown. Nothing was sent again. Check jaco_plan.' });
       if (reserved.state !== 'RESERVED') throw new Refusal('GOAL_' + reserved.state, reserved.state === 'CONFLICT' ? conflict(reserved, 'goal', 'jaco_plan') : reserved.state === 'RATE_LIMITED' ? 'Too many goals were sent in the last hour.' : 'The requestId is not valid.');
       let result;
-      try { result = await account.call('POST', '/api/aura/workbench/start-goal', { body: { goal: args.goal.trim() }, target, timeoutMs: 50_000 }); }
+      try { result = await account.call('POST', '/api/aura/workbench/start-goal', { body: { goal: args.goal.trim(), requestId: 'mcp-' + await sha(canonical([target, requestId, args.goal.trim()])) }, target, timeoutMs: 50_000 }); }
       catch (error) {
         if (error.message !== 'OUTCOME_UNKNOWN') { await settled(admission, { requestId, outcome: 'NOT_SENT' }); throw new Refusal(error.message, explain(error.message) + ' The goal was not sent.'); }
       }
@@ -588,7 +598,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         throw new Refusal(code, explain(code) + ' The goal was not sent.');
       }
       if (result && result.status >= 200 && result.status < 300 && result.body?.success !== false) {
-        const goalId = text(result.body?.goal?.id || result.body?.mission?.id, 160);
+        const goalId = text(result.body?.goalId || result.body?.goal?.id || result.body?.mission?.id, 160);
         if (goalIntake) {
           let saved = false;
           if (goalId && GOAL.test(goalId)) {
@@ -597,7 +607,10 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
           if (saved !== true) return answer({ state: 'UNKNOWN', goalId: goalId && GOAL.test(goalId) ? goalId : null,
             message: 'A durable receipt could not be confirmed. Do not send this request again. Check jaco_plan.' });
         } else await settled(admission, { requestId, outcome: 'ACCEPTED', goalId });
-        return answer({ state: 'ACCEPTED', goalId, message: 'Aura has the goal. It is not done yet: follow it with jaco_plan.' });
+        const degraded = result.body?.degraded === true && result.body?.engine === 'nova';
+        return answer({ state: 'ACCEPTED', goalId,
+          ...(degraded ? { engine: 'nova', degraded: true, seerError: 'SEER_UNREACHABLE' } : {}),
+          message: degraded ? 'SEER is unavailable. Nova has the goal; execution is not verified.' : 'Aura has the goal. It is not done yet: follow it with jaco_plan.' });
       }
       if (result && result.status >= 400 && result.status < 500) {
         await settled(admission, { requestId, outcome: 'REJECTED' });
@@ -665,7 +678,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         case 'initialize': return reply({
           protocolVersion: VERSIONS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : VERSIONS[0],
           capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'jaco', title: 'JACO', version: '1.0.0' },
-          instructions: 'JACO runs on the user’s own computer. For first-time users who need installation, call public jaco_start and show its installer link before requesting OAuth. For connected users, call jaco_account first. If it shows no online computer, your first message to the user must tell them to connect through JACO Link: open the installUrl from the answer, start JACO CODE from Windows Start if already installed and reconnect in Devices, or explicitly download and run Setup for a fresh installation. Accept the terms and full access where needed, and approve the pairing with the same Google account. Guide them through these steps and do not use other tools until a computer is online. Prefer directCandidates for individual live operations. Check local grants and approval results. For shared tools inspect jaco_connections first. Use jaco_submit_goal for explicitly requested autonomous or long-running work only. Never resubmit a pending action as a goal. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
+          instructions: 'JACO runs on the user’s own computer. For first-time users who need installation, call public jaco_start and show its installer link before requesting OAuth. For connected users, call jaco_account first. If it shows no online computer, your first message to the user must tell them to connect through JACO Link: open the installUrl from the answer, start JACO CODE from Windows Start if already installed and reconnect in Devices, or explicitly download and run Setup for a fresh installation. Review Link terms and approve pairing with the same Google account used for JACO authorization. OAuth scopes and local mandates must be approved separately; never request API keys in chat. Guide them through these steps and do not use other tools until a computer is online. Prefer directCandidates for individual live operations. Check local grants and approval results. For shared tools inspect jaco_connections first. Use jaco_submit_goal for explicitly requested autonomous or long-running work only. Never resubmit a pending action as a goal. Only report what the tools returned: ACCEPTED is not done, and UNKNOWN must be checked with jaco_plan, never sent again.',
         });
         case 'ping': return token ? reply({}) : denied();
         case 'tools/list': return reply({ tools: TOOLS.map(({ scope, ...t }) => { const securitySchemes = scope === null ? [{ type: 'noauth' }] : [{ type: 'oauth2', scopes: [scope] }]; return { ...t, securitySchemes, _meta: { securitySchemes } }; }) });

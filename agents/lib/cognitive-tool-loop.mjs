@@ -200,10 +200,10 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
       hintsOffered: notes.length, hintsHash: notes.length ? sha(JSON.stringify(notes)) : null });
 
     const call = async (role, system, prompt) => {
-      if (spentUsd >= budgetUsd) return null;
+      if (unknownCost || spentUsd >= budgetUsd) return null;
       modelCalls++;
       const out = await client.complete({ system, prompt });
-      if (typeof out.costUsd === 'number') spentUsd += out.costUsd; else unknownCost = true;
+      if (Number.isFinite(out.costUsd) && out.costUsd >= 0) spentUsd += out.costUsd; else unknownCost = true;
       journal.append('model.called', role, { runId, purpose: role === 'developer-model' && system === LESSON_SYSTEM ? 'lesson' : 'proposal',
         model: out.model, costUsd: out.costUsd, promptHash: sha(prompt), responseHash: sha(out.text) });
       return out;
@@ -232,7 +232,7 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
     const governor = new CognitiveProgressGovernor({ maxSteps: maxIterations, maxStalls });
     for (let iteration = 1; !accepted && iteration <= maxIterations; iteration++) {
       const out = await call('developer-model', DEVELOPER_SYSTEM, developerPrompt(task, { lessons, hints: notes, previous }));
-      if (!out) { stopReason = 'budget'; break; }
+      if (!out) { stopReason = unknownCost ? 'cost-unavailable' : 'budget'; break; }
       const code = extractModule(out.text);
       if (!code || Buffer.byteLength(code) > MAX_CODE_BYTES) {
         journal.append('proposal.invalid', 'runtime', { runId, iteration, reason: code ? 'too-large' : 'no-code-block' });
@@ -294,7 +294,7 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
       }
     }
     const report = { schema: 'jaco.tool-loop-report/v1', runId, task: task.id, provider: client.provider, model: client.model,
-      accepted: Boolean(accepted), stopReason, iterationsUsed: attempts.filter(a => a.iteration > 0).length, modelCalls,
+      accepted: Boolean(accepted), verifiedCodeHash: accepted?.report?.codeHash ?? null, stopReason, iterationsUsed: attempts.filter(a => a.iteration > 0).length, modelCalls,
       spentUsd: Number(spentUsd.toFixed(6)), costComplete: !unknownCost, useMemory, lessonsOffered: lessons.length,
       promoted: Boolean(promotion), lessonsRecorded, lessons: lessonTexts, hintsOffered: notes.length,
       attempts, durationMs: Date.now() - started, ledgerTip: journal.events.at(-1).hash };

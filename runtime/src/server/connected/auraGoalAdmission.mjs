@@ -50,14 +50,23 @@ export async function admitAuraGoal({goal, projectRoot, workspaceRoot, targetWor
       ...(requestId?{request_id:requestId}:{}),
     });
   } catch (error) {
-    // SEER is an observer/optimizer, never the intake gate: a dead or slow
-    // strategy service must not lose the operator's goal. Fall back to the
-    // durable local mission engine (same path Lite uses) and say so.
-    if (typeof createLite !== 'function') throw error;
+    // A refused connection proves SEER could not accept this request. A
+    // timeout or an HTTP error does not: it can arrive after SEER started it.
+    // The local path also cannot enforce SEER's observation-only constraint.
+    if (observationOnly || error?.cause?.code !== 'ECONNREFUSED' || typeof createLite !== 'function') throw error;
     const created=await createLite({goal:text,projectRoot,initGit,...(requestId?{idempotencyKey:requestId}:{})});
     if (!created?.ok || !created.mission?.id) throw error;
-    return {lite:true,degraded:true,seerError:String(error?.message||error),goalId:String(created.mission.id),created};
+    return {lite:true,degraded:true,seerError:'SEER_UNREACHABLE',goalId:String(created.mission.id),created};
   }
   if(result?.schema!=='jaco.operator-goal/v1'||!result?.goal?.id) throw new Error('AURA_CANONICAL_GOAL_REJECTED');
   return {lite:false,goalId:String(result.goal.id),result};
+}
+
+
+// One receipt format for the HTTP route and the workstream. This confirms
+// admission, never execution, and never claims Nova work was started by SEER.
+export function auraGoalReceipt(admitted) {
+  const engine = admitted.lite ? 'nova' : 'seer';
+  return { goalId: admitted.goalId, engine, execution: 'NOT_VERIFIED',
+    ...(admitted.degraded ? { degraded: true, seerError: admitted.seerError } : {}) };
 }

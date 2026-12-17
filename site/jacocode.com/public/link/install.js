@@ -1,4 +1,4 @@
-import { projectDesktopStart, desktopStartText } from './start-state.mjs';
+import { projectDesktopStart, desktopStartText, START_TIMEOUT_MS } from './start-state.mjs';
 // JACO Desktop is the main system; this page only opens it and shows its
 // status in plain language. Account presence does not identify this browser
 // or prove an installation. The native download link is the only way this
@@ -13,28 +13,34 @@ if (!windows) $('download-text').textContent = 'On the Windows computer you want
 let startPressedAt = null;
 let lastHosts = null;
 let signedIn = true;
+let checking = true;
+let startTimer;
 function showStatus() {
-  const projection = projectDesktopStart({ signedIn, hosts: lastHosts, windows, startPressedAt });
+  const projection = projectDesktopStart({ signedIn, hosts: lastHosts, windows, checking, startPressedAt });
   const node = $('desktop-status');
-  if (node) node.textContent = desktopStartText(projection, lang);
+  const label = desktopStartText(projection, lang);
+  if (node && node.textContent !== label) node.textContent = label;
   return projection;
 }
 const startButton = $('start-desktop');
-if (startButton) startButton.addEventListener('click', () => {
+if (startButton && !windows) startButton.hidden = true;
+if (startButton && windows) startButton.addEventListener('click', () => {
   startPressedAt = Date.now();
-  // Immediate visible reaction; the poll below confirms online or the
-  // projection turns into the exact timeout explanation. Never silent.
+  // Confirm the click, not a local launch: the deep link sends no reply.
   showStatus();
-  setTimeout(showStatus, 46000);
+  clearTimeout(startTimer);
+  startTimer = setTimeout(showStatus, START_TIMEOUT_MS);
 });
 showStatus();
 
 async function poll() {
   const account = $('account');
   try {
-    const r = await fetch('/link/v1/hosts', { cache: 'no-store', credentials: 'same-origin' });
+    const r = await fetch('/link/v1/hosts', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(8000) });
+    checking = false;
     if (r.status === 401) {
       signedIn = false;
+      lastHosts = null;
       const link = document.createElement('a');
       link.href = '/auth/google?next=' + encodeURIComponent('/link/install.html');
       link.textContent = 'Sign in with Google';
@@ -51,7 +57,6 @@ async function poll() {
     account.textContent = '';
     const online = hosts.filter(h => h?.online === true);
     if (online.length) {
-      startPressedAt = null;
       const labels = online.map(h => typeof h.label === 'string' && h.label ? h.label : 'Windows computer');
       $('done-text').textContent = 'Online for this account: ' + labels.join(', ') + '. This does not confirm JACO is installed on this device. Ask your chat to check again.';
     } else if (hosts.length) {
@@ -61,6 +66,7 @@ async function poll() {
     }
     showStatus();
   } catch {
+    checking = false;
     lastHosts = null;
     account.textContent = 'Could not check the account right now.';
     $('done-text').textContent = 'Account status could not be verified. No installation action was taken.';

@@ -24,6 +24,13 @@ const refuse = (code, status = 400) => Object.assign(new Error(code), { status }
 const sha = text => createHash('sha256').update(text).digest('hex');
 const text = value => { if (typeof value !== 'string') throw refuse('FIELD_INVALID'); return value; };
 
+// Preview defaults to no model execution. An existing workspace file mandate
+// is not consent for paid development or for executing assistant-written tests.
+export function workshopConsent(env = process.env) {
+  const localEnabled = env.JACO_EXPERIMENTAL_TOOL_WORKSHOP === '1';
+  return { localEnabled, remoteEnabled: localEnabled && env.JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP === '1' };
+}
+
 function writeJson(file, value) {
   const temp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
@@ -101,7 +108,18 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
       if (!JOB.test(String(id || ''))) throw refuse('JOB_ID_INVALID');
       const job = read(id); if (!job) throw refuse('JOB_NOT_FOUND', 404);
       const out = project(job);
-      if (job.state === 'ACCEPTED' && job.toolFile && fs.existsSync(job.toolFile)) out.tool = fs.readFileSync(job.toolFile, 'utf8').slice(0, MAX_CODE);
+      if (job.state === 'ACCEPTED') {
+        // Old jobs referenced the rolling per-task file. Only a pinned per-job
+        // snapshot can be served as the verified result of this request.
+        try {
+          const file = path.join(jobsDir, `${id}.tool.mjs`);
+          const stat = fs.lstatSync(file);
+          if (!job.result?.codeHash || !stat.isFile() || stat.size > MAX_CODE) throw Error();
+          const bytes = fs.readFileSync(file);
+          if (bytes.length > MAX_CODE || sha(bytes) !== job.result.codeHash) throw Error();
+          out.tool = bytes.toString('utf8');
+        } catch { out.verificationError = 'WORKSHOP_TOOL_PROOF_UNAVAILABLE'; }
+      }
       return out;
     },
     /**
@@ -161,11 +179,20 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
         try { out = JSON.parse(stdout); } catch { /* reported below */ }
         const result = out?.results?.[0];
         if (!result) return finish(id, { state: 'FAILED', error: `LOOP_FAILED:${code}:${log.split('\n').filter(Boolean).at(-1)?.slice(0, 200) ?? ''}` });
-        const toolFile = path.join(loopState, 'skills', taskInfo.id, 'tool.mjs');
-        finish(id, { state: result.accepted ? 'ACCEPTED' : 'NOT_ACCEPTED', toolFile: result.accepted ? toolFile : null,
-          result: { stopReason: result.stopReason, iterations: result.iterations, firstPass: result.firstPass, total: result.total,
+        if (result.accepted) {
+          try {
+            const toolFile = path.join(loopState, 'skills', taskInfo.id, 'tool.mjs');
+            const stat = fs.lstatSync(toolFile);
+            if (!stat.isFile() || stat.size > MAX_CODE) throw Error();
+            const bytes = fs.readFileSync(toolFile);
+            if (bytes.length > MAX_CODE || sha(bytes) !== result.codeHash) throw Error();
+            fs.writeFileSync(path.join(jobsDir, `${id}.tool.mjs`), bytes, { mode: 0o600, flag: 'wx' });
+          } catch { return finish(id, { state: 'FAILED', error: 'WORKSHOP_TOOL_PROOF_UNAVAILABLE' }); }
+        }
+        finish(id, { state: result.accepted ? 'ACCEPTED' : 'NOT_ACCEPTED',
+          result: { codeHash: result.accepted ? result.codeHash : null, stopReason: result.stopReason, iterations: result.iterations, firstPass: result.firstPass, total: result.total,
             lessonsRecorded: result.lessonsRecorded, lessons: Array.isArray(result.lessons) ? result.lessons.slice(0, 3).map(l => String(l).slice(0, 300)) : [],
-            hintsOffered: Number(result.hintsOffered) || 0, spentUsd: result.spentUsd, durationMs: result.durationMs,
+            hintsOffered: Number(result.hintsOffered) || 0, spentUsd: result.spentUsd, costComplete: result.costComplete === true, durationMs: result.durationMs,
             progress: log.split('\n').filter(l => l.startsWith('[tool-loop]')).slice(-12) } });
       });
       return project(job);

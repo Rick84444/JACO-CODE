@@ -223,11 +223,14 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     if (!await termsAccepted(session.sub)) return termsRedirect(cookie);
     const client = await clientFor(pending.c);
     const consent = await seal(secret, 'consent', { q: pending, s: session.sub, g: random(24), e: Date.now() + REQUEST_SECONDS * 1000 });
-    const boxes = pending.p.map(s => `<label><input type="checkbox" name="scope" value="${esc(s)}" checked${s === 'jaco.read' ? ' disabled' : ''}><span>${esc(SCOPES[s][lang])}</span></label>`).join('');
+    const boxes = pending.p.map(s => `<label><input type="checkbox" name="scope" value="${esc(s)}"${s === 'jaco.read' ? ' checked disabled' : ''}><span>${esc(SCOPES[s][lang])}</span></label>`).join('');
+    const permissionHelp = sv
+      ? 'Grundåtkomst visar datorer, status och plan. Övriga behörigheter är av från början och aktiveras var för sig. Lokala mandat och godkännanden gäller fortfarande.'
+      : 'Base access is limited to computers, status and plan. Other permissions are off by default and enabled individually. Local mandates and approvals still apply.';
     const local = pending.r.startsWith('http:') ? `<p>${sv ? 'Svaret skickas till en app på den här datorn. Fortsätt bara om du själv startade anslutningen.' : 'The answer goes to an app on this computer. Continue only if you started this connection yourself.'}</p>` : '';
     const privacy = sv ? `Frågor och svar passerar jacocode.com och ${client.name}. Du kan ta bort åtkomsten på` : `Questions and answers pass through jacocode.com and ${client.name}. You can remove access at`;
     return page(lang, sv ? `Låt ${client.name} nå ditt JACO` : `Let ${client.name} reach your JACO`,
-      `<p>${account}</p>${local}<form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="${esc(consent)}">${boxes}<div class="row"><button class="go" name="decision" value="allow">${sv ? 'Tillåt' : 'Allow'}</button><button name="decision" value="deny">${sv ? 'Avbryt' : 'Cancel'}</button></div></form><p><small>${privacy} <a href="/connect">jacocode.com/connect</a>.</small></p>`, { cookie });
+      `<p>${account}</p>${local}<p>${permissionHelp}</p><form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="${esc(consent)}">${boxes}<div class="row"><button class="go" name="decision" value="allow">${sv ? 'Tillåt' : 'Allow'}</button><button name="decision" value="deny">${sv ? 'Avbryt' : 'Cancel'}</button></div></form><p><small>${privacy} <a href="/connect">jacocode.com/connect</a>.</small></p>`, { cookie });
   }
   async function decide(request) {
     const lang = language(request), sv = lang === 'sv';

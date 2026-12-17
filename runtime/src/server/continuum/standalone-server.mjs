@@ -25,8 +25,8 @@ const id=(url,prefix)=>decodeURIComponent(url.pathname.slice(prefix.length));
 
 async function handle(req,res){
  const url=new URL(req.url||'/',`http://${req.headers.host||`${HOST}:${PORT}`}`);
- if(req.method==='GET'&&url.pathname==='/health')return send(res,200,{success:true,product:'JACO Cognitive Runtime Continuum',version:'0.25.5',releaseId:'jaco-code-0.25.5',status:'READY',bind:`${HOST}:${PORT}`,executionSubstrate:substrate,truth:'Continuum control plane ready; substrate capabilities require separate evidence'});
- if(req.method==='GET'&&url.pathname==='/api/runtime/identity')return send(res,200,{success:true,product:'JACO Cognitive Runtime',version:'0.25.5',releaseId:'jaco-code-0.25.5',canonicalGui:'JACO Autonomous IDE (substrate)',primaryPort:PORT,controlPlane:'CONTINUUM_SIDECAR',executionSubstrate:substrate,evidence:'RUNTIME_SELF_REPORT'});
+ if(req.method==='GET'&&url.pathname==='/health')return send(res,200,{success:true,product:'JACO Cognitive Runtime Continuum',version:'0.25.6',releaseId:'jaco-code-0.25.6',status:'READY',bind:`${HOST}:${PORT}`,executionSubstrate:substrate,truth:'Continuum control plane ready; substrate capabilities require separate evidence'});
+ if(req.method==='GET'&&url.pathname==='/api/runtime/identity')return send(res,200,{success:true,product:'JACO Cognitive Runtime',version:'0.25.6',releaseId:'jaco-code-0.25.6',canonicalGui:'JACO Autonomous IDE (substrate)',primaryPort:PORT,controlPlane:'CONTINUUM_SIDECAR',executionSubstrate:substrate,evidence:'RUNTIME_SELF_REPORT'});
  if(!auth(req))return send(res,401,{success:false,error:{code:'CONTINUUM_AUTH_REQUIRED',message:'Bearer or x-jaco-continuum-token required'}},{'www-authenticate':'Bearer'});
  let b={};if(!['GET','HEAD'].includes(req.method||'')){try{b=await body(req)}catch(e){return fail(res,e,400)}}
  try{
@@ -55,7 +55,7 @@ async function handle(req,res){
   if(req.method==='GET'&&url.pathname==='/api/continuum/leases')return ok(res,{leases:runtime.leases.list({activeOnly:url.searchParams.get('active')==='true'})});
   if(req.method==='POST'&&url.pathname==='/api/continuum/leases')return ok(res,{lease:runtime.leases.issue(b,actor(req,b))},201);
   if(req.method==='POST'&&/^\/api\/continuum\/leases\/[^/]+\/revoke$/.test(url.pathname)){const lid=url.pathname.split('/').at(-2);return ok(res,{lease:runtime.leases.revoke(lid,actor(req,b),b.reason)})}
-  if(req.method==='GET'&&url.pathname==='/api/continuum/hub/agents')return ok(res,{agents:runtime.hub.listAgents()});
+  if(req.method==='GET'&&url.pathname==='/api/continuum/hub/agents')return ok(res,{...runtime.hub.listParticipants()});
   if(req.method==='POST'&&url.pathname==='/api/continuum/hub/agents')return ok(res,{agent:runtime.hub.registerAgent(b,actor(req,b))},201);
   if(req.method==='POST'&&/^\/api\/continuum\/hub\/agents\/[^/]+\/heartbeat$/.test(url.pathname)){const aid=url.pathname.split('/').at(-2);return ok(res,{agent:runtime.hub.heartbeat(aid,b)})}
   if(req.method==='GET'&&/^\/api\/continuum\/hub\/agents\/[^/]+\/inbox$/.test(url.pathname)){const aid=url.pathname.split('/').at(-2);return ok(res,{messages:runtime.hub.inbox(aid,{after:url.searchParams.get('after'),limit:Number(url.searchParams.get('limit')||100)})})}

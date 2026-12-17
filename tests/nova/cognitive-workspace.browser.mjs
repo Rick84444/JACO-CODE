@@ -21,6 +21,7 @@ const {chromium}=await import(process.env.JACO_PLAYWRIGHT_MODULE || require.reso
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-ui-test-'));
 let bus=new DurableMissionBus(directory),chat=createAuraChatSession(bus),blockLive=false,blockSession=false,liteAck=false,rejectGoal=false,livePlan=null;
 const workstream={snapshot:()=>({events:[]})},liveResponses=new Set(),requests=[];
+let linkReceiptsFixture=[], operatorDecisionsFixture=[], boardFeedDown=false, approvalFeedDown=false, holdPlanRead=null;
 const code={ 'example.ts':'export const checked = true;\n',
   'preview.html':'<style>body{font-family:system-ui;padding:32px;color:#153345}h1{font-weight:500}</style><h1>Isolerad förhandsvisning</h1><p id="boundary"></p><script>try{window.parent.document.body.dataset.changed="unsafe";document.querySelector("#boundary").textContent="boundary failed";}catch{document.querySelector("#boundary").textContent="isolated";}</script>' };
 const file=relative=>({success:true,path:relative,content:code[relative],language:relative.endsWith('.ts')?'typescript':'html',size:code[relative].length,hash:crypto.createHash('sha256').update(code[relative]).digest('hex')});
@@ -41,11 +42,23 @@ app.get('/api/aura/workbench/live',(req,res)=>{
   createCognitiveStreamHandler({bus,workstream,intervalMs:150})(req,res);
 });
 app.get('/api/aura/workbench',(_req,res)=>res.json(snapshot()));
-app.get('/api/aura/workbench/gameboard',(_req,res)=>res.json({success:true,
-  ...gameboardProjection({graphs:null,graphError:'SEER_NOT_RUNNING_IN_TEST',workers:bus.listWorkers(),missions:bus.listMissions(30).map(m=>({...m,reviewAvailable:true})),events:bus.listEvents(100),primaryGoal:bus.listMissions(1)[0]?.goal || null}),
-  exchange:createGameboardExchange(bus.db).position('global'),
-}));
-app.get('/api/aura/plan',(_req,res)=>res.json({success:true,plans:livePlan?[livePlan]:[]}));
+app.get('/api/aura/workbench/gameboard',(_req,res)=>{
+  if(boardFeedDown)return res.status(503).json({success:false,error:'TEST_POSITION_DOWN'});
+  res.json({success:true,
+    ...gameboardProjection({graphs:null,graphError:'SEER_NOT_RUNNING_IN_TEST',workers:bus.listWorkers(),missions:bus.listMissions(30).map(m=>({...m,reviewAvailable:true})),events:bus.listEvents(100),primaryGoal:bus.listMissions(1)[0]?.goal || null}),
+    exchange:createGameboardExchange(bus.db).position('global'),
+    linkReceipts:linkReceiptsFixture,
+  });
+});
+app.get('/api/aura/workbench/approvals',(_req,res)=>{
+  if(approvalFeedDown)return res.status(503).json({success:false,error:'TEST_APPROVALS_DOWN'});
+  res.json({success:true,decisions:operatorDecisionsFixture});
+});
+app.get('/api/aura/plan',(_req,res)=>{
+  const reply=()=>res.json({success:true,plans:livePlan?[livePlan]:[]});
+  if(holdPlanRead)return holdPlanRead(reply);
+  reply();
+});
 app.get('/api/aura/workbench/gameboard/events',(req,res)=>res.json({success:true,...createGameboardExchange(bus.db).position(String(req.query.scope||'global'))}));
 app.post('/api/aura/workbench/gameboard/events',(req,res)=>{
   try {res.status(201).json({success:true,...createGameboardExchange(bus.db).publish(req.body)});}
@@ -100,8 +113,9 @@ app.post('/api/aura/voice/speak',(req,res)=>{
   res.setHeader('content-type','audio/wav');res.end(speechWav());
 });
 app.use('/api',(_req,res)=>res.status(503).json({success:false,error:'TEST_ENDPOINT_UNAVAILABLE'}));
-app.use(express.static(path.join(release,'dist')));
-app.get('*',(_req,res)=>res.sendFile(path.join(release,'dist/index.html')));
+const clientDist=process.env.JACO_UI_DIST || path.join(release,'dist');
+app.use(express.static(clientDist));
+app.get('*',(_req,res)=>res.sendFile(path.join(clientDist,'index.html')));
 const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
 const base='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({headless:true,...(process.env.JACO_BROWSER_EXECUTABLE?{executablePath:process.env.JACO_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage','--enable-unsafe-swiftshader','--use-angle=swiftshader']}: {})});
@@ -142,7 +156,7 @@ const canvas = label => ({ click: async () => {
     else await page.getByRole('navigation', { name: 'Arbetsyta' }).getByRole('button', { name: label, exact: true }).click();
     return;
   }
-  if (['Samtal', 'Arbete', 'Agenter'].includes(label)) {
+  if (['Samtal', 'Arbete', 'Driftstatus'].includes(label)) {
     await page.getByRole('navigation', { name: 'Mobilnavigation' }).getByRole('button', { name: label, exact: true }).click();
     return;
   }
@@ -164,12 +178,48 @@ try {
     await english.goto(base,{waitUntil:'domcontentloaded'});
     assert.equal(await english.evaluate(() => document.documentElement.lang),'en','English must be the default on a fresh browser');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Work',exact:true}).waitFor();
+    await english.getByRole('textbox',{name:'Message to JACO'}).fill('Keep the same Aura draft');
+    await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Runtime details',exact:true}).click();
+    await english.getByTestId('agent-board').waitFor();
+    assert.equal(await english.getByRole('button',{name:'New mission',exact:true}).count(),0);
+    await english.getByRole('button',{name:'Open Aura conversation',exact:true}).click();
+    assert.equal(await english.getByRole('textbox',{name:'Message to JACO'}).inputValue(),'Keep the same Aura draft');
+    assert.equal(requests.some(r=>r.kind==='goal'),false,'runtime details must not start a parallel mission');
+    passed('Runtime details shares the original Aura conversation without a second goal composer');
     await english.getByRole('combobox',{name:'Language'}).selectOption('sv');
     await english.getByRole('navigation',{name:'Arbetsyta'}).getByRole('button',{name:'Arbete',exact:true}).waitFor();
     await english.reload({waitUntil:'domcontentloaded'});
     assert.equal(await english.evaluate(() => document.documentElement.lang),'sv','Operator language preference must persist');
     passed('New IDE sessions default to English; Swedish toggle persists across reload');
   } finally { await english.close(); }
+  // The host can be paired while the workspace access endpoint is temporarily down.
+  // Recovery must not require refreshing the IDE or change any consent setting.
+  const devicesPage = await browser.newPage({viewport:{width:1366,height:768}});
+  try {
+    let accessReads=0;
+    await devicesPage.route('**/api/aura/workbench/link/status', route => route.fulfill({json:{success:true,state:'CONNECTED',configured:true,pairing:null,remoteUrl:'https://jacocode.com/link/remote.html'}}));
+    await devicesPage.route('**/api/aura/workbench/link/workspace/access', route => {
+      assert.equal(route.request().method(),'GET');
+      accessReads++;
+      return accessReads===1
+        ? route.fulfill({status:503,json:{success:false,error:'TEST_ACCESS_DOWN'}})
+        : route.fulfill({json:{success:true,access:'read',mandate:null,standingAccess:false}});
+    });
+    await devicesPage.goto(base,{waitUntil:'domcontentloaded'});
+    await devicesPage.getByRole('navigation',{name:'Project tools'}).getByRole('button',{name:'Devices',exact:true}).click();
+    const card=devicesPage.getByRole('region',{name:'JACO Link',exact:true});
+    const retry=card.getByRole('button',{name:'Retry loading permissions'});
+    await retry.waitFor();
+    assert.match(await card.textContent(),/TEST_ACCESS_DOWN/);
+    const tools=card.getByRole('combobox',{name:'Computer tools for assistants'});
+    assert.equal(await tools.count(),0,'no controls until authoritative access is loaded');
+    await retry.click();
+    await tools.waitFor();
+    assert.equal(await tools.inputValue(),'read');
+    assert.equal(await tools.isEnabled(),true);
+    assert.equal(accessReads,2);
+    passed('Devices recovers workspace permission loading without an IDE restart or extra consent');
+  } finally { await devicesPage.close(); }
   // Remote is a view of this SAME production UI and fixture runtime, never
   // a parallel mission service. Exercise the actual 393px phone viewport.
   const remote = await browser.newPage({viewport:{width:393,height:852},deviceScaleFactor:1});
@@ -327,6 +377,7 @@ try {
   await page.getByRole('region',{name:'Minnets innehåll och beslut'}).waitFor();
   await page.getByTestId('memory-gameboard').getByRole('button',{name:'Stäng minnet'}).click();
   // The operator-facing blueprint is primary; the technical simulator opens on demand.
+  assert.equal(await page.locator('section[aria-label="Shared gameboard"]').count(),0);
   await page.getByText(/^(Teknisk vy|Technical view)$/).click();
   await page.locator('section[aria-label="Shared gameboard"]').waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Gameboard must not overflow Android-size viewport');
@@ -344,6 +395,13 @@ try {
   await page.getByTestId('gameboard-durable-evidence').waitFor();
   await page.getByText('Optional scenario laboratory · simulation only').click();
   await page.locator('section[aria-label="Shared gameboard"] input[list="gameboard-tools"]').first().fill('mcp:git:git_status');
+  const technical = page.getByText(/^(Teknisk vy|Technical view)$/);
+  const simulator = page.locator('section[aria-label="Shared gameboard"]');
+  await technical.click();
+  await simulator.waitFor({state:'hidden'});
+  await technical.click();
+  await simulator.waitFor();
+  assert.equal(await simulator.locator('input[list="gameboard-tools"]').first().inputValue(),'mcp:git:git_status');
   await page.getByRole('button',{name:'Simulate without execution'}).click();
   await page.getByText('Executed: no', {exact:false}).waitFor();
   assert.equal(bus.listMissions(10).length,0,'a hypothetical strategy cannot create a mission');
@@ -399,6 +457,28 @@ try {
   assert.match(await root.innerText(),/Create a trustworthy and autonomous coding product/);
   assert.equal(await page.getByTestId('gameboard-centered-logo').count(),1);
   assert.equal(await page.getByTestId('intuition-step').count(),4);
+  // Preview does not fetch or start an experimental model job just by opening a goal.
+  let workshopReads=0;
+  let workshopWrites=0;
+  await page.route('**/api/aura/workbench/develop*', route => {
+    if(route.request().method()==='GET') workshopReads++;
+    else workshopWrites++;
+    return route.fulfill({json:{success:true,enabled:false,tasks:[{id:'fixture',spec:'Do not run'}],jobs:[]}});
+  });
+  await root.click();
+  const workshopSummary=page.getByText('Verktygsverkstad (experiment)',{exact:true});
+  await workshopSummary.waitFor();
+  assert.equal(workshopReads,0);
+  await workshopSummary.click();
+  await page.getByTestId('tool-workshop').getByText(/Avstängd i förhandsversionen/).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Starta utveckling'}).count(),0);
+  assert.equal(workshopReads,1);
+  assert.equal(workshopWrites,0);
+  await workshopSummary.click();
+  await page.unroute('**/api/aura/workbench/develop*');
+  await page.getByRole('dialog',{name:'Deliver a validated gateway',exact:true}).getByRole('button',{name:'Stäng',exact:true}).click();
+  passed('Tool workshop is lazy and disabled by default even if a goal exists');
+
   assert.equal(await page.locator('[data-node-id="foundation"]').count(),1,'shared dependency only once');
   assert.equal(await page.locator('path.jaco-intuition-line[data-state="active"]').count(),2,'only real ancestry glows');
   assert.ok(await page.locator('path.jaco-intuition-line[data-state="pending"]').count()>0,'pending lines stay white');
@@ -429,6 +509,47 @@ try {
   await canvas('Samtal').click();
   assert.equal(requests.some(r=>r.kind==='goal'),false,'the user journey must not silently start a new mission');
   passed('Simulated user validates live intuition, unique dependencies, blue activity, real receipts, zoom, collapse, replan and no phantom missions');
+
+  {
+  // A slow plan cannot block evidence or approvals, and outages must never look empty.
+  const hashFixture='a'.repeat(64);
+  linkReceiptsFixture=[{actionId:'action-gameboard-1',createdAt:'2026-01-01T10:00:00Z',type:'repo-edit',
+    label:'Controlled write receipt',status:'DONE',verified:true,sha256:hashFixture,mandateId:'mandate-fixture',path:'example.ts',bytes:8}];
+  operatorDecisionsFixture=[{id:'tool:fixture',kind:'TOOL',title:'Review fixture tool',risk:'LOW',reason:'Controlled approval',actions:['approve','deny']}];
+  let releasePlanRead=null;
+  holdPlanRead=reply=>{releasePlanRead=reply;};
+  await canvas('Spelplan').click();
+  const receipts=page.getByTestId('gameboard-link-receipts');
+  const approvalPanel=page.getByTestId('gameboard-approvals');
+  const refreshBoard=page.getByTestId('strategy-board').locator('button[aria-label="Uppdatera"]');
+  await receipts.getByText(hashFixture,{exact:true}).waitFor();
+  await approvalPanel.getByText('Review fixture tool',{exact:true}).waitFor();
+  assert.equal(await page.getByTestId('intuition-root').count(),0,'receipts and approvals rendered before the held plan');
+  assert.equal(await receipts.getAttribute('data-feed-state'),'fresh');
+  assert.equal(await approvalPanel.getAttribute('data-feed-state'),'fresh');
+  assert.ok(releasePlanRead,'the browser requested the held plan');
+  holdPlanRead=null;
+  releasePlanRead();
+  await page.getByTestId('intuition-root').waitFor();
+  boardFeedDown=approvalFeedDown=true;
+  await refreshBoard.click();
+  await page.getByTestId('gameboard-link-receipts').and(page.locator('[data-feed-state="stale"]')).waitFor();
+  await page.getByTestId('gameboard-approvals').and(page.locator('[data-feed-state="stale"]')).waitFor();
+  assert.equal(await receipts.getByText(hashFixture,{exact:true}).count(),1);
+  assert.equal(await receipts.getByText('mandate-fixture',{exact:true}).count(),1);
+  assert.equal(await approvalPanel.getByText('Review fixture tool',{exact:true}).count(),1);
+  assert.equal(await approvalPanel.getByRole('button').count(),0,'stale approvals are read-only');
+  assert.equal(await receipts.getByText(/Inga kvitton från chattar/).count(),0);
+  boardFeedDown=approvalFeedDown=false;
+  linkReceiptsFixture=[];
+  operatorDecisionsFixture=[];
+  await refreshBoard.click();
+  await receipts.getByText(/Inga kvitton från chattar/).waitFor();
+  assert.equal(await receipts.getAttribute('data-feed-state'),'fresh');
+  await approvalPanel.waitFor({state:'detached'});
+  await canvas('Samtal').click();
+  passed('Independent Gameboard feeds retain exact receipts and read-only approvals through transient errors');
+  }
   bus.event('NOVA_ACTION_RESULT',{missionId:mission.id,payload:{actionId:'failed-test',type:'repo-test',ok:false,verified:true,error:'TEST_NEGATIVE_CONTROL',result:{exitCode:1}}});
   const failedSeq=bus.listEvents(1)[0].seq;
   await page.locator('[data-event-id="mission:'+failedSeq+'"][data-outcome="failed"]').waitFor();

@@ -230,7 +230,7 @@ export async function handleLink(request,env,url) {
     if(!validCode(body.code))return json({error:'PAIR_CODE_INVALID'},400);
     const r=await quota(env,'account:'+await sha(session.sub),40);
     if(!r.ok)return json({error:'PAIRING_RATE_LIMITED'},429);
-    // A computer is only paired after this account has accepted the current terms, including full access.
+    // A computer is only paired after this account has accepted the current terms, including the connection acknowledgement.
     const terms=await (await room(env,session.sub).fetch('https://internal/terms')).json();
     if(!terms.accepted)return json({error:'TERMS_REQUIRED',version:TERMS_VERSION},403);
     // At most MAX_DEVICES computers per account. Computers already paired are never removed by this.
@@ -530,9 +530,10 @@ export class JacoLinkRoom {
       return json({received:true,...(grant.duplicate?{duplicate:true}:{}),...this.usage()});
     }
     if(url.pathname==='/terms'){
-      // Acceptance is kept per account: which version, when, and that full access was approved. A new version of the
+      // Acceptance is kept per account: which version, when, and that the connection was acknowledged. A new version of the
       // terms needs a new acceptance. The client can only say yes to the version this Worker serves.
       const saved=await this.ctx.storage.get('terms');
+      // Legacy wire/storage field fullAccess is only an acknowledgement; it never creates workspace grants.
       if(request.method==='POST'){
         const body=await request.json();
         if(body.version!==TERMS_VERSION||body.fullAccess!==true||body.read!==true)return json({error:'TERMS_NOT_ACCEPTED',version:TERMS_VERSION},400);

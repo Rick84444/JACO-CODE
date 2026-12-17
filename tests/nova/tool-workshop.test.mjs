@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { createToolWorkshop, reportToMemory } from '../../runtime/src/server/connected/toolWorkshop.mjs';
+import { createToolWorkshop, reportToMemory, workshopConsent } from '../../runtime/src/server/connected/toolWorkshop.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, '..', 'cognitive-lab', 'fixtures', 'tool-loop');
@@ -18,6 +19,15 @@ function fakeSpawn() {
   return { calls, spawnImpl };
 }
 const end = (child, result, code = 0) => { if (result) child.stdout.emit('data', JSON.stringify({ results: [result] })); child.stderr.emit('data', '[tool-loop] x #1 9/9 accepted\n'); child.emit('close', code); };
+const codeDigest = code => createHash('sha256').update(code).digest('hex');
+function accept(calls, at, task, fields, code = 'export const fixture = true;\n') {
+  const { args, child } = calls[at];
+  const state = args[args.indexOf('--state') + 1];
+  const dir = path.join(state, 'skills', task);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'tool.mjs'), code);
+  end(child, { ...fields, accepted: true, codeHash: codeDigest(code) });
+}
 const review = "export const entry = 'double';\nexport const cases = [{ name: 'doubles', run: m => m.double(2) === 4 }];\n";
 
 test('a job runs the loop on the given task once, is idempotent per requestId and reports to the Gameboard hook', () => {
@@ -30,7 +40,7 @@ test('a job runs the loop on the given task once, is idempotent per requestId an
   assert.equal(w.start({ requestId: 'req-00000001', task: { id: 'double', spec: 'x', review } }).duplicate, true);
   assert.equal(calls.length, 1, 'a repeated requestId never starts a second job');
   assert.throws(() => w.start({ requestId: 'req-00000002', task: { ref: 'csv-parse' } }), /WORKSHOP_BUSY/);
-  end(calls[0].child, { accepted: true, stopReason: 'accepted', iterations: 2, firstPass: 0, total: 1, lessonsRecorded: 1, spentUsd: 0.01, durationMs: 5 });
+  accept(calls, 0, 'double', { stopReason: 'accepted', iterations: 2, firstPass: 0, total: 1, lessonsRecorded: 1, spentUsd: 0.01, durationMs: 5 });
   const done = w.status(job.id);
   assert.equal(done.state, 'ACCEPTED');
   assert.equal(done.result.iterations, 2);
@@ -101,7 +111,7 @@ test('a job gets its goal memory as hints and reports its outcome and accepted l
   assert.ok(at > 0, 'the loop is given the goal memory');
   assert.deepEqual(JSON.parse(fs.readFileSync(calls[0].args[at + 1], 'utf8')), [{ kind: 'decision', text: 'Parse quoted fields per RFC 4180' }]);
   assert.equal(w.catalog().jobs.length, 1, 'the hints file is not mistaken for a job');
-  end(calls[0].child, { task: 'csv-parse', accepted: true, stopReason: 'accepted', iterations: 2, firstPass: 12, total: 13, lessonsRecorded: 2,
+  accept(calls, 0, 'csv-parse', { task: 'csv-parse', stopReason: 'accepted', iterations: 2, firstPass: 12, total: 13, lessonsRecorded: 2,
     lessons: ['Test the empty input first', 'Keep state per call'], hintsOffered: 1, spentUsd: 0.01, durationMs: 5 });
   assert.equal(finished[0].result.hintsOffered, 1);
   const goal = memory.list({ goalId: 'graph-1' }).entries;
@@ -112,4 +122,30 @@ test('a job gets its goal memory as hints and reports its outcome and accepted l
   const notAccepted = createSharedMemory({ file: path.join(tmp(), 'm.json') });
   reportToMemory({ goalId: 'graph-2', state: 'NOT_ACCEPTED', task: { id: 'x' }, result: { iterations: 6, stopReason: 'iterations', lessons: ['unverified'] } }, notAccepted);
   assert.deepEqual(notAccepted.list({}).entries.map(e => e.kind), ['result'], 'lessons from a tool that did not pass are not shared');
+});
+
+test('old job reads return their own tested code even after the same tool runs again', () => {
+  const stateDir=tmp(), { calls, spawnImpl }=fakeSpawn();
+  const w=createToolWorkshop({ agentsRoot: AGENTS, stateDir, spawnImpl });
+  const a=w.start({ requestId: 'snapshot-001', task: { ref: 'csv-parse' } });
+  const b1='export const fixture = 1;\n', b2='export const fixture = 2;\n';
+  accept(calls, 0, 'csv-parse', {}, b1);
+  const b=w.start({ requestId: 'snapshot-002', task: { ref: 'csv-parse' } });
+  accept(calls, 1, 'csv-parse', {}, b2);
+  assert.equal(w.status(a.id).tool,b1);
+  assert.equal(w.status(a.id).result.codeHash,codeDigest(b1));
+  assert.equal(w.status(b.id).tool,b2);
+  fs.writeFileSync(path.join(stateDir,'jobs',a.id+'.tool.mjs'),b2);
+  assert.equal(w.status(a.id).tool,undefined);
+  assert.equal(w.status(a.id).verificationError,'WORKSHOP_TOOL_PROOF_UNAVAILABLE');
+  const c=w.start({ requestId: 'snapshot-003', task: { ref: 'csv-parse' } });
+  end(calls[2].child,{ accepted:true, codeHash:codeDigest(b1) });
+  assert.equal(w.status(c.id).state,'FAILED','different bytes cannot be accepted for this job');
+});
+
+test('workshop is opt-in and remote development requires its own separate opt-in', () => {
+  assert.deepEqual(workshopConsent({}), { localEnabled:false, remoteEnabled:false });
+  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP:'1'}), { localEnabled:false, remoteEnabled:false });
+  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_TOOL_WORKSHOP:'1'}), { localEnabled:true, remoteEnabled:false });
+  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_TOOL_WORKSHOP:'1',JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP:'1'}), { localEnabled:true, remoteEnabled:true });
 });

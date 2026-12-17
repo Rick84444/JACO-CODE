@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { privateContent } from './private-content.mjs';
+import { auraToolIdentity, splitWorkplaceParticipants } from './aura-tool-identity.mjs';
 
 const nowIso = () => new Date().toISOString();
 const json = value => JSON.stringify(value ?? null);
@@ -239,7 +240,13 @@ export class WorkplaceStore extends EventEmitter {
 
   permissions(agentId) {
     const row = this.db.prepare('SELECT permissions_json FROM agents WHERE id=?').get(String(agentId));
-    return { ...DEFAULT_PERMISSIONS, ...parse(row?.permissions_json, {}) };
+    const permissions = { ...DEFAULT_PERMISSIONS, ...parse(row?.permissions_json, {}) };
+    // A tool may claim a bounded lease and report receipts; it cannot set
+    // policy, originate a Workplace mission or acquire deployment authority.
+    if (auraToolIdentity(this.getAgent(agentId))) Object.assign(permissions, {
+      'mission.create': false, 'decision.publish': false, 'deployment.execute': false,
+    });
+    return permissions;
   }
 
   setPermissions(agentId, changes = {}) {
@@ -251,7 +258,7 @@ export class WorkplaceStore extends EventEmitter {
       next[key] = value;
     }
     this.db.prepare('UPDATE agents SET permissions_json=? WHERE id=?').run(json(next), String(agentId));
-    return { agentId: String(agentId), permissions: next };
+    return { agentId: String(agentId), permissions: this.permissions(agentId) };
   }
 
   close() { try { this.db.close(); } catch {} }
@@ -278,7 +285,7 @@ export class WorkplaceStore extends EventEmitter {
   overview({workspace='JACO'}={}) {
     const memory = this.db.prepare("SELECT * FROM events WHERE workspace=? AND kind IN ('DECISION','HANDOFF','FINDING') ORDER BY seq DESC LIMIT 100").all(String(workspace))
       .map(row => hydrateEvent(row, this.codec)).filter(event => event.targets.includes('*')).slice(0,30);
-    return {agents:this.listAgents(), memory, memoryState:{owner:'Workplace',storage:'local-encrypted-content',transport:'authenticated-hub',git:false,latestSeq:Number(this.db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM events WHERE workspace=?').get(String(workspace)).n)}};
+    return {...this.listParticipants(), memory, memoryState:{owner:'Workplace',storage:'local-encrypted-content',transport:'authenticated-hub',git:false,latestSeq:Number(this.db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM events WHERE workspace=?').get(String(workspace)).n)}};
   }
 
   getAgent(agentId) {
@@ -351,6 +358,8 @@ export class WorkplaceStore extends EventEmitter {
       policies: [...WORKPLACE_POLICIES]
     };
   }
+
+  listParticipants(options = {}) { return splitWorkplaceParticipants(this.listAgents(options)); }
 
   listAgents({ includeEndedSessions = false } = {}) {
     const agents = this.db.prepare('SELECT * FROM agents ORDER BY last_seen_at DESC').all().map(row => hydrateAgent(row, this.codec));

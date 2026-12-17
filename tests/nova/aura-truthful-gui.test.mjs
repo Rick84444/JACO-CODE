@@ -46,7 +46,9 @@ test('canonical Aura is a writable IDE workspace rather than a read-only dashboa
   assert.match(source, /Source Control/);
   assert.match(source, />\s*Fetch\s*</);
   assert.match(source, />\s*Pull\s*</);
-  assert.match(source, /Live agent tools/);
+  assert.match(source, /Live execution tools/);
+  assert.match(source, /filter\(agent => agent\.liveSessions > 0\)/);
+  assert.match(source, /selectAgentTool\(agent, toolName\)/);
   assert.match(source, /AuraIntegrationsPanel/);
   assert.match(source, /Git MCP sources/);
   assert.match(source, /mcp\/import-git/);

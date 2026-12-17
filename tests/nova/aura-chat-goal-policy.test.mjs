@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import {admitAuraGoal} from '../../runtime/src/server/connected/auraGoalAdmission.mjs';
+import {admitAuraGoal,auraGoalReceipt} from '../../runtime/src/server/connected/auraGoalAdmission.mjs';
 import {buildAuraSeerPrompts} from '../../agents/lib/aura-seer-chat.mjs';
 import {standingPolicySnapshot} from '../../agents/lib/standing-tool-authority.mjs';
 import {parseAuraMissionCommand} from '../../runtime/src/lib/auraChatCommands.mjs';
@@ -64,18 +64,19 @@ test('legacy workbench entry cannot bypass the canonical model/workspace admissi
 
 test('dead SEER intake falls back to durable local mission, never loses the goal',async()=>{
   const result=await admitAuraGoal({goal:'Build test',projectRoot:project,workspaceRoot:root,lite:false,requestId:'chat-99',
-    callStrategy:async()=>{throw new Error('SEER_HTTP_503')},
+    callStrategy:async()=>{throw new Error('fetch failed',{cause:{code:'ECONNREFUSED'}})},
     createLite:args=>{assert.equal(args.idempotencyKey,'chat-99');return {ok:true,mission:{id:'m-fallback'}}}});
-  assert.equal(result.goalId,'m-fallback');assert.equal(result.degraded,true);assert.match(result.seerError,/SEER_HTTP_503/);
+  assert.deepEqual(auraGoalReceipt(result),{goalId:'m-fallback',engine:'nova',execution:'NOT_VERIFIED',degraded:true,seerError:'SEER_UNREACHABLE'});
 });
-test('slow SEER intake timeout also falls back; both routes down rethrows exact SEER error',async()=>{
-  const slow=await admitAuraGoal({goal:'x',projectRoot:project,workspaceRoot:root,lite:false,
-    callStrategy:async()=>{throw new Error('TimeoutError')},
-    createLite:()=>({ok:true,mission:{id:'m-slow'}})});
-  assert.equal(slow.goalId,'m-slow');
+test('ambiguous delivery never starts a second mission, and observation-only never becomes a local mutation',async()=>{
+  for (const [error, observationOnly] of [[new Error('TimeoutError'),false],[new Error('SEER_HTTP_503'),false],[new Error('fetch failed',{cause:{code:'ECONNREFUSED'}}),true]]) {
+    await assert.rejects(admitAuraGoal({goal:'inspect test',projectRoot:project,workspaceRoot:root,lite:false,observationOnly,
+      callStrategy:async()=>{throw error},createLite:()=>assert.fail('never dispatch local mutation')}), actual=>actual===error);
+  }
+  const offline = new Error('fetch failed',{cause:{code:'ECONNREFUSED'}});
   await assert.rejects(admitAuraGoal({goal:'x',projectRoot:project,workspaceRoot:root,lite:false,
-    callStrategy:async()=>{throw new Error('SEER_HTTP_503')},
-    createLite:()=>({ok:false,code:'PROJECT_NOT_GIT'})}),/SEER_HTTP_503/);
+    callStrategy:async()=>{throw offline},
+    createLite:()=>({ok:false,code:'PROJECT_NOT_GIT'})}), actual=>actual===offline);
 });
 test('plan read degrades with graphError instead of 503 when SEER is dead',()=>{
   const server=fs.readFileSync(new URL('../../runtime/server.ts',import.meta.url),'utf8');

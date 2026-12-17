@@ -194,6 +194,18 @@ try {
   if (!(Test-Path -LiteralPath $editor -PathType Leaf)) { throw 'CI_STANDARD_USER_EDITOR_MCP_MISSING' }
   # The clean CI profile is a disposable workspace. No user files or external client settings are read.
   $status = Get-Content -LiteralPath (Join-Path $data 'logs\startup\status.json') -Raw | ConvertFrom-Json
+  # Record exactly the snapshot the MCP gate evaluates. Never dump urls, file paths or raw errors.
+  $phase = if ($status.phase -match '^(preflight|ports-resolved|chrome|nova|browser-attachment|browser-attached|browser-degraded|tunnel|tunnel-degraded|complete|(?:service|ready|degraded):(?:runtime|workplace|seer|novaBridge|cdp|gateway|remote|a2a|nova-supervisor|nova-session))$') { $status.phase } else { 'OTHER' }
+  $startupState = if ($status.state -match '^(STARTING|READY|DEGRADED|BLOCKED)$') { $status.state } else { 'UNKNOWN' }
+  $cause = if ($status.error -match '^(STARTUP_ALREADY_IN_PROGRESS|OTHER_JACO_INSTANCE_RUNNING|PORT_CONFLICT_OR_UNHEALTHY|PROCESS_OWNER_NOT_VERIFIED|SERVICE_EXITED_BEFORE_READY|SERVICE_NOT_READY|EPERM|EACCES|EBUSY|ENOENT|EADDRINUSE)(?::|\b)') { $Matches[1] } elseif ($status.error) { 'OTHER' } else { 'NONE' }
+  $coreStates = @(foreach ($id in @('runtime', 'workplace')) {
+    $observedStates = @($status.services | Where-Object { $_.id -eq $id } | ForEach-Object {
+      if ($_.state -match '^(READY|UNAVAILABLE|STARTING|BLOCKED|DEGRADED|UNREACHABLE)$') { $_.state } else { 'OTHER' }
+    })
+    $summary = if ($observedStates.Count) { $observedStates -join ',' } else { 'MISSING' }
+    '{0}={1}' -f $id, $summary
+  }) -join ' '
+  Set-Content -LiteralPath (Join-Path $ProofDir 'editor-mcp-startup-summary.txt') -Value "state=$startupState phase=$phase cause=$cause $coreStates" -Encoding UTF8
   $ports = foreach ($serviceId in @('runtime', 'workplace')) {
     $observed = @($status.services | Where-Object { $_.id -eq $serviceId -and $_.state -eq 'READY' })
     if ($observed.Count -ne 1) { throw "CI_STANDARD_USER_EDITOR_MCP_SERVICE_NOT_READY:$serviceId" }
@@ -229,6 +241,11 @@ try {
   }
   if ($child.ExitCode -ne 0) {
     $fail = Get-Content -LiteralPath (Join-Path $proofDir 'failed.txt') -ErrorAction SilentlyContinue
+    Write-Host "CI_STANDARD_USER_FAILED_MODE:$mode"
+    $summary = Get-Content -LiteralPath (Join-Path $proofDir 'editor-mcp-startup-summary.txt') -ErrorAction SilentlyContinue
+    if ($summary -match '^state=[A-Z]+ phase=[a-zA-Z:-]+ cause=[A-Z_]+ runtime=[A-Z,]+ workplace=[A-Z,]+$') {
+      Write-Host "CI_STANDARD_USER_EDITOR_MCP_STARTUP:$summary"
+    }
     if ($fail -match '^CI_STANDARD_USER_SETUP_(INSTALL|REINSTALL)_FAILED:') {
       $setupLog = Join-Path $proofDir "setup-$($Matches[1]).log"
       if (Test-Path -LiteralPath $setupLog) {
