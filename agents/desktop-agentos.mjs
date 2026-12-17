@@ -218,8 +218,16 @@ async function resolveMandateId(mission) {
     if (!active.some(item => item.id === requested)) throw new Error(`AUTONOMY_MANDATE_NOT_ACTIVE:${requested}`);
     return requested;
   }
+  return pickActiveMandateId(active);
+}
+
+// One active mandate is used as is. When a timed mandate and the operator's standing mandate are both active, the
+// standing one governs: a timed mandate expiring must never make desktop work stop or become ambiguous.
+export function pickActiveMandateId(active) {
   if (active.length === 1) return active[0].id;
   if (active.length === 0) throw new Error('ACTIVE_SIGNED_AUTONOMY_MANDATE_REQUIRED');
+  const standing = active.filter(item => item.validity === 'STANDING' && item.expiresAt == null);
+  if (standing.length === 1) return standing[0].id;
   throw new Error('AUTONOMY_MANDATE_AMBIGUOUS');
 }
 
