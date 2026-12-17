@@ -1,0 +1,4 @@
+- [ ] Verify host lifecycle and failure paths.
+- [ ] Verify navigation and responsive layout.
+- [ ] Verify live Cloud reconnect on target after deployment.
+- [ ] Verify desktop routing and blocker display.

@@ -93,11 +93,21 @@ export function createJacoLinkHost({
     if(!r.ok)throw Error(result.error || 'LINK_HTTP_'+r.status);
     return result;
   };
-  async function startPairing() {
+  let epoch=0, starting=null;
+  function startPairing(){
+    if(starting)return starting;
+    const run=epoch;
+    starting=startOnce(run).finally(()=>{if(run===epoch)starting=null;});
+    return starting;
+  }
+  async function startOnce(run) {
+    if(preparingUpgrade)throw Error('UPGRADE_TARGET_ALREADY_CONFIGURED');
     stopped=false;
     if(saved?.hostToken){connect();return status();}
     if(saved?.pending?.mode==='upgrade' && saved.pending.until>Date.now())throw Error('UPGRADE_TARGET_ALREADY_CONFIGURED');
+    if(saved?.pending?.until>Date.now()){resume();return status();}
     const result=await exchange('/start',{method:'POST'});
+    if(run!==epoch)return status();
     if(!CODE.test(String(result.code||'')) || typeof result.pollToken!=='string' ||
         result.pollToken.length<30 || Number(result.expiresIn)!==600)throw Error('LINK_PAIR_RESPONSE_INVALID');
     const until=Date.now()+600000;
@@ -121,15 +131,17 @@ export function createJacoLinkHost({
     return {requestId:result.requestId,expiresAt:result.expiresAt};
   }
   async function beginUpgradeFrom(source,version){
-    if(preparingUpgrade||saved?.hostToken||saved?.pending?.until>Date.now())throw Error('UPGRADE_TARGET_ALREADY_CONFIGURED');
+    if(starting||preparingUpgrade||saved?.hostToken||saved?.pending?.until>Date.now())throw Error('UPGRADE_TARGET_ALREADY_CONFIGURED');
     if(typeof source?.issueUpgradeAttestation!=='function'||source===api||localUpgradeFiles.get(source)===localUpgradeFiles.get(api))throw Error('UPGRADE_SOURCE_INVALID');
     // Reserve the one active request before the asynchronous cloud operation.
+    const run=epoch;
     preparingUpgrade=true;
     try{
       const pollToken=randomBytes(32).toString('base64url'), issuedAt=Date.now();
       const request=await source.issueUpgradeAttestation({
         version,nonce:randomBytes(18).toString('base64url'),pollHash:createHash('sha256').update(pollToken).digest('base64url'),issuedAt,
       });
+      if(run!==epoch)throw Error("UPGRADE_STOPPED");
       const until=Date.parse(request?.expiresAt);
       if(!CODE.test(String(request?.requestId||''))||!Number.isFinite(until)||until<=Date.now()||until>issuedAt+610_000)
         throw Error('LINK_PAIR_RESPONSE_INVALID');
@@ -141,16 +153,19 @@ export function createJacoLinkHost({
     } finally {preparingUpgrade=false;}
   }
   async function poll() {
-    if(!saved?.pending || stopped)return;
+    const run=epoch,p=saved?.pending;
+    if(!p || stopped)return;
     if(saved.pending.until<Date.now()){persist({});report('PAIRING_EXPIRED');return;}
     try{
-      const p=saved.pending;
+
       const r=p.mode==='upgrade'?await exchange('/enrollment/poll',{
         method:'POST',headers:{authorization:'Bearer '+p.pollToken,'content-type':'application/json'},
         body:json({requestId:p.code}),
       }):await exchange('/poll?code='+encodeURIComponent(p.code),{
         headers:{authorization:'Bearer '+p.pollToken},
       });
+      if(run!==epoch||saved?.pending!==p)return;
+      if(p.until<=Date.now()){persist({});report('PAIRING_EXPIRED');return;}
       if(r.state==='APPROVED') {
         if(!validHostToken(r.hostToken))throw Error('LINK_HOST_TICKET_INVALID');
         persist({hostToken:r.hostToken,deviceId:p.code});
@@ -159,14 +174,16 @@ export function createJacoLinkHost({
       if(r.state!=='PENDING')throw Error('LINK_PAIR_STATE_INVALID');
       arm(()=>void poll(),3000);
     }catch(e){
+      if(run!==epoch||saved?.pending!==p)return;
       if(/PAIR_EXPIRED|PAIR_ALREADY_DELIVERED|PAIRING_CREDENTIALS_REQUIRED/.test(e.message)){
-        report('PAIRING_EXPIRED',e.message);return;
+        persist({});report('PAIRING_EXPIRED',e.message);return;
       }
       report('PAIRING_RETRY',String(e.message).slice(0,130));
       arm(()=>void poll(),RETRY_MS);
     }
   }
   async function respond(id,request) {
+    const target=socket;
     pendingCalls++;
     try{
       const method=request.method;
@@ -185,9 +202,9 @@ export function createJacoLinkHost({
         if(!body){body={error:'LOCAL_RESPONSE_TOO_LARGE'};status=502;}
       }
       else try{body=JSON.parse(text);}catch{body={error:'LOCAL_RESPONSE_INVALID_JSON'};}
-      socket?.readyState===1 && socket.send(json({type:'rpc_result',id,status,body}));
+      socket===target && socket?.readyState===1 && socket.send(json({type:'rpc_result',id,status,body}));
     }catch(e){
-      socket?.readyState===1 && socket.send(json({
+      socket===target && socket?.readyState===1 && socket.send(json({
         type:'rpc_result',id,status:503,body:{
           error:request.method==='POST'?'LOCAL_RESULT_UNKNOWN':'LOCAL_SERVICE_UNAVAILABLE',
           // Never replay a mutation because of network uncertainty.
@@ -282,14 +299,49 @@ export function createJacoLinkHost({
     catch(error) {reply={type:'wake_sent',id,sent:false,error:String(error?.message||'WAKE_SEND_FAILED').slice(0,80)};}
     if(socket===target&&target.readyState===1)target.send(json(reply));
   }
+  let heartbeat=null;
+  function stopReports(){
+    stopWakeReports();stopApprovalWatch();
+    clearInterval(healthTimer);healthTimer=null;
+    clearInterval(heartbeat);heartbeat=null;
+  }
   function connect() {
     if(stopped || !saved?.hostToken)return;
-    if(socket && (socket.readyState===0 || socket.readyState===1))return;
+    if(socket)return;
+    if(timer)cancel(timer);timer=null;
     report('CONNECTING');
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
-    const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
+    let candidate;
+    try{candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});}
+    catch{report('RECONNECTING');arm(connect,RETRY_MS);return;}
     socket=candidate;
-    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);void sendCapabilities(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
+    function disconnected(code){
+      if(socket!==candidate)return;
+      socket=null;stopReports();
+      unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
+      if(code===4001){stopped=true;report('SUPERSEDED','Another host owns this connection');return;}
+      if(code===4003){stopped=true;report('REVOKED','Device revoked');return;}
+      if(code===401||code===403){stopped=true;report('AUTH_REQUIRED','Device credential expired or revoked');return;}
+      if(!stopped){report('RECONNECTING');arm(connect,RETRY_MS);}
+    }
+    function drop(code){
+      if(socket!==candidate)return;
+      disconnected(code);
+      candidate.terminate?.();
+    }
+    function watch(){
+      if(typeof candidate.ping!=='function')return;
+      let waiting=false;
+      candidate.on('pong',()=>{waiting=false;});
+      heartbeat=setInterval(()=>{
+        if(socket!==candidate)return;
+        if(waiting||candidate.readyState!==1)return drop();
+        waiting=true;
+        try{candidate.ping();}catch{drop();}
+      },30000);
+      heartbeat.unref?.();
+    }
+    candidate.on('open',()=>{if(socket===candidate){watch();report('CONNECTED');void sendIdentity(candidate);void sendCapabilities(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
       if(raw.length>64*1024)return;
@@ -312,22 +364,12 @@ export function createJacoLinkHost({
       }
       void respond(valid.id,valid);
     });
-    candidate.on('error',err=>{if(socket===candidate)report('RECONNECTING',String(err.message||err).slice(0,120));});
+    candidate.on('error',()=>drop());
     candidate.on('unexpected-response',(_req,response)=>{
-      if(response.statusCode===401||response.statusCode===403) {
-        report('AUTH_REQUIRED','Device credential expired or revoked');
-        stopped=true;
-      }
       response.resume();
+      drop(response.statusCode);
     });
-    candidate.on('close',(code)=>{
-      if(socket!==candidate)return;
-      stopWakeReports();stopApprovalWatch();
-      socket=null;
-      unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
-      if(code===4003){stopped=true;report('REVOKED','Device revoked');return;}
-      if(!stopped){report('RECONNECTING');arm(connect,RETRY_MS);}
-    });
+    candidate.on('close',disconnected);
   }
   async function sendCapabilities(candidate){
     if(!capabilityVersion)return;
@@ -359,12 +401,19 @@ export function createJacoLinkHost({
     healthTimer.unref?.();
   }
   function resume(){
+    if(!stopped && saved?.pending && timer)return;
     stopped=false;
     if(saved?.hostToken){connect();return;}
     if(saved?.pending?.until>Date.now()) {report('AWAITING_ACCOUNT_APPROVAL');arm(()=>void poll(),1200);}
     else report('NOT_PAIRED');
   }
-  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
+  function stop(){
+    stopped=true;epoch++;starting=null;stopReports();
+    if(timer)cancel(timer);timer=null;
+    unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');
+    const old=socket;socket=null;
+    old?.close(1000,'Stopped locally');report('STOPPED');
+  }
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
   const api={startPairing,beginUpgradeFrom,issueUpgradeAttestation,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth};
   localUpgradeFiles.set(api,process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file));

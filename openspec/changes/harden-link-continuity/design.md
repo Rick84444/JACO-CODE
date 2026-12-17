@@ -1,0 +1,2 @@
+Reuse the Windows host, account relay and existing Remote UI. Share a pending pairing, fence stale callbacks, probe WebSocket liveness via ping/pong. Never replay requests or expand permissions. Compare against main using controlled socket failures and responsive UI checks. A second ticket, stale response, or automatic reconnect after stop fails acceptance.
+Route local top-level IDE navigation through the stage, keeping iframe requests and remote sessions unchanged. Use existing plan data for blockers.
