@@ -1,3 +1,4 @@
+import { reverseGoalLayout } from '/vendor/reverseGoalLayout.mjs';
 // Aura Operator Stage: Aura in the middle and the conversation as the focus. Beside her, glass holograms of
 // what she works with: the strategy board, her browser and the tools she calls. A panel lights up blue while she
 // uses it or talks about it, then fades; she looks at it, then back at the operator. Everything shown comes from
@@ -656,10 +657,97 @@ function renderLiveWorkbench(){
 }
 
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-function renderBoard(plan, subs) {
+function strategyTree(plan, entries, node) {
+  const box=node('section','strategy-tree');
+  let graph;
+  try {
+    graph=reverseGoalLayout({...plan,nodes:plan.nodes.map(n=>({...n,key:n.identity}))});
+  } catch {
+    box.append(node('p','gb-live-muted','Trädet kunde inte visas. Kontrollera stegens beroenden nedan.'));
+    return box;
+  }
+  const viewport=node('div','strategy-scroll'), surface=node('div','strategy-surface');
+  surface.style.width=graph.width+'px';
+  surface.style.height=graph.height+'px';
+  viewport.append(surface);
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('width',graph.width);
+  svg.setAttribute('height',graph.height);
+  svg.setAttribute('aria-hidden','true');
+  surface.append(svg);
+  for(const edge of graph.edges){
+    const a=edge.source,b=edge.target,x=a.x+a.width/2,y=a.y+a.height,u=b.x+b.width/2,v=b.y;
+    const line=document.createElementNS(svg.namespaceURI,'path');
+    line.setAttribute('d',`M${x} ${y} C${x} ${(y+v)/2} ${u} ${(y+v)/2} ${u} ${v}`);
+    line.setAttribute('stroke',edge.status==='active'?'#53deff':edge.status==='verified'?'#6cdbbc':'#526782');
+    line.setAttribute('stroke-width','2');
+    line.setAttribute('fill','none');
+    svg.append(line);
+  }
+  const detail=node('div','strategy-detail');
+  const buttons=new Map();
+  function inspect(n){
+    for(const [id,button] of buttons)button.setAttribute('aria-pressed',String(id===n.id));
+    const step=plan.nodes.find(s=>s.identity===n.id);
+    detail.replaceChildren(node('strong','',n.title||n.id));
+    const links=graph.edges.filter(e=>e.from===n.id||e.to===n.id);
+    for(const edge of links){
+      const below=edge.from===n.id;
+      const target=graph.nodes.find(s=>s.id===(below?edge.to:edge.from));
+      const link=node('button','strategy-link',(below?'Kräver → ':'Bidrar till → ')+(target.title||target.id));
+      link.type='button';
+      link.onclick=()=>{buttons.get(target.id).focus({preventScroll:true});center(target);inspect(target);};
+      detail.append(link);
+    }
+    const move=plan.moves?.find(m=>m.identity===n.id);
+    if(move)detail.append(node('p','', 'Simulering · '+(move.executable?'möjligt steg':'spärrat')+' · '+(move.blockedBy||[]).join(', ')));
+    if(step?.evidenceRefs?.length)detail.append(node('p','','Kvitton · '+step.evidenceRefs.join(', ')));
+    const key=step?plan.identity+':'+n.id:plan.identity;
+    for(const entry of entries.filter(e=>e.target===key || (e.scope===plan.identity && e.target===n.id)).slice(-8)){
+      detail.append(node('p','',entry.actorId+' · '+entry.kind+' · '+entry.statement));
+    }
+  }
+  function center(n){
+    viewport.scrollLeft=n.x+n.width/2-viewport.clientWidth/2;
+    viewport.scrollTop=n.y-20;
+  }
+  for(const n of graph.nodes){
+    const btn=node('button','strategy-card');
+    btn.type='button';
+    btn.dataset.state=n.status;
+    Object.assign(btn.style,{left:n.x+'px',top:n.y+'px',width:n.width+'px',height:n.height+'px'});
+    const label=n.kind==='intuition'?'Intuition':n.status==='active'?'Pågår':n.status==='verified'?'Verifierat':n.rawStatus;
+    btn.append(node('small','',label),node('span','',n.title||n.id));
+    btn.title=n.title||n.id;
+    btn.onclick=()=>inspect(n);
+    buttons.set(n.id,btn);
+    surface.append(btn);
+  }
+  const bar=node('div','strategy-bar');
+  for(const n of graph.nodes.filter(n=>n.kind==='intuition'||['active','blocked','failed'].includes(n.status))){
+    const jump=node('button','strategy-link',n.kind==='intuition'?'Intuition':(n.status==='active'?'Pågår · ':'Hinder · ')+n.title);
+    jump.type='button';
+    jump.onclick=()=>{center(n);inspect(n);};
+    bar.append(jump);
+  }
+  box.append(bar,viewport,detail);
+  const recent=entries.filter(e=>e.statement && e.actorId).slice(-8).reverse();
+  if(recent.length){
+    const discussion=node('details','strategy-steps');
+    discussion.append(node('summary','','Strategisamtal · alla uppdrag'));
+    for(const entry of recent)discussion.append(node('p','',[entry.actorId,entry.kind,entry.target,entry.statement].filter(Boolean).join(' · ')));
+    box.append(discussion);
+  }
+  const root=graph.nodes.find(n=>n.kind==='intuition');
+  inspect(root);
+  requestAnimationFrame(()=>{if(box.isConnected)center(root);});
+  return box;
+}
+
+function renderBoard(plan, subs, entries=[]) {
   const h = holo('mission'), host = h.el.querySelector('.board-host');
   if (!plan?.nodes?.length) { host.replaceChildren(); boardKey = ''; h.none.hidden = false; h.none.textContent='No blueprint observed'; renderLiveWorkbench(); return; }
-  const key = JSON.stringify([plan.identity, plan.objective, plan.nodes.map(n => [n.identity, n.title, n.status,n.dependencies,n.evidenceRefs]), subs]);
+  const key = JSON.stringify([plan.identity, plan.objective, plan.intuition, plan.status, plan.moves, entries, plan.nodes.map(n => [n.identity, n.title, n.status,n.dependencies,n.evidenceRefs]), subs]);
   if (key === boardKey) return;
   boardKey = key;
   const nodes = plan.nodes;
@@ -671,7 +759,7 @@ function renderBoard(plan, subs) {
   };
   const blueprint = node('h3','gb-live-heading','01 / Blueprint');
   const source = node('p','gb-live-muted','Aura Strategy Runtime | '+plan.status+' | '+plan.identity);
-  const objective = node('div', 'board-objective', plan.objective || 'Current mission');
+  
   const summary = node('div', 'board-summary', completed + ' / ' + nodes.length + ' completed');
   const progress = document.createElement('progress'); progress.className = 'board-progress';
   progress.max = nodes.length; progress.value = completed; progress.setAttribute('aria-label', 'Mission steps completed');
@@ -693,7 +781,9 @@ function renderBoard(plan, subs) {
     }
   });
   const previousScroll = host.scrollTop;
-  host.replaceChildren(blueprint, source, objective, summary, progress, list);
+  const steps=node('details','strategy-steps');
+  steps.append(node('summary','', 'Steg och kvitton'),list);
+  host.replaceChildren(blueprint, source, strategyTree(plan,entries,node), summary, progress, steps);
   host.scrollTop = previousScroll;
   h.none.hidden = true;
 }
@@ -716,7 +806,7 @@ async function refreshBoard() {
     const subs = (g.activity || []).filter(a => a.missionId === mission?.identity && a.taskType).slice(0, 5).reverse().map(a => `${a.taskType} ${a.outcome === 'VERIFIED' ? 'verified' : String(a.outcome || '').toLowerCase()}`);
     const changed = lastPlan && JSON.stringify(lastPlan.nodes?.map(n => n.status)) !== JSON.stringify(plan?.nodes?.map(n => n.status));
     lastPlan = plan; missionActions = subs;
-    renderBoard(plan, subs);
+    renderBoard(plan, subs, g.exchange?.entries || []);
     setBoardLive('board',g);
     if(boardWindow==='open')void getLiveTaskData().catch(()=>{});
     if (changed) activate('mission');
