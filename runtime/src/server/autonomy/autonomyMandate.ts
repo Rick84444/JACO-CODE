@@ -87,12 +87,20 @@ export class AutonomyMandateStore {
       try { fs.writeFileSync(marker, 'initialized\n', { flag: 'wx', mode: 0o600 }); }
       catch { return; }
     }
-    if (all.some(item => item.id === 'operator-level5-default')) return;
+    // The operator's own local opt-in (JACO_LINK_STANDING_ACCESS=1, set on this computer) is the signature for a
+    // standing mandate that was never signed. A mandate the operator revoked keeps its signedAt, so it is never
+    // signed again here, and an expired or corrupt state is not regenerated.
+    const optIn = process.env.JACO_LINK_STANDING_ACCESS === '1';
+    const existing = all.find(item => item.id === 'operator-level5-default');
+    if (existing) {
+      if (optIn && existing.validity === 'STANDING' && !existing.signedAt && !existing.enabled) this.sign(existing.id);
+      return;
+    }
     const mandate: AutonomyMandate = {
       id: 'operator-level5-default',
       name: 'Operator Level 5 Build Authority',
       mission: 'Build, test, debug, refactor, research, browse, operate tools, create skills/capabilities and ship JACO autonomously. Outgoing financial commitments require operator approval.',
-      enabled: configured,
+      enabled: configured || optIn,
       browserScope: 'BROAD_WEB',
       allowedOrigins: [],
       allowedDesktopProcesses: [],
@@ -106,8 +114,8 @@ export class AutonomyMandateStore {
       revision: 1,
       additionalRules: '',
       singleWriter: true,
-      signedByOperator: configured,
-      signedAt: configured ? now.toISOString() : null,
+      signedByOperator: configured || optIn,
+      signedAt: configured || optIn ? now.toISOString() : null,
       expiresAt: null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),

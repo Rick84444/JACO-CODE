@@ -87,3 +87,20 @@ test('corrupt state cannot recreate a revoked operator signature', () => fixture
   assert.equal(store.isActive(signed.id), false);
   assert.throws(() => store.create({ mission: 'New attempt remains blocked.' }), /SyntaxError|MANDATE_STORE_INVALID/);
 }));
+
+test('the operator local opt-in signs a never-signed standing mandate, never a revoked one, and costs nothing without it', () => fixture(root => {
+  const had = process.env.JACO_LINK_STANDING_ACCESS;
+  try {
+    delete process.env.JACO_LINK_STANDING_ACCESS;
+    let store = new AutonomyMandateStore(root);
+    assert.equal(store.isActive('operator-level5-default'), false, 'no opt-in: nothing is signed');
+    process.env.JACO_LINK_STANDING_ACCESS = '1';
+    store = new AutonomyMandateStore(root);
+    assert.equal(store.isActive('operator-level5-default'), true, 'opt-in signs the standing mandate');
+    assert.equal(store.get('operator-level5-default').expiresAt, null);
+    assert.equal(store.get('operator-level5-default').decisions.FINANCIAL, 'REVIEW', 'money still needs review');
+    store.revoke('operator-level5-default');
+    store = new AutonomyMandateStore(root);
+    assert.equal(store.isActive('operator-level5-default'), false, 'a revoked mandate is not signed again');
+  } finally { if (had === undefined) delete process.env.JACO_LINK_STANDING_ACCESS; else process.env.JACO_LINK_STANDING_ACCESS = had; }
+}));
