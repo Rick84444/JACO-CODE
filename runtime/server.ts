@@ -90,6 +90,7 @@ import { automaticConnections } from "./src/server/connected/automaticConnection
 import { liteChatAnswer } from "./src/server/connected/liteChatRouter.mjs";
 import { StdioMcpHost, isReadOnlyTool as isReadOnlyMcpTool, mcpIdleStopMs } from "./src/server/mcp/stdioMcpHost.mjs";
 import { createSeerHost, seerHostedByRuntime } from "./src/server/seer/seerHost.mjs";
+import { auraReadiness } from "./src/server/connected/auraReadiness.mjs";
 import { auraTerminals } from './src/server/mcp/auraTerminals.mjs';
 import { discoverAuraMcpTools, callAuraMcpTool, readPublicViaMcp, githubRepoFromRemote, readGithubPullRequest } from './src/server/mcp/auraAgentMcpCall.mjs';
 import { createGithubAuth } from "./src/server/github/githubAuth.mjs";
@@ -1724,6 +1725,9 @@ const notifyPhone = async (action) => {
   const seerHost = seerHostedByRuntime(process.env)
     ? createSeerHost({ repoRoot: process.env.JACO_INSTALL_ROOT || path.resolve(RELEASE_ROOT, '..') })
     : null;
+  app.get('/api/aura/readiness', requireAuth, async (_req, res) => {
+    res.set('Cache-Control', 'no-store').json(await auraReadiness({ seerHost }));
+  });
   app.get('/api/runtime/seer', requireAuth, (_req, res) => {
     res.json({ success: true, seer: seerHost ? seerHost.status() : { service: 'seer', host: 'external', url: String(process.env.SEER_URL || 'http://127.0.0.1:2997') } });
   });
@@ -2971,7 +2975,8 @@ const notifyPhone = async (action) => {
       return {
         laserVision: { streamDir: laserVisionStreamDir(), perception: 'agents/lib/laser-vision-perception.mjs' },
         handsOff: { android: await part(() => handsOff.status()), desktop: await part(() => desktopHandsOff.status()) },
-        nova: { plans: handsOffPlans.list(5) },
+        // Planner (SEER) and executor (Nova) as observed now, so a chat knows whether a goal can run before sending it.
+        nova: { plans: handsOffPlans.list(5), ...(await part(() => auraReadiness({ seerHost }))) },
         browser: await part(async () => { const client = browserSurface.sessions.getClient(); return client ? { session: browserSurface.sessions.snapshot(), ...(await client.status()) } : { evidenceState: 'UNAVAILABLE', session: browserSurface.sessions.snapshot() }; }),
       };
     },
