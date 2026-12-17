@@ -34,7 +34,7 @@ $('authorize').addEventListener('click',async()=>{
       body:JSON.stringify({code}),
     });
     const result=await r.json();
-    if(!r.ok)throw Error(result.error||'PAIRING_FAILED');
+    if(!r.ok)throw Error(result.message||result.error||'PAIRING_FAILED');
     $('response').textContent='Approved. The Windows computer connects automatically. Now open JACO Remote on your phone with the same account.';
   }catch(e){$('response').textContent='The pairing could not be confirmed: '+e.message;$('authorize').disabled=false;}
 });
