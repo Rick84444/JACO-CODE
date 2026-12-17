@@ -24,6 +24,7 @@ import { windowsWmiRead } from './lib/windows-wmi-read.mjs';
 import { CODE_TASKS } from './lib/coding-contract.mjs';
 import { readRoutineContext, routineContextText } from './lib/routine-experience.mjs';
 import { createInputBridgeDaemon } from './lib/input-bridge-daemon.mjs';
+import { laserVisionCapture } from './lib/laser-vision-capture.mjs';
 import { createOperatorPresence } from './lib/operator-presence.mjs';
 import { observedInputBinding } from './lib/mission-screen-frame.mjs';
 import {
@@ -342,20 +343,7 @@ export async function withVisualConsequence(task, mission, dispatch, watcher = p
 // The bridge worker stops admitting requests after a timeout or crash, and its first start
 // compiles the Win32 helpers (can take well over 8 s). A read-only capture worker is safe to
 // replace, so start a fresh one instead of letting perception go blind for the session.
-export function laserVisionCapture({ script, scratch, maxWidth, createBridge = createInputBridgeDaemon, read = fs.readFileSync, unlink = fs.unlinkSync }) {
-  let bridge = createBridge(script), warm = false;
-  const capture = async () => {
-    const result = await bridge.send({ op: 'screenshot', OutFile: scratch, MaxWidth: maxWidth, MaxHeight: Math.round(maxWidth * 9 / 16) }, warm ? 8000 : 30000);
-    if (result?.ok !== true) {
-      if (/^BRIDGE_/.test(String(result?.error || ''))) { bridge.close(); bridge = createBridge(script); warm = false; }
-      return result;
-    }
-    warm = true;
-    try { return { ...result, png: read(scratch) }; } finally { try { unlink(scratch); } catch {} }
-  };
-  capture.close = () => bridge.close();
-  return capture;
-}
+export { laserVisionCapture } from './lib/laser-vision-capture.mjs';
 
 function startPerception() {
   if (perception || !continuousPerceptionEnabled(virtualInput)) return null;

@@ -74,6 +74,8 @@ test('standing authority produces renewable short-lived adapter grants', () => {
   assert.equal(actuatorGrantExpiry({ expiresAt: null }, now), new Date(now + 300000).toISOString());
   const timed = '2026-11-24T00:02:00.000Z';
   assert.equal(actuatorGrantExpiry({ expiresAt: timed }, now), timed);
+  assert.equal(actuatorGrantExpiry({ expiresAt: '2026-11-25T00:00:00.000Z' }, now), new Date(now + 300000).toISOString());
+  assert.throws(() => actuatorGrantExpiry({ expiresAt: 'invalid' }, now), /MANDATE_EXPIRY_INVALID/);
 });
 
 test('corrupt state cannot recreate a revoked operator signature', () => fixture(root => {

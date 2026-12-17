@@ -331,3 +331,20 @@ test('activate, named command and eyes-hands run only inside their mandate scope
   assert.equal(actions.filter(a => a.type === 'activate').length, 1);
   assert.equal(actions.filter(a => a.type === 'named_command').length, 1);
 });
+
+
+test('standing local action access survives reopening without a mandate', async t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-standing-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const file=path.join(root,'state','access.json'), project=path.join(root,'project');
+  fs.mkdirSync(project); fs.writeFileSync(path.join(project,'note.txt'),'before');
+  const make=()=>createLinkWorkspace({file,root:()=>project,standingAccess:true,queue:()=>{},find:()=>null,runNamed:async()=>({exitCode:0,output:'ok'})});
+  const ws=make(); ws.setAccess('act');
+  const result=ws.proposeWrite({path:'note.txt',content:'after'});
+  assert.equal(result.status,'DONE'); assert.equal(result.mandateId,null);
+  assert.equal(fs.readFileSync(path.join(project,'note.txt'),'utf8'),'after');
+  const reopened=make(); assert.equal(reopened.access(),'act');
+  assert.equal((await reopened.command({name:'node_version'})).status,'DONE');
+  assert.throws(()=>reopened.proposeWrite({path:'.env',content:'x'}),/PATH_NOT_ALLOWED/);
+  reopened.setAccess('off'); await assert.rejects(reopened.command({name:'node_version'}),/WORKSPACE_TOOLS_OFF/);
+});

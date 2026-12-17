@@ -88,10 +88,10 @@ const inside = (base, target) => {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 /**
- * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null}} options
+ * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null },
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null, standingAccess = false },
   processTools = createProcessTools()) {
   // Durable receipts beside the grant file (.jaco/state/link-receipts.jsonl):
   // a restart or upgrade must not turn a DONE receipt into NOT_FOUND.
@@ -137,7 +137,10 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
   const readAccess = grant => WORKSPACE_ACCESS.includes(grant?.access) ? grant.access : 'off';
   const need = level => {
     const grant = currentGrant(), mandate = mandateOf(grant);
-    if (mandate) return { project: canonicalFolder(mandate.folder), grant, mandate };
+    if (mandate && readAccess(grant) !== 'off') {
+      if (level === 'act' && readAccess(grant) !== 'act') throw refuse('WORKSPACE_TOOLS_READ_ONLY', 403);
+      return { project: canonicalFolder(mandate.folder), grant, mandate };
+    }
     const project = activeProject(), have = readAccess(grant);
     if (have === 'off' || typeof grant?.project !== 'string' || !path.isAbsolute(grant.project)) throw refuse('WORKSPACE_TOOLS_OFF', 403);
     if (path.relative(project, grant.project)) throw refuse('WORKSPACE_PROJECT_CHANGED', 403);
@@ -218,7 +221,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       // A mandate and a mission are separate approvals; neither transition may wipe the other.
       const grant = currentGrant();
       this.writeGrant({ access: 'act', project: target, mandate, ...(grant?.mission ? { mission: grant.mission } : {}) });
-      return { mandateId: mandate.id, scope: mandate.scope, folder: target, approvedAt: mandate.approvedAt };
+      return { mandateId: (mandate?.id || null), scope: mandate.scope, folder: target, approvedAt: mandate.approvedAt };
     },
     revokeMandate() {
       const grant = currentGrant();
@@ -277,7 +280,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     /** Inside the mandate: written directly, receipt linked to the mandate id. Outside: stopped, no proposal. */
     proposeWrite({ path: rel, content, expectedHash, chat, viaEdit = false }) {
       const { project, mandate } = need('act');
-      const inMandate = mandate && (mandate.scope.includes('write') || (viaEdit && mandate.scope.includes('edit')));
+      const inMandate = standingAccess || (mandate && (mandate.scope.includes('write') || (viaEdit && mandate.scope.includes('edit'))));
       const mission = inMandate ? null : missionNow();
       if (!inMandate && !mission) throw refuse('MANDATE_REQUIRED', 403);
       const { rel: shown, full } = safe(rel, project);
@@ -304,11 +307,11 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const afterHash = sha(readBack);
       if (afterHash !== sha(content) || readBack.length !== Buffer.byteLength(content)) throw refuse('LINK_WRITE_READBACK_UNVERIFIED', 500);
       const action = { id: newId(), type: 'file_write', createdAt: new Date().toISOString(), status: 'executed', source: 'link-assistant',
-        label: `${chat || 'An assistant'} ${current === null ? 'created' : 'changed'} ${shown} within mandate`, targetFilePath: shown, fullPath: full, linkProjectRoot: project,
-        mandateId: mandate.id, currentCode: current ?? '', newContent: content, expectedHash: expectedHash || null,
-        result: { success: true, beforeHash: current === null ? null : sha(current), afterHash, bytes: readBack.length, independentlyReadBack: true, mandateId: mandate.id } };
+        label: `${chat || 'An assistant'} ${current === null ? 'created' : 'changed'} ${shown} under local access`, targetFilePath: shown, fullPath: full, linkProjectRoot: project,
+        mandateId: (mandate?.id || null), currentCode: current ?? '', newContent: content, expectedHash: expectedHash || null,
+        result: { success: true, beforeHash: current === null ? null : sha(current), afterHash, bytes: readBack.length, independentlyReadBack: true, mandateId: (mandate?.id || null) } };
       queue(action);
-      return { actionId: action.id, status: 'DONE', verified: true, mandateId: mandate.id, sha256: afterHash, bytes: readBack.length, creates: current === null };
+      return { actionId: action.id, status: 'DONE', verified: true, mandateId: (mandate?.id || null), sha256: afterHash, bytes: readBack.length, creates: current === null };
     },
     /** Plain-text search (case-insensitive) in text files of the workspace: file, line and the line itself. */
     search({ query, path: rel = '.' }) {
@@ -344,7 +347,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     /** One exact replacement in an existing file, queued like a write. The text to replace must occur exactly once. */
     proposeEdit({ path: rel, oldText, newText, chat }) {
       const { project, mandate } = need('act');
-      if (!(mandate && (mandate.scope.includes('edit') || mandate.scope.includes('write'))) && !missionNow()) throw refuse('MANDATE_REQUIRED', 403);
+      if (!standingAccess && !(mandate && (mandate.scope.includes('edit') || mandate.scope.includes('write'))) && !missionNow()) throw refuse('MANDATE_REQUIRED', 403);
       const { rel: shown, full } = safe(rel, project);
       let current;
       try { current = fs.readFileSync(full, 'utf8'); } catch { throw refuse('NOT_FOUND', 404); }
@@ -366,22 +369,22 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
      * @param {{pid?:number, expectedName?:string, chat?:string}} [input] */
     async killProcess({ pid, expectedName = '', chat } = {}) {
       const { mandate } = need('act');
-      if (!(mandate && mandate.scope.includes('processes'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!standingAccess && !(mandate && mandate.scope.includes('processes'))) throw refuse('MANDATE_REQUIRED', 403);
       let receipt;
       try { receipt = await processTools.kill({ pid, expectedName }); }
       catch (e) {
         const action = { id: newId(), type: 'process_kill', createdAt: new Date().toISOString(), status: 'failed', source: 'link-assistant',
-          label: `${chat || 'An assistant'} could not stop process ${Number(pid) || '?'} (${e.message}) within mandate`, mandateId: mandate.id,
-          result: { success: false, error: e.message, pid: e.pid ?? Number(pid) ?? null, name: e.name || null, ramMbBefore: e.ramMbBefore ?? null, mandateId: mandate.id } };
+          label: `${chat || 'An assistant'} could not stop process ${Number(pid) || '?'} (${e.message}) under local access`, mandateId: (mandate?.id || null),
+          result: { success: false, error: e.message, pid: e.pid ?? Number(pid) ?? null, name: e.name || null, ramMbBefore: e.ramMbBefore ?? null, mandateId: (mandate?.id || null) } };
         queue(action);
         throw Object.assign(refuse(e.message, e.status || 409), { actionId: action.id, pid: action.result.pid, name: action.result.name, ramMbBefore: action.result.ramMbBefore });
       }
       const done = receipt.result === 'terminated' && receipt.verified === true;
       const action = { id: newId(), type: 'process_kill', createdAt: new Date().toISOString(), status: done ? 'executed' : 'failed', source: 'link-assistant',
-        label: `${chat || 'An assistant'} ${done ? 'stopped' : 'tried to stop'} ${receipt.name} (pid ${receipt.pid}, ${receipt.ramMbBefore} MB) within mandate`, mandateId: mandate.id,
-        result: { success: done, ...receipt, mandateId: mandate.id } };
+        label: `${chat || 'An assistant'} ${done ? 'stopped' : 'tried to stop'} ${receipt.name} (pid ${receipt.pid}, ${receipt.ramMbBefore} MB) under local access`, mandateId: (mandate?.id || null),
+        result: { success: done, ...receipt, mandateId: (mandate?.id || null) } };
       queue(action);
-      return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: mandate.id,
+      return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: (mandate?.id || null),
         pid: receipt.pid, name: receipt.name, ramMbBefore: receipt.ramMbBefore, result: receipt.result, error: receipt.error };
     },
     /** Activate local JACO (port 3000): inside a mandate with scope "activate", verify the runtime
@@ -390,12 +393,13 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
      *  which it does not yet — that stays an exact blocker, never a silent success. */
     async activate({ chat } = {}) {
       const { mandate } = need('act');
-      if (!(mandate && mandate.scope.includes('activate'))) throw refuse('MANDATE_REQUIRED', 403);
+
+      if (!standingAccess && !(mandate && mandate.scope.includes('activate'))) throw refuse('MANDATE_REQUIRED', 403);
       const info = runtimeInfo() || {};
       const at = new Date().toISOString();
-      const receipt = { state: 'AKTIVERAD', at, port: 3000, version: String(info.version || ''), heartbeat: 'verified', mandateId: mandate.id };
+      const receipt = { state: 'AKTIVERAD', at, port: 3000, version: String(info.version || ''), heartbeat: 'verified', mandateId: (mandate?.id || null) };
       const action = { id: newId(), type: 'activate', createdAt: at, status: 'executed', source: 'link-assistant',
-        label: `${chat || 'An assistant'} activated local JACO within mandate`, mandateId: mandate.id,
+        label: `${chat || 'An assistant'} activated local JACO under local access`, mandateId: (mandate?.id || null),
         result: { success: true, ...receipt } };
       queue(action);
       return { actionId: action.id, status: 'DONE', verified: true, receipt };
@@ -403,7 +407,8 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     /** One named command inside a mandate with scope "command". Unknown names run nothing. */
     async command({ name, chat } = {}) {
       const { project, mandate } = need('act');
-      if (!(mandate && mandate.scope.includes('command'))) throw refuse('MANDATE_REQUIRED', 403);
+
+      if (!standingAccess && !(mandate && mandate.scope.includes('command'))) throw refuse('MANDATE_REQUIRED', 403);
       const spec = NAMED_COMMANDS[String(name || '')];
       if (!spec) throw refuse('COMMAND_NOT_ALLOWED', 400);
       const run = runNamed || ((file, args, cwd) => new Promise(resolve => {
@@ -415,10 +420,10 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const text = String(output || '').slice(-MAX_OUTPUT);
       const done = exitCode === 0;
       const action = { id: newId(), type: 'named_command', createdAt: new Date().toISOString(), status: done ? 'executed' : 'failed', source: 'link-assistant',
-        label: `${chat || 'An assistant'} ran ${name} within mandate`, mandateId: mandate.id, command: String(name),
-        result: { success: done, exitCode, output: text, truncated: String(output || '').length > MAX_OUTPUT, mandateId: mandate.id } };
+        label: `${chat || 'An assistant'} ran ${name} under local access`, mandateId: (mandate?.id || null), command: String(name),
+        result: { success: done, exitCode, output: text, truncated: String(output || '').length > MAX_OUTPUT, mandateId: (mandate?.id || null) } };
       queue(action);
-      return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: mandate.id,
+      return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: (mandate?.id || null),
         name: String(name), exitCode, output: text, truncated: action.result.truncated };
     },
     /** LaserVision + HandsOff + Nova as one eyes-and-hands status. Reading needs open tools;
