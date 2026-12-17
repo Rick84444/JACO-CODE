@@ -855,6 +855,20 @@ test('computer tools: a file change is only proposed, once per requestId, and an
   assert.equal(old.available, false); assert.doesNotMatch(JSON.stringify(old), /too old/i);
 });
 
+test('a stopped process is reported verified with its full type; an unverified stop is not', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
+  let body = { success: true, status: 'DONE', type: 'process_kill', verified: true, pid: 11500, name: 'tsc', ramMbBefore: 560.7, result: 'terminated', mandateId: 'mandate-1797517518792-485941f0' };
+  await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.5' } }
+    : rpc.path.endsWith('/workspace/status') ? { status: 200, body } : { status: 200, body: {} });
+  const stopped = (await w.call(token, 'jaco_action_status', { actionId: 'action-1797521903727-b0fbc8ed' })).structuredContent;
+  assert.equal(stopped.type, 'process_kill'); assert.equal(stopped.verified, true); assert.equal(stopped.mandateId, body.mandateId);
+  assert.equal(stopped.afterHash, undefined); assert.equal(stopped.bytes, undefined);
+  body = { ...body, verified: false };
+  assert.equal((await w.call(token, 'jaco_action_status', { actionId: 'action-1797521903727-b0fbc8ed' })).structuredContent.verified, false);
+  body = { ...body, verified: true, result: 'still running' };
+  assert.equal((await w.call(token, 'jaco_action_status', { actionId: 'action-1797521903727-b0fbc8ed' })).structuredContent.verified, false);
+});
+
 test('context reports permission gaps without dispatching ungranted reads', async () => {
   for (const ticked of [['jaco.read'], ['jaco.tools'], ['jaco.memory']]) {
     const w = world(), token = (await w.connect('owner', { ticked })).tokens.access_token;

@@ -491,10 +491,14 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     },
     async jaco_action_status(account, args) {
       const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/status', { body: { actionId: args.actionId } });
-      const verified = body?.status === 'DONE' && body?.type === 'write' && body?.verified === true && /^[a-f0-9]{64}$/.test(body?.afterHash || '') && Number.isInteger(body?.bytes) && body.bytes >= 0 && body.bytes <= 40 * 1024;
+      // A write is verified by its read-back hash; a stopped process by the runtime re-listing it (verified with a pid).
+      const verified = body?.status === 'DONE' && body?.verified === true && (body?.type === 'write'
+        ? /^[a-f0-9]{64}$/.test(body?.afterHash || '') && Number.isInteger(body?.bytes) && body.bytes >= 0 && body.bytes <= 40 * 1024
+        : body?.type === 'process_kill' && Number.isInteger(body?.pid) && body?.result === 'terminated');
+      const written = verified && body.type === 'write';
       const status = body?.status === 'DONE' && body?.type === 'write' && !verified ? 'UNKNOWN' : text(body?.status, 30);
-      return answer({ actionId: args.actionId, status, type: text(body?.type, 10), path: text(body?.path, 300), command: text(body?.command, 300), exitCode: Number.isInteger(body?.exitCode) ? body.exitCode : undefined,
-        output: text(body?.output, 12000), outputTruncated: body?.truncated === true || undefined, verified, ...(verified ? { bytes: body.bytes } : {}), beforeHash: text(body?.beforeHash, 64), afterHash: verified ? body.afterHash : undefined, mandateId: text(body?.mandateId, 80), missionId: text(body?.missionId, 80),
+      return answer({ actionId: args.actionId, status, type: text(body?.type, 20), path: text(body?.path, 300), command: text(body?.command, 300), exitCode: Number.isInteger(body?.exitCode) ? body.exitCode : undefined,
+        output: text(body?.output, 12000), outputTruncated: body?.truncated === true || undefined, verified, ...(written ? { bytes: body.bytes } : {}), beforeHash: text(body?.beforeHash, 64), afterHash: written ? body.afterHash : undefined, mandateId: text(body?.mandateId, 80), missionId: text(body?.missionId, 80),
         ...(Number.isInteger(body?.pid) ? { pid: body.pid, name: text(body?.name, 80), ramMbBefore: Number(body?.ramMbBefore) || 0, result: text(body?.result, 40), error: text(body?.error, 300) } : {}) });
     },
     jaco_write_file(account, args, token) {
