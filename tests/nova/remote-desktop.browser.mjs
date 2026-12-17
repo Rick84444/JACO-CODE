@@ -38,8 +38,11 @@ try {
     }
     await page.waitForSelector('#workspace:visible');
     await page.click('[data-view="call"]');
-    await page.locator('#auraCover').evaluate(img=>img.decode());
-    assert.equal(await page.locator('#auraCover').evaluate(el=>el.naturalWidth),1536);
+    // The call cover is the glass Aura button (#683): defined, drawn and visible, no portrait image.
+    assert.ok(await page.locator('#auraCover').evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return customElements.get('jaco-aura-button')===el.constructor&&Boolean(el.shadowRoot?.querySelector('button'))&&r.width>=40&&r.height>=40;
+    }));
     assert.ok(await page.locator('#callStart').evaluate(el=>{
       const r=el.getBoundingClientRect();
       return r.bottom<=document.getElementById('surface').getBoundingClientRect().bottom && r.height>=40;
