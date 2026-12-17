@@ -6,6 +6,9 @@ import path from 'node:path';
 import { compareReleaseVersions } from './githubRelease.mjs';
 
 const maxBytes = 1024 * 1024 * 1024;
+// A published release must stay installable for someone who was offline for months. Replay is
+// already bounded: only a strictly newer version than the installed one is ever accepted.
+const MAX_MANIFEST_LIFETIME_MS = 400 * 86400_000;
 const sha = /^[a-f0-9]{64}$/;
 const versionPattern = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 const verified = new WeakSet();
@@ -29,7 +32,7 @@ export function verifyUpdateManifest({ bytes, signature, keyId, trustedKeys, cur
       !validVersion(currentVersion) || !validVersion(m.version) || !/^[a-f0-9]{40}$/.test(m.sourceCommit) ||
       m.file !== 'JACO-Payload-' + m.version + '-win-x64.zip' || !Number.isSafeInteger(m.bytes) || m.bytes < 1 ||
       m.bytes > maxBytes || !sha.test(m.sha256) || !Number.isSafeInteger(m.issuedAt) || !Number.isSafeInteger(m.expiresAt) ||
-      m.expiresAt <= m.issuedAt || m.expiresAt - m.issuedAt > 7 * 86400_000 || !Number.isSafeInteger(now)) refuse('UPDATE_MANIFEST_INVALID');
+      m.expiresAt <= m.issuedAt || m.expiresAt - m.issuedAt > MAX_MANIFEST_LIFETIME_MS || !Number.isSafeInteger(now)) refuse('UPDATE_MANIFEST_INVALID');
   if (m.issuedAt > now + 5 * 60_000 || m.expiresAt <= now) refuse('UPDATE_MANIFEST_EXPIRED');
   if (compareReleaseVersions(m.version, currentVersion) !== 1) refuse('UPDATE_NOT_NEWER');
   const candidate = Object.freeze({ version: m.version, sourceCommit: m.sourceCommit, file: m.file, bytes: m.bytes,

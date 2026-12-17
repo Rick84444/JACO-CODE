@@ -37,6 +37,28 @@ if (args.includes('--generate-key')) {
   process.exit(0);
 }
 
+const signingKey = () => {
+  const rawKey = String(process.env.JACO_UPDATE_SIGNING_KEY || '').trim();
+  if (!rawKey) fail('UPDATE_SIGNING_KEY_MISSING');
+  let key;
+  try { key = createPrivateKey(rawKey.includes('BEGIN') ? rawKey : Buffer.from(rawKey, 'base64')); }
+  catch { fail('UPDATE_SIGNING_KEY_INVALID'); }
+  if (key.asymmetricKeyType !== 'ed25519') fail('UPDATE_SIGNING_KEY_NOT_ED25519');
+  return key;
+};
+
+// Lite: sign the exact bytes of latest.json next to it (latest.json.sig and latest.json.keyid).
+if (args.includes('--latest')) {
+  const target = opt('latest');
+  const keyId = opt('key-id');
+  if (!target || !fs.existsSync(target)) fail('LATEST_MISSING');
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(keyId)) fail('KEY_ID_INVALID');
+  fs.writeFileSync(target + '.sig', sign(null, fs.readFileSync(target), signingKey()).toString('base64url') + '\n');
+  fs.writeFileSync(target + '.keyid', keyId + '\n');
+  console.log('UPDATE_LATEST_SIGNED keyId=' + keyId);
+  process.exit(0);
+}
+
 const payload = opt('payload');
 const version = opt('version');
 const sourceCommit = opt('source-commit');
@@ -48,13 +70,7 @@ if (!/^[a-f0-9]{40}$/.test(sourceCommit)) fail('SOURCE_COMMIT_INVALID');
 if (!/^[A-Za-z0-9_.-]{1,64}$/.test(keyId)) fail('KEY_ID_INVALID');
 const file = 'JACO-Payload-' + version + '-win-x64.zip';
 if (path.basename(payload) !== file) fail('PAYLOAD_NAME_INVALID expected=' + file);
-const rawKey = String(process.env.JACO_UPDATE_SIGNING_KEY || '').trim();
-if (!rawKey) fail('UPDATE_SIGNING_KEY_MISSING');
-let privateKey;
-try {
-  privateKey = createPrivateKey(rawKey.includes('BEGIN') ? rawKey : Buffer.from(rawKey, 'base64'));
-} catch { fail('UPDATE_SIGNING_KEY_INVALID'); }
-if (privateKey.asymmetricKeyType !== 'ed25519') fail('UPDATE_SIGNING_KEY_NOT_ED25519');
+const privateKey = signingKey();
 
 const bytes = fs.readFileSync(payload);
 const now = Date.now();
@@ -68,10 +84,8 @@ const manifest = {
   sha256: createHash('sha256').update(bytes).digest('hex'),
   bytes: bytes.length,
   issuedAt: now,
-  // The verifier bounds manifest lifetime to 7 days: a signed release can
-  // auto-install within that window; after it, re-sign by re-running the
-  // release workflow or use the manual installer.
-  expiresAt: now + 7 * 86400_000 - 60_000,
+  // A release stays auto-installable for a year (the verifier allows at most 400 days).
+  expiresAt: now + 365 * 86400_000,
 };
 const manifestBytes = Buffer.from(JSON.stringify(manifest));
 const signature = sign(null, manifestBytes, privateKey).toString('base64url');

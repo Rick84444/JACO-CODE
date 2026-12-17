@@ -9,6 +9,7 @@
 // Until a pin exists here, install fails closed with
 // UPDATE_SIGNATURE_MISSING and nothing is downloaded.
 const PINNED = [
+  { keyId: 'jaco-update-2026', publicKeyPem: "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3BQXIW0D6O4I7JE4DiAlAyi81gE+FtrIwRTBxvmeq5g=\n-----END PUBLIC KEY-----\n" },
   // { keyId: 'jaco-update-2026', publicKeyPem: '-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n' },
 ];
 

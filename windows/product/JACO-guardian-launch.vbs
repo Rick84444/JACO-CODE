@@ -17,8 +17,10 @@ If fso.FileExists(pointerFile) Then
   Set matches = re.Execute(pointerText)
   If matches.Count > 0 Then
     candidate = Replace(matches(0).SubMatches(0), "\\", "\")
+    ' A pointer that is not newer than this installation is stale (a newer Setup was installed since).
     If fso.FileExists(fso.BuildPath(candidate, "tools\node\node.exe")) And _
-       fso.FileExists(fso.BuildPath(candidate, "agents\lib\health-guardian.mjs")) Then
+       fso.FileExists(fso.BuildPath(candidate, "agents\lib\health-guardian.mjs")) And _
+       VersionOf(candidate) > VersionOf(root) Then
       root = candidate
     End If
   End If
@@ -38,3 +40,16 @@ env("JACO_NODE_EXECUTABLE") = node
 shell.CurrentDirectory = root
 command = Chr(34) & node & Chr(34) & " " & Chr(34) & guardian & Chr(34)
 shell.Run command, 0, False
+
+' version.json of a payload as one comparable number (major, minor, patch); 0 when unreadable.
+Function VersionOf(folder)
+  Dim file, rx, found
+  VersionOf = 0
+  file = fso.BuildPath(folder, "windows\product\version.json")
+  If Not fso.FileExists(file) Then Exit Function
+  Set rx = New RegExp
+  rx.Pattern = """version""\s*:\s*""(\d+)\.(\d+)\.(\d+)"""
+  Set found = rx.Execute(fso.OpenTextFile(file, 1).ReadAll)
+  If found.Count = 0 Then Exit Function
+  VersionOf = CDbl(found(0).SubMatches(0)) * 1000000000000 + CDbl(found(0).SubMatches(1)) * 1000000 + CDbl(found(0).SubMatches(2))
+End Function

@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROOT, configuration, inspectStatus, activate, processBirth, restartOwnedUnhealthyRuntime } from './local-stack.mjs';
 
-import { backgroundUpdateCheckEnabled, createWindowsUpdateObserver } from './windows-update-observer.mjs';
+import { backgroundUpdateCheckEnabled, createWindowsUpdateObserver, readWindowsUpdateObservation } from './windows-update-observer.mjs';
+import { createAutoInstaller } from '../../runtime/src/server/updates/autoInstall.mjs';
 
 const INTERVAL_MS = 30_000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -106,7 +107,12 @@ export async function main() {
   const c = configuration(ROOT, process.env);
   if (c.dataRoot === c.root) throw Error('GUARDIAN_DATA_ROOT_REQUIRED');
   const updates = createWindowsUpdateObserver({ root: c.dataRoot, installed: true, enabled: backgroundUpdateCheckEnabled(c.env) });
-  const checkUpdates = () => { void updates.tick(c.version).catch(() => {}); };
+  const autoInstall = createAutoInstaller({ dataRoot: c.dataRoot, installRoot: c.root, env: c.env, currentVersion: c.version,
+    port: () => Number(configuration(ROOT, process.env).env.PORT) || 3000,
+    observe: () => readWindowsUpdateObservation(c.dataRoot, c.version) });
+  const checkUpdates = () => { void updates.tick(c.version).then(() => autoInstall.tick())
+    .then(result => { if (result?.receipt) log({ kind: 'AUTO_UPDATE', version: result.receipt.latestVersion, state: result.receipt.state, error: result.receipt.error }); })
+    .catch(() => {}); };
   const lock = acquire(c.dataRoot);
   if (!lock) return;
   const logPath = path.join(c.dataRoot, 'logs/startup/guardian.log');

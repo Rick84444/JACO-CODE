@@ -803,7 +803,13 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   // Never blocks the start: a failed or slow check prints nothing. Tests that inject a fetch skip the real one.
   const updateFetch = deps.updateFetch ?? (deps.fetchImpl ? null : fetch);
   if (updateFetch && env.JACO_LITE_NO_UPDATE_CHECK !== '1') {
-    void checkForUpdate({ installDir, fetchImpl: updateFetch, env, fsImpl }).then(r => { for (const line of updateNotice(r, env)) out(line); }, () => {});
+    const notify = () => checkForUpdate({ installDir, fetchImpl: updateFetch, env, fsImpl }).then(r => { for (const line of updateNotice(r, env)) out(line); }, () => {});
+    // Installed with install.ps1 / install.sh: a signed newer build is staged by itself and used from the next
+    // start (JACO_AUTO_UPDATE=0 turns it off). Everything else keeps the notice.
+    const automatic = env.JACO_LITE_INSTALLER === '1' && !/^(0|false|off|no)$/i.test(String(env.JACO_AUTO_UPDATE ?? '').trim());
+    void (automatic
+      ? import(new URL('./dist/auto-update.mjs', import.meta.url).href).then(m => m.startAutoUpdate({ installDir, env, out, fallback: notify }))
+      : notify()).catch(notify);
   }
   out('');
   out('JACO discovers available local models, connects configured providers and starts its bundled tools.');

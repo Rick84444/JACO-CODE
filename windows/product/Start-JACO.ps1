@@ -16,7 +16,11 @@ try {
         (Test-Path -LiteralPath (Join-Path $candidate 'runtime\dist\server.cjs')) -and
         (Test-Path -LiteralPath (Join-Path $candidate 'tools\node\node.exe'))) {
       $release = Get-Content -LiteralPath (Join-Path $candidate 'runtime\release.json') -Raw | ConvertFrom-Json
-      if ($release.version -eq [string]$pointer.version -and $release.sourceCommit -match '^[a-f0-9]{40}$') {
+      # A pointer older than this installation is stale: the owner has installed a newer Setup since.
+      $baseVersion = [version]'0.0.0'
+      $baseFile = Join-Path $InstallRoot 'windows\product\version.json'
+      if (Test-Path -LiteralPath $baseFile) { $baseVersion = [version](Get-Content -LiteralPath $baseFile -Raw | ConvertFrom-Json).version }
+      if ($release.version -eq [string]$pointer.version -and $release.sourceCommit -match '^[a-f0-9]{40}$' -and [version]$release.version -gt $baseVersion) {
         $InstallRoot = $candidate
       }
     }

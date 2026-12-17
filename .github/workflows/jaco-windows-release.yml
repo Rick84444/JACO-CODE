@@ -25,6 +25,11 @@ on:
       - 'runtime/src/server/connected/ideAccess.mjs'
       - 'agents/lib/local-write.mjs'
       - 'runtime/src/server/updates/**'
+      - 'agents/lib/health-guardian.mjs'
+      - 'scripts/sign-windows-update.mjs'
+      - 'lite/auto-update.mjs'
+      - 'tests/nova/auto-update.test.mjs'
+      - 'tests/nova/signed-update-install.test.mjs'
       - 'runtime/src/components/JacoWindowsUpdates.tsx'
       - 'runtime/src/components/CognitiveWorkspace.tsx'
       - 'runtime/src/components/StrategyBoard.tsx'
@@ -118,7 +123,7 @@ jobs:
       - name: Run Windows release contract tests
         shell: pwsh
         run: |
-          node --test tests/nova/windows-background-update.test.mjs tests/nova/github-release-status.test.mjs tests/nova/windows-product-install.test.mjs tests/nova/windows-local-mcp.test.mjs tests/nova/seer-aura-startup.test.mjs tests/nova/startup-safety.test.mjs tests/nova/capability-recovery.test.mjs tests/nova/agent-loop.test.mjs tests/nova/reverse-goal-layout.test.mjs tests/nova/ide-access.test.mjs tests/nova/local-memory-activity.test.mjs tests/nova/local-write.test.mjs
+          node --test tests/nova/auto-update.test.mjs tests/nova/signed-update-install.test.mjs tests/nova/windows-background-update.test.mjs tests/nova/github-release-status.test.mjs tests/nova/windows-product-install.test.mjs tests/nova/windows-local-mcp.test.mjs tests/nova/seer-aura-startup.test.mjs tests/nova/startup-safety.test.mjs tests/nova/capability-recovery.test.mjs tests/nova/agent-loop.test.mjs tests/nova/reverse-goal-layout.test.mjs tests/nova/ide-access.test.mjs tests/nova/local-memory-activity.test.mjs tests/nova/local-write.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_UPDATE_CONTRACT_FAILED' }
           node --test runtime/gateway/test/mcp-profile.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_MCP_PROFILE_TEST_FAILED' }
@@ -278,6 +283,31 @@ jobs:
             & $signtool.FullName verify /pa $exe
             if ($LASTEXITCODE -ne 0) { throw 'SIGNTOOL_VERIFY_FAILED' }
           } finally { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
+      # The auto-update payload is the installed layout: the prepared payload plus the launcher files JACO.iss adds.
+      - name: Build and sign the auto-update payload
+        shell: pwsh
+        env:
+          JACO_UPDATE_SIGNING_KEY: ${{ github.event_name != 'pull_request' && secrets.JACO_UPDATE_SIGNING_KEY || '' }}
+        run: |
+          $payload = (Resolve-Path 'build/windows/payload').Path
+          $product = Join-Path $payload 'windows\product'
+          New-Item -ItemType Directory -Force (Join-Path $product 'aura-computer') | Out-Null
+          foreach ($name in @('Start-JACO.ps1','JACO-launch.vbs','version.json','Stop-JACO-Guardian.ps1','Stop-PreviousJaco.ps1','JACO-guardian-launch.vbs')) {
+            Copy-Item -LiteralPath (Join-Path 'windows/product' $name) -Destination $product -Force
+          }
+          Copy-Item -Path 'windows/product/aura-computer/*.ps1' -Destination (Join-Path $product 'aura-computer') -Force
+          $zip = Join-Path (Resolve-Path 'build/windows/output').Path "JACO-Payload-$env:JACO_VERSION-win-x64.zip"
+          & "$env:SystemRoot\System32\tar.exe" -a -cf $zip -C $payload .
+          if ($LASTEXITCODE -ne 0) { throw 'UPDATE_PAYLOAD_ZIP_FAILED' }
+          $check = Join-Path $env:RUNNER_TEMP 'jaco-update-payload'
+          New-Item -ItemType Directory -Force $check | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $check
+          foreach ($file in @('windows/product/Start-JACO.ps1','windows/product/version.json','runtime/release.json','runtime/dist/server.cjs','tools/node/node.exe','agents/lib/health-guardian.mjs','runtime/src/server/updates/activateSignedUpdate.mjs')) {
+            if (-not (Test-Path (Join-Path $check $file))) { throw "UPDATE_PAYLOAD_MISSING:$file" }
+          }
+          if (-not $env:JACO_UPDATE_SIGNING_KEY) { Write-Host 'UPDATE_PAYLOAD_UNSIGNED: no signing key on this run'; exit 0 }
+          & node scripts/sign-windows-update.mjs --payload $zip --version $env:JACO_VERSION --source-commit $env:GITHUB_SHA --key-id jaco-update-2026 --out-dir (Split-Path $zip -Parent)
+          if ($LASTEXITCODE -ne 0) { throw 'UPDATE_MANIFEST_SIGN_FAILED' }
       - name: SHA256 release manifest
         shell: pwsh
         run: |
@@ -295,6 +325,7 @@ jobs:
             build/windows/output/JACO-Setup-*-win-x64.exe
             build/windows/output/JACO-Setup-*-win-x64.exe.sha256
             build/windows/output/JACO-Setup-*-win-x64.exe.receipt.json
+            build/windows/output/JACO-Payload-*
           if-no-files-found: error
 
   publish-github-release:
@@ -325,3 +356,4 @@ jobs:
             release/JACO-Setup-win-x64.exe
             release/JACO-Setup-*-win-x64.exe.sha256
             release/JACO-Setup-*-win-x64.exe.receipt.json
+            release/JACO-Payload-*

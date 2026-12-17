@@ -108,6 +108,8 @@ META="$(fetch "$BASE_URL/latest.json")" || die "could not read $BASE_URL/latest.
 BLOCK="$(printf '%s' "$META" | tr -d '\n' | sed "s/.*\"$KIND\"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/")"
 FILE="$(printf '%s' "$BLOCK" | json_field file)"
 WANT_SHA="$(printf '%s' "$BLOCK" | json_field sha256)"
+# Automatic update: only the build whose signature JACO already verified may be installed.
+if [ -n "${JACO_LITE_EXPECTED_SHA256:-}" ] && [ "$WANT_SHA" != "$JACO_LITE_EXPECTED_SHA256" ]; then die "latest.json no longer names the signed build. Nothing was installed."; fi
 BUILT="$(printf '%s' "$META" | json_field builtAt)"
 VERSION="$(printf '%s' "$META" | json_field version)"
 [ -n "$FILE" ] && [ -n "$WANT_SHA" ] || die "latest.json has no download for '$KIND'."
