@@ -1,0 +1,2 @@
+- [ ] Verify desktop and IDE parity with a live multi-actor plan.
+- [ ] Verify packaged assets on Windows.

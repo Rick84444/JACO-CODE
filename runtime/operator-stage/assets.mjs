@@ -46,6 +46,7 @@ export const AURA_STAGE_FILES=Object.freeze({
   "vendor/auraPhotoSkin.mjs": "src/lib/auraPhotoSkin.mjs",
   "vendor/auraPhotoParts.mjs": "src/lib/auraPhotoParts.mjs",
   "vendor/auraOutfitParts.mjs": "src/lib/auraOutfitParts.mjs",
+  "vendor/reverseGoalLayout.mjs": "src/lib/reverseGoalLayout.mjs",
   "vendor/stageText.mjs": "src/lib/stageText.mjs",
   "vendor/auraReflectionGate.mjs": "src/lib/auraReflectionGate.mjs",
   "vendor/vendor/headaudio/LICENSE": "src/lib/vendor/headaudio/LICENSE",
