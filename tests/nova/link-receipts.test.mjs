@@ -147,3 +147,22 @@ test('sanitize drops content, full paths and command output', () => {
   const store = createLinkReceiptStore(path.join(os.tmpdir(), `jaco-ledger-missing-${Date.now()}.jsonl`));
   assert.equal(store.get('action-9'), null);
 });
+
+test('an early receipt is still found after a restart, however many receipts came after it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-receipts-'));
+  const file = path.join(dir, 'link-receipts.jsonl');
+  const early = { id: 'action-1797385334688-df08fcec', source: 'link-assistant', type: 'file_write', status: 'executed', mandateId: 'mandate-early',
+    targetFilePath: 'muse-mandatprov-20261216.txt', result: { success: true, afterHash: hash, bytes: 209, independentlyReadBack: true } };
+  const store = createLinkReceiptStore(file);
+  store.append(early);
+  for (let i = 0; i < 1500; i++) {
+    const later = { id: `action-17975${String(i).padStart(8, '0')}-aaaaaaaa`, source: 'link-assistant', type: 'process_kill', status: 'approved' };
+    store.append(later); store.append({ ...later, status: 'executed' });
+  }
+  const reopened = createLinkReceiptStore(file);
+  assert.equal(reopened.get(early.id)?.mandateId, 'mandate-early', 'the old receipt answers after a restart');
+  assert.equal(reopened.list().length, 1501);
+  const compactedLines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length;
+  assert.ok(compactedLines <= 1501 * 3, 'superseded status lines do not grow the ledger without bound');
+  assert.equal(createLinkReceiptStore(file).get(early.id)?.mandateId, 'mandate-early', 'compaction keeps every receipt');
+});
