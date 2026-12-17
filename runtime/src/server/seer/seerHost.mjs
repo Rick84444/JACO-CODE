@@ -34,7 +34,8 @@ export function createSeerHost({
   startWorker = (entry, options) => new Worker(entry, options),
   log = line => console.log(line), readyTimeoutMs = 120_000, pollMs = 500, baseDelayMs = 1000,
 }) {
-  const entry = path.join(repoRoot, 'gateway', 'src', 'seer-start.mjs');
+  // A packaged build (Lite) ships SEER as one bundled file and names it in JACO_SEER_ENTRY.
+  const entry = env.JACO_SEER_ENTRY || path.join(repoRoot, 'gateway', 'src', 'seer-start.mjs');
   const url = seerUrlFrom(env);
   let worker = null, state = 'STOPPED', ownership = 'none', attempts = 0, timer = null, stopping = false;
   let lastExit = null, startedAt = null, readyAt = null;
@@ -66,7 +67,7 @@ export function createSeerHost({
       return status();
     }
     state = 'STARTING'; ownership = 'runtime'; startedAt = new Date().toISOString(); readyAt = null;
-    const current = startWorker(entry, { env: { ...env }, cwd: repoRoot, argv: [], stdout: false, stderr: false });
+    const current = startWorker(entry, { env: { ...env }, argv: [], stdout: false, stderr: false });
     worker = current;
     current.on('error', cause => { log(`[SEER] stopped by an error inside SEER: ${String(cause?.message || cause).slice(0, 200)}`); });
     current.on('exit', code => {
