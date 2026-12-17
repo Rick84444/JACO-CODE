@@ -157,7 +157,7 @@ import { createPlanComments, planView } from "./src/server/connected/auraPlan.mj
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
-import { createToolWorkshop } from './src/server/connected/toolWorkshop.mjs';
+import { createToolWorkshop, reportToMemory } from './src/server/connected/toolWorkshop.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
 import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest } from "../agents/lib/plan-model-authority.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
@@ -3157,7 +3157,9 @@ const notifyPhone = async (action) => {
   // developing runs a model and sandboxed code on this computer, so starting or testing needs "act" and reading needs
   // "read". JACO's own page (the Gameboard) starts jobs directly. A finished job is reported on its goal as a comment.
   const toolWorkshop = createToolWorkshop({ stateDir: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'tool-workshop'), agentsRoot: path.join(path.dirname(RELEASE_ROOT), 'agents'),
+    memoryFor: (goalId: string | null) => sharedMemory.forAgent({ goalId: goalId || '' }),
     onFinish: (job: any) => {
+      reportToMemory(job, sharedMemory);
       const summary = `Tool workshop ${job.task.id}: ${job.state}` + (job.result ? ` after ${job.result.iterations} attempt(s), ${job.result.stopReason}` : '') + (job.error ? `: ${job.error}` : '');
       if (job.goalId) { try { planComments.addAssistant({ graphId: job.goalId, nodeKey: undefined, text: summary, chat: 'Tool workshop' }); } catch { /* the job outcome stays recorded */ } }
       seerLiveWorkstream.record({ actor: 'Tool workshop', type: 'tool_workshop.job.finished', message: summary, verified: true, receipt: { jobId: job.id, state: job.state, task: job.task.id } });
@@ -4231,7 +4233,10 @@ const notifyPhone = async (action) => {
       // What tools have actually answered (agents/lib/capability-observation.mjs): evidence for planning, never permission.
       let capabilities: any = null;
       try { capabilities = capabilityView(); } catch { capabilities = null; }
-      res.json({success:true,context:{budget:{policy:economic.policy,headroom:economic.headroom},outcomes,approvedToolNotes:skillLearning.notes(),decisionLessons,capabilities,routineExperience}});
+      // What chats and agents wrote to the shared memory for this goal, plus the newest decisions and facts: advice, never authority.
+      let sharedNotes: any[] = [];
+      try { sharedNotes = sharedMemory.forAgent({ goalId: mission?.metadata?.parent?.graphId }); } catch { sharedNotes = []; }
+      res.json({success:true,context:{budget:{policy:economic.policy,headroom:economic.headroom},outcomes,approvedToolNotes:skillLearning.notes(),decisionLessons,capabilities,routineExperience,sharedMemory:sharedNotes}});
     } catch(error:any) {res.status(400).json({success:false,error:error?.message||'MISSION_CONTEXT_FAILED'});}
   });
   // Run a skill as a Nova mission: the goal names the skill and carries the operator's input; the

@@ -31,9 +31,25 @@ function writeJson(file, value) {
 }
 
 /**
- * @param {{ stateDir: string, agentsRoot: string, spawnImpl?: Function, nodePath?: string, onFinish?: (job: any) => void, now?: () => Date }} options
+ * Report a finished job to the shared memory (the Gameboard's memory that chats and Aura's missions read): always the
+ * outcome, and the lessons only when the tool was accepted (they come from a promoted, reviewed tool). Returns the
+ * entries written; a refused entry (for example a full memory) is skipped, never fatal.
+ * @param {any} job
+ * @param {{ add: (entry: any) => any }} memory
  */
-export function createToolWorkshop({ stateDir, agentsRoot, spawnImpl = nodeSpawn, nodePath = process.execPath, onFinish = () => {}, now = () => new Date() }) {
+export function reportToMemory(job, memory) {
+  const written = [];
+  const put = (kind, text) => { try { written.push(memory.add({ kind, text, chat: 'Tool workshop', source: 'tool-workshop', goalId: job.goalId || '' })); } catch { /* skipped */ } };
+  const r = job.result;
+  put('result', `Tool workshop ${job.task?.id}: ${job.state}` + (r ? ` after ${r.iterations} model attempt(s) (${r.stopReason})` : '') + (job.error ? `: ${String(job.error).slice(0, 200)}` : '') + '.');
+  if (job.state === 'ACCEPTED' && Array.isArray(r?.lessons)) for (const lesson of r.lessons.slice(0, 3)) put('fact', `Lesson from a verified tool (${job.task?.id}): ${String(lesson).slice(0, 300)}`);
+  return written;
+}
+
+/**
+ * @param {{ stateDir: string, agentsRoot: string, memoryFor?: (goalId: string | null) => any[], spawnImpl?: Function, nodePath?: string, onFinish?: (job: any) => void, now?: () => Date }} options
+ */
+export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [], spawnImpl = nodeSpawn, nodePath = process.execPath, onFinish = () => {}, now = () => new Date() }) {
   if (typeof agentsRoot !== 'string' || !agentsRoot) throw new Error('TOOL_WORKSHOP_AGENTS_ROOT_REQUIRED');
   const lab = labPaths(agentsRoot), DEFAULT_TASKS_DIR = lab.tasksDir;
   const root = path.resolve(stateDir);
@@ -41,7 +57,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, spawnImpl = nodeSpawn
   for (const dir of [root, jobsDir, tasksDir, loopState]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const jobFile = id => path.join(jobsDir, `${id}.json`);
   const read = id => { try { return JSON.parse(fs.readFileSync(jobFile(id), 'utf8')); } catch { return null; } };
-  const all = () => fs.readdirSync(jobsDir).filter(f => /^job-.*\.json$/.test(f)).map(f => read(f.slice(0, -5))).filter(Boolean)
+  const all = () => fs.readdirSync(jobsDir).filter(f => /^job-[a-f0-9-]{36}\.json$/.test(f)).map(f => read(f.slice(0, -5))).filter(Boolean)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   let running = null;
 
@@ -126,7 +142,12 @@ export function createToolWorkshop({ stateDir, agentsRoot, spawnImpl = nodeSpawn
         createdAt: now().toISOString() };
       writeJson(jobFile(id), job);
       running = id;
-      const args = [lab.cli, 'run', '--task', taskInfo.id, '--tasks-dir', dir, '--state', loopState, '--provider', provider,
+      // The job's goal memory (the Gameboard's shared memory) goes to the loop as untrusted hints; a failed read gives none.
+      let hints = [];
+      try { hints = (memoryFor(goalId ?? null) || []).slice(-20).map(h => ({ kind: String(h?.kind || 'note'), text: String(h?.text || '').slice(0, 500) })); } catch { hints = []; }
+      const hintsFile = path.join(jobsDir, `${id}.hints.json`);
+      if (hints.length) writeJson(hintsFile, hints);
+      const args = [lab.cli, 'run', '--task', taskInfo.id, '--tasks-dir', dir, '--state', loopState, '--provider', provider, ...(hints.length ? ['--hints-file', hintsFile] : []),
         '--max-iterations', String(maxIterations), '--budget-usd', String(budgetUsd), ...(model ? ['--model', String(model)] : [])];
       let child;
       try { child = spawnImpl(nodePath, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env }); }
@@ -143,7 +164,8 @@ export function createToolWorkshop({ stateDir, agentsRoot, spawnImpl = nodeSpawn
         const toolFile = path.join(loopState, 'skills', taskInfo.id, 'tool.mjs');
         finish(id, { state: result.accepted ? 'ACCEPTED' : 'NOT_ACCEPTED', toolFile: result.accepted ? toolFile : null,
           result: { stopReason: result.stopReason, iterations: result.iterations, firstPass: result.firstPass, total: result.total,
-            lessonsRecorded: result.lessonsRecorded, spentUsd: result.spentUsd, durationMs: result.durationMs,
+            lessonsRecorded: result.lessonsRecorded, lessons: Array.isArray(result.lessons) ? result.lessons.slice(0, 3).map(l => String(l).slice(0, 300)) : [],
+            hintsOffered: Number(result.hintsOffered) || 0, spentUsd: result.spentUsd, durationMs: result.durationMs,
             progress: log.split('\n').filter(l => l.startsWith('[tool-loop]')).slice(-12) } });
       });
       return project(job);

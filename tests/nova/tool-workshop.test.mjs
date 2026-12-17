@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { createToolWorkshop } from '../../runtime/src/server/connected/toolWorkshop.mjs';
+import { createToolWorkshop, reportToMemory } from '../../runtime/src/server/connected/toolWorkshop.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, '..', 'cognitive-lab', 'fixtures', 'tool-loop');
@@ -86,4 +86,30 @@ test("the workshop needs the install's agents folder, and runs the loop from it"
   assert.ok(w.catalog().tasks.some(t => t.id === 'csv-parse'));
   w.start({ requestId: 'agents-root-01', task: { ref: 'csv-parse' } });
   assert.equal(calls[0].args[0], path.join(AGENTS, 'cognitive-lab', 'tool-loop.mjs'));
+});
+
+test('a job gets its goal memory as hints and reports its outcome and accepted lessons back to the shared memory', async () => {
+  const { createSharedMemory } = await import('../../runtime/src/server/connected/sharedMemory.mjs');
+  const memory = createSharedMemory({ file: path.join(tmp(), 'shared-memory.json') });
+  memory.add({ text: 'Parse quoted fields per RFC 4180', kind: 'decision', goalId: 'graph-1', chat: 'ChatGPT A' });
+  const { spawnImpl, calls } = fakeSpawn();
+  const finished = [];
+  const w = createToolWorkshop({ agentsRoot: AGENTS, stateDir: tmp(), spawnImpl, memoryFor: goalId => memory.forAgent({ goalId }),
+    onFinish: job => { finished.push(job); reportToMemory(job, memory); } });
+  w.start({ requestId: 'memory-hints-1', task: { ref: 'csv-parse' }, goalId: 'graph-1' });
+  const at = calls[0].args.indexOf('--hints-file');
+  assert.ok(at > 0, 'the loop is given the goal memory');
+  assert.deepEqual(JSON.parse(fs.readFileSync(calls[0].args[at + 1], 'utf8')), [{ kind: 'decision', text: 'Parse quoted fields per RFC 4180' }]);
+  assert.equal(w.catalog().jobs.length, 1, 'the hints file is not mistaken for a job');
+  end(calls[0].child, { task: 'csv-parse', accepted: true, stopReason: 'accepted', iterations: 2, firstPass: 12, total: 13, lessonsRecorded: 2,
+    lessons: ['Test the empty input first', 'Keep state per call'], hintsOffered: 1, spentUsd: 0.01, durationMs: 5 });
+  assert.equal(finished[0].result.hintsOffered, 1);
+  const goal = memory.list({ goalId: 'graph-1' }).entries;
+  assert.deepEqual(goal.map(e => [e.kind, e.source]), [['decision', 'assistant'], ['result', 'tool-workshop'], ['fact', 'tool-workshop'], ['fact', 'tool-workshop']]);
+  assert.match(goal[1].text, /csv-parse: ACCEPTED after 2 model attempt/);
+  assert.match(goal[2].text, /Lesson from a verified tool \(csv-parse\): Test the empty input first/);
+
+  const notAccepted = createSharedMemory({ file: path.join(tmp(), 'm.json') });
+  reportToMemory({ goalId: 'graph-2', state: 'NOT_ACCEPTED', task: { id: 'x' }, result: { iterations: 6, stopReason: 'iterations', lessons: ['unverified'] } }, notAccepted);
+  assert.deepEqual(notAccepted.list({}).entries.map(e => e.kind), ['result'], 'lessons from a tool that did not pass are not shared');
 });
