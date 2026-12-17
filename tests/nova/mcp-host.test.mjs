@@ -460,3 +460,69 @@ test('git is READY only when a real git call answers, never on handshake alone',
     assert.equal(working.status().find(x => x.id === 'git').status, 'READY', 'verified git_status earns READY');
   } finally { working.stopAll(); }
 });
+
+test('an unused tool server is stopped after its idle time, keeps its verified tools as IDLE, and the next call starts it', async () => {
+  const host = new StdioMcpHost({ configFile, repoRoot: dir, runtimeRoot: dir });
+  host.idleEligible = id => id === 'fake';
+  try {
+    await host.start('fake');
+    const c = host.clients.get('fake');
+    const pid = c.proc.pid;
+    assert.deepEqual(host.stopIdle(60_000, c.lastUsedAt + 59_999), [], 'not idle long enough');
+    assert.deepEqual(host.stopIdle(0, c.lastUsedAt + 10 ** 9), [], 'idle stop off');
+    assert.deepEqual(host.stopIdle(60_000, c.lastUsedAt + 60_000), ['fake']);
+    await new Promise(r => setTimeout(r, 200));
+    assert.throws(() => process.kill(pid, 0), /ESRCH/, 'the process is gone');
+    const idle = host.status().find(s => s.id === 'fake');
+    assert.equal(idle.status, 'IDLE');
+    assert.deepEqual(idle.tools.map(t => t.name), ['echo', 'write', 'crash'], 'the verified tools stay listed');
+    assert.equal((await host.call('fake', 'echo', { text: 'woke' })).content[0].text, 'echo:woke', 'the next call starts it');
+    assert.equal(host.status().find(s => s.id === 'fake').status, 'READY');
+    assert.notEqual(host.clients.get('fake').proc.pid, pid);
+  } finally { host.stopAll(); }
+});
+
+test('idle stop never interrupts a call in flight and never touches stateful or operator servers', async () => {
+  const host = new StdioMcpHost({ configFile, repoRoot: dir, runtimeRoot: dir });
+  try {
+    const defs = host.servers();
+    assert.equal(host.idleEligible('fake', defs.fake), false, 'the operator\'s own server keeps running');
+    assert.equal(host.idleEligible('browser', defs.browser), false, 'browser holds live pages');
+    assert.equal(host.idleEligible('shell', defs.shell), true);
+    assert.equal(host.idleEligible('jobbi', defs.jobbi), false, 'remote (http) servers have no process');
+    host.idleEligible = id => id === 'fake';
+    await host.start('fake');
+    const c = host.clients.get('fake');
+    c.pending.set(999, { resolve() {}, reject() {} });
+    assert.deepEqual(host.stopIdle(1, c.lastUsedAt + 10 ** 9), [], 'a call in flight blocks the stop');
+    c.pending.delete(999);
+    assert.deepEqual(host.stopIdle(1, c.lastUsedAt + 10 ** 9), ['fake']);
+    // A crash after an idle stop is a failure again, not IDLE with stale tools.
+    await host.start('fake');
+    host.clients.get('fake').proc.kill();
+    await new Promise(r => setTimeout(r, 300));
+    const crashed = host.status().find(s => s.id === 'fake');
+    assert.notEqual(crashed.status, 'IDLE');
+    assert.deepEqual(crashed.tools, []);
+  } finally { host.stopAll(); }
+});
+
+test('the connection loop leaves an IDLE server alone and the planner counts its tools as usable', async () => {
+  const { automaticConnections } = await import('../../runtime/src/server/connected/automaticConnections.mjs');
+  const { observationsFromMissions } = await import('../../agents/lib/capability-observation.mjs');
+  const rows = [{ id: 'shell', status: 'IDLE', agentAccess: 'write', tools: [{ name: 'shell_run', agentAllowed: true }] }];
+  let starts = 0;
+  const fakeHost = { status: () => rows, start: async () => { starts++; return []; } };
+  const registry = { providers: new Map(), ensureDefaults() {}, register() {}, list: () => [], probe: async () => ({ ok: false }) };
+  const loop = automaticConnections({ registry, mcpHost: fakeHost, env: { JACO_AUTO_START_TOOLS: '1' }, loadCredentials: null });
+  const receipt = await loop.refresh({ force: true });
+  assert.equal(starts, 0, 'not restarted');
+  assert.deepEqual(receipt.tools.find(t => t.id === 'shell'), { id: 'shell', state: 'IDLE', tools: ['shell_run'] });
+  assert.equal(receipt.problems.some(p => p.id === 'shell'), false, 'IDLE is not a problem');
+  rows[0].status = 'STOPPED';
+  await loop.refresh({ force: true });
+  assert.equal(starts, 1, 'a server stopped for another reason is still started again');
+  const usable = status => JSON.stringify(observationsFromMissions({ mcpServers: [{ ...rows[0], status }], missions: [] }));
+  assert.doesNotMatch(usable('IDLE'), /"error":"IDLE"/, 'IDLE is not reported as a failure');
+  assert.match(usable('STOPPED'), /"error":"STOPPED"/, 'a stopped server still is');
+});

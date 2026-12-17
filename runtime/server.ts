@@ -88,7 +88,7 @@ import { summarizeNovaMission } from "./src/lib/novaActivityText.js";
 import { stripeRevenueSnapshot } from "./src/server/revenue/stripeRevenue.mjs";
 import { automaticConnections } from "./src/server/connected/automaticConnections.mjs";
 import { liteChatAnswer } from "./src/server/connected/liteChatRouter.mjs";
-import { StdioMcpHost, isReadOnlyTool as isReadOnlyMcpTool } from "./src/server/mcp/stdioMcpHost.mjs";
+import { StdioMcpHost, isReadOnlyTool as isReadOnlyMcpTool, mcpIdleStopMs } from "./src/server/mcp/stdioMcpHost.mjs";
 import { auraTerminals } from './src/server/mcp/auraTerminals.mjs';
 import { discoverAuraMcpTools, callAuraMcpTool, readPublicViaMcp, githubRepoFromRemote, readGithubPullRequest } from './src/server/mcp/auraAgentMcpCall.mjs';
 import { createGithubAuth } from "./src/server/github/githubAuth.mjs";
@@ -300,6 +300,8 @@ const mcpHost = new StdioMcpHost({
   runtimeRoot: RELEASE_ROOT,
 });
 process.on('exit', () => mcpHost.stopAll());
+// Built-in tool servers nobody uses are stopped after a while and started again on their next call.
+mcpHost.startIdleSweep(mcpIdleStopMs(process.env));
 const openPluginLogin = createPluginLogin({host:mcpHost});
 const authorizedPluginLogin = async (args: any, organization: any, capabilities: any) => {
   const refuse = (code: string) => Object.assign(Error(code),{preDispatch:true,dispatchState:'NOT_DISPATCHED'});
