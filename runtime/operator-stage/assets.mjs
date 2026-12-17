@@ -129,3 +129,12 @@ export function operatorStageAssets(runtimeRoot) {
     },
   };
 }
+
+// Never wrap an iframe, remote IDE session or stage-less installation.
+export function desktopIdeRoute(req, stageReady, remoteHost) {
+  if (!stageReady || req.ideSession || req.hostname === remoteHost ||
+      req.headers['sec-fetch-dest'] !== 'document' ||
+      !['localhost','127.0.0.1','[::1]'].includes(req.hostname)) return null;
+  const query = new URL(req.originalUrl, 'http://localhost').search;
+  return '/?desktopIde=' + encodeURIComponent(query);
+}

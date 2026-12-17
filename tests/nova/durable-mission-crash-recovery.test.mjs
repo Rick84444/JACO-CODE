@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { DurableMissionBus } from '../../runtime/src/server/connected/durableMissionBus.mjs';
 
 function fixture(t) {
@@ -194,4 +194,52 @@ test('an abruptly terminated worker process cannot double-execute its external w
   assert.equal(ticket.status, 'OUTCOME_UNKNOWN');
   assert.equal(restarted.claimNext('another-worker', ['external.write']), null);
   assert.equal(fs.readFileSync(path.join(root, 'external-write.log'), 'utf8'), 'once\n');
+});
+
+
+test('three separate workers compete once, then reconcile a crashed write', async t => {
+  const {root,open,bus}=fixture(t);
+  const {mission,ticket}=enqueue(bus);
+  bus.close();
+  const moduleUrl=new URL('../../runtime/src/server/connected/durableMissionBus.mjs',import.meta.url).href;
+  const output=path.join(root,'effect.log');
+  const script=[
+    'import { DurableMissionBus } from '+JSON.stringify(moduleUrl)+';',
+    "import fs from 'node:fs';",
+    'const bus=new DurableMissionBus('+JSON.stringify(root)+');',
+    'const worker=process.argv[1];',
+    "bus.registerWorker(worker,['external.write']);",
+    "process.stdout.write('READY\\n');",
+    "await new Promise(resolve=>process.stdin.once('data',resolve));",
+    "const ticket=bus.claimNext(worker,['external.write']);",
+    'if(!ticket){bus.close();process.exit(0);}',
+    "bus.start(ticket.id,worker,ticket.leaseToken);",
+    'fs.appendFileSync('+JSON.stringify(output)+',worker+"\\n");',
+    "process.exit(41);"
+  ].join('\n');
+  const children=['agent-a','agent-b','agent-c'].map(worker=>spawn(process.execPath,['--input-type=module','-e',script,worker],{stdio:['pipe','pipe','pipe']}));
+  const ready=children.map(child=>new Promise((resolve,reject)=>{
+    let error='';child.stderr.on('data',data=>error+=data);
+    child.once('error',reject);child.once('exit',code=>reject(Error('worker exited before ready: '+code+' '+error)));
+    child.stdout.once('data',data=>String(data).includes('READY')?resolve():reject(Error('worker not ready')));
+  }));
+  const ended=children.map(child=>new Promise((resolve,reject)=>{
+    let error='';child.stderr.on('data',data=>error+=data);child.on('error',reject);child.on('exit',code=>resolve({code,error}));
+  }));
+  await Promise.all(ready);
+  children.forEach(child=>child.stdin.end('go'));
+  const results=await Promise.all(ended);
+  assert.deepEqual(results.map(x=>x.code).sort((a,b)=>a-b),[0,0,41],JSON.stringify(results));
+  const recovered=open();
+  recovered.db.prepare('UPDATE tickets SET lease_expires_at=? WHERE id=?').run('2000-01-01T00:00:00.000Z',ticket.id);
+  recovered.requeueExpiredLeases();
+  assert.equal(recovered.getTicket(ticket.id).status,'OUTCOME_UNKNOWN');
+  recovered.registerWorker('replacement',['external.write']);
+  assert.equal(recovered.claimNext('replacement',['external.write']),null);
+  const lines=fs.readFileSync(output,'utf8').trim().split(/\r?\n/);
+  assert.equal(lines.length,1);
+  const done=recovered.reconcileUnknownOutcome(ticket.id,{decision:'COMPLETED',reason:'Inspected the file',evidence:[{source:'local-file',reference:'effect.log'}]});
+  assert.equal(done.status,'DONE');
+  assert.equal(recovered.getMission(mission.id).status,'DONE');
+  assert.equal(fs.readFileSync(output,'utf8').trim().split(/\r?\n/).length,1);
 });

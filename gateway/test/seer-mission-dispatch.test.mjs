@@ -41,7 +41,7 @@ test('operator stop while Nova creation is in flight cancels the real durable No
   const result = await dispatcher.dispatch(created.id, 'a');
   assert.equal(result.cancelled, true);
   assert.equal(s.control.get(id).status, 'CANCELLED');
-  assert.equal(s.graph.get(created.id).nodes[0].nova_mission_id, null);
+  assert.equal(s.graph.get(created.id).nodes[0].nova_mission_id, id);
   assert.deepEqual(s.graph.pendingDispatches(), []);
 });
 
@@ -111,4 +111,53 @@ test('legacy uncertainty failures are quarantined before calling the repair mode
   await loop.turn();
   assert.equal(s.graph.get(created.id).policy.outcome_unknown.reason, 'NOVA_UNCERTAIN_OUTCOME_BUDGET_EXHAUSTED');
   assert.equal(s.graph.get(created.id).replans.length, 0);
+});
+
+
+test('a system-cancelled graph cannot cancel an already created Nova mission', async t => {
+  const s = fixture(t); const created = s.create(); let id;
+  const dispatcher = s.dispatcher({ createNova: async spec => {
+    const mission = s.control.create(spec); id = mission.id;
+    s.graph.cancel(created.id, { actor: 'system', reason: 'planning stopped' });
+    return mission;
+  }, cancelNova: async () => assert.fail('SEER must not stop Nova') });
+  const result = await dispatcher.dispatch(created.id, 'a');
+  assert.equal(result.linkedInactive, true);
+  assert.equal(s.graph.get(created.id).nodes[0].nova_mission_id, id);
+  s.reopen();
+  assert.equal(s.graph.get(created.id).nodes[0].nova_mission_id, id);
+  assert.notEqual(s.control.get(id).status, 'CANCELLED');
+});
+
+
+test('concurrent dispatch shares one mission and its blueprint survives restart', async t => {
+  const s = fixture(t);
+  const graph = s.graph.create({title:'Shared goal',objective:'Preserve the goal',
+    policy:{allowedTasks:['health-check'],intuition_statement:'Keep the original intuition'},
+    nodes:[{key:'one',title:'Investigator',objective:'Observe health'},
+           {key:'two',title:'Reviewer',objective:'Observe independently'}]});
+  const dispatcher=s.dispatcher(); let calls=0;
+  const concurrent=s.dispatcher({createNova:async spec=>{calls++; await new Promise(resolve=>setImmediate(resolve));return s.control.create(spec);}});
+  const [a,b,c]=await Promise.all([concurrent.dispatch(graph.id,'one'),concurrent.dispatch(graph.id,'one'),dispatcher.dispatch(graph.id,'two')]);
+  assert.equal(calls,1); assert.equal(a.nova.id,b.nova.id); assert.notEqual(a.nova.id,c.nova.id);
+  const before=s.control.get(a.nova.id);
+  assert.equal(before.metadata.parent.blueprint.intuition,'Keep the original intuition');
+  assert.equal(before.metadata.parent.blueprint.role,'Investigator');
+  assert.equal(before.metadata.parent.blueprint.snapshot,'dispatch-time');
+  assert.equal(before.metadata.parent.blueprint.authority,'context-only');
+  s.reopen();
+  const after=s.control.get(a.nova.id);
+  assert.deepEqual(after.metadata.parent.blueprint,before.metadata.parent.blueprint);
+  assert.equal(s.graph.get(graph.id).nodes.find(n=>n.key==='one').nova_mission_id,a.nova.id);
+  assert.equal(s.graph.pendingDispatches().length,0);
+});
+
+
+test('prepared binding cannot replace a different mission', async t => {
+  const s=fixture(t), graph=s.create();
+  const entry=s.graph.prepareDispatch(graph.id,'a');
+  s.graph.recordDispatch(entry.idempotency_key,'mission-one');
+  s.graph.linkPreparedDispatch(entry.idempotency_key,'mission-one');
+  assert.throws(()=>s.graph.linkPreparedDispatch(entry.idempotency_key,'mission-two'),/DISPATCH_BINDING_MISMATCH/);
+  assert.equal(s.graph.get(graph.id).nodes[0].nova_mission_id,'mission-one');
 });

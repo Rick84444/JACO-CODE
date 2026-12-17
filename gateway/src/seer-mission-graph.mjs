@@ -302,6 +302,11 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
       idempotencyKey: `seer-graph:${graphId}:${item.key}:attempt:${item.attempt + 1}`,
       source: 'seer-mission-graph',
       parent:{graphId,nodeKey:key,mainGoal:graph.objective,dependencies:item.dependencies,
+        blueprint:{schema:'jaco.gameboard-blueprint/v1',snapshot:'dispatch-time',authority:'context-only',graphId,nodeKey:key,
+          intuition:String(graph.policy?.intuition_statement || graph.objective).slice(0,1500),
+          role:String(item.title).slice(0,300),objective:String(item.objective).slice(0,2000),
+          dependencies:item.dependencies.map(dep=>{const d=graph.nodes.find(n=>n.key===dep);return {key:dep,status:d?.status || 'UNKNOWN',evidenceRefs:(d?.evidence_refs || []).slice(0,10)};}),
+          planUpdatedAt:graph.updated_at,attempt:item.attempt+1},
         intuitionId: graph.policy?.intuition_id || null, intuitionStatement: graph.policy?.intuition_statement || null,
         // Ordinary graph nodes are steps performed by Aura, not automatically spawned agents.
         // A nested decomposition carries task-agent context only after the planner explicitly delegates it.
@@ -327,6 +332,24 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
         .run(String(novaMissionId), now(), graphId, key);
       emit('mission_graph.node.dispatched', { graph_id: graphId, node_key: key, nova_mission_id: String(novaMissionId) });
       return get(graphId);
+    });
+  }
+
+  // Link a durable dispatch even when the graph changed during mission creation.
+  // Preserve the graph and node states and never replace another mission's binding.
+  function linkPreparedDispatch(dispatchKey, novaMissionId) {
+    return tx(() => {
+      const entry = db.prepare('SELECT * FROM mission_graph_dispatches WHERE idempotency_key=?').get(dispatchKey);
+      if (!entry || entry.nova_mission_id !== novaMissionId) throw new Error('DISPATCH_BINDING_MISMATCH');
+      const item = node(entry.graph_id, entry.node_key);
+      if (!item) throw new Error('MISSION_GRAPH_NODE_NOT_FOUND');
+      if (item.nova_mission_id && item.nova_mission_id !== novaMissionId) throw new Error('NODE_ALREADY_BOUND');
+      if (!item.nova_mission_id) {
+        db.prepare('UPDATE mission_graph_nodes SET nova_mission_id=?,attempt=attempt+1,updated_at=? WHERE graph_id=? AND node_key=? AND nova_mission_id IS NULL')
+          .run(novaMissionId,now(),entry.graph_id,entry.node_key);
+        emit('mission_graph.node.linked', { graph_id:entry.graph_id,node_key:entry.node_key,nova_mission_id:novaMissionId });
+      }
+      return get(entry.graph_id);
     });
   }
 
@@ -738,6 +761,7 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
     cancel,
     quarantine,
     prepareDispatch,
+    linkPreparedDispatch,
     pendingDispatches,
     recordDispatch,
     settleDispatch,

@@ -1,0 +1,10 @@
+- [x] Protect Nova from automatic planner cancellation during dispatch.
+- [x] Verify explicit operator stop during dispatch.
+- [ ] Integrate model-facing capability contracts and Gameboard evidence.
+- [x] Link a created mission when its graph becomes inactive during dispatch.
+- [ ] Verify runtime restart, model substitution, permissions, and live tool receipts.
+- [x] Carry dispatch snapshot into mission and planner context.
+- [x] Test concurrent duplicate dispatch and reopening persisted state.
+- [ ] Verify actual parallel agents and resumption after a real side effect.
+- [x] Exercise three separate worker processes and reconcile an interrupted file write.
+- [ ] Verify the complete Blueprint flow with multiple real model-backed agents.

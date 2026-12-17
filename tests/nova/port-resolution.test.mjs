@@ -81,3 +81,10 @@ test('a real foreign socket on the runtime port is routed around', async () => {
     assert.ok(foreign.listening, 'the foreign listener is left running');
   } finally { foreign.close(); }
 });
+
+
+test('another JACO version cannot silently spawn a second runtime on another port', async () => {
+  const {config}=stack(); const c=config(); const initial=c.ports.runtime;
+  await assert.rejects(resolveServicePorts(c,{probe:async service=>service.id==='runtime'?{state:'UNHEALTHY',data:{success:true,product:'JACO Autonomus IDE',version:'older'}}:{state:'UNREACHABLE'},occupied:async port=>port===initial,owns:()=>false,bindable:free}),/OTHER_JACO_RUNTIME_RUNNING/);
+  assert.equal(c.ports.runtime,initial);
+});

@@ -224,3 +224,14 @@ test('unrecognized graph context does not get injected into a planner packet', (
   });
   assert.equal(packet.graphMemory, null);
 });
+
+
+test('dispatch blueprint reaches the agent context without changing tool authority', () => {
+  const task=mission();
+  task.metadata={parent:{blueprint:{schema:'jaco.gameboard-blueprint/v1',snapshot:'dispatch-time',authority:'context-only',graphId:'g',nodeKey:'one',intuition:'Keep the original goal',role:'Reviewer',objective:'Inspect'}}};
+  const result=buildContextPacket({mission:task});
+  assert.equal(result.blueprint.role,'Reviewer');
+  assert.equal(result.blueprint.snapshot,'dispatch-time');
+  assert.deepEqual(result.authority.allowedTasks,['repo-read','repo-test']);
+  assert.match(contextPacketIntro(task,{}),/Keep the original goal/);
+});

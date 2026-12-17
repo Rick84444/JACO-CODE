@@ -395,6 +395,7 @@ export class NovaMissionControl {
     if (!EXECUTOR.test(normalizedExecutor)) throw new Error('INVALID_MISSION_EXECUTOR');
     if (!this.knownExecutor(normalizedExecutor)) throw new Error(`UNKNOWN_DEVICE_EXECUTOR:${normalizedExecutor}`);
     if(parent && (!parent.graphId || !parent.nodeKey || typeof parent.mainGoal!=='string' || parent.mainGoal.length>12000))throw new Error('MISSION_PARENT_INVALID');
+    if (parent?.blueprint && (parent.blueprint.schema !== 'jaco.gameboard-blueprint/v1' || parent.blueprint.graphId !== parent.graphId || parent.blueprint.nodeKey !== parent.nodeKey || JSON.stringify(parent.blueprint).length > 16000)) throw new Error('MISSION_BLUEPRINT_INVALID');
     if (parent?.strategicBoard && (parent.strategicBoard.schema !== 'jaco.aura-strategic-board/v1'
       || parent.strategicBoard.missionId !== parent.graphId || JSON.stringify(parent.strategicBoard).length > 64000)) throw new Error('MISSION_STRATEGIC_BOARD_INVALID');
     const desktopKind = executorKind(normalizedExecutor) === 'desktop-agentos';
@@ -454,6 +455,7 @@ export class NovaMissionControl {
         ...(modelPin ? {modelPin} : {}),
         ...(projectRoot ? { projectRoot: path.resolve(projectRoot) } : {}),
         ...(parent ? {parent:{graphId:String(parent.graphId).slice(0,200),nodeKey:String(parent.nodeKey).slice(0,120),mainGoal:parent.mainGoal,dependencies:Array.isArray(parent.dependencies)?parent.dependencies.map(String).slice(0,100):[],
+          ...(parent.blueprint ? {blueprint:parent.blueprint} : {}),
           ...(typeof parent.intuitionId === 'string' ? {intuitionId:parent.intuitionId.slice(0,160)} : {}),
           ...(typeof parent.intuitionStatement === 'string' ? {intuitionStatement:parent.intuitionStatement.slice(0,1500)} : {}),
           ...(parent.agent ? {agent:{id:'task:'+JSON.stringify([String(parent.graphId).slice(0,200),String(parent.nodeKey).slice(0,120)]),name:String(parent.agent.name || goal).slice(0,300),parentKey:typeof parent.agent.parentKey === 'string' ? parent.agent.parentKey.slice(0,120) : null,kind:'task-agent'}} : {}),
