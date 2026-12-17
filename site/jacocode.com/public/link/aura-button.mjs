@@ -11,7 +11,11 @@ const LABELS = {
   error: 'Aura · Fel',
 };
 
-export class JacoAuraButton extends HTMLElement {
+// Server-side rendering (React SSR, Node tests) imports this file without a DOM; the element is only
+// registered where customElements exists, so a plain base class is enough there.
+const ElementBase = globalThis.HTMLElement ?? class {};
+
+export class JacoAuraButton extends ElementBase {
   static get observedAttributes() { return ['state', 'label', 'size', 'visual']; }
 
   constructor() {
