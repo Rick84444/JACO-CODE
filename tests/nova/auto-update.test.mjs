@@ -201,8 +201,9 @@ function liteFixture(t, { builtAt = '2027-01-02T00:00:00.000Z' } = {}) {
 test('Lite stages a signed newer build once, checks it, and pins the installer to the signed checksum', async t => {
   const f = liteFixture(t), calls = [];
   const runner = async (command, args, env) => { calls.push({ command, args, env }); return 0; };
-  assert.equal((await autoUpdateOnce({ ...f.options, runner })).state, 'STAGED');
+  assert.equal((await autoUpdateOnce({ ...f.options, env: { ...f.options.env, PSModulePath: 'C:\\pwsh7\\Modules' }, runner })).state, 'STAGED');
   assert.equal(calls.length, 2);
+  assert.equal(calls[0].env.PSModulePath, undefined, 'Windows PowerShell must not inherit the PowerShell 7 module path');
   assert.equal(calls[0].env.JACO_LITE_EXPECTED_SHA256, 'e'.repeat(64));
   assert.equal(calls[0].env.JACO_LITE_ACTION, 'update');
   assert.equal(calls[1].args.at(-1), '--check');
@@ -257,6 +258,7 @@ test('the real Windows installer: install, sign a newer build, update itself, an
   t.after(() => server.close());
   const env = { ...process.env, JACO_LITE_HOME: home, JACO_LITE_BASE_URL: `http://127.0.0.1:${server.address().port}`, JACO_LITE_NO_MODIFY_PATH: '1', JACO_LITE_NO_SHORTCUT: '1' };
   delete env.JACO_LITE_ACTION; delete env.JACO_LITE_EXPECTED_SHA256;
+  for (const key of Object.keys(env)) if (/^psmodulepath$/i.test(key)) delete env[key];
   // asynchronous: the release server above answers from this process
   const { spawn } = await import('node:child_process');
   const installer = extra => new Promise(resolve => {

@@ -73,6 +73,8 @@ export async function autoUpdateOnce({ installDir, env = process.env, platform =
   try {
     const childEnv = { ...env, JACO_LITE_HOME: home, JACO_LITE_ACTION: 'update', JACO_LITE_EXPECTED_SHA256: entry.sha256,
       JACO_LITE_NO_MODIFY_PATH: '1', JACO_LITE_NO_SHORTCUT: '1' };
+    // A module path inherited from PowerShell 7 makes Windows PowerShell load modules it cannot use (Get-FileHash).
+    if (windows) for (const key of Object.keys(childEnv)) if (/^psmodulepath$/i.test(key)) delete childEnv[key];
     const shell = windows ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script]] : ['sh', [script]];
     if (await runner(shell[0], shell[1], childEnv) !== 0) return { state: 'FAILED', version: latest.version };
     fs.writeFileSync(stateFile, JSON.stringify({ attempted: [...attempted, entry.sha256].slice(-20) }) + '\n');
