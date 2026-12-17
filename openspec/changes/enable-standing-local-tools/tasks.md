@@ -1,0 +1,4 @@
+- [x] Implement optional standing access in canonical workspace and GUI.
+- [x] Verify write, command, restart, disabled access and protected path in isolated tests.
+- [ ] Update plugin descriptions and verify the full plugin path.
+- [ ] Verify on the installed runtime after deployment.

@@ -25,6 +25,7 @@ export const JacoLinkCard: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [connections, setConnections] = useState<LinkConnection[]>([]);
   const [shareError, setShareError] = useState('');
+  const [standingAccess, setStandingAccess] = useState(false);
   const [toolAccess, setToolAccess] = useState<'off' | 'read' | 'act'>('off');
   const [mission, setMission] = useState<{ goal: string; expiresAt: string } | null>(null);
   const [missionGoal, setMissionGoal] = useState('');
@@ -92,7 +93,7 @@ export const JacoLinkCard: React.FC = () => {
   useEffect(() => { void loadConnections(); }, [connected]);
   useEffect(() => {
     fetch('/api/aura/workbench/link/workspace/access', { signal: AbortSignal.timeout(10000) }).then(readAuraResponse)
-      .then(body => { if (body.success) { setToolAccess(body.access); setMandate(body.mandate || null); } }).catch(() => {});
+      .then(body => { if (body.success) { setToolAccess(body.access); setMandate(body.mandate || null); setStandingAccess(body.standingAccess === true); } }).catch(() => {});
     void loadMission();
   }, []);
   const chooseToolAccess = async (access: 'off' | 'read' | 'act') => {
@@ -152,13 +153,14 @@ export const JacoLinkCard: React.FC = () => {
       )}
       <fieldset className="border-t border-neutral-800 pt-1.5 space-y-1 min-w-0" disabled={busy}>
         <legend className="text-neutral-200">{tr('Datorverktyg för assistenter', 'Computer tools for assistants')}</legend>
-        <p className="text-[10px] text-neutral-400">{tr('Låt ChatGPT, Claude och andra assistenter på ditt JACO-konto läsa och ändra filer inom mandatet du godkänt i chatten. Inget valt workspace låser verktygen. Hemligheter, .git och JACO:s eget tillstånd är spärrade. Utanför mandatet stoppas allt. Kör kommandon själv i JACO-terminalen.', 'Let ChatGPT, Claude and other assistants on your JACO account read and change files inside the mandate you approved in chat. No selected workspace locks the tools. Secrets, .git and JACO state are blocked. Outside the mandate everything stops. Run commands yourself in the local JACO Terminal.')}</p>
+        <p className="text-[10px] text-neutral-400">{standingAccess ? tr('Anslutna assistenter kan använda datorverktygen inom den valda projektmappen. Hemligheter och JACO:s tillstånd är spärrade.', 'Connected assistants can use computer tools inside the selected project folder. Secrets and JACO state are protected.') : tr('Låt ChatGPT, Claude och andra assistenter på ditt JACO-konto läsa och ändra filer inom mandatet du godkänt i chatten. Inget valt workspace låser verktygen. Hemligheter, .git och JACO:s eget tillstånd är spärrade. Utanför mandatet stoppas allt. Kör kommandon själv i JACO-terminalen.', 'Let ChatGPT, Claude and other assistants on your JACO account read and change files inside the mandate you approved in chat. No selected workspace locks the tools. Secrets, .git and JACO state are blocked. Outside the mandate everything stops. Run commands yourself in the local JACO Terminal.')}</p>
         <select aria-label={tr('Datorverktyg för assistenter', 'Computer tools for assistants')} value={toolAccess} onChange={e => void chooseToolAccess(e.target.value as 'off' | 'read' | 'act')} className="bg-neutral-800 text-neutral-100 rounded px-1 py-0.5">
           <option value="off">{tr('Av', 'Off')}</option>
           <option value="read">{tr('Läsa filer', 'Read files')}</option>
-          <option value="act">{tr('Ändra filer inom mandat', 'Change files within mandate')}</option>
+          <option value="act">{standingAccess ? tr('Stående lokal åtkomst', 'Standing local access') : tr('Ändra filer inom mandat', 'Change files within mandate')}</option>
         </select>
-        {toolAccess === 'act' && (mandate ? (
+        {toolAccess === 'act' && standingAccess && <p>{tr('Stående lokal åtkomst är aktiv. Åtgärder sparas med kvitto.', 'Standing local access is active. Actions are recorded with receipts.')}</p>}
+        {toolAccess === 'act' && !standingAccess && (mandate ? (
           <div className="text-[10px] text-neutral-300 space-y-1">
             <p>{tr('Mandat godkänt: ', 'Mandate approved: ')}{mandate.purpose} <span className="font-mono break-all">{mandate.mandateId}</span> ({mandate.scope.join(', ')}). {tr('Kvitton bär detta mandateId.', 'Receipts carry this mandateId.')}</p>
             <button type="button" onClick={() => void changeMandate(false)} className="bg-neutral-800 rounded px-1.5 py-0.5">{tr('Återkalla mandat', 'Revoke mandate')}</button>
@@ -170,7 +172,7 @@ export const JacoLinkCard: React.FC = () => {
             <button type="button" disabled={!mandatePurpose.trim()} onClick={() => void changeMandate(true)} className="bg-neutral-800 rounded px-1.5 py-0.5">{tr('Godkänn mandat', 'Approve mandate')}</button>
           </div>
         ))}
-        {toolAccess === 'act' && (mission ? (
+        {toolAccess === 'act' && !standingAccess && (mission ? (
           <div className="text-[10px] text-neutral-300 space-y-1">
             <p>{tr('Uppdrag godkänt: ', 'Mission approved: ')}{mission.goal} ({tr('till ', 'until ')}{new Date(mission.expiresAt).toLocaleTimeString()}). {tr('Ändringar i mappen tillämpas direkt med backup och kvitto.', 'Changes in the folder apply at once, with a backup and a receipt.')}</p>
             <button type="button" onClick={() => void changeMission(false)} className="bg-neutral-800 rounded px-1.5 py-0.5">{tr('Avsluta uppdraget', 'End mission')}</button>
