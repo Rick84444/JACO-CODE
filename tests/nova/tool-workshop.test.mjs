@@ -9,6 +9,7 @@ import { createToolWorkshop } from '../../runtime/src/server/connected/toolWorks
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, '..', 'cognitive-lab', 'fixtures', 'tool-loop');
+const AGENTS = path.join(here, '..', '..', 'agents');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-workshop-'));
 /** Stand-in for the loop process: records the arguments and lets the test decide how it ends. */
 function fakeSpawn() {
@@ -21,7 +22,7 @@ const review = "export const entry = 'double';\nexport const cases = [{ name: 'd
 
 test('a job runs the loop on the given task once, is idempotent per requestId and reports to the Gameboard hook', () => {
   const { calls, spawnImpl } = fakeSpawn(); const finished = [];
-  const w = createToolWorkshop({ stateDir: tmp(), spawnImpl, onFinish: job => finished.push(job) });
+  const w = createToolWorkshop({ agentsRoot: AGENTS, stateDir: tmp(), spawnImpl, onFinish: job => finished.push(job) });
   const job = w.start({ requestId: 'req-00000001', task: { id: 'double', spec: 'Export double(n).', review }, provider: 'claude-cli', model: 'haiku', goalId: 'goal-1', origin: 'chat:Claude' });
   assert.equal(job.state, 'RUNNING');
   assert.deepEqual(calls[0].args.slice(1, 4), ['run', '--task', 'double']);
@@ -39,19 +40,19 @@ test('a job runs the loop on the given task once, is idempotent per requestId an
 
 test('a crashed loop is FAILED and a job interrupted by a restart is UNKNOWN, never restarted', () => {
   const dir = tmp(); const { calls, spawnImpl } = fakeSpawn();
-  const w = createToolWorkshop({ stateDir: dir, spawnImpl });
+  const w = createToolWorkshop({ agentsRoot: AGENTS, stateDir: dir, spawnImpl });
   const a = w.start({ requestId: 'req-00000010', task: { ref: 'token-bucket' } });
   end(calls[0].child, null, 1);
   assert.equal(w.status(a.id).state, 'FAILED');
   const b = w.start({ requestId: 'req-00000011', task: { ref: 'token-bucket' } });
-  const again = createToolWorkshop({ stateDir: dir, spawnImpl });
+  const again = createToolWorkshop({ agentsRoot: AGENTS, stateDir: dir, spawnImpl });
   assert.equal(again.status(b.id).state, 'UNKNOWN');
   assert.equal(calls.length, 2);
 });
 
 test('inputs are validated before anything starts', () => {
   const { calls, spawnImpl } = fakeSpawn();
-  const w = createToolWorkshop({ stateDir: tmp(), spawnImpl });
+  const w = createToolWorkshop({ agentsRoot: AGENTS, stateDir: tmp(), spawnImpl });
   for (const [args, code] of [
     [{ requestId: 'short', task: { ref: 'csv-parse' } }, /REQUEST_ID_INVALID/],
     [{ requestId: 'req-00000020', task: { ref: '../etc' } }, /TASK_NOT_FOUND/],
@@ -64,7 +65,7 @@ test('inputs are validated before anything starts', () => {
 });
 
 test('a chat can test its own code against a hidden review, and policy violations never run', async () => {
-  const w = createToolWorkshop({ stateDir: tmp(), spawnImpl: fakeSpawn().spawnImpl });
+  const w = createToolWorkshop({ agentsRoot: AGENTS, stateDir: tmp(), spawnImpl: fakeSpawn().spawnImpl });
   const good = await w.test({ taskRef: 'token-bucket', code: fs.readFileSync(path.join(fixtures, 'token-bucket.mjs'), 'utf8') });
   assert.equal(good.accepted, true);
   const bad = await w.test({ taskRef: 'token-bucket', code: 'export function createTokenBucket() { return {}; }\n' });
@@ -75,4 +76,14 @@ test('a chat can test its own code against a hidden review, and policy violation
   assert.equal(blocked.accepted, false);
   assert.ok(blocked.policy.length);
   assert.ok(w.catalog().tasks.some(t => t.id === 'regex-engine' && !('review' in t)));
+});
+
+test("the workshop needs the install's agents folder, and runs the loop from it", () => {
+  // A bundled CJS server has no import.meta.url: paths must come from the caller, never from the module location.
+  assert.throws(() => createToolWorkshop({ stateDir: tmp() }), /TOOL_WORKSHOP_AGENTS_ROOT_REQUIRED/);
+  const { spawnImpl, calls } = fakeSpawn();
+  const w = createToolWorkshop({ agentsRoot: AGENTS, stateDir: tmp(), spawnImpl });
+  assert.ok(w.catalog().tasks.some(t => t.id === 'csv-parse'));
+  w.start({ requestId: 'agents-root-01', task: { ref: 'csv-parse' } });
+  assert.equal(calls[0].args[0], path.join(AGENTS, 'cognitive-lab', 'tool-loop.mjs'));
 });

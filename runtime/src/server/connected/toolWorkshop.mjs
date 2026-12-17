@@ -10,12 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { DEFAULT_TASKS_DIR, listTasks, loadTask, policyViolations, reviewCandidate } from '../../../../agents/lib/cognitive-tool-loop.mjs';
+import { labPaths, listTasks, loadTask, policyViolations, reviewCandidate } from '../../../../agents/lib/cognitive-tool-loop.mjs';
 import { PROVIDERS } from '../../../../agents/lib/cognitive-model-client.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const LOOP_CLI = path.resolve(here, '../../../../agents/cognitive-lab/tool-loop.mjs');
 const REQUEST = /^[A-Za-z0-9_-]{8,100}$/;
 const JOB = /^job-[a-f0-9-]{36}$/;
 const TASK_ID = /^[a-z][a-z0-9-]{0,47}$/;
@@ -34,9 +31,11 @@ function writeJson(file, value) {
 }
 
 /**
- * @param {{ stateDir: string, spawnImpl?: Function, nodePath?: string, onFinish?: (job: any) => void, now?: () => Date }} options
+ * @param {{ stateDir: string, agentsRoot: string, spawnImpl?: Function, nodePath?: string, onFinish?: (job: any) => void, now?: () => Date }} options
  */
-export function createToolWorkshop({ stateDir, spawnImpl = nodeSpawn, nodePath = process.execPath, onFinish = () => {}, now = () => new Date() }) {
+export function createToolWorkshop({ stateDir, agentsRoot, spawnImpl = nodeSpawn, nodePath = process.execPath, onFinish = () => {}, now = () => new Date() }) {
+  if (typeof agentsRoot !== 'string' || !agentsRoot) throw new Error('TOOL_WORKSHOP_AGENTS_ROOT_REQUIRED');
+  const lab = labPaths(agentsRoot), DEFAULT_TASKS_DIR = lab.tasksDir;
   const root = path.resolve(stateDir);
   const jobsDir = path.join(root, 'jobs'), tasksDir = path.join(root, 'tasks'), loopState = path.join(root, 'loop');
   for (const dir of [root, jobsDir, tasksDir, loopState]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -127,7 +126,7 @@ export function createToolWorkshop({ stateDir, spawnImpl = nodeSpawn, nodePath =
         createdAt: now().toISOString() };
       writeJson(jobFile(id), job);
       running = id;
-      const args = [LOOP_CLI, 'run', '--task', taskInfo.id, '--tasks-dir', dir, '--state', loopState, '--provider', provider,
+      const args = [lab.cli, 'run', '--task', taskInfo.id, '--tasks-dir', dir, '--state', loopState, '--provider', provider,
         '--max-iterations', String(maxIterations), '--budget-usd', String(budgetUsd), ...(model ? ['--model', String(model)] : [])];
       let child;
       try { child = spawnImpl(nodePath, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env }); }
@@ -163,7 +162,7 @@ export function createToolWorkshop({ stateDir, spawnImpl = nodeSpawn, nodePath =
       try {
         const file = path.join(dir, 'candidate.mjs');
         fs.writeFileSync(file, source, { mode: 0o600 });
-        const report = await reviewCandidate(task, file);
+        const report = await reviewCandidate(task, file, { paths: lab });
         return { task: task.id, accepted: report.accepted, passed: report.passed, total: report.total, codeHash: report.codeHash,
           failed: report.cases.filter(c => !c.passed).map(c => ({ name: c.name, error: c.error })) };
       } finally { fs.rmSync(dir, { recursive: true, force: true }); }

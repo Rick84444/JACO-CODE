@@ -18,10 +18,16 @@ import { fileURLToPath } from 'node:url';
 import { CYCLE_ZERO_HASH, hashCycleEvent, parseCycleLedger } from './cognitive-cycle-ledger.mjs';
 import { CognitiveProgressGovernor } from './cognitive-progress.mjs';
 
-const libDir = path.dirname(fileURLToPath(import.meta.url));
-const labDir = path.resolve(libDir, '..', 'cognitive-lab');
-export const DEFAULT_TASKS_DIR = path.join(labDir, 'tasks');
-const reviewerPath = path.join(labDir, 'sandbox-review.mjs');
+// The lab's files live on disk next to this module. A bundled server (CJS, where esbuild empties import.meta) must
+// name the install's agents folder itself: see labPaths().
+const moduleFile = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+/** Where the Cognitive Lab's tasks, reviewer and CLI are, for an `agents` folder. */
+export function labPaths(agentsRoot) {
+  const lab = path.resolve(agentsRoot, 'cognitive-lab');
+  return { labDir: lab, tasksDir: path.join(lab, 'tasks'), reviewer: path.join(lab, 'sandbox-review.mjs'), cli: path.join(lab, 'tool-loop.mjs') };
+}
+const DEFAULT_PATHS = labPaths(path.resolve(path.dirname(moduleFile), '..'));
+export const DEFAULT_TASKS_DIR = DEFAULT_PATHS.tasksDir;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const shaFile = file => sha(fs.readFileSync(file));
 const TASK_ID = /^[a-z][a-z0-9-]{0,47}$/;
@@ -70,9 +76,9 @@ function permissionFlag() {
   return process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
 }
 /** Run the hidden review in a separate, permission-restricted Node process (asynchronous: never blocks a server). */
-export function reviewCandidate(task, candidateFile, { timeoutMs = REVIEW_TIMEOUT_MS } = {}) {
-  const args = [permissionFlag(), `--allow-fs-read=${labDir}`, `--allow-fs-read=${task.dir}`,
-    `--allow-fs-read=${path.dirname(candidateFile)}`, '--max-old-space-size=256', reviewerPath, task.dir, candidateFile];
+export function reviewCandidate(task, candidateFile, { timeoutMs = REVIEW_TIMEOUT_MS, paths = DEFAULT_PATHS } = {}) {
+  const args = [permissionFlag(), `--allow-fs-read=${paths.labDir}`, `--allow-fs-read=${task.dir}`,
+    `--allow-fs-read=${path.dirname(candidateFile)}`, '--max-old-space-size=256', paths.reviewer, task.dir, candidateFile];
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, { cwd: path.dirname(candidateFile), stdio: ['ignore', 'pipe', 'pipe'],
       env: { PATH: process.env.PATH || '', HOME: os.tmpdir(), NODE_NO_WARNINGS: '1' }, windowsHide: true });

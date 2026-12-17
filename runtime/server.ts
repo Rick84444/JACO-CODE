@@ -3156,7 +3156,7 @@ const notifyPhone = async (action) => {
   // Tool workshop (Cognitive Lab tool loop). Chats reach it over JACO Link under "Computer tools for assistants":
   // developing runs a model and sandboxed code on this computer, so starting or testing needs "act" and reading needs
   // "read". JACO's own page (the Gameboard) starts jobs directly. A finished job is reported on its goal as a comment.
-  const toolWorkshop = createToolWorkshop({ stateDir: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'tool-workshop'),
+  const toolWorkshop = createToolWorkshop({ stateDir: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'tool-workshop'), agentsRoot: path.join(path.dirname(RELEASE_ROOT), 'agents'),
     onFinish: (job: any) => {
       const summary = `Tool workshop ${job.task.id}: ${job.state}` + (job.result ? ` after ${job.result.iterations} attempt(s), ${job.result.stopReason}` : '') + (job.error ? `: ${job.error}` : '');
       if (job.goalId) { try { planComments.addAssistant({ graphId: job.goalId, nodeKey: undefined, text: summary, chat: 'Tool workshop' }); } catch { /* the job outcome stays recorded */ } }
