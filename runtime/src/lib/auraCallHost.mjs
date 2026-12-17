@@ -89,7 +89,9 @@ export function createAuraCallHost({
         if (canvas) watcher?.observe(canvas, { attributes: true, attributeFilter: ['data-avatar-version'] });
         const previous = stopPortrait;
         stopPortrait = () => { watcher?.disconnect(); previous(); };
-        if (link.readyState === 'open') report();
+        // Only report a portrait version when a gate-enabled canvas exists;
+        // audio-only (avatar off) sends no portrait message at all.
+        if (link.readyState === 'open' && canvas?.dataset) report();
         channel.addEventListener('message', message => {
           const parsed = parseCallMessage(message.data);
           if (parsed) onUserText(parsed.text);
