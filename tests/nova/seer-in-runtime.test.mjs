@@ -95,7 +95,12 @@ test('the bundled SEER starts from JACO_SEER_ENTRY and keeps a goal in its state
   catch { return t.skip('esbuild is not installed in runtime/'); }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-seer-bundle-'));
   const outfile = path.join(dir, 'dist', 'seer.mjs');
-  await esbuild.build({ entryPoints: [path.join(repoRoot, 'gateway', 'src', 'seer-start.mjs')], bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile, logLevel: 'error' });
+  try { await esbuild.build({ entryPoints: [path.join(repoRoot, 'gateway', 'src', 'seer-start.mjs')], bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile, logLevel: 'error' }); }
+  catch (error) {
+    // Only a missing esbuild platform binary is a reason to skip; a bundling error fails the test.
+    if (/could not be found, and is needed by esbuild/.test(String(error?.message))) return t.skip('esbuild has no binary for this platform here');
+    throw error;
+  }
   fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(dir, 'node_modules'), 'junction');
   const port = await freePort();
   const env = { ...seerEnv(port, dir), JACO_SEER_ENTRY: outfile, SEER_STATE_DIR: path.join(dir, 'project', '.jaco', 'seer'), DOTENV_CONFIG_PATH: path.join(dir, 'none.env') };
