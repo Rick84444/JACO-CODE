@@ -74,6 +74,7 @@ export function gameboardProjection({
       evidenceRefs: list(node.evidence_refs).map(ref => clipped(ref, 300)),
     }));
     return { identity, numericId: gameboardNumericId('mission', identity),
+      intuition: clipped(graph.policy?.intuition_statement || graph.objective, 1200),
       objective: clipped(graph.objective, 500), status: clipped(graph.status, 32),
       nodes,
       simulation: board?.forecast ? {
