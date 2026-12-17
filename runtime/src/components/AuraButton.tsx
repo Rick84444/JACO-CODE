@@ -13,11 +13,17 @@ export function AuraButton({ state = 'idle', label, size, onPress }: {
   onPress?: () => void;
 }) {
   const ref = useRef<HTMLElement & { setState?: (state: string, detail?: string) => void }>(null);
-  useEffect(() => { ref.current?.setState?.(state, state === 'error' ? label : ''); }, [state, label]);
+  // Keep the caller's label (its accessible name, or the exact error); without one the state label is used.
+  const latest = useRef({ state, label });
+  latest.current = { state, label };
+  useEffect(() => { ref.current?.setState?.(state, label || ''); }, [state, label]);
   useEffect(() => {
     const element = ref.current;
     if (!element || !onPress) return;
-    const handler = () => onPress();
+    // The element shows "connecting" at once on a press. This wrapper is controlled: re-apply the caller's
+    // state and label afterwards, so a press that only opens something (state stays idle) is not left
+    // stuck on "connecting" without its accessible name.
+    const handler = () => { onPress(); queueMicrotask(() => element.setState?.(latest.current.state, latest.current.label || '')); };
     element.addEventListener('aura-press', handler);
     return () => element.removeEventListener('aura-press', handler);
   }, [onPress]);
