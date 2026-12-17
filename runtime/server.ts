@@ -89,6 +89,7 @@ import { stripeRevenueSnapshot } from "./src/server/revenue/stripeRevenue.mjs";
 import { automaticConnections } from "./src/server/connected/automaticConnections.mjs";
 import { liteChatAnswer } from "./src/server/connected/liteChatRouter.mjs";
 import { StdioMcpHost, isReadOnlyTool as isReadOnlyMcpTool, mcpIdleStopMs } from "./src/server/mcp/stdioMcpHost.mjs";
+import { createSeerHost, seerHostedByRuntime } from "./src/server/seer/seerHost.mjs";
 import { auraTerminals } from './src/server/mcp/auraTerminals.mjs';
 import { discoverAuraMcpTools, callAuraMcpTool, readPublicViaMcp, githubRepoFromRemote, readGithubPullRequest } from './src/server/mcp/auraAgentMcpCall.mjs';
 import { createGithubAuth } from "./src/server/github/githubAuth.mjs";
@@ -1718,6 +1719,14 @@ const notifyPhone = async (action) => {
   });
 
 
+  // SEER in this process (JACO_SEER_HOST=runtime): a worker thread owned by the runtime, so there is no
+  // separate planner process and a failure in SEER never takes the runtime down.
+  const seerHost = seerHostedByRuntime(process.env)
+    ? createSeerHost({ repoRoot: process.env.JACO_INSTALL_ROOT || path.resolve(RELEASE_ROOT, '..') })
+    : null;
+  app.get('/api/runtime/seer', requireAuth, (_req, res) => {
+    res.json({ success: true, seer: seerHost ? seerHost.status() : { service: 'seer', host: 'external', url: String(process.env.SEER_URL || 'http://127.0.0.1:2997') } });
+  });
   app.get('/api/runtime/identity', (_req, res) => {
     // Build-time commit evidence, never inferred from the mutable project checkout.
     let sourceCommit: string | null = null;
@@ -8657,6 +8666,7 @@ const notifyPhone = async (action) => {
       // A shutdown never invents a release receipt: the lease expires when
       // unreachable and the legacy scheduler can safely resume if needed.
       void auraCoreControl.stop();
+      await seerHost?.stop().catch(() => {});
       try { connectedRuntime.stop(); } catch {}
       await Promise.allSettled([closeWebSockets(), closeHttpServer()]);
       try { continuumSurface.runtime.close(); } catch (error: any) {
@@ -8677,6 +8687,7 @@ const notifyPhone = async (action) => {
     // Core wins the single control-plane lease unless the operator explicitly
     // chooses the legacy scheduler. No second planner or agent is spawned.
     if (process.env.JACO_AURA_CONTROL_OWNER !== 'legacy') auraCoreControl.start();
+    if (seerHost) void seerHost.start().then(st => console.log(`[SEER] ${st.state} in the runtime (${st.ownership})`)).catch(error => console.error('[SEER] start failed:', error?.message || error));
     // First scan still occurs at boot. Explicit refresh remains available.
     // In Aura Lean poll passive provider catalogs less frequently to reduce
     // concurrent /v1/models requests during local Gemma inference.
