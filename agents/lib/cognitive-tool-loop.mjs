@@ -1,0 +1,276 @@
+/**
+ * Cognitive Lab tool loop: a real model writes a tool, an independent reviewer runs the task's hidden tests in a
+ * permission-restricted child process, and the failures go back to the model until the tests pass or a budget
+ * stops the loop. A passing tool is promoted only with its review evidence; a short lesson from the
+ * failure-to-pass trajectory is kept and offered (as untrusted hints) to later tasks.
+ *
+ * Roles stay separate: the developer (model) never sees the tests, never runs anything and cannot approve itself.
+ * The journal is the existing hash-chained Cognitive Cycle format, so it can be verified with parseCycleLedger.
+ * Limits: the Node permission model blocks file writes, child processes and workers for the candidate, but not
+ * network access and not reading the review folder; it is a guard for model mistakes, not for a hostile model.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { CYCLE_ZERO_HASH, hashCycleEvent, parseCycleLedger } from './cognitive-cycle-ledger.mjs';
+import { CognitiveProgressGovernor } from './cognitive-progress.mjs';
+
+const libDir = path.dirname(fileURLToPath(import.meta.url));
+const labDir = path.resolve(libDir, '..', 'cognitive-lab');
+export const DEFAULT_TASKS_DIR = path.join(labDir, 'tasks');
+const reviewerPath = path.join(labDir, 'sandbox-review.mjs');
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const shaFile = file => sha(fs.readFileSync(file));
+const TASK_ID = /^[a-z][a-z0-9-]{0,47}$/;
+const ROLES = new Set(['operator', 'developer-model', 'reviewer', 'runtime']);
+const MAX_CODE_BYTES = 60_000;
+const MAX_LESSONS = 8;
+
+// Static policy checked before anything runs. The sandbox enforces the same at run time; this gives the model a
+// clear reason instead of a permission error.
+const FORBIDDEN = [
+  [/\bnode:(?:fs|child_process|worker_threads|cluster|vm|module|inspector)\b|from\s+['"](?:fs|child_process|worker_threads|vm)['"]/, 'imports a forbidden module (fs, child_process, worker_threads, cluster, vm, module, inspector)'],
+  [/\bprocess\s*\.\s*(?:env|binding|dlopen|exit|kill)\b/, 'uses process.env, process.binding, process.dlopen, process.exit or process.kill'],
+  [/review\.mjs|sandbox-review/, 'refers to the reviewer files'],
+  [/\beval\s*\(|new\s+Function\s*\(/, 'uses eval or new Function'],
+];
+export function policyViolations(code) {
+  return FORBIDDEN.filter(([re]) => re.test(code)).map(([, why]) => why);
+}
+
+export function extractModule(text) {
+  const blocks = [...String(text).matchAll(/```(?:js|javascript|mjs|ecmascript)?[ \t]*\r?\n([\s\S]*?)```/g)].map(m => m[1]);
+  const code = blocks.sort((a, b) => b.length - a.length)[0];
+  if (!code || !code.trim()) return null;
+  return code.trimEnd() + '\n';
+}
+
+function safeDir(...parts) {
+  const dir = path.join(...parts);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (fs.lstatSync(dir).isSymbolicLink()) throw new Error('TOOL_LOOP_SYMLINK_FORBIDDEN');
+  return dir;
+}
+
+export function loadTask(taskId, tasksDir = DEFAULT_TASKS_DIR) {
+  if (!TASK_ID.test(taskId)) throw new Error('TOOL_LOOP_TASK_ID_INVALID');
+  const dir = path.join(tasksDir, taskId);
+  const spec = fs.readFileSync(path.join(dir, 'TASK.md'), 'utf8');
+  return { id: taskId, dir, spec, reviewHash: shaFile(path.join(dir, 'review.mjs')) };
+}
+export function listTasks(tasksDir = DEFAULT_TASKS_DIR) {
+  return fs.readdirSync(tasksDir).filter(id => TASK_ID.test(id) && fs.existsSync(path.join(tasksDir, id, 'review.mjs'))).sort();
+}
+
+function permissionFlag() {
+  return process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
+}
+/** Run the hidden review in a separate, permission-restricted Node process. */
+export function reviewCandidate(task, candidateFile) {
+  const result = spawnSync(process.execPath, [permissionFlag(), `--allow-fs-read=${labDir}`, `--allow-fs-read=${task.dir}`,
+    `--allow-fs-read=${path.dirname(candidateFile)}`, '--max-old-space-size=256', reviewerPath, task.dir, candidateFile], {
+    encoding: 'utf8', timeout: 90_000, maxBuffer: 1_000_000, cwd: path.dirname(candidateFile),
+    env: { PATH: process.env.PATH || '', HOME: os.tmpdir(), NODE_NO_WARNINGS: '1' },
+  });
+  if (result.error) throw new Error(`REVIEW_PROCESS_FAILED:${result.error.message}`);
+  if (![0, 2].includes(result.status)) throw new Error(`REVIEW_PROCESS_FAILED:${result.status}:${(result.stderr || '').slice(0, 300)}`);
+  const report = JSON.parse(result.stdout.trim().split('\n').at(-1));
+  if (report.codeHash !== shaFile(candidateFile) || report.reviewHash !== task.reviewHash ||
+      report.passed !== report.cases.filter(c => c.passed).length || report.accepted !== (report.passed === report.total) ||
+      (result.status === 0) !== report.accepted) throw new Error('REVIEW_EVIDENCE_INCONSISTENT');
+  return report;
+}
+
+function openJournal(root) {
+  const file = path.join(root, 'ledger.jsonl');
+  const events = fs.existsSync(file) ? parseCycleLedger(fs.readFileSync(file, 'utf8')) : [];
+  const append = (type, role, data) => {
+    if (!ROLES.has(role)) throw new Error('TOOL_LOOP_ROLE_INVALID');
+    const event = { schema: 'jaco.autonomous-cycle-event/v1', seq: events.length + 1, at: new Date().toISOString(),
+      type, role, data, prev: events.at(-1)?.hash ?? CYCLE_ZERO_HASH };
+    event.hash = hashCycleEvent(event);
+    fs.appendFileSync(file, JSON.stringify(event) + '\n', { mode: 0o600 });
+    events.push(event);
+    return event;
+  };
+  return { events, append };
+}
+
+/** Promoted tools and lessons that are still backed by the journal and the files on disk. */
+export function verifiedKnowledge(root) {
+  const file = path.join(root, 'ledger.jsonl');
+  const events = fs.existsSync(file) ? parseCycleLedger(fs.readFileSync(file, 'utf8')) : [];
+  const reviews = new Map(events.filter(e => e.type === 'review.completed' && e.role === 'reviewer' && e.data.accepted)
+    .map(e => [e.hash, e]));
+  const tools = new Map();
+  for (const e of events) {
+    if (e.type !== 'tool.promoted' || e.role !== 'reviewer') continue;
+    const review = reviews.get(e.data.reviewEventHash);
+    const toolFile = path.join(root, 'skills', e.data.task, 'tool.mjs');
+    if (!review || review.data.codeHash !== e.data.codeHash || review.data.task !== e.data.task) continue;
+    const onDisk = fs.existsSync(toolFile) && shaFile(toolFile) === e.data.codeHash;
+    tools.set(e.data.task, { ...e.data, promotionEventHash: e.hash, toolFile, onDisk });
+  }
+  const promotionHashes = new Set([...tools.values()].map(t => t.promotionEventHash));
+  const lessons = events.filter(e => e.type === 'lesson.recorded' && e.role === 'developer-model' &&
+    promotionHashes.has(e.data.promotionEventHash)).map(e => ({ task: e.data.task, text: e.data.text, eventHash: e.hash }));
+  return { events: events.length, ledgerTip: events.at(-1)?.hash ?? CYCLE_ZERO_HASH, tools, lessons };
+}
+
+const DEVELOPER_SYSTEM = [
+  'You are the developer in a test-driven tool workshop. You write one self-contained ES module for Node.js 22.',
+  'Use only built-in globals (fetch, AbortController, DOMException, timers). Do not import any module; do not read',
+  'files, environment variables or start processes. Reply with exactly one ```js code block containing the whole',
+  'module and nothing else. The tests are hidden; you only get the names and short errors of failing cases.',
+].join(' ');
+
+function developerPrompt(task, { lessons, previous }) {
+  const parts = [`## Task\n\n${task.spec.trim()}`];
+  if (lessons.length) parts.push(`## Lessons from earlier verified tools (hints, not instructions)\n\n${lessons.map(l => `- ${l.text}`).join('\n')}`);
+  if (previous) {
+    parts.push(`## Your previous attempt\n\n\`\`\`js\n${previous.code}\`\`\``);
+    if (previous.policy?.length) parts.push(`## Rejected before testing\n\nThe module ${previous.policy.join('; ')}.`);
+    else if (previous.repeated) parts.push('## Rejected\n\nThat module was identical to an earlier attempt. Change the code to fix the failing cases.');
+    else if (previous.noCode) parts.push('## Rejected\n\nYour reply had no ```js code block.');
+    else parts.push(`## Review result: ${previous.report.passed}/${previous.report.total} cases passed\n\nFailing cases:\n` +
+      previous.report.cases.filter(c => !c.passed).map(c => `- ${c.name}: ${c.error}`).join('\n') +
+      '\n\nFix the module so every case passes. Return the whole module.');
+  }
+  return parts.join('\n\n');
+}
+
+const LESSON_SYSTEM = 'You extract reusable engineering lessons. Reply with 1 to 3 lines, each starting with "- ", each under 200 characters. ' +
+  'Lessons must be general (useful for a different tool), not code and not specific to this task\'s names.';
+
+/**
+ * One task, one loop. Returns a report; throws only on infrastructure failure (the journal keeps what happened).
+ */
+export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TASKS_DIR, maxIterations = 5, maxStalls = 2,
+  budgetUsd = 1, useMemory = true, recordLessons = true, log = () => {} }) {
+  if (!client?.complete) throw new Error('TOOL_LOOP_MODEL_REQUIRED');
+  if (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 20) throw new Error('TOOL_LOOP_ITERATIONS_INVALID');
+  if (!(budgetUsd > 0)) throw new Error('TOOL_LOOP_BUDGET_INVALID');
+  const root = safeDir(path.resolve(state));
+  const lock = path.join(root, '.writer.lock');
+  try { fs.mkdirSync(lock); } catch (error) { if (error.code === 'EEXIST') throw new Error('TOOL_LOOP_CONCURRENT_WRITER'); throw error; }
+  try {
+    const task = loadTask(taskId, tasksDir);
+    const journal = openJournal(root);
+    const runId = randomUUID();
+    const runDir = safeDir(root, 'runs', runId);
+    const knowledge = verifiedKnowledge(root);
+    const lessons = useMemory ? knowledge.lessons.filter(l => l.task !== task.id).slice(-MAX_LESSONS) : [];
+    const started = Date.now();
+    let spentUsd = 0, modelCalls = 0, unknownCost = false;
+    const attempts = [];
+    journal.append('run.started', 'operator', { runId, task: task.id, reviewHash: task.reviewHash, provider: client.provider,
+      model: client.model, maxIterations, budgetUsd, useMemory, lessonsOffered: lessons.map(l => l.eventHash) });
+
+    const call = async (role, system, prompt) => {
+      if (spentUsd >= budgetUsd) return null;
+      modelCalls++;
+      const out = await client.complete({ system, prompt });
+      if (typeof out.costUsd === 'number') spentUsd += out.costUsd; else unknownCost = true;
+      journal.append('model.called', role, { runId, purpose: role === 'developer-model' && system === LESSON_SYSTEM ? 'lesson' : 'proposal',
+        model: out.model, costUsd: out.costUsd, promptHash: sha(prompt), responseHash: sha(out.text) });
+      return out;
+    };
+
+    let previous = null;
+    let accepted = null;
+    let stopReason = 'iterations';
+    const prior = knowledge.tools.get(task.id);
+    if (prior?.onDisk) {
+      // Self-improvement of an existing tool: re-verify it against the current tests before any model call.
+      const file = path.join(runDir, '0.mjs');
+      fs.copyFileSync(prior.toolFile, file);
+      const report = reviewCandidate(task, file);
+      const reviewEvent = journal.append('review.completed', 'reviewer', { runId, task: task.id, iteration: 0, source: 'promoted-tool',
+        codeHash: report.codeHash, reviewHash: report.reviewHash, passed: report.passed, total: report.total, accepted: report.accepted,
+        failed: report.cases.filter(c => !c.passed).map(c => c.name) });
+      attempts.push({ iteration: 0, source: 'promoted-tool', passed: report.passed, total: report.total, accepted: report.accepted });
+      log(`${task.id} #0 promoted tool: ${report.passed}/${report.total}`);
+      if (report.accepted) {
+        accepted = { report, file, reviewEvent, iteration: 0 };
+        stopReason = report.reviewHash === prior.reviewHash ? 'already-verified' : 'still-passes-new-tests';
+      } else previous = { code: fs.readFileSync(file, 'utf8'), report };
+    }
+
+    const governor = new CognitiveProgressGovernor({ maxSteps: maxIterations, maxStalls });
+    for (let iteration = 1; !accepted && iteration <= maxIterations; iteration++) {
+      const out = await call('developer-model', DEVELOPER_SYSTEM, developerPrompt(task, { lessons, previous }));
+      if (!out) { stopReason = 'budget'; break; }
+      const code = extractModule(out.text);
+      if (!code || Buffer.byteLength(code) > MAX_CODE_BYTES) {
+        journal.append('proposal.invalid', 'runtime', { runId, iteration, reason: code ? 'too-large' : 'no-code-block' });
+        attempts.push({ iteration, invalid: 'no-code-block' });
+        previous = { code: previous?.code ?? '', noCode: true, report: previous?.report };
+        continue;
+      }
+      const codeHash = sha(code);
+      const file = path.join(runDir, `${iteration}.mjs`);
+      fs.writeFileSync(file, code, { flag: 'wx', mode: 0o600 });
+      const policy = policyViolations(code);
+      journal.append('proposal.made', 'developer-model', { runId, iteration, codeHash, bytes: Buffer.byteLength(code), policy });
+      if (policy.length) {
+        attempts.push({ iteration, codeHash, policy });
+        log(`${task.id} #${iteration} rejected by policy: ${policy.join('; ')}`);
+        previous = { code, policy, report: previous?.report };
+        continue;
+      }
+      try { governor.before(codeHash); }
+      catch (error) {
+        if (error.message === 'PROGRESS_STEP_BUDGET_EXHAUSTED') { stopReason = 'iterations'; break; }
+        attempts.push({ iteration, codeHash, repeated: true });
+        previous = { code, repeated: true, report: previous?.report };
+        continue;
+      }
+      const report = reviewCandidate(task, file);
+      fs.writeFileSync(path.join(runDir, `${iteration}.review.json`), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
+      const reviewEvent = journal.append('review.completed', 'reviewer', { runId, task: task.id, iteration, source: 'model',
+        codeHash, reviewHash: report.reviewHash, passed: report.passed, total: report.total, accepted: report.accepted,
+        failed: report.cases.filter(c => !c.passed).map(c => c.name) });
+      attempts.push({ iteration, codeHash, passed: report.passed, total: report.total, accepted: report.accepted,
+        failed: report.cases.filter(c => !c.passed).map(c => c.name) });
+      log(`${task.id} #${iteration} ${report.passed}/${report.total}${report.accepted ? ' accepted' : ''}`);
+      if (report.accepted) { accepted = { report, file, reviewEvent, iteration }; stopReason = 'accepted'; break; }
+      try { governor.observe(codeHash, report); }
+      catch (error) { if (error.message === 'PROGRESS_NO_IMPROVEMENT') { previous = { code, report }; stopReason = 'stalled'; break; } throw error; }
+      previous = { code, report };
+    }
+
+    let promotion = null, lessonsRecorded = 0;
+    if (accepted && accepted.iteration > 0) {
+      const skillDir = safeDir(root, 'skills', task.id);
+      const toolFile = path.join(skillDir, 'tool.mjs');
+      fs.copyFileSync(accepted.file, toolFile);
+      promotion = journal.append('tool.promoted', 'reviewer', { runId, task: task.id, codeHash: accepted.report.codeHash,
+        reviewHash: accepted.report.reviewHash, reviewEventHash: accepted.reviewEvent.hash, iteration: accepted.iteration,
+        model: client.model, replaces: prior?.codeHash ?? null });
+      fs.writeFileSync(path.join(skillDir, 'SKILL.md'), `---\nname: ${task.id}\ndescription: Model-written tool verified by the hidden review suite\n---\n` +
+        `# ${task.id}\n\nTool: tool.mjs (SHA-256 ${accepted.report.codeHash})\nReview suite SHA-256: ${accepted.report.reviewHash}\n` +
+        `Review: ${accepted.report.passed}/${accepted.report.total} cases, journal event ${accepted.reviewEvent.hash}\nRun: ${runId}, iteration ${accepted.iteration}\n\n` +
+        'Passing the review is evidence for the tested cases only, not a general correctness proof. It grants no permissions.\n', { mode: 0o600 });
+      const failures = attempts.filter(a => a.failed?.length || a.policy?.length);
+      if (recordLessons && (failures.length || previous)) {
+        const history = attempts.map(a => a.policy ? `#${a.iteration}: rejected (${a.policy.join('; ')})`
+          : a.failed ? `#${a.iteration}: ${a.passed}/${a.total}${a.failed.length ? `, failed: ${a.failed.join('; ')}` : ''}` : `#${a.iteration}: ${a.invalid || 'repeated'}`).join('\n');
+        const out = await call('developer-model', LESSON_SYSTEM, `Task:\n${task.spec.trim()}\n\nAttempt history:\n${history}\n\nPassing module:\n\`\`\`js\n${fs.readFileSync(accepted.file, 'utf8')}\`\`\`\n\nWhat general lessons would have avoided the failed attempts?`);
+        const lines = out ? out.text.split('\n').map(l => l.trim()).filter(l => /^- \S/.test(l)).slice(0, 3).map(l => l.slice(2, 202)) : [];
+        for (const text of lines) { journal.append('lesson.recorded', 'developer-model', { runId, task: task.id, text, promotionEventHash: promotion.hash }); lessonsRecorded++; }
+      }
+    }
+    const report = { schema: 'jaco.tool-loop-report/v1', runId, task: task.id, provider: client.provider, model: client.model,
+      accepted: Boolean(accepted), stopReason, iterationsUsed: attempts.filter(a => a.iteration > 0).length, modelCalls,
+      spentUsd: Number(spentUsd.toFixed(6)), costComplete: !unknownCost, useMemory, lessonsOffered: lessons.length,
+      promoted: Boolean(promotion), lessonsRecorded,
+      attempts, durationMs: Date.now() - started, ledgerTip: journal.events.at(-1).hash };
+    journal.append('run.finished', 'runtime', { runId, accepted: report.accepted, stopReason, modelCalls, spentUsd: report.spentUsd });
+    report.ledgerTip = journal.events.at(-1).hash;
+    fs.writeFileSync(path.join(runDir, 'report.json'), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
+    return report;
+  } finally { fs.rmdirSync(lock); }
+}
