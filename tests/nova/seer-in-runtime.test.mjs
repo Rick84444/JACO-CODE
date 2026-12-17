@@ -70,3 +70,42 @@ test('the local stack hands SEER to the runtime and Workplace no longer starts i
   assert.equal(seerHostedByRuntime(c.env), true);
   assert.equal(seerHostedByRuntime({}), false, 'off unless the launcher asks for it');
 });
+
+test('Lite: SEER runs from the bundled dist/seer.mjs inside the server, with its state in the project', async () => {
+  const { liteSeerEnv } = await import('../../lite/start.mjs');
+  const install = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-lite-install-'));
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-lite-project-'));
+  assert.deepEqual(liteSeerEnv({ installDir: install, project, seerPort: 2997, token: 't'.repeat(48) }), {}, 'no bundle, no SEER');
+  fs.mkdirSync(path.join(install, 'dist'));
+  fs.writeFileSync(path.join(install, 'dist', 'seer.mjs'), '// bundle');
+  assert.deepEqual(liteSeerEnv({ installDir: install, project, seerPort: 0, token: 't'.repeat(48) }), {}, 'no port, no SEER');
+  const env = liteSeerEnv({ installDir: install, project, seerPort: 3007, token: 't'.repeat(48) });
+  assert.equal(env.JACO_SEER_HOST, 'runtime');
+  assert.equal(env.JACO_SEER_ENTRY, path.join(install, 'dist', 'seer.mjs'));
+  assert.equal(env.SEER_URL, 'http://127.0.0.1:3007');
+  assert.equal(env.SEER_STATE_DIR, path.join(project, '.jaco', 'seer'));
+  assert.ok(!env.DOTENV_CONFIG_PATH.startsWith(path.join(project, '.env')), 'never the project .env');
+  const build = fs.readFileSync(path.join(repoRoot, 'tools', 'build-lite.mjs'), 'utf8');
+  assert.match(build, /\[path\.join\(repoRoot, 'gateway', 'src', 'seer-start\.mjs'\), 'seer\.mjs'\]/, 'the Lite build bundles SEER');
+});
+
+test('the bundled SEER starts from JACO_SEER_ENTRY and keeps a goal in its state directory', { timeout: 120_000 }, async t => {
+  let esbuild;
+  try { esbuild = (await import('node:module')).createRequire(path.join(repoRoot, 'runtime', 'package.json'))('esbuild'); }
+  catch { return t.skip('esbuild is not installed in runtime/'); }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-seer-bundle-'));
+  const outfile = path.join(dir, 'dist', 'seer.mjs');
+  await esbuild.build({ entryPoints: [path.join(repoRoot, 'gateway', 'src', 'seer-start.mjs')], bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile, logLevel: 'error' });
+  fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(dir, 'node_modules'), 'junction');
+  const port = await freePort();
+  const env = { ...seerEnv(port, dir), JACO_SEER_ENTRY: outfile, SEER_STATE_DIR: path.join(dir, 'project', '.jaco', 'seer'), DOTENV_CONFIG_PATH: path.join(dir, 'none.env') };
+  const host = createSeerHost({ repoRoot: path.join(dir, 'not-a-checkout'), env, log: () => {} });
+  try {
+    assert.equal((await host.start()).state, 'READY');
+    const response = await fetch(`http://127.0.0.1:${port}/cortex/strategy/goals`, { method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${env.SEER_TOKEN}` },
+      body: JSON.stringify({ statement: 'Lite planning probe', horizon: 'short' }) });
+    assert.equal(response.status, 201);
+  } finally { await host.stop(); }
+  assert.ok(fs.existsSync(path.join(dir, 'project', '.jaco', 'seer', 'seer.db')), 'state stays in the project');
+});
