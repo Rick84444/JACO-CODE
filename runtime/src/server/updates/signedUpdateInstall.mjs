@@ -30,7 +30,9 @@ async function fetchBounded(fetchImpl, url, maxBytes) {
 /** Default extractor: Windows ships tar.exe (bsdtar). Entry names are listed
  * and rejected when absolute or escaping before anything is extracted. */
 export async function extractPayloadZip(zipFile, destDir, { run = defaultRun } = {}) {
-  const listing = await run('tar', ['-tf', zipFile]);
+  // The Windows tar (bsdtar) reads zip files; a GNU tar earlier in PATH would not.
+  const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+  const listing = await run(tar, ['-tf', zipFile]);
   for (const entry of listing.split(/\r?\n/).filter(Boolean)) {
     const name = entry.replace(/\\/g, '/');
     if (name.startsWith('/') || /^[A-Za-z]:/.test(name) || name.split('/').includes('..')) {
@@ -38,7 +40,7 @@ export async function extractPayloadZip(zipFile, destDir, { run = defaultRun } =
     }
   }
   await fs.mkdir(destDir, { recursive: true, mode: 0o700 });
-  await run('tar', ['-xf', zipFile, '-C', destDir]);
+  await run(tar, ['-xf', zipFile, '-C', destDir]);
 }
 
 function defaultRun(command, argv) {
@@ -119,6 +121,8 @@ export function createSignedUpdateInstaller({
     if (!response.ok || !response.body) {
       throw fail('UPDATE_DOWNLOAD_FAILED', 'Payload download failed with HTTP ' + response.status + '. Nothing was installed.');
     }
+    // A retry after a failed attempt finds its old archive; staging never overwrites, so remove it.
+    await fs.rm(path.join(stagingDir, candidate.version + '-' + candidate.sha256 + '.zip'), { force: true });
     const staged = await stageVerifiedWindowsUpdate({ candidate, chunks: response.body, updateDir: stagingDir, now });
     const zipFile = path.join(stagingDir, candidate.version + '-' + candidate.sha256 + '.zip');
     const versionRoot = path.join(updatesDir, 'versions', candidate.version);
@@ -143,6 +147,7 @@ export function createSignedUpdateInstaller({
       newRoot: versionRoot,
       previousRoot: previous?.root || installRoot,
       previousVersion: previous?.version || currentVersion,
+      port: Number(process.env.PORT) || 3000,
     };
     const planFile = path.join(updatesDir, 'activation-plan.json');
     await writeJsonAtomic(planFile, plan);

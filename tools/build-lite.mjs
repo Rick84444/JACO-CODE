@@ -58,7 +58,7 @@ export function workspaceBuild(dist) {
 export async function bundleConnections(stage, { repoRoot, runtimeDir }) {
   await bundleEditorMcp(runtimeDir, path.join(stage, 'dist'));
   const esbuild = createRequire(path.join(runtimeDir, 'package.json'))('esbuild');
-  for (const [source, target] of [[path.join(runtimeDir, 'src', 'server', 'connected', 'voiceLink.mjs'), 'voice-link.mjs'], [path.join(runtimeDir, 'src', 'server', 'connected', 'connectCli.mjs'), 'connect-clients.mjs'], [path.join(repoRoot, 'gateway', 'src', 'workplace', 'workplace-server.mjs'), 'workplace.mjs'], [path.join(runtimeDir, 'tools', 'jaco-shell-mcp.mjs'), 'jaco-shell.mjs'], [path.join(runtimeDir, 'tools', 'jaco-filesystem-mcp.mjs'), 'jaco-filesystem.mjs'], [path.join(repoRoot, 'agents', 'nova-bridge.mjs'), 'nova-bridge.mjs'], [path.join(repoRoot, 'agents', 'cdp-bridge.mjs'), 'cdp-bridge.mjs'], [path.join(repoRoot, 'agents', 'lib', 'lite-browser-supervisor.mjs'), 'lite-browser-supervisor.mjs'], [path.join(repoRoot, 'gateway', 'src', 'seer-start.mjs'), 'seer.mjs']]) {
+  for (const [source, target] of [[path.join(runtimeDir, 'src', 'server', 'connected', 'voiceLink.mjs'), 'voice-link.mjs'], [path.join(runtimeDir, 'src', 'server', 'connected', 'connectCli.mjs'), 'connect-clients.mjs'], [path.join(repoRoot, 'gateway', 'src', 'workplace', 'workplace-server.mjs'), 'workplace.mjs'], [path.join(runtimeDir, 'tools', 'jaco-shell-mcp.mjs'), 'jaco-shell.mjs'], [path.join(runtimeDir, 'tools', 'jaco-filesystem-mcp.mjs'), 'jaco-filesystem.mjs'], [path.join(repoRoot, 'agents', 'nova-bridge.mjs'), 'nova-bridge.mjs'], [path.join(repoRoot, 'agents', 'cdp-bridge.mjs'), 'cdp-bridge.mjs'], [path.join(repoRoot, 'agents', 'lib', 'lite-browser-supervisor.mjs'), 'lite-browser-supervisor.mjs'], [path.join(repoRoot, 'gateway', 'src', 'seer-start.mjs'), 'seer.mjs'], [path.join(repoRoot, 'lite', 'auto-update.mjs'), 'auto-update.mjs']]) {
     await esbuild.build({ entryPoints: [source], bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile: path.join(stage, 'dist', target), logLevel: 'error' });
   }
 }
@@ -165,6 +165,9 @@ export async function buildLite({ repoRoot, runtimeDir, outDir, install = defaul
     throw new Error('LITE_GAMEBOARD_MCP_MISSING: bundled editor is stale');
   for (const file of CONNECTION_FILES) fs.copyFileSync(path.join(repoRoot, 'lite', file), path.join(stage, 'dist', file));
   for (const file of TEMPLATE_FILES) fs.copyFileSync(path.join(repoRoot, 'lite', file), path.join(stage, file));
+  // The installer that stages the next build travels with this one, so it is never older than the build.
+  fs.mkdirSync(path.join(stage, 'installer'), { recursive: true });
+  for (const file of ['install.ps1', 'install.sh']) fs.copyFileSync(path.join(repoRoot, 'lite', file), path.join(stage, 'installer', file));
   fs.copyFileSync(path.join(repoRoot, 'LICENSE'), path.join(stage, 'LICENSE'));
   fs.writeFileSync(path.join(stage, 'package.json'), `${JSON.stringify({
     name: 'jaco-lite', version: pkg.version, private: true, license: 'MIT',

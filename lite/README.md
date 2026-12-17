@@ -213,3 +213,10 @@ Licensed under the MIT License (see `LICENSE`).
 
 ### Update during operation
 `jaco-lite update` downloads and verifies a new immutable build, without stopping a running launcher or deleting older build directories. The running process keeps its original code; no live module replacement or automatic restart is performed. Finish the current tool action and stop normally before launching the staged version in the same project. The runtime record `~/.jaco/lite-runtime.json` includes the running source commit and installation directory on new builds. Old installations may use a cached installer: obtain the current installer from jacocode.com once after this change is published. Old builds consume disk space and are intentionally not pruned automatically; only remove them after all launchers are stopped.
+
+## Updates
+
+Installed with `install.ps1` or `install.sh`, JACO Lite updates itself: it looks every six hours for a newer build whose
+signature matches the publisher key, downloads it next to the running one, runs its self-check and uses it from the
+next start. A build that fails the check is rolled back; `jaco-lite rollback` goes back by hand and stays.
+Set `JACO_AUTO_UPDATE=0` to only be told about newer builds.

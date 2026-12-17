@@ -10,6 +10,7 @@ import { backgroundUpdateCheckEnabled, readWindowsUpdateObservation } from '../a
 import { githubWindowsReleaseStatus } from './src/server/updates/githubRelease.mjs';
 import { createWindowsUpdateAction } from './src/server/updates/windowsUpdateAction.mjs';
 import { createSignedUpdateInstaller } from './src/server/updates/signedUpdateInstall.mjs';
+import { createIdleTracker } from './src/server/updates/idleTracker.mjs';
 import { sharedObservation } from './src/server/connected/sharedObservation.mjs';
 import { readMissionReview } from './src/server/connected/missionReview.mjs';
 import { createMissionWorktrees } from '../agents/lib/mission-worktree.mjs';
@@ -905,6 +906,9 @@ async function startServer() {
   // Dev serves the GUI through Vite, which needs its inline preamble and HMR socket allowed.
   app.use(securityHeaders({ httpsOnly: process.env.JACO_HTTPS_ONLY === 'true', dev: process.env.NODE_ENV !== 'production' }));
   app.use(requireJsonBody(2 * 1024 * 1024));
+  // Auto-update restarts JACO only when nothing is being done: see updates/idleTracker.mjs.
+  const idleTracker = createIdleTracker();
+  app.use(idleTracker.middleware);
   app.use('/api', rateLimit({ windowMs: 60_000, max: 600 }, 'api'));
   preloadJsonBodyDecoder();
   app.use(express.json({
@@ -1730,6 +1734,11 @@ const notifyPhone = async (action) => {
   });
   app.get('/api/runtime/seer', requireAuth, (_req, res) => {
     res.json({ success: true, seer: seerHost ? seerHost.status() : { service: 'seer', host: 'external', url: String(process.env.SEER_URL || 'http://127.0.0.1:2997') } });
+  });
+  app.get('/api/runtime/idle', requireLocalUi, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(idleTracker.status(() => ['CLAIMED', 'RUNNING'].reduce(
+      (count, status) => count + connectedRuntime.bus.listTickets({ status, limit: 1 }).length, 0)));
   });
   app.get('/api/runtime/identity', (_req, res) => {
     // Build-time commit evidence, never inferred from the mutable project checkout.

@@ -279,6 +279,14 @@ jobs:
             echo 'publish=false' >> "$GITHUB_OUTPUT"
             echo "::notice::Skipping superseded main revision $GITHUB_SHA; current main is $current"
           fi
+      # Installed Lite updates itself only from a latest.json signed with the key it pins.
+      - name: Sign latest.json for automatic updates
+        if: steps.freshness.outputs.publish == 'true'
+        env:
+          JACO_UPDATE_SIGNING_KEY: ${{ secrets.JACO_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$JACO_UPDATE_SIGNING_KEY" ]; then echo '::warning::latest.json is unsigned; installed Lite will not update itself.'; exit 0; fi
+          node scripts/sign-windows-update.mjs --latest site/jacocode.com/public/download/latest.json --key-id jaco-update-2026
       - name: Publish existing jacocode.com Worker
         if: steps.freshness.outputs.publish == 'true'
         env:

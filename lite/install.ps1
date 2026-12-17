@@ -113,6 +113,9 @@ $entry = $meta.files.windows
 if (-not $entry -or -not $entry.file -or -not $entry.sha256) { Fail "latest.json has no download for Windows." }
 if ($entry.file -notmatch '^[A-Za-z0-9._-]+$' -or $entry.file -match '\.\.') { Fail "latest.json names an unsafe file: $($entry.file)" }
 if ($entry.sha256 -notmatch '^[0-9a-f]{64}$') { Fail 'latest.json has a bad checksum.' }
+# Automatic update: only the build whose signature JACO already verified may be installed.
+$expected = Env 'JACO_LITE_EXPECTED_SHA256' ''
+if ($expected -and $entry.sha256 -ne $expected) { Fail 'latest.json no longer names the signed build. Nothing was installed.' }
 $builtAt = RawField 'builtAt'
 $version = RawField 'version'
 Say "    build $builtAt  ($($entry.file))"

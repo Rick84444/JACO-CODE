@@ -89,6 +89,18 @@ export async function waitForIdentity({ version, sourceCommit, fetchImpl = fetch
     { code: 'UPDATE_RUNTIME_NOT_VERIFIED' });
 }
 
+/** Keep the running and the previous build; older payloads and archives are program files, not user data. */
+export async function pruneOldVersions(plan) {
+  const updates = path.join(plan.dataRoot, 'updates');
+  const keep = new Set([plan.newRoot, plan.previousRoot].map(root => path.resolve(root)));
+  const versions = path.join(updates, 'versions');
+  for (const name of await fs.readdir(versions).catch(() => [])) {
+    const dir = path.resolve(versions, name);
+    if (!keep.has(dir)) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+  await fs.rm(path.join(updates, 'staging'), { recursive: true, force: true }).catch(() => {});
+}
+
 /**
  * Run one activation plan. Seams are injectable for tests; production uses
  * the defaults above. Always writes a final receipt and returns it.
@@ -119,7 +131,7 @@ export async function runActivationPlan(plan, {
       activatedAt: new Date(now()).toISOString(),
     });
     start(plan.newRoot);
-    await verify({ version: plan.versionAfter, sourceCommit: plan.sourceCommit });
+    await verify({ version: plan.versionAfter, sourceCommit: plan.sourceCommit, port: plan.port });
     receipt.state = 'DONE';
     receipt.versionAfter = plan.versionAfter;
     receipt.message = 'Updated JACO from ' + plan.versionBefore + ' to ' + plan.versionAfter +
@@ -135,7 +147,7 @@ export async function runActivationPlan(plan, {
         rolledBackFrom: plan.versionAfter, activatedAt: new Date(now()).toISOString(),
       });
       start(plan.previousRoot);
-      await verify({ version: plan.previousVersion, sourceCommit: null });
+      await verify({ version: plan.previousVersion, sourceCommit: null, port: plan.port });
       receipt.rollback = 'VERIFIED';
       receipt.message = 'Update to ' + plan.versionAfter + ' did not verify (' + receipt.error +
         '); rolled back to ' + plan.previousVersion + ' and verified it answers.';
@@ -148,6 +160,7 @@ export async function runActivationPlan(plan, {
     }
   }
   await persistFinalReceipt(plan.dataRoot, receipt);
+  if (receipt.state === 'DONE') await pruneOldVersions(plan);
   return receipt;
 }
 
