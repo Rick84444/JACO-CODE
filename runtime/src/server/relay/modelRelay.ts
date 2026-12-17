@@ -50,7 +50,7 @@ export function createModelRelayRouter(input: {
       singleWriter: true,
       leases: actuatorLeases.snapshot(),
       activeMandates: mandates.list().filter((m) => mandates.isActive(m.id))
-        .map((m) => ({ id: m.id, name: m.name, mission: m.mission, expiresAt: m.expiresAt })),
+        .map((m) => ({ id: m.id, name: m.name, mission: m.mission, validity: m.validity ?? (m.expiresAt === null ? 'STANDING' : 'TIMED'), expiresAt: m.expiresAt })),
     });
   });
 

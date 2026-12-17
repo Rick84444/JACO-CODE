@@ -93,7 +93,6 @@ import { createSeerHost, seerHostedByRuntime } from "./src/server/seer/seerHost.
 import { auraReadiness } from "./src/server/connected/auraReadiness.mjs";
 import { auraTerminals } from './src/server/mcp/auraTerminals.mjs';
 import { discoverAuraMcpTools, callAuraMcpTool, readPublicViaMcp, githubRepoFromRemote, readGithubPullRequest } from './src/server/mcp/auraAgentMcpCall.mjs';
-import { createGithubAuth } from "./src/server/github/githubAuth.mjs";
 import { createPluginLogin } from './src/server/connected/pluginLogin.mjs';
 import { standingToolAuthority, standingPolicySnapshot, mcpAuthorityRoot, operatorTaskEnabled } from '../agents/lib/standing-tool-authority.mjs';
 import { MCP_INTEGRATION_CATALOG, pluginLoginPreset, marketplaceEntries, financialOptions } from './src/lib/mcpIntegrationCatalog.mjs';
@@ -2963,6 +2962,7 @@ const notifyPhone = async (action) => {
   // The computer's own tools for assistants. A mandate approved in chat governs scope; inside it
   // reads and writes run directly with a receipt, no workspace lock and no per-action approval.
   const linkWorkspace = createLinkWorkspace({
+    standingAccess: process.env.JACO_LINK_STANDING_ACCESS === '1',
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
     // Only the open project. With none, linkWorkspace uses the mandate folder, else ~/JACO Workspace (prepareDefaultLinkFolder).
     root: () => projectRoot.selected(),
@@ -3044,7 +3044,7 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ mission: linkWorkspace.mission() })));
   app.post('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(req => { missionOperatorOnly(req); return linkWorkspace.startMission({ goal: req.body?.goal, hours: req.body?.hours }); }));
   app.delete('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(req => { missionOperatorOnly(req); return linkWorkspace.endMission(); }));
-  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access(), mandate: linkWorkspace.mandate() })));
+  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access(), mandate: linkWorkspace.mandate(), standingAccess: process.env.JACO_LINK_STANDING_ACCESS === '1' })));
   app.post('/api/aura/workbench/link/workspace/mandate', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     const site = req.get('sec-fetch-site');
     if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
@@ -3415,15 +3415,6 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/workbench/git/status', requireLocalUi, async (_req, res) => {
     try { res.json({ success: true, git: await getAuraWorkbenchGitStatus() }); }
     catch (error: any) { res.status(500).json({ success: false, error: error?.message || String(error) }); }
-  });
-
-  const githubAuth = createGithubAuth();
-  app.get('/api/aura/workbench/github/auth', requireLocalUi, async (_req, res) => {
-    res.json({ success: true, ...(await githubAuth.status()) });
-  });
-  app.post('/api/aura/workbench/github/login', requireLocalUi, async (_req, res) => {
-    try { res.status(202).json({ success: true, ...(await githubAuth.startLogin()) }); }
-    catch (error: any) { res.status(503).json({ success: false, error: error?.message || String(error) }); }
   });
 
   const auraProjectView = () => {
