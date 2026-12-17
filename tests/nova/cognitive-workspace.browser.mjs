@@ -262,7 +262,7 @@ try {
   }
   await page.setViewportSize({width:1440,height:960});
   passed('Canonical mobile controls remain within the viewport at three phone sizes');
-  const portraitTrigger=page.getByRole('button',{name:'Öppna Auras porträtt'});
+  const portraitTrigger=page.locator('.cognitive-brand jaco-aura-button').getByRole('button',{name:'Öppna Aura'});
   const portrait=page.getByRole('dialog',{name:'Aura',exact:true});
   await input().fill('Porträttet bevarar utkastet');
   await page.emulateMedia({reducedMotion:'reduce'});
@@ -278,7 +278,8 @@ try {
     assert.match(await off.textContent(),/Avatar avstängd: rätt Blender-Aura är inte hash-verifierad/,'visible avatar-off reason at '+width);
     assert.equal(await off.getAttribute('data-avatar-reason'),'not-hash-verified');
     assert.equal(await portrait.locator('canvas').count(),0,'no portrait canvas/model while avatar is off');
-    assert.equal(await portrait.locator('.aura-portrait-scene').count(),0,'no silent fallback scene while avatar is off');
+    // The scene holds only the glass Aura button (#683), never a canvas, model or photograph.
+    assert.equal(await portrait.locator('.aura-portrait-scene jaco-aura-button').count(),1,'the glass Aura button stands in the scene');
     assert.equal(await portrait.locator('img').count(),0,'no fallback photograph while avatar is off');
     const bounds=await portrait.boundingBox();
     assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width,'portrait dialog fits viewport at '+width);
@@ -511,7 +512,7 @@ try {
   passed('Live connection interruption preserves the draft, exposes uncertainty and reconnects without duplicates');
   await portraitTrigger.click();
   await portrait.locator('p[data-tone="active"]').filter({hasText:'Arbetar'}).waitFor();
-  await portrait.getByRole('button',{name:'Stäng Auras porträtt'}).click();
+  await portrait.getByRole('button',{name:'Stäng Aura',exact:true}).click();
   await portrait.waitFor({state:'detached'});
   assert.equal(await input().inputValue(),'Ett bevarat utkast');
   assert.equal(bus.listMissions(30).find(item=>item.id===mission.id).status,'ACTIVE');
@@ -650,7 +651,7 @@ try {
   voiceAudio=false;
   const voiceRequestsAfterReply=requests.filter(request=>request.kind==='voice').length;
   passed('Controlled speech reply is delivered with the avatar off and no fallback model');
-  await portrait.getByRole('button',{name:'Stäng Auras porträtt'}).click();
+  await portrait.getByRole('button',{name:'Stäng Aura',exact:true}).click();
   passed('Portrait dictation uses the canonical chat and reads its new reply with a controlled speech adapter');
   // A browser engine may report an error without an end event. Late callbacks
   // from that abandoned recording must never modify the shared draft.
@@ -673,7 +674,7 @@ try {
   assert.equal(await portraitInput.inputValue(),'Behåll detta utkast');
   await portrait.getByRole('button',{name:'Diktera',exact:true}).click();
   assert.equal(await portrait.getByRole('button',{name:'Sluta lyssna',exact:true}).getAttribute('aria-pressed'),'true');
-  await portrait.getByRole('button',{name:'Stäng Auras porträtt'}).click();
+  await portrait.getByRole('button',{name:'Stäng Aura',exact:true}).click();
   await portrait.waitFor({state:'detached'});
   await page.evaluate(()=>window.auraTestRecording.onresult({results:[[{transcript:'AFTER_CLOSE'}]]}));
   await canvas('Samtal').click();
