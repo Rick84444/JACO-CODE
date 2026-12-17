@@ -50,3 +50,14 @@ test('phone call is audio-only when avatar is off, never declined for portrait',
   assert.doesNotMatch(host, /AURA_PORTRAIT_UNAVAILABLE|captureStream\(24\)|avatarVersion/);
   assert.match(host, /AURA_WEBRTC_UNAVAILABLE/);
 });
+
+test('the element accepts state as a property, as React 19 sets it on custom elements', async () => {
+  const { JacoAuraButton } = await import('../../site/jacocode.com/public/link/aura-button.mjs');
+  const attrs = new Map();
+  const fake = { setAttribute: (k, v) => attrs.set(k, v), removeAttribute: k => attrs.delete(k), getAttribute: k => attrs.get(k) ?? null };
+  const desc = Object.getOwnPropertyDescriptor(JacoAuraButton.prototype, 'state');
+  assert.equal(typeof desc.set, 'function');
+  desc.set.call(fake, 'listening'); assert.equal(desc.get.call(fake), 'listening');
+  desc.set.call(fake, 'bogus'); assert.equal(desc.get.call(fake), 'error');
+  desc.set.call(fake, null); assert.equal(desc.get.call(fake), 'idle');
+});

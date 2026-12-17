@@ -71,6 +71,8 @@ export class JacoAuraButton extends ElementBase {
   connectedCallback() { this._sync(); }
   attributeChangedCallback() { this._sync(); }
   get state() { return STATES.has(this.getAttribute('state')) ? this.getAttribute('state') : 'idle'; }
+  // React 19 assigns known custom-element properties directly (<AuraButton state=…>), so state needs a setter.
+  set state(value) { if (value == null) this.removeAttribute('state'); else this.setAttribute('state', STATES.has(value) ? value : 'error'); }
 
   setState(state, detail = '') {
     const next = STATES.has(state) ? state : 'error';
