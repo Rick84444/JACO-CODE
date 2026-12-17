@@ -5,6 +5,7 @@ import { workspaceReplyText } from '../lib/workspaceActions.mjs';
 import { takePerformancePlan, createCueGate } from '../lib/auraPerformance.mjs';
 import { analyzeAuraSpeech } from '../lib/auraSpeechAnalysis.mjs';
 import { createAuraCallHost } from '../lib/auraCallHost.mjs';
+import { auraAvatarGate } from '../lib/auraAvatarGate.mjs';
 
 export interface AuraPortraitChat {
   input: string;
@@ -38,6 +39,9 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
   onClose: () => void;
 }) {
   const { tr, language } = useUiLanguage();
+  // Fail closed: no portrait model (and no silent fallback) until the correct
+  // Blender Aura is hash-verified. Call/voice below stay fully answerable.
+  const avatar = auraAvatarGate();
   const dialog = useRef<HTMLDialogElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const dictation = useRef<Dictation | null>(null);
@@ -384,6 +388,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
   }, []);
 
   useEffect(()=>{
+    if(!avatar.enabled)return;
     const controller=new AbortController();
     const element=canvas.current;
     if(!element)return;
@@ -405,14 +410,15 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
       <h2 id="aura-portrait-title">Aura</h2>
       <button type="button" onClick={onClose} aria-label={tr('Stäng Auras porträtt', 'Close Aura portrait')}><X size={20}/></button>
     </header>
-    <div className="aura-portrait-scene" onPointerMove={event => {
+    {!avatar.enabled && <p role="status" data-avatar="off" data-avatar-reason={avatar.reason}>{tr('Avatar avstängd: rätt Blender-Aura är inte hash-verifierad ännu, så ingen reservavatar visas. Samtal och röst fungerar utan porträtt.', 'Avatar off: the correct Blender Aura is not hash-verified yet, so no fallback avatar is shown. Calls and voice work without the portrait.')}</p>}
+    {avatar.enabled && <div className="aura-portrait-scene" onPointerMove={event => {
       const rect = event.currentTarget.getBoundingClientRect();
       const p={x:2*(event.clientX-rect.left)/rect.width-1,y:2*(event.clientY-rect.top)/rect.height-1};
       Object.assign(rigState.current,p);rig.current?.setState(p);
     }} onPointerLeave={() => { Object.assign(rigState.current,{x:0,y:0});rig.current?.setState({x:0,y:0}); }}>
       <canvas ref={canvas} width={480} height={480} role="img"
         aria-label={tr('Auras tredimensionella porträtt', 'Aura’s three-dimensional portrait')}/>
-    </div>
+    </div>}
     {maskError && <p role="status">{tr('Den tredimensionella gestalten kunde inte laddas. Chatten är fortfarande tillgänglig.', 'The 3D lightform could not load. Chat remains available.')}</p>}
     {callState === 'error' && <p role="alert" data-call="error">{tr('Samtalet kunde inte tas emot: ', 'The call could not be taken: ')}{callError}</p>}
     {(callState === 'active' || callState === 'connecting') && <p role="status" data-call={callState}>{callState === 'active' ? tr('Samtal med telefonen pågår', 'Phone call in progress') : tr('Ansluter samtal från telefonen…', 'Connecting phone call…')}

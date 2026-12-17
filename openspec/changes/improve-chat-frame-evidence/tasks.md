@@ -1,0 +1,2 @@
+- [x] Run frame regression tests including uncertain receipts and scaled negative origins.
+- [ ] Verify on a Windows guest with a real chat.
