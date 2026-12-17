@@ -167,3 +167,4 @@ a.jd-btn,a.primary-link{display:inline-flex;align-items:center;justify-content:c
 .desktop-preview-content .card {margin-top:8px;}
 
 [data-view="desktop"][hidden],#desktop[hidden]{display:none!important;}
+.billing [hidden]{display:none}
