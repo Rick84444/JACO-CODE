@@ -9,13 +9,11 @@ import { withHeaders } from '../../site/jacocode.com/worker.mjs';
 const link = new URL('../../site/jacocode.com/public/link/',import.meta.url);
 const read = file => readFileSync(new URL(file,link),'utf8');
 
-test('only the approved portrait is bundled for calls and every new module is in the shell',()=>{
+test('glass Aura button is bundled for calls, avatar off, every new module in shell',()=>{
   const html=read('remote.html'),sw=read('sw.js');
-  const cover='aura-96d5e9ec.webp';
-  assert.equal(createHash('sha256').update(readFileSync(new URL(cover,link))).digest('hex'),'96d5e9ec7c3c6c57b759677e95cf2bd5dc2f1726334e1f9446bc209bf7510b4e');
-  assert.ok(html.includes(cover));
-  assert.doesNotMatch(html+sw,/aura-orb|orb-video/);
-  for(const name of [cover,'desktop-taskbar.mjs','windows.css','windows.mjs','local-tools.mjs','hub.css'])assert.ok(sw.includes('/link/'+name));
+  assert.match(html,/<jaco-aura-button id="auraCover" size="large"/);
+  assert.doesNotMatch(html+sw,/aura-96d5e9ec|333E2|aura-orb|orb-video/);
+  for(const name of ['aura-button.mjs','desktop-taskbar.mjs','windows.css','windows.mjs','local-tools.mjs','hub.css'])assert.ok(sw.includes('/link/'+name));
   for(const path of ['/link/remote','/link/remote.html'])assert.match(withHeaders(new Response(''),path).headers.get('permissions-policy'),/microphone=\(self\)/);
   assert.match(withHeaders(new Response(''),'/link/other').headers.get('permissions-policy'),/microphone=\(\)/);
 });
@@ -48,7 +46,7 @@ test('desktop windows fit the display and two independent consoles minimize, res
   second.children[0].children.at(-1).click();assert.ok(second.removed);assert.equal(closed,1);
   d.reset();assert.equal(closed,2);
 });
-test('call keeps audio and video together and never substitutes an older face', async()=>{
+test('call keeps glass button visible, avatar never substitutes', async()=>{
   const code=read('call.js');
   const events={},messages={};
   class Peer{
@@ -65,6 +63,6 @@ test('call keeps audio and video together and never substitutes an older face', 
   assert.equal(video.srcObject.tracks.length,2);
   const version=v=>messages.message({data:JSON.stringify({type:'portrait',version:v})});
   version('333E2-G');assert.equal(cover.hidden,false);
-  version('333E2');assert.equal(cover.hidden,true);
+  version('333E2');assert.equal(cover.hidden,false);
   await call.hangUp();assert.equal(cover.hidden,false);assert.equal(video.srcObject,null);
 });

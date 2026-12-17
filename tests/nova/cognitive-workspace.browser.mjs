@@ -80,8 +80,8 @@ app.post('/api/aura/workbench/start-goal',(req,res)=>{
   res.status(201).json(liteAck?{success:true,lite:true,mission}:{success:true,goal:mission});
 });
 app.post('/api/aura/workbench/missions/:id/cancel',(req,res)=>{bus.db.prepare("UPDATE missions SET status='CANCELLED' WHERE id=?").run(req.params.id);res.json({success:true});});
-// A real, short speech-like signal (vowel formants under a syllable envelope). The portrait only moves the jaw from
-// audio it actually plays, so the controlled voice has to be audio, not a stubbed speechSynthesis callback.
+// A real, short speech-like signal (vowel formants under a syllable envelope), so the
+// controlled voice reply is actual audio, not a stubbed speechSynthesis callback.
 let voiceAudio=false;
 const speechWav=()=>{
   const rate=22050,count=Math.round(rate*7),pcm=Buffer.alloc(44+count*2);
@@ -262,66 +262,41 @@ try {
   }
   await page.setViewportSize({width:1440,height:960});
   passed('Canonical mobile controls remain within the viewport at three phone sizes');
-  const portraitTrigger=page.getByRole('button',{name:'Öppna Auras porträtt'});
+  const portraitTrigger=page.locator('.cognitive-brand jaco-aura-button').getByRole('button',{name:'Öppna Aura'});
   const portrait=page.getByRole('dialog',{name:'Aura',exact:true});
   await input().fill('Porträttet bevarar utkastet');
   await page.emulateMedia({reducedMotion:'reduce'});
+  // Release gate: avatar OFF until the correct Blender Aura is hash-verified.
+  // The dialog must show the visible reason, render no canvas/model/fallback,
+  // and keep chat/call/voice answerable without a portrait.
   for(const width of [1440,360,393,412]){
     await page.setViewportSize({width,height:852});
     await portraitTrigger.click();
     await portrait.waitFor();
-    await page.waitForFunction(()=>{
-      const canvas=document.querySelector('.aura-portrait-scene canvas');
-      if(!canvas)return false;
-      const particle=canvas.dataset.renderer==='rigged-particle-field';
-      const anatomical=canvas.dataset.renderer==='rigged-anatomical-v31'&&['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion)&&Number.isFinite(Number(canvas.dataset.geometrySignature))&&canvas.dataset.geometrySignature!==''&&Number(canvas.dataset.geometrySignature)!==0;
-      if(!particle&&!anatomical)return false;
-      const gl=canvas.getContext('webgl2');if(!gl)return false;
-      const data=new Uint8Array(canvas.width*canvas.height*4);gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
-      let lit=0,bright=0;for(let i=0;i<data.length;i+=4){if(data[i+2]>12)lit++;if(data[i+2]>100)bright++;}
-      return (anatomical||(Number(canvas.dataset.renderedPoints)>10000&&Number(canvas.dataset.hairPoints)>2000&&Number(canvas.dataset.torsoPoints)>2500))&&lit>2000&&bright>250;
-    },{},{timeout:45000});
-    assert.equal(await portrait.locator('img').count(),0,'portrait uses a surface light field rather than a photograph');
-    if(width===1440){
-      const reducedCanvas=portrait.locator('canvas');
-      const still=await reducedCanvas.evaluate(canvas=>canvas.toDataURL());
-      await reducedCanvas.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-      assert.equal(await reducedCanvas.evaluate(canvas=>canvas.toDataURL()),still,'reduced motion keeps the mask still');
-    }
+    const off=portrait.locator('[data-avatar="off"]');
+    await off.waitFor();
+    assert.match(await off.textContent(),/Avatar avstängd: rätt Blender-Aura är inte hash-verifierad/,'visible avatar-off reason at '+width);
+    assert.equal(await off.getAttribute('data-avatar-reason'),'not-hash-verified');
+    assert.equal(await portrait.locator('canvas').count(),0,'no portrait canvas/model while avatar is off');
+    // The scene holds only the glass Aura button (#683), never a canvas, model or photograph.
+    assert.equal(await portrait.locator('.aura-portrait-scene jaco-aura-button').count(),1,'the glass Aura button stands in the scene');
+    assert.equal(await portrait.locator('img').count(),0,'no fallback photograph while avatar is off');
     const bounds=await portrait.boundingBox();
-    assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width,'portrait fits viewport at '+width);
-    if(width===1440||width===393)await screenshot('aura-particle-portrait-'+width);
+    assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width,'portrait dialog fits viewport at '+width);
+    if(width===1440||width===393)await screenshot('aura-avatar-off-'+width);
     await page.keyboard.press('Escape');
     await portrait.waitFor({state:'detached'});
     assert.equal(await input().inputValue(),'Porträttet bevarar utkastet');
   }
   await page.emulateMedia({reducedMotion:'no-preference'});
   await page.setViewportSize({width:1440,height:960});
-  passed('Aura rigged portrait renders on desktop and phones and preserves the chat draft');
+  passed('Avatar is off with visible hash-verification reason on desktop and phones; no fallback model renders and the chat draft is preserved');
   await portraitTrigger.click();
-  const scene=portrait.locator('.aura-portrait-scene');
-  await scene.waitFor();
-  await page.waitForFunction(()=>{
-    const canvas=document.querySelector('.aura-portrait-scene canvas');
-    return (canvas?.dataset.renderer==='rigged-particle-field'&&Number(canvas.dataset.renderedPoints)>10000)||
-      (canvas?.dataset.renderer==='rigged-anatomical-v31'&&['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion)&&Number.isFinite(Number(canvas.dataset.geometrySignature))&&Number(canvas.dataset.geometrySignature)!==0);
-  });
-  const renderMask=()=>scene.locator('canvas').evaluate(canvas=>canvas.toDataURL());
-  const initialMask=await renderMask();
-  const initialYaw=Number(await scene.locator('canvas').getAttribute('data-yaw'));
-  const initialGeometry=await scene.locator('canvas').getAttribute('data-geometry-signature');
-  await scene.hover({position:{x:18,y:60}});
-  await page.waitForFunction(({initial,yaw,geometry})=>{
-    const canvas=document.querySelector('.aura-portrait-scene canvas');
-    const renderMode=(canvas?.dataset.renderer==='rigged-particle-field'&&Number(canvas.dataset.renderedPoints)>5000)||
-      (canvas?.dataset.renderer==='rigged-anatomical-v31'&&['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion)&&Number.isFinite(Number(canvas.dataset.geometrySignature))&&Number(canvas.dataset.geometrySignature)!==0);
-    return renderMode && Math.abs(Number(canvas?.dataset.yaw)-yaw)>.06 && canvas?.dataset.geometrySignature!==geometry && canvas?.toDataURL()!==initial;
-  },{initial:initialMask,yaw:initialYaw,geometry:initialGeometry});
-  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.blinkPeakMm)>1.8,{},{timeout:45000});
-  await screenshot('aura-rig-blink');
+  await portrait.locator('[data-avatar="off"]').waitFor();
+  assert.equal(await portrait.locator('canvas').count(),0,'reopening never silently loads a fallback avatar');
   await page.keyboard.press('Escape');
   await portrait.waitFor({state:'detached'});
-  passed('Aura rigged lightform changes actual geometry and rendered frame with motion enabled');
+  passed('Reopening the Aura dialog keeps the avatar off instead of silently falling back');
   await input().fill('Behåll mitt utkast');
   await canvas('Kod').click();await canvas('Samtal').click();
   assert.equal(await input().inputValue(),'Behåll mitt utkast');
@@ -537,7 +512,7 @@ try {
   passed('Live connection interruption preserves the draft, exposes uncertainty and reconnects without duplicates');
   await portraitTrigger.click();
   await portrait.locator('p[data-tone="active"]').filter({hasText:'Arbetar'}).waitFor();
-  await portrait.getByRole('button',{name:'Stäng Auras porträtt'}).click();
+  await portrait.getByRole('button',{name:'Stäng Aura',exact:true}).click();
   await portrait.waitFor({state:'detached'});
   assert.equal(await input().inputValue(),'Ett bevarat utkast');
   assert.equal(bus.listMissions(30).find(item=>item.id===mission.id).status,'ACTIVE');
@@ -669,14 +644,14 @@ try {
   }
   assert.equal(requests.filter(request=>request.kind==='chat').length,previousChatRequests+1);
   assert.equal(requests.filter(request=>request.kind==='voice').at(-1).body.text,'Testsvaret använder de observerade händelserna. Uppdraget fortsätter.');
-  await page.evaluate(()=>{window.__jawStates={};setInterval(()=>{const c=document.querySelector('.aura-portrait-scene canvas');if(c){const d=c.dataset,k=d.speechMotion+'|audio:'+d.audioConnected+'|signal:'+d.speechSignal,e=window.__jawStates[k]||(window.__jawStates[k]={n:0,jawMm:0,jaw:0,finalJaw:0});e.n++;e.jawMm=Math.max(e.jawMm,Number(d.jawMm));e.jaw=Math.max(e.jaw,Number(d.jaw));e.finalJaw=Math.max(e.finalJaw,Number(d.finalJaw));}},50);});
-  await page.waitForFunction(()=>Number(document.querySelector('.aura-portrait-scene canvas')?.dataset.jawPeakMm)>.5,{},{timeout:40000}).catch(async error=>{console.log('JAW_DIAGNOSTIC '+JSON.stringify(await page.evaluate(()=>window.__jawStates)));throw error;});
-  await screenshot('aura-rig-speaking');
-  await page.waitForFunction(()=>document.querySelector('.aura-portrait-scene canvas')?.dataset.jawMm==="0.000",{},{timeout:30000});
+  // Voice reply still flows with the avatar off: no canvas, no portrait model,
+  // and the spoken reply is delivered through the controlled speech adapter.
+  assert.equal(await portrait.locator('canvas').count(),0,'voice works without a portrait canvas');
+  await portrait.locator('[data-avatar="off"]').waitFor();
   voiceAudio=false;
   const voiceRequestsAfterReply=requests.filter(request=>request.kind==='voice').length;
-  passed('Controlled speech drives actual jaw morph displacement, then returns to rest; blinking independently moves eyelid vertices');
-  await portrait.getByRole('button',{name:'Stäng Auras porträtt'}).click();
+  passed('Controlled speech reply is delivered with the avatar off and no fallback model');
+  await portrait.getByRole('button',{name:'Stäng Aura',exact:true}).click();
   passed('Portrait dictation uses the canonical chat and reads its new reply with a controlled speech adapter');
   // A browser engine may report an error without an end event. Late callbacks
   // from that abandoned recording must never modify the shared draft.
@@ -699,7 +674,7 @@ try {
   assert.equal(await portraitInput.inputValue(),'Behåll detta utkast');
   await portrait.getByRole('button',{name:'Diktera',exact:true}).click();
   assert.equal(await portrait.getByRole('button',{name:'Sluta lyssna',exact:true}).getAttribute('aria-pressed'),'true');
-  await portrait.getByRole('button',{name:'Stäng Auras porträtt'}).click();
+  await portrait.getByRole('button',{name:'Stäng Aura',exact:true}).click();
   await portrait.waitFor({state:'detached'});
   await page.evaluate(()=>window.auraTestRecording.onresult({results:[[{transcript:'AFTER_CLOSE'}]]}));
   await canvas('Samtal').click();

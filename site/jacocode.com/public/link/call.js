@@ -60,15 +60,15 @@ export function createCall({send,video,portrait,cover,log,status,onEnd}){
         if(pc!==peer)return;
         const visible=original&&media.getVideoTracks().some(t=>t.readyState!=='ended'&&!t.muted);
         video.classList.toggle('live',visible);
-        portrait.hidden=visible;cover.hidden=visible;
-        portrait.textContent=original?'Receiving Aura 333E2…':'Portrait · waiting for live 333E2';
+        portrait.hidden=false;cover.hidden=false;
+        portrait.textContent=visible?'Aura · Samtal':'Aura · Ansluter…';
       };
       paint();
       channel=peer.createDataChannel('chat');
       channel.addEventListener('message',e=>{
         let m;try{m=JSON.parse(e.data);}catch{return;}
         if(pc!==peer)return;
-        if(m?.type==='portrait'){original=m.version==='333E2';paint();return;}
+        if(m?.type==='portrait'){original=false;paint();return;}
         if(m?.type!=='reply'||typeof m.text!=='string')return;
         line('aura',m.text);
         // Wait roughly as long as Aura speaks before the microphone opens again, so she does not hear herself.
@@ -113,7 +113,7 @@ export function createCall({send,video,portrait,cover,log,status,onEnd}){
     ended=true;mic(false);
     const id=callId;callId=null;
     try{channel?.close();}catch{}try{pc?.close();}catch{}
-    pc=null;channel=null;video.controls=false;portrait.hidden=false;cover.hidden=false;portrait.textContent='Aura · 333E2';
+    pc=null;channel=null;video.controls=false;portrait.hidden=false;cover.hidden=false;portrait.textContent='Aura · Redo';
     video.srcObject=null;video.classList.remove('live');
     const lock=screenLock;screenLock=null;
     if(id)void send('POST','/api/aura/call/end',{callId:id}).catch(()=>{});

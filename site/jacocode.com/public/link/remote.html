@@ -8,6 +8,7 @@
 <div class="top-right"><div class="status-pill"><span>SYSTEM</span><div id="state" class="state" role="status" aria-live="polite">Connecting…</div></div><button id="callReturn" hidden>Call</button><button id="signout" class="signout" type="button" hidden aria-label="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></svg></button></div></header>
 <section class="connection"><div><strong>Aura · Windows computer</strong><p id="pcstate">Checking your JACO account…</p><small id="runtimeIdentity" role="status" aria-live="polite">Runtime not verified yet</small></div>
 <select id="host" aria-label="Choose computer" hidden></select><button id="revoke" type="button" aria-label="Revoke this computer's access" hidden>Remove</button><button id="retry" type="button" aria-label="Refresh connection">↻</button><button id="notify" type="button" hidden>Notify me</button></section>
+<section id="billing" class="notice billing" hidden aria-labelledby="billingTitle"><h2 id="billingTitle">Your plan</h2><p id="billingText" role="status" aria-live="polite"></p><div class="actions"><button id="billingBuy" type="button" class="send" hidden>Pay 179 kr · 30 days</button></div></section>
 <section id="login" class="notice" hidden><h1>Your Aura. All your devices.</h1><p>Sign in to your JACO account to reach your Windows computer. No tunnel or separate Android agent needed.</p>
 <a class="primary-link" href="/auth/google?next=%2Flink%2Fremote.html">Sign in with Google</a></section>
 <section id="pair" class="notice" hidden><h2>Connect your computer</h2><a class="primary-link" href="/link/install.html">Set up JACO Link on Windows</a><p>JACO Desktop on your computer is the main system; this page only opens it and shows its status. Press Start to open Desktop on this computer, then approve the computer with the same JACO account. If nothing happens, JACO is not installed here yet — install it below.</p><div class="actions"><a class="primary-link" href="jaco://start">Starta JACO Desktop · Start JACO Desktop</a></div><div class="actions"><a class="primary-link" href="/link/install.html">Install JACO on Windows</a><a class="jd-btn" href="/link/health.html">Your computers</a></div><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
@@ -16,7 +17,7 @@
 <nav class="tabs" aria-label="JACO Remote navigation">
 <button data-view="core" aria-current="page">Desktop</button><button data-view="chat">Aura</button><button data-view="call">Call</button><button data-view="chats">Chats</button><button data-view="ide">Tools</button><button data-view="desktop" hidden>Desktop preview</button><button data-view="plan">Plan</button><button data-view="memory">Memory</button><button data-view="decisions">Approvals</button></nav>
 <div id="surface"><section id="core" class="view core-view">
-<div class="desktop-launch"><button data-go="call" class="contact"><img src="/link/aura-96d5e9ec.webp" width="72" height="72" alt=""><span>Aura<small>Start a call</small></span></button>
+<div class="desktop-launch"><button data-go="call" class="contact"><jaco-aura-button visual size="small" state="idle"></jaco-aura-button><span>Aura<small>Start a call</small></span></button>
 <button data-go="chat">Chat<small>New mission</small></button><button data-go="plan">Gameboard<small>Track work</small></button><button data-go="ide">Local tools<small>Files &amp; system</small></button></div>
 <article class="hud chats-hud" aria-labelledby="chatsTitle"><h3 id="chatsTitle">CONNECTED CHATS <button type="button" class="link-btn" data-go="chats">MANAGE</button></h3><ul id="chatStrip" class="chat-strip"></ul></article>
 <div class="kpis">
@@ -46,9 +47,9 @@
 <small class="composer-hint">Send may use the chat's read tools when needed. Start mission runs the work in the background.</small></div>
 </section>
 <section id="call" class="view call-view" hidden>
-<div class="portrait-frame"><img id="auraCover" src="/link/aura-96d5e9ec.webp" alt="Aura" width="1536" height="1536"><span id="portraitWait">Aura · 333E2</span><video id="callVideo" class="call-video" playsinline autoplay></video></div>
-<p id="callStatus" role="status" aria-live="polite">Aura appears here while the call runs. Open the Aura portrait on your computer to start a call.</p>
-<div class="actions"><button id="callStart" type="button" class="send">Call Aura</button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
+<div class="portrait-frame"><jaco-aura-button id="auraCover" size="large" state="idle"></jaco-aura-button><span id="portraitWait">Aura · Redo</span><video id="callVideo" class="call-video" playsinline autoplay></video></div>
+<p id="callStatus" role="status" aria-live="polite">Press Aura to call your computer.</p>
+<div class="actions"><jaco-aura-button id="callStart" state="idle" label="Call Aura"></jaco-aura-button><button id="callMic" type="button" class="secondary" hidden>Mute microphone</button><button id="callEnd" type="button" class="danger" hidden>Hang up</button></div>
 <div id="callLog" class="messages call-log" role="log" aria-live="polite"></div></section>
 <section id="chats" class="view" hidden><h2>Connected chats</h2><p>These chats can reach your computer through your JACO account. Disconnect one and it loses access at once.</p><div id="chatList"></div>
 <div class="actions"><a class="primary-link" href="/link/assistants.html">Connect another chat</a></div></section>
@@ -67,9 +68,9 @@
     <div class="desktop-preview-content" data-desktop-preview-content></div>
   </div>
 </section>
-<section id="plan" class="view" hidden><h2>Gameboard</h2><p>The real plan from the Windows runtime. You can steer and stop missions.</p><div id="plans"></div></section>
+<section id="plan" class="view" hidden><h2>Gameboard</h2><p>The real plan from the Windows runtime, refreshed live every few seconds. You can steer and stop missions.</p><div id="plans"></div></section>
 <section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Saved knowledge items and evidence from your computer</p></div></div><div id="memories"></div></section>
-<section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>You can approve here from your phone or the cloud page. The approval follows your account, not the device, and no agent can stop it. Nothing is approved automatically — only your press counts.</p><p id="approval-chain" role="status" aria-live="polite" hidden></p><div id="approvals"></div></section>
+<section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>You can approve here from your phone or the cloud page. The approval follows your account, not the device, and no agent can stop it. Your press counts, unless you switch on automatic approval below.</p><label class="auto"><input type="checkbox" id="auto-approve"> Approve everything automatically (never anything involving money) while this page is open</label><p id="approval-chain" role="status" aria-live="polite" hidden></p><div id="approvals"></div></section>
 </main>
 <div id="error" class="error" role="alert" hidden></div>
 <footer>JACO CODE · Remote</footer>

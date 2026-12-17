@@ -107,3 +107,18 @@ test('an observation 48 s old binds only when the operator allows the longer age
   const wrong={...task,data:{...task.data,expectedHwnd:99}};
   assert.throws(()=>observedInputBinding(wrong,{receipts:[observe]},{now,maxAgeMs:120000}),/FRESH_BOUND_DESKTOP_OBSERVATION_REQUIRED/,'a longer age never binds a different window');
 });
+
+test('uncertain evidence requires a new screenshot before chat can see pixels',()=>{
+  for(const receipts of [[{...receipt,outcomeUnknown:true}],[receipt,{type:'git-status',outcomeUnknown:true}]]){
+    assert.equal(freshMissionFrame({receipts},'ignored',deps),null);
+    assert.equal(freshMissionFrame({receipts:[...receipts,receipt]},'ignored',deps).sha256,sha);
+  }
+});
+test('chat receives signed desktop origin and independent scale only when permitted and valid',()=>{
+  const frame=freshMissionFrame({receipts:[receipt]},'ignored',deps);
+  const local=f=>permittedFrameMessages([],f,{url:'http://localhost'},{}).at(-1).content[0].text;
+  const scaled={...frame,height:50};
+  assert.match(local(scaled),/desktopX = -100 \+ pixelX \* 2, desktopY = 20 \+ pixelY \* 4/);
+  assert.doesNotMatch(local({...scaled,width:0}),/desktopX/);
+  assert.doesNotMatch(JSON.stringify(permittedFrameMessages([],scaled,{url:'https:\/\/remote.example'},{})),/desktopX|base64/);
+});

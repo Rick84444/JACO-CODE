@@ -93,7 +93,6 @@ import { createSeerHost, seerHostedByRuntime } from "./src/server/seer/seerHost.
 import { auraReadiness } from "./src/server/connected/auraReadiness.mjs";
 import { auraTerminals } from './src/server/mcp/auraTerminals.mjs';
 import { discoverAuraMcpTools, callAuraMcpTool, readPublicViaMcp, githubRepoFromRemote, readGithubPullRequest } from './src/server/mcp/auraAgentMcpCall.mjs';
-import { createGithubAuth } from "./src/server/github/githubAuth.mjs";
 import { createPluginLogin } from './src/server/connected/pluginLogin.mjs';
 import { standingToolAuthority, standingPolicySnapshot, mcpAuthorityRoot, operatorTaskEnabled } from '../agents/lib/standing-tool-authority.mjs';
 import { MCP_INTEGRATION_CATALOG, pluginLoginPreset, marketplaceEntries, financialOptions } from './src/lib/mcpIntegrationCatalog.mjs';
@@ -158,6 +157,7 @@ import { createPlanComments, planView } from "./src/server/connected/auraPlan.mj
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
+import { createToolWorkshop, reportToMemory } from './src/server/connected/toolWorkshop.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
 import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest } from "../agents/lib/plan-model-authority.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
@@ -2963,6 +2963,7 @@ const notifyPhone = async (action) => {
   // The computer's own tools for assistants. A mandate approved in chat governs scope; inside it
   // reads and writes run directly with a receipt, no workspace lock and no per-action approval.
   const linkWorkspace = createLinkWorkspace({
+    standingAccess: process.env.JACO_LINK_STANDING_ACCESS === '1',
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
     // Only the open project. With none, linkWorkspace uses the mandate folder, else ~/JACO Workspace (prepareDefaultLinkFolder).
     root: () => projectRoot.selected(),
@@ -3044,7 +3045,7 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ mission: linkWorkspace.mission() })));
   app.post('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(req => { missionOperatorOnly(req); return linkWorkspace.startMission({ goal: req.body?.goal, hours: req.body?.hours }); }));
   app.delete('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(req => { missionOperatorOnly(req); return linkWorkspace.endMission(); }));
-  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access(), mandate: linkWorkspace.mandate() })));
+  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access(), mandate: linkWorkspace.mandate(), standingAccess: process.env.JACO_LINK_STANDING_ACCESS === '1' })));
   app.post('/api/aura/workbench/link/workspace/mandate', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     const site = req.get('sec-fetch-site');
     if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });
@@ -3152,6 +3153,35 @@ const notifyPhone = async (action) => {
     if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('MEMORY_DELETE_REQUIRES_INTERFACE'), { status: 403 });
     return { removed: sharedMemory.remove(String(req.body?.id || '')) };
   }));
+  // Tool workshop (Cognitive Lab tool loop). Chats reach it over JACO Link under "Computer tools for assistants":
+  // developing runs a model and sandboxed code on this computer, so starting or testing needs "act" and reading needs
+  // "read". JACO's own page (the Gameboard) starts jobs directly. A finished job is reported on its goal as a comment.
+  const toolWorkshop = createToolWorkshop({ stateDir: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'tool-workshop'), agentsRoot: path.join(path.dirname(RELEASE_ROOT), 'agents'),
+    memoryFor: (goalId: string | null) => sharedMemory.forAgent({ goalId: goalId || '' }),
+    onFinish: (job: any) => {
+      reportToMemory(job, sharedMemory);
+      const summary = `Tool workshop ${job.task.id}: ${job.state}` + (job.result ? ` after ${job.result.iterations} attempt(s), ${job.result.stopReason}` : '') + (job.error ? `: ${job.error}` : '');
+      if (job.goalId) { try { planComments.addAssistant({ graphId: job.goalId, nodeKey: undefined, text: summary, chat: 'Tool workshop' }); } catch { /* the job outcome stays recorded */ } }
+      seerLiveWorkstream.record({ actor: 'Tool workshop', type: 'tool_workshop.job.finished', message: summary, verified: true, receipt: { jobId: job.id, state: job.state, task: job.task.id } });
+    } });
+  const workshopAccess = (level: 'read' | 'act') => {
+    const have = linkWorkspace.access();
+    if (have === 'off' || (level === 'act' && have !== 'act')) throw Object.assign(new Error(have === 'off' ? 'WORKSPACE_TOOLS_OFF' : 'WORKSPACE_TOOLS_READ_ONLY'), { status: 403 });
+  };
+  const workshopRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.json({ success: true, ...await run(req) }); }
+    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'WORKSHOP_UNAVAILABLE' }); }
+  };
+  const workshopJob = (req: express.Request, origin: string) => toolWorkshop.start({ requestId: req.body?.requestId, task: req.body?.task,
+    provider: req.body?.provider, model: req.body?.model, maxIterations: req.body?.maxIterations, budgetUsd: req.body?.budgetUsd, goalId: req.body?.goalId, origin });
+  const workshopChat = (req: express.Request) => 'chat:' + String(req.body?.chat || 'assistant').replace(/[^\w .-]/g, '').slice(0, 60);
+  app.post('/api/aura/workbench/link/develop/start', requireLocalUi, workshopRoute(req => { workshopAccess('act'); return { job: workshopJob(req, workshopChat(req)) }; }));
+  app.post('/api/aura/workbench/link/develop/test', requireLocalUi, workshopRoute(async req => { workshopAccess('act'); return { review: await toolWorkshop.test({ taskRef: req.body?.taskRef, code: req.body?.code }) }; }));
+  app.post('/api/aura/workbench/link/develop/status', requireLocalUi, workshopRoute(req => { workshopAccess('read'); return req.body?.jobId ? { job: toolWorkshop.status(req.body.jobId) } : toolWorkshop.catalog(); }));
+  app.get('/api/aura/workbench/develop', requireLocalUiSameOrigin, workshopRoute(() => toolWorkshop.catalog()));
+  app.get('/api/aura/workbench/develop/:id', requireLocalUiSameOrigin, workshopRoute(req => ({ job: toolWorkshop.status(req.params.id) })));
+  app.post('/api/aura/workbench/develop/start', requireLocalUiSameOrigin, workshopRoute(req => ({ job: workshopJob(req, 'gameboard') })));
   app.get('/api/aura/plan/comments', requireLocalUi, (req, res) => res.json({ success: true, comments: planComments.list(String(req.query.graphId || '') || undefined) }));
   app.post('/api/aura/plan/comments', requireLocalUi, (req, res) => {
     const origin = req.get('origin');
@@ -3415,15 +3445,6 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/workbench/git/status', requireLocalUi, async (_req, res) => {
     try { res.json({ success: true, git: await getAuraWorkbenchGitStatus() }); }
     catch (error: any) { res.status(500).json({ success: false, error: error?.message || String(error) }); }
-  });
-
-  const githubAuth = createGithubAuth();
-  app.get('/api/aura/workbench/github/auth', requireLocalUi, async (_req, res) => {
-    res.json({ success: true, ...(await githubAuth.status()) });
-  });
-  app.post('/api/aura/workbench/github/login', requireLocalUi, async (_req, res) => {
-    try { res.status(202).json({ success: true, ...(await githubAuth.startLogin()) }); }
-    catch (error: any) { res.status(503).json({ success: false, error: error?.message || String(error) }); }
   });
 
   const auraProjectView = () => {
@@ -4212,7 +4233,10 @@ const notifyPhone = async (action) => {
       // What tools have actually answered (agents/lib/capability-observation.mjs): evidence for planning, never permission.
       let capabilities: any = null;
       try { capabilities = capabilityView(); } catch { capabilities = null; }
-      res.json({success:true,context:{budget:{policy:economic.policy,headroom:economic.headroom},outcomes,approvedToolNotes:skillLearning.notes(),decisionLessons,capabilities,routineExperience}});
+      // What chats and agents wrote to the shared memory for this goal, plus the newest decisions and facts: advice, never authority.
+      let sharedNotes: any[] = [];
+      try { sharedNotes = sharedMemory.forAgent({ goalId: mission?.metadata?.parent?.graphId }); } catch { sharedNotes = []; }
+      res.json({success:true,context:{budget:{policy:economic.policy,headroom:economic.headroom},outcomes,approvedToolNotes:skillLearning.notes(),decisionLessons,capabilities,routineExperience,sharedMemory:sharedNotes}});
     } catch(error:any) {res.status(400).json({success:false,error:error?.message||'MISSION_CONTEXT_FAILED'});}
   });
   // Run a skill as a Nova mission: the goal names the skill and carries the operator's input; the

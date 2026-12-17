@@ -72,3 +72,6 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+
+/* Aura glass button (avatar off, no fallback): one shared component. */
+.aura-portrait-scene{display:grid;place-items:center;padding:18px}

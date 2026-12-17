@@ -94,19 +94,32 @@ export function sanitizeLinkReceipt(action) {
   };
 }
 
-const MAX_LOADED = 1000;
+// Receipts are kept per action id, newest wins. The whole ledger is read at start: a
+// line-count window silently dropped every action older than the last 1000 appends,
+// so an earlier receipt answered NOT_FOUND after a restart while its file was intact.
+const MAX_IDS = 20_000;
+const COMPACT_RATIO = 3;
 
 /** Append-only durable store. Broken lines are skipped, never fatal and
  *  never invented into a receipt. Latest record per action id wins. */
 export function createLinkReceiptStore(file) {
   const byId = new Map();
+  let lines = 0;
   try {
     if (!file) throw new Error('no ledger file');
-    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-MAX_LOADED);
-    for (const line of lines) {
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+      if (!line) continue;
+      lines++;
       let record = null;
       try { record = sanitizeLinkReceipt(JSON.parse(line)); } catch { record = null; }
       if (record) { byId.delete(record.id); byId.set(record.id, record); }
+    }
+    while (byId.size > MAX_IDS) byId.delete(byId.keys().next().value);
+    // Superseded status lines are rewritten away, atomically, so the read stays proportional to receipts.
+    if (byId.size && lines > COMPACT_RATIO * byId.size) {
+      const temp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, [...byId.values()].map(r => JSON.stringify(r)).join('\n') + '\n', { mode: 0o600 });
+      fs.renameSync(temp, file);
     }
   } catch { /* no ledger yet: first receipt creates it */ }
   return {
