@@ -216,10 +216,38 @@ function linkPathId(id){
   if(!/^[A-Za-z0-9_.:-]{1,120}$/.test(value))throw new Error('INVALID_ID');
   return value;
 }
+// Standing choice (off by default, stored only in this browser): approve every pending decision except money.
+const MONEY=/financ|payment|wallet|stripe|purchase|checkout|\bpay(?:ing|ment)?\b|invoice|transfer funds/i;
+const autoOn=()=>localStorage.getItem('jaco.autoApprove')==='1';
+const isMoney=a=>MONEY.test([a.kind,a.risk,a.title,a.reason].join(' '));
+const autoSeen=new Set();
+let autoBusy=false;
+async function autoApprove(items){
+  if(autoBusy||!autoOn())return;
+  autoBusy=true;
+  try{
+    for(const a of items){
+      if(!a?.id||autoSeen.has(a.id)||isMoney(a)||!Array.isArray(a.actions)||!a.actions.includes('approve'))continue;
+      autoSeen.add(a.id);
+      await decision(a,'approve',{auto:true});
+    }
+  }finally{autoBusy=false;}
+}
+function autoToggle(){
+  const box=$('auto-approve');if(!box)return;
+  box.checked=autoOn();
+  box.onchange=()=>{
+    if(box.checked&&!confirm('Approve every pending decision automatically while this page is open, except anything involving money? Each one is logged with a receipt.')){box.checked=false;return;}
+    localStorage.setItem('jaco.autoApprove',box.checked?'1':'0');
+    void refreshDecisions();
+  };
+}
 async function refreshDecisions(){
   const data=await wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000});
   const area=$('approvals');area.replaceChildren();
   const approvals=Array.isArray(data.items)?data.items:[];
+  autoToggle();
+  if(autoOn()&&!autoBusy)void autoApprove(approvals);
   if(!approvals.length){area.append(card('No pending decisions','Aura has not asked for any approval.'));return;}
   const names={approve:'Approve',reject:'Reject',resume:'Resume',cancel:'Cancel',confirm:'Confirm'};
   for(const a of approvals.slice(0,25)){
@@ -236,9 +264,9 @@ async function refreshDecisions(){
     area.append(pane);
   }
 }
-async function decision(a,choice){
+async function decision(a,choice,opts={}){
   if(!a?.id || !Array.isArray(a.actions) || !a.actions.includes(choice))return;
-  if(!confirm('Beslut: '+choice+' · '+(a.title||a.id)+' · Risk: '+(a.risk||'UNKNOWN')+'\n'+
+  if(!opts.auto&&!confirm('Beslut: '+choice+' · '+(a.title||a.id)+' · Risk: '+(a.risk||'UNKNOWN')+'\n'+
     String(a.reason||'').slice(0,700)+'\n\nCarry out this decision on the Windows computer?'))return;
   // Remote approval is the standard path: the approval follows the user and
   // account, not the device, and no agent may stop or block it. Show the
@@ -249,7 +277,7 @@ async function decision(a,choice){
   showChain('approved-waiting');
   try{
     const response=await wsSend('POST','/api/aura/workbench/approvals/'+linkPathId(a.id)+'/decision',{
-      decision:choice,note:'Decision made by the operator in JACO Link (phone/cloud)',
+      decision:choice,note:opts.auto?'Auto-approved by the operator standing choice in JACO Link':'Decision made by the operator in JACO Link (phone/cloud)',
     });error('');
     // Disappearing from pending is not proof of applied: a failed execution
     // leaves the list too. Only the runtime outcome counts.
@@ -478,6 +506,17 @@ $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
 setInterval(()=>{if(document.visibilityState==='visible'&&online){void getHosts();void loadChats();}},30000);
+// Live Gameboard: the open view refreshes itself from the computer; with auto-approve on, approvals are polled in any view.
+let liveBusy=false;
+setInterval(async()=>{
+  if(liveBusy||document.visibilityState!=='visible'||!online||!selected)return;
+  const current=activeView;
+  liveBusy=true;
+  try{
+    if(current==='plan')await refreshPlan();
+    else if(current==='decisions'||autoOn())await refreshDecisions();
+  }catch{/* the next tick retries */}finally{liveBusy=false;}
+},8000);
 let installEvent;
 window.addEventListener('beforeinstallprompt',event=>{
   event.preventDefault();installEvent=event;$('installRemote').hidden=false;
