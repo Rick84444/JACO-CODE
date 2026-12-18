@@ -28,7 +28,7 @@ export const TOOL_MIN_VERSION = Object.freeze({
   jaco_update_status: '0.25.4', jaco_update_install: '0.25.4',
   jaco_processes: '0.25.4', jaco_kill_process: '0.25.4',
   jaco_activate: '0.25.4', jaco_command: '0.25.4', jaco_eyes_hands: '0.25.4',
-  jaco_develop_start: '0.25.6', jaco_develop_test: '0.25.6', jaco_develop_status: '0.25.6',
+  jaco_develop_start: '0.25.7', jaco_develop_test: '0.25.7', jaco_develop_status: '0.25.7',
 });
 const parts = v => /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})/.exec(String(v ?? ''))?.slice(1).map(Number) ?? null;
 /** True/false when both versions are readable, null when the computer did not say what it runs. */

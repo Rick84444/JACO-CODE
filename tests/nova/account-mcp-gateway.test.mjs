@@ -753,7 +753,7 @@ test('capabilities: a current computer, an unreadable one and several computers 
   assert.equal(older.available, false, 'a computer without the tool workshop is told so, not called');
   assert.equal(previous.seen.slice(seenBefore).some(r => r.path.includes('/develop/')), false);
   previous.host.close();
-  const current = await w.pc('owner', identity('0.25.6'));
+  const current = await w.pc('owner', identity('0.25.7'));
   assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length);
   assert.equal((await w.call(token, 'jaco_memory_read')).structuredContent.available, undefined);
   assert.equal((await w.call(token, 'jaco_account')).structuredContent.computers[0].updateAvailable, undefined);
@@ -973,7 +973,7 @@ test('direct MCP tools share one workspace and one receipt per request without a
   const token = (await w.connect('owner')).tokens.access_token;
   const pc = await w.pc('owner', async rpc => {
     const ok = data => ({ status: 200, body: { success: true, ...data } });
-    if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.6' });
+    if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.7' });
     const fn = { read: 'read', search: 'search', edit: 'proposeEdit', write: 'proposeWrite', status: 'status' }[rpc.path.split('/').pop()];
     assert.ok(fn && rpc.path.includes('/workspace/'));
     try { return ok(await ws[fn](fn === 'status' ? rpc.body.actionId : rpc.body)); }
