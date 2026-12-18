@@ -2938,7 +2938,7 @@ const notifyPhone = async (action) => {
   const linkConnectionRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try { res.json({ success: true, ...await run(req) }); }
-    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'LINK_CONNECTIONS_UNAVAILABLE' }); }
+    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'LINK_CONNECTIONS_UNAVAILABLE', ...(error?.status && typeof error.reason === 'string' ? { reason: error.reason.slice(0, 200), actionId: typeof error.actionId === 'string' ? error.actionId : undefined } : {}) }); }
   };
   app.get('/api/aura/workbench/link/connections', requireLocalUi, linkConnectionRoute(() => ({ connections: linkConnections.shared() })));
   app.post('/api/aura/workbench/link/connections/tools', requireLocalUi, linkConnectionRoute(req => linkConnections.tools(String(req.body?.connection || ''))));
@@ -3029,6 +3029,7 @@ const notifyPhone = async (action) => {
   }));
   app.post('/api/aura/workbench/link/workspace/activate', requireLocalUi, workspaceRoute('activate', req => linkWorkspace.activate({ chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/command', requireLocalUi, workspaceRoute('command', req => linkWorkspace.command({ name: String(req.body?.name || ''), chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', req => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined })));
   app.post('/api/aura/workbench/link/workspace/eyes-hands', requireLocalUi, workspaceRoute('eyes-hands', () => linkWorkspace.eyesHands()));
   app.post('/api/aura/workbench/link/workspace/processes', requireLocalUi, workspaceRoute('processes', req => linkWorkspace.processes({ limit: Number(req.body?.limit) || 60 })));
   app.post('/api/aura/workbench/link/workspace/kill-process', requireLocalUi, workspaceRoute('kill-process', req => linkWorkspace.killProcess({ pid: Number(req.body?.pid), expectedName: String(req.body?.expectedName || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) })));
