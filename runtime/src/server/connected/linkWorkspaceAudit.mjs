@@ -1,4 +1,4 @@
-const TOOLS = new Set(['read', 'search', 'write', 'edit', 'run', 'status', 'processes', 'kill-process']);
+const TOOLS = new Set(['read', 'search', 'write', 'edit', 'run', 'exec', 'status', 'processes', 'kill-process']);
 const ACTION_ID = /^action-[0-9]{12,16}-[a-f0-9]{8}$/;
 const messages = Object.freeze({
   PENDING: 'Workspace request is pending; no result yet.',

@@ -97,7 +97,7 @@ function connect(){
     if(msg.type==='rpc_result'&&pending.has(msg.id)){
       const item=pending.get(msg.id);pending.delete(msg.id);clearTimeout(item.timer);
       if(msg.status>=200&&msg.status<300)item.resolve(msg.body);
-      else{if(msg.body?.error==='QUOTA_EXCEEDED')void refreshBilling();item.reject(Error(msg.body?.message||msg.body?.error||'REMOTE_HTTP_'+msg.status));}
+      else{if(msg.body?.error==='QUOTA_EXCEEDED')void refreshBilling();item.reject(Error(msg.body?.message||(msg.body?.error?msg.body.error+(msg.body.reason?': '+msg.body.reason:''):'REMOTE_HTTP_'+msg.status)));}
     }else if(msg.type==='wake_result')wakeResult(msg);
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
@@ -458,7 +458,7 @@ async function refresh(view){
         const b=el('button','',(row.name||row.connection)+' · '+(row.status||'unknown'));
         b.onclick=()=>{if(host===selected)desk.open('terminal','tools '+row.connection);};area.append(b);
       }
-      if(!area.children.length)text(area,'No tools shared yet.');
+      if(!area.children.length)text(area,'No shared chat connections yet. The computer tools below still work: type help in a terminal.');
     }catch{if(host===selected)text(area,'Shared tools unavailable. Check JACO Link on Windows.');}
     return;
   }
