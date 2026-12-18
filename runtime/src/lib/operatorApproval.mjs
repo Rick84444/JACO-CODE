@@ -1,5 +1,16 @@
 const POSITIVE_DECISIONS = new Set(['approve', 'confirm', 'resume']);
 
+// Mission goals can carry leaked tool markup (a trailing
+// </goal><parameter name="providerId">gemini). Approval surfaces must never
+// show that raw to the operator.
+export function sanitizeApprovalText(value) {
+  return String(value ?? '')
+    .replace(/<parameter\b[^>]*>[\s\S]*?(?:<\/parameter>|$)/gi, ' ')
+    .replace(/<\/?(?:goal|parameter|function_calls|invoke|antml:[a-z_]+)\b[^>]*>/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function requiresOperatorConfirmation(decision) {
   return POSITIVE_DECISIONS.has(String(decision || '').toLowerCase());
 }

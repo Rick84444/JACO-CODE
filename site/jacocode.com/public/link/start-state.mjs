@@ -86,6 +86,49 @@ export function desktopStartText(projection, lang = 'en') {
     : base;
 }
 
+// The runtime requires an explicit scoped confirmation object for every
+// positive decision (approve/confirm/resume); Desktop already sends it.
+// Link must send the same contract or every phone decision is refused with
+// OPERATOR_CONFIRMATION_REQUIRED and the operator is stopped for nothing.
+// The confirmation is built only after the operator pressed the button and
+// accepted the browser confirm dialog, so the protection stays intact.
+const POSITIVE_LINK_DECISIONS = new Set(['approve', 'confirm', 'resume']);
+export function buildLinkDecisionBody(approval, choice) {
+  const decision = String(choice || '').toLowerCase();
+  const body = { decision, note: 'Decision made by the operator in JACO Link (phone/cloud)' };
+  if (POSITIVE_LINK_DECISIONS.has(decision)) {
+    body.confirmation = {
+      schema: 'jaco.operator-confirmation/v1',
+      approvalId: String(approval?.id || ''),
+      decision,
+      acknowledged: true,
+      statement: `I reviewed the scope and risk in JACO Link and explicitly chose ${decision} for this one decision.`.slice(0, 500),
+    };
+  }
+  return body;
+}
+
+// Mission goals can carry leaked tool markup (e.g. a trailing
+// </goal><parameter name="providerId">gemini). Never show that raw to the
+// operator: strip goal/parameter tags and their payloads, keep the text.
+export function sanitizeApprovalText(value) {
+  return String(value ?? '')
+    .replace(/<parameter\b[^>]*>[\s\S]*?(?:<\/parameter>|$)/gi, ' ')
+    .replace(/<\/?(?:goal|parameter|function_calls|invoke|antml:[a-z_]+)\b[^>]*>/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function approvalTimestampText(approval, lang = 'en') {
+  const sv = String(lang || 'en').toLowerCase().startsWith('sv');
+  const raw = approval?.createdAt || approval?.created_at || approval?.requestedAt || null;
+  const at = raw ? Date.parse(raw) : NaN;
+  if (!Number.isFinite(at)) return sv ? 'tid saknas' : 'time missing';
+  return new Date(at).toLocaleString(sv ? 'sv-SE' : 'en-GB', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  });
+}
+
 // Remote approval: the approval follows the user/account, not the device.
 // Dick approves from the phone or the cloud page; no agent may stop or block
 // the flow. The visible chain is APPROVED (time/device) -> waiting for the
@@ -115,8 +158,8 @@ export function approvalChainText({ phase, decision = 'approve', at = null, devi
   if (phase === 'apply-failed') {
     const code = reason ? ` (${reason})` : '';
     return sv
-      ? `${approved ? 'Godkänt' : 'Beslutat'} ${when}${from} — datorn kunde INTE tillämpa det${code}. Inget har utförts och det är inget kvitto. Ett nytt förslag behövs innan du godkänner igen.`
-      : `${approved ? 'Approved' : 'Decided'} ${when}${from} — the computer could NOT apply it${code}. Nothing was carried out and this is not a receipt. A new proposal is needed before you approve again.`;
+      ? `${approved ? 'Godkänt' : 'Beslutat'} ${when}${from} — datorn kunde INTE tillämpa det${code}. Inget har utförts och det är inget kvitto. Beslutet ligger kvar som väntande; du ska inte behöva godkänna samma sak igen — datorn ska återskapa det som saknas eller visa exakt nästa steg.`
+      : `${approved ? 'Approved' : 'Decided'} ${when}${from} — the computer could NOT apply it${code}. Nothing was carried out and this is not a receipt. The decision stays pending; you should not have to approve the same thing again — the computer must recreate what is missing or show the exact next step.`;
   }
   if (phase === 'recorded') {
     return sv
@@ -155,7 +198,10 @@ export function projectApprovalOutcome({ response = null, stillPending = null, t
     return { phase: 'unknown', reason: code };
   }
   const outcome = response?.outcome;
-  if (outcome === 'failed' || response?.success === false) {
+  // An exact error code in the response is a refusal even when the transport
+  // resolved instead of rejecting (the Link RPC layer can do that). Never
+  // let it fall through to still-pending silence.
+  if (outcome === 'failed' || response?.success === false || (response?.error && outcome !== 'applied' && outcome !== 'rejected')) {
     return { phase: 'apply-failed', reason: response?.error || 'APPLY_FAILED' };
   }
   if (outcome === 'applied' || outcome === 'rejected') return { phase: 'applied', reason: null };
