@@ -26,7 +26,7 @@ tests them, failures go back to the model, and verified results improve later wo
   `/api/aura/workbench/develop*` for the Gameboard. A finished job with a goalId is posted as a Gameboard comment and
   in the activity log.
 - Chat Harness tools `jaco_develop_status`, `jaco_develop_test`, `jaco_develop_start` (relay allowlist extended;
-  runtime 0.25.6 or newer). A chat can develop a tool itself against hidden tests, or hand the job to the computer's
+  runtime 0.25.7 or newer). A chat can develop a tool itself against hidden tests, or hand the job to the computer's
   model.
 - Gameboard goal card: a tool-workshop panel to start a job for that goal and see its jobs.
 - `agents/cognitive-lab/tool-loop.mjs` CLI: `run`, `inspect`, `experiment` (paired memory ablation).

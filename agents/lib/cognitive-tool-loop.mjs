@@ -304,3 +304,63 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
     return report;
   } finally { fs.rmdirSync(lock); }
 }
+
+// --- Tests written by a separate role -------------------------------------------------------------------------------
+// A development assignment can have one model (or chat) write the hidden review and another write the code. Tests are
+// only accepted when they can catch something: they must load, have at least MIN_TEST_CASES cases, and both an empty
+// module and a do-nothing function must fail at least three quarters of the cases. That is a negative control, not proof the tests are right: a debugger can still send them back.
+export const MIN_TEST_CASES = 3;
+const MAX_CONTROL_PASS_SHARE = 0.25;
+const EMPTY_MODULE = 'export {};\n';
+
+/**
+ * Check a proposed review module against two negative controls in the sandbox.
+ * @returns {Promise<{ accepted: boolean, total: number, passedByStub: number, reason: string | null, entry?: string }>}
+ */
+export async function checkTests(reviewSource, { taskId = 'assignment', paths = DEFAULT_PATHS, timeoutMs = REVIEW_TIMEOUT_MS } = {}) {
+  const source = String(reviewSource || '');
+  const refused = reason => ({ accepted: false, total: 0, passedByStub: 0, reason });
+  const entry = /export\s+const\s+entry\s*=\s*['"]([A-Za-z_$][\w$]{0,63})['"]/.exec(source)?.[1];
+  if (!entry || !/export\s+const\s+cases\b/.test(source)) return refused('The module must export entry (the tool function name, as a string literal) and cases.');
+  const policy = policyViolations(source);
+  if (policy.length) return refused('The tests ' + policy.join('; ') + '.');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-tests-check-'));
+  try {
+    const taskDir = path.join(dir, taskId); fs.mkdirSync(taskDir);
+    fs.writeFileSync(path.join(taskDir, 'review.mjs'), source);
+    const task = { id: taskId, dir: taskDir, reviewHash: sha(source) };
+    let total = 0;
+    // Two negative controls: no tool at all, and a tool that exists but does nothing.
+    for (const [label, module] of [['an empty module', EMPTY_MODULE], ['a function that does nothing', `export function ${entry}() {}\n`]]) {
+      const candidate = path.join(dir, `control-${label.length}.mjs`); fs.writeFileSync(candidate, module);
+      let report;
+      try { report = await reviewCandidate(task, candidate, { paths, timeoutMs }); }
+      catch (error) { return refused(`The tests did not load or run: ${String(error?.message || error).replace(/^REVIEW_PROCESS_FAILED:\d*:?/, '').trim().slice(0, 300)}`); }
+      if (report.timedOut) return refused(`The tests did not finish in time against ${label}.`);
+      total = Number(report.total) || 0;
+      if (total < MIN_TEST_CASES) return { ...refused(`At least ${MIN_TEST_CASES} cases are needed; found ${total}.`), total };
+      // Invariant cases (inputs not mutated, no code generation) rightly pass a do-nothing tool; most cases must not.
+      const passed = report.cases.filter(c => c.passed);
+      if (passed.length > Math.floor(total * MAX_CONTROL_PASS_SHARE)) return { accepted: false, total, passedByStub: passed.length, reason: `${passed.length} of ${total} cases pass with ${label} (${passed.map(c => c.name).slice(0, 5).join('; ')}). At most a quarter may: the tests must catch a missing or do-nothing tool.` };
+    }
+    return { accepted: true, total, passedByStub: 0, reason: null, entry };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+const TEST_WRITER_SYSTEM = [
+  'You write the hidden tests for a tool another developer will build. Reply with exactly one ```js code block: an ES',
+  'module that exports `entry` (the name of the function the tool must export, as a string) and `cases`, an array of',
+  '{ name, run } where run(m) receives the tool module and returns true when the case passes or a short string saying',
+  'what was wrong. Write at least 6 cases: normal use, edge cases and invalid input. Every case must fail when m does',
+  'not export the function. Do not import anything, read files, use process or eval. Follow the interface in the task.',
+].join(' ');
+
+/**
+ * Ask a model for the hidden tests of a task. `feedback` is why an earlier attempt was refused.
+ * @returns {Promise<{ review: string | null, costUsd: number | null, model: string | undefined }>}
+ */
+export async function writeTests({ spec, client, feedback = '' }) {
+  const prompt = `## Task\n\n${String(spec).trim()}` + (feedback ? `\n\n## Your previous tests were refused\n\n${String(feedback).slice(0, 2000)}` : '');
+  const out = await client.complete({ system: TEST_WRITER_SYSTEM, prompt });
+  return { review: extractModule(out.text), costUsd: typeof out.costUsd === 'number' ? out.costUsd : null, model: out.model };
+}

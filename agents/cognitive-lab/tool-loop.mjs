@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createModelClient } from '../lib/cognitive-model-client.mjs';
-import { DEFAULT_TASKS_DIR, listTasks, runToolLoop, verifiedKnowledge } from '../lib/cognitive-tool-loop.mjs';
+import { DEFAULT_TASKS_DIR, checkTests, listTasks, runToolLoop, verifiedKnowledge, writeTests } from '../lib/cognitive-tool-loop.mjs';
 
 const argv = process.argv.slice(2);
 const command = argv[0];
@@ -78,8 +78,28 @@ try {
     fs.mkdirSync(state, { recursive: true });
     fs.writeFileSync(path.join(state, `experiment-${Date.now()}.json`), JSON.stringify(out, null, 2) + '\n');
     console.log(JSON.stringify(out, null, 2));
+  } else if (command === 'write-tests') {
+    // The test-writer role: a model writes the hidden review for a spec; it is kept only if it passes checkTests.
+    const spec = fs.readFileSync(path.resolve(opt('spec-file')), 'utf8');
+    const out = path.resolve(opt('out'));
+    const attempts = Math.min(3, Math.max(1, Number(opt('attempts', 2))));
+    let feedback = opt('feedback-file') ? fs.readFileSync(path.resolve(opt('feedback-file')), 'utf8') : '';
+    const model = client();
+    let spentUsd = 0, result = { accepted: false, reason: 'no attempt' }, used = 0;
+    for (; used < attempts && !result.accepted; used++) {
+      const written = await writeTests({ spec, client: model, feedback });
+      if (typeof written.costUsd === 'number') spentUsd += written.costUsd;
+      if (!written.review) { result = { accepted: false, reason: 'The reply had no ```js code block.' }; feedback = result.reason; continue; }
+      result = await checkTests(written.review);
+      log(`write-tests #${used + 1} ${result.accepted ? 'accepted' : 'refused: ' + result.reason}`);
+      if (result.accepted) { fs.writeFileSync(out, written.review, { mode: 0o600 }); break; }
+      feedback = result.reason;
+    }
+    console.log(JSON.stringify({ accepted: result.accepted, total: result.total ?? 0, reason: result.reason ?? null, attempts: Math.min(used + (result.accepted ? 1 : 0), attempts),
+      provider: model.provider, model: model.model, spentUsd: Number(spentUsd.toFixed(6)) }));
+    if (!result.accepted) process.exitCode = 2;
   } else {
-    console.error('Usage: tool-loop.mjs run --task NAME|--all | inspect | experiment [options]');
+    console.error('Usage: tool-loop.mjs run --task NAME|--all | inspect | experiment | write-tests --spec-file F --out F [options]');
     process.exitCode = 2;
   }
 } catch (error) { console.error(`JACO tool loop: ${error.message}`); process.exitCode = 1; }
