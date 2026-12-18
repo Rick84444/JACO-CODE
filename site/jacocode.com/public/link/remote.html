@@ -34,7 +34,7 @@
 </div>
 <article class="hud"><h3>Activity <span class="live">Live</span></h3><canvas id="flow" class="flow" aria-label="Round-trip time of each request to your computer"></canvas></article>
 <article class="hud"><h3>Security</h3><ul class="protocols">
-<li>TLS transport<b id="protoTls">—</b></li><li>Manual approvals only<b id="protoManual">—</b></li><li>Push alerts<b id="protoPush">—</b></li><li>Runtime identity<b id="protoRuntime">—</b></li></ul></article>
+<li>TLS transport<b id="protoTls">—</b></li><li>Operator approvals<b id="protoManual">—</b></li><li>Push alerts<b id="protoPush">—</b></li><li>Runtime identity<b id="protoRuntime">—</b></li></ul></article>
 <article class="hud"><h3>Event log</h3><ul id="events" class="events"></ul></article>
 
 </section>
@@ -55,7 +55,7 @@
 <section id="chats" class="view" hidden><h2>Connected chats</h2><p>These chats can reach your computer through your JACO account. Disconnect one and it loses access at once.</p><div id="chatList"></div>
 <div class="actions"><a class="primary-link" href="/link/assistants.html">Connect another chat</a></div></section>
 <section id="ide" class="view" hidden><h2>Local workspace</h2><div id="sharedTools" class="launch-grid"></div>
-<p>Choose a tool on your paired computer. Open a terminal for each task. Commands here read data only.</p>
+<p>Choose a tool on your paired computer. Open a terminal for each task. Type sh, py or node to run code on the computer, or use the buttons to read data.</p>
 <div class="launch-grid"><button data-local="ls">Files</button><button data-local="health">System health</button><button data-local="tools">Shared tools</button><button data-local="version">Runtime</button></div>
 <article class="card"><h3>Connect once</h3><p>On Windows open JACO Link → Computer tools for assistants → Read files. Select the connections you want to share.</p>
 <div class="actions"><a class="primary-link" href="/link/assistants.html">ChatGPT · Claude · other chats</a><button data-go="decisions">Approval Center</button></div></article>

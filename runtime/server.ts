@@ -58,7 +58,7 @@ import { mountVscodeEmbedHeaders } from './src/server/security/vscodeEmbed.mjs';
 import { githubGuiAuth } from './src/server/connected/githubGuiAuth.mjs';
 import { normalizeAuraChatMode, normalizeAuraMissionMode } from './src/lib/auraRunModes.mjs';
 import { parseAuraMissionCommand } from './src/lib/auraChatCommands.mjs';
-import { missionNeedsOperatorDecision, operatorApprovalSnapshot, validateOperatorConfirmation } from './src/lib/operatorApproval.mjs';
+import { missionNeedsOperatorDecision, operatorApprovalSnapshot, sanitizeApprovalText, validateOperatorConfirmation } from './src/lib/operatorApproval.mjs';
 import { cognitiveActivationPreview } from './src/lib/auraCognitiveActivation.mjs';
 import { liveMissionView } from './src/server/connected/liveMission.mjs';
 import { discoverProvider, identifyKey } from './src/server/connected/providerDiscovery.mjs';
@@ -2339,7 +2339,7 @@ const notifyPhone = async (action) => {
         id: `mission:${mission.id}`,
         kind: 'MISSION',
         source: 'durable-nova',
-        title: mission.goal || mission.id,
+        title: sanitizeApprovalText(mission.goal) || mission.id,
         status: missionNeedsOperatorDecision({ pendingAction, uncertain, confirmable }) ? 'REVIEW' : 'BLOCKER',
         risk: uncertain || pendingAction ? 'HIGH' : 'MEDIUM',
         reason: confirmable
@@ -2939,7 +2939,7 @@ const notifyPhone = async (action) => {
   const linkConnectionRoute = (run: (req: express.Request) => any) => async (req: express.Request, res: express.Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try { res.json({ success: true, ...await run(req) }); }
-    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'LINK_CONNECTIONS_UNAVAILABLE' }); }
+    catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'LINK_CONNECTIONS_UNAVAILABLE', ...(error?.status && typeof error.reason === 'string' ? { reason: error.reason.slice(0, 200), actionId: typeof error.actionId === 'string' ? error.actionId : undefined } : {}) }); }
   };
   app.get('/api/aura/workbench/link/connections', requireLocalUi, linkConnectionRoute(() => ({ connections: linkConnections.shared() })));
   app.post('/api/aura/workbench/link/connections/tools', requireLocalUi, linkConnectionRoute(req => linkConnections.tools(String(req.body?.connection || ''))));
@@ -3030,6 +3030,7 @@ const notifyPhone = async (action) => {
   }));
   app.post('/api/aura/workbench/link/workspace/activate', requireLocalUi, workspaceRoute('activate', req => linkWorkspace.activate({ chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/command', requireLocalUi, workspaceRoute('command', req => linkWorkspace.command({ name: String(req.body?.name || ''), chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', req => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined })));
   app.post('/api/aura/workbench/link/workspace/eyes-hands', requireLocalUi, workspaceRoute('eyes-hands', () => linkWorkspace.eyesHands()));
   app.post('/api/aura/workbench/link/workspace/processes', requireLocalUi, workspaceRoute('processes', req => linkWorkspace.processes({ limit: Number(req.body?.limit) || 60 })));
   app.post('/api/aura/workbench/link/workspace/kill-process', requireLocalUi, workspaceRoute('kill-process', req => linkWorkspace.killProcess({ pid: Number(req.body?.pid), expectedName: String(req.body?.expectedName || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) })));
@@ -3787,6 +3788,7 @@ const notifyPhone = async (action) => {
       // list, so clients must never infer "applied" from disappearance.
       let outcome: string = 'recorded';
       let outcomeError: string | null = null;
+      let missionStatus: string | null = null;
       if (kind === 'action') {
         const action = pendingActions.find(item => item.id === id);
         if (!action || action.status !== 'pending') throw new Error('ACTION_NOT_PENDING');
@@ -3812,7 +3814,13 @@ const notifyPhone = async (action) => {
         } else throw new Error('INVALID_JOB_DECISION');
       } else if (kind === 'mission') {
         if (!['resume','cancel','confirm'].includes(decision)) throw new Error('INVALID_MISSION_DECISION');
-        connectedRuntime.novaMissions.resolve(id, { decision, note, authority: 'operator' });
+        const resolved = connectedRuntime.novaMissions.resolve(id, { decision, note, authority: 'operator' });
+        // Resume/cancel/confirm applied on the runtime is an applied
+        // outcome with the mission status as receipt, not just 'recorded':
+        // the operator press must end in proof or an exact error.
+        outcome = 'applied';
+        outcomeError = null;
+        missionStatus = resolved?.status || null;
       } else if (kind === 'mcp-source') {
         if (decision === 'approve') {
           auraMcpSources.promote(id, 'Aura Approval Center');
@@ -3868,7 +3876,7 @@ const notifyPhone = async (action) => {
       if (outcome === 'failed') {
         return res.status(409).json({ success: false, outcome, error: outcomeError, approvalId: rawId, decision, confirmation, approvals: buildAuraApprovalCenter() });
       }
-      res.json({ success: true, outcome, approvalId: rawId, decision, confirmation, approvals: buildAuraApprovalCenter() });
+      res.json({ success: true, outcome, missionStatus, approvalId: rawId, decision, confirmation, approvals: buildAuraApprovalCenter() });
     } catch (error: any) {
       res.status(409).json({ success: false, error: error?.message || String(error) });
     }

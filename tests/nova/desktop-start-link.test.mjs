@@ -149,3 +149,47 @@ test('service worker offline shell includes start-state.mjs', () => {
   assert.ok(imports.length >= 4, imports.join(','));
   for (const path of imports) assert.ok(sw.includes(`'${path}'`), `missing in SHELL: ${path}`);
 });
+
+test('Link decision body matches the runtime confirmation contract', async () => {
+  const { buildLinkDecisionBody, sanitizeApprovalText, approvalTimestampText } =
+    await import('../../site/jacocode.com/public/link/start-state.mjs');
+  const { validateOperatorConfirmation, sanitizeApprovalText: serverSanitize } =
+    await import('../../runtime/src/lib/operatorApproval.mjs');
+  const approval = { id: 'mission:m1', title: 'Nå första intäkten</goal> <parameter name="providerId">gemini' };
+  // Positive decisions carry the exact confirmation the server validates.
+  for (const decision of ['approve', 'confirm', 'resume']) {
+    const body = buildLinkDecisionBody(approval, decision);
+    assert.equal(body.decision, decision);
+    assert.deepEqual(validateOperatorConfirmation(body.confirmation, 'mission:m1', decision), body.confirmation);
+  }
+  // Declining never needs (or sends) a positive confirmation.
+  for (const decision of ['reject', 'cancel']) {
+    assert.equal(buildLinkDecisionBody(approval, decision).confirmation, undefined);
+    assert.equal(validateOperatorConfirmation(null, 'mission:m1', decision), null);
+  }
+  // Negative: a confirmation for another approval is still refused.
+  const body = buildLinkDecisionBody(approval, 'resume');
+  assert.throws(() => validateOperatorConfirmation(body.confirmation, 'mission:other', 'resume'),
+    /OPERATOR_CONFIRMATION_INVALID/);
+  // Leaked markup is stripped on both Link and server surfaces.
+  assert.equal(sanitizeApprovalText(approval.title), 'Nå första intäkten');
+  assert.equal(serverSanitize(approval.title), 'Nå första intäkten');
+  // Timestamp shown when present, honest when missing.
+  assert.match(approvalTimestampText({ createdAt: '2026-12-18T18:55:00+01:00' }, 'sv-SE'), /2026-12-18 \d{2}:55/);
+  assert.equal(approvalTimestampText({}, 'sv-SE'), 'tid saknas');
+  // An exact error code in a resolved response is a visible refusal.
+  assert.deepEqual(
+    projectApprovalOutcome({ response: { success: false, error: 'OPERATOR_CONFIRMATION_REQUIRED' }, stillPending: true }),
+    { phase: 'apply-failed', reason: 'OPERATOR_CONFIRMATION_REQUIRED' });
+  // Apply-failed text is not a dead end demanding a new approval.
+  const failedText = approvalChainText({ phase: 'apply-failed', reason: 'NOVA_MISSION_NOT_FOUND', lang: 'sv-SE' });
+  assert.match(failedText, /inte behöva godkänna samma sak igen/);
+  assert.doesNotMatch(failedText, /nytt förslag behövs/i);
+  // remote.js actually sends the contract body and never claims manual-only.
+  const remoteJs = read('site/jacocode.com/public/link/remote.js');
+  assert.match(remoteJs, /buildLinkDecisionBody\(a,choice\)/);
+  assert.match(remoteJs, /Decision cancelled by you/);
+  assert.match(remoteJs, /money never auto/);
+  const remoteHtml = read('site/jacocode.com/public/link/remote.html');
+  assert.doesNotMatch(remoteHtml, /Manual approvals only/);
+});

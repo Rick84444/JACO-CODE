@@ -7,18 +7,19 @@
 //    linked to the mandate id. There is no per-action approval and no PENDING_APPROVAL proposal.
 //  - No selected project never locks the tools: the mandate folder, or ~/JACO Workspace, is used.
 //  - Outside the mandate everything stops and asks for a larger mandate, never silently.
-//  - Secrets, .git and .jaco are never readable or writable. Terminal commands cannot be submitted.
+//  - Secrets, .git and .jaco are never readable or writable. Free-text code (shell, Python, Node) runs only with
+//    standing access or a mandate with scope "shell", in the project folder, with secrets removed from its environment.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { REMOTE_COMMAND_RETIRED } from '../../../../site/jacocode.com/link-protocol.mjs';
 import { createProcessTools } from './processTools.mjs';
 import { createLinkReceiptStore } from './linkReceipts.mjs';
 
 export const WORKSPACE_ACCESS = ['off', 'read', 'act'];
-export const MANDATE_SCOPE = ['read', 'write', 'edit', 'processes', 'activate', 'command', 'screen'];
+export const MANDATE_SCOPE = ['read', 'write', 'edit', 'processes', 'activate', 'command', 'shell', 'screen'];
 // Named commands a chat may run inside a mandate with scope "command". No shell, no free text:
 // the name is the whole input, arguments are fixed here, output is capped and receipted.
 export const NAMED_COMMANDS = Object.freeze({
@@ -66,6 +67,77 @@ export function refuseLegacyLinkTerminalAction(action) {
   }
   return true;
 }
+
+// Free-text execution (shell, Python, Node). This is a guard rail, not a sandbox: it stops the obvious
+// destructive, secret-reading and download-and-run patterns. The real limits are the approval model
+// (standing access or a "shell" mandate), the project folder as working directory, a scrubbed environment,
+// a timeout and capped output.
+export const EXEC_LANGUAGES = Object.freeze(['shell', 'python', 'node']);
+const MAX_CODE = 20_000, EXEC_DEFAULT_SECONDS = 30, EXEC_MAX_SECONDS = 40;
+const DANGEROUS_CODE = [
+  [/\brm\s+(-[a-z]*\s+)*-[a-z]*[rf][a-z]*\s+(-[a-z]*\s+)*(\/|~|\$HOME|\*|\.\.?)(\s|$|\/\*)/i, 'recursive delete of a root, home or parent folder'],
+  [/\b(del|erase|rmdir|rd)\b[^\n]*\s\/[sq]\b[^\n]*\b[a-z]:[\\/]*(\s|$)/i, 'bulk delete of a drive'],
+  [/\bRemove-Item\b[^\n]*-Recurse[^\n]*\b[a-z]:[\\/]*(\s|$)/i, 'bulk delete of a drive'],
+  [/\bformat(\.com)?\s+[a-z]:|\b(diskpart|mkfs(\.\w+)?|fdisk|wipefs|cipher\s+\/w)\b/i, 'disk formatting or partitioning'],
+  [/\bdd\b[^\n]*\bof=\/dev\//i, 'raw write to a device'],
+  [/\b(shutdown|poweroff|halt|reboot)\b|\bRestart-Computer\b|\bStop-Computer\b/i, 'shutting down or restarting the computer'],
+  [/\breg(\.exe)?\s+(delete|add|import|load)\b|\bbcdedit\b|\bvssadmin\b[^\n]*delete|\bwevtutil\s+cl\b/i, 'registry, boot or backup tampering'],
+  [/:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, 'fork bomb'],
+  [/\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|;]*\|\s*(sudo\s+)?(sh|bash|zsh|python3?|node|iex|Invoke-Expression|pwsh|powershell)\b/i, 'downloading and running code in one step'],
+  [/\b(iex|Invoke-Expression)\b[^\n]*\b(DownloadString|Invoke-WebRequest|iwr|irm)\b/i, 'downloading and running code in one step'],
+  [/(^|[\s"'=:(\/\\])(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.docker[\\/]config\.json)([\s"'\/\\)\];|&<>`]|$)/i, 'reading private keys or credential files'],
+  [/(^|[\\/\s"'=])(\.env(\.[\w.-]+)?|id_(rsa|ed25519|ecdsa)|[\w.-]+\.(pem|key|pfx|p12|kdbx))(?=[\s"')\];|&<>`]|$)/i, 'reading secrets or key files'],
+  [/(^|[\\/\s"'=])\.jaco([\\/\s"';|&<>`]|$)|(^|[\\/\s"'=])\.agent-state([\\/\s"';|&<>`]|$)/i, 'touching JACO internal state'],
+  [/(^|[\\/\s"'=])\.git([\\/\s"';|&<>`]|$)/i, 'touching the .git folder directly (use git commands instead)'],
+  [/\b(stripe|paypal|swish|klarna|bankid)\b[^\n]*\b(charge|payout|transfer|pay|refund)\b|\bsend[-_ ]?money\b|\bwire[-_ ]?transfer\b/i, 'moving money'],
+];
+export function checkExecCode(code) {
+  for (const [pattern, reason] of DANGEROUS_CODE) if (pattern.test(code)) return reason;
+  return null;
+}
+/** Remove variables that can carry secrets, so code started by a chat cannot print or send them. */
+export function scrubbedEnv(env = process.env) {
+  const clean = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (/(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION|AUTH|PRIVATE|VAPID)/i.test(key) && !/^(SESSIONNAME|XDG_SESSION\w*)$/i.test(key)) continue;
+    if (/^(JACO_|ANTHROPIC_|OPENAI_|GEMINI_|GOOGLE_|CLOUDFLARE_|AWS_|AZURE_|GITHUB_|GH_|NPM_|STRIPE_)/i.test(key)) continue;
+    clean[key] = value;
+  }
+  return clean;
+}
+const isWindows = () => process.platform === 'win32';
+/** The program and arguments that run `code` in one language. Code travels as one argument: no temp file, nothing left behind. */
+export function execCommandLine(language, code, platform = process.platform) {
+  const win = platform === 'win32';
+  if (language === 'shell') return win
+    ? ['powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', code]]
+    : ['/bin/sh', ['-c', code]];
+  if (language === 'python') return win ? ['python', ['-I', '-c', code]] : ['python3', ['-I', '-c', code]];
+  if (language === 'node') return ['node', ['-e', code]];
+  return null;
+}
+/** Run one program with a timeout, kill its whole tree on overrun, cap output. Resolves, never rejects. */
+function runProgram(file, args, { cwd, env, timeoutMs, maxOutput }) {
+  return new Promise(resolve => {
+    let output = '', total = 0, timedOut = false, finished = false;
+    const done = result => { if (!finished) { finished = true; clearTimeout(timer); resolve(result); } };
+    let child;
+    try { child = spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: !isWindows() }); }
+    catch (error) { return resolve({ exitCode: 127, output: String(error?.message || error), truncated: false, timedOut: false, missing: true }); }
+    const take = chunk => { total += chunk.length; if (output.length < maxOutput * 4) output += chunk.toString('utf8'); };
+    child.stdout.on('data', take); child.stderr.on('data', take);
+    const kill = () => {
+      try {
+        if (isWindows()) spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
+        else process.kill(-child.pid, 'SIGKILL');
+      } catch { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
+    };
+    const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
+    child.on('error', error => done({ exitCode: error?.code === 'ENOENT' ? 127 : 1, output: error?.code === 'ENOENT' ? `${file} was not found on this computer.` : String(error?.message || error), truncated: false, timedOut, missing: error?.code === 'ENOENT' }));
+    child.on('close', code => done({ exitCode: timedOut ? 124 : (Number.isInteger(code) ? code : 1), output, truncated: total > maxOutput, timedOut }));
+  });
+}
 /**
  * The folder computer tools use when no project is open: JACO_LINK_DEFAULT_FOLDER, else ~/JACO Workspace, made on first use.
  * A folder that cannot be made is its own refusal, so an assistant is not told to open a project that the update removed the need for.
@@ -91,7 +163,7 @@ const inside = (base, target) => {
  * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null, standingAccess = false },
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null, runExec = null, standingAccess = false },
   processTools = createProcessTools()) {
   // Durable receipts beside the grant file (.jaco/state/link-receipts.jsonl):
   // a restart or upgrade must not turn a DONE receipt into NOT_FOUND.
@@ -425,6 +497,39 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       queue(action);
       return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: (mandate?.id || null),
         name: String(name), exitCode, output: text, truncated: action.result.truncated };
+    },
+    /** Free-text shell, Python or Node. Standing access or a mandate with scope "shell"; project folder as cwd. */
+    async exec({ language, code, timeoutSeconds, chat, via } = {}) {
+      const { project, mandate } = need('act');
+      // via "terminal": the signed-in operator typing in JACO Remote. Chats never send it (the cloud gateway builds the body itself).
+      const operator = via === 'terminal';
+      if (!operator && !standingAccess && !(mandate && mandate.scope.includes('shell'))) throw refuse('MANDATE_REQUIRED', 403);
+      const lang = String(language || '');
+      if (!EXEC_LANGUAGES.includes(lang)) throw refuse('LANGUAGE_NOT_SUPPORTED', 400);
+      if (typeof code !== 'string' || !code.trim()) throw refuse('CODE_REQUIRED', 400);
+      if (code.length > MAX_CODE || code.includes('\0')) throw refuse('CODE_TOO_LARGE', 413);
+      const reason = checkExecCode(code);
+      const who = operator ? 'The operator' : (chat || 'An assistant');
+      const seconds = Math.min(EXEC_MAX_SECONDS, Math.max(1, Math.floor(Number(timeoutSeconds)) || EXEC_DEFAULT_SECONDS));
+      const preview = code.replace(/\s+/g, ' ').trim().slice(0, 160);
+      if (reason) {
+        const blocked = { id: newId(), type: 'shell_exec', createdAt: new Date().toISOString(), status: 'failed', source: 'link-assistant',
+          label: `${who} was stopped from running ${lang} code (${reason})`, mandateId: (mandate?.id || null), command: preview, language: lang,
+          result: { success: false, exitCode: null, blocked: true, error: 'DANGEROUS_ACTION_BLOCKED', reason, mandateId: (mandate?.id || null) } };
+        queue(blocked);
+        throw Object.assign(refuse('DANGEROUS_ACTION_BLOCKED', 403), { actionId: blocked.id, reason });
+      }
+      const [file, args] = execCommandLine(lang, code);
+      const run = runExec || runProgram;
+      const { exitCode, output, truncated, timedOut, missing } = await run(file, args, { cwd: project, env: scrubbedEnv(), timeoutMs: seconds * 1000, maxOutput: MAX_OUTPUT });
+      const text = String(output || '').slice(-MAX_OUTPUT);
+      const done = exitCode === 0;
+      const action = { id: newId(), type: 'shell_exec', createdAt: new Date().toISOString(), status: done ? 'executed' : 'failed', source: 'link-assistant',
+        label: `${who} ran ${lang} code ${operator ? 'in the JACO Remote terminal' : 'under local access'}`, mandateId: (mandate?.id || null), command: preview, language: lang,
+        result: { success: done, exitCode, output: text, truncated: truncated === true || String(output || '').length > MAX_OUTPUT, timedOut: timedOut === true, mandateId: (mandate?.id || null) } };
+      queue(action);
+      return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: (mandate?.id || null), language: lang,
+        exitCode, output: text, truncated: action.result.truncated, timedOut: timedOut === true, ...(missing ? { error: lang === 'python' ? 'PYTHON_NOT_FOUND' : lang === 'node' ? 'NODE_NOT_FOUND' : 'SHELL_NOT_FOUND' } : {}) };
     },
     /** LaserVision + HandsOff + Nova as one eyes-and-hands status. Reading needs open tools;
      *  acting on screen stays behind scope "screen" and the existing verified executors. */

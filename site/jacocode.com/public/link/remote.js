@@ -3,7 +3,7 @@ import '/link/aura-button.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
-import { approvalChainText, projectApprovalOutcome } from './start-state.mjs';
+import { approvalChainText, projectApprovalOutcome, buildLinkDecisionBody, sanitizeApprovalText, approvalTimestampText } from './start-state.mjs';
 import { planEvidence, latestPlanEvidence, workspaceReceiptText } from './gameboard-evidence.mjs';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
@@ -97,7 +97,7 @@ function connect(){
     if(msg.type==='rpc_result'&&pending.has(msg.id)){
       const item=pending.get(msg.id);pending.delete(msg.id);clearTimeout(item.timer);
       if(msg.status>=200&&msg.status<300)item.resolve(msg.body);
-      else{if(msg.body?.error==='QUOTA_EXCEEDED')void refreshBilling();item.reject(Error(msg.body?.message||msg.body?.error||'REMOTE_HTTP_'+msg.status));}
+      else{if(msg.body?.error==='QUOTA_EXCEEDED')void refreshBilling();item.reject(Error(msg.body?.message||(msg.body?.error?msg.body.error+(msg.body.reason?': '+msg.body.reason:''):'REMOTE_HTTP_'+msg.status)));}
     }else if(msg.type==='wake_result')wakeResult(msg);
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
@@ -268,8 +268,8 @@ async function refreshDecisions(){
     const latest=a.details?.latestReceipt;
     const receipt=latest ? ' · Verifierat: '+(latest.verified===true?'ja':'nej')+
       (latest.outcomeUnknown?' · Outcome uncertain':'') : '';
-    const pane=card(a.title||a.id,a.reason||'Check this decision in Windows.',
-      (a.risk||'UNKNOWN')+' · '+(a.kind||'Operator decision')+receipt);
+    const pane=card(sanitizeApprovalText(a.title)||a.id,sanitizeApprovalText(a.reason)||'Check this decision in Windows.',
+      (a.risk||'UNKNOWN')+' · '+(a.kind||'Operator decision')+' · '+approvalTimestampText(a,navigator.language||'en')+receipt);
     const choices=(Array.isArray(a.actions)?a.actions:[]).filter(action=>names[action]);
     if(choices.length)controls(pane,choices.map(action=>({
       label:names[action],danger:['reject','cancel'].includes(action),
@@ -279,21 +279,27 @@ async function refreshDecisions(){
   }
 }
 async function decision(a,choice){
-  if(!selected || freshApprovalsFor!==selected || socket?.readyState!==WebSocket.OPEN || !a?.id || !Array.isArray(a.actions) || !a.actions.includes(choice))return;
+  const status=(msg)=>text($('approvals-status'),msg);
+  if(!selected || freshApprovalsFor!==selected || socket?.readyState!==WebSocket.OPEN || !a?.id || !Array.isArray(a.actions) || !a.actions.includes(choice)){
+    // Never silent: a press that cannot be sent says exactly why.
+    status('Decision not sent: '+(socket?.readyState!==WebSocket.OPEN?'the computer is not connected. Refresh approvals when it is online.':'the approvals list is stale. Refresh approvals and press again.'));
+    return;
+  }
   const target=selected, key=JSON.stringify([target,a.id]);
-  if(decisionBusy.has(key))return;
-  if(!confirm('Decision: '+choice+' · '+(a.title||a.id)+' · Risk: '+(a.risk||'UNKNOWN')+'\n'+
-    String(a.reason||'').slice(0,700)+'\n\nCarry out this decision on the Windows computer?'))return;
+  if(decisionBusy.has(key)){status('Decision already being applied — waiting for the computer receipt.');return;}
+  if(!confirm('Decision: '+choice+' · '+(sanitizeApprovalText(a.title)||a.id)+' · Risk: '+(a.risk||'UNKNOWN')+'\n'+
+    sanitizeApprovalText(a.reason).slice(0,700)+'\n\nCarry out this decision on the Windows computer?')){
+    status('Decision cancelled by you — nothing was sent, nothing was carried out.');
+    return;
+  }
   decisionBusy.add(key);
   // Show the decision and what the runtime actually confirmed separately.
   const at=Date.now(), lang=navigator.language||'en';
   const chain=$('approval-chain');
-  const showChain=(phase,reason=null)=>{ if(chain){chain.hidden=false;chain.textContent=approvalChainText({phase,decision:choice,at,device:'JACO Link',lang,reason});} };
+  const showChain=(phase,reason=null)=>{ const msg=approvalChainText({phase,decision:choice,at,device:'JACO Link',lang,reason}); if(chain){chain.hidden=false;chain.textContent=msg;} status(msg); };
   showChain('approved-waiting');
   try{
-    const response=await wsSend('POST','/api/aura/workbench/approvals/'+linkPathId(a.id)+'/decision',{
-      decision:choice,note:'Decision made by the operator in JACO Link (phone/cloud)',
-    });
+    const response=await wsSend('POST','/api/aura/workbench/approvals/'+linkPathId(a.id)+'/decision',buildLinkDecisionBody(a,choice));
     if(selected!==target)return;
     error('');
     // Disappearing from pending is not proof of applied: a failed execution
@@ -305,9 +311,12 @@ async function decision(a,choice){
     }catch{ /* outcome from the decision response still decides */ }
     if(selected!==target)return;
     const outcome=projectApprovalOutcome({response,stillPending:still});
+    await refreshDecisions().catch(()=>{});
+    if(selected!==target)return;
+    // Refresh overwrites the status line; the outcome is shown after it so
+    // the press always ends in a visible applied receipt or exact error.
     showChain(outcome.phase,outcome.reason);
     if(outcome.phase==='apply-failed'||outcome.phase==='unknown')error(approvalChainText({phase:outcome.phase,decision:choice,at,device:'JACO Link',lang,reason:outcome.reason}));
-    await refreshDecisions();
   }catch(e){
     if(selected!==target)return;
     const outcome=projectApprovalOutcome({transportError:e});
@@ -458,7 +467,7 @@ async function refresh(view){
         const b=el('button','',(row.name||row.connection)+' · '+(row.status||'unknown'));
         b.onclick=()=>{if(host===selected)desk.open('terminal','tools '+row.connection);};area.append(b);
       }
-      if(!area.children.length)text(area,'No tools shared yet.');
+      if(!area.children.length)text(area,'No shared chat connections yet. The computer tools below still work: type help in a terminal.');
     }catch{if(host===selected)text(area,'Shared tools unavailable. Check JACO Link on Windows.');}
     return;
   }
@@ -693,7 +702,7 @@ function drawCore(){
   const rows={matrixAnalyze:waiting,matrixDecide:pend??0,matrixExecute:running};
   for(const [id,v] of Object.entries(rows))text($(id),core.plan||id==='matrixDecide'&&pend!==null?String(v):'—');
   const unknownRuntime=/not verified|not connected|not read|checking|out of date/i.test($('runtimeIdentity').textContent);
-  const proto=[['protoTls',location.protocol==='https:'?'Active':'Not active',location.protocol==='https:'?'ok':'off'],['protoManual','Per action','ok'],
+  const proto=[['protoTls',location.protocol==='https:'?'Active':'Not active',location.protocol==='https:'?'ok':'off'],['protoManual','Per decision · money never auto','ok'],
     ['protoPush',typeof Notification!=='undefined'&&Notification.permission==='granted'?'On':'Off',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ok':'off'],
     ['protoRuntime',unknownRuntime?'Unverified':'Reported',unknownRuntime?'off':'ok']];
   for(const [id,v,tone] of proto){const n=$(id);text(n,v);n.dataset.tone=tone;}
