@@ -139,6 +139,8 @@ const WRITES = new Set([
   '/api/aura/workbench/link/develop/start', // tool workshop job on this computer; needs "act" access, one job at a time
   '/api/aura/workbench/link/develop/test', // test a chat's module against a task's hidden review in the sandbox
   '/api/aura/workbench/link/develop/status', // a job's state and result, or the task catalog and recent jobs
+  '/api/aura/workbench/link/develop/next', // take the Gameboard's next open workshop role (tests, code or debug) with a lease
+  '/api/aura/workbench/link/develop/submit', // hand in the work for a held role, or give the role back
 ]);
 const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;
 const APPROVAL = /^\/api\/aura\/workbench\/approvals\/([A-Za-z0-9_.:-]{1,120})\/decision$/;
