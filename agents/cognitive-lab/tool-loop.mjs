@@ -85,10 +85,12 @@ try {
     const attempts = Math.min(3, Math.max(1, Number(opt('attempts', 2))));
     let feedback = opt('feedback-file') ? fs.readFileSync(path.resolve(opt('feedback-file')), 'utf8') : '';
     const model = client();
-    let spentUsd = 0, result = { accepted: false, reason: 'no attempt' }, used = 0;
+    let spentUsd = 0, costComplete = true, result = { accepted: false, reason: 'no attempt' }, used = 0;
     for (; used < attempts && !result.accepted; used++) {
+      // Same rule as the developer loop: without measured cost, no further model call.
+      if (!costComplete) { result = { accepted: false, reason: 'cost-unavailable' }; break; }
       const written = await writeTests({ spec, client: model, feedback });
-      if (typeof written.costUsd === 'number') spentUsd += written.costUsd;
+      if (Number.isFinite(written.costUsd) && written.costUsd >= 0) spentUsd += written.costUsd; else costComplete = false;
       if (!written.review) { result = { accepted: false, reason: 'The reply had no ```js code block.' }; feedback = result.reason; continue; }
       result = await checkTests(written.review);
       log(`write-tests #${used + 1} ${result.accepted ? 'accepted' : 'refused: ' + result.reason}`);
@@ -96,7 +98,7 @@ try {
       feedback = result.reason;
     }
     console.log(JSON.stringify({ accepted: result.accepted, total: result.total ?? 0, reason: result.reason ?? null, attempts: Math.min(used + (result.accepted ? 1 : 0), attempts),
-      provider: model.provider, model: model.model, spentUsd: Number(spentUsd.toFixed(6)) }));
+      provider: model.provider, model: model.model, spentUsd: Number(spentUsd.toFixed(6)), costComplete }));
     if (!result.accepted) process.exitCode = 2;
   } else {
     console.error('Usage: tool-loop.mjs run --task NAME|--all | inspect | experiment | write-tests --spec-file F --out F [options]');

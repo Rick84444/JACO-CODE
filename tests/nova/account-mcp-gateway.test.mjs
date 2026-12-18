@@ -337,7 +337,7 @@ test('MCP handshake, tool list and protocol errors', async () => {
   assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, t.name === 'jaco_start' ? 'noauth' : 'oauth2'); assert.equal(t.scope, undefined); }
   assert.equal(tools.some(t => t.name === 'jaco_run'), false, 'retired command tool is not advertised');
-  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_kill_process', 'jaco_activate', 'jaco_command', 'jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_write_file', 'jaco_edit_file', 'jaco_update_install', 'jaco_develop_test', 'jaco_develop_start', 'jaco_submit_goal']);
+  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_kill_process', 'jaco_activate', 'jaco_command', 'jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_write_file', 'jaco_edit_file', 'jaco_update_install', 'jaco_develop_test', 'jaco_develop_start', 'jaco_develop_next', 'jaco_develop_submit', 'jaco_submit_goal']);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
   assert.equal((await raw('{')).status, 400);
@@ -753,7 +753,7 @@ test('capabilities: a current computer, an unreadable one and several computers 
   assert.equal(older.available, false, 'a computer without the tool workshop is told so, not called');
   assert.equal(previous.seen.slice(seenBefore).some(r => r.path.includes('/develop/')), false);
   previous.host.close();
-  const current = await w.pc('owner', identity('0.25.7'));
+  const current = await w.pc('owner', identity('0.25.8'));
   assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length);
   assert.equal((await w.call(token, 'jaco_memory_read')).structuredContent.available, undefined);
   assert.equal((await w.call(token, 'jaco_account')).structuredContent.computers[0].updateAvailable, undefined);
@@ -1213,6 +1213,41 @@ test('tool workshop: a chat develops against hidden tests or hands the job to th
   assert.equal(pc.seen.length, before, 'refused requests never reach the computer');
   const readOnly = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
   assert.equal((await w.call(readOnly, 'jaco_develop_start', { requestId: 'request-four1', task: { ref: 'csv-parse' } })).structuredContent.error, 'PERMISSION_MISSING');
+});
+
+test('Gameboard roles: chats take the next task in turn and hand in tests, code or a verdict', async () => {
+  const w = world();
+  const claimId = 'clm-' + '1'.repeat(8) + '-1111-1111-1111-' + '1'.repeat(12);
+  const pc = await w.pc('owner', async rpc => rpc.path.endsWith('/develop/next')
+    ? { status: 200, body: { success: true, role: { claimId, stage: 'CODE', spec: 'Export clamp', taskId: 'clamp' } } }
+    : rpc.path.endsWith('/develop/submit') ? { status: 200, body: { success: true, outcome: { accepted: false, stage: 'CODE', failed: [{ name: 'below', error: 'got 3' }] } } }
+      : { status: 200, body: { success: true, assignment: { id: 'asg-' + '2'.repeat(8) + '-2222-2222-2222-' + '2'.repeat(12), stage: 'TESTS', auto: { tests: 'codex-cli', code: 'claude-cli' } } } });
+  const token = (await w.connect('owner')).tokens.access_token;
+  const created = (await w.call(token, 'jaco_develop_start', { requestId: 'request-asg-0001', task: { id: 'clamp', spec: 'Export clamp(n, lo, hi).' }, roles: { tests: 'codex-cli', code: 'claude-cli' }, goalId: 'graph-1' })).structuredContent;
+  assert.equal(created.stage, 'TESTS'); assert.match(created.assignmentId, /^asg-/); assert.match(created.message, /jaco_develop_next/);
+  assert.deepEqual(pc.seen[0].body.roles, { tests: 'codex-cli', code: 'claude-cli' }); assert.equal(pc.seen[0].body.task.review, undefined);
+  const role = (await w.call(token, 'jaco_develop_next', { chat: 'ChatGPT-dev' })).structuredContent;
+  assert.equal(role.role.stage, 'CODE'); assert.equal(pc.seen[1].body.chat, 'ChatGPT-dev');
+  const out = (await w.call(token, 'jaco_develop_submit', { claimId, chat: 'ChatGPT-dev', code: 'export function clamp() {}' })).structuredContent;
+  assert.equal(out.outcome.failed[0].name, 'below');
+  assert.deepEqual([pc.seen[2].path, pc.seen[2].body.claimId, pc.seen[2].body.release], ['/api/aura/workbench/link/develop/submit', claimId, false]);
+  const before = pc.seen.length;
+  assert.equal((await w.call(token, 'jaco_develop_start', { requestId: 'request-asg-0002', task: { id: 'clamp', spec: 'x' }, roles: { tests: 'claude-cli', code: 'claude-cli' } })).structuredContent.error, 'ROLES_MUST_DIFFER');
+  assert.equal((await w.call(token, 'jaco_develop_submit', { claimId, chat: 'ChatGPT-dev' })).structuredContent.error, 'WORK_MISSING');
+  assert.equal((await w.call(token, 'jaco_develop_submit', { claimId, chat: 'x', code: 'const k = "ghp_' + 'a1'.repeat(18) + '"' })).structuredContent.error, 'SECRET_IN_WORK');
+  assert.equal(pc.seen.length, before, 'refused requests never reach the computer');
+  const readOnly = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
+  assert.equal((await w.call(readOnly, 'jaco_develop_next', { chat: 'x' })).structuredContent.error, 'PERMISSION_MISSING');
+});
+
+test('Gameboard roles are not sent to a 0.25.7 computer', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' });
+  const pc = await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity'
+    ? { status: 200, body: { success: true, version: '0.25.7' } } : { status: 200, body: { success: true } });
+  const token = (await w.connect('owner')).tokens.access_token;
+  const old = (await w.call(token, 'jaco_develop_next', { computer: PC, chat: 'x' })).structuredContent;
+  assert.equal(old.available, false);
+  assert.equal(pc.seen.some(r => r.path.includes('/develop/')), false);
 });
 
 test('workshop is not sent to an installed 0.25.5 computer', async () => {

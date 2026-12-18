@@ -476,8 +476,32 @@ try {
   assert.equal(workshopWrites,0);
   await workshopSummary.click();
   await page.unroute('**/api/aura/workbench/develop*');
+  // Enabled: the goal shows its role assignments and creates one with two different models.
+  const created=[];
+  await page.route('**/api/aura/workbench/develop**', route => {
+    const url=new URL(route.request().url());
+    if(url.pathname.endsWith('/develop/assignments')&&route.request().method()==='POST'){ created.push(route.request().postDataJSON()); return route.fulfill({json:{success:true,assignment:{id:'asg-x'}}}); }
+    if(url.pathname.endsWith('/develop/assignments')) return route.fulfill({json:{success:true,enabled:true,assignments:[{id:'asg-1',stage:'DEBUG',round:2,task:{id:'clamp',spec:'x'},testsBy:'computer:codex-cli',codeBy:'chat:ChatGPT',auto:{tests:'codex-cli',code:null},lease:null,cases:4,lastFailure:{passed:3,total:4},note:'RangeError missing',updatedAt:'2026-12-18T10:00:00Z'}]}});
+    return route.fulfill({json:{success:true,enabled:true,tasks:[{id:'fixture',spec:'Do not run'}],jobs:[]}});
+  });
+  await workshopSummary.click();
+  const assignmentsBox=page.getByTestId('workshop-assignments');
+  await assignmentsBox.getByText(/clamp · Felsöks · runda 2/).waitFor();
+  assert.match(await assignmentsBox.innerText(),/dator: codex-cli \(4 fall\)/);
+  await assignmentsBox.getByLabel('Uppgiftens id').fill('slugify');
+  await assignmentsBox.getByLabel('Vad som ska byggas').fill('Export slugify(text): lowercase words joined by hyphens.');
+  await assignmentsBox.getByLabel('Kod:').selectOption('codex-cli');
+  await assignmentsBox.getByText(/olika modeller/).waitFor();
+  assert.equal(await assignmentsBox.getByRole('button',{name:'Skapa uppdrag'}).isDisabled(),true);
+  await assignmentsBox.getByLabel('Kod:').selectOption('claude-cli');
+  page.once('dialog', d => d.accept());
+  await assignmentsBox.getByRole('button',{name:'Skapa uppdrag'}).click();
+  for(let i=0;i<100&&created.length===0;i++) await page.waitForTimeout(50);
+  assert.deepEqual([created[0].task.id,created[0].roles],['slugify',{tests:'codex-cli',code:'claude-cli'}]);
+  await workshopSummary.click();
+  await page.unroute('**/api/aura/workbench/develop**');
   await page.getByRole('dialog',{name:'Deliver a validated gateway',exact:true}).getByRole('button',{name:'Stäng',exact:true}).click();
-  passed('Tool workshop is lazy and disabled by default even if a goal exists');
+  passed('Tool workshop is lazy and disabled by default even if a goal exists; when enabled, role assignments need two different models');
 
   assert.equal(await page.locator('[data-node-id="foundation"]').count(),1,'shared dependency only once');
   assert.equal(await page.locator('path.jaco-intuition-line[data-state="active"]').count(),2,'only real ancestry glows');

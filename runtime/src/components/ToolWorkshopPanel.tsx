@@ -14,6 +14,13 @@ type WorkshopJob = {
 };
 const PROVIDERS = [['claude-cli', 'Claude'], ['codex-cli', 'Codex'], ['gemini-cli', 'Gemini']] as const;
 const STATE_SV: Record<string, string> = { RUNNING: 'Pågår', ACCEPTED: 'Godkänt', NOT_ACCEPTED: 'Inte godkänt', FAILED: 'Misslyckades', UNKNOWN: 'Okänt – avbröts' };
+type Assignment = {
+  id: string; stage: string; round: number; task: { id: string; spec: string }; testsBy: string | null; codeBy: string | null;
+  auto: { tests: string | null; code: string | null }; lease: { agent: string; stage: string; until: string } | null;
+  cases: number | null; lastFailure: { passed: number | null; total: number | null } | null; note: string | null; updatedAt: string;
+};
+const STAGE_SV: Record<string, string> = { TESTS: 'Tester skrivs', CODE: 'Kod skrivs', DEBUG: 'Felsöks', DONE: 'Klart', BLOCKED: 'Blockerat' };
+const STAGE_EN: Record<string, string> = { TESTS: 'Writing tests', CODE: 'Writing code', DEBUG: 'Debugging', DONE: 'Done', BLOCKED: 'Blocked' };
 const newRequestId = () => 'gameboard-' + (crypto.randomUUID?.() ?? String(Date.now()) + Math.random().toString(16).slice(2));
 
 export function ToolWorkshopPanel({ goalId }: { goalId: string }) {
@@ -77,10 +84,75 @@ function WorkshopDetails({ goalId }: { goalId: string }) {
     </div>}
     {enabled && spec && <details className="mt-1 text-xs text-neutral-400"><summary>{tr('Vad som ska byggas', 'What to build')}</summary><pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap">{spec.slice(0, 2000)}</pre></details>}
     {error && <p role="alert" className="mt-1 text-xs text-amber-300">{error}</p>}
+    {enabled && <WorkshopAssignments goalId={goalId}/>}
     {jobs.length > 0 && <ul className="mt-2 space-y-1 text-sm">{jobs.map(j => <li key={j.id} className={j.state === 'ACCEPTED' ? 'text-emerald-300' : j.state === 'RUNNING' ? 'text-sky-300' : 'text-amber-200'}>
       {j.task.id} · {tr(STATE_SV[j.state] ?? j.state, j.state)}
       {j.result && <> · {tr('modellförsök', 'model attempts')} {j.result.iterations}{j.result.firstPass !== null && j.result.total !== null && <> · {tr('första försöket', 'first attempt')} {j.result.firstPass}/{j.result.total}</>} · {j.result.costComplete === true ? '$' + j.result.spentUsd.toFixed(4) : tr('Kostnad ej verifierad', 'Cost unverified')}</>}
       {j.error && <> · {j.error}</>}
     </li>)}</ul>}
   </section>;
+}
+
+// Development assignments on this goal: one agent writes the hidden tests, another the code, a third debugs if needed.
+// Chats take open roles with jaco_develop_next; a role given to a model here is taken by that model on this computer.
+function WorkshopAssignments({ goalId }: { goalId: string }) {
+  const { tr } = useUiLanguage();
+  const [items, setItems] = useState<Assignment[]>([]);
+  const [taskId, setTaskId] = useState('');
+  const [spec, setSpec] = useState('');
+  const [tests, setTests] = useState('codex-cli');
+  const [code, setCode] = useState('claude-cli');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch('/api/aura/workbench/develop/assignments?goalId=' + encodeURIComponent(goalId), { cache: 'no-store', signal: AbortSignal.timeout(8000) }).then(readAuraResponse);
+      if (r.success === false) throw new Error(r.error);
+      setItems(r.assignments || []); setError('');
+    } catch (e: any) { setError(String(e?.message || e)); }
+  }, [goalId]);
+  useEffect(() => { void load(); }, [load]);
+  const active = items.some(a => a.stage !== 'DONE' && a.stage !== 'BLOCKED');
+  useEffect(() => { if (!active) return; const t = window.setInterval(() => void load(), 5000); return () => window.clearInterval(t); }, [active, load]);
+  const sameModel = Boolean(tests) && tests === code;
+  const valid = /^[a-z][a-z0-9-]{0,47}$/.test(taskId) && spec.trim().length >= 10 && !sameModel;
+  const create = async () => {
+    if (!valid || busy) return;
+    if ((tests || code) && !window.confirm(tr('Modellerna du valt kör på den här datorn och kan använda modellkvot eller medföra kostnad. Skapa uppdraget?', 'The models you chose run on this computer and can use model quota or cost money. Create the assignment?'))) return;
+    setBusy(true); setError('');
+    try {
+      const r = await fetch('/api/aura/workbench/develop/assignments', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: newRequestId(), goalId, task: { id: taskId, spec }, roles: { tests: tests || null, code: code || null } }) }).then(readAuraResponse);
+      if (r.success === false) throw new Error(r.error);
+      setTaskId(''); setSpec(''); await load();
+    } catch (e: any) { setError(String(e?.message || e)); } finally { setBusy(false); }
+  };
+  const roleSelect = (label: string, value: string, set: (v: string) => void) => <label className="flex items-center gap-1 text-xs text-neutral-300">{label}
+    <select value={value} onChange={e => set(e.target.value)} className="rounded border border-neutral-700 bg-black px-2 py-1 text-sm">
+      <option value="">{tr('Chattar', 'Chats')}</option>
+      {PROVIDERS.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+    </select></label>;
+  const who = (agent: string | null) => agent ? agent.replace(/^chat:/, '').replace(/^computer:/, tr('dator: ', 'computer: ')) : '–';
+  return <div className="mt-3 border-t border-neutral-800 pt-2" data-testid="workshop-assignments">
+    <div className="text-xs uppercase tracking-widest text-neutral-400">{tr('Uppdrag med roller', 'Assignments with roles')}</div>
+    <p className="mt-1 text-xs text-neutral-400">{tr('En skriver de dolda testerna, en annan skriver koden och en tredje felsöker om koden inte går igenom. Chattar tar nästa öppna roll med jaco_develop_next.', 'One writes the hidden tests, another writes the code and a third debugs if the code does not pass. Chats take the next open role with jaco_develop_next.')}</p>
+    <div className="mt-2 grid gap-1">
+      <input aria-label={tr('Uppgiftens id', 'Task id')} placeholder={tr('id, t.ex. clamp', 'id, e.g. clamp')} value={taskId} onChange={e => setTaskId(e.target.value.toLowerCase())} className="rounded border border-neutral-700 bg-black px-2 py-1 text-sm"/>
+      <textarea aria-label={tr('Vad som ska byggas', 'What to build')} placeholder={tr('Beskriv verktyget: funktionens namn, indata, utdata och fel.', 'Describe the tool: function name, input, output and errors.')} value={spec} onChange={e => setSpec(e.target.value)} rows={3} className="rounded border border-neutral-700 bg-black px-2 py-1 text-sm"/>
+      <div className="flex flex-wrap items-center gap-2">
+        {roleSelect(tr('Tester:', 'Tests:'), tests, setTests)}
+        {roleSelect(tr('Kod:', 'Code:'), code, setCode)}
+        <button type="button" disabled={!valid || busy} onClick={() => void create()} className="rounded border border-neutral-600 px-3 text-sm disabled:opacity-50">{tr('Skapa uppdrag', 'Create assignment')}</button>
+      </div>
+      {sameModel && <p role="alert" className="text-xs text-amber-300">{tr('Tester och kod måste komma från olika modeller, annars är testerna inte oberoende.', 'Tests and code must come from different models, or the tests are not independent.')}</p>}
+    </div>
+    {error && <p role="alert" className="mt-1 text-xs text-amber-300">{error}</p>}
+    {items.length > 0 && <ul className="mt-2 space-y-1 text-sm">{items.map(a => <li key={a.id} className={a.stage === 'DONE' ? 'text-emerald-300' : a.stage === 'BLOCKED' ? 'text-amber-300' : 'text-sky-300'}>
+      {a.task.id} · {tr(STAGE_SV[a.stage] ?? a.stage, STAGE_EN[a.stage] ?? a.stage)} · {tr('runda', 'round')} {a.round}
+      {a.lease && <> · {tr('tas av', 'taken by')} {who(a.lease.agent)}</>}
+      <span className="block text-xs text-neutral-400">{tr('Tester', 'Tests')}: {who(a.testsBy)}{a.cases !== null && <> ({a.cases} {tr('fall', 'cases')})</>} · {tr('Kod', 'Code')}: {who(a.codeBy)}
+        {a.lastFailure && a.lastFailure.total !== null && <> · {tr('senast', 'last')} {a.lastFailure.passed ?? '?'}/{a.lastFailure.total}</>}</span>
+      {a.note && <span className="block text-xs text-neutral-400">{tr('Felsökning', 'Debugging')}: {a.note.slice(0, 300)}</span>}
+    </li>)}</ul>}
+  </div>;
 }

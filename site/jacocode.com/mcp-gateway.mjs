@@ -29,6 +29,7 @@ export const TOOL_MIN_VERSION = Object.freeze({
   jaco_processes: '0.25.4', jaco_kill_process: '0.25.4',
   jaco_activate: '0.25.4', jaco_command: '0.25.4', jaco_eyes_hands: '0.25.4',
   jaco_develop_start: '0.25.7', jaco_develop_test: '0.25.7', jaco_develop_status: '0.25.7',
+  jaco_develop_next: '0.25.8', jaco_develop_submit: '0.25.8',
 });
 const parts = v => /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})/.exec(String(v ?? ''))?.slice(1).map(Number) ?? null;
 /** True/false when both versions are readable, null when the computer did not say what it runs. */
@@ -103,22 +104,36 @@ export const TOOLS = [
     { requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new install request. Reuse it only to ask again about the same request.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, shown on the receipt.' }, computer: COMPUTER }, ['requestId'],
     { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }),
   tool('jaco_develop_status', 'Tool workshop: tasks and jobs', 'jaco.read', 'Without jobId: list the tool tasks you can develop against (each with its spec; the tests stay hidden) and the latest development jobs and whether the preview is enabled on the computer. With jobId: the job\u2019s state (RUNNING, ACCEPTED, NOT_ACCEPTED, FAILED, UNKNOWN), attempts, cost and, when ACCEPTED, the verified tool code. UNKNOWN means JACO stopped during the job: report it, do not start the same job again without asking. Needs "Computer tools for assistants" on the computer.',
-    { jobId: { type: 'string', pattern: '^job-[a-f0-9-]{36}$', description: 'Job id from jaco_develop_start.' }, computer: COMPUTER }, [], READ),
+    { jobId: { type: 'string', pattern: '^job-[a-f0-9-]{36}$', description: 'Job id from jaco_develop_start.' },
+      assignmentId: { type: 'string', pattern: '^asg-[a-f0-9-]{36}$', description: 'Assignment id from jaco_develop_start or jaco_develop_next (JACO 0.25.8 or newer): its stage, who did each role and, when DONE, the verified tool.' },
+      goalId: { type: 'string', pattern: GOAL.source, maxLength: 160, description: 'List only this Gameboard goal\u2019s assignments.' }, computer: COMPUTER }, [], READ),
   tool('jaco_develop_test', 'Tool workshop: test your code', 'jaco.write', 'You are the developer: run your own ES module against a task\u2019s hidden tests in JACO\u2019s sandbox on the computer (no file writes, no processes, no environment) and get back which cases failed and why. Use it in a loop: fix, test again. taskRef is a task id from jaco_develop_status or a job id. Nothing is installed or promoted. The module must not import fs, child_process or similar, read process.env or use eval. Needs "Computer tools for assistants" set to act and a separate local opt-in for remote workshop experiments. Off by default.',
     { taskRef: { type: 'string', pattern: '^(?:[a-z][a-z0-9-]{0,47}|job-[a-f0-9-]{36})$', description: 'Task id or job id.' }, code: { type: 'string', minLength: 1, maxLength: 40000, description: 'The whole ES module.' }, computer: COMPUTER }, ['taskRef', 'code'],
     { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }),
-  tool('jaco_develop_start', 'Tool workshop: give Aura a development job', 'jaco.goal', 'Let a model on the user\u2019s computer (the user\u2019s signed-in Claude, Codex or Gemini CLI) develop a tool in a real loop: it writes the module, JACO runs hidden tests in a sandbox and feeds failures back until every case passes or a limit stops it. Either name an existing task (task.ref = task id or earlier job id) or give a new task: task.id, task.spec (what to build) and task.review (an ES module exporting entry and cases: [{ name, run: m => true | "why it failed" }]). You write the tests and the model on the computer writes the code, so the tests are independent. Use goalId to report the result on that Gameboard goal. Uses the user\u2019s model quota: starts only with separate remote workshop opt-in and explicit user intent. It stops before another model call if cost metadata is unavailable. One job runs at a time. A new requestId for every new job; reuse it only to ask about the same job. Follow it with jaco_develop_status.',
+  tool('jaco_develop_start', 'Tool workshop: give Aura a development job', 'jaco.goal', 'Let a model on the user\u2019s computer (the user\u2019s signed-in Claude, Codex or Gemini CLI) develop a tool in a real loop: it writes the module, JACO runs hidden tests in a sandbox and feeds failures back until every case passes or a limit stops it. Either name an existing task (task.ref = task id or earlier job id) or give a new task: task.id, task.spec (what to build) and task.review (an ES module exporting entry and cases: [{ name, run: m => true | "why it failed" }]). You write the tests and the model on the computer writes the code, so the tests are independent. With task.id and task.spec but no review (JACO 0.25.8 or newer) it becomes a Gameboard assignment instead: separate agents write the tests, the code and, if needed, debug, each taking the next role with jaco_develop_next; roles.tests and roles.code give a role to a model on the computer (two different ones). Use goalId to report the result on that Gameboard goal. Uses the user\u2019s model quota: starts only with separate remote workshop opt-in and explicit user intent. It stops before another model call if cost metadata is unavailable. One job runs at a time. A new requestId for every new job; reuse it only to ask about the same job. Follow it with jaco_develop_status.',
     { requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new job. Reuse it only to ask again about the same job: it is never started twice.' }, task: { type: 'object', additionalProperties: false, properties: {
         ref: { type: 'string', pattern: '^(?:[a-z][a-z0-9-]{0,47}|job-[a-f0-9-]{36})$', description: 'Existing task id or job id.' },
         id: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,47}$', description: 'New task id.' },
         spec: { type: 'string', maxLength: 12000, description: 'What to build (shown to the developing model).' },
-        review: { type: 'string', maxLength: 30000, description: 'Hidden tests: ES module exporting entry and cases.' } } },
+        review: { type: 'string', maxLength: 30000, description: 'Hidden tests: ES module exporting entry and cases. Leave it out to create an assignment.' } } },
+      roles: { type: 'object', additionalProperties: false, description: 'Assignments only: which roles the computer\u2019s models take. A role left out is taken by chats.', properties: {
+        tests: { type: 'string', enum: ['claude-cli', 'codex-cli', 'gemini-cli'], description: 'Model that writes the hidden tests.' },
+        code: { type: 'string', enum: ['claude-cli', 'codex-cli', 'gemini-cli'], description: 'Model that writes the code (not the same as tests).' } } },
       provider: { type: 'string', enum: ['claude-cli', 'codex-cli', 'gemini-cli'], description: 'Which signed-in CLI on the computer writes the code (default claude-cli).' },
       model: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$', description: 'Model name for that CLI, e.g. haiku or sonnet.' },
       maxIterations: { type: 'integer', minimum: 1, maximum: 12, description: 'Attempts before stopping (default 6).' },
       budgetUsd: { type: 'number', exclusiveMinimum: 0, maximum: 10, description: 'Spend limit when the CLI reports cost (default 1).' },
       goalId: { type: 'string', pattern: GOAL.source, maxLength: 160, description: 'Gameboard goal to report the result on (id from jaco_plan).' }, chat: { type: 'string', maxLength: 60, description: 'A short name for this chat.' }, computer: COMPUTER }, ['requestId', 'task'],
     { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }),
+  tool('jaco_develop_next', 'Take the Gameboard\u2019s next task', 'jaco.write', 'Take the next open role on the Gameboard\u2019s development assignments, in turn with other chats: write the hidden tests (TESTS), write the code (CODE) or decide why the code failed (DEBUG). You hold it for 15 minutes; calling again returns the role you hold. You never get the code role for tests you wrote, nor the debug role for your own tests or code. role:null means nothing is open for you. Do the work and hand it in with jaco_develop_submit. Use the same chat name every time: it is how JACO keeps the roles apart. Needs "Computer tools for assistants" set to act and the remote workshop opt-in.',
+    { chat: { type: 'string', minLength: 1, maxLength: 60, description: 'A short, stable name for this chat, for example ChatGPT-planner.' }, computer: COMPUTER }, ['chat'],
+    { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }),
+  tool('jaco_develop_submit', 'Hand in a Gameboard task', 'jaco.write', 'Hand in the work for the role you took with jaco_develop_next: review (the hidden tests, for TESTS), code (the ES module, for CODE; you get the failing case names back and can submit again while the lease lasts) or verdict "code" or "tests" with a reason (for DEBUG). release:true gives the role back without doing it. JACO checks tests against a missing and a do-nothing tool before accepting them, and runs code only in its sandbox.',
+    { claimId: { type: 'string', pattern: '^clm-[a-f0-9-]{36}$', description: 'claimId from jaco_develop_next.' }, chat: { type: 'string', minLength: 1, maxLength: 60, description: 'The same chat name you used with jaco_develop_next.' },
+      review: { type: 'string', maxLength: 30000, description: 'TESTS: ES module exporting entry and cases.' }, code: { type: 'string', maxLength: 40000, description: 'CODE: the whole ES module.' },
+      verdict: { type: 'string', enum: ['code', 'tests'], description: 'DEBUG: which part is wrong.' }, reason: { type: 'string', maxLength: 2000, description: 'DEBUG: what is wrong and what to change.' },
+      release: { type: 'boolean', description: 'Give the role back without doing it.' }, computer: COMPUTER }, ['claimId', 'chat'],
+    { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }),
   tool('jaco_submit_goal', 'Give Aura a goal', 'jaco.goal', 'Send a goal to Aura on the user’s computer. Aura plans and works there under the user’s existing rules and approvals. Use it only when the user asked for this goal. ACCEPTED means Aura received it, not that it is done: follow it with jaco_plan. Never put passwords or keys in the goal.',
     { goal: { type: 'string', minLength: 3, maxLength: 8000, description: 'The goal in the user’s words, with the context Aura needs.' }, requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new goal. Reuse the same id only to ask again about the same request: it is never run twice.' }, computer: COMPUTER }, ['goal', 'requestId'],
     { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }),
@@ -431,7 +446,18 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       return answer({ entries: (Array.isArray(body?.entries) ? body.entries : []).slice(0, 50).map(e => ({ id: text(e?.id, 40), ...(e?.goalId ? { goalId: text(e.goalId, 160) } : {}), at: text(e?.at, 40), kind: text(e?.kind, 20), chat: text(e?.chat, 60), text: text(e?.text, 2000) })), total: Number(body?.total) || 0 });
     },
     async jaco_develop_status(account, args) {
-      return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/status', { body: args.jobId ? { jobId: args.jobId } : {} }));
+      const body = args.jobId ? { jobId: args.jobId } : args.assignmentId ? { assignmentId: args.assignmentId } : args.goalId ? { goalId: args.goalId } : {};
+      return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/status', { body }));
+    },
+    async jaco_develop_next(account, args) {
+      return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/next', { body: { chat: args.chat } }));
+    },
+    async jaco_develop_submit(account, args) {
+      const work = [args.review, args.code, args.reason].filter(v => typeof v === 'string').join('\n');
+      if (SECRET.test(work)) throw new Refusal('SECRET_IN_WORK', 'The work looks like it contains a key or password. Remove it.');
+      if (args.release !== true && ![args.review, args.code, args.verdict].some(v => typeof v === 'string' && v)) throw new Refusal('WORK_MISSING', 'Give review (TESTS), code (CODE) or verdict and reason (DEBUG), or release:true.');
+      return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/submit', { body: { claimId: args.claimId, chat: args.chat,
+        review: args.review, code: args.code, verdict: args.verdict, reason: args.reason, release: args.release === true }, timeoutMs: 120_000 }));
     },
     async jaco_develop_test(account, args) {
       if (SECRET.test(args.code)) throw new Refusal('SECRET_IN_CODE', 'The module looks like it contains a key or password. Remove it.');
@@ -439,10 +465,16 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     },
     async jaco_develop_start(account, args) {
       const task = args.task || {};
-      if (!task.ref && !(task.id && task.spec && task.review)) throw new Refusal('TASK_INCOMPLETE', 'Give task.ref, or task.id, task.spec and task.review.');
+      if (!task.ref && !(task.id && task.spec)) throw new Refusal('TASK_INCOMPLETE', 'Give task.ref, or task.id and task.spec (with task.review for a job, without it for an assignment).');
+      if (args.roles?.tests && args.roles.tests === args.roles?.code) throw new Refusal('ROLES_MUST_DIFFER', 'Tests and code must come from different models, or the tests are not independent.');
       if (SECRET.test(String(task.spec || '') + String(task.review || ''))) throw new Refusal('SECRET_IN_TASK', 'The task looks like it contains a key or password. Remove it.');
       const body = await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/start', { body: { requestId: args.requestId, task,
-        provider: args.provider, model: args.model, maxIterations: args.maxIterations, budgetUsd: args.budgetUsd, goalId: args.goalId, chat: args.chat || '' } });
+        roles: args.roles, provider: args.provider, model: args.model, maxIterations: args.maxIterations, budgetUsd: args.budgetUsd, goalId: args.goalId, chat: args.chat || '' } });
+      if (body?.assignment) {
+        const a = body.assignment;
+        return answer({ assignmentId: text(a.id, 60), stage: text(a.stage, 20), duplicate: a.duplicate === true, roles: a.auto ?? null,
+          message: a.duplicate ? 'This requestId already has an assignment; nothing new was created.' : 'The assignment is on the Gameboard. Chats take its open roles with jaco_develop_next; follow it with jaco_develop_status and assignmentId.' });
+      }
       const job = body?.job || {};
       return answer({ state: text(job.state, 20), jobId: text(job.id, 60), duplicate: job.duplicate === true,
         message: job.duplicate ? 'This requestId already has a job; nothing new was started. Read it with jaco_develop_status.' : 'The job runs on the computer. It is not done yet: follow it with jaco_develop_status.' });

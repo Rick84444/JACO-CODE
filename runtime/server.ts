@@ -159,6 +159,7 @@ import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { createToolWorkshop, reportToMemory, workshopConsent } from './src/server/connected/toolWorkshop.mjs';
+import { agentName } from './src/server/connected/toolWorkshopAssignments.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
 import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest } from "../agents/lib/plan-model-authority.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
@@ -3158,7 +3159,31 @@ const notifyPhone = async (action) => {
       const summary = `Tool workshop ${job.task.id}: ${job.state}` + (job.result ? ` after ${job.result.iterations} attempt(s), ${job.result.stopReason}` : '') + (job.error ? `: ${job.error}` : '');
       if (job.goalId) { try { planComments.addAssistant({ graphId: job.goalId, nodeKey: undefined, text: summary, chat: 'Tool workshop' }); } catch { /* the job outcome stays recorded */ } }
       seerLiveWorkstream.record({ actor: 'Tool workshop', type: 'tool_workshop.job.finished', message: summary, verified: job.state === 'ACCEPTED' && Boolean(job.result?.codeHash), receipt: { jobId: job.id, state: job.state, task: job.task.id, codeHash: job.result?.codeHash ?? null } });
+    },
+    // Development assignments: the computer's models take their roles only while the local workshop opt-in is on.
+    allowModels: () => workshopConsent().localEnabled,
+    onAssignment: (assignment: any, event: any) => {
+      const text = assignmentEventText(assignment, event);
+      if (!text) return;
+      try { sharedMemory.add({ kind: ['DONE', 'BLOCKED'].includes(assignment.stage) ? 'result' : 'note', text, chat: 'Tool workshop', source: 'tool-workshop', goalId: assignment.goalId || '' }); } catch { /* memory full: the assignment keeps its own history */ }
+      if (assignment.goalId) { try { planComments.addAssistant({ graphId: assignment.goalId, nodeKey: undefined, text, chat: 'Tool workshop' }); } catch { /* the assignment keeps its own history */ } }
+      seerLiveWorkstream.record({ actor: 'Tool workshop', type: `tool_workshop.assignment.${event.type}`, message: text, verified: event.type === 'code.accepted', receipt: { assignmentId: assignment.id, stage: assignment.stage, round: assignment.round } });
     } });
+  function assignmentEventText(a: any, e: any): string | null {
+    const who = e.agent ? ` by ${e.agent}` : '';
+    const name = `Workshop assignment ${a.task.id}`;
+    switch (e.type) {
+      case 'created': return `${name} created: it waits for someone to write the tests.`;
+      case 'tests.accepted': return `${name}: tests accepted${who} (${e.cases} cases). Next: someone else writes the code.`;
+      case 'code.accepted': return `${name}: DONE. The code${who} passed ${e.passed}/${e.total} hidden tests.`;
+      case 'code.exhausted': return `${name}: the code${who} did not pass. Next: a debugger who wrote neither decides whether the code or the tests are wrong.`;
+      case 'debug.code': return `${name}: the debugger${who} blamed the code (round ${a.round}): ${e.reason}`;
+      case 'debug.tests': return `${name}: the debugger${who} blamed the tests (round ${a.round}): ${e.reason}`;
+      case 'blocked': return `${name}: BLOCKED after ${a.round} rounds. Last finding: ${e.reason}`;
+      case 'computer.gave_up': case 'computer.interrupted': return `${name}: the computer's model stopped${who}: ${e.reason} The role is open to chats.`;
+      default: return null;
+    }
+  }
   const requireWorkshopOptIn = (remote: boolean) => {
     const policy = workshopConsent();
     if (!(remote ? policy.remoteEnabled : policy.localEnabled)) {
@@ -3176,11 +3201,28 @@ const notifyPhone = async (action) => {
   };
   const workshopJob = (req: express.Request, origin: string) => toolWorkshop.start({ requestId: req.body?.requestId, task: req.body?.task,
     provider: req.body?.provider, model: req.body?.model, maxIterations: req.body?.maxIterations, budgetUsd: req.body?.budgetUsd, goalId: req.body?.goalId, origin });
-  const workshopChat = (req: express.Request) => 'chat:' + String(req.body?.chat || 'assistant').replace(/[^\w .-]/g, '').slice(0, 60);
-  app.post('/api/aura/workbench/link/develop/start', requireLocalUi, workshopRoute(req => { workshopAccess('act'); requireWorkshopOptIn(true); return { job: workshopJob(req, workshopChat(req)) }; }));
+  const workshopChat = (req: express.Request) => agentName(req.body?.chat || 'assistant');
+  // A task with a spec but no tests (and no ref) becomes an assignment: separate agents write the tests and the code.
+  const workshopAssignment = (req: express.Request, origin: string) => toolWorkshop.assignments.create({ requestId: req.body?.requestId, goalId: req.body?.goalId,
+    taskId: req.body?.task?.id, spec: req.body?.task?.spec, auto: { tests: req.body?.roles?.tests || null, code: req.body?.roles?.code || null }, origin });
+  const isAssignment = (req: express.Request) => Boolean(req.body?.task && !req.body.task.ref && req.body.task.review === undefined);
+  app.post('/api/aura/workbench/link/develop/start', requireLocalUi, workshopRoute(req => { workshopAccess('act'); requireWorkshopOptIn(true);
+    return isAssignment(req) ? { assignment: workshopAssignment(req, workshopChat(req)) } : { job: workshopJob(req, workshopChat(req)) }; }));
+  app.post('/api/aura/workbench/link/develop/next', requireLocalUi, workshopRoute(req => { workshopAccess('act'); requireWorkshopOptIn(true);
+    const role = toolWorkshop.assignments.next({ agent: workshopChat(req) });
+    return role ? { role } : { role: null, message: 'Nothing for you on the Gameboard right now: no open role you may take.' }; }));
+  app.post('/api/aura/workbench/link/develop/submit', requireLocalUi, workshopRoute(async req => { workshopAccess('act'); requireWorkshopOptIn(true);
+    const agent = workshopChat(req), claimId = req.body?.claimId;
+    if (req.body?.release === true) return { assignment: toolWorkshop.assignments.release({ claimId, agent, reason: req.body?.reason }) };
+    return { outcome: await toolWorkshop.assignments.submit({ claimId, agent, review: req.body?.review, code: req.body?.code, verdict: req.body?.verdict, reason: req.body?.reason }) }; }));
   app.post('/api/aura/workbench/link/develop/test', requireLocalUi, workshopRoute(async req => { workshopAccess('act'); requireWorkshopOptIn(true); return { review: await toolWorkshop.test({ taskRef: req.body?.taskRef, code: req.body?.code }) }; }));
-  app.post('/api/aura/workbench/link/develop/status', requireLocalUi, workshopRoute(req => { workshopAccess('read'); return req.body?.jobId ? { job: toolWorkshop.status(req.body.jobId) } : { ...toolWorkshop.catalog(), enabled: workshopConsent().remoteEnabled }; }));
+  app.post('/api/aura/workbench/link/develop/status', requireLocalUi, workshopRoute(req => { workshopAccess('read');
+    if (req.body?.jobId) return { job: toolWorkshop.status(req.body.jobId) };
+    if (req.body?.assignmentId) return { assignment: toolWorkshop.assignments.get(req.body.assignmentId) };
+    return { ...toolWorkshop.catalog(), assignments: toolWorkshop.assignments.list({ goalId: req.body?.goalId || undefined }), enabled: workshopConsent().remoteEnabled }; }));
   app.get('/api/aura/workbench/develop', requireLocalUiSameOrigin, workshopRoute(() => ({ ...toolWorkshop.catalog(), enabled: workshopConsent().localEnabled })));
+  app.get('/api/aura/workbench/develop/assignments', requireLocalUiSameOrigin, workshopRoute(req => ({ assignments: toolWorkshop.assignments.list({ goalId: String(req.query.goalId || '') || undefined }), enabled: workshopConsent().localEnabled })));
+  app.post('/api/aura/workbench/develop/assignments', requireLocalUiSameOrigin, workshopRoute(req => { requireWorkshopOptIn(false); return { assignment: workshopAssignment(req, 'gameboard') }; }));
   app.get('/api/aura/workbench/develop/:id', requireLocalUiSameOrigin, workshopRoute(req => ({ job: toolWorkshop.status(req.params.id) })));
   app.post('/api/aura/workbench/develop/start', requireLocalUiSameOrigin, workshopRoute(req => { requireWorkshopOptIn(false); return { job: workshopJob(req, 'gameboard') }; }));
   app.get('/api/aura/plan/comments', requireLocalUi, (req, res) => res.json({ success: true, comments: planComments.list(String(req.query.graphId || '') || undefined) }));
