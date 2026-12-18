@@ -973,7 +973,7 @@ test('direct MCP tools share one workspace and one receipt per request without a
   const token = (await w.connect('owner')).tokens.access_token;
   const pc = await w.pc('owner', async rpc => {
     const ok = data => ({ status: 200, body: { success: true, ...data } });
-    if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.7' });
+    if (rpc.path === '/api/runtime/identity') return ok({ version: '0.25.8' });
     const fn = { read: 'read', search: 'search', edit: 'proposeEdit', write: 'proposeWrite', status: 'status' }[rpc.path.split('/').pop()];
     assert.ok(fn && rpc.path.includes('/workspace/'));
     try { return ok(await ws[fn](fn === 'status' ? rpc.body.actionId : rpc.body)); }
