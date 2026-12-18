@@ -73,7 +73,7 @@ export function refuseLegacyLinkTerminalAction(action) {
 // (standing access or a "shell" mandate), the project folder as working directory, a scrubbed environment,
 // a timeout and capped output.
 export const EXEC_LANGUAGES = Object.freeze(['shell', 'python', 'node']);
-const MAX_CODE = 20_000, EXEC_DEFAULT_SECONDS = 30, EXEC_MAX_SECONDS = 120;
+const MAX_CODE = 20_000, EXEC_DEFAULT_SECONDS = 30, EXEC_MAX_SECONDS = 40;
 const DANGEROUS_CODE = [
   [/\brm\s+(-[a-z]*\s+)*-[a-z]*[rf][a-z]*\s+(-[a-z]*\s+)*(\/|~|\$HOME|\*|\.\.?)(\s|$|\/\*)/i, 'recursive delete of a root, home or parent folder'],
   [/\b(del|erase|rmdir|rd)\b[^\n]*\s\/[sq]\b[^\n]*\b[a-z]:[\\/]*(\s|$)/i, 'bulk delete of a drive'],
@@ -85,10 +85,10 @@ const DANGEROUS_CODE = [
   [/:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, 'fork bomb'],
   [/\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|;]*\|\s*(sudo\s+)?(sh|bash|zsh|python3?|node|iex|Invoke-Expression|pwsh|powershell)\b/i, 'downloading and running code in one step'],
   [/\b(iex|Invoke-Expression)\b[^\n]*\b(DownloadString|Invoke-WebRequest|iwr|irm)\b/i, 'downloading and running code in one step'],
-  [/(^|[\s"'=:(\/\\])(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.docker[\\/]config\.json)([\s"'\/\\)]|$)/i, 'reading private keys or credential files'],
-  [/(^|[\\/\s"'=])(\.env(\.[\w.-]+)?|id_(rsa|ed25519|ecdsa)|[\w.-]+\.(pem|key|pfx|p12|kdbx))(\s|$|["'\)])/i, 'reading secrets or key files'],
-  [/(^|[\\/\s"'])\.jaco([\\/\s"']|$)|(^|[\\/\s"'])\.agent-state([\\/\s"']|$)/i, 'touching JACO internal state'],
-  [/(^|[\\/\s"'])\.git([\\/\s"']|$)(?!ignore|attributes|modules)/i, 'touching the .git folder directly (use git commands instead)'],
+  [/(^|[\s"'=:(\/\\])(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.docker[\\/]config\.json)([\s"'\/\\)\];|&<>`]|$)/i, 'reading private keys or credential files'],
+  [/(^|[\\/\s"'=])(\.env(\.[\w.-]+)?|id_(rsa|ed25519|ecdsa)|[\w.-]+\.(pem|key|pfx|p12|kdbx))(?=[\s"')\];|&<>`]|$)/i, 'reading secrets or key files'],
+  [/(^|[\\/\s"'=])\.jaco([\\/\s"';|&<>`]|$)|(^|[\\/\s"'=])\.agent-state([\\/\s"';|&<>`]|$)/i, 'touching JACO internal state'],
+  [/(^|[\\/\s"'=])\.git([\\/\s"';|&<>`]|$)/i, 'touching the .git folder directly (use git commands instead)'],
   [/\b(stripe|paypal|swish|klarna|bankid)\b[^\n]*\b(charge|payout|transfer|pay|refund)\b|\bsend[-_ ]?money\b|\bwire[-_ ]?transfer\b/i, 'moving money'],
 ];
 export function checkExecCode(code) {
