@@ -36,7 +36,7 @@ export function negotiateLinkCapabilities(message) {
     capabilities:[...COMPATIBLE_READS].filter(([name])=>accepted.has(name)).map(([name,schema])=>({name,schema}))};
 }
 export const REMOTE_COMMAND_RETIRED = 'REMOTE_COMMAND_RETIRED';
-export const REMOTE_COMMAND_RETIRED_MESSAGE = 'Commands cannot be submitted from chat. Nothing was queued or run. Use the local JACO Terminal manually.';
+export const REMOTE_COMMAND_RETIRED_MESSAGE = 'jaco_run is retired. Nothing was queued or run. Use jaco_exec for shell, Python or Node, or the local JACO Terminal manually.';
 export const MAX_REQUEST_BYTES = 48 * 1024;
 export const MAX_MESSAGE_BYTES = 320 * 1024;
 export const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -133,6 +133,7 @@ const WRITES = new Set([
   '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
   '/api/aura/workbench/link/workspace/activate', // activate local JACO inside mandate; receipt AKTIVERAD or exact error
   '/api/aura/workbench/link/workspace/command', // one named command inside mandate; no shell, no free text
+  '/api/aura/workbench/link/workspace/exec', // free-text shell, Python or Node under standing access or a "shell" mandate; dangerous patterns refused, secrets scrubbed
   '/api/aura/workbench/link/workspace/eyes-hands', // LaserVision/HandsOff/Nova unified status
   '/api/aura/workbench/link/update', // update check/status/install; install is signed-only and always receipts
   '/api/aura/workbench/link/develop/start', // tool workshop job on this computer; needs "act" access, one job at a time
