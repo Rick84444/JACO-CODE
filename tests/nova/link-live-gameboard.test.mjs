@@ -10,7 +10,8 @@ test('only an operator decision dispatches an approval; no blanket browser grant
   assert.doesNotMatch(html, /auto-approve|Approve everything/i);
   assert.match(js, /run:async\(\)=>decision\(a,action\)/);
   assert.match(js, /if\(!confirm\('Decision: '/);
-  assert.match(js, /if\(decisionBusy\.has\(key\)\)return/);
+  // Busy guard stays, but a repeated press is never silent.
+  assert.match(js, /if\(decisionBusy\.has\(key\)\)\{status\('Decision already being applied/);
 });
 
 test('idle polling checks account presence, not quota-bearing runtime data', () => {
