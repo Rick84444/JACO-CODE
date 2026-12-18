@@ -40,3 +40,19 @@ test('manual update-key check cannot package a distributable update', () => {
   assert.match(probe, /--check-pinned-key --key-id/);
   assert.doesNotMatch(probe, /--payload|--out-dir|upload-artifact/);
 });
+
+test('only the explicit 0.25.6 stable tag may use an unsigned Setup without weakening update verification', () => {
+  const product = JSON.parse(fs.readFileSync(path.join(root, 'windows/product/version.json'), 'utf8'));
+  assert.equal(product.allowUnsignedStable, true);
+  assert.equal(product.version, '0.25.6');
+  assert.match(workflow, /\$allowUnsigned -and \(\$version -ne '0\.25\.6' -or \$channel -ne 'stable'\)/);
+  assert.match(workflow, /if \(\$env:GITHUB_REF -like 'refs\/tags\/\*' -and \$env:JACO_ALLOW_UNSIGNED_STABLE -eq 'true'\)/);
+  assert.match(workflow, /WINDOWS_UNSIGNED_STABLE_ALLOWED/);
+  assert.match(workflow, /signatureStatus=\$signatureStatus/);
+  assert.match(workflow, /outputs\.signature_status == 'unsigned'/);
+  assert.match(workflow, /Unsigned Windows installer:[^\n]+SmartScreen/);
+  const update = workflow.split('Package and sign Windows update (required for stable tags)')[1].split('SHA256 release manifest')[0];
+  assert.match(update, /WINDOWS_STABLE_UPDATE_SIGNING_REQUIRED/);
+  assert.match(update, /--require-pinned-key/);
+  assert.doesNotMatch(update, /JACO_ALLOW_UNSIGNED_STABLE/);
+});

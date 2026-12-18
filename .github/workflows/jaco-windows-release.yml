@@ -62,6 +62,7 @@ jobs:
       version: ${{ steps.product-version.outputs.version }}
       version_changed: ${{ steps.product-version.outputs.version_changed }}
       channel: ${{ steps.product-version.outputs.channel }}
+      signature_status: ${{ steps.release-manifest.outputs.signature_status }}
     env:
       PUPPETEER_SKIP_DOWNLOAD: '1'
     steps:
@@ -85,6 +86,10 @@ jobs:
           # when the version changes (the in-app updater never offers pre-releases).
           $channel = if ($product.channel) { [string]$product.channel } else { 'stable' }
           if ($channel -notin @('stable','preview')) { throw "RELEASE_CHANNEL_INVALID:$channel" }
+          $allowUnsigned = $product.allowUnsignedStable
+          if ($null -ne $allowUnsigned -and $allowUnsigned -isnot [bool]) { throw 'RELEASE_UNSIGNED_POLICY_INVALID' }
+          $allowUnsigned = ($allowUnsigned -eq $true)
+          if ($allowUnsigned -and ($version -ne '0.25.6' -or $channel -ne 'stable')) { throw 'RELEASE_UNSIGNED_EXCEPTION_SCOPE_INVALID' }
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'RELEASE_VERSION_INVALID' }
           if ($env:GITHUB_REF -like 'refs/tags/*') {
             if ($env:GITHUB_REF_NAME -ne "v$version") { throw "TAG_VERSION_MISMATCH expected=v$version actual=$env:GITHUB_REF_NAME" }
@@ -105,6 +110,8 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version_changed=$changed" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "JACO_ALLOW_UNSIGNED_STABLE=$($allowUnsigned.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "JACO_CODESIGNED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Verify the disposable standard Windows profile before packaging
         timeout-minutes: 5
         shell: pwsh
@@ -270,7 +277,13 @@ jobs:
           CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
           CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
         run: |
-          if (-not $env:CODESIGN_PFX_BASE64) { throw 'WINDOWS_STABLE_CODESIGN_REQUIRED' }
+          if (-not $env:CODESIGN_PFX_BASE64) {
+            if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:JACO_ALLOW_UNSIGNED_STABLE -eq 'true') {
+              Write-Host 'WINDOWS_UNSIGNED_STABLE_ALLOWED: explicit allowUnsignedStable, installer is unsigned and SmartScreen may warn'
+              return
+            }
+            throw 'WINDOWS_STABLE_CODESIGN_REQUIRED'
+          }
           $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
           $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64))
@@ -281,6 +294,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'SIGNTOOL_SIGN_FAILED' }
             & $signtool.FullName verify /pa $exe
             if ($LASTEXITCODE -ne 0) { throw 'SIGNTOOL_VERIFY_FAILED' }
+            "JACO_CODESIGNED=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           } finally { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
       - name: Verify the update signing key without publishing
         if: github.event_name == 'workflow_dispatch' && inputs.verify_update_key == true
@@ -307,13 +321,16 @@ jobs:
           node scripts/sign-windows-update.mjs --payload $zip --version $env:JACO_VERSION --source-commit $env:GITHUB_SHA --key-id $env:JACO_UPDATE_SIGNING_KEY_ID --out-dir $dir --require-pinned-key
           if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_STABLE_UPDATE_SIGNING_FAILED' }
       - name: SHA256 release manifest
+        id: release-manifest
         shell: pwsh
         run: |
           $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $output = Join-Path (Split-Path $exe -Parent) ((Split-Path $exe -Leaf) + '.sha256')
           "$hash  $(Split-Path $exe -Leaf)" | Out-File $output -Encoding ascii
-          $receipt = @{ schema='jaco.windows-release-receipt/v1'; sourceCommit=$env:GITHUB_SHA; version=$env:JACO_VERSION; sha256=$hash; file=(Split-Path $exe -Leaf) } | ConvertTo-Json
+          $signatureStatus = if ($env:JACO_CODESIGNED -eq 'true') { 'signed' } else { 'unsigned' }
+          "signature_status=$signatureStatus" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $receipt = @{ schema='jaco.windows-release-receipt/v1'; sourceCommit=$env:GITHUB_SHA; version=$env:JACO_VERSION; sha256=$hash; file=(Split-Path $exe -Leaf); codesigned=($env:JACO_CODESIGNED -eq 'true'); signatureStatus=$signatureStatus } | ConvertTo-Json
           $receipt | Out-File "$exe.receipt.json" -Encoding ascii
           Write-Host "WINDOWS_INSTALLER_SHA256=$hash sourceCommit=$env:GITHUB_SHA"
       - uses: actions/upload-artifact@v4
@@ -349,6 +366,8 @@ jobs:
           tag_name: v${{ needs.windows-setup.outputs.version }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
+          body: >-
+            ${{ needs.windows-setup.outputs.signature_status == 'unsigned' && needs.windows-setup.outputs.channel == 'stable' && 'Unsigned Windows installer: no Authenticode publisher signature. Windows SmartScreen may warn. Verify the SHA-256 in the .sha256 file and receipt.json; the auto-update payload is signed with the pinned JACO update key.' || 'Windows installer release. Verify the SHA-256 in the .sha256 file and receipt.json.' }}
           files: |
             release/JACO-Setup-*-win-x64.exe
             release/JACO-Setup-win-x64.exe
