@@ -165,3 +165,14 @@ test('the runtime uses the plan only for the operator\'s own interface and never
   assert.match(server, /background: !fromOperatorInterface/);
   assert.match(server, /const planOnly = chatChoice\?\.providerId === 'chatgpt-plan'/);
 });
+
+
+test('an expired plan can be switched off without reconnecting or removing the account', async () => {
+  const store=memoryStore(record({reconnect:true,use:{enabled:true,model:'plan-model',backgroundAllowed:true}}));
+  const plan=session(store,openai());
+  assert.equal(plan.status().state,'expired');
+  assert.throws(()=>plan.use({enabled:true,model:'plan-model'}),/SIWC_SESSION_REQUIRED/);
+  assert.equal(plan.use({enabled:false}).use.enabled,false);
+  assert.ok(store.saved);
+  assert.equal(session(store,openai()).status().use.enabled,false);
+});

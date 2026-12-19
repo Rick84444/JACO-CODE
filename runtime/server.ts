@@ -105,7 +105,7 @@ import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
 import { admitAuraGoal, auraGoalReceipt } from "./src/server/connected/auraGoalAdmission.mjs";
 import { WORKSPACE_CONTROL_INSTRUCTION, STAGE_CONTROL_INSTRUCTION, workspaceReplyText, desktopAppCatalog, validateDesktopWindow, DESKTOP_CONTROL_INSTRUCTION } from "./src/lib/workspaceActions.mjs";
 import { PERFORMANCE_INSTRUCTION } from "./src/lib/auraPerformance.mjs";
-import { operatorStageAssets } from "./operator-stage/assets.mjs";
+import { operatorStageAssets, desktopIdeRoute } from "./operator-stage/assets.mjs";
 import { webSearch } from "./src/server/mcp/webSearch.mjs";
 import { geminiSpeak, geminiSpeakStream } from "./src/server/connected/geminiVoice.mjs";
 import { createStackRepair } from "./src/server/connected/stackRepair.mjs";
@@ -8662,7 +8662,13 @@ const notifyPhone = async (action) => {
   });
   // The IDE, unchanged, one address further in.
   // (Rewritten to the page itself: a rewrite to the folder made the static server redirect /ide to /ide/.)
-  app.get(['/ide', '/ide/'], (req, _res, next) => { req.url = '/index.html'; next(); });
+  app.get(['/ide', '/ide/'], (req, res, next) => {
+    res.vary('Sec-Fetch-Dest');
+    const target = desktopIdeRoute(req, stageReady, ideHost());
+    if (target) return res.redirect(302, target);
+    req.url = '/index.html';
+    next();
+  });
 
   // Serve static files from public/ directory
   app.use(express.static(path.join(WORKSPACE_ROOT, "public")));

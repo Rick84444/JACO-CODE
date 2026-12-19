@@ -7,6 +7,11 @@ export function createMissionDispatcher({ missionGraph, createNova, cancelNova, 
     const run = (async () => {
       let nova = { id: entry.nova_mission_id };
       if (!nova.id) {
+        // A pending dispatch may have lost its response. Do not create or replay it
+        // while the graph is quarantined for an unknown outcome.
+        const before = missionGraph.get(entry.graph_id);
+        if (!before) throw new Error('MISSION_GRAPH_NOT_FOUND');
+        if (before.policy?.outcome_unknown) throw new Error('GRAPH_OUTCOME_UNKNOWN');
         nova = await createNova(entry.spec);
         if (!nova?.id) throw new Error('NOVA_MISSION_ID_MISSING');
         missionGraph.recordDispatch(entry.idempotency_key, nova.id);
@@ -14,11 +19,18 @@ export function createMissionDispatcher({ missionGraph, createNova, cancelNova, 
       const graph = missionGraph.get(entry.graph_id);
       if (!graph) throw new Error('MISSION_GRAPH_NOT_FOUND');
       const node = graph.nodes.find(item => item.key === entry.node_key);
-      if (!['ACTIVE','NEEDS_REPLAN'].includes(graph.status) || graph.policy?.outcome_unknown) {
+      if (graph.status === 'CANCELLED' && graph.policy?.cancelled_by === 'operator') {
+        missionGraph.linkPreparedDispatch(entry.idempotency_key, nova.id);
         await cancelNova(nova.id);
         missionGraph.settleDispatch(entry.idempotency_key);
         emit('mission_graph.dispatch_cancelled', { graph_id: graph.id, node_key: entry.node_key, nova_mission_id: nova.id });
         return { graph: missionGraph.get(graph.id), nova, cancelled: true };
+      }
+      if (!['ACTIVE','NEEDS_REPLAN'].includes(graph.status) || graph.policy?.outcome_unknown) {
+        missionGraph.linkPreparedDispatch(entry.idempotency_key, nova.id);
+        missionGraph.settleDispatch(entry.idempotency_key);
+        emit('mission_graph.dispatch_linked_inactive', { graph_id: graph.id, node_key: entry.node_key, nova_mission_id: nova.id });
+        return { graph: missionGraph.get(graph.id), nova, linkedInactive: true };
       }
       if (node?.nova_mission_id !== nova.id) missionGraph.bindNova(graph.id, entry.node_key, nova.id);
       missionGraph.settleDispatch(entry.idempotency_key);

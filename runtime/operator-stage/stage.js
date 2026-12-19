@@ -1455,6 +1455,11 @@ addEventListener('click', e => { if (!$('modelPop').hidden && !e.target.closest(
 // ---------- The IDE beside Aura (same origin, local only) ----------
 const savedSplit = (() => { try { return Number(localStorage.getItem('jaco.stage.split')) || 0; } catch { return 0; } })();
 if (savedSplit >= 320) document.documentElement.style.setProperty('--split', savedSplit + 'px');
+function attachIde(frame) {
+  if (frame.getAttribute('src')) return;
+  const query = viewQuery.get('desktopIde');
+  frame.src = '/ide' + (query?.startsWith('?') ? query : '?view=code') + (query === null ? '' : location.hash);
+}
 function setIde(open) {
   if(gallery){if(open)gallery.open('ide');else gallery.visibility('ide','closed');return;}
   if ($('idePane').hidden === !open) return;
@@ -1463,7 +1468,7 @@ function setIde(open) {
   $('ideToggle').setAttribute('aria-pressed', String(open));
   $('ideToggle').textContent = open ? 'Full Aura' : 'Open IDE';
   if (!open) aura.setCompact(false);
-  if (open && !$('ideFrame').src) $('ideFrame').src = '/ide?view=code';
+  if (open) attachIde($('ideFrame'));
   saveWorkspaceLayout();
 }
 $('ideToggle').addEventListener('click', () => setIde($('idePane').hidden));
@@ -1585,7 +1590,7 @@ function createGalleryDesktop(){
       return;
     }
     if(id==='chat'){host.append($('log'),$('composer'),$('voiceNote'),$('stageAlert'));return;}
-    if(id==='ide'){const frame=$('ideFrame');host.append(frame);if(!frame.getAttribute('src'))frame.src='/ide?view=code';return;}
+    if(id==='ide'){const frame=$('ideFrame');host.append(frame);attachIde(frame);return;}
     if(id==='files'){fileView(host);return;}
     if(id==='agents'){dataView(host,'agents');return;}
     if(id==='plugins'){dataView(host,'plugins');return;}
@@ -2166,5 +2171,6 @@ if (detached) {
   for(const start of [header,loadHistory,pollTerminals,pollCalls,connectLive,refreshBoard,()=>initSetup({autoOpen:!gallery}).then(()=>gallery?.refreshApps())]){
     try{Promise.resolve(start()).catch(error=>console.error('Startup:',start.name,error));}catch(error){console.error('Startup:',start.name,error);}
   }
-  if(!gallery)$('input').focus();
+  if(viewQuery.has('desktopIde'))setIde(true);
+  else if(!gallery)$('input').focus();
 }

@@ -421,7 +421,11 @@ export async function resolveServicePorts(c, io = {}) {
   const moves = [];
   for (const { key, service } of checks) {
     const port = c.ports[key];
-    if ((await probeService(service)).state === 'READY') continue;
+    const observation = await probeService(service);
+    if (observation.state === 'READY') continue;
+    // A different JACO release is still a runtime, not a foreign app whose port can be bypassed.
+    if (key === 'runtime' && observation.data?.success === true && observation.data?.product === 'JACO Autonomus IDE')
+      throw new Error('OTHER_JACO_RUNTIME_RUNNING:runtime');
     if (!(await isOccupied(port))) continue;
     try { if (await owns(c, service)) continue; }
     catch (error) {

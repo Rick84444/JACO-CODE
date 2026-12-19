@@ -24,7 +24,7 @@ export class DurableMissionBus {
     fs.mkdirSync(this.stateDir, { recursive: true, mode: 0o700 });
     this.dbPath = options.dbPath || path.join(this.stateDir, 'mission-bus.sqlite');
     this.db = new DatabaseSync(this.dbPath);
-    this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
+    this.db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS missions (
         id TEXT PRIMARY KEY, goal TEXT NOT NULL, source TEXT NOT NULL,

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import {makeDesktopTaskButton,desktopTaskButtonState} from '../../site/jacocode.com/public/link/desktop-taskbar.mjs';
 import {DESKTOP_APPS,desktopAppCatalog,parseDesktopCommand,parseDesktopDirectives,validateDesktopWindow} from '../../runtime/src/lib/workspaceActions.mjs';
 const stage=fs.readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
-const code=stage.slice(stage.indexOf('function createGalleryDesktop(){'),stage.indexOf("\nif (detached) {",stage.indexOf("function createGalleryDesktop(){")));
+const code=stage.slice(stage.indexOf('function attachIde(frame)'),stage.indexOf('function setIde(open)')) + stage.slice(stage.indexOf('function createGalleryDesktop(){'),stage.indexOf("\nif (detached) {",stage.indexOf("function createGalleryDesktop(){")));
 class Element {
   constructor(tag='div'){this.tag=tag;this.children=[];this.style={};this.dataset={};this.hidden=false;this.events={};this.attributes={};this.classList={add(){},remove(){}};}
   append(...nodes){for(const node of nodes){if(node.parent)node.parent.children=node.parent.children.filter(x=>x!==node);node.parent=this;this.children.push(node);}}
@@ -19,7 +19,7 @@ class Element {
 function fixture(){
  const ids=new Map(),$=id=>{if(!ids.has(id))ids.set(id,new Element());return ids.get(id);};
  let compact=false;
- const context={$,makeDesktopTaskButton,desktopTaskButtonState,gameboardMark:size=>{const el=new Element('span');el.className='gameboard-mark';el.dataset.size=String(size);return el;},DESKTOP_APPS,validateDesktopWindow,desktopAppCatalog,PANELS:{mission:{title:'Gameboard'},tools:{title:'Live activity'},browser:{title:'Browser'},'term:node':{title:'Node'}},holo:id=>({el:$(id)}),aura:{setCompact:v=>compact=v},document:{body:new Element(),createElement:tag=>new Element(tag),addEventListener(){}},setInterval(){return 1;},addEventListener(){},refreshBoard(){},refreshTabs(){},refreshBrowserView(){},saveWorkspaceLayout(){},gallery:null,boardWindow:'open'};
+ const context={$,viewQuery:new URLSearchParams(),location:{hash:''},makeDesktopTaskButton,desktopTaskButtonState,gameboardMark:size=>{const el=new Element('span');el.className='gameboard-mark';el.dataset.size=String(size);return el;},DESKTOP_APPS,validateDesktopWindow,desktopAppCatalog,PANELS:{mission:{title:'Gameboard'},tools:{title:'Live activity'},browser:{title:'Browser'},'term:node':{title:'Node'}},holo:id=>({el:$(id)}),aura:{setCompact:v=>compact=v},document:{body:new Element(),createElement:tag=>new Element(tag),addEventListener(){}},setInterval(){return 1;},addEventListener(){},refreshBoard(){},refreshTabs(){},refreshBrowserView(){},saveWorkspaceLayout(){},gallery:null,boardWindow:'open'};
  const g=vm.runInNewContext(code+'\ncreateGalleryDesktop()',context);
  context.gallery=g;
  return {g,$,get compact(){return compact;}};

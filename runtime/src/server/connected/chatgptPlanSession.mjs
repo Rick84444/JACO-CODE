@@ -70,7 +70,7 @@ export class ChatGPTPlanSession {
   }
   /** @param {{enabled?: boolean, model?: string, backgroundAllowed?: boolean}} [choice] */
   use({enabled,model=this.#use.model,backgroundAllowed=this.#use.backgroundAllowed}={}) {
-    if(!this.status().connected)throw new Error('SIWC_SESSION_REQUIRED');
+    if(enabled && !this.status().connected)throw new Error('SIWC_SESSION_REQUIRED');
     if(enabled&&!this.#models.some(m=>m.id===model))throw new Error('SIWC_MODEL_NOT_DISCOVERED');
     this.#use={enabled:enabled===true,model:String(model||''),backgroundAllowed:backgroundAllowed===true};
     this.#save();return this.status();
