@@ -1,7 +1,7 @@
 {
   "product": "JACO Cognitive Runtime",
-  "version": "0.25.9",
-  "releaseId": "jaco-code-0.25.9",
+  "version": "0.25.10",
+  "releaseId": "jaco-code-0.25.10",
   "canonical": false,
   "status": "RELEASE_CANDIDATE",
   "canonicalGui": "JACO Autonomous IDE",
