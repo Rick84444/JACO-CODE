@@ -765,6 +765,32 @@ test('capabilities: a current computer, an unreadable one and several computers 
   assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length, 'with several computers the call decides');
 });
 
+test('capabilities: a workshop reported off is unavailable with cause and action, never a felanrop', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
+  const off = await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity'
+    ? { status: 200, body: { version: '0.25.9', capabilities: { toolWorkshop: { localEnabled: false, remoteEnabled: false } } } }
+    : { status: 200, body: { success: true, enabled: false, tasks: [], jobs: [], assignments: [] } });
+  const account = (await w.call(token, 'jaco_account')).structuredContent.computers[0];
+  for (const name of ['jaco_develop_start', 'jaco_develop_test', 'jaco_develop_next', 'jaco_develop_submit']) {
+    assert.ok(account.unavailableTools.includes(name), name + ' unavailable');
+    assert.ok(!account.routes.directCandidates.includes(name), name + ' not a direct candidate');
+    assert.equal(account.unavailableReasons[name].reason, 'WORKSHOP_PREVIEW_DISABLED');
+    assert.match(account.unavailableReasons[name].action, /enable the tool workshop/);
+  }
+  assert.ok(account.routes.directCandidates.includes('jaco_develop_status'), 'status stays: it reports the state');
+  const before = off.seen.length;
+  const refused = (await w.call(token, 'jaco_develop_test', { taskRef: 'cron-next', code: 'export function nextRun(){return null}' })).structuredContent;
+  assert.equal(refused.available, false); assert.equal(refused.reason, 'WORKSHOP_PREVIEW_DISABLED');
+  assert.equal(off.seen.slice(before).some(r => r.path.includes('/develop/test')), false, 'nothing is sent to a workshop that is off');
+  off.host.close();
+  await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity'
+    ? { status: 200, body: { version: '0.25.9', capabilities: { toolWorkshop: { localEnabled: true, remoteEnabled: true } } } }
+    : { status: 200, body: { success: true, enabled: true, tasks: [], jobs: [], assignments: [] } }, PC2);
+  const on = (await w.call(token, 'jaco_account')).structuredContent.computers.find(c => c.online);
+  assert.deepEqual(on.unavailableTools, []); assert.equal(on.unavailableReasons, undefined);
+  assert.ok(on.routes.directCandidates.includes('jaco_develop_test'));
+});
+
 test('capabilities: versions compare as numbers', () => {
   assert.equal(versionAtLeast('0.24.0', '0.24.0'), true); assert.equal(versionAtLeast('0.23.9', '0.24.0'), false);
   assert.equal(versionAtLeast('0.100.0', '0.24.0'), true); assert.equal(versionAtLeast('1.0.0', '0.24.0'), true);

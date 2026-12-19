@@ -1762,6 +1762,9 @@ const notifyPhone = async (action) => {
         'BROWSER_CDP',
       ],
       relayProtocol: 'JACO-SEMANTIC-RELAY/1',
+      // Capability truth for preflight: chats and the gateway read this instead of calling a tool
+      // that can only refuse. Same consent the workshop routes enforce, one truth.
+      capabilities: { toolWorkshop: workshopConsent() },
       seerLiveWorkstream: true,
       evidence: 'RUNTIME_SELF_REPORT',
     });
