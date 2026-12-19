@@ -16,7 +16,6 @@ import { plannerChoiceFile, readPlannerChoice } from '../../agents/lib/planner-c
 import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan } from '../../agents/lib/plan-model-authority.mjs';
 import { createStrategicKernel, SEER_PURPOSE, goalTaskScope } from './seer-strategy.mjs';
 import { createMissionGraph } from './seer-mission-graph.mjs';
-import { createAgentAssignments } from './agent-assignment.mjs';
 import { createMissionDispatcher } from './seer-mission-dispatch.mjs';
 import { AURA_IDENTITY } from '../../agents/lib/aura-identity.mjs';
 import { STRATEGIC_AGENT_INSTRUCTIONS } from '../../agents/lib/strategic-context.mjs';
@@ -143,8 +142,6 @@ function emit(type, payload, source = 'seer') {
 // stateful; execution authority remains Nova + ModelRelay + signed mandates.
 const strategy = createStrategicKernel({ db, emit, uid, now, js, jp });
 const missionGraph = createMissionGraph({ db, emit, uid, now, js, jp });
-const agentAssignments = createAgentAssignments({ db, missionGraph, emit, uid,
-  leaseSeconds: Number(process.env.JACO_AGENT_LEASE_SECONDS) || undefined });
 
 function computeDelta(expected, actual) {
   if (!expected || !actual) return 1.0;
@@ -809,9 +806,6 @@ async function reconcileNovaMissionGraphs() {
   novaReconcileInFlight = true;
   try {
     await missionDispatcher.reconcile();
-    // Expire scheduled-agent leases on SEER's own clock, so an agent that never returns
-    // cannot leave a node reserved and the governor's work slot occupied indefinitely.
-    try { agentAssignments.sweep(); } catch (error) { emit('agent_assignment.sweep_error', { error: error.message }); }
     const graphs = missionGraph.list().filter(graph => ['ACTIVE','NEEDS_REPLAN'].includes(graph.status));
     for (const id of [...graphsWaitingOnOperator.keys()]) if (!graphs.some(graph => graph.id === id)) graphsWaitingOnOperator.delete(id);
     for (const graph of graphs) {
@@ -1103,14 +1097,6 @@ const server = createServer(async (req, res) => {
 
     // ── Long-horizon Mission Graph
     // SEER owns dependency/orchestration state. Nova remains the only execution owner.
-    // Scheduled agent orchestration: a schedule wakes an agent; the mission graph picks its move.
-    if (POST && path === '/cortex/agents/activate') return json(res, agentAssignments.activate(await body(req)));
-    if (GET && path === '/cortex/agents/assignments') return json(res, agentAssignments.list({ state: url.searchParams.get('state') || null }));
-    const assignmentMatch = path.match(/^\/cortex\/agents\/assignments\/([^/]+)\/(heartbeat|release|submit|fail)$/);
-    if (assignmentMatch && POST) {
-      const id = decodeURIComponent(assignmentMatch[1]);
-      return json(res, agentAssignments[assignmentMatch[2]](id, await body(req)));
-    }
     if (GET && path === '/cortex/mission-graphs') return json(res, missionGraph.list(url.searchParams.get('status') || null));
     if (POST && path === '/cortex/mission-graphs') return json(res, missionGraph.create(await body(req)), 201);
 

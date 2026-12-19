@@ -1,41 +1,52 @@
 # Scheduled agent orchestration
 
-A schedule decides **when** an agent may make a move. The persisted mission graph and its
-strategic board decide **which** move. Agents can be temporary; the mission, its evidence and
-handoffs are durable in SEER's SQLite store.
+A schedule decides **when** an agent may make a move. The runtime's Gameboard decides **which**
+move. Agents can be temporary; missions, evidence and handoffs are durable in the runtime.
 
-Owner: `gateway/src/agent-assignment.mjs`, layered on `gateway/src/seer-mission-graph.mjs`
-(no second planner or mission store).
+Owner: `runtime/src/server/connected/scheduledAgentBoard.mjs` (state in
+`.jaco/state/agent-board.sqlite`). Ranking uses the shared strategic board
+(`agents/lib/aura-strategic-board.mjs`). SEER is not involved in execution: a planner, including
+SEER, may only submit missions.
+
+## No "do nothing" gate
+
+There is no scoring step that can choose to start nothing. Every executable move is offered.
+The only hold is the operator's: a move whose contract has `consequence` `FINANCIAL`,
+`EXTERNAL_COMMITMENT` or `IRREVERSIBLE`, or `external_spend > 0`, is `HELD` until the operator
+approves it from the local IDE page. A risk estimate alone never holds a move.
+
+## Missions
+
+`POST /api/aura/gameboard/missions` with `{ title, objective, intuition?, moves: [{ key, title, objective, dependencies?, contract?, strategy? }] }`.
+The DAG is validated. `contract.acceptance` and `contract.required_capabilities` are passed to agents.
+
+- `GET /api/aura/gameboard/agent-board`: missions, ranking and assignments (tokens are never returned)
+- `POST /api/aura/gameboard/missions/:id/moves/:key/approve`: operator only (same-origin page)
+- `POST /api/aura/gameboard/missions/:id/moves/:key/retry`: put a failed move back, optionally with a new objective
+- `POST /api/aura/gameboard/missions/:id/cancel`
 
 ## Activation
 
-`POST /cortex/agents/activate` with `{ "agent": "Claude", "trigger": "scheduled", "run_id": "...", "capabilities": [] }`
-
-The agent receives a `jaco.agent-blueprint/v1` contract. `assignment.mode` is one of:
+`POST /api/aura/workbench/link/agents/activate` with `{ agent, trigger: scheduled|connected|event|manual, run_id?, capabilities? }`
+returns a `jaco.agent-blueprint/v1` contract. `assignment.mode` is one of:
 
 | mode | meaning |
 | --- | --- |
-| `resume` | the agent's own live lease; token is rotated |
+| `resume` | the agent's own live lease; the token is rotated |
 | `takeover` | an interrupted lease from another agent, with its handoff |
 | `next_move` | the highest-ranked executable move, atomically reserved |
-| `idle` | nothing executable (`NO_EXECUTABLE_MOVE` / `ALL_MOVES_TAKEN`) |
-
-The blueprint carries the node objective, `next_move`, verified dependency evidence as
-`memory_refs`, `acceptance` (from `contract.acceptance`), the lease, and other active agents.
-Nodes with `contract.required_capabilities` are offered only to agents that declare them.
+| `idle` | `NO_EXECUTABLE_MOVE` or `WAITING_ON_OPERATOR_APPROVAL` |
 
 ## Lease lifecycle
 
-`POST /cortex/agents/assignments/:id/{heartbeat|release|submit|fail}` with `{ "token": ... }`.
+`POST /api/aura/workbench/link/agents/assignments/:id/{heartbeat|release|submit|fail}` with `{ token, ... }`.
 
 - `heartbeat` renews the lease and merges a handoff (`summary`, `next_step`, `done`, `remaining`, `rejected_hypotheses`, `memory_refs`).
-- `release` ends the run early; the node stays reserved for the next agent with the handoff.
-- `submit` requires `verified: true` and `evidence_refs` (the graph's verification gate) and unlocks dependents.
-- `fail` marks the node failed and sends the graph to replanning.
+- `release` ends the run early; the move stays reserved for the next agent, with the handoff.
+- `submit` requires `verified: true` and `evidence_refs`, and unlocks dependent moves.
+- `fail` marks the move failed and the mission `NEEDS_REPLAN`.
 
-A lease that is not renewed becomes `INTERRUPTED`; its old token is fenced. If no agent takes it
-over within `2 × lease` it becomes `ABANDONED` and the node returns to `READY`, so SEER's own
-autonomy loop or another agent can continue, and the governor's work slot is never held forever.
-SEER runs this sweep on its reconcile timer. Lease length: `JACO_AGENT_LEASE_SECONDS` (default 1800).
-
-`GET /cortex/agents/assignments[?state=ACTIVE]` lists assignments (tokens are never returned).
+A lease that is not renewed becomes `INTERRUPTED` and its old token stops working. If no agent
+takes it over within 2 × the lease, it becomes `ABANDONED` and the move returns to `READY` with
+its handoff. The runtime sweeps every minute and on each activation. Lease length:
+`JACO_AGENT_LEASE_SECONDS` (default 1800).

@@ -114,9 +114,6 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
   if (!db.prepare('PRAGMA table_info(mission_graph_nodes)').all().some(column => column.name === 'strategy')) {
     db.exec("ALTER TABLE mission_graph_nodes ADD COLUMN strategy TEXT NOT NULL DEFAULT '{}'");
   }
-  if (!db.prepare('PRAGMA table_info(mission_graph_nodes)').all().some(column => column.name === 'agent_assignment_id')) {
-    db.exec('ALTER TABLE mission_graph_nodes ADD COLUMN agent_assignment_id TEXT');
-  }
 
   const tx = fn => {
     db.exec('BEGIN IMMEDIATE');
@@ -330,38 +327,6 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
         .run(String(novaMissionId), now(), graphId, key);
       emit('mission_graph.node.dispatched', { graph_id: graphId, node_key: key, nova_mission_id: String(novaMissionId) });
       return get(graphId);
-    });
-  }
-
-  // Reserve a READY node for a scheduled agent instead of a Nova mission. The node moves to
-  // DISPATCHED without a nova_mission_id, so Nova reconciliation skips it, and the conditional
-  // update guarantees that two agents activating at once can never both win the same node.
-  // `record` runs inside the same transaction so the reservation and its lease row are atomic.
-  function claimForAgent(graphId, key, { assignmentId, record = () => {} } = {}) {
-    if (!assignmentId) throw new Error('AGENT_ASSIGNMENT_ID_REQUIRED');
-    dispatchSpec(graphId, key);
-    return tx(() => {
-      const claimed = db.prepare(`UPDATE mission_graph_nodes
-        SET status='DISPATCHED',agent_assignment_id=?,attempt=attempt+1,updated_at=?
-        WHERE graph_id=? AND node_key=? AND status='READY'`).run(String(assignmentId), now(), graphId, key);
-      if (Number(claimed.changes) !== 1) throw new Error('NODE_NOT_READY');
-      record(node(graphId, key));
-      emit('mission_graph.node.dispatched', { graph_id: graphId, node_key: key, agent_assignment_id: String(assignmentId) });
-      return node(graphId, key);
-    });
-  }
-
-  // Return an abandoned agent reservation to READY so SEER's own loop (or another agent) can
-  // continue. Only the assignment that holds the node can return it.
-  function returnFromAgent(graphId, key, assignmentId) {
-    return tx(() => {
-      const moved = db.prepare(`UPDATE mission_graph_nodes SET status='READY',agent_assignment_id=NULL,updated_at=?
-        WHERE graph_id=? AND node_key=? AND agent_assignment_id=? AND status IN ('DISPATCHED','RUNNING') AND nova_mission_id IS NULL`)
-        .run(now(), graphId, key, String(assignmentId));
-      if (Number(moved.changes) !== 1) return false;
-      emit('mission_graph.node.returned', { graph_id: graphId, node_key: key, agent_assignment_id: String(assignmentId) });
-      refresh(graphId);
-      return true;
     });
   }
 
@@ -762,9 +727,6 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
     ready,
     dispatchSpec,
     bindNova,
-    claimForAgent,
-    returnFromAgent,
-    node,
     running,
     verify,
     fail,
