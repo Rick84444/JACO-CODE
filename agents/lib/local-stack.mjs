@@ -287,7 +287,57 @@ export function pendingProcess(c, id) {
 export function recoverableListener(ownedPid,listenerPid) {
   return Number.isInteger(ownedPid)&&ownedPid>0&&ownedPid===listenerPid;
 }
+// Evidence only: does not change listener ownership or authorize termination.
+export function preflightListenerEvidence(service, reason, listenerIds = []) {
+  const url = new URL(service.url);
+  const pids = [...new Set(listenerIds.filter(pid => Number.isSafeInteger(pid) && pid > 0))].sort((a, b) => a - b);
+  return { service: service.id, port: Number(url.port), reason, pids };
+}
+function inspectPreflightListener(service, reason) {
+  const evidence = preflightListenerEvidence(service, reason);
+  if (process.platform !== 'win32') return evidence;
+  try {
+    const ids = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `Get-NetTCPConnection -LocalPort ${evidence.port} -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '127.0.0.1' -or $_.LocalAddress -eq '0.0.0.0' -or $_.LocalAddress -eq '::' } | Select-Object -ExpandProperty OwningProcess`],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 }).trim().split(/\s+/).map(Number);
+    return preflightListenerEvidence(service, reason, ids);
+  } catch { return evidence; }
+}
+// SEER is a direct Workplace child, so it has no independent startup receipt.
+// Only the canonical launch command and a birth-verified live parent can prove ownership.
+export function verifiedWorkplaceSeer({ workplacePid, workplaceBirth, node, parent, child }) {
+  const identity = value => String(value || '').replaceAll('/', '\\').toLowerCase();
+  const exactCommand = (processInfo, entry) => {
+    if (!node || identity(processInfo.exe) !== identity(node)) return false;
+    const match = /^\s*(?:"([^"]+)"|(\S+))\s+--experimental-sqlite\s+(?:"([^"]+)"|(\S+))\s*$/i.exec(processInfo.command || '');
+    return Boolean(match && identity(match[1] || match[2]) === identity(node)
+      && identity(match[3] || match[4]) === identity(entry));
+  };
+  return Number.isInteger(workplacePid) && workplacePid > 0
+    && Boolean(workplaceBirth && parent && child && parent.birth === workplaceBirth)
+    && parent.pid === workplacePid && child.ppid === workplacePid
+    && Number.isInteger(child.pid) && child.pid > 0 && child.pid !== workplacePid
+    && Date.parse(child.birth) > Date.parse(parent.birth)
+    && exactCommand(parent, 'gateway/src/workplace/workplace-server.mjs')
+    && exactCommand(child, 'gateway/src/seer-start.mjs');
+}
+function ownsWorkplaceSeer(c, port) {
+  const workplacePid = pendingProcess(c, 'workplace');
+  if (!workplacePid || !Number.isInteger(port) || !Number.isInteger(c.ports.workplace)) return false;
+  const workplaceBirth = processBirth(workplacePid);
+  if (!workplaceBirth || pendingProcess(c, 'workplace') !== workplacePid) return false;
+  const ps = "function Get-Listener($port) { @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq '127.0.0.1' } | Select-Object -ExpandProperty OwningProcess -Unique) }; " +
+    "function Get-Snapshot($id) { $p=Get-CimInstance Win32_Process -Filter ('ProcessId=' + $id); if ($p) { @{pid=[int]$p.ProcessId;ppid=[int]$p.ParentProcessId;exe=$p.ExecutablePath;command=$p.CommandLine;birth=$p.CreationDate.ToUniversalTime().ToString('o')} } }; " +
+    " $wp=@(Get-Listener " + c.ports.workplace + "); $se=@(Get-Listener " + port + "); if ($wp.Count -eq 1 -and $wp[0] -eq " + workplacePid + " -and $se.Count -eq 1) { @{parent=(Get-Snapshot $wp[0]);child=(Get-Snapshot $se[0])} | ConvertTo-Json -Compress }";
+  try {
+    const seen = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000 }).trim());
+    return verifiedWorkplaceSeer({ ...seen, workplacePid, workplaceBirth, node: process.execPath })
+      && pendingProcess(c, 'workplace') === workplacePid && processBirth(workplacePid) === workplaceBirth;
+  } catch { return false; }
+}
 function ownsListener(c,s) {
+  if (s.id === 'seer' && process.platform === 'win32' && c.dataRoot !== c.root) return ownsWorkplaceSeer(c, Number(new URL(s.url).port));
   const pid=pendingProcess(c,s.id);
   if(!pid||process.platform!=='win32')return false;
   const port=Number(new URL(s.url).port);
@@ -518,7 +568,10 @@ export async function activate(c, { open = false } = {}) {
       try {
       const observed = await probe(service, c.env.GATEWAY_TOKEN);
       // A different checkout of the same JACO release must not impersonate this installed product.
-      if (c.dataRoot !== c.root && observed.state === 'READY' && !ownsListener(c, service)) throw new Error(`OTHER_JACO_INSTANCE_RUNNING:${service.id}:stop old checkout before launching installed JACO`);
+      if (c.dataRoot !== c.root && observed.state === 'READY' && !ownsListener(c, service)) {
+        result.blocker = inspectPreflightListener(service, 'OTHER_JACO_INSTANCE_RUNNING');
+        throw new Error(`OTHER_JACO_INSTANCE_RUNNING:${service.id}:stop old checkout before launching installed JACO (port ${result.blocker.port}, PID ${result.blocker.pids.join(',') || 'unknown'})`);
+      }
       if (observed.state !== 'READY' && await occupied(service.url) && !ownsListener(c,service)) {
         if (!optionalStartupService(service.id)) throw new Error(`PORT_CONFLICT_OR_UNHEALTHY:${service.id}`);
         result.warnings.push(`OPTIONAL_PORT_CONFLICT:${service.id}`);
