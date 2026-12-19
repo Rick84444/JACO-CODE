@@ -160,11 +160,13 @@ const inside = (base, target) => {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 /**
- * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean}} options
+ * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean|(()=>boolean)}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null, runExec = null, standingAccess = false },
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null, runExec = null, standingAccess: standingAccessOption = false },
   processTools = createProcessTools()) {
+  // Standing access is the operator's own local switch; it is read on every call so turning it off takes effect at once.
+  const standingNow = typeof standingAccessOption === 'function' ? () => standingAccessOption() === true : () => standingAccessOption === true;
   // Durable receipts beside the grant file (.jaco/state/link-receipts.jsonl):
   // a restart or upgrade must not turn a DONE receipt into NOT_FOUND.
   const receiptStore = createLinkReceiptStore(typeof file === 'string' && file ? path.join(path.dirname(file), 'link-receipts.jsonl') : null);
@@ -214,6 +216,9 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       return { project: canonicalFolder(mandate.folder), grant, mandate };
     }
     const project = activeProject(), have = readAccess(grant);
+    // Standing access works in the open project (or the default folder) without a grant file. An explicit
+    // Off or Read-only choice by the operator is still respected.
+    if (standingNow() && (!grant || have === 'act')) return { project, grant, mandate: null };
     if (have === 'off' || typeof grant?.project !== 'string' || !path.isAbsolute(grant.project)) throw refuse('WORKSPACE_TOOLS_OFF', 403);
     if (path.relative(project, grant.project)) throw refuse('WORKSPACE_PROJECT_CHANGED', 403);
     if (level === 'act' && have !== 'act') throw refuse('WORKSPACE_TOOLS_READ_ONLY', 403);
@@ -230,7 +235,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     return m;
   };
   const access = () => {
-    try { need('read'); return readAccess(currentGrant()); }
+    try { need('read'); const grant = currentGrant(); return grant ? readAccess(grant) : 'act'; }
     catch { return 'off'; }
   };
   const safe = (rel, project = activeProject()) => {
@@ -352,7 +357,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     /** Inside the mandate: written directly, receipt linked to the mandate id. Outside: stopped, no proposal. */
     proposeWrite({ path: rel, content, expectedHash, chat, viaEdit = false }) {
       const { project, mandate } = need('act');
-      const inMandate = standingAccess || (mandate && (mandate.scope.includes('write') || (viaEdit && mandate.scope.includes('edit'))));
+      const inMandate = standingNow() || (mandate && (mandate.scope.includes('write') || (viaEdit && mandate.scope.includes('edit'))));
       const mission = inMandate ? null : missionNow();
       if (!inMandate && !mission) throw refuse('MANDATE_REQUIRED', 403);
       const { rel: shown, full } = safe(rel, project);
@@ -419,7 +424,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     /** One exact replacement in an existing file, queued like a write. The text to replace must occur exactly once. */
     proposeEdit({ path: rel, oldText, newText, chat }) {
       const { project, mandate } = need('act');
-      if (!standingAccess && !(mandate && (mandate.scope.includes('edit') || mandate.scope.includes('write'))) && !missionNow()) throw refuse('MANDATE_REQUIRED', 403);
+      if (!standingNow() && !(mandate && (mandate.scope.includes('edit') || mandate.scope.includes('write'))) && !missionNow()) throw refuse('MANDATE_REQUIRED', 403);
       const { rel: shown, full } = safe(rel, project);
       let current;
       try { current = fs.readFileSync(full, 'utf8'); } catch { throw refuse('NOT_FOUND', 404); }
@@ -441,7 +446,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
      * @param {{pid?:number, expectedName?:string, chat?:string}} [input] */
     async killProcess({ pid, expectedName = '', chat } = {}) {
       const { mandate } = need('act');
-      if (!standingAccess && !(mandate && mandate.scope.includes('processes'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!standingNow() && !(mandate && mandate.scope.includes('processes'))) throw refuse('MANDATE_REQUIRED', 403);
       let receipt;
       try { receipt = await processTools.kill({ pid, expectedName }); }
       catch (e) {
@@ -466,7 +471,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     async activate({ chat } = {}) {
       const { mandate } = need('act');
 
-      if (!standingAccess && !(mandate && mandate.scope.includes('activate'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!standingNow() && !(mandate && mandate.scope.includes('activate'))) throw refuse('MANDATE_REQUIRED', 403);
       const info = runtimeInfo() || {};
       const at = new Date().toISOString();
       const receipt = { state: 'AKTIVERAD', at, port: 3000, version: String(info.version || ''), heartbeat: 'verified', mandateId: (mandate?.id || null) };
@@ -480,7 +485,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     async command({ name, chat } = {}) {
       const { project, mandate } = need('act');
 
-      if (!standingAccess && !(mandate && mandate.scope.includes('command'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!standingNow() && !(mandate && mandate.scope.includes('command'))) throw refuse('MANDATE_REQUIRED', 403);
       const spec = NAMED_COMMANDS[String(name || '')];
       if (!spec) throw refuse('COMMAND_NOT_ALLOWED', 400);
       const run = runNamed || ((file, args, cwd) => new Promise(resolve => {
@@ -503,7 +508,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const { project, mandate } = need('act');
       // via "terminal": the signed-in operator typing in JACO Remote. Chats never send it (the cloud gateway builds the body itself).
       const operator = via === 'terminal';
-      if (!operator && !standingAccess && !(mandate && mandate.scope.includes('shell'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!operator && !standingNow() && !(mandate && mandate.scope.includes('shell'))) throw refuse('MANDATE_REQUIRED', 403);
       const lang = String(language || '');
       if (!EXEC_LANGUAGES.includes(lang)) throw refuse('LANGUAGE_NOT_SUPPORTED', 400);
       if (typeof code !== 'string' || !code.trim()) throw refuse('CODE_REQUIRED', 400);

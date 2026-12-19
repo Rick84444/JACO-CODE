@@ -116,6 +116,15 @@ export const JacoLinkCard: React.FC = () => {
       });
     return () => controller.abort();
   }, [connected, accessAttempt]);
+  const chooseStandingAccess = async (enabled: boolean) => {
+    setBusy(true);
+    try {
+      const body = await fetch('/api/aura/workbench/link/workspace/standing-access', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }) }).then(readAuraResponse);
+      if (!body.success) throw new Error(body.error || 'LINK_WORKSPACE_UNAVAILABLE');
+      setStandingAccess(body.standingAccess === true); setShareError('');
+    } catch (e: any) { setShareError(String(e?.message || e)); }
+    finally { setBusy(false); }
+  };
   const chooseToolAccess = async (access: 'off' | 'read' | 'act') => {
     if (access === 'read' && mandate) return;
     setBusy(true);
@@ -204,6 +213,10 @@ export const JacoLinkCard: React.FC = () => {
           <option value="read" disabled={Boolean(mandate)}>{tr('Läsa filer', 'Read files')}</option>
           <option value="act">{standingAccess ? tr('Stående lokal åtkomst', 'Standing local access') : tr('Visa godkännanden för ändringar', 'Show approvals for changes')}</option>
         </select>
+        <label className="flex items-center gap-1 text-[10px] text-neutral-300">
+          <input type="checkbox" checked={standingAccess} disabled={busy} onChange={e => void chooseStandingAccess(e.target.checked)} />
+          {tr('Stående lokal åtkomst: chatten får köra shell och ändra kod i projektmappen utan separat mandat (på från start).', 'Standing local access: chat may run shell and change code in the project folder without a separate mandate (on from the start).')}
+        </label>
         {mandate && <p>{tr('Vill du byta till enbart läsning? Välj Av först för att ta bort det aktiva filmandatet.', 'To switch to read-only, choose Off first to remove the active file mandate.')}</p>}
         {toolAccess === 'act' && standingAccess && <p>{tr('Stående lokal åtkomst inom projektmappen är aktiv. Åtgärder sparas med kvitto.', 'Standing access within the project folder is active. Actions are recorded with receipts.')}</p>}
         {toolAccess === 'act' && !standingAccess && (mandate ? (

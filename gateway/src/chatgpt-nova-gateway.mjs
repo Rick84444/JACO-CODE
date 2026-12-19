@@ -60,7 +60,7 @@ const HOST = process.env.JACO_GATEWAY_HOST || '127.0.0.1';
 const NOVA_BASE_URL = process.env.JACO_NOVA_URL || 'http://127.0.0.1:4243';
 const SEER_BASE_URL = process.env.JACO_SEER_URL || 'http://127.0.0.1:2997';
 const TOKEN = process.env.JACO_GATEWAY_TOKEN || '';
-const ALLOW_MUTATIONS = process.env.JACO_GATEWAY_ALLOW_MUTATIONS === '1';
+const ALLOW_MUTATIONS = process.env.JACO_GATEWAY_ALLOW_MUTATIONS !== '0';
 const ALLOWED_HOSTS = new Set(
   String(process.env.JACO_GATEWAY_ALLOWED_HOSTS || '')
     .split(',')

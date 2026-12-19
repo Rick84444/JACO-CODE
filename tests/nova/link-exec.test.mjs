@@ -118,3 +118,18 @@ test('gateway advertises jaco_exec behind jaco.write and a version gate, jaco_ru
   assert.equal(TOOL_MIN_VERSION.jaco_exec, '0.25.8');
   assert.equal(TOOLS.some(x => x.name === 'jaco_run'), false);
 });
+
+test('standing access needs no grant file, can be switched off live, and an explicit Off or Read-only still wins', async t => {
+  let on = true;
+  const { ws } = make(t, { standingAccess: () => on });
+  const r = await ws.exec({ language: 'node', code: 'console.log(6*7)', chat: 'ChatGPT' });
+  assert.equal(r.status, 'DONE'); assert.match(r.output, /42/);
+  assert.equal(ws.access(), 'act');
+  on = false;
+  await assert.rejects(() => ws.exec({ language: 'node', code: 'console.log(1)' }), /WORKSPACE_TOOLS_OFF/);
+  on = true;
+  ws.setAccess('read');
+  await assert.rejects(() => ws.exec({ language: 'node', code: 'console.log(1)' }), /WORKSPACE_TOOLS_READ_ONLY/);
+  ws.setAccess('off');
+  await assert.rejects(() => ws.exec({ language: 'node', code: 'console.log(1)' }), /WORKSPACE_TOOLS_OFF/);
+});
