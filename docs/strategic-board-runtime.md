@@ -7,7 +7,7 @@ now participates in SEER decisions and actual mission dispatch. It is not a sepa
 
 | Participant | Runtime connection | Obligation |
 |---|---|---|
-| SEER governor | Candidate board forecasts enter strategic ranking | Compare consequences of alternatives; reject impossible plans |
+| SEER planner (`/cortex/plan`) | Candidate board forecasts filter executable plans | Compare consequences of alternatives; reject impossible plans |
 | SEER dispatcher | `missionGraph.ready()` ranks executable moves | Prefer blocker removal, critical path, goal impact and verification |
 | Nova and device executors | Durable mission parent carries board and selected move; brain refreshes graph context | Execute within assigned contract and return receipts |
 | Repair planner | Failed-node prompt includes current board and evidence | Preserve authority, budget and acceptance; repair the implicated branch |

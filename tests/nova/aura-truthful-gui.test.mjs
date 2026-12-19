@@ -211,15 +211,12 @@ test('canonical Workbench routes use live runtime objects and remain local-only'
 });
 
 
-test('canonical SEER exposes a single operator start-goal entry point', () => {
+test('canonical SEER plans operator goals on request and never runs them', () => {
   const seer = read(path.join(root, 'gateway/src/seer.mjs'));
   assert.match(seer, /POST && path === '\/cortex\/strategy\/start'/);
   assert.match(seer, /seer\.operator_primary_goal/);
-  assert.match(seer, /developmentCycle\.trigger\('operator-goal'/);
-  assert.match(seer, /Explicit operator primary goal:/);
-  // The graph belongs to this turn's focus goal: the primary goal, or the next goal while the primary
-  // goal's own work is running or waiting on the operator.
-  assert.match(seer, /strategic_goal_id: focusGoal\?\.id/);
+  assert.match(seer, /POST && path === '\/cortex\/plan'/);
+  assert.doesNotMatch(seer, /developmentCycle|runGovernorTurn|auraControlLoop/);
 });
 
 test('Aura does not render parallel legacy chat surfaces', () => {

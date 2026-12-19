@@ -1,0 +1,109 @@
+// Nova as one agent on the runtime Gameboard. On its own schedule it activates like any other
+// agent (`computer:nova`): resume its lease, take over an interrupted move, or reserve the next
+// move. It runs that move as one Nova mission and reports the mission's durable outcome back to
+// the board. It never plans and never decides what is worth doing; the board does.
+//
+// Outcomes fail closed: an uncertain or missing Nova outcome is reported as a failure for
+// replanning, never silently retried, and a move is verified only with Nova's verified receipts.
+
+const AGENT = 'computer:nova';
+const asArray = value => Array.isArray(value) ? value : [];
+const BOARD_ONLY_KEYS = new Set(['acceptance', 'required_capabilities', 'consequence', 'external_spend', 'project_root']);
+
+/** Split a move contract into the Nova coding contract and the project root it runs in. */
+export function novaSpecForMove(blueprint) {
+  const { assignment } = blueprint;
+  const contract = assignment.contract || {};
+  const coding = Object.fromEntries(Object.entries(contract).filter(([key]) => !BOARD_ONLY_KEYS.has(key)));
+  return {
+    goal: assignment.move.objective,
+    idempotencyKey: `gameboard:${assignment.id}`,
+    source: 'gameboard',
+    contract: coding.schema ? coding : null,
+    projectRoot: typeof contract.project_root === 'string' ? contract.project_root : null,
+    parent: {
+      graphId: assignment.mission.id, nodeKey: assignment.move.key, mainGoal: blueprint.objective,
+      dependencies: asArray(assignment.dependencies).map(dep => dep.key),
+      ...(blueprint.intuition ? { intuitionStatement: String(blueprint.intuition) } : {}),
+    },
+  };
+}
+
+/** What the board should do with a Nova mission's current state. */
+export function classifyNovaMission(mission) {
+  const status = String(mission?.status || '').toUpperCase();
+  const receipts = asArray(mission?.receipts);
+  const uncertain = mission?.hasUncertainOutcome || mission?.phase === 'INTERRUPTED'
+    || receipts.some(r => r?.outcomeUnknown === true || (r?.ok === true && r?.verified !== true));
+  if (status === 'CANCELLED') return { action: 'fail', reason: 'NOVA_MISSION_CANCELLED' };
+  if (uncertain) return { action: 'fail', reason: 'NOVA_OUTCOME_UNKNOWN_NOT_RETRIED' };
+  if (status === 'DONE') {
+    const refs = asArray(mission.verifiedEvidenceRefs);
+    if (mission.contract && mission.contractStatus?.machineVerified !== true) return { action: 'fail', reason: 'NOVA_CONTRACT_NOT_MACHINE_VERIFIED' };
+    if (!refs.length) return { action: 'fail', reason: 'NOVA_VERIFIED_EVIDENCE_MISSING' };
+    return { action: 'submit', evidence_refs: refs };
+  }
+  if (status === 'BLOCKED') {
+    if (mission.paused || mission.pendingOperatorAction || mission.spendApprovalPending) return { action: 'wait', summary: 'Nova waits for an operator decision' };
+    if (mission.replanRequest) return { action: 'fail', reason: `NOVA_REPLAN_REQUEST:${JSON.stringify(mission.replanRequest).slice(0, 1500)}` };
+    const known = receipts.filter(r => r?.ok === false && r?.outcomeUnknown !== true);
+    if (known.length && Number(mission.failures || 0) >= Number(mission.contract?.budget?.max_failures || 3)) {
+      const latest = receipts.at(-1);
+      return { action: 'fail', reason: `NOVA_KNOWN_FAILURE:${String(latest?.error || latest?.result?.error || 'budget exhausted').slice(0, 500)}`,
+        evidence_refs: known.slice(-3).map(r => `nova:${mission.id}:known-failure:${r.actionId || r.at || 'failed'}`) };
+    }
+    return { action: 'wait', summary: 'Nova is blocked and retrying within its budget' };
+  }
+  return { action: 'wait', summary: status === 'AWAITING_VERIFICATION' ? 'Nova is verifying the result' : 'Nova is working' };
+}
+
+/**
+ * @param {{ board: any, novaMissions: any, capabilities?: string[], onEvent?: (event: any) => void }} options
+ */
+export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nova'], onEvent = () => {} }) {
+  let running = false;
+  const report = event => { try { onEvent(event); } catch { /* reporting never changes the board */ } };
+
+  async function tick() {
+    if (running) return { skipped: 'in_flight' };
+    running = true;
+    try {
+      const blueprint = board.activate({ agent: AGENT, trigger: 'scheduled', capabilities });
+      if (blueprint.assignment.mode === 'idle') return { idle: blueprint.assignment.reason };
+      const { id } = blueprint.assignment;
+      const token = blueprint.lease.token;
+      let missionId = String(blueprint.assignment.handoff?.executor_ref || '').replace(/^nova:/, '') || null;
+      if (!missionId) {
+        const created = novaMissions.create(novaSpecForMove(blueprint));
+        missionId = String(created.id);
+        board.heartbeat(id, { token, handoff: { executor_ref: `nova:${missionId}`, summary: 'Nova mission started' } });
+        report({ type: 'nova_agent.started', assignmentId: id, missionId: blueprint.assignment.mission.id, key: blueprint.assignment.move.key, novaMissionId: missionId });
+        return { started: missionId };
+      }
+      let mission;
+      try { mission = novaMissions.get(missionId); }
+      catch (error) {
+        if (String(error?.message) !== 'NOVA_MISSION_NOT_FOUND') throw error;
+        board.fail(id, { token, reason: 'NOVA_BINDING_MISSING_OUTCOME_UNKNOWN' });
+        return { failed: 'NOVA_BINDING_MISSING_OUTCOME_UNKNOWN' };
+      }
+      const next = classifyNovaMission(mission);
+      if (next.action === 'submit') {
+        board.submit(id, { token, verified: true, evidence_refs: next.evidence_refs, handoff: { summary: 'Verified by Nova' } });
+        report({ type: 'nova_agent.verified', assignmentId: id, novaMissionId: missionId });
+        return { verified: missionId };
+      }
+      if (next.action === 'fail') {
+        board.fail(id, { token, reason: next.reason, evidence_refs: next.evidence_refs || [] });
+        report({ type: 'nova_agent.failed', assignmentId: id, novaMissionId: missionId, reason: next.reason });
+        return { failed: next.reason };
+      }
+      board.heartbeat(id, { token, handoff: { summary: next.summary } });
+      return { waiting: missionId };
+    } finally {
+      running = false;
+    }
+  }
+
+  return { tick, agent: AGENT };
+}

@@ -36,7 +36,7 @@ function handoffOf(input, previous = {}) {
   if (input == null) return previous;
   if (typeof input !== 'object' || Array.isArray(input)) throw refuse('HANDOFF_MUST_BE_OBJECT');
   const next = { ...previous };
-  for (const key of ['summary', 'next_step']) if (input[key] != null) next[key] = String(input[key]);
+  for (const key of ['summary', 'next_step', 'executor_ref']) if (input[key] != null) next[key] = String(input[key]);
   for (const key of ['done', 'remaining', 'rejected_hypotheses', 'memory_refs']) if (input[key] != null) next[key] = strings(input[key]);
   if (Buffer.byteLength(JSON.stringify(next)) > MAX_HANDOFF_BYTES) throw refuse('HANDOFF_TOO_LARGE');
   return next;

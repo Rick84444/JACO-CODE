@@ -7,7 +7,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { createMissionGraph } from '../src/seer-mission-graph.mjs';
 import { createMissionDispatcher } from '../src/seer-mission-dispatch.mjs';
-import { createAutonomyLoop } from '../src/seer-autonomy-loop.mjs';
 import { DurableMissionBus } from '../../runtime/src/server/connected/durableMissionBus.mjs';
 import { NovaMissionControl } from '../../runtime/src/server/connected/novaMissionControl.mjs';
 
@@ -82,33 +81,4 @@ test('normal dispatch binds once and settles its durable intent', async t => {
   assert.equal(result.graph.nodes[0].nova_mission_id, result.nova.id);
   assert.equal(result.graph.nodes[0].attempt, 1);
   assert.deepEqual(s.graph.pendingDispatches(), []);
-});
-
-test('unknown outcome survives restart and autonomy never plans or dispatches it', async t => {
-  const s = fixture(t); const created = s.create();
-  s.graph.bindNova(created.id, 'a', 'nova-unknown');
-  const checkpoint = s.graph.checkpoint(created.id, { label: 'before unknown' });
-  s.graph.reconcileNova(created.id, 'a', { id: 'nova-unknown', status: 'BLOCKED', phase: 'INTERRUPTED',
-    receipts: [{ actionId: 'uncertain', ok: true, verified: false, outcomeUnknown: true }] });
-  s.reopen();
-  const loop = createAutonomyLoop({ missionGraph: s.graph,
-    dispatch: async () => assert.fail('dispatch'), callLLM: async () => assert.fail('model') });
-  for (let i = 0; i < 4; i++) await loop.turn();
-  assert.equal(s.graph.get(created.id).status, 'EXHAUSTED');
-  assert.ok(s.graph.get(created.id).policy.outcome_unknown);
-  assert.throws(() => s.graph.recover(created.id, checkpoint.id), /GRAPH_OUTCOME_UNKNOWN/);
-  assert.throws(() => s.graph.verify(created.id, 'a', { verified: true, evidence_refs: ['unrelated'] }), /GRAPH_OUTCOME_UNKNOWN/);
-  assert.equal(s.graph.reconcileNova(created.id, 'a', { id: 'nova-unknown', status: 'DONE',
-    receipts: [{ ok: true, verified: true }] }).outcome, 'quarantined');
-  assert.equal(s.graph.cancel(created.id, { actor: 'operator' }).status, 'CANCELLED');
-});
-
-test('legacy uncertainty failures are quarantined before calling the repair model', async t => {
-  const s = fixture(t); const created = s.create();
-  s.graph.fail(created.id, 'a', { reason: 'NOVA_UNCERTAIN_OUTCOME_BUDGET_EXHAUSTED', evidence_refs: ['legacy'] });
-  const loop = createAutonomyLoop({ missionGraph: s.graph,
-    dispatch: async () => assert.fail('dispatch'), callLLM: async () => assert.fail('model') });
-  await loop.turn();
-  assert.equal(s.graph.get(created.id).policy.outcome_unknown.reason, 'NOVA_UNCERTAIN_OUTCOME_BUDGET_EXHAUSTED');
-  assert.equal(s.graph.get(created.id).replans.length, 0);
 });

@@ -31,7 +31,6 @@ Object.assign(process.env, {
   JACO_SEER_PROVIDER_PREFERENCE: 'llamacpp', JACO_MODEL_PROVIDER: 'llamacpp',
   JACO_LLAMACPP_URL: modelUrl.href.replace(/\/$/, ''), JACO_LLAMACPP_CTX: String(context),
   SEER_STATE_DIR: path.join(root, 'seer'), SEER_PORT: '0',
-  SEER_GOVERNOR_INTERVAL_MS: '0', SEER_AUTONOMY_LOOP_MS: '0',
   JACO_GATEWAY_TOKEN: randomBytes(24).toString('hex'),
   JACO_WORKPLACE_URL: 'http://127.0.0.1:9', JACO_RUNTIME_URL: 'http://127.0.0.1:9',
 });

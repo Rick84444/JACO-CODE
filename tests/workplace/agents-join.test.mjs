@@ -94,7 +94,6 @@ test('Aura strategy discovers READY Workplace agents without ever registering SE
     JACO_WORKPLACE_URL: wp.url, JACO_WORKPLACE_TOKEN: TRANSPORT,
     // Simulates a carried-over 2026-10 installation setting. Without Aura's
     // explicit new opt-in, it must not start an independent model governor.
-    SEER_GOVERNOR_INTERVAL_MS: '100',
   }, /JACO SEER(?: Strategic Governor)? :(\d+)/);
   t.after(() => fs.rmSync(seerDir, { recursive: true, force: true }));
   const base = `http://127.0.0.1:${seer.port}`;
