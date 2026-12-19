@@ -17,7 +17,7 @@
     "seer": "node --experimental-sqlite gateway/src/seer-start.mjs",
     "workplace": "node --experimental-sqlite gateway/src/workplace/workplace-server.mjs",
     "daemon": "pm2 start agents/hands-off-agent.mjs --name jaco-runtime",
-    "test": "node --test tests/nova/*.test.mjs gateway/test/seer-strategic-board*.test.mjs",
+    "test": "node --test tests/nova/*.test.mjs gateway/test/seer-strategic-board*.test.mjs gateway/test/agent-assignment.test.mjs",
     "test:strategic-board": "node --test gateway/test/seer-strategic-board*.test.mjs",
     "test:skills": "node --test tests/nova/skill-runtime.test.mjs",
     "test:workplace": "node --experimental-sqlite --test tests/workplace/*.test.mjs",
