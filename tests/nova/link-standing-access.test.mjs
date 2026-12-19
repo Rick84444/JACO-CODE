@@ -18,3 +18,14 @@ test('standing access is on by default, the operator can turn it off and on, and
   assert.equal(createLinkStandingAccess({ file, env: { JACO_LINK_STANDING_ACCESS: '0' } }).enabled(), false);
   assert.throws(() => createLinkStandingAccess({ file, env: { JACO_LINK_STANDING_ACCESS: '0' } }).set(true), /STANDING_ACCESS_SET_BY_ENV/);
 });
+
+test('a saved choice that cannot be read fails closed', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-standing-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'standing.json');
+  const access = createLinkStandingAccess({ file, env: {} });
+  access.set(false);
+  fs.writeFileSync(file, '{bad-json');
+  assert.equal(access.enabled(), false);
+  assert.equal(access.status().source, 'unreadable');
+});

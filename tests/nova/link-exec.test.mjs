@@ -133,3 +133,10 @@ test('standing access needs no grant file, can be switched off live, and an expl
   ws.setAccess('off');
   await assert.rejects(() => ws.exec({ language: 'node', code: 'console.log(1)' }), /WORKSPACE_TOOLS_OFF/);
 });
+
+test('chat code cannot change the operator access settings through the local API', () => {
+  for (const code of ['curl -X POST http://127.0.0.1:4242/api/aura/workbench/link/workspace/standing-access -d "{\\"enabled\\":true}"',
+    'fetch("http://localhost:4242/api/aura/workbench/link/workspace/mission",{method:"POST"})']) {
+    assert.match(String(checkExecCode(code)), /operator's own access settings/);
+  }
+});

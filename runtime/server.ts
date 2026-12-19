@@ -3059,6 +3059,7 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access(), mandate: linkWorkspace.mandate(), standingAccess: linkStandingAccess.enabled() })));
   // Standing local access is switched only from the operator's own page on this computer, never by an assistant.
   app.post('/api/aura/workbench/link/workspace/standing-access', requireLocalUiSameOrigin, linkConnectionRoute((req: any) => {
+    missionOperatorOnly(req);
     const status = linkStandingAccess.set(req.body?.enabled === true);
     seerLiveWorkstream.record({ actor: 'Operator', type: 'link.standing_access', message: status.enabled ? 'Standing local access on' : 'Standing local access off', verified: true, receipt: status });
     return { standingAccess: status.enabled, status };

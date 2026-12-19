@@ -8,9 +8,13 @@ import path from 'node:path';
 
 /** @param {{ file: string, env?: Record<string, string|undefined>, now?: () => string }} options */
 export function createLinkStandingAccess({ file, env = process.env, now = () => new Date().toISOString() }) {
+  // An absent file is a first install (on). A saved choice that cannot be read fails closed (off).
   const read = () => {
-    try { const value = JSON.parse(fs.readFileSync(file, 'utf8')); return value && typeof value === 'object' ? value : {}; }
-    catch { return {}; }
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); }
+    catch (error) { return error?.code === 'ENOENT' ? {} : { enabled: false, unreadable: true }; }
+    try { const value = JSON.parse(text); return value && typeof value === 'object' && !Array.isArray(value) ? value : { enabled: false, unreadable: true }; }
+    catch { return { enabled: false, unreadable: true }; }
   };
   const fromEnv = () => env.JACO_LINK_STANDING_ACCESS === '1' ? true : env.JACO_LINK_STANDING_ACCESS === '0' ? false : null;
   const enabled = () => fromEnv() ?? (read().enabled !== false);
@@ -19,7 +23,7 @@ export function createLinkStandingAccess({ file, env = process.env, now = () => 
     status() {
       const state = read();
       const source = fromEnv() !== null ? 'env' : typeof state.enabled === 'boolean' ? 'operator' : 'default';
-      return { enabled: enabled(), source, changedAt: state.changedAt || null };
+      return { enabled: enabled(), source: state.unreadable && fromEnv() === null ? 'unreadable' : source, changedAt: state.changedAt || null };
     },
     /** Only the operator's own page calls this. */
     set(enabled) {

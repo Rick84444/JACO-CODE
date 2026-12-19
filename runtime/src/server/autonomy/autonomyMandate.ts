@@ -7,6 +7,8 @@ export type MandateDecision = 'ALLOW' | 'REVIEW' | 'DENY';
 
 export interface AutonomyMandate {
   id: string;
+  /** Created after the mandate store was lost: never signed automatically, only by the operator. */
+  replacedAfterStateLoss?: boolean;
   name: string;
   mission: string;
   enabled: boolean;
@@ -95,7 +97,7 @@ export class AutonomyMandateStore {
     const optIn = process.env.JACO_LINK_STANDING_ACCESS !== '0';
     const existing = all.find(item => item.id === 'operator-level5-default');
     if (existing) {
-      if (optIn && existing.validity === 'STANDING' && !existing.signedAt && !existing.enabled) this.sign(existing.id);
+      if (optIn && existing.validity === 'STANDING' && !existing.signedAt && !existing.enabled && existing.replacedAfterStateLoss !== true) this.sign(existing.id);
       return;
     }
     // A missing mandate is created signed only on a first install (or the explicit local opt-in), never
@@ -124,6 +126,7 @@ export class AutonomyMandateStore {
       expiresAt: null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
+      ...(firstInstall ? {} : { replacedAfterStateLoss: true }),
     };
     const next = [mandate, ...all.filter((item) => item.id !== mandate.id)].slice(0, 100);
     atomicWrite(this.file, next);

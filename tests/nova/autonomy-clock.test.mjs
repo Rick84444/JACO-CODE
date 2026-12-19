@@ -83,3 +83,19 @@ test('legacy active grant is preserved and its later deletion does not rebootstr
     assert.equal(store.isActive(id),false);
   } finally { if(previous===undefined)delete process.env.JACO_LEVEL5_AUTONOMY;else process.env.JACO_LEVEL5_AUTONOMY=previous;fs.rmSync(root,{recursive:true,force:true}); }
 });
+
+test('a mandate replaced after its store was deleted is never signed by later restarts', () => {
+  const root=dir(), had=process.env.JACO_LINK_STANDING_ACCESS;
+  delete process.env.JACO_LINK_STANDING_ACCESS;
+  try {
+    let store=new AutonomyMandateStore(root);
+    const id='operator-level5-default';
+    assert.equal(store.isActive(id),true,'on from the start on a first install');
+    store.revoke(id);
+    fs.unlinkSync(path.join(root,'.jaco','state','autonomy','mandates.json'));
+    store=new AutonomyMandateStore(root);
+    assert.equal(store.isActive(id),false);
+    store=new AutonomyMandateStore(root);
+    assert.equal(store.isActive(id),false,'a second restart does not undo the revocation');
+  } finally { if(had===undefined)delete process.env.JACO_LINK_STANDING_ACCESS;else process.env.JACO_LINK_STANDING_ACCESS=had; fs.rmSync(root,{recursive:true,force:true}); }
+});

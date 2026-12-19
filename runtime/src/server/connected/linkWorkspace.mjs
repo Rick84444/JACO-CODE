@@ -88,6 +88,7 @@ const DANGEROUS_CODE = [
   [/(^|[\s"'=:(\/\\])(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.docker[\\/]config\.json)([\s"'\/\\)\];|&<>`]|$)/i, 'reading private keys or credential files'],
   [/(^|[\\/\s"'=])(\.env(\.[\w.-]+)?|id_(rsa|ed25519|ecdsa)|[\w.-]+\.(pem|key|pfx|p12|kdbx))(?=[\s"')\];|&<>`]|$)/i, 'reading secrets or key files'],
   [/(^|[\\/\s"'=])\.jaco([\\/\s"';|&<>`]|$)|(^|[\\/\s"'=])\.agent-state([\\/\s"';|&<>`]|$)/i, 'touching JACO internal state'],
+  [/\/link\/workspace\/(standing-access|mission|access|mandate)\b/i, 'changing the operator\'s own access settings'],
   [/(^|[\\/\s"'=])\.git([\\/\s"';|&<>`]|$)/i, 'touching the .git folder directly (use git commands instead)'],
   [/\b(stripe|paypal|swish|klarna|bankid)\b[^\n]*\b(charge|payout|transfer|pay|refund)\b|\bsend[-_ ]?money\b|\bwire[-_ ]?transfer\b/i, 'moving money'],
 ];
