@@ -118,3 +118,45 @@ test('gateway advertises jaco_exec behind jaco.write and a version gate, jaco_ru
   assert.equal(TOOL_MIN_VERSION.jaco_exec, '0.25.8');
   assert.equal(TOOLS.some(x => x.name === 'jaco_run'), false);
 });
+
+test('standing access needs no grant file, can be switched off live, and an explicit Off or Read-only still wins', async t => {
+  let on = true;
+  const { ws } = make(t, { standingAccess: () => on });
+  const r = await ws.exec({ language: 'node', code: 'console.log(6*7)', chat: 'ChatGPT' });
+  assert.equal(r.status, 'DONE'); assert.match(r.output, /42/);
+  assert.equal(ws.access(), 'act');
+  on = false;
+  await assert.rejects(() => ws.exec({ language: 'node', code: 'console.log(1)' }), /WORKSPACE_TOOLS_OFF/);
+  on = true;
+  ws.setAccess('read');
+  await assert.rejects(() => ws.exec({ language: 'node', code: 'console.log(1)' }), /WORKSPACE_TOOLS_READ_ONLY/);
+  ws.setAccess('off');
+  await assert.rejects(() => ws.exec({ language: 'node', code: 'console.log(1)' }), /WORKSPACE_TOOLS_OFF/);
+});
+
+test('chat code cannot change the operator access settings through the local API', () => {
+  for (const code of ['curl -X POST http://127.0.0.1:4242/api/aura/workbench/link/workspace/standing-access -d "{\\"enabled\\":true}"',
+    'fetch("http://localhost:4242/api/aura/workbench/link/workspace/mission",{method:"POST"})']) {
+    assert.match(String(checkExecCode(code)), /operator's own access settings/);
+  }
+});
+
+test('with standing access the file tools reach absolute paths in the home folder, never secrets or outside it', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-home-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home'), videos = path.join(home, 'Videos');
+  fs.mkdirSync(videos, { recursive: true }); fs.mkdirSync(path.join(home, '.ssh'));
+  fs.writeFileSync(path.join(videos, 'clip.mp4'), Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]));
+  fs.writeFileSync(path.join(home, '.ssh', 'id_rsa'), 'secret');
+  const { ws } = make(t, { standingAccess: true, homedir: () => home });
+  const listing = ws.read({ path: videos });
+  assert.equal(listing.type, 'directory');
+  assert.deepEqual(listing.entries.map(e => e.name), ['clip.mp4']);
+  const clip = ws.read({ path: path.join(videos, 'clip.mp4') });
+  assert.equal(clip.type, 'binary'); assert.equal(clip.size, 8); assert.equal(clip.content, null);
+  assert.throws(() => ws.read({ path: path.join(home, '.ssh', 'id_rsa') }), /PATH_NOT_ALLOWED/);
+  assert.throws(() => ws.read({ path: dir }), /PATH_NOT_ALLOWED/, 'outside the home folder');
+  const { ws: closed } = make(t, { standingAccess: false, homedir: () => home });
+  closed.setAccess('act');
+  assert.throws(() => closed.read({ path: videos }), /PATH_NOT_ALLOWED/, 'without standing access only the project');
+});

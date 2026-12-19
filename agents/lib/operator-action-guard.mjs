@@ -27,7 +27,7 @@ const SHELL_RULES = [
   [/\bgh\s+repo\s+delete\b/, 'GitHub repository delete'],
   [/\bgh\s+auth\b|\bnpm\s+login\b|\bwrangler\s+login\b/, 'sign-in or credential change'],
   // The operator's own settings in JACO: saved logins, the spending limit and what account assistants may use are changed in the interface, never by the agent.
-  [/\/api\/aura\/(?:logins|budget)\b|\/api\/connected\/devices\b|\/link\/connections\/share\b|shared-connections\.json|site-logins\.json|secrets\.json|secret\.key/i, 'change to an operator-only setting (logins, budget, paired devices, shared connections or secrets)'],
+  [/\/api\/aura\/(?:logins|budget)\b|\/api\/connected\/devices\b|\/link\/connections\/share\b|\/link\/workspace\/standing-access\b|link-standing-access\.json|shared-connections\.json|site-logins\.json|secrets\.json|secret\.key/i, 'change to an operator-only setting (logins, budget, paired devices, shared connections, standing access or secrets)'],
   [/\b(?:npm|pnpm|yarn)\s+publish\b|\bdocker\s+push\b|\bwrangler\s+(?:deploy|publish)\b|\bvercel\b[^;&|]*--prod\b|\bfirebase\s+deploy\b|\bkubectl\s+(?:apply|delete)\b|\bterraform\s+(?:apply|destroy)\b/, 'publish or deploy'],
   [/\bcurl\b[^;&|]*(?:-X\s*|--request\s+)DELETE\b|\bInvoke-(?:RestMethod|WebRequest)\b[^;&|]*-Method\s+Delete\b/i, 'remote delete request'],
   [/(?:^|[\s;&|(])(?:mkfs\S*|format\s+[a-z]:|dd\s+if=|diskpart|shutdown|reg\s+delete|schtasks\s+\/delete|Stop-Computer|Restart-Computer)/i, 'system-level change'],

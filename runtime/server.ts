@@ -135,6 +135,7 @@ import { createComputerHealth } from './src/server/connected/computerHealth.mjs'
 import { createLinkWorkspace, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from './src/server/connected/linkWorkspace.mjs';
 import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../site/jacocode.com/link-protocol.mjs';
 import { withLinkWorkspaceAudit } from './src/server/connected/linkWorkspaceAudit.mjs';
+import { createLinkStandingAccess } from './src/server/connected/linkStandingAccess.mjs';
 import { projectLinkReceipts } from './src/server/connected/linkReceipts.mjs';
 import { buildAgentBoard } from "./src/server/connected/auraAgentBoard.mjs";
 import { auraToolIdentity } from "../gateway/src/workplace/aura-tool-identity.mjs";
@@ -1068,7 +1069,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       healthProvider: () => computerHealth.snapshot(),
       identityProvider: () => readMachineIdentity(),
       // Optional, additive metadata only. Read the same bundled release version used by runtime identity.
-      capabilityVersion: process.env.JACO_LINK_CAPABILITIES === '1'
+      capabilityVersion: process.env.JACO_LINK_CAPABILITIES !== '0'
         ? () => JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version
         : null,
     });
@@ -2970,8 +2971,9 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/connections/change', requireLocalUi, runLinkTool('change'));
   // The computer's own tools for assistants. A mandate approved in chat governs scope; inside it
   // reads and writes run directly with a receipt, no workspace lock and no per-action approval.
+  const linkStandingAccess = createLinkStandingAccess({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-standing-access.json') });
   const linkWorkspace = createLinkWorkspace({
-    standingAccess: process.env.JACO_LINK_STANDING_ACCESS === '1',
+    standingAccess: () => linkStandingAccess.enabled(),
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
     // Only the open project. With none, linkWorkspace uses the mandate folder, else ~/JACO Workspace (prepareDefaultLinkFolder).
     root: () => projectRoot.selected(),
@@ -3054,7 +3056,14 @@ const notifyPhone = async (action) => {
   app.get('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ mission: linkWorkspace.mission() })));
   app.post('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(req => { missionOperatorOnly(req); return linkWorkspace.startMission({ goal: req.body?.goal, hours: req.body?.hours }); }));
   app.delete('/api/aura/workbench/link/workspace/mission', requireLocalUiSameOrigin, linkConnectionRoute(req => { missionOperatorOnly(req); return linkWorkspace.endMission(); }));
-  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access(), mandate: linkWorkspace.mandate(), standingAccess: process.env.JACO_LINK_STANDING_ACCESS === '1' })));
+  app.get('/api/aura/workbench/link/workspace/access', requireLocalUiSameOrigin, linkConnectionRoute(() => ({ access: linkWorkspace.access(), mandate: linkWorkspace.mandate(), standingAccess: linkStandingAccess.enabled() })));
+  // Standing local access is switched only from the operator's own page on this computer, never by an assistant.
+  app.post('/api/aura/workbench/link/workspace/standing-access', requireLocalUiSameOrigin, linkConnectionRoute((req: any) => {
+    missionOperatorOnly(req);
+    const status = linkStandingAccess.set(req.body?.enabled === true);
+    seerLiveWorkstream.record({ actor: 'Operator', type: 'link.standing_access', message: status.enabled ? 'Standing local access on' : 'Standing local access off', verified: true, receipt: status });
+    return { standingAccess: status.enabled, status };
+  }));
   app.post('/api/aura/workbench/link/workspace/mandate', requireLocalUiSameOrigin, linkConnectionRoute(req => {
     const site = req.get('sec-fetch-site');
     if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('SHARING_REQUIRES_INTERFACE'), { status: 403 });

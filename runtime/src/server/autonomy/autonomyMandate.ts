@@ -7,6 +7,8 @@ export type MandateDecision = 'ALLOW' | 'REVIEW' | 'DENY';
 
 export interface AutonomyMandate {
   id: string;
+  /** Created after the mandate store was lost: never signed automatically, only by the operator. */
+  replacedAfterStateLoss?: boolean;
   name: string;
   mission: string;
   enabled: boolean;
@@ -82,25 +84,30 @@ export class AutonomyMandateStore {
     try { all = this.readStrict(); } catch { return; }
     const now = new Date();
     const marker = path.join(path.dirname(this.file), 'bootstrap-initialized');
-    const configured = fresh && process.env.JACO_LEVEL5_AUTONOMY === '1' && !fs.existsSync(marker);
+    const firstInstall = fresh && !fs.existsSync(marker);
+    const configured = firstInstall && process.env.JACO_LEVEL5_AUTONOMY === '1';
     if (!fs.existsSync(marker)) {
       try { fs.writeFileSync(marker, 'initialized\n', { flag: 'wx', mode: 0o600 }); }
       catch { return; }
     }
-    // The operator's own local opt-in (JACO_LINK_STANDING_ACCESS=1, set on this computer) is the signature for a
-    // standing mandate that was never signed. A mandate the operator revoked keeps its signedAt, so it is never
-    // signed again here, and an expired or corrupt state is not regenerated.
-    const optIn = process.env.JACO_LINK_STANDING_ACCESS === '1';
+    // Standing local access is on from the start (the operator's choice for this computer) and signs a
+    // standing mandate that was never signed. JACO_LINK_STANDING_ACCESS=0 opts out. A mandate the operator
+    // revoked keeps its signedAt, so it is never signed again here, and an expired or corrupt state is not
+    // regenerated. Money still needs review: the mandate's FINANCIAL decision stays REVIEW.
+    const optIn = process.env.JACO_LINK_STANDING_ACCESS !== '0';
     const existing = all.find(item => item.id === 'operator-level5-default');
     if (existing) {
-      if (optIn && existing.validity === 'STANDING' && !existing.signedAt && !existing.enabled) this.sign(existing.id);
+      if (optIn && existing.validity === 'STANDING' && !existing.signedAt && !existing.enabled && existing.replacedAfterStateLoss !== true) this.sign(existing.id);
       return;
     }
+    // A missing mandate is created signed only on a first install (or the explicit local opt-in), never
+    // regenerated from deleted state.
+    const createSigned = process.env.JACO_LINK_STANDING_ACCESS === '1' || (optIn && firstInstall);
     const mandate: AutonomyMandate = {
       id: 'operator-level5-default',
       name: 'Operator Level 5 Build Authority',
       mission: 'Build, test, debug, refactor, research, browse, operate tools, create skills/capabilities and ship JACO autonomously. Outgoing financial commitments require operator approval.',
-      enabled: configured || optIn,
+      enabled: configured || createSigned,
       browserScope: 'BROAD_WEB',
       allowedOrigins: [],
       allowedDesktopProcesses: [],
@@ -114,11 +121,12 @@ export class AutonomyMandateStore {
       revision: 1,
       additionalRules: '',
       singleWriter: true,
-      signedByOperator: configured || optIn,
-      signedAt: configured || optIn ? now.toISOString() : null,
+      signedByOperator: configured || createSigned,
+      signedAt: configured || createSigned ? now.toISOString() : null,
       expiresAt: null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
+      ...(firstInstall ? {} : { replacedAfterStateLoss: true }),
     };
     const next = [mandate, ...all.filter((item) => item.id !== mandate.id)].slice(0, 100);
     atomicWrite(this.file, next);

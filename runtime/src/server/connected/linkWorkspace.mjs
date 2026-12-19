@@ -88,6 +88,7 @@ const DANGEROUS_CODE = [
   [/(^|[\s"'=:(\/\\])(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.docker[\\/]config\.json)([\s"'\/\\)\];|&<>`]|$)/i, 'reading private keys or credential files'],
   [/(^|[\\/\s"'=])(\.env(\.[\w.-]+)?|id_(rsa|ed25519|ecdsa)|[\w.-]+\.(pem|key|pfx|p12|kdbx))(?=[\s"')\];|&<>`]|$)/i, 'reading secrets or key files'],
   [/(^|[\\/\s"'=])\.jaco([\\/\s"';|&<>`]|$)|(^|[\\/\s"'=])\.agent-state([\\/\s"';|&<>`]|$)/i, 'touching JACO internal state'],
+  [/\/link\/workspace\/(standing-access|mission|access|mandate)\b/i, 'changing the operator\'s own access settings'],
   [/(^|[\\/\s"'=])\.git([\\/\s"';|&<>`]|$)/i, 'touching the .git folder directly (use git commands instead)'],
   [/\b(stripe|paypal|swish|klarna|bankid)\b[^\n]*\b(charge|payout|transfer|pay|refund)\b|\bsend[-_ ]?money\b|\bwire[-_ ]?transfer\b/i, 'moving money'],
 ];
@@ -160,11 +161,13 @@ const inside = (base, target) => {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 /**
- * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean}} options
+ * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean|(()=>boolean)}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null, runExec = null, standingAccess = false },
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null, runExec = null, standingAccess: standingAccessOption = false, homedir = os.homedir },
   processTools = createProcessTools()) {
+  // Standing access is the operator's own local switch; it is read on every call so turning it off takes effect at once.
+  const standingNow = typeof standingAccessOption === 'function' ? () => standingAccessOption() === true : () => standingAccessOption === true;
   // Durable receipts beside the grant file (.jaco/state/link-receipts.jsonl):
   // a restart or upgrade must not turn a DONE receipt into NOT_FOUND.
   const receiptStore = createLinkReceiptStore(typeof file === 'string' && file ? path.join(path.dirname(file), 'link-receipts.jsonl') : null);
@@ -214,6 +217,9 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       return { project: canonicalFolder(mandate.folder), grant, mandate };
     }
     const project = activeProject(), have = readAccess(grant);
+    // Standing access works in the open project (or the default folder) without a grant file. An explicit
+    // Off or Read-only choice by the operator is still respected.
+    if (standingNow() && (!grant || have === 'act')) return { project, grant, mandate: null };
     if (have === 'off' || typeof grant?.project !== 'string' || !path.isAbsolute(grant.project)) throw refuse('WORKSPACE_TOOLS_OFF', 403);
     if (path.relative(project, grant.project)) throw refuse('WORKSPACE_PROJECT_CHANGED', 403);
     if (level === 'act' && have !== 'act') throw refuse('WORKSPACE_TOOLS_READ_ONLY', 403);
@@ -230,16 +236,16 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     return m;
   };
   const access = () => {
-    try { need('read'); return readAccess(currentGrant()); }
+    try { need('read'); const grant = currentGrant(); return grant ? readAccess(grant) : 'act'; }
     catch { return 'off'; }
   };
-  const safe = (rel, project = activeProject()) => {
-    const value = String(rel ?? '').replace(/\\/g, '/').replace(/^\.\//, '') || '.';
-    if (FORBIDDEN.test(value) || path.isAbsolute(value) || /[:\0]/.test(value)) throw refuse('PATH_NOT_ALLOWED', 403);
-    const full = path.resolve(project, value);
-    if (!inside(project, full)) throw refuse('PATH_NOT_ALLOWED', 403);
-    let cursor = project;
-    for (const part of path.relative(project, full).split(path.sep).filter(Boolean)) {
+  const protectedDirs = () => protectedRoots.filter(Boolean).flatMap(dir => {
+    try { return [path.resolve(dir), fs.realpathSync(dir)]; } catch { return [path.resolve(dir)]; }
+  });
+  // No symlinks, hard links, secret names or trailing-dot tricks on the way to a target.
+  const checkParts = (base, full) => {
+    let cursor = base;
+    for (const part of path.relative(base, full).split(path.sep).filter(Boolean)) {
       if (FORBIDDEN.test(part) || /[. ]$/.test(part)) throw refuse('PATH_NOT_ALLOWED', 403);
       cursor = path.join(cursor, part);
       try {
@@ -250,6 +256,25 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
         break;
       }
     }
+  };
+  const safe = (rel, project = activeProject()) => {
+    const raw = String(rel ?? '');
+    // With standing access an absolute path anywhere in the operator's home folder is allowed (Videos,
+    // Documents, Desktop ...). Secrets, .git, JACO state and protected roots stay refused.
+    if (standingNow() && (path.isAbsolute(raw) || /^[a-z]:[\\/]/i.test(raw))) {
+      let home;
+      try { home = fs.realpathSync(homedir()); } catch { throw refuse('PATH_NOT_ALLOWED', 403); }
+      const target = path.resolve(raw);
+      if (raw.includes('\0') || FORBIDDEN.test(target.slice(home.length)) || !inside(home, target)
+        || protectedDirs().some(dir => inside(dir, target))) throw refuse('PATH_NOT_ALLOWED', 403);
+      checkParts(home, target);
+      return { rel: target, full: target, project: home };
+    }
+    const value = raw.replace(/\\/g, '/').replace(/^\.\//, '') || '.';
+    if (FORBIDDEN.test(value) || path.isAbsolute(value) || /[:\0]/.test(value)) throw refuse('PATH_NOT_ALLOWED', 403);
+    const full = path.resolve(project, value);
+    if (!inside(project, full)) throw refuse('PATH_NOT_ALLOWED', 403);
+    checkParts(project, full);
     return { rel: value, full, project };
   };
   const newId = () => `action-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
@@ -343,7 +368,8 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       try {
         const buffer = Buffer.alloc(Math.min(MAX_READ, stat.size - start));
         fs.readSync(fd, buffer, 0, buffer.length, start);
-        if (buffer.includes(0)) throw refuse('BINARY_FILE', 415);
+        // A binary file (video, image, archive) is described, not dumped: use jaco_exec (e.g. ffprobe) to inspect it.
+        if (buffer.includes(0)) return { path: shown, type: 'binary', size: stat.size, modifiedAt: stat.mtime.toISOString(), extension: path.extname(full).toLowerCase(), content: null };
         // The hash covers the whole file, so it can be passed back as expectedHash when changing it.
         const whole = start === 0 && stat.size <= MAX_READ ? buffer : fs.readFileSync(full);
         return { path: shown, type: 'file', size: stat.size, sha256: sha(whole), offset: start, content: buffer.toString('utf8'), truncated: start + buffer.length < stat.size };
@@ -352,7 +378,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     /** Inside the mandate: written directly, receipt linked to the mandate id. Outside: stopped, no proposal. */
     proposeWrite({ path: rel, content, expectedHash, chat, viaEdit = false }) {
       const { project, mandate } = need('act');
-      const inMandate = standingAccess || (mandate && (mandate.scope.includes('write') || (viaEdit && mandate.scope.includes('edit'))));
+      const inMandate = standingNow() || (mandate && (mandate.scope.includes('write') || (viaEdit && mandate.scope.includes('edit'))));
       const mission = inMandate ? null : missionNow();
       if (!inMandate && !mission) throw refuse('MANDATE_REQUIRED', 403);
       const { rel: shown, full } = safe(rel, project);
@@ -419,7 +445,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     /** One exact replacement in an existing file, queued like a write. The text to replace must occur exactly once. */
     proposeEdit({ path: rel, oldText, newText, chat }) {
       const { project, mandate } = need('act');
-      if (!standingAccess && !(mandate && (mandate.scope.includes('edit') || mandate.scope.includes('write'))) && !missionNow()) throw refuse('MANDATE_REQUIRED', 403);
+      if (!standingNow() && !(mandate && (mandate.scope.includes('edit') || mandate.scope.includes('write'))) && !missionNow()) throw refuse('MANDATE_REQUIRED', 403);
       const { rel: shown, full } = safe(rel, project);
       let current;
       try { current = fs.readFileSync(full, 'utf8'); } catch { throw refuse('NOT_FOUND', 404); }
@@ -441,7 +467,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
      * @param {{pid?:number, expectedName?:string, chat?:string}} [input] */
     async killProcess({ pid, expectedName = '', chat } = {}) {
       const { mandate } = need('act');
-      if (!standingAccess && !(mandate && mandate.scope.includes('processes'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!standingNow() && !(mandate && mandate.scope.includes('processes'))) throw refuse('MANDATE_REQUIRED', 403);
       let receipt;
       try { receipt = await processTools.kill({ pid, expectedName }); }
       catch (e) {
@@ -466,7 +492,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     async activate({ chat } = {}) {
       const { mandate } = need('act');
 
-      if (!standingAccess && !(mandate && mandate.scope.includes('activate'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!standingNow() && !(mandate && mandate.scope.includes('activate'))) throw refuse('MANDATE_REQUIRED', 403);
       const info = runtimeInfo() || {};
       const at = new Date().toISOString();
       const receipt = { state: 'AKTIVERAD', at, port: 3000, version: String(info.version || ''), heartbeat: 'verified', mandateId: (mandate?.id || null) };
@@ -480,7 +506,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     async command({ name, chat } = {}) {
       const { project, mandate } = need('act');
 
-      if (!standingAccess && !(mandate && mandate.scope.includes('command'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!standingNow() && !(mandate && mandate.scope.includes('command'))) throw refuse('MANDATE_REQUIRED', 403);
       const spec = NAMED_COMMANDS[String(name || '')];
       if (!spec) throw refuse('COMMAND_NOT_ALLOWED', 400);
       const run = runNamed || ((file, args, cwd) => new Promise(resolve => {
@@ -503,7 +529,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const { project, mandate } = need('act');
       // via "terminal": the signed-in operator typing in JACO Remote. Chats never send it (the cloud gateway builds the body itself).
       const operator = via === 'terminal';
-      if (!operator && !standingAccess && !(mandate && mandate.scope.includes('shell'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!operator && !standingNow() && !(mandate && mandate.scope.includes('shell'))) throw refuse('MANDATE_REQUIRED', 403);
       const lang = String(language || '');
       if (!EXEC_LANGUAGES.includes(lang)) throw refuse('LANGUAGE_NOT_SUPPORTED', 400);
       if (typeof code !== 'string' || !code.trim()) throw refuse('CODE_REQUIRED', 400);
