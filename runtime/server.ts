@@ -160,6 +160,7 @@ import { createAuraCoreController } from './src/server/connected/auraCoreControl
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { createToolWorkshop, reportToMemory, workshopConsent } from './src/server/connected/toolWorkshop.mjs';
 import { agentName } from './src/server/connected/toolWorkshopAssignments.mjs';
+import { createScheduledAgentBoard } from './src/server/connected/scheduledAgentBoard.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
 import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest } from "../agents/lib/plan-model-authority.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
@@ -3226,6 +3227,32 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/develop/assignments', requireLocalUiSameOrigin, workshopRoute(req => { requireWorkshopOptIn(false); return { assignment: workshopAssignment(req, 'gameboard') }; }));
   app.get('/api/aura/workbench/develop/:id', requireLocalUiSameOrigin, workshopRoute(req => ({ job: toolWorkshop.status(req.params.id) })));
   app.post('/api/aura/workbench/develop/start', requireLocalUiSameOrigin, workshopRoute(req => { requireWorkshopOptIn(false); return { job: workshopJob(req, 'gameboard') }; }));
+  // Scheduled agent orchestration: a schedule wakes an agent, the runtime's Gameboard picks its move.
+  // Planners (the operator, Aura, or a planning tool) only submit missions; they never gate execution.
+  // Only moves that spend money, commit externally or cannot be undone wait for the operator's approval.
+  const agentBoard = createScheduledAgentBoard({
+    file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'agent-board.sqlite'),
+    leaseSeconds: Number(process.env.JACO_AGENT_LEASE_SECONDS) || undefined,
+    onChange: (event: any) => {
+      try { seerLiveWorkstream.record({ actor: 'Gameboard', type: `agent_board.${event.type}`, message: `${event.type}${event.agent ? ' by ' + event.agent : ''}${event.key ? ' on ' + event.key : ''}`,
+        verified: event.type === 'assignment.completed', receipt: { assignmentId: event.assignmentId ?? null, missionId: event.missionId ?? null, key: event.key ?? null } }); } catch { /* the board keeps its own state */ }
+    },
+  });
+  // Lease expiry runs on the runtime's own clock, so a vanished agent cannot hold a move.
+  setInterval(() => { try { agentBoard.sweep(); } catch { /* retried on the next tick and on every activation */ } }, 60_000).unref();
+  const agentBoardAgent = (req: express.Request) => agentName(req.body?.agent || req.body?.chat || 'assistant');
+  app.post('/api/aura/workbench/link/agents/activate', requireLocalUi, workshopRoute(req => { workshopAccess('act');
+    return { blueprint: agentBoard.activate({ agent: agentBoardAgent(req), trigger: req.body?.trigger, run_id: req.body?.run_id, capabilities: req.body?.capabilities }) }; }));
+  app.post('/api/aura/workbench/link/agents/assignments/:id/:op', requireLocalUi, workshopRoute(req => { workshopAccess('act');
+    const op = String(req.params.op);
+    if (!['heartbeat', 'release', 'submit', 'fail'].includes(op)) throw Object.assign(new Error('UNKNOWN_OPERATION'), { status: 404 });
+    return { result: (agentBoard as any)[op](String(req.params.id), req.body || {}) }; }));
+  app.get('/api/aura/gameboard/agent-board', requireLocalUi, workshopRoute(() => agentBoard.view()));
+  app.post('/api/aura/gameboard/missions', requireLocalUi, workshopRoute(req => ({ mission: agentBoard.createMission({ ...(req.body || {}), source: String(req.body?.source || 'planner') }) })));
+  app.post('/api/aura/gameboard/missions/:id/cancel', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.cancelMission(String(req.params.id), { reason: req.body?.reason }) })));
+  app.post('/api/aura/gameboard/missions/:id/moves/:key/retry', requireLocalUi, workshopRoute(req => ({ mission: agentBoard.retryMove(String(req.params.id), String(req.params.key), { objective: req.body?.objective }) })));
+  // Operator approval of a held move comes only from the operator's own page, never from an agent.
+  app.post('/api/aura/gameboard/missions/:id/moves/:key/approve', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.approveMove(String(req.params.id), String(req.params.key), { operator: 'operator' }) })));
   app.get('/api/aura/plan/comments', requireLocalUi, (req, res) => res.json({ success: true, comments: planComments.list(String(req.query.graphId || '') || undefined) }));
   app.post('/api/aura/plan/comments', requireLocalUi, (req, res) => {
     const origin = req.get('origin');
