@@ -140,3 +140,23 @@ test('chat code cannot change the operator access settings through the local API
     assert.match(String(checkExecCode(code)), /operator's own access settings/);
   }
 });
+
+test('with standing access the file tools reach absolute paths in the home folder, never secrets or outside it', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-home-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home'), videos = path.join(home, 'Videos');
+  fs.mkdirSync(videos, { recursive: true }); fs.mkdirSync(path.join(home, '.ssh'));
+  fs.writeFileSync(path.join(videos, 'clip.mp4'), Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]));
+  fs.writeFileSync(path.join(home, '.ssh', 'id_rsa'), 'secret');
+  const { ws } = make(t, { standingAccess: true, homedir: () => home });
+  const listing = ws.read({ path: videos });
+  assert.equal(listing.type, 'directory');
+  assert.deepEqual(listing.entries.map(e => e.name), ['clip.mp4']);
+  const clip = ws.read({ path: path.join(videos, 'clip.mp4') });
+  assert.equal(clip.type, 'binary'); assert.equal(clip.size, 8); assert.equal(clip.content, null);
+  assert.throws(() => ws.read({ path: path.join(home, '.ssh', 'id_rsa') }), /PATH_NOT_ALLOWED/);
+  assert.throws(() => ws.read({ path: dir }), /PATH_NOT_ALLOWED/, 'outside the home folder');
+  const { ws: closed } = make(t, { standingAccess: false, homedir: () => home });
+  closed.setAccess('act');
+  assert.throws(() => closed.read({ path: videos }), /PATH_NOT_ALLOWED/, 'without standing access only the project');
+});
