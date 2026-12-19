@@ -850,6 +850,15 @@ test('two chat grants on one account share the direct read, goal receipt and sco
   assert.equal(pc.seen.filter(r => r.method === 'POST' && r.path === '/api/aura/workbench/start-goal').length, 1);
 });
 
+test('computer tools: a binary file is described, not shown as an empty text file', async () => {
+  const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
+  await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.8' } }
+    : { status: 200, body: { success: true, path: 'C:/Users/me/Videos/clip.mp4', type: 'binary', size: 1048576, modifiedAt: '2026-12-01T10:00:00.000Z', extension: '.mp4', content: null } });
+  const read = (await w.call(token, 'jaco_read_file', { path: 'C:/Users/me/Videos/clip.mp4' })).structuredContent;
+  assert.equal(read.type, 'binary'); assert.equal(read.size, 1048576); assert.equal(read.extension, '.mp4');
+  assert.equal(read.content, null); assert.equal(read.sha256, undefined); assert.match(read.note, /jaco_exec/);
+});
+
 test('computer tools: a file change is only proposed, once per requestId, and an old computer gets a plain answer', async () => {
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
   let readbackVerified = false;
