@@ -20,14 +20,11 @@ import { createMissionDispatcher } from './seer-mission-dispatch.mjs';
 import { AURA_IDENTITY } from '../../agents/lib/aura-identity.mjs';
 import { STRATEGIC_AGENT_INSTRUCTIONS } from '../../agents/lib/strategic-context.mjs';
 import { buildSelfDevelopmentGraph } from './seer-self-development.mjs';
-import { createAutonomyLoop } from './seer-autonomy-loop.mjs';
-import { createAuraControlLoop } from './aura-control-loop.mjs';
-import { createAuraControlLease } from './aura-control-lease.mjs';
-import { createDevelopmentCycle, chooseGovernorFocus, governorBaseline, operatorGoalForPlanningTurn } from './seer-development-cycle.mjs';
+import { evaluateStrategicCandidate } from './seer-strategic-board.mjs';
 import { createExperienceStore } from './seer-experience-store.mjs';
-import { discoverSeerLocalProvider, invokeSeerProvider, callSeerGovernorProvider, extractGovernorJson, providerOutputTruncated, budgetSeerLocalPrompt, compactGovernorGoals, clipGoalStatement, resolveAuraPlanner, invokeAuraPlanner } from './seer-model-provider.mjs';
+import { discoverSeerLocalProvider, invokeSeerProvider, callSeerGovernorProvider, extractGovernorJson, providerOutputTruncated, budgetSeerLocalPrompt, clipGoalStatement, resolveAuraPlanner, invokeAuraPlanner } from './seer-model-provider.mjs';
 import { createA2AColonyRevenueSync } from './a2acolony-revenue-sync.mjs';
-import { normalizeProjectRoot, projectNodeContract, projectGraphPolicy, projectGoalGraph, projectGoalDone } from './seer-project.mjs';
+import { normalizeProjectRoot, projectNodeContract, projectGoalGraph } from './seer-project.mjs';
 import { auraArtifactContract } from './aura-artifact-contract.mjs';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
@@ -740,32 +737,9 @@ const missionDispatcher = createMissionDispatcher({ missionGraph, createNova: cr
 const dispatchGraphNode = (graphId, nodeKey) => missionDispatcher.dispatch(graphId, nodeKey);
 
 const NOVA_RECONCILE_INTERVAL_MS = Math.max(1_000, Math.min(60_000, Number(process.env.SEER_NOVA_RECONCILE_MS || 5_000)));
-const AUTONOMY_INTERVAL_MS = Math.max(0, Math.min(60_000, Number(process.env.SEER_AUTONOMY_LOOP_MS ?? 2_500)));
-const AUTONOMY_MAX_REPLANS = Math.max(0, Math.min(20, Number(process.env.SEER_AUTONOMY_MAX_REPLANS ?? 3)));
-const AUTONOMY_MAX_DISPATCH = Math.max(1, Math.min(20, Number(process.env.SEER_AUTONOMY_MAX_DISPATCH ?? 2)));
 let novaReconcileInFlight = false;
-let auraControlTimer = null;
 const novaReconcileErrors = new Map();
 const missingNovaBindings = new Map();
-const autonomyLoop = createAutonomyLoop({
-  missionGraph,
-  callLLM,
-  dispatch: dispatchGraphNode,
-  emit,
-  maxReplans: AUTONOMY_MAX_REPLANS,
-  maxDispatchPerTurn: AUTONOMY_MAX_DISPATCH,
-});
-// Aura owns a single ordered control turn. The historical strategy graph and
-// execution lease APIs remain adapters; they must not run competing timers.
-const auraControlLoop = createAuraControlLoop({
-  reconcile: () => reconcileNovaMissionGraphs(),
-  plan: () => autonomyLoop.turn(),
-  emit,
-});
-const auraControlLease = createAuraControlLease();
-const AURA_CONTROL_CADENCE_MS = AUTONOMY_INTERVAL_MS > 0
-  ? Math.min(NOVA_RECONCILE_INTERVAL_MS, AUTONOMY_INTERVAL_MS)
-  : NOVA_RECONCILE_INTERVAL_MS;
 
 async function fetchNovaMission(novaMissionId) {
   const response = await fetch(`${process.env.JACO_RUNTIME_URL || 'http://127.0.0.1:3000'}/api/connected/nova/missions/${encodeURIComponent(novaMissionId)}`, {
@@ -794,27 +768,18 @@ async function reconcileGraphNode(graphId, nodeKey) {
   return missionGraph.reconcileNova(graphId, nodeKey, novaMission);
 }
 
-// Graphs whose running work waits on an operator decision (graph id -> since). They keep their goal from
-// being planned twice but do not hold a governor slot: SEER works on something else meanwhile instead of
-// standing still on the operator (operator 2026-10-08).
-const graphsWaitingOnOperator = new Map();
-const OPERATOR_WAIT_OUTCOMES = new Set(['operator_required', 'awaiting_operator', 'blocked']);
-// A canonical verification in progress is not an operator approval request.
-
+// Mirrors the durable outcome of explicitly dispatched graph nodes; it never starts work.
 async function reconcileNovaMissionGraphs() {
   if (novaReconcileInFlight) return;
   novaReconcileInFlight = true;
   try {
     await missionDispatcher.reconcile();
     const graphs = missionGraph.list().filter(graph => ['ACTIVE','NEEDS_REPLAN'].includes(graph.status));
-    for (const id of [...graphsWaitingOnOperator.keys()]) if (!graphs.some(graph => graph.id === id)) graphsWaitingOnOperator.delete(id);
     for (const graph of graphs) {
-      const outcomes = [];
       for (const node of graph.nodes.filter(item => item.nova_mission_id && ['DISPATCHED','RUNNING'].includes(item.status))) {
         const key = `${graph.id}:${node.key}`;
         try {
           const result = await reconcileGraphNode(graph.id, node.key);
-          outcomes.push(result.outcome);
           novaReconcileErrors.delete(key);
           missingNovaBindings.delete(key);
           if (['verified','failed'].includes(result.outcome)) {
@@ -825,9 +790,6 @@ async function reconcileNovaMissionGraphs() {
               outcome: result.outcome,
             };
             emit('mission_graph.node.reconcile_terminal', terminalEvent);
-            developmentCycle.trigger('mission-terminal', {
-              eventKey: `${graph.id}:${node.key}:${result.outcome}`,
-            });
           }
         } catch (error) {
           if (error.message === 'NOVA_MISSION_NOT_FOUND') {
@@ -836,7 +798,6 @@ async function reconcileNovaMissionGraphs() {
             if (count >= 3) {
               missionGraph.reconcileNova(graph.id, node.key, { id: node.nova_mission_id, status: 'MISSING', observedMissing: true, observedAt: new Date().toISOString() });
               missingNovaBindings.delete(key);
-              developmentCycle.trigger('missing-binding-quarantined', { eventKey: `missing-binding:${graph.id}:${node.key}` });
             }
           } else missingNovaBindings.delete(key);
           if (novaReconcileErrors.get(key) !== error.message) {
@@ -850,13 +811,6 @@ async function reconcileNovaMissionGraphs() {
           }
         }
       }
-      const waiting = outcomes.length > 0 && outcomes.every(outcome => OPERATOR_WAIT_OUTCOMES.has(outcome));
-      if (waiting && !graphsWaitingOnOperator.has(graph.id)) {
-        graphsWaitingOnOperator.set(graph.id, new Date().toISOString());
-        emit('mission_graph.waiting_on_operator', { graph_id: graph.id, outcomes });
-        // Reconsider now: the slot this graph held can go to other work.
-        developmentCycle.trigger('graph-waiting-on-operator', { eventKey: `waiting:${graph.id}:${graphsWaitingOnOperator.get(graph.id)}` });
-      } else if (!waiting && outcomes.length) graphsWaitingOnOperator.delete(graph.id);
     }
   } finally {
     novaReconcileInFlight = false;
@@ -884,21 +838,15 @@ const server = createServer(async (req, res) => {
     return json(res, {
       ok: true,
       service: 'seer',
-      strategic_governor: true,
+      strategic_governor: false,
+      role: 'planning-tool',
       // This is a capability health report, not an independently registered
       // agent. A stale timer setting alone cannot activate autonomous reasoning.
       agent_identity: 'aura',
       capability: 'strategy',
       independent_governor_enabled: false,
-      aura_control: { ...auraControlLoop.state(), ...auraControlLease.state(), interval_ms: AURA_CONTROL_CADENCE_MS },
       purpose_id: state.purpose?.id || null,
       open_predictions: state.open_predictions.length,
-      autonomy: {
-        enabled: AUTONOMY_INTERVAL_MS > 0,
-        interval_ms: AUTONOMY_INTERVAL_MS,
-        ...autonomyLoop.state(),
-      },
-      development_cycle: developmentCycle.state(),
       local_model: localLlmProvider ? {
         provider: localLlmProvider.name,
         model: localLlmProvider.model,
@@ -915,22 +863,13 @@ const server = createServer(async (req, res) => {
   if (!auth(req)) return json(res, { error: 'unauthorized' }, 401);
 
   try {
-    // The operator-facing Aura Core is the preferred scheduler owner. The
-    // SEER process is only the compatible strategy state adapter. The lease
-    // fences Core ticks from this process's fallback scheduler.
-    if (POST && path === '/cortex/aura/control/claim') {
-      const input = await body(req);
-      if (input.owner !== 'aura-core') return json(res, { error: 'AURA_CONTROL_OWNER_INVALID' }, 400);
-      return json(res, auraControlLease.claim(), 201);
-    }
-    if (POST && path === '/cortex/aura/control/tick') {
-      const input = await body(req);
-      auraControlLease.renew(input.token);
-      return json(res, await auraControlLoop.tick({ planningEnabled: AUTONOMY_INTERVAL_MS > 0, trigger: 'aura-core' }));
-    }
-    if (POST && path === '/cortex/aura/control/release') {
-      const input = await body(req);
-      return json(res, auraControlLease.release(input.token));
+    // Planning tool: an admitted operator goal in, one validated mission DAG out. The runtime's
+    // Gameboard owns the mission and its execution.
+    if (POST && path === '/cortex/plan') {
+      const payload = await body(req);
+      const goalId = String(payload.goal_id || '');
+      if (!/^[a-zA-Z0-9_-]{1,200}$/.test(goalId)) return json(res, { error: 'PLAN_GOAL_ID_REQUIRED' }, 400);
+      return json(res, await planGoal(goalId));
     }
     if (GET && path === '/cortex/context/claude') {
       const context = buildClaudeContext();
@@ -1050,14 +989,10 @@ const server = createServer(async (req, res) => {
       memory.set('seer.operator_goal_context.' + goal.id, admittedGoalContext, 'operator');
       memory.set('seer.operator_primary_goal', admittedGoalContext, 'operator');
       emit('strategy.operator_goal.activated', { goal_id: goal.id, statement: goal.statement });
-      const development = developmentCycle.trigger('operator-goal', {
-        eventKey: `operator-goal:${goal.id}`,
-        force: true,
-      });
       return json(res, {
         schema: 'jaco.operator-goal/v1',
         goal,
-        development_cycle: development,
+        planning: { endpoint: '/cortex/plan', owner: 'runtime-gameboard' },
       }, 201);
     }
     if (GET && path === '/cortex/strategy/beliefs') return json(res, strategy.beliefs.list(url.searchParams.get('limit') || 100));
@@ -1127,14 +1062,10 @@ const server = createServer(async (req, res) => {
       const payload = await body(req);
       if (operation === 'running') return json(res, missionGraph.running(graphId, nodeKey, payload.nova_mission_id || null));
       if (operation === 'verify') {
-        const result = missionGraph.verify(graphId, nodeKey, payload);
-        resolveStrategicPrediction(graphId);
-        return json(res, result);
+        return json(res, missionGraph.verify(graphId, nodeKey, payload));
       }
       if (operation === 'fail') {
-        const result = missionGraph.fail(graphId, nodeKey, payload);
-        resolveStrategicPrediction(graphId);
-        return json(res, result);
+        return json(res, missionGraph.fail(graphId, nodeKey, payload));
       }
     }
 
@@ -1297,7 +1228,8 @@ server.listen(PORT, '127.0.0.1', () => {
   const listeningPort = server.address().port;
   console.log(`JACO_SEER_LISTENING port=${listeningPort}`);
   console.log(`JACO SEER Strategic Governor :${listeningPort}  SQLite → ${join(DB_DIR, 'seer.db')}`);
-  console.log('  /health                      — liveness + governor state');
+  console.log('  /health                      — liveness + planner state');
+  console.log('  /cortex/plan                 — plan an admitted operator goal into one mission DAG');
   console.log('  /cortex/strategy/state       — purpose, beliefs, decisions, predictions, self-model, economy');
   console.log('  /cortex/strategy/decide      — compare multiple candidates; never grants financial authority');
   console.log('  /cortex/context/claude       — authenticated strategic context + Nova receipts');
@@ -1316,405 +1248,88 @@ server.listen(PORT, '127.0.0.1', () => {
     financial_authority: 'signed-modelrelay-mandate-only',
   });
 
-  // Only one scheduling owner. Aura reconciles persisted outcomes before any
-  // new planning, so overlapping timers cannot act on stale graph state.
-  auraControlLoop.tick({ planningEnabled: false, trigger: 'startup-reconcile' })
-    .catch(error => emit('aura.control.startup_error', { error: error.message }));
-  auraControlTimer = setInterval(() => {
-    if (auraControlLease.externallyOwned()) return;
-    auraControlLoop.tick({ planningEnabled: AUTONOMY_INTERVAL_MS > 0 })
-      .catch(error => emit('aura.control.timer_error', { error: error.message }));
-  }, AURA_CONTROL_CADENCE_MS);
-  auraControlTimer.unref?.();
-  if (AUTONOMY_INTERVAL_MS > 0) {
-    setTimeout(() => {
-      if (auraControlLease.externallyOwned()) return;
-      auraControlLoop.tick({ planningEnabled: true, trigger: 'startup-plan' })
-        .catch(error => emit('aura.control.startup_error', { error: error.message }));
-    }, Math.min(1_500, AUTONOMY_INTERVAL_MS)).unref?.();
-  }
+  // Outcome mirroring for explicitly dispatched nodes only. Nothing here plans or dispatches work.
+  const reconcileTimer = setInterval(() => {
+    reconcileNovaMissionGraphs().catch(error => emit('mission_graph.reconcile_timer_error', { error: error.message }));
+  }, NOVA_RECONCILE_INTERVAL_MS);
+  reconcileTimer.unref?.();
 });
 
-// ── Autonomous Governor Loop ───────────────────────────────────────────────────
-// Periodically: observe system state → ask LLM what the highest-value next goal is
-// → if novel and passes execution gate, create a Mission Graph automatically.
-// Aura is the only agent. Legacy governor flags cannot start a second
-// model loop. The same planner is still callable for admitted operator goals.
-let governorInFlight = false;
-
-const GOVERNOR_SYSTEM = `You are Aura's strategic planning capability, not a separate agent.
+// ── Planning tool ──────────────────────────────────────────────────────────────
+// SEER only plans. It turns an admitted operator goal into one validated mission DAG and returns it;
+// the runtime's Gameboard owns the mission and its execution. There is no autonomous loop, no
+// admission slot and no "do nothing" baseline that can decide against the operator's goal.
+const PLANNER_SYSTEM = `You are Aura's strategic planning capability, not a separate agent.
 Purpose: ${SEER_PURPOSE.statement}
 Invariants: operator_authority, evidence_before_claim, no_external_spend_without_signed_mandate, legal_and_policy_compliant_operation, reversible_by_default.
 Respond ONLY with valid JSON — no markdown, no prose.`;
 
-// Closes the loop: when a mission graph the governor created from a scored strategic decision
-// reaches a terminal state, feed the real outcome back into the prediction (so belief/replan
-// logic can react to being wrong) and into selfModel (so the next governor turn's
-// capability_performance context reflects what actually happened, not the original guess).
-function resolveStrategicPrediction(graphId) {
-  try {
-    const graph = missionGraph.get(graphId);
-    if (!graph || !['VERIFIED', 'FAILED'].includes(graph.status)) return;
-    const predictionId = graph.policy?.strategic_prediction_id;
-    if (!predictionId) return;
-    const prediction = strategy.predictions.get(predictionId);
-    if (!prediction || prediction.status !== 'open') return;
-
-    const verified = graph.status === 'VERIFIED';
-    const resolved = strategy.predictions.resolve(predictionId, {
-      metrics: { verified: verified ? 1 : 0, expected_revenue: 0 },
-    });
-
-    strategy.selfModel.record({
-      capability: graph.policy?.strategic_capability || 'novel',
-      success: verified,
-      cost: 0,
-      metadata: { graph_id: graphId, decision_id: graph.policy?.strategic_decision_id || null },
-    });
-
-    emit('governor.prediction_resolved', {
-      graph_id: graphId,
-      prediction_id: predictionId,
-      decision_id: graph.policy?.strategic_decision_id || null,
-      status: resolved.status,
-      replan_required: resolved.replan?.replan ?? false,
-    });
-  } catch (error) {
-    emit('governor.prediction_resolve_error', { graph_id: graphId, error: error.message });
-  }
+function planMove(node, { goal, projectRoot, observationOnly }) {
+  const objective = String(node.description || node.objective || node.title || '').trim();
+  const contract = projectRoot
+    ? projectNodeContract({ title: node.title, objective, mainGoal: goal, projectRoot })
+    : observationOnly ? null : auraArtifactContract({ goal, objective, nodeTitle: node.title });
+  return {
+    key: String(node.key),
+    title: String(node.title || node.key),
+    objective: objective || String(node.title || node.key),
+    dependencies: Array.isArray(node.depends_on) ? node.depends_on.map(String) : Array.isArray(node.dependencies) ? node.dependencies.map(String) : [],
+    strategy: node.strategy && typeof node.strategy === 'object' ? node.strategy : {},
+    contract: {
+      ...(contract || {}),
+      ...(projectRoot ? { project_root: projectRoot } : {}),
+      ...(Number(node.external_spend || 0) > 0 ? { external_spend: Number(node.external_spend), consequence: 'FINANCIAL' } : {}),
+      ...(node.irreversible === true ? { consequence: 'IRREVERSIBLE' } : {}),
+    },
+  };
 }
 
-async function runGovernorTurn({reason,eventKey} = {}) {
-  if (governorInFlight) return;
-  governorInFlight = true;
-  try {
-    // Observe: collect system state
-    const state = strategy.state();
-    const activeMissions = missions.list ? missions.list('active') : db.prepare("SELECT id,title,goal,status FROM missions WHERE status='active' LIMIT 10").all();
-    const activeGraphs = missionGraph.list().filter(g => ['ACTIVE','NEEDS_REPLAN'].includes(g.status));
-    const activeStrategicGoals = strategy.goals.list('active').slice(0, 10);
-    const explicit = reason === 'operator-goal';
-    const operatorPrimaryGoal = operatorGoalForPlanningTurn({reason,eventKey,
-      readActiveGoal: id => strategy.goals.get(id),
-      readGoalContext: id => memory.get('seer.operator_goal_context.' + id),
-      readPrimary: activeOperatorPrimaryGoal,
-    });
-    if (explicit && !operatorPrimaryGoal) return {ok:true,skipped:'OPERATOR_GOAL_NOT_ACTIVE_OR_SCOPED'};
-    const admission = chooseGovernorFocus(missionGraph.list(), {
-      primary: operatorPrimaryGoal,
-      goals: explicit ? [] : strategy.goals.list('active'),
-      waiting: new Set(graphsWaitingOnOperator.keys()),
-      // Exhausted repairs and quarantined unknown outcomes do not hold an execution slot.
-      // Unknown outcomes remain durably stopped; they must never be promoted to known failures.
-      maxActive: process.env.SEER_GOVERNOR_MAX_ACTIVE_GRAPHS ?? 2,
-    });
-    if (!admission.allowed) {
-      emit('governor.skipped', admission);
-      return { ok: true, skipped: admission.reason };
-    }
-    // Self-invented goals (operator 2026-10-09: SEER's own research missions blocked the queue). Without
-    // an operator goal the governor waits; SEER_GOVERNOR_SELF_GOALS=1 lets it pick goals itself again.
-    if (!operatorPrimaryGoal && process.env.SEER_GOVERNOR_SELF_GOALS !== '1') {
-      emit('governor.skipped', { allowed: false, reason: 'no_operator_goal' });
-      return { ok: true, skipped: 'NO_OPERATOR_GOAL' };
-    }
-    // The goal this turn's work belongs to: the primary goal, or the next goal without active work
-    // while the primary goal's own graph is still running.
-    const onPrimary = admission.primary === true;
-    const focusGoal = admission.focus || null;
-    if (focusGoal && !onPrimary) emit('governor.focus_next_goal', { goal_id: focusGoal.id, primary_goal_id: operatorPrimaryGoal?.id || null, primary_graph_id: admission.primary_graph_id });
-    // Project mode: the operator's instruction on their own repository is executed as given.
-    if (onPrimary && operatorPrimaryGoal?.project_root && !focusGoal?.invariants?.includes('observation_only')) {
-      if (projectGoalDone(missionGraph.list(), operatorPrimaryGoal.id)) {
-        emit('governor.skipped', { allowed: false, reason: 'project_goal_verified', goal_id: operatorPrimaryGoal.id });
-        return { ok: true, skipped: 'project_goal_verified' };
-      }
-      const graph = missionGraph.create(projectGoalGraph(operatorPrimaryGoal));
-      emit('governor.graph_created', { graph_id: graph.id, title: graph.title, goal: graph.objective, node_count: 1, project_root: graph.policy.project_root, direct: true });
-      return { ok: true, graph_id: graph.id, direct: true };
-    }
-    const promptGoals = compactGovernorGoals(activeStrategicGoals, { focusIds: [operatorPrimaryGoal?.id, focusGoal?.id] });
-    const recentEvents = db.prepare("SELECT type,payload FROM events ORDER BY id DESC LIMIT 20").all()
-      .map(e => ({ type: e.type, payload: jp(e.payload) }));
-
-    // Real historical performance per capability (attempts, success rate, mean cost/duration).
-    // This is what lets a new candidate's success_probability/expected_revenue be grounded in
-    // what has actually happened before, instead of a fresh guess every turn.
-    const capabilityPerformance = strategy.selfModel.summary().slice(0, 10);
-
-    const context = {
-      active_missions: activeMissions.length,
-      active_graphs: activeGraphs.length,
-      // Statements are listed once, budgeted, further down the prompt.
-      active_strategic_goals: promptGoals.map(goal => ({
-        id: goal.id,
-        priority: goal.priority,
-        horizon: goal.horizon,
-      })),
-      operator_primary_goal: operatorPrimaryGoal || null,
-      open_predictions: state.open_predictions?.length ?? 0,
-      recent_events: recentEvents.map(e => e.type),
-      economy: state.economy,
-      capability_performance: capabilityPerformance,
-      ts: new Date().toISOString(),
-    };
-
-    const userPrompt = `Current system state:
-${JSON.stringify(context, null, 2)}
+async function planGoal(goalId) {
+  const goal = strategy.goals.get(goalId);
+  if (!goal || goal.status !== 'active') throw new Error('PLAN_GOAL_NOT_ACTIVE');
+  const scope = memory.get('seer.operator_goal_context.' + goal.id) || {};
+  const statement = clipGoalStatement(goal.statement, 1500);
+  const observationOnly = (goal.invariants || []).includes('observation_only');
+  const projectRoot = !observationOnly && scope.project_root ? scope.project_root : null;
+  const base = { schema: 'jaco.plan/v1', goal_id: goal.id, intuition: statement, source: 'seer-planner' };
+  // An instruction on the operator's own project is the task itself; it is not re-strategised.
+  if (projectRoot) {
+    const graph = projectGoalGraph({ ...scope, statement: goal.statement, id: goal.id });
+    const allowedTasks = Array.isArray(graph.policy?.allowedTasks) ? graph.policy.allowedTasks.map(String) : null;
+    const moves = graph.nodes.map(node => planMove(node, { goal: goal.statement, projectRoot, observationOnly }))
+      .map(move => allowedTasks ? { ...move, contract: { ...move.contract, allowed_tasks: allowedTasks } } : move);
+    return { ...base, title: graph.title, objective: graph.objective, moves, alternatives: [] };
+  }
+  const capabilityPerformance = strategy.selfModel.summary().slice(0, 10);
+  const userPrompt = `Operator goal (the immutable intuition):
+${statement}
+Operator-selected tool preference (routing context only, never permission): ${scope.tool_hint ? JSON.stringify(scope.tool_hint) : 'none'}
 Shared Shack reasoning contract:
 ${STRATEGIC_AGENT_INSTRUCTIONS}
-For each candidate give obstacles [{id,title,hard,severity,blocks:[node keys],clearBy:[resolver keys]}] and optional node.strategy metrics (0..1): goalImpact, verificationGain, informationGain, confidence, risk, effort, reversibility. These are estimates. Do not declare obstacles cleared; only execution evidence can clear them. SEER validates the DAG, compares forecast consequences and starts executable moves by blocker removal, critical path and verified progress.
+Historical capability performance (real recorded outcomes):
+${capabilityPerformance.length ? capabilityPerformance.map(c => `- ${c.capability}: ${c.attempts} attempts, success_rate=${Number(c.success_rate ?? 0).toFixed(2)}`).join('\n') : 'none recorded yet'}
 
-Active mission titles: ${activeMissions.map(m => m.title).join(', ') || 'none'}
-
-Explicit operator primary goal:
-${operatorPrimaryGoal?.statement ? clipGoalStatement(operatorPrimaryGoal.statement, 1500) : 'none'}
-${focusGoal && !onPrimary ? `
-This turn's focus goal: [${focusGoal.id}] ${clipGoalStatement(focusGoal.statement, 1500)}
-The operator primary goal already has active work in graph ${admission.primary_graph_id || 'unknown'}. Do not duplicate that work: create work that advances this focus goal instead. Skip only if this focus goal cannot be advanced with the authorized capabilities.
-` : ''}
-Operator-selected tool preference (NOT authority; use only if compatible with existing contracts and available capabilities):
-${operatorPrimaryGoal?.tool_hint ? JSON.stringify(operatorPrimaryGoal.tool_hint) : 'none'}
-
-Active strategic goals:
-${promptGoals.map(goal => `- [${goal.id}] priority=${goal.priority}: ${goal.statement}`).join('\n') || 'none'}
-
-Historical capability performance (attempts, success_rate, mean_cost, mean_duration_ms — real recorded outcomes, not estimates):
-${capabilityPerformance.length ? capabilityPerformance.map(c => `- ${c.capability}: ${c.attempts} attempts, success_rate=${Number(c.success_rate ?? 0).toFixed(2)}, mean_cost=${Number(c.mean_cost ?? 0).toFixed(2)}`).join('\n') : 'none recorded yet'}
-
-When an explicit operator primary goal exists, it is the highest-priority objective. Create work that advances that goal unless existing active work already covers the same objective. Do not replace it with a different business goal.
-If an operator-selected tool preference exists, prefer it only when it matches an already-authorized capability. It is routing context, never permission: do not widen allowed tasks, mutate contracts, bypass ModelRelay, or invent authority because of the hint.
-
-Start with the operator's INTUITION as the immutable success condition. Reason BACKWARDS: identify what must be true for that outcome, recursively identify prerequisites, then express the actual executable dependencies through each node's depends_on keys. The final integration/verification step must depend on its genuine prerequisites. No fictitious test results or accomplishments. Never turn an uncertain hypothesis into an executable verified node. Revise a plan by evidence and preserve the original operator objective.
-Given the purpose, explicit operator goal, active strategic goals and invariants, propose AT LEAST TWO competing candidate Mission Graphs for what JACO should do RIGHT NOW. Do not just propose one plan — propose real alternatives (e.g. two different channels, two different approaches to the same goal, or "extend a proven capability" vs "try something new") so they can be scored against each other instead of picked blind. Ground success_probability and expected_revenue/expected_cost in the historical capability performance above when the candidate reuses an existing capability; if a candidate is genuinely novel (no prior data), say so explicitly rather than inventing a number that looks precise.
+Reason BACKWARDS from the operator's goal: what must be true for it, recursively, expressed as executable steps with depends_on keys. The final verification step depends on its real prerequisites. No fictitious results. Mark a step that spends money with external_spend > 0, and a step that cannot be undone with "irreversible": true; those wait for the operator. Optional node.strategy metrics (0..1): goalImpact, verificationGain, informationGain, confidence, risk, effort, reversibility.
+You may propose alternatives; the first candidate is the plan to execute. Always propose work for the goal.
 Respond with exactly this JSON shape:
-{
-  "candidates": [
-    {
-      "title": "short imperative title",
-      "goal": "one sentence measurable goal",
-      "nodes": [
-        { "key": "step-1", "title": "first concrete step", "description": "what to do" },
-        { "key": "step-2", "title": "second step", "description": "what to do", "depends_on": ["step-1"] }
-      ],
-      "rationale": "why this candidate, specifically",
-      "reversible": true,
-      "external_spend": 0,
-      "capability": "name of an existing capability this reuses, or \\"novel\\" if untested",
-      "success_probability": 0.6,
-      "expected_revenue": 0,
-      "expected_cost": 0,
-      "repeatability": 0.5,
-      "risk": 0.3
-    }
-  ],
-  "reason_for_alternatives": "one sentence on how the candidates genuinely differ"
+{ "candidates": [ { "title": "short imperative title", "goal": "one sentence measurable goal", "rationale": "why",
+  "nodes": [ { "key": "step-1", "title": "first concrete step", "description": "what to do" },
+             { "key": "step-2", "title": "second step", "description": "what to do", "depends_on": ["step-1"] } ] } ] }`;
+  const raw = await callGovernorLLM({ system: PLANNER_SYSTEM, user: userPrompt, max_tokens: 8192, temperature: 0.2 });
+  if (!raw?.ok || !raw.text) throw new Error(raw?.error || 'PLANNER_PROVIDER_UNAVAILABLE');
+  let plan;
+  try { plan = extractGovernorJson(raw.text); }
+  catch { throw new Error(providerOutputTruncated(raw) ? 'PLANNER_OUTPUT_TRUNCATED' : 'PLANNER_PARSE_ERROR'); }
+  const candidates = (Array.isArray(plan?.candidates) ? plan.candidates : [])
+    .filter(c => c?.title && Array.isArray(c.nodes) && c.nodes.length > 0)
+    .map(c => ({ title: String(c.title), objective: String(c.goal || goal.statement), rationale: c.rationale || null,
+      moves: c.nodes.map(node => planMove(node, { goal: goal.statement, projectRoot: null, observationOnly })) }))
+    .filter(c => { try { return evaluateStrategicCandidate({ nodes: c.moves }).executable; } catch { return false; } });
+  if (!candidates.length) throw new Error('PLANNER_INVALID_PLAN');
+  const [chosen, ...alternatives] = candidates;
+  emit('planner.plan_created', { goal_id: goal.id, title: chosen.title, moves: chosen.moves.length, alternatives: alternatives.length });
+  return { ...base, ...chosen, alternatives: alternatives.map(a => ({ title: a.title, rationale: a.rationale, moves: a.moves.length })) };
 }
-If no new work is needed (system already has enough active work), respond with: { "skip": true, "reason": "why" }`;
-
-    const raw = await callGovernorLLM({ system: GOVERNOR_SYSTEM, user: userPrompt, max_tokens: 8192, temperature: 0.2 });
-    if (!raw?.ok || !raw.text) {
-      const error = raw?.error || 'NO_MODEL_TEXT';
-      emit('governor.provider_unavailable', { error });
-      return { ok: false, error };
-    }
-    let plan;
-    try {
-      // Reasoning models may add prose/code fences around JSON. Extract the
-      // first complete string-aware object rather than requiring pure JSON.
-      plan = extractGovernorJson(raw.text);
-    } catch (error) {
-      if (providerOutputTruncated(raw)) {
-        emit('governor.output_truncated', {
-          provider: raw.provider || null,
-          model: raw.model || null,
-          finish_reason: raw.finishReason || null,
-        });
-        return { ok: false, error: 'GOVERNOR_OUTPUT_TRUNCATED' };
-      }
-      emit('governor.parse_error', {
-        provider: raw.provider || null,
-        model: raw.model || null,
-        error: String(error?.message || error).slice(0, 120),
-        raw: raw.text?.slice(0, 200),
-      });
-      return { ok: false, error: 'GOVERNOR_PARSE_ERROR' };
-    }
-
-    if (plan.skip) {
-      emit('governor.skipped', { reason: plan.reason });
-      return { ok:true, skipped:'MODEL_DID_NOT_PROPOSE_WORK' };
-    }
-
-    const rawCandidates = Array.isArray(plan.candidates) ? plan.candidates : [];
-    const validCandidates = rawCandidates.filter(c => c?.title && c?.goal && Array.isArray(c.nodes) && c.nodes.length > 0);
-    if (!validCandidates.length) {
-      emit('governor.invalid_plan', { plan });
-      return { ok: false, error: 'GOVERNOR_INVALID_PLAN' };
-    }
-
-    // A do-nothing baseline is always in the running, so "decide" always has a real opportunity-cost
-    // comparison to score against (decisions.decide requires >=2 candidates and this guarantees it
-    // without ever inventing numbers for the model's own proposals).
-    const baselineCandidate = governorBaseline({ hasFocusGoal: Boolean(focusGoal || operatorPrimaryGoal) });
-
-    const scoredCandidates = validCandidates.map((c, index) => {
-      const capabilityEntry = String(c.capability || '').trim() && c.capability !== 'novel'
-        ? capabilityPerformance.find(p => p.capability === c.capability)
-        : null;
-      return {
-        id: c.title ? `candidate-${index + 1}-${c.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}` : `candidate-${index + 1}`,
-        title: c.title,
-        goal: c.goal,
-        nodes: c.nodes,
-        obstacles: (Array.isArray(c.obstacles) ? c.obstacles : []).map(obstacle => ({ ...obstacle, state: 'ACTIVE', evidenceRefs: [] })),
-        rationale: c.rationale || null,
-        reversible: c.reversible !== false,
-        external_spend: Number(c.external_spend ?? 0),
-        success_probability: capabilityEntry ? Number(capabilityEntry.success_rate ?? 0.5) : Number(c.success_probability ?? 0.5),
-        expected_revenue: Math.max(0, Number(c.expected_revenue ?? 0)),
-        expected_cost: Math.max(0, Number(c.expected_cost ?? (capabilityEntry?.mean_cost ?? 0))),
-        repeatability: Number(c.repeatability ?? 0.5),
-        risk: Number(c.risk ?? 0.5),
-        reversibility: c.reversible !== false ? 0.9 : 0.2,
-        // Untested ("novel") approaches carry lower evidence_quality but higher information_gain:
-        // the scoring formula can still pick them, it just has to be worth the uncertainty.
-        evidence_quality: capabilityEntry ? Math.min(1, 0.4 + Number(capabilityEntry.success_rate ?? 0) * 0.5) : 0.3,
-        information_gain: capabilityEntry ? 0.3 : 0.8,
-        strategic_fit: 0.7,
-        human_intervention: 0,
-        consequence: Number(c.external_spend ?? 0) > 0 ? 'FINANCIAL' : 'REVERSIBLE',
-        // What resolving this prediction later will be checked against — without this,
-        // predictions.resolve() has nothing to compare the real outcome to.
-        expected_outcome: {
-          metrics: {
-            verified: { target: 1, tolerance: 0 },
-            expected_revenue: Number(c.expected_revenue ?? 0),
-          },
-        },
-        falsifier: { verified: { equals: 0 } },
-      };
-    });
-
-    const decideResult = strategy.decisions.decide({
-      candidates: [...scoredCandidates, baselineCandidate],
-      goal_id: focusGoal?.id || operatorPrimaryGoal?.id,
-      context: { scoring_model: 'shack', cost_reference: Math.max(1, Number(state.economy?.revenue) || 100) },
-    });
-    const chosen = decideResult.decision.chosen;
-
-    emit('governor.decision_scored', {
-      decision_id: decideResult.decision.id,
-      chosen_id: chosen.id,
-      chosen_title: chosen.title,
-      chosen_score: chosen.strategic_score,
-      candidate_count: decideResult.ranked.length,
-      ranked_ids: decideResult.ranked.map(r => ({ id: r.id, score: r.strategic_score.score })),
-    });
-
-    if (chosen.id === 'baseline-no-new-mission') {
-      emit('governor.baseline_chosen', { decision_id: decideResult.decision.id, candidate_count: scoredCandidates.length });
-      return { ok: true, skipped: 'BASELINE_SCORED_HIGHEST', decision_id: decideResult.decision.id };
-    }
-
-    // Gate: block if external spend > 0 (operator_authority invariant) — re-checked on the
-    // actually-chosen candidate, independent of decisions.decide's own execution_gate bookkeeping.
-    if (chosen.external_spend > 0) {
-      emit('governor.blocked_spend', { title: chosen.title, external_spend: chosen.external_spend, decision_id: decideResult.decision.id });
-      return { ok:true, skipped:'EXTERNAL_SPEND_REQUIRES_APPROVAL' };
-    }
-
-    // Dedup: skip if an active graph with same title already exists
-    const duplicate = activeGraphs.find(g => g.title?.toLowerCase() === chosen.title.toLowerCase());
-    if (duplicate) {
-      emit('governor.duplicate_skipped', { title: chosen.title, existing_graph_id: duplicate.id, decision_id: decideResult.decision.id });
-      return { ok:true, skipped:'ALREADY_HAS_ACTIVE_GRAPH' };
-    }
-
-    const projectRoot = onPrimary && !focusGoal?.invariants?.includes('observation_only') ? operatorPrimaryGoal?.project_root || null : null;
-    const graph = missionGraph.create({
-      title: chosen.title,
-      objective: chosen.goal,
-      obstacles: chosen.obstacles,
-      policy: {
-        ...projectGraphPolicy(projectRoot),
-        source: onPrimary ? 'operator-start-prompt' : 'governor',
-        // Legacy SEER process is an internal strategy capability; Aura owns the mission.
-        primary_agent: 'aura',
-        strategy_capability: 'aura.strategy',
-        execution_capability: 'aura.execution',
-        autonomy: 'closed-loop',
-        strategic_goal_id: focusGoal?.id || operatorPrimaryGoal?.id || null,
-        intuition_id: onPrimary ? operatorPrimaryGoal?.id || null : focusGoal?.id || null,
-        intuition_statement: onPrimary
-          ? clipGoalStatement(operatorPrimaryGoal?.statement || chosen.goal, 1500)
-          : clipGoalStatement(focusGoal?.statement || chosen.goal, 1500),
-        tool_hint: onPrimary ? operatorPrimaryGoal?.tool_hint || null : null,
-        rationale: chosen.rationale || null,
-        reversible: chosen.reversible !== false,
-        external_spend: 0,
-        strategic_decision_id: decideResult.decision.id,
-        strategic_prediction_id: decideResult.prediction?.id || null,
-        strategic_capability: validCandidates.find(c => c.title === chosen.title)?.capability || 'novel',
-        ...goalTaskScope(focusGoal),
-      },
-      nodes: chosen.nodes.map(n => ({
-        key: n.key,
-        title: n.title,
-        objective: n.description || n.title,
-        dependencies: Array.isArray(n.depends_on) ? n.depends_on : [],
-        strategy: { confidence: chosen.success_probability, ...(n.strategy || {}) },
-        ...(projectRoot
-          ? { contract: projectNodeContract({ title: n.title, objective: n.description, mainGoal: chosen.goal, projectRoot }) }
-          : onPrimary && !operatorPrimaryGoal?.invariants?.includes('observation_only') && !focusGoal?.invariants?.includes('observation_only')
-            ? (() => { const contract = auraArtifactContract({ goal: operatorPrimaryGoal?.statement || chosen.goal,
-                objective: n.description || n.title, nodeTitle: n.title });
-                return contract ? { contract } : {}; })()
-            : {}),
-      })),
-    });
-
-    emit('governor.graph_created', {
-      graph_id: graph.id,
-      title: chosen.title,
-      goal: chosen.goal,
-      node_count: chosen.nodes.length,
-      decision_id: decideResult.decision.id,
-      strategic_score: chosen.strategic_score,
-      rationale: chosen.rationale,
-    });
-    return { ok: true, graph_id: graph.id, decision_id: decideResult.decision.id };
-  } catch (err) {
-    emit('governor.error', { error: err.message });
-    return { ok: false, error: err.message || 'GOVERNOR_TURN_FAILED' };
-  } finally {
-    governorInFlight = false;
-  }
-}
-
-const developmentCycle = createDevelopmentCycle({
-  memory,
-  emit,
-  runTurn: async ({ reason, eventKey }) => {
-    // Mission reconciliation can continue, but only admitted operator goals
-    // invoke the planning tool. No timer or startup callback can originate work.
-    if (reason !== 'operator-goal') {
-      return { ok: true, skipped: true, reason: 'AURA_SINGLE_AGENT_BACKGROUND_GOVERNOR_DISABLED' };
-    }
-    // The explicit Full Autonomous start-goal path invokes Aura's strategy
-    // capability ON DEMAND. Blocking it would accept an operator goal but never
-    // plan it. Its model choice and the mission graph remain governed by Aura.
-    emit('development_cycle.governor_turn', { reason, event_key: eventKey || null });
-    const result = await runGovernorTurn({reason,eventKey});
-    if (result?.ok === false) throw new Error(result.error || 'GOVERNOR_TURN_FAILED');
-    return result;
-  },
-  cooldownMs: Math.max(1_000, Math.min(60_000, Number(process.env.SEER_DEVELOPMENT_COOLDOWN_MS || 5_000))),
-  backoffMs: Math.max(5_000, Math.min(300_000, Number(process.env.SEER_DEVELOPMENT_BACKOFF_MS || 15_000))),
-});
-
-// Resume only previously admitted operator work; never start an independent governor.
-developmentCycle.recoverPending();
 
 // Inert until A2ACOLONY_API_KEY is set (createA2AColonyRevenueSync no-ops without it). When a key
 // is present it polls real acquisitions on that marketplace into strategy.economy so the governor

@@ -1,0 +1,112 @@
+// Nova as one agent on the runtime Gameboard: it takes moves like any agent, runs each as one
+// Nova mission and reports the durable outcome. Uncertain outcomes fail closed, never retried.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createScheduledAgentBoard } from '../../runtime/src/server/connected/scheduledAgentBoard.mjs';
+import { createNovaBoardAgent, classifyNovaMission, novaSpecForMove } from '../../runtime/src/server/connected/novaBoardAgent.mjs';
+import { DurableMissionBus } from '../../runtime/src/server/connected/durableMissionBus.mjs';
+import { NovaMissionControl } from '../../runtime/src/server/connected/novaMissionControl.mjs';
+import { projectNodeContract } from '../../gateway/src/seer-project.mjs';
+
+function boardWith(moves) {
+  let seq = 0;
+  const board = createScheduledAgentBoard({ db: new DatabaseSync(':memory:'), uid: () => `00000000-0000-0000-0000-${String(++seq).padStart(12, '0')}` });
+  const mission = board.createMission({ id: 'goal:g1', title: 'Goal', objective: 'Reach the goal', intuition: 'The operator intuition', moves });
+  return { board, mission };
+}
+
+function fakeNova() {
+  const missions = new Map();
+  return {
+    missions,
+    create(spec) { const id = `nova-${missions.size + 1}`; missions.set(id, { id, status: 'ACTIVE', receipts: [], spec }); return missions.get(id); },
+    get(id) { if (!missions.has(id)) throw new Error('NOVA_MISSION_NOT_FOUND'); return missions.get(id); },
+    requestCancel(id) { const m = this.get(id); if (m.status !== 'DONE' && m.status !== 'CANCELLED') m.status = 'CANCELLED'; return m; },
+  };
+}
+
+test('Nova takes a move, runs it as one mission, and a verified mission unlocks the next move', async () => {
+  const { board } = boardWith([
+    { key: 'a', title: 'A', objective: 'Do A' },
+    { key: 'b', title: 'B', objective: 'Do B', dependencies: ['a'] },
+  ]);
+  const nova = fakeNova();
+  const agent = createNovaBoardAgent({ board, novaMissions: nova });
+  assert.deepEqual(await agent.tick(), { started: 'nova-1' });
+  assert.equal(nova.missions.get('nova-1').spec.parent.nodeKey, 'a');
+  assert.equal(nova.missions.get('nova-1').spec.parent.intuitionStatement, 'The operator intuition');
+  assert.deepEqual(await agent.tick(), { waiting: 'nova-1' }, 'resumes its own lease, never starts a second mission');
+  assert.equal(nova.missions.size, 1);
+  Object.assign(nova.missions.get('nova-1'), { status: 'DONE', receipts: [{ ok: true, verified: true, actionId: 'x:1' }], verifiedEvidenceRefs: ['nova:nova-1:receipt:x:1'] });
+  assert.deepEqual(await agent.tick(), { verified: 'nova-1' });
+  assert.deepEqual(await agent.tick(), { started: 'nova-2' });
+  assert.equal(nova.missions.get('nova-2').spec.parent.nodeKey, 'b');
+});
+
+test('an uncertain Nova outcome fails the move for replanning instead of running it again', async () => {
+  const { board, mission } = boardWith([{ key: 'a', title: 'A', objective: 'Do A' }]);
+  const nova = fakeNova();
+  const agent = createNovaBoardAgent({ board, novaMissions: nova });
+  await agent.tick();
+  Object.assign(nova.missions.get('nova-1'), { status: 'BLOCKED', phase: 'INTERRUPTED' });
+  assert.deepEqual(await agent.tick(), { failed: 'NOVA_OUTCOME_UNKNOWN_NOT_RETRIED' });
+  assert.equal(board.mission(mission.id).status, 'NEEDS_REPLAN');
+  assert.deepEqual(await agent.tick(), { idle: 'NO_EXECUTABLE_MOVE' });
+  assert.equal(nova.missions.size, 1);
+});
+
+test('Nova does not take moves held for the operator, and waits while Nova itself waits on the operator', async () => {
+  const { board } = boardWith([{ key: 'pay', title: 'Pay', objective: 'Pay invoice', contract: { consequence: 'FINANCIAL', external_spend: 5 } }]);
+  const nova = fakeNova();
+  const agent = createNovaBoardAgent({ board, novaMissions: nova });
+  assert.deepEqual(await agent.tick(), { idle: 'WAITING_ON_OPERATOR_APPROVAL' });
+  assert.equal(classifyNovaMission({ status: 'BLOCKED', spendApprovalPending: true }).action, 'wait');
+  assert.equal(classifyNovaMission({ status: 'DONE', verifiedEvidenceRefs: [] }).action, 'fail');
+  assert.equal(classifyNovaMission({ status: 'DONE', contract: {}, contractStatus: { machineVerified: false }, verifiedEvidenceRefs: ['r'] }).reason, 'NOVA_CONTRACT_NOT_MACHINE_VERIFIED');
+  assert.equal(classifyNovaMission({ status: 'CANCELLED' }).reason, 'NOVA_MISSION_CANCELLED');
+});
+
+test('the move spec is accepted by the real Nova mission control', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-nova-board-'));
+  const bus = new DurableMissionBus(path.join(root, 'bus'));
+  t.after(() => { bus.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const control = new NovaMissionControl(bus);
+  const { board } = boardWith([{ key: 'a', title: 'Read', objective: 'Read the README and summarise it', contract: { acceptance: { summary: true } } }]);
+  const blueprint = board.activate({ agent: 'computer:nova', capabilities: ['nova'] });
+  const spec = novaSpecForMove(blueprint);
+  assert.equal(spec.contract, null, 'board-only keys never reach Nova as a coding contract');
+  const created = control.create(spec);
+  assert.equal(created.status, 'ACTIVE');
+  assert.equal(created.metadata.parent.graphId, 'goal:g1');
+  assert.equal(control.create(spec).id, created.id, 'the same assignment never creates a second mission');
+});
+
+test('a project coding contract keeps its acceptance criteria and the operator task restriction', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-nova-board-'));
+  const bus = new DurableMissionBus(path.join(root, 'bus'));
+  t.after(() => { bus.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const control = new NovaMissionControl(bus);
+  const coding = projectNodeContract({ title: 'Fix', objective: 'Fix the failing test', mainGoal: 'Fix the failing test', projectRoot: root });
+  const { board } = boardWith([{ key: 'a', title: 'Fix', objective: 'Fix the failing test',
+    contract: { ...coding, project_root: root, allowed_tasks: ['repo-read'] } }]);
+  const spec = novaSpecForMove(board.activate({ agent: 'computer:nova', capabilities: ['nova'] }));
+  assert.ok(spec.contract?.acceptance?.length, 'acceptance criteria reach Nova');
+  assert.deepEqual(spec.allowedTasks, ['repo-read']);
+  assert.equal(spec.contract.allowed_tasks, undefined);
+  const created = control.create(spec);
+  assert.deepEqual(created.metadata.allowedTasks, ['repo-read'], 'Nova runs only the operator-restricted tasks');
+});
+
+test('cancelling a board mission cancels the Nova mission bound to it', async () => {
+  const { board } = boardWith([{ key: 'a', title: 'A', objective: 'Do A' }]);
+  const nova = fakeNova();
+  const agent = createNovaBoardAgent({ board, novaMissions: nova });
+  assert.deepEqual(await agent.tick(), { started: 'nova-1' });
+  board.cancelMission('goal:g1', { reason: 'operator' });
+  await agent.tick();
+  assert.equal(nova.missions.get('nova-1').status, 'CANCELLED');
+});

@@ -9,7 +9,7 @@ The original desktop UI remains the canonical JacoAuraComputeIDE on both Windows
 ## Architecture and behavior
 
 - Operator intuition is preserved in the graph policy as intuition_id and intuition_statement. Existing graphs fall back to their original objective; historical snapshots are never rewritten.
-- Aura's persisted mission graph is the source of its DAG, node identities, dependencies, replan history, validation and actual evidence. Its current storage adapter still has legacy SEER filenames and SQLite state for compatibility; see docs/architecture/aura-control-plane-migration-2026-11-09.md. Aura Core controls scheduling through the fenced orchestration lease.
+- Aura's persisted mission graph is the source of its DAG, node identities, dependencies, replan history, validation and actual evidence. Its current storage adapter still has legacy SEER filenames and SQLite state for compatibility; scheduling is owned by the runtime Gameboard (docs/scheduled-agent-orchestration.md).
 - The plan view exposes those persisted references without synthesizing receipts.
 - ReverseGoalLayout draws the root at the top, with prerequisite stages below their consumers. Shared dependencies appear once, with multiple incoming edges.
 - White means not running. Soft pulsing blue connects the current observed work back to the root. Solid blue requires VERIFIED state and a persisted evidence reference. Claimed completion without reference is displayed as unconfirmed.

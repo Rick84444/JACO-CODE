@@ -156,11 +156,11 @@ import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/si
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
 import { createPlanComments, planView } from "./src/server/connected/auraPlan.mjs";
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
-import { createAuraCoreController } from './src/server/connected/auraCoreController.mjs';
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { createToolWorkshop, reportToMemory, workshopConsent } from './src/server/connected/toolWorkshop.mjs';
 import { agentName } from './src/server/connected/toolWorkshopAssignments.mjs';
 import { createScheduledAgentBoard } from './src/server/connected/scheduledAgentBoard.mjs';
+import { createNovaBoardAgent } from './src/server/connected/novaBoardAgent.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
 import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest } from "../agents/lib/plan-model-authority.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
@@ -2399,7 +2399,7 @@ const notifyPhone = async (action) => {
     return operatorApprovalSnapshot(items, activeMandates);
   };
 
-  const callCanonicalSeer = async (route: string, payload: any) => {
+  const callCanonicalSeer = async (route: string, payload: any, timeoutMs = 15000) => {
     const base = String(process.env.SEER_URL || 'http://127.0.0.1:2997').replace(/\/+$/, '');
     const token = process.env.SEER_TOKEN || process.env.JACO_GATEWAY_TOKEN || process.env.GATEWAY_TOKEN || GATEWAY_TOKEN;
     if (!token || String(token).length < 24) throw new Error('SEER_TOKEN_REQUIRED_MIN_24');
@@ -2410,7 +2410,7 @@ const notifyPhone = async (action) => {
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(payload || {}),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const data: any = await response.json().catch(() => ({}));
     if (!response.ok || data?.error) throw new Error(data?.error || `SEER_HTTP_${response.status}`);
@@ -2418,25 +2418,36 @@ const notifyPhone = async (action) => {
   };
 
   // Shared admission, not a permission grant. Every dispatched task remains policy-gated.
-  const submitAuraGoal = (input: any) => admitAuraGoal({
+  const admitAuraGoalOnly = (input: any) => admitAuraGoal({
     ...input, workspaceRoot: WORKSPACE_ROOT, approvedRoots: projectRoot.history(),
     lite: process.env.JACO_LITE === '1',
     createLite: (args: any) => createLiteGoal({novaMissions: connectedRuntime.novaMissions, ...args}),
     callStrategy: (payload: any) => callCanonicalSeer('/cortex/strategy/start', payload),
   });
-
-  // Aura Core is the preferred orchestration owner. The strategy service
-  // remains a compatibility adapter until Graph SQLite state can be migrated.
-  // Its short lease suppresses the independent fallback timer while Core runs.
-  const auraCoreControl = createAuraCoreController({
-    request: (action: string, input: any) => callCanonicalSeer('/cortex/aura/control/' + action, input),
-    intervalMs: Number(process.env.JACO_AURA_CONTROL_TICK_MS || 2500),
-  });
-
-  app.get('/api/aura/runtime/control', requireLocalUi, (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ success: true, schema: 'jaco.aura-control/v1', ...auraCoreControl.state() });
-  });
+  // SEER is only a planning tool: an admitted goal is planned into one mission DAG, and the
+  // runtime's Gameboard owns that mission and its execution. Planning runs after admission so a
+  // slow model never holds the operator's request; its outcome is recorded either way.
+  const planAdmittedGoal = async (goalId: string) => {
+    const missionId = 'goal:' + goalId;
+    if (agentBoard.mission(missionId)) return agentBoard.mission(missionId);
+    const plan: any = await callCanonicalSeer('/cortex/plan', { goal_id: goalId }, 300_000);
+    const mission = agentBoard.createMission({ id: missionId, title: plan.title, objective: plan.objective, intuition: plan.intuition,
+      source: 'seer-planner', moves: plan.moves });
+    seerLiveWorkstream.record({ actor: 'Gameboard', type: 'agent_board.goal_planned', message: `Planned "${plan.title}" into ${plan.moves.length} move(s)`,
+      verified: false, receipt: { goalId, missionId } });
+    return mission;
+  };
+  const planInBackground = (goalId: string) => {
+    planAdmittedGoal(goalId).catch((error: any) => {
+      try { seerLiveWorkstream.record({ actor: 'Gameboard', type: 'agent_board.goal_plan_failed', message: `Planning goal ${goalId} failed: ${String(error?.message || error).slice(0, 300)}`,
+        verified: false, receipt: { goalId } }); } catch { /* the goal stays admitted; it can be planned again */ }
+    });
+  };
+  const submitAuraGoal = async (input: any) => {
+    const admitted: any = await admitAuraGoalOnly(input);
+    if (!admitted.lite && admitted.goalId) planInBackground(String(admitted.goalId));
+    return admitted;
+  };
 
   const asArray = (value: any): any[] => {
     if (Array.isArray(value)) return value;
@@ -3240,6 +3251,15 @@ const notifyPhone = async (action) => {
   });
   // Lease expiry runs on the runtime's own clock, so a vanished agent cannot hold a move.
   setInterval(() => { try { agentBoard.sweep(); } catch { /* retried on the next tick and on every activation */ } }, 60_000).unref();
+  // Nova is one agent on the board: on its own schedule it takes the next move and runs it as a Nova
+  // mission. JACO_NOVA_BOARD_TICK_MS=0 turns it off; other agents still work the board.
+  const novaBoardAgent = createNovaBoardAgent({ board: agentBoard, novaMissions: connectedRuntime.novaMissions,
+    onEvent: (event: any) => { try { seerLiveWorkstream.record({ actor: 'Nova', type: event.type, message: `${event.type}${event.reason ? ': ' + event.reason : ''}`,
+      verified: event.type === 'nova_agent.verified', receipt: { assignmentId: event.assignmentId ?? null, novaMissionId: event.novaMissionId ?? null } }); } catch { /* the board keeps its own state */ } } });
+  const NOVA_BOARD_TICK_MS = Number(process.env.JACO_NOVA_BOARD_TICK_MS ?? 15_000);
+  if (NOVA_BOARD_TICK_MS > 0) setInterval(() => { novaBoardAgent.tick().catch((error: any) => {
+    try { seerLiveWorkstream.record({ actor: 'Nova', type: 'nova_agent.error', message: String(error?.message || error).slice(0, 300), verified: false, receipt: {} }); } catch { /* retried next tick */ }
+  }); }, Math.max(2_000, NOVA_BOARD_TICK_MS)).unref();
   const agentBoardAgent = (req: express.Request) => agentName(req.body?.agent || req.body?.chat || 'assistant');
   app.post('/api/aura/workbench/link/agents/activate', requireLocalUi, workshopRoute(req => { workshopAccess('act');
     return { blueprint: agentBoard.activate({ agent: agentBoardAgent(req), trigger: req.body?.trigger, run_id: req.body?.run_id, capabilities: req.body?.capabilities }) }; }));
@@ -3247,6 +3267,7 @@ const notifyPhone = async (action) => {
     const op = String(req.params.op);
     if (!['heartbeat', 'release', 'submit', 'fail'].includes(op)) throw Object.assign(new Error('UNKNOWN_OPERATION'), { status: 404 });
     return { result: (agentBoard as any)[op](String(req.params.id), req.body || {}) }; }));
+  app.post('/api/aura/gameboard/goals/:id/plan', requireLocalUi, workshopRoute(async req => ({ mission: await planAdmittedGoal(String(req.params.id)) })));
   app.get('/api/aura/gameboard/agent-board', requireLocalUi, workshopRoute(() => agentBoard.view()));
   app.post('/api/aura/gameboard/missions', requireLocalUi, workshopRoute(req => ({ mission: agentBoard.createMission({ ...(req.body || {}), source: String(req.body?.source || 'planner') }) })));
   app.post('/api/aura/gameboard/missions/:id/cancel', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.cancelMission(String(req.params.id), { reason: req.body?.reason }) })));
@@ -8784,7 +8805,6 @@ const notifyPhone = async (action) => {
       stopJobReaper();
       // A shutdown never invents a release receipt: the lease expires when
       // unreachable and the legacy scheduler can safely resume if needed.
-      void auraCoreControl.stop();
       await seerHost?.stop().catch(() => {});
       try { connectedRuntime.stop(); } catch {}
       await Promise.allSettled([closeWebSockets(), closeHttpServer()]);
@@ -8805,7 +8825,6 @@ const notifyPhone = async (action) => {
     connectedRuntime.start(Number(process.env.JACO_MISSION_BUS_TICK_MS || (auraLean ? 5000 : 1200)));
     // Core wins the single control-plane lease unless the operator explicitly
     // chooses the legacy scheduler. No second planner or agent is spawned.
-    if (process.env.JACO_AURA_CONTROL_OWNER !== 'legacy') auraCoreControl.start();
     if (seerHost) void seerHost.start().then(st => console.log(`[SEER] ${st.state} in the runtime (${st.ownership})`)).catch(error => console.error('[SEER] start failed:', error?.message || error));
     // First scan still occurs at boot. Explicit refresh remains available.
     // In Aura Lean poll passive provider catalogs less frequently to reduce

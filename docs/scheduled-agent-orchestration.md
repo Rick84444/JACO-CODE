@@ -50,3 +50,22 @@ A lease that is not renewed becomes `INTERRUPTED` and its old token stops workin
 takes it over within 2 × the lease, it becomes `ABANDONED` and the move returns to `READY` with
 its handoff. The runtime sweeps every minute and on each activation. Lease length:
 `JACO_AGENT_LEASE_SECONDS` (default 1800).
+
+## Planner and Nova agent
+
+SEER is a planning tool, not a runtime. It has no loop, no governor turn and no
+control lease.
+
+1. An operator goal is admitted (`submitAuraGoal`), then planned in the background
+   through SEER `POST /cortex/plan {goal_id}`. It can also be planned again with
+   `POST /api/aura/gameboard/goals/:id/plan`.
+2. The plan (`jaco.plan/v1`) becomes a board mission with id `goal:<goalId>`.
+   Moves with financial or irreversible consequences are HELD until the operator
+   approves them.
+3. Nova runs as the agent `computer:nova` (`runtime/src/server/connected/novaBoardAgent.mjs`).
+   Each tick it activates on the board, starts a Nova mission bound to the
+   assignment (`executor_ref` in the handoff) and submits only machine-verified
+   evidence. An uncertain outcome fails the move and is never retried blindly.
+
+Configuration (runtime): `JACO_AGENT_LEASE_SECONDS` sets the lease length, and
+`JACO_NOVA_BOARD_TICK_MS` sets the Nova tick (default 15000; 0 turns it off).
