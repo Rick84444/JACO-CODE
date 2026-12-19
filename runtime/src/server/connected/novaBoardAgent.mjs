@@ -8,7 +8,10 @@
 
 const AGENT = 'computer:nova';
 const asArray = value => Array.isArray(value) ? value : [];
-const BOARD_ONLY_KEYS = new Set(['acceptance', 'required_capabilities', 'consequence', 'external_spend', 'project_root']);
+// `acceptance` stays: a Nova coding contract requires its acceptance criteria.
+const BOARD_ONLY_KEYS = new Set(['required_capabilities', 'consequence', 'external_spend', 'project_root', 'allowed_tasks']);
+const LIVE_STATES = new Set(['ACTIVE', 'INTERRUPTED']);
+const ENDED_STATES = new Set(['CLOSED', 'ABANDONED']);
 
 /** Split a move contract into the Nova coding contract and the project root it runs in. */
 export function novaSpecForMove(blueprint) {
@@ -21,6 +24,8 @@ export function novaSpecForMove(blueprint) {
     source: 'gameboard',
     contract: coding.schema ? coding : null,
     projectRoot: typeof contract.project_root === 'string' ? contract.project_root : null,
+    // An operator restriction (read only, no network) travels with the move into Nova.
+    ...(Array.isArray(contract.allowed_tasks) ? { allowedTasks: contract.allowed_tasks.map(String) } : {}),
     parent: {
       graphId: assignment.mission.id, nodeKey: assignment.move.key, mainGoal: blueprint.objective,
       dependencies: asArray(assignment.dependencies).map(dep => dep.key),
@@ -64,10 +69,31 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
   let running = false;
   const report = event => { try { onEvent(event); } catch { /* reporting never changes the board */ } };
 
+  /** Cancel Nova missions whose board assignment ended (mission cancelled, move closed, lease abandoned). */
+  function reconcileEnded() {
+    const assignments = (board.view().assignments || []).filter(a => a.agent === AGENT);
+    const ref = a => String(a.handoff?.executor_ref || '').replace(/^nova:/, '');
+    const live = new Set(assignments.filter(a => LIVE_STATES.has(a.state)).map(ref).filter(Boolean));
+    const cancelled = [];
+    for (const a of assignments) {
+      const missionId = ref(a);
+      if (!missionId || !ENDED_STATES.has(a.state) || live.has(missionId)) continue;
+      try {
+        const before = novaMissions.get(missionId);
+        const after = novaMissions.requestCancel(missionId, `Gameboard assignment ${a.id} ended: ${a.outcome || a.state}`);
+        if (after?.status !== before?.status) { cancelled.push(missionId); report({ type: 'nova_agent.cancelled', assignmentId: a.id, novaMissionId: missionId }); }
+      } catch (error) {
+        if (String(error?.message) !== 'NOVA_MISSION_NOT_FOUND') report({ type: 'nova_agent.cancel_failed', assignmentId: a.id, novaMissionId: missionId, error: String(error?.message || error) });
+      }
+    }
+    return cancelled;
+  }
+
   async function tick() {
     if (running) return { skipped: 'in_flight' };
     running = true;
     try {
+      reconcileEnded();
       const blueprint = board.activate({ agent: AGENT, trigger: 'scheduled', capabilities });
       if (blueprint.assignment.mode === 'idle') return { idle: blueprint.assignment.reason };
       const { id } = blueprint.assignment;

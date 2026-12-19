@@ -10,6 +10,7 @@ import { createScheduledAgentBoard } from '../../runtime/src/server/connected/sc
 import { createNovaBoardAgent, classifyNovaMission, novaSpecForMove } from '../../runtime/src/server/connected/novaBoardAgent.mjs';
 import { DurableMissionBus } from '../../runtime/src/server/connected/durableMissionBus.mjs';
 import { NovaMissionControl } from '../../runtime/src/server/connected/novaMissionControl.mjs';
+import { projectNodeContract } from '../../gateway/src/seer-project.mjs';
 
 function boardWith(moves) {
   let seq = 0;
@@ -24,6 +25,7 @@ function fakeNova() {
     missions,
     create(spec) { const id = `nova-${missions.size + 1}`; missions.set(id, { id, status: 'ACTIVE', receipts: [], spec }); return missions.get(id); },
     get(id) { if (!missions.has(id)) throw new Error('NOVA_MISSION_NOT_FOUND'); return missions.get(id); },
+    requestCancel(id) { const m = this.get(id); if (m.status !== 'DONE' && m.status !== 'CANCELLED') m.status = 'CANCELLED'; return m; },
   };
 }
 
@@ -81,4 +83,30 @@ test('the move spec is accepted by the real Nova mission control', t => {
   assert.equal(created.status, 'ACTIVE');
   assert.equal(created.metadata.parent.graphId, 'goal:g1');
   assert.equal(control.create(spec).id, created.id, 'the same assignment never creates a second mission');
+});
+
+test('a project coding contract keeps its acceptance criteria and the operator task restriction', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-nova-board-'));
+  const bus = new DurableMissionBus(path.join(root, 'bus'));
+  t.after(() => { bus.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const control = new NovaMissionControl(bus);
+  const coding = projectNodeContract({ title: 'Fix', objective: 'Fix the failing test', mainGoal: 'Fix the failing test', projectRoot: root });
+  const { board } = boardWith([{ key: 'a', title: 'Fix', objective: 'Fix the failing test',
+    contract: { ...coding, project_root: root, allowed_tasks: ['repo-read'] } }]);
+  const spec = novaSpecForMove(board.activate({ agent: 'computer:nova', capabilities: ['nova'] }));
+  assert.ok(spec.contract?.acceptance?.length, 'acceptance criteria reach Nova');
+  assert.deepEqual(spec.allowedTasks, ['repo-read']);
+  assert.equal(spec.contract.allowed_tasks, undefined);
+  const created = control.create(spec);
+  assert.deepEqual(created.metadata.allowedTasks, ['repo-read'], 'Nova runs only the operator-restricted tasks');
+});
+
+test('cancelling a board mission cancels the Nova mission bound to it', async () => {
+  const { board } = boardWith([{ key: 'a', title: 'A', objective: 'Do A' }]);
+  const nova = fakeNova();
+  const agent = createNovaBoardAgent({ board, novaMissions: nova });
+  assert.deepEqual(await agent.tick(), { started: 'nova-1' });
+  board.cancelMission('goal:g1', { reason: 'operator' });
+  await agent.tick();
+  assert.equal(nova.missions.get('nova-1').status, 'CANCELLED');
 });

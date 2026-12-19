@@ -1295,7 +1295,10 @@ async function planGoal(goalId) {
   // An instruction on the operator's own project is the task itself; it is not re-strategised.
   if (projectRoot) {
     const graph = projectGoalGraph({ ...scope, statement: goal.statement, id: goal.id });
-    return { ...base, title: graph.title, objective: graph.objective, moves: graph.nodes.map(node => planMove(node, { goal: goal.statement, projectRoot, observationOnly })), alternatives: [] };
+    const allowedTasks = Array.isArray(graph.policy?.allowedTasks) ? graph.policy.allowedTasks.map(String) : null;
+    const moves = graph.nodes.map(node => planMove(node, { goal: goal.statement, projectRoot, observationOnly }))
+      .map(move => allowedTasks ? { ...move, contract: { ...move.contract, allowed_tasks: allowedTasks } } : move);
+    return { ...base, title: graph.title, objective: graph.objective, moves, alternatives: [] };
   }
   const capabilityPerformance = strategy.selfModel.summary().slice(0, 10);
   const userPrompt = `Operator goal (the immutable intuition):
