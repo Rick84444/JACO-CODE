@@ -1,3 +1,4 @@
+import { assessReadiness } from '/link/readiness.mjs';
 // Computers and Computer Health. The report comes from the computer over its own JACO Link connection; this page only reads it.
 const $ = id => document.getElementById(id);
 const say = (text, href, label) => {
@@ -85,6 +86,28 @@ function card(c, assistantsOnly) {
   box.append(el('p', 'To run a fix, open JACO on this computer and choose Computer Health, then Run.'));
   return box;
 }
+// Readiness: what this account needs, from the same reports shown below. The score counts ready checks only.
+function renderReadiness(r) {
+  const box = $('readiness');
+  const head = el('div', undefined, 'score');
+  const title = el('h2', 'Readiness'); title.id = 'readiness-title';
+  head.append(el('strong', `${r.ready}/${r.total}`), el('span', r.unknown ? `checks ready, ${r.unknown} not reported` : 'checks ready'));
+  const track = el('div', undefined, 'track'), fill = el('span');
+  fill.style.width = (r.total ? Math.round(100 * r.ready / r.total) : 0) + '%'; track.append(fill);
+  const parts = [title, head, track];
+  if (r.next) { const next = el('p', undefined, 'next'); next.append(el('strong', 'Next: '), document.createTextNode(r.next.need)); parts.push(next); }
+  const list = el('ol');
+  for (const c of r.checks) {
+    const li = el('li'), body = el('div', undefined, 'body');
+    body.append(el('strong', c.title));
+    if (c.need && c.state !== 'ready') body.append(el('span', c.need));
+    if (c.items.length) body.append(el('small', c.items.join(' · ')));
+    li.append(el('span', { ready: 'READY', needed: 'NEEDED', unknown: 'NOT REPORTED' }[c.state], 'state ' + c.state), body);
+    list.append(li);
+  }
+  parts.push(list);
+  box.replaceChildren(...parts); box.hidden = false;
+}
 async function load() {
   const r = await fetch('/link/v1/health', { cache: 'no-store' });
   if (r.status === 401) return say('Sign in to see your computers.', '/auth/google?next=' + encodeURIComponent('/link/health.html'), 'Sign in with Google');
@@ -95,7 +118,10 @@ async function load() {
   const online = computers.filter(c => c.online).length;
   say(computers.length ? `${online} of ${computers.length} computer${computers.length === 1 ? '' : 's'} connected.` : 'No computer is connected to this account. Open JACO on the computer, then Devices and JACO Link.');
   $('computers').replaceChildren(...computers.map(card));
-  const a = await fetch('/link/v1/assistants', { cache: 'no-store' }).then(x => x.ok ? x.json() : null).catch(() => null);
+  const read = url => fetch(url, { cache: 'no-store' }).then(x => x.ok ? x.json() : null).catch(() => null);
+  const [a, latest, usage] = await Promise.all([read('/link/v1/assistants'), read('/download/latest.json'), read('/link/v1/usage')]);
+  renderReadiness(assessReadiness({ computers, assistants: a ? a.assistants || [] : null,
+    latestVersion: String(latest?.version || ''), ownerQuota: usage?.exempt === true }));
   const list = a?.assistants || [];
   $('none').hidden = !a || list.length > 0;
   $('assistants').replaceChildren(...list.map(x => { const li = el('li'), d = el('div'); d.append(el('strong', x.clientName), el('small', `used ${new Date(x.lastUsedAt * 1000).toLocaleDateString()}`)); li.append(d); return li; }));

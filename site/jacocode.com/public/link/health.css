@@ -11,3 +11,20 @@
 
 .manage{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.manage input{min-width:12rem;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--glass2);color:var(--text)}.manage-note{display:block;color:var(--muted)}
 .manage .danger{background:#49202c;color:#ffc9cb;border-color:#774055}
+
+/* Readiness: one line per observed check. Ready is teal, needed amber, unknown grey. */
+.health .readiness{border:1px solid #1d5566;border-radius:12px;padding:16px;display:grid;gap:12px;background:linear-gradient(180deg,#0e1d24,#0d1014)}
+.health .readiness .score{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.health .readiness .score strong{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:2.6rem;line-height:1;color:#84e3f3}
+.health .readiness .score span{color:var(--muted)}
+.health .readiness .track{height:8px;border-radius:4px;background:#102b38;overflow:hidden}
+.health .readiness .track span{display:block;height:100%;background:#2dd4bf}
+.health .readiness .next{border-left:3px solid #f59e0b;padding:6px 10px;background:#1b1710;border-radius:0 8px 8px 0}
+.health .readiness ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.health .readiness li{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:start;border-top:1px solid #1a2c36;padding-top:8px}
+.health .readiness li .state{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.78rem;letter-spacing:.06em;border-radius:6px;padding:2px 8px;border:1px solid}
+.health .readiness li .state.ready{color:#5eead4;border-color:#0f766e}
+.health .readiness li .state.needed{color:#fbbf24;border-color:#92400e}
+.health .readiness li .state.unknown{color:#94a3b8;border-color:#334155}
+.health .readiness li .body{display:grid;gap:2px}
+.health .readiness li small{color:var(--muted)}
