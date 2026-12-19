@@ -100,6 +100,8 @@ export function boundPlanResponse(body, maxBytes = MAX_RESPONSE_BYTES) {
 }
 const ID = /^[A-Za-z0-9_-]{8,100}$/;
 const DEVICE = /^[A-Za-z0-9_-]{8,100}$/;
+const utf8 = new TextEncoder();
+const wireBytes = value => utf8.encode(JSON.stringify(value)).byteLength;
 
 // Explicit API delegation; do not forward arbitrary /api, Git or model credentials. No route here is a free shell.
 const READS = new Set([
@@ -154,24 +156,26 @@ export function permittedRemoteCall(method, path) {
   return WRITES.has(path) || MISSION.test(path) || APPROVAL.test(path);
 }
 export function validateRemoteCall(value) {
-  if (!value || value.type !== 'rpc' || !ID.test(String(value.id || '')) ||
+  if (!value || value.type !== 'rpc' || (typeof value.id !== 'string' || !ID.test(value.id)) ||
       !['GET','POST'].includes(value.method) || !permittedRemoteCall(value.method, value.path) ||
-      (value.target !== undefined && !DEVICE.test(String(value.target))) ||
+      (value.target !== undefined && (typeof value.target !== 'string' || !DEVICE.test(value.target))) ||
       (value.method === 'GET' && value.body !== undefined)) {
     return { ok: false, error: 'REMOTE_CALL_NOT_PERMITTED' };
   }
   try {
-    if (JSON.stringify(value).length > MAX_REQUEST_BYTES) return {ok:false,error:'REMOTE_CALL_TOO_LARGE'};
+    if (wireBytes(value) > MAX_REQUEST_BYTES) return {ok:false,error:'REMOTE_CALL_TOO_LARGE'};
   } catch {return {ok:false,error:'REMOTE_CALL_INVALID'};}
   if (value.method === 'POST' && (!value.body || typeof value.body !== 'object' ||
       Array.isArray(value.body))) return {ok:false,error:'REMOTE_BODY_REQUIRED'};
   return {ok:true,method:value.method,path:value.path,id:value.id,body:value.body||null,target:value.target||null};
 }
 export function validateHostResponse(value) {
-  return Boolean(value && value.type === 'rpc_result' &&
-    ID.test(String(value.id || '')) &&
-    Number.isInteger(value.status) && value.status >= 100 && value.status <= 599 &&
-    JSON.stringify(value).length <= MAX_MESSAGE_BYTES);
+  try {
+    return Boolean(value && value.type === 'rpc_result' &&
+      typeof value.id === 'string' && ID.test(value.id) &&
+      Number.isInteger(value.status) && value.status >= 100 && value.status <= 599 &&
+      wireBytes(value) <= MAX_MESSAGE_BYTES);
+  } catch {return false;}
 }
 
 // Requests for the user's ChatGPT attention are bounded *events*, not model
@@ -184,7 +188,7 @@ const CALL_REASONS = new Set(AURA_CALL_REASONS);
 export function validateAuraCallRequest(value) {
   if(!value || typeof value!=='object' || Array.isArray(value) ||
     Object.keys(value).some(k=>!['type','eventId','missionId','reason'].includes(k)) ||
-    value.type!=='aura_call_requested' || !ID.test(String(value.eventId||'')) ||
+    value.type!=='aura_call_requested' || (typeof value.eventId!=='string' || !ID.test(value.eventId)) ||
     typeof value.missionId!=='string' ||
     !/^[A-Za-z0-9_.:-]{1,120}$/.test(value.missionId) ||
     !CALL_REASONS.has(value.reason)) return {ok:false,error:'AURA_CALL_INVALID'};
