@@ -32,6 +32,9 @@ export const TOOL_MIN_VERSION = Object.freeze({
   jaco_develop_start: '0.25.7', jaco_develop_test: '0.25.7', jaco_develop_status: '0.25.7',
   jaco_develop_next: '0.25.8', jaco_develop_submit: '0.25.8',
 });
+// Tools that only work while the computer's remote tool-workshop opt-in is on. jaco_develop_status stays
+// available: it reports whether the workshop is enabled, so it is the way to check, never a felanrop.
+export const WORKSHOP_TOOLS = Object.freeze(['jaco_develop_start', 'jaco_develop_test', 'jaco_develop_next', 'jaco_develop_submit']);
 const parts = v => /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})/.exec(String(v ?? ''))?.slice(1).map(Number) ?? null;
 /** True/false when both versions are readable, null when the computer did not say what it runs. */
 export const versionAtLeast = (have, need) => {
@@ -318,18 +321,24 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
   }
   // What a computer runs changes only when JACO restarts, so a short memory per computer keeps the checks cheap.
   const seen = new Map();
-  async function runtimeVersion(account, deviceId) {
+  async function runtimeInfo(account, deviceId) {
     const hit = seen.get(deviceId);
-    if (hit && Date.now() - hit.at < 60_000) return hit.version;
-    let version = null;
+    if (hit && Date.now() - hit.at < 60_000) return hit;
+    let version = null, workshopRemote = null;
     try {
       const result = await account.call('GET', '/api/runtime/identity', { target: deviceId, timeoutMs: 1_500 });
       if (result.status === 200 && typeof result.body?.version === 'string') version = text(result.body.version, 40);
+      // Capability truth from the same identity read: only an explicit false hides a workshop tool.
+      // An older runtime that reports nothing leaves workshopRemote null and hides nothing.
+      const remote = result.body?.capabilities?.toolWorkshop?.remoteEnabled;
+      if (result.status === 200 && typeof remote === 'boolean') workshopRemote = remote;
     } catch { /* an unreadable version never hides a tool: the call itself decides */ }
     if (seen.size > 500) seen.clear();
-    seen.set(deviceId, { at: Date.now(), version });
-    return version;
+    const info = { at: Date.now(), version, workshopRemote };
+    seen.set(deviceId, info);
+    return info;
   }
+  const runtimeVersion = async (account, deviceId) => (await runtimeInfo(account, deviceId)).version;
   /** The computer a chat would reach without naming one: the only one online. Otherwise nothing is assumed. */
   async function soleComputer(account) {
     try { const online = (await account.hosts()).filter(h => h.online); return online.length === 1 ? online[0].deviceId : null; }
@@ -373,7 +382,8 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const hosts = await account.hosts();
       const chats = assistants ? await assistants(token).catch(() => null) : null;
       const listed = hosts.slice(0, 20);
-      const versions = runtimeCompat ? await Promise.all(listed.map(h => h.online === true ? runtimeVersion(account, h.deviceId) : null)) : [];
+      const infos = runtimeCompat ? await Promise.all(listed.map(h => h.online === true ? runtimeInfo(account, h.deviceId) : null)) : [];
+      const versions = infos.map(info => info?.version ?? null);
       const grantedScopes = Object.keys(SCOPES).filter(scope => token.scopes.includes(scope));
       const scopeCandidates = TOOLS.filter(tool => tool.scope !== null && grantedScopes.includes(tool.scope));
       return answer({ toolAccess: {
@@ -383,12 +393,22 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
           ...(h.linkCapabilities?{linkCapabilities:h.linkCapabilities}:{}),
           ...(versions[i] ? { version: versions[i],
             // Discovery only. Local grants and approval checks still apply on every call.
-            routes: {
-              directCandidates: TOOLS.filter(t => t.name !== 'jaco_account' && t.name !== 'jaco_submit_goal' &&
-                token.scopes.includes(t.scope) && (!TOOL_MIN_VERSION[t.name] || !unsupported(t.name, versions[i]))).map(t => t.name),
-              background: token.scopes.includes('jaco.goal') ? 'jaco_submit_goal' : null,
-            },
-            unavailableTools: Object.keys(TOOL_MIN_VERSION).filter(n => unsupported(n, versions[i])), ...(Object.keys(TOOL_MIN_VERSION).some(n => unsupported(n, versions[i])) ? { updateAvailable: true } : {}) } : {}) })),
+            // A tool the computer reports as switched off is unavailable with its exact cause and one
+            // action, never a direct candidate that only fails when called.
+            ...(() => { const workshopOff = infos[i]?.workshopRemote === false;
+              const unavailable = [...new Set([...Object.keys(TOOL_MIN_VERSION).filter(n => unsupported(n, versions[i])),
+                ...(workshopOff ? WORKSHOP_TOOLS : [])])];
+              return { routes: {
+                  directCandidates: TOOLS.filter(t => t.name !== 'jaco_account' && t.name !== 'jaco_submit_goal' &&
+                    token.scopes.includes(t.scope) && !unavailable.includes(t.name)).map(t => t.name),
+                  background: token.scopes.includes('jaco.goal') ? 'jaco_submit_goal' : null,
+                },
+                unavailableTools: unavailable,
+                ...(workshopOff ? { unavailableReasons: Object.fromEntries(WORKSHOP_TOOLS.map(n => [n, {
+                  reason: 'WORKSHOP_PREVIEW_DISABLED',
+                  action: 'Ask the user to enable the tool workshop on the computer, or continue without it. jaco_develop_status still reports its state.',
+                }])) } : {}),
+                ...(Object.keys(TOOL_MIN_VERSION).some(n => unsupported(n, versions[i])) ? { updateAvailable: true } : {}) }; })() } : {}) })),
         ...(hosts.some(h => h.online) ? {} : CONNECT()) });
     },
     jaco_identity: async (account, args) => answer({ identity: await ask(account, args.computer, 'GET', '/api/runtime/identity') }),
@@ -685,6 +705,11 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         // Known to be too old: say so as a plain answer before anything is sent, so nothing is reserved or run.
         const target = args.computer || await soleComputer(account);
         if (target && unsupported(definition.name, await runtimeVersion(account, target))) return { result: notYet(definition.name) };
+        // Preflight: a workshop tool the computer reports as off is answered here with cause and one
+        // action, before anything is sent, instead of failing on the computer as a felanrop.
+        if (target && WORKSHOP_TOOLS.includes(definition.name) && (await runtimeInfo(account, target)).workshopRemote === false)
+          return { result: answer({ available: false, tool: definition.name, reason: 'WORKSHOP_PREVIEW_DISABLED',
+            message: 'The tool workshop is off on this computer. Nothing was sent. Ask the user to enable it on the computer, or continue without it; jaco_develop_status still reports its state.' }) };
       }
       return { result: await run[definition.name](account, args, token) };
     } catch (error) {
