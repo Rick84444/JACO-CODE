@@ -27,3 +27,17 @@ test('catalog distinguishes unavailable canonical authority from absent selectio
  assert.equal(fail.canonicalChoice,null);assert.equal(fail.canonicalChoiceState,'UNAVAILABLE');
  const empty=await invoke(async()=>({success:true,choice:null}));assert.equal(empty.canonicalChoiceState,'UNSELECTED');assert.equal(empty.canonicalChoice,null);
 });
+
+test('Desktop and IDE dispatch normal turns without a browser-local model override', () => {
+ const ide=readFileSync(new URL('../../runtime/src/components/AuraChatPanel.tsx',import.meta.url),'utf8');
+ const stage=readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
+ const ideSend=ide.match(/fetch\('\/api\/aura\/chat', \{([\s\S]+?)\}\),\n/);
+ const stageSend=stage.match(/api\('\/api\/aura\/chat', \{([\s\S]+?)\}, 370000\)/);
+ assert.ok(ideSend, 'found actual IDE dispatch');
+ assert.ok(stageSend, 'found actual Desktop dispatch');
+ for(const dispatch of [ideSend[1],stageSend[1]]) assert.doesNotMatch(dispatch,/\b(?:selectedProvider|selectedModel|model)\s*[:,]/);
+ assert.doesNotMatch(ide,/jaco:aura:chat-(?:model|provider):/);
+ assert.match(ide,/const choice = data\.canonicalChoice/);
+ assert.match(ide,/onClick=\{applyModel\}/);
+ assert.equal(ide.match(/fetch\('\/api\/aura\/model'/g)?.length,1);
+});
