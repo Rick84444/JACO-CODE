@@ -83,7 +83,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 ; Long-running and visible: installs VirtualBox if needed, builds the VM and reports progress.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -NoExit -File ""{app}\windows\product\aura-computer\New-AuraComputer.ps1"""; Description: "Create Aura's computer now"; Flags: postinstall skipifsilent runasoriginaluser nowait; Tasks: auracomputer
-Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; Description: "Launch JACO CODE"; Flags: postinstall skipifsilent runasoriginaluser nowait; Check: VerifyBundledNode
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; Description: "Launch JACO CODE and finish login + authorization (Koppla datorn)"; Flags: postinstall skipifsilent runasoriginaluser nowait; Check: VerifyBundledNode
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\windows\product\Stop-JACO-Guardian.ps1"""; Flags: runhidden
@@ -115,19 +115,20 @@ procedure ClosePreviousJaco;
 var
   Code: Integer;
 begin
-  { An older JACO from another folder (for example C:\JACO-CODE) would keep the ports and stop this one from starting.
-    Only a person can agree to close it: a silent install never stops anything. Files are never touched. }
+  { One path (Dick 2026-12-20): running Setup is the decision. An older JACO
+    from another folder would keep the ports and stop this one from starting,
+    so Setup stops its running programs first, then launches the new Desktop
+    where login + authorization finish in the Koppla datorn card. Files are
+    never touched. A silent install still never stops anything. }
   if not WizardSilent then
   begin
     RunPreviousJaco('-Report', Code);
     if Code = 10 then
-      if MsgBox('An older JACO from another folder is still running and holds the ports JACO needs. Close it so the new JACO can start?' + #13#10 + #13#10 +
-          'Only the running programs are closed. No file in that folder is changed or deleted. Save what you have open first.', mbConfirmation, MB_YESNO) = IDYES then
-      begin
-        RunPreviousJaco('-Stop', Code);
-        if Code <> 0 then
-          MsgBox('Some programs of the older JACO could not be closed. Close them in Task Manager, then start JACO from the Start menu.', mbInformation, MB_OK);
-      end;
+    begin
+      RunPreviousJaco('-Stop', Code);
+      if Code <> 0 then
+        MsgBox('Some programs of the older JACO could not be closed. Close them in Task Manager, then start JACO from the Start menu.', mbInformation, MB_OK);
+    end;
   end;
 end;
 
