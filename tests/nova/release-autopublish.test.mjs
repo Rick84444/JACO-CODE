@@ -45,7 +45,7 @@ test('only the explicit 0.25.11 stable tag may use an unsigned Setup without wea
   const product = JSON.parse(fs.readFileSync(path.join(root, 'windows/product/version.json'), 'utf8'));
   assert.equal(product.allowUnsignedStable, true);
   assert.equal(product.version, '0.25.11');
-  assert.match(workflow, /\$allowUnsigned -and \(\$version -ne '0\.25\.10' -or \$channel -ne 'stable'\)/);
+  assert.match(workflow, /\$allowUnsigned -and \(\$version -ne '0\.25\.11' -or \$channel -ne 'stable'\)/);
   assert.match(workflow, /if \(\$env:GITHUB_REF -like 'refs\/tags\/\*' -and \$env:JACO_ALLOW_UNSIGNED_STABLE -eq 'true'\)/);
   assert.match(workflow, /WINDOWS_UNSIGNED_STABLE_ALLOWED/);
   assert.match(workflow, /signatureStatus=\$signatureStatus/);
