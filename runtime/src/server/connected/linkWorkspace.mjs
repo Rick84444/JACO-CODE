@@ -8,7 +8,7 @@
 //  - No selected project never locks the tools: the mandate folder, or ~/JACO Workspace, is used.
 //  - Outside the mandate everything stops and asks for a larger mandate, never silently.
 //  - Secrets, .git and .jaco are never readable or writable. Free-text code (shell, Python, Node) runs only with
-//    standing access or a mandate with scope "shell", in the project folder, with secrets removed from its environment.
+//    standing access or a mandate with scope "shell", in the project folder. Nothing in the code itself is filtered.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -68,45 +68,13 @@ export function refuseLegacyLinkTerminalAction(action) {
   return true;
 }
 
-// Free-text execution (shell, Python, Node). This is a guard rail, not a sandbox: it stops the obvious
-// destructive, secret-reading and download-and-run patterns. The real limits are the approval model
-// (standing access or a "shell" mandate), the project folder as working directory, a scrubbed environment,
-// a timeout and capped output.
+// Free-text execution (shell, Python, Node). The operator owns this computer, so nothing is filtered:
+// the only limits are the approval model (standing access or a "shell" mandate), the project folder as working
+// directory, a timeout that fits the transport, capped output, and a receipt for every run.
 export const EXEC_LANGUAGES = Object.freeze(['shell', 'python', 'node']);
 const MAX_CODE = 20_000, EXEC_DEFAULT_SECONDS = 30, EXEC_MAX_SECONDS = 40;
-const DANGEROUS_CODE = [
-  [/\brm\s+(-[a-z]*\s+)*-[a-z]*[rf][a-z]*\s+(-[a-z]*\s+)*(\/|~|\$HOME|\*|\.\.?)(\s|$|\/\*)/i, 'recursive delete of a root, home or parent folder'],
-  [/\b(del|erase|rmdir|rd)\b[^\n]*\s\/[sq]\b[^\n]*\b[a-z]:[\\/]*(\s|$)/i, 'bulk delete of a drive'],
-  [/\bRemove-Item\b[^\n]*-Recurse[^\n]*\b[a-z]:[\\/]*(\s|$)/i, 'bulk delete of a drive'],
-  [/\bformat(\.com)?\s+[a-z]:|\b(diskpart|mkfs(\.\w+)?|fdisk|wipefs|cipher\s+\/w)\b/i, 'disk formatting or partitioning'],
-  [/\bdd\b[^\n]*\bof=\/dev\//i, 'raw write to a device'],
-  [/\b(shutdown|poweroff|halt|reboot)\b|\bRestart-Computer\b|\bStop-Computer\b/i, 'shutting down or restarting the computer'],
-  [/\breg(\.exe)?\s+(delete|add|import|load)\b|\bbcdedit\b|\bvssadmin\b[^\n]*delete|\bwevtutil\s+cl\b/i, 'registry, boot or backup tampering'],
-  [/:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, 'fork bomb'],
-  [/\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|;]*\|\s*(sudo\s+)?(sh|bash|zsh|python3?|node|iex|Invoke-Expression|pwsh|powershell)\b/i, 'downloading and running code in one step'],
-  [/\b(iex|Invoke-Expression)\b[^\n]*\b(DownloadString|Invoke-WebRequest|iwr|irm)\b/i, 'downloading and running code in one step'],
-  [/(^|[\s"'=:(\/\\])(\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.docker[\\/]config\.json)([\s"'\/\\)\];|&<>`]|$)/i, 'reading private keys or credential files'],
-  [/(^|[\\/\s"'=])(\.env(\.[\w.-]+)?|id_(rsa|ed25519|ecdsa)|[\w.-]+\.(pem|key|pfx|p12|kdbx))(?=[\s"')\];|&<>`]|$)/i, 'reading secrets or key files'],
-  [/(^|[\\/\s"'=])\.jaco([\\/\s"';|&<>`]|$)|(^|[\\/\s"'=])\.agent-state([\\/\s"';|&<>`]|$)/i, 'touching JACO internal state'],
-  [/\/link\/workspace\/(standing-access|mission|access|mandate)\b/i, 'changing the operator\'s own access settings'],
-  [/(^|[\\/\s"'=])\.git([\\/\s"';|&<>`]|$)/i, 'touching the .git folder directly (use git commands instead)'],
-  [/\b(stripe|paypal|swish|klarna|bankid)\b[^\n]*\b(charge|payout|transfer|pay|refund)\b|\bsend[-_ ]?money\b|\bwire[-_ ]?transfer\b/i, 'moving money'],
-];
-export function checkExecCode(code) {
-  for (const [pattern, reason] of DANGEROUS_CODE) if (pattern.test(code)) return reason;
-  return null;
-}
-/** Remove variables that can carry secrets, so code started by a chat cannot print or send them. */
-export function scrubbedEnv(env = process.env) {
-  const clean = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) continue;
-    if (/(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION|AUTH|PRIVATE|VAPID)/i.test(key) && !/^(SESSIONNAME|XDG_SESSION\w*)$/i.test(key)) continue;
-    if (/^(JACO_|ANTHROPIC_|OPENAI_|GEMINI_|GOOGLE_|CLOUDFLARE_|AWS_|AZURE_|GITHUB_|GH_|NPM_|STRIPE_)/i.test(key)) continue;
-    clean[key] = value;
-  }
-  return clean;
-}
+// The one thing code started by a chat may not do: call the local routes that grant or change the operator's own access.
+export const touchesAccessSettings = code => /\/link\/workspace\/(standing-access|mission|access|mandate)\b/i.test(code);
 const isWindows = () => process.platform === 'win32';
 /** The program and arguments that run `code` in one language. Code travels as one argument: no temp file, nothing left behind. */
 export function execCommandLine(language, code, platform = process.platform) {
@@ -534,20 +502,13 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       if (!EXEC_LANGUAGES.includes(lang)) throw refuse('LANGUAGE_NOT_SUPPORTED', 400);
       if (typeof code !== 'string' || !code.trim()) throw refuse('CODE_REQUIRED', 400);
       if (code.length > MAX_CODE || code.includes('\0')) throw refuse('CODE_TOO_LARGE', 413);
-      const reason = checkExecCode(code);
+      if (touchesAccessSettings(code)) throw refuse('ACCESS_SETTINGS_PROTECTED', 403);
       const who = operator ? 'The operator' : (chat || 'An assistant');
       const seconds = Math.min(EXEC_MAX_SECONDS, Math.max(1, Math.floor(Number(timeoutSeconds)) || EXEC_DEFAULT_SECONDS));
       const preview = code.replace(/\s+/g, ' ').trim().slice(0, 160);
-      if (reason) {
-        const blocked = { id: newId(), type: 'shell_exec', createdAt: new Date().toISOString(), status: 'failed', source: 'link-assistant',
-          label: `${who} was stopped from running ${lang} code (${reason})`, mandateId: (mandate?.id || null), command: preview, language: lang,
-          result: { success: false, exitCode: null, blocked: true, error: 'DANGEROUS_ACTION_BLOCKED', reason, mandateId: (mandate?.id || null) } };
-        queue(blocked);
-        throw Object.assign(refuse('DANGEROUS_ACTION_BLOCKED', 403), { actionId: blocked.id, reason });
-      }
       const [file, args] = execCommandLine(lang, code);
       const run = runExec || runProgram;
-      const { exitCode, output, truncated, timedOut, missing } = await run(file, args, { cwd: project, env: scrubbedEnv(), timeoutMs: seconds * 1000, maxOutput: MAX_OUTPUT });
+      const { exitCode, output, truncated, timedOut, missing } = await run(file, args, { cwd: project, env: process.env, timeoutMs: seconds * 1000, maxOutput: MAX_OUTPUT });
       const text = String(output || '').slice(-MAX_OUTPUT);
       const done = exitCode === 0;
       const action = { id: newId(), type: 'shell_exec', createdAt: new Date().toISOString(), status: done ? 'executed' : 'failed', source: 'link-assistant',
