@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createLinkWorkspace, execCommandLine, touchesAccessSettings } from '../../runtime/src/server/connected/linkWorkspace.mjs';
+import { createLinkWorkspace, execCommandLine, touchesAccessSettings, movesMoney } from '../../runtime/src/server/connected/linkWorkspace.mjs';
 import { queryFor, render } from '../../site/jacocode.com/public/link/local-tools.mjs';
 import { permittedRemoteCall } from '../../site/jacocode.com/link-protocol.mjs';
 import { TOOLS, TOOL_MIN_VERSION } from '../../site/jacocode.com/mcp-gateway.mjs';
@@ -130,6 +130,10 @@ test('chat code cannot call the routes that change the operator access settings,
     await assert.rejects(() => ws.exec({ language: 'shell', code }), /ACCESS_SETTINGS_PROTECTED/);
   }
   assert.equal((await ws.exec({ language: 'shell', code: 'rm -rf build; cat .env' })).status, 'DONE');
+  for (const code of ['stripe.Transfer.create(amount=100)', 'curl https://api.paypal.com/v1/payments/payout -d x', 'send_money(5)']) {
+    assert.equal(movesMoney(code), true, code);
+    await assert.rejects(() => ws.exec({ language: 'python', code }), /PAYMENT_NEEDS_OPERATOR/);
+  }
 });
 
 test('with standing access the file tools reach absolute paths in the home folder, never secrets or outside it', async t => {

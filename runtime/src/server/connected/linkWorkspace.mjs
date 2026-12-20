@@ -75,6 +75,8 @@ export const EXEC_LANGUAGES = Object.freeze(['shell', 'python', 'node']);
 const MAX_CODE = 20_000, EXEC_DEFAULT_SECONDS = 30, EXEC_MAX_SECONDS = 40;
 // The one thing code started by a chat may not do: call the local routes that grant or change the operator's own access.
 export const touchesAccessSettings = code => /\/link\/workspace\/(standing-access|mission|access|mandate)\b/i.test(code);
+// Outgoing payments need the operator's own approval (AGENTS.md), so code that moves money is not run for a chat.
+export const movesMoney = code => /\b(stripe|paypal|swish|klarna|bankid)\b[^\n]*\b(charge|payout|transfer|pay|refund|create)\b|\bsend[-_ ]?money\b|\bwire[-_ ]?transfer\b/i.test(code);
 const isWindows = () => process.platform === 'win32';
 /** The program and arguments that run `code` in one language. Code travels as one argument: no temp file, nothing left behind. */
 export function execCommandLine(language, code, platform = process.platform) {
@@ -503,6 +505,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       if (typeof code !== 'string' || !code.trim()) throw refuse('CODE_REQUIRED', 400);
       if (code.length > MAX_CODE || code.includes('\0')) throw refuse('CODE_TOO_LARGE', 413);
       if (touchesAccessSettings(code)) throw refuse('ACCESS_SETTINGS_PROTECTED', 403);
+      if (!operator && movesMoney(code)) throw refuse('PAYMENT_NEEDS_OPERATOR', 403);
       const who = operator ? 'The operator' : (chat || 'An assistant');
       const seconds = Math.min(EXEC_MAX_SECONDS, Math.max(1, Math.floor(Number(timeoutSeconds)) || EXEC_DEFAULT_SECONDS));
       const preview = code.replace(/\s+/g, ' ').trim().slice(0, 160);
