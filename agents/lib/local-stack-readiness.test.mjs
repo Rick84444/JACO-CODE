@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyStartupServices, optionalStartupService, optionalOwnershipFailure, processBirth, pendingProcess, configuration, resolveServicePorts, chromeExecutable, chromeLaunchArgs } from './local-stack.mjs';
+import { classifyStartupServices, startupExitCode, optionalStartupService, optionalOwnershipFailure, processBirth, pendingProcess, configuration, resolveServicePorts, chromeExecutable, chromeLaunchArgs } from './local-stack.mjs';
 const ready = id => ({ id, state: 'READY' });
 const failed = id => ({ id, state: 'UNAVAILABLE' });
 const core = ['runtime', 'workplace'].map(ready);
@@ -14,6 +14,16 @@ test('dead or blocked SEER degrades startup, never blocks Desktop/Link', () => {
   assert.equal(optionalStartupService('seer'), true);
   assert.equal(classifyStartupServices([...core, failed('seer')]), 'DEGRADED');
   assert.equal(classifyStartupServices([ready('runtime'), ready('workplace'), failed('seer')]), 'DEGRADED');
+});
+test('degraded start with core ready exits 0, only blocked exits 1', () => {
+  const base = { schema: 'jaco.local-startup/v1', phase: 'complete' };
+  // Proven live 2026-12-20: browserAttachment FAILED, then gateway/nova
+  // OPTIONAL_SERVICE_UNAVAILABLE, core READY, yet exit 1 killed start.
+  assert.equal(startupExitCode({ ...base, state: 'DEGRADED', browserAttachment: 'FAILED' }), 0);
+  assert.equal(startupExitCode({ ...base, state: 'DEGRADED', browserAttachment: 'ATTACHED', warnings: ['OPTIONAL_SERVICE_UNAVAILABLE:gateway', 'OPTIONAL_SERVICE_UNAVAILABLE:nova-supervisor'] }), 0);
+  assert.equal(startupExitCode({ ...base, state: 'READY' }), 0);
+  assert.equal(startupExitCode({ ...base, state: 'BLOCKED' }), 1);
+  assert.equal(startupExitCode({ schema: 'jaco.startup-preflight/v1' }), 0);
 });
 test('required failure and missing core cannot report ready', () => {
   for (const item of core) assert.equal(classifyStartupServices(core.map(s => s.id === item.id ? failed(s.id) : s)), 'BLOCKED');
