@@ -432,3 +432,37 @@ test('phone decisions and mission controls build paths JACO-LINK/1 accepts', () 
   assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/approvals/' + encodeURIComponent('mission:abc') + '/decision'), false, 'the protocol still refuses encoded paths');
   for (const bad of ['../file', 'a/b', 'x%3A', '', 'a'.repeat(121)]) assert.throws(() => linkPathId(bad), /INVALID_ID/, bad);
 });
+
+test('dead saved hostToken is cleared on AUTH_REQUIRED and next press creates a real pairing code',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-dead-token-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'link','host.json');
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,JSON.stringify({hostToken:'d'.repeat(90),deviceId:did,origin:'https://jacocode.com'}));
+  class Ws extends EventEmitter{
+    constructor(){super();this.readyState=0;this.sent=[];}
+    send(content){this.sent.push(JSON.parse(content));}
+    close(){this.readyState=3;this.emit('close',1006);}
+  }
+  let websocket=null;
+  const host=createJacoLinkHost({
+    file,
+    fetchImpl:async(url)=>{
+      if(String(url).endsWith('/link/v1/start'))return Response.json({code:did,pollToken:'x'.repeat(48),expiresIn:600});
+      throw Error('Unexpected endpoint '+url);
+    },
+    schedule:()=>1,cancel:()=>{},
+    websocketFactory:()=>{websocket=new Ws();return websocket;},
+  });
+  host.resume();
+  assert.ok(websocket,'saved token attempts one reconnect');
+  websocket.emit('unexpected-response',{}, {statusCode:401,resume(){}});
+  assert.equal(host.status().state,'AUTH_REQUIRED');
+  assert.equal(host.status().configured,false,'dead token cleared, not kept for reconnect');
+  assert.equal(JSON.parse(fs.readFileSync(file)).hostToken,undefined);
+  const pending=await host.startPairing();
+  assert.equal(pending.state,'AWAITING_ACCOUNT_APPROVAL');
+  assert.equal(pending.pairing.code,did,'real code created after dead token');
+  assert.match(pending.pairing.approvalUrl,/\/link\/connect\.html\?code=/);
+  host.stop();
+});

@@ -95,6 +95,10 @@ export function createJacoLinkHost({
   };
   async function startPairing() {
     stopped=false;
+    // A credential the relay already rejected is dead: never reconnect with
+    // it and never claim a code is shown when none was created. Clear it so
+    // this press creates a real pairing code + approval link.
+    if(saved?.hostToken && (state==='AUTH_REQUIRED'||state==='REVOKED'))persist({});
     if(saved?.hostToken){connect();return status();}
     if(saved?.pending?.mode==='upgrade' && saved.pending.until>Date.now())throw Error('UPGRADE_TARGET_ALREADY_CONFIGURED');
     const result=await exchange('/start',{method:'POST'});
@@ -315,6 +319,9 @@ export function createJacoLinkHost({
     candidate.on('error',err=>{if(socket===candidate)report('RECONNECTING',String(err.message||err).slice(0,120));});
     candidate.on('unexpected-response',(_req,response)=>{
       if(response.statusCode===401||response.statusCode===403) {
+        // Relay rejected the saved credential: it can never reconnect.
+        // Clear it so the next Koppla datorn press starts real pairing.
+        persist({});
         report('AUTH_REQUIRED','Device credential expired or revoked');
         stopped=true;
       }
@@ -325,7 +332,7 @@ export function createJacoLinkHost({
       stopWakeReports();stopApprovalWatch();
       socket=null;
       unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
-      if(code===4003){stopped=true;report('REVOKED','Device revoked');return;}
+      if(code===4003){stopped=true;persist({});report('REVOKED','Device revoked');return;}
       if(!stopped){report('RECONNECTING');arm(connect,RETRY_MS);}
     });
   }
