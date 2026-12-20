@@ -97,10 +97,12 @@ function runProgram(file, args, { cwd, env, timeoutMs, maxOutput }) {
     try { child = spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: !isWindows() }); }
     catch (error) { return resolve({ exitCode: 127, output: String(error?.message || error), truncated: false, timedOut: false, missing: true }); }
     const take = chunk => { total += chunk.length; if (output.length < maxOutput * 4) output += chunk.toString('utf8'); };
-    child.stdout.on('data', take); child.stderr.on('data', take);
+    child.stdout?.on('data', take); child.stderr?.on('data', take);
+    // A stream or helper error must never become an unhandled 'error' event: that would take JACO itself down.
+    child.stdout?.on('error', () => {}); child.stderr?.on('error', () => {});
     const kill = () => {
       try {
-        if (isWindows()) spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
+        if (isWindows()) spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).on('error', () => { try { child.kill('SIGKILL'); } catch { /* already gone */ } });
         else process.kill(-child.pid, 'SIGKILL');
       } catch { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
     };
