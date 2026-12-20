@@ -218,6 +218,12 @@ export function optionalStartupService(id) {
   // Destructive execution stays fail-closed behind mandate/approval elsewhere.
   return ['seer', 'nova', 'nova-supervisor', 'nova-session', 'remote', 'a2a', 'novaBridge', 'cdp', 'gateway', 'tunnel'].includes(id);
 }
+// DEGRADED means core is READY and only optional services (browser
+// attachment, gateway, nova, ...) failed: startup succeeded with warnings
+// and must exit 0. Only BLOCKED (core not ready) is a failed start.
+export function startupExitCode(result) {
+  return result?.schema === 'jaco.local-startup/v1' && result.state === 'BLOCKED' ? 1 : 0;
+}
 export function classifyStartupServices(observed) {
   const failed = observed.filter(s => s.state !== 'READY');
   return !observed.some(s => s.id === 'runtime' && s.state === 'READY') || failed.some(s => !optionalStartupService(s.id)) ? 'BLOCKED' : failed.length ? 'DEGRADED' : 'READY';
@@ -696,7 +702,7 @@ if (process.env.JACO_LITE !== '1' && process.argv[1] && import.meta.url === path
   console.log(JSON.stringify(r, null, 2));
   // Preflight is read-only and has no READY state. Only startup/status results
   // should influence the command exit code.
-  if (r.schema === 'jaco.local-startup/v1' && r.state !== 'READY') process.exitCode = 1;
+  process.exitCode = startupExitCode(r);
 }).catch(e => {
   console.error(e.message);
   const dir = path.join(process.env.JACO_DATA_DIR || ROOT, 'logs/startup');
