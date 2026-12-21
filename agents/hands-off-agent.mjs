@@ -2130,15 +2130,28 @@ if (DEVICE_MODE && !/^nova@[a-z0-9][a-z0-9-]{1,39}$/.test(String(process.env.JAC
 const missionClient = DEVICE_MODE
   ? new MissionClient(process.env.JACO_HUB_URL, process.env.JACO_DEVICE_KEY, globalThis.fetch, process.env.JACO_NOVA_EXECUTOR, { device: true })
   : new MissionClient(CONFIG.runtimeUrl, process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || "", globalThis.fetch, process.env.JACO_NOVA_EXECUTOR || "nova");
-// JACO Lite is a download: an installation must never take commands from the maintainers' GitHub repository.
-// An empty repo switches the control inbox off (it needs an owner and a name to be configured).
+// GitHub control starts by default. It used to never start on the Windows
+// local hub: applyWindowsHubRole sets JACO_AURA_ONLY_OPERATOR=1 and this
+// wiring translated that into repo:'' (inbox disabled), then reported only a
+// generic "configuration invalid". Aura remains the sole operator ingress
+// for goals; the GitHub inbox is a transport into the same durable Mission
+// Bus, so Aura-only mode no longer switches it off. The only off switches
+// are explicit: JACO_GITHUB_CONTROL=0/off/false/no, or a Lite download with
+// no repository of its own (a Lite installation must never take commands
+// from the maintainers' GitHub repository). Either way the exact reason is
+// carried in githubControl.disabledReason and logged at start, never silent.
+const githubControlExplicitOff = /^(0|off|false|no)$/i.test(String(process.env.JACO_GITHUB_CONTROL || "").trim());
+const githubControlDisabledReason = githubControlExplicitOff
+  ? "GITHUB_CONTROL_DISABLED_BY_ENV:JACO_GITHUB_CONTROL is set to off (remove it or set JACO_GITHUB_CONTROL=1 to enable)"
+  : process.env.JACO_LITE === '1' && !process.env.JACO_GITHUB_CONTROL_REPO
+    ? "GITHUB_CONTROL_LITE_NO_OWN_REPO:JACO_LITE=1 without JACO_GITHUB_CONTROL_REPO; a Lite install must not take commands from the maintainers' repository (set JACO_GITHUB_CONTROL_REPO=owner/repository to enable for your own repo)"
+    : "";
 const githubControl = createGithubNovaControlInbox({
   missionClient,
   log: (level, message) => log(level, "github-control", message),
-  // Aura is the sole operator ingress. Nova still polls the canonical Mission
-  // Bus for work, but must not consume a separate GitHub operator command stream.
   ...(process.env.JACO_LITE === '1' && !process.env.JACO_GITHUB_CONTROL_REPO ? { repo: '' } : {}),
-  ...(process.env.JACO_AURA_ONLY_OPERATOR === '1' ? { repo: '' } : {}),
+  ...(githubControlExplicitOff ? { repo: '' } : {}),
+  ...(githubControlDisabledReason ? { disabledReason: githubControlDisabledReason } : {}),
 });
 const BROWSER_TASKS = new Set(['browser-survey-site', 'browser-click', 'browser-type', 'browser-sign-in']);
 // Only browser missions need the page; for coding/desktop/web-fetch missions it was noise in the
@@ -2870,30 +2883,52 @@ let githubControlPollInFlight = false;
 
 async function pollGithubControlInBackground(state) {
   // Operator commands via GitHub become hub missions; a device never creates missions.
-  if (!githubControl.enabled || DEVICE_MODE || githubControlPollInFlight) return;
+  if (!githubControl.enabled || DEVICE_MODE || githubControlPollInFlight) return null;
   githubControlPollInFlight = true;
   try {
-    await githubControl.poll(state, { force: true });
+    const result = await githubControl.poll(state, { force: true });
     // Persist transport bookkeeping independently. GitHub polling must never
     // participate in, delay, or accelerate the model/mission execution cadence.
     saveState(state);
+    return result;
   } catch (error) {
     state.githubControl ||= { lastPollAt: Date.now(), issues: {}, lastError: null };
     state.githubControl.lastError = String(error?.message || error).slice(0, 500);
     log("warn", "github-control", `Background poll failed: ${state.githubControl.lastError}`);
+    return null;
   } finally {
     githubControlPollInFlight = false;
   }
 }
 
 function startGithubControlPolling(state) {
-  if (!githubControl.enabled || DEVICE_MODE) return null;
-  void pollGithubControlInBackground(state);
-  const timer = setInterval(() => {
-    void pollGithubControlInBackground(state);
-  }, githubControl.pollMs);
-  timer.unref?.();
-  return timer;
+  // Never silent: every start attempt logs either the running configuration
+  // or the exact reason polling did not start and the one setting that
+  // enables it.
+  if (DEVICE_MODE) {
+    log("warn", "github-control", `Not started: DEVICE_MODE (JACO_HUB_URL set); operator commands reach the hub and missions for ${process.env.JACO_NOVA_EXECUTOR} come from ${process.env.JACO_HUB_URL}`);
+    return null;
+  }
+  if (!githubControl.enabled) {
+    log("warn", "github-control", `Not started: ${githubControl.disabledReason || "GITHUB_CONTROL_DISABLED:unknown reason"}`);
+    return null;
+  }
+  log("info", "github-control", `Started by default for ${githubControl.repo}; operator=${githubControl.actor}; poll=${githubControl.basePollMs}ms idle-backoff to ${githubControl.maxPollMs}ms; transport=${githubControl.transport}; writeback=${githubControl.writeback}${process.env.JACO_AURA_ONLY_OPERATOR === '1' ? "; Aura-only operator mode (goals via Aura, GitHub is transport into the Mission Bus)" : ""}`);
+  // Self-scheduling, not setInterval: the next delay comes from the inbox
+  // after each poll, so idle backoff actually stops the tomgångsanrop
+  // (a fixed interval with force:true bypassed the inbox throttle entirely).
+  let stopped = false;
+  let timer = null;
+  const run = async () => {
+    if (stopped) return;
+    const result = await pollGithubControlInBackground(state);
+    if (stopped) return;
+    const delay = Number.isFinite(result?.nextPollMs) ? Math.max(0, result.nextPollMs) : githubControl.pollMs;
+    timer = setTimeout(() => void run(), delay);
+    timer.unref?.();
+  };
+  void run();
+  return { stop() { stopped = true; if (timer) clearTimeout(timer); } };
 }
 
 export async function main() {
@@ -2916,11 +2951,10 @@ export async function main() {
   ].join("  ");
   log("info", "agent", `Env: ${envStatus}`);
   log("info", "agent", `Runtime: ${CONFIG.runtimeUrl} | CDP: :${CONFIG.cdpPort}`);
-  log("info", "github-control", DEVICE_MODE
-    ? `Off on a device; operator commands reach the hub (missions for ${process.env.JACO_NOVA_EXECUTOR} come from ${process.env.JACO_HUB_URL})`
-    : githubControl.enabled
-    ? `Enabled for ${githubControl.repo}; operator=${githubControl.actor}; poll=${githubControl.pollMs}ms; transport=${githubControl.transport}; writeback=${githubControl.writeback}`
-    : "Disabled (repository/operator configuration invalid)");
+  // Start GitHub control first, before surface detection / Workplace join:
+  // it used to start only after both, so a Workplace failure returned from
+  // main() with the inbox never started and nothing saying so.
+  const githubControlTimer = startGithubControlPolling(state);
 
   await detectSurfaces(state);
 
@@ -2947,6 +2981,7 @@ export async function main() {
   });
   if (!workplace.allowed) {
     log("error", "agent", `Not starting: Workplace session is ${workplace.state} (${workplace.error}). Set JACO_WORKPLACE_REQUIRED=0 only if the operator accepts unsynchronized operation.`);
+    githubControlTimer?.stop?.();
     saveState(state);
     process.exitCode = 1;
     return;
@@ -2976,7 +3011,6 @@ export async function main() {
     } catch (error) { log('warn', 'laser-vision', String(error?.message || error).slice(0, 180)); }
     }
   await ensureLaserWatcher();
-  const githubControlTimer = startGithubControlPolling(state);
   activeWorkplace = workplace;
   if (workplace.registration?.agentId) state.agentId = workplace.registration.agentId;
   const livingCorePromotionTimer = startLivingCorePromotionFlusher(state);
@@ -3024,7 +3058,7 @@ export async function main() {
 
   if (laserWatcher) await laserWatcher.stop();
   if (executorHeartbeat) clearInterval(executorHeartbeat);
-  if (githubControlTimer) clearInterval(githubControlTimer);
+  githubControlTimer?.stop?.();
   if (livingCorePromotionTimer) clearInterval(livingCorePromotionTimer);
   saveState(state);
   const queued = state.taskQueue.length;
