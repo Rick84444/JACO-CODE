@@ -477,7 +477,7 @@ export class JacoLinkRoom {
   }
   async fetch(request) {
     const url=new URL(request.url);
-    const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
+    const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url,await this.ownerExempt(request));
     if(gateway)return gateway;
     if(['/enrollment/upgrade-reserve','/enrollment/upgrade-source'].includes(url.pathname) && request.method==='POST'){
       const data=await request.json();

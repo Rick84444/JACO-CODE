@@ -11,7 +11,7 @@ const INTAKE_LIMIT = 40;
 export function createGoalAdmission(storage, { now = () => Date.now(), limits = GOALS } = {}) {
   const { prefix, perHour, kept } = limits, USAGE = 'usage:' + prefix;
   return {
-    async reserve({ requestId, goalHash, target = null }) {
+    async reserve({ requestId, goalHash, target = null, exempt = false }) {
       if (!REQUEST_ID.test(String(requestId || '')) || typeof goalHash !== 'string' || (target !== null && !REQUEST_ID.test(target))) return { state: 'INVALID' };
       const t = now(), hour = Math.floor(t / HOUR);
       return storage.transaction(async tx => {
@@ -27,7 +27,10 @@ export function createGoalAdmission(storage, { now = () => Date.now(), limits = 
           usage.kept = 0; usage.sweptAt = t;
           for (const [key, value] of await tx.list({ prefix })) if (value.at <= t - KEEP_MS) await tx.delete(key); else usage.kept++;
         }
-        if (usage.used >= perHour || usage.kept >= kept) { await tx.put(USAGE, usage); return { state: 'RATE_LIMITED' }; }
+        // Owner/admin accounts are exempt from the hourly admission limit (free owner quota):
+        // their own assistants working on their own computer are never throttled here. The
+        // at-most-once record and the 90-day sweep still apply; other accounts keep the limit.
+        if (!exempt && (usage.used >= perHour || usage.kept >= kept)) { await tx.put(USAGE, usage); return { state: 'RATE_LIMITED' }; }
         usage.used++; usage.kept++;
         await tx.put(USAGE, usage);
         await tx.put(prefix + requestId, { goalHash, at: t, outcome: 'UNKNOWN', goalId: null, ...(target ? { target } : {}) });
