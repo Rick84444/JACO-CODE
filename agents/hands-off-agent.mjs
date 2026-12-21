@@ -32,7 +32,7 @@ import 'dotenv/config';
 import {Agent} from 'undici';
 import {webFetchTimeoutMs} from './lib/web-fetch-policy.mjs';
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, renameSync, statSync, mkdtempSync, rmSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, renameSync, statSync, mkdtempSync, rmSync, openSync, fsyncSync, closeSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { execSync, execFileSync } from "child_process";
@@ -101,8 +101,25 @@ function ensureStateDir() { mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 
 function atomicJson(file, value) {
   ensureStateDir();
   const temp = `${file}.${randomUUID()}.tmp`;
-  writeFileSync(temp, JSON.stringify(value, null, 2), { mode: 0o600 });
+  // Flush before the rename: otherwise a power loss can leave the new name pointing at NUL bytes.
+  const handle = openSync(temp, 'w', 0o600);
+  try { writeFileSync(handle, JSON.stringify(value, null, 2)); fsyncSync(handle); }
+  finally { closeSync(handle); }
   renameSync(temp, file);
+}
+// Damaged state must not keep Nova in a restart loop. The file is kept beside the original for
+// inspection. Read errors (locked file, access denied) still throw: they do not prove damage.
+function readStateJson(file) {
+  if (!existsSync(file)) return null;
+  const raw = readFileSync(file, 'utf8');
+  try {
+    const value = JSON.parse(raw);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch { /* set aside below */ }
+  const aside = `${file}.corrupt-${Date.now()}`;
+  renameSync(file, aside);
+  log('error', 'agent', `STATE_FILE_CORRUPT: set aside as ${aside}; starting without it`);
+  return null;
 }
 
 // Cognitive Capsule is an opt-in restriction on the canonical mission's task list.
@@ -139,8 +156,8 @@ const CONFIG = {
 // ── State ────────────────────────────────────────────────────────────────────
 
 export function loadState() {
-  if (existsSync(STATE_FILE)) {
-    const loaded = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
+  const loaded = readStateJson(STATE_FILE);
+  if (loaded) {
     loaded.legacyTaskQueue = loaded.taskQueue || [];
     loaded.taskQueue = [];
     loaded.agentId ||= `nova-${randomUUID()}`;
@@ -656,7 +673,7 @@ async function novaBridgeUp() {
   return false;
 }
 const lawnmower = {
-  routes: existsSync(ROUTES_FILE) ? JSON.parse(readFileSync(ROUTES_FILE, "utf8")) : {},
+  routes: readStateJson(ROUTES_FILE) || {},
 
   saveRoutes() {
     atomicJson(ROUTES_FILE, this.routes);
