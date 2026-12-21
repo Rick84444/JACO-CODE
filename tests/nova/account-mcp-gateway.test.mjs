@@ -337,7 +337,7 @@ test('MCP handshake, tool list and protocol errors', async () => {
   assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, t.name === 'jaco_start' ? 'noauth' : 'oauth2'); assert.equal(t.scope, undefined); }
   assert.equal(tools.some(t => t.name === 'jaco_run'), false, 'retired command tool is not advertised');
-  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_kill_process', 'jaco_activate', 'jaco_command', 'jaco_exec', 'jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_write_file', 'jaco_edit_file', 'jaco_update_install', 'jaco_develop_test', 'jaco_develop_start', 'jaco_develop_next', 'jaco_develop_submit', 'jaco_submit_goal']);
+  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_kill_process', 'jaco_activate', 'jaco_command', 'jaco_exec', 'jaco_act', 'jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_write_file', 'jaco_edit_file', 'jaco_update_install', 'jaco_develop_test', 'jaco_develop_start', 'jaco_develop_next', 'jaco_develop_submit', 'jaco_submit_goal']);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
   assert.equal((await raw('{')).status, 400);
@@ -763,7 +763,7 @@ test('capabilities: a current computer, an unreadable one and several computers 
   assert.equal(older.available, false, 'a computer without the tool workshop is told so, not called');
   assert.equal(previous.seen.slice(seenBefore).some(r => r.path.includes('/develop/')), false);
   previous.host.close();
-  const current = await w.pc('owner', identity('0.25.8'));
+  const current = await w.pc('owner', identity('0.25.13'));
   assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length);
   assert.equal((await w.call(token, 'jaco_memory_read')).structuredContent.available, undefined);
   assert.equal((await w.call(token, 'jaco_account')).structuredContent.computers[0].updateAvailable, undefined);
@@ -778,7 +778,7 @@ test('capabilities: a current computer, an unreadable one and several computers 
 test('capabilities: a workshop reported off is unavailable with cause and action, never a felanrop', async () => {
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
   const off = await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity'
-    ? { status: 200, body: { version: '0.25.9', capabilities: { toolWorkshop: { localEnabled: false, remoteEnabled: false } } } }
+    ? { status: 200, body: { version: '0.25.13', capabilities: { toolWorkshop: { localEnabled: false, remoteEnabled: false } } } }
     : { status: 200, body: { success: true, enabled: false, tasks: [], jobs: [], assignments: [] } });
   const account = (await w.call(token, 'jaco_account')).structuredContent.computers[0];
   for (const name of ['jaco_develop_start', 'jaco_develop_test', 'jaco_develop_next', 'jaco_develop_submit']) {
@@ -794,7 +794,7 @@ test('capabilities: a workshop reported off is unavailable with cause and action
   assert.equal(off.seen.slice(before).some(r => r.path.includes('/develop/test')), false, 'nothing is sent to a workshop that is off');
   off.host.close();
   await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity'
-    ? { status: 200, body: { version: '0.25.9', capabilities: { toolWorkshop: { localEnabled: true, remoteEnabled: true } } } }
+    ? { status: 200, body: { version: '0.25.13', capabilities: { toolWorkshop: { localEnabled: true, remoteEnabled: true } } } }
     : { status: 200, body: { success: true, enabled: true, tasks: [], jobs: [], assignments: [] } }, PC2);
   const on = (await w.call(token, 'jaco_account')).structuredContent.computers.find(c => c.online);
   assert.deepEqual(on.unavailableTools, []); assert.equal(on.unavailableReasons, undefined);
@@ -1306,4 +1306,30 @@ test('workshop is not sent to an installed 0.25.5 computer', async () => {
   assert.equal(old.available, false);
   assert.equal(old.reason, 'NOT_AVAILABLE_ON_THIS_COMPUTER_YET');
   assert.equal(pc.seen.some(r => r.path.includes('/develop/')), false);
+});
+
+test('jaco_see and jaco_act: any client, picture as its own block, the turn follows the sign-in, nothing is sent twice', async () => {
+  const w = world(), png = Buffer.from([137, 80, 78, 71]).toString('base64');
+  const view = { viewId: 'view-0123456789ab', window: { hwnd: 7, title: 'Notes', process: 'notepad' }, elements: [{ n: 1, type: 'Button', label: 'Save', can: ['click'] }], turn: { state: 'FREE' }, image: { data: png, mimeType: 'image/png', width: 10, height: 5, scale: 1, at: 'now' } };
+  let reply = () => ({ success: true, ...view });
+  const { seen } = await w.pc('alice', rpc => ({ status: 200, body: reply(rpc) }));
+  const first = (await w.connect('alice')).tokens.access_token, second = (await w.connect('alice')).tokens.access_token;
+  const looked = await w.call(first, 'jaco_see', { window: '7' });
+  assert.deepEqual(looked.content.map(c => c.type), ['text', 'image']); assert.equal(looked.content[1].data, png);
+  assert.ok(!looked.content[0].text.includes(png), 'the picture is not repeated as text'); assert.equal(looked.structuredContent.elements[0].label, 'Save');
+  assert.equal(seen.at(-1).body.window, 7);
+  reply = () => { const { image, ...plain } = view; return { success: true, ...plain, imageUnavailable: 'SCREEN_IMAGES_NOT_ALLOWED' }; };
+  const plain = await w.call(second, 'jaco_see', { image: 'no' });
+  assert.equal(plain.content.length, 1); assert.equal(seen.at(-1).body.image, false);
+  const holders = seen.map(r => r.body.holder); assert.match(holders[0], /^[a-f0-9]{32}$/); assert.notEqual(holders[0], holders[1], 'two sign-ins take turns');
+  const args = { viewId: view.viewId, element: '1', action: 'click', requestId: 'screen-click-0001', chat: 'Any model' };
+  reply = () => ({ success: true, status: 'WAITING_FOR_TURN', turn: { heldBy: 'Claude', position: 1, retryAfterMs: 5000 } });
+  const wait = await w.call(first, 'jaco_act', args); assert.equal(wait.structuredContent.state, 'WAITING_FOR_TURN'); assert.equal(wait.structuredContent.heldBy, 'Claude');
+  reply = () => ({ success: true, actionId: 'action-1797890814531-71fec6b5', status: 'DONE', verified: true, screen: { outcome: 'CHANGED', view: { ...view, viewId: 'view-ba9876543210' } } });
+  const acted = await w.call(first, 'jaco_act', { ...args, last: 'yes' });
+  assert.equal(acted.structuredContent.outcome, 'CHANGED'); assert.equal(acted.structuredContent.viewId, 'view-ba9876543210'); assert.equal(acted.content[1].type, 'image'); assert.equal(seen.at(-1).body.done, true);
+  const sent = seen.length; assert.equal((await w.call(first, 'jaco_act', { ...args, last: 'yes' })).structuredContent.state, 'ALREADY_SENT'); assert.equal(seen.length, sent);
+  const refused = await (await w.rpc(first, 'tools/call', { name: 'jaco_act', arguments: { ...args, holder: 'x' } })).json(); assert.match(refused.error.message, /unknown argument/);
+  const reader = (await w.connect('alice', { ticked: ['jaco.read', 'jaco.tools'] })).tokens.access_token;
+  assert.equal((await w.call(reader, 'jaco_act', args)).structuredContent.error, 'PERMISSION_MISSING');
 });

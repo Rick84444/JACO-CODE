@@ -1,0 +1,164 @@
+// Eyes and hands for any connected assistant. see() returns numbered elements of one window as text, and an image
+// when the operator allows it, so a model without vision works too. act() uses a number from that view.
+// Every action goes through the existing verified desktop executor: grant, two fresh observations, one writer, readback.
+import crypto from 'node:crypto';
+import { createScreenTurn } from './screenTurn.mjs';
+import { windowImage } from './screenImage.mjs';
+
+export const ACTIONS = Object.freeze({ click: 'invoke', type: 'set_value', toggle: 'toggle', select: 'select', expand: 'expand', collapse: 'collapse', scroll_down: 'scroll', scroll_up: 'scroll' });
+const VIEW_MS = 3 * 60_000, MAX_VIEWS = 40, MAX_ELEMENTS = 120, MAX_NODES = 2000;
+const SECRET = /password|l\u00f6senord|passcode|(^|[^\p{L}])(pin|otp|cvv|cvc|token)([^\p{L}]|$)|one.?time|verification code|engångskod|api.?key|secret|seed phrase/iu;
+const PAYMENT = /(^|[^\p{L}])(pay|pay now|buy|buy now|place order|checkout|complete purchase|subscribe|transfer|send money|betala|köp|slutför köp|beställ|överför|swisha|signera)([^\p{L}]|$)/iu;
+const refuse = (code, status = 409, extra = {}) => Object.assign(new Error(code), { status, ...extra });
+const text = (value, max) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
+const processKey = value => text(value, 120).toLowerCase().replace(/\.exe$/, '');
+// An unsaved marker in the title is not another document.
+const titleKey = value => text(value, 300).replace(/^[*●•\s]+|[*●•\s]+$/gu, '');
+const list = value => Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : [];
+
+function nodesOf(root) {
+  const found = [], pending = root && typeof root === 'object' ? [root] : [];
+  while (pending.length && found.length < MAX_NODES) {
+    const node = pending.pop();
+    if (!node || typeof node !== 'object') continue;
+    found.push(node);
+    pending.push(...list(node.children).slice(0, 500).reverse());
+  }
+  return found;
+}
+const selectorOf = node => Object.fromEntries(['automationId', 'name', 'controlType', 'className']
+  .map(key => [key, typeof node[key] === 'string' ? node[key].trim() : '']).filter(([, value]) => value));
+const keyOf = selector => JSON.stringify([selector.automationId || '', (selector.name || '').toLowerCase(), selector.controlType || '', selector.className || '']);
+
+function actionsOf(node, grant) {
+  const has = name => list(node.patterns).includes(name) || node.patterns === name;
+  const out = [];
+  if ((has('Invoke') || has('SelectionItem') || has('Toggle')) && grant.allow_invoke) out.push('click');
+  if (has('Value') && grant.allow_value_set) out.push('type');
+  if (has('Toggle') && grant.allow_toggle) out.push('toggle');
+  if (has('SelectionItem') && grant.allow_select) out.push('select');
+  if (has('ExpandCollapse')) out.push('expand', 'collapse');
+  if (has('Scroll') && grant.allow_scroll) out.push('scroll_down', 'scroll_up');
+  return out;
+}
+
+/** Numbered elements for a model, and the private selector behind each number. */
+export function describeElements(root, grant, { windowRect = null } = {}) {
+  const visible = nodesOf(root).slice(1).filter(node => !node.offscreen);
+  // The executor refuses an ambiguous target, so an element that is not unique is listed without actions.
+  const seen = new Map();
+  for (const node of visible) if (node.enabled !== false) { const key = keyOf(selectorOf(node)); seen.set(key, (seen.get(key) || 0) + 1); }
+  const rows = visible.map(node => {
+    const selector = selectorOf(node), label = text(node.name, 120) || text(node.automationId, 80);
+    const secret = SECRET.test(`${node.name || ''} ${node.automationId || ''}`) || /^\[redacted/.test(node.value || '');
+    const payment = PAYMENT.test(node.name || '');
+    const unique = Boolean(selector.name || selector.automationId) && seen.get(keyOf(selector)) === 1;
+    const can = node.enabled === false || secret || payment || !unique ? [] : actionsOf(node, grant);
+    const why = secret ? 'SECRET_FIELD' : payment ? 'PAYMENT_NEEDS_OPERATOR' : node.enabled === false ? 'DISABLED' : !unique && list(node.patterns).length ? 'NOT_UNIQUE' : null;
+    return { selector, can, row: { type: text(node.controlType, 40), label, ...(secret || !text(node.value, 200) ? {} : { value: text(node.value, 200) }),
+      ...(node.toggleState ? { state: text(String(node.toggleState), 20) } : {}), can, ...(why ? { blocked: why } : {}),
+      ...(node.rect && windowRect ? { at: [node.rect.x - windowRect.x, node.rect.y - windowRect.y, node.rect.width, node.rect.height] } : {}) } };
+  }).filter(entry => entry.row.label || entry.row.value || entry.can.length);
+  // Elements that can be used come first when the window has more than fits.
+  const kept = rows.length <= MAX_ELEMENTS ? rows : [...rows.filter(r => r.can.length), ...rows.filter(r => !r.can.length)].slice(0, MAX_ELEMENTS);
+  return { elements: kept.map((entry, i) => ({ n: i + 1, ...entry.row })), targets: kept.map(entry => ({ selector: entry.selector, can: entry.can, blocked: entry.row.blocked || null })), omitted: rows.length - kept.length };
+}
+
+/**
+ * @param {{observe:(hwnd?:number)=>Promise<any>, listWindows:()=>Promise<any>, execute:(action:any)=>Promise<any>, grant:()=>any,
+ *   frame:()=>any, imagesAllowed:()=>boolean, blockedProcesses?:string[], now?:()=>number, turn?:any}} deps
+ */
+export function createScreenSession({ observe, listWindows, execute, grant, frame, imagesAllowed, blockedProcesses = [], now = Date.now, turn = createScreenTurn({ now }) }) {
+  const views = new Map();
+  const activeGrant = () => { const g = grant(); return g?.enabled && Date.parse(g.expires_at) > now() ? g : null; };
+  const allowed = (g, name) => Boolean(g) && list(g.allowed_processes).some(item => processKey(item) === processKey(name));
+  const blocked = new Set(blockedProcesses.map(processKey));
+
+  const windowsNow = async () => {
+    const response = await listWindows();
+    return response?.ok ? list(response.data?.windows) : null;
+  };
+  const imageOf = (observed, windows) => {
+    if (!imagesAllowed()) return { reason: 'SCREEN_IMAGES_NOT_ALLOWED' };
+    if (!windows) return { reason: 'WINDOWS_NOT_READABLE' };
+    // Another window can lie over this one, so no picture is taken while a password manager is open.
+    if (windows.some(w => blocked.has(processKey(w.processName)))) return { reason: 'CREDENTIAL_WINDOW_OPEN' };
+    const live = frame();
+    if (live?.state !== 'OK') return { reason: live?.error || 'LASER_VISION_STREAM_MISSING' };
+    let picture = null;
+    try { picture = windowImage(live, observed.window.rect); } catch { return { reason: 'LASER_VISION_FRAME_UNREADABLE' }; }
+    return picture ? { image: { data: picture.png.toString('base64'), mimeType: 'image/png', width: picture.width, height: picture.height, scale: picture.scale, at: live.at, frame: live.seq } } : { reason: 'WINDOW_NOT_IN_FRAME' };
+  };
+
+  async function look({ holder, hwnd, image = true }) {
+    const [observed, windows] = await Promise.all([observe(hwnd), windowsNow()]);
+    if (observed?.blocked) throw refuse('SCREEN_CREDENTIAL_WINDOW', 403);
+    if (!observed?.root || !Number.isSafeInteger(observed.window?.hwnd)) throw refuse('SCREEN_WINDOW_NOT_FOUND', 404);
+    const g = activeGrant(), can = allowed(g, observed.window.processName);
+    const { elements, targets, omitted } = describeElements(observed.root, can ? g : {}, { windowRect: observed.window.rect });
+    const usable = can ? targets : targets.map(target => ({ ...target, can: [] }));
+    const viewId = `view-${crypto.randomUUID().slice(0, 12)}`;
+    views.set(viewId, { holder, at: now(), hwnd: observed.window.hwnd, processId: observed.window.processId, process: processKey(observed.window.processName), title: titleKey(observed.window.name), targets: usable });
+    while (views.size > MAX_VIEWS) views.delete(views.keys().next().value);
+    const picture = image ? imageOf(observed, windows) : {};
+    return {
+      viewId, at: new Date(now()).toISOString(),
+      window: { hwnd: observed.window.hwnd, title: text(observed.window.name, 200), process: text(observed.window.processName, 80) },
+      control: !g ? 'NOT_GRANTED' : can ? 'GRANTED' : 'PROGRAM_NOT_GRANTED',
+      elements: can ? elements : elements.map(element => ({ ...element, can: [] })), omitted,
+      windows: (windows || []).filter(w => !blocked.has(processKey(w.processName))).slice(0, 25).map(w => ({ hwnd: w.hwnd, title: text(w.name, 120), process: text(w.processName, 60) })),
+      turn: turn.status(holder), ...(picture.reason ? { imageUnavailable: picture.reason } : {}), ...(picture.image ? { image: picture.image } : {}),
+    };
+  }
+
+  // The number was given to a model some time ago. The same element must still be there, in the same window.
+  async function recheck(view, target) {
+    const current = await observe(view.hwnd);
+    if (current?.blocked) throw refuse('SCREEN_CREDENTIAL_WINDOW', 403);
+    const w = current?.window;
+    if (!current?.root || w?.hwnd !== view.hwnd || w.processId !== view.processId || processKey(w.processName) !== view.process || titleKey(w.name) !== view.title) throw refuse('SCREEN_CHANGED');
+    const same = nodesOf(current.root).slice(1).filter(node => !node.offscreen && node.enabled !== false && keyOf(selectorOf(node)) === keyOf(target.selector));
+    if (same.length !== 1) throw refuse('SCREEN_CHANGED');
+  }
+
+  return {
+    async see({ holder = 'local', hwnd, image = true } = {}) {
+      if (hwnd !== undefined && (!Number.isSafeInteger(hwnd) || hwnd <= 0)) throw refuse('SCREEN_WINDOW_INVALID', 400);
+      return look({ holder, hwnd, image });
+    },
+    async act({ holder = 'local', label = 'An assistant', viewId, element, action, text: typed, image = true, done = false } = {}) {
+      const type = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : null;
+      if (!type) throw refuse('SCREEN_ACTION_NOT_SUPPORTED', 400);
+      if (action === 'type' && (typeof typed !== 'string' || !typed || typed.length > 2000)) throw refuse('SCREEN_TEXT_REQUIRED', 400);
+      const view = views.get(viewId);
+      if (!view || view.holder !== holder) throw refuse('SCREEN_VIEW_UNKNOWN');
+      if (now() - view.at > VIEW_MS) throw refuse('SCREEN_VIEW_EXPIRED');
+      const target = Number.isSafeInteger(element) ? view.targets[element - 1] : null;
+      if (!target) throw refuse('SCREEN_ELEMENT_UNKNOWN', 400);
+      const g = activeGrant();
+      if (!g) throw refuse('SCREEN_CONTROL_NOT_GRANTED', 403);
+      if (!allowed(g, view.process)) throw refuse('SCREEN_PROGRAM_NOT_GRANTED', 403);
+      if (target.blocked === 'PAYMENT_NEEDS_OPERATOR') throw refuse('PAYMENT_NEEDS_OPERATOR', 403);
+      if (target.blocked === 'SECRET_FIELD') throw refuse('SCREEN_SECRET_FIELD', 403);
+      if (!target.can.includes(action)) throw refuse('SCREEN_ACTION_NOT_AVAILABLE');
+      const claimed = turn.claim(holder, label);
+      if (!claimed.ok) throw refuse('SCREEN_TAKEN', 409, { turn: claimed });
+      let receipt;
+      try {
+        await recheck(view, target);
+        receipt = await execute({ type, hwnd: view.hwnd, selector: target.selector, ...(type === 'set_value' ? { text: typed } : {}),
+          ...(type === 'scroll' ? { amount: action === 'scroll_up' ? 'LargeDecrement' : 'LargeIncrement' } : {}) });
+      } finally { turn.finish(holder); }
+      if (receipt?.refusal === 'DESKTOP_ACTUATOR_BUSY') throw refuse('SCREEN_BUSY');
+      if (receipt?.refusal) throw refuse(/^DESKTOP_TRACTION_/.test(receipt.refusal) ? 'SCREEN_CHANGED' : 'SCREEN_ACTION_REFUSED', 403);
+      // Numbers of the old view may now mean something else.
+      for (const [id, item] of views) if (item.hwnd === view.hwnd) views.delete(id);
+      const outcome = receipt?.success !== true ? 'UNKNOWN' : receipt.verified === true ? 'CHANGED' : 'NO_CHANGE_SEEN';
+      let next = null;
+      try { next = await look({ holder, hwnd: view.hwnd, image }); } catch (error) { next = { unavailable: error.message }; }
+      if (done) turn.release(holder);
+      return { outcome, action, element, receiptId: receipt?.action_id ?? null, view: { ...next, turn: turn.status(holder) } };
+    },
+    release: ({ holder = 'local' } = {}) => ({ released: turn.release(holder), turn: turn.status(holder) }),
+  };
+}

@@ -40,7 +40,8 @@ import { NovaTractionEngine } from './src/server/nova/traction.js';
 import { IntuitionContractStore } from './src/server/autonomy/intuitionContractStore.js';
 import { createDesktopRouter } from './src/server/desktop/router.js';
 import { desktopTakeoverState } from './src/server/desktop/desktopTakeover.mjs';
-import { DesktopHandsOffClient, type DesktopAction } from './src/server/desktop/desktopHandsOff.js';
+import { BLOCKED_PROCESSES, DesktopHandsOffClient, type DesktopAction } from './src/server/desktop/desktopHandsOff.js';
+import { createScreenSession } from './src/server/screen/screenSession.mjs';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/connected/cognitiveQuestionToolbox.mjs';
@@ -2983,6 +2984,14 @@ const notifyPhone = async (action) => {
     protectedRoots: [process.env.JACO_WORKSPACE_ROOT, process.env.JACO_DATA_DIR, process.env.JACO_STATE_DIR],
     queue: (action: any) => { pendingActions.push(action as PendingAction); },
     runtimeInfo: () => { try { return { version: JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version }; } catch { return {}; } },
+    // Eyes and hands for any connected assistant, over the same perception stream, grant and verified executor.
+    // Pixels leave the computer only with the operator's existing image opt-in.
+    screen: createScreenSession({
+      observe: hwnd => desktopHandsOff.observe(hwnd), listWindows: () => desktopHandsOff.listWindows(),
+      execute: action => desktopHandsOff.executeVerified(action), grant: () => desktopHandsOff.getGrant(),
+      frame: () => inspectPublishedFrame(laserVisionStreamDir()), imagesAllowed: () => process.env.NOVA_ALLOW_CLOUD_IMAGES === '1',
+      blockedProcesses: BLOCKED_PROCESSES,
+    }),
     // One eyes-and-hands status from the existing surfaces; nothing new is started here.
     eyesHandsStatus: async () => {
       const part = async (run: () => Promise<any>) => { try { return await run(); } catch (error: any) { return { evidenceState: 'UNAVAILABLE', error: String(error?.message || error).slice(0, 200) }; } };
@@ -3051,6 +3060,10 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/workspace/command', requireLocalUi, workspaceRoute('command', req => linkWorkspace.command({ name: String(req.body?.name || ''), chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', req => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined })));
   app.post('/api/aura/workbench/link/workspace/eyes-hands', requireLocalUi, workspaceRoute('eyes-hands', () => linkWorkspace.eyesHands()));
+  // The holder comes from the signed-in connection at the gateway; an assistant cannot choose it.
+  const screenHolder = (req: express.Request) => /^[a-f0-9]{16,64}$/.test(String(req.body?.holder || '')) ? String(req.body.holder) : 'local';
+  app.post('/api/aura/workbench/link/workspace/screen-see', requireLocalUi, workspaceRoute('screen-see', req => linkWorkspace.screenSee({ holder: screenHolder(req), hwnd: req.body?.window == null ? undefined : Number(req.body.window), image: req.body?.image !== false })));
+  app.post('/api/aura/workbench/link/workspace/screen-act', requireLocalUi, workspaceRoute('screen-act', req => linkWorkspace.screenAct({ holder: screenHolder(req), viewId: String(req.body?.viewId || '').slice(0, 40), element: Number(req.body?.element), action: String(req.body?.action || '').slice(0, 20), text: typeof req.body?.text === 'string' ? req.body.text : undefined, image: req.body?.image !== false, done: req.body?.done === true, release: req.body?.release === true, chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/processes', requireLocalUi, workspaceRoute('processes', req => linkWorkspace.processes({ limit: Number(req.body?.limit) || 60 })));
   app.post('/api/aura/workbench/link/workspace/kill-process', requireLocalUi, workspaceRoute('kill-process', req => linkWorkspace.killProcess({ pid: Number(req.body?.pid), expectedName: String(req.body?.expectedName || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) })));
   // One approval per mission, given by the operator in JACO's own page on this computer.
