@@ -25,7 +25,10 @@ function authorityKey(root, {create = false} = {}) {
     if (!(create && error.code === 'EEXIST')) throw error;
   }
   const st = fs.lstatSync(file);
-  if (!st.isFile() || st.isSymbolicLink() || st.size !== 32 || (st.mode & 0o077) !== 0)
+  // Node's mode bits on Windows do not reflect NTFS ACLs (a 0600 file reads back as 0666).
+  // Keep the POSIX permission check where it is meaningful; this local lab is not an OS sandbox.
+  if (!st.isFile() || st.isSymbolicLink() || st.size !== 32 ||
+      (process.platform !== 'win32' && (st.mode & 0o077) !== 0))
     throw new Error('REVIEW_AUTHORITY_KEY_UNSAFE');
   return fs.readFileSync(file);
 }
