@@ -8,10 +8,32 @@ site on 2026-10-23 (the original source was not in any repository) and then exte
 | `public/` | the site: `index.html`, `privacy.html`, `style.css`, `sky.js`, `replay.js`, `auth.js`, fonts, brand images, replay |
 | `worker.mjs` | security headers, `robots.txt`, byte ranges for the video, `www` redirect, routes `/auth/*` to `auth.mjs` |
 | `auth.mjs` | Google sign-in (PKCE, sealed cookies) |
+| `oauth-issuer.mjs` | MCP OAuth 2.1 issuer: dynamic client registration, PKCE authorization, tokens, consent UI |
+| `link.mjs` | JACO Link relay (WebSocket pairing and rooms) |
+| `link-protocol.mjs` | Link protocol constants and capability negotiation |
 | `wrangler.jsonc` | deploy configuration (check it against the deployed worker first) |
 
 `tests/nova/jacocode-site.test.mjs` checks the markup, structured data, links, the worker's `robots.txt`, and that
 every asset the page references is actually in this folder.
+
+## MCP OAuth server
+
+`oauth-issuer.mjs` implements the OAuth 2.1 server that lets AI assistants connect to a user's JACO runtime through
+jacocode.com.  It supports:
+
+- **Dynamic Client Registration** (`/oauth/register`) — any MCP client whose redirect URI matches a known pattern
+  (Claude, ChatGPT, VS Code, Gemini, Muse, or localhost/loopback for desktop apps) can register.
+- **Well-known first-party clients** — Claude, Claude Code, VS Code and ChatGPT have fixed `client_id` metadata
+  URLs and bypass registration.
+- **PKCE (S256)** — required for all authorization flows.
+- **Browser consent** — Swedish/English consent page with per-scope checkboxes.
+- **Personal access tokens** — for assistants that cannot complete an OAuth browser flow.
+- **Token refresh and revocation**.
+
+The deployed worker bundles this module.  The MCP endpoint is `https://jacocode.com/mcp`.
+
+OAuth metadata: `https://jacocode.com/.well-known/oauth-authorization-server`
+Protected resource: `https://jacocode.com/.well-known/oauth-protected-resource/mcp`
 
 ## What a deploy replaces
 
@@ -47,5 +69,5 @@ Results Test.
 
 ## Secrets
 
-`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` already live on the deployed worker and are kept by
-a deploy. They are not in this repository and must not be added to it.
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET` and the MCP signing key already live on the deployed
+worker and are kept by a deploy. They are not in this repository and must not be added to it.
