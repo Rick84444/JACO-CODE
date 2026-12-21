@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const KEY_NAME = '.review-authority.key';
@@ -30,7 +31,17 @@ function authorityKey(root, {create = false} = {}) {
   if (!st.isFile() || st.isSymbolicLink() || st.size !== 32 ||
       (process.platform !== 'win32' && (st.mode & 0o077) !== 0))
     throw new Error('REVIEW_AUTHORITY_KEY_UNSAFE');
+  if (process.platform === 'win32') hardenWindowsKey(file);
   return fs.readFileSync(file);
+}
+
+function hardenWindowsKey(file) {
+  const user = process.env.USERNAME;
+  if (!user) throw new Error('REVIEW_AUTHORITY_KEY_UNSAFE');
+  const principal = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${user}` : user;
+  const result = spawnSync('icacls', [file, '/inheritance:r', '/grant:r', `${principal}:(F)`],
+    {windowsHide: true, encoding: 'utf8'});
+  if (result.status !== 0) throw new Error('REVIEW_AUTHORITY_KEY_UNSAFE');
 }
 
 /** Call only from the controller after an actual isolated reviewer process exits. */
