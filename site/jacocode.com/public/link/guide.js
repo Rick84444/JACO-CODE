@@ -9,7 +9,7 @@ if (sv) {
   document.title = 'Kom igång med JACO';
   for (const el of document.querySelectorAll('[data-sv]')) if (!['download-text', 'done-text'].includes(el.id)) el.textContent = el.dataset.sv;
 }
-let current, chats = 0, waiting = 0;
+let current, chats = 0, waiting = 0, installed = false, last = null;
 
 function show(state) {
   for (const step of STEPS) {
@@ -46,9 +46,13 @@ document.addEventListener('jaco:account', async event => {
   const online = (hosts || []).some(h => h?.online === true);
   if (signedIn && !online) waiting = (await read('/link/v1/enrollment/pending'))?.pending?.length || 0;
   else waiting = 0;
-  if (signedIn && !chats) chats = (await read('/link/v1/assistants'))?.assistants?.length || 0;
-  show(guideState({ signedIn, hosts, pending: waiting, chats }));
+  // Read again every time: a chat that lost its access in another tab must not stay marked as connected.
+  chats = signedIn ? (await read('/link/v1/assistants'))?.assistants?.length || 0 : 0;
+  last = { signedIn, hosts };
+  render();
 });
+function render() { if (last) show(guideState({ ...last, pending: waiting, chats, installed })); }
+for (const id of ['installed', 'start-desktop']) $(id).addEventListener('click', () => { installed = true; render(); });
 
 const windows = /Win/i.test(navigator.userAgentData?.platform || navigator.platform || '');
 if (!windows) { $('download').hidden = true; $('send-page').hidden = false; for (const id of ['start-note', 'desktop-status', 'publisher-note']) $(id).hidden = true; }

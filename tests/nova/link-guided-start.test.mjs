@@ -10,6 +10,8 @@ test('the guide shows the first step the account has not confirmed', () => {
   assert.equal(guideState({ signedIn: false, hosts: null }).now, 'signin');
   assert.equal(guideState({ signedIn: true, hosts: [] }).now, 'install');
   assert.equal(guideState({ signedIn: true, hosts: [], pending: 1 }).now, 'approve');
+  assert.equal(guideState({ signedIn: true, hosts: [], installed: true }).now, 'approve');
+  assert.equal(guideState({ signedIn: true, hosts: [], installed: true }).done.approve, false);
   assert.equal(guideState({ signedIn: true, hosts: [pc(true)] }).now, 'chat');
   assert.equal(guideState({ signedIn: true, hosts: [pc(true)], chats: 1 }).now, null);
 });
