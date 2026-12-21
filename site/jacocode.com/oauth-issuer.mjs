@@ -34,13 +34,13 @@ const unb64 = (s) =>
 
 const random = (n) => b64u(crypto.getRandomValues(new Uint8Array(n)));
 
-const sha = async (text) => b64u(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+export const sha = async (text) => b64u(await crypto.subtle.digest("SHA-256", enc.encode(text)));
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // --- scopes ---
 
-const SCOPES = Object.freeze({
+export const SCOPES = Object.freeze({
   "jaco.read": {
     sv: "Se dina datorer, Auras status och planen på din Gameboard",
     en: "See your computers, Aura\u2019s status and the plan on your Gameboard",
