@@ -577,7 +577,7 @@ test('the assistants page: sign-in return, hidden list, removal and unknown comp
   const site = new URL('../../site/jacocode.com/', import.meta.url);
   const { safeAuthReturn } = await import(new URL('auth.mjs', site));
   assert.equal(safeAuthReturn('/link/assistants.html'), '/link/assistants.html');
-  const css = fs.readFileSync(new URL('public/link/assistants.css', site), 'utf8');
+  const css = fs.readFileSync(new URL('public/link/link.css', site), 'utf8');
   assert.match(css, /\.assistants \[hidden\]\{display:none\}/, 'section{display:grid} would show the hidden list');
   const script = fs.readFileSync(new URL('public/link/assistants.js', site), 'utf8');
   async function open(routes) {

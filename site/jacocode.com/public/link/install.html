@@ -1,29 +1,36 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#0d1014">
-<link rel="stylesheet" href="/link/style.css"><link rel="stylesheet" href="/link/desktop.css"><link rel="stylesheet" href="/link/assistants.css"><link rel="stylesheet" href="/link/install.css">
-<title>Install JACO on your computer</title></head><body>
-<main class="assistants install">
-<div class="brand"><img class="logo-page" src="/brand/jaco-logo.png" alt="JACO" width="480" height="160"></div>
-<h1>Connect your computer to your chat</h1>
-<p id="lead">JACO Desktop on your computer is the main system. Already installed? Open Desktop, then go to Devices → JACO Link. New to JACO? Download Setup in step 1.</p>
-<section class="step" aria-live="polite"><div>
-<strong id="desktop-status">Checking which computers are online for this account…</strong>
-<p><a id="start-desktop" class="btn" href="jaco://start">Start JACO Desktop</a></p>
-<small id="start-note">This button asks Windows to open the existing Desktop. It does not install anything. Open JACO CODE from the Start menu if the browser does not open it.</small>
-</div></section>
-
-<section class="steps" aria-live="polite">
-<div class="step" id="s-download"><span class="n">1</span><div><strong>Download the JACO setup</strong>
-<p id="download-text">Downloads only after you press the button.</p>
-<p><a id="download" class="btn" href="/download/JACO-Setup.exe" download>Download JACO for Windows</a></p>
-<small>Open Setup and review its installation choices. Use Windows to check the publisher before running it; if the publisher is unknown, stop and check the official release. Use JACO Desktop locally, or connect a chat as a separate step.</small></div></div>
-<div class="step" id="s-approve"><span class="n">2</span><div><strong>Connect the Windows computer in JACO</strong>
-<p id="approve-text">Optional: open Devices → JACO Link to pair this computer. Use the same Google account for Link and JACO authorization in your chat. Read the separate connection terms, then review the OAuth permissions and local mandate before allowing work.</p>
-<p id="account"></p></div></div>
-<div class="step" id="s-done"><span class="n">3</span><div><strong>Back to your chat</strong>
-<p id="done-text">This checks computers paired with your account, not whether JACO is installed on this device.</p></div></div>
-</section>
-<p class="fine">Not on Windows? Open this page on the Windows computer you want to connect. Already installed? Start JACO, open Devices, choose JACO Link and connect.</p>
-<p><a href="/link/health.html">Your computers</a></p>
-</main><script type="module" src="/link/install.js"></script></body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#04121a">
+<link rel="icon" type="image/svg+xml" href="/link/icon.svg"><link rel="stylesheet" href="/link/link.css">
+<title>Get started with JACO</title></head><body>
+<header class="site-bar"><a class="logo" href="/"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M30 6v22.5C30 35.4 25.4 40 18.8 40c-5.2 0-9.3-2.7-11.3-7.4" fill="none" stroke="#4fdcf0" stroke-width="6" stroke-linecap="round"/><circle cx="40" cy="38" r="5" fill="#e9f6f8"/></svg>JACO Link</a><nav aria-label="JACO Link"><a href="/link/install.html" aria-current="page" data-sv="Kom igång">Get started</a><a href="/link/assistants.html" data-sv="Chattar">Chats</a><a href="/link/health.html" data-sv="Datorer">Computers</a></nav></header>
+<main class="assistants start">
+<div class="intro"><h1 data-sv="Låt din chatt jobba på din dator">Let your chat work on your computer</h1>
+<div class="link" role="img" aria-label="Your chat, JACO and your computer" id="link"><figure id="node-chat"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M7 11h34v22H22l-9 7v-7H7z"/></svg><figcaption data-sv="Din chatt">Your chat</figcaption></figure><i id="line-chat"></i><figure id="node-jaco"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M30 7v21c0 7-4.6 11-11 11-5 0-9-2.6-11-7"/><circle cx="40" cy="37" r="3"/></svg><figcaption data-sv="JACO">JACO</figcaption></figure><i id="line-computer" class="back"></i><figure id="node-computer"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M6 9h36v24H6zM17 41h14M24 33v8"/></svg><figcaption data-sv="Din dator">Your computer</figcaption></figure></div>
+<p id="notice" role="status" hidden></p></div>
+<div class="steps"><section class="ready" id="ready" hidden><h2 data-sv="Klart. Skriv det här i din chatt:">Done. Write this in your chat:</h2>
+<blockquote id="prompt" data-sv="Använd JACO och berätta hur min dator mår.">Use JACO and tell me how my computer is doing.</blockquote>
+<div class="actions"><button id="copy-prompt" class="btn" type="button" data-sv="Kopiera">Copy</button><a class="btn second" href="/link/remote.html" data-sv="Öppna kontrollsidan">Open the control page</a></div></section>
+<ol class="path">
+<li id="step-signin"><details open><summary><span class="n">1</span><span data-sv="Logga in">Sign in</span><span class="mark" id="mark-signin"></span></summary>
+<div class="body"><p data-sv="Använd samma Google-konto här och i din chatt.">Use the same Google account here and in your chat.</p><p><a id="signin" class="btn" href="/auth/google?next=%2Flink%2Finstall.html" data-sv="Logga in med Google">Sign in with Google</a></p></div></details></li>
+<li id="step-install"><details open><summary><span class="n">2</span><span data-sv="Installera JACO på datorn">Install JACO on your computer</span><span class="mark" id="mark-install"></span></summary>
+<div class="body"><p id="download-text" data-sv="Filen laddas ned när du trycker på knappen. Öppna den och följ installationen.">Downloads only after you press the button. Open the file and follow Setup.</p>
+<div class="actions"><a id="download" class="btn" href="/download/JACO-Setup.exe" download data-sv="Ladda ned JACO för Windows">Download JACO for Windows</a><button id="send-page" class="btn" type="button" hidden data-sv="Skicka sidan till datorn">Send this page to the computer</button></div>
+<small id="publisher-note" class="note" data-sv="Windows visar vem som gett ut filen. Är utgivaren okänd: stanna och jämför med den officiella versionen innan du fortsätter.">Windows shows who published the file. If the publisher is unknown, stop and compare it with the official release before you continue.</small>
+<p><a id="start-desktop" class="btn second" href="jaco://start" data-sv="Den är redan installerad, starta JACO">Already installed, start JACO</a></p>
+<strong id="desktop-status" aria-live="polite">Checking which computers are online for this account…</strong>
+<small id="start-note" class="note" data-sv="Öppnas inget? Sök efter JACO CODE i Start-menyn.">Nothing opened? Look for JACO CODE in the Start menu.</small></div></details></li>
+<li id="step-approve"><details open><summary><span class="n">3</span><span data-sv="Godkänn din dator">Approve your computer</span><span class="mark" id="mark-approve"></span></summary>
+<div class="body"><p id="approve-text" data-sv="Öppna JACO på datorn, välj Enheter och sedan JACO Link, och tryck på Anslut. Datorn dyker upp här.">On the computer, open JACO, choose Devices and then JACO Link, and press Connect. The computer then shows up here.</p>
+<p><a id="approve" class="btn" href="/link/connect.html" hidden data-sv="Granska och godkänn datorn">Review and approve the computer</a></p>
+<small class="note" data-sv="Godkännandet kopplar bara datorn till ditt konto. Vad chattarna får göra väljer du separat.">Approving only connects the computer to your account. You choose separately what your chats may do.</small></div></details></li>
+<li id="step-chat"><details open><summary><span class="n">4</span><span data-sv="Koppla din chatt">Connect your chat</span><span class="mark" id="mark-chat"></span></summary>
+<div class="body"><p data-sv="Välj din chatt och följ stegen. Du klistrar in en adress och loggar in.">Choose your chat and follow the steps. You paste one address and sign in.</p>
+<p><a class="btn" href="/link/assistants.html" data-sv="Välj chatt">Choose your chat</a></p></div></details></li>
+</ol>
+<details class="pick"><summary data-sv="Mer om status och hur det hänger ihop">More about status and how it fits together</summary>
+<p id="lead" data-sv="JACO Desktop på din dator är huvudsystemet. Den här sidan visar bara läget och startar det.">JACO Desktop on your computer is the main system. This page only shows its status and starts it.</p>
+<p id="account"></p><p id="done-text" data-sv="Sidan visar datorer som är kopplade till kontot, inte om JACO är installerat på just den här enheten.">This checks computers paired with your account, not whether JACO is installed on this device.</p>
+<p><a href="/link/health.html" data-sv="Dina datorer">Your computers</a></p></details></div>
+</main><script type="module" src="/link/install.js"></script><script type="module" src="/link/guide.js"></script></body></html>

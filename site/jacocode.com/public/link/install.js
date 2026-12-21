@@ -8,7 +8,10 @@ const $ = id => document.getElementById(id);
 const platform = (navigator.userAgentData?.platform || navigator.platform || '') + ' ' + navigator.userAgent;
 const windows = /Win/i.test(platform) && !/Phone|Android/i.test(platform);
 const lang = navigator.language || 'en';
-if (!windows) $('download-text').textContent = 'On the Windows computer you want to connect, open this page. If JACO is installed there, start it from the Start menu instead.';
+const t = (swedish, english) => /^sv\b/i.test(lang) ? swedish : english;
+// The guide beside this script shows the steps from the same reading of the account.
+const tell = () => document.dispatchEvent?.(new CustomEvent('jaco:account', { detail: { signedIn, hosts: lastHosts } }));
+if (!windows) $('download-text').textContent = t('JACO installeras på en Windows-dator. Öppna den här sidan där. Är JACO redan installerat startar du det från Start-menyn.', 'JACO is installed on a Windows computer. Open this page there. If JACO is already installed, start it from the Start menu.');
 
 let startPressedAt = null;
 let lastHosts = null;
@@ -43,10 +46,10 @@ async function poll() {
       lastHosts = null;
       const link = document.createElement('a');
       link.href = '/auth/google?next=' + encodeURIComponent('/link/install.html');
-      link.textContent = 'Sign in with Google';
-      account.replaceChildren('Sign in to check paired computers. Signing in does not download anything. ', link);
-      $('done-text').textContent = 'Account status is unavailable until you sign in.';
-      showStatus();
+      link.textContent = t('Logga in med Google', 'Sign in with Google');
+      account.replaceChildren(t('Logga in för att se dina datorer. Inloggningen laddar inte ned något. ', 'Sign in to check paired computers. Signing in does not download anything. '), link);
+      $('done-text').textContent = t('Kontots läge visas när du har loggat in.', 'Account status is unavailable until you sign in.');
+      showStatus(); tell();
       return;
     }
     if (!r.ok) throw Error('ACCOUNT_UNAVAILABLE');
@@ -57,20 +60,20 @@ async function poll() {
     account.textContent = '';
     const online = hosts.filter(h => h?.online === true);
     if (online.length) {
-      const labels = online.map(h => typeof h.label === 'string' && h.label ? h.label : 'Windows computer');
-      $('done-text').textContent = 'Online for this account: ' + labels.join(', ') + '. This does not confirm JACO is installed on this device. Ask your chat to check again.';
+      const labels = online.map(h => typeof h.label === 'string' && h.label ? h.label : t('Windows-dator', 'Windows computer'));
+      $('done-text').textContent = t('Igång för kontot: ', 'Online for this account: ') + labels.join(', ') + t('. Det betyder inte att JACO är installerat på just den här enheten.', '. This does not confirm JACO is installed on this device. Ask your chat to check again.');
     } else if (hosts.length) {
-      $('done-text').textContent = 'Previously paired computers are offline. Start JACO on the computer you want, then use Devices → JACO Link to reconnect. No reinstall is needed just because a computer is offline.';
+      $('done-text').textContent = t('Dina kopplade datorer är inte igång. Starta JACO på den du vill använda. Du behöver inte installera om.', 'Previously paired computers are offline. Start JACO on the computer you want, then use Devices → JACO Link to reconnect. No reinstall is needed just because a computer is offline.');
     } else {
-      $('done-text').textContent = 'No computers are paired with this account. Start JACO if it is already installed, then connect it from Devices → JACO Link.';
+      $('done-text').textContent = t('Ingen dator är kopplad till kontot. Starta JACO om det redan är installerat och anslut från Enheter, JACO Link.', 'No computers are paired with this account. Start JACO if it is already installed, then connect it from Devices → JACO Link.');
     }
-    showStatus();
+    showStatus(); tell();
   } catch {
     checking = false;
     lastHosts = null;
-    account.textContent = 'Could not check the account right now.';
-    $('done-text').textContent = 'Account status could not be verified. No installation action was taken.';
-    showStatus();
+    account.textContent = t('Kontot kunde inte läsas just nu.', 'Could not check the account right now.');
+    $('done-text').textContent = t('Kontots läge kunde inte bekräftas. Inget har installerats.', 'Account status could not be verified. No installation action was taken.');
+    showStatus(); tell();
   }
 }
 (async function loop() {
