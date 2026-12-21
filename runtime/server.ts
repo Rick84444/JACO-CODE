@@ -5,7 +5,7 @@ import { readRecordedMotionFile, readRecordedBodyFile } from './src/server/auraR
 import { readAuraServiceHealth } from '../agents/lib/aura-service-health.mjs';
 import { readAuraDesktopLiveFrame } from '../agents/lib/aura-desktop-live-view.mjs';
 import { missionScreenshotPath } from '../agents/lib/mission-screen-frame.mjs';
-import { laserVisionStreamDir } from '../agents/lib/laser-vision-perception.mjs';
+import { laserVisionStreamDir, inspectPublishedFrame } from '../agents/lib/laser-vision-perception.mjs';
 import { backgroundUpdateCheckEnabled, readWindowsUpdateObservation } from '../agents/lib/windows-update-observer.mjs';
 import { githubWindowsReleaseStatus } from './src/server/updates/githubRelease.mjs';
 import { createWindowsUpdateAction } from './src/server/updates/windowsUpdateAction.mjs';
@@ -2987,7 +2987,9 @@ const notifyPhone = async (action) => {
     eyesHandsStatus: async () => {
       const part = async (run: () => Promise<any>) => { try { return await run(); } catch (error: any) { return { evidenceState: 'UNAVAILABLE', error: String(error?.message || error).slice(0, 200) }; } };
       return {
-        laserVision: { streamDir: laserVisionStreamDir(), perception: 'agents/lib/laser-vision-perception.mjs' },
+        laserVision: (() => { const streamDir = laserVisionStreamDir();
+          const { png: _png, regions: _regions, ...stream } = inspectPublishedFrame(streamDir);
+          return { streamDir, perception: 'agents/lib/laser-vision-perception.mjs', ...stream }; })(),
         handsOff: { android: await part(() => handsOff.status()), desktop: await part(() => desktopHandsOff.status()) },
         // Planner (SEER) and executor (Nova) as observed now, so a chat knows whether a goal can run before sending it.
         nova: { plans: handsOffPlans.list(5), ...(await part(() => auraReadiness({ seerHost }))) },

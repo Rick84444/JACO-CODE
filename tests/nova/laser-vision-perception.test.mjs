@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
-import { mkdtempSync, existsSync } from 'node:fs';
+import { mkdtempSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   decodePng, frameSignature, diffSignatures, createLaserVisionPerception, visualConsequence,
-  readPublishedFrame, clearPublishedFrame, continuousPerceptionEnabled, screenToImage, imageToScreen,
+  readPublishedFrame, inspectPublishedFrame, clearPublishedFrame, continuousPerceptionEnabled, screenToImage, imageToScreen,
 } from '../../agents/lib/laser-vision-perception.mjs';
 import { verifiedSandboxGuest, virtualInputGrant } from '../../agents/lib/aura-desktop-virtual-input.mjs';
 
@@ -209,4 +209,35 @@ test('moving a same-size capture invalidates action evidence', async () => {
   x = 100; await clock.advance(400);
   assert.equal((await wait).reason, 'CAPTURE_GEOMETRY_CHANGED');
   p.stop();
+});
+
+test('a dead stream names itself STALE, CORRUPT or MISSING instead of reading as live', async () => {
+  const clock = fakeClock(); const dir = mkdtempSync(path.join(tmpdir(), 'lvp-dead-'));
+  assert.deepEqual(inspectPublishedFrame(dir, { now: clock.now() }),
+    { state: 'MISSING', error: 'LASER_VISION_STREAM_MISSING' });
+  const p = createLaserVisionPerception({ capture: shot(blank), intervalMs: 400, publishDir: dir, ...clock });
+  p.start(); await clock.advance(1); await p.stop();
+  assert.equal(inspectPublishedFrame(dir, { now: clock.now() }).state, 'OK');
+  const stale = inspectPublishedFrame(dir, { now: clock.now() + 60_000 });
+  assert.equal(stale.state, 'STALE'); assert.equal(stale.error, 'LASER_VISION_STREAM_STALE');
+  assert.equal(stale.ageMs, 60_000); assert.equal(readPublishedFrame(dir, { now: clock.now() + 60_000 }), null);
+  // Corrupt the frame bytes: hash no longer matches its metadata.
+  writeFileSync(path.join(dir, 'stream.png'), dialog);
+  const corrupt = inspectPublishedFrame(dir, { now: clock.now() });
+  assert.equal(corrupt.state, 'CORRUPT'); assert.equal(corrupt.error, 'LASER_VISION_STREAM_HASH_MISMATCH');
+  writeFileSync(path.join(dir, 'stream.json'), '{not json');
+  assert.equal(inspectPublishedFrame(dir, { now: clock.now() }).error, 'LASER_VISION_STREAM_META_CORRUPT');
+});
+
+test('starting perception regenerates the stream instead of serving the previous run', async () => {
+  const clock = fakeClock(); const dir = mkdtempSync(path.join(tmpdir(), 'lvp-regen-'));
+  writeFileSync(path.join(dir, 'stream.json'), JSON.stringify({ schema: 'jaco.laser-vision-frame/v1', at: new Date(0).toISOString() }));
+  writeFileSync(path.join(dir, 'stream.png'), blank);
+  const p = createLaserVisionPerception({ capture: shot(dialog), intervalMs: 400, publishDir: dir, ...clock });
+  p.start();
+  assert.equal(existsSync(path.join(dir, 'stream.json')), false, 'stale stream cleared at start');
+  await clock.advance(1);
+  const frame = inspectPublishedFrame(dir, { now: clock.now() });
+  assert.equal(frame.state, 'OK'); assert.equal(frame.seq, 1);
+  await p.stop();
 });
