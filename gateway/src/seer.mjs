@@ -138,7 +138,7 @@ function emit(type, payload, source = 'seer') {
 // Strategic state shares the canonical SEER SQLite database. It is advisory and
 // stateful; execution authority remains Nova + ModelRelay + signed mandates.
 const strategy = createStrategicKernel({ db, emit, uid, now, js, jp });
-const missionGraph = createMissionGraph({ db, emit, uid, now, js, jp });
+const missionGraph = createMissionGraph({ db, emit, uid, now, js, jp, goalCriteria: id => strategy.goals.get(id)?.success_criteria });
 
 function computeDelta(expected, actual) {
   if (!expected || !actual) return 1.0;
@@ -1291,7 +1291,8 @@ async function planGoal(goalId) {
   const statement = clipGoalStatement(goal.statement, 1500);
   const observationOnly = (goal.invariants || []).includes('observation_only');
   const projectRoot = !observationOnly && scope.project_root ? scope.project_root : null;
-  const base = { schema: 'jaco.plan/v1', goal_id: goal.id, intuition: statement, source: 'seer-planner' };
+  const base = { schema: 'jaco.plan/v1', goal_id: goal.id, intuition: statement, source: 'seer-planner',
+    ...(goal.success_criteria?.verified_paid_outcome === true ? { success_criteria: { verified_paid_outcome: true } } : {}) };
   // An instruction on the operator's own project is the task itself; it is not re-strategised.
   if (projectRoot) {
     const graph = projectGoalGraph({ ...scope, statement: goal.statement, id: goal.id });

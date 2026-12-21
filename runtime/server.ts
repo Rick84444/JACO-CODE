@@ -2436,7 +2436,7 @@ const notifyPhone = async (action) => {
     if (agentBoard.mission(missionId)) return agentBoard.mission(missionId);
     const plan: any = await callCanonicalSeer('/cortex/plan', { goal_id: goalId }, 300_000);
     const mission = agentBoard.createMission({ id: missionId, title: plan.title, objective: plan.objective, intuition: plan.intuition,
-      source: 'seer-planner', moves: plan.moves });
+      source: 'seer-planner', moves: plan.moves, success_criteria: plan.success_criteria });
     seerLiveWorkstream.record({ actor: 'Gameboard', type: 'agent_board.goal_planned', message: `Planned "${plan.title}" into ${plan.moves.length} move(s)`,
       verified: false, receipt: { goalId, missionId } });
     return mission;
@@ -3255,7 +3255,11 @@ const notifyPhone = async (action) => {
   // Scheduled agent orchestration: a schedule wakes an agent, the runtime's Gameboard picks its move.
   // Planners (the operator, Aura, or a planning tool) only submit missions; they never gate execution.
   // Only moves that spend money, commit externally or cannot be undone wait for the operator's approval.
+  // Last Stripe revenue snapshot, filled by the Revenue view's read below. The Gameboard only reads it as income
+  // evidence and never fetches it.
+  let revenueCache: { at: number; value: any } = { at: 0, value: null };
   const agentBoard = createScheduledAgentBoard({
+    paymentSnapshot: () => revenueCache.value,
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'agent-board.sqlite'),
     leaseSeconds: Number(process.env.JACO_AGENT_LEASE_SECONDS) || undefined,
     onChange: (event: any) => {
@@ -4532,7 +4536,6 @@ const notifyPhone = async (action) => {
   app.get('/api/nova/planner', async (_req, res) => { try { res.json(await plannerState()); } catch (error: any) { res.status(500).json({ success: false, error: error?.message || String(error) }); } });
 
   // Stripe revenue, read-only, for the IDE's Revenue view. Cached for a minute: the view polls.
-  let revenueCache: { at: number; value: any } = { at: 0, value: null };
   const readStripeRevenue = async (refresh: boolean) => {
     if (refresh || !revenueCache.value || Date.now() - revenueCache.at > 60_000) {
       revenueCache = { at: Date.now(), value: await stripeRevenueSnapshot({ key: credential('STRIPE_SECRET_KEY') || '' }) };

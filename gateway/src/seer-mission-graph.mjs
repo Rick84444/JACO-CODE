@@ -3,6 +3,7 @@
 import { prepareStrategicPlan, projectStrategicBoard } from './seer-strategic-board.mjs';
 import { isStrategicStepExecutable } from '../../agents/lib/aura-strategic-board.mjs';
 import { compactStrategicBoard } from '../../agents/lib/strategic-context.mjs';
+import { requiresSettledPayment, INCOME_NOT_OBSERVED } from '../../agents/lib/effect-evidence.mjs';
 
 const NODE_STATES = new Set(['BLOCKED','READY','DISPATCHED','RUNNING','VERIFIED','FAILED','SUPERSEDED','CANCELLED']);
 
@@ -47,7 +48,7 @@ function assertDag(nodes) {
   for (const node of nodes) visit(node.key);
 }
 
-export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.stringify, jp = parseJson }) {
+export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.stringify, jp = parseJson, goalCriteria = () => null }) {
   if (!db || !uid || !now) throw new Error('createMissionGraph requires db, uid and now');
 
   db.exec(`
@@ -194,6 +195,15 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
     return projectStrategicBoard({ ...graph, policy: jp(graph.policy, {}) }, rows);
   }
 
+  // A graph of an income goal cannot become VERIFIED from its own steps: this store holds no settled payment
+  // evidence, so it stays open and says why. The operator's locked intuition decides, not a rewritten objective.
+  function incomeUnobserved(graph) {
+    if (graph.status === 'VERIFIED') return false; // stored history is not rewritten
+    const policy = jp(graph.policy, {});
+    const criteria = policy.strategic_goal_id ? goalCriteria(policy.strategic_goal_id) : null;
+    return requiresSettledPayment(policy.intuition_statement || graph.objective, criteria);
+  }
+
   function refresh(graphId) {
     // A CANCELLED graph is a real terminal state (replan attempts exhausted with no path
     // forward). It must never be recomputed back to ACTIVE/NEEDS_REPLAN/VERIFIED, or a graph
@@ -218,7 +228,14 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
     const failed = next.filter(item=>item.status==='FAILED');
     const exhausted = jp(rawGraph(graphId).policy, {}).exhausted_nodes || {};
     const hasWork = next.some(item=>['READY','DISPATCHED','RUNNING'].includes(item.status));
-    const status = next.length && active.length === 0 ? 'VERIFIED'
+    const complete = next.length > 0 && active.length === 0;
+    const graph = rawGraph(graphId);
+    const unpaid = complete && incomeUnobserved(graph);
+    if (unpaid && jp(graph.policy, {}).completion_blocker !== INCOME_NOT_OBSERVED) {
+      db.prepare('UPDATE mission_graphs SET policy=? WHERE id=?').run(js({ ...jp(graph.policy, {}), completion_blocker: INCOME_NOT_OBSERVED }), graphId);
+      emit('mission_graph.income_not_observed', { graph_id: graphId, reason: INCOME_NOT_OBSERVED });
+    }
+    const status = complete && !unpaid ? 'VERIFIED'
       : failed.length && failed.every(item=>Object.hasOwn(exhausted,item.key)) && !hasWork ? 'EXHAUSTED'
       : failed.length ? 'NEEDS_REPLAN'
         : 'ACTIVE';

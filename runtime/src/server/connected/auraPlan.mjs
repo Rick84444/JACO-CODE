@@ -128,6 +128,7 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
     id: graph.id, title: productNames(graph.title), objective: productNames(graph.objective),
     intuition: productNames(intuition), intuitionId: graph?.policy?.intuition_id || null,
     status: graph.status,
+    ...(graph.status !== 'VERIFIED' && graph.policy?.completion_blocker ? { reason: graph.policy.completion_blocker } : {}),
     progress: { done, total: active.length },
     // Approvals are asked for the steps still ahead. A goal that has ended asks for nothing, and a finished step has
     // already had its approvals.

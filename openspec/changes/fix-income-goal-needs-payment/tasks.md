@@ -1,0 +1,5 @@
+- [x] Reproduce with failing tests on both status owners
+- [x] Gate VERIFIED in the mission graph and the Gameboard
+- [x] Run affected tests and lint locally
+- [ ] CI on the exact SHA
+- [ ] Target-host check with a live Stripe account

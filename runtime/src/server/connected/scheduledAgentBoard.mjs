@@ -15,6 +15,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createStrategicBoard, rankStrategicMoves } from '../../../../agents/lib/aura-strategic-board.mjs';
+import { requiresSettledPayment, settledPaymentRefs, INCOME_NOT_OBSERVED } from '../../../../agents/lib/effect-evidence.mjs';
 
 const TRIGGERS = new Set(['scheduled', 'connected', 'event', 'manual']);
 const HELD_CONSEQUENCES = new Set(['FINANCIAL', 'EXTERNAL_COMMITMENT', 'IRREVERSIBLE']);
@@ -49,11 +50,12 @@ export function moveNeedsOperator(contract = {}) {
 
 /**
  * @param {{ file?: string, db?: any, now?: () => number, uid?: () => string, token?: () => string,
- *   leaseSeconds?: number, abandonSeconds?: number, onChange?: (event: any) => void }} options
+ *   leaseSeconds?: number, abandonSeconds?: number, onChange?: (event: any) => void,
+ *   paymentSnapshot?: () => any }} options
  */
 export function createScheduledAgentBoard({
   file, db = null, now = () => Math.floor(Date.now() / 1000), uid = randomUUID, token = randomUUID,
-  leaseSeconds = DEFAULT_LEASE_SECONDS, abandonSeconds = null, onChange = () => {},
+  leaseSeconds = DEFAULT_LEASE_SECONDS, abandonSeconds = null, onChange = () => {}, paymentSnapshot = () => null,
 } = {}) {
   if (!db) {
     if (!file) throw new Error('createScheduledAgentBoard requires file or db');
@@ -83,6 +85,10 @@ export function createScheduledAgentBoard({
     CREATE TABLE IF NOT EXISTS board_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
     INSERT OR IGNORE INTO board_meta(id, version) VALUES (1, 0);
   `);
+
+  const columns = db.prepare('PRAGMA table_info(board_missions)').all().map(column => column.name);
+  if (!columns.includes('success_criteria')) db.exec("ALTER TABLE board_missions ADD COLUMN success_criteria TEXT NOT NULL DEFAULT '{}'");
+  if (!columns.includes('outcome_evidence')) db.exec("ALTER TABLE board_missions ADD COLUMN outcome_evidence TEXT NOT NULL DEFAULT '[]'");
 
   const tx = fn => {
     db.exec('BEGIN IMMEDIATE');
@@ -122,8 +128,15 @@ export function createScheduledAgentBoard({
     }
     const current = moves(missionId);
     const m = mission(missionId);
-    if (m && m.status !== 'CANCELLED') {
-      const status = current.every(row => row.status === 'VERIFIED') ? 'VERIFIED' : current.some(row => row.status === 'FAILED') ? 'NEEDS_REPLAN' : 'ACTIVE';
+    // A stored VERIFIED mission is history and is not re-judged.
+    if (m && !['CANCELLED', 'VERIFIED'].includes(m.status)) {
+      let status = current.every(row => row.status === 'VERIFIED') ? 'VERIFIED' : current.some(row => row.status === 'FAILED') ? 'NEEDS_REPLAN' : 'ACTIVE';
+      // Finished moves do not prove income: without a settled payment the mission stays open.
+      if (status === 'VERIFIED' && requiresSettledPayment(m.intuition || m.objective, parse(m.success_criteria, {}))) {
+        const refs = settledPaymentRefs(paymentSnapshot(), m.created_at);
+        if (refs.length) db.prepare('UPDATE board_missions SET outcome_evidence=? WHERE id=?').run(JSON.stringify(refs), missionId);
+        else status = 'ACTIVE';
+      }
       if (status !== m.status) db.prepare('UPDATE board_missions SET status=?,updated_at=? WHERE id=?').run(status, now(), missionId);
     }
     return current;
@@ -134,7 +147,9 @@ export function createScheduledAgentBoard({
     if (!m) return null;
     const rows = refresh(id);
     const ranked = rankStrategicMoves(strategicBoard(id, rows));
-    return { ...mission(id), moves: rows.map(({ assignment_id, ...row }) => ({ ...row, reserved: Boolean(assignment_id) })),
+    const { success_criteria, outcome_evidence, ...stored } = mission(id);
+    const unpaid = stored.status === 'ACTIVE' && rows.every(row => row.status === 'VERIFIED');
+    return { ...stored, ...(unpaid ? { reason: INCOME_NOT_OBSERVED } : {}), outcome_evidence: parse(outcome_evidence, []), moves: rows.map(({ assignment_id, ...row }) => ({ ...row, reserved: Boolean(assignment_id) })),
       ranking: ranked.map(r => ({ key: r.stepId, executable: r.executable, score: r.score })) };
   }
 
@@ -158,8 +173,9 @@ export function createScheduledAgentBoard({
     const id = input.id ? name(input.id, 'INVALID_MISSION_ID') : `msn-${uid()}`;
     tx(() => {
       if (mission(id)) throw refuse('MISSION_EXISTS', 409);
-      db.prepare('INSERT INTO board_missions(id,title,objective,intuition,source,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
-        .run(id, title, objective, input.intuition ? String(input.intuition) : null, String(input.source || 'operator').slice(0, 80), 'ACTIVE', now(), now());
+      db.prepare('INSERT INTO board_missions(id,title,objective,intuition,source,status,created_at,updated_at,success_criteria) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(id, title, objective, input.intuition ? String(input.intuition) : null, String(input.source || 'operator').slice(0, 80), 'ACTIVE', now(), now(),
+          JSON.stringify(input.success_criteria?.verified_paid_outcome === true ? { verified_paid_outcome: true } : {}));
       prepared.forEach((item, ord) => db.prepare(`INSERT INTO board_moves(mission_id,key,title,objective,dependencies,contract,strategy,status,ord,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id, item.key, item.title, item.objective, JSON.stringify(item.dependencies),
         JSON.stringify(item.contract), JSON.stringify(item.strategy), 'BLOCKED', ord, now()));
@@ -365,7 +381,9 @@ export function createScheduledAgentBoard({
       refresh(row.mission_id); bump();
     });
     report('assignment.completed', { assignmentId: row.id, agent: row.agent, missionId: row.mission_id, key: row.move_key, evidence_refs: refs });
-    return { assignment: publicAssignment(assignment(row.id)), mission: missionView(row.mission_id) };
+    const view = missionView(row.mission_id);
+    if (view.reason === INCOME_NOT_OBSERVED) report('mission.income_not_observed', { missionId: row.mission_id });
+    return { assignment: publicAssignment(assignment(row.id)), mission: view };
   }
 
   function fail(id, { token: presented, reason, evidence_refs } = {}) {
