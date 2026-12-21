@@ -192,3 +192,24 @@ test('passing a tool with unreported cost does not send a lesson call or claim f
   assert.equal(out.modelCalls, 1);
   assert.match(out.verifiedCodeHash, /^[a-f0-9]{64}$/);
 });
+
+test('adaptive selection replays first reviews and drops tampered sources', async () => {
+  const state = tmp();
+  const run = (taskId, replies) => runToolLoop({ state, taskId, client: scripted(replies), lessonPolicy: 'adaptive' });
+  await run('csv-parse', [fence(broken), fence(reference('csv-parse')), '- Track quotes carefully.\n- Check options first.']);
+  const [older, newer] = verifiedKnowledge(state).lessons;
+  const failed = await runToolLoop({ state, taskId: 'token-bucket', lessonPolicy: 'adaptive',
+    maxIterations: 1, client: scripted([fence('export function createTokenBucket() { return null; }')]) });
+  assert.equal(failed.selection.eventHash, newer.eventHash);
+  assert.equal(failed.accepted, false);
+  const client = scripted([fence(reference('line-diff'))]);
+  const next = await runToolLoop({ state, taskId: 'line-diff', client, lessonPolicy: 'adaptive' });
+  assert.ok(client.prompts[0].prompt.includes(older.text));
+  assert.ok(!client.prompts[0].prompt.includes(newer.text));
+  assert.equal(next.selection.eventHash, older.eventHash);
+  assert.equal(next.accepted, true);
+  const last = await run('expr-eval', [fence(reference('expr-eval'))]);
+  assert.deepEqual(last.selection, { eventHash: older.eventHash, wins: 1, trials: 1, score: 2 / 3 });
+  fs.appendFileSync(verifiedKnowledge(state).tools.get('csv-parse').toolFile, '// changed');
+  assert.equal(verifiedKnowledge(state).lessons.length, 0);
+});

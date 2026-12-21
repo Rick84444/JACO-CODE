@@ -1,0 +1,3 @@
+- [x] Verify replay and stale artifact rejection
+- [x] Run cognitive lab gate
+- [ ] Measure live transfer
