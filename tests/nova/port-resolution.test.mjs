@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { configuration, resolveServicePorts, readResolvedPorts, resolvedPortsFile, ROOT } from '../../agents/lib/local-stack.mjs';
+import { configuration, resolveServicePorts, readResolvedPorts, resolvedPortsFile, portEnvironment, syncTunnelIngress, ROOT } from '../../agents/lib/local-stack.mjs';
 
 function stack(extra = {}) {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-ports-'));
@@ -80,4 +80,25 @@ test('a real foreign socket on the runtime port is routed around', async () => {
     assert.ok(moves.some(m => m.service === 'runtime' && m.from === port && m.to !== port));
     assert.ok(foreign.listening, 'the foreign listener is left running');
   } finally { foreign.close(); }
+});
+
+test('portEnvironment publishes JACO_SEER_URL so the gateway health check follows a moved seer', () => {
+  const env = {};
+  portEnvironment(env, { runtime: 3000, workplace: 2995, seer: 2999, remote: 2994, a2a: 2998, novaBridge: 4244, cdp: 2996, gateway: 4251, chrome: 9222 });
+  assert.equal(env.SEER_URL, 'http://127.0.0.1:2999');
+  assert.equal(env.JACO_SEER_URL, 'http://127.0.0.1:2999');
+  assert.equal(env.JACO_GATEWAY_URL, 'http://127.0.0.1:4251');
+  assert.equal(env.JACO_GATEWAY_PORT, '4251');
+});
+
+test('tunnel ingress follows resolved runtime/gateway ports, credentials untouched', () => {
+  const yaml = ['tunnel: abc', 'credentials-file: C:\\\\x.json', 'ingress:', '  - hostname: api.example.com', '    service: http://127.0.0.1:4250', '  - hostname: ide.example.com', '    service: http://127.0.0.1:3000', '  - service: http_status:404'].join('\n');
+  const { text, changed } = syncTunnelIngress(yaml, { runtime: 3001, gateway: 4251 }, { runtime: 3000, gateway: 4250 });
+  assert.match(text, /127\.0\.0\.1:4251/);
+  assert.match(text, /127\.0\.0\.1:3001/);
+  assert.match(text, /credentials-file/);
+  assert.deepEqual(changed, [{ from: 4250, to: 4251 }, { from: 3000, to: 3001 }]);
+  // No moves -> identical text, and a foreign ingress port is never rewritten.
+  assert.equal(syncTunnelIngress(yaml, { runtime: 3000, gateway: 4250 }, {}).text, yaml);
+  assert.equal(syncTunnelIngress('service: http://127.0.0.1:8080', { runtime: 3001, gateway: 4251 }, {}).changed.length, 0);
 });
