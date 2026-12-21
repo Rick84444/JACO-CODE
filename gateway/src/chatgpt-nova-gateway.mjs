@@ -57,8 +57,8 @@ setInterval(() => { void checkSkyfireService(); }, 10 * 60_000).unref();
 
 const PORT = Number(process.env.JACO_GATEWAY_PORT || 4250);
 const HOST = process.env.JACO_GATEWAY_HOST || '127.0.0.1';
-const NOVA_BASE_URL = process.env.JACO_NOVA_URL || 'http://127.0.0.1:4243';
-const SEER_BASE_URL = process.env.JACO_SEER_URL || 'http://127.0.0.1:2997';
+const NOVA_BASE_URL = process.env.JACO_NOVA_URL || process.env.NOVA_BRIDGE_URL || `http://127.0.0.1:${process.env.NOVA_BRIDGE_PORT || 4243}`;
+const SEER_BASE_URL = process.env.JACO_SEER_URL || process.env.SEER_URL || `http://127.0.0.1:${process.env.SEER_PORT || 2997}`;
 const TOKEN = process.env.JACO_GATEWAY_TOKEN || '';
 const ALLOW_MUTATIONS = process.env.JACO_GATEWAY_ALLOW_MUTATIONS !== '0';
 const ALLOWED_HOSTS = new Set(

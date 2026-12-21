@@ -61,6 +61,8 @@ export function portEnvironment(env, ports, previous = null) {
   env.JACO_BASE_URL = env.JACO_RUNTIME_URL;
   env.JACO_WORKPLACE_URL = local('workplace');
   env.SEER_URL = local('seer');
+  env.JACO_SEER_URL = env.SEER_URL;
+  env.JACO_GATEWAY_URL = local('gateway');
   env.JACO_REMOTE_BRIDGE_URL = local('remote');
   env.JACO_NOVA_URL = local('novaBridge');
   env.NOVA_BRIDGE_URL = env.JACO_NOVA_URL;
@@ -194,6 +196,26 @@ export function tunnelCommandMatches(command, config) {
   const match = String(command || '').match(/--config(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/i);
   const value = match?.[1] || match?.[2] || match?.[3];
   return Boolean(value && path.resolve(value).toLowerCase() === path.resolve(config).toLowerCase() && /\btunnel\b.*\brun\b/i.test(command));
+}
+// Tunnel ingress is static YAML, but service ports are resolved at startup: a foreign listener on
+// 4250 moves the gateway to 4251 and a static config would 502 forever. Before the tunnel starts,
+// rewrite loopback ingress ports that name a JACO service (its requested or default port) to the
+// resolved port. Credentials, tunnel id and non-JACO ingress are untouched.
+export function syncTunnelIngress(text, ports, requested = {}) {
+  const defaults = { runtime: 3000, gateway: 4250 };
+  const remap = new Map();
+  for (const key of Object.keys(defaults)) {
+    for (const from of [requested[key], defaults[key]]) if (from && from !== ports[key]) remap.set(from, ports[key]);
+  }
+  if (!remap.size) return { text, changed: [] };
+  const changed = [];
+  const next = String(text).replace(/(service:\s*["']?https?:\/\/(?:127\.0\.0\.1|localhost):)(\d+)/gi, (m, prefix, port) => {
+    const to = remap.get(Number(port));
+    if (!to) return m;
+    changed.push({ from: Number(port), to });
+    return prefix + to;
+  });
+  return { text: next, changed };
 }
 async function probe(s, token) {
   try {
@@ -515,7 +537,7 @@ export async function activate(c, { open = false } = {}) {
     if (portMoves.length) {
       result.portResolutions = portMoves;
       for (const m of portMoves) console.log(`PORT_REASSIGNED ${m.service} ${m.from} -> ${m.to}`);
-      if (c.tunnel && portMoves.some(m => m.service === 'runtime')) result.warnings.push('TUNNEL_INGRESS_PORT_CHANGED');
+      if (c.tunnel && portMoves.some(m => ['runtime','gateway'].includes(m.service))) result.warnings.push('TUNNEL_INGRESS_PORT_CHANGED');
       checkpoint('ports-resolved');
     }
     // Reject foreign listeners before starting any optional helper.
@@ -667,6 +689,12 @@ export async function activate(c, { open = false } = {}) {
       try {
       const config = path.resolve(c.root, c.env.JACO_TUNNEL_CONFIG || 'logs/cloudflared-config.yml');
       if (!fs.existsSync(config)) throw new Error('TUNNEL_CONFIGURATION_MISSING');
+      const synced = syncTunnelIngress(fs.readFileSync(config, 'utf8'), c.ports, c.requestedPorts);
+      if (synced.changed.length) {
+        fs.writeFileSync(config + '.tmp', synced.text);
+        renameWithRetry(config + '.tmp', config);
+        result.warnings.push('TUNNEL_INGRESS_PORT_SYNCED:' + synced.changed.map(m => `${m.from}->${m.to}`).join(','));
+      }
       // A tunnel is a single long-lived service. Query process ownership before spawn.
       const running = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "$items=@(Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | ForEach-Object { $_.CommandLine }); ConvertTo-Json -InputObject $items -Compress"], { encoding: 'utf8', windowsHide: true }).trim());
       const matches = running.filter(command => tunnelCommandMatches(command, config));
