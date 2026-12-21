@@ -30,8 +30,11 @@ const selectorOf = node => Object.fromEntries(['automationId', 'name', 'controlT
   .map(key => [key, typeof node[key] === 'string' ? node[key].trim() : '']).filter(([, value]) => value));
 const keyOf = selector => JSON.stringify([selector.automationId || '', (selector.name || '').toLowerCase(), selector.controlType || '', selector.className || '']);
 
+// Deep in the tree the bridge's JSON holds several patterns as one space-separated string.
+const patternsOf = node => [].concat(node.patterns ?? []).flatMap(value => String(value).split(/[\s,]+/)).filter(Boolean);
+
 function actionsOf(node, grant) {
-  const has = name => list(node.patterns).includes(name) || node.patterns === name;
+  const patterns = patternsOf(node), has = name => patterns.includes(name);
   const out = [];
   if ((has('Invoke') || has('SelectionItem') || has('Toggle')) && grant.allow_invoke) out.push('click');
   if (has('Value') && grant.allow_value_set) out.push('type');
@@ -54,10 +57,10 @@ export function describeElements(root, grant, { windowRect = null } = {}) {
     const payment = PAYMENT.test(node.name || '');
     const unique = Boolean(selector.name || selector.automationId) && seen.get(keyOf(selector)) === 1;
     const can = node.enabled === false || secret || payment || !unique ? [] : actionsOf(node, grant);
-    const why = secret ? 'SECRET_FIELD' : payment ? 'PAYMENT_NEEDS_OPERATOR' : node.enabled === false ? 'DISABLED' : !unique && list(node.patterns).length ? 'NOT_UNIQUE' : null;
+    const why = secret ? 'SECRET_FIELD' : payment ? 'PAYMENT_NEEDS_OPERATOR' : node.enabled === false ? 'DISABLED' : !unique && patternsOf(node).length ? 'NOT_UNIQUE' : null;
     return { selector, can, row: { type: text(node.controlType, 40), label, ...(secret || !text(node.value, 200) ? {} : { value: text(node.value, 200) }),
       ...(node.toggleState ? { state: text(String(node.toggleState), 20) } : {}), can, ...(why ? { blocked: why } : {}),
-      ...(node.rect && windowRect ? { at: [node.rect.x - windowRect.x, node.rect.y - windowRect.y, node.rect.width, node.rect.height] } : {}) } };
+      ...(windowRect && [node.rect?.x, node.rect?.y, node.rect?.width, node.rect?.height].every(Number.isFinite) ? { at: [node.rect.x - windowRect.x, node.rect.y - windowRect.y, node.rect.width, node.rect.height] } : {}) } };
   }).filter(entry => entry.row.label || entry.row.value || entry.can.length);
   // Elements that can be used come first when the window has more than fits.
   const kept = rows.length <= MAX_ELEMENTS ? rows : [...rows.filter(r => r.can.length), ...rows.filter(r => !r.can.length)].slice(0, MAX_ELEMENTS);

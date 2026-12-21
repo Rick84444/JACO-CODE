@@ -95,6 +95,16 @@ test('no picture while a password manager is open, or from a stale stream; crede
   await assert.rejects(d.session.see({ holder: 'a' }), /SCREEN_CREDENTIAL_WINDOW/);
 });
 
+// Seen on a real Windows desktop: deep in the tree PowerShell serializes nested values as text.
+test('patterns joined into one string and an unreadable rectangle still give usable elements', async () => {
+  const d = desktop();
+  d.windows[0].children = [button('File', { patterns: 'Invoke ScrollItem', rect: 'System.Collections.Specialized.OrderedDictionary' }), button('Row', { patterns: ['Invoke Value SelectionItem ScrollItem'] }), button('Plain', { patterns: ['ScrollItem'] })];
+  const view = await d.session.see({ holder: 'a' }), of = label => view.elements.find(e => e.label === label);
+  assert.deepEqual(of('File').can, ['click']); assert.equal(of('File').at, undefined);
+  assert.deepEqual(of('Row').can, ['click', 'type', 'select']); assert.deepEqual(of('Plain').can, [], 'ScrollItem is not Scroll');
+  await d.session.act({ holder: 'a', viewId: view.viewId, element: of('File').n, action: 'click' }); assert.equal(d.log.at(-1).name, 'File');
+});
+
 test('refusals: no grant, wrong program, secrets, payments, another model\'s view, spent and old views', async () => {
   const d = desktop();
   d.windows[0].children.push(field('Lösenord', { value: 'hemligt' }), button('Betala nu'), button('OK'), button('OK'), button('Payments overview'));
