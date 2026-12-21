@@ -466,3 +466,69 @@ test('dead saved hostToken is cleared on AUTH_REQUIRED and next press creates a 
   assert.match(pending.pairing.approvalUrl,/\/link\/connect\.html\?code=/);
   host.stop();
 });
+
+test('reconnect press while stuck CONNECTING creates a real pairing code, never silence',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-connecting-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'link','host.json');
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,JSON.stringify({hostToken:'d'.repeat(90),deviceId:did,origin:'https://jacocode.com'}));
+  class Ws extends EventEmitter{
+    constructor(){super();this.readyState=0;this.sent=[];this.closed=null;}
+    send(content){this.sent.push(JSON.parse(content));}
+    close(code,reason){this.readyState=3;this.closed={code,reason};this.emit('close',1000);}
+  }
+  let websocket=null,scheduled=null;
+  const host=createJacoLinkHost({
+    file,
+    fetchImpl:async(url)=>{
+      if(String(url).endsWith('/link/v1/start'))return Response.json({code:did,pollToken:'x'.repeat(48),expiresIn:600});
+      if(String(url).includes('/link/v1/poll?'))return Response.json({state:'PENDING'});
+      throw Error('Unexpected endpoint '+url);
+    },
+    schedule:fn=>{scheduled=fn;return 1;},cancel:()=>{},
+    websocketFactory:()=>{websocket=new Ws();return websocket;},
+  });
+  host.resume();
+  assert.equal(host.status().state,'CONNECTING','saved credential attempts reconnect');
+  assert.equal(host.status().pairing,null);
+  // Relay rejects with a non-auth status: exact error visible, not silent.
+  websocket.emit('unexpected-response',{}, {statusCode:502,resume(){}});
+  assert.equal(host.status().error,'LINK_WS_HTTP_502');
+  const pending=await host.startPairing();
+  assert.equal(pending.state,'AWAITING_ACCOUNT_APPROVAL','press leaves CONNECTING loop');
+  assert.equal(pending.pairing.code,did,'real code created on reconnect press');
+  assert.match(pending.pairing.approvalUrl,/\/link\/connect\.html\?code=/);
+  assert.equal(pending.configured,true,'old credential kept until new approval replaces it');
+  assert.equal(JSON.parse(fs.readFileSync(file)).hostToken,'d'.repeat(90));
+  assert.ok(websocket.closed,'stale connecting socket closed');
+  // Second press returns the same live code instead of minting a new one.
+  const again=await host.startPairing();
+  assert.equal(again.pairing.code,did);
+  host.stop();
+});
+
+test('reconnect press with unreachable relay shows exact error and keeps credential',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-connecting-down-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'link','host.json');
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,JSON.stringify({hostToken:'d'.repeat(90),deviceId:did,origin:'https://jacocode.com'}));
+  class Ws extends EventEmitter{
+    constructor(){super();this.readyState=0;this.sent=[];}
+    send(content){this.sent.push(JSON.parse(content));}
+    close(){this.readyState=3;this.emit('close',1006);}
+  }
+  const host=createJacoLinkHost({
+    file,
+    fetchImpl:async()=>{throw Error('LINK_HTTP_503');},
+    schedule:()=>1,cancel:()=>{},
+    websocketFactory:()=>new Ws(),
+  });
+  host.resume();
+  assert.equal(host.status().state,'CONNECTING');
+  await assert.rejects(()=>host.startPairing(),/LINK_HTTP_503/,'exact error, never silence');
+  assert.equal(host.status().configured,true,'credential not destroyed by failed press');
+  assert.equal(JSON.parse(fs.readFileSync(file)).hostToken,'d'.repeat(90));
+  host.stop();
+});
