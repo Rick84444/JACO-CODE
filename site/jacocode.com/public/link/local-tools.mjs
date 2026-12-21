@@ -28,7 +28,6 @@ export function explain(message){
   if(message.includes('WORKSPACE_TOOLS_OFF'))return 'Windows → JACO Link → Computer tools for assistants → turn on file changes';
   if(message.includes('WORKSPACE_TOOLS_READ_ONLY'))return 'Computer tools are read-only. Windows → JACO Link → Computer tools for assistants → turn on file changes';
   if(message.includes('MANDATE_REQUIRED'))return 'This needs standing access or a shell mandate on the computer.';
-  if(message.includes('DANGEROUS_ACTION_BLOCKED'))return 'Blocked: this matches a dangerous pattern ('+(message.split(': ')[1]||'see receipt')+'). Nothing ran.';
   if(message.includes('REMOTE_RESOURCE_NOT_FOUND')||message.includes('NOT_FOUND'))return 'This JACO version has no shell yet. Update JACO on the computer to 0.25.8 or newer.';
   return message;
 }

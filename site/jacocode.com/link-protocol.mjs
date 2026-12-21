@@ -133,7 +133,7 @@ const WRITES = new Set([
   '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
   '/api/aura/workbench/link/workspace/activate', // activate local JACO inside mandate; receipt AKTIVERAD or exact error
   '/api/aura/workbench/link/workspace/command', // one named command inside mandate; no shell, no free text
-  '/api/aura/workbench/link/workspace/exec', // free-text shell, Python or Node under standing access or a "shell" mandate; dangerous patterns refused, secrets scrubbed
+  '/api/aura/workbench/link/workspace/exec', // free-text shell, Python or Node under standing access or a "shell" mandate
   '/api/aura/workbench/link/workspace/eyes-hands', // LaserVision/HandsOff/Nova unified status
   '/api/aura/workbench/link/update', // update check/status/install; install is signed-only and always receipts
   '/api/aura/workbench/link/develop/start', // tool workshop job on this computer; needs "act" access, one job at a time
