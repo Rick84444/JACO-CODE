@@ -155,7 +155,7 @@ import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, v
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
-import { createPlanComments, planView } from "./src/server/connected/auraPlan.mjs";
+import { createPlanComments, goalsToShow, planView } from "./src/server/connected/auraPlan.mjs";
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { createToolWorkshop, reportToMemory, workshopConsent } from './src/server/connected/toolWorkshop.mjs';
@@ -3119,7 +3119,7 @@ const notifyPhone = async (action) => {
         // Observed MCP tools, so an "api" need shows whether a connected service actually answers.
         observed: (() => { try { return capabilityView(); } catch { return null; } })(),
       };
-      const plans = graphs.slice(0, 10).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }));
+      const plans = goalsToShow(graphs, planComments.list(), 10).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }));
       res.json({ success: true, plans });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and

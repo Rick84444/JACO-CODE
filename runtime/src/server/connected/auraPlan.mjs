@@ -30,6 +30,18 @@ export function createPlanComments({ file, now = () => new Date() }) {
   return store;
 }
 
+// The Gameboard shows a limited number of goals. An order written on a goal is activity too: without it, a goal that
+// agents still talk on falls outside the list and the operator never sees the order.
+export function goalsToShow(graphs, comments = [], limit = 10) {
+  const latest = new Map();
+  for (const c of comments) {
+    const at = Date.parse(c?.at);
+    if (Number.isFinite(at) && at > (latest.get(c.graphId) || 0)) latest.set(c.graphId, at);
+  }
+  const activity = g => Math.max((Number(g?.updated_at) || 0) * 1000, latest.get(g?.id) || 0);
+  return [...graphs].sort((a, b) => activity(b) - activity(a)).slice(0, limit);
+}
+
 const SETTLED_STEP = new Set(['VERIFIED', 'SUPERSEDED', 'CANCELLED', 'FAILED']);
 const ENDED_GOAL = new Set(['VERIFIED', 'COMPLETED', 'CANCELLED', 'SUPERSEDED']);
 
