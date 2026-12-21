@@ -530,6 +530,16 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       if (!eyesHandsStatus) return { state: 'UNAVAILABLE', error: 'EYES_HANDS_NOT_WIRED',
         message: 'LaserVision/HandsOff/Nova status is not wired into this runtime build.' };
       const status = await eyesHandsStatus();
+      // OK only over live data: a stale or corrupt LaserVision stream names itself.
+      const laser = status?.laserVision;
+      if (laser && ['STALE', 'CORRUPT', 'MISSING'].includes(laser.state)) {
+        return { ...status, state: laser.state, error: laser.error || `LASER_VISION_STREAM_${laser.state}`,
+          message: `LaserVision stream is ${laser.state.toLowerCase()}${laser.at ? ` since ${laser.at}` : ''}; perception must restart to regenerate it.` };
+      }
+      if (laser && laser.state !== 'OK') {
+        return { ...status, state: 'UNAVAILABLE', error: laser.error || 'LASER_VISION_STREAM_UNKNOWN',
+          message: 'LaserVision stream state was not verified; refusing to report OK over unchecked data.' };
+      }
       return { state: 'OK', ...status };
     },
     status(id) {

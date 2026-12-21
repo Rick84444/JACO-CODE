@@ -33,3 +33,13 @@ test('goals are ACCEPTING only when both can run; never reported as accepting ot
   assert.equal((await auraReadiness({ seerHost: host('READY'), env, fetchImpl: json(500, {}) })).goals, 'PLAN_ONLY');
   assert.equal((await auraReadiness({ seerHost: host('STARTING'), env, fetchImpl: nova })).goals, 'UNAVAILABLE');
 });
+
+test('Nova registered as a Workplace capability host is found, not reported missing', async () => {
+  const body = { agents: [{ requestedName: 'ChatGPT', sessions: [{ status: 'READY' }] }],
+    capabilityHosts: [{ toolId: 'nova', owner: 'aura', kind: 'tool', identity: { stable_id: 'nova' },
+      sessions: [{ status: 'READY' }] }] };
+  const status = await novaExecutorStatus({ env, fetchImpl: json(200, body) });
+  assert.equal(status.state, 'READY'); assert.equal(status.liveSessions, 1);
+  const dead = { capabilityHosts: [{ identity: { stable_id: 'jaco-nova' }, sessions: [{ status: 'OFFLINE' }] }] };
+  assert.equal((await novaExecutorStatus({ env, fetchImpl: json(200, dead) })).error, 'NOVA_NO_LIVE_SESSION');
+});

@@ -237,7 +237,7 @@ export function createLaserVisionPerception({
   }
 
   return {
-    start() { if (running) return; running = true; timer = setTimer(tick, 0); },
+    start() { if (running) return; if (publishDir) clearPublishedFrame(publishDir); running = true; timer = setTimer(tick, 0); },
     async stop() {
       running = false;
       if (timer) clearTimer(timer);
@@ -288,17 +288,41 @@ export function visualConsequence(outcome, { baseSeq, startedAt, now = Date.now(
   };
 }
 
+// Inspect the published frame and name exactly why it cannot be served as live.
+// A dead stream must read STALE or CORRUPT with its cause, never as OK over old data.
+export function inspectPublishedFrame(dir, { maxAgeMs = 3000, now = Date.now(), read = readFileSync } = {}) {
+  let meta;
+  try { meta = JSON.parse(read(join(dir, 'stream.json'), 'utf8')); }
+  catch (error) {
+    return error?.code === 'ENOENT'
+      ? { state: 'MISSING', error: 'LASER_VISION_STREAM_MISSING' }
+      : { state: 'CORRUPT', error: 'LASER_VISION_STREAM_META_CORRUPT' };
+  }
+  let png;
+  try { png = read(join(dir, 'stream.png')); }
+  catch (error) {
+    return error?.code === 'ENOENT'
+      ? { state: 'MISSING', error: 'LASER_VISION_STREAM_MISSING', at: meta?.at ?? null }
+      : { state: 'CORRUPT', error: 'LASER_VISION_STREAM_FRAME_CORRUPT', at: meta?.at ?? null };
+  }
+  const ageMs = now - Date.parse(meta?.at || '');
+  if (meta?.schema !== PERCEPTION_SCHEMA) return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_SCHEMA_INVALID', at: meta?.at ?? null };
+  if (!Number.isFinite(ageMs) || ageMs < 0) return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_TIME_INVALID', at: meta.at ?? null };
+  if (!Number.isSafeInteger(meta.sessionId) || meta.sessionId <= 0 || !/^[a-f0-9]{64}$/.test(meta.sha256 || ''))
+    return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_META_INVALID', at: meta.at, ageMs };
+  if (!png.subarray(0, 8).equals(PNG_SIGNATURE) || createHash('sha256').update(png).digest('hex') !== meta.sha256)
+    return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_HASH_MISMATCH', at: meta.at, ageMs, seq: meta.seq ?? null };
+  if (ageMs > maxAgeMs) return { state: 'STALE', error: 'LASER_VISION_STREAM_STALE', at: meta.at, ageMs, seq: meta.seq ?? null, sha256: meta.sha256 };
+  return { state: 'OK', error: null, at: meta.at, ageMs, seq: meta.seq, sessionId: meta.sessionId,
+    sha256: meta.sha256, changed: meta.changed === true, regions: meta.regions || [], png };
+}
+
 // Read the published frame for the operator view. Verified against its own metadata.
-export function readPublishedFrame(dir, { maxAgeMs = 3000, now = Date.now(), read = readFileSync } = {}) {
-  try {
-    const meta = JSON.parse(read(join(dir, 'stream.json'), 'utf8'));
-    const png = read(join(dir, 'stream.png'));
-    const age = now - Date.parse(meta.at || '');
-    if (meta.schema !== PERCEPTION_SCHEMA || !Number.isFinite(age) || age < 0 || age > maxAgeMs) return null;
-    if (!Number.isSafeInteger(meta.sessionId) || meta.sessionId <= 0 || !/^[a-f0-9]{64}$/.test(meta.sha256 || '')) return null;
-    if (!png.subarray(0, 8).equals(PNG_SIGNATURE) || createHash('sha256').update(png).digest('hex') !== meta.sha256) return null;
-    return { png, sha256: meta.sha256, at: meta.at, seq: meta.seq, sessionId: meta.sessionId, changed: meta.changed === true, regions: meta.regions || [] };
-  } catch { return null; }
+export function readPublishedFrame(dir, options = {}) {
+  const frame = inspectPublishedFrame(dir, options);
+  if (frame.state !== 'OK') return null;
+  const { state, error, ageMs, ...rest } = frame;
+  return rest;
 }
 
 // Remove published frames when perception stops, so a stale view is never served as live.
