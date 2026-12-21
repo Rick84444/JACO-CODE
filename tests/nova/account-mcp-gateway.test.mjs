@@ -1328,6 +1328,10 @@ test('jaco_see and jaco_act: any client, picture as its own block, the turn foll
   reply = () => ({ success: true, actionId: 'action-1797890814531-71fec6b5', status: 'DONE', verified: true, screen: { outcome: 'CHANGED', view: { ...view, viewId: 'view-ba9876543210' } } });
   const acted = await w.call(first, 'jaco_act', { ...args, last: 'yes' });
   assert.equal(acted.structuredContent.outcome, 'CHANGED'); assert.equal(acted.structuredContent.viewId, 'view-ba9876543210'); assert.equal(acted.content[1].type, 'image'); assert.equal(seen.at(-1).body.done, true);
+  reply = () => ({ success: true, status: 'NEEDS_APPROVAL', request: { state: 'WAITING_FOR_USER', id: 'x' } });
+  const ask = (await w.call(first, 'jaco_act', { ...args, requestId: 'screen-click-0002' })).structuredContent; assert.equal(ask.state, 'NEEDS_APPROVAL'); assert.equal(ask.approveUrl, ORIGIN + '/link/remote.html#decisions');
+  reply = () => ({ success: true, status: 'NEEDS_APPROVAL', request: { state: 'DECLINED', retryAfterMs: 600000 } });
+  const no = (await w.call(first, 'jaco_act', { ...args, requestId: 'screen-click-0002' })).structuredContent; assert.equal(no.declined, true); assert.equal(no.approveUrl, undefined);
   const sent = seen.length; assert.equal((await w.call(first, 'jaco_act', { ...args, last: 'yes' })).structuredContent.state, 'ALREADY_SENT'); assert.equal(seen.length, sent);
   const refused = await (await w.rpc(first, 'tools/call', { name: 'jaco_act', arguments: { ...args, holder: 'x' } })).json(); assert.match(refused.error.message, /unknown argument/);
   const reader = (await w.connect('alice', { ticked: ['jaco.read', 'jaco.tools'] })).tokens.access_token;

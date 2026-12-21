@@ -42,6 +42,7 @@ import { createDesktopRouter } from './src/server/desktop/router.js';
 import { desktopTakeoverState } from './src/server/desktop/desktopTakeover.mjs';
 import { BLOCKED_PROCESSES, DesktopHandsOffClient, type DesktopAction } from './src/server/desktop/desktopHandsOff.js';
 import { createScreenSession } from './src/server/screen/screenSession.mjs';
+import { createScreenControl } from './src/server/screen/screenControl.mjs';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/connected/cognitiveQuestionToolbox.mjs';
@@ -112,6 +113,7 @@ import { geminiSpeak, geminiSpeakStream } from "./src/server/connected/geminiVoi
 import { createStackRepair } from "./src/server/connected/stackRepair.mjs";
 import { createPiperVoice } from "./src/server/connected/piperVoice.mjs";
 import { renewStandingGrants } from "./src/server/desktop/grantAtStart.mjs";
+import { desktopGrantRequest } from "./src/server/desktop/grantAtStart.mjs";
 const repairStack = createStackRepair();
 import { answerVoiceMessageThroughAura, createVoiceChannel, createMissionNotifier, synthesize as synthesizeVoice } from "./src/server/connected/voiceChannel.mjs";
 import { qrSvg } from "./src/server/connected/qrSvg.mjs";
@@ -294,6 +296,13 @@ const standingGrants = renewStandingGrants({
   desktop: desktopHandsOff,
   env: process.env,
   log: (level, message) => console[level === 'warn' ? 'warn' : 'log'](`[grant-at-start] ${message}`),
+});
+const screenControl = createScreenControl({
+  desktop: desktopHandsOff, standing: () => desktopGrantRequest(process.env),
+  // An explicit yes in the Approval Center counts even when the grant at start is switched off.
+  onApproval: () => desktopGrantRequest({ ...process.env, JACO_DESKTOP_GRANT_AT_START: '1' }),
+  standingExpiry: standingGrants.applied.find((item: any) => item.surface === 'desktop' && item.state === 'ACTIVE')?.expiresAt || null,
+  log: message => console.log(`[screen-control] ${message}`),
 });
 const handsOffPlans = createHandsOffPlanRunner(handsOff, WORKSPACE_ROOT);
 const novaTraction = new NovaTractionEngine();
@@ -2266,6 +2275,7 @@ const notifyPhone = async (action) => {
       });
     }
 
+    items.push(...screenControl.approvals());
     for (const proposal of toolProposals.list().filter((item: any) => item.status === 'PENDING')) {
       items.push({
         id: `tool:${proposal.id}`,
@@ -2988,9 +2998,9 @@ const notifyPhone = async (action) => {
     // Pixels leave the computer only with the operator's existing image opt-in.
     screen: createScreenSession({
       observe: hwnd => desktopHandsOff.observe(hwnd), listWindows: () => desktopHandsOff.listWindows(),
-      execute: action => desktopHandsOff.executeVerified(action), grant: () => desktopHandsOff.getGrant(),
+      execute: action => desktopHandsOff.executeVerified(action), grant: () => screenControl.grant(),
       frame: () => inspectPublishedFrame(laserVisionStreamDir()), imagesAllowed: () => process.env.NOVA_ALLOW_CLOUD_IMAGES === '1',
-      blockedProcesses: BLOCKED_PROCESSES,
+      blockedProcesses: BLOCKED_PROCESSES, askForControl: (label: string) => screenControl.ask(label),
     }),
     // One eyes-and-hands status from the existing surfaces; nothing new is started here.
     eyesHandsStatus: async () => {
@@ -3881,6 +3891,8 @@ const notifyPhone = async (action) => {
           action.status = 'rejected';
           outcome = 'rejected';
         } else throw new Error('INVALID_ACTION_DECISION');
+      } else if (kind === 'screen') {
+        outcome = screenControl.decide(id, decision).state === 'GRANTED' ? 'applied' : 'rejected';
       } else if (kind === 'job') {
         if (decision === 'approve') {
           if (!approve(id, 'Aura Approval Center')) throw new Error('JOB_NOT_PENDING');

@@ -559,6 +559,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       try { result = await screen.act({ holder, label: chat || 'An assistant', viewId, element, action: kind, text: typed, image, done }); }
       catch (error) {
         if (error.message === 'SCREEN_TAKEN') return { status: 'WAITING_FOR_TURN', turn: error.turn };
+        if (error.message === 'SCREEN_CONTROL_NOT_GRANTED' && error.request) return { status: 'NEEDS_APPROVAL', request: error.request };
         throw error;
       }
       const changed = result.outcome === 'CHANGED', at = new Date().toISOString();

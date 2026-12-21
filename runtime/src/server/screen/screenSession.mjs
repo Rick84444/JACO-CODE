@@ -69,9 +69,9 @@ export function describeElements(root, grant, { windowRect = null } = {}) {
 
 /**
  * @param {{observe:(hwnd?:number)=>Promise<any>, listWindows:()=>Promise<any>, execute:(action:any)=>Promise<any>, grant:()=>any,
- *   frame:()=>any, imagesAllowed:()=>boolean, blockedProcesses?:string[], now?:()=>number, turn?:any}} deps
+ *   frame:()=>any, imagesAllowed:()=>boolean, askForControl?:((label:string)=>any)|null, blockedProcesses?:string[], now?:()=>number, turn?:any}} deps
  */
-export function createScreenSession({ observe, listWindows, execute, grant, frame, imagesAllowed, blockedProcesses = [], now = Date.now, turn = createScreenTurn({ now }) }) {
+export function createScreenSession({ observe, listWindows, execute, grant, frame, imagesAllowed, askForControl = null, blockedProcesses = [], now = Date.now, turn = createScreenTurn({ now }) }) {
   const views = new Map();
   const activeGrant = () => { const g = grant(); return g?.enabled && Date.parse(g.expires_at) > now() ? g : null; };
   const allowed = (g, name) => Boolean(g) && list(g.allowed_processes).some(item => processKey(item) === processKey(name));
@@ -139,7 +139,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       const target = Number.isSafeInteger(element) ? view.targets[element - 1] : null;
       if (!target) throw refuse('SCREEN_ELEMENT_UNKNOWN', 400);
       const g = activeGrant();
-      if (!g) throw refuse('SCREEN_CONTROL_NOT_GRANTED', 403);
+      if (!g) throw refuse('SCREEN_CONTROL_NOT_GRANTED', 403, askForControl ? { request: askForControl(label) } : {});
       if (!allowed(g, view.process)) throw refuse('SCREEN_PROGRAM_NOT_GRANTED', 403);
       if (target.blocked === 'PAYMENT_NEEDS_OPERATOR') throw refuse('PAYMENT_NEEDS_OPERATOR', 403);
       if (target.blocked === 'SECRET_FIELD') throw refuse('SCREEN_SECRET_FIELD', 403);

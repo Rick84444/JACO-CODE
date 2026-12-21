@@ -10,6 +10,7 @@ const messages = Object.freeze({
   FAILED: 'Workspace action reported failure.',
   DONE: 'Workspace action reports completion; independent verification is not available here.',
   WAITING_FOR_TURN: 'Another assistant has the screen; nothing was done.',
+  NEEDS_APPROVAL: 'Desktop control waits for the operator; nothing was done.',
   RELEASED: 'The assistant gave the screen back.',
   OBSERVED: 'Workspace returned a local read observation.',
   UNKNOWN: 'Workspace outcome is unknown.',
