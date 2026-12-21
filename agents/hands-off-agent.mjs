@@ -57,7 +57,7 @@ import { redactDeep, takeHeld, generateSecret, validateVaultKey, holdValue } fro
 import { readInbox, inboxDomain } from './lib/inbox.mjs';
 import { selectPerceptionRegion, captureMetrics } from './lib/adaptive-perception.mjs';
 import { freshMissionFrame, modelTurnFrameMessages, permittedFrameMessages, observedInputBinding, missionScreenshotPath } from './lib/mission-screen-frame.mjs';
-import { createGithubNovaControlInbox } from './lib/github-control-inbox.mjs';
+import { createGithubNovaControlInbox, githubControlRepoOverride } from './lib/github-control-inbox.mjs';
 import { enqueueVerifiedReceiptPromotion, flushLivingCorePromotions, ensureLivingCorePromotionState } from './lib/living-core-promotion.mjs';
 import { TASK_FIELDS, taskContract } from './lib/task-fields.mjs';
 import { CODE_TASKS, validateCodingTask, CODING_CYCLE, codingCycleContext } from './lib/coding-contract.mjs';
@@ -2135,6 +2135,7 @@ const missionClient = DEVICE_MODE
 const githubControl = createGithubNovaControlInbox({
   missionClient,
   log: (level, message) => log(level, "github-control", message),
+  ...githubControlRepoOverride(),
   // Aura is the sole operator ingress. Nova still polls the canonical Mission
   // Bus for work, but must not consume a separate GitHub operator command stream.
   ...(process.env.JACO_LITE === '1' && !process.env.JACO_GITHUB_CONTROL_REPO ? { repo: '' } : {}),
@@ -2920,7 +2921,7 @@ export async function main() {
     ? `Off on a device; operator commands reach the hub (missions for ${process.env.JACO_NOVA_EXECUTOR} come from ${process.env.JACO_HUB_URL})`
     : githubControl.enabled
     ? `Enabled for ${githubControl.repo}; operator=${githubControl.actor}; poll=${githubControl.pollMs}ms; transport=${githubControl.transport}; writeback=${githubControl.writeback}`
-    : "Disabled (repository/operator configuration invalid)");
+    : "Disabled (no control repository; an installed copy needs JACO_GITHUB_CONTROL_REPO)");
 
   await detectSurfaces(state);
 

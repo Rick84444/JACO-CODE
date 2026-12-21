@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,12 @@ const TERMINAL = new Set(['DONE', 'CANCELLED']);
 const GRAPH_TERMINAL = new Set(['VERIFIED','CANCELLED','EXHAUSTED']);
 // Mission-control validation codes: resubmitting the same command can never succeed.
 const PERMANENT_MISSION_ERROR = /^(CHATGPT_STRATEGY_[A-Z_]+|INVALID_[A-Z_]+|GOAL_REQUIRED|IDEMPOTENCY_KEY_REQUIRED|CODING_CONTRACT_REQUIRED|WINDOWS_WMI_REQUIRES_DESKTOP_AGENTOS|NOVA_MISSION_NOT_FOUND)\b/;
+
+// An installed copy has no source checkout and must not take commands from the maintainers' repository.
+// An empty repo switches the inbox off; the operator can choose a repository with JACO_GITHUB_CONTROL_REPO.
+export function githubControlRepoOverride(env = process.env, root = env.JACO_REPO_ROOT || DEFAULT_REPO_ROOT) {
+  return !env.JACO_GITHUB_CONTROL_REPO && !existsSync(resolve(root, '.git')) ? { repo: '' } : {};
+}
 
 export function createGithubNovaControlInbox({
   missionClient,
