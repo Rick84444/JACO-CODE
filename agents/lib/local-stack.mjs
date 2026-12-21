@@ -315,12 +315,15 @@ export function pendingProcess(c, id) {
 export function recoverableListener(ownedPid,listenerPid) {
   return Number.isInteger(ownedPid)&&ownedPid>0&&ownedPid===listenerPid;
 }
-function ownsListener(c,s) {
-  const pid=pendingProcess(c,s.id);
-  if(!pid||process.platform!=='win32')return false;
-  const port=Number(new URL(s.url).port);
-  const listener=Number(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',`(Get-NetTCPConnection -LocalPort ${port} -ErrorAction SilentlyContinue | Where-Object { $_.RemotePort -eq 0 } | Select-Object -First 1).OwningProcess`],{encoding:'utf8',windowsHide:true,timeout:15000}).trim());
-  return recoverableListener(pid,listener);
+function windowsListenerPid(port) {
+  return Number(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',`(Get-NetTCPConnection -LocalPort ${port} -ErrorAction SilentlyContinue | Where-Object { $_.RemotePort -eq 0 } | Select-Object -First 1).OwningProcess`],{encoding:'utf8',windowsHide:true,timeout:15000}).trim());
+}
+export function ownsListener(c,s,io={}) {
+  // SEER runs inside the runtime (JACO_SEER_HOST=runtime), so its port belongs to the runtime's recorded process.
+  const ownerId=s.id==='seer'&&c.env?.JACO_SEER_HOST==='runtime'?'runtime':s.id;
+  const pid=(io.pendingProcess||pendingProcess)(c,ownerId);
+  if(!pid||(io.platform||process.platform)!=='win32')return false;
+  return recoverableListener(pid,(io.listenerPid||windowsListenerPid)(Number(new URL(s.url).port)));
 }
 // Only the canonical installed Core can be recycled for sustained unresponsiveness.
 // Verify its recorded PID, birth time and listener again immediately before termination.
