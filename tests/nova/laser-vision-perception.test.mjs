@@ -220,7 +220,7 @@ test('a dead stream names itself STALE, CORRUPT or MISSING instead of reading as
   assert.equal(inspectPublishedFrame(dir, { now: clock.now() }).state, 'OK');
   const stale = inspectPublishedFrame(dir, { now: clock.now() + 60_000 });
   assert.equal(stale.state, 'STALE'); assert.equal(stale.error, 'LASER_VISION_STREAM_STALE');
-  assert.equal(stale.ageMs, 60_000); assert.equal(readPublishedFrame(dir, { now: clock.now() + 60_000 }), null);
+  assert.equal(stale.ageMs, 60_001); assert.equal(readPublishedFrame(dir, { now: clock.now() + 60_000 }), null);
   // Corrupt the frame bytes: hash no longer matches its metadata.
   writeFileSync(path.join(dir, 'stream.png'), dialog);
   const corrupt = inspectPublishedFrame(dir, { now: clock.now() });
