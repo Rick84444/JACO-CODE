@@ -366,6 +366,8 @@ test('preview consent starts with base access and scope view is not a local gran
     assert.ok(!account.toolAccess.scopeCandidates.includes(tool), tool);
   }
   assert.match(account.toolAccess.note, /not a local grant/);
+  assert.equal(account.toolAccess.gameboard.read, 'jaco_plan');
+  assert.equal(account.toolAccess.gameboard.submitGoal, 'jaco_submit_goal');
 });
 
 test('a permission the user unticked is not used', async () => {
