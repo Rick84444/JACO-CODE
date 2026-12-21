@@ -618,6 +618,14 @@ test('request records outlive every grant, and the hourly limit counts only what
   assert.equal((await ask('6')).state, 'RESERVED');
 });
 
+test('owner admission is exempt from the hourly limit, other accounts keep it', async () => {
+  const t = 1_800_000_000_000; const storage = new Storage(), store = createGoalAdmission(storage, { now: () => t, limits: { prefix: 'x:', perHour: 2, kept: 3 } });
+  for (const id of ['1', '2']) assert.equal((await store.reserve({ requestId: 'request-' + id, goalHash: 'h' })).state, 'RESERVED');
+  assert.equal((await store.reserve({ requestId: 'request-3', goalHash: 'h' })).state, 'RATE_LIMITED', 'non-owner still limited');
+  for (const id of ['3', '4', '5', '6']) assert.equal((await store.reserve({ requestId: 'request-' + id, goalHash: 'h', exempt: true })).state, 'RESERVED', 'owner never throttled');
+  assert.equal((await store.reserve({ requestId: 'request-3', goalHash: 'h', exempt: true })).state, 'DUPLICATE', 'at-most-once still applies to the owner');
+});
+
 test('terms are kept per account with version and time, need the full-access box, and gate pairing', async () => {
   const w = world();
   const post = (body, who = 'terms-a', origin = ORIGIN) => w.fetch('/link/v1/terms', { method: 'POST', headers: { origin, cookie: w.cookieFor(who), 'content-type': 'application/json' }, body: JSON.stringify(body) });
