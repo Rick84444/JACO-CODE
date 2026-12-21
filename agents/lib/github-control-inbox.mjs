@@ -23,6 +23,8 @@ export function createGithubNovaControlInbox({
   transportMode = process.env.JACO_GITHUB_CONTROL_TRANSPORT || 'auto',
   actor = process.env.JACO_GITHUB_CONTROL_ACTOR || String(repo).split('/')[0],
   pollMs = Number(process.env.JACO_GITHUB_CONTROL_POLL_MS || 15000),
+  maxPollMs = Number(process.env.JACO_GITHUB_CONTROL_MAX_POLL_MS || 300000),
+  disabledReason = '',
   log = () => {},
   repoRoot = process.env.JACO_REPO_ROOT || DEFAULT_REPO_ROOT,
   gitBin = process.env.JACO_GIT_BIN || 'git',
@@ -39,7 +41,14 @@ export function createGithubNovaControlInbox({
   let defaultAuraGraphs=null;
   const graphs=()=>strategyClient||(defaultAuraGraphs ||= createLocalAuraGraphClient({env:strategyEnv,fetchImpl}));
   const [owner, name] = String(repo).split('/');
-  const configured = Boolean(owner && name && actor);
+  const configured = Boolean(owner && name && actor) && !disabledReason;
+  // Never silent: a disabled inbox always carries the exact reason and the
+  // one setting that enables it, instead of a generic "invalid" status.
+  const effectiveDisabledReason = configured ? null
+    : disabledReason
+    || (!owner || !name
+      ? `GITHUB_CONTROL_REPO_INVALID:${repo || '(empty)'} (set JACO_GITHUB_CONTROL_REPO=owner/repository)`
+      : 'GITHUB_CONTROL_ACTOR_REQUIRED (set JACO_GITHUB_CONTROL_ACTOR=<github-login>)');
   // A token the API rejects is worse than no token: observed 2026-11-21, the inbox retried the same rejected
   // credential 42,518 times, read no command and published no receipt, while the git transport beside it
   // could authenticate through the host credential helper the whole time. The first "Bad credentials" now
@@ -54,6 +63,26 @@ export function createGithubNovaControlInbox({
   const effectivePollMs = transport === 'github-api'
     ? Math.max(5000, Number.isFinite(pollMs) ? pollMs : 15000)
     : Math.max(30000, Number.isFinite(pollMs) ? pollMs : 30000);
+  // Idle backoff (tomgång): polling GitHub every base interval forever burns
+  // API quota / git fetches / CPU when nothing is happening. Each poll with
+  // no accepted command, no status update, no published receipt and no open
+  // tracked mission doubles the next interval up to maxPollMs; any activity
+  // (or an open tracked mission) resets it to the base interval at once.
+  // Errors back off the same way, so a failing endpoint is not hammered.
+  const effectiveMaxPollMs = Math.max(effectivePollMs, Number.isFinite(maxPollMs) ? maxPollMs : 300000);
+  let idleStreak = 0;
+  let currentPollMs = effectivePollMs;
+  const notePollActivity = activity => {
+    const before = currentPollMs;
+    if (activity) { idleStreak = 0; currentPollMs = effectivePollMs; }
+    else {
+      idleStreak += 1;
+      currentPollMs = Math.min(effectiveMaxPollMs, effectivePollMs * 2 ** idleStreak);
+    }
+    if (currentPollMs !== before)
+      log('info', `GitHub control: ${activity ? 'activity, poll interval reset' : `idle x${idleStreak}, poll backoff`} to ${currentPollMs}ms (base ${effectivePollMs}ms, max ${effectiveMaxPollMs}ms)`);
+    return currentPollMs;
+  };
   // One canonical mission inbox. Git without an API token uses a separate
   // status ref for acknowledgements instead of introducing a second server.
   const gitReceiptPublisher = transport === 'github-api' ? null : createGitControlReceiptPublisher({
@@ -410,9 +439,26 @@ export function createGithubNovaControlInbox({
 
   return {
     enabled: configured,
+    disabledReason: effectiveDisabledReason,
     repo,
     actor,
-    pollMs: effectivePollMs,
+    basePollMs: effectivePollMs,
+    maxPollMs: effectiveMaxPollMs,
+    // Current (possibly backed-off) interval; schedulers must use this
+    // after every poll, not a fixed interval captured at start.
+    get pollMs() { return currentPollMs; },
+    get idleStreak() { return idleStreak; },
+    status() {
+      return {
+        enabled: configured,
+        disabledReason: effectiveDisabledReason,
+        repo, actor, transport,
+        basePollMs: effectivePollMs,
+        pollMs: currentPollMs,
+        maxPollMs: effectiveMaxPollMs,
+        idleStreak,
+      };
+    },
     // Getters, so a fallback away from a rejected credential is reported truthfully rather than
     // frozen at whatever the transport was when this object was built.
     get transport() { return transport; },
@@ -420,10 +466,10 @@ export function createGithubNovaControlInbox({
 
     async poll(state, { force = false } = {}) {
       const control = ensureState(state);
-      if (!configured) return { enabled: false, accepted: [], updates: [] };
+      if (!configured) return { enabled: false, disabledReason: effectiveDisabledReason, accepted: [], updates: [], nextPollMs: currentPollMs, idleStreak };
       const now = Date.now();
-      if (!force && now - Number(control.lastPollAt || 0) < this.pollMs) {
-        return { enabled: true, skipped: true, accepted: [], updates: [] };
+      if (!force && now - Number(control.lastPollAt || 0) < currentPollMs) {
+        return { enabled: true, skipped: true, accepted: [], updates: [], nextPollMs: currentPollMs - (now - Number(control.lastPollAt || 0)), idleStreak };
       }
       control.lastPollAt = now;
 
@@ -465,18 +511,24 @@ export function createGithubNovaControlInbox({
         // canonical Nova execution, nor cause duplicate mission creation.
         const statusReceipt = gitReceiptPublisher ? await gitReceiptPublisher.publish(control) : null;
         control.lastError = null;
+        const hasOpenTracked = Object.values(control.issues || {}).some(record => record && !record.closed && record.missionId);
+        const activity = accepted.length > 0 || updates.length > 0 || Boolean(statusReceipt?.sent) || hasOpenTracked;
+        const nextPollMs = notePollActivity(activity);
         if (accepted.length || updates.length || statusReceipt?.sent)
           log('info', `GitHub control: ${accepted.length} command(s), ${updates.length} status update(s), receipt=${statusReceipt?.sent ? 'published' : statusReceipt?.reason || 'local'}`);
-        return { enabled: true, accepted, updates, statusReceipt };
+        return { enabled: true, accepted, updates, statusReceipt, activity, nextPollMs, idleStreak };
       } catch (error) {
         control.lastError = String(error.message || error).slice(0, 500);
         if (/^GITHUB_CONTROL_HTTP_(401|403)/.test(control.lastError) && retireApiTransport(control.lastError)) {
           // Poll again straight away on the transport that can actually authenticate.
           control.lastPollAt = 0;
-          return { enabled: true, accepted: [], updates: [], transport, error: control.lastError };
+          idleStreak = 0;
+          currentPollMs = effectivePollMs;
+          return { enabled: true, accepted: [], updates: [], transport, error: control.lastError, nextPollMs: 0, idleStreak };
         }
-        log('warn', `GitHub control poll failed: ${control.lastError}`);
-        return { enabled: true, accepted: [], updates: [], error: control.lastError };
+        const nextPollMs = notePollActivity(false);
+        log('warn', `GitHub control poll failed: ${control.lastError}; next poll in ${nextPollMs}ms`);
+        return { enabled: true, accepted: [], updates: [], error: control.lastError, nextPollMs, idleStreak };
       }
     },
   };
