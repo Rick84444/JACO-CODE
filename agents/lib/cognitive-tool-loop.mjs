@@ -158,12 +158,18 @@ function selectLesson(eligible, events, client, target) {
     }
     const run = runs.get(data.runId);
     if (!run) continue;
+    if (type === 'model.called' && role === 'developer-model' && data.purpose === 'proposal' && !run.called) {
+      run.called = true;
+      if (data.model !== client.model) runs.delete(data.runId);
+    }
+    if (data.iteration === 1 && ((type === 'proposal.invalid' && role === 'runtime') ||
+        (type === 'proposal.made' && role === 'developer-model' && data.policy?.length))) run.pass = false;
     if (type === 'review.completed' && role === 'reviewer' && data.task === run.task &&
         data.reviewHash === run.reviewHash) {
       if (data.iteration === 0) runs.delete(data.runId);
       else if (data.iteration === 1 && data.source === 'model' && data.total > 0) run.pass = data.accepted;
     }
-    if (type === 'run.finished' && role === 'runtime' && typeof run.pass === 'boolean') {
+    if (type === 'run.finished' && role === 'runtime' && run.called && typeof run.pass === 'boolean') {
       run.trials.set(run.task, run.pass);
       runs.delete(data.runId);
     }
@@ -210,6 +216,7 @@ const LESSON_SYSTEM = 'You extract reusable engineering lessons. Reply with 1 to
 export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TASKS_DIR, maxIterations = 5, maxStalls = 2,
   budgetUsd = 1, useMemory = true, lessonPolicy = 'recent', recordLessons = true, hints = [], reviewTimeoutMs = REVIEW_TIMEOUT_MS, log = () => {} }) {
   if (!['recent', 'adaptive'].includes(lessonPolicy)) throw new Error('TOOL_LOOP_POLICY_INVALID');
+  if (useMemory && lessonPolicy === 'adaptive' && !client?.model?.trim()) throw new Error('ADAPTIVE_EXPLICIT_MODEL_REQUIRED');
   if (!client?.complete) throw new Error('TOOL_LOOP_MODEL_REQUIRED');
   if (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 20) throw new Error('TOOL_LOOP_ITERATIONS_INVALID');
   if (!(budgetUsd > 0)) throw new Error('TOOL_LOOP_BUDGET_INVALID');

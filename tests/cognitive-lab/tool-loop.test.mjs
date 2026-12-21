@@ -213,3 +213,18 @@ test('adaptive selection replays first reviews and drops tampered sources', asyn
   fs.appendFileSync(verifiedKnowledge(state).tools.get('csv-parse').toolFile, '// changed');
   assert.equal(verifiedKnowledge(state).lessons.length, 0);
 });
+
+test('adaptive replay isolates model identity and counts invalid first proposals', async () => {
+  const state = tmp();
+  const run = (taskId, client) => runToolLoop({ state, taskId, client, lessonPolicy: 'adaptive', maxIterations: 1 });
+  await assert.rejects(run('csv-parse', { ...scripted([]), model: null }), /EXPLICIT_MODEL_REQUIRED/);
+  await runToolLoop({ state, taskId: 'csv-parse', client: scripted([fence(broken), fence(reference('csv-parse')),
+    '- Track quotes carefully.\n- Check options first.']) });
+  const drift = await run('token-bucket', { ...scripted([]), async complete() {
+    return { text: 'invalid', model: 'different', costUsd: 0 };
+  } });
+  const invalid = await run('line-diff', scripted(['invalid']));
+  assert.deepEqual(invalid.selection, drift.selection);
+  const next = await run('expr-eval', scripted(['invalid']));
+  assert.notEqual(next.selection.eventHash, invalid.selection.eventHash);
+});
