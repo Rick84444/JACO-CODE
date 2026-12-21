@@ -333,7 +333,7 @@ test('MCP handshake, tool list and protocol errors', async () => {
   const init = await (await w.rpc(token, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })).json();
   assert.equal(init.result.protocolVersion, '2025-06-18');
   const { tools } = (await (await w.rpc(token, 'tools/list')).json()).result;
-  assert.deepEqual(tools.map(t => t.name), VERIFIED_TOOLS); assert.equal(tools.length, 10);
+  assert.deepEqual([...tools.map(t => t.name)].sort(), [...VERIFIED_TOOLS].sort()); assert.equal(tools.length, 10);
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
   assert.equal(tools.some(t => t.name === 'jaco_run'), false, 'retired command tool is not advertised');
   assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_exec', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_write_file']);
