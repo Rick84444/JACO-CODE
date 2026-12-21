@@ -133,9 +133,8 @@ test('anonymous discovery and installer do not access accounts or devices', asyn
   const list = await w.rpc(null, 'tools/list');
   assert.equal(list.status, 200);
   const { tools } = (await list.json()).result;
-  assert.deepEqual(tools.map(t => t.name), VERIFIED_TOOLS); assert.equal(tools.length, 10);
-  assert.deepEqual(tools.find(t => t.name === 'jaco_start').securitySchemes, [{ type: 'noauth' }]);
-  assert.ok(tools.filter(t => t.name !== 'jaco_start').every(t => t.securitySchemes[0].type === 'oauth2'));
+  assert.deepEqual(tools.map(t => t.name), ['jaco_start'], 'anonymous sees only public onboarding');
+  assert.deepEqual(tools[0].securitySchemes, [{ type: 'noauth' }]);
   const start = await w.call(null, 'jaco_start');
   assert.equal(start.structuredContent.installUrl, ORIGIN + '/link/install.html');
   assert.equal(start.structuredContent.connectUrl, ORIGIN + '/connect');
