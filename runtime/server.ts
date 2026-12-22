@@ -1056,6 +1056,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
     linkState: () => String(jacoLink?.status?.()?.state || ''),
     reconnectLink: async () => { if (!jacoLink) throw new Error('LINK_HOST_UNAVAILABLE'); jacoLink.stop(); jacoLink.resume(); },
     stateFile: path.join(WORKSPACE_ROOT, '.jaco', 'health', 'pending.json'), dir: WORKSPACE_ROOT,
+    jacoVersion: (() => { try { return String(JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version || ''); } catch { return ''; } })(),
   });
   try {
     const linkOrigin = process.env.JACO_LINK_ORIGIN || 'https://jacocode.com';
