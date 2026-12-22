@@ -36,7 +36,8 @@ test('the simple hero is visible before sign-in, examples lead to sign-in', () =
   assert.match(login, /Tell your computer what to do/);
   assert.match(login, /shows a receipt when it is done/);
   assert.match(login, /Connected\. Working\. Done\. Money and deleting always ask first\./);
-  assert.equal((login.match(/<a href="\/auth\/google\?next=%2Flink%2Fremote\.html">/g) || []).length, 4);
+  assert.equal((login.match(/<a href="\/auth\/google\?next=%2Flink%2Fremote\.html">/g) || []).length, 3);
+  assert.match(login, /Sign in with Google/);
   assert.ok(login.indexOf('Tell your computer what to do') < login.indexOf('Sign in with Google'));
   assert.doesNotMatch(login, /harness|mandate|runtime|pairing|TLS|integrity/i);
 });
