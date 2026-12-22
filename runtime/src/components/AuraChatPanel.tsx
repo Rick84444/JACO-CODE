@@ -209,6 +209,11 @@ async function chatJson(response: Response) {
 export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalPrompt, activeFilePath, activeFileContent, selectedTool, onClearSelectedTool, onStartGoal, onCancelMission, onSteerMission, onOpenProviders, activity = [], missions = [], liveEvents = [], liveConnection, historyTruncated = false, runtimeError, onOpenEvidence, onOpenFile }) => {
   const { messages, setMessages, appendMessage, storageReady, storageError, retryStorage, input, setInput, busy, setBusy, toolArguments, setToolArguments } = session;
   const { tr, language } = useUiLanguage();
+  const reportBlockedModel = (id:string) => appendMessage({
+    id:crypto.randomUUID(), role:'system', meta:'intelligence:'+id,
+    content:tr('Uppdraget är sparat. Kontrollera modellvalet i Desktop. Skicka inte igen.',
+      'Mission saved. Check the model selection in Desktop. Do not resend.'),
+  });
   const [attachments, setAttachments] = useState<Array<{id:string;files:Array<{path:string;format:string}>}>>(()=>{
     try {const saved=JSON.parse(localStorage.getItem('jaco:aura:attachments:v1')||'[]');return Array.isArray(saved)?saved.filter(item=>typeof item?.id==='string'&&/^[a-f0-9-]{36}$/.test(item.id)&&Array.isArray(item.files)&&item.files.length<=200&&item.files.every((file:any)=>typeof file?.path==='string'&&['text','binary'].includes(file.format))).slice(0,16):[];}catch{return [];}
   });
@@ -382,6 +387,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           const accepted=await onStartGoal(controlCommand.goal,selectedTool,attachments.map(item=>item.id),'autonomous');
           if(!accepted?.goal?.id) throw new Error('MISSION_REGISTRATION_NOT_CONFIRMED');
           setAttachments([]);
+          if (accepted.modelBlocker || accepted.harnessModel?.blocked) return await reportBlockedModel(accepted.goal.id);
           await appendMessage({id:crypto.randomUUID(),role:'system',content:accepted.degraded === true ? tr('Aura tog emot uppdraget via lokal körning. Planeringstjänsten svarar inte just nu. Arbetet är ännu inte verifierat.', 'Aura registered the mission through local execution. The planning service is unavailable. Work is not verified yet.') : tr('Uppdraget registrerat.','Mission registered.'),meta:'Goal '+accepted.goal.id});
           return;
         }
@@ -688,12 +694,9 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
     setAttachments([]);
     try {
       await appendMessage({id:crypto.randomUUID(),role:'user',content:text,attachments:goalAttachments.map(item=>({id:item.id,name:item.files[0]?.path.split('/')[0]||tr('Bilaga', 'Attachment'),fileCount:item.files.length}))});
-      // A direct provider selection is part of this same operator-issued goal.
-      // Core validates and persists it for the planner and the local executor before
-      // dispatch; JACO standard keeps the canonical currently selected model.
-
       const accepted=await onStartGoal(text,selectedTool,goalAttachments.map(item=>item.id),'autonomous');
       if(!accepted?.goal?.id)throw new Error(tr('Runtime bekräftade inte uppdragets ID.', 'Runtime did not confirm the mission ID.'));
+      if (accepted.modelBlocker || accepted.harnessModel?.blocked) return await reportBlockedModel(accepted.goal.id);
       if (automatic) {
         setChatOnly(false);
         await appendMessage({id:crypto.randomUUID(),role:'system', meta:'intelligence:'+accepted.goal.id,

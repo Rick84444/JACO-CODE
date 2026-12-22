@@ -5,6 +5,7 @@ import { AuraLiveTerminalWindow } from './AuraLiveTerminalWindow';
 import { AuraTerminalDock } from './AuraTerminalDock';
 import { MissionReview } from './MissionReview';
 import { ConnectionsWorkspace } from './ConnectionsWorkspace';
+import { useGoalRecovery } from './GoalRecovery';
 import { readAuraResponse as json, acknowledgeSavedDraft } from '../lib/auraApi.mjs';
 import { assertDecisionReceipt, approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
 import { InlineAuraApproval } from './InlineAuraApproval';
@@ -497,6 +498,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const [query, setQuery] = useState('');
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const recovery = useGoalRecovery();
   const [missionSubmitting, setMissionSubmitting] = useState(false);
   const [showApprovals, setShowApprovals] = useState(false);
   const showApprovalCenter = () => {
@@ -1000,11 +1002,13 @@ export const JacoAuraComputeIDE: React.FC = () => {
     if (!trimmed || missionSubmitting) return;
     setMissionSubmitting(true);
     try {
-      const data = await fetch('/api/aura/workbench/start-goal', {
+      const requestId = crypto.randomUUID();
+      const data = await recovery.send(requestId, () => fetch('/api/aura/workbench/start-goal', {
+        signal: AbortSignal.timeout(60000),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          goal: trimmed, requestId: crypto.randomUUID(), attachmentIds, ...(executionMode ? { executionMode } : {}),
+          goal: trimmed, requestId, receiptRecovery: true, attachmentIds, ...(executionMode ? { executionMode } : {}),
           ...(harnessModel ? { harnessModel } : {}),
           toolHint: toolHint ? {
             kind: toolHint.kind,
@@ -1015,7 +1019,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
             toolName: toolHint.toolName,
           } : null,
         }),
-      }).then(json);
+      }));
       const acceptedGoal = data.goal || data.mission;
       if (!acceptedGoal?.id) throw new Error('GOAL_ACKNOWLEDGEMENT_INVALID');
       void refresh({ includeFiles: false }).catch(() => {});
@@ -1952,6 +1956,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
     {workspaceView==='gameboard'&&<div className="jaco-gameboard-full" role="region" aria-label="Gameboard"><React.Suspense fallback={<div className="cognitive-empty-detail">{tr('Öppnar Gameboard…','Opening the Gameboard…')}</div>}><StrategyBoard focusPlanId={focusPlanId} focusNodeKey={focusNodeKey} eventRevision={cognitiveEvents.at(-1)?.id || null} liveConnection={cognitiveLive.connection} onClose={()=>setWorkspaceView('conversation')}/><TechnicalGameboardDetails/></React.Suspense></div>}
     <AuraCommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} onOpenTool={openTool}/>
     {renderApprovals()}
+    {recovery.notice}
   </>;
 };
 

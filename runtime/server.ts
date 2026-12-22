@@ -102,6 +102,7 @@ import { createHuggingFaceAccount } from "./src/server/huggingface/huggingFaceAc
 import { auraChatViaSeer, AURA_CANONICAL_OBJECTIVE } from "../agents/lib/aura-seer-chat.mjs";
 import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget } from "../agents/lib/aura-always-answers.mjs";
 import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
+import { createGoalRequestGuard, findAdmission, shareGoalPlanning } from './src/server/connected/goalRecovery.mjs';
 import { admitAuraGoal, auraGoalReceipt } from "./src/server/connected/auraGoalAdmission.mjs";
 import { WORKSPACE_CONTROL_INSTRUCTION, STAGE_CONTROL_INSTRUCTION, workspaceReplyText, desktopAppCatalog, validateDesktopWindow, DESKTOP_CONTROL_INSTRUCTION } from "./src/lib/workspaceActions.mjs";
 import { PERFORMANCE_INSTRUCTION } from "./src/lib/auraPerformance.mjs";
@@ -2433,7 +2434,7 @@ const notifyPhone = async (action) => {
   // SEER is only a planning tool: an admitted goal is planned into one mission DAG, and the
   // runtime's Gameboard owns that mission and its execution. Planning runs after admission so a
   // slow model never holds the operator's request; its outcome is recorded either way.
-  const planAdmittedGoal = async (goalId: string) => {
+  const planAdmittedGoal = shareGoalPlanning(async (goalId: string) => {
     const missionId = 'goal:' + goalId;
     if (agentBoard.mission(missionId)) return agentBoard.mission(missionId);
     const plan: any = await callCanonicalSeer('/cortex/plan', { goal_id: goalId }, 300_000);
@@ -2442,7 +2443,7 @@ const notifyPhone = async (action) => {
     seerLiveWorkstream.record({ actor: 'Gameboard', type: 'agent_board.goal_planned', message: `Planned "${plan.title}" into ${plan.moves.length} move(s)`,
       verified: false, receipt: { goalId, missionId } });
     return mission;
-  };
+  });
   const planInBackground = (goalId: string) => {
     planAdmittedGoal(goalId).catch((error: any) => {
       try { seerLiveWorkstream.record({ actor: 'Gameboard', type: 'agent_board.goal_plan_failed', message: `Planning goal ${goalId} failed: ${String(error?.message || error).slice(0, 300)}`,
@@ -3712,6 +3713,13 @@ const notifyPhone = async (action) => {
     res.json({ success: true, schema: 'jaco.aura-readiness/v1', ready: seer.authenticated, core, seer });
   });
 
+  const acceptGoalRequest = createGoalRequestGuard();
+  app.get('/api/aura/workbench/goal-receipt/:requestId', requireLocalUi, (req,res)=>{
+    res.set('Cache-Control','no-store');
+    const receipt=findAdmission(seerLiveWorkstream.snapshot().events,req.params.requestId);
+    res.json({success:true,receipt});
+  });
+
   app.post('/api/aura/workbench/start-goal', requireLocalUi, async (req, res) => {
     try {
       // A requested execution mode routes to an existing capability, never elevates authority.
@@ -3722,6 +3730,8 @@ const notifyPhone = async (action) => {
       const requestId = req.body?.requestId;
       if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9._:-]{8,100}$/.test(requestId)))
         return res.status(400).json({ success: false, error: 'GOAL_REQUEST_ID_INVALID' });
+      if (!acceptGoalRequest(req.body))
+        return res.status(202).json({ success: false, error: 'CHECK_GOAL_RECEIPT', requestId });
       if (!originalGoal) return res.status(400).json({ success: false, error: 'GOAL_REQUIRED' });
       if (goal.length > 12000) return res.status(400).json({ success: false, error: 'GOAL_TOO_LARGE' });
       const rawToolHint = req.body?.toolHint && typeof req.body.toolHint === 'object' && !Array.isArray(req.body.toolHint)
@@ -3777,8 +3787,8 @@ const notifyPhone = async (action) => {
         if (!created.ok) return res.status(409).json({ success: false, error: created.code, message: created.message });
         seerLiveWorkstream.update({ primaryGoal: goal, activeModule: 'Nova' });
         seerLiveWorkstream.record({ actor: 'Aura Workbench', type: 'nova.mission.created', message: `Lite goal started as Nova mission ${created.mission.id}`, verified: true,
-          receipt: { missionId: created.mission.id, testsRequired: created.testsRequired, testCommand: created.testCommand } });
-        return res.status(201).json({ success: true, lite: true, ...auraGoalReceipt(admitted), executionMode, mission: created.mission, testsRequired: created.testsRequired, testCommand: created.testCommand, initialized: created.initialized,
+          receipt: { ...auraGoalReceipt(admitted), requestId, blocked:Boolean(modelBlocker), missionId: created.mission.id, testsRequired: created.testsRequired, testCommand: created.testCommand } });
+        return res.status(201).json({ success: true, lite: true, ...auraGoalReceipt(admitted), requestId, executionMode, mission: created.mission, testsRequired: created.testsRequired, testCommand: created.testCommand, initialized: created.initialized,
           ...(modelBlocker ? { modelBlocker } : {}), ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
       }
       // A task of the same kind finished in the last day is reported with the answer, so the work is not repeated without a reason.
@@ -3797,10 +3807,10 @@ const notifyPhone = async (action) => {
           type: admitted.lite ? 'nova.mission.created' : 'strategy.operator_goal.activated',
           message: admitted.lite ? 'SEER unavailable; goal registered with Nova: ' + receipt.goalId : 'Canonical operator goal activated: ' + receipt.goalId,
           verified: true, // Admission was observed; execution is not verified.
-          receipt: { ...receipt, requestedExecutionMode: executionMode },
+          receipt: { ...receipt, requestId, blocked:Boolean(modelBlocker), requestedExecutionMode: executionMode },
         });
       }
-      res.status(201).json({ success: true, ...result, ...receipt, executionMode,
+      res.status(201).json({ success: true, ...result, ...receipt, requestId, executionMode,
         ...(admitted.lite ? { lite: true, mission: admitted.created.mission, testsRequired: admitted.created.testsRequired, testCommand: admitted.created.testCommand } : {}),
         ...(similar.done.length ? { similarDone: similar.done.slice(0, 3) } : {}),
         ...(modelBlocker ? { modelBlocker } : {}), ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
