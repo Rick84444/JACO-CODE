@@ -41,11 +41,11 @@ a.secondary,a.primary-link{display:inline-flex;align-items:center;text-decoratio
 
 /* Link simple first screen: one path for a first-time user, details stay hidden. */
 .link-simple{padding:18px;margin:0 0 14px;background:var(--jd-surface);border:1px solid var(--jd-line);border-radius:12px}
-.link-simple h2{margin:0 0 6px;font-size:22px;font-weight:600;color:var(--jd-text)}
+.link-simple h1,.link-simple h2{margin:0 0 6px;font-size:22px;font-weight:600;color:var(--jd-text)}
 .link-simple p{margin:0 0 14px;color:var(--jd-muted);font-size:15px}
 .link-simple-examples{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px}
-.link-simple-examples button{min-height:44px;padding:0 16px;border:1px solid var(--jd-edge);border-radius:10px;background:var(--jd-raised);color:var(--jd-text);font-size:15px;cursor:pointer}
-.link-simple-examples button:hover{border-color:var(--jd-accent)}
+.link-simple-examples button,.link-simple-examples a{display:inline-flex;align-items:center;text-decoration:none;min-height:44px;padding:0 16px;border:1px solid var(--jd-edge);border-radius:10px;background:var(--jd-raised);color:var(--jd-text);font-size:15px;cursor:pointer}
+.link-simple-examples button:hover,.link-simple-examples a:hover{border-color:var(--jd-accent)}
 .link-simple small{color:var(--jd-subtle)}
 .link-advanced{margin-top:14px}
 .link-advanced>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--jd-muted);font-size:14px}
