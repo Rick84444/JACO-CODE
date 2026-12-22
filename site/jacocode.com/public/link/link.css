@@ -1,0 +1,117 @@
+/* The Link pages, in the look of JACO Desktop: windows in dark titanium, one thin edge, blue only where it means something. */
+:root{color-scheme:dark;--ink:#07090b;--deep:#10151b;--rise:#ffffff0a;--rule:#8fa3b52e;--text:#fff;--soft:#c3ced7;--cyan:#4fc0ff;--teal:#5b7f97;--alert:#e0b478;
+  --glass:linear-gradient(160deg,#1b2025,#12161b 45%,#0e1216);--edge:#2b6f99;--focus:#4fb4ec;--bar:linear-gradient(110deg,#343b43,#1b2026 60%,#14181d)}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html{background:#07090b linear-gradient(135deg,#171b20,#0b0d10 45%,#050607) fixed;min-height:100%}
+body{margin:0;min-height:100dvh;position:relative;color:var(--text);font:400 1.0625rem/1.55 "Helvetica Neue",Helvetica,Arial,sans-serif}
+[hidden]{display:none!important}
+a{color:var(--cyan);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--cyan);outline-offset:3px;border-radius:4px}
+h1,h2,h3,p,ul,ol{margin:0}
+h1{letter-spacing:-.025em;font:800 clamp(1.75rem,5.6vw,2.75rem)/1.1 "Helvetica Neue",Helvetica,Arial,sans-serif;text-wrap:balance;max-width:20ch;overflow-wrap:break-word;hyphens:auto}
+h2{font-size:1.375rem;line-height:1.2;font-weight:800;letter-spacing:-.01em}
+p{max-width:64ch}
+small,.quiet{font-size:.9375rem;color:var(--soft)}
+code{font:400 .9375rem/1.5 ui-monospace,"Cascadia Mono",Consolas,monospace;overflow-wrap:anywhere}
+
+.site-bar{display:flex;align-items:center;justify-content:space-between;gap:8px 24px;flex-wrap:wrap;padding:12px max(18px,calc((100vw - 1044px)/2));border-bottom:1px solid #737c8960;background:linear-gradient(110deg,#212428,#0a0c0e 70%);position:sticky;top:0;z-index:5}
+.logo{display:inline-flex;align-items:center;min-height:52px}
+.logo img{display:block;width:auto;height:clamp(40px,5vw,50px)}
+.site-bar nav{display:flex;gap:4px;margin-inline:-10px}
+.site-bar nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;color:var(--soft);text-decoration:none}
+.site-bar nav a:hover{color:var(--text)}
+.site-bar nav a[aria-current=page]{color:var(--text);box-shadow:inset 0 -2px var(--cyan)}
+
+.assistants{max-width:1080px;margin:0 auto;padding:clamp(32px,7vw,72px) 18px 72px;display:grid;gap:22px}
+.assistants [hidden]{display:none}
+.assistants>p{color:var(--soft)}
+.assistants section{display:grid;gap:12px;padding-top:26px;border-top:1px solid var(--rule)}
+.assistants section p{color:var(--soft)}
+.assistants ul{list-style:none;padding:0}
+.assistants ul li{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid var(--rule)}
+.assistants ul small{display:block}
+
+.btn,.send,.primary-link,.assistants button.main,.approval button{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 24px;border-radius:9px;background:#1f4a68;border:1px solid #9fb0be;color:#fff;font:700 1.0625rem/1.2 "Helvetica Neue",Helvetica,Arial,sans-serif;text-decoration:none;cursor:pointer}
+.btn:hover,.send:hover,.primary-link:hover,.approval button:hover{background:#285f85}
+.btn.second,.secondary{display:inline-flex;align-items:center;justify-content:center;min-height:46px;padding:0 18px;border:1px solid var(--teal);border-radius:9px;background:transparent;color:var(--text);font:600 1rem/1.2 "Helvetica Neue",Helvetica,Arial,sans-serif;cursor:pointer;text-decoration:none}
+.btn.second:hover,.secondary:hover{background:var(--rise)}
+button:disabled{opacity:.5;cursor:default}
+.actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+
+.address{display:flex;gap:10px;align-items:stretch;max-width:560px}
+.address code{flex:1;min-width:0;display:flex;align-items:center;padding:10px 16px;border-radius:9px;background:var(--rise);font-size:1.0625rem}
+#account:not(:empty){color:var(--text)}
+
+/* Choices: one open at a time through the shared name. */
+details.pick{border-bottom:1px solid var(--rule)}
+.assistants section>details.pick:last-child{border-bottom:0}
+details.pick>summary{display:flex;align-items:center;justify-content:space-between;min-height:58px;cursor:pointer;font-weight:600;list-style:none}
+details.pick>summary::-webkit-details-marker{display:none}
+details.pick>summary::after{content:"";width:10px;height:10px;margin-right:6px;border:solid var(--cyan);border-width:0 2px 2px 0;transform:rotate(45deg)}
+details.pick[open]>summary::after{transform:rotate(225deg)}
+details.pick>:not(summary){margin-bottom:18px}
+details.pick ol{padding-left:1.4rem;display:grid;gap:10px;max-width:62ch}
+details.pick form{display:grid;gap:14px;max-width:520px}
+details.pick label{display:flex;gap:10px;align-items:center;min-height:32px}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--cyan);flex:none}
+input:not([type=checkbox]){min-height:46px;width:100%;padding:0 14px;border:1px solid var(--teal);border-radius:9px;background:var(--deep);color:var(--text);font:inherit}
+input::placeholder{color:#8797a4}
+#tokenvalue{display:block;padding:14px;background:var(--rise);border-radius:9px}
+
+/* Getting started. The line between chat and computer lights up as each half is really connected. */
+.start{display:grid;gap:clamp(28px,5vw,52px)}
+.intro,.steps{display:grid;gap:clamp(24px,4vw,40px);align-content:start;min-width:0}
+.link{display:grid;grid-template-columns:auto 1fr auto 1fr auto;align-items:start;margin-inline:-14px}
+.link figure{margin:0;display:grid;justify-items:center;gap:10px;width:84px;text-align:center;color:var(--soft);font-size:.9375rem;line-height:1.25}
+.link figure svg{width:52px;height:52px;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+.link figure.on{color:var(--text)}.link figure.on svg{color:var(--cyan)}
+.link i{height:3px;margin-top:22px;background:repeating-linear-gradient(90deg,var(--rule) 0 7px,transparent 7px 14px);position:relative}
+.link i::after{content:"";position:absolute;inset:0;background:var(--cyan);transform:scaleX(0);transform-origin:left;transition:transform .7s ease-out}
+.link i.back::after{transform-origin:right}
+.link i.on::after{transform:none}
+.path{list-style:none;padding:0;border-top:1px solid var(--rule)}
+.path>li{border-bottom:1px solid var(--rule)}
+.path summary{display:grid;grid-template-columns:34px 1fr auto;align-items:center;gap:14px;min-height:68px;cursor:pointer;list-style:none;font-size:1.25rem;font-weight:700;color:var(--soft)}
+.path summary::-webkit-details-marker{display:none}
+.path .n{display:grid;place-items:center;width:34px;height:34px;border:2px solid var(--teal);border-radius:50%;font-size:1rem;color:var(--text)}
+.path .now>details>summary{color:var(--text)}
+.path .now .n{background:#1f4a68;border-color:#c5d0d9;color:#fff}
+.path .done .n{background:var(--teal);color:transparent;position:relative}
+.path .done .n::after{content:"";position:absolute;width:8px;height:14px;margin-top:-3px;border:solid var(--text);border-width:0 3px 3px 0;transform:rotate(45deg)}
+.path .mark{font-weight:400;font-size:.9375rem;color:var(--soft)}
+.path .body{display:grid;gap:16px;padding:0 0 28px 48px}
+.path .body p{color:var(--soft)}
+.path .body p strong{color:var(--text)}
+.ready{display:grid;gap:16px;padding:26px;border-radius:8px;background:var(--rise)}
+.ready blockquote{margin:0;font-size:1.25rem;line-height:1.4}
+#desktop-status{font-weight:400;color:var(--soft)}
+.note{display:block}
+
+/* Approving a computer, and signing in. */
+body:has(.approval){display:grid;grid-template-rows:auto 1fr}
+.approval{width:min(100%,560px);margin:0 auto;padding:clamp(32px,8vw,80px) 18px;display:grid;gap:20px;align-content:start}
+.approval h1{font-size:clamp(1.75rem,6vw,2.4rem)}
+.approval p{color:var(--soft)}
+.approval .code{font-size:1.125rem;overflow-wrap:anywhere}
+.approval ul{list-style:none;padding:0;display:grid;gap:18px}.approval ul p{color:var(--text);margin-bottom:10px}
+@media(min-width:960px){.start{grid-template-columns:5fr 6fr;column-gap:72px}.start .intro{position:sticky;top:48px;align-self:start}}
+@media(max-width:480px){
+  .path .body{padding-left:0}.path .body .btn{width:100%}
+  .link figure{width:68px}.address{flex-wrap:wrap}.address code{flex-basis:100%;min-height:50px}.address button{flex:1}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+
+/* Windows: a titanium title bar, one thin edge, a plain shadow. The window in use has the blue edge. */
+.glass,.start .steps,.approval,.assistants:not(.start)>section,.assistants:not(.start)>div{position:relative;border:1px solid var(--edge);border-radius:12px;background:var(--glass);box-shadow:inset 0 1px 0 #ffffff14,0 14px 34px #0008;overflow:hidden}
+.start .steps,.approval,.glass.focus{border-color:var(--focus)}
+.start .steps{padding:6px clamp(16px,3vw,28px) 16px;gap:12px}
+.start .steps .path{border-top:0}.start .steps>.pick{border:0}
+.assistants:not(.start)>section,.assistants:not(.start)>div{padding:0 clamp(16px,3vw,26px) 20px}
+.glass>h2,.assistants:not(.start)>section>h2{margin:0 calc(clamp(16px,3vw,26px)*-1) 4px;padding:12px clamp(16px,3vw,26px);border-bottom:1px solid var(--rule);background:var(--bar);font-size:1.0625rem;font-weight:700;letter-spacing:0}
+.assistants:not(.start)>div>details:last-child,.assistants:not(.start)>div>div{border:0}.assistants .address{border:0!important;background:none!important;box-shadow:none!important;padding:0!important;max-width:560px}
+.approval{margin-block:clamp(24px,8vw,72px);padding:clamp(22px,5vw,40px);width:min(calc(100% - 36px),560px);align-self:start}
+.path .done .n{background:none;border-color:var(--cyan)}.path .done .n::after{border-color:var(--cyan)}
+.ready{background:var(--rise);border:1px solid var(--focus);margin-top:14px}
+.address code,input:not([type=checkbox]){background:#0a0d11;border:1px solid var(--edge)}
+@media(max-width:700px){.site-bar{position:static}}

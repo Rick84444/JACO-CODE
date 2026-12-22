@@ -4,7 +4,7 @@
 <link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css"><link rel="stylesheet" href="/link/desktop.css"><link rel="stylesheet" href="/link/hub.css">
 <title>JACO Remote — Aura</title><link rel="stylesheet" href="/link/windows.css"></head>
 <body><div id="app" class="app">
-<header class="top"><div class="brand"><img class="logo-sm" src="/brand/jaco-logo.png" alt="JACO" width="480" height="160"><em>Remote</em></div>
+<header class="top"><a class="brand logo-link" href="/"><img src="/brand/jaco-logo-wide.png" alt="JACO IDE, build with intelligence" width="450" height="86"></a>
 <div class="top-right"><div class="status-pill"><span>SYSTEM</span><div id="state" class="state" role="status" aria-live="polite">Connecting…</div></div><button id="callReturn" hidden>Call</button><button id="signout" class="signout" type="button" hidden aria-label="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></svg></button></div></header>
 <section class="connection"><div><strong>Aura · Windows computer</strong><p id="pcstate">Checking your JACO account…</p><small id="runtimeIdentity" role="status" aria-live="polite">Runtime not verified yet</small></div>
 <select id="host" aria-label="Choose computer" hidden></select><button id="revoke" type="button" aria-label="Revoke this computer's access" hidden>Remove</button><button id="retry" type="button" aria-label="Refresh connection">↻</button><button id="notify" type="button" hidden>Notify me</button></section>
