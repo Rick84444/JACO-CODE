@@ -506,6 +506,19 @@ try {
   assert.equal(await page.locator('[data-node-id="foundation"]').count(),1,'shared dependency only once');
   assert.equal(await page.locator('path.jaco-intuition-line[data-state="active"]').count(),2,'only real ancestry glows');
   assert.ok(await page.locator('path.jaco-intuition-line[data-state="pending"]').count()>0,'pending lines stay white');
+  await page.getByTestId('strategy-board').evaluate(el=>el.scrollIntoView({block:'start'}));
+  await screenshot('board-mission');
+  const evolution=page.getByTestId('goal-evolution');
+  await page.getByRole('button',{name:'Evolution',exact:true}).click();
+  await evolution.getByText('Spara baslinje').click();
+  await page.route('**/api/aura/workbench/autonomous-cycles',route=>route.fulfill({json:{
+    success:true,schema:'jaco.autonomous-cycle-board/v1',source:'LOCAL_LEDGER',mode:'DETERMINISTIC_SIMULATION',
+    summary:{cycles:12,reviewCasesPassed:100,reviewCasesExecuted:100}
+  }}));
+  await evolution.getByText('Läs labbrapport').click();
+  await evolution.getByText(/100\/100/).waitFor();
+  assert.equal(await page.getByTestId('goal-delta').innerText(),'0/4 → 0/4');
+  await page.getByRole('button',{name:'Mission',exact:true}).click();
   const logo=await page.getByTestId('gameboard-centered-logo').boundingBox();
   const center=await root.boundingBox();
   assert.ok(Math.abs((logo.x+logo.width/2)-(center.x+center.width/2))<12,'intuition aligned with logo');
@@ -525,6 +538,13 @@ try {
   await page.locator('[data-node-id="qa"][data-status="verified"][data-evidence-count="1"]').waitFor({timeout:15000});
   assert.equal(await page.locator('path.jaco-intuition-line[data-state="active"]').count(),0);
   assert.ok(await page.locator('path.jaco-intuition-line[data-state="verified"]').count()>0);
+  await evolution.getByText('0/4 → 1/4').waitFor();
+  await page.getByRole('button',{name:'Evolution',exact:true}).click();
+  await screenshot('board-evolution');
+  await evolution.getByRole('button',{name:'Verification',exact:true}).click();
+  await page.getByRole('dialog',{name:'Verification'}).waitFor();
+  await page.getByRole('button',{name:'Stäng',exact:true}).first().click();
+  passed('Graph receipt changes open the exact step while simulated cases never count');
   await page.getByTestId('gameboard-plan-history').locator('summary').click();
   await page.getByText('Verified test revised the active path').waitFor();
   await page.getByRole('button',{name:'Aktiv gren'}).click();

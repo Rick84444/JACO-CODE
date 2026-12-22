@@ -1,3 +1,4 @@
+import { GoalEvolution } from './GoalEvolution';
 import { FinancialOptionsPanel, type FinancialOptions } from './FinancialOptionsPanel';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, ShieldAlert, MessageSquare, GitBranch, X } from 'lucide-react';
@@ -587,14 +588,14 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
   return <section data-testid="strategy-board" className="min-h-full space-y-3 bg-black p-4 text-neutral-100">
     <style>{BOARD_CSS}</style>
     <header className="space-y-3">
-      <div data-testid="gameboard-centered-logo" className="flex w-full flex-col items-center justify-center gap-1 text-center">
-        <GoalMark size={72} />
+      <div data-testid="gameboard-centered-logo" className="flex w-full items-center justify-center gap-3 text-center">
+        <GoalMark size={34} />
         <h2 className="text-lg tracking-[.08em] font-medium text-sky-50">Intelligence Connected</h2>
-        <p className="text-[10px] uppercase tracking-[.18em] text-sky-200/70">{tr('Aura · levande målmodell','Aura · living goal model')}</p>
+        <p className="hidden md:block text-xs uppercase tracking-widest text-sky-200/70">{tr('Aura · levande målmodell','Aura · living goal model')}</p>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2">
         {plans && plans.length > 1 && <select aria-label={tr('Välj plan', 'Choose plan')} value={plan?.id || ''} onChange={e => { setChosen(e.target.value); setPinned(true); setOpen(null); }}
-          className="max-w-[22rem] rounded border border-neutral-700 bg-black px-2 py-1 text-xs">
+          className="max-w-full md:max-w-[22rem] rounded border border-neutral-700 bg-black px-2 py-1 text-xs">
           {plans.map(p => <option key={p.id} value={p.id}>{short(p.intuition || p.objective)}</option>)}
         </select>}
         {pinned && <button type="button" onClick={()=>{setPinned(false);setChosen(null);setOpen(null);}} className="rounded border border-sky-900 px-2 py-1 text-xs text-sky-200">{tr('Följ Auras aktuella mål','Follow Aura’s current goal')}</button>}
@@ -603,8 +604,15 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
         {onClose && <button type="button" onClick={onClose} title={tr('Tillbaka till Aura', 'Back to Aura')} aria-label={tr('Tillbaka till Aura', 'Back to Aura')} className="flex items-center gap-2 rounded-full border border-white/30 py-0.5 pl-0.5 pr-3 text-xs text-white/80 hover:border-sky-400">Aura</button>}
       </div>
     </header>
-    <p className="text-center text-xs text-neutral-400">{tr('Intuitionen är målet. Aura härleder förutsättningarna baklänges och utför dem i verklig beroendeordning. Klicka på ett steg för att granska varför det behövs.', 'Intuition is the goal. Aura derives prerequisites backwards and executes them in real dependency order. Select a step to inspect why it is needed.')}</p>
-    {positionCurrent && <FinancialOptionsPanel options={observed?.financialOptions} missions={liveMissions.filter(m=>missionControlState(m).steer)} onSaved={load}/>}
+    <nav aria-label={tr('Gå till','Jump to')} className="sticky top-0 z-10 grid grid-cols-4 gap-1 rounded-xl border border-sky-900/50 bg-[#09131f] p-1 text-sm">
+      {['Mission','Live','Evolution',tr('Bevis','Evidence')].map((label,i)=>
+        <button type="button" key={label} className="rounded-lg py-2 text-sky-100 hover:bg-sky-900/50 focus:bg-sky-900/60"
+          onClick={event=>{
+            const section=(event.currentTarget as HTMLElement).closest('section')?.querySelectorAll<HTMLElement>('[data-board-stop]')[i];
+            section?.focus({preventScroll:true});
+            section?.scrollIntoView({block:'start'});
+          }}>{label}</button>)}
+    </nav>
     {(planDecisions.length > 0 || approvalFeed.error) && <section aria-label={tr('Godkännanden', 'Approvals')} data-testid="gameboard-approvals" data-feed-state={approvalFeed.status} className="space-y-2">
       {approvalsCurrent && <div className="text-xs font-semibold uppercase tracking-widest text-amber-300">{tr('Väntar på dig', 'Waiting for you')} ({planDecisions.length})</div>}
       {approvalFeed.error && <p role="status" className="text-xs text-amber-300">{approvalFeed.status === 'stale'
@@ -613,10 +621,42 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       {planDecisions.map(d => <React.Fragment key={d.id}>{approvalsCurrent ? <DecisionRow decision={d} onDone={load}/>
         : <p className="text-sm text-neutral-300">{d.title}</p>}</React.Fragment>)}
     </section>}
+    <div tabIndex={-1} data-board-stop="" className="scroll-mt-16 space-y-3">
+    {planFeed.error && <p role="status" data-testid="gameboard-plan-error" className="text-sm text-amber-300">{planFeed.status === 'stale'
+      ? tr('Senast kända plan visas. En ny läsning misslyckades.', 'Showing the last known plan. A new read failed.')
+      : tr('Planen kunde inte läsas just nu.', 'The plan could not be read right now.')} ({planFeed.error})</p>}
+    {planFeed.status === 'loading' && <p role="status" className="text-xs text-neutral-400">{tr('Läser planen…', 'Reading the plan…')}</p>}
+    {receiptFocus && !plan && <div role="status" className="ic-receipt">
+      <strong>{chosen}</strong><p>{tr('Ingen matchande plan syns ännu. Körstatus är okänd.','No matching plan visible yet. Execution status unknown.')}</p>
+      <button type="button" onClick={()=>setPinned(false)}>{tr('Visa alla mål','Show all goals')}</button>
+    </div>}
+    {!receiptFocus && !plan && startedAt && planCurrent ? <p data-testid="gameboard-fresh" className="text-sm text-neutral-300">{tr('Tavlan är ny. Nästa mål visas här.', 'The board is new. The next goal shows here.')}</p>
+      : !receiptFocus && !plan && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
+      <div className="flex flex-col items-center gap-3"><div>
+        <div className="text-xs uppercase tracking-widest text-sky-300">INTUITION · {tr('registrerat mål','recorded goal')}</div>
+        <div className="text-sm font-semibold text-white">{observed?.operatorGoal?.statement || observed?.missions?.[0]?.goal}</div>
+      </div></div>
+      <p className="text-xs text-amber-200">{planCurrent ? tr('Målet finns, men Aura har ännu inte rapporterat en plan med verifierbara delsteg.', 'The goal exists, but Aura has not yet reported a plan with verifiable steps.') : tr('Målet finns, men planen är inte bekräftad för tillfället.', 'The recorded goal is available, but its plan is not currently confirmed.')}</p>
+      {observed?.missions?.filter(m=>!missionControlState(m).live).slice(0,4).map(m=><div key={m.identity} className="rounded border border-neutral-700 p-2 text-xs">
+        <div className="text-neutral-100">{m.goal}</div><div className="text-neutral-400">{m.status} · {m.verifiedActions} {tr('verifierade verktygssteg', 'verified tool actions')}</div>
+      </div>)}
+      {observed?.next?.text&&<p className="text-xs text-neutral-300">{observed.next.text}</p>}
+    </article>:planCurrent && positionCurrent && <p className="text-sm text-neutral-300">{tr('Inget aktivt mål eller plan observerat. Ge Aura ett mål i chatten.', 'No active goal or plan observed. Give Aura a goal in the chat.')}</p>)}
+
+    {plan && <div data-testid="plan-tree"><ReverseGoalCanvas plan={plan} executionFresh={planCurrent && liveConnection==='live'} waitingOn={waitingOn} onGoal={()=>setOpen('goal')} onSelect={setOpen}/></div>}
+    </div>
+    <div tabIndex={-1} data-board-stop="" className="scroll-mt-16 space-y-3">
+      {!liveMissions.length && <p className="text-sm text-neutral-400">{tr('Inga pågående uppdrag visas','No live missions shown')}</p>}
     {liveMissions.length > 0 && <section aria-label={tr('Pågående uppdrag', 'Missions in progress')} data-testid="gameboard-mission-controls" className="space-y-2">
       <div className="text-xs font-semibold uppercase tracking-widest text-neutral-400">{tr('Pågående uppdrag', 'Missions in progress')} ({liveMissions.length})</div>
       {liveMissions.map(m => <React.Fragment key={m.identity}><MissionControls mission={m} onDone={() => void load()} /></React.Fragment>)}
     </section>}
+      <TeamPanel />
+    </div>
+    <div key={plan?.id} tabIndex={-1} data-board-stop="" className="scroll-mt-16">
+      <GoalEvolution plan={plan} fresh={planCurrent} inspect={setOpen} />
+    </div>
+    <div tabIndex={-1} data-board-stop="" className="scroll-mt-16">
     <section aria-label={tr('Senaste kvitton från chattar', 'Latest receipts from chats')} data-testid="gameboard-link-receipts" data-feed-state={positionFeed.status} className="space-y-2">
       <div className="text-xs font-semibold uppercase tracking-widest text-neutral-400">{tr('Senaste kvitton från chattar', 'Latest receipts from chats')}</div>
       {positionFeed.error && <p role="status" className="text-xs text-amber-300">{positionFeed.status === 'stale'
@@ -633,28 +673,8 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
         <div className="text-neutral-400">mandateId: {receipt.mandateId ? <code className="break-all text-neutral-200">{receipt.mandateId}</code> : tr('saknas i kvittot', 'missing in receipt')}{receipt.createdAt ? ` · ${new Date(receipt.createdAt).toLocaleString()}` : ''}</div>
       </article>) : positionCurrent && <p className="text-xs text-neutral-400">{tr('Inga kvitton från chattar i den här körningen ännu. Skriv en fil från en chatt inom mandatet, så visas samma kvitto här.', 'No receipts from chats in this run yet. Write a file from a chat inside the mandate and the same receipt appears here.')}</p>}
     </section>
-    {planFeed.error && <p role="status" data-testid="gameboard-plan-error" className="text-sm text-amber-300">{planFeed.status === 'stale'
-      ? tr('Senast kända plan visas. En ny läsning misslyckades.', 'Showing the last known plan. A new read failed.')
-      : tr('Planen kunde inte läsas just nu.', 'The plan could not be read right now.')} ({planFeed.error})</p>}
-    {planFeed.status === 'loading' && <p role="status" className="text-xs text-neutral-400">{tr('Läser planen…', 'Reading the plan…')}</p>}
-    {receiptFocus && !plan && <div role="status" className="ic-receipt">
-      <strong>{chosen}</strong><p>{tr('Ingen matchande plan syns ännu. Körstatus är okänd.','No matching plan visible yet. Execution status unknown.')}</p>
-      <button type="button" onClick={()=>setPinned(false)}>{tr('Visa alla mål','Show all goals')}</button>
-    </div>}
-    <TeamPanel />
-    {!receiptFocus && !plan && startedAt && planCurrent ? <p data-testid="gameboard-fresh" className="text-sm text-neutral-300">{tr('Tavlan är ny. Nästa mål visas här.', 'The board is new. The next goal shows here.')}</p>
-      : !receiptFocus && !plan && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
-      <div className="flex flex-col items-center gap-3"><div>
-        <div className="text-xs uppercase tracking-widest text-sky-300">INTUITION · {tr('registrerat mål','recorded goal')}</div>
-        <div className="text-sm font-semibold text-white">{observed?.operatorGoal?.statement || observed?.missions?.[0]?.goal}</div>
-      </div></div>
-      <p className="text-xs text-amber-200">{planCurrent ? tr('Målet finns, men Aura har ännu inte rapporterat en plan med verifierbara delsteg.', 'The goal exists, but Aura has not yet reported a plan with verifiable steps.') : tr('Målet finns, men planen är inte bekräftad för tillfället.', 'The recorded goal is available, but its plan is not currently confirmed.')}</p>
-      {observed?.missions?.filter(m=>!missionControlState(m).live).slice(0,4).map(m=><div key={m.identity} className="rounded border border-neutral-700 p-2 text-xs">
-        <div className="text-neutral-100">{m.goal}</div><div className="text-neutral-400">{m.status} · {m.verifiedActions} {tr('verifierade verktygssteg', 'verified tool actions')}</div>
-      </div>)}
-      {observed?.next?.text&&<p className="text-xs text-neutral-300">{observed.next.text}</p>}
-    </article>:planCurrent && positionCurrent && <p className="text-sm text-neutral-300">{tr('Inget aktivt mål eller plan observerat. Ge Aura ett mål i chatten.', 'No active goal or plan observed. Give Aura a goal in the chat.')}</p>)}
-    {plan && <div data-testid="plan-tree"><ReverseGoalCanvas plan={plan} executionFresh={planCurrent && liveConnection==='live'} waitingOn={waitingOn} onGoal={()=>setOpen('goal')} onSelect={setOpen}/></div>}
+    </div>
+    {positionCurrent && <FinancialOptionsPanel options={observed?.financialOptions} missions={liveMissions.filter(m=>missionControlState(m).steer)} onSaved={load}/>}
     {plan?.changes?.length>0 && <details className="rounded border border-neutral-800 p-3 text-xs text-neutral-300" data-testid="gameboard-plan-history">
       <summary className="cursor-pointer">{tr('Planens versionshistorik','Plan revision history')} · {plan.changes.length}</summary>
       <div className="mt-2 space-y-2">{plan.changes.map((change,i)=><p key={i}>{change.at?new Date(change.at).toLocaleString():tr('Tid okänd','Time unknown')} · {change.reason || tr('Ändring utan orsak','Change without reason')}</p>)}</div>
