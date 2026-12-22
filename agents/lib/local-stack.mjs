@@ -522,9 +522,10 @@ export async function activate(c, { open = false } = {}) {
     fs.unlinkSync(lock); publishLock();
   }
   const startedAt = new Date().toISOString();
+  const startedMono = performance.now();
   let installedGuiOpened = false;
-  const result = { schema: 'jaco.local-startup/v1', runId: `${process.pid}-${Date.now()}`, startedAt, observedAt: startedAt, sequence: 0, state: 'STARTING', phase: 'preflight', runtime: c.runtime, services: [], expected: { browserAttachment: c.cdp }, browserAttachment: c.cdp ? 'PENDING' : 'NOT_REQUIRED', warnings: [] };
-  const checkpoint = phase => { result.phase = phase; result.sequence++; result.observedAt = new Date().toISOString(); save(c, result); };
+  const result = { schema: 'jaco.local-startup/v1', runId: `${process.pid}-${Date.now()}`, startedAt, observedAt: startedAt, sequence: 0, state: 'STARTING', phase: 'preflight', runtime: c.runtime, services: [], expected: { browserAttachment: c.cdp }, browserAttachment: c.cdp ? 'PENDING' : 'NOT_REQUIRED', timings: [], warnings: [] };
+  const checkpoint = phase => { result.phase = phase; result.sequence++; result.observedAt = new Date().toISOString(); result.timings.push({ phase, ms: Math.round(performance.now() - startedMono) }); save(c, result); };
   try {
     const credential = provisionLocalStartupCredential(c);
     if (credential.provisioned) result.warnings.push('LOCAL_GATEWAY_CREDENTIAL_PROVISIONED');

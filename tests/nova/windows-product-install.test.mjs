@@ -212,3 +212,10 @@ test('Windows upgrades refuse a locked bundled Node unless the operator authoriz
   assert.match(proof, /CI_SETUP_LOCK_EXPECTED_SAFE_REFUSAL/);
   assert.match(proof, /CI_SETUP_LOCK_WRONG_PROCESS_OR_DATA_LOST/);
 });
+
+test('Windows CI reports seconds for each installed first-start step', () => {
+  const probe = fs.readFileSync(new URL('../../windows/product/Test-InstalledReadOnly.ps1', import.meta.url), 'utf8');
+  assert.match(probe, /JACO_TIMING mode=\$mode step=/);
+  assert.match(probe, /Add-CiTiming "setup-\$operation"/);
+  assert.match(probe, /Add-CiTiming 'start-total'/);
+});
