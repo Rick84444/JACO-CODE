@@ -738,7 +738,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       <QuantumConversationField active={Boolean(busy)}/>
       <div className="cognitive-chat-heading">
         <span><AuraFace thinking={Boolean(busy)||currentMission?.status==='ACTIVE'} size={5} label={tr('Öppna Gameboard','Open the Gameboard')}/>Aura <span className="cognitive-chat-subtitle">{tr('Samtal & skapande','Conversation & creation')}</span></span>
-        <button type="button" onClick={()=>setShowSettings(v=>!v)} aria-expanded={showSettings} aria-label={tr('Chattinställningar','Chat settings')} title={tr('Modell i Desktop','Desktop model')}><Settings2 size={15}/><span>{modelLabel}</span></button>
+        <button type="button" onClick={()=>setShowSettings(v=>!v)} aria-expanded={showSettings} aria-controls={showSettings?'aura-desktop-settings':undefined} aria-label={tr('Chattinställningar','Chat settings')} title={tr('Modell i Desktop','Desktop model')}><Settings2 size={15}/><span>{modelLabel}</span></button>
       </div>
 
       <details className="cognitive-chat-diagnostics" data-testid="jaco-chat-diagnostics">
@@ -753,7 +753,11 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
         </div>
       </details>
 
-      {showSettings && <DesktopSettings />}
+      {showSettings && (
+        <section id="aura-desktop-settings" aria-label={tr('Modell i Desktop','Desktop model')} className="shrink-0 p-2">
+          <DesktopSettings />
+        </section>
+      )}
       {storageError && <div role="alert" className="px-4 py-2 text-xs text-amber-300">{storageError}{!storageReady&&<button type="button" className="ml-3 underline" onClick={retryStorage}>{tr('Försök läsa igen','Retry reading')}</button>}</div>}
 
       <div ref={scrollRef} onScroll={()=>{const el=scrollRef.current;if(el){const near=el.scrollHeight-el.scrollTop-el.clientHeight<80;followRef.current=near;setFollowing(near);}}} role="log" aria-live="polite" aria-relevant="additions" aria-label={tr('JACO-konversation','JACO conversation')} className="cognitive-chat-scroll">
