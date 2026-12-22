@@ -1,6 +1,6 @@
 /* The Link pages. Frosted glass in anthracite, with the light behind the panels. */
 :root{color-scheme:dark;--ink:#0f1317;--deep:#1a2026;--rise:#ffffff12;--rule:#7fcfff2e;--text:#fff;--soft:#dce6ed;--cyan:#2cc4ff;--teal:#4aa9dc;--alert:#ffc27a;
-  --glass:linear-gradient(155deg,#6d829533,#36434f3d 45%,#1b232b66);--edge:#4cc3ff5c;--rx:0deg;--ry:0deg}
+  --glass:linear-gradient(155deg,#6d829533,#36434f3d 45%,#1b232b66);--edge:#22b4ff;--rx:0deg;--ry:0deg}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 html{background:#1d242b linear-gradient(165deg,#0d1114,#1d242b 55%,#36414c) fixed;min-height:100%}
@@ -15,7 +15,7 @@ p{max-width:64ch}
 small,.quiet{font-size:.9375rem;color:var(--soft)}
 code{font:400 .9375rem/1.5 ui-monospace,"Cascadia Mono",Consolas,monospace;overflow-wrap:anywhere}
 
-.site-bar{display:flex;align-items:center;justify-content:space-between;gap:8px 24px;flex-wrap:wrap;padding:12px max(18px,calc((100vw - 1044px)/2));border-bottom:1px solid var(--edge);background:#12171ccc;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);position:sticky;top:0;z-index:5}
+.site-bar{display:flex;align-items:center;justify-content:space-between;gap:8px 24px;flex-wrap:wrap;padding:12px max(18px,calc((100vw - 1044px)/2));border-bottom:1.5px solid var(--edge);box-shadow:0 0 18px -4px #22b4ff99;background:#12171ccc;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);position:sticky;top:0;z-index:5}
 .logo{display:inline-flex;align-items:center;min-height:52px}
 .logo img{display:block;width:auto;height:clamp(40px,5vw,50px)}
 .site-bar nav{display:flex;gap:4px;margin-inline:-10px}
@@ -111,8 +111,8 @@ body:has(.approval){display:grid;grid-template-rows:auto 1fr}
 .depth i:first-child{left:-12%;top:6%}.depth i:last-child{right:-14%;top:34%;background:radial-gradient(closest-side,#2f8fff52,#2f8fff17 60%,transparent);animation-duration:34s;animation-direction:alternate-reverse}
 @keyframes floor{to{background-position:0 72px,0 72px}}
 @keyframes drift{to{transform:translate3d(18vw,9vh,0) scale(1.15)}}
-.glass,.start .steps,.approval,.assistants:not(.start)>section,.assistants:not(.start)>div{position:relative;border:1px solid var(--edge);border-radius:14px;background:var(--glass);
-  -webkit-backdrop-filter:blur(20px) saturate(1.2);backdrop-filter:blur(20px) saturate(1.2);box-shadow:inset 0 1px 0 #ffffff30,0 26px 60px -28px #000b,0 0 70px -16px #1ea7ff99}
+.glass,.start .steps,.approval,.assistants:not(.start)>section,.assistants:not(.start)>div{position:relative;border:1.5px solid var(--edge);border-radius:14px;background:var(--glass);
+  -webkit-backdrop-filter:blur(20px) saturate(1.2);backdrop-filter:blur(20px) saturate(1.2);box-shadow:inset 0 0 22px -8px #22b4ff8c,0 0 14px -1px #22b4ff80,0 0 74px -14px #1ea7ff99,0 26px 60px -28px #000b}
 .start .steps{padding:8px clamp(16px,3vw,30px) 18px;transform:perspective(1100px) rotateX(var(--rx)) rotateY(var(--ry));transition:transform .35s ease-out}
 .start .steps .path{border-top:0}.start .steps>.pick{border:0}.start .steps{gap:14px}
 .assistants:not(.start)>section,.assistants:not(.start)>div{padding:clamp(18px,3vw,30px)}
