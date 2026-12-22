@@ -1,5 +1,5 @@
 // The live page: one connection to the computer, one reading every few seconds, and nothing read while the page is hidden.
-import { conversation, goalOrder, goalTree, headline, newLines, programs } from './live-view.mjs';
+import { conversation, goalOrder, goalTree, headline, newLines, noteFor, programs } from './live-view.mjs';
 const $ = id => document.getElementById(id);
 const sv = /^sv\b/i.test(navigator.language || '');
 const t = (swedish, english) => sv ? swedish : english;
@@ -12,6 +12,7 @@ const LIVE_MS = 3000, SLOW_MS = 20_000, POINTS = 60;
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
 const clock = at => new Date(at).toLocaleTimeString(sv ? 'sv-SE' : undefined, { hour: '2-digit', minute: '2-digit' });
 const waiting = new Map(), seen = new Map(), history = { cpu: [], mem: [] };
+let aura = [], drawn = '';
 let socket = null, target = null, watching = false, have = null, liveSupported = true, stopped = false, plans = [], notes = [], talk = [], opened = new Set(), touched = new Set();
 
 function call(method, path, body, timeout = 20_000) {
@@ -55,7 +56,7 @@ async function readHosts() {
 }
 function choose(id) {
   if (id === target) return;
-  target = id; have = null; liveSupported = true; plans = []; notes = []; talk = []; seen.clear(); history.cpu = []; history.mem = [];
+  target = id; have = null; liveSupported = true; plans = []; notes = []; talk = []; aura = []; drawn = ''; seen.clear(); history.cpu = []; history.mem = [];
   $('run').replaceChildren(); $('goals').replaceChildren(); $('talk').replaceChildren(); $('programs').replaceChildren(); stopWatching(); void slow(); void live();
 }
 function gate(status) {
@@ -154,17 +155,42 @@ function showGoals() {
     return d;
   }));
 }
-function showTalk() {
-  const list = $('talk'), rows = conversation({ talk, notes, goals: plans }).reverse();
-  const open = new Set([...list.querySelectorAll('details[open]')].map(d => d.dataset.id));
-  if (!rows.length) return list.replaceChildren(el('li', t('Agenterna har inte skrivit till varandra än.', 'The agents have not written to each other yet.')));
-  list.replaceChildren(...rows.map(m => {
-    const li = el('li'), head = el('div'), who = el('span'); who.append(el('b', m.from), m.to.length ? t(' till ', ' to ') + m.to.join(', ') : '');
-    head.append(who, el('time', clock(m.at))); li.append(head);
-    if (m.text && m.text !== m.title) { const d = el('details'); d.dataset.id = m.id; d.open = open.has(m.id); d.append(el('summary', m.title), el('p', m.text)); li.append(d); } else li.append(el('p', m.title));
-    if (m.on) li.append(el('em', t('Jobbar med: ', 'Working on: ') + m.on));
-    return li;
-  }));
+function bubble(m) {
+  const li = el('li', undefined, m.mine ? 'mine' : ''), head = el('div'), who = el('span');
+  who.append(el('b', m.mine ? t('Du', 'You') : m.from), m.to?.length ? t(' till ', ' to ') + m.to.join(', ') : ''); head.append(who, el('time', clock(m.at))); li.append(head);
+  if (m.text && m.text !== m.title && !m.whole) { const d = el('details'); d.dataset.id = m.id; d.append(el('summary', m.title), el('p', m.text)); li.append(d); } else li.append(el('p', m.whole ? m.text : m.title));
+  if (m.on) li.append(el('em', t('Jobbar med: ', 'Working on: ') + m.on));
+  return li;
+}
+function showTalk(follow = false) {
+  const list = $('talk'), rows = [...conversation({ talk, notes, goals: plans }), ...aura].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const key = JSON.stringify(rows); if (key === drawn) return; drawn = key;
+  const open = new Set([...list.querySelectorAll('details[open]')].map(d => d.dataset.id)), low = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+  list.replaceChildren(...rows.length ? rows.map(bubble) : [el('li', t('Skriv till Aura, eller till agenterna.', 'Write to Aura, or to the agents.'))]);
+  for (const d of list.querySelectorAll('details')) d.open = open.has(d.dataset.id);
+  if (low || follow) list.scrollTop = list.scrollHeight;
+}
+async function send(event) {
+  event.preventDefault();
+  const words = $('words').value.trim(), to = document.querySelector('input[name=to]:checked').value; if (!words || $('send').disabled) return;
+  $('send').disabled = true;
+  try {
+    if (to === 'aura') {
+      aura.push({ id: crypto.randomUUID(), at: new Date().toISOString(), mine: true, whole: true, to: ['Aura'], text: words }); $('words').value = ''; showTalk(true);
+      $('sent').textContent = t('Aura skriver…', 'Aura is writing…');
+      const r = await call('POST', '/api/aura/chat', { message: words, interactionMode: 'question', selectedProvider: 'seer', connectedSession: { id: crypto.randomUUID(), source: 'JACO Live' }, messagesHistory: [], ragContext: [] }, 275_000);
+      aura.push({ id: crypto.randomUUID(), at: new Date().toISOString(), whole: true, from: 'Aura', to: [], text: r.reply || r.text || t('Aura svarade inte.', 'Aura did not answer.') });
+      $('sent').textContent = '';
+    } else {
+      const r = await call('POST', '/api/aura/workbench/link/memory/write', { text: noteFor(to, words), kind: 'note', chat: 'Rick', goalId: '' });
+      if (r.entry) notes = [...notes, r.entry]; $('words').value = '';
+      $('sent').textContent = t('Skickat. Agenterna läser det nästa gång de startar.', 'Sent. The agents read it the next time they start.');
+    }
+  } catch (e) {
+    $('sent').textContent = e.message === 'AURA_PLAN_SELECTION_CHANGED' ? t('Aura har ingen modell vald. Öppna Modellanslutningar i JACO på datorn, välj ChatGPT och Använd i Auras chatt.', 'Aura has no model selected. Open Model connections in JACO on the computer, choose ChatGPT and Use for Aura chat.')
+      : ['TIMEOUT', 'CONNECTION_LOST'].includes(e.message) ? t('Svaret kom inte fram. Det kan ändå ha nått datorn.', 'The answer did not arrive. The message may still have reached the computer.')
+      : t('Meddelandet skickades inte: ', 'The message was not sent: ') + (e.words || e.message);
+  } finally { $('send').disabled = false; showTalk(true); }
 }
 function showPrograms(health, processes) {
   const list = programs(processes), top = Math.max(1, ...list.map(p => p.ramMb)), closable = list.filter(p => !p.protected);
@@ -216,6 +242,8 @@ async function slow() {
 
 $('watch').addEventListener('click', () => { watching = true; $('watch').disabled = true; $('watch').textContent = t('Hämtar bilden…', 'Getting the picture…'); void live(); });
 $('stop').addEventListener('click', () => stopWatching());
+$('write').addEventListener('submit', send);
+$('words').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && matchMedia('(hover: hover)').matches) { event.preventDefault(); $('write').requestSubmit(); } });
 $('ask-yes').addEventListener('click', () => void closeProgram());
 $('ask-no').addEventListener('click', () => $('ask').close());
 $('host').addEventListener('change', () => { choose($('host').value); void readHosts(); });

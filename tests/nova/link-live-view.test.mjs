@@ -95,3 +95,12 @@ test('the page writes text as text, and closing a program always asks first', ()
   assert.equal(js.match(/workspace\/kill-process/g).length, 1);
   assert.match(js, /\$\('ask-yes'\)\.addEventListener\('click', \(\) => void closeProgram\(\)\)/);
 });
+
+test('what the owner writes reaches the agents in their form and comes back as his own message', async () => {
+  const { noteFor } = await import('../../site/jacocode.com/public/link/live-view.mjs');
+  const text = noteFor('alla', 'Ta tjänsterna först.\nSedan starten.');
+  assert.match(text, /^TILL: Claude, ChatGPT, Muse \| FRÅN: Rick \| ÄRENDE: Ta tjänsterna först\. Sedan starten\.\n/);
+  const [row] = conversation({ notes: [{ id: '1', at: at(1), chat: 'Rick', text }] });
+  assert.equal(row.mine, true); assert.deepEqual(row.to, ['Claude', 'ChatGPT', 'Muse']);
+  assert.equal(conversation({ notes: [{ id: '2', at: at(1), chat: 'Claude', text: 'Hej' }] })[0].mine, false);
+});

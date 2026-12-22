@@ -24,10 +24,10 @@ const HEAD = /^TILL:\s*([^|\n]+)\|\s*FR[ÅA]N:\s*([^|\n]+)\|\s*(?:ÄRENDE:\s*)?(
 export function conversation({ talk = [], notes = [], goals = [] }, limit = 30) {
   const goalName = new Map(goals.map(g => [g.id, clean(g.intuition || g.objective || g.title)]));
   const said = [
-    ...talk.map(m => ({ id: m.id, at: m.at, from: personName(m.from), to: (m.to || []).map(personName), title: headline(m.subject), text: plainWords(m.text), on: m.on || null })),
+    ...talk.map(m => ({ id: m.id, at: m.at, from: personName(m.from), to: (m.to || []).map(personName), mine: personName(m.from) === 'Rick', title: headline(m.subject), text: plainWords(m.text), on: m.on || null })),
     ...notes.map(n => {
       const head = HEAD.exec(n.text || ''), body = head ? n.text.slice(head[0].length) : n.text;
-      return { id: n.id, at: n.at, from: personName(head ? head[2] : n.chat), to: head ? head[1].split(',').map(personName) : [], title: headline(head ? head[3] || body : body), text: plainWords(body), on: n.goalId ? headline(goalName.get(n.goalId) || '', 90) || null : null };
+      return { id: n.id, at: n.at, from: personName(head ? head[2] : n.chat), to: head ? head[1].split(',').map(personName) : [], mine: Boolean(head) && personName(head[2]) === 'Rick', title: headline(head ? head[3] || body : body), text: plainWords(body), on: n.goalId ? headline(goalName.get(n.goalId) || '', 90) || null : null };
     }),
   ].filter(m => m.title && Number.isFinite(Date.parse(m.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const seen = new Set();
@@ -69,3 +69,5 @@ export function newLines(seen, done) {
   for (const d of fresh) seen.set(d.id, d.status);
   return fresh.map(d => ({ id: d.id, at: d.at, text: headline(d.label, 200), state: d.status === 'DONE' ? (d.verified ? 'ok' : 'done') : ['FAILED', 'REJECTED'].includes(d.status) ? 'bad' : 'wait' }));
 }
+/** What the owner writes to the agents, in the form they already read. */
+export const noteFor = (to, words) => `TILL: ${to === 'alla' ? 'Claude, ChatGPT, Muse' : to} | FRÅN: Rick | ÄRENDE: ${headline(words, 80)}\n${String(words).trim()}`;
