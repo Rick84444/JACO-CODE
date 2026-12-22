@@ -17,9 +17,9 @@
 <nav class="tabs" aria-label="JACO Remote navigation">
 <button data-view="core" aria-current="page">Desktop</button><button data-view="chat">Aura</button><button data-view="call">Call</button><button data-view="chats">Chats</button><button data-view="ide">Tools</button><button data-view="desktop" hidden>Desktop preview</button><button data-view="plan">Plan</button><button data-view="memory">Memory</button><button data-view="decisions">Approvals</button></nav>
 <div id="surface"><section id="core" class="view core-view">
-<div class="desktop-launch"><button data-go="call" class="contact"><jaco-aura-button visual size="small" state="idle"></jaco-aura-button><span>Aura<small>Start a call</small></span></button>
+<section class="link-simple" aria-labelledby="linkSimpleTitle"><h2 id="linkSimpleTitle">Tell your computer what to do</h2><p>Write it in your own words. The computer does the work and shows a receipt when it is done.</p><div class="link-simple-examples"><button type="button" data-example="Check my computer and tell me if anything needs attention.">Check my computer</button><button type="button" data-example="Clean up my desktop and show me a receipt of what changed.">Clean up my desktop</button><button type="button" data-example="Write a short note for me and save it on my computer.">Write a short note</button></div><small>Connected. Working. Done. Money and deleting always ask first.</small></section><div class="desktop-launch"><button data-go="call" class="contact"><jaco-aura-button visual size="small" state="idle"></jaco-aura-button><span>Aura<small>Start a call</small></span></button>
 <button data-go="chat">Chat<small>New mission</small></button><button data-go="plan">Gameboard<small>Track work</small></button><button data-go="ide">Local tools<small>Files &amp; system</small></button></div>
-<article class="hud chats-hud" aria-labelledby="chatsTitle"><h3 id="chatsTitle">CONNECTED CHATS <button type="button" class="link-btn" data-go="chats">MANAGE</button></h3><ul id="chatStrip" class="chat-strip"></ul></article>
+<details class="link-advanced"><summary>More details</summary><article class="hud chats-hud" aria-labelledby="chatsTitle"><h3 id="chatsTitle">CONNECTED CHATS <button type="button" class="link-btn" data-go="chats">MANAGE</button></h3><ul id="chatStrip" class="chat-strip"></ul></article>
 <div class="actions"><button id="refresh-dashboard" type="button">Read dashboard</button><small id="dashboard-status" role="status">Computer presence updates automatically. Read the dashboard to load runtime details.</small></div>
 <div class="kpis">
 <article id="kpiPc" class="kpi"><h3>Computer</h3><b>—</b><em>checking</em></article>
@@ -35,7 +35,7 @@
 <article class="hud"><h3>Activity <span class="live">Live</span></h3><canvas id="flow" class="flow" aria-label="Round-trip time of each request to your computer"></canvas></article>
 <article class="hud"><h3>Security</h3><ul class="protocols">
 <li>TLS transport<b id="protoTls">—</b></li><li>Operator approvals<b id="protoManual">—</b></li><li>Push alerts<b id="protoPush">—</b></li><li>Runtime identity<b id="protoRuntime">—</b></li></ul></article>
-<article class="hud"><h3>Event log</h3><ul id="events" class="events"></ul></article>
+<article class="hud"><h3>Event log</h3><ul id="events" class="events"></ul></article></details>
 
 </section>
 </div>
