@@ -2,8 +2,8 @@
    (obsidian work surfaces, brushed titanium chrome, one restrained blue accent). Shared by every /link page.
    Font: Helvetica, as Rick chose for the web. Presentation only: scripts depend on ids, not on this file. */
 :root{
-  --jd-bg:#1c2025;--jd-surface:#282d33;--jd-raised:#363c44;--jd-line:#dfe8ee24;--jd-edge:#59636d;
-  --jd-text:#e5eaf0;--jd-muted:#b2bcc7;--jd-subtle:#9ba6b2;--jd-accent:#4fdcf0;--jd-active:#4fdcf0;--jd-titanium:#c5ced6;
+  --jd-bg:#151a1f;--jd-surface:#1f272e;--jd-raised:#2b3640;--jd-line:#7fcfff2e;--jd-edge:#3f7fa6;
+  --jd-text:#ffffff;--jd-muted:#dce6ed;--jd-subtle:#9ba6b2;--jd-accent:#2cc4ff;--jd-active:#2cc4ff;--jd-titanium:#c5ced6;
   --jd-ok:#8ed8bf;--jd-warn:#d6b27b;--jd-bad:#f19a9a;
   --jd-brushed:repeating-linear-gradient(90deg,#ffffff05 0 1px,#00000000 1px 3px,#00000008 3px 4px),linear-gradient(175deg,#30363d 0%,#242a31 27%,#191e25 72%,#222830 100%);
   --jd-font:"Helvetica Neue",Helvetica,Arial,sans-serif;
