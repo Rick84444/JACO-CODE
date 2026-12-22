@@ -30,6 +30,32 @@ export function createPlanComments({ file, now = () => new Date() }) {
   return store;
 }
 
+// The Gameboard shows a limited number of goals. An order written on a goal is activity too: without it, a goal that
+// agents still talk on falls outside the list and the operator never sees the order.
+// since: when the operator started the board over. Older goals keep their history but are not listed.
+export function goalsToShow(graphs, comments = [], limit = 10, since = 0) {
+  const latest = new Map();
+  for (const c of comments) {
+    const at = Date.parse(c?.at);
+    if (Number.isFinite(at) && at > (latest.get(c.graphId) || 0)) latest.set(c.graphId, at);
+  }
+  const activity = g => Math.max((Number(g?.updated_at) || 0) * 1000, latest.get(g?.id) || 0);
+  return graphs.filter(g => !since || (Number(g?.created_at) || 0) * 1000 >= since).sort((a, b) => activity(b) - activity(a)).slice(0, limit);
+}
+
+// Starting over is a mark in time, never a deletion, so the operator can take it back.
+export function createBoardStart({ file, now = () => Date.now() }) {
+  const read = () => { try { const at = JSON.parse(fs.readFileSync(file, 'utf8')).startedAt; return Number.isFinite(at) ? at : 0; } catch { return 0; } };
+  const write = startedAt => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ startedAt }) + '\n'); fs.renameSync(tmp, file);
+    return startedAt;
+  };
+  // Goals are stored in whole seconds; round up so a goal from the same second does not stay on the new board.
+  return { read, start: () => write(Math.ceil((now() + 1) / 1000) * 1000), undo: () => write(0) };
+}
+
 const SETTLED_STEP = new Set(['VERIFIED', 'SUPERSEDED', 'CANCELLED', 'FAILED']);
 const ENDED_GOAL = new Set(['VERIFIED', 'COMPLETED', 'CANCELLED', 'SUPERSEDED']);
 
