@@ -3,8 +3,8 @@ import { readAuraResponse } from '../lib/auraApi.mjs';
 import { useUiLanguage } from '../i18n/UiLanguage';
 
 // Computer Health: internet, memory, disk, processor, the AI clients set up on this computer, and what JACO
-// recommends. Reading is free. Every change runs only from a Run button here (POST /health/run is same-origin
-// only and is not reachable through JACO Link). Chats can only add a suggestion to the list below.
+// recommends. A local opt-in enables the existing guardian maintenance cycle. POST /health/run is same-origin
+// only and is not reachable through JACO Link. Chats can only add a suggestion to the list below.
 interface Recommendation { id: string; level: 'info' | 'warn' | 'critical'; title: string; detail: string; action: { id: string; label: string } | null }
 interface Suggestion { id: string; action: string; reason: string; from: string; at: string | null }
 interface Health {
@@ -19,6 +19,7 @@ interface Health {
   topProcesses?: { pid: number; name: string; ramMb: number; protected: boolean }[];
   recommendations: Recommendation[];
   pending: Suggestion[];
+  maintenance?: { enabled: boolean; checkedAt: string | null; lastAction: string; archiveId: string | null; savedBytes: number | null; candidateCount: number | null; cpuLoadPct: number | null };
 }
 
 const tone = (pct: number | null, warn: number, crit: number) => pct === null ? 'bg-neutral-600' : pct >= crit ? 'bg-red-500' : pct >= warn ? 'bg-amber-500' : 'bg-cyan-400';
@@ -78,6 +79,15 @@ export const ComputerHealthView: React.FC = () => {
         {!health && !error && <div className="text-neutral-400">{tr('Kontrollerar datorn…', 'Checking this computer…')}</div>}
         {health && <>
           <div className="text-neutral-400 break-words">{health.computer.name} · {health.computer.platform} {health.computer.arch} · Node.js {health.computer.node}</div>
+          {health.maintenance && <div className="border border-neutral-700 rounded p-2 space-y-2">
+            <div className="flex items-center justify-between gap-2"><strong>Cognitive Health</strong><span className={health.maintenance.enabled ? 'text-emerald-300' : 'text-neutral-400'}>{health.maintenance.enabled ? tr('Aktivt', 'Active') : tr('Pausat', 'Paused')}</span></div>
+            <div className="text-neutral-400">{tr('Lokalt underhåll: komprimerar JACO-väktarens logg med verifierad återställningskopia, och söker efter möjliga förbättringar. Inga privata filer eller externa program avslutas.', 'Local maintenance: compresses the JACO guardian log with a verified restore copy and searches for candidate improvements. No private files or external programs are stopped.')}</div>
+            <button disabled={Boolean(busy)} onClick={() => void post('run', {action: health.maintenance!.enabled ? 'disable-health-maintenance' : 'enable-health-maintenance'}, 'maintenance')} className="px-2 py-1 rounded bg-cyan-700 hover:bg-cyan-600 disabled:opacity-50">{health.maintenance.enabled ? tr('Pausa underhåll', 'Pause maintenance') : tr('Aktivera underhåll', 'Enable maintenance')}</button>
+            {health.maintenance.checkedAt && <div>{tr('Senaste kontroll', 'Last check')}: {new Date(health.maintenance.checkedAt).toLocaleString()} · {health.maintenance.lastAction}</div>}
+            {health.maintenance.savedBytes !== null && <div>{tr('Senast komprimerat', 'Latest compression')}: {(health.maintenance.savedBytes / (1024*1024)).toFixed(2)} MB</div>}
+            {health.maintenance.archiveId && <div className="break-all text-neutral-500">{tr('Återställnings-ID', 'Restore ID')}: {health.maintenance.archiveId}</div>}
+            <div>{tr('GitHub-kandidater (ej verifierade)', 'GitHub candidates (unverified)')}: {health.maintenance.candidateCount ?? 0}</div>
+          </div>}
           <div className="space-y-2">
             <div className="flex justify-between"><span>{tr('Internet', 'Internet')}</span>
               <span className={health.internet.ok ? 'text-emerald-300' : 'text-red-300'}>{health.internet.ok ? tr(`Uppe, ${Math.round(health.internet.latencyMs ?? 0)} ms`, `Reachable, ${Math.round(health.internet.latencyMs ?? 0)} ms`) : tr('Ingen anslutning', 'Not reachable')}</span></div>
@@ -125,10 +135,11 @@ export const ComputerHealthView: React.FC = () => {
                 {r.action && <button disabled={Boolean(busy)} onClick={() => void post('run', { action: r.action!.id }, r.id)} className="px-2 py-1 rounded bg-cyan-700 hover:bg-cyan-600 disabled:opacity-50">{busy === r.id ? '…' : r.action.label}</button>}
               </li>)}
             </ul>
-            <div className="text-neutral-500 mt-2">{tr('JACO ändrar inget på datorn förrän du klickar på en knapp.', 'JACO changes nothing on this computer until you click a button.')}</div>
+            <div className="text-neutral-500 mt-2">{tr('Lokala åtgärder kräver ett klick. Automatiskt underhåll använder den lokala inställningen ovan.', 'Local actions require a click. Automatic maintenance uses the local setting above.')}</div>
           </div>
         </>}
       </div>
     </section>
   );
 };
+
