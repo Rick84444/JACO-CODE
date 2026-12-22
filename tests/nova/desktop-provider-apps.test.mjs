@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {DESKTOP_APPS,parseDesktopCommand,providerDesktopStatus} from '../../runtime/src/lib/workspaceActions.mjs';
 test('each provider is a separate application with a canonical desktop command',()=>{
- for(const id of ['chatgpt','claude','gemini']){
+ for(const id of ['chatgpt','claude','gemini','codex']){
   assert.equal(DESKTOP_APPS[id].group,'Providers');
   assert.deepEqual(parseDesktopCommand('/desktop open '+id),{action:'open',app:id});
  }
@@ -31,4 +32,23 @@ test('AUTH_REQUIRED relay shows the connect action, never a dead end',async()=>{
  assert.equal(linkContactState({success:false,state:'CONNECTED'}).online,false);
  const rows=dedupeProviders([{name:'Remote Bridge',status:'READY'},{name:'Remote Bridge',status:'READY'},{id:'git',name:'Git'}]);
  assert.deepEqual(rows.map(r=>r.name),['Remote Bridge','Git']);
+});
+
+test('Codex is its own provider card and its CLI state is never inferred',()=>{
+ assert.deepEqual(DESKTOP_APPS.codex.checks,['/api/aura/workbench/brains']);
+ const missing=providerDesktopStatus('codex',{brains:{success:true,brains:[{id:'codex',installed:false,loggedIn:false,detail:'CLI_NOT_INSTALLED'}]}});
+ assert.equal(missing.account,'CLI_NOT_INSTALLED');assert.equal(missing.cliInstalled,false);assert.deepEqual(missing.models,[]);
+ const out=providerDesktopStatus('codex',{brains:{success:true,brains:[{id:'codex',installed:true,loggedIn:false,registered:false}]}});
+ assert.equal(out.account,'CLI_NOT_SIGNED_IN');assert.equal(out.cliRegistered,false);
+ const signed=providerDesktopStatus('codex',{brains:{success:true,brains:[{id:'codex',installed:true,loggedIn:true,registered:true}]}});
+ assert.equal(signed.account,'CLI_SIGNED_IN');assert.equal(signed.cliLoggedIn,true);assert.deepEqual(signed.models,[]);
+ assert.equal(providerDesktopStatus('codex').account,'UNKNOWN');
+ assert.equal(providerDesktopStatus('codex',{brains:{success:false,brains:[{id:'codex',installed:true,loggedIn:true}]}}).account,'UNKNOWN');
+});
+test('stage gallery opens Codex through providerView with install and login actions',()=>{
+ const stage=readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
+ assert.equal(stage.split("['chatgpt','claude','gemini','codex']").length-1,2);
+ assert.match(stage,/npm i -g @openai\/codex/);
+ assert.match(stage,/\/api\/aura\/workbench\/brains\/codex\/login/);
+ assert.match(stage,/Model access not verified/);
 });
