@@ -41,12 +41,13 @@ test('the team list shows who holds what, and reading it never changes it', () =
   assert.equal(readTeamBoard(file).connected, false);
   assert.equal(fs.existsSync(file), false);
   const db = new DatabaseSync(file);
-  db.exec(`CREATE TABLE items(id TEXT, target TEXT, kind TEXT, subject TEXT, priority INTEGER, status TEXT, holder TEXT, note TEXT, proof TEXT, updated INTEGER);
+  db.exec(`CREATE TABLE items(id TEXT, target TEXT, kind TEXT, subject TEXT, priority INTEGER, status TEXT, holder TEXT, note TEXT, proof TEXT, updated INTEGER, at INTEGER, sender TEXT, body TEXT, reply_to TEXT);
     CREATE TABLE settings(key TEXT, value TEXT);
     INSERT INTO settings VALUES('paused','true');
-    INSERT INTO items VALUES('a','|muse|chatgpt|','task','Open',1,'OPEN',NULL,NULL,NULL,1000),('b','|claude|','task','Taken',5,'TAKEN','claude','n',NULL,2000),('c','|muse|','message','Mail',1,'OPEN',NULL,NULL,NULL,1);`);
+    INSERT INTO items VALUES('a','|muse|chatgpt|','task','Open',1,'OPEN',NULL,NULL,NULL,1000,1000,'claude','{}',NULL),('b','|claude|','task','Taken',5,'TAKEN','claude','n',NULL,2000,2000,'muse','{}',NULL),('c','|muse|','message','Mail',1,'OPEN',NULL,NULL,NULL,1,3000,'claude','{"text":"Hej"}','a');`);
   db.close();
   const team = readTeamBoard(file);
   assert.equal(team.paused, true);
+  assert.deepEqual(team.talk.map(m => [m.from, m.to, m.subject, m.text, m.on]), [['claude', ['muse'], 'Mail', 'Hej', 'Open']]);
   assert.deepEqual(team.tasks.map(t => [t.id, t.who, t.status]), [['b', ['claude'], 'TAKEN'], ['a', ['muse', 'chatgpt'], 'OPEN']]);
 });

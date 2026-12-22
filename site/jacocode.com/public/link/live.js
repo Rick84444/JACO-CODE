@@ -1,0 +1,232 @@
+// The live page: one connection to the computer, one reading every few seconds, and nothing read while the page is hidden.
+import { conversation, goalOrder, goalTree, headline, newLines, programs } from './live-view.mjs';
+const $ = id => document.getElementById(id);
+const sv = /^sv\b/i.test(navigator.language || '');
+const t = (swedish, english) => sv ? swedish : english;
+if (sv) {
+  document.documentElement.lang = 'sv';
+  for (const el of document.querySelectorAll('[data-sv]')) el.textContent = el.dataset.sv;
+  for (const el of document.querySelectorAll('[data-sv-label]')) el.setAttribute('aria-label', el.dataset.svLabel);
+}
+const LIVE_MS = 3000, SLOW_MS = 20_000, POINTS = 60;
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
+const clock = at => new Date(at).toLocaleTimeString(sv ? 'sv-SE' : undefined, { hour: '2-digit', minute: '2-digit' });
+const waiting = new Map(), seen = new Map(), history = { cpu: [], mem: [] };
+let socket = null, target = null, watching = false, have = null, liveSupported = true, stopped = false, plans = [], notes = [], talk = [], opened = new Set(), touched = new Set();
+
+function call(method, path, body, timeout = 20_000) {
+  if (socket?.readyState !== WebSocket.OPEN || !target) return Promise.reject(Error('PC_OFFLINE'));
+  const id = crypto.randomUUID(), at = target;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { waiting.delete(id); reject(Error('TIMEOUT')); }, timeout);
+    waiting.set(id, { resolve: value => at === target ? resolve(value) : reject(Error('OTHER_COMPUTER')), reject, timer });
+    socket.send(JSON.stringify({ type: 'rpc', id, target: at, method, path, ...(body ? { body } : {}) }));
+  });
+}
+function connect() {
+  const url = new URL('/link/ws?role=phone', location.href); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  socket = new WebSocket(url);
+  socket.addEventListener('open', () => { void readHosts(); });
+  socket.addEventListener('message', event => {
+    let m; try { m = JSON.parse(event.data); } catch { return; }
+    const w = m.type === 'rpc_result' && waiting.get(m.id); if (!w) return;
+    waiting.delete(m.id); clearTimeout(w.timer);
+    if (m.status >= 200 && m.status < 300) w.resolve(m.body);
+    else w.reject(Object.assign(Error(m.body?.error || 'HTTP_' + m.status), { words: m.body?.message, status: m.status }));
+  });
+  socket.addEventListener('close', () => {
+    for (const w of waiting.values()) { clearTimeout(w.timer); w.reject(Error('CONNECTION_LOST')); } waiting.clear();
+    say(t('Tappade kontakten. Försöker igen…', 'Lost the connection. Trying again…')); setTimeout(connect, 5000);
+  });
+}
+const say = text => { if ($('state').textContent !== text) $('state').textContent = text; };
+
+async function readHosts() {
+  let r; try { r = await fetch('/link/v1/hosts', { cache: 'no-store' }); } catch { return; }
+  if (!r.ok) return gate(r.status);
+  const { hosts = [] } = await r.json(), online = hosts.filter(h => h.online);
+  if (!hosts.length) { gate(0); return; }
+  $('gate').hidden = true; $('live').hidden = false;
+  if (!online.some(h => h.deviceId === target)) { choose(online[0]?.deviceId || null); }
+  $('pick').hidden = online.length < 2;
+  $('host').replaceChildren(...online.map(h => { const o = el('option', h.label || t('Windows-dator', 'Windows computer')); o.value = h.deviceId; o.selected = h.deviceId === target; return o; }));
+  $('pc').textContent = hosts.find(h => h.deviceId === target)?.label || hosts[0].label || t('Din dator', 'Your computer');
+  if (!target) say(t('Datorn är inte igång. Starta JACO på den.', 'The computer is not running. Start JACO on it.'));
+}
+function choose(id) {
+  if (id === target) return;
+  target = id; have = null; liveSupported = true; plans = []; notes = []; talk = []; seen.clear(); history.cpu = []; history.mem = [];
+  $('run').replaceChildren(); $('goals').replaceChildren(); $('talk').replaceChildren(); $('programs').replaceChildren(); stopWatching(); void slow(); void live();
+}
+function gate(status) {
+  $('live').hidden = true; $('gate').hidden = false;
+  const go = $('gate-go'); go.hidden = false;
+  if (status === 401) $('gate-text').textContent = t('Logga in, så ser du vad som händer på den.', 'Sign in to see what happens on it.');
+  else if (status === 403) $('gate-text').textContent = t('Ditt konto har inte tillgång än. Byt konto om du har ett annat.', 'Your account does not have access yet. Switch account if you have another.');
+  else if (status === 0) { $('gate-text').textContent = t('Ingen dator är kopplad än.', 'No computer is connected yet.'); go.textContent = t('Kom igång', 'Get started'); go.href = '/link/install.html'; }
+  else { $('gate-text').textContent = t('JACO Link svarar inte just nu. Sidan försöker igen.', 'JACO Link does not answer right now. This page tries again.'); go.hidden = true; }
+  return status;
+}
+
+function draw(id, values) {
+  const c = $(id), ratio = Math.min(2, devicePixelRatio || 1), w = c.clientWidth * ratio, h = c.clientHeight * ratio;
+  if (!w) return; c.width = w; c.height = h;
+  const g = c.getContext('2d'), x = i => (i + POINTS - values.length) * w / (POINTS - 1), y = v => h - 2 * ratio - v / 100 * (h - 4 * ratio);
+  if (values.length < 2) return;
+  g.beginPath(); values.forEach((v, i) => i ? g.lineTo(x(i), y(v)) : g.moveTo(x(0), y(v)));
+  g.strokeStyle = '#4fdcf0'; g.lineWidth = 2 * ratio; g.lineJoin = 'round'; g.stroke();
+  g.lineTo(x(values.length - 1), h); g.lineTo(x(0), h); g.closePath(); g.fillStyle = '#4fdcf022'; g.fill();
+}
+const push = (list, value) => { if (Number.isFinite(value)) { list.push(value); if (list.length > POINTS) list.shift(); } };
+const pct = value => Number.isFinite(value) ? Math.round(value) + ' %' : '–';
+function showLoad(load) {
+  push(history.cpu, load.cpuPct); push(history.mem, load.memoryUsedPct);
+  $('cpu').textContent = pct(load.cpuPct); $('mem').textContent = pct(load.memoryUsedPct);
+  draw('cpu-line', history.cpu); draw('mem-line', history.mem);
+}
+function line(at, text, state) {
+  const box = $('run'), low = box.scrollHeight - box.scrollTop - box.clientHeight < 40, p = el('p', undefined, state), time = el('time', clock(at));
+  p.append(time, el('span', text)); box.append(p); while (box.children.length > 200) box.firstChild.remove();
+  if (low) box.scrollTop = box.scrollHeight;
+}
+
+const REASONS = {
+  CREDENTIAL_WINDOW_OPEN: ['En lösenordshanterare är öppen, så skärmen är dold.', 'A password manager is open, so the screen is hidden.'],
+  SCREEN_IMAGES_NOT_ALLOWED: ['Skärmbilder är avstängda på datorn. Slå på dem i JACO.', 'Screen pictures are turned off on the computer. Turn them on in JACO.'],
+  WORKSPACE_TOOLS_OFF: ['Datorns verktyg är avstängda. Öppna Enheter och JACO Link på datorn.', 'The computer’s tools are off. Open Devices and JACO Link on the computer.'],
+  WINDOWS_NOT_READABLE: ['Datorn kan inte läsa vilka fönster som är öppna, så skärmen är dold.', 'The computer cannot read which windows are open, so the screen is hidden.'],
+};
+function stopWatching(reason) {
+  watching = false; have = null; $('screen').hidden = true; $('screen').removeAttribute('src'); $('off').hidden = false; $('shown').hidden = true; $('watch').disabled = false;
+  $('watch').textContent = t('Visa skärmen', 'Show the screen');
+  if (reason) $('why').textContent = reason;
+}
+function showScreen(s) {
+  if (!watching || !s) return;
+  if (s.state === 'LIVE') {
+    have = s.sha256; $('screen').src = `data:image/png;base64,${s.data}`; $('screen').width = s.width; $('screen').height = s.height;
+    $('screen').alt = t('Datorns skärm just nu', 'The computer’s screen right now'); $('screen').hidden = false; $('off').hidden = true; $('shown').hidden = false;
+  }
+  if (s.at) $('shown-at').textContent = t('Skärmen ', 'The screen at ') + new Date(s.at).toLocaleTimeString(sv ? 'sv-SE' : undefined);
+  if (s.state === 'HIDDEN') { have = null; $('screen').hidden = true; $('screen').removeAttribute('src'); $('off').hidden = false; $('why').textContent = (REASONS[s.reason] || REASONS.WINDOWS_NOT_READABLE)[sv ? 0 : 1]; }
+  if (s.state === 'OFF') stopWatching(REASONS[s.reason]?.[sv ? 0 : 1] || t('Skärmströmmen är inte igång på datorn just nu.', 'The screen stream is not running on the computer right now.'));
+}
+
+let liveBusy = false;
+async function live() {
+  if (liveBusy || !target || document.hidden || !liveSupported) return;
+  liveBusy = true;
+  try {
+    const d = await call('POST', '/api/aura/workbench/link/live', { image: watching, ...(have ? { have } : {}) });
+    say(t('Ansluten. Uppdateras hela tiden.', 'Connected. Updating all the time.'));
+    showLoad(d.load); for (const l of newLines(seen, d.done)) line(l.at || d.at, l.text, l.state);
+    if (JSON.stringify(d.team?.talk) !== JSON.stringify(talk)) { talk = d.team?.talk || []; showTalk(); }
+    showScreen(d.screen);
+  } catch (e) {
+    // An older JACO on the computer does not know this reading. The rest of the page still works.
+    if (['REMOTE_CALL_NOT_PERMITTED', 'HTTP_404'].includes(e.message) || e.status === 404) {
+      liveSupported = false; $('watch').disabled = true; $('why').textContent = t('Skärmen och händelserna kräver nästa version av JACO på datorn.', 'The screen and the events need the next version of JACO on the computer.');
+      say(t('Ansluten. Uppdatera JACO på datorn för hela livebilden.', 'Connected. Update JACO on the computer for the full live view.'));
+    } else if (e.message === 'QUOTA_EXCEEDED') { stopped = true; say(e.words || t('Kontots anrop är slut.', 'Your account has no calls left.')); }
+    else if (!['PC_OFFLINE', 'CONNECTION_LOST', 'OTHER_COMPUTER'].includes(e.message)) say(t('Datorn svarar långsamt…', 'The computer answers slowly…'));
+  } finally { liveBusy = false; }
+}
+
+function stepNode(step, path) {
+  const d = el('details'), s = el('summary'), id = path + '/' + step.key;
+  d.className = step.status === 'VERIFIED' ? 'ok' : step.status === 'FAILED' ? 'bad' : ['RUNNING', 'DISPATCHED'].includes(step.status) ? 'on' : '';
+  s.append(el('span', step.title), el('small', step.words)); d.append(s);
+  if (step.failure || (step.detail && step.detail !== step.title)) d.append(el('p', step.failure || step.detail));
+  for (const child of step.children) d.append(stepNode(child, id));
+  if (d.children.length === 1) d.classList.add('leaf');
+  d.open = opened.has(id); d.addEventListener('toggle', () => { touched.add(id); d.open ? opened.add(id) : opened.delete(id); });
+  return d;
+}
+function showGoals() {
+  const box = $('goals'); if (!plans.length) { box.replaceChildren(el('p', t('Inget mål just nu.', 'No goal right now.'))); return; }
+  box.replaceChildren(...goalOrder(plans).slice(0, 6).map((p, i) => {
+    const id = 'goal/' + p.id, steps = goalTree(p);
+    if (i === 0 && !touched.has(id)) opened.add(id);
+    const d = el('details'), s = el('summary'), done = p.progress?.done || 0, total = p.progress?.total || 0;
+    s.append(el('span', headline(p.intuition || p.objective || p.title, 120)), el('small', t(`${done} av ${total} delmål klara`, `${done} of ${total} subgoals done`)));
+    d.append(s, ...steps.map(step => stepNode(step, id))); d.className = p.status === 'VERIFIED' ? 'ok' : p.status === 'FAILED' ? 'bad' : 'on';
+    d.open = opened.has(id); d.addEventListener('toggle', () => { touched.add(id); d.open ? opened.add(id) : opened.delete(id); });
+    return d;
+  }));
+}
+function showTalk() {
+  const list = $('talk'), rows = conversation({ talk, notes, goals: plans }).reverse();
+  const open = new Set([...list.querySelectorAll('details[open]')].map(d => d.dataset.id));
+  if (!rows.length) return list.replaceChildren(el('li', t('Agenterna har inte skrivit till varandra än.', 'The agents have not written to each other yet.')));
+  list.replaceChildren(...rows.map(m => {
+    const li = el('li'), head = el('div'), who = el('span'); who.append(el('b', m.from), m.to.length ? t(' till ', ' to ') + m.to.join(', ') : '');
+    head.append(who, el('time', clock(m.at))); li.append(head);
+    if (m.text && m.text !== m.title) { const d = el('details'); d.dataset.id = m.id; d.open = open.has(m.id); d.append(el('summary', m.title), el('p', m.text)); li.append(d); } else li.append(el('p', m.title));
+    if (m.on) li.append(el('em', t('Jobbar med: ', 'Working on: ') + m.on));
+    return li;
+  }));
+}
+function showPrograms(health, processes) {
+  const list = programs(processes), top = Math.max(1, ...list.map(p => p.ramMb)), closable = list.filter(p => !p.protected);
+  if (!history.mem.length || !liveSupported) { $('mem').textContent = pct(health?.memory?.usedPct); $('cpu').textContent = pct(health?.cpu?.loadPct); }
+  if (health?.disk) { $('disk').textContent = Math.round(health.disk.freeGb) + ' GB'; $('disk-note').textContent = health.disk.usedPct >= 90 ? t('Snart full', 'Almost full') : ''; }
+  $('advice').textContent = health?.memory?.usedPct >= 80 && closable[0]
+    ? t(`Minnet är nästan fullt. ${closable[0].name} använder mest av det du kan stänga.`, `Memory is almost full. ${closable[0].name} uses the most of what you can close.`)
+    : t('Minnet räcker. Du behöver inte stänga något.', 'There is enough memory. You do not need to close anything.');
+  $('programs').replaceChildren(...list.map(p => {
+    const li = el('li'), name = el('span', `${p.name}, ${p.ramMb >= 1024 ? (p.ramMb / 1024).toFixed(1).replace('.', sv ? ',' : '.') + ' GB' : p.ramMb + ' MB'}`);
+    const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); bar.setAttribute('class', 'size'); bar.setAttribute('viewBox', '0 0 100 4'); bar.setAttribute('preserveAspectRatio', 'none'); bar.setAttribute('width', '100%'); bar.setAttribute('aria-hidden', 'true');
+    const fill = document.createElementNS('http://www.w3.org/2000/svg', 'path'); fill.setAttribute('d', `M0 0H${Math.max(1, p.ramMb / top * 100)}V4H0z`); bar.append(fill);
+    li.append(name, bar);
+    if (p.protected) li.append(el('small', t('Behövs', 'Needed')));
+    else { const b = el('button', t('Stäng', 'Close'), 'secondary'); b.type = 'button'; b.setAttribute('aria-label', t('Stäng ', 'Close ') + p.name); b.addEventListener('click', () => ask(p)); li.append(b); }
+    return li;
+  }));
+}
+let asked = null;
+function ask(p) {
+  asked = p; $('ask-t').textContent = t(`Stänga ${p.name}?`, `Close ${p.name}?`);
+  $('ask-p').textContent = t(`Programmet avslutas direkt på datorn. Det du inte har sparat i ${p.name} försvinner.`, `The program ends at once on the computer. Anything unsaved in ${p.name} is lost.`);
+  $('ask').showModal();
+}
+async function closeProgram() {
+  const p = asked; $('ask').close(); if (!p) return;
+  $('freed').textContent = t(`Stänger ${p.name}…`, `Closing ${p.name}…`);
+  let freed = 0, failed = null;
+  // The largest first. Closing the main process often ends the others, so one that is already gone counts as closed.
+  for (const one of p.processes.slice(0, 20)) {
+    try { const r = await call('POST', '/api/aura/workbench/link/workspace/kill-process', { pid: one.pid, expectedName: one.name, chat: 'JACO Live' }, 30_000); if ((r.result ?? r.receipt?.result) === 'terminated' || r.verified === true) freed += one.ramMb; else failed = 'STILL_RUNNING'; }
+    catch (e) { if (e.message !== 'PROCESS_NOT_FOUND') { failed = e.message; break; } freed += one.ramMb; }
+  }
+  $('freed').textContent = failed ? t(`${p.name} kunde inte stängas helt (${failed}).`, `${p.name} could not be closed completely (${failed}).`) : t(`${p.name} är stängt. Ungefär ${Math.round(freed)} MB frigjordes.`, `${p.name} is closed. About ${Math.round(freed)} MB was freed.`);
+  void slow();
+}
+
+let slowBusy = false;
+async function slow() {
+  if (slowBusy || !target || document.hidden || stopped) return;
+  slowBusy = true;
+  const [plan, memory, health] = await Promise.allSettled([call('GET', '/api/aura/plan'), call('POST', '/api/aura/workbench/link/memory/read', { query: '', limit: 30, since: '', kind: '', goalId: '' }), call('GET', '/api/aura/workbench/health')]);
+  slowBusy = false;
+  if (plan.status === 'fulfilled' && Array.isArray(plan.value.plans)) { plans = plan.value.plans; showGoals(); }
+  if (memory.status === 'fulfilled') { notes = memory.value.entries || []; }
+  showTalk();
+  if (health.status === 'fulfilled') { const h = health.value.health || health.value; showPrograms(h, h.topProcesses); }
+}
+
+$('watch').addEventListener('click', () => { watching = true; $('watch').disabled = true; $('watch').textContent = t('Hämtar bilden…', 'Getting the picture…'); void live(); });
+$('stop').addEventListener('click', () => stopWatching());
+$('ask-yes').addEventListener('click', () => void closeProgram());
+$('ask-no').addEventListener('click', () => $('ask').close());
+$('host').addEventListener('change', () => { choose($('host').value); void readHosts(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { void live(); void slow(); } });
+setInterval(() => { if (!stopped) void live(); }, LIVE_MS);
+setInterval(() => void slow(), SLOW_MS);
+setInterval(() => { if (!document.hidden) void readHosts(); }, 30_000);
+async function begin() {
+  const status = await fetch('/link/v1/hosts', { cache: 'no-store' }).then(r => r.status).catch(() => 500);
+  if (status === 200) return connect();
+  gate(status);
+  if (status >= 500) setTimeout(begin, 10_000);
+}
+void begin();

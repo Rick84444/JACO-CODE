@@ -40,7 +40,7 @@ import { NovaTractionEngine } from './src/server/nova/traction.js';
 import { IntuitionContractStore } from './src/server/autonomy/intuitionContractStore.js';
 import { createDesktopRouter } from './src/server/desktop/router.js';
 import { desktopTakeoverState } from './src/server/desktop/desktopTakeover.mjs';
-import { DesktopHandsOffClient, type DesktopAction } from './src/server/desktop/desktopHandsOff.js';
+import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES } from './src/server/desktop/desktopHandsOff.js';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/connected/cognitiveQuestionToolbox.mjs';
@@ -156,6 +156,7 @@ import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } fro
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
 import { createPlanComments, createBoardStart, goalsToShow, planView } from "./src/server/connected/auraPlan.mjs";
+import { createLiveView } from './src/server/connected/liveView.mjs';
 import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
@@ -3016,6 +3017,14 @@ const notifyPhone = async (action) => {
   });
   const workspaceRoute = (name: string, run: (req: express.Request) => any) =>
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), run));
+  const liveView = createLiveView({
+    access: () => linkWorkspace.accessLevel(),
+    receipts: () => projectLinkReceipts(linkWorkspace.receiptActions(), (id: string) => linkWorkspace.status(id), 30),
+    team: () => readTeamBoard(path.join(os.homedir(), 'JACO Workspace', 'handoff', 'team.db')),
+    frame: () => inspectPublishedFrame(laserVisionStreamDir()), listWindows: () => desktopHandsOff.listWindows(-1),
+    imagesAllowed: () => process.env.NOVA_ALLOW_CLOUD_IMAGES === '1', blockedProcesses: BLOCKED_PROCESSES,
+  });
+  app.post('/api/aura/workbench/link/live', requireLocalUi, linkConnectionRoute(async req => liveView.read({ image: req.body?.image === true, have: req.body?.have })));
   app.post('/api/aura/workbench/link/workspace/read', requireLocalUi, workspaceRoute('read', req => linkWorkspace.read({ path: String(req.body?.path ?? '.'), offset: Number(req.body?.offset) || 0 })));
   app.post('/api/aura/workbench/link/workspace/write', requireLocalUi, workspaceRoute('write', req => linkWorkspace.proposeWrite({ path: String(req.body?.path || ''), content: req.body?.content, expectedHash: req.body?.expectedHash ? String(req.body.expectedHash).slice(0, 64) : '', chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/run', requireLocalUi, (_req, res) =>

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#04121a">
+<link rel="icon" type="image/svg+xml" href="/link/icon.svg"><link rel="stylesheet" href="/link/link.css"><link rel="stylesheet" href="/link/live.css">
+<title>JACO Live</title></head><body>
+<header class="site-bar"><a class="logo" href="/"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M30 6v22.5C30 35.4 25.4 40 18.8 40c-5.2 0-9.3-2.7-11.3-7.4" fill="none" stroke="#4fdcf0" stroke-width="6" stroke-linecap="round"/><circle cx="40" cy="38" r="5" fill="#e9f6f8"/></svg>JACO Link</a><nav aria-label="JACO Link"><a href="/link/live.html" aria-current="page" data-sv="Live">Live</a><a href="/link/install.html" data-sv="Kom igång">Get started</a><a href="/link/assistants.html" data-sv="Chattar">Chats</a><a href="/link/health.html" data-sv="Datorer">Computers</a></nav></header>
+<main class="live" id="live" hidden>
+<header class="now"><div><h1 id="pc">…</h1><p id="state" role="status" aria-live="polite" data-sv="Ansluter…">Connecting…</p></div>
+<label id="pick" hidden><span data-sv="Dator">Computer</span><select id="host"></select></label></header>
+<section class="load" aria-label="Load" data-sv-label="Belastning">
+<div><h2 data-sv="Processor">Processor</h2><strong id="cpu">…</strong><canvas id="cpu-line" aria-hidden="true"></canvas></div>
+<div><h2 data-sv="Minne">Memory</h2><strong id="mem">…</strong><canvas id="mem-line" aria-hidden="true"></canvas></div>
+<div><h2 data-sv="Ledigt på disken">Free disk space</h2><strong id="disk">…</strong><small id="disk-note"></small></div>
+</section>
+<section class="stage" aria-labelledby="stage-t"><div class="view" id="view"><img id="screen" alt="" hidden>
+<div class="off" id="off"><h2 id="stage-t" data-sv="Se skärmen när agenterna jobbar">Watch the screen while the agents work</h2><p id="why" data-sv="Bilden skickas via jacocode.com till den här fliken, som resten av JACO Link. Sidan sparar inga bilder. Är en lösenordshanterare öppen visas ingen bild.">The picture goes through jacocode.com to this tab, like the rest of JACO Link. The page saves no pictures. While a password manager is open, no picture is shown.</p><button id="watch" class="btn" type="button" data-sv="Visa skärmen">Show the screen</button></div></div>
+<div class="shown" id="shown" hidden><span id="shown-at"></span><button id="stop" class="secondary" type="button" data-sv="Sluta visa">Stop showing</button></div>
+<div class="run" id="run" role="log" aria-label="What is being done" data-sv-label="Det som görs" tabindex="0"></div></section>
+<section class="goal" aria-labelledby="goal-t"><h2 id="goal-t" data-sv="Målet">The goal</h2><div id="goals"></div></section>
+<section class="talk" aria-labelledby="talk-t"><h2 id="talk-t" data-sv="Agenterna pratar">The agents talk</h2><ol id="talk"></ol></section>
+<section class="free" aria-labelledby="free-t"><h2 id="free-t" data-sv="Gör datorn snabbare">Make the computer faster</h2><p id="advice"></p><ul id="programs"></ul><p id="freed" role="status"></p></section>
+<p class="more"><a href="/link/remote.html" data-sv="Prata med Aura, godkänn och fler verktyg">Talk to Aura, approve and more tools</a></p>
+</main>
+<main class="approval" id="gate"><h1 data-sv="Se din dator live">See your computer live</h1><p id="gate-text" role="status" data-sv="Kontrollerar ditt konto…">Checking your account…</p><p><a id="gate-go" class="btn" href="/auth/google?next=%2Flink%2Flive.html" hidden data-sv="Logga in med Google">Sign in with Google</a></p></main>
+<dialog id="ask"><h2 id="ask-t"></h2><p id="ask-p"></p><div class="actions"><button id="ask-yes" class="btn" type="button" data-sv="Stäng programmet">Close the program</button><button id="ask-no" class="secondary" type="button" data-sv="Avbryt">Cancel</button></div></dialog>
+<script type="module" src="/link/live.js"></script></body></html>

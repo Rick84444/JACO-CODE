@@ -43,7 +43,7 @@ export function safeAuthReturn(value, nativeOAuth=false) {
   try {
     const url = new URL(value, 'https://jacocode.com');
     if (url.origin !== 'https://jacocode.com' ||
-        !['/link/install.html','/link/connect.html','/link/remote.html','/link/assistants.html','/link/terms.html','/link/health.html'].includes(url.pathname)) return '/';
+        !['/link/live.html','/link/install.html','/link/connect.html','/link/remote.html','/link/assistants.html','/link/terms.html','/link/health.html'].includes(url.pathname)) return '/';
     return url.pathname + url.search;
   } catch {return '/';}
 }
