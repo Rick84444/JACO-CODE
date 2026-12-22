@@ -52,7 +52,7 @@ const MISSION_STATE_WORD: Record<MissionControlState['state'], [string, string]>
   working: ['arbetar', 'working'], paused: ['pausat', 'paused'], blocked: ['blockerat', 'blocked'],
   verifying: ['väntar på verifiering', 'awaiting verification'], ending: ['avslutas', 'ending'], closed: ['avslutat', 'closed'],
 };
-type Plan = { id: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
+type Plan = { id: string; strategicGoalId?: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
 
 // Aura's text never uses emoji: the state of a need is a word and a colour.
 const STATE_WORD: Record<string, [string, string]> = { have: ['påslagen', 'enabled'], missing: ['saknas', 'missing'], approval: ['ditt ja', 'your yes'] };
@@ -564,7 +564,10 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
   // Follow the live working graph as Aura evolves it; only an explicit
   // operator selection pins a historical graph. Never silently replace a
   // manually selected intuition while the person is reading it.
-  const plan = pickPlan(plans || [], pinned ? chosen : null);
+  const receiptFocus = pinned && chosen && chosen === focusPlanId;
+  const plan: Plan | null = receiptFocus
+    ? plans?.find(p => p.id === chosen || p.strategicGoalId === chosen) ?? null
+    : pickPlan(plans || [], pinned ? chosen : null);
   // Stable node identities come from Aura's durable mission graph.
   // Tree layout is derived by ReverseGoalCanvas from the canonical DAG.
   const planMissions = new Set((plan?.nodes || []).map(n => n.missionId).filter((m): m is string => Boolean(m)));
@@ -583,7 +586,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
     <header className="space-y-3">
       <div data-testid="gameboard-centered-logo" className="flex w-full flex-col items-center justify-center gap-1 text-center">
         <GoalMark size={72} />
-        <h2 className="text-base font-semibold tracking-[.26em] text-white">GAMEBOARD</h2>
+        <h2 className="text-lg tracking-[.08em] font-medium text-sky-50">Intelligence Connected</h2>
         <p className="text-[10px] uppercase tracking-[.18em] text-sky-200/70">{tr('Aura · levande målmodell','Aura · living goal model')}</p>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -630,7 +633,11 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       ? tr('Senast kända plan visas. En ny läsning misslyckades.', 'Showing the last known plan. A new read failed.')
       : tr('Planen kunde inte läsas just nu.', 'The plan could not be read right now.')} ({planFeed.error})</p>}
     {planFeed.status === 'loading' && <p role="status" className="text-xs text-neutral-400">{tr('Läser planen…', 'Reading the plan…')}</p>}
-    {!plan && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
+    {receiptFocus && !plan && <div role="status" className="ic-receipt">
+      <strong>{chosen}</strong><p>{tr('Ingen matchande plan syns ännu. Körstatus är okänd.','No matching plan visible yet. Execution status unknown.')}</p>
+      <button type="button" onClick={()=>setPinned(false)}>{tr('Visa alla mål','Show all goals')}</button>
+    </div>}
+    {!receiptFocus && !plan && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
       <div className="flex flex-col items-center gap-3"><div>
         <div className="text-xs uppercase tracking-widest text-sky-300">INTUITION · {tr('registrerat mål','recorded goal')}</div>
         <div className="text-sm font-semibold text-white">{observed?.operatorGoal?.statement || observed?.missions?.[0]?.goal}</div>

@@ -991,7 +991,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          goal: trimmed, attachmentIds, ...(executionMode ? { executionMode } : {}),
+          goal: trimmed, requestId: crypto.randomUUID(), attachmentIds, ...(executionMode ? { executionMode } : {}),
           ...(harnessModel ? { harnessModel } : {}),
           toolHint: toolHint ? {
             kind: toolHint.kind,
