@@ -33,9 +33,9 @@ a.secondary,a.primary-link{display:inline-flex;align-items:center;text-decoratio
 
 /* The Link name in the header, and the signed-out page. */
 @font-face{font-family:"Michroma";font-weight:400;font-display:swap;src:url("/fonts/michroma-400.woff2") format("woff2")}
-.brand.logo-link{color:var(--jd-text);text-decoration:none;font:400 1.0625rem/1 "Michroma",sans-serif;letter-spacing:.04em;gap:9px;min-height:44px}
-.logo-link svg{width:30px;height:30px;flex:none}
+.brand.logo-link{min-height:44px}
+.logo-link img{display:block;width:auto;height:34px}
 #login:not([hidden]){display:grid;align-content:center;justify-items:start;gap:18px;margin:auto;padding:32px 22px;width:min(100%,560px);min-height:60dvh;border:0;background:none}
 #login h1{font:400 clamp(1.5rem,6vw,2.25rem)/1.25 "Michroma",sans-serif}
 #login .primary-link{min-height:52px;padding:0 24px;border-radius:6px;background:#4fdcf0;color:#032028;font-weight:600}
-@media(max-width:400px){.logo-link span{font-size:.9375rem}}
+@media(max-width:400px){.logo-link img{height:28px}}
