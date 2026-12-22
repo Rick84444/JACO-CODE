@@ -61,3 +61,6 @@ dialog::backdrop{background:#12151acc}dialog[open]{display:grid;gap:16px}dialog 
 .goal .older,.free .others{border:0;padding:0}.goal .older>summary,.free .others>summary{color:var(--soft);cursor:pointer;min-height:44px;display:flex;align-items:center}
 .free li{min-height:54px;padding:8px 0}.free li:last-child{border-bottom:0}.free .secondary{min-height:40px}
 .run:empty{display:none}
+.goal .older>summary::after,.free .others>summary::after{content:"";width:7px;height:7px;margin-left:10px;border:solid var(--cyan);border-width:0 2px 2px 0;transform:rotate(45deg) translateY(-3px)}
+.goal .older[open]>summary::after,.free .others[open]>summary::after{transform:rotate(225deg) translate(-2px,-2px)}
+.goal .older{display:grid;gap:12px}
