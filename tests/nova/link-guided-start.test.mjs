@@ -31,3 +31,9 @@ test('every Link page has the same name in its header, loads files that exist, a
     for (const [, file] of html.matchAll(/(?:href|src)="\/link\/([\w.-]+\.(?:css|js|mjs|svg))"/g)) assert.ok(readdirSync(dir).includes(file), `${page}: ${file}`);
   }
 });
+
+test('signing in from a Link page returns to that page', async () => {
+  const { safeAuthReturn } = await import('../../site/jacocode.com/auth.mjs');
+  for (const page of ['install', 'assistants', 'health', 'terms', 'connect', 'remote']) assert.equal(safeAuthReturn(`/link/${page}.html`), `/link/${page}.html`);
+  assert.equal(safeAuthReturn('/link/unknown.html'), '/');
+});
