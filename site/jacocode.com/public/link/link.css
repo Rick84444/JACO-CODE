@@ -1,6 +1,6 @@
 /* The Link pages, in the look of JACO Desktop: windows in dark titanium, one thin edge, blue only where it means something. */
-:root{color-scheme:dark;--ink:#0f1317;--deep:#1a2026;--rise:#ffffff12;--rule:#7fcfff2e;--text:#fff;--soft:#dce6ed;--cyan:#2cc4ff;--teal:#4aa9dc;--alert:#ffc27a;
-  --glass:linear-gradient(155deg,#6d829533,#36434f3d 45%,#1b232b66);--edge:#22b4ff;--rx:0deg;--ry:0deg}
+:root{color-scheme:dark;--ink:#07090b;--deep:#10151b;--rise:#ffffff0a;--rule:#8fa3b52e;--text:#fff;--soft:#c3ced7;--cyan:#4fc0ff;--teal:#5b7f97;--alert:#e0b478;
+  --glass:linear-gradient(160deg,#1b2025,#12161b 45%,#0e1216);--edge:#2b6f99;--focus:#4fb4ec;--bar:linear-gradient(110deg,#343b43,#1b2026 60%,#14181d)}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 html{background:#07090b linear-gradient(135deg,#171b20,#0b0d10 45%,#050607) fixed;min-height:100%}
