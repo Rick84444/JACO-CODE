@@ -4,7 +4,6 @@ on:
     paths:
       - 'agents/lib/health-maintenance.mjs'
       - 'agents/lib/health-guardian.mjs'
-      - 'agents/lib/local-stack.mjs'
       - 'runtime/src/server/connected/computerHealth.mjs'
       - 'site/jacocode.com/computer-health.mjs'
       - 'runtime/src/components/ComputerHealthView.tsx'
