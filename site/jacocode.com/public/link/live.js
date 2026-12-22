@@ -77,8 +77,8 @@ function draw(id, values) {
   const g = c.getContext('2d'), x = i => (i + POINTS - values.length) * w / (POINTS - 1), y = v => h - 2 * ratio - v / 100 * (h - 4 * ratio);
   if (values.length < 2) return;
   g.beginPath(); values.forEach((v, i) => i ? g.lineTo(x(i), y(v)) : g.moveTo(x(0), y(v)));
-  g.strokeStyle = '#4fdcf0'; g.lineWidth = 2 * ratio; g.lineJoin = 'round'; g.stroke();
-  g.lineTo(x(values.length - 1), h); g.lineTo(x(0), h); g.closePath(); g.fillStyle = '#4fdcf022'; g.fill();
+  g.strokeStyle = '#2cc4ff'; g.lineWidth = 2 * ratio; g.lineJoin = 'round'; g.stroke();
+  g.lineTo(x(values.length - 1), h); g.lineTo(x(0), h); g.closePath(); g.fillStyle = '#2cc4ff22'; g.fill();
 }
 const push = (list, value) => { if (Number.isFinite(value)) { list.push(value); if (list.length > POINTS) list.shift(); } };
 const pct = value => Number.isFinite(value) ? Math.round(value) + ' %' : '–';
