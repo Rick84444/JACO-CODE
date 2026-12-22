@@ -18,7 +18,7 @@ The computer sends it over its existing JACO Link socket when it connects and ev
 
 ## Who may change anything
 
-JACO changes nothing on its own. The only actions are the ones in `HEALTH_ACTIONS`:
+Without the optional local autonomous-maintenance policy described below, Computer Health changes nothing on its own. The remotely suggestible actions are the ones in `HEALTH_ACTIONS`:
 
 - `recheck`: measure again.
 - `reconnect-link`: stop and restart the connection to jacocode.com.
@@ -32,3 +32,62 @@ Add it to `HEALTH_ACTIONS`, to `run()` in `computerHealth.mjs`, and attach it to
 ## Not verified
 
 Unit tests cover the report, recommendations, the action gate, the allowlist, the host socket, the account room and the MCP tool shape. The Windows app, the real Cloudflare worker and a real chat reading the tool have not been exercised. Processor load is not available on Windows and is shown as such.
+
+
+## Cognitive Health — local autonomous maintenance
+
+The installed Windows guardian (`agents/lib/health-guardian.mjs`) remains the only
+supervisor. It already recovers owned unhealthy services using the canonical
+launcher. The new maintenance extension is off by default. In Computer Health,
+choose **Enable maintenance** once; pause it at any time. The local policy is
+persisted in `JACO_DATA_DIR/health-maintenance/policy.json`. An explicit
+`JACO_AUTONOMOUS_HEALTH=0` takes precedence; `1` is an alternative initial opt-in.
+The emergency-stop latch also stops maintenance. Remote chat suggestions cannot
+enable or disable this policy, and the same-origin `/health/run` guard remains.
+
+Every 15 minutes while the installed stack is healthy, maintenance measures
+memory, sampled processor load, and disk free space. It may rotate **only its
+own guardian.log**, once it is at least 1 MiB and at most 32 MiB. It compresses the
+bytes, verifies SHA-256 through decompression, records a receipt, then removes
+the staged original only after verification. Compression with no meaningful
+saving is refused. At most 20 archives are retained; none are silently purged.
+An interrupted transaction leaves a `.pending` file and blocks new rotations
+until recovery. The report distinguishes archive byte reduction from observed
+filesystem free-space delta; concurrent activity can affect the latter.
+
+To recover an interrupted rotation, stop the guardian using the supported
+local stop procedure, preserve the pending bytes, and inspect them before
+renaming or copying to a distinct recovery log. Never replace a live log.
+
+To restore a verified archive from a local terminal, set `JACO_DATA_DIR` to the
+canonical installed data directory, then run with the bundled Node executable:
+
+```powershell
+node agents/lib/health-maintenance.mjs --restore <archive-id>
+```
+
+The command creates a new `guardian.restored.<archive-id>.log` in the startup
+logs directory, verifies its SHA-256, preserves the archive, and refuses to
+overwrite anything. The ID is shown in Computer Health.
+
+The guardian now records proof of process exit after the existing owned-Core
+termination request; an inaccessible PID or unconfirmed exit is not proof. It never force-kills
+unrelated processes or replays unknown work. Process restart is not rollback of
+in-memory data. An old-looking process is not sufficient proof of orphanhood.
+
+A fixed, read-only public GitHub search for JACO performance PRs runs at most
+daily; titles and links are **unverified candidates**, not commands or patches.
+The search never sends device telemetry and never automatically runs third-party
+code. Local detailed receipts are in `JACO_DATA_DIR/health-maintenance/status.json`;
+only the bounded summary is included in Computer Health.
+
+This first increment does not delete personal files, arbitrary external cache
+directories, old project folders, installer rollback packages, or unowned
+processes. Broader cache eviction needs an independently verified backup
+destination and explicit cache ownership rules. GitHub candidate benchmarking
+and automatic promotion to Knowledge Objects are not implemented here.
+
+Verification: the new regression suite uses real temporary filesystem I/O,
+hash/restore checks, simulated network responses, policy and process-exit checks.
+The installed Windows end-to-end guardian and full release build must pass the
+normal CI and device acceptance before this feature is described as live.
