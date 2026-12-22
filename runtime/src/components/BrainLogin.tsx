@@ -72,6 +72,7 @@ const ChatGPTPlan: React.FC<{onStatus:(s:PlanStatus)=>void; visible:boolean}> = 
     try {
       const r=await fetch(endpoint+'/'+name,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})}).then(readAuraResponse);
       if(!r.success)throw new Error(r.error||'SIWC_OPERATION_FAILED');
+      if(name==='test' && (!r.verifiedAt || r.model!==(body as {model?:string}|undefined)?.model))throw new Error('SIWC_MODEL_RESULT_MISMATCH');
       if(name==='login'){
         const u=new URL(r.url);
         if(u.origin!=='https://auth.openai.com'||u.pathname!=='/api/accounts/authorize')throw new Error('SIWC_URL_INVALID');
@@ -86,8 +87,21 @@ const ChatGPTPlan: React.FC<{onStatus:(s:PlanStatus)=>void; visible:boolean}> = 
   useEffect(()=>{
     if(visible&&status?.connected&&!status.models?.length&&!asked.current){asked.current=true;void action('models');}
   },[visible,status?.connected,status?.models?.length]);
-  const chosen = model || status?.use?.model || status?.models?.[0]?.id || '';
+  const chosen = [model,status?.use?.model,status?.models?.[0]?.id].find(id=>Boolean(id && status?.models?.some(m=>m.id===id))) || '';
   const inUse = Boolean(status?.use?.enabled);
+  const selectVerified = async () => {
+    if(busy||!chosen)return;
+    const selected=chosen;
+    setBusy(true);setError('');setNotice('');
+    try {
+      const probe=await fetch(endpoint+'/test',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:selected})}).then(readAuraResponse);
+      if(!probe.success||probe.model!==selected||!probe.verifiedAt)throw new Error(probe.error||'SIWC_MODEL_RESULT_MISMATCH');
+      const result=await fetch(endpoint+'/use',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({enabled:true,model:selected})}).then(readAuraResponse);
+      if(!result.success||!result.use?.enabled||result.use.model!==selected)throw new Error(result.error||'SIWC_SELECTION_NOT_CONFIRMED');
+      setNotice(tr('Modellen svarade och valdes.','The model answered and was selected.'));
+    }catch(e:any){setError(String(e?.message||'SIWC_OPERATION_FAILED'));}
+    finally{await refresh();setBusy(false);}
+  };
   const btn="rounded bg-[#0e639c] hover:bg-[#1177bb] disabled:opacity-40 px-2.5 py-1 text-[11px]";
   return <section className="rounded border border-[#505153] p-2 space-y-2 text-xs">
     <div className="font-semibold">ChatGPT — {tr('ditt abonnemang','your plan')}</div>
@@ -100,18 +114,19 @@ const ChatGPTPlan: React.FC<{onStatus:(s:PlanStatus)=>void; visible:boolean}> = 
         {url && status.state==='waiting' && <a className="block text-[#3794ff]" href={url} target="_blank" rel="noopener noreferrer">{tr('Öppna OpenAI:s inloggning','Open OpenAI sign-in')}</a>}
         {status.connected && <div className="space-y-2">
           {status.models?.length ? <div className="flex flex-wrap items-center gap-2">
-            <select aria-label={tr('ChatGPT-modell','ChatGPT model')} className="min-w-0 max-w-full bg-[#202124] p-1 rounded" value={chosen} onChange={e=>{setModel(e.target.value);if(inUse)void action('use',{enabled:true,model:e.target.value});}}>{status.models.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select>
-            <button disabled={busy||!chosen} className={btn} onClick={()=>void action('use',{enabled:!inUse,model:chosen})}>{inUse?tr('Sluta använda i chatten','Stop using in chat'):tr('Använd i Auras chatt','Use for Aura chat')}</button>
+            <select aria-label={tr('ChatGPT-modell','ChatGPT model')} className="min-w-0 max-w-full bg-[#202124] p-1 rounded" value={chosen} disabled={busy} onChange={e=>setModel(e.target.value)}>{status.models.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select>
+            <button disabled={busy||!chosen} className={btn} onClick={()=>void selectVerified()}>{tr('Testa och välj (använder kvot)','Test and select (uses quota)')}</button>
+            {inUse && <button disabled={busy} className={btn} onClick={()=>void action('use',{enabled:false,model:status?.use?.model})}>{tr('Sluta använda','Stop using')}</button>}
             <button disabled={busy||!chosen} className={btn} onClick={()=>void action('test',{model:chosen})}>{tr('Testa (använder kvot)','Test (uses plan quota)')}</button>
           </div> : <button disabled={busy} className={btn} onClick={()=>void action('models')}>{tr('Hämta modeller','Discover models')}</button>}
-          {inUse && <div className="text-emerald-300">{tr('Aura-chatten svarar med','Aura chat answers with')} {status.use?.model}</div>}
-          <label className="flex items-start gap-1.5 text-neutral-300"><input type="checkbox" disabled={busy} checked={Boolean(status.use?.backgroundAllowed)} onChange={e=>void action('use',{enabled:inUse,model:chosen,backgroundAllowed:e.target.checked})}/>
+          {inUse && <div className="text-emerald-300">{tr('Vald ChatGPT-modell','Selected ChatGPT model')} {status.use?.model}</div>}
+          <label className="flex items-start gap-1.5 text-neutral-300"><input type="checkbox" disabled={busy} checked={Boolean(status.use?.backgroundAllowed)} onChange={e=>void action('use',{enabled:inUse,model:status?.use?.model,backgroundAllowed:e.target.checked})}/>
             <span>{tr('Tillåt även anrop som inte kommer direkt från mig (till exempel från en parkopplad enhet).','Also allow requests that do not come directly from me (for example from a paired device).')}</span></label>
         </div>}
-        {status.verifiedAt && <div className="text-emerald-300">{tr('Modellsvar verifierat','Model response verified')}: {status.verifiedAt}</div>}
+        {status.verifiedAt && <div className="text-emerald-300">{tr('Senaste observerade modellsvar (kan vara en annan modell)','Last observed model response (may be a different model)')}: {status.verifiedAt}</div>}
         {(status.state!=='disconnected') && <button disabled={busy} className={btn} onClick={()=>void action('disconnect')}>{tr('Koppla från','Disconnect')}</button>}
       </>}
-    {notice && <div className="text-amber-300">{notice}</div>}
+    {notice && <div role="status" className="text-neutral-300">{notice}</div>}
     {(error||status?.success&&status?.error) && <div className="text-red-300">{error||status?.error}</div>}
   </section>;
 };
