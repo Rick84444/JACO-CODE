@@ -73,6 +73,9 @@ test('SEER rediscovery recovers when a local provider appears after bootstrap',a
   await new Promise(r=>runtime.listen(0,'127.0.0.1',r));
   const runtimeUrl=`http://127.0.0.1:${runtime.address().port}`;
 
+  // Until it appears the provider drops every connection. It keeps its port the whole time: a released port can be
+  // taken by another test before it is listened on again.
+  let appeared=false;
   const provider=createServer(async(req,res)=>{
     res.setHeader('content-type','application/json');
     if(req.method==='GET'&&req.url==='/v1/models'){
@@ -88,8 +91,8 @@ test('SEER rediscovery recovers when a local provider appears after bootstrap',a
   });
 
   await new Promise(r=>provider.listen(0,'127.0.0.1',r));
+  provider.on('connection',socket=>{ if(!appeared) socket.destroy(); });
   const providerPort=provider.address().port;
-  await new Promise(r=>provider.close(r));
 
   const child=spawn(process.execPath,[fileURLToPath(new URL('../../gateway/src/seer-start.mjs',import.meta.url))],{
     cwd:dir, // dotenv must not read the operator checkout's credentials/config.
@@ -142,10 +145,7 @@ test('SEER rediscovery recovers when a local provider appears after bootstrap',a
     assert.equal(before.status,503);
     assert.equal((await before.json()).error,'all_providers_failed');
 
-    await new Promise((resolve,reject)=>{
-      provider.once('error',reject);
-      provider.listen(providerPort,'127.0.0.1',resolve);
-    });
+    appeared=true;
 
     const after=await (await ask()).json();
     assert.equal(after.ok,true);
