@@ -537,7 +537,10 @@ test('a goal is sent at most once, also after an unknown outcome', async () => {
   mode = 'ok';
   assert.equal((await send('request-0002')).structuredContent.state, 'UNKNOWN');
   mode = 'refuse';
-  assert.equal((await send('request-0003')).structuredContent.error, 'AURA_PLAN_SELECTION_CHANGED');
+  const refusal = (await send('request-0003')).structuredContent;
+  assert.equal(refusal.error, 'AURA_PLAN_SELECTION_CHANGED');
+  assert.match(refusal.message, /confirm the intended model/);
+  assert.match(refusal.message, /Do not retry automatically/);
   assert.equal(pc.seen.length, 3);
   assert.equal((await send('request-0004', 'Deploy with ghp_' + 'a1'.repeat(18))).structuredContent.error, 'SECRET_IN_GOAL');
   pc.host.close();

@@ -679,6 +679,9 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       }
       if (result && result.status >= 400 && result.status < 500) {
         await settled(admission, { requestId, outcome: 'REJECTED' });
+        if (code === 'AURA_PLAN_SELECTION_CHANGED') {
+          throw new Refusal(code, 'Nothing was started. The planner and ChatGPT plan selections disagree. Ask the operator to confirm the intended model in JACO on the computer, reconnecting if needed. Do not retry automatically.');
+        }
         throw new Refusal(code || 'GOAL_REJECTED', 'JACO on the computer refused the goal. Nothing was started.');
       }
       return answer({ state: 'UNKNOWN', goalId: null, message: 'It is not known whether Aura got the goal. Do not send it again. Check jaco_plan.' });
