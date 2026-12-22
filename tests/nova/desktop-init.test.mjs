@@ -61,4 +61,5 @@ test('the page starts connecting (not Redo) and the guard watchdog owns a dead s
   assert.match(read('runtime/operator-stage/assets.mjs'), /init-guard\.js/);
   assert.match(read('runtime/scripts/build-operator-stage.mjs'), /init-guard\.js/);
   assert.match(read('runtime/operator-stage/stage.css'), /\.init-banner/);
+  assert.match(read('runtime/server.ts'), /'\/init-guard\.js'/);
 });
