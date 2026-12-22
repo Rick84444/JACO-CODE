@@ -255,6 +255,8 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     /** Persist a later state of an already queued action (mission execution updates). */
     recordReceipt,
     /** Every link-assistant action this runtime knows, durable ones included, oldest first. */
+    /** 'off', 'read' or 'act', as the operator set it on this computer. */
+    accessLevel: () => access(),
     receiptActions() {
       const byId = new Map(receiptStore.list().map(a => [a.id, a]));
       for (const action of queuedActions) { byId.delete(action.id); byId.set(action.id, action); }

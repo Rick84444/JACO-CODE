@@ -130,6 +130,7 @@ const WRITES = new Set([
   '/api/aura/workbench/link/workspace/status', // what became of a queued change or command
   '/api/aura/workbench/link/workspace/processes', // processes with RAM per process; protected ones are marked
   '/api/aura/workbench/link/workspace/kill-process', // stop one process inside the mandate; protected ones always refused
+  '/api/aura/workbench/link/live', // read only: load, what was done, the assistants' talk, and the screen when switched on
   '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
   '/api/aura/workbench/link/workspace/activate', // activate local JACO inside mandate; receipt AKTIVERAD or exact error
   '/api/aura/workbench/link/workspace/command', // one named command inside mandate; no shell, no free text

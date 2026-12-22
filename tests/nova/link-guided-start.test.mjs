@@ -24,7 +24,7 @@ test('a computer that is off is never shown as connected, and signing out clears
 });
 
 test('every Link page has the same name in its header, loads files that exist, and keeps scripts and styles in files', () => {
-  for (const page of ['install', 'assistants', 'health', 'terms', 'connect', 'remote']) {
+  for (const page of ['live', 'install', 'assistants', 'health', 'terms', 'connect', 'remote']) {
     const html = readFileSync(`${dir}${page}.html`, 'utf8');
     assert.match(html, /jaco-logo-wide\.png" alt="JACO IDE/, page);
     assert.doesNotMatch(html, / style="|<script>|<style/, page);
