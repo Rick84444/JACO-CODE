@@ -341,18 +341,23 @@ export function createJacoLinkHost({
     });
     candidate.on('error',err=>{if(socket===candidate)report('RECONNECTING',String(err.message||err).slice(0,120));});
     candidate.on('unexpected-response',(_req,response)=>{
+      response.resume();
+      if (socket !== candidate || stopped) return;
+      // ws leaves an intercepted HTTP response in CONNECTING. Retire this
+      // attempt before closing so a late event cannot affect its replacement.
+      socket = null;
+      candidate.close();
       if(response.statusCode===401||response.statusCode===403) {
         // Relay rejected the saved credential: it can never reconnect.
         // Clear it so the next Koppla datorn press starts real pairing.
         persist({});
         report('AUTH_REQUIRED','Device credential expired or revoked');
         stopped=true;
-      } else if(socket===candidate) {
-        // Any other rejection must be visible with its exact status, never a
-        // silent CONNECTING loop. The next reconnect press starts pairing.
-        report('RECONNECTING','LINK_WS_HTTP_'+response.statusCode);
+      } else {
+        const status = response.statusCode;
+        if (status === 408 || (status >= 500 && status < 600)) arm(connect, RETRY_MS);
+        report('RECONNECTING','LINK_WS_HTTP_'+status);
       }
-      response.resume();
     });
     candidate.on('close',(code)=>{
       if(socket!==candidate)return;

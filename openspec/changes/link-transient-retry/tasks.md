@@ -1,0 +1,1 @@
+- [x] Verify retry without close, stale rejection and explicit stop
