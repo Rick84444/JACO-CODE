@@ -62,7 +62,7 @@ test('Windows Vault bridge is read-only by default and imports only an operator-
   assert.match(routes, /store.has\(name\)/);
   assert.match(routes, /listed.keys\?\.includes\(name\)/);
   assert.match(routes, /runVaultHelper\(\['-Action', 'Get', '-Key', name, '-Prefix', 'JACO'\]\)/);
-  assert.match(routes, /store.set\(name, retrieved.value/);
+  assert.match(routes, /store.setIfAbsent\(name, retrieved.value/);
   assert.doesNotMatch(routes, /'Delete'|'Set'|deleteVaultItem/);
   assert.match(routes, /if \(process\.platform !== 'win32'\)/);
   assert.match(routes, /receipt: \{ name, source: 'windows-credential-manager', valueExposed: false \}/);
@@ -83,4 +83,16 @@ test('the Windows vault listing says which keys JACO has already stored, by name
   const route = src.slice(src.indexOf("app.get('/api/aura/workbench/vault/windows'"), src.indexOf("app.post('/api/aura/workbench/vault/import-windows'"));
   assert.match(route, /new SecretStore\(\)\.list\(\)\.map/);
   assert.match(route, /fetched: keys\.filter\(/);
+});
+
+test('both additive UI imports use the store lock even after asynchronous Windows lookup',()=>{
+  const src=read('runtime/server.ts');
+  for(const name of ['secrets','vault/import-windows']){
+    const start=src.indexOf("app.post('/api/aura/workbench/"+name+"'");
+    assert.ok(start>0);
+    const route=src.slice(start,src.indexOf('\n  });',start));
+    assert.match(route,/store\.setIfAbsent\(name,/);
+    assert.match(route,/SECRET_ALREADY_EXISTS/);
+    assert.doesNotMatch(route,/store\.set\(/);
+  }
 });

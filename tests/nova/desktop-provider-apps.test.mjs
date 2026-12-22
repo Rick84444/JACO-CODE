@@ -23,7 +23,7 @@ test('AUTH_REQUIRED relay shows the connect action, never a dead end',async()=>{
  const {linkContactState,dedupeProviders}=await import('../../runtime/src/lib/workspaceActions.mjs');
  const c=linkContactState({success:true,state:'AUTH_REQUIRED'});
  assert.equal(c.online,false);assert.equal(c.action,'connect');
- assert.match(c.message,/AUTH_REQUIRED/);assert.match(c.message,/Koppla datorn/);
+ assert.match(c.message,/AUTH_REQUIRED/);assert.match(c.message,/Connect computer/);assert.match(linkContactState({success:true,state:'AUTH_REQUIRED'},'sv').message,/Koppla datorn/);
  const p=linkContactState({success:true,state:'AWAITING_ACCOUNT_APPROVAL',pairing:{code:'ABC123',approvalUrl:'https://jacocode.com/link/approve',expiresAt:null}});
  assert.equal(p.action,'approve');assert.equal(p.pairing.code,'ABC123');assert.equal(p.online,false);
  const on=linkContactState({success:true,state:'CONNECTED'});

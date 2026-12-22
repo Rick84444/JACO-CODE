@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, ShieldAlert, MessageSquare, GitBranch, X } from 'lucide-react';
 import { readAuraResponse } from '../lib/auraApi.mjs';
 import { createBoardFeedReader, updateBoardFeed } from '../lib/gameboardFeeds.mjs';
-import { approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
+import { assertDecisionReceipt, approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import { LocalMemoryPanel } from './LocalMemoryPanel';
 import { MetaLessonsPanel } from './MetaLessonsPanel';
@@ -228,7 +228,7 @@ function DecisionRow({ decision, onDone, compact = false }: { decision: Decision
         note: `Operator decision from the Gameboard: ${action}`,
         confirmation: buildOperatorConfirmation(decision.id, action, acknowledged, guidance.acknowledgement),
       }) }).then(readAuraResponse);
-      if (r.success === false) throw new Error(r.error);
+      assertDecisionReceipt(r,decision.id,action);
       onDone();
     } catch (e: any) { setError(String(e?.message || e)); }
     finally { setBusy(null); }

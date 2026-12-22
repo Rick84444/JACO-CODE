@@ -8,6 +8,23 @@
   window.__jacoDesktopInitGuard = true;
   var TIMEOUT_MS = 12000;
   function $(id) { return document.getElementById(id); }
+  var sv=false;
+  try { sv=localStorage.getItem('jaco:aura:ui-language:v1')==='sv'; } catch(e) {}
+  document.documentElement.lang=sv?'sv':'en';
+  if(!sv){
+    $('initRetry').textContent='Retry';
+    $('input').placeholder='Message Aura…';
+    $('stopVoice').textContent='Stop speech';
+    $('stopVoice').title='Stop reading aloud';
+    $('hangUp').textContent='Hang up';
+    $('voiceEngine').parentNode.firstChild.nodeValue='Voice ';
+    $('voiceEngine').querySelector('[value="browser"]').textContent='System voice';
+    $('voiceEngine').querySelector('[value="piper"]').textContent='Piper (local)';
+    document.querySelector('.chat-modalities').setAttribute('aria-label','Conversation options');
+    ['textReplies','proactiveAura','voice','talk'].forEach(function(id,i){
+      $(id).parentNode.lastChild.nodeValue=' '+['Text replies','Initiative','Voice replies','Microphone'][i];
+    });
+  }
   function setControls(disabled, explanation) {
     document.querySelectorAll('button, input, select').forEach(function (el) {
       if (el.id === 'initRetry') return;
@@ -25,17 +42,17 @@
   function fail(cause) {
     if (document.body.dataset.initState === 'ready') return;
     document.body.dataset.initState = 'error';
-    var status = $('status'); if (status) status.textContent = 'Kunde inte ansluta till Aura';
-    var label = $('auraCameraStatus'); if (label) label.textContent = 'Aura \u00b7 Fel';
+    var status = $('status'); if (status) status.textContent = !sv?'Could not connect to Aura':'Kunde inte ansluta till Aura';
+    var label = $('auraCameraStatus'); if (label) label.textContent = !sv?'Aura · Error':'Aura · Fel';
     var button = $('auraButton'); if (button) button.setAttribute('state', 'error');
     var banner = $('initBanner'), text = $('initCause');
     if (banner && text) { text.textContent = cause; banner.hidden = false; }
     setControls(true, cause);
   }
   document.body.dataset.initState = 'connecting';
-  var label = $('auraCameraStatus'); if (label) label.textContent = 'Aura \u00b7 Ansluter\u2026';
+  var label = $('auraCameraStatus'); if (label) label.textContent = !sv?'Aura · Connecting…':'Aura \u00b7 Ansluter\u2026';
   var button = $('auraButton'); if (button) button.setAttribute('state', 'connecting');
-  setControls(true, 'V\u00e4ntar p\u00e5 svar fr\u00e5n JACO-runtime p\u00e5 den h\u00e4r datorn\u2026');
+  setControls(true, !sv?'Waiting for the local JACO runtime…':'V\u00e4ntar p\u00e5 svar fr\u00e5n JACO-runtime p\u00e5 den h\u00e4r datorn\u2026');
   // <summary> cannot be disabled; block it visibly while init has not answered.
   document.addEventListener('click', function (event) {
     if (document.body.dataset.initState === 'ready') return;
@@ -43,7 +60,7 @@
       event.preventDefault();
       var status = $('status');
       if (status && document.body.dataset.initState === 'connecting') {
-        status.textContent = 'Connecting to Aura\u2026 (v\u00e4ntar p\u00e5 JACO-runtime)';
+        status.textContent = !sv?'Connecting to Aura…':'Connecting to Aura\u2026 (v\u00e4ntar p\u00e5 JACO-runtime)';
       }
     }
   }, true);
@@ -54,13 +71,13 @@
   });
   window.addEventListener('error', function (event) {
     if (event.target && event.target.id === 'stageScript') {
-      fail('Desktop-scriptet stage.js kunde inte laddas fr\u00e5n ' + location.host + '.');
+      fail(!sv?'Failed to load stage.js from '+location.host:'Desktop-scriptet stage.js kunde inte laddas fr\u00e5n ' + location.host + '.');
     }
   }, true);
   setTimeout(function () {
     var state = document.body.dataset.initState;
     if (state !== 'ready' && state !== 'error') {
-      fail('Desktop-init svarade inte inom ' + Math.round(TIMEOUT_MS / 1000) +
+      fail(!sv?'Desktop did not respond within 12 seconds on '+location.host:'Desktop-init svarade inte inom ' + Math.round(TIMEOUT_MS / 1000) +
         ' s. stage.js eller JACO-runtime p\u00e5 ' + location.host + ' svarar inte.');
     }
   }, TIMEOUT_MS);
