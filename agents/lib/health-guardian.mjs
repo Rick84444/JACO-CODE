@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROOT, configuration, inspectStatus, activate, processBirth, restartOwnedUnhealthyRuntime } from './local-stack.mjs';
 
+import { createHealthMaintenance } from './health-maintenance.mjs';
 import { backgroundUpdateCheckEnabled, createWindowsUpdateObserver } from './windows-update-observer.mjs';
 
 const INTERVAL_MS = 30_000;
@@ -113,6 +114,7 @@ export async function main() {
   const log = event => {
     try { fs.appendFileSync(logPath, JSON.stringify({ at: nowIso(), ...event }) + '\n'); } catch {}
   };
+  const maintenance = createHealthMaintenance({ root: c.dataRoot });
   const state = { unhealthySinceByService: {}, failures: 0, nextAttemptAt: 0 };
   try {
     checkUpdates();
@@ -125,6 +127,8 @@ export async function main() {
       // Re-read the persisted ports and operator settings on every tick.
       const result = await Promise.resolve().then(() => guardianTick(configuration(ROOT, process.env), state)).catch(error => ({ kind: 'ERROR', error: String(error?.message || error).slice(0, 240) }));
       if (result.kind !== 'HEALTHY' && result.kind !== 'COOLDOWN') log(result);
+      // Same guardian lock and cadence; never add a second supervisor.
+      if (result.kind === 'HEALTHY') await maintenance.tick(configuration(ROOT, process.env)).catch(error => log({kind:'MAINTENANCE_FAILED',error:String(error?.message||error).slice(0,100)}));
     }
   } finally {
     try {
@@ -136,3 +140,4 @@ export async function main() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { console.error('JACO_GUARDIAN_FAILED:' + String(error?.message || error).slice(0, 200)); process.exitCode = 1; });
 }
+
