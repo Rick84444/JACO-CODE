@@ -1,0 +1,2 @@
+- [x] Reproduce stale selection and verify recovery
+- [x] Verify refusal and no replay

@@ -4552,6 +4552,8 @@ const notifyPhone = async (action) => {
     const probe = await testPlannerModel(valid, { extra, timeoutMs: 30_000 });
     if (!probe.ok) throw Object.assign(new Error(`PLANNER_MODEL_TEXT_PROBE_FAILED:${probe.error || probe.status || 'NO_ANSWER'}`), { probe, status: 422 });
     const saved = writePlannerChoice(plannerChoicePath, valid, 'operator');
+    // Both the organization panel and the planner picker must finish switching before resuming missions.
+    if (chatGPTPlan.status().use.enabled) chatGPTPlan.use({ enabled: false });
     return connectedRuntime.novaMissions.recoverModelSelection(saved);
   };
   const chooseAuraModel = async (req: express.Request, res: express.Response) => {
@@ -4561,6 +4563,7 @@ const notifyPhone = async (action) => {
       let recoveredMissions: string[] = [];
       if (provider === 'auto') {
         clearPlannerChoice(plannerChoicePath);
+        if (chatGPTPlan.status().use.enabled) chatGPTPlan.use({ enabled: false });
       } else {
         try { recoveredMissions = await choosePlanner({ provider, model: req.body?.model }); }
         catch (error: any) {
@@ -4568,8 +4571,6 @@ const notifyPhone = async (action) => {
           throw error;
         }
       }
-      // Choosing another model is an explicit operator decision, not a fallback.
-      if (chatGPTPlan.status().use.enabled) chatGPTPlan.use({ enabled: false });
       const state = await plannerState();
       seerLiveWorkstream.record({ actor: 'Aura GUI', type: 'aura.model.chosen', message: `Aura model: ${state.choice ? `${state.choice.provider}/${state.choice.model}` : 'selection required'}`, verified: true, receipt: { choice: state.choice } });
       res.json({ ...state, recoveredMissions });
