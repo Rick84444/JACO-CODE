@@ -1058,3 +1058,34 @@
 @keyframes aura-term-pulse { 0%,100% { box-shadow:0 8px 28px #0008, 0 0 0 0 #4f86b800; } 50% { box-shadow:0 8px 28px #0008, 0 0 14px 2px #4f86b855; } }
 @keyframes aura-term-dot { 0%,100% { opacity:.4; } 50% { opacity:1; } }
 @media (prefers-reduced-motion: reduce) { .aura-terminal-window, .aura-terminal-window * { animation:none !important; } }
+
+/* Intelligence Connected shares the board and chat surfaces. */
+.ic-route, .ic-receipt {
+  --ic-accent: #9cdded;
+  background: linear-gradient(110deg, #10232c, #10171f 78%);
+  border: 1px solid #2a424f;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 8px 0;
+  color: #d7e4ea;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ic-route { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; }
+.ic-route strong, .ic-receipt strong {
+  display:block; font-size:11px; font-weight:600; color:var(--ic-accent);
+  letter-spacing:.11em; text-transform:uppercase;
+}
+.ic-receipt p { margin:6px 0 10px; }
+.ic-receipt button, .ic-route button {
+  max-width:100%; padding:6px 10px; border:1px solid #426274; border-radius:7px;
+  color:#d5eff8; font-size:12px; background:#122430; text-align:left;
+}
+.ic-receipt code { color:#b6c8d3; font-size:11px; }
+.ic-receipt button:hover, .ic-route button:hover { background:#204353; }
+.ic-receipt button:focus-visible, .ic-route button:focus-visible { outline:2px solid #95d7ee; outline-offset:3px; }
+.cognitive-composer .cognitive-send-button[data-handoff=true] { background:#99deed; color:#08181f; }
+.jaco-gameboard-full [data-testid=strategy-board] {
+  background:radial-gradient(ellipse at 50% 0%, #102636, transparent 460px),#090e14;
+}

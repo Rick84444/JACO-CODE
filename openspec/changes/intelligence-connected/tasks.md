@@ -1,0 +1,3 @@
+- [x] Verify routing and graph identity
+- [x] Verify close and reopen
+- [ ] Verify target installation

@@ -1,3 +1,4 @@
+import { handoffIntent, receiptTarget } from '../lib/intelligenceHandoff.mjs';
 import { readAuraResponse as apiJson } from '../lib/auraApi.mjs';
 import { AttachmentPicker } from './AttachmentPicker';
 import { CopyMessageButton } from './CopyMessageButton';
@@ -733,7 +734,11 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
 
   const goalRequest=useRef(false);
   const [goalSubmitting,setGoalSubmitting]=useState(false);
-  const goal = async () => {
+  const [autoHandoff,setAutoHandoff]=useState(false);
+  const [chatOnly,setChatOnly]=useState(false);
+  const intent = parseAuraMissionCommand(input) ? null : handoffIntent(input);
+  const handingOff = !!intent && !chatOnly && (autoHandoff || intent==='background');
+  const goal = async (automatic=false) => {
     const text=input.trim();
     if(!text || goalRequest.current || chatControlBusy || uploading || !storageReady)return;
     const goalAttachments=[...attachments];
@@ -749,6 +754,13 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       const harnessModel = selectedProvider === 'seer' ? undefined : {providerId:selectedProvider,model:chatModel};
       const accepted=await onStartGoal(text,selectedTool,goalAttachments.map(item=>item.id),'autonomous',harnessModel);
       if(!accepted?.goal?.id)throw new Error(tr('Runtime bekräftade inte uppdragets ID.', 'Runtime did not confirm the mission ID.'));
+      if (automatic) {
+        setChatOnly(false);
+        await appendMessage({id:crypto.randomUUID(),role:'system', meta:'intelligence:'+accepted.goal.id,
+          content:tr('Aura har registrerat uppdraget. Du kan stänga chatten. JACO behöver vara igång.','Aura registered the mission. You can close the chat. Keep JACO running.') +
+            (accepted.degraded ? tr(' Lokal körning. Planeraren är otillgänglig.',' Local execution. Planner unavailable.') : '')});
+        return;
+      }
       const routed = accepted.harnessModel?.choice;
       await appendMessage({id:crypto.randomUUID(),role:'system',
         content: accepted.degraded === true ? tr('Aura tog emot uppdraget via lokal körning. Planeringstjänsten svarar inte just nu. Arbetet är ännu inte verifierat.', 'Aura registered the mission through local execution. The planning service is unavailable. Work is not verified yet.')
@@ -756,6 +768,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           : tr('Uppdraget är registrerat. Planering och resultat visas här när runtime rapporterar dem.', 'Mission registered. Planning and results appear here when the runtime reports them.'),
         meta:tr('Uppdrag', 'Mission')+': '+accepted.goal.id});
     } catch(error:any) {
+      if (automatic) { setChatOnly(true); setAutoHandoff(false); }
       // A refused goal must not cost the operator what was typed or attached: put it back unless something new was typed.
       setInput(current=>current||text);setAttachments(current=>current.length?current:goalAttachments);
       await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdragets registrering kunde inte bekräftas: ', 'Mission registration could not be confirmed: ')+safeCognitiveText(error?.message || String(error))});
@@ -769,6 +782,9 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       setShowBuildAgent(true);setInput('');
       return;
     }
+    if (goalRequest.current) return;
+    if (handingOff) return goal(true);
+    setChatOnly(false);
     return ask(); // Conversation remains available; direct mission start is explicit.
   };
   const prompt=(text:string)=>{
@@ -864,6 +880,12 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           </div>}
           {visibleFeed.map(item=>{
             const message=item.message;
+            const target = receiptTarget(message);
+            if (target) return <article className="ic-receipt" key={item.id} data-testid="ic-receipt">
+              <strong>Intelligence Connected</strong><p>{message.content}</p>
+              <button type="button" onClick={()=>window.dispatchEvent(new CustomEvent('jaco:open-plan',{detail:target}))}>
+                {tr('Följ uppdrag','Track mission')} ↗ <code>{target}</code>
+              </button></article>;
             return message.role==='user'?<div key={item.id} className="cognitive-user-message"><LongMessage text={message.content}/>{message.attachments?.map(item=><small key={item.id} className="block mt-2">{tr('Bifogat','Attached')}: {item.name} · {item.fileCount} {tr('filer','files')}</small>)}</div>
               :message.role==='assistant'?<article key={item.id} className="cognitive-assistant-message"><div className="cognitive-message-author"><AuraFace label={tr('Öppna Gameboard','Open the Gameboard')}/>Aura</div><ChatMarkdown text={message.content}/><CopyMessageButton text={message.content}/>{message.meta&&<details className="cognitive-message-meta"><summary>{tr('Svar & källor','Answer & sources')}</summary><p>{message.meta}</p></details>}</article>
               :message.budget?<div key={item.id} className="cognitive-system-message"><BudgetCard suggest={message.budget}/></div>
@@ -875,6 +897,14 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       </div>
       <form id="aura-chat-composer" onSubmit={event=>{event.preventDefault();void submit();}} className="cognitive-composer">
         <div className="cognitive-composer-inner">
+        {intent && <div className="ic-route" data-testid="ic-route">
+          <div><strong>Intelligence Connected</strong>
+            <span aria-live="polite">{handingOff ? tr('Skicka ger Aura ett bakgrundsuppdrag','Send assigns a background mission to Aura') : tr('Skicka som samtal','Send as chat')}</span>
+          </div>
+          <button type="button" aria-pressed={handingOff} onClick={()=>{
+            setChatOnly(handingOff); setAutoHandoff(!handingOff);
+          }}>{handingOff ? tr('Bara chatt','Chat only') : tr('Auto för flerstegsjobb','Auto for multi-step work')}</button>
+        </div>}
           {!following&&<button type="button" className="cognitive-follow-latest" onClick={followLatest}><ArrowDown size={13}/>{tr('Följ senaste arbetet','Follow latest work')}</button>}
           <div className="cognitive-mission-row">
           {currentMission&&<div className="cognitive-live-questions"><button type="button" onClick={()=>prompt(tr('Vad har du upptäckt hittills i det aktuella uppdraget?','What have you discovered so far in the current mission?'))} disabled={Boolean(busy)}>{tr('Vad har du upptäckt?','What have you found?')}</button><button type="button" onClick={()=>prompt(tr('Visa vad som faktiskt fungerar och vilka belägg som stöder det.','Show what actually works and the evidence supporting it.'))} disabled={Boolean(busy)}>{tr('Vad fungerar?','What works?')}</button></div>}
@@ -979,7 +1009,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
                 className="rounded border border-neutral-600 px-2 py-1.5 text-xs text-neutral-200 disabled:opacity-40">
                 {goalSubmitting ? tr('Registrerar uppdrag...','Registering mission...') : tr('Ge uppdrag','Start mission')}
               </button>
-              <button data-testid="jaco-chat-send" type="submit" aria-label={tr('Skicka meddelande','Send message')} title={tr('Skicka','Send')} disabled={!input.trim()||(Boolean(busy)&&!parseAuraMissionCommand(input))||chatControlBusy||uploading||!storageReady} className="cognitive-send-button">{busy?<Loader2 size={16} className="animate-spin"/>:<ArrowUp size={18}/>}</button>
+              <button data-testid="jaco-chat-send" type="submit" data-handoff={handingOff} aria-label={handingOff ? tr('Överlämna till Aura','Hand off to Aura') : tr('Skicka meddelande','Send message')} title={handingOff ? tr('Överlämna till Aura','Hand off to Aura') : tr('Skicka','Send')} disabled={goalSubmitting||!input.trim()||(Boolean(busy)&&!parseAuraMissionCommand(input))||chatControlBusy||uploading||!storageReady} className="cognitive-send-button">{busy?<Loader2 size={16} className="animate-spin"/>:<ArrowUp size={18}/>}</button>
             </div>
           </div>
           <AttachmentPicker items={attachments} onChange={setAttachments} onBusy={setUploading} disabled={Boolean(busy)}/>

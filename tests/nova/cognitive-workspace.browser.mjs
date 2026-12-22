@@ -827,16 +827,54 @@ try {
   assert.ok(await page.evaluate(()=>window.auraTestAbortCount>=2),'failed and dismissed recordings were aborted');
   assert.equal(requests.filter(request=>request.kind==='voice').length,voiceRequestsAfterReply,'reopening does not replay history');
   passed('Speech errors and dismissal revoke recording callbacks without changing the shared draft');
+  // Intelligence Connected: isolate the last interaction from the previous draft.
+  rejectGoal=false;liteAck=false;blockSession=false;
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(base,{waitUntil:'networkidle'});
+  const beforeHandoff=requests.filter(r=>r.kind==='goal').length;
+  await input().fill('Granska modulen och testa den?');
+  assert.equal(await page.getByTestId('ic-route').count(),0);
+  await input().fill('Granska modulen och testa den');
+  await page.getByTestId('ic-route').getByRole('button').click();
+  await screenshot('intelligence-connected');
+  await input().press('Enter');
+  const receipt=page.getByTestId('ic-receipt').last();
+  await receipt.waitFor();
+  await screenshot('intelligence-receipt');
+  const linkedId=await receipt.locator('code').innerText();
+  assert.equal(bus.getMission(linkedId).goal,'Granska modulen och testa den');
+  assert.ok(requests.filter(r=>r.kind==='goal').at(-1).body.requestId);
+  await page.close();
+  // Controlled worker, real SQLite ticket and receipt, no provider or live model.
+  const worker='ic-review';
+  bus.registerWorker(worker,['ic-check']);
+  bus.enqueueTicket({missionId:linkedId,capability:'ic-check',title:'Check saved module'});
+  const job=bus.claimNext(worker,['ic-check']);
+  assert.equal(job.missionId,linkedId);
+  bus.start(job.id,worker,job.leaseToken);
+  const digest=crypto.createHash('sha256').update(code['example.ts']).digest('hex');
+  bus.complete(job.id,worker,job.leaseToken,{result:{digest},evidence:[{sha256:digest}]});
+  assert.equal(bus.getMission(linkedId).status,'DONE');
+  livePlan={id:'ic-new-graph',strategicGoalId:linkedId,title:'Modul',objective:'Granska modulen och testa den',
+    status:'VERIFIED',progress:{done:1,total:1},needsApproval:[],comments:[],changes:[],
+    nodes:[{key:'test',title:'Granska',objective:'Granska',status:'VERIFIED',statusText:'Klar',dependencies:[],needs:[],comments:[],evidenceRefs:[digest]}]};
+  const reopened=await browser.newPage({viewport:{width:1440,height:900}});
+  await reopened.goto(base,{waitUntil:'networkidle'});
+  await reopened.getByTestId('ic-receipt').filter({hasText:linkedId}).getByRole('button').click({timeout:8000});
+  await reopened.getByTestId('plan-tree').waitFor({timeout:8000});
+  assert.equal(requests.filter(r=>r.kind==='goal').length,beforeHandoff+1);
+  await reopened.close();
+  passed('Intelligence Connected preserves the receipt across chat closure without resending');
   assert.deepEqual(errors,[], 'no unexpected uncaught app/browser errors');
   if(expectedEditorCancels.length) console.log('Monaco disposal cancellations observed: '+expectedEditorCancels.length);
-  const report={status:'PASS',checks:results.length,browser:browser.version(),observedAt:new Date().toISOString(),scope:'Controlled UI integration; no inference, Android or operator runtime execution',clientIndexSha256:crypto.createHash('sha256').update(fs.readFileSync(path.join(release,'dist/index.html'))).digest('hex'),results};
+  const report={status:'PASS',checks:results.length,browser:browser.version(),observedAt:new Date().toISOString(),scope:'Controlled UI integration; no inference, Android or operator runtime execution',clientIndexSha256:crypto.createHash('sha256').update(fs.readFileSync(path.join(clientDist,'index.html'))).digest('hex'),results};
   console.log(JSON.stringify(report,null,2));
   if(process.env.JACO_UI_SCREENSHOTS){
     fs.writeFileSync(path.join(process.env.JACO_UI_SCREENSHOTS,'cognitive-workspace-verification.json'),JSON.stringify(report,null,2)+'\n');
     fs.rmSync(path.join(process.env.JACO_UI_SCREENSHOTS,'cognitive-test-failure.png'),{force:true});
   }
 }catch(error){
-  if(process.env.JACO_UI_SCREENSHOTS)await screenshot('cognitive-test-failure');
+  if(!page.isClosed() && process.env.JACO_UI_SCREENSHOTS)await screenshot('cognitive-test-failure');
   console.error(error);process.exitCode=1;
 }finally {
   await browser.close();for(const response of liveResponses)response.end();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));bus.close();fs.rmSync(directory,{recursive:true,force:true});
