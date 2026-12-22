@@ -725,7 +725,7 @@ function drawEvents(){
   if(!tel.events.length){list.append(el('li','empty','No events yet in this session.'));return;}
   for(const e of tel.events){const li=el('li',e.kind);li.append(el('time','',e.t.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})),el('i','',e.kind==='bad'?'!':'✓'),el('span','',e.message));list.append(li);}
 }
-document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>selectView(b.dataset.go)));
+document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>selectView(b.dataset.go))); document.querySelectorAll('[data-example]').forEach(b=>b.addEventListener('click',()=>{selectView('chat');const q=$('question');q.value=b.dataset.example;q.focus();}));
 addEventListener('resize',()=>{if(activeView==='core')drawFlow();});
 
 $('wakeButton').addEventListener('click',sendWake);
