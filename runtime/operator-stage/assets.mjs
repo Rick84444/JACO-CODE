@@ -12,6 +12,7 @@ import path from 'node:path';
 const JS = 'text/javascript; charset=utf-8';
 const TYPES = { '.webp':'image/webp', '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': JS, '.mjs': JS, '.bin':'application/octet-stream','.md':'text/plain; charset=utf-8','':'text/plain; charset=utf-8' };
 export const AURA_STAGE_FILES=Object.freeze({
+  'vendor/operator-approval.mjs':'src/lib/operatorApproval.mjs',
   'vendor/desktop-taskbar.mjs':'../site/jacocode.com/public/link/desktop-taskbar.mjs',
   'vendor/aura-button.mjs':'../site/jacocode.com/public/link/aura-button.mjs',
   'vendor/aura334.webp':'operator-stage/aura334.webp',

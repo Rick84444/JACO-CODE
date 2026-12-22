@@ -3854,7 +3854,8 @@ const notifyPhone = async (action) => {
 
   app.post('/api/aura/workbench/approvals/:id/decision', requireLocalUi, async (req, res) => {
     try {
-      const rawId = decodeURIComponent(String(req.params.id || ''));
+      // Express has decoded the route segment once. Preserve literal percent sequences in opaque IDs.
+      const rawId = String(req.params.id || '');
       const split = rawId.indexOf(':');
       if (split <= 0) return res.status(400).json({ success: false, error: 'INVALID_APPROVAL_ID' });
       const kind = rawId.slice(0, split);
@@ -4659,7 +4660,13 @@ const notifyPhone = async (action) => {
   });
   app.post('/api/aura/workbench/secrets', requireLocalUi, (req, res) => {
     try {
-      const saved = new SecretStore().set(req.body?.name, req.body?.value, { source: 'operator', purpose: req.body?.purpose });
+      res.set('Cache-Control', 'no-store');
+      const store = new SecretStore();
+      const name = validateSecretName(req.body?.name);
+      if (!store.setIfAbsent(name, req.body?.value, { source: 'operator', purpose: req.body?.purpose })) {
+        return res.status(409).json({ success: false, error: 'SECRET_ALREADY_EXISTS' });
+      }
+      const saved = store.describe(name);
       // Effective at once in this process (providers read process.env[<KEY>]); other JACO processes read the store.
       if (isExportableSecret(saved.name)) process.env[saved.name] = String(req.body.value);
       connectedRuntime.providers.ensureDefaults();
@@ -4716,7 +4723,10 @@ const notifyPhone = async (action) => {
       // Do not use env fallback: prove the value was read from JACO's Windows vault.
       const retrieved = await runVaultHelper(['-Action', 'Get', '-Key', name, '-Prefix', 'JACO']);
       if (!retrieved?.ok || typeof retrieved.value !== 'string' || !retrieved.value) return res.status(424).json({ success: false, error: 'WINDOWS_VAULT_READ_FAILED' });
-      const secret = store.set(name, retrieved.value, { source: 'windows-vault-import', purpose: 'Explicit import from JACO Windows Vault' });
+      if (!store.setIfAbsent(name, retrieved.value, { source: 'windows-vault-import', purpose: 'Explicit import from JACO Windows Vault' })) {
+        return res.status(409).json({ success: false, error: 'SECRET_ALREADY_EXISTS' });
+      }
+      const secret = store.describe(name);
       if (isExportableSecret(name) && !process.env[name]) process.env[name] = retrieved.value;
       connectedRuntime.providers.ensureDefaults();
       seerLiveWorkstream.record({ actor: 'Aura Vault', type: 'vault.credential.imported', verified: true,

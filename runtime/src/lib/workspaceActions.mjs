@@ -234,20 +234,20 @@ export function providerDesktopStatus(id,{plan=null,models=null,brains=null,link
 // jacocode.com show. AUTH_REQUIRED and friends are never a dead end: they map
 // to the one action that fixes them, connect this computer, with the exact
 // state visible. Only CONNECTED counts as online.
-export function linkContactState(link=null){
+export function linkContactState(link=null,language='en'){
   const state=link?.success===true?String(link.state||'UNKNOWN'):'UNKNOWN';
   const pairing=link?.success===true&&link.pairing&&typeof link.pairing.code==='string'
     ?{code:link.pairing.code,approvalUrl:String(link.pairing.approvalUrl||''),expiresAt:link.pairing.expiresAt||null}:null;
   if(state==='CONNECTED')return {state,online:true,action:null,pairing:null,
-    message:'Datorn är kopplad och online på ditt JACO-konto.'};
+    message:language==='en'?'This computer is online and linked to your JACO account.': 'Datorn är kopplad och online på ditt JACO-konto.'};
   if(pairing)return {state,online:false,action:'approve',pairing,
-    message:'Godkänn parkopplingskoden på jacocode.com med samma Google-konto. Koden gäller i 10 minuter.'};
+    message:language==='en'?'Approve the pairing code on jacocode.com with the same Google account within 10 minutes.': 'Godkänn parkopplingskoden på jacocode.com med samma Google-konto. Koden gäller i 10 minuter.'};
   if(state==='AUTH_REQUIRED')return {state,online:false,action:'connect',pairing:null,
-    message:'Reläet kräver inloggning (AUTH_REQUIRED). Tryck Koppla datorn, logga in med Google och godkänn koden.'};
+    message:language==='en'?'Sign-in required (AUTH_REQUIRED). Select Connect computer, sign in with Google and approve the code.': 'Reläet kräver inloggning (AUTH_REQUIRED). Tryck Koppla datorn, logga in med Google och godkänn koden.'};
   if(state==='CONNECTING'||state==='PAIRING_RETRY'||state==='AWAITING_ACCOUNT_APPROVAL')
-    return {state,online:false,action:null,pairing,message:'Kopplar datorn… väntar på godkännande.'};
+    return {state,online:false,action:null,pairing,message:language==='en'?'Waiting for pairing approval.': 'Kopplar datorn… väntar på godkännande.'};
   return {state,online:false,action:'connect',pairing:null,
-    message:'Datorn är inte kopplad ('+state+'). Tryck Koppla datorn för att para den med ditt JACO-konto.'};
+    message:language==='en'?'Connect this computer to your JACO account.': 'Datorn är inte kopplad ('+state+'). Tryck Koppla datorn för att para den med ditt JACO-konto.'};
 }
 
 // The observed provider list can carry the same server twice (Remote Bridge

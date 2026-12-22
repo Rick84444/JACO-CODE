@@ -1,5 +1,6 @@
 // Controlled browser integration test. The test server never starts a model or an agent.
 // It uses the real mission store, encrypted chat store, live handler and production client.
+import { operatorStageAssets } from '../../runtime/operator-stage/assets.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -173,8 +174,109 @@ const screenshot=async name=>{
   await page.screenshot({path:path.join(process.env.JACO_UI_SCREENSHOTS,name+'.png')});
 };
 try {
+  // Load the shipped HTML. A permissive DOM stub previously invented a missing
+  // camera button, hiding a startup exception before approval polling began.
+  const desktop=await browser.newPage({viewport:{width:1440,height:900},locale:'sv-SE'});
+  try {
+    desktop.setDefaultTimeout(15000);
+    const assets=operatorStageAssets(release);
+    assert.ok(assets.available(),'Desktop release assets');
+    const decisions=[],errors=[];
+    desktop.on('pageerror',error=>errors.push(error.message));
+    await desktop.route('**/*',route=>{
+      const req=route.request(),url=new URL(req.url());
+      if(url.origin!==base)return route.abort();
+      const asset=assets.resolve(url.pathname);
+      if(asset)return route.fulfill({contentType:asset.type,body:assets.read(asset)});
+      if(req.resourceType()==='eventsource')return route.fulfill({contentType:'text/event-stream',body:': keepalive\n\n'});
+      if(url.pathname.endsWith('/decision')){
+        decisions.push(req.postDataJSON());
+        return route.fulfill({json:{success:true,approvalId:'tool:fixture',decision:'approve',outcome:'recorded'}});
+      }
+      return route.fulfill({json:{success:true,choices:[],providers:[],messages:[],
+        schema:'jaco.operator-approval-center/v1',items:decisions.length?[]:[
+          {id:'tool:fixture',status:'PENDING',title:'Review HTTP client',risk:'LOW',actions:['approve','reject']}
+        ]}});
+    });
+    await desktop.goto(base+'/#models',{waitUntil:'domcontentloaded'});
+    await desktop.locator('body[data-init-state="ready"]').waitFor();
+    await desktop.locator('[data-app="settings"] .settings-group').waitFor();
+    await desktop.getByText('API Vault',{exact:true}).click();
+    await desktop.getByText('Preview',{exact:true}).waitFor();
+    await desktop.locator('#setupClose').click();
+    await desktop.locator('#galleryRunning').getByText('Decisions (1)').click();
+    await desktop.getByText('Review HTTP client',{exact:true}).first().click();
+    assert.equal(decisions.length,0);
+    desktop.once('dialog',dialog=>dialog.accept());
+    await desktop.getByRole('button',{name:'Approve',exact:true}).click();
+    await desktop.getByText('No decisions or blockers.',{exact:true}).waitFor();
+    assert.equal(decisions.length,1);
+    assert.equal(decisions[0].confirmation.approvalId,'tool:fixture');
+    assert.equal(decisions[0].confirmation.acknowledged,true);
+    assert.deepEqual(errors,[]);
+    passed('Desktop mounts real markup, opens Vault and completes one scoped tool decision');
+  } finally {await desktop.close();}
+  const setupPage=await browser.newPage({locale:'sv-SE'});
+  try {
+    const calls=[];
+    await setupPage.route('**/*',route=>{
+      const req=route.request(), url=new URL(req.url());
+      if(url.pathname==='/setup.js'||url.pathname==='/setup-steps.mjs'){
+        return route.fulfill({contentType:'text/javascript',path:path.join(release,'operator-stage',url.pathname==='/setup.js'?'setup.js':'setupSteps.mjs')});
+      }
+      if(url.pathname==='/vault-test')return route.fulfill({contentType:'text/html',body:'<button id="setupBtn"></button><div id="setup"><div id="setupBody"></div></div>'});
+      if(url.pathname==='/api/aura/model'){
+        const {provider,model}=req.postDataJSON();
+        return route.fulfill({json:{success:true,choice:{provider:provider==='wrong'?'other':provider,model}}});
+      }
+      if(url.pathname.endsWith('/secrets/bulk-import')){
+        const {text,dryRun}=req.postDataJSON();
+        calls.push({dryRun,lines:text.split('\n').length});
+        const names=text.split('\n').map(line=>line.split('=')[0]);
+        return route.fulfill({json:{success:true,ready:dryRun?names:[],imported:dryRun?[]:names,kept:[],pending:[],failed:[]}});
+      }
+      return route.fulfill({json:{success:true}});
+    });
+    await setupPage.goto(base+'/vault-test');
+    await setupPage.evaluate(async()=>{(await import('/setup.js')).open('vault');});
+    const input=setupPage.locator('input[type=password]');
+    await input.fill('OPENAI_API_KEY=fixture-one');
+    const save=setupPage.getByRole('button',{name:'Import',exact:true});
+    assert.ok(await save.isDisabled());
+    await setupPage.getByText('Preview',{exact:true}).click();
+    await setupPage.getByText(/Ready: OPENAI_API_KEY/).waitFor();
+    await input.evaluate(el=>{
+      const data=new DataTransfer();
+      data.setData('text/plain','OPENAI_API_KEY=fixture-one\nRENDER_API_KEY=fixture-two');
+      el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,cancelable:true}));
+    });
+    assert.ok(await save.isDisabled());
+    await setupPage.getByText('Preview',{exact:true}).click();
+    await setupPage.getByText(/Ready: OPENAI_API_KEY, RENDER_API_KEY/).waitFor();
+    await save.click();
+    await setupPage.getByText(/Imported: OPENAI_API_KEY, RENDER_API_KEY/).waitFor();
+    assert.equal(await input.inputValue(),'');
+    assert.doesNotMatch(await setupPage.locator('body').innerText(),/fixture-/);
+    assert.deepEqual(calls,[{dryRun:true,lines:1},{dryRun:true,lines:2},{dryRun:false,lines:2}]);
+    const checked=await setupPage.evaluate(async()=>{
+      const {selectDesktopModel}=await import('/setup.js');
+      const selected=await selectDesktopModel('fixture','test');
+      let rejected=false;
+      try{await selectDesktopModel('wrong','test');}catch(e){rejected=e.message==='MODEL_NOT_CONFIRMED';}
+      return {selected,rejected};
+    });
+    assert.deepEqual(checked,{selected:{provider:'fixture',model:'test'},rejected:true});
+    passed('Desktop requires the exact provider and model from the runtime');
+    passed('Desktop Vault defaults to English, invalidates old previews and clears masked batch input');
+  } finally {await setupPage.close();}
   const english = await browser.newPage({viewport:{width:1440,height:900}});
   try {
+    let modelWrites=0;
+    await english.addInitScript(()=>localStorage.setItem('jaco:aura:chat-provider:v2',JSON.stringify({provider:'stale',model:'old'})));
+    await english.route('**/api/aura/model',route=>{
+      if(route.request().method()!=='GET')modelWrites++;
+      return route.fulfill({json:{success:true,choice:{provider:'desktop',model:'selected'}}});
+    });
     await english.goto(base,{waitUntil:'domcontentloaded'});
     assert.equal(await english.evaluate(() => document.documentElement.lang),'en','English must be the default on a fresh browser');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Work',exact:true}).waitFor();
@@ -186,6 +288,9 @@ try {
     assert.equal(await english.getByRole('textbox',{name:'Message to JACO'}).inputValue(),'Keep the same Aura draft');
     assert.equal(requests.some(r=>r.kind==='goal'),false,'runtime details must not start a parallel mission');
     passed('Runtime details shares the original Aura conversation without a second goal composer');
+    await english.getByText('desktop / selected',{exact:true}).first().waitFor();
+    assert.equal(modelWrites,0);
+    passed('IDE honors Desktop route without replaying stale browser credentials or model writes');
     await english.getByRole('combobox',{name:'Language'}).selectOption('sv');
     await english.getByRole('navigation',{name:'Arbetsyta'}).getByRole('button',{name:'Arbete',exact:true}).waitFor();
     await english.reload({waitUntil:'domcontentloaded'});
@@ -362,6 +467,10 @@ try {
   await page.setViewportSize({width:393,height:852});
   await canvas('Arbete').click();
   await page.getByTestId('aura-live-stage').waitFor();
+  await page.getByRole('button',{name:'Granska verktygsbeslut',exact:true}).click();
+  await page.getByRole('dialog',{name:'Beslut som behöver dig'}).waitFor();
+  await page.getByRole('button',{name:'Stäng beslutspanelen'}).click();
+  passed('Desktop controls open decisions without changing the workspace');
   assert.equal(await page.getByRole('navigation',{name:'Mobilnavigation'}).getByRole('button',{name:'Arbete',exact:true}).getAttribute('aria-pressed'),'true');
   await canvas('Samtal').click();
   await canvas('Belägg').click();

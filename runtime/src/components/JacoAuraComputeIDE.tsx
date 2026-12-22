@@ -1,3 +1,4 @@
+import { DesktopSettings } from './DesktopSettings';
 import { terminalText } from '../lib/terminalText.mjs';
 import { ReceiptTerminal } from './ReceiptTerminal';
 import { AuraLiveTerminalWindow } from './AuraLiveTerminalWindow';
@@ -5,7 +6,7 @@ import { AuraTerminalDock } from './AuraTerminalDock';
 import { MissionReview } from './MissionReview';
 import { ConnectionsWorkspace } from './ConnectionsWorkspace';
 import { readAuraResponse as json, acknowledgeSavedDraft } from '../lib/auraApi.mjs';
-import { approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
+import { assertDecisionReceipt, approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
 import { InlineAuraApproval } from './InlineAuraApproval';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -63,12 +64,12 @@ import { canSwitchProject } from '../lib/auraProject.mjs';
 import { readWorkspaceDrafts, writeWorkspaceDrafts } from '../lib/auraRecovery.mjs';
 import { AuraIntegrationsPanel } from './AuraIntegrationsPanel';
 import { ActivationCard, useActivationReport } from './ActivationCard';
-import { FirstRunGuide } from './FirstRunGuide';
+
 // Loaded only when the operator opens this workspace; idle Aura stays small.
 const EconomyView = React.lazy(() => import('./EconomyView').then(module => ({ default: module.EconomyView })));
 // Loaded only when the operator opens this workspace; idle Aura stays small.
 const SkillsView = React.lazy(() => import('./SkillsView').then(module => ({ default: module.SkillsView })));
-import { ProviderConnect } from './ProviderConnect';
+
 import { GitHubActionsPanel } from './GitHubActionsPanel';
 // Loaded only when the operator opens this workspace; idle Aura stays small.
 const ComputerHealthView = React.lazy(() => import('./ComputerHealthView').then(module => ({ default: module.ComputerHealthView })));
@@ -345,7 +346,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const { tr } = useUiLanguage();
   const activation = useActivationReport();
   // A beginner with no AI model connected gets the guide first; it can be closed and does not come back this session.
-  const [guideClosed, setGuideClosed] = useState(false);
+
   // The chat and a shared link (?plan=<id>) open the blueprint of a plan directly.
   const [focusPlanId, setFocusPlanId] = useState<string | null>(() => { try { return new URLSearchParams(window.location.search).get('plan'); } catch { return null; } });
   const [focusNodeKey, setFocusNodeKey] = useState<string | null>(null);
@@ -498,6 +499,18 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [missionSubmitting, setMissionSubmitting] = useState(false);
   const [showApprovals, setShowApprovals] = useState(false);
+  const showApprovalCenter = () => {
+    try {
+      if(window.parent!==window && window.parent.document.getElementById('ideFrame')===window.frameElement &&
+         !window.parent.document.dispatchEvent(new CustomEvent('jaco:desktop-decisions',{cancelable:true})))return;
+    } catch { /* Remote and standalone sessions have their own drawer. */ }
+    setShowApprovals(true);
+  };
+  useEffect(()=>{
+    const show=showApprovalCenter;
+    window.addEventListener('jaco:review-approvals',show);
+    return ()=>window.removeEventListener('jaco:review-approvals',show);
+  },[]);
   useEffect(() => {
     if (!showApprovals) return;
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setShowApprovals(false); };
@@ -507,9 +520,9 @@ export const JacoAuraComputeIDE: React.FC = () => {
 
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
-  const [approvalAcknowledged, setApprovalAcknowledged] = useState<Record<string, boolean>>({});
+
   const [probeReceipts, setProbeReceipts] = useState<Record<string, any>>({});
-  const [useResult, setUseResult] = useState<Record<string, { ok: boolean; text: string }>>({});
+
   const [providerBusy, setProviderBusy] = useState<string | null>(null);
 
   // The file list changes rarely and is expensive; the snapshot is cheap and drives live state.
@@ -758,7 +771,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       setMcpGitUrl('');
       setMcpGitRef('');
       setIntegrationNotice(`MCP source staged: ${data?.source?.id || repoUrl}. Approval is required before activation.`);
-      setShowApprovals(true);
+      showApprovalCenter();
       await refresh();
     } catch (error: any) {
       setRuntimeError(error?.message || String(error));
@@ -1015,16 +1028,16 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const resolveApproval = async (approval: OperatorApproval, decision: string, inlineAcknowledged = false) => {
     const busyKey = `${approval.id}:${decision}`;
     if (approvalBusy) return;
-    const acknowledged = inlineAcknowledged === true || approvalAcknowledged[approval.id] === true;
+    const acknowledged = inlineAcknowledged === true;
     if (requiresOperatorConfirmation(decision) && !acknowledged) {
-      setApprovalError('Check the confirmation box so Aura receives an explicit, scoped approval.');
+      setApprovalError('Review the request and confirm its scope.');
       return;
     }
     setApprovalBusy(busyKey);
     setApprovalError(null);
     setRuntimeError(null);
     try {
-      await fetch(`/api/aura/workbench/approvals/${encodeURIComponent(approval.id)}/decision`, {
+      const receipt = await fetch(`/api/aura/workbench/approvals/${encodeURIComponent(approval.id)}/decision`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1038,7 +1051,8 @@ export const JacoAuraComputeIDE: React.FC = () => {
           ),
         }),
       }).then(json);
-      setApprovalAcknowledged(current => { const next = { ...current }; delete next[approval.id]; return next; });
+      assertDecisionReceipt(receipt,approval.id,decision);
+
       await refresh();
     } catch (error: any) {
       setApprovalError(error?.message || String(error));
@@ -1046,25 +1060,6 @@ export const JacoAuraComputeIDE: React.FC = () => {
       setApprovalBusy(null);
     }
   };
-
-  const reasonText = (reason: string): string => {
-    const known: Record<string, string> = {
-      'The mission has stopped. Check the cause and choose whether JACO should continue or end it.': 'Uppdraget har stannat. Kontrollera orsaken och välj om Aura ska fortsätta eller avsluta det.',
-      'JACO proposes that the mission is complete. Check the result and confirm or end the mission.': 'Aura föreslår att uppdraget är klart. Kontrollera resultatet och bekräfta eller avsluta uppdraget.',
-      'JACO proposes that the mission is complete, but no step has a verified receipt. It cannot be confirmed. Let JACO try again or end the mission.': 'Aura föreslår att uppdraget är klart, men inget steg har ett kontrollerat kvitto. Det går inte att bekräfta. Låt Aura försöka igen eller avsluta uppdraget.',
-      'It is uncertain whether the latest change was carried out. Check what happened before you choose to continue.': 'Det är oklart om den senaste ändringen genomfördes. Kontrollera vad som hände innan du väljer att fortsätta.',
-    };
-    const action = /^JACO wants approval for one action: ([\s\S]*)\. Continue approves exactly that action, once\.$/.exec(reason);
-    return tr(known[reason] || (action ? `Aura vill ha ditt godkännande för en åtgärd: ${action[1]}. Återuppta godkänner exakt den åtgärden, en gång.` : reason), reason);
-  };
-
-  const approvalLabel = (action: string) => ({
-    approve: tr('Godkänn', 'Approve'),
-    reject: tr('Avvisa', 'Reject'),
-    confirm: tr('Bekräfta resultatet', 'Confirm result'),
-    resume: tr('Återuppta', 'Resume'),
-    cancel: tr('Avbryt uppdraget', 'Cancel mission'),
-  } as Record<string, string>)[action] || action;
 
   const probeProvider = async (id: string) => {
     setProviderBusy(id);
@@ -1082,43 +1077,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
 
   // One choice for everything the operator talks to or builds with: this provider (and its model) becomes Nova's
   // planner and the chat's model, so agents use what the GUI shows (operator 2026-10-13).
-  const useProviderEverywhere = async (provider: any) => {
-    setProviderBusy(provider.id);
-    try {
-      // Fail closed: "Use" must mean a real completion worked, not merely that a key string exists.
-      // Read the server's current model list, test the exact model, then persist the choice.
-      const plannerState = await fetch('/api/nova/planner', { cache: 'no-store' }).then(json);
-      const option = (plannerState?.choices || []).find((item: any) => item.provider === provider.id);
-      if (!option) throw new Error('PLANNER_PROVIDER_UNKNOWN');
-      if (!option.usable) throw new Error(option.keyConfigured ? 'PLANNER_PAID_MODELS_DISABLED' : 'PLANNER_KEY_MISSING');
-      const configured = String(provider.defaultModel || '');
-      const model = option.models?.includes(configured) ? configured : String(option.models?.[0] || configured || '');
-      if (!model) throw new Error('PLANNER_MODEL_UNKNOWN');
 
-      const tested = await fetch('/api/nova/planner/test', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: provider.id, model }),
-      }).then(json);
-      if (!tested?.result?.ok) throw new Error(`MODEL_TEST_FAILED:${tested?.result?.error || tested?.result?.status || 'no answer'}`);
-
-      const planner = await fetch('/api/nova/planner', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: provider.id, model }),
-      }).then(json);
-      const chosen = planner?.choice?.model || model;
-      try { localStorage.setItem('jaco:aura:chat-provider:v2', JSON.stringify({ provider: provider.id, model: chosen })); } catch { /* the chat then keeps its own choice */ }
-      window.dispatchEvent(new Event('jaco:aura:provider-chosen'));
-      setUseResult(current => ({ ...current, [provider.id]: { ok: true, text: `${provider.id} / ${chosen} verified (${tested.result.latencyMs ?? '?'} ms) and now selected for Aura chat and work` } }));
-    } catch (error: any) {
-      const code = String(error?.message || error);
-      const why = /PLANNER_KEY_MISSING/.test(code) ? 'key missing, add it under Add API key'
-        : /PAID_MODELS_DISABLED/.test(code) ? 'paid models are turned off'
-        : /PLANNER_ENV_PRIMARY/.test(code) ? 'the server controls the choice via JACO_PRIMARY_PROVIDER'
-        : /MODEL_TEST_FAILED/.test(code) ? code.replace(/^MODEL_TEST_FAILED:/, 'the model did not answer: ')
-        : code;
-      setUseResult(current => ({ ...current, [provider.id]: { ok: false, text: `Could not select ${provider.id}: ${why}` } }));
-    } finally {
-      setProviderBusy(null);
-    }
-  };
 
   const renderSidebar = () => {
     if (sidebar === 'explorer') {
@@ -1529,13 +1488,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                     <span className={`text-[8px] border rounded px-1 ${statusClass(provider.status)}`}>{provider.status}</span>
                   </div>
                   <div className="flex gap-1.5 shrink-0">
-                    <button
-                      onClick={() => void useProviderEverywhere(provider)}
-                      disabled={providerBusy === provider.id || provider.disabled}
-                      className="text-[11px] border border-neutral-600 text-neutral-200 px-2.5 py-1.5 rounded hover:bg-neutral-900 disabled:opacity-40"
-                    >
-                      Use
-                    </button>
+
                     <button
                       onClick={() => void probeProvider(provider.id)}
                       disabled={providerBusy === provider.id}
@@ -1557,9 +1510,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                   <span>model</span><span className="text-neutral-200 truncate">{provider.defaultModel || 'not set'}</span>
                   <span>API key</span><span className={provider.credentialConfigured ? 'text-emerald-300' : 'text-neutral-300'}>{provider.credentialConfigured ? 'Configured' : provider.apiKeyEnv ? 'Not configured' : 'No reference set'}</span>
                 </div>
-                {useResult[provider.id] && (
-                  <div className={`mt-2 text-[11px] border rounded p-1.5 ${statusClass(useResult[provider.id].ok ? 'VERIFIED' : 'FAILED')}`}>{useResult[provider.id].text}</div>
-                )}
+
                 {receipt && (
                   <div className={`mt-2 text-[10px] border rounded p-1.5 ${statusClass(receipt.ok ? 'VERIFIED' : 'FAILED')}`}>
                     {receipt.ok ? `probe OK · ${receipt.latencyMs ?? '?'} ms · ${receipt.models?.length ?? 0} model(s)` : `probe failed · ${receipt.error || receipt.status || 'unknown'}`}
@@ -1569,7 +1520,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
             );
           })}
 
-          <ProviderConnect onConnected={async () => { await refresh(); window.dispatchEvent(new Event('jaco:aura:provider-chosen')); }} />
+          <DesktopSettings />
         </div>
       </>
     );
@@ -1602,14 +1553,14 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const pendingDecision: OperatorApproval | undefined = approvalDecisions(snapshot?.approvals)[0];
   const renderChatContent = () => (
     <>
-      {needsModel && !guideClosed && <FirstRunGuide onConnected={() => activation.read()} onClose={() => setGuideClosed(true)} />}
+      {needsModel && <DesktopSettings />}
       <div className="flex-1 min-h-0">
         <AuraChatPanel
           session={chatSession}
-          approvalPrompt={pendingDecision ? <InlineAuraApproval approval={pendingDecision} count={snapshot?.approvals?.count ?? 1}
+          approvalPrompt={pendingDecision && !showApprovals ? <InlineAuraApproval approval={pendingDecision} count={snapshot?.approvals?.count ?? 1}
             busy={Boolean(approvalBusy)} error={approvalError}
             onDecision={(action, acknowledged) => { void resolveApproval(pendingDecision, action, acknowledged); }}
-            onAll={() => setShowApprovals(true)} /> : null}
+            onAll={showApprovalCenter} /> : null}
           runControls={activation.report?.ok && !activation.error ? null : <ActivationCard activation={activation} projectName={projectName}
             repairBlocked={missionSubmitting || missions.some(item => item.status === 'ACTIVE')}
             onRepair={async problems => {
@@ -1738,60 +1689,18 @@ export const JacoAuraComputeIDE: React.FC = () => {
           <div className="flex-1 overflow-auto p-4 space-y-3">
             {approvalError && <p role="alert" className="text-sm text-amber-300">{approvalError}</p>}
             {[...(snapshot?.approvals?.decisions ?? snapshot?.approvals?.items ?? []), ...(snapshot?.approvals?.blockers ?? [])].map(approval => (
-              <div key={approval.id} className="border border-[#5a5b5d] bg-[#2c2d2f] rounded-lg p-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[9px] px-1.5 py-0.5 rounded border border-neutral-600 text-neutral-300">{approval.status === 'BLOCKER' ? tr('Hinder', 'Blocker') : approval.kind}</span>
-                      <span className={`text-[9px] px-1.5 py-0.5 rounded border ${approval.risk === 'HIGH' || approval.risk === 'CRITICAL' ? 'border-red-900 text-red-300' : 'border-amber-900 text-amber-300'}`}>{approval.risk}</span>
-                    </div>
-                    <div className="text-xs font-semibold text-white mt-2 break-words">{approval.title}</div>
-                    <div className="text-[10px] text-neutral-300 mt-1 leading-4">{reasonText(approval.reason)}</div>
-                  </div>
-                  <span className="text-[9px] text-neutral-500 shrink-0">{approval.source}</span>
-                </div>
-
-                <div className="mt-3 border border-[#4c4d4f] rounded bg-[#1f2022] p-2">
-                  <div className="text-[9px] uppercase text-neutral-500 mb-1">{tr('Vad beslutet gäller och vilka belägg som finns', 'What the decision covers and available evidence')}</div>
-                  <pre className="text-[10px] leading-4 text-neutral-300 whitespace-pre-wrap break-words overflow-hidden">{JSON.stringify(approval.details || {}, null, 2)}</pre>
-                </div>
-
-                {approval.actions.some(requiresOperatorConfirmation) && (
-                  <label className="mt-3 flex cursor-pointer items-start gap-2 rounded border border-amber-900/60 bg-amber-950/10 p-2.5 text-xs leading-5 text-amber-100">
-                    <input type="checkbox" checked={approvalAcknowledged[approval.id] === true}
-                      onChange={event => setApprovalAcknowledged(current => ({ ...current, [approval.id]: event.target.checked }))}
-                      className="mt-0.5 h-4 w-4 accent-amber-300" />
-                    <span>{tr('Jag förstår åtgärden och risken som visas. Jag godkänner uttryckligen att Aura utför den valda åtgärden inom det här området.', 'I understand the displayed action and risk. I explicitly approve Aura to carry out the selected positive action within this scope.')}</span>
-                  </label>
-                )}
-
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {approval.actions.map(action => {
-                    const busy = approvalBusy === `${approval.id}:${action}`;
-                    const positive = ['approve','confirm','resume'].includes(action);
-                    return (
-                      <button
-                        key={action}
-                        onClick={() => void resolveApproval(approval, action)}
-                        disabled={Boolean(approvalBusy) || (positive && approvalAcknowledged[approval.id] !== true)}
-                        className={`text-[10px] rounded px-3 py-1.5 border disabled:opacity-40 ${positive ? 'bg-[#0e639c] border-[#1177bb] text-white' : 'border-[#797a7c] text-neutral-200 hover:bg-[#414244]'}`}
-                      >
-                        {busy ? tr('Sparar beslutet…', 'Saving decision…') : approvalLabel(action)}
-                      </button>
-                    );
-                  })}
-                  {!approval.actions.length && (
-                    <span className="text-[10px] text-amber-300">{tr('En inställning behöver ändras. Läs orsaken ovan och rätta den innan du går vidare.', 'A setting needs to change. See the reason above and fix it before continuing.')}</span>
-                  )}
-                </div>
-              </div>
+              <div key={approval.id}><InlineAuraApproval approval={approval} count={1}
+                busy={Boolean(approvalBusy)} error={null}
+                onDecision={(action, acknowledged) => { void resolveApproval(approval, action, acknowledged); }}
+                onAll={showApprovalCenter} /></div>
             ))}
 
-            {!snapshot?.approvals?.items?.length && (
+            {!Array.isArray(snapshot?.approvals?.items) && <p role="status">{tr('Beslut har inte kunnat kontrolleras.', 'Decisions have not been checked.')}</p>}
+            {snapshot?.approvals?.items?.length===0 && (
               <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center text-neutral-400">
                 <CheckCircle2 className="w-8 h-8 text-emerald-500 mb-3" />
-                <div className="text-sm text-neutral-200">No decisions are waiting for you</div>
-                <div className="text-[10px] mt-1">JACO is not waiting for any approval in the checked services.</div>
+                <div className="text-sm text-neutral-200">{tr('Inga beslut väntar','No decisions are waiting for you')}</div>
+                <div className="text-[10px] mt-1">{tr('Inga godkännanden krävs i kontrollerade tjänster.','No pending approvals in the checked services.')}</div>
               </div>
             )}
           </div>
@@ -2036,7 +1945,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       onSidebar={view => { if(workspaceView==='gameboard')setWorkspaceView('conversation'); if(['tools','providers','skills'].includes(view)){setConnectionsTab(view==='tools'?'capabilities':view==='providers'?'models':'skills');setWorkspaceView('connections');setSidePanelOpen(false);}else{setSidebar(view);setSidePanelOpen(current => sidebar === view ? !current : true);} }}
       onCloseSidebar={() => setSidePanelOpen(false)} status={status} projectName={projectName}
       branch={snapshot?.git?.branch} changes={snapshot?.git?.changes?.length || 0}
-      approvalCount={snapshot?.approvals?.count || 0} onApprovals={() => setShowApprovals(true)}
+      approvalCount={snapshot?.approvals?.count || 0} onApprovals={showApprovalCenter}
       onCommands={() => setCommandPaletteOpen(true)} onSignOut={() => void signOut()}
       lastObservedAt={cognitiveLive.lastObservedAt || snapshot?.observedAt || null} error={connectionError}/>
     {/* The Gameboard fills the whole work area so it can be read; Aura's face, the chat or any tool in the rail closes it. */}

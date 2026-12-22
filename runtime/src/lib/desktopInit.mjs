@@ -4,7 +4,14 @@
 // on failure, exactly one retry.
 export const DESKTOP_INIT_TIMEOUT_MS = 8000;
 
-export function desktopInitView(state, cause = '') {
+export function desktopInitView(state, cause = '', language = 'sv') {
+  if(language==='en'){
+    const view=desktopInitView(state,cause,'sv');
+    const ready=view.state==='ready', failed=view.state==='error';
+    return {...view,statusText:ready?'Connected':failed?'Could not connect to Aura':'Connecting to Aura…',
+      auraLabel:ready?'Aura · Ready':failed?'Aura · Error':'Aura · Connecting…',
+      explanation:ready?'':failed?(cause||'Check that JACO is running on this computer.'):'Waiting for the local JACO runtime…'};
+  }
   if (state === 'ready') return {
     state, statusText: 'Connected', auraLabel: 'Aura \u00b7 Redo', auraButtonState: 'idle',
     controlsDisabled: false, showRetry: false, explanation: '',
@@ -32,7 +39,7 @@ export function describeDesktopInitError(error, timeoutMs = DESKTOP_INIT_TIMEOUT
 
 // Runs the start-up probe with a hard deadline. A slow or dead backend resolves as
 // { state: 'error', cause } instead of hanging the page in "Connecting" forever.
-export async function runDesktopInit(probe, { timeoutMs = DESKTOP_INIT_TIMEOUT_MS } = {}) {
+export async function runDesktopInit(probe, { timeoutMs = DESKTOP_INIT_TIMEOUT_MS, language = 'sv' } = {}) {
   let timer;
   try {
     const value = await Promise.race([
@@ -44,7 +51,7 @@ export async function runDesktopInit(probe, { timeoutMs = DESKTOP_INIT_TIMEOUT_M
     ]);
     return { state: 'ready', value };
   } catch (error) {
-    return { state: 'error', code: error?.code || 'DESKTOP_INIT_FAILED', cause: describeDesktopInitError(error, timeoutMs) };
+    return { state: 'error', code: error?.code || 'DESKTOP_INIT_FAILED', cause: language==='en' ? (error?.code==='DESKTOP_INIT_TIMEOUT' ? 'JACO runtime timed out after '+timeoutMs+' ms.' : String(error?.message||'JACO runtime unavailable').slice(0,220)) : describeDesktopInitError(error, timeoutMs) };
   } finally {
     clearTimeout(timer);
   }
