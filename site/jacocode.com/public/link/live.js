@@ -77,8 +77,8 @@ function draw(id, values) {
   const g = c.getContext('2d'), x = i => (i + POINTS - values.length) * w / (POINTS - 1), y = v => h - 2 * ratio - v / 100 * (h - 4 * ratio);
   if (values.length < 2) return;
   g.beginPath(); values.forEach((v, i) => i ? g.lineTo(x(i), y(v)) : g.moveTo(x(0), y(v)));
-  g.strokeStyle = '#2cc4ff'; g.lineWidth = 2 * ratio; g.lineJoin = 'round'; g.stroke();
-  g.lineTo(x(values.length - 1), h); g.lineTo(x(0), h); g.closePath(); g.fillStyle = '#2cc4ff22'; g.fill();
+  g.strokeStyle = '#62b8f5'; g.lineWidth = 2 * ratio; g.lineJoin = 'round'; g.stroke();
+  g.lineTo(x(values.length - 1), h); g.lineTo(x(0), h); g.closePath(); g.fillStyle = '#62b8f522'; g.fill();
 }
 const push = (list, value) => { if (Number.isFinite(value)) { list.push(value); if (list.length > POINTS) list.shift(); } };
 const pct = value => Number.isFinite(value) ? Math.round(value) + ' %' : '–';
@@ -147,7 +147,7 @@ function stepNode(step, path) {
 }
 function showGoals() {
   const box = $('goals'); if (!plans.length) { box.replaceChildren(el('p', t('Inget mål just nu.', 'No goal right now.'))); return; }
-  box.replaceChildren(...goalOrder(plans).slice(0, 6).map((p, i) => {
+  const shown = goalOrder(plans).slice(0, 6).map((p, i) => {
     const id = 'goal/' + p.id, steps = goalTree(p);
     if (i === 0 && !touched.has(id)) opened.add(id);
     const d = el('details'), s = el('summary'), done = p.progress?.done || 0, total = p.progress?.total || 0;
@@ -155,7 +155,11 @@ function showGoals() {
     d.append(s, ...steps.map(step => stepNode(step, id))); d.className = p.status === 'VERIFIED' ? 'ok' : p.status === 'FAILED' ? 'bad' : 'on';
     d.open = opened.has(id); d.addEventListener('toggle', () => { touched.add(id); d.open ? opened.add(id) : opened.delete(id); });
     return d;
-  }));
+  });
+  // The goal being worked on stands alone; the others are one press away.
+  const older = el('details', undefined, 'older'); older.append(el('summary', t('Fler mål', 'More goals')), ...shown.slice(1));
+  older.open = opened.has('older'); older.addEventListener('toggle', event => { if (event.target === older) older.open ? opened.add('older') : opened.delete('older'); });
+  box.replaceChildren(shown[0], ...shown.length > 1 ? [older] : []);
 }
 function bubble(m) {
   const li = el('li', undefined, m.mine ? 'mine' : ''), head = el('div'), who = el('span');
@@ -201,7 +205,7 @@ function showPrograms(health, processes, complete) {
   $('advice').textContent = health?.memory?.usedPct >= 80 && closable[0]
     ? t(`Minnet är nästan fullt. ${closable[0].name} använder mest av det du kan stänga.`, `Memory is almost full. ${closable[0].name} uses the most of what you can close.`)
     : health?.memory?.usedPct >= 80 ? t('Minnet är nästan fullt.', 'Memory is almost full.') : t('Minnet räcker. Du behöver inte stänga något.', 'There is enough memory. You do not need to close anything.');
-  $('programs').replaceChildren(...list.map(p => {
+  const rows = list.map(p => {
     const li = el('li'), name = el('span', `${p.name}, ${p.ramMb >= 1024 ? (p.ramMb / 1024).toFixed(1).replace('.', sv ? ',' : '.') + ' GB' : p.ramMb + ' MB'}`);
     const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); bar.setAttribute('class', 'size'); bar.setAttribute('viewBox', '0 0 100 4'); bar.setAttribute('preserveAspectRatio', 'none'); bar.setAttribute('width', '100%'); bar.setAttribute('aria-hidden', 'true');
     const fill = document.createElementNS('http://www.w3.org/2000/svg', 'path'); fill.setAttribute('d', `M0 0H${Math.max(1, p.ramMb / top * 100)}V4H0z`); bar.append(fill);
@@ -210,7 +214,8 @@ function showPrograms(health, processes, complete) {
     else if (p.protected) li.append(el('small', t('Behövs', 'Needed')));
     else { const b = el('button', t('Stäng', 'Close'), 'secondary'); b.type = 'button'; b.setAttribute('aria-label', t('Stäng ', 'Close ') + p.name); b.addEventListener('click', () => ask(p)); li.append(b); }
     return li;
-  }));
+  });
+  $('programs').replaceChildren(...rows.slice(0, 3)); $('programs-more').replaceChildren(...rows.slice(3)); $('others').hidden = rows.length <= 3;
 }
 function ask(p) {
   asked = { ...p, on: target }; $('ask-t').textContent = t(`Stänga ${p.name}?`, `Close ${p.name}?`);
