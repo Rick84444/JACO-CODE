@@ -14,7 +14,7 @@ import os from 'node:os';
 const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-stage-src-'));
 const fixtureRoot = path.join(fixtureDir,'runtime');
 process.on('exit', () => fs.rmSync(fixtureDir, { recursive: true, force: true }));
-for (const rel of ['operator-stage/index.html', 'operator-stage/stage.css', 'operator-stage/stage.js', 'operator-stage/setup.js', 'operator-stage/setupSteps.mjs',
+for (const rel of ['operator-stage/index.html', 'operator-stage/stage.css', 'operator-stage/stage.js', 'operator-stage/setup.js', 'operator-stage/setupSteps.mjs', 'operator-stage/initGuard.js',
   'src/lib/auraRigLightform.mjs', 'src/lib/workspaceActions.mjs', 'src/lib/speechParts.mjs',...Object.values(AURA_STAGE_FILES)]) {
   fs.mkdirSync(path.dirname(path.join(fixtureRoot, rel)), { recursive: true });
   fs.copyFileSync(path.join(runtimeRoot, rel), path.join(fixtureRoot, rel));

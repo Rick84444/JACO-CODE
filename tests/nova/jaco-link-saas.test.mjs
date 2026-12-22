@@ -532,3 +532,36 @@ test('reconnect press with unreachable relay shows exact error and keeps credent
   assert.equal(JSON.parse(fs.readFileSync(file)).hostToken,'d'.repeat(90));
   host.stop();
 });
+
+test('transient handshake retries without close and stale refusals cannot clear the current pairing', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-link-retry-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'host.json');
+  fs.writeFileSync(file, JSON.stringify({ hostToken: 'd'.repeat(90), deviceId: did, origin: 'https://jacocode.com' }));
+  const sockets = [], timers = new Set();
+  const host = createJacoLinkHost({
+    file, schedule: fn => { timers.add(fn); return fn; }, cancel: fn => timers.delete(fn),
+    websocketFactory: () => {
+      const ws = Object.assign(new EventEmitter(), { readyState: 0, close() { this.readyState = 3; } });
+      sockets.push(ws);
+      return ws;
+    },
+  });
+  const refuse = (ws, statusCode) => ws.emit('unexpected-response', {}, { statusCode, resume() {} });
+  host.resume();
+  refuse(sockets[0], 502);
+  assert.equal(host.status().error, 'LINK_WS_HTTP_502');
+  assert.equal(timers.size, 1);
+  sockets[0].emit('close', 1006);
+  assert.equal(timers.size, 1);
+  [...timers][0]();
+  assert.equal(sockets.length, 2);
+  refuse(sockets[0], 401);
+  assert.equal(host.status().configured, true);
+  assert.equal(host.status().state, 'CONNECTING');
+  refuse(sockets[1], 503);
+  assert.equal(timers.size, 1);
+  host.stop();
+  assert.equal(timers.size, 0);
+  assert.equal(host.status().state, 'STOPPED');
+});
