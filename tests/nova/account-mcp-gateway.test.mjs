@@ -318,7 +318,9 @@ test('the account sees its assistants and removes one at once', async () => {
   const w = world(), { tokens, cookie } = await w.connect('owner');
   const { assistants } = await (await w.fetch('/link/v1/assistants', { headers: { cookie } })).json();
   assert.equal(assistants.length, 1); assert.equal(assistants[0].clientName, 'ChatGPT');
-  assert.doesNotMatch(JSON.stringify(assistants), /hash|challenge|access|refresh/i);
+  // The id is random and can spell any of these words, so it is left out here and compared with the real tokens below.
+  assert.doesNotMatch(JSON.stringify(assistants.map(a => ({ ...a, id: '' }))), /hash|challenge|access|refresh/i);
+  for (const secret of [tokens.access_token, tokens.refresh_token]) { assert.ok(secret); assert.ok(!JSON.stringify(assistants).includes(secret)); }
   const remove = headers => w.fetch('/link/v1/assistants/revoke', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ id: assistants[0].id }) });
   assert.equal((await remove({ cookie, origin: 'https://evil.example' })).status, 403);
   assert.deepEqual(await (await remove({ cookie: w.cookieFor('other'), origin: ORIGIN })).json(), { revoked: false });
