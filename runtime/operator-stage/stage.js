@@ -1545,9 +1545,9 @@ function createGalleryDesktop(){
   };
   function appIcon(kind){
     if(kind==='plan')return gameboardMark(36);
-    if(['chatgpt','claude','gemini'].includes(kind)){
+    if(['chatgpt','claude','gemini','codex'].includes(kind)){
       const node=elem('span','provider-brand-icon');
-      const labels={chatgpt:'GPT',claude:'C',gemini:'G'};
+      const labels={chatgpt:'GPT',claude:'C',gemini:'G',codex:'Cx'};
       const fallback=elem('span','provider-brand-fallback',labels[kind]);
       const img=elem('img','provider-brand-image');img.alt='';img.src='/branding/provider-'+kind+'.png';
       img.addEventListener('load',()=>{fallback.hidden=true;});
@@ -1603,7 +1603,7 @@ function createGalleryDesktop(){
   function mount(id,host){
     if(id==='approvals'){renderApprovalQueue(host);return;}
     if(id==='apps'){renderGallery(host);return;}
-    if(['chatgpt','claude','gemini'].includes(id)){providerView(id,host);return;}
+    if(['chatgpt','claude','gemini','codex'].includes(id)){providerView(id,host);return;}
     if(id==='workspaces'){host.append($('workspaceSwitcher'));return;}
     if(id==='settings'){
       host.append(elem('h2','gallery-heading','System settings'),elem('p','gallery-subtitle','Connection, model and appearance.'));
@@ -1678,7 +1678,7 @@ function createGalleryDesktop(){
     Object.assign(w.el.style,{left:'0px',top:'0px',width:'100%',height:'100%'});w.el.classList.add('maximized');
   }
   function renderGallery(host){
-    const needsSetup=$('setupBtn').dataset.incomplete==='true',key='catalog-v4:'+needsSetup;
+    const needsSetup=$('setupBtn').dataset.incomplete==='true',key='catalog-v5:'+needsSetup;
     if(host.dataset.apps===key)return;host.dataset.apps=key;
     host.replaceChildren(elem('p','gallery-subtitle','Choose an application to open. Running windows appear in the taskbar.'));
     for(const group of appGroups){
@@ -1703,7 +1703,7 @@ function createGalleryDesktop(){
     select.setAttribute('aria-label','Model');
     const actions=elem('div','provider-actions'),extra=elem('div','provider-section'),feedback=elem('p','provider-feedback');
     feedback.setAttribute('role','status');host.append(title,status,info,select,actions,extra,feedback);
-    let busy=false,loading=false,state=null,planState=null,watch=0;
+    let busy=false,loading=false,state=null,planState=null,watch=0,codexLoginUrl=null;
     async function post(url,body={}){
       const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
       const data=await res.json().catch(()=>({}));
@@ -1758,12 +1758,13 @@ function createGalleryDesktop(){
       status.textContent=state.account.replaceAll('_',' ');
       status.dataset.ready=String(['CONNECTED','API_AVAILABLE'].includes(state.account));
       info.textContent=isPlan?(state.active?'Selected for Aura chat.':'Separate from the ChatGPT plugin.'):
+        id==='codex'?'ChatGPT (Codex) CLI on this computer. The Codex CLI holds its own sign-in; JACO never sees the token, and observed sign-in is not a model-access test.':
         'API credentials and account sign-in are distinct. Model discovery is not an inference test.';
       select.replaceChildren(...state.models.map(m=>new Option(m.label,m.id)));
       if(state.models.some(m=>m.id===selected))select.value=selected;
       else if(isPlan&&planState?.use?.model)select.value=planState.use.model;
       else if(state.defaultModel)select.value=state.defaultModel;
-      select.disabled=busy||!state.models.length;
+      select.disabled=busy||!state.models.length;select.hidden=id==='codex';
       actions.replaceChildren();
       if(isPlan){
         if(state.account==='CONNECTED'){
@@ -1780,6 +1781,21 @@ function createGalleryDesktop(){
           return 'Parkoppling startad. Godkänn koden under Integrations → Koppla datorn.';
         })));
         if(state.verifiedAt)extra.append(elem('small','gallery-subtitle','Last model response: '+new Date(state.verifiedAt).toLocaleString()));
+      }else if(id==='codex'){
+        if(!state.cliInstalled){
+          extra.replaceChildren(section('Codex CLI not installed',elem('p','gallery-subtitle','The codex command was not found on this computer (CLI_NOT_INSTALLED). Install it, then choose Check status: npm i -g @openai/codex')));
+        }else if(!state.cliLoggedIn){
+          actions.append(btn('Sign in with Codex',()=>void run(async()=>{
+            const r=await post('/api/aura/workbench/brains/codex/login');
+            const url=r.login?.url||null;
+            if(url){const u=new URL(url);if(!['auth.openai.com','chatgpt.com'].includes(u.hostname))throw Error('UNEXPECTED_AUTH_ORIGIN');codexLoginUrl=u.href;}
+            return codexLoginUrl?'Complete sign-in on OpenAI, then choose Check status.':'Sign-in started in the Codex CLI. Complete it in the browser it opens, then choose Check status.';
+          })));
+          extra.replaceChildren(section('Codex CLI',elem('p','gallery-subtitle','Installed, but not signed in'+(state.detail?' ('+state.detail+')':'')+'. Sign in with your ChatGPT account through the Codex CLI.')));
+          if(codexLoginUrl)extra.append(external('Open Codex sign-in page',codexLoginUrl));
+        }else{
+          extra.replaceChildren(section('Codex CLI',elem('p','gallery-subtitle','Sign-in observed via codex login status. Model access not verified.'+(state.cliRegistered?' Registered as provider codex-cli in JACO.':' Not registered as a JACO provider yet.'))));
+        }
       }else{
         if(state.account==='API_AVAILABLE')actions.append(btn('Use in Aura',()=>void run(useSelected),!state.models.length),
           btn('Test API connection',()=>void run(async()=>{const r=await post('/api/aura/workbench/providers/'+provider+'/probe');if(r.receipt?.ok!==true)throw Error(r.receipt?.error||'PROVIDER_PROBE_FAILED');return 'Model-list request verified: HTTP '+r.receipt.status+' ('+r.receipt.latencyMs+' ms).';})));

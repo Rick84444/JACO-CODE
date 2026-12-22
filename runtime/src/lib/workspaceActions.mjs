@@ -123,6 +123,7 @@ export const DESKTOP_APPS=Object.freeze({
   ide:{title:'IDE',icon:'code',w:850,h:540,group:'Workspace',source:'runtime',checks:['/api/aura/workbench/project','/ide'],calls:[nativeCall('repo_list',{path:'.'}),nativeCall('repo_read',{path:'package.json'})]},
   agents:{title:'Task manager',icon:'agents',w:620,h:450,group:'System',source:'runtime',checks:['/api/aura/workbench/agent-board'],calls:[nativeCall('agent_team'),nativeCall('mission_list',{limit:20}),readCall('jaco','jaco_workplace_agents')]},
   chatgpt:{title:'ChatGPT',icon:'chatgpt',w:480,h:560,group:'Providers',source:'runtime',checks:['/api/aura/workbench/chatgpt-plan','/api/aura/workbench/link/status'],calls:[readCall('jaco','jaco_providers')],note:'Official account login uses the existing local plan endpoint. Plugin relay status is independent of model authentication.'},
+  codex:{title:'Codex',icon:'codex',w:480,h:540,group:'Providers',source:'runtime',checks:['/api/aura/workbench/brains'],calls:[readCall('jaco','jaco_providers')],note:'ChatGPT (Codex) CLI on this computer. The Codex CLI holds its own sign-in; observed sign-in is not a model-access test.'},
   claude:{title:'Claude',icon:'claude',w:480,h:540,group:'Providers',source:'runtime',checks:['/api/aura/chat/models','/api/aura/workbench/brains'],calls:[readCall('jaco','jaco_providers')],note:'Anthropic API connection; third-party subscription access remains restricted.'},
   gemini:{title:'Gemini',icon:'gemini',w:480,h:540,group:'Providers',source:'runtime',checks:['/api/aura/chat/models','/api/aura/workbench/brains'],calls:[readCall('jaco','jaco_providers')],note:'Gemini API provider and Google sign-in are separate. CLI entitlement must be verified before use.'},
   plugins:{title:'Integrations',icon:'plug',w:600,h:430,group:'System',source:'runtime',checks:['/api/aura/workbench/mcp'],calls:[nativeCall('mcp_catalog'),readCall('jaco','jaco_mcp_catalog')]},
@@ -211,6 +212,14 @@ export function providerDesktopStatus(id,{plan=null,models=null,brains=null,link
     verifiedAt:plan?.connected===true?plan.verifiedAt||null:null,
     relay:link?.success===true?String(link.state||'UNKNOWN'):'UNKNOWN'
   };
+  if(id==='codex'){
+    const brain=brains?.success===true&&Array.isArray(brains.brains)?brains.brains.find(b=>b.id==='codex'):null;
+    if(!brain)return {providerId:'codex-cli',account:'UNKNOWN',models:[],defaultModel:null,cliInstalled:false,cliLoggedIn:false,cliRegistered:false,detail:null};
+    return {providerId:'codex-cli',
+      account:brain.installed!==true?'CLI_NOT_INSTALLED':brain.loggedIn===true?'CLI_SIGNED_IN':'CLI_NOT_SIGNED_IN',
+      models:[],defaultModel:null,cliInstalled:brain.installed===true,cliLoggedIn:brain.loggedIn===true,
+      cliRegistered:brain.registered===true,detail:typeof brain.detail==='string'?brain.detail:null};
+  }
   if(!['claude','gemini'].includes(id))return null;
   const providerId=id==='claude'?'anthropic':'gemini';
   const p=models?.success===true&&Array.isArray(models.providers)?models.providers.find(p=>p.id===providerId):null;
