@@ -127,3 +127,4 @@ body:has(.approval){display:grid;grid-template-rows:auto 1fr}
 @media(max-width:700px){.glass,.start .steps,.approval,.assistants:not(.start)>section,.assistants:not(.start)>div{-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){:root{--glass:#363d45}}
 @media(prefers-reduced-transparency:reduce){:root{--glass:#363d45}.site-bar{background:#22272d}}
+@media(max-width:700px){.site-bar{position:static}}
