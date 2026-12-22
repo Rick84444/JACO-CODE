@@ -11,6 +11,7 @@ import { verifiedPlanProgress } from '../lib/reverseGoalLayout.mjs';
 import { ReverseGoalCanvas } from './ReverseGoalCanvas';
 import { GameboardMark } from './GameboardMark';
 import { ToolWorkshopPanel } from './ToolWorkshopPanel';
+import { BoardStartOver, TeamPanel } from './TeamPanel';
 
 // The Gameboard: one plan at a time, drawn like a family tree read backwards. The goal (what the operator wants) is
 // always first, at the top. Below it hang the subgoals that lead to it, and below each subgoal what it needs first;
@@ -498,6 +499,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
   const [approvalFeed, setApprovalFeed] = useState<BoardFeed<Decision[]>>(unreadBoardFeed);
   const [chosen, setChosen] = useState<string | null>(focusPlanId);
   const [pinned, setPinned] = useState(Boolean(focusPlanId));
+  const [startedAt, setStartedAt] = useState<string | null>(null);
   const readers = useRef<ReturnType<typeof createBoardFeedReader>[]>([]);
   const eventRefresh = useRef<number | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -509,6 +511,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
         read: async (signal: AbortSignal) => {
           const value = await readBoardSource(`/api/aura/plan?language=${encodeURIComponent(language)}`, signal);
           if (!Array.isArray(value.plans)) throw new Error('PLAN_FEED_INVALID');
+          setStartedAt(typeof value.startedAt === 'string' ? value.startedAt : null);
           return value.plans;
         },
         publish: result => setPlanFeed(previous => updateBoardFeed(previous, result)),
@@ -595,6 +598,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
           {plans.map(p => <option key={p.id} value={p.id}>{short(p.intuition || p.objective)}</option>)}
         </select>}
         {pinned && <button type="button" onClick={()=>{setPinned(false);setChosen(null);setOpen(null);}} className="rounded border border-sky-900 px-2 py-1 text-xs text-sky-200">{tr('Följ Auras aktuella mål','Follow Aura’s current goal')}</button>}
+        <BoardStartOver startedAt={startedAt} onDone={() => { setPinned(false); setChosen(null); setOpen(null); load(); }} />
         <button type="button" onClick={() => void load()} aria-label={tr('Uppdatera', 'Refresh')}><RefreshCw size={14} /></button>
         {onClose && <button type="button" onClick={onClose} title={tr('Tillbaka till Aura', 'Back to Aura')} aria-label={tr('Tillbaka till Aura', 'Back to Aura')} className="flex items-center gap-2 rounded-full border border-white/30 py-0.5 pl-0.5 pr-3 text-xs text-white/80 hover:border-sky-400">Aura</button>}
       </div>
@@ -637,7 +641,9 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       <strong>{chosen}</strong><p>{tr('Ingen matchande plan syns ännu. Körstatus är okänd.','No matching plan visible yet. Execution status unknown.')}</p>
       <button type="button" onClick={()=>setPinned(false)}>{tr('Visa alla mål','Show all goals')}</button>
     </div>}
-    {!receiptFocus && !plan && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
+    <TeamPanel />
+    {!receiptFocus && !plan && startedAt && planCurrent ? <p data-testid="gameboard-fresh" className="text-sm text-neutral-300">{tr('Tavlan är ny. Nästa mål visas här.', 'The board is new. The next goal shows here.')}</p>
+      : !receiptFocus && !plan && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
       <div className="flex flex-col items-center gap-3"><div>
         <div className="text-xs uppercase tracking-widest text-sky-300">INTUITION · {tr('registrerat mål','recorded goal')}</div>
         <div className="text-sm font-semibold text-white">{observed?.operatorGoal?.statement || observed?.missions?.[0]?.goal}</div>
