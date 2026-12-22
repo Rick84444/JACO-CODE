@@ -40,7 +40,7 @@
 .talk details p{color:var(--soft);font-size:.9375rem;padding-top:6px}.talk em{display:block;margin-top:4px;font-style:normal;font-size:.875rem;color:var(--soft)}
 .talk form{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}.talk fieldset{border:0;min-width:0;margin:0;padding:0;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}.talk legend{float:left;padding:9px 8px 0 0;color:var(--soft);font-size:.9375rem}
 .talk label span{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border:1px solid var(--edge);border-radius:20px;white-space:nowrap;font-size:.9375rem;cursor:pointer}
-.talk label input{position:absolute;opacity:0;width:1px;min-height:0;height:1px}.talk input:checked+span{background:#4fdcf02e;border-color:var(--cyan);color:var(--text)}.talk input:focus-visible+span{outline:3px solid var(--cyan);outline-offset:2px}
+.talk label{position:relative}.talk fieldset{position:relative}.talk label input{position:absolute;opacity:0;width:1px;min-height:0;height:1px}.talk input:checked+span{background:#4fdcf02e;border-color:var(--cyan);color:var(--text)}.talk input:focus-visible+span{outline:3px solid var(--cyan);outline-offset:2px}
 .compose{display:flex;gap:10px;align-items:stretch}.compose textarea{flex:1;min-width:0;resize:none;padding:12px 14px;border:1px solid var(--edge);border-radius:10px;background:#15181c8c;color:var(--text);font:inherit}.compose .btn{border-radius:10px}
 #sent:empty{display:none}#sent{font-size:.9375rem;color:var(--soft)}
 .free ul{list-style:none;padding:0}
@@ -57,3 +57,4 @@ dialog::backdrop{background:#12151acc}dialog[open]{display:grid;gap:16px}dialog 
 }
 @media(max-width:480px){.load h2{font-size:.875rem}.load small{font-size:.8125rem}.run p{grid-template-columns:4.4em 1fr}}
 @media(max-width:1099px){.now{order:1}.talk{order:2}.stage{order:3}.goal{order:4}.load{order:5}.free{order:6}.more{order:7}.run{height:200px}}
+.site-bar:has(~.live:not([hidden])){padding-inline:max(18px,2vw,calc((100vw - 1480px)/2 + 2vw))}
