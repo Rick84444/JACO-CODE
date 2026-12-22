@@ -12,6 +12,7 @@ import { pcmSamples, recognitionText, createSpeechTurn, createConversationSpeech
 import { richSegments, readableEvent, colourTokens, repeatLabel } from '/vendor/stageText.mjs';
 import { init as initSetup } from '/setup.js';
 import { parseAuraMissionCommand } from '/vendor/auraChatCommands.mjs';
+import { DESKTOP_INIT_TIMEOUT_MS, desktopInitView, runDesktopInit } from '/vendor/desktopInit.mjs';
 
 const $ = id => document.getElementById(id);
 let gameboardModule;
@@ -718,7 +719,7 @@ async function api(path, body, ms = 15000) {
 }
 async function loadHistory() {
   try {
-    const data = await (await fetch('/api/aura/chat/session', { cache: 'no-store' })).json();
+    const data = await (await fetch('/api/aura/chat/session', { cache: 'no-store', signal: AbortSignal.timeout(8000) })).json();
     for (const m of (data.messages || []).filter(m => m.role !== 'system').slice(-8)) {
       history.push({ role: m.role, content: m.content });
       message(m.role, m.role === 'assistant' ? workspaceReplyText(m.content) : m.content);
@@ -1412,18 +1413,50 @@ function connectLive() {
 // ---------- The model Aura thinks with: the same shared choice the IDE sets (POST /api/aura/model) ----------
 const modelLabel = c => c ? `${c.provider} / ${String(c.model || '').replace(/^models\//, '')}` : 'no model chosen';
 let modelChoices = [], currentModel = null;
-async function header() {
-  try {
-    const p = await (await fetch('/api/aura/model', { cache: 'no-store' })).json();
-    const plan = await fetch('/api/aura/workbench/chatgpt-plan', { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+// One init state at a time (c-6608ec46): connecting, ready or error with its exact
+// cause and one retry. Controls are disabled with the reason, never silently dead.
+function applyInitView(state, cause = '') {
+  const view = desktopInitView(state, cause);
+  document.body.dataset.initState = view.state;
+  $('status').textContent = view.statusText;
+  const label = $('auraCameraStatus'); if (label) label.textContent = view.auraLabel;
+  $('auraButton')?.setState?.(view.auraButtonState);
+  $('auraButton')?.setAttribute?.('state', view.auraButtonState);
+  if (view.state === 'ready') $('callAura')?.setState?.('idle');
+  const banner = $('initBanner');
+  if (banner) { $('initCause').textContent = view.explanation; banner.hidden = !view.showRetry; }
+  for (const el of document.querySelectorAll('button, input, select')) {
+    if (el.id === 'initRetry') continue;
+    if (view.controlsDisabled && !el.disabled) {
+      el.disabled = true; el.dataset.initDisabled = '1';
+      if (view.explanation && !el.title) { el.title = view.explanation; el.dataset.initTitle = '1'; }
+    } else if (!view.controlsDisabled && el.dataset.initDisabled === '1') {
+      el.disabled = false; delete el.dataset.initDisabled;
+      if (el.dataset.initTitle === '1') { el.title = ''; delete el.dataset.initTitle; }
+    }
+  }
+}
+async function header({ init = false } = {}) {
+  if (init) applyInitView('connecting');
+  const result = await runDesktopInit(async () => {
+    const response = await fetch('/api/aura/model', { cache: 'no-store', signal: AbortSignal.timeout(DESKTOP_INIT_TIMEOUT_MS) });
+    if (!response.ok) throw new Error('GET /api/aura/model svarade HTTP ' + response.status);
+    const p = await response.json();
+    const plan = await fetch('/api/aura/workbench/chatgpt-plan', { cache: 'no-store', signal: AbortSignal.timeout(3000) }).then(r => r.json()).catch(() => null);
     // The ChatGPT plan, when turned on for chat, answers instead of the shared model choice.
     currentModel = plan?.connected && plan.use?.enabled ? { provider: 'chatgpt-plan', model: plan.use.model } : p?.choice || null;
     modelChoices = (p?.choices || []).filter(c => c.usable && Array.isArray(c.models) && c.models.length);
     $('auraModel').textContent = modelLabel(currentModel);
     $('modelBtn').textContent = 'Model: ' + (currentModel ? String(currentModel.model).replace(/^models\//, '').slice(0, 28) : 'none');
-    $('status').textContent = 'Connected';
-  } catch { $('status').textContent = 'Runtime not reachable'; }
+  });
+  if (result.state === 'ready') {
+    if (init) applyInitView('ready'); else $('status').textContent = 'Connected';
+  } else if (init) applyInitView('error', result.cause);
+  else $('status').textContent = 'Runtime not reachable: ' + result.cause;
+  return result;
 }
+window.__jacoDesktopRetry = () => { void header({ init: true }); };
+if (!window.__jacoDesktopInitGuard) $('initRetry')?.addEventListener('click', () => window.__jacoDesktopRetry());
 function fillModels(provider, model) {
   const sel = $('modelProvider'), names = $('modelName');
   sel.replaceChildren(...modelChoices.map(c => new Option(c.label || c.provider, c.provider, false, c.provider === provider)));
@@ -2163,7 +2196,7 @@ if (detached) {
   addEventListener('jaco:model-changed', () => void header());
   try{initDesktopWorkspaces();}catch(error){console.error('Workspace startup failed',error);note('Workspace preferences could not be loaded.');}
   try{gallery=createGalleryDesktop();}catch(error){console.error('Gallery startup failed',error);note('Gallery unavailable; using existing stage.');}
-  for(const start of [header,loadHistory,pollTerminals,pollCalls,connectLive,refreshBoard,()=>initSetup({autoOpen:!gallery}).then(()=>gallery?.refreshApps())]){
+  for(const start of [()=>header({init:true}),loadHistory,pollTerminals,pollCalls,connectLive,refreshBoard,()=>initSetup({autoOpen:!gallery}).then(()=>gallery?.refreshApps())]){
     try{Promise.resolve(start()).catch(error=>console.error('Startup:',start.name,error));}catch(error){console.error('Startup:',start.name,error);}
   }
   if(!gallery)$('input').focus();
