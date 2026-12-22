@@ -12,7 +12,7 @@ const LIVE_MS = 3000, SLOW_MS = 20_000, POINTS = 60;
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
 const clock = at => new Date(at).toLocaleTimeString(sv ? 'sv-SE' : undefined, { hour: '2-digit', minute: '2-digit' });
 const waiting = new Map(), seen = new Map(), history = { cpu: [], mem: [] };
-let aura = [], drawn = '';
+let aura = [], drawn = '', asked = null;
 let socket = null, target = null, watching = false, have = null, liveSupported = true, stopped = false, plans = [], notes = [], talk = [], opened = new Set(), touched = new Set();
 
 function call(method, path, body, timeout = 20_000) {
@@ -56,6 +56,8 @@ async function readHosts() {
 }
 function choose(id) {
   if (id === target) return;
+  // A question about one computer must never be answered on another.
+  asked = null; if ($('ask').open) $('ask').close();
   target = id; have = null; liveSupported = true; plans = []; notes = []; talk = []; aura = []; drawn = ''; seen.clear(); history.cpu = []; history.mem = [];
   $('run').replaceChildren(); $('goals').replaceChildren(); $('talk').replaceChildren(); $('programs').replaceChildren(); stopWatching(); void slow(); void live();
 }
@@ -192,52 +194,59 @@ async function send(event) {
       : t('Meddelandet skickades inte: ', 'The message was not sent: ') + (e.words || e.message);
   } finally { $('send').disabled = false; showTalk(true); }
 }
-function showPrograms(health, processes) {
+function showPrograms(health, processes, complete) {
   const list = programs(processes), top = Math.max(1, ...list.map(p => p.ramMb)), closable = list.filter(p => !p.protected);
   if (!history.mem.length || !liveSupported) { $('mem').textContent = pct(health?.memory?.usedPct); $('cpu').textContent = pct(health?.cpu?.loadPct); }
   if (health?.disk) { $('disk').textContent = Math.round(health.disk.freeGb) + ' GB'; $('disk-note').textContent = health.disk.usedPct >= 90 ? t('Snart full', 'Almost full') : ''; }
   $('advice').textContent = health?.memory?.usedPct >= 80 && closable[0]
     ? t(`Minnet är nästan fullt. ${closable[0].name} använder mest av det du kan stänga.`, `Memory is almost full. ${closable[0].name} uses the most of what you can close.`)
-    : t('Minnet räcker. Du behöver inte stänga något.', 'There is enough memory. You do not need to close anything.');
+    : health?.memory?.usedPct >= 80 ? t('Minnet är nästan fullt.', 'Memory is almost full.') : t('Minnet räcker. Du behöver inte stänga något.', 'There is enough memory. You do not need to close anything.');
   $('programs').replaceChildren(...list.map(p => {
     const li = el('li'), name = el('span', `${p.name}, ${p.ramMb >= 1024 ? (p.ramMb / 1024).toFixed(1).replace('.', sv ? ',' : '.') + ' GB' : p.ramMb + ' MB'}`);
     const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); bar.setAttribute('class', 'size'); bar.setAttribute('viewBox', '0 0 100 4'); bar.setAttribute('preserveAspectRatio', 'none'); bar.setAttribute('width', '100%'); bar.setAttribute('aria-hidden', 'true');
     const fill = document.createElementNS('http://www.w3.org/2000/svg', 'path'); fill.setAttribute('d', `M0 0H${Math.max(1, p.ramMb / top * 100)}V4H0z`); bar.append(fill);
     li.append(name, bar);
-    if (p.protected) li.append(el('small', t('Behövs', 'Needed')));
+    if (!complete) { /* sizes only: what cannot be seen whole cannot be closed from here */ }
+    else if (p.protected) li.append(el('small', t('Behövs', 'Needed')));
     else { const b = el('button', t('Stäng', 'Close'), 'secondary'); b.type = 'button'; b.setAttribute('aria-label', t('Stäng ', 'Close ') + p.name); b.addEventListener('click', () => ask(p)); li.append(b); }
     return li;
   }));
 }
-let asked = null;
 function ask(p) {
-  asked = p; $('ask-t').textContent = t(`Stänga ${p.name}?`, `Close ${p.name}?`);
+  asked = { ...p, on: target }; $('ask-t').textContent = t(`Stänga ${p.name}?`, `Close ${p.name}?`);
   $('ask-p').textContent = t(`Programmet avslutas direkt på datorn. Det du inte har sparat i ${p.name} försvinner.`, `The program ends at once on the computer. Anything unsaved in ${p.name} is lost.`);
   $('ask').showModal();
 }
 async function closeProgram() {
-  const p = asked; $('ask').close(); if (!p) return;
+  const p = asked; asked = null; $('ask').close(); if (!p || p.on !== target) return;
   $('freed').textContent = t(`Stänger ${p.name}…`, `Closing ${p.name}…`);
-  let freed = 0, failed = null;
-  // The largest first. Closing the main process often ends the others, so one that is already gone counts as closed.
-  for (const one of p.processes.slice(0, 20)) {
-    try { const r = await call('POST', '/api/aura/workbench/link/workspace/kill-process', { pid: one.pid, expectedName: one.name, chat: 'JACO Live' }, 30_000); if ((r.result ?? r.receipt?.result) === 'terminated' || r.verified === true) freed += one.ramMb; else failed = 'STILL_RUNNING'; }
-    catch (e) { if (e.message !== 'PROCESS_NOT_FOUND') { failed = e.message; break; } freed += one.ramMb; }
+  let failed = null;
+  // The largest first. Closing the main process often ends the others, so one that is already gone is not a fault.
+  for (const one of p.processes) {
+    if (p.on !== target) return;
+    try { await call('POST', '/api/aura/workbench/link/workspace/kill-process', { pid: one.pid, expectedName: one.name, chat: 'JACO Live' }, 30_000); }
+    catch (e) { if (e.message !== 'PROCESS_NOT_FOUND') { failed = e.message; break; } }
   }
-  $('freed').textContent = failed ? t(`${p.name} kunde inte stängas helt (${failed}).`, `${p.name} could not be closed completely (${failed}).`) : t(`${p.name} är stängt. Ungefär ${Math.round(freed)} MB frigjordes.`, `${p.name} is closed. About ${Math.round(freed)} MB was freed.`);
+  // Closed only when the computer no longer lists it.
+  const left = failed ? null : await inventory().then(list => programs(list, Infinity).find(x => x.name.toLowerCase() === p.name.toLowerCase()) || false, () => null);
+  $('freed').textContent = failed || left === null ? t(`Det gick inte att bekräfta att ${p.name} stängdes${failed ? ` (${failed})` : ''}.`, `It could not be confirmed that ${p.name} closed${failed ? ` (${failed})` : ''}.`)
+    : left ? t(`${p.name} är inte helt stängt. ${left.processes.length} delar är kvar eller har startat igen.`, `${p.name} is not completely closed. ${left.processes.length} parts remain or have started again.`)
+    : t(`${p.name} är stängt. Ungefär ${p.ramMb} MB frigjordes.`, `${p.name} is closed. About ${p.ramMb} MB was freed.`);
   void slow();
 }
 
+// Every process, not only the largest: a program is closed whole or not offered.
+const inventory = () => call('POST', '/api/aura/workbench/link/workspace/processes', { limit: 1000 }).then(r => { if (!Array.isArray(r.processes) || r.truncated) throw Error('PROCESSES_INCOMPLETE'); return r.processes; });
 let slowBusy = false;
 async function slow() {
   if (slowBusy || !target || document.hidden || stopped) return;
   slowBusy = true;
-  const [plan, memory, health] = await Promise.allSettled([call('GET', '/api/aura/plan'), call('POST', '/api/aura/workbench/link/memory/read', { query: '', limit: 30, since: '', kind: '', goalId: '' }), call('GET', '/api/aura/workbench/health')]);
+  const [plan, memory, health, all] = await Promise.allSettled([call('GET', '/api/aura/plan'), call('POST', '/api/aura/workbench/link/memory/read', { query: '', limit: 30, since: '', kind: '', goalId: '' }), call('GET', '/api/aura/workbench/health'), inventory()]);
   slowBusy = false;
   if (plan.status === 'fulfilled' && Array.isArray(plan.value.plans)) { plans = plan.value.plans; showGoals(); }
   if (memory.status === 'fulfilled') { notes = memory.value.entries || []; }
   showTalk();
-  if (health.status === 'fulfilled') { const h = health.value.health || health.value; showPrograms(h, h.topProcesses); }
+  if (health.status === 'fulfilled') { const h = health.value.health || health.value; showPrograms(h, all.status === 'fulfilled' ? all.value : (h.topProcesses || []).map(p => ({ ...p, protected: true })), all.status === 'fulfilled'); }
 }
 
 $('watch').addEventListener('click', () => { watching = true; $('watch').disabled = true; $('watch').textContent = t('Hämtar bilden…', 'Getting the picture…'); void live(); });
