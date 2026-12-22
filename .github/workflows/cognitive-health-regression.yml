@@ -1,0 +1,28 @@
+name: Cognitive health regression
+on:
+  pull_request:
+    paths:
+      - 'agents/lib/health-maintenance.mjs'
+      - 'agents/lib/health-guardian.mjs'
+      - 'agents/lib/local-stack.mjs'
+      - 'runtime/src/server/connected/computerHealth.mjs'
+      - 'site/jacocode.com/computer-health.mjs'
+      - 'runtime/src/components/ComputerHealthView.tsx'
+      - 'tests/nova/health-maintenance.test.mjs'
+      - '.github/workflows/cognitive-health-regression.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  maintenance:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test tests/nova/health-maintenance.test.mjs
