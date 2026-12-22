@@ -1,4 +1,5 @@
 import { desktop } from './windows.mjs';
+import { mountGauges } from './gauges.mjs';
 import '/link/aura-button.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
@@ -733,3 +734,5 @@ void initialize();
 
 
 
+
+mountGauges({document});
