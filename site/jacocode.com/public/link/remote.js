@@ -726,7 +726,7 @@ function drawEvents(){
   if(!tel.events.length){list.append(el('li','empty','No events yet in this session.'));return;}
   for(const e of tel.events){const li=el('li',e.kind);li.append(el('time','',e.t.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})),el('i','',e.kind==='bad'?'!':'✓'),el('span','',e.message));list.append(li);}
 }
-document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>selectView(b.dataset.go))); document.querySelectorAll('[data-example]').forEach(b=>b.addEventListener('click',()=>{selectView('chat');const q=$('question');q.value=b.dataset.example;q.focus();}));
+document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>selectView(b.dataset.go))); const linkChat=$('linkChatInput'); if(linkChat){const handOff=(mission)=>{const q=$('question');q.value=linkChat.value;selectView('chat');if(mission)$('start').click();else void sendChat();linkChat.value='';};$('linkChatSend').addEventListener('click',()=>handOff(false));$('linkChatMission').addEventListener('click',()=>handOff(true));linkChat.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();handOff(false);}});} document.querySelectorAll('[data-example]').forEach(b=>b.addEventListener('click',()=>{selectView('chat');const q=$('question');q.value=b.dataset.example;q.focus();}));
 addEventListener('resize',()=>{if(activeView==='core')drawFlow();});
 
 $('wakeButton').addEventListener('click',sendWake);
