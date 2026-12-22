@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 const dir = 'site/jacocode.com/public/link/';
 const html = readFileSync(`${dir}remote.html`, 'utf8');
 const js = readFileSync(`${dir}remote.js`, 'utf8');
+const css = readFileSync(`${dir}hub.css`, 'utf8');
 
 test('Link first screen is one plain path with three examples', () => {
   const ws = html.indexOf('<main id="workspace"');
@@ -40,4 +41,20 @@ test('the simple hero is visible before sign-in, examples lead to sign-in', () =
   assert.match(login, /Sign in with Google/);
   assert.ok(login.indexOf('Tell your computer what to do') < login.indexOf('Sign in with Google'));
   assert.doesNotMatch(login, /harness|mandate|runtime|pairing|TLS|integrity/i);
+});
+
+
+test('Intelligens Connect: advanced names, plain meaning, orange AI Run Computer demo', () => {
+  assert.ok((html.match(/Intelligens Connect/gi) || []).length >= 5);
+  assert.doesNotMatch(html, />Gameboard</);
+  assert.match(html, /Your chats, connected to your computer/);
+  assert.match(html, /AI RUN COMPUTER/);
+  assert.match(html, /LaserVision<\/b> sees your screen/);
+  assert.match(html, /ChatGPT can run your computer/);
+  assert.match(html, /AI RUN YOUR WEB/);
+  assert.match(html, /CDP<\/b> drives your browser/);
+  assert.match(html, /aria-label="Demo: ChatGPT asks, the computer works, a receipt lands"/);
+  assert.match(css, /\.ai-run-computer\{border-color:#ff7a1a/);
+  assert.match(css, /@keyframes ai-cursor/);
+  assert.match(css, /prefers-reduced-motion:reduce/);
 });
