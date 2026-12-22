@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROOT, configuration, inspectStatus, activate, processBirth, restartOwnedUnhealthyRuntime } from './local-stack.mjs';
 
-import { createHealthMaintenance } from './health-maintenance.mjs';
+import { createHealthMaintenance, verifyOwnedProcessExit } from './health-maintenance.mjs';
 import { backgroundUpdateCheckEnabled, createWindowsUpdateObserver } from './windows-update-observer.mjs';
 
 const INTERVAL_MS = 30_000;
@@ -35,6 +35,7 @@ export async function guardianTick(c, state, {
   inspect = inspectStatus,
   activateStack = activate,
   restartCore = restartOwnedUnhealthyRuntime,
+  verifyExit = verifyOwnedProcessExit,
   now = Date.now(),
 } = {}) {
   const observed = await inspect(c);
@@ -57,7 +58,17 @@ export async function guardianTick(c, state, {
   let recycling = null;
   const coreUnhealthyForMs = unhealthy.includes('runtime') ? Math.max(0, now - state.unhealthySinceByService.runtime) : 0;
   if (coreUnhealthyForMs >= 300_000) {
-    try { recycling = await restartCore(c, { unhealthyForMs: coreUnhealthyForMs }); }
+    try {
+      recycling = await restartCore(c, { unhealthyForMs: coreUnhealthyForMs });
+      // Existing recovery owns authorization and termination. Here we only
+      // observe the result; a request is not proof of process exit.
+      if (recycling?.restarted === true) {
+        const observedExit = Number.isSafeInteger(recycling.pid) && recycling.pid > 4
+          ? await verifyExit(recycling.pid, null)
+          : { verified: false, reason: 'PROCESS_IDENTITY_UNAVAILABLE' };
+        recycling = { ...recycling, stopVerified: observedExit.verified, stopEvidence: observedExit.reason };
+      }
+    }
     catch (cause) {
       // A failed diagnostic must not suppress the normal recovery attempt.
       recycling = { restarted: false, reason: 'CORE_RECYCLE_DIAGNOSTIC_FAILED', error: String(cause?.message || cause).slice(0, 160) };
