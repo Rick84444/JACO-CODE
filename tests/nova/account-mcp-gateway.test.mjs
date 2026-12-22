@@ -7,7 +7,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/worker.mjs';
 import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
 import { knownClient } from '../../site/jacocode.com/oauth-issuer.mjs';
-import { TOOLS, versionAtLeast } from '../../site/jacocode.com/mcp-gateway.mjs';
+import { TOOLS, VERIFIED_TOOLS, versionAtLeast } from '../../site/jacocode.com/mcp-gateway.mjs';
 import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
 
 const ORIGIN = 'https://jacocode.com', RESOURCE = ORIGIN + '/mcp';
@@ -133,9 +133,8 @@ test('anonymous discovery and installer do not access accounts or devices', asyn
   const list = await w.rpc(null, 'tools/list');
   assert.equal(list.status, 200);
   const { tools } = (await list.json()).result;
-  assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
-  assert.deepEqual(tools.find(t => t.name === 'jaco_start').securitySchemes, [{ type: 'noauth' }]);
-  assert.ok(tools.filter(t => t.name !== 'jaco_start').every(t => t.securitySchemes[0].type === 'oauth2'));
+  assert.deepEqual(tools.map(t => t.name), ['jaco_start'], 'anonymous sees only public onboarding');
+  assert.deepEqual(tools[0].securitySchemes, [{ type: 'noauth' }]);
   const start = await w.call(null, 'jaco_start');
   assert.equal(start.structuredContent.installUrl, ORIGIN + '/link/install.html');
   assert.equal(start.structuredContent.connectUrl, ORIGIN + '/connect');
@@ -334,10 +333,10 @@ test('MCP handshake, tool list and protocol errors', async () => {
   const init = await (await w.rpc(token, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })).json();
   assert.equal(init.result.protocolVersion, '2025-06-18');
   const { tools } = (await (await w.rpc(token, 'tools/list')).json()).result;
-  assert.deepEqual(tools.map(t => t.name), TOOLS.map(t => t.name));
-  for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, t.name === 'jaco_start' ? 'noauth' : 'oauth2'); assert.equal(t.scope, undefined); }
+  assert.deepEqual([...tools.map(t => t.name)].sort(), [...VERIFIED_TOOLS].sort()); assert.equal(tools.length, 10);
+  for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
   assert.equal(tools.some(t => t.name === 'jaco_run'), false, 'retired command tool is not advertised');
-  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_kill_process', 'jaco_activate', 'jaco_command', 'jaco_exec', 'jaco_suggest_health_action', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_change_connection', 'jaco_write_file', 'jaco_edit_file', 'jaco_update_install', 'jaco_develop_test', 'jaco_develop_start', 'jaco_develop_next', 'jaco_develop_submit', 'jaco_submit_goal']);
+  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_exec', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_write_file']);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
   assert.equal((await raw('{')).status, 400);
@@ -360,14 +359,14 @@ test('preview consent starts with base access and scope view is not a local gran
   }
   assert.equal(tokens.scope, 'jaco.read');
   const account = (await w.call(tokens.access_token, 'jaco_account')).structuredContent;
-  assert.equal(account.toolAccess.catalogTotal, TOOLS.length);
+  assert.equal(account.toolAccess.catalogTotal, 10); assert.equal(account.toolAccess.verifiedTools.length, 10); assert.ok(account.toolAccess.hiddenTools.every(h=>h.reason==='NOT_VERIFIED_YET'));
   assert.deepEqual(account.toolAccess.grantedScopes, ['jaco.read']);
   for (const tool of ['jaco_submit_goal', 'jaco_write_file', 'jaco_memory_write', 'jaco_read_file']) {
     assert.ok(!account.toolAccess.scopeCandidates.includes(tool), tool);
   }
   assert.match(account.toolAccess.note, /not a local grant/);
   assert.equal(account.toolAccess.gameboard.read, 'jaco_plan');
-  assert.equal(account.toolAccess.gameboard.submitGoal, 'jaco_submit_goal');
+  assert.equal(account.toolAccess.gameboard.comment, 'jaco_plan_comment');
 });
 
 test('a permission the user unticked is not used', async () => {
@@ -740,8 +739,8 @@ test('capabilities: an older computer keeps a stable catalog, and is never told 
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
   const pc = await w.pc('owner', identity('0.23.1'));
   const listed = (await (await w.rpc(token, 'tools/list')).json()).result.tools.map(t => t.name);
-  for (const name of ['jaco_account', 'jaco_identity', 'jaco_plan', 'jaco_submit_goal']) assert.ok(listed.includes(name), name);
-  assert.equal(listed.length, TOOLS.length, 'the catalog is stable for clients that cache it');
+  for (const name of VERIFIED_TOOLS) assert.ok(listed.includes(name), name); assert.ok(!listed.includes('jaco_submit_goal'));
+  assert.equal(listed.length, 10, 'only verified tools shown');
   const before = pc.seen.length;
   const answer = (await w.call(token, 'jaco_memory_write', { text: 'a decision' })).structuredContent;
   assert.equal(answer.available, false); assert.equal(answer.updateAvailable, true);
@@ -750,7 +749,7 @@ test('capabilities: an older computer keeps a stable catalog, and is never told 
   assert.ok(account.routes.directCandidates.includes('jaco_plan'));
   assert.ok(!account.routes.directCandidates.includes('jaco_memory_read'));
   assert.ok(!account.routes.directCandidates.includes('jaco_submit_goal'));
-  assert.equal(account.routes.background, 'jaco_submit_goal');
+  assert.equal(account.routes.background, null);
   assert.equal(account.version, '0.23.1'); assert.equal(account.updateAvailable, true); assert.ok(account.unavailableTools.includes('jaco_computer_health'));
   assert.doesNotMatch(JSON.stringify([listed, answer, account]), /too old/i);
 });
@@ -764,15 +763,15 @@ test('capabilities: a current computer, an unreadable one and several computers 
   assert.equal(previous.seen.slice(seenBefore).some(r => r.path.includes('/develop/')), false);
   previous.host.close();
   const current = await w.pc('owner', identity('0.25.8'));
-  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length);
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, 10);
   assert.equal((await w.call(token, 'jaco_memory_read')).structuredContent.available, undefined);
   assert.equal((await w.call(token, 'jaco_account')).structuredContent.computers[0].updateAvailable, undefined);
   current.host.close();
   const silent = await w.pc('owner', async () => ({ status: 500, body: {} }), PC2);
-  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length, 'an unreadable version hides nothing');
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, 10, 'only verified tools shown');
   silent.host.close();
   await w.pc('owner', identity('0.23.1')); await w.pc('owner', identity('0.24.0'), 'cccdefghijklmnopqrst');
-  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, TOOLS.length, 'with several computers the call decides');
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, 10, 'only verified tools shown');
 });
 
 test('capabilities: a workshop reported off is unavailable with cause and action, never a felanrop', async () => {
@@ -787,7 +786,7 @@ test('capabilities: a workshop reported off is unavailable with cause and action
     assert.equal(account.unavailableReasons[name].reason, 'WORKSHOP_PREVIEW_DISABLED');
     assert.match(account.unavailableReasons[name].action, /enable the tool workshop/);
   }
-  assert.ok(account.routes.directCandidates.includes('jaco_develop_status'), 'status stays: it reports the state');
+  assert.ok(!account.routes.directCandidates.includes('jaco_develop_status'), 'unverified tools hidden');
   const before = off.seen.length;
   const refused = (await w.call(token, 'jaco_develop_test', { taskRef: 'cron-next', code: 'export function nextRun(){return null}' })).structuredContent;
   assert.equal(refused.available, false); assert.equal(refused.reason, 'WORKSHOP_PREVIEW_DISABLED');
@@ -797,8 +796,8 @@ test('capabilities: a workshop reported off is unavailable with cause and action
     ? { status: 200, body: { version: '0.25.9', capabilities: { toolWorkshop: { localEnabled: true, remoteEnabled: true } } } }
     : { status: 200, body: { success: true, enabled: true, tasks: [], jobs: [], assignments: [] } }, PC2);
   const on = (await w.call(token, 'jaco_account')).structuredContent.computers.find(c => c.online);
-  assert.deepEqual(on.unavailableTools, []); assert.equal(on.unavailableReasons, undefined);
-  assert.ok(on.routes.directCandidates.includes('jaco_develop_test'));
+  assert.ok(on.unavailableTools.includes('jaco_develop_test')); assert.equal(on.unavailableReasons.jaco_develop_test.reason, 'NOT_VERIFIED_YET');
+  assert.ok(!on.routes.directCandidates.includes('jaco_develop_test'));
 });
 
 test('capabilities: versions compare as numbers', () => {
@@ -1115,7 +1114,7 @@ test('personal token remains usable after 30 days idle and stops at 90 days', as
 test('update tools are listed in every chat and always answer with a receipt', async () => {
   const w = world(), token = (await w.connect('owner')).tokens.access_token;
   const listed = (await (await w.rpc(token, 'tools/list')).json()).result.tools.map(t => t.name);
-  assert.ok(listed.includes('jaco_update_status')); assert.ok(listed.includes('jaco_update_install'));
+  assert.ok(!listed.includes('jaco_update_status')); assert.ok(!listed.includes('jaco_update_install'));
   const receipt = { actionId: 'update-1-abcd1234', action: 'check', state: 'CHECKED', versionBefore: '0.25.3',
     versionAfter: '0.25.3', latestVersion: '0.25.4', status: 'available', backgroundDiscovery: 'on' };
   const pc = await w.pc('owner', async rpc => rpc.path === '/api/aura/workbench/link/update'
