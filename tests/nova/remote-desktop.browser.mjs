@@ -60,7 +60,7 @@ try {
       // Several accelerated presence ticks must not send quota-bearing RPCs.
       await page.waitForTimeout(240);
       assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),[]);
-      await page.getByText('Tell your computer what to do').waitFor();
+      await page.locator('#linkSimpleTitle').waitFor();
       await page.click('.link-advanced > summary');
       await page.click('#refresh-dashboard');
       await page.getByText('1/2 visible steps verified').waitFor();
@@ -117,4 +117,23 @@ try {
     assert.deepEqual(errors,[]);
     await page.close();
   }
+  // Signed out: the simple hero is the first thing, before sign-in.
+  const out=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block'});
+  out.setDefaultTimeout(7500);
+  await out.route('**/*',async route=>{
+    const {pathname,origin}=new URL(route.request().url());
+    if(origin!=='https://remote.test')return route.abort();
+    if(pathname.startsWith('/link/v1/'))return route.fulfill({status:401,json:{error:'UNAUTHORIZED'}});
+    const path=pathname.slice(1);
+    const mime={mjs:'text/javascript',js:'text/javascript',html:'text/html',css:'text/css',webp:'image/webp',png:'image/png'};
+    try {await route.fulfill({body:await readFile(new URL(path,root)),contentType:mime[path.split('.').pop()]||'application/octet-stream'});}
+    catch{await route.abort();}
+  });
+  await out.goto('https://remote.test/link/remote.html');
+  await out.locator('#login:visible').waitFor();
+  await out.locator('#linkSimpleLoginTitle').waitFor();
+  assert.equal(await out.locator('#login .link-simple-examples a').count(),3);
+  assert.equal(await out.locator('#workspace').isHidden(),true);
+  await out.screenshot({path:'test-results/remote-desktop/signed-out-390.png'});
+  await out.close();
 } finally { await browser.close(); }

@@ -3740,17 +3740,27 @@ const notifyPhone = async (action) => {
       // dispatch. Never probe a billable model outside Continuum or silently
       // substitute a different one. Absent selection preserves legacy callers.
       let harnessModel: any = null;
+      // The goal is saved first: a model-selection or background-consent blocker
+      // must never make an accepted goal vanish before it reaches the plan.
+      // The blocker rides on the receipt and execution stays gated downstream
+      // by assertPlanAuthority at inference time; consent is not circumvented.
+      let modelBlocker: string | null = null;
       const planSelection = readPlannerChoice(plannerChoicePath);
       if (planSelection?.provider === CHATGPT_PLAN) {
         const requested = req.body?.harnessModel;
-        if (requested && (requested.providerId !== CHATGPT_PLAN || requested.model !== planSelection.model))
-          return res.status(409).json({success:false,error:'AURA_PLAN_SELECTION_CHANGED'});
-        try {
-          assertPlanAuthority({status:chatGPTPlan.status(),choice:planSelection,model:planSelection.model,background:true});
-        } catch (error:any) { return res.status(409).json({success:false,error:error.message}); }
-        harnessModel = {synchronized:true,choice:planSelection,source:'operator'};
+        if (requested && (requested.providerId !== CHATGPT_PLAN || requested.model !== planSelection.model)) {
+          modelBlocker = 'AURA_PLAN_SELECTION_CHANGED';
+        } else {
+          try {
+            assertPlanAuthority({status:chatGPTPlan.status(),choice:planSelection,model:planSelection.model,background:true});
+          } catch (error:any) { modelBlocker = String(error?.message || error); }
+        }
+        harnessModel = modelBlocker
+          ? {synchronized:false,blocked:modelBlocker,choice:planSelection,source:'operator'}
+          : {synchronized:true,choice:planSelection,source:'operator'};
       } else if (chatGPTPlan.status().use.enabled) {
-        return res.status(409).json({success:false,error:'AURA_PLAN_SELECTION_CHANGED'});
+        modelBlocker = 'AURA_PLAN_SELECTION_CHANGED';
+        harnessModel = {synchronized:false,blocked:modelBlocker,choice:planSelection,source:'operator'};
       } else if (req.body?.harnessModel !== undefined) {
         const connected = await connectedPlannerChoices(true);
         harnessModel = await synchronizeAuraHarnessModel(req.body.harnessModel, {
@@ -3769,7 +3779,7 @@ const notifyPhone = async (action) => {
         seerLiveWorkstream.record({ actor: 'Aura Workbench', type: 'nova.mission.created', message: `Lite goal started as Nova mission ${created.mission.id}`, verified: true,
           receipt: { missionId: created.mission.id, testsRequired: created.testsRequired, testCommand: created.testCommand } });
         return res.status(201).json({ success: true, lite: true, ...auraGoalReceipt(admitted), executionMode, mission: created.mission, testsRequired: created.testsRequired, testCommand: created.testCommand, initialized: created.initialized,
-          ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
+          ...(modelBlocker ? { modelBlocker } : {}), ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
       }
       // A task of the same kind finished in the last day is reported with the answer, so the work is not repeated without a reason.
       // (Near-identical open missions are already answered with the existing one by NovaMissionControl.create.)
@@ -3793,7 +3803,7 @@ const notifyPhone = async (action) => {
       res.status(201).json({ success: true, ...result, ...receipt, executionMode,
         ...(admitted.lite ? { lite: true, mission: admitted.created.mission, testsRequired: admitted.created.testsRequired, testCommand: admitted.created.testCommand } : {}),
         ...(similar.done.length ? { similarDone: similar.done.slice(0, 3) } : {}),
-        ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
+        ...(modelBlocker ? { modelBlocker } : {}), ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
     } catch (error: any) {
       const code = String(error?.message || error);
       const badChoice = /^(AURA_HARNESS_|PLANNER_)/.test(code);
