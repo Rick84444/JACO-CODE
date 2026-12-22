@@ -1,21 +1,21 @@
-/* The Link pages. Frosted glass in anthracite, with the light behind the panels. */
+/* The Link pages, in the look of JACO Desktop: windows in dark titanium, one thin edge, blue only where it means something. */
 :root{color-scheme:dark;--ink:#0f1317;--deep:#1a2026;--rise:#ffffff12;--rule:#7fcfff2e;--text:#fff;--soft:#dce6ed;--cyan:#2cc4ff;--teal:#4aa9dc;--alert:#ffc27a;
   --glass:linear-gradient(155deg,#6d829533,#36434f3d 45%,#1b232b66);--edge:#22b4ff;--rx:0deg;--ry:0deg}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
-html{background:#1d242b linear-gradient(165deg,#0d1114,#1d242b 55%,#36414c) fixed;min-height:100%}
+html{background:#07090b linear-gradient(135deg,#171b20,#0b0d10 45%,#050607) fixed;min-height:100%}
 body{margin:0;min-height:100dvh;position:relative;color:var(--text);font:400 1.0625rem/1.55 "Helvetica Neue",Helvetica,Arial,sans-serif}
 [hidden]{display:none!important}
 a{color:var(--cyan);text-underline-offset:3px}
 :focus-visible{outline:3px solid var(--cyan);outline-offset:3px;border-radius:4px}
 h1,h2,h3,p,ul,ol{margin:0}
-h1{letter-spacing:-.025em;font:800 clamp(1.9rem,7vw,3.4rem)/1.06 "Helvetica Neue",Helvetica,Arial,sans-serif;text-wrap:balance;max-width:20ch;overflow-wrap:break-word;hyphens:auto}
+h1{letter-spacing:-.025em;font:800 clamp(1.75rem,5.6vw,2.75rem)/1.1 "Helvetica Neue",Helvetica,Arial,sans-serif;text-wrap:balance;max-width:20ch;overflow-wrap:break-word;hyphens:auto}
 h2{font-size:1.375rem;line-height:1.2;font-weight:800;letter-spacing:-.01em}
 p{max-width:64ch}
 small,.quiet{font-size:.9375rem;color:var(--soft)}
 code{font:400 .9375rem/1.5 ui-monospace,"Cascadia Mono",Consolas,monospace;overflow-wrap:anywhere}
 
-.site-bar{display:flex;align-items:center;justify-content:space-between;gap:8px 24px;flex-wrap:wrap;padding:12px max(18px,calc((100vw - 1044px)/2));border-bottom:1.5px solid var(--edge);box-shadow:0 0 18px -4px #22b4ff99;background:#12171ccc;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);position:sticky;top:0;z-index:5}
+.site-bar{display:flex;align-items:center;justify-content:space-between;gap:8px 24px;flex-wrap:wrap;padding:12px max(18px,calc((100vw - 1044px)/2));border-bottom:1px solid #737c8960;background:linear-gradient(110deg,#212428,#0a0c0e 70%);position:sticky;top:0;z-index:5}
 .logo{display:inline-flex;align-items:center;min-height:52px}
 .logo img{display:block;width:auto;height:clamp(40px,5vw,50px)}
 .site-bar nav{display:flex;gap:4px;margin-inline:-10px}
@@ -32,15 +32,15 @@ code{font:400 .9375rem/1.5 ui-monospace,"Cascadia Mono",Consolas,monospace;overf
 .assistants ul li{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid var(--rule)}
 .assistants ul small{display:block}
 
-.btn,.send,.primary-link,.assistants button.main,.approval button{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 24px;border-radius:6px;background:linear-gradient(180deg,#0b80c6,#085f9f);border:1px solid #59cbff;color:#fff;font:700 1.0625rem/1.2 "Helvetica Neue",Helvetica,Arial,sans-serif;text-decoration:none;cursor:pointer}
-.btn:hover,.send:hover,.primary-link:hover,.approval button:hover{background:#1593dc}
-.btn.second,.secondary{display:inline-flex;align-items:center;justify-content:center;min-height:46px;padding:0 18px;border:1px solid var(--teal);border-radius:6px;background:transparent;color:var(--text);font:600 1rem/1.2 "Helvetica Neue",Helvetica,Arial,sans-serif;cursor:pointer;text-decoration:none}
+.btn,.send,.primary-link,.assistants button.main,.approval button{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 24px;border-radius:9px;background:#1f4a68;border:1px solid #9fb0be;color:#fff;font:700 1.0625rem/1.2 "Helvetica Neue",Helvetica,Arial,sans-serif;text-decoration:none;cursor:pointer}
+.btn:hover,.send:hover,.primary-link:hover,.approval button:hover{background:#285f85}
+.btn.second,.secondary{display:inline-flex;align-items:center;justify-content:center;min-height:46px;padding:0 18px;border:1px solid var(--teal);border-radius:9px;background:transparent;color:var(--text);font:600 1rem/1.2 "Helvetica Neue",Helvetica,Arial,sans-serif;cursor:pointer;text-decoration:none}
 .btn.second:hover,.secondary:hover{background:var(--rise)}
 button:disabled{opacity:.5;cursor:default}
 .actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 
 .address{display:flex;gap:10px;align-items:stretch;max-width:560px}
-.address code{flex:1;min-width:0;display:flex;align-items:center;padding:10px 16px;border-radius:6px;background:var(--rise);font-size:1.0625rem}
+.address code{flex:1;min-width:0;display:flex;align-items:center;padding:10px 16px;border-radius:9px;background:var(--rise);font-size:1.0625rem}
 #account:not(:empty){color:var(--text)}
 
 /* Choices: one open at a time through the shared name. */
@@ -55,9 +55,9 @@ details.pick ol{padding-left:1.4rem;display:grid;gap:10px;max-width:62ch}
 details.pick form{display:grid;gap:14px;max-width:520px}
 details.pick label{display:flex;gap:10px;align-items:center;min-height:32px}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--cyan);flex:none}
-input:not([type=checkbox]){min-height:46px;width:100%;padding:0 14px;border:1px solid var(--teal);border-radius:6px;background:var(--deep);color:var(--text);font:inherit}
-input::placeholder{color:#aab5bd}
-#tokenvalue{display:block;padding:14px;background:var(--rise);border-radius:6px}
+input:not([type=checkbox]){min-height:46px;width:100%;padding:0 14px;border:1px solid var(--teal);border-radius:9px;background:var(--deep);color:var(--text);font:inherit}
+input::placeholder{color:#8797a4}
+#tokenvalue{display:block;padding:14px;background:var(--rise);border-radius:9px}
 
 /* Getting started. The line between chat and computer lights up as each half is really connected. */
 .start{display:grid;gap:clamp(28px,5vw,52px)}
@@ -76,7 +76,7 @@ input::placeholder{color:#aab5bd}
 .path summary::-webkit-details-marker{display:none}
 .path .n{display:grid;place-items:center;width:34px;height:34px;border:2px solid var(--teal);border-radius:50%;font-size:1rem;color:var(--text)}
 .path .now>details>summary{color:var(--text)}
-.path .now .n{background:#0b76b8;border-color:var(--cyan);color:#fff}
+.path .now .n{background:#1f4a68;border-color:#c5d0d9;color:#fff}
 .path .done .n{background:var(--teal);color:transparent;position:relative}
 .path .done .n::after{content:"";position:absolute;width:8px;height:14px;margin-top:-3px;border:solid var(--text);border-width:0 3px 3px 0;transform:rotate(45deg)}
 .path .mark{font-weight:400;font-size:.9375rem;color:var(--soft)}
@@ -102,27 +102,16 @@ body:has(.approval){display:grid;grid-template-rows:auto 1fr}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
 
-/* Depth: a floor in perspective far behind, two slow lights, and glass in front of them. */
-.depth{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;perspective:700px}
-.depth::before{content:"";position:absolute;left:-50%;right:-50%;top:38%;height:130%;transform-origin:50% 0;transform:rotateX(68deg);
-  background:repeating-linear-gradient(90deg,#7fd0ff24 0 1px,transparent 1px 72px),repeating-linear-gradient(0deg,#7fd0ff24 0 1px,transparent 1px 72px);
-  -webkit-mask-image:linear-gradient(transparent,#000 30%,transparent 92%);mask-image:linear-gradient(transparent,#000 30%,transparent 92%);animation:floor 9s linear infinite}
-.depth i{position:absolute;width:min(70vw,760px);aspect-ratio:1;border-radius:50%;background:radial-gradient(closest-side,#1ea7ff70,#1ea7ff1f 60%,transparent);animation:drift 26s ease-in-out infinite alternate}
-.depth i:first-child{left:-12%;top:6%}.depth i:last-child{right:-14%;top:34%;background:radial-gradient(closest-side,#2f8fff52,#2f8fff17 60%,transparent);animation-duration:34s;animation-direction:alternate-reverse}
-@keyframes floor{to{background-position:0 72px,0 72px}}
-@keyframes drift{to{transform:translate3d(18vw,9vh,0) scale(1.15)}}
-.glass,.start .steps,.approval,.assistants:not(.start)>section,.assistants:not(.start)>div{position:relative;border:1.5px solid var(--edge);border-radius:14px;background:var(--glass);
-  -webkit-backdrop-filter:blur(20px) saturate(1.2);backdrop-filter:blur(20px) saturate(1.2);box-shadow:inset 0 0 22px -8px #22b4ff8c,0 0 14px -1px #22b4ff80,0 0 74px -14px #1ea7ff99,0 26px 60px -28px #000b}
-.start .steps{padding:8px clamp(16px,3vw,30px) 18px;transform:perspective(1100px) rotateX(var(--rx)) rotateY(var(--ry));transition:transform .35s ease-out}
-.start .steps .path{border-top:0}.start .steps>.pick{border:0}.start .steps{gap:14px}
-.assistants:not(.start)>section,.assistants:not(.start)>div{padding:clamp(18px,3vw,30px)}
-.assistants:not(.start)>div>details:last-child,.assistants:not(.start)>div>div{border:0}
+/* Windows: a titanium title bar, one thin edge, a plain shadow. The window in use has the blue edge. */
+.glass,.start .steps,.approval,.assistants:not(.start)>section,.assistants:not(.start)>div{position:relative;border:1px solid var(--edge);border-radius:12px;background:var(--glass);box-shadow:inset 0 1px 0 #ffffff14,0 14px 34px #0008;overflow:hidden}
+.start .steps,.approval,.glass.focus{border-color:var(--focus)}
+.start .steps{padding:6px clamp(16px,3vw,28px) 16px;gap:12px}
+.start .steps .path{border-top:0}.start .steps>.pick{border:0}
+.assistants:not(.start)>section,.assistants:not(.start)>div{padding:0 clamp(16px,3vw,26px) 20px}
+.glass>h2,.assistants:not(.start)>section>h2{margin:0 calc(clamp(16px,3vw,26px)*-1) 4px;padding:12px clamp(16px,3vw,26px);border-bottom:1px solid var(--rule);background:var(--bar);font-size:1.0625rem;font-weight:700;letter-spacing:0}
+.assistants:not(.start)>div>details:last-child,.assistants:not(.start)>div>div{border:0}.assistants .address{border:0!important;background:none!important;box-shadow:none!important;padding:0!important;max-width:560px}
 .approval{margin-block:clamp(24px,8vw,72px);padding:clamp(22px,5vw,40px);width:min(calc(100% - 36px),560px);align-self:start}
-.path .done .n{background:#2cc4ff33;border-color:var(--cyan)}.path .done .n::after{border-color:var(--cyan)}
-.btn:not(.second),.send,.primary-link,.approval button{box-shadow:0 0 26px -6px #2cc4ffb0}
-.ready{background:#2cc4ff1f;border:1px solid #2cc4ff66;margin-top:14px}
-.address code,input:not([type=checkbox]){background:#15181c8c}
-@media(max-width:700px){.glass,.start .steps,.approval,.assistants:not(.start)>section,.assistants:not(.start)>div{-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}}
-@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){:root{--glass:#232b33}}
-@media(prefers-reduced-transparency:reduce){:root{--glass:#232b33}.site-bar{background:#22272d}}
+.path .done .n{background:none;border-color:var(--cyan)}.path .done .n::after{border-color:var(--cyan)}
+.ready{background:var(--rise);border:1px solid var(--focus);margin-top:14px}
+.address code,input:not([type=checkbox]){background:#0a0d11;border:1px solid var(--edge)}
 @media(max-width:700px){.site-bar{position:static}}
