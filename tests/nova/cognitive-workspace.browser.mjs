@@ -87,10 +87,23 @@ app.post('/api/aura/chat',(req,res)=>{
   requests.push({kind:'chat',body:req.body});
   res.json({success:true,reply:'Testsvaret använder de observerade händelserna. Uppdraget fortsätter.',provider:'test-fixture',model:'no-inference'});
 });
+import {createGoalRequestGuard,findAdmission} from '../../runtime/src/server/connected/goalRecovery.mjs';
+const acceptGoalRequest=createGoalRequestGuard();
+let lost=false;
+const admissions=[];
+app.get('/api/aura/workbench/goal-receipt/:requestId',(req,res)=>{
+  res.json({success:true,receipt:findAdmission(admissions,req.params.requestId)});
+});
 app.post('/api/aura/workbench/start-goal',(req,res)=>{
+  if(!acceptGoalRequest(req.body))return res.status(202).json({success:false,error:'CHECK_GOAL_RECEIPT'});
   requests.push({kind:'goal',body:req.body});
-  if(rejectGoal)return res.status(503).json({success:false,error:'TEST_GOAL_REJECTED'});
+  if(rejectGoal)return res.status(409).json({success:false,error:'TEST_GOAL_REJECTED'});
   const mission=bus.createMission({goal:req.body.goal,source:'browser-test'});
+  if(lost){
+    admissions.push({actor:'Aura Workbench',verified:true,type:'strategy.operator_goal.activated',
+      receipt:{requestId:req.body.requestId,engine:'seer',goalId:mission.id,execution:'NOT_VERIFIED',blocked:false}});
+    return res.destroy();
+  }
   res.status(201).json(liteAck?{success:true,lite:true,mission}:{success:true,goal:mission});
 });
 app.post('/api/aura/workbench/missions/:id/cancel',(req,res)=>{bus.db.prepare("UPDATE missions SET status='CANCELLED' WHERE id=?").run(req.params.id);res.json({success:true});});
@@ -960,6 +973,35 @@ try {
   rejectGoal=false;liteAck=false;blockSession=false;
   await page.setViewportSize({width:1440,height:900});
   await page.goto(base,{waitUntil:'networkidle'});
+  let attempts=0;
+  const unavailable=route=>{
+    attempts++;
+    return route.fulfill({status:503,json:{success:false,error:'UNKNOWN'}});
+  };
+  const submitMission=page.getByRole('button',{name:'Ge uppdrag',exact:true});
+  await page.route('**/api/aura/workbench/start-goal',unavailable);
+  await input().fill('Kontrollera ett okänt svar');
+  await submitMission.click();
+  const warning=page.getByTestId('goal-recovery');
+  await warning.waitFor();
+  await page.reload({waitUntil:'networkidle'});
+  await warning.getByRole('button',{name:'Kontrollera kvittens'}).click();
+  await warning.getByText(/Ingen kvittens hittades/).waitFor();
+  await input().fill('Kontrollera ett okänt svar');
+  await submitMission.click();
+  await page.getByText(/Uppdragets registrering kunde inte bekräftas: Kvittens saknas/).last().waitFor();
+  await warning.getByRole('button',{name:/Jag har kontrollerat/}).click();
+  assert.equal(attempts,1);
+  await page.unroute('**/api/aura/workbench/start-goal',unavailable);
+  passed('Unknown receipt survives reload and prevents another POST until explicitly cleared');
+  await page.route('**/api/aura/workbench/start-goal',route=>route.fulfill({json:{
+    success:true,goal:{id:'blocked-model'},modelBlocker:'MODEL_CHANGED'
+  }}),{times:1});
+  await input().fill('Kontrollera modellen');
+  await page.getByRole('button',{name:'Ge uppdrag',exact:true}).click();
+  await page.getByText(/Kontrollera modellvalet i Desktop/).waitFor({timeout:8000});
+  passed('Saved mission with blocked model requests attention');
+  lost=true;
   const beforeHandoff=requests.filter(r=>r.kind==='goal').length;
   await input().fill('Granska modulen och testa den?');
   assert.equal(await page.getByTestId('ic-route').count(),0);
@@ -967,10 +1009,12 @@ try {
   await page.getByTestId('ic-route').getByRole('button').click();
   await screenshot('intelligence-connected');
   await input().press('Enter');
-  const receipt=page.getByTestId('ic-receipt').last();
+  const receipt=page.getByTestId('ic-receipt').filter({hasNotText:'blocked-model'}).last();
   await receipt.waitFor();
   await screenshot('intelligence-receipt');
   const linkedId=await receipt.locator('code').innerText();
+  assert.equal(admissions.length,1);
+  assert.equal(requests.filter(r=>r.kind==='goal').at(-1).body.receiptRecovery,true);
   assert.equal(bus.getMission(linkedId).goal,'Granska modulen och testa den');
   assert.ok(requests.filter(r=>r.kind==='goal').at(-1).body.requestId);
   await page.close();
