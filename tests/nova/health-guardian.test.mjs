@@ -109,3 +109,19 @@ test('configured Windows browser outage requests canonical recovery without recy
  assert.deepEqual(unhealthyServices(healthyBridges,{cdp:true}),['browser-attachment']);
  assert.deepEqual(unhealthyServices({...healthyBridges,startup:{browserAttachment:'ATTACHED'}},{cdp:true}),[]);
 });
+
+
+test('browser-attachment alone degrades visibly without churning the stack', async () => {
+  const services=['runtime','workplace','nova-supervisor','nova-session','novaBridge','cdp'].map(id=>({id,state:'READY'}));
+  const snapshot={services,startup:{browserAttachment:'FAILED'}};
+  const state={};
+  let called=0;
+  const deps={inspect:async()=>snapshot,activateStack:async()=>{called++;return{state:'READY'};},restartCore:async()=>assert.fail('optional fault must never recycle Core')};
+  const first=await guardianTick({cdp:true},state,{...deps,now:1000});
+  assert.equal(first.kind,'DEGRADED_OPTIONAL');
+  assert.deepEqual(first.unhealthy,['browser-attachment']);
+  assert.equal(called,0,'full activate must not run for browser-attachment alone');
+  assert.equal((await guardianTick({cdp:true},state,{...deps,now:2000})).kind,'COOLDOWN');
+  assert.equal((await guardianTick({cdp:true},state,{...deps,now:1000+10*60_000})).kind,'DEGRADED_OPTIONAL');
+  assert.equal(called,0);
+});

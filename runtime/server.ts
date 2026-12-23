@@ -968,6 +968,20 @@ function requireOperator(req: express.Request, res: express.Response, next: expr
   return res.status(401).json({ success: false, error: { code: 'OPERATOR_AUTH_REQUIRED', message: 'x-gateway-token or a same-origin request from the local IDE is required.' } });
 }
 
+// Repeated invalid-token probes must not flood runtime.err.log (492 identical
+// AUTH FAIL lines observed): log the first, then at most once a minute with
+// the suppressed count. Token values are never logged.
+let authFailLogAt = 0;
+let authFailSuppressed = 0;
+function warnAuthFail(message: string) {
+  const now = Date.now();
+  if (now - authFailLogAt < 60_000) { authFailSuppressed++; return; }
+  const suffix = authFailSuppressed ? ` (+${authFailSuppressed} suppressed in the last minute)` : '';
+  authFailSuppressed = 0;
+  authFailLogAt = now;
+  console.warn(message + suffix);
+}
+
 function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
   if ((req as any).ideSession) return next();
   const forwardedFor = (req.headers['x-forwarded-for'] as string) || '';
@@ -978,7 +992,7 @@ function requireAuth(req: express.Request, res: express.Response, next: express.
   if (!GATEWAY_TOKEN) {
     const isDirectLocalhost = !isProxied && (clientIp === "127.0.0.1" || clientIp === "::1" || clientIp === "::ffff:127.0.0.1");
     if (!isDirectLocalhost) {
-       console.warn(`[AUTH FAIL] GATEWAY_TOKEN missing for non-local/proxy request from IP: ${clientIp}, Host: ${forwardedHost || req.headers.host}`);
+       warnAuthFail(`[AUTH FAIL] GATEWAY_TOKEN missing for non-local/proxy request from IP: ${clientIp}, Host: ${forwardedHost || req.headers.host}`);
        return res.status(401).json({
          success: false,
          error: {
@@ -992,7 +1006,7 @@ function requireAuth(req: express.Request, res: express.Response, next: express.
 
   const token = req.headers['x-gateway-token'] || req.query.token;
   if (token !== GATEWAY_TOKEN) {
-    console.warn(`[AUTH FAIL] Invalid GATEWAY_TOKEN from IP: ${clientIp}`);
+    warnAuthFail(`[AUTH FAIL] Invalid GATEWAY_TOKEN from IP: ${clientIp}`);
     return res.status(401).json({
       success: false,
       error: {
