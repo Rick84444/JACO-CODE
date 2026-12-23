@@ -91,3 +91,20 @@ Verification: the new regression suite uses real temporary filesystem I/O,
 hash/restore checks, simulated network responses, policy and process-exit checks.
 The installed Windows end-to-end guardian and full release build must pass the
 normal CI and device acceptance before this feature is described as live.
+
+### Additional coverage
+
+With local maintenance enabled and less than 15% free on the data volume,
+the guardian samples npm's default Windows content-v2 cache. One SHA-512
+validated blob aged 30 days or more (256 KiB to 32 MiB) can be compressed
+in place with NTFS per healthy cycle. A receipt named npm-<hash>.receipt
+precedes compression. Check status.json for the outcome. UNKNOWN requires
+inspection. To undo, use node agents/lib/health-maintenance.mjs --restore-cache
+followed by the 128-character hash in the same profile with JACO_DATA_DIR set.
+A compression flag alone does not measure saved disk space.
+
+Separately, the input bridge releases its own idle PowerShell worker after
+ten minutes with no queued or pending commands. EOF requests a clean exit.
+New work starts another worker after confirmed exit. No unrelated PID is targeted.
+GitHub Actions runs regression tests on PRs and a health serialization benchmark
+on PR titles containing perf. No downloaded PR code runs on the user's computer.
