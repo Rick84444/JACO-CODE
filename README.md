@@ -105,7 +105,7 @@ run the official releases; copying, changing, redistributing or reusing the code
 written permission. See [LICENSE](LICENSE) for the terms and the copyright holder. "JACO", "JACO Code",
 "MIMIR", "SEER" and "Nova" are names used by that owner for this project. No rights
 are granted to the names or to the jacocode.com domain. Versions up to and including
-0.25.20 were published under the MIT Licence.
+0.25.19 were published under the MIT Licence.
 
 ## Source release note
 
