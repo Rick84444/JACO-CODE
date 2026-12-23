@@ -56,6 +56,9 @@ export function boundPlanResponse(body, maxBytes = MAX_RESPONSE_BYTES) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.plans)) return null;
   const originalBytes = planBytes(body);
   if (originalBytes <= maxBytes) return body;
+  // Truncation must never cut the active mission: unsettled plans first.
+  const settled = new Set(['VERIFIED', 'COMPLETED', 'CANCELLED', 'SUPERSEDED']);
+  body = { ...body, plans: [...body.plans].sort((a, b) => Number(settled.has(a?.status)) - Number(settled.has(b?.status))) };
   const summarize = (plansShown, nodesShown, textScale) => ({
     success: body.success !== false,
     truncated: true,

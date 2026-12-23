@@ -58,6 +58,9 @@ public static class Native {
     uint now;
     return SetWindowDisplayAffinity(hwnd, 0x11) && GetWindowDisplayAffinity(hwnd, out now) && now == 0x11;
   }
+  struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+  public static int[] Bounds(IntPtr hwnd) { RECT r; GetWindowRect(hwnd, out r); return new[] { r.L, r.T, r.R - r.L, r.B - r.T }; }
   public static void Through(IntPtr hwnd, bool on) { int now = GetWindowLong(hwnd, -20); SetWindowLong(hwnd, -20, on ? now | 0x20 : now & ~0x20); }
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
   [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
@@ -283,7 +286,7 @@ public class Stage {
   }
   // A picture of the glass over a light and a dark background, for review. Nothing is shown on the screen.
   public void Picture(string file) {
-    var over = new Grid { Width = 960, Height = 540 };
+    var over = new Grid { Width = 640, Height = 320 };
     over.ColumnDefinitions.Add(new ColumnDefinition()); over.ColumnDefinitions.Add(new ColumnDefinition());
     var light = new Border { Background = Brushes.White, Child = new TextBlock { Text = string.Join("\n", new string[] { "Dokument", "Rad ett", "Rad tva", "Rad tre", "Rad fyra", "Rad fem", "Rad sex", "Rad sju", "Rad atta" }), FontSize = 24, Margin = new Thickness(20), Foreground = Brushes.Black } };
     var dark = new Border { Background = Fade(C(255, 30, 41, 59), 0, C(255, 88, 28, 135), 0.6, C(255, 190, 80, 40), 1) }; Grid.SetColumn(dark, 1);
@@ -459,7 +462,7 @@ public class Talk {
     bool takes = Native.WindowFromPoint(at) == handle; Aside(at.X, at.Y); bool lets = Native.WindowFromPoint(at) != handle; Native.Through(handle, false);
     double center = window.Left + window.Width / 2, area = SystemParameters.WorkArea.Left + SystemParameters.WorkArea.Width / 2;
     return new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "t", "proof" }, { "takesClicks", takes }, { "stepsAside", lets }, { "centered", Math.Abs(center - area) < 2 }, { "aboveKeyboard", window.Top + window.Height <= stage.KeyboardTop() },
-      { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "text", box.Text }, { "height", window.Height } });
+      { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "hwnd", handle.ToInt64() }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id }, { "rect", Native.Bounds(handle) }, { "text", box.Text }, { "height", window.Height } });
   }
   public void Test(IDictionary row) {
     string what = Convert.ToString(row["s"]);
