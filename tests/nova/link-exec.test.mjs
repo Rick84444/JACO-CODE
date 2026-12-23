@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createLinkWorkspace, execCommandLine, touchesAccessSettings, movesMoney } from '../../runtime/src/server/connected/linkWorkspace.mjs';
-import { queryFor, render } from '../../site/jacocode.com/public/link/local-tools.mjs';
+import { queryFor, render, summarize } from '../../site/jacocode.com/public/link/local-tools.mjs';
 import { permittedRemoteCall } from '../../site/jacocode.com/link-protocol.mjs';
 import { TOOLS, TOOL_MIN_VERSION } from '../../site/jacocode.com/mcp-gateway.mjs';
 
@@ -154,4 +154,10 @@ test('with standing access the file tools reach absolute paths in the home folde
   const { ws: closed } = make(t, { standingAccess: false, homedir: () => home });
   closed.setAccess('act');
   assert.throws(() => closed.read({ path: videos }), /PATH_NOT_ALLOWED/, 'without standing access only the project');
+});
+
+test('glass console summary is human first, never raw JSON', () => {
+  assert.equal(summarize({ language: 'shell', exitCode: 0, output: 'x' }), 'Done on your computer');
+  assert.equal(summarize({ language: 'shell', exitCode: 2 }), 'Finished with exit 2');
+  assert.doesNotMatch(summarize({ a: 1 }), /[{}]/);
 });
