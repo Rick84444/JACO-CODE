@@ -38,6 +38,7 @@ try {
           let body={entries:[],items:[],plans:[],connections:[],messages:[]};
           if(path==='/api/aura/chat') body={reply:'Two files.\n```sh\nls\n```\n<b id="injected">x</b>',toolReceipts:[{name:'web_search',ok:true},{name:'health',ok:true},{name:'repo_read',ok:true}]};
           if(path==='/api/runtime/identity') body={success:true,version:'0.25.14',executionProfile:'full'};
+          if(path==='/api/aura/work/screen') body={success:true,cursor:102,rows:[{n:101,k:'cmd',p:'aura > ',t:'shell dir'},{n:102,k:'out',t:'  <b id="injectedRow">x</b>'}]};
           if(path==='/api/aura/plan') body={plans:[{id:'p',title:'Preview',nodes:[
             {title:'Reported step',status:'DONE'},
             {title:'Verified step',status:'VERIFIED',evidenceRefs:['proof-preview']},
@@ -68,6 +69,25 @@ try {
       await page.waitForTimeout(240);
       assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity']);
       await page.locator('#linkCommandTitle').waitFor();
+      // The computer's terminal is closed until it is asked for, and then shows new rows as they come.
+      await page.click('.screen-bar');
+      await page.waitForSelector('.screen-row[data-k="cmd"]');
+      assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity','/api/aura/work/screen']);
+      const push=(rows,deviceId='abcdefghijklmnopqr')=>page.evaluate(m=>window.fixtureSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(m)})),{type:'screen',deviceId,rows});
+      await push([{n:102,k:'out',t:'again'},{n:103,k:'ok',t:'  = shell: done',end:true}]);
+      await push([{n:104,k:'out',t:'other computer'}],'qrstuvwxyzabcdefgh');
+      assert.deepEqual(await page.locator('.screen-row').allTextContents(),['aura > shell dir','  <b id="injectedRow">x</b>','  = shell: done']);
+      assert.equal(await page.locator('#injectedRow').count(),0);
+      assert.equal(await page.locator('.screen-term').getAttribute('data-state'),'live');
+      await push(Array.from({length:60},(_,i)=>({n:110+i,k:'out',t:'rad '+i})));
+      assert.ok(await page.locator('.screen-body').evaluate(b=>b.scrollHeight-b.scrollTop-b.clientHeight<5),'follows the newest line');
+      await page.locator('.screen-body').evaluate(b=>{b.scrollTop=0;});
+      await push([{n:200,k:'out',t:'sist'}]);
+      await page.waitForSelector('.screen-down:visible');
+      assert.equal(await page.locator('.screen-body').evaluate(b=>b.scrollTop),0,'reading is not disturbed');
+      await page.screenshot({path:'test-results/remote-desktop/terminal-'+width+'.png'});
+      await page.click('.screen-bar');
+      await page.evaluate(()=>{window.fixtureRequests.length=1;});
       // An example fills the box and sends nothing.
       await page.click('[data-example="check"]');
       assert.match(await page.inputValue('#question'),/Check my computer/);

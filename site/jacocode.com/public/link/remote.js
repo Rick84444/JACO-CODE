@@ -4,6 +4,7 @@ import '/link/aura-button.mjs';
 import { translator, translatePage, toolWords } from './words.mjs';
 import { renderMessage, renderChange } from './message-view.mjs';
 import { createWorkTerminal } from './work-terminal.mjs';
+import { createScreenTerminal } from './screen-terminal.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
@@ -67,6 +68,8 @@ function wsSend(method,path,body=undefined,{timeout=95000,onProgress=null}={}){
 function clearPending(){
   for(const [id,request] of pending){clearTimeout(request.timer);request.reject(Error('CONNECTION_LOST_RESULT_UNKNOWN'));pending.delete(id);}
 }
+// The same terminal as on the computer. It costs one call a minute, and only while it is open.
+const screenTerminal=createScreenTerminal(document,{t,into:$('screenTerm'),ask:()=>wsSend('GET','/api/aura/work/screen',undefined,{timeout:15000})});
 let hostRequest=0;
 async function getHosts(){
   const request=++hostRequest;
@@ -112,6 +115,7 @@ async function refreshIdentity(){
     const identity=runtimeIdentityLabel(data);
     text($('runtimeIdentity'),identity);text($('buildInfo'),identity);
     verifiedHost=identity.startsWith('v')?hostAtStart:null;
+    screenTerminal.computer(pcName(),Boolean(verifiedHost));
     if(verifiedHost){identityError='';startPressedAt=null;clearTimeout(startTimer);show('pair',false);show('workspace',true);useSavedExample();}
     else {identityError='Runtime identity was not verified. Retry connection or start JACO on Windows.';show('pair',true);show('workspace',false);renderLinkStart();}
     state(verifiedHost?'Connected':'Runtime identity not verified',hostAtStart?(hosts.find(h=>h.deviceId===hostAtStart)?.label||'Windows PC'):'');
@@ -134,6 +138,7 @@ function connect(){
     // The computer has a new decision for the person: read it once, only for the computer that is shown.
     else if(msg.type==='decision_needed'){if(msg.deviceId===selected&&verifiedHost===selected)void refreshDecisions();}
     else if(msg.type==='work'){if(msg.deviceId===selected&&verifiedHost===selected&&Array.isArray(msg.items))showWork(msg.items);}
+    else if(msg.type==='screen'){if(msg.deviceId===selected&&verifiedHost===selected)screenTerminal.rows(msg.rows);}
     else if(msg.type==='wake_result')wakeResult(msg);
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
@@ -142,6 +147,7 @@ function connect(){
     show('pair',true);show('workspace',false);
     renderLinkStart();
     for(const run of runs.values())run.leave();
+    screenTerminal.computer(pcName(),false);
     text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
     clearPending();resetReadViews();reconnectTimer=setTimeout(connect,5000);
   });

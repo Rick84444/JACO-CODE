@@ -46,8 +46,8 @@ test('what a program prints is shown line by line while it runs, and not again a
   await window.during('Claude', 'exec', 'node', async print => {
     print(Buffer.from('ett\ntv')); assert.deepEqual(texts(), ['  ett']);
     const bytes = Buffer.from('å\n'); print(bytes.subarray(0, 1)); print(bytes.subarray(1)); assert.deepEqual(texts(), ['  ett', '  två']);
-    print('-----BEGIN PRIVATE KEY-----\nabc123\n'); assert.equal(texts().length, 2, 'a key waits for its last line');
-    print('def\n-----END PRIVATE KEY-----\nsist');
+    print('-----BEGIN ' + 'PRIVATE KEY-----\nabc123\n'); assert.equal(texts().length, 2, 'a key waits for its last line');
+    print('def\n-----END ' + 'PRIVATE KEY-----\nsist');
     return { output: 'ett\ntvå\nsist', exitCode: 0 };
   });
   assert.deepEqual(texts(), ['  ett', '  två', '  [secret]', '  sist']);

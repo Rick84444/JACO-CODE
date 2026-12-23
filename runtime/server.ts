@@ -6481,6 +6481,13 @@ const notifyPhone = async (action) => {
     } catch { res.status(503).json({ success: false, error: 'WORK_FEED_UNAVAILABLE' }); }
   });
 
+  // The same rows as the work window on this computer. JACO Link asks for them only while the person has the terminal open.
+  app.get(['/api/aura/work/screen', '/api/aura/work/screen/:after'], requireLocalUi, (req, res) => {
+    res.setHeader('cache-control', 'private, no-store');
+    const after = (req.params as Record<string, string | undefined>).after;
+    res.json({ success: true, ...workWindow.screen((after && /^\d{1,16}$/.test(after) ? Number(after) : null) as any) });
+  });
+
   // Tool names and outcomes of a chat turn that is still running. Read by JACO Link on this computer only.
   const chatProgress = createChatProgress();
   app.get('/api/aura/chat/progress/:turn', requireLocalUi, (req, res) => {

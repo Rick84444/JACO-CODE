@@ -11,12 +11,12 @@ import { StringDecoder } from 'node:string_decoder';
 import { redactTerminal } from '../mcp/auraTerminals.mjs';
 import { readWork } from './workFeed.mjs';
 
-const POLL_MS = 700, STARTING_MS = 15_000, ALIVE_MS = 4_000, QUIET_MS = 15 * 60_000, MAX_LINES = 40, MAX_LIVE_LINES = 400, MAX_LINE = 400;
+const POLL_MS = 700, STARTING_MS = 15_000, ALIVE_MS = 4_000, QUIET_MS = 15 * 60_000, MAX_LINES = 40, MAX_LIVE_LINES = 400, MAX_LINE = 400, SCREEN_ROWS = 500, SCREEN_READ = 60, SCREEN_FIRST = 40;
 const WORDS = {
   sv: { title: 'JACO - Aura arbetar', hint: 'Här ser du allt Aura kör. Fönstret visar bara: det du skriver här körs inte, och stänger du det fortsätter arbetet.',
-    ok: 'klart', verified: 'klart och bevisat', unverified: 'klart, men inte bevisat', failed: 'misslyckades', unknown: 'okänt resultat, kontrollera', waiting: 'väntar på ditt godkännande', more: 'rader till visas inte', check: 'Svaret stämmer med bevisen.', nocheck: 'Allt i svaret är inte bevisat.', stopped: 'Arbetet stannade' },
+    ok: 'klart', verified: 'klart och bevisat', unverified: 'klart, men inte bevisat', failed: 'misslyckades', unknown: 'okänt resultat, kontrollera', waiting: 'väntar på ditt godkännande', more: 'rader till visas inte', clicked: 'träffade', field: 'tangentbordet är i', PRESENT: 'texten finns i fältet', NOT_FOUND: 'texten syns inte i fältet', FIELD_CHANGED: 'fältet byttes under tiden', UNREADABLE: 'fältet går inte att läsa', SECRET_FIELD: 'hemligt fält, visas inte', check: 'Svaret stämmer med bevisen.', nocheck: 'Allt i svaret är inte bevisat.', stopped: 'Arbetet stannade' },
   en: { title: 'JACO - Aura is working', hint: 'Everything Aura runs is shown here. The window only shows: what you type is not run, and closing it does not stop the work.',
-    ok: 'done', verified: 'done and proven', unverified: 'done, not proven', failed: 'failed', unknown: 'unknown outcome, check it', waiting: 'waiting for your approval', more: 'more lines not shown', check: 'The answer matches the proof.', nocheck: 'Not everything in the answer is proven.', stopped: 'The work stopped' },
+    ok: 'done', verified: 'done and proven', unverified: 'done, not proven', failed: 'failed', unknown: 'unknown outcome, check it', waiting: 'waiting for your approval', more: 'more lines not shown', clicked: 'hit', field: 'the keyboard is in', PRESENT: 'the text is in the field', NOT_FOUND: 'the text is not in the field', FIELD_CHANGED: 'the field changed meanwhile', UNREADABLE: 'the field cannot be read', SECRET_FIELD: 'secret field, not shown', check: 'The answer matches the proof.', nocheck: 'Not everything in the answer is proven.', stopped: 'The work stopped' },
 };
 
 // ASCII only: Windows PowerShell 5.1 reads a script without a byte order mark in the local code page. All text comes from the feed.
@@ -98,6 +98,8 @@ function lineReader(show) {
 
 export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), language = () => 'en', secrets = () => [], pid = process.pid, now = Date.now, spawnImpl = spawn }) {
   let feed = null, openedAt = 0, quietUntil = 0, count = 0, cursor = null, timer = null;
+  // The latest rows, in memory only, for the person's own JACO Link page. The numbers keep rising when JACO restarts.
+  const screen = []; let row = now();
   const words = () => WORDS[language() === 'sv' ? 'sv' : 'en'];
   const exists = file => { try { return fs.statSync(file); } catch { return null; } };
 
@@ -113,6 +115,8 @@ export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), lang
     return false;
   }
   function write(rows) {
+    for (const { k, p, t, end } of rows) screen.push({ n: ++row, k, ...(p ? { p } : {}), t, ...(end ? { end } : {}) });
+    if (screen.length > SCREEN_ROWS) screen.splice(0, screen.length - SCREEN_ROWS);
     if (!enabled || !rows.length) return false;
     try {
       const text = rows.map(row => JSON.stringify(row) + '\n').join('');
@@ -139,13 +143,15 @@ export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), lang
   const ended = (tool, state, exitCode) => ({ k: ['ok', 'verified'].includes(state) ? 'ok' : state === 'failed' ? 'bad' : 'warn', end: true,
     t: `  = ${oneLine(tool).slice(0, 60)}: ${words()[state] || words().unknown}${Number.isInteger(exitCode) ? ` (exit ${exitCode})` : ''}` });
 
+  const effect = e => !e ? [] : [e.clicked && `${words().clicked}: ${e.clicked}`, e.field && `${words().field}: ${e.field}`, e.text && words()[e.text]].filter(Boolean).map(text => ({ k: text === words().NOT_FOUND ? 'warn' : 'out', t: '  ' + oneLine(text).slice(0, MAX_LINE) }));
+
   function missions() {
     const read = readWork({ bus, after: cursor, secrets: secrets(), output: true });
     cursor = read.cursor;
     const rows = [];
     for (const item of read.items) {
       if (item.kind === 'start') { if (item.say) rows.push({ k: 'say', t: '' }, { k: 'say', t: 'Aura: ' + oneLine(item.say) }); rows.push(started('aura', item.tool, item.target)); }
-      else if (item.kind === 'result') rows.push(...printed(item.output), ended(item.tool, item.state, item.exitCode));
+      else if (item.kind === 'result') rows.push(...printed(item.output), ...effect(item.effect), ended(item.tool, item.state, item.exitCode));
       else if (item.kind === 'answer' && item.say) rows.push({ k: 'say', t: '' }, { k: 'say', t: 'Aura: ' + oneLine(item.say).slice(0, 1200) });
       else if (item.kind === 'check') rows.push({ k: item.state === 'verified' ? 'ok' : 'warn', t: item.state === 'verified' ? words().check : words().nocheck });
       else if (item.kind === 'stopped') rows.push({ k: 'warn', t: `${words().stopped}: ${oneLine(item.say)}` });
@@ -161,6 +167,13 @@ export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), lang
     },
     stop() { clearInterval(timer); timer = null; },
     look: missions,
+    /** The same rows as the window, after a number. Without one: the latest. Reading also looks for new mission steps. */
+    screen(after = null) {
+      if (cursor === null) { try { cursor = readWork({ bus }).cursor; } catch { /* next time */ } }
+      else try { missions(); } catch { /* the next look continues from the same place */ }
+      const rows = Number.isSafeInteger(after) ? screen.filter(r => r.n > after).slice(0, SCREEN_READ) : screen.slice(-SCREEN_FIRST);
+      return { cursor: rows.at(-1)?.n ?? (Number.isSafeInteger(after) ? after : row), rows };
+    },
     /** One tool in a chat answer: Aura's reading tools have no mission event. */
     chatStep({ name, state }) { return write(state === 'running' ? [started('aura', name)] : [ended(name, state)]); },
     /** Shows a tool while it runs, and what it prints line by line when the tool reports it. The result and the error pass through untouched, whatever happens to the window. */

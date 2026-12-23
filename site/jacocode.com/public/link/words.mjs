@@ -1,6 +1,17 @@
 // Swedish for JACO Link. The English text is the key, so a missing word shows English instead of nothing.
 // Technical words are kept and explained where they are first met.
 export const SV = {
+  'Terminal': 'Terminal',
+  'New lines below': 'Nya rader nedanför',
+  'Shows what JACO runs on the computer. Nothing can be typed here.': 'Visar vad JACO kör på datorn. Här går det inte att skriva.',
+  'What runs on the computer': 'Vad som körs på datorn',
+  'live': 'live',
+  'Connecting…': 'Ansluter…',
+  'Show': 'Visa',
+  'Paused': 'Pausad',
+  'No contact with the computer': 'Ingen kontakt med datorn',
+  'Update JACO on the computer to see the terminal here': 'Uppdatera JACO på datorn för att se terminalen här',
+  '… some lines were not shown while the terminal was closed': '… några rader visades inte medan terminalen var stängd',
   'JACO Link navigation': 'Navigering i JACO Link', 'Choose computer': 'Välj dator', 'Checking computer…': 'Kontrollerar datorn…',
   'Refresh connection': 'Uppdatera anslutningen', 'Call': 'Samtal', 'Sign out': 'Logga ut', 'Plan': 'Abonnemang', 'Pay 179 kr · 30 days': 'Betala 179 kr · 30 dagar',
   'Tell your computer what to do': 'Säg vad datorn ska göra',
