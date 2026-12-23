@@ -65,6 +65,12 @@ test('web pages show one big start path and Desktop as the main system', () => {
   const remote = read('site/jacocode.com/public/link/remote.html');
   assert.equal([...remote.matchAll(/href="\/link\/install\.html"/g)].length, 1);
   assert.doesNotMatch(remote, /href="jaco:\/\/start"/);
+  assert.match(remote, /id="linkStartButton"/);
+  assert.match(remote, /id="linkStartStatus"[^>]*role="status"/);
+  const remoteJs = read('site/jacocode.com/public/link/remote.js');
+  assert.match(remoteJs, /location\.href=DESKTOP_START_URL/);
+  assert.match(remoteJs, /startTimer=setTimeout\(renderLinkStart,START_TIMEOUT_MS\)/);
+  assert.match(remoteJs, /if\(verifiedHost\)\{identityError='';startPressedAt=null/);
   assert.match(js, /clearTimeout\(startTimer\)/);
   assert.doesNotMatch(js, /if \(online.length\) \{\s*startPressedAt = null/);
 });

@@ -4,7 +4,7 @@ import '/link/aura-button.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
-import { approvalChainText, projectApprovalOutcome, buildLinkDecisionBody, sanitizeApprovalText, approvalTimestampText } from './start-state.mjs';
+import { approvalChainText, projectApprovalOutcome, buildLinkDecisionBody, sanitizeApprovalText, approvalTimestampText, projectDesktopStart, desktopStartText, DESKTOP_START_URL, START_TIMEOUT_MS } from './start-state.mjs';
 import { planEvidence, latestPlanEvidence, workspaceReceiptText } from './gameboard-evidence.mjs';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
@@ -14,6 +14,22 @@ wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let preferred=null;
 let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,chatRefreshGen=0,reconnectTimer=null,activeView='core';
 let verifiedHost=null;
+const platform=(navigator.userAgentData?.platform||navigator.platform||'')+' '+navigator.userAgent;
+const localWindows=/Win/i.test(platform)&&!/Phone|Android/i.test(platform);
+let startPressedAt=null,startTimer=null,hostsReadable=false,identityError='';
+function renderLinkStart(){
+  const projection=projectDesktopStart({hosts:hostsReadable?hosts:null,windows:localWindows,startPressedAt});
+  const button=$('linkStartButton');
+  button.textContent=localWindows?'Connect / start JACO':'Retry connection';
+  text($('linkStartStatus'),identityError&&!startPressedAt?identityError:desktopStartText(projection,navigator.language));
+}
+function startLink(){
+  if(!localWindows){identityError='';connect();void getHosts().then(()=>{if(selected)void refreshIdentity();});return;}
+  startPressedAt=Date.now();renderLinkStart();
+  clearTimeout(startTimer);
+  startTimer=setTimeout(renderLinkStart,START_TIMEOUT_MS);
+  location.href=DESKTOP_START_URL;
+}
 let identityInFlight=null;
 const pending=new Map();
 var tel={calls:[],ok:0,fail:0,events:[]};
@@ -53,6 +69,7 @@ async function getHosts(){
     const response=await api('/hosts');
     if(request!==hostRequest)return;
     hosts=(response.hosts||[]).filter(h=>h?.deviceId).slice(0,30);
+    hostsReadable=true;
     const active=hosts.filter(h=>h.online);
     if(!active.some(h=>h.deviceId===selected)){
       if(selected)preferred=selected;
@@ -67,13 +84,13 @@ async function getHosts(){
     picker.hidden=hosts.length<2&&Boolean(selected);
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
-    show('pair',!selected||socket?.readyState!==WebSocket.OPEN);show('workspace',Boolean(selected&&socket?.readyState===WebSocket.OPEN));drawChats();void refreshWake();
+    show('pair',verifiedHost!==selected||!selected);show('workspace',Boolean(verifiedHost&&verifiedHost===selected&&socket?.readyState===WebSocket.OPEN));drawChats();void refreshWake();renderLinkStart();
     state(selected&&socket?.readyState===WebSocket.OPEN&&verifiedHost===selected?'Connected':selected&&socket?.readyState===WebSocket.OPEN?'Checking computer…':selected?'Computer not responding':active.length?'Choose a computer':'Computer not responding',
       selected?(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):active.length?'Select a computer.':'');
     if(!selected || socket?.readyState!==WebSocket.OPEN)text($('runtimeIdentity'),'Runtime not connected');
     else if($('runtimeIdentity').textContent==='Runtime not connected')text($('runtimeIdentity'),'Runtime not read yet');
     drawCore();
-  }catch(e){error('Could not read computers: '+e.message);}
+  }catch(e){hostsReadable=false;verifiedHost=null;show('pair',true);show('workspace',false);state('Computer not responding','');renderLinkStart();text($('linkStartStatus'),'Could not read computers: '+e.message+'. Retry connection.');error('Could not read computers: '+e.message);}
 }
 async function refreshIdentity(){
   const hostAtStart=selected;
@@ -90,9 +107,11 @@ async function refreshIdentity(){
     const identity=runtimeIdentityLabel(data);
     text($('runtimeIdentity'),identity);text($('buildInfo'),identity);
     verifiedHost=identity.startsWith('v')?hostAtStart:null;
+    if(verifiedHost){identityError='';startPressedAt=null;clearTimeout(startTimer);show('pair',false);show('workspace',true);}
+    else {identityError='Runtime identity was not verified. Retry connection or start JACO on Windows.';show('pair',true);show('workspace',false);renderLinkStart();}
     state(verifiedHost?'Connected':'Runtime identity not verified',hostAtStart?(hosts.find(h=>h.deviceId===hostAtStart)?.label||'Windows PC'):'');
-  } catch {
-    if(selected===hostAtStart){verifiedHost=null;text($('runtimeIdentity'),'Runtime identity not verified');state('Computer not responding','');}
+  } catch(e) {
+    if(selected===hostAtStart){verifiedHost=null;identityError='Runtime identity check failed: '+e.message+'. Retry connection or start JACO on Windows.';text($('runtimeIdentity'),'Runtime identity not verified');state('Computer not responding','');show('pair',true);show('workspace',false);renderLinkStart();}
   } finally {if(identityInFlight===hostAtStart)identityInFlight=null;}
 }
 function connect(){
@@ -110,8 +129,9 @@ function connect(){
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
-    desktopPreview?.clear();online=false;verifiedHost=null;text($('buildInfo'),'Disconnected');state('Computer not responding','');
+    desktopPreview?.clear();online=false;verifiedHost=null;identityError='';text($('buildInfo'),'Disconnected');state('Computer not responding','');
     show('pair',true);show('workspace',false);
+    renderLinkStart();
     text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
     clearPending();resetReadViews();reconnectTimer=setTimeout(connect,5000);
   });
@@ -455,7 +475,7 @@ window.addEventListener('hashchange',openFromHash);
 function selectView(view){const more=document.querySelector('.nav-more');if(more)more.open=false;if(views.includes(view))desk.open(view);}
 function changeDevice(next){
   if(selected===next)return;
-  verifiedHost=null;
+  verifiedHost=null;identityError='';
   desk.reset();clearPending();
   $('updateState').textContent='';
   resetReadViews();
@@ -563,11 +583,11 @@ $('signout').addEventListener('click',()=>{
   changeDevice(null);$('signout').disabled=true;socket?.close();
   fetch('/auth/logout',{method:'POST',credentials:'same-origin'}).finally(()=>location.reload());
 });
-$('retry').addEventListener('click',()=>{if(socket?.readyState!==1)connect();void getHosts();});
+$('retry').addEventListener('click',()=>{identityError='';if(socket?.readyState!==1)connect();void getHosts().then(()=>{if(selected)void refreshIdentity();});});
 $('host').addEventListener('change',event=>{preferred=event.target.value;
   if(!hosts.some(host=>host.online&&host.deviceId===preferred))return;
   changeDevice(preferred);
-  show('workspace',true);show('pair',false);$('revoke').hidden=false;
+  show('workspace',false);show('pair',true);$('revoke').hidden=false;
   void getHosts();});
 $('send').addEventListener('click',()=>void sendChat());
 $('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void sendChat();}});
@@ -742,6 +762,8 @@ document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=
 addEventListener('resize',()=>{if(activeView==='core')drawFlow();});
 
 $('wakeButton').addEventListener('click',sendWake);
+$('linkStartButton').addEventListener('click',startLink);
+renderLinkStart();
 void initialize();
 
 
