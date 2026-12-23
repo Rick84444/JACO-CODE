@@ -50,4 +50,4 @@ It works on ordinary web pages, forms and same-origin frames. Frames from other 
 
 Measured on our own runs: six simple web tasks (open a page, click a link, read a heading, fill in a form field) went 6 of 6 with an AI agent driving it. That is evidence for simple public pages, not for every site.
 
-MIT licence. Source: [github.com/Rick84444/JACO-CODE](https://github.com/Rick84444/JACO-CODE/tree/main/packages/jaco-browser-mcp).
+Proprietary, all rights reserved (see `LICENSE`). Source: [github.com/Rick84444/JACO-CODE](https://github.com/Rick84444/JACO-CODE/tree/main/packages/jaco-browser-mcp).

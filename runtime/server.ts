@@ -7087,7 +7087,7 @@ const notifyPhone = async (action) => {
       version: "0.21.0",
       description: "Local-first autonomous engineering runtime. Live capabilities and external endpoints must be observed or explicitly configured by this installation.",
       author: "Dick Jacobsson",
-      license: "MIT",
+      license: "Proprietary",
       endpoints: {
         agentCardUrl: "/api/a2a/agentcard.json",
         invokeUrl: "/api/a2a/invoke",
