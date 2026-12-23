@@ -1,4 +1,4 @@
-// A real PowerShell window on this computer that shows every tool Aura and the connected chats use: what runs, what it
+// A glass window on this computer (never a raw terminal: it is sometimes the first thing a user meets) that shows every tool Aura and the connected chats use: what runs, what it
 // printed and how it went (operator 2026-12-23: "everything that uses tools must run visibly, so I can verify it").
 //
 // The window shows, it does not run. The work goes through the same executors, rules and receipts as before, and the
@@ -20,49 +20,88 @@ const WORDS = {
 };
 
 // ASCII only: Windows PowerShell 5.1 reads a script without a byte order mark in the local code page. All text comes from the feed.
+// Glass, never a raw console (Dick 2026-12-23: the terminal window is sometimes the first thing a user meets).
+// Same protocol as before: feed/alive/closed files, linger, owner death, read-only, opens without taking focus.
 export const VIEWER = String.raw`param([string]$Feed, [int]$Owner = 0, [int]$Linger = 6)
 $ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class JacoShow { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd); }'
 $utf8 = New-Object Text.UTF8Encoding $false
-try { [Console]::OutputEncoding = $utf8 } catch { }
-try { $Host.UI.RawUI.BackgroundColor = 'Black'; $Host.UI.RawUI.ForegroundColor = 'Green'; Clear-Host } catch { }
 $alive = "$Feed.alive"; $closed = "$Feed.closed"
-$colour = @{ note = 'DarkGray'; say = 'White'; cmd = 'Green'; out = 'Gray'; ok = 'Green'; warn = 'Yellow'; bad = 'Red' }
+$ink = @{ note = '#8A94A6'; say = '#FFFFFF'; cmd = '#7CC4FF'; out = '#C9D4E3'; ok = '#4ADE80'; warn = '#FACC15'; bad = '#F87171' }
+$form = New-Object Windows.Forms.Form
+$form.Text = 'JACO'
+$form.Size = New-Object Drawing.Size 900, 560
+$form.MinimumSize = New-Object Drawing.Size 520, 320
+$form.BackColor = [Drawing.ColorTranslator]::FromHtml('#0B0F14')
+$form.ForeColor = [Drawing.ColorTranslator]::FromHtml('#E8EEF6')
+$form.Font = New-Object Drawing.Font 'Segoe UI', 10
+$form.StartPosition = 'Manual'
+$area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$form.Location = New-Object Drawing.Point ([Math]::Max($area.Left, $area.Right - 924)), ([Math]::Max($area.Top, $area.Bottom - 584))
+$head = New-Object Windows.Forms.Label
+$head.Dock = 'Top'; $head.Height = 34; $head.Padding = New-Object Windows.Forms.Padding 14, 8, 14, 0
+$head.Font = New-Object Drawing.Font 'Segoe UI Semibold', 12
+$head.ForeColor = [Drawing.ColorTranslator]::FromHtml('#FFFFFF')
+$head.Text = 'JACO'
+$box = New-Object Windows.Forms.RichTextBox
+$box.Dock = 'Fill'; $box.ReadOnly = $true; $box.TabStop = $false
+$box.BorderStyle = 'None'; $box.BackColor = [Drawing.ColorTranslator]::FromHtml('#10161F')
+$box.ForeColor = [Drawing.ColorTranslator]::FromHtml('#C9D4E3')
+$box.Font = New-Object Drawing.Font 'Segoe UI', 10
+$box.DetectUrls = $false
+$form.Controls.Add($box); $form.Controls.Add($head)
 $stream = New-Object IO.FileStream $Feed, 'Open', 'Read', 'ReadWrite, Delete'
-$reader = New-Object IO.StreamReader $stream, $utf8
-$open = 0; $quiet = [Diagnostics.Stopwatch]::StartNew(); $beat = [Diagnostics.Stopwatch]::StartNew()
+$script:open = 0; $script:quiet = [Diagnostics.Stopwatch]::StartNew(); $script:beat = [Diagnostics.Stopwatch]::StartNew()
+$script:pending = ''
 [IO.File]::WriteAllText($alive, '1')
-while ($true) {
-  if ($beat.ElapsedMilliseconds -gt 1000) { [IO.File]::WriteAllText($alive, '1'); $beat.Restart() }
-  $line = $reader.ReadLine()
-  if ($null -eq $line) {
-    $gone = $Owner -gt 0 -and -not (Get-Process -Id $Owner)
-    if ($gone -or ($open -le 0 -and $quiet.Elapsed.TotalSeconds -ge $Linger)) { break }
-    Start-Sleep -Milliseconds 60
-    continue
-  }
-  $quiet.Restart()
-  $row = $null; try { $row = $line | ConvertFrom-Json } catch { }
-  if ($null -eq $row) { continue }
-  if ($row.k -eq 'title') { try { $Host.UI.RawUI.WindowTitle = [string]$row.t } catch { }; continue }
-  $ink = $colour[[string]$row.k]; if (-not $ink) { $ink = 'Gray' }
-  if ($row.k -eq 'cmd') {
-    $open++
-    Write-Host -NoNewline -ForegroundColor DarkGreen ([string]$row.p)
-    $text = [string]$row.t; $wait = [Math]::Min(14, [int](700 / [Math]::Max(1, $text.Length)))
-    foreach ($c in $text.ToCharArray()) { Write-Host -NoNewline -ForegroundColor $ink $c; if ($wait -gt 0) { Start-Sleep -Milliseconds $wait } }
-    Write-Host ''
-  } else {
-    if ($row.end) { $open-- }
-    Write-Host -ForegroundColor $ink ([string]$row.t)
-  }
+function Add-Row($row) {
+  if ($row.k -eq 'title') { $form.Text = [string]$row.t; $head.Text = [string]$row.t; return }
+  if ($row.k -eq 'cmd') { $script:open++ } elseif ($row.end) { $script:open-- }
+  $hex = $ink[[string]$row.k]; if (-not $hex) { $hex = '#C9D4E3' }
+  $box.SelectionStart = $box.TextLength; $box.SelectionLength = 0
+  $box.SelectionColor = [Drawing.ColorTranslator]::FromHtml($hex)
+  $prefix = ''; if ($row.p) { $prefix = [string]$row.p }
+  $box.AppendText($prefix + [string]$row.t + [Environment]::NewLine)
+  $box.SelectionStart = $box.TextLength; $box.ScrollToCaret()
 }
-$reader.Close()
+$timer = New-Object Windows.Forms.Timer
+$timer.Interval = 60
+$timer.Add_Tick({
+  if ($script:beat.ElapsedMilliseconds -gt 1000) { [IO.File]::WriteAllText($alive, '1'); $script:beat.Restart() }
+  $avail = $stream.Length - $stream.Position
+  if ($avail -gt 0) {
+    $buf = New-Object byte[] $avail
+    $read = $stream.Read($buf, 0, $avail)
+    if ($read -gt 0) {
+      $script:pending += $utf8.GetString($buf, 0, $read)
+      while ($script:pending.Contains([char]10)) {
+        $cut = $script:pending.IndexOf([char]10)
+        $line = $script:pending.Substring(0, $cut).TrimEnd([char]13)
+        $script:pending = $script:pending.Substring($cut + 1)
+        if ($line.Trim()) {
+          $row = $null; try { $row = $line | ConvertFrom-Json } catch { }
+          if ($null -ne $row) { $script:quiet.Restart(); Add-Row $row }
+        }
+      }
+    }
+  } else {
+    $gone = $Owner -gt 0 -and -not (Get-Process -Id $Owner)
+    if ($gone -or ($script:open -le 0 -and $script:quiet.Elapsed.TotalSeconds -ge $Linger)) { $form.Close() }
+  }
+})
+$timer.Start()
+$form.CreateControl()
+[void][JacoShow]::ShowWindow($form.Handle, 4)
+[Windows.Forms.Application]::Run($form)
+$timer.Stop(); $stream.Close()
 [IO.File]::WriteAllText($closed, '1')
 Remove-Item -LiteralPath $alive, $Feed -Force
 `;
-// Window style 4: show the window, leave the active one active. The arguments are our own paths and a number.
+// Window style 0: the PowerShell host never shows; the glass form shows itself without activating (SW_SHOWNOACTIVATE).
 export const OPENER = `Dim a : Set a = WScript.Arguments
-CreateObject("WScript.Shell").Run "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File " & Chr(34) & a(0) & Chr(34) & " -Feed " & Chr(34) & a(1) & Chr(34) & " -Owner " & a(2), 4, False
+CreateObject("WScript.Shell").Run "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " & Chr(34) & a(0) & Chr(34) & " -Feed " & Chr(34) & a(1) & Chr(34) & " -Owner " & a(2), 0, False
 `;
 
 // Nothing in the text may steer the terminal: no escape codes, no control characters, no reversed writing.

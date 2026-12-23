@@ -108,32 +108,32 @@
 .msg-body pre{margin:0;padding:14px;overflow:auto}
 .working{margin:0;color:var(--act);font-size:15px;font-variant-numeric:tabular-nums}
 /* The raw side: a terminal, plain as an old screen. Aura's own words stay in the page's normal type. */
-.term{min-width:0;border:1px solid #28402f;border-radius:4px;background:#040804;color:#8ef0a6;font:14px/1.6 ui-monospace,"Cascadia Mono",Consolas,monospace}
+.term{min-width:0;border:1px solid #2a3646;border-radius:12px;background:linear-gradient(160deg,#121922,#0b0f14);color:#c9d4e3;font:14px/1.6 ui-monospace,"Cascadia Mono",Consolas,monospace}
 .term summary{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px;min-height:38px;align-items:center;padding:4px 12px;cursor:pointer;list-style:none}
-.term summary::-webkit-details-marker{display:none}.term summary::before{content:"▸";color:#5ca26d;width:1ch}.term[open] summary::before{content:"▾"}
-.term-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#5ca26d}.term-sum{color:#8ef0a6}
+.term summary::-webkit-details-marker{display:none}.term summary::before{content:"▸";color:#8a94a6;width:1ch}.term[open] summary::before{content:"▾"}
+.term-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#8a94a6}.term-sum{color:#7cc4ff}
 .term[data-state=running]{border-color:var(--act)}.term[data-state=running] .term-sum{color:var(--act)}.term[data-state=running] .term-sum::after{content:"█";margin-left:6px;animation:term-cursor 1s steps(1) infinite}
 .term[data-state=failed]{border-color:#7a3d3d}.term[data-state=failed] .term-sum{color:#ffb3b3}
 @keyframes term-cursor{50%{opacity:0}}
-.term-body{max-height:260px;overflow:auto;padding:6px 12px 12px;border-top:1px solid #16241a}
+.term-body{max-height:260px;overflow:auto;padding:6px 12px 12px;border-top:1px solid #223044}
 .term-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 14px;padding:3px 0;animation:term-in .18s ease-out}
 @keyframes term-in{from{opacity:0;transform:translateY(3px)}}
-.term-cmd{font:inherit;overflow-wrap:anywhere;color:#c9f7d3}.term-cmd i{font-style:normal;color:#5ca26d}
-.term-sign{font-weight:400;color:#8ef0a6}.term-row[data-state=running] .term-sign{color:var(--act)}.term-row[data-state=failed] .term-sign{color:#ff9d9d}.term-row[data-state=unverified] .term-sign,.term-row[data-state=unknown] .term-sign{color:#f0cf8e}
-#app .term-row small{grid-column:1/-1;margin:0;font:inherit;font-size:13px;color:#5ca26d}
+.term-cmd{font:inherit;overflow-wrap:anywhere;color:#e8eef6}.term-cmd i{font-style:normal;color:#8a94a6}
+.term-sign{font-weight:400;color:#7cc4ff}.term-row[data-state=running] .term-sign{color:var(--act)}.term-row[data-state=failed] .term-sign{color:#ff9d9d}.term-row[data-state=unverified] .term-sign,.term-row[data-state=unknown] .term-sign{color:#f0cf8e}
+#app .term-row small{grid-column:1/-1;margin:0;font:inherit;font-size:13px;color:#8a94a6}
 .now-terminals{display:grid;gap:8px;margin:0 0 10px}.now-terminals:empty{display:none}.now-terminals .term{font-size:13px}
-.screen-term{flex:none;scroll-margin-bottom:170px;width:min(100% - 32px,760px);margin:8px auto 0;border:1px solid #28402f;border-radius:4px;background:#040804;color:#8ef0a6;font:14px/1.55 ui-monospace,"Cascadia Mono",Consolas,monospace;overflow:hidden}
+.screen-term{flex:none;scroll-margin-bottom:170px;width:min(100% - 32px,760px);margin:8px auto 0;border:1px solid #2a3646;border-radius:12px;background:linear-gradient(160deg,#121922,#0b0f14);color:#c9d4e3;font:14px/1.55 ui-monospace,"Cascadia Mono",Consolas,monospace;overflow:hidden}
 #app .screen-bar{display:flex;justify-content:space-between;align-items:center;gap:0 16px;width:100%;min-height:44px;padding:4px 14px;border:0;border-radius:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.screen-bar::before{content:"▸";color:#5ca26d;width:1ch}.screen-term.open .screen-bar::before{content:"▾"}
+.screen-bar::before{content:"▸";color:#8a94a6;width:1ch}.screen-term.open .screen-bar::before{content:"▾"}
 #app .screen-bar:focus-visible,.screen-body:focus-visible{outline:2px solid var(--jd-accent);outline-offset:-2px}
 .screen-term[data-state=live] .term-sum::before{content:"● "}.screen-term[data-state=running]{border-color:var(--act)}.screen-term[data-state=running] .term-sum{color:var(--act)}
 .screen-term[data-state=running] .term-sum::after{content:"█";margin-left:6px;animation:term-cursor 1s steps(1) infinite}
 .screen-term[data-state=failed] .term-sum{color:#ffb3b3}.screen-term[data-state=waiting] .term-sum{color:#f0cf8e}
-.screen-area{position:relative;border-top:1px solid #16241a}.screen-body{height:clamp(180px,38vh,420px);overflow:auto;padding:10px 14px}
-.screen-row{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.55em;color:#a9c9b1}.screen-row i{font-style:normal;color:#5ca26d}
-.screen-row[data-k=cmd]{color:#c9f7d3}.screen-row[data-k=ok]{color:#8ef0a6}.screen-row[data-k=say]{color:#fff}.screen-row[data-k=note]{color:#5ca26d}.screen-row[data-k=warn]{color:#f0cf8e}.screen-row[data-k=bad]{color:#ff9d9d}
-#app .screen-down{position:absolute;right:14px;bottom:46px;min-height:36px;padding:0 14px;border:1px solid #5ca26d;border-radius:4px;background:#0c1a10;color:#c9f7d3;font:inherit}
-#app .screen-down[hidden]{display:none}#app .screen-note{margin:0;padding:6px 14px 8px;border-top:1px solid #16241a;color:#5ca26d;font:inherit;font-size:13px}
+.screen-area{position:relative;border-top:1px solid #223044}.screen-body{height:clamp(180px,38vh,420px);overflow:auto;padding:10px 14px}
+.screen-row{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.55em;color:#a9c9b1}.screen-row i{font-style:normal;color:#8a94a6}
+.screen-row[data-k=cmd]{color:#e8eef6}.screen-row[data-k=ok]{color:#7cc4ff}.screen-row[data-k=say]{color:#fff}.screen-row[data-k=note]{color:#8a94a6}.screen-row[data-k=warn]{color:#f0cf8e}.screen-row[data-k=bad]{color:#ff9d9d}
+#app .screen-down{position:absolute;right:14px;bottom:46px;min-height:36px;padding:0 14px;border:1px solid #5ca26d;border-radius:4px;background:#0c1a10;color:#e8eef6;font:inherit}
+#app .screen-down[hidden]{display:none}#app .screen-note{margin:0;padding:6px 14px 8px;border-top:1px solid #223044;color:#8a94a6;font:inherit;font-size:13px}
 #app .proof{margin:0;font-size:15px;line-height:1.5;color:var(--jd-ok)}#app .proof.unverified{color:var(--jd-warn)}
 #app .do-it{margin:10px 0 0;padding:0;min-height:36px}#app .talk-empty .talk-safe{margin:16px 0 0;font-size:15px}
 .talk-approvals{display:grid;gap:12px;width:min(100%,760px);margin:22px auto 0}
@@ -208,3 +208,23 @@
 }
 @media(max-width:520px){#app .top{padding-inline:12px;gap:8px}#app .logo-link img{height:24px}#app .top #pcstate{display:none}#app .top #host{max-width:118px}#app .state{font-size:13px}.top-right{gap:2px}}
 @media(prefers-reduced-motion:reduce){#app *{animation:none!important;transition:none!important}}
+
+/* Glass console: first impression is a panel with one-tap checks, never a raw terminal wall. */
+.glass-console{display:flex;flex-direction:column;gap:10px;padding:14px;background:linear-gradient(160deg,#121922,#0b0f14);color:#e8eef6;font:14px/1.5 'Segoe UI',Helvetica,Arial,sans-serif}
+.glass-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px}
+.glass-head strong{font-size:16px;color:#fff}
+.glass-state{color:#4ade80;font-size:13px}
+.glass-head p{flex-basis:100%;margin:0;color:#8a94a6;font-size:13px}
+.glass-chips{display:flex;flex-wrap:wrap;gap:8px}
+.glass-chips button{padding:7px 14px;border:1px solid #2a3646;border-radius:999px;background:#ffffff10;color:#e8eef6;cursor:pointer}
+.glass-chips button:hover{border-color:#7cc4ff;color:#fff}
+.glass-out{flex:1;overflow:auto;display:grid;gap:8px;align-content:start}
+.glass-card{border:1px solid #2a3646;border-radius:12px;padding:10px 14px;background:#ffffff08}
+.glass-card.failed{border-color:#7a3d3d}
+.glass-card header{color:#7cc4ff;font-size:13px;overflow-wrap:anywhere}
+.glass-card p{margin:4px 0;color:#fff}
+.glass-card pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#c9d4e3;font:13px/1.5 ui-monospace,Consolas,monospace}
+.glass-card footer{color:#8a94a6;font-size:12px}
+.glass-console form{display:flex;gap:8px}
+.glass-console input{flex:1;min-width:0;padding:10px 14px;border:1px solid #2a3646;border-radius:999px;background:#0b0f14;color:#fff}
+.glass-console form button{padding:10px 18px;border:0;border-radius:999px;background:#1d4ed8;color:#fff;cursor:pointer}

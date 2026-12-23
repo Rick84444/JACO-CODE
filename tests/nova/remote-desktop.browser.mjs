@@ -189,7 +189,7 @@ try {
     assert.equal(await page.locator('#running button').count(),initialWindows+2);
     const input=page.locator('.front input');
     await input.fill('version');await input.press('Enter');
-    await page.locator('.front pre').filter({hasText:'0.25.18'}).waitFor();
+    await page.locator('.front .glass-card').filter({hasText:'on your computer'}).waitFor();
     if(width>760)await page.click('#tile');
     await page.screenshot({path:'test-results/remote-desktop/tools-'+width+'.png'});
     await page.click('[aria-label="Minimize Terminal 2"]');
