@@ -19,7 +19,20 @@ export const SV = {
   'Write it in your own words. Aura, the assistant in JACO, does the work on your computer and answers here.': 'Skriv med egna ord. Aura, assistenten i JACO, gör jobbet på din dator och svarar här.',
   'Example requests': 'Exempel', 'Show earlier messages': 'Visa tidigare meddelanden', 'Aura conversation': 'Samtal med Aura',
   'Message or mission for your computer': 'Meddelande eller uppdrag till datorn', 'Ask your computer to do something…': 'Be datorn göra något…',
-  'Send gets an answer here. A mission keeps working in the background.': 'Skicka ger svar här. Ett uppdrag fortsätter i bakgrunden.', 'Start mission': 'Starta uppdrag', 'Send': 'Skicka',
+  'New here? Start with “Check my computer”. Aura then only reads and changes nothing.': 'Ny här? Börja med ”Kontrollera min dator”. Då läser Aura bara och ändrar inget.',
+  'Waiting for your decision': 'Väntar på ditt beslut',
+  'Send: Aura answers and only reads. Mission: Aura does the job on the computer.': 'Skicka: Aura svarar och läser bara. Uppdrag: Aura gör jobbet på datorn.',
+  'This changes something on the computer, so it runs as a mission. Press Start mission.': 'Det här ändrar något på datorn och körs därför som ett uppdrag. Tryck på Starta uppdrag.',
+  'Let Aura do this on the computer': 'Låt Aura göra det på datorn', 'See all {n}': 'Visa alla {n}',
+  'New file': 'Ny fil', '{a} lines added, {r} removed': '{a} rader till, {r} bort', '{n} more changed lines are not shown here.': '{n} ändrade rader till visas inte här.', 'Nothing is changed until you approve.': 'Inget ändras förrän du godkänner.',
+  'This file can hold passwords or keys, so its text is not shown here. Check it on the computer before you approve.': 'Filen kan innehålla lösenord eller nycklar, så texten visas inte här. Kontrollera den på datorn innan du godkänner.',
+  'The change seems to contain a password or key, so its text is not shown here. Check it on the computer before you approve.': 'Ändringen verkar innehålla ett lösenord eller en nyckel, så texten visas inte här. Kontrollera den på datorn innan du godkänner.',
+  'The change is too large to show here. Check it on the computer before you approve.': 'Ändringen är för stor för att visas här. Kontrollera den på datorn innan du godkänner.',
+  'This is not a text file, so the change cannot be shown.': 'Det är ingen textfil, så ändringen kan inte visas.',
+  'Checked the computer': 'Kontrollerar datorn', 'Looked at project files': 'Tittar bland projektets filer', 'Read a project file': 'Läser en fil i projektet', 'Read JACO’s own code': 'Läser JACO:s egen kod', 'Looked at missions': 'Tittar på uppdrag',
+  'Looked at the plan': 'Tittar på planen', 'Read saved memory': 'Läser minnet', 'Checked saved versions (Git)': 'Kontrollerar sparade versioner (Git)', 'Read a connected tool': 'Läser ett anslutet verktyg', 'Read a web page': 'Läser en webbsida',
+  'Searched the web': 'Söker på webben', 'Looked at the browser': 'Tittar i webbläsaren', 'Took a picture of the page (Laser Vision)': 'Tar en bild av sidan (Laser Vision)', 'Read an attached file': 'Läser en bifogad fil', 'Checked what is allowed': 'Kontrollerar vad som är tillåtet', 'Looked at open programs': 'Tittar på program och verktyg',
+  'Start mission': 'Starta uppdrag', 'Send': 'Skicka',
   'Your computer and its work': 'Din dator och arbetet', 'Right now': 'Just nu', 'Update': 'Uppdatera',
   'Press Update to read work and approvals from the computer.': 'Tryck på Uppdatera för att läsa arbete och godkännanden från datorn.',
   'See and steer': 'Se och styr', 'AI RUN COMPUTER': 'AI RUN COMPUTER', 'AI RUN YOUR WEB': 'AI RUN YOUR WEB',
@@ -70,7 +83,7 @@ export const SV = {
   'Approve': 'Godkänn', 'Reject': 'Neka', 'Resume': 'Fortsätt', 'Cancel': 'Avbryt', 'Confirm': 'Bekräfta', 'Minimize': 'Minimera', 'Maximize / restore': 'Förstora / återställ', 'Close': 'Stäng',
   'Latest verification in this snapshot: ': 'Senast bevisat klart: ', '{n} more steps not shown.': '{n} steg till visas inte.', 'Verification references: ': 'Bevis: ', 'Reported references: ': 'Rapporterade underlag: ',
   'READY': 'Redo', 'PENDING': 'Väntar', 'RUNNING': 'Pågår', 'BLOCKED': 'Har fastnat', 'DONE': 'Rapporterat klart', 'FAILED': 'Misslyckades', 'CANCELLED': 'Avbrutet',
-  'UNKNOWN': 'Okänd risk', 'WRITE': 'Ändrar något', 'READ': 'Läser bara', 'Operator decision': 'Ditt beslut', ' · Verified: yes': ' · Bevisat: ja', ' · Verified: no': ' · Bevisat: nej', ' · Outcome uncertain': ' · Osäkert resultat',
+  'UNKNOWN': 'Okänd risk', 'LOW': 'Låg risk', 'MEDIUM': 'Medelrisk', 'HIGH': 'Hög risk', 'WRITE': 'Ändrar något', 'READ': 'Läser bara', 'Operator decision': 'Ditt beslut', ' · Verified: yes': ' · Bevisat: ja', ' · Verified: no': ' · Bevisat: nej', ' · Outcome uncertain': ' · Osäkert resultat',
   'No shared connections yet. The tools below still work.': 'Inga delade kopplingar än. Verktygen nedan fungerar ändå.', 'Shared tools unavailable. Check JACO Link on Windows.': 'Delade verktyg svarar inte. Kontrollera JACO Link i Windows.',
   'No saved memories': 'Inget sparat', 'The local memory has no saved knowledge items right now.': 'Datorns minne är tomt just nu.', 'Instruction for Aura about this mission:': 'Vad ska Aura ändra i uppdraget?',
   'Disconnect': 'Koppla bort', 'Personal token': 'Personlig nyckel', 'Signed in': 'Inloggad', 'Connected {day} · last used {ago}': 'Ansluten {day} · använd {ago}', 'Can: ': 'Får: ', ' · access ends ': ' · åtkomsten slutar ',
@@ -82,6 +95,12 @@ export const SV = {
   'No computer paired yet — gauges: not observed.': 'Ingen dator är kopplad än.', 'Sign in to see your computer gauges. Values: not observed.': 'Logga in för att se datorns värden.',
   'Gauges could not be read — values: not observed. Check your connection and reload.': 'Datorns värden kunde inte läsas. Kontrollera anslutningen och ladda om.',
 };
+// What each of Aura's reading tools does, in words. A tool without words shows its own name.
+const TOOLS = { health: 'Checked the computer', termux_services: 'Checked the computer', aura_runtime: 'Checked the computer', repo_list: 'Looked at project files', repo_read: 'Read a project file', jaco_source: 'Read JACO’s own code',
+  mission_get: 'Looked at missions', mission_list: 'Looked at missions', agent_team: 'Looked at missions', seer_goals: 'Looked at the plan', gameboard_context: 'Looked at the plan', causal_workspace: 'Looked at the plan', seer_memory: 'Read saved memory',
+  git_status: 'Checked saved versions (Git)', git_log: 'Checked saved versions (Git)', git_pr: 'Checked saved versions (Git)', mcp_read: 'Read a connected tool', mcp_catalog: 'Looked at open programs', mcp_discover: 'Looked at open programs', desktop_catalog: 'Looked at open programs',
+  web_fetch: 'Read a web page', web_search: 'Searched the web', target_track: 'Looked at the browser', dom_track: 'Looked at the browser', laser_vision: 'Took a picture of the page (Laser Vision)', attachment_read: 'Read an attached file', policy_get: 'Checked what is allowed', org_mandate: 'Checked what is allowed' };
+export const toolWords = name => Object.hasOwn(TOOLS, name) ? TOOLS[name] : String(name).replace(/_/g, ' ').slice(0, 60);
 export const isSwedish = language => /^sv\b/i.test(String(language || ''));
 export function translator(language) {
   const sv = isSwedish(language);

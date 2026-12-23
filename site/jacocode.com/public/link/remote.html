@@ -23,10 +23,11 @@
 <div id="surface"><section id="core" class="view core-view">
 <section class="talk" aria-labelledby="linkCommandTitle">
 <div class="talk-scroll"><div id="talkEmpty" class="talk-empty"><h1 id="linkCommandTitle">What should your computer do?</h1><p>Write it in your own words. Aura, the assistant in JACO, does the work on your computer and answers here.</p>
-<div class="link-simple-examples" aria-label="Example requests"><button type="button" data-example="check">Check my computer</button><button type="button" data-example="desktop">Clean up my desktop</button><button type="button" data-example="note">Write a short note</button></div><button id="talkHistory" type="button" class="link-btn">Show earlier messages</button></div>
-<div id="messages" class="messages" role="log" aria-label="Aura conversation" aria-live="polite"></div></div>
+<div class="link-simple-examples" aria-label="Example requests"><button type="button" data-example="check">Check my computer</button><button type="button" data-example="desktop">Clean up my desktop</button><button type="button" data-example="note">Write a short note</button></div><p class="talk-safe">New here? Start with “Check my computer”. Aura then only reads and changes nothing.</p><button id="talkHistory" type="button" class="link-btn">Show earlier messages</button></div>
+<div id="messages" class="messages" role="log" aria-label="Aura conversation" aria-live="polite"></div>
+<div id="talkApprovals" class="talk-approvals" aria-label="Waiting for your decision" hidden></div><p id="talkDecision" class="talk-decision" role="status"></p></div>
 <div class="composer"><label class="sr-only" for="question">Message or mission for your computer</label><textarea id="question" rows="2" placeholder="Ask your computer to do something…"></textarea>
-<div class="composer-actions"><small class="composer-hint">Send gets an answer here. A mission keeps working in the background.</small><button id="start" type="button" class="secondary">Start mission</button><button id="send" type="button" class="send">Send</button></div></div>
+<div class="composer-actions"><small id="composerHint" class="composer-hint">Send: Aura answers and only reads. Mission: Aura does the job on the computer.</small><button id="start" type="button" class="secondary">Start mission</button><button id="send" type="button" class="send">Send</button></div></div>
 </section>
 <aside class="side" aria-label="Your computer and its work">
 <section class="side-box" aria-labelledby="nowTitle"><div class="side-head"><h2 id="nowTitle">Right now</h2><button id="refresh-dashboard" type="button" class="link-btn">Update</button></div><button id="nowApprovals" type="button" class="now-approvals" data-go="decisions" hidden></button><ol id="nowSteps" class="now-steps"></ol><small id="dashboard-status" role="status">Press Update to read work and approvals from the computer.</small></section>

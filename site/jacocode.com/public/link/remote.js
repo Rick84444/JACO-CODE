@@ -1,8 +1,8 @@
 import { desktop } from './windows.mjs';
 import { mountGauges } from './gauges.mjs';
 import '/link/aura-button.mjs';
-import { translator, translatePage } from './words.mjs';
-import { renderMessage } from './message-view.mjs';
+import { translator, translatePage, toolWords } from './words.mjs';
+import { renderMessage, renderChange } from './message-view.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
@@ -51,14 +51,14 @@ async function api(route,options={}){
   if(!response.ok)throw Error(result.error||'HTTP_'+response.status);
   return result;
 }
-function wsSend(method,path,body=undefined,{timeout=95000}={}){
+function wsSend(method,path,body=undefined,{timeout=95000,onProgress=null}={}){
   if(!socket||socket.readyState!==WebSocket.OPEN||!selected)
     return Promise.reject(Error('PC_OFFLINE'));
   if(pending.size>LIMIT)return Promise.reject(Error('REMOTE_BUSY'));
   const id=crypto.randomUUID(),started=performance.now();
   return new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>{pending.delete(id);reject(Error(method==='POST'?'OUTCOME_UNKNOWN_CHECK_PC':'REQUEST_TIMEOUT'));},timeout);
-    pending.set(id,{resolve,reject,timer});
+    pending.set(id,{resolve,reject,timer,onProgress});
     try{socket.send(JSON.stringify({type:'rpc',id,target:selected,method,path,...(body!==undefined?{body}:{})}));}
     catch(cause){clearTimeout(timer);pending.delete(id);reject(cause);}
   }).then(v=>{telemetry(true,started,path);return v;},e=>{telemetry(false,started,path);throw e;});
@@ -129,7 +129,10 @@ function connect(){
       const item=pending.get(msg.id);pending.delete(msg.id);clearTimeout(item.timer);
       if(msg.status>=200&&msg.status<300)item.resolve(msg.body);
       else{if(msg.body?.error==='QUOTA_EXCEEDED')void refreshBilling();item.reject(Error(msg.body?.message||(msg.body?.error?msg.body.error+(msg.body.reason?': '+msg.body.reason:''):'REMOTE_HTTP_'+msg.status)));}
-    }else if(msg.type==='wake_result')wakeResult(msg);
+    }else if(msg.type==='rpc_progress')pending.get(msg.id)?.onProgress?.(Array.isArray(msg.steps)?msg.steps:[]);
+    // The computer has a new decision for the person: read it once, only for the computer that is shown.
+    else if(msg.type==='decision_needed'){if(msg.deviceId===selected&&verifiedHost===selected)void refreshDecisions();}
+    else if(msg.type==='wake_result')wakeResult(msg);
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
@@ -164,19 +167,24 @@ function insertMessage(role,content){if(typeof logEvent==='function')logEvent('o
   return node;
 }
 function showTalk(){
-  const any=$('messages').children.length>0;
+  const any=$('messages').children.length>0||!$('talkApprovals').hidden;
   $('talkEmpty').hidden=any;
   const scroll=$('messages').parentElement,page=$('core');scroll.scrollTop=scroll.scrollHeight;
   page.scrollTop=Math.max(0,scroll.parentElement.offsetHeight-page.clientHeight); // on a phone the whole page scrolls
 }
 // One line that says Aura is still working, with the real time that has passed. It goes away with the answer.
 function workingLine(){
-  const node=el('p','working',''),started=Date.now();
-  const draw=()=>{node.textContent=t('Aura is working… {s} s',{s:Math.floor((Date.now()-started)/1000)});};
+  const node=el('div','working'),line=el('p',''),list=el('ul','msg-tools'),started=Date.now();
+  node.append(line,list);
+  const draw=()=>{line.textContent=t('Aura is working… {s} s',{s:Math.floor((Date.now()-started)/1000)});};
   draw();$('messages').append(node);showTalk();
   const timer=setInterval(draw,1000);
-  return ()=>{clearInterval(timer);node.remove();};
+  // The steps come from the computer while it works. An older JACO sends none, and then only the time is shown.
+  const steps=rows=>{list.replaceChildren(...rows.slice(-8).map(toolStep));showTalk();};
+  return {steps,end(){clearInterval(timer);node.remove();}};
 }
+const OUTCOME={ok:'OK',failed:'failed',unknown:'unknown outcome',running:'Running'};
+function toolStep({name,state}){const li=el('li','',t(toolWords(name))+(state==='ok'?'':' · '+t(OUTCOME[state]||'unknown outcome')));li.dataset.outcome=state;li.title=String(name);return li;}
 // Reading the history costs a call to the computer, so it happens when the person asks for it.
 async function refreshChat(){
   const host=selected,gen=chatRefreshGen;
@@ -187,6 +195,13 @@ async function refreshChat(){
   for(const row of messages) if(['user','assistant'].includes(row.role))insertMessage(row.role==='user'?'operator':'aura',row.content||'');
   if(!$('messages').children.length)text($('talkHistory'),t('No earlier messages on this computer.'));
 }
+// An answer only reads. If the person wanted it done, one press moves the same words to a mission; they still start it.
+function offerMission(node,question){
+  for(const old of document.querySelectorAll('.do-it'))old.remove();
+  const button=el('button','link-btn do-it',t('Let Aura do this on the computer'));button.type='button';
+  button.addEventListener('click',()=>{const box=$('question');box.value=question;setMode('mission');fitComposer();box.focus();});
+  node.append(button);
+}
 function canSend(){return Boolean(selected&&socket?.readyState===WebSocket.OPEN&&pending.size<=LIMIT);}
 async function sendChat(){
   const composer=$('question'), question=composer.value.trim();
@@ -194,25 +209,26 @@ async function sendChat(){
   if(!canSend()){error(t('Not sent: the computer is not connected. Your text is still in the box.'));return;}
   const hostAtStart=selected;
   chatRefreshGen++;chatBusy=true;$('send').disabled=true;composer.value='';fitComposer();insertMessage('operator',question);
-  const done=workingLine();
+  const working=workingLine();
   try{
     const response=await wsSend('POST','/api/aura/chat',{
       message:question,interactionMode:'question',selectedProvider:'seer',
       connectedSession:{id:crypto.randomUUID(),source:'JACO Link Android'},
       messagesHistory:[],ragContext:[],
-    },{timeout:275000});
-    done();
+    },{timeout:275000,onProgress:working.steps});
+    working.end();
     if(selected!==hostAtStart)return;
     const answer=response.reply||response.text||t('Aura gave no answer.');
     const receipts=Array.isArray(response.toolReceipts)?response.toolReceipts.slice(0,6):[];
     const node=insertMessage('aura',answer), used=receipts.filter(r=>typeof r?.name==='string');
     if(used.length){
       const list=el('ul','msg-tools');list.setAttribute('aria-label',t('Tools used'));
-      for(const r of used){const outcome=r.outcomeUnknown?'unknown outcome':r.ok?'OK':'failed',li=el('li','',r.name.slice(0,50)+' · '+t(outcome));li.dataset.outcome=r.outcomeUnknown?'unknown':r.ok?'ok':'failed';list.append(li);}
-      node.append(list);showTalk();
+      for(const r of used)list.append(toolStep({name:r.name.slice(0,50),state:r.outcomeUnknown?'unknown':r.ok?'ok':'failed'}));
+      node.append(list);
     }
+    offerMission(node,question);showTalk();
   }catch(e){if(selected===hostAtStart)error(t('The message could not be confirmed: ')+e.message);}
-  finally{done();chatBusy=false;$('send').disabled=false;}
+  finally{working.end();chatBusy=false;$('send').disabled=false;}
 }
 async function startGoal(){
   const composer=$('question'), goal=composer.value.trim();
@@ -220,7 +236,7 @@ async function startGoal(){
   if(!canSend()){error(t('Not sent: the computer is not connected. Your text is still in the box.'));return;}
   if(!confirm(t('Start the mission in the background on your Windows computer within the existing mandate?')))return;
   const hostAtStart=selected;
-  chatRefreshGen++;goalBusy=true;$('start').disabled=true;composer.value='';fitComposer();
+  chatRefreshGen++;goalBusy=true;$('start').disabled=true;composer.value='';setMode('ask');fitComposer();
   insertMessage('operator',t('Mission: ')+goal);
   try{
     const r=await wsSend('POST','/api/aura/workbench/start-goal',{
@@ -236,7 +252,14 @@ async function startGoal(){
   finally{goalBusy=false;$('start').disabled=false;}
 }
 // The box grows with the text, up to a third of the screen.
-function fitComposer(){const c=$('question');c.style.height='auto';c.style.height=Math.min(c.scrollHeight,Math.round(innerHeight/3))+'px';}
+// The main button follows what the text is for: an answer, or work that changes something.
+function setMode(mode){
+  const mission=mode==='mission';
+  document.querySelector('.composer').dataset.mode=mode;
+  $('start').className=mission?'send':'secondary';$('send').className=mission?'secondary':'send';
+  text($('composerHint'),t(mission?'This changes something on the computer, so it runs as a mission. Press Start mission.':'Send: Aura answers and only reads. Mission: Aura does the job on the computer.'));
+}
+function fitComposer(){if(!$('question').value)setMode('ask');const c=$('question');c.style.height='auto';c.style.height=Math.min(c.scrollHeight,Math.round(innerHeight/3))+'px';}
 async function refreshPlan(){
   const target=selected;
   text($('plan-status'),t('Reading plan…'));
@@ -313,20 +336,25 @@ let freshApprovalsFor=null, approvalReadGeneration=0;
 async function refreshDecisions(){
   const target=selected, read=++approvalReadGeneration;
   freshApprovalsFor=null;
-  for(const button of $('approvals').querySelectorAll('button'))button.disabled=true;
+  for(const button of document.querySelectorAll('#approvals button,#talkApprovals button'))button.disabled=true;
   text($('approvals-status'),t('Reading approvals…'));
   let data;
   try { data=await wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000}); }
   catch(e){if(selected===target&&read===approvalReadGeneration)text($('approvals-status'),t('Approvals not refreshed: ')+e.message);return;}
   if(selected!==target||read!==approvalReadGeneration)return;
-  const area=$('approvals');area.replaceChildren();
-  if(!Array.isArray(data?.items)){text($('approvals-status'),t('The computer did not return an approvals list.'));return;}
-  const approvals=data.items;
+  if(!Array.isArray(data?.items)){$('approvals').replaceChildren();text($('approvals-status'),t('The computer did not return an approvals list.'));return;}
+  showApprovals(data.items,target);
+}
+// The same decisions are shown under Approvals and in the conversation, with the same buttons and the same checks.
+function showApprovals(approvals,target){
   freshApprovalsFor=target;
+  core.approvals={items:approvals};drawNow();
+  const area=$('approvals'),talk=$('talkApprovals');area.replaceChildren();talk.replaceChildren();
+  talk.hidden=!approvals.length;
   text($('approvals-status'),t('Approvals read from the computer.'));
   if(!approvals.length){area.append(card(t('No pending decisions'),t('Aura has not asked for any approval.')));return;}
   const names={approve:'Approve',reject:'Reject',resume:'Resume',cancel:'Cancel',confirm:'Confirm'};
-  for(const a of approvals.slice(0,25)){
+  const approvalCard=a=>{
     const latest=a.details?.latestReceipt;
     const receipt=latest ? t(latest.verified===true?' · Verified: yes':' · Verified: no')+
       (latest.outcomeUnknown?t(' · Outcome uncertain'):'') : '';
@@ -337,11 +365,17 @@ async function refreshDecisions(){
       label:t(names[action]),danger:['reject','cancel'].includes(action),
       run:async()=>decision(a,action),
     })));
-    area.append(pane);
-  }
+    const change=a.details?.change;
+    if(change)pane.querySelector('.actions')?.before(renderChange(document,change,t));
+    return pane;
+  };
+  for(const a of approvals.slice(0,25))area.append(approvalCard(a));
+  for(const a of approvals.slice(0,3))talk.append(approvalCard(a));
+  if(approvals.length>3){const all=el('button','link-btn',t('See all {n}',{n:approvals.length}));all.type='button';all.addEventListener('click',()=>selectView('decisions'));talk.append(all);}
+  if(talk.childElementCount)showTalk();
 }
 async function decision(a,choice){
-  const status=(msg)=>text($('approvals-status'),msg);
+  const status=(msg)=>{text($('approvals-status'),msg);text($('talkDecision'),msg);};
   if(!selected || freshApprovalsFor!==selected || socket?.readyState!==WebSocket.OPEN || !a?.id || !Array.isArray(a.actions) || !a.actions.includes(choice)){
     // Never silent: a press that cannot be sent says exactly why.
     status('Decision not sent: '+(socket?.readyState!==WebSocket.OPEN?'the computer is not connected. Refresh approvals when it is online.':'the approvals list is stale. Refresh approvals and press again.'));
@@ -511,7 +545,7 @@ function changeDevice(next){
   $('updateState').textContent='';
   resetReadViews();
   for(const id of ['messages','memories','callLog','sharedTools'])$(id).replaceChildren();
-  chatRefreshGen++;$('question').value='';showTalk();text($('talkHistory'),t('Show earlier messages'));$('buildInfo').textContent='';
+  chatRefreshGen++;$('question').value='';setMode('ask');showTalk();text($('talkHistory'),t('Show earlier messages'));$('buildInfo').textContent='';
   tel={calls:[],ok:0,fail:0,events:[]};
   selected=next;drawCore();
   if(next&&socket?.readyState===WebSocket.OPEN)void refreshIdentity();
@@ -621,7 +655,7 @@ $('host').addEventListener('change',event=>{preferred=event.target.value;
   show('workspace',false);show('pair',true);$('revoke').hidden=false;
   void getHosts();});
 $('send').addEventListener('click',()=>void sendChat());
-$('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void sendChat();}});
+$('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();void (document.querySelector('.composer').dataset.mode==='mission'?startGoal():sendChat());}});
 $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
@@ -720,7 +754,8 @@ const dashboardPrompt=t('Press Update to read work and approvals from the comput
 function resetReadViews(){
   freshApprovalsFor=null;approvalReadGeneration++;
   core={plan:null,approvals:null,memory:null};
-  for(const id of ['plans','approvals'])$(id).replaceChildren();
+  for(const id of ['plans','approvals','talkApprovals'])$(id).replaceChildren();
+  $('talkApprovals').hidden=true;text($('talkDecision'),'');
   for(const id of ['plan-status','approvals-status','receipt-status','approval-chain'])if($(id))text($(id),'');
   if($('receipt-id'))$('receipt-id').value='';
   if($('approval-chain'))$('approval-chain').hidden=true;
@@ -739,6 +774,7 @@ async function refreshCore(){
   if(target!==selected || socket?.readyState!==WebSocket.OPEN)return;
   core.plan=plan.status==='fulfilled'&& !plan.value?.degraded && Array.isArray(plan.value?.plans)?plan.value:null;
   core.approvals=approvals.status==='fulfilled'&&Array.isArray(approvals.value?.items)?approvals.value:null;
+  if(core.approvals){approvalReadGeneration++;showApprovals(core.approvals.items,target);}
   core.memory=memory.status==='fulfilled'&&Array.isArray(memory.value?.entries)?memory.value:null;
   text($('dashboard-status'),core.plan&&core.approvals&&core.memory?t('Read at {time}.',{time:new Date().toLocaleTimeString()}):t('Some details could not be read.'));
   drawCore();
@@ -807,7 +843,7 @@ document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=
 // Examples fill the message box. They never send anything by themselves, and one picked before signing in is kept for this tab.
 const EXAMPLES=/^sv\b/i.test(navigator.language)?{check:'Kontrollera min dator och säg om något behöver åtgärdas.',desktop:'Städa mitt skrivbord och visa ett kvitto på vad som ändrades.',note:'Skriv en kort anteckning åt mig och spara den på datorn.',web:'Öppna webbläsaren och '}
   :{check:'Check my computer and tell me if anything needs attention.',desktop:'Clean up my desktop and show me a receipt of what changed.',note:'Write a short note for me and save it on my computer.',web:'Open the browser and '};
-function useExample(name){const box=$('question');if(!EXAMPLES[name])return;box.value=EXAMPLES[name];fitComposer();box.focus();box.setSelectionRange(box.value.length,box.value.length);}
+function useExample(name){const box=$('question');if(!EXAMPLES[name])return;box.value=EXAMPLES[name];setMode(name==='check'?'ask':'mission');fitComposer();box.focus();box.setSelectionRange(box.value.length,box.value.length);}
 document.querySelectorAll('[data-example]').forEach(b=>b.addEventListener('click',()=>{selectView('core');useExample(b.dataset.example);}));
 document.querySelectorAll('[data-draft]').forEach(a=>a.addEventListener('click',()=>{try{sessionStorage.setItem('jaco.link.draft',a.dataset.draft);}catch{/* private mode: the sign-in still works */}}));
 function useSavedExample(){try{const name=sessionStorage.getItem('jaco.link.draft');sessionStorage.removeItem('jaco.link.draft');if(name&&!$('question').value)useExample(name);}catch{/* nothing was kept */}}

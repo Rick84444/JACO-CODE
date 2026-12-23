@@ -32,6 +32,7 @@ try {
         constructor(){super();this.readyState=0;setTimeout(()=>{this.readyState=1;this.dispatchEvent(new Event('open'));},10);}
         send(s){
           const {id,path}=JSON.parse(s);
+          window.fixtureSocket=this;
           window.fixtureRequests.push(path);
           let status=200;
           let body={entries:[],items:[],plans:[],connections:[],messages:[]};
@@ -44,10 +45,15 @@ try {
           if(path==='/api/aura/workbench/link/workspace/status') body={type:'write',status:'DONE',verified:true,afterHash:'a'.repeat(64),mandateId:'mandate-test',output:'not for Link'};
           if(path==='/api/aura/workbench/approvals'){
             if(window.fixtureApprovalsDown){status=503;body={error:'FIXTURE_OFFLINE'};}
-            else if(!window.fixtureApprovalApplied)body={items:[{title:'Write test file',id:'change-one',actions:['approve','reject'],risk:'WRITE'}]};
+            else if(!window.fixtureApprovalApplied)body={items:[{title:'Write test file',id:'change-one',actions:['approve','reject'],risk:'WRITE',details:{type:'file_write',change:{path:'notes/todo.txt',creates:false,added:1,removed:1,rows:[{kind:'same',text:'Milk'},{kind:'remove',text:'Bred'},{kind:'add',text:'Bread <b id="injected">'}]}}}]};
           }
           if(path.endsWith('/decision')){window.fixtureApprovalApplied=true;body={success:true,outcome:'applied'};}
-          queueMicrotask(()=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({id,type:'rpc_result',status,body})})));
+          const emit=data=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(data)}));
+          if(path==='/api/aura/chat'){
+            // The computer reports its steps first; the answer comes when the test lets it.
+            queueMicrotask(()=>emit({type:'rpc_progress',id,steps:[{name:'repo_read',state:'ok'},{name:'health',state:'running'}]}));
+            window.fixtureAnswer=()=>emit({id,type:'rpc_result',status,body});
+          }else queueMicrotask(()=>emit({id,type:'rpc_result',status,body}));
         }
       };
     });
@@ -66,7 +72,24 @@ try {
       await page.click('[data-example="check"]');
       assert.match(await page.inputValue('#question'),/Check my computer/);
       assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity']);
+      assert.equal(await page.locator('.composer').getAttribute('data-mode'),'ask');
+      // Work that changes something is offered as a mission, because an answer can only read.
+      await page.click('[data-example="desktop"]');
+      assert.equal(await page.locator('.composer').getAttribute('data-mode'),'mission');
+      assert.equal(await page.locator('#start').getAttribute('class'),'send');
       await page.fill('#question','');
+      assert.equal(await page.locator('.composer').getAttribute('data-mode'),'ask');
+      // A new decision on the computer appears in the conversation with the change itself. An event for another computer is ignored.
+      await page.evaluate(()=>window.fixtureSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'decision_needed',deviceId:'qrstuvwxyzabcdefgh'})})));
+      assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity']);
+      await page.evaluate(()=>window.fixtureSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'decision_needed',deviceId:'abcdefghijklmnopqr'})})));
+      await page.locator('#talkApprovals .change .remove').filter({hasText:'Bred'}).waitFor();
+      assert.equal(await page.locator('#talkApprovals .change .add code').textContent(),'Bread <b id="injected">');
+      assert.equal(await page.locator('#injected').count(),0);
+      assert.equal(await page.locator('#talkApprovals button').filter({hasText:'Approve'}).isEnabled(),true);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.screenshot({path:'test-results/remote-desktop/decision-'+width+'.png'});
+      await page.evaluate(()=>{window.fixtureRequests.length=1});
       await page.click('.link-advanced > summary');
       await page.click('#refresh-dashboard');
       await page.getByText('1/2 visible steps verified').waitFor();
@@ -101,10 +124,20 @@ try {
     await page.click('.tabs [data-view="core"]');
     await page.fill('#question','What is on my desktop?');
     await page.click('#send');
+    await page.locator('.working [data-outcome="running"]').filter({hasText:'Checked the computer'}).waitFor();
+    assert.equal(await page.locator('.working li').count(),2);
+    await page.evaluate(()=>window.fixtureAnswer());
     await page.locator('.msg.aura pre code').filter({hasText:'ls'}).waitFor();
     assert.equal(await page.locator('#injected').count(),0);
     assert.equal(await page.locator('.msg.operator').count(),1);
     assert.equal(await page.locator('.working').count(),0);
+    // The same words can become a mission, but the person still presses Start.
+    const sent=await page.evaluate(()=>window.fixtureRequests.length);
+    await page.click('.do-it');
+    assert.equal(await page.inputValue('#question'),'What is on my desktop?');
+    assert.equal(await page.locator('.composer').getAttribute('data-mode'),'mission');
+    assert.equal(await page.evaluate(()=>window.fixtureRequests.length),sent);
+    await page.fill('#question','');
     assert.ok(await page.locator('#question').evaluate(el=>{const r=el.getBoundingClientRect(),s=document.getElementById('surface').getBoundingClientRect();return r.top>=s.top&&r.bottom<=s.bottom;}));
     await page.screenshot({path:'test-results/remote-desktop/conversation-'+width+'.png'});
     await page.evaluate(()=>{document.querySelector('.nav-more').open=true});

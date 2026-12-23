@@ -17,3 +17,17 @@ JACO Link SHALL NOT show simulated work, and examples SHALL only fill the messag
 #### Scenario: Example chosen before sign-in
 - **WHEN** a visitor chooses an example and signs in in the same tab
 - **THEN** the example is in the message box and nothing has been sent
+
+### Requirement: Work is visible while it happens
+JACO Link SHALL show which tools the computer reports during a chat turn, and SHALL NOT show arguments, results or steps that were not reported.
+
+#### Scenario: Turn in progress
+- **WHEN** the computer reports a tool for a pending chat request
+- **THEN** only the browser waiting for that request shows it, and the request stays pending
+
+### Requirement: Decisions show the change
+JACO Link SHALL show a pending file change with removed and added lines beside its decision, and SHALL withhold text that can hold a password or key.
+
+#### Scenario: Change contains a key
+- **WHEN** a proposed change contains text that looks like a key
+- **THEN** no text of the change is sent and the operator is told to check it on the computer

@@ -168,6 +168,13 @@ export function validateRemoteCall(value) {
       Array.isArray(value.body))) return {ok:false,error:'REMOTE_BODY_REQUIRED'};
   return {ok:true,method:value.method,path:value.path,id:value.id,body:value.body||null,target:value.target||null};
 }
+// While a chat turn runs, the computer may say which tools it has used. Names and outcomes only, never arguments or text.
+const STEP_NAME = /^[A-Za-z0-9_.:-]{1,60}$/, STEP_STATES = new Set(['running', 'ok', 'failed', 'unknown']);
+export function validateHostProgress(value) {
+  if (!value || value.type !== 'rpc_progress' || !ID.test(String(value.id || '')) || !Array.isArray(value.steps) || value.steps.length > 40) return null;
+  if (!value.steps.every(s => s && STEP_NAME.test(String(s.name || '')) && STEP_STATES.has(s.state))) return null;
+  return { type: 'rpc_progress', id: value.id, steps: value.steps.map(({ name, state }) => ({ name, state })) };
+}
 export function validateHostResponse(value) {
   return Boolean(value && value.type === 'rpc_result' &&
     ID.test(String(value.id || '')) &&

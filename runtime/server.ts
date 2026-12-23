@@ -43,6 +43,8 @@ import { desktopTakeoverState } from './src/server/desktop/desktopTakeover.mjs';
 import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES } from './src/server/desktop/desktopHandsOff.js';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
+import { createChatProgress } from './src/server/connected/chatProgress.mjs';
+import { changePreview } from './src/lib/changePreview.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/connected/cognitiveQuestionToolbox.mjs';
 import { seerLiveWorkstream } from './src/server/seer/liveWorkstream.js';
 import { createBrowserRouter } from './src/server/browser/router.js';
@@ -2254,8 +2256,15 @@ const notifyPhone = async (action) => {
   };
 
 
+  // One picture per proposal; the proposal's text never changes after it is made.
+  const changePreviews = new WeakMap<object, any>();
+  const previewOf = (action: PendingAction) => {
+    if (!changePreviews.has(action)) changePreviews.set(action, changePreview({ path: action.targetFilePath || '', before: action.currentCode || '', after: action.newContent || '' }));
+    return changePreviews.get(action);
+  };
   const buildAuraApprovalCenter = () => {
     const items: any[] = [];
+    let fileChangesShown = 0;
     const activeMandates = modelRelay.mandates.list()
       .filter((mandate: any) => modelRelay.mandates.isActive(mandate.id))
       .map((mandate: any) => ({
@@ -2278,7 +2287,7 @@ const notifyPhone = async (action) => {
         actions: ['approve','reject'],
         details: action.type === 'terminal_exec'
           ? { type: action.type, command: action.command || null }
-          : { type: action.type, targetFilePath: action.targetFilePath || null, patchDescription: action.patchDescription || null },
+          : { type: action.type, targetFilePath: action.targetFilePath || null, patchDescription: action.patchDescription || null, ...(fileChangesShown++ < 6 ? { change: previewOf(action) } : {}) },
       });
     }
 
@@ -6445,6 +6454,13 @@ const notifyPhone = async (action) => {
     }
   });
 
+  // Tool names and outcomes of a chat turn that is still running. Read by JACO Link on this computer only.
+  const chatProgress = createChatProgress();
+  app.get('/api/aura/chat/progress/:turn', requireLocalUi, (req, res) => {
+    res.setHeader('cache-control', 'private, no-store');
+    res.json({ success: true, ...chatProgress.read(req.params.turn) });
+  });
+
   app.post("/api/aura/chat", requireLocalUi, async (req, res) => {
     if (req.body?.interactionMode != null && !['question','planning','action'].includes(req.body.interactionMode)) {
       return res.status(400).json({ success:false, error:'AURA_CHAT_MODE_UNKNOWN' });
@@ -6617,8 +6633,10 @@ const notifyPhone = async (action) => {
         bus:connectedRuntime.bus,workstream:seerLiveWorkstream,limit:30,
         secrets:Object.entries(process.env).filter(([key])=>/secret|token|password|api_?key/i.test(key)).map(([,value])=>value).filter(Boolean),
       }), planningMode ? '' : userMsg) : allTools;
+      const onStep = chatProgress.start(req.body?.turnId) || undefined;
       const ask = (choice: any) => auraChatViaSeer({
         message: userMsg,
+        onStep,
         activeFilePath,
         targetSubAgent,
         messagesHistory: messagesHistory || [],

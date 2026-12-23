@@ -11,6 +11,7 @@ const DEFAULT_ORIGIN = 'https://jacocode.com';
 // pairing and revocation. The Render validation relays are retired as Link origins.
 const TRUSTED_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
+const PROGRESS_MS = 1000;
 const RETRY_MS = 10_000;
 const localUpgradeFiles = new WeakMap();
 const json = (value) => JSON.stringify(value);
@@ -191,13 +192,30 @@ export function createJacoLinkHost({
       arm(()=>void poll(),RETRY_MS);
     }
   }
+  // While a chat answer is being made, pass on which tools are used. Reading them is local and free; a miss changes nothing.
+  function followTurn(id) {
+    let last='[]',timer=null,ended=false;
+    const target=socket;
+    const look=async()=>{
+      try{
+        const r=await fetchImpl(localBaseUrl.replace(/\/$/,'')+'/api/aura/chat/progress/'+id,{redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(3000)});
+        const steps=r.ok?JSON.parse(await r.text()).steps:null;
+        const text=JSON.stringify(steps);
+        if(!ended&&Array.isArray(steps)&&text!==last&&socket===target&&target?.readyState===1){last=text;target.send(json({type:'rpc_progress',id,steps}));}
+      }catch{/* the answer itself is what counts */}
+      if(!ended){timer=setTimeout(()=>void look(),PROGRESS_MS);timer.unref?.();}
+    };
+    timer=setTimeout(()=>void look(),PROGRESS_MS);timer.unref?.();
+    return ()=>{ended=true;clearTimeout(timer);};
+  }
   async function respond(id,request) {
     pendingCalls++;
+    const chat=request.path==='/api/aura/chat',stopFollowing=chat?followTurn(id):null;
     try{
       const method=request.method;
       const url=localBaseUrl.replace(/\/$/,'')+request.path;
       const options={method,redirect:'error',headers:{'accept':'application/json'}};
-      if(method==='POST'){options.headers['content-type']='application/json';options.body=json(request.body||{});}
+      if(method==='POST'){options.headers['content-type']='application/json';options.body=json(chat?{...request.body,turnId:id}:request.body||{});}
       const r=await fetchImpl(url,{...options,signal:AbortSignal.timeout(method==='GET'?15000:
         request.path==='/api/aura/chat'?265000:90000)});
       const text=await r.text();
@@ -218,7 +236,7 @@ export function createJacoLinkHost({
           // Never replay a mutation because of network uncertainty.
         },
       }));
-    }finally{pendingCalls--;}
+    }finally{stopFollowing?.();pendingCalls--;}
   }
   // Local Aura can request operator/ChatGPT attention through the ONE existing
   // host WebSocket. This is an account-scoped inbox enqueue, NOT an LLM call.
