@@ -72,6 +72,7 @@ try {
       await page.getByText(/Mandate: mandate-test/).waitFor();
       assert.match(await page.locator('#receipt-status').textContent(),/SHA-256: a{64}/);
       assert.doesNotMatch(await page.locator('#receipt-status').textContent(),/not for Link/);
+      await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
       await page.click('[data-view="decisions"]');
       const approve=page.locator('#approvals').getByRole('button',{name:'Approve',exact:true});
       await approve.waitFor();
@@ -90,7 +91,7 @@ try {
       assert.equal(await page.evaluate(()=>window.fixtureRequests.filter(p=>p.endsWith('/decision')).length),1);
     }
 
-    await page.locator('.nav-more summary').click();
+    await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
     await page.click('[data-view="call"]');
     // The call cover is the glass Aura button (#683): defined, drawn and visible, no portrait image.
     assert.ok(await page.locator('#auraCover').evaluate(el=>{
