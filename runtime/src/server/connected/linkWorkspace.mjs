@@ -89,14 +89,14 @@ export function execCommandLine(language, code, platform = process.platform) {
   return null;
 }
 /** Run one program with a timeout, kill its whole tree on overrun, cap output. Resolves, never rejects. */
-function runProgram(file, args, { cwd, env, timeoutMs, maxOutput }) {
+function runProgram(file, args, { cwd, env, timeoutMs, maxOutput, onOutput }) {
   return new Promise(resolve => {
     let output = '', total = 0, timedOut = false, finished = false;
     const done = result => { if (!finished) { finished = true; clearTimeout(timer); resolve(result); } };
     let child;
     try { child = spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: !isWindows() }); }
     catch (error) { return resolve({ exitCode: 127, output: String(error?.message || error), truncated: false, timedOut: false, missing: true }); }
-    const take = chunk => { total += chunk.length; if (output.length < maxOutput * 4) output += chunk.toString('utf8'); };
+    const take = chunk => { total += chunk.length; if (output.length < maxOutput * 4) output += chunk.toString('utf8'); try { onOutput?.(chunk); } catch { /* showing it never disturbs the program */ } };
     child.stdout?.on('data', take); child.stderr?.on('data', take);
     // A stream or helper error must never become an unhandled 'error' event: that would take JACO itself down.
     child.stdout?.on('error', () => {}); child.stderr?.on('error', () => {});
@@ -499,7 +499,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
         name: String(name), exitCode, output: text, truncated: action.result.truncated };
     },
     /** Free-text shell, Python or Node. Standing access or a mandate with scope "shell"; project folder as cwd. */
-    async exec({ language, code, timeoutSeconds, chat, via } = {}) {
+    async exec({ language, code, timeoutSeconds, chat, via } = {}, { onOutput } = {}) {
       const { project, mandate } = need('act');
       // via "terminal": the signed-in operator typing in JACO Remote. Chats never send it (the cloud gateway builds the body itself).
       const operator = via === 'terminal';
@@ -515,7 +515,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const preview = code.replace(/\s+/g, ' ').trim().slice(0, 160);
       const [file, args] = execCommandLine(lang, code);
       const run = runExec || runProgram;
-      const { exitCode, output, truncated, timedOut, missing } = await run(file, args, { cwd: project, env: process.env, timeoutMs: seconds * 1000, maxOutput: MAX_OUTPUT });
+      const { exitCode, output, truncated, timedOut, missing } = await run(file, args, { cwd: project, env: process.env, timeoutMs: seconds * 1000, maxOutput: MAX_OUTPUT, onOutput });
       const text = String(output || '').slice(-MAX_OUTPUT);
       const done = exitCode === 0;
       const action = { id: newId(), type: 'shell_exec', createdAt: new Date().toISOString(), status: done ? 'executed' : 'failed', source: 'link-assistant',
@@ -525,22 +525,22 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: (mandate?.id || null), language: lang,
         exitCode, output: text, truncated: action.result.truncated, timedOut: timedOut === true, ...(missing ? { error: lang === 'python' ? 'PYTHON_NOT_FOUND' : lang === 'node' ? 'NODE_NOT_FOUND' : 'SHELL_NOT_FOUND' } : {}) };
     },
-    /** LaserVision + HandsOff + Nova as one eyes-and-hands status. Reading needs open tools;
+    /** JACO Witness + HandsOff + Nova as one eyes-and-hands status. Reading needs open tools;
      *  acting on screen stays behind scope "screen" and the existing verified executors. */
     async eyesHands() {
       need('read');
       if (!eyesHandsStatus) return { state: 'UNAVAILABLE', error: 'EYES_HANDS_NOT_WIRED',
-        message: 'LaserVision/HandsOff/Nova status is not wired into this runtime build.' };
+        message: 'JACO Witness/HandsOff/Nova status is not wired into this runtime build.' };
       const status = await eyesHandsStatus();
-      // OK only over live data: a stale or corrupt LaserVision stream names itself.
-      const laser = status?.laserVision;
-      if (laser && ['STALE', 'CORRUPT', 'MISSING'].includes(laser.state)) {
-        return { ...status, state: laser.state, error: laser.error || `LASER_VISION_STREAM_${laser.state}`,
-          message: `LaserVision stream is ${laser.state.toLowerCase()}${laser.at ? ` since ${laser.at}` : ''}; perception must restart to regenerate it.` };
+      // OK only over live data: a stale or corrupt JACO Witness stream names itself.
+      const witness = status?.witness;
+      if (witness && ['STALE', 'CORRUPT', 'MISSING'].includes(witness.state)) {
+        return { ...status, state: witness.state, error: witness.error || `WITNESS_STREAM_${witness.state}`,
+          message: `JACO Witness stream is ${witness.state.toLowerCase()}${witness.at ? ` since ${witness.at}` : ''}; perception must restart to regenerate it.` };
       }
-      if (laser && laser.state !== 'OK') {
-        return { ...status, state: 'UNAVAILABLE', error: laser.error || 'LASER_VISION_STREAM_UNKNOWN',
-          message: 'LaserVision stream state was not verified; refusing to report OK over unchecked data.' };
+      if (witness && witness.state !== 'OK') {
+        return { ...status, state: 'UNAVAILABLE', error: witness.error || 'WITNESS_STREAM_UNKNOWN',
+          message: 'JACO Witness stream state was not verified; refusing to report OK over unchecked data.' };
       }
       return { state: 'OK', ...status };
     },

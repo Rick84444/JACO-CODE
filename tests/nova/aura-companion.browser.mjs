@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
-import {createLaserVisionPerception} from '../../agents/lib/laser-vision-perception.mjs';
+import {createWitnessPerception} from '../../agents/lib/witness-perception.mjs';
 import {createActivityPublisher} from '../../agents/lib/aura-activity.mjs';
 const {chromium} = await import(process.env.JACO_PLAYWRIGHT_MODULE || 'playwright-core');
 const listen = async server => {
@@ -53,7 +53,7 @@ try {
   await click('textarea');await page.keyboard.type('Review runtime');
   await click('b start');assert.equal(calls.length,0);await click('b start');
   assert.deepEqual(calls,['/api/aura/workbench/start-goal']);
-  vision = createLaserVisionPerception({
+  vision = createWitnessPerception({
     capture: async () => ({ok:true,sessionId:1,width:720,height:420,
       capture:{x:0,y:0,width:720,height:420},png:await page.screenshot()}),
   });
@@ -76,7 +76,7 @@ try {
   await click('textarea');await page.keyboard.type('Check logs');await click('b send');
   assert.ok(calls.at(-1).endsWith('/mission-b/steer'));
   const panelText = async () => (await c.send('DOM.getFlattenedDocument',{depth:-1,pierce:true})).nodes.map(n=>n.nodeValue).join(' ');
-  assert.match(await panelText(),/Laser Vision · Fresh frame/);
+  assert.match(await panelText(),/Aura Eyes · Fresh frame/);
   if(process.env.JACO_PANEL_SCREENSHOT) await page.screenshot({path:process.env.JACO_PANEL_SCREENSHOT});
   await click('b stop');assert.equal(calls.length,3);
   await click('b stop sure');assert.ok(calls.at(-1).endsWith('/mission-b/cancel'));

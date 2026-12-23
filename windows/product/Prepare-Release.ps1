@@ -22,7 +22,12 @@ foreach ($name in $dirs) {
   if (-not (Test-Path $source)) { throw "RELEASE_DIRECTORY_MISSING:$name" }
   Copy-Item -LiteralPath $source -Destination (Join-Path $Destination $name) -Recurse -Force
 }
-# Avatar is off in this release. Historical preview rigs stay in source, not Setup.
+# The glass board and the Desktop stage must ship in the payload, not only in the repo:
+# 0.25.15 installed without agents/computer-stage.* and without the operator-approval
+# vendor module, so the glass could not open and Desktop died on a MIME error.
+foreach ($required in @('agents\computer-stage.ps1', 'agents\lib\computer-stage.mjs', 'runtime\dist\operator-stage\vendor\operator-approval.mjs')) {
+  if (-not (Test-Path -LiteralPath (Join-Path $Destination $required) -PathType Leaf)) { throw "RELEASE_PAYLOAD_MISSING:$required" }
+}# Avatar is off in this release. Historical preview rigs stay in source, not Setup.
 # Remove copies only from the clean, validated packaging destination.
 foreach ($branding in @('runtime\dist\branding', 'runtime\public\branding')) {
   foreach ($preview in @('aura-office-v40.glb', 'aura-v391.glb')) {

@@ -1,5 +1,5 @@
 # Evidence-grounded procedural memory for Aura
-Research dossier, 2026-11-18. Source audit at JACO main 15ffaa332f872e98561467c868bbb77ee78c27d1. This is an engineering research synthesis, not peer-reviewed JACO results. The scope is existing RobotMower, Laser Vision, DOM Traction, SkillRuntime and Continuum. No second runtime, agent, tool registry, browser controller or memory store.
+Research dossier, 2026-11-18. Source audit at JACO main 15ffaa332f872e98561467c868bbb77ee78c27d1. This is an engineering research synthesis, not peer-reviewed JACO results. The scope is existing RobotMower, JACO Witness, DOM Traction, SkillRuntime and Continuum. No second runtime, agent, tool registry, browser controller or memory store.
 
 ## Research question and prior art
 Can one agent amortize repeated GUI exploration through evidence-grounded procedure reuse, without increasing wrong-object actions or total inference cost? Hypothesis H1: bounded semantic route recall plus existing skill compilation reduces repeated work. H0: against a token-matched reactive baseline, the benefit disappears or correctness worsens. H2: combining current DOM/accessibility with localized visual evidence improves recovery. H3: failed traces help avoid recurring errors, only when the failure and subsequent correction are actually observed.

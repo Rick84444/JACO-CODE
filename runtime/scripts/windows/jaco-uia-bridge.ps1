@@ -468,11 +468,15 @@ function Get-ElementSummary {
   $current = $Element.Current
   $controlType = 'Unknown'
   try { $controlType = ($current.ControlType.ProgrammaticName -replace '^ControlType\.', '') } catch { }
+  # Where it was when it was used, so the person can be shown the place. Empty when it is not on the screen.
+  $rect = $null
+  try { $box = $current.BoundingRectangle; if (-not $box.IsEmpty) { $rect = [ordered]@{ x = [int]$box.X; y = [int]$box.Y; width = [int]$box.Width; height = [int]$box.Height } } } catch { }
   return [ordered]@{
     name         = $current.Name
     controlType  = $controlType
     automationId = $current.AutomationId
     enabled      = [bool]$current.IsEnabled
+    rect         = $rect
     patterns     = @(Get-SupportedPatterns -Element $Element)
   }
 }

@@ -91,7 +91,7 @@ export function downloadPlan(latest) {
   };
 }
 
-export function mountGauges({ document, fetchImpl = fetch } = {}) {
+export function mountGauges({ document, fetchImpl = fetch, t = (s, v = {}) => s.replace(/\{(\w+)\}/g, (a, k) => k in v ? v[k] : a) } = {}) {
   const root = document.getElementById('computerGauges');
   if (!root) return null;
   const status = root.querySelector('[data-gauges-status]');
@@ -102,7 +102,7 @@ export function mountGauges({ document, fetchImpl = fetch } = {}) {
       const card = document.createElement('article');
       card.className = 'gauge' + (g.pct === null ? ' gauge-unobserved' : '');
       const head = document.createElement('h3');
-      head.textContent = `${g.term} `;
+      head.textContent = `${t(g.term)} `;
       const plain = document.createElement('small');
       plain.textContent = `— ${g.plain}`;
       head.append(plain);
@@ -112,7 +112,8 @@ export function mountGauges({ document, fetchImpl = fetch } = {}) {
       dial.setAttribute('aria-label', `${g.term}: ${g.value}`);
       if (g.pct !== null) dial.style.setProperty('--pct', String(g.pct));
       const value = document.createElement('b');
-      value.textContent = g.value;
+      const percent = /^(\d+)(% (?:busy|used))$/.exec(g.value);
+      value.textContent = percent ? t('{n}' + percent[2], { n: percent[1] }) : t(g.value);
       dial.append(value);
       const detail = document.createElement('p');
       detail.textContent = g.detail;
@@ -124,22 +125,21 @@ export function mountGauges({ document, fetchImpl = fetch } = {}) {
   async function load() {
     try {
       const r = await fetchImpl('/link/v1/health', { cache: 'no-store', credentials: 'same-origin' });
-      if (r.status === 401) { render(gaugeModel(null)); status.textContent = 'Sign in to see your computer gauges. Values: not observed.'; return; }
+      if (r.status === 401) { render(gaugeModel(null)); status.textContent = t('Sign in to see your computer gauges. Values: not observed.'); return; }
       if (!r.ok) throw Error(`HEALTH_${r.status}`);
       const { computers } = await r.json();
       const computer = (Array.isArray(computers) ? computers : []).find(c => c.online) || computers?.[0] || null;
       const model = gaugeModel(computer);
       render(model);
-      status.textContent = !computer
-        ? 'No computer paired yet — gauges: not observed.'
-        : model.state === 'live'
-          ? `${computer.label || 'Your computer'} · reported ${model.collectedAt || 'just now'}`
-          : model.state === 'stale'
-            ? `${computer.label || 'Your computer'} · last report ${model.collectedAt || 'unknown time'} — may be out of date`
-            : `${computer.label || 'Your computer'} is offline — last known report, not live.`;
+      const pc = computer?.label || t('Your computer');
+      const time = model.collectedAt ? new Date(model.collectedAt).toLocaleString() : '—';
+      status.textContent = !computer ? t('No computer paired yet — gauges: not observed.')
+        : model.state === 'live' ? t('{pc} · just reported', { pc })
+          : model.state === 'stale' ? t('{pc} · last report {time}, may be out of date', { pc, time })
+            : t('{pc} is offline. Last known report, not live.', { pc });
     } catch {
       render(gaugeModel(null));
-      status.textContent = 'Gauges could not be read — values: not observed. Check your connection and reload.';
+      status.textContent = t('Gauges could not be read — values: not observed. Check your connection and reload.');
     }
   }
 

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Camera, Monitor, RefreshCw } from 'lucide-react';
 import { useUiLanguage } from '../i18n/UiLanguage';
 
-// This is an OBSERVATION panel, not a separate remote controller. Frames come from Laser Vision's
+// This is an OBSERVATION panel, not a separate remote controller. Frames come from JACO Witness's
 // continuous perception loop when it runs, otherwise from the mission's latest screenshot receipt.
 // Chrome Remote Desktop provides full video and operator takeover.
 export function AuraDesktopMonitor({
@@ -164,12 +164,12 @@ export function AuraDesktopMonitor({
     {takeoverError && <p role="alert" className="mt-1 text-xs text-red-400">{takeoverError}</p>}
     {open && <div className="mt-2">
       {frame ? <div>
-        <img src={frame.src} alt={tr('Auras Windows-skärm via Laser Vision', 'Aura Windows screen through Laser Vision')} className="max-w-full rounded border border-neutral-700"/>
+        <img src={frame.src} alt={tr('Auras Windows-skärm via Aura Eyes', 'Aura Windows screen through Aura Eyes')} className="max-w-full rounded border border-neutral-700"/>
         <small className="text-neutral-400">{tr('Observerad', 'Observed')}: {new Date(frame.at).toLocaleTimeString()} · Windows Session {frame.sessionId} · SHA-256: {frame.sha256.slice(0, 12)}</small>
       </div> : <p role="status" className="text-neutral-400 text-xs">{error || tr('Väntar på en färsk bild från Auras uppdrag.', 'Waiting for a fresh frame from Aura mission.')}</p>}
       <p className="text-neutral-400 text-xs mt-1">
         {live
-          ? tr('Laser Vision-ström från Auras dator, cirka 2–3 bilder per sekund. Chrome Remote Desktop ger full video och manuellt övertagande.', 'Laser Vision stream from Aura computer, about 2-3 frames per second. Chrome Remote Desktop gives full video and manual takeover.')
+          ? tr('Aura Eyes-ström från Auras dator, cirka 2–3 bilder per sekund. Chrome Remote Desktop ger full video och manuellt övertagande.', 'Aura Eyes stream from Aura computer, about 2-3 frames per second. Chrome Remote Desktop gives full video and manual takeover.')
           : tr('Ingen kontinuerlig ström just nu; visar senaste uppdragsbild. Använd Chrome Remote Desktop för full video och övertagande.', 'No continuous stream right now; showing the latest mission frame. Use Chrome Remote Desktop for full video and takeover.')}
       </p>
     </div>}

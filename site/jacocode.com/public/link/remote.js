@@ -1,6 +1,10 @@
 import { desktop } from './windows.mjs';
 import { mountGauges } from './gauges.mjs';
 import '/link/aura-button.mjs';
+import { translator, translatePage, toolWords } from './words.mjs';
+import { renderMessage, renderChange } from './message-view.mjs';
+import { createWorkTerminal } from './work-terminal.mjs';
+import { createScreenTerminal } from './screen-terminal.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
@@ -9,6 +13,8 @@ import { planEvidence, latestPlanEvidence, workspaceReceiptText } from './gamebo
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
+const t=translator(navigator.language);
+translatePage(document,navigator.language);
 const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let preferred=null;
@@ -20,7 +26,7 @@ let startPressedAt=null,startTimer=null,hostsReadable=false,identityError='';
 function renderLinkStart(){
   const projection=projectDesktopStart({hosts:hostsReadable?hosts:null,windows:localWindows,startPressedAt});
   const button=$('linkStartButton');
-  button.textContent=localWindows?'Connect / start JACO':'Retry connection';
+  button.textContent=t(localWindows?'Connect / start JACO':'Retry connection');
   text($('linkStartStatus'),identityError&&!startPressedAt?identityError:desktopStartText(projection,navigator.language));
 }
 function startLink(){
@@ -34,27 +40,27 @@ let identityInFlight=null;
 const pending=new Map();
 var tel={calls:[],ok:0,fail:0,events:[]};
 const LIMIT=80;
-const views=['core','chat','call','chats','ide','plan','memory','decisions'];
+const views=['core','call','chats','ide','plan','memory','decisions'];
 let desktopPreview=null;
 function text(el,value){if(el)el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
 function error(message){const value=String(message||'');show('error',Boolean(value));text($('error'),value);}
-function state(label,details){$('state').dataset.connected=String(label==='Connected');if($('state').textContent!==label&&typeof logEvent==='function')logEvent(/No computer|Reconnect|required/.test(label)?'bad':'ok',label);text($('state'),label);if(details!==undefined)text($('pcstate'),details);$('pcstate').hidden=label!=='Connected';$('runtimeIdentity').hidden=label!=='Connected';}
+function state(label,details){$('state').dataset.connected=String(label==='Connected');if($('state').dataset.label!==label&&typeof logEvent==='function')logEvent(/No computer|Reconnect|required/.test(label)?'bad':'ok',label);$('state').dataset.label=label;text($('state'),t(label));if(details!==undefined)text($('pcstate'),details);$('pcstate').hidden=label!=='Connected';$('runtimeIdentity').hidden=label!=='Connected';}
 async function api(route,options={}){
   const response=await fetch('/link/v1'+route,{credentials:'same-origin',cache:'no-store',redirect:'error',...options});
   const result=await response.json().catch(()=>({error:'INVALID_SERVER_RESPONSE'}));
   if(!response.ok)throw Error(result.error||'HTTP_'+response.status);
   return result;
 }
-function wsSend(method,path,body=undefined,{timeout=95000}={}){
+function wsSend(method,path,body=undefined,{timeout=95000,onProgress=null}={}){
   if(!socket||socket.readyState!==WebSocket.OPEN||!selected)
     return Promise.reject(Error('PC_OFFLINE'));
   if(pending.size>LIMIT)return Promise.reject(Error('REMOTE_BUSY'));
   const id=crypto.randomUUID(),started=performance.now();
   return new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>{pending.delete(id);reject(Error(method==='POST'?'OUTCOME_UNKNOWN_CHECK_PC':'REQUEST_TIMEOUT'));},timeout);
-    pending.set(id,{resolve,reject,timer});
+    pending.set(id,{resolve,reject,timer,onProgress});
     try{socket.send(JSON.stringify({type:'rpc',id,target:selected,method,path,...(body!==undefined?{body}:{})}));}
     catch(cause){clearTimeout(timer);pending.delete(id);reject(cause);}
   }).then(v=>{telemetry(true,started,path);return v;},e=>{telemetry(false,started,path);throw e;});
@@ -62,6 +68,8 @@ function wsSend(method,path,body=undefined,{timeout=95000}={}){
 function clearPending(){
   for(const [id,request] of pending){clearTimeout(request.timer);request.reject(Error('CONNECTION_LOST_RESULT_UNKNOWN'));pending.delete(id);}
 }
+// The same terminal as on the computer. It costs one call a minute, and only while it is open.
+const screenTerminal=createScreenTerminal(document,{t,into:$('screenTerm'),ask:()=>wsSend('GET','/api/aura/work/screen',undefined,{timeout:15000})});
 let hostRequest=0;
 async function getHosts(){
   const request=++hostRequest;
@@ -79,9 +87,9 @@ async function getHosts(){
     const picker=$('host');picker.replaceChildren();
     for(const h of hosts){const option=el('option','',(h.label||'Windows PC')+' · '+h.deviceId.slice(0,8)+(h.online?' · online':' · offline'));option.value=h.deviceId;option.disabled=!h.online;picker.append(option);}
     if(!selected&&active.length){
-      const choice=el('option','','Choose a computer');choice.value='';choice.disabled=true;picker.prepend(choice);picker.value='';
+      const choice=el('option','',t('Choose a computer'));choice.value='';choice.disabled=true;picker.prepend(choice);picker.value='';
     }
-    picker.hidden=hosts.length<2&&Boolean(selected);
+    picker.hidden=!active.length||(hosts.length<2&&Boolean(selected)); // nothing to choose while every computer is off
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
     show('pair',verifiedHost!==selected||!selected);show('workspace',Boolean(verifiedHost&&verifiedHost===selected&&socket?.readyState===WebSocket.OPEN));drawChats();void refreshWake();renderLinkStart();
@@ -107,7 +115,8 @@ async function refreshIdentity(){
     const identity=runtimeIdentityLabel(data);
     text($('runtimeIdentity'),identity);text($('buildInfo'),identity);
     verifiedHost=identity.startsWith('v')?hostAtStart:null;
-    if(verifiedHost){identityError='';startPressedAt=null;clearTimeout(startTimer);show('pair',false);show('workspace',true);}
+    screenTerminal.computer(pcName(),Boolean(verifiedHost));
+    if(verifiedHost){identityError='';startPressedAt=null;clearTimeout(startTimer);show('pair',false);show('workspace',true);useSavedExample();}
     else {identityError='Runtime identity was not verified. Retry connection or start JACO on Windows.';show('pair',true);show('workspace',false);renderLinkStart();}
     state(verifiedHost?'Connected':'Runtime identity not verified',hostAtStart?(hosts.find(h=>h.deviceId===hostAtStart)?.label||'Windows PC'):'');
   } catch(e) {
@@ -125,13 +134,20 @@ function connect(){
       const item=pending.get(msg.id);pending.delete(msg.id);clearTimeout(item.timer);
       if(msg.status>=200&&msg.status<300)item.resolve(msg.body);
       else{if(msg.body?.error==='QUOTA_EXCEEDED')void refreshBilling();item.reject(Error(msg.body?.message||(msg.body?.error?msg.body.error+(msg.body.reason?': '+msg.body.reason:''):'REMOTE_HTTP_'+msg.status)));}
-    }else if(msg.type==='wake_result')wakeResult(msg);
+    }else if(msg.type==='rpc_progress')pending.get(msg.id)?.onProgress?.(Array.isArray(msg.steps)?msg.steps:[]);
+    // The computer has a new decision for the person: read it once, only for the computer that is shown.
+    else if(msg.type==='decision_needed'){if(msg.deviceId===selected&&verifiedHost===selected)void refreshDecisions();}
+    else if(msg.type==='work'){if(msg.deviceId===selected&&verifiedHost===selected&&Array.isArray(msg.items))showWork(msg.items);}
+    else if(msg.type==='screen'){if(msg.deviceId===selected&&verifiedHost===selected)screenTerminal.rows(msg.rows);}
+    else if(msg.type==='wake_result')wakeResult(msg);
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
     desktopPreview?.clear();online=false;verifiedHost=null;identityError='';text($('buildInfo'),'Disconnected');state('Computer not responding','');
     show('pair',true);show('workspace',false);
     renderLinkStart();
+    for(const run of runs.values())run.leave();
+    screenTerminal.computer(pcName(),false);
     text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
     clearPending();resetReadViews();reconnectTimer=setTimeout(connect,5000);
   });
@@ -153,88 +169,163 @@ function controls(container,items){
 }
 function insertMessage(role,content){if(typeof logEvent==='function')logEvent('ok',(role==='operator'?'You: ':'Aura: ')+content);
   const node=el('article','msg '+role);
-  node.append(el('small','',role==='operator'?'You':'Aura'),el('div','',content));
+  node.append(el('small','',t(role==='operator'?'You':'Aura')),renderMessage(document,content,{copyLabel:t('Copy'),copiedLabel:t('Copied'),copy:value=>navigator.clipboard.writeText(value)}));
   $('messages').append(node);
   while($('messages').children.length>60)$('messages').firstChild.remove();
-  $('messages').scrollTop=$('messages').scrollHeight;
+  showTalk();
+  return node;
 }
+function showTalk(){
+  const any=$('messages').children.length>0||!$('talkApprovals').hidden;
+  $('talkEmpty').hidden=any;
+  const scroll=$('messages').parentElement,page=$('core');scroll.scrollTop=scroll.scrollHeight;
+  page.scrollTop=Math.max(0,scroll.parentElement.offsetHeight-page.clientHeight); // on a phone the whole page scrolls
+}
+// One line says Aura is still working, with the real time. The terminal below it opens when the computer reports a tool.
+const terminal=title=>createWorkTerminal(document,{title,words:name=>t(toolWords(name)),t});
+const pcName=()=>String(hosts.find(h=>h.deviceId===selected)?.label||'pc').slice(0,24);
+function workingLine(){
+  const node=el('p','working'),started=Date.now(),term=terminal('aura@'+pcName());
+  const draw=()=>{node.textContent=t('Aura is working… {s} s',{s:Math.floor((Date.now()-started)/1000)});};
+  draw();$('messages').append(node);showTalk();
+  const timer=setInterval(draw,1000);
+  // An older JACO sends no steps, and then only the time is shown.
+  const steps=rows=>{if(rows.length&&!term.node.isConnected)node.before(term.node);term.sync(rows);showTalk();};
+  return {steps,end(receipts=null){
+    clearInterval(timer);node.remove();
+    if(receipts?.length){if(!term.node.isConnected)$('messages').append(term.node);term.receipts(receipts);}
+    term.leave();
+  }};
+}
+// Missions work by themselves. Those started here speak in the conversation: Aura's own words, then the terminal, then what
+// the receipt proves. Other work on the computer is shown beside the conversation, so it never talks over the person.
+let ours=new Set(),runs=new Map();
+try{ours=new Set(JSON.parse(sessionStorage.getItem('jaco.link.missions')||'[]').slice(-20));}catch{/* a new tab starts empty */}
+function rememberMission(ids){for(const id of ids)if(typeof id==='string'&&id)ours.add(id);try{sessionStorage.setItem('jaco.link.missions',JSON.stringify([...ours].slice(-20)));}catch{/* only this page then */}}
+function showWork(items){
+  for(const item of items){
+    const mine=ours.has(item.mission)||ours.has(item.graph);
+    let run=runs.get(item.mission);
+    if(item.kind==='start'){
+      // New words start a new terminal; a step without words continues in the one that is there.
+      if(mine&&item.say){run?.leave();insertMessage('aura',item.say);run=null;}
+      if(!run){
+        run=terminal((mine?'aura@':'')+pcName()+' · '+item.mission.slice(-8));runs.set(item.mission,run);
+        if(runs.size>30)runs.delete(runs.keys().next().value);
+        if(mine)$('messages').append(run.node);else{$('nowTerminals').prepend(run.node);while($('nowTerminals').children.length>3)$('nowTerminals').lastChild.remove();}
+      }
+      run.start(item.tool,item.target||'');
+    }else if(item.kind==='result'){
+      if(!run){run=terminal(pcName()+' · '+item.mission.slice(-8));runs.set(item.mission,run);(mine?$('messages'):$('nowTerminals')).append(run.node);}
+      run.end(item.tool,item.state,item.exitCode);
+    }else if(mine){
+      run?.leave();
+      if(item.kind==='answer')insertMessage('aura',item.say||t('Aura says the work is done. It is being checked.'));
+      else if(item.kind==='check')$('messages').append(el('p','proof '+item.state,t(item.state==='verified'?'Checked: the answer matches what was proven on the computer.':'Checked: not everything in the answer is proven. Look at the work before you rely on it.')));
+      else if(item.kind==='stopped')$('messages').append(el('p','proof unverified',t('The work stopped: ')+(item.say||'')));
+    }
+    if(mine)showTalk();
+  }
+}
+// Reading the history costs a call to the computer, so it happens when the person asks for it.
 async function refreshChat(){
   const host=selected,gen=chatRefreshGen;
   const data=await wsSend('GET','/api/aura/chat/session',undefined,{timeout:20000});
   if(host!==selected||gen!==chatRefreshGen||chatBusy||goalBusy)return;
   const messages=Array.isArray(data.messages)?data.messages.slice(-40):[];
   $('messages').replaceChildren();
-  if(!messages.length)insertMessage('aura','Aura is on your Windows computer. What would you like to do?');
   for(const row of messages) if(['user','assistant'].includes(row.role))insertMessage(row.role==='user'?'operator':'aura',row.content||'');
+  if(!$('messages').children.length)text($('talkHistory'),t('No earlier messages on this computer.'));
 }
+// An answer only reads. If the person wanted it done, one press moves the same words to a mission; they still start it.
+function offerMission(node,question){
+  for(const old of document.querySelectorAll('.do-it'))old.remove();
+  const button=el('button','link-btn do-it',t('Let Aura do this on the computer'));button.type='button';
+  button.addEventListener('click',()=>{const box=$('question');box.value=question;setMode('mission');fitComposer();box.focus();});
+  node.append(button);
+}
+function canSend(){return Boolean(selected&&socket?.readyState===WebSocket.OPEN&&pending.size<=LIMIT);}
 async function sendChat(){
   const composer=$('question'), question=composer.value.trim();
   if(!question||chatBusy)return;
+  if(!canSend()){error(t('Not sent: the computer is not connected. Your text is still in the box.'));return;}
   const hostAtStart=selected;
-  chatRefreshGen++;chatBusy=true;$('send').disabled=true;composer.value='';insertMessage('operator',question);
+  chatRefreshGen++;chatBusy=true;$('send').disabled=true;composer.value='';fitComposer();insertMessage('operator',question);
+  const working=workingLine();
   try{
     const response=await wsSend('POST','/api/aura/chat',{
       message:question,interactionMode:'question',selectedProvider:'seer',
       connectedSession:{id:crypto.randomUUID(),source:'JACO Link Android'},
       messagesHistory:[],ragContext:[],
-    },{timeout:275000});
+    },{timeout:275000,onProgress:working.steps});
+    const receipts=Array.isArray(response.toolReceipts)?response.toolReceipts.slice(0,12):[];
+    working.end(receipts.filter(r=>typeof r?.name==='string').map(r=>({name:r.name.slice(0,50),state:r.outcomeUnknown?'unknown':r.ok?'ok':'failed'})));
     if(selected!==hostAtStart)return;
-    const answer=response.reply||response.text||'Aura gave no answer.';
-    const receipts=Array.isArray(response.toolReceipts)?response.toolReceipts.slice(0,6):[];
-    const toolSummary=receipts.filter(r=>typeof r?.name==='string').map(r=>
-      r.name.slice(0,50)+': '+(r.outcomeUnknown?'unknown outcome':r.ok?'OK':'failed')).join(', ');
-    insertMessage('aura',toolSummary?answer+'\nVerktyg: '+toolSummary:answer);
-  }catch(e){if(selected===hostAtStart)error('The message could not be confirmed: '+e.message);}
-  finally{chatBusy=false;$('send').disabled=false;}
+    const node=insertMessage('aura',response.reply||response.text||t('Aura gave no answer.'));
+    offerMission(node,question);showTalk();
+  }catch(e){if(selected===hostAtStart)error(t('The message could not be confirmed: ')+e.message);}
+  finally{working.end();chatBusy=false;$('send').disabled=false;}
 }
 async function startGoal(){
   const composer=$('question'), goal=composer.value.trim();
   if(!goal||goalBusy)return;
-  if(!confirm('Start the mission in the background on your Windows computer within the existing mandate?'))return;
+  if(!canSend()){error(t('Not sent: the computer is not connected. Your text is still in the box.'));return;}
+  if(!confirm(t('Start the mission in the background on your Windows computer within the existing mandate?')))return;
   const hostAtStart=selected;
-  chatRefreshGen++;goalBusy=true;$('start').disabled=true;composer.value='';
-  insertMessage('operator','Bakgrundsuppdrag: '+goal);
+  chatRefreshGen++;goalBusy=true;$('start').disabled=true;composer.value='';setMode('ask');fitComposer();
+  insertMessage('operator',t('Mission: ')+goal);
   try{
     const r=await wsSend('POST','/api/aura/workbench/start-goal',{
       goal,executionMode:'autonomous',toolHint:null,
     },{timeout:95000});
     const id=r.goal?.id||r.mission?.id;
-    if(!id)throw Error('UPPDRAG_ETABLERADE_INTE_ID');
+    if(!id)throw Error('MISSION_ID_MISSING');
+    rememberMission([r.goalId,r.goal?.id,r.mission?.id]);
     if(selected===hostAtStart){
-      insertMessage('aura','Mission registered: '+id+'. Running is not confirmed yet. Follow the mission in Game plan. You can keep chatting here.');
+      insertMessage('aura',t('Mission received: {id}. It is not confirmed as running yet. Follow it under Work.',{id}));
+      void refreshCore();
     }
-  }catch(e){if(selected===hostAtStart)error('Registration could not be confirmed. Check Game plan before sending the mission again: '+e.message);}
+  }catch(e){if(selected===hostAtStart)error(t('Registration could not be confirmed. Check Work before sending the mission again: ')+e.message);}
   finally{goalBusy=false;$('start').disabled=false;}
 }
+// The box grows with the text, up to a third of the screen.
+// The main button follows what the text is for: an answer, or work that changes something.
+function setMode(mode){
+  const mission=mode==='mission';
+  document.querySelector('.composer').dataset.mode=mode;
+  $('start').className=mission?'send':'secondary';$('send').className=mission?'secondary':'send';
+  text($('composerHint'),t(mission?'This changes something on the computer, so it runs as a mission. Press Start mission.':'Send: Aura answers and only reads. Mission: Aura does the job on the computer.'));
+}
+function fitComposer(){if(!$('question').value)setMode('ask');const c=$('question');c.style.height='auto';c.style.height=Math.min(c.scrollHeight,Math.round(innerHeight/3))+'px';}
 async function refreshPlan(){
   const target=selected;
-  text($('plan-status'),'Reading plan…');
+  text($('plan-status'),t('Reading plan…'));
   let data;
   try { data=await wsSend('GET','/api/aura/plan',undefined,{timeout:25000}); }
-  catch(e){if(selected===target)text($('plan-status'),'Plan not refreshed: '+e.message);return;}
+  catch(e){if(selected===target)text($('plan-status'),t('Plan not refreshed: ')+e.message);return;}
   if(selected!==target)return;
   const parent=$('plans');parent.replaceChildren();
-  if(!Array.isArray(data?.plans)){text($('plan-status'),'The computer did not return a readable plan.');return;}
+  if(!Array.isArray(data?.plans)){text($('plan-status'),t('The computer did not return a readable plan.'));return;}
   const plans=data.plans.slice(0,10);
-  text($('plan-status'),data.degraded===true?'Plan is unavailable on the computer right now.':data.truncated===true?'Showing a partial plan from the computer.':'Plan read from the computer.');
-  if(!plans.length){if(data.degraded!==true)parent.append(card('No current plans','Aura shows the plan here once a mission exists.'));return;}
+  text($('plan-status'),t(data.degraded===true?'Plan is unavailable on the computer right now.':data.truncated===true?'Showing a partial plan from the computer.':'Plan read from the computer.'));
+  if(!plans.length){if(data.degraded!==true)parent.append(card(t('No current plans'),t('Aura shows the plan here once a mission exists.')));return;}
   for(const p of plans){
     const nodes=Array.isArray(p.nodes)?p.nodes:[];
     const group=card(p.mainGoal||p.goal||p.title||'Plan',p.objective||'',String(p.id||p.graphId||''));
     const latest=latestPlanEvidence(nodes);
-    if(latest)group.append(el('p','proof-detail','Latest verification in this snapshot: '+(latest.node.title||latest.node.key||'Step')+' · '+latest.refs.join(', ')));
+    if(latest)group.append(el('p','proof-detail',t('Latest verification in this snapshot: ')+(latest.node.title||latest.node.key||t('Step'))+' · '+latest.refs.join(', ')));
     const omitted=Math.max(0,nodes.length-25)+(Number(p.nodesNotShown)||0);
-    if(omitted)group.append(el('small','',omitted+' more steps not shown.'));
+    if(omitted)group.append(el('small','',t('{n} more steps not shown.',{n:omitted})));
     for(const node of nodes.slice(0,25)){
       const proof=planEvidence(node);
-      const item=card(node.title||node.objective||'Step',node.objective||'',proof.label);
-      if(proof.refs.length)item.append(el('p','proof-detail',(proof.verified?'Verification references: ':'Reported references: ')+proof.refs.join(', ')));
+      const item=card(node.title||node.objective||'Step',node.objective||'',t(proof.label));
+      if(proof.refs.length)item.append(el('p','proof-detail',t(proof.verified?'Verification references: ':'Reported references: ')+proof.refs.join(', ')));
       if(node.missionId){
         controls(item,[
-          {label:'Change direction',run:async()=>{const instruction=prompt('Instruction for Aura about this mission:');if(!instruction?.trim())return;
+          {label:t('Change direction'),run:async()=>{const instruction=prompt(t('Instruction for Aura about this mission:'));if(!instruction?.trim())return;
             try{await wsSend('POST','/api/aura/workbench/missions/'+linkPathId(node.missionId)+'/steer',{instruction:instruction.trim(),requestId:crypto.randomUUID()});await refreshPlan();}
             catch(e){error('The change could not be confirmed: '+e.message);}}},
-          {label:'Stop',danger:true,run:async()=>{if(!confirm('Request stop of mission '+node.missionId+'?'))return;
+          {label:t('Stop'),danger:true,run:async()=>{if(!confirm('Request stop of mission '+node.missionId+'?'))return;
             try{await wsSend('POST','/api/aura/workbench/missions/'+linkPathId(node.missionId)+'/cancel',{});await refreshPlan();}
             catch(e){error('The stop could not be confirmed. Check Windows: '+e.message);}}}
         ]);
@@ -260,7 +351,7 @@ async function refreshMemory(){
   const data=await wsSend('GET','/api/aura/workbench/local-memory',undefined,{timeout:20000});
   const area=$('memories');area.replaceChildren();
   const entries=(data.entries||[]).slice(0,30);
-  if(!entries.length){area.append(card('No saved memories','The local memory has no saved knowledge items right now.'));return;}
+  if(!entries.length){area.append(card(t('No saved memories'),t('The local memory has no saved knowledge items right now.')));return;}
   for(const m of entries){
     const info=card(m.title||m.kind||'Knowledge',m.decisionSummary||'No decision rationale saved.',
       (m.status||'UNVERIFIED')+' · '+(m.updatedAt||'unknown time'));
@@ -282,35 +373,46 @@ let freshApprovalsFor=null, approvalReadGeneration=0;
 async function refreshDecisions(){
   const target=selected, read=++approvalReadGeneration;
   freshApprovalsFor=null;
-  for(const button of $('approvals').querySelectorAll('button'))button.disabled=true;
-  text($('approvals-status'),'Reading approvals…');
+  for(const button of document.querySelectorAll('#approvals button,#talkApprovals button'))button.disabled=true;
+  text($('approvals-status'),t('Reading approvals…'));
   let data;
   try { data=await wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000}); }
-  catch(e){if(selected===target&&read===approvalReadGeneration)text($('approvals-status'),'Approvals not refreshed: '+e.message);return;}
+  catch(e){if(selected===target&&read===approvalReadGeneration)text($('approvals-status'),t('Approvals not refreshed: ')+e.message);return;}
   if(selected!==target||read!==approvalReadGeneration)return;
-  const area=$('approvals');area.replaceChildren();
-  if(!Array.isArray(data?.items)){text($('approvals-status'),'The computer did not return an approvals list.');return;}
-  const approvals=data.items;
+  if(!Array.isArray(data?.items)){$('approvals').replaceChildren();text($('approvals-status'),t('The computer did not return an approvals list.'));return;}
+  showApprovals(data.items,target);
+}
+// The same decisions are shown under Approvals and in the conversation, with the same buttons and the same checks.
+function showApprovals(approvals,target){
   freshApprovalsFor=target;
-  text($('approvals-status'),'Approvals read from the computer.');
-  if(!approvals.length){area.append(card('No pending decisions','Aura has not asked for any approval.'));return;}
+  core.approvals={items:approvals};drawNow();
+  const area=$('approvals'),talk=$('talkApprovals');area.replaceChildren();talk.replaceChildren();
+  talk.hidden=!approvals.length;
+  text($('approvals-status'),t('Approvals read from the computer.'));
+  if(!approvals.length){area.append(card(t('No pending decisions'),t('Aura has not asked for any approval.')));return;}
   const names={approve:'Approve',reject:'Reject',resume:'Resume',cancel:'Cancel',confirm:'Confirm'};
-  for(const a of approvals.slice(0,25)){
+  const approvalCard=a=>{
     const latest=a.details?.latestReceipt;
-    const receipt=latest ? ' · Verifierat: '+(latest.verified===true?'ja':'nej')+
-      (latest.outcomeUnknown?' · Outcome uncertain':'') : '';
-    const pane=card(sanitizeApprovalText(a.title)||a.id,sanitizeApprovalText(a.reason)||'Check this decision in Windows.',
-      (a.risk||'UNKNOWN')+' · '+(a.kind||'Operator decision')+' · '+approvalTimestampText(a,navigator.language||'en')+receipt);
+    const receipt=latest ? t(latest.verified===true?' · Verified: yes':' · Verified: no')+
+      (latest.outcomeUnknown?t(' · Outcome uncertain'):'') : '';
+    const pane=card(sanitizeApprovalText(a.title)||a.id,sanitizeApprovalText(a.reason)||t('Check this decision in Windows.'),
+      t(a.risk||'UNKNOWN')+' · '+(a.kind||t('Operator decision'))+' · '+approvalTimestampText(a,navigator.language||'en')+receipt);
     const choices=(Array.isArray(a.actions)?a.actions:[]).filter(action=>names[action]);
     if(choices.length)controls(pane,choices.map(action=>({
-      label:names[action],danger:['reject','cancel'].includes(action),
+      label:t(names[action]),danger:['reject','cancel'].includes(action),
       run:async()=>decision(a,action),
     })));
-    area.append(pane);
-  }
+    const change=a.details?.change;
+    if(change)pane.querySelector('.actions')?.before(renderChange(document,change,t));
+    return pane;
+  };
+  for(const a of approvals.slice(0,25))area.append(approvalCard(a));
+  for(const a of approvals.slice(0,3))talk.append(approvalCard(a));
+  if(approvals.length>3){const all=el('button','link-btn',t('See all {n}',{n:approvals.length}));all.type='button';all.addEventListener('click',()=>selectView('decisions'));talk.append(all);}
+  if(talk.childElementCount)showTalk();
 }
 async function decision(a,choice){
-  const status=(msg)=>text($('approvals-status'),msg);
+  const status=(msg)=>{text($('approvals-status'),msg);text($('talkDecision'),msg);};
   if(!selected || freshApprovalsFor!==selected || socket?.readyState!==WebSocket.OPEN || !a?.id || !Array.isArray(a.actions) || !a.actions.includes(choice)){
     // Never silent: a press that cannot be sent says exactly why.
     status('Decision not sent: '+(socket?.readyState!==WebSocket.OPEN?'the computer is not connected. Refresh approvals when it is online.':'the approvals list is stale. Refresh approvals and press again.'));
@@ -461,16 +563,16 @@ function setupCall(){
   call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,portrait:$('portraitWait'),cover:$('auraCover'),onEnd:callUi});
   $('callStart').addEventListener('aura-press',async()=>{
     callStatus('Calling Aura on your computer…');
-    $('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;$('callReturn').hidden=false;text($('callMic'),'Mute microphone');
+    $('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;$('callReturn').hidden=false;text($('callMic'),t('Mute microphone'));
     try{await call.start();}
     catch(e){callStatus('Could not start the call: '+String(e?.message||e?.name||'unknown').slice(0,120));}
     finally{callUi();}
   });
   $('auraCover').addEventListener('aura-press',()=>{if(!call?.active)$('callStart').dispatchEvent(new CustomEvent('aura-press'));});
   $('callEnd').addEventListener('click',()=>void call.hangUp());
-  $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),micOn?'Mute microphone':'Unmute microphone');});
+  $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),t(micOn?'Mute microphone':'Unmute microphone'));});
 }
-function openFromHash(){const view=location.hash.slice(1);if(views.includes(view)&&selected)selectView(view);}
+function openFromHash(){const view=location.hash.slice(1).replace(/^chat$/,'core');if(views.includes(view)&&selected)selectView(view);}
 window.addEventListener('hashchange',openFromHash);
 function selectView(view){const more=document.querySelector('.nav-more');if(more)more.open=false;if(views.includes(view))desk.open(view);}
 function changeDevice(next){
@@ -479,8 +581,9 @@ function changeDevice(next){
   desk.reset();clearPending();
   $('updateState').textContent='';
   resetReadViews();
+  runs.clear();$('nowTerminals').replaceChildren();
   for(const id of ['messages','memories','callLog','sharedTools'])$(id).replaceChildren();
-  chatRefreshGen++;$('question').value='';const draft=$('linkChatInput');if(draft)draft.value='';$('buildInfo').textContent='';
+  chatRefreshGen++;$('question').value='';setMode('ask');showTalk();text($('talkHistory'),t('Show earlier messages'));$('buildInfo').textContent='';
   tel={calls:[],ok:0,fail:0,events:[]};
   selected=next;drawCore();
   if(next&&socket?.readyState===WebSocket.OPEN)void refreshIdentity();
@@ -500,12 +603,11 @@ async function refresh(view){
         const b=el('button','',(row.name||row.connection)+' · '+(row.status||'unknown'));
         b.onclick=()=>{if(host===selected)desk.open('terminal','tools '+row.connection);};area.append(b);
       }
-      if(!area.children.length)text(area,'No shared chat connections yet. The computer tools below still work: type help in a terminal.');
-    }catch{if(host===selected)text(area,'Shared tools unavailable. Check JACO Link on Windows.');}
+      if(!area.children.length)text(area,t('No shared connections yet. The tools below still work.'));
+    }catch{if(host===selected)text(area,t('Shared tools unavailable. Check JACO Link on Windows.'));}
     return;
   }
   if(view==='core')return drawCore();
-  if(view==='chat')return refreshChat();
   if(view==='plan')return refreshPlan();
   if(view==='memory')return refreshMemory();
   if(view==='decisions')return refreshDecisions();
@@ -520,7 +622,8 @@ function planText(u){
 }
 async function refreshBilling(){
   let u;try{u=await api('/usage');}catch{return;}
-  if(u.plan==='owner'){text($('billingText'),planText(u));show('billingBuy',false);show('billing',true);return;}
+  text($('planNote'),planText(u));
+  if(u.plan==='owner'){show('billingBuy',false);show('billing',false);return;}
   const paidReturn=new URLSearchParams(location.search).get('paid');
   const low=u.plan==='free'&&u.limit-u.used<=Math.ceil(u.limit*0.1);
   const ending=u.plan==='paid'&&u.daysLeft<=3;
@@ -529,7 +632,7 @@ async function refreshBilling(){
   if(paidReturn==='0')message='You left the checkout page. '+message;
   text($('billingText'),message);
   show('billingBuy',u.checkoutAvailable===true&&(!u.allowed||low||ending||u.plan==='free'&&paidReturn==='0'));
-  show('billing',true);
+  show('billing',!$('billingBuy').hidden||u.allowed===false||paidReturn!==null); // otherwise the plan is under More details
 }
 async function initialize(){
   try{
@@ -590,7 +693,7 @@ $('host').addEventListener('change',event=>{preferred=event.target.value;
   show('workspace',false);show('pair',true);$('revoke').hidden=false;
   void getHosts();});
 $('send').addEventListener('click',()=>void sendChat());
-$('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void sendChat();}});
+$('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();void (document.querySelector('.composer').dataset.mode==='mission'?startGoal():sendChat());}});
 $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
@@ -623,7 +726,7 @@ setupCall();
 void setupPush();
 // ---- Connected chats: which chat apps (ChatGPT, Claude, Gemini, Muse...) are signed in to this account. Read from the OAuth grants on the server.
 var chats=null,chatsFailed=false;
-const ago=t=>{const s=Math.max(0,Math.floor(Date.now()/1000-t));return s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<129600?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago';};
+const ago=at=>{const s=Math.max(0,Math.floor(Date.now()/1000-at));return s<90?t('just now'):s<5400?t('{n} min ago',{n:Math.round(s/60)}):s<129600?t('{n} h ago',{n:Math.round(s/3600)}):t('{n} days ago',{n:Math.round(s/86400)});};
 const day=t=>new Date(t*1000).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'});
 const SCOPE_TEXT={'jaco.read':'see status and plan','jaco.tools':'read through shared connections','jaco.write':'change through connections with full access','jaco.goal':'give Aura goals','jaco.memory':'shared memory'};
 async function loadChats(){
@@ -633,12 +736,12 @@ async function loadChats(){
 function chatChip(c){
   const li=el('li','chat-chip');li.dataset.app=c.app||'other';
   const live=Date.now()/1000-c.lastUsedAt<900;
-  li.append(el('i','chat-glyph',(c.label||'?').slice(0,1).toUpperCase()),el('span','',c.label||'Chat'),el('em','',(live?'active · ':'')+ago(c.lastUsedAt)));
+  li.append(el('i','chat-glyph',(c.label||'?').slice(0,1).toUpperCase()),el('span','',c.label||'Chat'),el('em','',(live?t('active · '):'')+ago(c.lastUsedAt)));
   if(live)li.classList.add('live');
   return li;
 }
 function disconnectButton(c){
-  const b=el('button','danger','Disconnect');b.type='button';b.setAttribute('aria-label','Disconnect '+c.label);
+  const b=el('button','danger',t('Disconnect'));b.type='button';b.setAttribute('aria-label','Disconnect '+c.label);
   b.addEventListener('click',async()=>{
     if(!confirm('Disconnect '+c.label+'? It loses access to your JACO account at once. You can connect it again later.'))return;
     b.disabled=true;
@@ -650,16 +753,16 @@ function disconnectButton(c){
 function chatCard(c){
   const row=el('article','card chat-card');row.dataset.app=c.app||'other';
   const head=el('div','chat-head');head.append(el('i','chat-glyph',(c.label||'?').slice(0,1).toUpperCase()),el('h3','',c.label||'Chat'));
-  const how=c.kind==='token'?'Personal token':'Signed in';
-  row.append(head,el('p','','Connected '+day(c.createdAt)+' · last used '+ago(c.lastUsedAt)+' · '+how),
-    el('small','','Can: '+(c.scopes||[]).map(x=>SCOPE_TEXT[x]||x).join(', ')+(c.expiresAt?' · access ends '+day(c.expiresAt)+'':'')));
+  const how=t(c.kind==='token'?'Personal token':'Signed in');
+  row.append(head,el('p','',t('Connected {day} · last used {ago}',{day:day(c.createdAt),ago:ago(c.lastUsedAt)})+' · '+how),
+    el('small','',t('Can: ')+(c.scopes||[]).map(x=>t(SCOPE_TEXT[x]||x)).join(', ')+(c.expiresAt?t(' · access ends ')+day(c.expiresAt):'')));
   const actions=el('div','actions');actions.append(disconnectButton(c));row.append(actions);
   return row;
 }
 function drawChats(){
   const list=Array.isArray(chats)?chats:[];
-  const note=chatsFailed?'Chat connections could not be read right now.':'';
-  const empty='No chat is connected yet. Add ChatGPT, Claude, Gemini or Muse so they can work with your computer.';
+  const note=chatsFailed?t('Chat connections could not be read right now.'):'';
+  const empty=t('No chat is connected yet. Add ChatGPT, Claude, Gemini or Muse so they can work with your computer.');
   const strip=$('chatStrip');
   if(strip){strip.replaceChildren();
     if(list.length)for(const c of list.slice(0,8))strip.append(chatChip(c));
@@ -667,13 +770,13 @@ function drawChats(){
   const full=$('chatList');
   if(full){full.replaceChildren();
     if(list.length)for(const c of list)full.append(chatCard(c));
-    else full.append(card(note?'Unavailable':'No chats connected',note||empty));}
+    else full.append(card(t(note?'Unavailable':'No chats connected'),note||empty));}
   const pair=$('pairChats');
   if(pair){pair.hidden=Boolean(selected);pair.replaceChildren();
-    const box=el('div','hud chats-pair-box');box.append(el('h3','','CONNECTED CHATS'));
+    const box=el('div','hud chats-pair-box');box.append(el('h2','',t('Connected chats')));
     if(list.length){const ul=el('ul','chat-strip');for(const c of list.slice(0,8))ul.append(chatChip(c));box.append(ul);
-      const a=el('a','link-btn','Manage chats');a.href='/link/assistants.html';box.append(a);}
-    else{box.append(el('p','',note||empty));const a=el('a','link-btn','Connect a chat');a.href='/link/assistants.html';box.append(a);}
+      const a=el('a','link-btn',t('Manage chats'));a.href='/link/assistants.html';box.append(a);}
+    else{box.append(el('p','',note||empty));const a=el('a','link-btn',t('Connect a chat'));a.href='/link/assistants.html';box.append(a);}
     pair.append(box);}
 }
 // ---- Core: live command deck. Every number here is measured in this browser or read from the computer; nothing is invented.
@@ -685,11 +788,12 @@ function telemetry(ok,started,path){
 }
 function logEvent(kind,message){tel.events.unshift({t:new Date(),kind,message:String(message).slice(0,80)});if(tel.events.length>8)tel.events.pop();if(activeView==='core')drawEvents();}
 var core={plan:null,approvals:null,memory:null};
-const dashboardPrompt='Computer presence updates automatically. Read the dashboard to load runtime details.';
+const dashboardPrompt=t('Press Update to read work and approvals from the computer.');
 function resetReadViews(){
   freshApprovalsFor=null;approvalReadGeneration++;
   core={plan:null,approvals:null,memory:null};
-  for(const id of ['plans','approvals'])$(id).replaceChildren();
+  for(const id of ['plans','approvals','talkApprovals'])$(id).replaceChildren();
+  $('talkApprovals').hidden=true;text($('talkDecision'),'');
   for(const id of ['plan-status','approvals-status','receipt-status','approval-chain'])if($(id))text($(id),'');
   if($('receipt-id'))$('receipt-id').value='';
   if($('approval-chain'))$('approval-chain').hidden=true;
@@ -698,8 +802,8 @@ function resetReadViews(){
 }
 async function refreshCore(){
   const target=selected;
-  if(!target||socket?.readyState!==WebSocket.OPEN)return text($('dashboard-status'),'Choose an online computer first.');
-  text($('dashboard-status'),'Reading dashboard…');
+  if(!target||socket?.readyState!==WebSocket.OPEN)return text($('dashboard-status'),t('Choose an online computer first.'));
+  text($('dashboard-status'),t('Reading dashboard…'));
   const [plan,approvals,memory]=await Promise.allSettled([
     wsSend('GET','/api/aura/plan',undefined,{timeout:25000}),
     wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000}),
@@ -708,13 +812,28 @@ async function refreshCore(){
   if(target!==selected || socket?.readyState!==WebSocket.OPEN)return;
   core.plan=plan.status==='fulfilled'&& !plan.value?.degraded && Array.isArray(plan.value?.plans)?plan.value:null;
   core.approvals=approvals.status==='fulfilled'&&Array.isArray(approvals.value?.items)?approvals.value:null;
+  if(core.approvals){approvalReadGeneration++;showApprovals(core.approvals.items,target);}
   core.memory=memory.status==='fulfilled'&&Array.isArray(memory.value?.entries)?memory.value:null;
-  text($('dashboard-status'),core.plan&&core.approvals&&core.memory?'Dashboard read at '+new Date().toLocaleTimeString()+'.':'Some dashboard details could not be read.');
+  text($('dashboard-status'),core.plan&&core.approvals&&core.memory?t('Read at {time}.',{time:new Date().toLocaleTimeString()}):t('Some details could not be read.'));
   drawCore();
 }
-function setKpi(id,value,sub,tone){const box=$(id);if(!box)return;text(box.querySelector('b'),value);text(box.querySelector('em'),sub);box.dataset.tone=tone||'';}
+function setKpi(id,value,sub,tone){const box=$(id);if(!box)return;text(box.querySelector('b'),t(value));text(box.querySelector('em'),t(sub));box.dataset.tone=tone||'';}
+// The side panel says what waits for the person and which steps the work is on. Only what the computer returned is shown.
+function drawNow(){
+  const waiting=core.approvals?.items?.length||0,button=$('nowApprovals'),list=$('nowSteps');
+  button.hidden=!waiting;text(button,t('{n} waiting for you',{n:waiting}));
+  list.replaceChildren();
+  if(!core.plan)return;
+  const rows=core.plan.plans.flatMap(p=>Array.isArray(p.nodes)?p.nodes:[]).map(n=>({n,done:planEvidence(n).verified,running:/RUN|ACTIVE|PROGRESS|EXECUT/i.test(String(n.status||''))}));
+  if(!rows.length){list.append(el('li','now-none',t('No work is running.')));return;}
+  for(const r of [...rows.filter(r=>r.running),...rows.filter(r=>!r.running&&!r.done),...rows.filter(r=>r.done)].slice(0,5)){
+    const li=el('li','',r.n.title||r.n.objective||t('Step'));li.dataset.step=r.done?'done':r.running?'running':'waiting';
+    li.append(el('small','',t(r.done?'Verified':r.running?'Running':'Waiting')));list.append(li);
+  }
+}
 function drawCore(){
   if(!$('core'))return;
+  drawNow();
   const host=hosts.find(h=>h.deviceId===selected);const up=Boolean(host?.online&&socket?.readyState===WebSocket.OPEN);
   setKpi('kpiPc',up?'Online':'Offline',(host?.label||'Windows PC').slice(0,22),up?'ok':'bad');
   const nodes=(core.plan?.plans||[]).flatMap(p=>Array.isArray(p.nodes)?p.nodes:[]);
@@ -728,7 +847,7 @@ function drawCore(){
   const mem=Array.isArray(core.memory?.entries)?core.memory.entries.length:null;
   setKpi('kpiMemory',mem===null?'—':String(mem),mem===null?'not read':'knowledge items','');
   const recent=tel.calls.filter(c=>c.ok).slice(-10);const avg=recent.length?Math.round(recent.reduce((a,c)=>a+c.ms,0)/recent.length):null;
-  text($('latency'),avg===null?'—':avg+' ms');text($('latencyNote'),avg===null?'no round trips yet':avg<400?'Fast':avg<1500?'OK':'Slow');
+  text($('latency'),avg===null?'—':avg+' ms');text($('latencyNote'),t(avg===null?'no round trips yet':avg<400?'Fast':avg<1500?'OK':'Slow'));
   const total=tel.ok+tel.fail;const integrity=total?Math.round(tel.ok/total*1000)/10:null;
   text($('integrity'),integrity===null?'—':integrity+'%');
   $('integrityRing').style.setProperty('--p',String(integrity??0));
@@ -738,7 +857,7 @@ function drawCore(){
   const proto=[['protoTls',location.protocol==='https:'?'Active':'Not active',location.protocol==='https:'?'ok':'off'],['protoManual','Per decision · money never auto','ok'],
     ['protoPush',typeof Notification!=='undefined'&&Notification.permission==='granted'?'On':'Off',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ok':'off'],
     ['protoRuntime',unknownRuntime?'Unverified':'Reported',unknownRuntime?'off':'ok']];
-  for(const [id,v,tone] of proto){const n=$(id);text(n,v);n.dataset.tone=tone;}
+  for(const [id,v,tone] of proto){const n=$(id);text(n,t(v));n.dataset.tone=tone;}
   drawFlow();drawEvents();
 }
 function drawFlow(){
@@ -755,18 +874,23 @@ function drawFlow(){
 }
 function drawEvents(){
   const list=$('events');if(!list)return;list.replaceChildren();
-  if(!tel.events.length){list.append(el('li','empty','No events yet in this session.'));return;}
+  if(!tel.events.length){list.append(el('li','empty',t('No events yet in this session.')));return;}
   for(const e of tel.events){const li=el('li',e.kind);li.append(el('time','',e.t.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})),el('i','',e.kind==='bad'?'!':'✓'),el('span','',e.message));list.append(li);}
 }
-document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>selectView(b.dataset.go))); const linkChat=$('linkChatInput'); if(linkChat){const handOff=(mission)=>{const q=$('question');q.value=linkChat.value;selectView('chat');if(mission)$('start').click();else void sendChat();linkChat.value='';};$('linkChatSend').addEventListener('click',()=>handOff(false));$('linkChatMission').addEventListener('click',()=>handOff(true));linkChat.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();handOff(false);}});} document.querySelectorAll('[data-example]').forEach(b=>b.addEventListener('click',()=>{linkChat.value=b.dataset.example;linkChat.focus();}));
+document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>selectView(b.dataset.go)));
+// Examples fill the message box. They never send anything by themselves, and one picked before signing in is kept for this tab.
+const EXAMPLES=/^sv\b/i.test(navigator.language)?{check:'Kontrollera min dator och säg om något behöver åtgärdas.',desktop:'Städa mitt skrivbord och visa ett kvitto på vad som ändrades.',note:'Skriv en kort anteckning åt mig och spara den på datorn.',web:'Öppna webbläsaren och '}
+  :{check:'Check my computer and tell me if anything needs attention.',desktop:'Clean up my desktop and show me a receipt of what changed.',note:'Write a short note for me and save it on my computer.',web:'Open the browser and '};
+function useExample(name){const box=$('question');if(!EXAMPLES[name])return;box.value=EXAMPLES[name];setMode(name==='check'?'ask':'mission');fitComposer();box.focus();box.setSelectionRange(box.value.length,box.value.length);}
+document.querySelectorAll('[data-example]').forEach(b=>b.addEventListener('click',()=>{selectView('core');useExample(b.dataset.example);}));
+document.querySelectorAll('[data-draft]').forEach(a=>a.addEventListener('click',()=>{try{sessionStorage.setItem('jaco.link.draft',a.dataset.draft);}catch{/* private mode: the sign-in still works */}}));
+function useSavedExample(){try{const name=sessionStorage.getItem('jaco.link.draft');sessionStorage.removeItem('jaco.link.draft');if(name&&!$('question').value)useExample(name);}catch{/* nothing was kept */}}
+$('question').addEventListener('input',fitComposer);
+manualButton('talkHistory',()=>refreshChat().catch(e=>{throw Error(t('Earlier messages could not be read: ')+e.message);}));
 addEventListener('resize',()=>{if(activeView==='core')drawFlow();});
 
 $('wakeButton').addEventListener('click',sendWake);
 $('linkStartButton').addEventListener('click',startLink);
 renderLinkStart();
+mountGauges({document,t});
 void initialize();
-
-
-
-
-mountGauges({document});

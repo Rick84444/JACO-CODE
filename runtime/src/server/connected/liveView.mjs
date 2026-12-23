@@ -27,7 +27,7 @@ export function createLiveView({ access, receipts, team, frame, listWindows, ima
     if (access() === 'off') return { state: 'OFF', reason: 'WORKSPACE_TOOLS_OFF' };
     if (!imagesAllowed()) return { state: 'OFF', reason: 'SCREEN_IMAGES_NOT_ALLOWED' };
     const live = frame();
-    if (live?.state !== 'OK') return { state: 'OFF', reason: live?.error || 'LASER_VISION_STREAM_MISSING' };
+    if (live?.state !== 'OK') return { state: 'OFF', reason: live?.error || 'WITNESS_STREAM_MISSING' };
     // Read after the frame and without a cache.
     const windows = await listWindows().catch(() => null);
     const list = windows?.ok && Array.isArray(windows.data?.windows) ? windows.data.windows : null;
@@ -39,7 +39,7 @@ export function createLiveView({ access, receipts, team, frame, listWindows, ima
     if (live.sha256 === have) return { state: 'SAME', sha256: live.sha256, at: live.at };
     if (picture.sha256 !== live.sha256) {
       try { picture = { sha256: live.sha256, image: render(live.png) }; }
-      catch { return { state: 'OFF', reason: 'LASER_VISION_FRAME_UNREADABLE' }; }
+      catch { return { state: 'OFF', reason: 'WITNESS_FRAME_UNREADABLE' }; }
     }
     if (!picture.image) return { state: 'OFF', reason: 'SCREEN_IMAGE_TOO_LARGE' };
     return { state: 'LIVE', sha256: live.sha256, at: live.at, width: picture.image.width, height: picture.image.height, mimeType: 'image/png', data: picture.image.png.toString('base64') };

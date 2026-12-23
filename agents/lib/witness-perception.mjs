@@ -1,4 +1,10 @@
-// LASER VISION continuous perception.
+// JACO Witness — continuous, read-only perception with verified receipts.
+//
+// Naming: JACO Compute acts, JACO Witness proves. The user-facing name in Link and
+// Desktop is AI Run Computer. Legacy Laser Vision schema strings and
+// JACO_LASER_VISION_* environment variables are still read (never written), so
+// receipts, published frames and operator configuration from before the rename
+// keep working.
 //
 // One read-only capture loop over the existing Win32 screenshot bridge. It keeps a short
 // in-memory ring of frames, detects which screen regions changed between frames, and lets the
@@ -6,24 +12,33 @@
 // input, never sends pixels to a model and never upgrades a dispatch into a verified effect:
 // a visible change in the target window is evidence that *something* happened there, not that
 // the intended outcome was reached.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { missionScreenshotPath } from './mission-screen-frame.mjs';
 
 // Same state root as the mission screenshot, so the runtime view and the executor agree.
-export function laserVisionStreamDir(env = process.env) {
-  return join(dirname(missionScreenshotPath(env)), 'laser-vision');
+export function witnessStreamDir(env = process.env) {
+  return join(dirname(missionScreenshotPath(env)), 'witness');
 }
 
-// Continuous perception runs whenever Aura has virtual input; JACO_LASER_VISION_CONTINUOUS=0 turns it off.
+// Canonical JACO_WITNESS_* wins; legacy JACO_LASER_VISION_* is read as fallback.
+export function witnessEnv(env, name) {
+  return env?.[`JACO_WITNESS_${name}`] ?? env?.[`JACO_LASER_VISION_${name}`];
+}
+
+// Continuous perception runs whenever Aura has virtual input; JACO_WITNESS_CONTINUOUS=0 turns it off.
 export function continuousPerceptionEnabled(grant, env = process.env) {
-  return Boolean(grant?.allowed) && env.JACO_LASER_VISION_CONTINUOUS !== '0';
+  return Boolean(grant?.allowed) && witnessEnv(env, 'CONTINUOUS') !== '0';
 }
 
-export const PERCEPTION_SCHEMA = 'jaco.laser-vision-frame/v1';
-export const CONSEQUENCE_SCHEMA = 'jaco.laser-vision-consequence/v1';
+export const PERCEPTION_SCHEMA = 'jaco.witness-frame/v1';
+export const CONSEQUENCE_SCHEMA = 'jaco.witness-consequence/v1';
+// Read-only legacy aliases: frames published before the rename stay readable.
+export const LEGACY_PERCEPTION_SCHEMA = 'jaco.laser-vision-frame/v1';
+export const LEGACY_CONSEQUENCE_SCHEMA = 'jaco.laser-vision-consequence/v1';
+const ACCEPTED_PERCEPTION_SCHEMAS = new Set([PERCEPTION_SCHEMA, LEGACY_PERCEPTION_SCHEMA]);
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const MAX_PNG_BYTES = 8_000_000;
 
@@ -163,28 +178,70 @@ function validCapture(result) {
 
 /**
  * capture(): Promise<{ok, sessionId, width, height, capture, png: Buffer}> — a read-only screenshot.
- * publishDir: when set, the newest frame is written atomically (stream.png + stream.json) for the
- * authenticated operator view; nothing else is persisted.
+ * publishDir: when set, the newest frame is published for the authenticated operator view;
+ * nothing else is persisted. Publication is versioned: stream-<seq>.png is renamed into place
+ * first, then stream.json is atomically renamed over the old metadata pointing at that file
+ * with its sha256. A reader therefore always sees either the previous complete frame or the
+ * new one, never new pixels under old metadata (the old stream.png-first order produced
+ * hash-mismatch windows, and renaming over an open stream.png can fail on Windows).
+ * Legacy metadata without a file field still reads stream.png.
  */
-export function createLaserVisionPerception({
+export function createWitnessPerception({
   capture, intervalMs = 400, ringSize = 8, threshold = 6, publishDir = null,
   now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout, onError = () => {},
+  renameImpl = renameSync, renameRetryMs = 15,
 } = {}) {
-  if (typeof capture !== 'function') throw new Error('LASER_VISION_CAPTURE_REQUIRED');
+  if (typeof capture !== 'function') throw new Error('WITNESS_CAPTURE_REQUIRED');
   const period = Math.max(150, Math.min(Number(intervalMs) || 400, 5000));
   const ring = [];
   const waiters = new Set();
   let running = false, timer = null, seq = 0, failures = 0, lastError = null, inFlight = null;
+  // Generation invalidates in-flight ticks on stop/start: a capture that
+  // resolves after stop must not publish, settle waiters or schedule a tick.
+  let generation = 0, lastPublishedSeq = 0, publishChain = Promise.resolve();
 
-  function publish(frame) {
-    if (!publishDir) return;
+  // Bounded retry for Windows rename-over-open-file failures. The delay uses
+  // the real clock on purpose: an injected fake timer must not stall publish.
+  async function renameWithRetry(from, to, gen) {
+    for (let attempt = 0; ; attempt++) {
+      try { renameImpl(from, to); return; }
+      catch (error) {
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(error?.code) || attempt >= 6) throw error;
+        await new Promise(r => setTimeout(r, renameRetryMs * (attempt + 1)));
+        if (gen !== generation) throw Object.assign(new Error('WITNESS_PUBLISH_SUPERSEDED'), { code: 'WITNESS_PUBLISH_SUPERSEDED' });
+      }
+    }
+  }
+
+  async function doPublish(frame, gen) {
+    // Serialized by publishChain; an older seq never overwrites a newer one,
+    // and a stopped generation never publishes.
+    if (gen !== generation || frame.seq <= lastPublishedSeq) return;
+    const file = `stream-${frame.seq}.png`;
+    const unique = `${process.pid}-${frame.seq}-${randomUUID()}`;
+    const pngTmp = join(publishDir, `.stream-${unique}.png.tmp`);
+    const metaTmp = join(publishDir, `.stream-${unique}.json.tmp`);
     try {
       mkdirSync(publishDir, { recursive: true });
-      const png = join(publishDir, 'stream.png'), meta = join(publishDir, 'stream.json');
-      writeFileSync(png + '.tmp', frame.png); renameSync(png + '.tmp', png);
+      writeFileSync(pngTmp, frame.png);
+      await renameWithRetry(pngTmp, join(publishDir, file), gen);
+      if (gen !== generation) return; // stop() cleared the stream; orphan pruned later
       const { png: _bytes, signature: _sig, ...rest } = frame;
-      writeFileSync(meta + '.tmp', JSON.stringify(rest)); renameSync(meta + '.tmp', meta);
-    } catch (error) { onError(error); }
+      writeFileSync(metaTmp, JSON.stringify({ ...rest, file }));
+      await renameWithRetry(metaTmp, join(publishDir, 'stream.json'), gen);
+      lastPublishedSeq = frame.seq;
+      prunePublished(publishDir, frame.seq);
+    } catch (error) {
+      if (error?.code !== 'WITNESS_PUBLISH_SUPERSEDED') onError(error);
+    } finally {
+      for (const tmp of [pngTmp, metaTmp]) { try { unlinkSync(tmp); } catch {} }
+    }
+  }
+
+  function publish(frame, gen) {
+    if (!publishDir) return Promise.resolve();
+    publishChain = publishChain.then(() => doPublish(frame, gen), () => doPublish(frame, gen));
+    return publishChain;
   }
 
   function settleWaiters(frame) {
@@ -203,13 +260,21 @@ export function createLaserVisionPerception({
     }
   }
 
-  async function tick() {
-    timer = null;
-    if (!running) return;
+  function scheduleTick(gen, delay) {
+    if (!running || gen !== generation) return;
+    if (timer) clearTimer(timer);
+    timer = setTimer(() => { timer = null; return tick(gen); }, delay);
+  }
+
+  async function tick(gen) {
+    if (!running || gen !== generation) return;
+    const flight = (async () => capture())();
+    inFlight = flight;
     try {
-      inFlight = capture();
-      const result = await inFlight;
-      if (!validCapture(result) || !Buffer.isBuffer(result.png)) throw new Error(result?.error || 'LASER_VISION_CAPTURE_INVALID');
+      const result = await flight;
+      // Stopped or restarted while capturing: discard, never publish/settle.
+      if (!running || gen !== generation) return;
+      if (!validCapture(result) || !Buffer.isBuffer(result.png)) throw new Error(result?.error || 'WITNESS_CAPTURE_INVALID');
       const signature = frameSignature(decodePng(result.png));
       const previous = ring.at(-1);
       const sameSession = previous && previous.sessionId === result.sessionId;
@@ -226,24 +291,39 @@ export function createLaserVisionPerception({
       ring.push(frame);
       if (ring.length > ringSize) ring.shift();
       failures = 0; lastError = null;
-      publish(frame);
+      await publish(frame, gen);
+      if (!running || gen !== generation) return;
       settleWaiters(frame);
     } catch (error) {
+      if (!running || gen !== generation) return;
       failures++; lastError = error instanceof Error ? error.message : String(error);
       onError(error);
-    } finally { inFlight = null; }
+    } finally { if (inFlight === flight) inFlight = null; }
     // Back off on repeated failures (locked screen, session switch) instead of spinning.
-    if (running) timer = setTimer(tick, failures ? Math.min(period * 2 ** Math.min(failures, 5), 10_000) : period);
+    scheduleTick(gen, failures ? Math.min(period * 2 ** Math.min(failures, 5), 10_000) : period);
   }
 
   return {
-    start() { if (running) return; if (publishDir) clearPublishedFrame(publishDir); running = true; timer = setTimer(tick, 0); },
+    start() {
+      if (running) return;
+      generation++;
+      if (publishDir) clearPublishedFrame(publishDir);
+      running = true;
+      scheduleTick(generation, 0);
+    },
     async stop() {
+      // Invalidate the in-flight tick first, clear the published frame at
+      // once so it cannot be served as live, then wait for the tick and any
+      // serialized publish to settle and clear again.
+      generation++;
       running = false;
       if (timer) clearTimer(timer);
       timer = null;
       for (const waiter of waiters) waiter.finish({ observed: false, reason: 'PERCEPTION_STOPPED' });
+      if (publishDir) clearPublishedFrame(publishDir);
       await inFlight?.catch?.(() => {});
+      await publishChain.catch(() => {});
+      if (publishDir && !running) clearPublishedFrame(publishDir);
     },
     get running() { return running; },
     latest() { return ring.at(-1) || null; },
@@ -295,26 +375,31 @@ export function inspectPublishedFrame(dir, { maxAgeMs = 3000, now = Date.now(), 
   try { meta = JSON.parse(read(join(dir, 'stream.json'), 'utf8')); }
   catch (error) {
     return error?.code === 'ENOENT'
-      ? { state: 'MISSING', error: 'LASER_VISION_STREAM_MISSING' }
-      : { state: 'CORRUPT', error: 'LASER_VISION_STREAM_META_CORRUPT' };
+      ? { state: 'MISSING', error: 'WITNESS_STREAM_MISSING' }
+      : { state: 'CORRUPT', error: 'WITNESS_STREAM_META_CORRUPT' };
   }
+  // Versioned metadata names its frame file; legacy metadata reads stream.png.
+  // Anything else is refused, never resolved as a path.
+  const file = meta?.file === undefined ? 'stream.png' : meta.file;
+  if (file !== 'stream.png' && !/^stream-\d+\.png$/.test(file))
+    return { state: 'CORRUPT', error: 'WITNESS_STREAM_META_INVALID', at: meta?.at ?? null };
   let png;
-  try { png = read(join(dir, 'stream.png')); }
+  try { png = read(join(dir, file)); }
   catch (error) {
     return error?.code === 'ENOENT'
-      ? { state: 'MISSING', error: 'LASER_VISION_STREAM_MISSING', at: meta?.at ?? null }
-      : { state: 'CORRUPT', error: 'LASER_VISION_STREAM_FRAME_CORRUPT', at: meta?.at ?? null };
+      ? { state: 'MISSING', error: 'WITNESS_STREAM_MISSING', at: meta?.at ?? null }
+      : { state: 'CORRUPT', error: 'WITNESS_STREAM_FRAME_CORRUPT', at: meta?.at ?? null };
   }
   const ageMs = now - Date.parse(meta?.at || '');
-  if (meta?.schema !== PERCEPTION_SCHEMA) return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_SCHEMA_INVALID', at: meta?.at ?? null };
-  if (!Number.isFinite(ageMs) || ageMs < 0) return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_TIME_INVALID', at: meta.at ?? null };
+  if (!ACCEPTED_PERCEPTION_SCHEMAS.has(meta?.schema)) return { state: 'CORRUPT', error: 'WITNESS_STREAM_SCHEMA_INVALID', at: meta?.at ?? null };
+  if (!Number.isFinite(ageMs) || ageMs < 0) return { state: 'CORRUPT', error: 'WITNESS_STREAM_TIME_INVALID', at: meta.at ?? null };
   if (!Number.isSafeInteger(meta.sessionId) || meta.sessionId <= 0 || !/^[a-f0-9]{64}$/.test(meta.sha256 || ''))
-    return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_META_INVALID', at: meta.at, ageMs };
+    return { state: 'CORRUPT', error: 'WITNESS_STREAM_META_INVALID', at: meta.at, ageMs };
   if (!png.subarray(0, 8).equals(PNG_SIGNATURE) || createHash('sha256').update(png).digest('hex') !== meta.sha256)
-    return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_HASH_MISMATCH', at: meta.at, ageMs, seq: meta.seq ?? null };
-  if (ageMs > maxAgeMs) return { state: 'STALE', error: 'LASER_VISION_STREAM_STALE', at: meta.at, ageMs, seq: meta.seq ?? null, sha256: meta.sha256 };
+    return { state: 'CORRUPT', error: 'WITNESS_STREAM_HASH_MISMATCH', at: meta.at, ageMs, seq: meta.seq ?? null };
+  if (ageMs > maxAgeMs) return { state: 'STALE', error: 'WITNESS_STREAM_STALE', at: meta.at, ageMs, seq: meta.seq ?? null, sha256: meta.sha256 };
   return { state: 'OK', error: null, at: meta.at, ageMs, seq: meta.seq, sessionId: meta.sessionId,
-    sha256: meta.sha256, changed: meta.changed === true, regions: meta.regions || [], png };
+    sha256: meta.sha256, changed: meta.changed === true, regions: meta.regions || [], file, png };
 }
 
 // Read the published frame for the operator view. Verified against its own metadata.
@@ -325,7 +410,30 @@ export function readPublishedFrame(dir, options = {}) {
   return rest;
 }
 
+const VERSIONED_FRAME = /^stream-(\d+)\.png$/;
+const PUBLISH_TMP = /^\.stream-.*\.tmp$|^stream\.(?:png|json)\.tmp$/;
+
+// Keep the current and previous versioned frames (a reader that just read the
+// previous metadata must still find its file); drop older frames and tmp files.
+function prunePublished(dir, currentSeq) {
+  let names;
+  try { names = readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    const versioned = VERSIONED_FRAME.exec(name);
+    if ((versioned && Number(versioned[1]) < currentSeq - 1) || PUBLISH_TMP.test(name)) {
+      try { unlinkSync(join(dir, name)); } catch {}
+    }
+  }
+}
+
 // Remove published frames when perception stops, so a stale view is never served as live.
 export function clearPublishedFrame(dir) {
   for (const name of ['stream.json', 'stream.png']) { try { unlinkSync(join(dir, name)); } catch {} }
+  let names;
+  try { names = readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    if (VERSIONED_FRAME.test(name) || PUBLISH_TMP.test(name)) {
+      try { unlinkSync(join(dir, name)); } catch {}
+    }
+  }
 }

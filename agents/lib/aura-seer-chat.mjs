@@ -96,7 +96,7 @@ export function buildAuraSeerPrompts({
     'Only the tools listed under TOOLS may be called. start_goal only when it is listed and the operator has ordered the mission; treat an explicit clear work order as that instruction, not as a request for another confirmation.',
     `TOOLS:\n${toolCatalog}`,
   ].join('\n') : null;
-  const perceptionHint = /(?:target[ _-]?track|dom[ _-]?track|laser[ _-]?vision|browser|website|button|click|navigate|screen|webb|sida|skärm|fönster|knapp|klick|hitta|öppna)/i.test(userMessage) ? 'TARGET TRACK is Auras cross-surface target-tracking capability, not a browser-only agent. For finding a browser control, prefer ONE target_track call with {target:"the visible name"}; it observes and falls back to accessibility only if needed. Never require the operator to name DOM, CDP or multiple low-level reads. dom_track is the legacy browser-only alias. When an authorized mission already knows the target on an attached tab, browser-click/browser-type re-identify it at the actuator; do not add redundant exploratory calls. On Windows use authorized desktop-windows/desktop-observe/desktop-action with UIA Target Track; on Android use its own authorized mission tools. LASER VISION maps to nova_screenshot for browser pixels or a mission screenshot for desktop. Observations are not clicks or proof of completion. Check mcp_catalog and actual mission permissions; do not claim readiness without live evidence or visual understanding without a compatible model.' : null;
+  const perceptionHint = /(?:target[ _-]?track|dom[ _-]?track|witness|laser[ _-]?vision|browser|website|button|click|navigate|screen|webb|sida|skärm|fönster|knapp|klick|hitta|öppna)/i.test(userMessage) ? 'TARGET TRACK is Auras cross-surface target-tracking capability, not a browser-only agent. For finding a browser control, prefer ONE target_track call with {target:"the visible name"}; it observes and falls back to accessibility only if needed. Never require the operator to name DOM, CDP or multiple low-level reads. dom_track is the legacy browser-only alias. When an authorized mission already knows the target on an attached tab, browser-click/browser-type re-identify it at the actuator; do not add redundant exploratory calls. On Windows use authorized desktop-windows/desktop-observe/desktop-action with UIA Target Track; on Android use its own authorized mission tools. JACO Witness maps to nova_screenshot for browser pixels or a mission screenshot for desktop. Observations are not clicks or proof of completion. Check mcp_catalog and actual mission permissions; do not claim readiness without live evidence or visual understanding without a compatible model.' : null;
   const operatorRules = standingOperatorRules(workspaceRoot);
   const policy = standingPolicySnapshot(workspaceRoot);
   const policyDecisions = Object.entries(policy).map(([name,value])=>name+'='+value.status+(value.revision!=null?'@'+value.revision:'')).join(', ');
@@ -172,7 +172,7 @@ const MAX_TOOL_ROUNDS = 20;
 const MAX_TOOL_CALLS = 20;
 const MAX_BATCH = 4;
 // Only known read contracts may share a batch. State-changing or unknown contracts require a fresh model turn.
-const BATCH_READ_TOOLS = new Set(['attachment_read','health','termux_services','mcp_catalog','desktop_catalog','mcp_discover','repo_list','repo_read','jaco_source','mission_get','mission_list','agent_team','aura_runtime','org_mandate','causal_workspace','git_status','git_log','git_pr','mcp_read','seer_goals','gameboard_context','seer_memory','web_fetch','web_search','policy_get','dom_track','laser_vision','target_track','aura_functions','current_work','runtime_events']);
+const BATCH_READ_TOOLS = new Set(['attachment_read','health','termux_services','mcp_catalog','desktop_catalog','mcp_discover','repo_list','repo_read','jaco_source','mission_get','mission_list','agent_team','aura_runtime','org_mandate','causal_workspace','git_status','git_log','git_pr','mcp_read','seer_goals','gameboard_context','seer_memory','web_fetch','web_search','policy_get','dom_track','witness','target_track','aura_functions','current_work','runtime_events']);
 
 // Keep model context bounded, without silently dropping the latest operator message.
 // The newest receipt gets the most detail; older receipts are compact references.
@@ -357,6 +357,9 @@ export function fitCompactPrompts(options, tools = {}, maxBytes = LOCAL_PROMPT_T
 
 // `toolbox` = { observe(): Promise<string>, tools: { name: { description, run(args) } } }.
 // Every tool result is recorded as a receipt; the model may only cite what a receipt shows.
+// Tells a listening interface which tool runs now. A display that fails never touches the turn.
+function reportStep(input,name,state){try{input.onStep?.({name,state});}catch{/* display only */}}
+
 async function runToolLoop(input, fetchImpl){
   const toolbox = input.toolbox;
   const tools = toolbox.tools || {};
@@ -438,6 +441,7 @@ async function runToolLoop(input, fetchImpl){
     for(const call of calls){
       const at=new Date().toISOString();
       let ok=false,result,unknown=false;
+      reportStep(input,call.name,'running');
       try{
         result=await tools[call.name].run(call.args);
         unknown=result?.outcomeUnknown===true||result?.dispatchState==='UNKNOWN';
@@ -449,6 +453,7 @@ async function runToolLoop(input, fetchImpl){
       try{text=(typeof result==='string'?result:JSON.stringify(result)??'null').slice(0,6000);}
       catch{text='ERROR: TOOL_RESULT_SERIALIZATION_FAILED';ok=false;unknown=!BATCH_READ_TOOLS.has(call.name);}
       receipts.push({name:call.name,args:call.args,ok,at,...(unknown?{outcomeUnknown:true}:{})});
+      reportStep(input,call.name,unknown?'unknown':ok?'ok':'failed');
       transcriptEntries.push({call,at,ok,text});
       if(unknown&&!BATCH_READ_TOOLS.has(call.name)){
         return {completion:{...completion,text:'A tool action has an unknown outcome. It was not retried. Inspect the current state before taking another action.'},receipts,modelCosts};

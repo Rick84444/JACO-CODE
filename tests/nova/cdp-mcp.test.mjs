@@ -84,11 +84,11 @@ test('perception capability labels are discoverable without new authority or too
     const tools=(await (await rpc('tools/list')).json()).result.tools;
     for(const name of ['nova_observe','nova_ax','nova_html','nova_screenshot']){
       const t=tools.find(t=>t.name===name);
-      assert.match(t.description,name==='nova_screenshot'?/LASER VISION/:/TARGET TRACK \(browser\/CDP\)/);
+      assert.match(t.description,name==='nova_screenshot'?/JACO Witness/:/TARGET TRACK \(browser\/CDP\)/);
       assert.equal(t.annotations.readOnlyHint,true);
     }
-    assert.ok(!tools.some(t=>['dom_track','laser_vision'].includes(t.name)));
-    const r=await (await rpc('tools/call',{name:'laser_vision'})).json();
+    assert.ok(!tools.some(t=>['dom_track','witness'].includes(t.name)));
+    const r=await (await rpc('tools/call',{name:'witness'})).json();
     assert.equal(r.error.code,-32602);
   },async()=>{throw Error('UNEXPECTED_UPSTREAM');});
 });

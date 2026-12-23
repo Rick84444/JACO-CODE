@@ -10,7 +10,7 @@ const turn = image => ({
   model: 'models/gemini-3.8-flash', max_tokens: 2048,
   messages: [
     { role: 'system', content: 'You are Aura.' },
-    { role: 'user', content: [{ type: 'text', text: 'Laser Vision: current mission screen.' }, ...(image ? [{ type: 'image_url', image_url: { url: image } }] : [])] },
+    { role: 'user', content: [{ type: 'text', text: 'JACO Witness: current mission screen.' }, ...(image ? [{ type: 'image_url', image_url: { url: image } }] : [])] },
   ],
 });
 
