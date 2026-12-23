@@ -124,7 +124,7 @@ async function form(request, limit = 8192) {
  * @param {{origin:string, secret:string, sessionSecret:string, admits:(session:any)=>boolean, member:()=>Promise<string|null>,
  *   grants:(sub:string)=>any, allow?:(identity:string, limit:number)=>Promise<boolean>}} options
  */
-export function createIssuer({ origin, secret, sessionSecret, admits, member, grants, termsAccepted = async () => false, allow = async () => true }) {
+export function createIssuer({ origin, secret, sessionSecret, admits, member, grants, termsAccepted = async () => false, allow = async () => true, isOwner = () => false }) {
   const resource = origin + '/mcp';
   /** A pinned metadata-document client, or a client that registered itself through /oauth/register. */
   async function clientFor(clientId) {
@@ -223,11 +223,14 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     if (!await termsAccepted(session.sub)) return termsRedirect(cookie);
     const client = await clientFor(pending.c);
     const consent = await seal(secret, 'consent', { q: pending, s: session.sub, g: random(24), e: Date.now() + REQUEST_SECONDS * 1000 });
-    const boxes = pending.p.map(s => `<label><input type="checkbox" name="scope" value="${esc(s)}" checked${s === 'jaco.read' ? ' disabled' : ''}><span>${esc(SCOPES[s][lang])}</span></label>`).join('');
+    const boxes = pending.p.map(s => `<label><input type="checkbox" name="scope" value="${esc(s)}"${s === 'jaco.read' ? ' checked disabled' : ''}><span>${esc(SCOPES[s][lang])}</span></label>`).join('');
+    const permissionHelp = sv
+      ? 'Grundåtkomst visar datorer, status och plan. Övriga behörigheter är av från början och aktiveras var för sig. Lokala mandat och godkännanden gäller fortfarande.'
+      : 'Base access is limited to computers, status and plan. Other permissions are off by default and enabled individually. Local mandates and approvals still apply.';
     const local = pending.r.startsWith('http:') ? `<p>${sv ? 'Svaret skickas till en app på den här datorn. Fortsätt bara om du själv startade anslutningen.' : 'The answer goes to an app on this computer. Continue only if you started this connection yourself.'}</p>` : '';
     const privacy = sv ? `Frågor och svar passerar jacocode.com och ${client.name}. Du kan ta bort åtkomsten på` : `Questions and answers pass through jacocode.com and ${client.name}. You can remove access at`;
     return page(lang, sv ? `Låt ${client.name} nå ditt JACO` : `Let ${client.name} reach your JACO`,
-      `<p>${account}</p>${local}<form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="${esc(consent)}">${boxes}<div class="row"><button class="go" name="decision" value="allow">${sv ? 'Tillåt' : 'Allow'}</button><button name="decision" value="deny">${sv ? 'Avbryt' : 'Cancel'}</button></div></form><p><small>${privacy} <a href="/connect">jacocode.com/connect</a>.</small></p>`, { cookie });
+      `<p>${account}</p>${local}<p>${permissionHelp}</p><form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="${esc(consent)}">${boxes}<div class="row"><button class="go" name="decision" value="allow">${sv ? 'Tillåt' : 'Allow'}</button><button name="decision" value="deny">${sv ? 'Avbryt' : 'Cancel'}</button></div></form><p><small>${privacy} <a href="/connect">jacocode.com/connect</a>.</small></p>`, { cookie });
   }
   async function decide(request) {
     const lang = language(request), sv = lang === 'sv';
@@ -245,7 +248,7 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
     const ticked = fields.getAll('scope');
     const code = await mint('code', session.sub, held.g);
     const issued = await grants(session.sub).issue({ id: held.g, codeHash: code.hash, challenge: q.h, clientId: q.c, clientName: (await clientFor(q.c)).name,
-      redirectUri: q.r, scopes: q.p.filter(s => s === 'jaco.read' || ticked.includes(s)), member: await member() });
+      redirectUri: q.r, scopes: q.p.filter(s => s === 'jaco.read' || ticked.includes(s)), member: await member(), exempt: isOwner(session) === true });
     return issued ? back(q.r, { code: code.token, state: q.t }) : again();
   }
   async function token(request) {
@@ -287,19 +290,19 @@ export function createIssuer({ origin, secret, sessionSecret, admits, member, gr
       return path === '/oauth/token' ? token(request) : revoke(request);
     },
     /** A personal access token for an assistant that cannot sign in with OAuth. Shown to the owner once; stored only as a hash. */
-    async personalToken(sub, { name, scopes }) {
+    async personalToken(sub, { name, scopes }, session = null) {
       const label = typeof name === 'string' ? name.trim() : '';
       const wanted = Array.isArray(scopes) ? ALL_SCOPES.filter(s => scopes.includes(s)) : [];
       if (!SUB.test(sub) || label.length < 1 || label.length > 60 || !wanted.length) return null;
       const id = random(24), minted = await mint('pat', sub, id);
-      if (!await grants(sub).issueToken({ id, hash: minted.hash, clientName: label, scopes: wanted.includes('jaco.read') ? wanted : ['jaco.read', ...wanted], member: await member() })) return null;
+      if (!await grants(sub).issueToken({ id, hash: minted.hash, clientName: label, scopes: wanted.includes('jaco.read') ? wanted : ['jaco.read', ...wanted], member: await member(), exempt: isOwner(session) === true })) return null;
       return { token: 'jpat_' + minted.token, name: label, scopes: wanted.includes('jaco.read') ? wanted : ['jaco.read', ...wanted], expiresInDays: 90 };
     },
     /** @returns {Promise<{sub:string, grant:string, scopes:string[], expiresAt:number}|null>} */
     async verify(bearer) {
       const held = String(bearer || '').startsWith('jpat_') ? await open('pat', String(bearer).slice(5)) : await open('access', bearer);
       const result = held && await grants(held.sub).verify({ id: held.grant, accessHash: held.hash, member: await member() });
-      return result ? { sub: held.sub, grant: held.grant, scopes: result.scopes, expiresAt: result.expiresAt * 1000 } : null;
+      return result ? { sub: held.sub, grant: held.grant, scopes: result.scopes, expiresAt: result.expiresAt * 1000, exempt: result.exempt === true } : null;
     },
   };
 }

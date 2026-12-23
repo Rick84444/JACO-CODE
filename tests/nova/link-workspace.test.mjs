@@ -232,6 +232,41 @@ test('one approval per mission: changes apply inside it, never outside, and it e
   assert.equal(ws.access(), 'act');
 });
 
+test('mission transitions never wipe the mandate; the write receipt carries its mandateId', t => {
+  const { ws, actions } = build(t); ws.setAccess('act');
+  const mandate = ws.setMandate({ purpose: 'Build the harness with the user', scope: ['read', 'write', 'edit'], chat: 'Muse' });
+  ws.startMission({ goal: 'A separate mission', hours: 1 });
+  assert.equal(ws.mandate().mandateId, mandate.mandateId, 'starting a mission keeps the mandate');
+  ws.endMission();
+  assert.equal(ws.mandate().mandateId, mandate.mandateId, 'ending a mission keeps the mandate');
+  const hash = ws.read({ path: 'src/a.txt' }).sha256;
+  const done = ws.proposeWrite({ path: 'src/a.txt', content: 'mandated\n', expectedHash: hash, chat: 'Muse' });
+  assert.equal(done.status, 'DONE'); assert.equal(done.verified, true);
+  assert.equal(done.mandateId, mandate.mandateId, 'receipt mandateId is filled, never null');
+  assert.equal(actions.at(-1).mandateId, mandate.mandateId);
+  const receipt = ws.status(done.actionId);
+  assert.equal(receipt.status, 'DONE'); assert.equal(receipt.verified, true);
+  assert.equal(receipt.mandateId, mandate.mandateId); assert.equal(receipt.afterHash, done.sha256);
+  ws.revokeMandate();
+  refused(() => ws.proposeWrite({ path: 'src/a.txt', content: 'outside\n' }), 'MANDATE_REQUIRED');
+});
+
+test('a mission-only write receipt carries missionId and no invented mandateId', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-mission-receipt-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'a.txt'), 'one\n');
+  const actions = [];
+  const ws = createLinkWorkspace({ file: path.join(root, '.state', 'ws.json'), root: () => root, protectedRoots: [],
+    queue: a => actions.push(a), find: id => actions.find(a => a.id === id), onMissionAction: () => {} });
+  ws.setAccess('act');
+  const started = ws.startMission({ goal: 'Mission only', hours: 1 });
+  const running = ws.proposeWrite({ path: 'a.txt', content: 'two\n' });
+  assert.equal(running.status, 'RUNNING'); assert.equal(running.mission.id, started.mission.id);
+  const receipt = ws.status(running.actionId);
+  assert.equal(receipt.missionId, started.mission.id);
+  assert.equal(receipt.mandateId, undefined, 'no mandate, no mandateId: never fabricated');
+});
+
 test('no open project: computer tools use ~/JACO Workspace, and a folder that cannot be made has its own code', t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-home-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -278,7 +313,7 @@ test('activate, named command and eyes-hands run only inside their mandate scope
   const ws = createLinkWorkspace({ file: path.join(dir, 'state', 'access.json'), root: () => project,
     protectedRoots: [path.join(dir, 'state')], queue: a => actions.push(a), find: id => actions.find(a => a.id === id),
     runtimeInfo: () => ({ version: '0.25.4' }),
-    eyesHandsStatus: async () => ({ laserVision: { streamDir: 'x' }, handsOff: { android: { evidenceState: 'UNAVAILABLE' } }, nova: { plans: [] }, browser: { evidenceState: 'UNAVAILABLE' } }),
+    eyesHandsStatus: async () => ({ laserVision: { streamDir: 'x', state: 'OK', error: null }, handsOff: { android: { evidenceState: 'UNAVAILABLE' } }, nova: { plans: [] }, browser: { evidenceState: 'UNAVAILABLE' } }),
     runNamed: async () => ({ exitCode: 0, output: '## main\n' }) });
   ws.setMandate({ purpose: 'etapp3', scope: ['read', 'write'], folder: project, chat: 'test' });
   await assert.rejects(() => ws.activate({ chat: 'test' }), e => e.message === 'MANDATE_REQUIRED');
@@ -295,4 +330,40 @@ test('activate, named command and eyes-hands run only inside their mandate scope
   assert.equal(eyes.state, 'OK'); assert.equal(eyes.handsOff.android.evidenceState, 'UNAVAILABLE');
   assert.equal(actions.filter(a => a.type === 'activate').length, 1);
   assert.equal(actions.filter(a => a.type === 'named_command').length, 1);
+});
+
+
+test('standing local action access survives reopening without a mandate', async t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-standing-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const file=path.join(root,'state','access.json'), project=path.join(root,'project');
+  fs.mkdirSync(project); fs.writeFileSync(path.join(project,'note.txt'),'before');
+  const make=()=>createLinkWorkspace({file,root:()=>project,standingAccess:true,queue:()=>{},find:()=>null,runNamed:async()=>({exitCode:0,output:'ok'})});
+  const ws=make(); ws.setAccess('act');
+  const result=ws.proposeWrite({path:'note.txt',content:'after'});
+  assert.equal(result.status,'DONE'); assert.equal(result.mandateId,null);
+  assert.equal(fs.readFileSync(path.join(project,'note.txt'),'utf8'),'after');
+  const reopened=make(); assert.equal(reopened.access(),'act');
+  assert.equal((await reopened.command({name:'node_version'})).status,'DONE');
+  assert.throws(()=>reopened.proposeWrite({path:'.env',content:'x'}),/PATH_NOT_ALLOWED/);
+  reopened.setAccess('off'); await assert.rejects(reopened.command({name:'node_version'}),/WORKSPACE_TOOLS_OFF/);
+});
+
+test('eyes-hands never reports OK over a stale or corrupt LaserVision stream', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-eyes-dead-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const project = path.join(dir, 'project'); fs.mkdirSync(project);
+  for (const laserVision of [
+    { streamDir: 'x', state: 'STALE', error: 'LASER_VISION_STREAM_STALE', at: '2026-12-19T00:00:00.000Z', ageMs: 172800000 },
+    { streamDir: 'x', state: 'CORRUPT', error: 'LASER_VISION_STREAM_HASH_MISMATCH' },
+    { streamDir: 'x' },
+  ]) {
+    const ws = createLinkWorkspace({ file: path.join(dir, 'state', 'access.json'), root: () => project,
+      protectedRoots: [path.join(dir, 'state')], queue: () => {}, find: () => null,
+      standingAccess: true, eyesHandsStatus: async () => ({ laserVision, nova: { plans: [] } }) });
+    ws.setAccess('act');
+    const eyes = await ws.eyesHands();
+    assert.notEqual(eyes.state, 'OK', JSON.stringify(laserVision));
+    assert.ok(eyes.error, 'exact cause is reported');
+  }
 });

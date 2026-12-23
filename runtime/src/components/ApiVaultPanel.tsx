@@ -66,8 +66,9 @@ export function ApiVaultPanel({ onChanged }: { onChanged?: () => void | Promise<
     finally { setBusy(''); }
   };
 
+  const canImport=Boolean(bulkReport?.ready.length && !bulkReport.pending.length && !bulkReport.failed.length);
   const bulkImport = async (dryRun: boolean) => {
-    if (busy || !bulkText.trim()) return;
+    if (busy || !bulkText.trim() || (!dryRun && !canImport)) return;
     setBusy('bulk'); setError(''); setNotice(''); setBulkReport(null);
     try {
       const result = await fetch('/api/aura/workbench/secrets/bulk-import', {
@@ -81,6 +82,7 @@ export function ApiVaultPanel({ onChanged }: { onChanged?: () => void | Promise<
         await onChanged?.();
       }
     } catch {
+      setBulkText('');
       setError(tr('Massimporten kunde inte genomföras.', 'Bulk import could not be completed.'));
     } finally { setBusy(''); }
   };
@@ -132,9 +134,19 @@ export function ApiVaultPanel({ onChanged }: { onChanged?: () => void | Promise<
     </form>
     <h4>{tr('Massimport och automatisk matchning', 'Bulk import and automatic matching')}</h4>
     <p>{tr('Endast lokal runtime. Klistra in tjänstenamn och nyckel per rad eller NAME=value. Tvetydiga rader och befintliga nycklar skrivs inte över.', 'Local runtime only. Paste one service name and key per line or NAME=value. Ambiguous rows and existing credentials are not overwritten.')}</p>
-    <textarea disabled={!!busy} value={bulkText} onChange={e => { setBulkText(e.target.value); setBulkReport(null); }} rows={6} maxLength={131072} autoComplete="off" spellCheck={false} aria-label={tr('Massimport av API-nycklar','Bulk credential input')} placeholder="SERVICE_API_KEY=..." />
+    <input type="password" disabled={!!busy} value={bulkText.includes('\n')?'••••••':bulkText}
+      onChange={e => { setBulkText(e.target.value); setBulkReport(null); }}
+      onPaste={e=>{
+        const text=e.clipboardData.getData('text/plain');
+        if(!/[\r\n]/.test(text))return;
+        e.preventDefault();
+        setBulkReport(null);
+        setBulkText(text.replace(/\r\n?/g,'\n'));
+      }}
+      autoComplete="off" spellCheck={false} aria-label={tr('Massimport av API-nycklar','Bulk credential input')} placeholder="SERVICE_API_KEY=..." />
+    {bulkText && <p>{bulkText.split('\n').filter(line=>line.trim()).length} {tr('rader. Granska innan import.','lines. Preview before import.')}</p>}
     <button type="button" disabled={!!busy || !bulkText.trim()} onClick={() => void bulkImport(true)}>{tr('Matcha utan att spara','Preview matches')}</button>
-    <button type="button" disabled={!!busy || !bulkText.trim()} onClick={() => void bulkImport(false)}>{tr('Importera matchade nycklar','Import matched credentials')}</button>
+    <button type="button" disabled={!!busy || !bulkText.trim() || !canImport} onClick={() => void bulkImport(false)}>{tr('Importera matchade nycklar','Import matched credentials')}</button>
     <button type="button" disabled={!!busy} onClick={() => {setBulkText('');setBulkReport(null);}}>{tr('Rensa inmatning','Clear input')}</button>
     {bulkReport && <div role="status">
       <p>{tr('Redo','Ready')}: {bulkReport.ready.join(', ') || '—'}</p>
@@ -148,6 +160,15 @@ export function ApiVaultPanel({ onChanged }: { onChanged?: () => void | Promise<
     {secrets === null ? <p>{tr('Statusen gick inte att kontrollera.', 'Status could not be verified.')}</p> : secrets.length === 0 ? <p>{tr('Inga nycklar finns i det krypterade lagret.', 'No keys observed in the encrypted store.')}</p> :
       secrets.map(secret => <article key={secret.name}>
         <strong>{secret.name}</strong> <span> {tr('Sparad · Inte API-kontrollerad', 'Stored · Not API-verified')}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <code className="break-all">vault:{secret.name}</code>
+          <button type="button" onClick={async()=>{
+            try {
+              await navigator.clipboard.writeText('vault:'+secret.name);
+              setNotice(tr('Referens kopierad. Själva nyckeln finns kvar i valvet.', 'Reference copied. The key stays in Vault.'));
+            } catch {setError(tr('Markera och kopiera referensen manuellt.', 'Select and copy the reference manually.'));}
+          }}>{tr('Kopiera agentreferens','Copy agent reference')}</button>
+        </div>
         {secret.purpose && <p>{secret.purpose}</p>}
         <small>{tr('Källa', 'Source')}: {secret.source || tr('okänd', 'unknown')}{secret.updatedAt ? ` · ${tr('Uppdaterad', 'Updated')} ${secret.updatedAt}` : ''}</small>
       </article>)}

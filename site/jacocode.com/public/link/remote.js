@@ -1,24 +1,46 @@
 import { desktop } from './windows.mjs';
+import { mountGauges } from './gauges.mjs';
+import '/link/aura-button.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
+import { approvalChainText, projectApprovalOutcome, buildLinkDecisionBody, sanitizeApprovalText, approvalTimestampText, projectDesktopStart, desktopStartText, DESKTOP_START_URL, START_TIMEOUT_MS } from './start-state.mjs';
+import { planEvidence, latestPlanEvidence, workspaceReceiptText } from './gameboard-evidence.mjs';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
 const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let preferred=null;
-let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='core';
+let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,chatRefreshGen=0,reconnectTimer=null,activeView='core';
+let verifiedHost=null;
+const platform=(navigator.userAgentData?.platform||navigator.platform||'')+' '+navigator.userAgent;
+const localWindows=/Win/i.test(platform)&&!/Phone|Android/i.test(platform);
+let startPressedAt=null,startTimer=null,hostsReadable=false,identityError='';
+function renderLinkStart(){
+  const projection=projectDesktopStart({hosts:hostsReadable?hosts:null,windows:localWindows,startPressedAt});
+  const button=$('linkStartButton');
+  button.textContent=localWindows?'Connect / start JACO':'Retry connection';
+  text($('linkStartStatus'),identityError&&!startPressedAt?identityError:desktopStartText(projection,navigator.language));
+}
+function startLink(){
+  if(!localWindows){identityError='';connect();void getHosts().then(()=>{if(selected)void refreshIdentity();});return;}
+  startPressedAt=Date.now();renderLinkStart();
+  clearTimeout(startTimer);
+  startTimer=setTimeout(renderLinkStart,START_TIMEOUT_MS);
+  location.href=DESKTOP_START_URL;
+}
+let identityInFlight=null;
 const pending=new Map();
 var tel={calls:[],ok:0,fail:0,events:[]};
 const LIMIT=80;
 const views=['core','chat','call','chats','ide','plan','memory','decisions'];
 let desktopPreview=null;
-function text(el,value){el.textContent=String(value??'');return el;}
+function text(el,value){if(el)el.textContent=String(value??'');return el;}
 function el(tag,css='',value=''){const n=document.createElement(tag);if(css)n.className=css;if(value!==undefined&&value!==null)n.textContent=String(value);return n;}
 function show(id,on){$(id).hidden=!on;}
 function error(message){const value=String(message||'');show('error',Boolean(value));text($('error'),value);}
-function state(label,details){$('state').dataset.connected=String(label==='Connected');if($('state').textContent!==label&&typeof logEvent==='function')logEvent(/No computer|Reconnect|required/.test(label)?'bad':'ok',label);text($('state'),label);if(details!==undefined)text($('pcstate'),details);}
+function state(label,details){$('state').dataset.connected=String(label==='Connected');if($('state').textContent!==label&&typeof logEvent==='function')logEvent(/No computer|Reconnect|required/.test(label)?'bad':'ok',label);text($('state'),label);if(details!==undefined)text($('pcstate'),details);$('pcstate').hidden=label!=='Connected';$('runtimeIdentity').hidden=label!=='Connected';}
 async function api(route,options={}){
   const response=await fetch('/link/v1'+route,{credentials:'same-origin',cache:'no-store',redirect:'error',...options});
   const result=await response.json().catch(()=>({error:'INVALID_SERVER_RESPONSE'}));
@@ -47,6 +69,7 @@ async function getHosts(){
     const response=await api('/hosts');
     if(request!==hostRequest)return;
     hosts=(response.hosts||[]).filter(h=>h?.deviceId).slice(0,30);
+    hostsReadable=true;
     const active=hosts.filter(h=>h.online);
     if(!active.some(h=>h.deviceId===selected)){
       if(selected)preferred=selected;
@@ -61,12 +84,13 @@ async function getHosts(){
     picker.hidden=hosts.length<2&&Boolean(selected);
     $('revoke').hidden=!selected;
     if(selected)picker.value=selected;
-    show('pair',!selected&&!active.length);show('workspace',Boolean(selected));drawChats();void refreshWake();
-    state(socket?.readyState===WebSocket.OPEN && selected?'Connected':selected?'Connecting…':active.length?'Choose a computer':'No computer',
-      selected?'PC · '+(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):active.length?'Select the computer you want to use.':'Open JACO Link on Windows to pair.');
-    if(socket?.readyState===WebSocket.OPEN && selected)await Promise.allSettled([refreshIdentity(),refresh(activeView)]);
-    else text($('runtimeIdentity'),'Runtime not connected');
-  }catch(e){error('Could not read computers: '+e.message);}
+    show('pair',verifiedHost!==selected||!selected);show('workspace',Boolean(verifiedHost&&verifiedHost===selected&&socket?.readyState===WebSocket.OPEN));drawChats();void refreshWake();renderLinkStart();
+    state(selected&&socket?.readyState===WebSocket.OPEN&&verifiedHost===selected?'Connected':selected&&socket?.readyState===WebSocket.OPEN?'Checking computer…':selected?'Computer not responding':active.length?'Choose a computer':'Computer not responding',
+      selected?(hosts.find(h=>h.deviceId===selected)?.label||'Windows PC'):active.length?'Select a computer.':'');
+    if(!selected || socket?.readyState!==WebSocket.OPEN)text($('runtimeIdentity'),'Runtime not connected');
+    else if($('runtimeIdentity').textContent==='Runtime not connected')text($('runtimeIdentity'),'Runtime not read yet');
+    drawCore();
+  }catch(e){hostsReadable=false;verifiedHost=null;show('pair',true);show('workspace',false);state('Computer not responding','');renderLinkStart();text($('linkStartStatus'),'Could not read computers: '+e.message+'. Retry connection.');error('Could not read computers: '+e.message);}
 }
 async function refreshIdentity(){
   const hostAtStart=selected;
@@ -74,33 +98,42 @@ async function refreshIdentity(){
     text($('runtimeIdentity'),'Runtime not connected');
     return;
   }
-  text($('runtimeIdentity'),'Kontrollerar runtime-version…');
+  if(identityInFlight===hostAtStart)return;
+  identityInFlight=hostAtStart;
+  text($('runtimeIdentity'),'Checking runtime version…');
   try {
     const data=await wsSend('GET','/api/runtime/identity',undefined,{timeout:15000});
-    if(selected!==hostAtStart)return; // never attribute an old reply to another computer
-    text($('runtimeIdentity'),runtimeIdentityLabel(data));text($('buildInfo'),runtimeIdentityLabel(data));
-  } catch {
-    if(selected===hostAtStart)text($('runtimeIdentity'),'Runtime identity not verified; status may be out of date');
-  }
+    if(selected!==hostAtStart||socket?.readyState!==WebSocket.OPEN)return; // never attribute an old reply to another computer
+    const identity=runtimeIdentityLabel(data);
+    text($('runtimeIdentity'),identity);text($('buildInfo'),identity);
+    verifiedHost=identity.startsWith('v')?hostAtStart:null;
+    if(verifiedHost){identityError='';startPressedAt=null;clearTimeout(startTimer);show('pair',false);show('workspace',true);}
+    else {identityError='Runtime identity was not verified. Retry connection or start JACO on Windows.';show('pair',true);show('workspace',false);renderLinkStart();}
+    state(verifiedHost?'Connected':'Runtime identity not verified',hostAtStart?(hosts.find(h=>h.deviceId===hostAtStart)?.label||'Windows PC'):'');
+  } catch(e) {
+    if(selected===hostAtStart){verifiedHost=null;identityError='Runtime identity check failed: '+e.message+'. Retry connection or start JACO on Windows.';text($('runtimeIdentity'),'Runtime identity not verified');state('Computer not responding','');show('pair',true);show('workspace',false);renderLinkStart();}
+  } finally {if(identityInFlight===hostAtStart)identityInFlight=null;}
 }
 function connect(){
   if(socket && [0,1].includes(socket.readyState))return;
   clearTimeout(reconnectTimer);
   socket=new WebSocket(wsUrl);
-  socket.addEventListener('open',()=>{online=true;error('');void getHosts();});
+  socket.addEventListener('open',()=>{online=true;error('');void getHosts().then(()=>{if(selected&&verifiedHost!==selected)void refreshIdentity();});});
   socket.addEventListener('message',event=>{
     let msg;try{msg=JSON.parse(event.data);}catch{return;}
     if(msg.type==='rpc_result'&&pending.has(msg.id)){
       const item=pending.get(msg.id);pending.delete(msg.id);clearTimeout(item.timer);
       if(msg.status>=200&&msg.status<300)item.resolve(msg.body);
-      else item.reject(Error(msg.body?.message||msg.body?.error||'REMOTE_HTTP_'+msg.status));
+      else{if(msg.body?.error==='QUOTA_EXCEEDED')void refreshBilling();item.reject(Error(msg.body?.message||(msg.body?.error?msg.body.error+(msg.body.reason?': '+msg.body.reason:''):'REMOTE_HTTP_'+msg.status)));}
     }else if(msg.type==='wake_result')wakeResult(msg);
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
-    desktopPreview?.clear();online=false;text($('buildInfo'),'Disconnected');state('Reconnecting…','Missions on the computer keep running even if the phone loses contact.');
+    desktopPreview?.clear();online=false;verifiedHost=null;identityError='';text($('buildInfo'),'Disconnected');state('Computer not responding','');
+    show('pair',true);show('workspace',false);
+    renderLinkStart();
     text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
-    clearPending();reconnectTimer=setTimeout(connect,5000);
+    clearPending();resetReadViews();reconnectTimer=setTimeout(connect,5000);
   });
   socket.addEventListener('error',()=>{error('The connection dropped. JACO is trying to reconnect.');});
 }
@@ -126,7 +159,9 @@ function insertMessage(role,content){if(typeof logEvent==='function')logEvent('o
   $('messages').scrollTop=$('messages').scrollHeight;
 }
 async function refreshChat(){
+  const host=selected,gen=chatRefreshGen;
   const data=await wsSend('GET','/api/aura/chat/session',undefined,{timeout:20000});
+  if(host!==selected||gen!==chatRefreshGen||chatBusy||goalBusy)return;
   const messages=Array.isArray(data.messages)?data.messages.slice(-40):[];
   $('messages').replaceChildren();
   if(!messages.length)insertMessage('aura','Aura is on your Windows computer. What would you like to do?');
@@ -136,7 +171,7 @@ async function sendChat(){
   const composer=$('question'), question=composer.value.trim();
   if(!question||chatBusy)return;
   const hostAtStart=selected;
-  chatBusy=true;$('send').disabled=true;composer.value='';insertMessage('operator',question);
+  chatRefreshGen++;chatBusy=true;$('send').disabled=true;composer.value='';insertMessage('operator',question);
   try{
     const response=await wsSend('POST','/api/aura/chat',{
       message:question,interactionMode:'question',selectedProvider:'seer',
@@ -157,7 +192,7 @@ async function startGoal(){
   if(!goal||goalBusy)return;
   if(!confirm('Start the mission in the background on your Windows computer within the existing mandate?'))return;
   const hostAtStart=selected;
-  goalBusy=true;$('start').disabled=true;composer.value='';
+  chatRefreshGen++;goalBusy=true;$('start').disabled=true;composer.value='';
   insertMessage('operator','Bakgrundsuppdrag: '+goal);
   try{
     const r=await wsSend('POST','/api/aura/workbench/start-goal',{
@@ -172,15 +207,28 @@ async function startGoal(){
   finally{goalBusy=false;$('start').disabled=false;}
 }
 async function refreshPlan(){
-  const data=await wsSend('GET','/api/aura/plan',undefined,{timeout:25000});
+  const target=selected;
+  text($('plan-status'),'Reading plan…');
+  let data;
+  try { data=await wsSend('GET','/api/aura/plan',undefined,{timeout:25000}); }
+  catch(e){if(selected===target)text($('plan-status'),'Plan not refreshed: '+e.message);return;}
+  if(selected!==target)return;
   const parent=$('plans');parent.replaceChildren();
-  const plans=(data.plans||[]).slice(0,10);
-  if(!plans.length){parent.append(card('No current plans','Aura shows the plan here once a mission exists.'));return;}
+  if(!Array.isArray(data?.plans)){text($('plan-status'),'The computer did not return a readable plan.');return;}
+  const plans=data.plans.slice(0,10);
+  text($('plan-status'),data.degraded===true?'Plan is unavailable on the computer right now.':data.truncated===true?'Showing a partial plan from the computer.':'Plan read from the computer.');
+  if(!plans.length){if(data.degraded!==true)parent.append(card('No current plans','Aura shows the plan here once a mission exists.'));return;}
   for(const p of plans){
     const nodes=Array.isArray(p.nodes)?p.nodes:[];
-    const group=card(p.mainGoal||p.goal||p.title||'Plan','',String(p.graphId||''));
+    const group=card(p.mainGoal||p.goal||p.title||'Plan',p.objective||'',String(p.id||p.graphId||''));
+    const latest=latestPlanEvidence(nodes);
+    if(latest)group.append(el('p','proof-detail','Latest verification in this snapshot: '+(latest.node.title||latest.node.key||'Step')+' · '+latest.refs.join(', ')));
+    const omitted=Math.max(0,nodes.length-25)+(Number(p.nodesNotShown)||0);
+    if(omitted)group.append(el('small','',omitted+' more steps not shown.'));
     for(const node of nodes.slice(0,25)){
-      const item=card(node.title||node.objective||'Step',node.objective||'',node.statusText||node.status||'Unknown');
+      const proof=planEvidence(node);
+      const item=card(node.title||node.objective||'Step',node.objective||'',proof.label);
+      if(proof.refs.length)item.append(el('p','proof-detail',(proof.verified?'Verification references: ':'Reported references: ')+proof.refs.join(', ')));
       if(node.missionId){
         controls(item,[
           {label:'Change direction',run:async()=>{const instruction=prompt('Instruction for Aura about this mission:');if(!instruction?.trim())return;
@@ -192,8 +240,21 @@ async function refreshPlan(){
         ]);
       }
       group.append(item);
-    }parent.append(group);
+    }
+    parent.append(group);
   }
+}
+async function lookupReceipt(event){
+  event.preventDefault();
+  const id=$('receipt-id').value.trim(), button=$('read-receipt'), status=$('receipt-status');
+  if(button.disabled || !/^action-[0-9]{10,16}-[a-f0-9]{8}$/.test(id))return;
+  const target=selected;
+  button.disabled=true;text(status,'Reading receipt…');
+  try {
+    const data=await wsSend('POST','/api/aura/workbench/link/workspace/status',{actionId:id},{timeout:20000});
+    if(selected===target)text(status,workspaceReceiptText(id,data));
+  }catch(e){if(selected===target)text(status,'Receipt not read: '+e.message);}
+  finally{button.disabled=false;}
 }
 async function refreshMemory(){
   const data=await wsSend('GET','/api/aura/workbench/local-memory',undefined,{timeout:20000});
@@ -215,18 +276,31 @@ function linkPathId(id){
   if(!/^[A-Za-z0-9_.:-]{1,120}$/.test(value))throw new Error('INVALID_ID');
   return value;
 }
+// A scoped mandate is owned by Desktop. Link has no blanket auto-approve.
+const decisionBusy=new Set();
+let freshApprovalsFor=null, approvalReadGeneration=0;
 async function refreshDecisions(){
-  const data=await wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000});
+  const target=selected, read=++approvalReadGeneration;
+  freshApprovalsFor=null;
+  for(const button of $('approvals').querySelectorAll('button'))button.disabled=true;
+  text($('approvals-status'),'Reading approvals…');
+  let data;
+  try { data=await wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000}); }
+  catch(e){if(selected===target&&read===approvalReadGeneration)text($('approvals-status'),'Approvals not refreshed: '+e.message);return;}
+  if(selected!==target||read!==approvalReadGeneration)return;
   const area=$('approvals');area.replaceChildren();
-  const approvals=Array.isArray(data.items)?data.items:[];
+  if(!Array.isArray(data?.items)){text($('approvals-status'),'The computer did not return an approvals list.');return;}
+  const approvals=data.items;
+  freshApprovalsFor=target;
+  text($('approvals-status'),'Approvals read from the computer.');
   if(!approvals.length){area.append(card('No pending decisions','Aura has not asked for any approval.'));return;}
   const names={approve:'Approve',reject:'Reject',resume:'Resume',cancel:'Cancel',confirm:'Confirm'};
   for(const a of approvals.slice(0,25)){
     const latest=a.details?.latestReceipt;
     const receipt=latest ? ' · Verifierat: '+(latest.verified===true?'ja':'nej')+
       (latest.outcomeUnknown?' · Outcome uncertain':'') : '';
-    const pane=card(a.title||a.id,a.reason||'Check this decision in Windows.',
-      (a.risk||'UNKNOWN')+' · '+(a.kind||'Operator decision')+receipt);
+    const pane=card(sanitizeApprovalText(a.title)||a.id,sanitizeApprovalText(a.reason)||'Check this decision in Windows.',
+      (a.risk||'UNKNOWN')+' · '+(a.kind||'Operator decision')+' · '+approvalTimestampText(a,navigator.language||'en')+receipt);
     const choices=(Array.isArray(a.actions)?a.actions:[]).filter(action=>names[action]);
     if(choices.length)controls(pane,choices.map(action=>({
       label:names[action],danger:['reject','cancel'].includes(action),
@@ -236,14 +310,50 @@ async function refreshDecisions(){
   }
 }
 async function decision(a,choice){
-  if(!a?.id || !Array.isArray(a.actions) || !a.actions.includes(choice))return;
-  if(!confirm('Beslut: '+choice+' · '+(a.title||a.id)+' · Risk: '+(a.risk||'UNKNOWN')+'\n'+
-    String(a.reason||'').slice(0,700)+'\n\nCarry out this decision on the Windows computer?'))return;
+  const status=(msg)=>text($('approvals-status'),msg);
+  if(!selected || freshApprovalsFor!==selected || socket?.readyState!==WebSocket.OPEN || !a?.id || !Array.isArray(a.actions) || !a.actions.includes(choice)){
+    // Never silent: a press that cannot be sent says exactly why.
+    status('Decision not sent: '+(socket?.readyState!==WebSocket.OPEN?'the computer is not connected. Refresh approvals when it is online.':'the approvals list is stale. Refresh approvals and press again.'));
+    return;
+  }
+  const target=selected, key=JSON.stringify([target,a.id]);
+  if(decisionBusy.has(key)){status('Decision already being applied — waiting for the computer receipt.');return;}
+  if(!confirm('Decision: '+choice+' · '+(sanitizeApprovalText(a.title)||a.id)+' · Risk: '+(a.risk||'UNKNOWN')+'\n'+
+    sanitizeApprovalText(a.reason).slice(0,700)+'\n\nCarry out this decision on the Windows computer?')){
+    status('Decision cancelled by you — nothing was sent, nothing was carried out.');
+    return;
+  }
+  decisionBusy.add(key);
+  // Show the decision and what the runtime actually confirmed separately.
+  const at=Date.now(), lang=navigator.language||'en';
+  const chain=$('approval-chain');
+  const showChain=(phase,reason=null)=>{ const msg=approvalChainText({phase,decision:choice,at,device:'JACO Link',lang,reason}); if(chain){chain.hidden=false;chain.textContent=msg;} status(msg); };
+  showChain('approved-waiting');
   try{
-    await wsSend('POST','/api/aura/workbench/approvals/'+linkPathId(a.id)+'/decision',{
-      decision:choice,note:'Decision made by the operator in JACO Link Android',
-    });error('');await refreshDecisions();
-  }catch(e){error('The decision could not be confirmed. Check Windows: '+e.message);}
+    const response=await wsSend('POST','/api/aura/workbench/approvals/'+linkPathId(a.id)+'/decision',buildLinkDecisionBody(a,choice));
+    if(selected!==target)return;
+    error('');
+    // Disappearing from pending is not proof of applied: a failed execution
+    // leaves the list too. Only the runtime outcome counts.
+    let still=null;
+    try{
+      const data=await wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000});
+      still=(Array.isArray(data.items)?data.items:[]).some(item=>item.id===a.id);
+    }catch{ /* outcome from the decision response still decides */ }
+    if(selected!==target)return;
+    const outcome=projectApprovalOutcome({response,stillPending:still});
+    await refreshDecisions().catch(()=>{});
+    if(selected!==target)return;
+    // Refresh overwrites the status line; the outcome is shown after it so
+    // the press always ends in a visible applied receipt or exact error.
+    showChain(outcome.phase,outcome.reason);
+    if(outcome.phase==='apply-failed'||outcome.phase==='unknown')error(approvalChainText({phase:outcome.phase,decision:choice,at,device:'JACO Link',lang,reason:outcome.reason}));
+  }catch(e){
+    if(selected!==target)return;
+    const outcome=projectApprovalOutcome({transportError:e});
+    showChain(outcome.phase,outcome.reason);
+    error(approvalChainText({phase:outcome.phase,decision:choice,at,device:'JACO Link',lang,reason:outcome.reason}));
+  }finally{decisionBusy.delete(key);}
 }
 // Wake a sleeping or switched-off computer. JACO picks another of your devices on the same home network by itself.
 const WAKE_ADVICE={
@@ -338,7 +448,7 @@ function callUi(){
   $('callReturn').hidden=!on;
   $('callStart').hidden=on;$('callEnd').hidden=!on;$('callMic').hidden=!on;
 }
-function callStatus(message){text($('callStatus'),message);}
+function callStatus(message){text($('callStatus'),message);const b=$('auraCover'),start=$('callStart');const state=/could not|failed|blocked|lost|unavailable|did not/i.test(message)?'error':/listening/i.test(message)?'listening':/speaking|thinking|connected/i.test(message)?'working':/calling|connecting/i.test(message)?'connecting':'idle';b?.setState?.(state,state==='error'?message:'');start?.setState?.(state,state==='error'?message:'');}
 function callLog(who,message){
   const node=el('article','msg '+(who==='you'?'operator':'aura'));
   node.append(el('small','',who==='you'?'You':'Aura'),el('div','',message));
@@ -346,24 +456,34 @@ function callLog(who,message){
   $('callLog').scrollTop=$('callLog').scrollHeight;
 }
 function setupCall(){
-  if(!callSupported()){$('callStart').disabled=true;callStatus('This browser cannot do voice calls. Use Chrome on Android.');return;}
+  if(!callSupported()){$('callStart').setState('error','This browser cannot do voice calls. Use Chrome on Android.');callStatus('This browser cannot do voice calls. Use Chrome on Android.');return;}
   $('callReturn').onclick=()=>selectView('call');
   call=createCall({send:(method,path,body)=>wsSend(method,path,body,{timeout:60000}),video:$('callVideo'),log:callLog,status:callStatus,portrait:$('portraitWait'),cover:$('auraCover'),onEnd:callUi});
-  $('callStart').addEventListener('click',async()=>{$('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;$('callReturn').hidden=false;text($('callMic'),'Mute microphone');await call.start();callUi();});
+  $('callStart').addEventListener('aura-press',async()=>{
+    callStatus('Calling Aura on your computer…');
+    $('callStart').hidden=true;$('callEnd').hidden=false;$('callMic').hidden=false;micOn=true;$('callReturn').hidden=false;text($('callMic'),'Mute microphone');
+    try{await call.start();}
+    catch(e){callStatus('Could not start the call: '+String(e?.message||e?.name||'unknown').slice(0,120));}
+    finally{callUi();}
+  });
+  $('auraCover').addEventListener('aura-press',()=>{if(!call?.active)$('callStart').dispatchEvent(new CustomEvent('aura-press'));});
   $('callEnd').addEventListener('click',()=>void call.hangUp());
   $('callMic').addEventListener('click',()=>{micOn=!micOn;call.mic(micOn);text($('callMic'),micOn?'Mute microphone':'Unmute microphone');});
 }
 function openFromHash(){const view=location.hash.slice(1);if(views.includes(view)&&selected)selectView(view);}
 window.addEventListener('hashchange',openFromHash);
-function selectView(view){if(views.includes(view))desk.open(view);}
+function selectView(view){const more=document.querySelector('.nav-more');if(more)more.open=false;if(views.includes(view))desk.open(view);}
 function changeDevice(next){
   if(selected===next)return;
+  verifiedHost=null;identityError='';
   desk.reset();clearPending();
   $('updateState').textContent='';
-  for(const id of ['plans','messages','memories','approvals','callLog','sharedTools'])$(id).replaceChildren();
-  $('question').value='';$('buildInfo').textContent='';
-  core={plan:null,approvals:null,memory:null};tel={calls:[],ok:0,fail:0,events:[]};
+  resetReadViews();
+  for(const id of ['messages','memories','callLog','sharedTools'])$(id).replaceChildren();
+  chatRefreshGen++;$('question').value='';const draft=$('linkChatInput');if(draft)draft.value='';$('buildInfo').textContent='';
+  tel={calls:[],ok:0,fail:0,events:[]};
   selected=next;drawCore();
+  if(next&&socket?.readyState===WebSocket.OPEN)void refreshIdentity();
 }
 async function refresh(view){
   if(view==='chats'){await loadChats();return;}
@@ -380,15 +500,36 @@ async function refresh(view){
         const b=el('button','',(row.name||row.connection)+' · '+(row.status||'unknown'));
         b.onclick=()=>{if(host===selected)desk.open('terminal','tools '+row.connection);};area.append(b);
       }
-      if(!area.children.length)text(area,'No tools shared yet.');
+      if(!area.children.length)text(area,'No shared chat connections yet. The computer tools below still work: type help in a terminal.');
     }catch{if(host===selected)text(area,'Shared tools unavailable. Check JACO Link on Windows.');}
     return;
   }
-  if(view==='core')return refreshCore();
+  if(view==='core')return drawCore();
   if(view==='chat')return refreshChat();
   if(view==='plan')return refreshPlan();
   if(view==='memory')return refreshMemory();
   if(view==='decisions')return refreshDecisions();
+}
+// Plan and payment. The page only shows the state the account room reports and sends the buyer to Stripe; the paid
+// period is added by the verified Stripe webhook, never from here.
+function planText(u){
+  if(u.plan==='owner')return 'Owner plan: unlimited Link calls, no charge and no payment method required.';
+  if(!u.allowed)return u.message;
+  if(u.plan==='paid')return `Unlimited calls for ${u.daysLeft} more day${u.daysLeft===1?'':'s'}, until ${new Date(u.paidUntil).toLocaleDateString()}. Up to ${u.maxDevices} computers.`;
+  return `${Math.max(0,u.limit-u.used).toLocaleString()} of ${u.limit.toLocaleString()} free calls left. Up to ${u.maxDevices} computers.`;
+}
+async function refreshBilling(){
+  let u;try{u=await api('/usage');}catch{return;}
+  if(u.plan==='owner'){text($('billingText'),planText(u));show('billingBuy',false);show('billing',true);return;}
+  const paidReturn=new URLSearchParams(location.search).get('paid');
+  const low=u.plan==='free'&&u.limit-u.used<=Math.ceil(u.limit*0.1);
+  const ending=u.plan==='paid'&&u.daysLeft<=3;
+  let message=planText(u);
+  if(paidReturn==='1')message=u.plan==='paid'?'Thank you, your payment is registered. '+message:'Payment not verified yet. Refresh once Stripe has confirmed it.';
+  if(paidReturn==='0')message='You left the checkout page. '+message;
+  text($('billingText'),message);
+  show('billingBuy',u.checkoutAvailable===true&&(!u.allowed||low||ending||u.plan==='free'&&paidReturn==='0'));
+  show('billing',true);
 }
 async function initialize(){
   try{
@@ -400,12 +541,12 @@ async function initialize(){
           getHost:()=>socket?.readyState===WebSocket.OPEN?selected:null,
           read:path=>wsSend('GET',path,undefined,{timeout:15000}),
         });
-        document.querySelector('[data-view="desktop"]').hidden=false;
+        document.querySelector('[data-desktop-nav]').dataset.view='desktop';
         views.push('desktop');
       }catch{ /* Preview never blocks signing in or existing Link views. */ }
     }
     text($('pcstate'),'Signed in as '+me.email);
-    show('login',false);show('signout',true);connect();void loadChats();await getHosts();
+    show('login',false);show('signout',true);connect();void loadChats();void refreshBilling();await getHosts();
     openFromHash();
   }catch(e){
     show('login',true);show('signout',false);show('workspace',false);show('pair',false);
@@ -424,6 +565,11 @@ const desk=desktop({
   createConsole:(view,initial)=>localConsole(view,wsSend,initial)
 });
 document.querySelectorAll('[data-local]').forEach(btn=>btn.onclick=()=>desk.open('terminal',btn.dataset.local));
+$('billingBuy').addEventListener('click',async()=>{
+  $('billingBuy').disabled=true;
+  try{const {url}=await api('/billing/checkout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});location.assign(url);}
+  catch(e){error(e.message==='BILLING_NOT_CONFIGURED'?'Payment is not available yet.':'Could not open the payment page: '+e.message);$('billingBuy').disabled=false;}
+});
 $('revoke').addEventListener('click',async()=>{
   if(!selected)return;
   if(!confirm('Revoke access for this Windows computer to JACO Link? It will have to be paired again.'))return;
@@ -437,11 +583,11 @@ $('signout').addEventListener('click',()=>{
   changeDevice(null);$('signout').disabled=true;socket?.close();
   fetch('/auth/logout',{method:'POST',credentials:'same-origin'}).finally(()=>location.reload());
 });
-$('retry').addEventListener('click',()=>{if(socket?.readyState!==1)connect();void getHosts();});
+$('retry').addEventListener('click',()=>{identityError='';if(socket?.readyState!==1)connect();void getHosts().then(()=>{if(selected)void refreshIdentity();});});
 $('host').addEventListener('change',event=>{preferred=event.target.value;
   if(!hosts.some(host=>host.online&&host.deviceId===preferred))return;
   changeDevice(preferred);
-  show('workspace',true);show('pair',false);$('revoke').hidden=false;
+  show('workspace',false);show('pair',true);$('revoke').hidden=false;
   void getHosts();});
 $('send').addEventListener('click',()=>void sendChat());
 $('question').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();void sendChat();}});
@@ -449,6 +595,21 @@ $('start').addEventListener('click',()=>void startGoal());
 window.addEventListener('online',()=>{connect();void getHosts();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){connect();void getHosts();}});
 setInterval(()=>{if(document.visibilityState==='visible'&&online){void getHosts();void loadChats();}},30000);
+// User reads only. An idle Link tab checks account presence, not quota-bearing runtime data.
+function manualButton(id, run){
+  const button=$(id);
+  if(!button)return;
+  button.onclick=async()=>{
+    if(button.disabled)return;
+    button.disabled=true;
+    try{await run();}catch(e){error(e.message);}
+    finally{button.disabled=false;}
+  };
+}
+manualButton('refresh-dashboard',refreshCore);
+manualButton('refresh-plan',refreshPlan);
+manualButton('refresh-approvals',refreshDecisions);
+$('receipt-lookup')?.addEventListener('submit',lookupReceipt);
 let installEvent;
 window.addEventListener('beforeinstallprompt',event=>{
   event.preventDefault();installEvent=event;$('installRemote').hidden=false;
@@ -524,32 +685,48 @@ function telemetry(ok,started,path){
 }
 function logEvent(kind,message){tel.events.unshift({t:new Date(),kind,message:String(message).slice(0,80)});if(tel.events.length>8)tel.events.pop();if(activeView==='core')drawEvents();}
 var core={plan:null,approvals:null,memory:null};
+const dashboardPrompt='Computer presence updates automatically. Read the dashboard to load runtime details.';
+function resetReadViews(){
+  freshApprovalsFor=null;approvalReadGeneration++;
+  core={plan:null,approvals:null,memory:null};
+  for(const id of ['plans','approvals'])$(id).replaceChildren();
+  for(const id of ['plan-status','approvals-status','receipt-status','approval-chain'])if($(id))text($(id),'');
+  if($('receipt-id'))$('receipt-id').value='';
+  if($('approval-chain'))$('approval-chain').hidden=true;
+  if($('dashboard-status'))text($('dashboard-status'),dashboardPrompt);
+  drawCore();
+}
 async function refreshCore(){
   const target=selected;
-  drawCore();
+  if(!target||socket?.readyState!==WebSocket.OPEN)return text($('dashboard-status'),'Choose an online computer first.');
+  text($('dashboard-status'),'Reading dashboard…');
   const [plan,approvals,memory]=await Promise.allSettled([
     wsSend('GET','/api/aura/plan',undefined,{timeout:25000}),
     wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000}),
-    wsSend('GET','/api/aura/workbench/local-memory',undefined,{timeout:20000})]);
-  if(target!==selected)return;
-  core.plan=plan.status==='fulfilled'?plan.value:null;core.approvals=approvals.status==='fulfilled'?approvals.value:null;core.memory=memory.status==='fulfilled'?memory.value:null;
+    wsSend('GET','/api/aura/workbench/local-memory',undefined,{timeout:20000}),
+    refreshIdentity()]);
+  if(target!==selected || socket?.readyState!==WebSocket.OPEN)return;
+  core.plan=plan.status==='fulfilled'&& !plan.value?.degraded && Array.isArray(plan.value?.plans)?plan.value:null;
+  core.approvals=approvals.status==='fulfilled'&&Array.isArray(approvals.value?.items)?approvals.value:null;
+  core.memory=memory.status==='fulfilled'&&Array.isArray(memory.value?.entries)?memory.value:null;
+  text($('dashboard-status'),core.plan&&core.approvals&&core.memory?'Dashboard read at '+new Date().toLocaleTimeString()+'.':'Some dashboard details could not be read.');
   drawCore();
 }
 function setKpi(id,value,sub,tone){const box=$(id);if(!box)return;text(box.querySelector('b'),value);text(box.querySelector('em'),sub);box.dataset.tone=tone||'';}
 function drawCore(){
   if(!$('core'))return;
-  const host=hosts.find(h=>h.deviceId===selected);const up=Boolean(host&&socket?.readyState===WebSocket.OPEN);
+  const host=hosts.find(h=>h.deviceId===selected);const up=Boolean(host?.online&&socket?.readyState===WebSocket.OPEN);
   setKpi('kpiPc',up?'Online':'Offline',(host?.label||'Windows PC').slice(0,22),up?'ok':'bad');
   const nodes=(core.plan?.plans||[]).flatMap(p=>Array.isArray(p.nodes)?p.nodes:[]);
   const st=s=>String(s.status||'').toUpperCase();
-  const done=nodes.filter(n=>/DONE|COMPLETE|SUCCE|VERIFIED/.test(st(n))).length;
+  const done=nodes.filter(n=>planEvidence(n).verified).length;
   const running=nodes.filter(n=>/RUN|ACTIVE|PROGRESS|EXECUT/.test(st(n))).length;
-  const waiting=nodes.length-done-running;
-  setKpi('kpiMissions',core.plan?String(running):'—',core.plan?done+'/'+nodes.length+' steps done':'waiting for computer',running?'ok':'');
+  const waiting=nodes.filter(n=>['READY','PENDING','BLOCKED'].includes(st(n))).length;
+  setKpi('kpiMissions',core.plan?String(running):'—',core.plan?done+'/'+nodes.length+' visible steps verified':'not read',running?'ok':'');
   const pend=Array.isArray(core.approvals?.items)?core.approvals.items.length:null;
-  setKpi('kpiDecisions',pend===null?'—':String(pend),pend?'needs you':'nothing waiting',pend?'warn':'ok');
+  setKpi('kpiDecisions',pend===null?'—':String(pend),pend===null?'not read':pend?'needs you':'nothing waiting',pend===null?'':pend?'warn':'ok');
   const mem=Array.isArray(core.memory?.entries)?core.memory.entries.length:null;
-  setKpi('kpiMemory',mem===null?'—':String(mem),'knowledge items','');
+  setKpi('kpiMemory',mem===null?'—':String(mem),mem===null?'not read':'knowledge items','');
   const recent=tel.calls.filter(c=>c.ok).slice(-10);const avg=recent.length?Math.round(recent.reduce((a,c)=>a+c.ms,0)/recent.length):null;
   text($('latency'),avg===null?'—':avg+' ms');text($('latencyNote'),avg===null?'no round trips yet':avg<400?'Fast':avg<1500?'OK':'Slow');
   const total=tel.ok+tel.fail;const integrity=total?Math.round(tel.ok/total*1000)/10:null;
@@ -557,9 +734,10 @@ function drawCore(){
   $('integrityRing').style.setProperty('--p',String(integrity??0));
   const rows={matrixAnalyze:waiting,matrixDecide:pend??0,matrixExecute:running};
   for(const [id,v] of Object.entries(rows))text($(id),core.plan||id==='matrixDecide'&&pend!==null?String(v):'—');
-  const proto=[['protoTls','Active','ok'],['protoManual','Active','ok'],
+  const unknownRuntime=/not verified|not connected|not read|checking|out of date/i.test($('runtimeIdentity').textContent);
+  const proto=[['protoTls',location.protocol==='https:'?'Active':'Not active',location.protocol==='https:'?'ok':'off'],['protoManual','Per decision · money never auto','ok'],
     ['protoPush',typeof Notification!=='undefined'&&Notification.permission==='granted'?'On':'Off',typeof Notification!=='undefined'&&Notification.permission==='granted'?'ok':'off'],
-    ['protoRuntime',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'Unverified':'Reported',/not verified|not connected/i.test($('runtimeIdentity').textContent)?'off':'ok']];
+    ['protoRuntime',unknownRuntime?'Unverified':'Reported',unknownRuntime?'off':'ok']];
   for(const [id,v,tone] of proto){const n=$(id);text(n,v);n.dataset.tone=tone;}
   drawFlow();drawEvents();
 }
@@ -580,11 +758,15 @@ function drawEvents(){
   if(!tel.events.length){list.append(el('li','empty','No events yet in this session.'));return;}
   for(const e of tel.events){const li=el('li',e.kind);li.append(el('time','',e.t.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})),el('i','',e.kind==='bad'?'!':'✓'),el('span','',e.message));list.append(li);}
 }
-document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>selectView(b.dataset.go)));
+document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>selectView(b.dataset.go))); const linkChat=$('linkChatInput'); if(linkChat){const handOff=(mission)=>{const q=$('question');q.value=linkChat.value;selectView('chat');if(mission)$('start').click();else void sendChat();linkChat.value='';};$('linkChatSend').addEventListener('click',()=>handOff(false));$('linkChatMission').addEventListener('click',()=>handOff(true));linkChat.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();handOff(false);}});} document.querySelectorAll('[data-example]').forEach(b=>b.addEventListener('click',()=>{linkChat.value=b.dataset.example;linkChat.focus();}));
 addEventListener('resize',()=>{if(activeView==='core')drawFlow();});
 
 $('wakeButton').addEventListener('click',sendWake);
+$('linkStartButton').addEventListener('click',startLink);
+renderLinkStart();
 void initialize();
 
 
 
+
+mountGauges({document});

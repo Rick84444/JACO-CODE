@@ -2,10 +2,22 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 const MUTATING=new Set(['mouse_move','mouse_click','mouse_scroll','key_press','type_text']);
-const OPS=new Set([...MUTATING,'get_cursor','screenshot','session_status','input_activity','self_test']);
+const OPS=new Set([...MUTATING,'get_cursor','screenshot','window_frame','session_status','input_activity','self_test']);
 const MAX=64*1024;
-export function createInputBridgeDaemon(scriptPath,{spawnImpl=spawn,platform=process.platform}={}){
+export function createInputBridgeDaemon(scriptPath,{spawnImpl=spawn,platform=process.platform,idleMs=600000}={}){
   let child=null,pending=null,closed=false,queue=Promise.resolve(),queued=0;
+  let idle, retiring=null;
+  function scheduleIdle(){
+    if(closed||queued||pending||!child||retiring||!idleMs)return;
+    const owner=child;
+    idle=setTimeout(()=>{
+      if(closed||queued||pending||child!==owner)return;
+      // PowerShell exits its ReadLine loop on EOF. Never signal an arbitrary PID.
+      retiring=owner;
+      owner.stdin.end();
+    },idleMs);
+    idle.unref?.();
+  }
   const fail=(error,unknown=false)=>({ok:false,verified:false,error,outcomeUnknown:unknown});
   function settle(p,result){if(pending!==p)return;pending=null;clearTimeout(p.timer);p.resolve(result);}
   function invalidate(c,reason){
@@ -41,18 +53,22 @@ export function createInputBridgeDaemon(scriptPath,{spawnImpl=spawn,platform=pro
     });
     c.stderr.on('data',()=>{}); // drain; never log potentially sensitive input
     c.on('error',()=>invalidate(c,'BRIDGE_PROCESS_ERROR'));
-    c.on('exit',()=>invalidate(c,'BRIDGE_EXITED'));
+    c.on('exit',()=>{
+      if(retiring===c && child===c){child=null;retiring=null;return;}
+      invalidate(c,'BRIDGE_EXITED');
+    });
     c.stdin.on('error',()=>invalidate(c,'BRIDGE_WRITE_FAILED'));
     return c;
   }
   function send(payload,timeoutMs=10000){
+    if(retiring)return Promise.resolve(fail('BRIDGE_NOT_DISPATCHED'));
     if(platform!=='win32'||closed)return Promise.resolve(fail('BRIDGE_UNAVAILABLE'));
     if(!payload||!OPS.has(payload.op)||queued>=8)return Promise.resolve(fail('BRIDGE_REQUEST_REFUSED'));
     const deadline=Date.now()+Math.max(100,Math.min(30000,Number(timeoutMs)||10000));
     let body;try{body=JSON.stringify({...payload,DeadlineMs:deadline,reqId:randomUUID()});}catch{return Promise.resolve(fail('BRIDGE_INVALID_REQUEST'));}
     if(body.length>MAX)return Promise.resolve(fail('BRIDGE_REQUEST_TOO_LARGE'));
     const reqId=JSON.parse(body).reqId;
-    queued++;
+    clearTimeout(idle);queued++;
     const run=()=>new Promise(resolve=>{
       if(closed||Date.now()>=deadline){resolve(fail('BRIDGE_NOT_DISPATCHED'));return;}
       let c;try{c=start();}catch{resolve(fail('BRIDGE_START_FAILED'));return;}
@@ -60,7 +76,8 @@ export function createInputBridgeDaemon(scriptPath,{spawnImpl=spawn,platform=pro
       pending=p;p.timer=setTimeout(()=>invalidate(c,'BRIDGE_TIMEOUT'),Math.max(1,deadline-Date.now()));
       try{c.stdin.write(body+'\n');}catch{invalidate(c,'BRIDGE_WRITE_FAILED');}
     });
-    const next=queue.then(run,run).finally(()=>queued--);queue=next.catch(()=>{});return next;
+    const next=queue.then(run,run).finally(()=>{queued--;scheduleIdle();});queue=next.catch(()=>{});return next;
   }
-  return {send,close(){closed=true;if(child)invalidate(child,'BRIDGE_CLOSED');}};
+  return {send,close(){clearTimeout(idle);closed=true;if(child&&!retiring)invalidate(child,'BRIDGE_CLOSED');}};
 }
+

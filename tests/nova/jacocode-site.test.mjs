@@ -178,10 +178,13 @@ test('JACO Cloud preview has a downloadable Windows launcher and a fixed authent
   assert.equal(www.status,301);
   assert.equal(www.headers.get('location'), ORIGIN+'/cloud');
   for(const suffix of ['/cloud','/cloud/','/cloud?next=https://example.invalid']){
-    const response=await worker.fetch(new Request(ORIGIN+suffix), {});
+    const response=await worker.fetch(new Request(ORIGIN+suffix), {LINK_ENABLED:'1'});
     assert.equal(response.status,302);
     assert.equal(response.headers.get('location'),dest);
   }
+  const unconfigured=await worker.fetch(new Request(ORIGIN+'/cloud'), {});
+  assert.equal(unconfigured.status,503);
+  assert.equal(unconfigured.headers.get('location'),null);
   const post=await worker.fetch(new Request(ORIGIN+'/cloud',{method:'POST'}), {});
   assert.equal(post.status,405);
   const dl=await worker.fetch(new Request(ORIGIN+'/download/JACO-Cloud.cmd'), {ASSETS:{fetch:async()=>new Response(cmd)}});

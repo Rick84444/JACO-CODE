@@ -1,3 +1,4 @@
+import { useOptionalUiLanguage } from '../i18n/UiLanguage';
 import { readAuraResponse as apiJson } from '../lib/auraApi.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Editor, { type Monaco } from '@monaco-editor/react';
@@ -23,6 +24,7 @@ interface Props {
 
 
 export const AuraCodeEditor: React.FC<Props> = ({ file, draft, onDraftChange, onSaved, onDirtyChange }) => {
+  const {tr} = useOptionalUiLanguage();
   const [saving, setSaving] = useState(false);
   const [saveState, setSaveState] = useState<'idle'|'saved'|'error'|'conflict'>('idle');
   const [message, setMessage] = useState<string | null>(null);
@@ -56,13 +58,13 @@ export const AuraCodeEditor: React.FC<Props> = ({ file, draft, onDraftChange, on
         hash: String(data.hash),
       };
       setSaveState('saved');
-      setMessage(data.changed ? 'Saved with verified content hash.' : 'No content change.');
+      setMessage(data.changed ? tr('Filen sparades och innehållet kontrollerades.','File saved and contents verified.') : tr('Inga ändringar.','No content change.'));
       onSaved?.(next);
       window.setTimeout(() => setSaveState('idle'), 1800);
     } catch (error: any) {
       const conflict = String(error?.message || '').includes('WORKBENCH_FILE_CONFLICT');
       setSaveState(conflict ? 'conflict' : 'error');
-      setMessage(conflict ? 'File changed on disk. Reload before saving.' : (error?.message || String(error)));
+      setMessage(conflict ? tr('Filen ändrades på disken. Läs in den igen innan du sparar.','File changed on disk. Reload before saving.') : (error?.message || String(error)));
     } finally {
       setSaving(false);
     }
@@ -86,7 +88,7 @@ export const AuraCodeEditor: React.FC<Props> = ({ file, draft, onDraftChange, on
   };
 
   if (!file) {
-    return <div className="h-full flex items-center justify-center text-xs text-neutral-400">Open a file from Explorer.</div>;
+    return <div className="h-full flex items-center justify-center text-xs text-neutral-400">{tr("Öppna en fil från projektfilerna.", "Open a file from Explorer.")}</div>;
   }
 
   return (
@@ -94,17 +96,17 @@ export const AuraCodeEditor: React.FC<Props> = ({ file, draft, onDraftChange, on
       <div className="h-8 px-3 border-b border-[#444547] flex items-center justify-between text-[10px] text-neutral-400 shrink-0">
         <div className="truncate">{file.path}</div>
         <div className="flex items-center gap-2">
-          {saveState === 'saved' && <span className="text-emerald-400 flex items-center gap-1"><CheckCircle2 className="w-3 h-3" />saved</span>}
-          {(saveState === 'error' || saveState === 'conflict') && <span className="text-amber-400 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{saveState}</span>}
-          <span>{dirty ? '● modified' : 'saved'} · {file.language}</span>
+          {saveState === 'saved' && <span className="text-emerald-400 flex items-center gap-1"><CheckCircle2 className="w-3 h-3" />{tr('sparad','saved')}</span>}
+          {(saveState === 'error' || saveState === 'conflict') && <span className="text-amber-400 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{saveState==='conflict'?tr('versionskonflikt','conflict'):tr('fel','error')}</span>}
+          <span>{dirty ? tr('● ändrad','● modified') : tr('sparad','saved')} · {file.language}</span>
           <button
             onClick={() => void save()}
             disabled={!dirty || saving}
             className="px-2 py-1 border border-[#5c5d5f] rounded text-neutral-200 hover:bg-[#464749] disabled:opacity-30 flex items-center gap-1"
-            title="Save (Ctrl/Cmd+S)"
+            title={tr("Spara (Ctrl/Cmd+S)", "Save (Ctrl/Cmd+S)")}
           >
             {saving ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
-            Save
+            {tr("Spara", "Save")}
           </button>
         </div>
       </div>

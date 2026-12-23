@@ -99,3 +99,11 @@
 #callReturn::before{content:'● ';color:#83e5bb}
 #callReturn[hidden]{display:none}
 @media(max-width:520px){.top:has(#callReturn:not([hidden])) .brand em,.top:has(#callReturn:not([hidden])) .status-pill{display:none}}
+/* Aura glass button (avatar off, no fallback): one shared component. */
+.contact jaco-aura-button{flex:none}
+#call #auraCover{position:static;width:auto;height:auto;background:transparent}
+#call .actions #callStart{background:transparent}
+
+/* More is a menu, so the four-item Link navigation must not clip it. */
+#workspace .tabs{overflow:visible}
+@media(max-width:600px){#app .connection #runtimeIdentity:not([hidden]){display:block}}

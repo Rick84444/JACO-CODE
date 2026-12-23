@@ -1,4 +1,5 @@
 import { projectAgentNetwork } from './agentNetwork.mjs';
+import { auraToolIdentity } from '../../../../gateway/src/workplace/aura-tool-identity.mjs';
 import { projectAuraFunctions } from './auraFunctions.mjs';
 import { projectAuraOversight } from './auraOversight.mjs';
 import { redactSensitive } from '../continuum/util.mjs';
@@ -38,14 +39,16 @@ export function buildAgentBoard({ bus, control, workplace, graphs = null, coordi
       },
     };
   };
-  const agents = (workplace?.agents || [])
-    // Ignore a previously persisted SEER Workplace identity: it is an internal
-    // Aura strategy component, not an agent to display or count.
-    .filter(a => !(a.stableId === 'seer' && a.role === 'strategic-governor'))
+  const rows = [...(workplace?.agents || []), ...(workplace?.capabilityHosts || [])];
+  const toolHosts = rows.filter(auraToolIdentity).map(a => ({
+    agentId: text(a.agentId, 240), toolId: auraToolIdentity(a), status: text(a.status, 80),
+    liveSessions: number(a.liveSessions), lastSeenAt: text(a.lastSeenAt, 80),
+  }));
+  const participants = rows.filter(a => !auraToolIdentity(a))
     .map(a => ({
     agentId: text(a.agentId, 240), stableId:text(a.stableId,160),
-    name: text(a.stableId === 'nova' ? 'Aura' : a.name, 160),
-    role: text(a.stableId === 'nova' ? 'Aura execution runtime' : a.role, 160),
+    name: text(a.name, 160),
+    role: text(a.role, 160),
     model: text(a.model,200), status: text(a.status, 80), liveSessions: number(a.liveSessions), lastSeenAt: text(a.lastSeenAt, 80),
     permissions: Object.fromEntries(Object.entries(a.permissions || {}).filter(([, v]) => typeof v === 'boolean').slice(0, 80).map(([k,v]) => [text(k,100),v])),
     tools: strings(a.tools, 40),
@@ -64,7 +67,7 @@ export function buildAgentBoard({ bus, control, workplace, graphs = null, coordi
       const records = (full.receipts || []).slice(-40).map(receipt);
       const last = lastAction ? receipt(lastAction.payload) : records.at(-1) || null;
       const owner = text(session?.owner, 240);
-      const agent = owner ? agents.find(a => a.agentId === owner) : null;
+      const agent = owner ? [...participants, ...toolHosts].find(a => a.agentId === owner) : null;
       const phase = text(full.phase, 80);
       return {
         id: text(base.id, 240), goal: text(base.goal, 12000), status: text(base.status, 80), phase,
@@ -94,9 +97,9 @@ export function buildAgentBoard({ bus, control, workplace, graphs = null, coordi
       missions: { available: missionError === null, observedAt: missionError ? null : now, error: missionError },
     },
     summary: workplace?.reachable ? {
-      connected: agents.filter(a => (a.liveSessions || 0) > 0).length,
-      reportingWork: agents.filter(a => (a.liveSessions || 0) > 0 && (a.sessions.some(s => s.status === 'BUSY') || a.status === 'BUSY')).length,
-      offline: agents.filter(a => !(a.liveSessions > 0)).length,
+      connected: participants.filter(a => (a.liveSessions || 0) > 0).length,
+      reportingWork: participants.filter(a => (a.liveSessions || 0) > 0 && (a.sessions.some(s => s.status === 'BUSY') || a.status === 'BUSY')).length,
+      offline: participants.filter(a => !(a.liveSessions > 0)).length,
       activeMissions: missionError ? null : Number(statusCounts?.ACTIVE || 0),
     } : null,
     memory: (workplace?.memory || []).slice(0,30).map(e => ({id:text(e.eventId,240),kind:text(e.kind,80),body:text(e.body,3000),at:text(e.createdAt,80),agentId:text(e.sender?.agentId,240)})),
@@ -106,7 +109,11 @@ export function buildAgentBoard({ bus, control, workplace, graphs = null, coordi
       oversight: projectAuraOversight({ serviceHealth: services, statusCounts,
         missions: missionError ? null : missions, truncated: total !== null && total > missions.length, now }),
     },
-    network: projectAgentNetwork({agents,missions,graphs,coordinator,workers,missionTruncated:total !== null && total > missions.length,text,now}),
-    agents, missions, total, statusCounts, limit: 200, truncated: total !== null && total > missions.length,
+    network: projectAgentNetwork({agents:participants,toolHosts,missions,graphs,coordinator,workers,missionTruncated:total !== null && total > missions.length,text,now}),
+    toolsUnderAura: [
+      { id: 'seer', owner: 'aura', purpose: 'planning', state: coordinator?.reachable ? 'OBSERVED' : 'UNAVAILABLE' },
+      { id: 'nova', owner: 'aura', purpose: 'execution', state: toolHosts.some(t => t.toolId === 'nova' && t.liveSessions > 0) ? 'OBSERVED' : 'UNOBSERVED' },
+    ],
+    agents: participants, missions, total, statusCounts, limit: 200, truncated: total !== null && total > missions.length,
   };
 }

@@ -19,11 +19,14 @@ test('the helper only touches JACO node processes of another folder and never de
   assert.match(script, /exit 10/); assert.match(script, /Sort-Object \{ -not \$_\.Guardian \}/, 'guardians first');
 });
 
-test('setup asks before closing anything, never does it silently, and ships the helper', () => {
+test('setup stops previous runtime first in one path, never silently, and ships the helper', () => {
   assert.match(iss, /Source: "\{#SourcePath\}Stop-PreviousJaco\.ps1"/);
   assert.equal((iss.match(/procedure CurStepChanged/g) || []).length, 1, 'Inno allows one CurStepChanged');
   assert.match(iss, /if not WizardSilent then\s+begin\s+RunPreviousJaco\('-Report'/);
   assert.match(iss, /if CurStep = ssPostInstall then ClosePreviousJaco/);
-  assert.match(iss, /MB_YESNO\) = IDYES/);
+  // Dick 2026-12-20: running Setup is the decision; no extra yes/no gate
+  // between install and a working computer. Silent installs stop nothing.
+  assert.doesNotMatch(iss, /Close it so the new JACO can start/);
+  assert.match(iss, /finish login \+ authorization \(Koppla datorn\)/);
   assert.ok(iss.indexOf("'-Report'") < iss.indexOf("'-Stop'"), 'report before stop');
 });

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { JacoLinkRoom } from '../../site/jacocode.com/link.mjs';
-import { createMcpGateway, TOOLS } from '../../site/jacocode.com/mcp-gateway.mjs';
+import { createMcpGateway, VERIFIED_TOOLS } from '../../site/jacocode.com/mcp-gateway.mjs';
 import { LINK_PROTOCOL, makeLinkCapabilityAdvertisement, negotiateLinkCapabilities } from '../../site/jacocode.com/link-protocol.mjs';
 import { createJacoLinkHost } from '../../runtime/src/server/connected/jacoLinkHost.mjs';
 
@@ -18,6 +18,7 @@ function relay(devices,enabled=true){
   const storage = {
     get:async k=>values.get(k),put:async (k,v)=>values.set(k,v),
     list:async ({prefix})=>new Map([...values].filter(([key])=>key.startsWith(prefix))),
+    transaction:async fn=>fn(storage),
   };
   const sockets=[];
   const ctx={storage,getWebSockets:()=>sockets};
@@ -30,6 +31,7 @@ class LinkSocket extends EventEmitter {
   send(raw){this.out.push(JSON.parse(raw));}
   close(){this.readyState=3;}
 }
+const TOOLS_ORDER=[...VERIFIED_TOOLS].sort();
 const list=async r=>(await(await r.fetch(new Request('https://internal/hosts'))).json()).hosts;
 
 test('one signed-in account sees N and N-1 side by side without granting any new RPC',async t=>{
@@ -73,8 +75,8 @@ test('one signed-in account sees N and N-1 side by side without granting any new
   const report=(await(await mcp('tools/call',{name:'jaco_account',arguments:{}})).json()).result.structuredContent;
   assert.deepEqual(report.computers.map(row=>row.linkCapabilities.state),['advertised','legacy']);
   assert.equal((await(await mcp('tools/list',{})).json()).result.tools.some(row=>row.name==='terminal.exec'),false);
-  assert.deepEqual((await(await mcp('tools/list',{})).json()).result.tools.map(row=>row.name),
-    TOOLS.map(row=>row.name),'compatibility metadata does not change the gateway catalog');
+  assert.deepEqual((await(await mcp('tools/list',{})).json()).result.tools.map(row=>row.name).sort(),
+    TOOLS_ORDER,'only ten verified tools shown');
   // No RPC contract or authority changes when a client sends capability metadata.
   const phone=new LinkSocket(activeSession('browser','phone'));
   cloud.sockets.push(phone);

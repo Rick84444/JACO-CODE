@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { configuration, resolveServicePorts, readResolvedPorts, resolvedPortsFile, ROOT } from '../../agents/lib/local-stack.mjs';
+import { configuration, resolveServicePorts, readResolvedPorts, resolvedPortsFile, portEnvironment, syncTunnelIngress, ROOT } from '../../agents/lib/local-stack.mjs';
 
 function stack(extra = {}) {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-ports-'));
@@ -127,4 +127,46 @@ test('an unhealthy but owned fallback listener prevents reclaim and duplicate ru
     owns: (_, service) => service.id === 'runtime', bindable: free,
   }), []);
   assert.equal(recovering.ports.runtime, fallback);
+});
+
+test('portEnvironment publishes JACO_SEER_URL so the gateway health check follows a moved seer', () => {
+  const env = {};
+  portEnvironment(env, { runtime: 3000, workplace: 2995, seer: 2999, remote: 2994, a2a: 2998, novaBridge: 4244, cdp: 2996, gateway: 4251, chrome: 9222 });
+  assert.equal(env.SEER_URL, 'http://127.0.0.1:2999');
+  assert.equal(env.JACO_SEER_URL, 'http://127.0.0.1:2999');
+  assert.equal(env.JACO_GATEWAY_URL, 'http://127.0.0.1:4251');
+  assert.equal(env.JACO_GATEWAY_PORT, '4251');
+});
+
+test('tunnel ingress follows resolved runtime/gateway ports, credentials untouched', () => {
+  const yaml = ['tunnel: abc', 'credentials-file: C:\\\\x.json', 'ingress:', '  - hostname: api.example.com', '    service: http://127.0.0.1:4250', '  - hostname: ide.example.com', '    service: http://127.0.0.1:3000', '  - service: http_status:404'].join('\n');
+  const { text, changed } = syncTunnelIngress(yaml, { runtime: 3001, gateway: 4251 }, { runtime: 3000, gateway: 4250 });
+  assert.match(text, /127\.0\.0\.1:4251/);
+  assert.match(text, /127\.0\.0\.1:3001/);
+  assert.match(text, /credentials-file/);
+  assert.deepEqual(changed, [{ from: 4250, to: 4251 }, { from: 3000, to: 3001 }]);
+  // No moves -> identical text, and a foreign ingress port is never rewritten.
+  assert.equal(syncTunnelIngress(yaml, { runtime: 3000, gateway: 4250 }, {}).text, yaml);
+  assert.equal(syncTunnelIngress('service: http://127.0.0.1:8080', { runtime: 3001, gateway: 4251 }, {}).changed.length, 0);
+});
+
+test('a gateway that returns to its requested port takes the tunnel ingress with it', async () => {
+  const { config } = stack({ JACO_ENABLE_CHATGPT_GATEWAY: '1' });
+  const yaml = port => ['ingress:', '  - hostname: api.example.com', `    service: http://127.0.0.1:${port}`, '  - hostname: other.example.com', '    service: http://127.0.0.1:8080'].join('\n');
+  const first = config();
+  const requested = first.ports.gateway;
+  await resolveServicePorts(first, { probe: unreachable, occupied: async p => p === requested, owns: () => false, bindable: free });
+  const moved = first.ports.gateway;
+  assert.notEqual(moved, requested);
+  const second = config();
+  const moves = await resolveServicePorts(second, { probe: unreachable, occupied: async () => false, owns: () => false, bindable: free });
+  const { text, changed } = syncTunnelIngress(yaml(moved), second.ports, second.requestedPorts, moves);
+  assert.equal(text, yaml(requested));
+  assert.deepEqual(changed, [{ from: moved, to: requested }]);
+});
+
+test('a port now used by another tunneled service is not remapped by an old move', () => {
+  const yaml = 'service: http://127.0.0.1:4251';
+  const moves = [{ service: 'runtime', from: 4251, to: 3000 }];
+  assert.equal(syncTunnelIngress(yaml, { runtime: 3000, gateway: 4251 }, {}, moves).text, yaml);
 });

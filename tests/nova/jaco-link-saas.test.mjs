@@ -208,7 +208,10 @@ test('mobile app has real installable assets and actual branded memory icon',()=
   assert.match(read(base+'remote.js'),/import \{ runtimeIdentityLabel \} from '\.\/runtime-identity\.js'/);
   assert.match(read(base+'runtime-identity.js'),/self-reported/);
   assert.match(read(base+'remote.js'),/activeView=view/);
-  assert.match(read(base+'remote.js'),/refresh\(activeView\)/);
+  assert.match(read(base+'remote.js'),/if\(changed&&view!=='terminal'\)void refresh\(view\)/);
+  assert.match(read(base+'remote.js'),/manualButton\('refresh-dashboard',refreshCore\)/);
+  const presence = read(base+'remote.js').split('async function getHosts(){')[1].split('async function refreshIdentity(){')[0];
+  assert.doesNotMatch(presence, /wsSend\(|refreshIdentity\(|refresh\(activeView\)/, 'idle presence must not spend runtime quota');
   assert.match(read(base+'remote.js'),/Runtime status out of date/);
   assert.match(read(base+'remote.html'),/id="runtimeIdentity"/);
   assert.match(read(base+'remote.js'),/\/api\/aura\/workbench\/missions\//);
@@ -428,4 +431,137 @@ test('phone decisions and mission controls build paths JACO-LINK/1 accepts', () 
   assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/missions/' + linkPathId('mission-1797.a') + '/cancel'), true);
   assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/approvals/' + encodeURIComponent('mission:abc') + '/decision'), false, 'the protocol still refuses encoded paths');
   for (const bad of ['../file', 'a/b', 'x%3A', '', 'a'.repeat(121)]) assert.throws(() => linkPathId(bad), /INVALID_ID/, bad);
+});
+
+test('dead saved hostToken is cleared on AUTH_REQUIRED and next press creates a real pairing code',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-dead-token-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'link','host.json');
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,JSON.stringify({hostToken:'d'.repeat(90),deviceId:did,origin:'https://jacocode.com'}));
+  class Ws extends EventEmitter{
+    constructor(){super();this.readyState=0;this.sent=[];}
+    send(content){this.sent.push(JSON.parse(content));}
+    close(){this.readyState=3;this.emit('close',1006);}
+  }
+  let websocket=null;
+  const host=createJacoLinkHost({
+    file,
+    fetchImpl:async(url)=>{
+      if(String(url).endsWith('/link/v1/start'))return Response.json({code:did,pollToken:'x'.repeat(48),expiresIn:600});
+      throw Error('Unexpected endpoint '+url);
+    },
+    schedule:()=>1,cancel:()=>{},
+    websocketFactory:()=>{websocket=new Ws();return websocket;},
+  });
+  host.resume();
+  assert.ok(websocket,'saved token attempts one reconnect');
+  websocket.emit('unexpected-response',{}, {statusCode:401,resume(){}});
+  assert.equal(host.status().state,'AUTH_REQUIRED');
+  assert.equal(host.status().configured,false,'dead token cleared, not kept for reconnect');
+  assert.equal(JSON.parse(fs.readFileSync(file)).hostToken,undefined);
+  const pending=await host.startPairing();
+  assert.equal(pending.state,'AWAITING_ACCOUNT_APPROVAL');
+  assert.equal(pending.pairing.code,did,'real code created after dead token');
+  assert.match(pending.pairing.approvalUrl,/\/link\/connect\.html\?code=/);
+  host.stop();
+});
+
+test('reconnect press while stuck CONNECTING creates a real pairing code, never silence',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-connecting-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'link','host.json');
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,JSON.stringify({hostToken:'d'.repeat(90),deviceId:did,origin:'https://jacocode.com'}));
+  class Ws extends EventEmitter{
+    constructor(){super();this.readyState=0;this.sent=[];this.closed=null;}
+    send(content){this.sent.push(JSON.parse(content));}
+    close(code,reason){this.readyState=3;this.closed={code,reason};this.emit('close',1000);}
+  }
+  let websocket=null,scheduled=null;
+  const host=createJacoLinkHost({
+    file,
+    fetchImpl:async(url)=>{
+      if(String(url).endsWith('/link/v1/start'))return Response.json({code:did,pollToken:'x'.repeat(48),expiresIn:600});
+      if(String(url).includes('/link/v1/poll?'))return Response.json({state:'PENDING'});
+      throw Error('Unexpected endpoint '+url);
+    },
+    schedule:fn=>{scheduled=fn;return 1;},cancel:()=>{},
+    websocketFactory:()=>{websocket=new Ws();return websocket;},
+  });
+  host.resume();
+  assert.equal(host.status().state,'CONNECTING','saved credential attempts reconnect');
+  assert.equal(host.status().pairing,null);
+  // Relay rejects with a non-auth status: exact error visible, not silent.
+  websocket.emit('unexpected-response',{}, {statusCode:502,resume(){}});
+  assert.equal(host.status().error,'LINK_WS_HTTP_502');
+  const pending=await host.startPairing();
+  assert.equal(pending.state,'AWAITING_ACCOUNT_APPROVAL','press leaves CONNECTING loop');
+  assert.equal(pending.pairing.code,did,'real code created on reconnect press');
+  assert.match(pending.pairing.approvalUrl,/\/link\/connect\.html\?code=/);
+  assert.equal(pending.configured,true,'old credential kept until new approval replaces it');
+  assert.equal(JSON.parse(fs.readFileSync(file)).hostToken,'d'.repeat(90));
+  assert.ok(websocket.closed,'stale connecting socket closed');
+  // Second press returns the same live code instead of minting a new one.
+  const again=await host.startPairing();
+  assert.equal(again.pairing.code,did);
+  host.stop();
+});
+
+test('reconnect press with unreachable relay shows exact error and keeps credential',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-connecting-down-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'link','host.json');
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,JSON.stringify({hostToken:'d'.repeat(90),deviceId:did,origin:'https://jacocode.com'}));
+  class Ws extends EventEmitter{
+    constructor(){super();this.readyState=0;this.sent=[];}
+    send(content){this.sent.push(JSON.parse(content));}
+    close(){this.readyState=3;this.emit('close',1006);}
+  }
+  const host=createJacoLinkHost({
+    file,
+    fetchImpl:async()=>{throw Error('LINK_HTTP_503');},
+    schedule:()=>1,cancel:()=>{},
+    websocketFactory:()=>new Ws(),
+  });
+  host.resume();
+  assert.equal(host.status().state,'CONNECTING');
+  await assert.rejects(()=>host.startPairing(),/LINK_HTTP_503/,'exact error, never silence');
+  assert.equal(host.status().configured,true,'credential not destroyed by failed press');
+  assert.equal(JSON.parse(fs.readFileSync(file)).hostToken,'d'.repeat(90));
+  host.stop();
+});
+
+test('transient handshake retries without close and stale refusals cannot clear the current pairing', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-link-retry-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'host.json');
+  fs.writeFileSync(file, JSON.stringify({ hostToken: 'd'.repeat(90), deviceId: did, origin: 'https://jacocode.com' }));
+  const sockets = [], timers = new Set();
+  const host = createJacoLinkHost({
+    file, schedule: fn => { timers.add(fn); return fn; }, cancel: fn => timers.delete(fn),
+    websocketFactory: () => {
+      const ws = Object.assign(new EventEmitter(), { readyState: 0, close() { this.readyState = 3; } });
+      sockets.push(ws);
+      return ws;
+    },
+  });
+  const refuse = (ws, statusCode) => ws.emit('unexpected-response', {}, { statusCode, resume() {} });
+  host.resume();
+  refuse(sockets[0], 502);
+  assert.equal(host.status().error, 'LINK_WS_HTTP_502');
+  assert.equal(timers.size, 1);
+  sockets[0].emit('close', 1006);
+  assert.equal(timers.size, 1);
+  [...timers][0]();
+  assert.equal(sockets.length, 2);
+  refuse(sockets[0], 401);
+  assert.equal(host.status().configured, true);
+  assert.equal(host.status().state, 'CONNECTING');
+  refuse(sockets[1], 503);
+  assert.equal(timers.size, 1);
+  host.stop();
+  assert.equal(timers.size, 0);
+  assert.equal(host.status().state, 'STOPPED');
 });

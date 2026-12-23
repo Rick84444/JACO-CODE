@@ -54,6 +54,19 @@ export function sanitizeHealth(value) {
       from: text(p?.from, 60), at: Number.isFinite(Date.parse(p?.at)) ? new Date(Date.parse(p.at)).toISOString() : null,
     })).filter(p => p.id && p.action),
   };
+  if (value.maintenance && typeof value.maintenance === 'object') {
+    const m = value.maintenance;
+    out.maintenance = {
+      enabled: bool(m.enabled),
+      checkedAt: Number.isFinite(Date.parse(m.checkedAt)) ? new Date(m.checkedAt).toISOString() : null,
+      lastAction: text(m.lastAction, 40),
+      archiveId: /^[a-f0-9-]{36}$/.test(m.archiveId || '') ? m.archiveId : null,
+      savedBytes: num(m.savedBytes, 0, 1e12),
+      candidateCount: num(m.candidateCount, 0, 5),
+      cpuLoadPct: pct(m.cpuLoadPct),
+    };
+  }
   if (JSON.stringify(out).length > MAX_HEALTH_BYTES) return null;
   return out;
 }
+

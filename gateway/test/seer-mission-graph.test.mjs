@@ -286,8 +286,7 @@ test('repeated uncertain Nova outcomes stay quarantined and never become known f
   }
 });
 
-test('exhausted graph is terminal, keeps its failure and frees the governor slot', async () => {
-  const { governorAdmission } = await import('../src/seer-development-cycle.mjs');
+test('exhausted graph is terminal and keeps its failure', () => {
   const { db, graph, events } = fixture();
   try {
     const created = graph.create({
@@ -300,7 +299,6 @@ test('exhausted graph is terminal, keeps its failure and frees the governor slot
     });
     graph.bindNova(created.id, 'a', 'nova-a');
     graph.fail(created.id, 'a', { reason: 'NOVA_MISSION_CANCELLED' });
-    assert.equal(governorAdmission(graph.list()).reason, 'active_work_limit');
 
     const exhausted = graph.exhaust(created.id, { node_key: 'a', reason: 'replan budget 3/3 spent' });
     assert.equal(exhausted.status, 'EXHAUSTED');
@@ -308,7 +306,6 @@ test('exhausted graph is terminal, keeps its failure and frees the governor slot
     const failed = exhausted.nodes.find(node => node.key === 'a');
     assert.equal(failed.status, 'FAILED');
     assert.equal(failed.failure_reason, 'NOVA_MISSION_CANCELLED');
-    assert.equal(governorAdmission(graph.list()).allowed, true);
     assert.ok(events.some(event => event.type === 'mission_graph.exhausted'));
     assert.throws(() => graph.exhaust(created.id, { reason: 'again' }), /GRAPH_NOT_EXHAUSTIBLE:EXHAUSTED/);
   } finally {

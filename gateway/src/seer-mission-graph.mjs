@@ -1,5 +1,6 @@
 // SEER Long-Horizon Mission Graph v1
 // SEER owns orchestration state; Nova remains the sole execution owner.
+import { deliveryEvidence, reviewTask, reviewResults } from './team-review-delivery.mjs';
 import { prepareStrategicPlan, projectStrategicBoard } from './seer-strategic-board.mjs';
 import { isStrategicStepExecutable } from '../../agents/lib/aura-strategic-board.mjs';
 import { compactStrategicBoard } from '../../agents/lib/strategic-context.mjs';
@@ -222,7 +223,13 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
       : failed.length && failed.every(item=>Object.hasOwn(exhausted,item.key)) && !hasWork ? 'EXHAUSTED'
       : failed.length ? 'NEEDS_REPLAN'
         : 'ACTIVE';
-    db.prepare('UPDATE mission_graphs SET status=?,updated_at=? WHERE id=?').run(status, now(), graphId);
+    // Polling the board must not turn every historical graph into recent activity.
+    const graph = rawGraph(graphId);
+    const latestNode = next.reduce((at, node) => Math.max(at, node.updated_at), graph.updated_at);
+    if (status !== graph.status || latestNode > graph.updated_at) {
+      db.prepare('UPDATE mission_graphs SET status=?,updated_at=? WHERE id=?')
+        .run(status, status !== graph.status ? now() : latestNode, graphId);
+    }
     return next;
   }
 
@@ -278,7 +285,7 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
   function list(status = null) {
     const rows = status
       ? db.prepare('SELECT id FROM mission_graphs WHERE status=? ORDER BY updated_at DESC').all(status)
-      : db.prepare('SELECT id FROM mission_graphs ORDER BY updated_at DESC').all();
+      : db.prepare("SELECT id FROM mission_graphs ORDER BY (status='ACTIVE') DESC, updated_at DESC, id").all();
     return rows.map(row => get(row.id));
   }
 
@@ -388,6 +395,28 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
       VALUES(?,?,?,?,?,?)`).run(id, graphId, node_key, String(label), js(snapshot), js(refs));
     emit('mission_graph.checkpoint.created', { graph_id: graphId, checkpoint_id: id, node_key, label });
     return checkpointRows(graphId).find(item => item.id === id);
+  }
+
+  // Check again under the writer lock after reading runtime memory. Never
+  // substitute a team report for a dispatched or pending Nova action.
+  async function reconcileReview(graphId, { runtime, file } = {}) {
+    if (!reviewTask(get(graphId))) return false;
+    const entries = await reviewResults(graphId, runtime);
+    if (!entries?.length) return false;
+    return tx(() => {
+      const graph = get(graphId);
+      if (!reviewTask(graph)) return false;
+      assertOutcomeKnown(graphId);
+      if (db.prepare('SELECT 1 FROM mission_graph_dispatches WHERE graph_id=?').get(graphId)) return false;
+      const refs = deliveryEvidence(graph, entries, file);
+      if (!refs) return false;
+      db.prepare(`UPDATE mission_graph_nodes SET status='VERIFIED',evidence_refs=?,updated_at=?
+        WHERE graph_id=? AND node_key='review'`).run(js(refs), now(), graphId);
+      refresh(graphId);
+      makeCheckpoint(graphId, { label:'Team review delivered', node_key:'review', evidence_refs:refs });
+      emit('mission_graph.team_review.delivered', { graph_id:graphId, node_key:'review', evidence_refs:refs });
+      return true;
+    });
   }
 
   function verify(graphId, key, input = {}) {
@@ -735,6 +764,7 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
     replan,
     recover,
     reconcileNova,
+    reconcileReview,
     cancel,
     quarantine,
     prepareDispatch,

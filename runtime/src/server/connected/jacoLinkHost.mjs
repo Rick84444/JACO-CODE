@@ -95,13 +95,34 @@ export function createJacoLinkHost({
   };
   async function startPairing() {
     stopped=false;
-    if(saved?.hostToken){connect();return status();}
+    // A credential the relay already rejected is dead: never reconnect with
+    // it and never claim a code is shown when none was created. Clear it so
+    // this press creates a real pairing code + approval link.
+    if(saved?.hostToken && (state==='AUTH_REQUIRED'||state==='REVOKED'))persist({});
+    if(saved?.hostToken && state==='CONNECTED')return status();
     if(saved?.pending?.mode==='upgrade' && saved.pending.until>Date.now())throw Error('UPGRADE_TARGET_ALREADY_CONFIGURED');
+    if(saved?.pending && saved.pending.until>Date.now()){
+      report('AWAITING_ACCOUNT_APPROVAL');arm(()=>void poll(),1200);return status();
+    }
+    // Explicit reconnect press while not CONNECTED (CONNECTING/RECONNECTING
+    // loop, a non-401/403 rejection, or a relay that never registers this
+    // computer): the press must never be silent and never retry-only. Create
+    // a real pairing code. Exchange first, so an unreachable relay shows its
+    // exact error and changes nothing; keep the old credential until the new
+    // approval replaces it, so a failed or expired pairing cannot unpair a
+    // computer whose credential might still work.
     const result=await exchange('/start',{method:'POST'});
     if(!CODE.test(String(result.code||'')) || typeof result.pollToken!=='string' ||
         result.pollToken.length<30 || Number(result.expiresIn)!==600)throw Error('LINK_PAIR_RESPONSE_INVALID');
+    if(saved?.hostToken && state==='CONNECTED')return status();
     const until=Date.now()+600000;
-    persist({pending:{code:result.code,pollToken:result.pollToken,until}});
+    persist({...(saved?.hostToken?{hostToken:saved.hostToken,deviceId:saved.deviceId}:{}),
+      pending:{code:result.code,pollToken:result.pollToken,until}});
+    // Stop the reconnect loop so it cannot overwrite the pairing state.
+    if(timer)cancel(timer);timer=null;
+    stopWakeReports();stopApprovalWatch();
+    const stale=socket;socket=null;
+    try{stale?.close(1000,'Pairing restarted locally');}catch{}
     report('AWAITING_ACCOUNT_APPROVAL');
     arm(()=>{void poll().catch(e=>{report('PAIRING_ERROR',String(e.message).slice(0,130));arm(()=>void poll().catch(()=>{}),RETRY_MS);});},2500);
     return status();
@@ -142,7 +163,10 @@ export function createJacoLinkHost({
   }
   async function poll() {
     if(!saved?.pending || stopped)return;
-    if(saved.pending.until<Date.now()){persist({});report('PAIRING_EXPIRED');return;}
+    if(saved.pending.until<Date.now()){
+      persist(saved.hostToken?{hostToken:saved.hostToken,deviceId:saved.deviceId}:{});
+      report('PAIRING_EXPIRED');return;
+    }
     try{
       const p=saved.pending;
       const r=p.mode==='upgrade'?await exchange('/enrollment/poll',{
@@ -160,6 +184,7 @@ export function createJacoLinkHost({
       arm(()=>void poll(),3000);
     }catch(e){
       if(/PAIR_EXPIRED|PAIR_ALREADY_DELIVERED|PAIRING_CREDENTIALS_REQUIRED/.test(e.message)){
+        persist(saved?.hostToken?{hostToken:saved.hostToken,deviceId:saved.deviceId}:{});
         report('PAIRING_EXPIRED',e.message);return;
       }
       report('PAIRING_RETRY',String(e.message).slice(0,130));
@@ -260,7 +285,7 @@ export function createJacoLinkHost({
     try {
       const r=await fetchImpl(localBaseUrl.replace(/\/$/,'')+'/api/aura/workbench/approvals',{redirect:'error',signal:AbortSignal.timeout(10000)});
       const data=JSON.parse(await r.text());
-      const ids=new Set((Array.isArray(data?.items)?data.items:[]).map(a=>String(a?.id||'')).filter(Boolean));
+      const ids=new Set((Array.isArray(data?.decisions)?data.decisions:Array.isArray(data?.items)?data.items:[]).map(a=>String(a?.id||'')).filter(Boolean));
       const fresh=seenApprovals?[...ids].some(id=>!seenApprovals.has(id)):false;
       seenApprovals=ids;
       if(fresh&&socket===target&&target.readyState===1)target.send(json({type:'notify',kind:'DECISION_NEEDED'}));
@@ -284,7 +309,9 @@ export function createJacoLinkHost({
   }
   function connect() {
     if(stopped || !saved?.hostToken)return;
-    if(socket && (socket.readyState===0 || socket.readyState===1))return;
+    if(socket && (socket.readyState===0 || socket.readyState===1)){
+      report(socket.readyState===1?'CONNECTED':'CONNECTING');return;
+    }
     report('CONNECTING');
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
@@ -314,18 +341,30 @@ export function createJacoLinkHost({
     });
     candidate.on('error',err=>{if(socket===candidate)report('RECONNECTING',String(err.message||err).slice(0,120));});
     candidate.on('unexpected-response',(_req,response)=>{
+      response.resume();
+      if (socket !== candidate || stopped) return;
+      // ws leaves an intercepted HTTP response in CONNECTING. Retire this
+      // attempt before closing so a late event cannot affect its replacement.
+      socket = null;
+      candidate.close();
       if(response.statusCode===401||response.statusCode===403) {
+        // Relay rejected the saved credential: it can never reconnect.
+        // Clear it so the next Koppla datorn press starts real pairing.
+        persist({});
         report('AUTH_REQUIRED','Device credential expired or revoked');
         stopped=true;
+      } else {
+        const status = response.statusCode;
+        if (status === 408 || (status >= 500 && status < 600)) arm(connect, RETRY_MS);
+        report('RECONNECTING','LINK_WS_HTTP_'+status);
       }
-      response.resume();
     });
     candidate.on('close',(code)=>{
       if(socket!==candidate)return;
       stopWakeReports();stopApprovalWatch();
       socket=null;
       unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
-      if(code===4003){stopped=true;report('REVOKED','Device revoked');return;}
+      if(code===4003){stopped=true;persist({});report('REVOKED','Device revoked');return;}
       if(!stopped){report('RECONNECTING');arm(connect,RETRY_MS);}
     });
   }
@@ -360,9 +399,11 @@ export function createJacoLinkHost({
   }
   function resume(){
     stopped=false;
+    // A pairing the user already started wins over reconnecting with the old
+    // credential, also after a restart, so its code can still be approved.
+    if(saved?.pending?.until>Date.now()) {report('AWAITING_ACCOUNT_APPROVAL');arm(()=>void poll(),1200);return;}
     if(saved?.hostToken){connect();return;}
-    if(saved?.pending?.until>Date.now()) {report('AWAITING_ACCOUNT_APPROVAL');arm(()=>void poll(),1200);}
-    else report('NOT_PAIRED');
+    report('NOT_PAIRED');
   }
   function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}

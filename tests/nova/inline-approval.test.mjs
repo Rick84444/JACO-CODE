@@ -54,8 +54,8 @@ test('inline chat uses existing server approval endpoint and explicit per-click 
   const inline=readFileSync(new URL('../../runtime/src/components/InlineAuraApproval.tsx',import.meta.url),'utf8');
   assert.match(root,/buildOperatorConfirmation\(/);
   assert.match(root,/approvals\/\$\{encodeURIComponent\(approval\.id\)\}\/decision/);
-  assert.match(root,/inlineAcknowledged === true \|\| approvalAcknowledged/);
-  assert.match(root,/approvalPrompt=\{pendingDecision \? <InlineAuraApproval/);
+  assert.match(root,/const acknowledged = inlineAcknowledged === true;/);
+  assert.match(root,/approvalPrompt=\{pendingDecision && !showApprovals \? <InlineAuraApproval/);
   // The chat reads oldest-to-newest, so the pending decision sits under the newest message, above the wait indicator.
   assert.match(panel,/\{visibleFeed\.map\([\s\S]*?\{approvalPrompt\}[\s\S]*?\{busy&&<div className="cognitive-response-wait"/);
   assert.match(inline,/onDecision\(action, positive\)/);

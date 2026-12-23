@@ -14,7 +14,7 @@ import os from 'node:os';
 const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-stage-src-'));
 const fixtureRoot = path.join(fixtureDir,'runtime');
 process.on('exit', () => fs.rmSync(fixtureDir, { recursive: true, force: true }));
-for (const rel of ['operator-stage/index.html', 'operator-stage/stage.css', 'operator-stage/stage.js', 'operator-stage/setup.js', 'operator-stage/setupSteps.mjs',
+for (const rel of ['operator-stage/index.html', 'operator-stage/stage.css', 'operator-stage/stage.js', 'operator-stage/setup.js', 'operator-stage/setupSteps.mjs', 'operator-stage/initGuard.js',
   'src/lib/auraRigLightform.mjs', 'src/lib/workspaceActions.mjs', 'src/lib/speechParts.mjs',...Object.values(AURA_STAGE_FILES)]) {
   fs.mkdirSync(path.dirname(path.join(fixtureRoot, rel)), { recursive: true });
   fs.copyFileSync(path.join(runtimeRoot, rel), path.join(fixtureRoot, rel));
@@ -147,12 +147,11 @@ test('planar reflection dependency ships with stage and resolves bare three impo
 });
 
 // Operator 2026-11-28: see all of her. With V31 the stage frames the whole figure and gives her the room.
-test('the stage shows the whole V31 figure and keeps the portrait layout for the fallback', () => {
+test('the stage shows the glass Aura button, never a full-figure avatar; the rig keeps its portrait default', () => {
   const stage = fs.readFileSync(path.join(runtimeRoot, 'operator-stage', 'stage.js'), 'utf8');
-  assert.match(stage, /fullFigure:\s*true/);
-  assert.match(stage, /classList\.toggle\('full-body',\['V31','V39\.1','V40'\]\.includes\(canvas\.dataset\.avatarVersion\)\)/);
-  const css = fs.readFileSync(path.join(runtimeRoot, 'operator-stage', 'stage.css'), 'utf8');
-  assert.match(css, /body\.full-body \.aura canvas \{[^}]*mask-image: none;[^}]*mix-blend-mode: normal;/);
+  assert.doesNotMatch(stage, /fullFigure:\s*true/);
+  assert.doesNotMatch(stage, /classList\.toggle\('full-body'/);
+  assert.match(stage, /import '\/vendor\/aura-button\.mjs'/);
   const rig = fs.readFileSync(path.join(runtimeRoot, 'src/lib/auraRigLightform.mjs'), 'utf8');
   assert.match(rig, /fullFigure=false/);
 });

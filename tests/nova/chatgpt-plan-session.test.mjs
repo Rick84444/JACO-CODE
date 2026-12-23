@@ -165,3 +165,33 @@ test('the runtime uses the plan only for the operator\'s own interface and never
   assert.match(server, /background: !fromOperatorInterface/);
   assert.match(server, /const planOnly = chatChoice\?\.providerId === 'chatgpt-plan'/);
 });
+
+test('an expired plan can be deselected without reconnecting or granting consent', () => {
+  const store = memoryStore(record({ reconnect: true, models: [{ id: 'plan-model' }],
+    use: { enabled: true, model: 'plan-model', backgroundAllowed: true } }));
+  const api = openai();
+  const plan = session(store, api);
+  assert.throws(() => plan.use({ enabled: true }), /SIWC_SESSION_REQUIRED/);
+  const state = plan.use({ enabled: false, backgroundAllowed: true, model: 'other' });
+  assert.deepEqual(state.use, { enabled: false, model: 'plan-model', backgroundAllowed: false });
+  const restarted = session(store, api);
+  assert.equal(restarted.status().state, 'expired');
+  assert.equal(restarted.status().connected, false);
+  assert.deepEqual(restarted.status().use, state.use);
+  assert.throws(() => restarted.use({ enabled: true }), /SIWC_SESSION_REQUIRED/);
+  assert.equal(api.calls.length, 0);
+});
+
+test('both operator model pickers retire the old plan before mission recovery', () => {
+  const server = fs.readFileSync(new URL('../../runtime/server.ts', import.meta.url), 'utf8');
+  const picker = server.slice(server.indexOf('const choosePlanner ='), server.indexOf('const chooseAuraModel ='));
+  const order = ['await testPlannerModel(', 'if (!probe.ok)', 'writePlannerChoice(', 'chatGPTPlan.use({ enabled: false })', 'recoverModelSelection('];
+  let previous = -1;
+  for (const step of order) {
+    const index = picker.indexOf(step);
+    assert.ok(index > previous, step);
+    previous = index;
+  }
+  assert.match(server, /applyPlanner: choosePlanner,/);
+  assert.match(server, /recoveredMissions = await choosePlanner\(/);
+});

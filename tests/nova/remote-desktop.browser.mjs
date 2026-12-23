@@ -21,13 +21,32 @@ try {
       catch{await route.abort();}
     });
     await page.addInitScript(()=>{
+      window.fixtureRequests=[];
+      window.fixtureApprovalsDown=false;
+      window.fixtureApprovalApplied=false;
+      localStorage.setItem('jaco.autoApprove','1');
+      const interval=window.setInterval.bind(window);
+      window.setInterval=(callback,ms,...args)=>interval(callback,ms>=8000?60:ms,...args);
       window.WebSocket=class extends EventTarget{
         static OPEN=1;
         constructor(){super();this.readyState=0;setTimeout(()=>{this.readyState=1;this.dispatchEvent(new Event('open'));},10);}
         send(s){
           const {id,path}=JSON.parse(s);
-          const body=path==='/api/runtime/identity'?{success:true,version:'0.25.1',executionProfile:'full'}:{entries:[],items:[],plans:[],connections:[],messages:[]};
-          queueMicrotask(()=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({id,type:'rpc_result',status:200,body})})));
+          window.fixtureRequests.push(path);
+          let status=200;
+          let body={entries:[],items:[],plans:[],connections:[],messages:[]};
+          if(path==='/api/runtime/identity') body={success:true,version:'0.25.13',executionProfile:'full'};
+          if(path==='/api/aura/plan') body={plans:[{id:'p',title:'Preview',nodes:[
+            {title:'Reported step',status:'DONE'},
+            {title:'Verified step',status:'VERIFIED',evidenceRefs:['proof-preview']},
+          ]}]};
+          if(path==='/api/aura/workbench/link/workspace/status') body={type:'write',status:'DONE',verified:true,afterHash:'a'.repeat(64),mandateId:'mandate-test',output:'not for Link'};
+          if(path==='/api/aura/workbench/approvals'){
+            if(window.fixtureApprovalsDown){status=503;body={error:'FIXTURE_OFFLINE'};}
+            else if(!window.fixtureApprovalApplied)body={items:[{title:'Write test file',id:'change-one',actions:['approve','reject'],risk:'WRITE'}]};
+          }
+          if(path.endsWith('/decision')){window.fixtureApprovalApplied=true;body={success:true,outcome:'applied'};}
+          queueMicrotask(()=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({id,type:'rpc_result',status,body})})));
         }
       };
     });
@@ -37,27 +56,86 @@ try {
       await page.selectOption('#host','abcdefghijklmnopqr');
     }
     await page.waitForSelector('#workspace:visible');
+    if(width<760){
+      // Several accelerated presence ticks must not send quota-bearing RPCs.
+      await page.waitForTimeout(240);
+      assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity']);
+      await page.locator('#linkCommandTitle').waitFor();
+      await page.click('.link-advanced > summary');
+      await page.click('#refresh-dashboard');
+      await page.getByText('1/2 visible steps verified').waitFor();
+      assert.equal(await page.evaluate(()=>window.fixtureRequests.length),5);
+      await page.click('[data-view="plan"]');
+      await page.getByText(/Latest verification in this snapshot: Verified step/).waitFor();
+      await page.fill('#receipt-id','action-1797385334688-df08fcec');
+      await page.click('#read-receipt');
+      await page.getByText(/Mandate: mandate-test/).waitFor();
+      assert.match(await page.locator('#receipt-status').textContent(),/SHA-256: a{64}/);
+      assert.doesNotMatch(await page.locator('#receipt-status').textContent(),/not for Link/);
+      await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
+      await page.click('[data-view="decisions"]');
+      const approve=page.locator('#approvals').getByRole('button',{name:'Approve',exact:true});
+      await approve.waitFor();
+      assert.equal(await page.evaluate(()=>window.fixtureRequests.filter(p=>p.endsWith('/decision')).length),0);
+      await page.evaluate(()=>{window.fixtureApprovalsDown=true});
+      await page.click('#refresh-approvals');
+      await page.getByText('Approvals not refreshed: FIXTURE_OFFLINE').waitFor();
+      assert.equal(await approve.isDisabled(),true);
+      await page.evaluate(()=>{window.fixtureApprovalsDown=false});
+      await page.click('#refresh-approvals');
+      await page.getByText('Approvals read from the computer.',{exact:true}).waitFor();
+      assert.equal(await approve.isEnabled(),true);
+      page.once('dialog',dialog=>dialog.accept());
+      await approve.click();
+      await page.locator('#approval-chain').filter({hasText:'applied on the computer'}).waitFor();
+      assert.equal(await page.evaluate(()=>window.fixtureRequests.filter(p=>p.endsWith('/decision')).length),1);
+    }
+
+    await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
     await page.click('[data-view="call"]');
-    await page.locator('#auraCover').evaluate(img=>img.decode());
-    assert.equal(await page.locator('#auraCover').evaluate(el=>el.naturalWidth),1536);
+    // The call cover is the glass Aura button (#683): defined, drawn and visible, no portrait image.
+    assert.ok(await page.locator('#auraCover').evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return customElements.get('jaco-aura-button')===el.constructor&&Boolean(el.shadowRoot?.querySelector('button'))&&r.width>=40&&r.height>=40;
+    }));
     assert.ok(await page.locator('#callStart').evaluate(el=>{
       const r=el.getBoundingClientRect();
       return r.bottom<=document.getElementById('surface').getBoundingClientRect().bottom && r.height>=40;
     }));
     await page.screenshot({path:'test-results/remote-desktop/call-'+width+'.png'});
+    const initialWindows=await page.locator('#running button').count();
     await page.click('#newTerminal');await page.click('#newTerminal');
-    assert.equal(await page.locator('#running button').count(),3);
+    assert.equal(await page.locator('#running button').count(),initialWindows+2);
     const input=page.locator('.front input');
     await input.fill('version');await input.press('Enter');
-    await page.locator('.front pre').filter({hasText:'0.25.1'}).waitFor();
+    await page.locator('.front pre').filter({hasText:'0.25.13'}).waitFor();
     if(width>760)await page.click('#tile');
     await page.screenshot({path:'test-results/remote-desktop/tools-'+width+'.png'});
     await page.click('[aria-label="Minimize Terminal 2"]');
     await page.getByRole('button',{name:'Terminal 2',exact:true}).click();
     await page.click('[aria-label="Close Terminal 2"]');
-    assert.equal(await page.locator('#running button').count(),2);
+    assert.equal(await page.locator('#running button').count(),initialWindows+1);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     assert.deepEqual(errors,[]);
     await page.close();
   }
+  // Signed out: the simple hero is the first thing, before sign-in.
+  const out=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block'});
+  out.setDefaultTimeout(7500);
+  await out.route('**/*',async route=>{
+    const {pathname,origin}=new URL(route.request().url());
+    if(origin!=='https://remote.test')return route.abort();
+    if(pathname.startsWith('/link/v1/'))return route.fulfill({status:401,json:{error:'UNAUTHORIZED'}});
+    const path=pathname.slice(1);
+    const mime={mjs:'text/javascript',js:'text/javascript',html:'text/html',css:'text/css',webp:'image/webp',png:'image/png'};
+    try {await route.fulfill({body:await readFile(new URL(path,root)),contentType:mime[path.split('.').pop()]||'application/octet-stream'});}
+    catch{await route.abort();}
+  });
+  await out.goto('https://remote.test/link/remote.html');
+  await out.locator('#login:visible').waitFor();
+  await out.locator('#linkSimpleLoginTitle').waitFor();
+  assert.equal(await out.locator('#login .link-simple-examples a').count(),3);
+  assert.equal(await out.locator('#workspace').isHidden(),true);
+  await out.screenshot({path:'test-results/remote-desktop/signed-out-390.png'});
+  await out.close();
 } finally { await browser.close(); }

@@ -496,7 +496,7 @@ export class NovaMissionControl {
     } : null;
     // The operator's switches are read once for the whole mission: the Gameboard reads thirty missions at a time,
     // and one file read per task blocked the event loop for seconds.
-    const permitted = base.metadata.allowedTasks.filter(t => this.allowedTasks.includes(t));
+    const permitted = (Array.isArray(base.metadata?.allowedTasks) ? base.metadata.allowedTasks : []).filter(t => this.allowedTasks.includes(t));
     return { ...base, phase: row.phase, turn: row.turn,
       remainingBudget,
       pendingOperatorAction: this.pendingOperatorAction(id),
@@ -1044,8 +1044,30 @@ export class NovaMissionControl {
   // route cannot impersonate it by supplying authority in a request body.
   resolveAutomatic(id, verdict) { return this.resolve(id, { ...verdict, authority: 'aura' }, true); }
 
+  // A durable mission can outlive its Nova session row (restart, upgrade,
+  // partial restore). The approval list is built from the durable mission,
+  // so offering Resume and then dying with NOVA_MISSION_NOT_FOUND stops the
+  // operator for a bookkeeping gap. Recreate the session idempotently from
+  // the saved mission payload and let the same operator decision apply;
+  // never ask the operator to approve the same thing again. Only Nova
+  // missions are recreated here; another executor's mission is an exact
+  // error, not a silent takeover. Money/spend gates below are untouched.
+  ensureSessionForDecision(id) {
+    try { return this.get(id); }
+    catch (error) {
+      if (error?.message !== 'NOVA_MISSION_NOT_FOUND') throw error;
+      const base = this.bus.getMission(id);
+      if (!base || !String(base.goal || '').trim()) throw error;
+      const executor = String(base.metadata?.executor || 'nova');
+      if (executorKind(executor) !== 'nova') throw new Error('MISSION_EXECUTOR_NOT_NOVA');
+      this.db.prepare("INSERT OR IGNORE INTO nova_sessions(mission_id,phase) VALUES(?,'READY')").run(id);
+      this.bus.event('NOVA_SESSION_RECREATED', { missionId: id, payload: { reason: 'operator-decision', executor } });
+      return this.get(id);
+    }
+  }
+
   resolve(id, { decision, note, authority = 'operator' }, internal = false) {
-    const mission = this.get(id);
+    const mission = this.ensureSessionForDecision(id);
     if (TERMINAL.has(mission.status)) throw new Error('MISSION_TERMINAL');
 
     const normalizedAuthority = String(authority || 'operator').toLowerCase();

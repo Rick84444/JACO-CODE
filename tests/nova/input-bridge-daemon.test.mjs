@@ -67,3 +67,21 @@ test('read-only interactive session probe reuses the original single Win32 worke
     assert.equal(starts,1);
   } finally {bridge.close();}
 });
+
+test('idle worker drains, exits on EOF and restarts only after exit',async()=>{
+  let starts=0,proc,ends=0;
+  const bridge=createInputBridgeDaemon('fixture',{platform:'win32',idleMs:10,spawnImpl:()=>{
+    starts++;
+    proc=worker((r,c)=>setTimeout(()=>answer(c,r),25));
+    proc.stdin.on('finish',()=>ends++);
+    return proc;
+  }});
+  const requests=await Promise.all([bridge.send({op:'get_cursor'}),bridge.send({op:'get_cursor'})]);
+  assert.ok(requests.every(x=>x.ok));assert.equal(ends,0);
+  await new Promise(resolve=>setTimeout(resolve,60));
+  assert.equal(ends,1);
+  assert.equal((await bridge.send({op:'mouse_click'})).error,'BRIDGE_NOT_DISPATCHED');
+  proc.emit('exit',0);
+  assert.ok((await bridge.send({op:'get_cursor'})).ok);
+  assert.equal(starts,2);bridge.close();
+});

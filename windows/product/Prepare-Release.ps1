@@ -22,10 +22,18 @@ foreach ($name in $dirs) {
   if (-not (Test-Path $source)) { throw "RELEASE_DIRECTORY_MISSING:$name" }
   Copy-Item -LiteralPath $source -Destination (Join-Path $Destination $name) -Recurse -Force
 }
+# Avatar is off in this release. Historical preview rigs stay in source, not Setup.
+# Remove copies only from the clean, validated packaging destination.
+foreach ($branding in @('runtime\dist\branding', 'runtime\public\branding')) {
+  foreach ($preview in @('aura-office-v40.glb', 'aura-v391.glb')) {
+    $previewPath = Join-Path (Join-Path $Destination $branding) $preview
+    if (Test-Path -LiteralPath $previewPath -PathType Leaf) { Remove-Item -LiteralPath $previewPath -Force }
+  }
+}
 $stagedEditor = Join-Path $Destination 'runtime\dist\jaco-editor.mjs'
 if ((Get-FileHash -LiteralPath $editor).Hash -ne (Get-FileHash -LiteralPath $stagedEditor).Hash) { throw 'PACKAGED_EDITOR_MCP_HASH_MISMATCH' }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'local-mcp-plugin') -Destination (Join-Path $Destination 'local-mcp-plugin') -Recurse -Force
-foreach ($name in @('package.json', 'package-lock.json')) {
+foreach ($name in @('package.json', 'package-lock.json', 'LICENSE')) {
   Copy-Item -LiteralPath (Join-Path $root $name) -Destination (Join-Path $Destination $name) -Force
 }
 # Both release families carry the immutable commit of the product build.

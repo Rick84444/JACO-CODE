@@ -186,7 +186,7 @@ const server = createServer(async (req, res) => {
     }
     if (key === 'GET /v1/overview') return send(res, 200, store.overview({workspace:url.searchParams.get('workspace') || 'JACO'}));
     if (key === 'GET /v1/agents') {
-      return send(res, 200, { agents: store.listAgents({ includeEndedSessions: url.searchParams.get('all') === '1' }) });
+      return send(res, 200, store.listParticipants({ includeEndedSessions: url.searchParams.get('all') === '1' }));
     }
     if (key === 'POST /v1/agents/permissions') {
       if (OPERATOR_TOKEN.length < 24) return send(res, 403, { error: 'OPERATOR_TOKEN_NOT_CONFIGURED' });

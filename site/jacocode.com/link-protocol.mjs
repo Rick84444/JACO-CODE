@@ -36,7 +36,7 @@ export function negotiateLinkCapabilities(message) {
     capabilities:[...COMPATIBLE_READS].filter(([name])=>accepted.has(name)).map(([name,schema])=>({name,schema}))};
 }
 export const REMOTE_COMMAND_RETIRED = 'REMOTE_COMMAND_RETIRED';
-export const REMOTE_COMMAND_RETIRED_MESSAGE = 'Commands cannot be submitted from chat. Nothing was queued or run. Use the local JACO Terminal manually.';
+export const REMOTE_COMMAND_RETIRED_MESSAGE = 'jaco_run is retired. Nothing was queued or run. Use jaco_exec for shell, Python or Node, or the local JACO Terminal manually.';
 export const MAX_REQUEST_BYTES = 48 * 1024;
 export const MAX_MESSAGE_BYTES = 320 * 1024;
 export const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -130,11 +130,18 @@ const WRITES = new Set([
   '/api/aura/workbench/link/workspace/status', // what became of a queued change or command
   '/api/aura/workbench/link/workspace/processes', // processes with RAM per process; protected ones are marked
   '/api/aura/workbench/link/workspace/kill-process', // stop one process inside the mandate; protected ones always refused
+  '/api/aura/workbench/link/live', // read only: load, what was done, the assistants' talk, and the screen when switched on
   '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
   '/api/aura/workbench/link/workspace/activate', // activate local JACO inside mandate; receipt AKTIVERAD or exact error
   '/api/aura/workbench/link/workspace/command', // one named command inside mandate; no shell, no free text
+  '/api/aura/workbench/link/workspace/exec', // free-text shell, Python or Node under standing access or a "shell" mandate
   '/api/aura/workbench/link/workspace/eyes-hands', // LaserVision/HandsOff/Nova unified status
   '/api/aura/workbench/link/update', // update check/status/install; install is signed-only and always receipts
+  '/api/aura/workbench/link/develop/start', // tool workshop job on this computer; needs "act" access, one job at a time
+  '/api/aura/workbench/link/develop/test', // test a chat's module against a task's hidden review in the sandbox
+  '/api/aura/workbench/link/develop/status', // a job's state and result, or the task catalog and recent jobs
+  '/api/aura/workbench/link/develop/next', // take the Gameboard's next open workshop role (tests, code or debug) with a lease
+  '/api/aura/workbench/link/develop/submit', // hand in the work for a held role, or give the role back
 ]);
 const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;
 const APPROVAL = /^\/api\/aura\/workbench\/approvals\/([A-Za-z0-9_.:-]{1,120})\/decision$/;

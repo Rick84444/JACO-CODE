@@ -112,3 +112,10 @@ test('operator custom endpoints isolate credentials by address and accept keyles
   assert.equal(local.requiresKey,false);
   assert.equal(local.defaultModel,'arbitrary-model');
 });
+
+test('provider credential entry is routed through the existing local same-origin guard', () => {
+  const source = fs.readFileSync(path.resolve('runtime/server.ts'), 'utf8');
+  for (const route of ['connect', 'key']) {
+    assert.ok(source.includes(`app.post('/api/aura/workbench/providers/${route}', requireLocalUiSameOrigin,`));
+  }
+});

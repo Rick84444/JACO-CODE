@@ -298,6 +298,8 @@ class StdioClient {
     this.id = id; this.def = def; this.log = log;
     this.proc = null; this.buf = ''; this.nextId = 1; this.pending = new Map();
     this.ready = null; this.tools = []; this.error = null; this.startedAt = null;
+    // Idle stop: when the last call ended, and the verified tool list of a server stopped only for being idle.
+    this.lastUsedAt = 0; this.idleTools = null;
   }
 
   start() {
@@ -362,7 +364,7 @@ class StdioClient {
           throw Error(`MCP_PROBE_FAILED:${this.id}.${probeTool}${detail ? `: ${detail}` : ''}`);
         }
       }
-      this.error = null; this.initialized = true;
+      this.error = null; this.initialized = true; this.idleTools = null; this.lastUsedAt = Date.now();
       return this;
     })().catch(e => { if (this.proc === startingProc) { this.error = String(e.message || e); this.stop(); } throw e; });
     return this.ready;
@@ -388,20 +390,44 @@ class StdioClient {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`MCP_TIMEOUT:${this.id}.${method}`)); }, timeoutMs);
-      this.pending.set(id, { resolve: v => { clearTimeout(timer); resolve(v); }, reject: e => { clearTimeout(timer); reject(e); } });
+      const settle = () => { clearTimeout(timer); this.lastUsedAt = Date.now(); };
+      this.pending.set(id, { resolve: v => { settle(); resolve(v); }, reject: e => { settle(); reject(e); } });
       this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     });
   }
 
   notify(method, params) { this.proc?.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, ...(params ? { params } : {}) }) + '\n'); }
   failPending(message) { for (const p of this.pending.values()) p.reject(new Error(message)); this.pending.clear(); }
+  // Stop a verified server that nobody is using. Its tool list stays known, so the catalog and the planner
+  // keep it, and the next call starts it again (call() and start() already do).
+  park() {
+    if (!this.initialized || this.pending.size || !this.proc) return false;
+    const tools = this.tools;
+    this.stop();
+    this.idleTools = tools;
+    return true;
+  }
+
   stop() {
     const proc = this.proc;
+    this.idleTools = null;
     this.proc = null; this.ready = null; this.initialized = false; this.tools = [];
     this.failPending(`MCP_SERVER_STOPPED:${this.id}`);
     try { proc?.kill(); } catch {}
   }
 }
+
+// How long a built-in tool server may sit unused before it is stopped. JACO_MCP_IDLE_STOP_MS overrides the
+// default of 10 minutes; 0 keeps every server running, as before.
+export function mcpIdleStopMs(env = process.env) {
+  const raw = env.JACO_MCP_IDLE_STOP_MS;
+  if (raw === undefined || raw === '') return 10 * 60_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 10 * 60_000;
+}
+
+// Servers that hold a live session (editor connection, browser pages, remote control) are never idle-stopped.
+const STATEFUL_SERVERS = new Set(['editor', 'browser', 'remote']);
 
 // What restarts a server: changing its command, not its access settings.
 const launchKey = def => JSON.stringify([def.transport, def.command, def.args, def.env, def.cwd, def.url, def.tokenEnv, def.probe || null]);
@@ -416,6 +442,33 @@ export class StdioMcpHost {
   }
 
   servers() { return loadServerConfig(this); }
+
+  // Which servers may be stopped when idle: JACO's own stdio tools that keep no live session. The editor, the
+  // browser and remote control hold connections, and the operator's own servers may hold state, so they stay up.
+  idleEligible(id, def) {
+    return def.transport !== 'http' && Boolean(defaultServers(this)[id]) && !STATEFUL_SERVERS.has(id);
+  }
+
+  /** Stop eligible servers with no call in flight and none for idleMs. Returns the ids stopped. */
+  stopIdle(idleMs, at = Date.now()) {
+    if (!(idleMs > 0)) return [];
+    const defs = this.servers(), stopped = [];
+    for (const [id, c] of this.clients) {
+      const def = defs[id];
+      if (!def || !(c instanceof StdioClient) || !this.idleEligible(id, def)) continue;
+      if (c.initialized && !c.pending.size && at - c.lastUsedAt >= idleMs && c.park()) stopped.push(id);
+    }
+    if (stopped.length) this.log(`MCP_IDLE_STOPPED:${stopped.join(',')}`);
+    return stopped;
+  }
+
+  /** Check every minute (or idleMs, if shorter). The timer never keeps the runtime alive. Returns a stop function. */
+  startIdleSweep(idleMs) {
+    if (!(idleMs > 0)) return () => {};
+    const timer = setInterval(() => { try { this.stopIdle(idleMs); } catch {} }, Math.min(60_000, idleMs));
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }
 
   useWorkspaceRoot(root) {
     const resolved=fs.realpathSync(root);
@@ -541,7 +594,8 @@ export class StdioMcpHost {
       if (def.validationError) return { id, catalogMatch:MCP_INTEGRATION_CATALOG.some(p=>p.id===id)?false:undefined, name: def.name, role: def.role, transport: def.transport || 'stdio', command: '', status: 'FAILED', tools: [], error: def.validationError, startedAt: null, icon: 'mcp', agentAccess: 'off', deny: [], allowOpenLogin: false, stats };
       const sameLaunch = Boolean(c && launchKey(c.def) === launchKey(def));
       const oauthStatus=isOAuthReference(def.tokenEnv)?this.oauthCredentials.status():null;
-      const tools = (sameLaunch && c.initialized && oauthStatus?.credentialConfigured!==false ? c.tools : []).map(t => {
+      const idle = Boolean(sameLaunch && !c.ready && c.idleTools);
+      const tools = (sameLaunch && (c.initialized || idle) && oauthStatus?.credentialConfigured!==false ? (idle ? c.idleTools : c.tools) : []).map(t => {
         const reads = Boolean(t.readOnly || KNOWN_READ_ONLY[id]?.has(t.name));
         const consequence = reads ? 'READ' : id === 'git' && /push|merge|release|publish/i.test(t.name) ? 'PUBLISH'
           : ['shell','filesystem','git','repo','editor'].includes(id) ? 'LOCAL_MUTATION' : 'EXTERNAL_MUTATION';
@@ -560,7 +614,7 @@ export class StdioMcpHost {
         loginOpeningSupported: Boolean(pluginLoginPreset(id,def)),
         builtIn: Boolean(defaultServers(this)[id]),
         icon: def.icon, agentAccess: def.agentAccess, deny: def.deny, stats,
-        status: oauthStatus?.credentialConfigured===false?'FAILED':sameLaunch ? (c.initialized ? 'READY' : c.ready ? 'STARTING' : c.error ? 'FAILED' : 'STOPPED') : 'STOPPED',
+        status: oauthStatus?.credentialConfigured===false?'FAILED':sameLaunch ? (c.initialized ? 'READY' : c.ready ? 'STARTING' : idle ? 'IDLE' : c.error ? 'FAILED' : 'STOPPED') : 'STOPPED',
         tools, error: oauthStatus?.credentialConfigured===false?'MCP_AUTH_REQUIRED':sameLaunch ? c.error || null : null, startedAt: sameLaunch ? c.startedAt || null : null };
     });
   }

@@ -1,5 +1,5 @@
 // Aura phone call, desktop side. The phone sends a WebRTC offer through JACO Link; this host answers it
-// from the open Aura portrait window and streams the live portrait canvas and Aura's voice back.
+// from the open Aura portrait window and streams Aura's voice back: the call is answered audio-only, avatar off, no video, no fallback.
 // Phone speech arrives as text over a data channel and goes through the normal chat composer, so the
 // call adds no second agent, planner or voice engine. Nothing is recorded or stored.
 const POLL_MS = 2000;
@@ -16,7 +16,7 @@ export function parseCallMessage(raw) {
 }
 
 export function createAuraCallHost({
-  getCanvas, onUserText, onState = (state) => { void state; }, fetchImpl = globalThis.fetch?.bind(globalThis),
+  getCanvas: _getCanvas, onUserText, onState = (state) => { void state; }, fetchImpl = globalThis.fetch?.bind(globalThis),
   PeerConnection = globalThis.RTCPeerConnection, AudioContextImpl = globalThis.AudioContext || globalThis.webkitAudioContext,
   setTimer = setTimeout, clearTimer = clearTimeout, setRepeat = setInterval, clearRepeat = clearInterval,
 } = {}) {
@@ -36,7 +36,7 @@ export function createAuraCallHost({
     try { await ctx?.close(); } catch { /* already closed */ }
     ctx = null; dest = null;
     if (id && notify) { try { await post('/api/aura/call/end', { callId: id }); } catch { /* phone already gone */ } }
-    if (id) onState('idle');
+    if (id && notify) onState('idle');
   }
 
   const gathered = peer => new Promise(resolve => {
@@ -47,16 +47,18 @@ export function createAuraCallHost({
     });
   });
 
+  const reasonCode = error => String(error?.name || error?.message || 'CALL_ACCEPT_FAILED').toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 60) || 'CALL_ACCEPT_FAILED';
   async function accept(call) {
-    const canvas = getCanvas();
-    if (!canvas?.captureStream || !PeerConnection) { await post('/api/aura/call/end', { callId: call.callId }).catch(() => {}); return; }
+    if (!PeerConnection) {
+      const reason = 'AURA_WEBRTC_UNAVAILABLE';
+      onState('error', reason);
+      await post('/api/aura/call/end', { callId: call.callId, reason }).catch(() => {});
+      return;
+    }
     callId = call.callId;
     onState('connecting');
     const peer = pc = new PeerConnection({ iceServers: CALL_ICE_SERVERS });
     try {
-      const video = canvas.captureStream(24).getVideoTracks()[0];
-      peer.addTrack(video, new MediaStream([video]));
-      stopPortrait = () => { video.stop?.(); };
       ctx = new AudioContextImpl();
       dest = ctx.createMediaStreamDestination();
       peer.addTrack(dest.stream.getAudioTracks()[0], dest.stream);
@@ -64,20 +66,6 @@ export function createAuraCallHost({
         if (pc !== peer) return;
         channel = event.channel;
         const link = channel;
-        // Only the original hash-checked portrait is eligible. No model bytes leave Windows.
-        let reported;
-        const report = () => {
-          if (peer !== pc || link.readyState !== 'open') return;
-          const version = canvas.dataset?.avatarVersion === '333E2' ? '333E2' : null;
-          if (reported === version) return;
-          try { link.send(JSON.stringify({ type: 'portrait', version })); reported = version; } catch { /* closing */ }
-        };
-        link.addEventListener('open', report);
-        const watcher = typeof MutationObserver === 'function' && canvas.nodeType === 1 ? new MutationObserver(report) : null;
-        watcher?.observe(canvas, { attributes: true, attributeFilter: ['data-avatar-version'] });
-        const previous = stopPortrait;
-        stopPortrait = () => { watcher?.disconnect(); previous(); };
-        if (link.readyState === 'open' && canvas.dataset) report();
         channel.addEventListener('message', message => {
           const parsed = parseCallMessage(message.data);
           if (parsed) onUserText(parsed.text);
@@ -96,21 +84,31 @@ export function createAuraCallHost({
       if (pc !== peer) return;
       const response = await post('/api/aura/call/answer', { callId: call.callId, sdp: peer.localDescription.sdp });
       const result = await response.json().catch(() => ({}));
-      if (!result.accepted) await hangUp(false);
-    } catch {
-      await hangUp();
+      if (!result.accepted) { onState('error', 'AURA_ANSWER_REJECTED'); await hangUp(false); }
+    } catch (error) {
+      const reason = reasonCode(error);
+      onState('error', reason);
+      const id = callId;
+      await hangUp(false);
+      if (id) await post('/api/aura/call/end', { callId: id, reason }).catch(() => {});
     }
   }
 
+  let pollError = null;
   async function poll() {
     if (busy || pc || stopped) return;
     busy = true;
     try {
       const response = await fetchImpl('/api/aura/call/pending', { cache: 'no-store' });
+      if (response.ok === false) throw Object.assign(new Error('CALL_PENDING_HTTP_' + response.status), { name: 'CALL_PENDING_HTTP_' + response.status });
       const data = await response.json();
+      if (pollError) { pollError = null; onState('idle'); }
       if (data?.call?.callId && data.call.sdp) await accept(data.call);
-    } catch { /* The local server is restarting or unreachable: try again on the next tick. */ }
-    finally { busy = false; }
+    } catch (error) {
+      // Visible, not silent: the portrait shows why a ringing call cannot be seen. Retried next tick.
+      const reason = reasonCode(error);
+      if (reason !== pollError) { pollError = reason; onState('error', reason); }
+    } finally { busy = false; }
   }
 
   return {

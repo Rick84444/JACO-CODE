@@ -2,8 +2,8 @@
    (obsidian work surfaces, brushed titanium chrome, one restrained blue accent). Shared by every /link page.
    Font: Helvetica, as Rick chose for the web. Presentation only: scripts depend on ids, not on this file. */
 :root{
-  --jd-bg:#0d1014;--jd-surface:#13171d;--jd-raised:#1c2229;--jd-line:#a8b8c422;--jd-edge:#37434f;
-  --jd-text:#e5eaf0;--jd-muted:#b2bcc7;--jd-subtle:#9ba6b2;--jd-accent:#8ac5f6;--jd-active:#79baff;--jd-titanium:#c5ced6;
+  --jd-bg:#0b0d10;--jd-surface:#12161b;--jd-raised:#1f252b;--jd-line:#8fa3b52e;--jd-edge:#46535f;
+  --jd-text:#ffffff;--jd-muted:#b7c3cd;--jd-subtle:#9ba6b2;--jd-accent:#62b8f5;--jd-active:#62b8f5;--jd-titanium:#c5ced6;
   --jd-ok:#8ed8bf;--jd-warn:#d6b27b;--jd-bad:#f19a9a;
   --jd-brushed:repeating-linear-gradient(90deg,#ffffff05 0 1px,#00000000 1px 3px,#00000008 3px 4px),linear-gradient(175deg,#30363d 0%,#242a31 27%,#191e25 72%,#222830 100%);
   --jd-font:"Helvetica Neue",Helvetica,Arial,sans-serif;
@@ -167,3 +167,7 @@ a.jd-btn,a.primary-link{display:inline-flex;align-items:center;justify-content:c
 .desktop-preview-content .card {margin-top:8px;}
 
 [data-view="desktop"][hidden],#desktop[hidden]{display:none!important;}
+.billing [hidden]{display:none}
+
+.proof-detail,#receipt-status{overflow-wrap:anywhere;white-space:pre-wrap}
+#receipt-id{max-width:100%;min-width:0;font:inherit}

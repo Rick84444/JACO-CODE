@@ -40,8 +40,7 @@ test('real SEER startup uses saved Aura choice, never local fallback or unauthor
       JACO_SEER_PROVIDER_PREFERENCE:'aura',JACO_ALLOW_PAID_MODELS:'0',
       JACO_LITERT_URL:base+'/v1',JACO_LLAMACPP_URL:base+'/v1',OLLAMA_BASE_URL:base,
       JACO_SEER_LOCAL_PROVIDER:'litert',JACO_SEER_LOCAL_MODEL:'stale-model',
-      JACO_SEER_LOCAL_CHAT_URL:base+'/legacy',JACO_WORKPLACE_REQUIRED:'0',
-      SEER_AUTONOMY_LOOP_MS:'0',SEER_GOVERNOR_INTERVAL_MS:'0'},
+      JACO_SEER_LOCAL_CHAT_URL:base+'/legacy',JACO_WORKPLACE_REQUIRED:'0'},
     stdio:['ignore','pipe','pipe'],
   });
   t.after(async()=>{

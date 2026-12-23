@@ -39,6 +39,8 @@ export const BRAINS = {
     chatArgs: model => ['-p', '--output-format', 'json', '--tools', '', '--no-session-persistence', '--disable-slash-commands', '--strict-mcp-config',
       ...(model && model !== 'default' ? ['--model', model] : [])],
     parseChat: out => { const j = JSON.parse(out); if (j?.is_error) throw new Error('CLI_BRAIN_ERROR'); return String(j?.result ?? ''); },
+    // Claude Code reports the cost it charged for the call; the others report none, so callers must not assume one.
+    parseCost: out => { try { const c = JSON.parse(out)?.total_cost_usd; return typeof c === 'number' && Number.isFinite(c) && c >= 0 ? c : null; } catch { return null; } },
   },
   codex: {
     id: 'codex', providerId: 'codex-cli', label: 'ChatGPT (Codex)', plan: 'ChatGPT Plus / Pro', bin: 'codex', observed: false,
@@ -145,17 +147,19 @@ export async function startLogin(id, { env = process.env, spawnImpl = nodeSpawn 
 }
 
 // One tool-less completion. Fails closed: not signed in, non-zero exit or empty text all throw.
-export async function complete(providerId, { messages, model, env = process.env, spawnImpl } = {}) {
+export async function complete(providerId, { messages, model, env = process.env, spawnImpl, timeoutMs = CHAT_TIMEOUT_MS } = {}) {
   const b = brainByProviderId(providerId); if (!b) throw new Error('PROVIDER_NOT_FOUND');
   if (!Array.isArray(messages) || messages.length === 0) throw new Error('MESSAGES_REQUIRED');
   const m = String(model || '').trim();
   if (m && !MODEL_RE.test(m)) throw new Error('CLI_MODEL_INVALID');
   const started = Date.now();
-  const r = await run(b.bin, b.chatArgs(m), { input: flatten(messages), timeoutMs: CHAT_TIMEOUT_MS, env, spawnImpl });
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 15 * 60_000) throw new Error('CLI_TIMEOUT_INVALID');
+  const r = await run(b.bin, b.chatArgs(m), { input: flatten(messages), timeoutMs, env, spawnImpl });
   if (r.code !== 0) throw new Error(`CLI_BRAIN_EXIT_${Number.isInteger(r.code) ? r.code : 'UNKNOWN'}`);
   let content;
   try { content = b.parseChat(r.stdout); } catch { throw new Error('CLI_BRAIN_OUTPUT_UNPARSEABLE'); }
   content = String(content || '').trim();
   if (!content) throw new Error('PROVIDER_EMPTY_COMPLETION');
-  return { providerId, model: m || b.defaultModel, content, finishReason: 'stop', latencyMs: Date.now() - started, usage: null };
+  return { providerId, model: m || b.defaultModel, content, finishReason: 'stop', latencyMs: Date.now() - started, usage: null,
+    costUsd: b.parseCost ? b.parseCost(r.stdout) : null };
 }

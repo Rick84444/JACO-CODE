@@ -1,3 +1,5 @@
+import { DesktopSettings } from './DesktopSettings';
+import { handoffIntent, receiptTarget } from '../lib/intelligenceHandoff.mjs';
 import { readAuraResponse as apiJson } from '../lib/auraApi.mjs';
 import { AttachmentPicker } from './AttachmentPicker';
 import { CopyMessageButton } from './CopyMessageButton';
@@ -207,6 +209,11 @@ async function chatJson(response: Response) {
 export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalPrompt, activeFilePath, activeFileContent, selectedTool, onClearSelectedTool, onStartGoal, onCancelMission, onSteerMission, onOpenProviders, activity = [], missions = [], liveEvents = [], liveConnection, historyTruncated = false, runtimeError, onOpenEvidence, onOpenFile }) => {
   const { messages, setMessages, appendMessage, storageReady, storageError, retryStorage, input, setInput, busy, setBusy, toolArguments, setToolArguments } = session;
   const { tr, language } = useUiLanguage();
+  const reportBlockedModel = (id:string) => appendMessage({
+    id:crypto.randomUUID(), role:'system', meta:'intelligence:'+id,
+    content:tr('Uppdraget är sparat. Kontrollera modellvalet i Desktop. Skicka inte igen.',
+      'Mission saved. Check the model selection in Desktop. Do not resend.'),
+  });
   const [attachments, setAttachments] = useState<Array<{id:string;files:Array<{path:string;format:string}>}>>(()=>{
     try {const saved=JSON.parse(localStorage.getItem('jaco:aura:attachments:v1')||'[]');return Array.isArray(saved)?saved.filter(item=>typeof item?.id==='string'&&/^[a-f0-9-]{36}$/.test(item.id)&&Array.isArray(item.files)&&item.files.length<=200&&item.files.every((file:any)=>typeof file?.path==='string'&&['text','binary'].includes(file.format))).slice(0,16):[];}catch{return [];}
   });
@@ -216,88 +223,31 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
   const [missionStopNotice,setMissionStopNotice] = useState<string|null>(null);
   const [missionSteerBusy,setMissionSteerBusy] = useState(false);
   const [missionSteerNotice,setMissionSteerNotice] = useState<string|null>(null);
-  const [chatModel, setChatModel] = useState('seer');
-  const [configuredModel, setConfiguredModel] = useState('seer');
-  const [modelOverride, setModelOverride] = useState(false);
-  const [selectedProvider, setSelectedProvider] = useState('seer');
-  const [customModel, setCustomModel] = useState(false);
-  const [providers, setProviders] = useState<Array<{ id: string; local: boolean; defaultModel: string; models: string[]; pricedModels: string[]; credentialReady: boolean; availability?:string }>>([]);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogRevision, setCatalogRevision] = useState(0);
-  const selectionKey = 'jaco:aura:chat-provider:v2';
-  const saveSelection = (provider: string, model: string) => {
-    try { localStorage.setItem(selectionKey, JSON.stringify({ provider, model })); } catch {}
-    setModelOverride(true);
-  };
-  const modelStorageKey = 'jaco:aura:chat-model:v1';
-  const [modelSync, setModelSync] = useState<'idle'|'checking'|'active'|'blocked'>('idle');
-  const [modelSyncError, setModelSyncError] = useState<string | null>(null);
-  // Selecting a model in Aura must affect the ACTUAL mission planner, not just
-  // localStorage used by chat. A debounce avoids probing on every typed character.
-  // Failed probes leave the previous canonical choice intact and display the blocker.
-  useEffect(() => {
-    if (!storageReady || !modelOverride || selectedProvider === 'seer' || !chatModel.trim()) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setModelSync('checking'); setModelSyncError(null);
+  // Runtime resolves the configured route. Never replay a browser preference as a model write.
+  const [routeLabel,setRouteLabel]=useState('');
+  useEffect(()=>{
+    let active=true;
+    const controller=new AbortController();
+    let revision=0;
+    async function readRoute(){
+      const current=++revision;
       try {
-        const response = await fetch('/api/aura/model', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ provider: selectedProvider, model: chatModel }),
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]),
-        });
-        const result = await response.json();
-        if (!response.ok || result.success === false || result.choice?.provider !== selectedProvider || result.choice?.model !== chatModel) {
-          throw new Error(String(result?.probe?.error || result?.error || 'AURA_MODEL_NOT_CONFIRMED'));
-        }
-        if (!controller.signal.aborted) setModelSync('active');
-      } catch (error: any) {
-        if (!controller.signal.aborted) {
-          setModelSync('blocked');
-          setModelSyncError(String(error?.message || 'AURA_MODEL_ROUTING_UNAVAILABLE').slice(0, 250));
-        }
-      }
-    }, 650);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [selectedProvider, chatModel, modelOverride, storageReady]);
-
-  useEffect(() => {
-    let active = true;
-    fetch('/api/aura/chat/models').then(apiJson).then(data => {
-      if (active && Array.isArray(data.cloud)) {
-        const available = data.cloud.filter((model: unknown) => typeof model === 'string') as string[];
-        const configured = typeof data.default === 'string' ? data.default : 'seer';
-        setConfiguredModel(configured);
-        let saved: string | null = null;
-        try { saved = localStorage.getItem(modelStorageKey); } catch {}
-        const valid = saved === 'seer' || available.some(model => saved === `ollama:${model}`);
-        setChatModel(valid ? saved! : configured);
-        setModelOverride(Boolean(valid && saved !== configured));
-        const registered = Array.isArray(data.providers) ? data.providers : [];
-        setProviders(registered);
-        let choice: any = null;
-        try { choice = JSON.parse(localStorage.getItem(selectionKey) || 'null'); } catch {}
-        const defaultChoice = { provider: 'seer', model: '' };
-        const legacy = valid ? saved! : configured;
-        const chosen = choice && typeof choice.provider === 'string' && typeof choice.model === 'string'
-          ? choice : legacy.startsWith('ollama:') ? { provider: 'ollama', model: legacy.slice(7) } : defaultChoice;
-        setSelectedProvider(chosen.provider);
-        setChatModel(chosen.model || '');
-        setModelOverride(Boolean(choice || valid));
-        setCatalogError(chosen.provider !== 'seer' && !registered.some((p: any) => p.id === chosen.provider) ? tr('Sparad provider är inte registrerad. Registrera den igen innan du skickar.', 'The saved provider is not registered. Register it again before sending.') : null);
-      }
-    }).catch(error => { if (active) setCatalogError(`${tr('Providerlista otillgänglig', 'Provider list unavailable')}: ${error.message}`); });
-    return () => { active = false; };
-  }, [catalogRevision]);
-
-  // The Providers panel's "Use" button changed the shared choice: read it again.
-  useEffect(() => {
-    const again = () => setCatalogRevision(v => v + 1);
-    window.addEventListener('jaco:aura:provider-chosen', again);
-    const timer=window.setInterval(()=>{if(!document.hidden)again();},30000);
-    return () => {window.removeEventListener('jaco:aura:provider-chosen', again);window.clearInterval(timer);};
-  }, []);
+        const options={cache:'no-store' as const,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(8000)])};
+        const [result,plan]=await Promise.all([
+          fetch('/api/aura/model',options).then(apiJson),
+          fetch('/api/aura/workbench/chatgpt-plan',options).then(apiJson).catch(()=>null)
+        ]);
+        if(current!==revision)return;
+        const choice=plan?.connected && plan.use?.enabled ? {provider:'chatgpt-plan',model:plan.use.model} : result.choice;
+        if(active)setRouteLabel(choice?.provider && choice?.model ? choice.provider+' / '+choice.model : '');
+      } catch { if(active && current===revision)setRouteLabel(''); }
+    }
+    void readRoute();
+    const update=()=>{if(!document.hidden)void readRoute();};
+    window.addEventListener('focus',update);
+    window.addEventListener('jaco:aura:provider-chosen',update);
+    return ()=>{active=false;controller.abort();window.removeEventListener('focus',update);window.removeEventListener('jaco:aura:provider-chosen',update);};
+  },[]);
 
   useEffect(() => {
     try {
@@ -403,7 +353,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
   // The input grows with its text, but never takes more than a quarter of the window from the answers.
   useEffect(()=>{const el=inputRef.current;if(!el)return;el.style.height='auto';el.style.height=`${Math.min(Math.round(window.innerHeight*0.25),el.scrollHeight)}px`;},[input]);
   useEffect(()=>{const focus=()=>inputRef.current?.focus();window.addEventListener('jaco:aura:focus',focus);return()=>window.removeEventListener('jaco:aura:focus',focus);},[]);
-  const modelLabel=selectedProvider==='seer'?'JACO standard':`${selectedProvider}${chatModel?` / ${chatModel}`:''}`;
+  const modelLabel=routeLabel || 'JACO Desktop';
 
   const history = useMemo(() => boundChatHistory(messages
     .filter(m => m.role !== 'system')
@@ -433,11 +383,12 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
             await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdraget finns redan.','Mission already exists.'),meta:'Mission '+existing.id});
             return;
           }
-          const harnessModel=selectedProvider==='seer' ? undefined : {providerId:selectedProvider,model:chatModel};
-          const accepted=await onStartGoal(controlCommand.goal,selectedTool,attachments.map(item=>item.id),'autonomous',harnessModel);
+
+          const accepted=await onStartGoal(controlCommand.goal,selectedTool,attachments.map(item=>item.id),'autonomous');
           if(!accepted?.goal?.id) throw new Error('MISSION_REGISTRATION_NOT_CONFIRMED');
           setAttachments([]);
-          await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdraget registrerat.','Mission registered.'),meta:'Goal '+accepted.goal.id});
+          if (accepted.modelBlocker || accepted.harnessModel?.blocked) return await reportBlockedModel(accepted.goal.id);
+          await appendMessage({id:crypto.randomUUID(),role:'system',content:accepted.degraded === true ? tr('Aura tog emot uppdraget via lokal körning. Planeringstjänsten svarar inte just nu. Arbetet är ännu inte verifierat.', 'Aura registered the mission through local execution. The planning service is unavailable. Work is not verified yet.') : tr('Uppdraget registrerat.','Mission registered.'),meta:'Goal '+accepted.goal.id});
           return;
         }
         const target='target' in controlCommand ? controlCommand.target?.toLowerCase() : undefined;
@@ -513,10 +464,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       setMessages(current => [...current, { id: reply + ':budget', role: 'system', content: '', budget }]);
       return;
     }
-    if (selectedProvider !== 'seer' && (!providers.some(p => p.id === selectedProvider) || !chatModel.trim())) {
-      setCatalogError(tr('Välj en registrerad provider och ange modell före anrop.', 'Choose a registered provider and enter a model before calling.'));
-      return;
-    }
+
     if (retry === undefined) setInput('');
     const user: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: text, attachments:attachments.map(item=>({id:item.id,name:item.files[0]?.path.split('/')[0]||tr('Bilaga', 'Attachment'),fileCount:item.files.length})) };
     const controller = new AbortController();
@@ -562,8 +510,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           message: text,
           connectedSession: { id: user.id, source: 'Aura GUI' },
           interactionMode: 'action',
-          selectedProvider,
-          model: selectedProvider === 'seer' ? undefined : chatModel,
+          selectedProvider:'seer',
           activeFilePath: activeFilePath || null,
           targetSubAgent: selectedTool?.kind === 'agent' ? (selectedTool.agentName || selectedTool.agentId) : undefined,
           messagesHistory: [...history, { role: 'user', content: text }],
@@ -733,7 +680,17 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
 
   const goalRequest=useRef(false);
   const [goalSubmitting,setGoalSubmitting]=useState(false);
-  const goal = async () => {
+  const [autoHandoff,rememberHandoff]=useState(()=>{
+    try { return localStorage.getItem('jaco:aura:auto-handoff:v1')==='on'; } catch { return false; }
+  });
+  const setAutoHandoff=(enabled:boolean)=>{
+    rememberHandoff(enabled);
+    try { localStorage.setItem('jaco:aura:auto-handoff:v1',enabled?'on':'off'); } catch {}
+  };
+  const [chatOnly,setChatOnly]=useState(false);
+  const intent = selectedTool || attachments.length || parseAuraMissionCommand(input) ? null : handoffIntent(input);
+  const handingOff = !!intent && !chatOnly && (autoHandoff || intent==='background');
+  const goal = async (automatic=false) => {
     const text=input.trim();
     if(!text || goalRequest.current || chatControlBusy || uploading || !storageReady)return;
     const goalAttachments=[...attachments];
@@ -743,18 +700,24 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
     setAttachments([]);
     try {
       await appendMessage({id:crypto.randomUUID(),role:'user',content:text,attachments:goalAttachments.map(item=>({id:item.id,name:item.files[0]?.path.split('/')[0]||tr('Bilaga', 'Attachment'),fileCount:item.files.length}))});
-      // A direct provider selection is part of this same operator-issued goal.
-      // Core validates and persists it for the planner and the local executor before
-      // dispatch; JACO standard keeps the canonical currently selected model.
-      const harnessModel = selectedProvider === 'seer' ? undefined : {providerId:selectedProvider,model:chatModel};
-      const accepted=await onStartGoal(text,selectedTool,goalAttachments.map(item=>item.id),'autonomous',harnessModel);
+      const accepted=await onStartGoal(text,selectedTool,goalAttachments.map(item=>item.id),'autonomous');
       if(!accepted?.goal?.id)throw new Error(tr('Runtime bekräftade inte uppdragets ID.', 'Runtime did not confirm the mission ID.'));
+      if (accepted.modelBlocker || accepted.harnessModel?.blocked) return await reportBlockedModel(accepted.goal.id);
+      if (automatic) {
+        setChatOnly(false);
+        await appendMessage({id:crypto.randomUUID(),role:'system', meta:'intelligence:'+accepted.goal.id,
+          content:tr('Aura har registrerat uppdraget. Du kan stänga chatten. JACO behöver vara igång.','Aura registered the mission. You can close the chat. Keep JACO running.') +
+            (accepted.degraded ? tr(' Lokal körning. Planeraren är otillgänglig.',' Local execution. Planner unavailable.') : '')});
+        return;
+      }
       const routed = accepted.harnessModel?.choice;
       await appendMessage({id:crypto.randomUUID(),role:'system',
-        content: routed ? tr(`Uppdraget är registrerat med vald modell ${routed.provider}/${routed.model}. Planering och resultat visas här när runtime rapporterar dem.`, `Mission registered with the chosen model ${routed.provider}/${routed.model}. Planning and results appear here when the runtime reports them.`)
+        content: accepted.degraded === true ? tr('Aura tog emot uppdraget via lokal körning. Planeringstjänsten svarar inte just nu. Arbetet är ännu inte verifierat.', 'Aura registered the mission through local execution. The planning service is unavailable. Work is not verified yet.')
+          : routed ? tr(`Uppdraget är registrerat med vald modell ${routed.provider}/${routed.model}. Planering och resultat visas här när runtime rapporterar dem.`, `Mission registered with the chosen model ${routed.provider}/${routed.model}. Planning and results appear here when the runtime reports them.`)
           : tr('Uppdraget är registrerat. Planering och resultat visas här när runtime rapporterar dem.', 'Mission registered. Planning and results appear here when the runtime reports them.'),
         meta:tr('Uppdrag', 'Mission')+': '+accepted.goal.id});
     } catch(error:any) {
+      if (automatic) { setChatOnly(true); setAutoHandoff(false); }
       // A refused goal must not cost the operator what was typed or attached: put it back unless something new was typed.
       setInput(current=>current||text);setAttachments(current=>current.length?current:goalAttachments);
       await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdragets registrering kunde inte bekräftas: ', 'Mission registration could not be confirmed: ')+safeCognitiveText(error?.message || String(error))});
@@ -768,6 +731,9 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       setShowBuildAgent(true);setInput('');
       return;
     }
+    if (goalRequest.current) return;
+    if (handingOff) return goal(true);
+    setChatOnly(false);
     return ask(); // Conversation remains available; direct mission start is explicit.
   };
   const prompt=(text:string)=>{
@@ -781,7 +747,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       <QuantumConversationField active={Boolean(busy)}/>
       <div className="cognitive-chat-heading">
         <span><AuraFace thinking={Boolean(busy)||currentMission?.status==='ACTIVE'} size={5} label={tr('Öppna Gameboard','Open the Gameboard')}/>Aura <span className="cognitive-chat-subtitle">{tr('Samtal & skapande','Conversation & creation')}</span></span>
-        <button type="button" onClick={()=>setShowSettings(v=>!v)} aria-expanded={showSettings} aria-label={tr('Chattinställningar','Chat settings')} title={tr('Modell och budget','Model and budget')}><Settings2 size={15}/><span>{modelLabel}</span></button>
+        <button type="button" onClick={()=>setShowSettings(v=>!v)} aria-expanded={showSettings} aria-controls={showSettings?'aura-desktop-settings':undefined} aria-label={tr('Chattinställningar','Chat settings')} title={tr('Modell i Desktop','Desktop model')}><Settings2 size={15}/><span>{modelLabel}</span></button>
       </div>
 
       <details className="cognitive-chat-diagnostics" data-testid="jaco-chat-diagnostics">
@@ -797,54 +763,14 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       </details>
 
       {showSettings && (
-        <div className="px-4 py-3 border-b border-[#404143] bg-[#262729] space-y-2 text-xs max-h-[50%] overflow-auto">
-          <label className="flex items-center gap-2 text-neutral-300">{tr('Modell','Model')}
-            <select aria-label="Aura provider" value={selectedProvider} onChange={event => {
-              const next = event.target.value;
-              const model = providers.find(p => p.id === next)?.defaultModel || '';
-              setSelectedProvider(next); setChatModel(model); saveSelection(next, model);
-            }} disabled={busy !== null || !storageReady}
-              className="flex-1 min-w-0 bg-[#27282a] border border-[#5a5b5d] rounded px-2 py-1 text-xs text-neutral-200">
-              <option value="seer">{tr('JACO standard','JACO default')}</option>
-              {selectedProvider !== 'seer' && !providers.some(p => p.id === selectedProvider) && <option value={selectedProvider}>{selectedProvider} · {tr('ej registrerad','not registered')}</option>}
-              {providers.map(provider => <option key={provider.id} value={provider.id}>{provider.id}{provider.availability==='ACTIVE'?' · responding':provider.availability==='NO_KEY'?' · no key':' · unavailable'}</option>)}
-            </select>
+        <section id="aura-desktop-settings" aria-label={tr('Modell i Desktop','Desktop model')} className="shrink-0 p-2">
+          <label className="block p-2 text-sm">
+            <input type="checkbox" checked={autoHandoff} onChange={e=>{setAutoHandoff(e.target.checked);setChatOnly(false);}}/> {tr('Automatisk överlämning','Auto handoff')}
+            <small className="block">{tr('När du skickar en instruktion med flera steg kan Aura fortsätta i bakgrunden så länge JACO körs. Kontrollera valet ovanför meddelandet innan du skickar.','When you send a multi-step instruction, Aura can continue in the background while JACO is running. Check the choice above your message before sending.')}</small>
           </label>
-          {selectedProvider !== 'seer' && (() => {
-            // A list to pick from (a datalist does not open on most phones); typing a name stays possible.
-            const listed = providers.find(p => p.id === selectedProvider)?.models || [];
-            const typed = customModel || listed.length === 0;
-            const pick = (model: string) => { setChatModel(model); saveSelection(selectedProvider, model); };
-            return typed
-              ? <div className="flex gap-2">
-                  <input aria-label={tr('Aura modell','Aura model')} value={chatModel} maxLength={128} disabled={busy !== null || !storageReady} onChange={e => pick(e.target.value)} placeholder={tr('Modellnamn','Model name')} className="flex-1 min-w-0 text-sm px-2 py-1.5 bg-[#27282a] border border-[#5a5b5d] rounded" />
-                  {listed.length > 0 && <button type="button" className="text-[11px] text-neutral-200" onClick={() => { setCustomModel(false); if (!listed.includes(chatModel)) pick(listed[0]); }}>{tr('Välj ur lista','Choose from list')}</button>}
-                </div>
-              : <select aria-label={tr('Aura modell','Aura model')} value={listed.includes(chatModel) ? chatModel : ''} disabled={busy !== null || !storageReady}
-                  onChange={e => e.target.value === '__other' ? setCustomModel(true) : pick(e.target.value)}
-                  className="w-full text-sm px-2 py-1.5 bg-[#27282a] border border-[#5a5b5d] rounded text-neutral-200">
-                  {!listed.includes(chatModel) && <option value="">{chatModel || tr('Välj modell','Choose model')}</option>}
-                  {listed.map(model => <option key={model} value={model}>{model}</option>)}
-                  <option value="__other">{tr('Annan modell…','Other model…')}</option>
-                </select>;
-          })()}
-          <div className="flex flex-wrap gap-3 text-[11px] text-neutral-200">
-            <button disabled={busy !== null || !storageReady} onClick={() => setCatalogRevision(v => v + 1)}>{tr('Uppdatera providerlista','Refresh provider list')}</button>
-            {onOpenProviders && <button onClick={onOpenProviders}>{tr('Hantera providers','Manage providers')}</button>}
-            {modelOverride && <button type="button" disabled={busy !== null || !storageReady} onClick={() => {
-              setSelectedProvider(configuredModel.startsWith('ollama:') ? 'ollama' : 'seer');
-              setChatModel(configuredModel.startsWith('ollama:') ? configuredModel.slice(7) : '');
-              setModelOverride(false);
-              try { localStorage.removeItem(modelStorageKey); localStorage.removeItem(selectionKey); } catch {}
-            }} title="Use the model configured in JACO">{tr('Standardmodell','Default model')}</button>}
-          </div>
-          {selectedProvider !== 'seer' && modelSync === 'checking' && <p role="status" className="text-[11px] text-neutral-200">Checking Aura model for chat, planning and missions…</p>}
-          {selectedProvider !== 'seer' && modelSync === 'active' && <p role="status" className="text-[11px] text-emerald-300">Aura model verified for the next mission turn.</p>}
-          {selectedProvider !== 'seer' && modelSync === 'blocked' && <p role="alert" className="text-[11px] text-amber-300">Aura mission model not switched: {modelSyncError}. Chat selection does not grant paid inference or silently fall back to Ollama.</p>}
-          {selectedProvider !== 'seer' && providers.find(p => p.id === selectedProvider) && !providers.find(p => p.id === selectedProvider)!.credentialReady && <p className="text-[11px] text-amber-300">{tr('Provider saknar konfigurerad credential.','Provider credentials are not configured.')}</p>}
-        </div>
+          <DesktopSettings />
+        </section>
       )}
-      {catalogError && <p role="alert" className="px-4 py-2 text-xs text-amber-300 border-b border-[#404143]">{catalogError}</p>}
       {storageError && <div role="alert" className="px-4 py-2 text-xs text-amber-300">{storageError}{!storageReady&&<button type="button" className="ml-3 underline" onClick={retryStorage}>{tr('Försök läsa igen','Retry reading')}</button>}</div>}
 
       <div ref={scrollRef} onScroll={()=>{const el=scrollRef.current;if(el){const near=el.scrollHeight-el.scrollTop-el.clientHeight<80;followRef.current=near;setFollowing(near);}}} role="log" aria-live="polite" aria-relevant="additions" aria-label={tr('JACO-konversation','JACO conversation')} className="cognitive-chat-scroll">
@@ -853,9 +779,9 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           {!storageReady && !storageError && <p className="cognitive-muted">{tr('Läser din sparade konversation…','Loading your saved conversation…')}</p>}
           {storageReady&&feed.length===0&&<div className="cognitive-welcome">
             <JacoWordmark size="lg"/>
-            <div className="cognitive-section-kicker">{tr('Din idé. Ett sammanhängande arbete.','Your idea. One continuous workflow.')}</div>
+            <div className="cognitive-section-kicker">AI Agent Coding</div>
             <h1>{tr('Vad vill du skapa?','What would you like to build?')}</h1>
-            <p>{tr('Beskriv det du vill få att fungera.','Describe what you want to make work.')}<br/>{tr('Följ arbetet, pröva resultatet och forma nästa steg tillsammans.','Follow the work, test the outcome, and shape the next step together.')}</p>
+            <p>{tr('Be Aura förklara koden i chatten.','Ask Aura to explain your code in chat.')}<br/>{tr('Starta ett uppdrag så kan Aura ändra filer och köra tester med de behörigheter du ger.','Start a mission so Aura can edit files and run tests with the permissions you grant.')}</p>
             <div className="cognitive-start-prompts">
               <button type="button" onClick={()=>prompt(tr('Undersök det öppna projektet. Förklara vad som fungerar och vilka fel du faktiskt kan verifiera.','Inspect the open project. Explain what works and which defects you can actually verify.'))}><SearchIcon/><span>{tr('Undersök mitt projekt','Inspect my project')}<small>{tr('Förstå koden och nästa steg','Understand the code and next steps')}</small></span><ArrowUpRight size={14}/></button>
               <button type="button" onClick={()=>prompt(tr('Hjälp mig förbättra en funktion i projektet. Börja med att kartlägga den relevanta koden.','Help improve one feature in this project. Start by mapping the relevant code.'))}><FileCode2 size={17}/><span>{tr('Utveckla vidare','Develop further')}<small>{tr('Bygg på det som redan finns','Build on what already exists')}</small></span><ArrowUpRight size={14}/></button>
@@ -863,6 +789,12 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           </div>}
           {visibleFeed.map(item=>{
             const message=item.message;
+            const target = receiptTarget(message);
+            if (target) return <article className="ic-receipt" key={item.id} data-testid="ic-receipt">
+              <strong>Intelligence Connected</strong><p>{message.content}</p>
+              <button type="button" onClick={()=>window.dispatchEvent(new CustomEvent('jaco:open-plan',{detail:target}))}>
+                {tr('Följ uppdrag','Track mission')} ↗ <code>{target}</code>
+              </button></article>;
             return message.role==='user'?<div key={item.id} className="cognitive-user-message"><LongMessage text={message.content}/>{message.attachments?.map(item=><small key={item.id} className="block mt-2">{tr('Bifogat','Attached')}: {item.name} · {item.fileCount} {tr('filer','files')}</small>)}</div>
               :message.role==='assistant'?<article key={item.id} className="cognitive-assistant-message"><div className="cognitive-message-author"><AuraFace label={tr('Öppna Gameboard','Open the Gameboard')}/>Aura</div><ChatMarkdown text={message.content}/><CopyMessageButton text={message.content}/>{message.meta&&<details className="cognitive-message-meta"><summary>{tr('Svar & källor','Answer & sources')}</summary><p>{message.meta}</p></details>}</article>
               :message.budget?<div key={item.id} className="cognitive-system-message"><BudgetCard suggest={message.budget}/></div>
@@ -874,6 +806,14 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       </div>
       <form id="aura-chat-composer" onSubmit={event=>{event.preventDefault();void submit();}} className="cognitive-composer">
         <div className="cognitive-composer-inner">
+        {intent && <div className="ic-route" data-testid="ic-route">
+          <div><strong>Intelligence Connected</strong>
+            <span aria-live="polite">{handingOff ? tr('Skicka ger Aura ett bakgrundsuppdrag','Send assigns a background mission to Aura') : tr('Skicka som samtal','Send as chat')}</span>
+          </div>
+          <button type="button" aria-pressed={handingOff} onClick={()=>{
+            setChatOnly(handingOff); if (!handingOff && intent==='multi') setAutoHandoff(true);
+          }}>{handingOff ? tr('Bara chatt','Chat only') : intent==='background' ? tr('I bakgrunden','In background') : tr('Aktivera auto för flerstegsjobb','Enable auto for multi-step work')}</button>
+        </div>}
           {!following&&<button type="button" className="cognitive-follow-latest" onClick={followLatest}><ArrowDown size={13}/>{tr('Följ senaste arbetet','Follow latest work')}</button>}
           <div className="cognitive-mission-row">
           {currentMission&&<div className="cognitive-live-questions"><button type="button" onClick={()=>prompt(tr('Vad har du upptäckt hittills i det aktuella uppdraget?','What have you discovered so far in the current mission?'))} disabled={Boolean(busy)}>{tr('Vad har du upptäckt?','What have you found?')}</button><button type="button" onClick={()=>prompt(tr('Visa vad som faktiskt fungerar och vilka belägg som stöder det.','Show what actually works and the evidence supporting it.'))} disabled={Boolean(busy)}>{tr('Vad fungerar?','What works?')}</button></div>}
@@ -978,7 +918,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
                 className="rounded border border-neutral-600 px-2 py-1.5 text-xs text-neutral-200 disabled:opacity-40">
                 {goalSubmitting ? tr('Registrerar uppdrag...','Registering mission...') : tr('Ge uppdrag','Start mission')}
               </button>
-              <button data-testid="jaco-chat-send" type="submit" aria-label={tr('Skicka meddelande','Send message')} title={tr('Skicka','Send')} disabled={!input.trim()||(Boolean(busy)&&!parseAuraMissionCommand(input))||chatControlBusy||uploading||!storageReady} className="cognitive-send-button">{busy?<Loader2 size={16} className="animate-spin"/>:<ArrowUp size={18}/>}</button>
+              <button data-testid="jaco-chat-send" type="submit" data-handoff={handingOff} aria-label={handingOff ? tr('Överlämna till Aura','Hand off to Aura') : tr('Skicka meddelande','Send message')} title={handingOff ? tr('Överlämna till Aura','Hand off to Aura') : tr('Skicka','Send')} disabled={goalSubmitting||!input.trim()||(Boolean(busy)&&!parseAuraMissionCommand(input))||chatControlBusy||uploading||!storageReady} className="cognitive-send-button">{busy?<Loader2 size={16} className="animate-spin"/>:<ArrowUp size={18}/>}</button>
             </div>
           </div>
           <AttachmentPicker items={attachments} onChange={setAttachments} onBusy={setUploading} disabled={Boolean(busy)}/>

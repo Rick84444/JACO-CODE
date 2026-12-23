@@ -1,3 +1,8 @@
+import { collectModelVisionFrame, modelVisionFeedEnabled } from './lib/model-vision-feed.mjs';
+import { createActivityPublisher } from './lib/aura-activity.mjs';
+import { laserVisionCapture } from './lib/laser-vision-capture.mjs';
+import { createLaserVisionPerception, laserVisionStreamDir, continuousPerceptionEnabled, clearPublishedFrame } from './lib/laser-vision-perception.mjs';
+import { virtualInputGrant } from './lib/aura-desktop-virtual-input.mjs';
 import { createInputBridgeDaemon } from './lib/input-bridge-daemon.mjs';
 import { createOperatorPresence } from './lib/operator-presence.mjs';
 import { compactPlannerStep, focusPlannerToolDescriptions } from './lib/context-packet.mjs';
@@ -28,7 +33,7 @@ import 'dotenv/config';
 import {Agent} from 'undici';
 import {webFetchTimeoutMs} from './lib/web-fetch-policy.mjs';
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, renameSync, statSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, renameSync, statSync, mkdtempSync, rmSync, openSync, fsyncSync, closeSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { execSync, execFileSync } from "child_process";
@@ -52,7 +57,7 @@ hydrateEnvFromStore(process.env);
 import { redactDeep, takeHeld, generateSecret, validateVaultKey, holdValue } from './lib/secret-capture.mjs';
 import { readInbox, inboxDomain } from './lib/inbox.mjs';
 import { selectPerceptionRegion, captureMetrics } from './lib/adaptive-perception.mjs';
-import { freshMissionFrame, permittedFrameMessages, observedInputBinding, missionScreenshotPath } from './lib/mission-screen-frame.mjs';
+import { freshMissionFrame, modelTurnFrameMessages, permittedFrameMessages, observedInputBinding, missionScreenshotPath } from './lib/mission-screen-frame.mjs';
 import { createGithubNovaControlInbox } from './lib/github-control-inbox.mjs';
 import { enqueueVerifiedReceiptPromotion, flushLivingCorePromotions, ensureLivingCorePromotionState } from './lib/living-core-promotion.mjs';
 import { TASK_FIELDS, taskContract } from './lib/task-fields.mjs';
@@ -97,8 +102,25 @@ function ensureStateDir() { mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 
 function atomicJson(file, value) {
   ensureStateDir();
   const temp = `${file}.${randomUUID()}.tmp`;
-  writeFileSync(temp, JSON.stringify(value, null, 2), { mode: 0o600 });
+  // Flush before the rename: otherwise a power loss can leave the new name pointing at NUL bytes.
+  const handle = openSync(temp, 'w', 0o600);
+  try { writeFileSync(handle, JSON.stringify(value, null, 2)); fsyncSync(handle); }
+  finally { closeSync(handle); }
   renameSync(temp, file);
+}
+// Damaged state must not keep Nova in a restart loop. The file is kept beside the original for
+// inspection. Read errors (locked file, access denied) still throw: they do not prove damage.
+function readStateJson(file) {
+  if (!existsSync(file)) return null;
+  const raw = readFileSync(file, 'utf8');
+  try {
+    const value = JSON.parse(raw);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch { /* set aside below */ }
+  const aside = `${file}.corrupt-${Date.now()}`;
+  renameSync(file, aside);
+  log('error', 'agent', `STATE_FILE_CORRUPT: set aside as ${aside}; starting without it`);
+  return null;
 }
 
 // Cognitive Capsule is an opt-in restriction on the canonical mission's task list.
@@ -135,8 +157,8 @@ const CONFIG = {
 // ── State ────────────────────────────────────────────────────────────────────
 
 export function loadState() {
-  if (existsSync(STATE_FILE)) {
-    const loaded = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
+  const loaded = readStateJson(STATE_FILE);
+  if (loaded) {
     loaded.legacyTaskQueue = loaded.taskQueue || [];
     loaded.taskQueue = [];
     loaded.agentId ||= `nova-${randomUUID()}`;
@@ -652,7 +674,7 @@ async function novaBridgeUp() {
   return false;
 }
 const lawnmower = {
-  routes: existsSync(ROUTES_FILE) ? JSON.parse(readFileSync(ROUTES_FILE, "utf8")) : {},
+  routes: readStateJson(ROUTES_FILE) || {},
 
   saveRoutes() {
     atomicJson(ROUTES_FILE, this.routes);
@@ -754,6 +776,55 @@ const INPUT_BRIDGE = join(__dirname, "input-bridge.ps1");
 export const computerScreenshotPath = () => missionScreenshotPath();
 
 const inputBridgeDaemon=createInputBridgeDaemon(INPUT_BRIDGE);
+// Isolate a timed-out capture from the actuator. This second bridge is only
+// called with the fixed read-only window_frame operation below.
+const modelVisionBridge=createInputBridgeDaemon(INPUT_BRIDGE);
+function modelVisionStopped(env){
+  return Boolean((env.JACO_KILL_SWITCH_FILE && existsSync(env.JACO_KILL_SWITCH_FILE)) ||
+    existsSync(join(STATE_DIR,'laser-vision-feed.stop')));
+}
+function modelVisionTransport(frame,provider,fetchImpl,env=process.env){
+  if(!frame?.modelFeed)return fetchImpl;
+  return (url,options)=>{
+    if(String(url)===provider.url){
+      const age=Date.now()-Date.parse(frame.at);
+      if(!(age>=0 && age<=5000 && Date.parse(env.JACO_LASER_VISION_FEED_EXPIRES_AT)>Date.now()) ||
+        env.NOVA_ALLOW_CLOUD_IMAGES!=='1' || modelVisionStopped(env))throw Error('MODEL_VISION_FEED_STOPPED_OR_STALE');
+    }
+    return fetchImpl(url,{...options,redirect:'error'});
+  };
+}
+async function modelVisionForTurn(mission, provider, allowedTasks, env = process.env) {
+  if(process.platform!=='win32' || DEVICE_MODE ||
+    (provider.name==='gemini' && isJacoComputeModel(provider.model))) return null;
+  const stopped=()=>modelVisionStopped(env);
+  return collectModelVisionFrame({mission,provider,allowedTasks,env,stopped,
+    permitted:async binding=>{
+      const current=await missionClient.current();
+      if(current?.id!==mission.id || current.status!=='ACTIVE' ||
+        (current.steering?.revision||0)!==(mission.steering?.revision||0)) return false;
+      assertMissionModelPin(current,readPlannerChoice(plannerChoiceFile(env)));
+      const {status}=await runtime.desktopStatus();
+      return status?.grantActive===true && status?.evidenceState==='OBSERVED' &&
+        Array.isArray(status.grant?.allowed_processes) &&
+        status.grant.allowed_processes.some(name=>String(name).toLowerCase().replace(/\.exe$/,'')===binding.processName);
+    },
+    observe:async hwnd=>(await runtime.desktopObserve(hwnd))?.observation,
+    capture:async binding=>{
+      ensureStateDir();
+      const dir=mkdtempSync(join(STATE_DIR,'live-window-'));
+      try {
+        const file=join(dir,'frame.png');
+        const result=await modelVisionBridge.send({op:'window_frame',OutFile:file,
+          ExpectedHwnd:binding.hwnd,ExpectedPid:binding.pid,
+          ExpectedLeft:binding.x,ExpectedTop:binding.y,ExpectedWidth:binding.width,ExpectedHeight:binding.height},2500);
+        if(!result?.ok || !result.verified || statSync(file).size>512*1024)return null;
+        return {...result,bytes:readFileSync(file)};
+      } finally {rmSync(dir,{recursive:true,force:true});}
+    },
+  });
+}
+
 function runBridge(args) {
   if(process.platform!=='win32'||!existsSync(INPUT_BRIDGE))return Promise.resolve({ok:false,verified:false,error:'WINDOWS_INPUT_BRIDGE_UNAVAILABLE',outcomeUnknown:false});
   const payload={};
@@ -1860,7 +1931,8 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
   // With native tools the MCP catalog is in the tool list itself, with full schemas.
   const { mcpTools: _catalog, learnedTaskNotes: _notes, ...nativeCtx } = ctx;
   const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + correctionHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
-  const frame = freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
+  const feedEnabled=modelVisionFeedEnabled(process.env,mission);
+  const frame = feedEnabled ? null : freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
   const originalSystem = brainSystemFor(planningAllowedTasks, Boolean(mission?.metadata?.parent?.graphId)) + (mission?.contract ? "\n" + CODING_CYCLE + "\n" + codingCycleContext(mission) : "");
   const operatorRuleRoot = process.env.JACO_WORKSPACE_ROOT || process.env.JACO_NOVA_CODING_ROOT || process.cwd();
   const standingRules = standingOperatorRules(operatorRuleRoot);
@@ -1871,7 +1943,8 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
     + standingRules.slice(0, process.env.JACO_AURA_LEAN === '1' ? 700 : 4000)
     : originalSystem;
   state.plannerInputMetrics.systemChars=system.length;
-  if (planModel || process.env.NOVA_BRAIN_MODE !== 'direct') {
+  if (feedEnabled && planModel) return { blocked: true, reason: 'MODEL_VISION_FEED_UNSUPPORTED_TRANSPORT' };
+  if (planModel || (!feedEnabled && process.env.NOVA_BRAIN_MODE !== 'direct')) {
     let correction = '';
     for (let attempt = 0; attempt < 2; attempt++) {
       // Retry only a rejected proposal, never an execution or an uncertain request.
@@ -1879,11 +1952,22 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
       const image=process.env.NOVA_ALLOW_CLOUD_IMAGES==='1'?frame?.url:undefined;
       const visualNote=frame&&!image?'\nLaser Vision frame not forwarded through the model router; use semantic observations.':'';
       const prompts={system,user:userMsg + correction + visualNote,image,max_tokens:2048};
-      const text = planModel
-        ? (await completeSelectedPlan({...prompts,model:planModel},{
-            runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',fetchImpl:rawFetch,
-          })).text
-        : await seerCompletion(prompts, fetchImpl);
+      let text;
+      try {
+        text = planModel
+          ? (await completeSelectedPlan({...prompts,model:planModel},{
+              runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',fetchImpl:rawFetch,
+            })).text
+          : await seerCompletion(prompts, fetchImpl);
+      } catch (error) {
+        // Dead/slow SEER must not stop planning: fall through to the direct
+        // provider candidates below. A selected plan model stays authoritative.
+        // But all_providers_failed means SEER answered and already tried the
+        // providers: retrying them directly would repeat the failure (and cost).
+        if (planModel || /^all_providers_failed\b/.test(String(error?.message || error))) throw error;
+        log('warn', 'brain', `SEER brain unavailable, direct provider fallback: ${String(error?.message || error).slice(0, 300)}`);
+        break;
+      }
       try {
         const proposal = extractJsonObject(text.replace(/^```(?:json)?\s*|```$/g, '').trim());
         if (proposal?.complete !== true && proposal?.blocked !== true && proposal?.replan !== true && !planTasks(proposal).length) throw new Error('INVALID_PLAN');
@@ -1941,11 +2025,14 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
     state.plannerInputMetrics.nativeToolsCount=native?.tools.length||0;
     state.plannerInputMetrics.nativeToolsChars=native?JSON.stringify(native.tools).length:0;
     try {
+      const turnFrame=feedEnabled ? await modelVisionForTurn(mission,provider,planningAllowedTasks) : frame;
+      const messages=modelTurnFrameMessages([{ role: "user", content: userText(Boolean(native)) }],turnFrame,provider,feedEnabled);
+      if (!messages) return { blocked: true, reason: 'MODEL_VISION_FEED_FRESH_FRAME_REQUIRED' };
       const requestBody = {
           model: provider.model,
           messages: [
             { role: "system", content: native ? system + NATIVE_TOOLS_NOTE : system },
-            ...permittedFrameMessages([{ role: "user", content: userText(Boolean(native)) }],frame,provider),
+            ...messages,
           ],
           ...(native ? { tools: native.tools, tool_choice: "auto" } : {}),
           // Local models cannot leave the plan's structure: decoding is constrained to the schema.
@@ -1962,11 +2049,12 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
           ...(provider.name === "groq" ? { reasoning_effort: process.env.GROQ_REASONING_EFFORT || "low" } : {}),
         };
       const requestSignal = AbortSignal.timeout(Math.min(timing.requestMs, Math.max(5000, planDeadline - Date.now())));
+      const send=modelVisionTransport(turnFrame,provider,fetchImpl);
       const cloudResult = isPaidProvider(provider)
         ? await budgetedNovaOllamaCall({ provider: { ...provider, key }, requestBody, runtimeUrl: CONFIG.runtimeUrl,
-          token: process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '', fetchImpl, signal: requestSignal })
+          token: process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '', fetchImpl:send, signal: requestSignal })
         : null;
-      const res = cloudResult?.response || await fetchImpl(provider.url, {
+      const res = cloudResult?.response || await send(provider.url, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
         body: JSON.stringify(requestBody),
@@ -1974,6 +2062,7 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
         signal: requestSignal,
       });
       const rawBody = cloudResult?.rawBody ?? await res.text();
+      if (feedEnabled && modelVisionStopped(process.env)) return { blocked: true, reason: 'MODEL_VISION_FEED_STOPPED' };
       let data = cloudResult?.data; if (!cloudResult) { try { data = JSON.parse(rawBody); } catch { data = null; } }
       // A provider or model that rejects the schema constraint is asked again without it.
       if (!native && schemaOutputFor(provider) && res.status === 400 && /response_format|json_schema|schema/i.test(rawBody)) {
@@ -1993,9 +2082,9 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
       const text = message?.content;
       const toolPlan = native && res.ok ? planFromToolCalls(message, native.resolve) : null;
       if (!text && !toolPlan) {
-        if (res.status === 429) parkOn429(provider, res, rawBody);
+        if (res.status === 429) parkOn429(provider, res, turnFrame?.modelFeed ? '' : rawBody);
         else parkProvider(provider, providerParkMs({ status: res.status }), `HTTP ${res.status}`);
-        log("warn", "brain", `${provider.name}/${provider.model} empty content: status=${res.status} ok=${res.ok} finish=${data?.choices?.[0]?.finish_reason || 'n/a'} error=${JSON.stringify(data?.error || null).slice(0,150)} raw=${rawBody.slice(0, 300)}`);
+        log("warn", "brain", `${provider.name}/${provider.model} empty content: status=${res.status} ok=${res.ok} finish=${data?.choices?.[0]?.finish_reason || 'n/a'} error=${turnFrame?.modelFeed ? 'image-request' : JSON.stringify(data?.error || null).slice(0,150)} raw=${turnFrame?.modelFeed ? '' : rawBody.slice(0, 300)}`);
         continue;
       }
 
@@ -2015,6 +2104,7 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
       assertPlanTaskAllowed(proposal, mission);
       return proposal;
     } catch (e) {
+      if (/^MODEL_VISION_FEED_/.test(e.message)) return { blocked: true, reason: e.message };
       if (/^PLAN_/.test(e.message)) rejectedPlans.push(e.message.slice(0, 200));
       parkProvider(provider, providerParkMs({ error: e, url: provider.url }), e.message.slice(0, 80));
       log("warn", "brain", `${provider.name} failed: ${e.message.slice(0, 80)}`);
@@ -2041,15 +2131,28 @@ if (DEVICE_MODE && !/^nova@[a-z0-9][a-z0-9-]{1,39}$/.test(String(process.env.JAC
 const missionClient = DEVICE_MODE
   ? new MissionClient(process.env.JACO_HUB_URL, process.env.JACO_DEVICE_KEY, globalThis.fetch, process.env.JACO_NOVA_EXECUTOR, { device: true })
   : new MissionClient(CONFIG.runtimeUrl, process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || "", globalThis.fetch, process.env.JACO_NOVA_EXECUTOR || "nova");
-// JACO Lite is a download: an installation must never take commands from the maintainers' GitHub repository.
-// An empty repo switches the control inbox off (it needs an owner and a name to be configured).
+// GitHub control starts by default. It used to never start on the Windows
+// local hub: applyWindowsHubRole sets JACO_AURA_ONLY_OPERATOR=1 and this
+// wiring translated that into repo:'' (inbox disabled), then reported only a
+// generic "configuration invalid". Aura remains the sole operator ingress
+// for goals; the GitHub inbox is a transport into the same durable Mission
+// Bus, so Aura-only mode no longer switches it off. The only off switches
+// are explicit: JACO_GITHUB_CONTROL=0/off/false/no, or a Lite download with
+// no repository of its own (a Lite installation must never take commands
+// from the maintainers' GitHub repository). Either way the exact reason is
+// carried in githubControl.disabledReason and logged at start, never silent.
+const githubControlExplicitOff = /^(0|off|false|no)$/i.test(String(process.env.JACO_GITHUB_CONTROL || "").trim());
+const githubControlDisabledReason = githubControlExplicitOff
+  ? "GITHUB_CONTROL_DISABLED_BY_ENV:JACO_GITHUB_CONTROL is set to off (remove it or set JACO_GITHUB_CONTROL=1 to enable)"
+  : process.env.JACO_LITE === '1' && !process.env.JACO_GITHUB_CONTROL_REPO
+    ? "GITHUB_CONTROL_LITE_NO_OWN_REPO:JACO_LITE=1 without JACO_GITHUB_CONTROL_REPO; a Lite install must not take commands from the maintainers' repository (set JACO_GITHUB_CONTROL_REPO=owner/repository to enable for your own repo)"
+    : "";
 const githubControl = createGithubNovaControlInbox({
   missionClient,
   log: (level, message) => log(level, "github-control", message),
-  // Aura is the sole operator ingress. Nova still polls the canonical Mission
-  // Bus for work, but must not consume a separate GitHub operator command stream.
   ...(process.env.JACO_LITE === '1' && !process.env.JACO_GITHUB_CONTROL_REPO ? { repo: '' } : {}),
-  ...(process.env.JACO_AURA_ONLY_OPERATOR === '1' ? { repo: '' } : {}),
+  ...(githubControlExplicitOff ? { repo: '' } : {}),
+  ...(githubControlDisabledReason ? { disabledReason: githubControlDisabledReason } : {}),
 });
 const BROWSER_TASKS = new Set(['browser-survey-site', 'browser-click', 'browser-type', 'browser-sign-in']);
 // Only browser missions need the page; for coding/desktop/web-fetch missions it was noise in the
@@ -2164,8 +2267,9 @@ const TEMPORARY_MODEL_LIMIT = /:(429|COOLDOWN|AUTONOMOUS_CLOUD_BURST_LIMIT)\b/;
 // One model turn with native tools: the first available provider in Nova's chain answers.
 export async function agentChat({ messages, tools, mission }, rawFetch = fetch, env = process.env) {
   assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(env)));
-  if(selectedPlanModel(env)) throw new Error('NO_PLANNER_AVAILABLE:SELECTED_MODEL_NATIVE_TOOLS_UNSUPPORTED');
-  const frame=freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
+  const feedEnabled=modelVisionFeedEnabled(env,mission);
+  if(selectedPlanModel(env)) throw new Error(feedEnabled ? 'MODEL_VISION_FEED_UNSUPPORTED_TRANSPORT' : 'NO_PLANNER_AVAILABLE:SELECTED_MODEL_NATIVE_TOOLS_UNSUPPORTED');
+  const frame=feedEnabled ? null : freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
   const fetchImpl = withLocalOllamaContext(rawFetch, env);
   // A chosen connected provider may not be in the fixed provider list. Native
   // turns must refresh the same discovered registry as structured turns before
@@ -2188,6 +2292,7 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
     // Gemini computer-use models speak only the native protocol; the adapter translates their UI
     // actions into the same bound input tasks. Same budget reservation, same image opt-in.
     if (provider.name === 'gemini' && isJacoComputeModel(provider.model)) {
+      if (feedEnabled) throw new Error('MODEL_VISION_FEED_UNSUPPORTED_TRANSPORT');
       try {
         const url = jacoComputeEndpoint(provider.model);
         const signal = AbortSignal.timeout(novaTiming().requestMs);
@@ -2221,27 +2326,32 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
         continue;
       }
     }
+    const turnFrame=feedEnabled ? await modelVisionForTurn(mission,provider,capsuleAllowedTasks(mission),env) : frame;
+    const turnMessages=modelTurnFrameMessages(messages,turnFrame,provider,feedEnabled,env);
+    if (!turnMessages) throw new Error('MODEL_VISION_FEED_FRESH_FRAME_REQUIRED');
     const requestBody = {
-      model: provider.model, messages:permittedFrameMessages(messages,frame,provider,env), tools, tool_choice: "auto", temperature: 0.2,
+      model: provider.model, messages:turnMessages, tools, tool_choice: "auto", temperature: 0.2,
       max_tokens: provider.name === "deepseek" ? Number(env.JACO_DEEPSEEK_MAX_TOKENS) || 32768 : 8192,
       ...(provider.name === "groq" ? { reasoning_effort: env.GROQ_REASONING_EFFORT || "low" } : {}),
     };
     try {
       const signal = AbortSignal.timeout(novaTiming().requestMs);
+      const send=modelVisionTransport(turnFrame,provider,fetchImpl,env);
       const cloud = isPaidProvider(provider)
         ? await budgetedNovaOllamaCall({ provider: { ...provider, key }, requestBody, runtimeUrl: CONFIG.runtimeUrl,
-          token: env.GATEWAY_TOKEN || env.JACO_GATEWAY_TOKEN || '', fetchImpl, signal })
+          token: env.GATEWAY_TOKEN || env.JACO_GATEWAY_TOKEN || '', fetchImpl:send, signal })
         : null;
-      const res = cloud?.response || await fetchImpl(provider.url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, body: JSON.stringify(requestBody), signal });
+      const res = cloud?.response || await send(provider.url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, body: JSON.stringify(requestBody), signal });
       const raw = cloud?.rawBody ?? await res.text();
+      if (feedEnabled && modelVisionStopped(env)) throw new Error('MODEL_VISION_FEED_STOPPED');
       let data = cloud?.data; if (!cloud) { try { data = JSON.parse(raw); } catch { data = null; } }
       if (res.status === 400 && /tool|function/i.test(raw)) { agentToolsUnsupported.add(id); failures.push(`${provider.name}:NO_TOOLS`); continue; }
-      if (res.status === 429) { parkOn429(provider, res, raw); failures.push(`${provider.name}:429`); continue; }
+      if (res.status === 429) { parkOn429(provider, res, turnFrame?.modelFeed ? '' : raw); failures.push(`${provider.name}:429`); continue; }
       const message = data?.choices?.[0]?.message;
       if (!res.ok || !message) {
         parkProvider(provider, providerParkMs({ status: res.status }), `HTTP ${res.status}`);
         // The status alone left 1018 identical gemini:HTTP_400 lines with no cause (2026-10-31).
-        log("warn", "brain", `${id} HTTP ${res.status}: ${String(data?.error?.message || raw || '').replace(/\s+/g, ' ').slice(0, 300)}`);
+        log("warn", "brain", `${id} HTTP ${res.status}: ${String(turnFrame?.modelFeed ? 'image-request' : (data?.error?.message || raw || '')).replace(/\s+/g, ' ').slice(0, 300)}`);
         failures.push(`${provider.name}:HTTP_${res.status}`);
         continue;
       }
@@ -2249,6 +2359,7 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
       log("info", "brain", `${id} answered: ${message.tool_calls?.length || 0} tool call(s), prompt ${data?.usage?.prompt_tokens ?? "?"} tokens`);
       return { content: message.content || '', tool_calls: message.tool_calls || [], provider: id };
     } catch (error) {
+      if (/^MODEL_VISION_FEED_/.test(String(error?.message || error))) throw error;
       parkProvider(provider, providerParkMs({ error, url: provider.url }), String(error?.message || error).slice(0, 80));
       failures.push(`${provider.name}:${providerFailureLabel(error, provider.url)}`);
     }
@@ -2313,6 +2424,23 @@ async function agentIntroExtras(mission) {
 }
 
 let orphanLeasesReleasedFor = null;
+let reportOverlay = () => {};
+
+async function executeWithOverlay(task, state, mission) {
+  const phase = BROWSER_TASKS.has(task.type) ? 'BROWSER'
+    : task.type?.startsWith('desktop-') ? 'DESKTOP' : 'EXECUTING';
+  reportOverlay(phase, mission?.id);
+  const result = await executeTask(task, state, mission);
+  reportOverlay('CHECKING', mission?.id);
+  return BROWSER_TASKS.has(task.type) || task.type === 'web-fetch' ? redactDeep(result) : result;
+}
+
+async function reportMissionActivity({ phase, missionId }) {
+  reportOverlay(phase, missionId);
+  try { await activeWorkplace?.setActivity(phase === 'READY' ? 'READY' : 'BUSY', missionId); }
+  catch (error) { log('warn', 'workplace', 'Activity report failed: ' + error.message); }
+}
+
 async function runAgentLoop(state) {
   // Once per process: planning leases held by an earlier instance of this agent can never be released by it.
   // Per process, not in the saved state: a flag saved to disk would stop the next process from ever doing this.
@@ -2401,6 +2529,7 @@ async function runAgentLoop(state) {
         skillCandidates: extras['Available skill candidates'] || '',
         learnedOutcomes: mission.contract ? state.preflight?.knowledge?.outcomes || [] : [],
         decisionLessons: mission.contract ? state.preflight?.knowledge?.decisionLessons || [] : [],
+        sharedMemory: mission.contract ? state.preflight?.knowledge?.sharedMemory || [] : [],
         capabilities: mission.contract ? state.preflight?.knowledge?.capabilities || null : null,
         inboxAddress: extras["JACO's own e-mail addresses (for sign-ups)"] || '',
       });
@@ -2415,12 +2544,10 @@ async function runAgentLoop(state) {
     // Without this the loop's model errors, stalls and failed releases were silent: a mission stayed
     // ACTIVE with no claim and nothing in the activity log said why (2026-10-30).
     log: (level, message) => log(level, "agent-loop", message),
-    execute: async (task, mission) => { const result = await executeTask(task, state, mission); return BROWSER_TASKS.has(task.type) || task.type === "web-fetch" ? redactDeep(result) : result; },
-    onActivity: async ({ phase, missionId }) => {
-      try { await activeWorkplace?.setActivity(phase === 'READY' ? 'READY' : 'BUSY', missionId); }
-      catch (error) { log('warn', 'workplace', `Activity report failed: ${error.message}`); }
-    },
+    execute: (task, mission) => executeWithOverlay(task, state, mission),
+    onActivity: reportMissionActivity,
     onReceipt: async (receipt, task, mission) => {
+      reportOverlay(receipt.ok && receipt.verified ? 'VERIFIED' : 'UNVERIFIED', mission?.id);
       state.lastTaskReceipt = receipt;
       if (receipt.ok && receipt.verified) {
         state.completedTasks++;
@@ -2472,17 +2599,15 @@ async function runBrain(state) {
   }
   const turn = await processMissionTurn({
     client: missionClient, owner: state.agentId,
-    onActivity: async ({ phase, missionId }) => {
-      try { await activeWorkplace?.setActivity(phase === 'READY' ? 'READY' : 'BUSY', missionId); }
-      catch (error) { log('warn', 'workplace', `Activity report failed: ${error.message}`); }
-    },
+    onActivity: reportMissionActivity,
     acceptMission: mission => acceptNovaMission(mission,missionClient.executor),
     observe: observeForPlanning,
     plan: context => planWithContinuity(state, context),
     // Page content may show API keys, tokens or codes: they are replaced by handles before the planner
     // or the receipts see them (agents/lib/secret-capture.mjs); secret-store saves one by handle.
-    execute: async (task, mission) => { const result = await executeTask(task, state, mission); return BROWSER_TASKS.has(task.type) || task.type === "web-fetch" ? redactDeep(result) : result; },
+    execute: (task, mission) => executeWithOverlay(task, state, mission),
     onReceipt: async (receipt, task, mission) => {
+      reportOverlay(receipt.ok && receipt.verified ? 'VERIFIED' : 'UNVERIFIED', mission?.id);
       state.lastTaskReceipt = receipt;
       if (receipt.ok && receipt.verified) {
         state.completedTasks++;
@@ -2659,7 +2784,13 @@ async function callLLM(system, user) {
   if(planModel) return (await completeSelectedPlan({model:planModel,system,user},{
     runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',
   })).text;
-  if (process.env.NOVA_BRAIN_MODE !== 'direct') return seerCompletion({system,user,max_tokens:512});
+  if (process.env.NOVA_BRAIN_MODE !== 'direct') {
+    try { return await seerCompletion({system,user,max_tokens:512}); }
+    catch (error) {
+      if (/^all_providers_failed\b/.test(String(error?.message || error))) throw error;
+      log('warn', 'brain', `SEER chat unavailable, direct provider fallback: ${String(error?.message || error).slice(0, 300)}`);
+    }
+  }
   // The legacy inbox must obey the same exact candidate fence as mission planning.
   for (const provider of brainCandidates()) {
     if (provider.envKey && !provider.free && !paidModelsAllowed()) continue;
@@ -2766,30 +2897,52 @@ let githubControlPollInFlight = false;
 
 async function pollGithubControlInBackground(state) {
   // Operator commands via GitHub become hub missions; a device never creates missions.
-  if (!githubControl.enabled || DEVICE_MODE || githubControlPollInFlight) return;
+  if (!githubControl.enabled || DEVICE_MODE || githubControlPollInFlight) return null;
   githubControlPollInFlight = true;
   try {
-    await githubControl.poll(state, { force: true });
+    const result = await githubControl.poll(state, { force: true });
     // Persist transport bookkeeping independently. GitHub polling must never
     // participate in, delay, or accelerate the model/mission execution cadence.
     saveState(state);
+    return result;
   } catch (error) {
     state.githubControl ||= { lastPollAt: Date.now(), issues: {}, lastError: null };
     state.githubControl.lastError = String(error?.message || error).slice(0, 500);
     log("warn", "github-control", `Background poll failed: ${state.githubControl.lastError}`);
+    return null;
   } finally {
     githubControlPollInFlight = false;
   }
 }
 
 function startGithubControlPolling(state) {
-  if (!githubControl.enabled || DEVICE_MODE) return null;
-  void pollGithubControlInBackground(state);
-  const timer = setInterval(() => {
-    void pollGithubControlInBackground(state);
-  }, githubControl.pollMs);
-  timer.unref?.();
-  return timer;
+  // Never silent: every start attempt logs either the running configuration
+  // or the exact reason polling did not start and the one setting that
+  // enables it.
+  if (DEVICE_MODE) {
+    log("warn", "github-control", `Not started: DEVICE_MODE (JACO_HUB_URL set); operator commands reach the hub and missions for ${process.env.JACO_NOVA_EXECUTOR} come from ${process.env.JACO_HUB_URL}`);
+    return null;
+  }
+  if (!githubControl.enabled) {
+    log("warn", "github-control", `Not started: ${githubControl.disabledReason || "GITHUB_CONTROL_DISABLED:unknown reason"}`);
+    return null;
+  }
+  log("info", "github-control", `Started by default for ${githubControl.repo}; operator=${githubControl.actor}; poll=${githubControl.basePollMs}ms idle-backoff to ${githubControl.maxPollMs}ms; transport=${githubControl.transport}; writeback=${githubControl.writeback}${process.env.JACO_AURA_ONLY_OPERATOR === '1' ? "; Aura-only operator mode (goals via Aura, GitHub is transport into the Mission Bus)" : ""}`);
+  // Self-scheduling, not setInterval: the next delay comes from the inbox
+  // after each poll, so idle backoff actually stops the tomgångsanrop
+  // (a fixed interval with force:true bypassed the inbox throttle entirely).
+  let stopped = false;
+  let timer = null;
+  const run = async () => {
+    if (stopped) return;
+    const result = await pollGithubControlInBackground(state);
+    if (stopped) return;
+    const delay = Number.isFinite(result?.nextPollMs) ? Math.max(0, result.nextPollMs) : githubControl.pollMs;
+    timer = setTimeout(() => void run(), delay);
+    timer.unref?.();
+  };
+  void run();
+  return { stop() { stopped = true; if (timer) clearTimeout(timer); } };
 }
 
 export async function main() {
@@ -2812,11 +2965,10 @@ export async function main() {
   ].join("  ");
   log("info", "agent", `Env: ${envStatus}`);
   log("info", "agent", `Runtime: ${CONFIG.runtimeUrl} | CDP: :${CONFIG.cdpPort}`);
-  log("info", "github-control", DEVICE_MODE
-    ? `Off on a device; operator commands reach the hub (missions for ${process.env.JACO_NOVA_EXECUTOR} come from ${process.env.JACO_HUB_URL})`
-    : githubControl.enabled
-    ? `Enabled for ${githubControl.repo}; operator=${githubControl.actor}; poll=${githubControl.pollMs}ms; transport=${githubControl.transport}; writeback=${githubControl.writeback}`
-    : "Disabled (repository/operator configuration invalid)");
+  // Start GitHub control first, before surface detection / Workplace join:
+  // it used to start only after both, so a Workplace failure returned from
+  // main() with the inbox never started and nothing saying so.
+  const githubControlTimer = startGithubControlPolling(state);
 
   await detectSurfaces(state);
 
@@ -2843,6 +2995,7 @@ export async function main() {
   });
   if (!workplace.allowed) {
     log("error", "agent", `Not starting: Workplace session is ${workplace.state} (${workplace.error}). Set JACO_WORKPLACE_REQUIRED=0 only if the operator accepts unsynchronized operation.`);
+    githubControlTimer?.stop?.();
     saveState(state);
     process.exitCode = 1;
     return;
@@ -2850,7 +3003,34 @@ export async function main() {
 
   try { await flushRelayReceipts(workplace.client); }
   catch (error) { log("warn", "workplace", `ChatGPT receipt pending: ${error.message}`); }
-  const githubControlTimer = startGithubControlPolling(state);
+  let laserWatcher = null;
+  if (CONFIG.novaTransport === 'direct') {
+    reportOverlay = createActivityPublisher({
+      vision: () => laserWatcher?.status(),
+      post: pulse => novaApi('POST', '/aura/activity', pulse),
+    });
+  }
+  let laserAttemptAt = 0;
+  async function ensureLaserWatcher() {
+    if (laserWatcher || DEVICE_MODE || process.env.JACO_AURA_DESKTOP_SANDBOX !== 'host-operator' || Date.now() - laserAttemptAt < 30_000) return;
+    laserAttemptAt = Date.now();
+    try {
+      const session = await computerSessionStatus();
+      const grant = virtualInputGrant({ session });
+      if (continuousPerceptionEnabled(grant)) {
+        ensureStateDir();
+        const maxWidth = Math.max(640, Math.min(Number(process.env.JACO_LASER_VISION_MAX_WIDTH || 1280), 1920));
+        const capture = laserVisionCapture({ script: INPUT_BRIDGE, scratch: join(STATE_DIR, 'laser-vision-capture.png'), maxWidth });
+        const publishDir = laserVisionStreamDir();
+        laserWatcher = createLaserVisionPerception({ capture, intervalMs: Number(process.env.JACO_LASER_VISION_INTERVAL_MS || 400), publishDir,
+          onError: error => log('warn', 'laser-vision', String(error?.message || error).slice(0, 180)) });
+        const stop = laserWatcher.stop;
+        laserWatcher.stop = async () => { await stop(); capture.close(); clearPublishedFrame(publishDir); };
+        laserWatcher.start();
+      } else log('warn', 'laser-vision', grant.reason);
+    } catch (error) { log('warn', 'laser-vision', String(error?.message || error).slice(0, 180)); }
+    }
+  await ensureLaserWatcher();
   activeWorkplace = workplace;
   if (workplace.registration?.agentId) state.agentId = workplace.registration.agentId;
   const livingCorePromotionTimer = startLivingCorePromotionFlusher(state);
@@ -2879,6 +3059,7 @@ export async function main() {
       continue;
     }
     if (pausedForWorkplace) { log("ok", "agent", "Workplace READY again; resuming"); pausedForWorkplace = false; }
+    await ensureLaserWatcher();
     // A temporary post failure must not lose the receipt after bootstrap ACK.
     // Idempotent Workplace event IDs permit safe retry without duplicate events.
     if (relayReceipts.size) {
@@ -2895,8 +3076,9 @@ export async function main() {
     await new Promise(r => setTimeout(r, novaLoopDelay(turn)));
   }
 
+  if (laserWatcher) await laserWatcher.stop();
   if (executorHeartbeat) clearInterval(executorHeartbeat);
-  if (githubControlTimer) clearInterval(githubControlTimer);
+  githubControlTimer?.stop?.();
   if (livingCorePromotionTimer) clearInterval(livingCorePromotionTimer);
   saveState(state);
   const queued = state.taskQueue.length;
@@ -2924,13 +3106,12 @@ export function novaAgentCard(surfaces = {}) {
   if (android) tools.push("android-status", "android-observe", "android-begin", "android-target", "android-open-app", "android-tap", "android-type", "android-scroll", "android-back", "android-home");
   // The input bridge is a Windows PowerShell script; other platforms cannot run these tasks.
   if (process.platform === "win32") tools.push("mouse-move", "mouse-click", "mouse-scroll", "key-press", "type-text", "screenshot", "get-cursor");
-  return buildAgentCard({
-    // Keep the legacy stable ID to preserve Workplace sessions and mission
-    // owner/lease continuity. Externally this is Aura's execution capability.
+  const card = buildAgentCard({
+    // Keep the stable transport ID for existing mission receipts and leases.
     stableId: "nova",
-    name: "Aura",
-    agentType: "runtime",
-    role: "execution",
+    name: "Nova",
+    agentType: "aura-tool",
+    role: "aura-executor",
     description: "Aura execution capability: executes one contract-checked task at a time from the existing durable mission store.",
     capabilities: {
       reasoning: true,
@@ -2959,6 +3140,7 @@ export function novaAgentCard(surfaces = {}) {
     preferredTasks: ["contract-bound autonomous coding", "repository verification", "browser execution", "desktop execution", "Android accessibility execution", "verified task receipts"],
     version: "3.0",
   });
+  return { ...card, communication: { ...card.communication, can_receive_missions: false, can_be_mentioned: false } };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

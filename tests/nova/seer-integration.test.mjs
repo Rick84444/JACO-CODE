@@ -21,7 +21,7 @@ test('real SEER forwards Nova context, routes local inference and disables paid 
   });
   await new Promise(r=>upstream.listen(0,'127.0.0.1',r));
   const url=`http://127.0.0.1:${upstream.address().port}`;
-  const child=spawn(process.execPath,['gateway/src/seer.mjs'],{env:{PATH:process.env.PATH,SEER_PORT:'0',SEER_STATE_DIR:dir,JACO_GATEWAY_TOKEN:'test-token-12345678901234567890',JACO_RUNTIME_URL:url,JACO_LITERT_URL:url+'/v1',OLLAMA_BASE_URL:url,JACO_LLAMACPP_AUTODETECT:'0',JACO_LLAMACPP_URL:url+'/v1',JACO_WORKPLACE_REQUIRED:'0',SEER_AUTONOMY_LOOP_MS:'0',SEER_GOVERNOR_INTERVAL_MS:'0',JACO_SEER_LOCAL_PROVIDER:'litert',JACO_SEER_LOCAL_CHAT_URL:url+'/v1/chat/completions',JACO_SEER_LOCAL_MODEL:'test-gemma',JACO_SEER_LOCAL_SOURCE:'test-fixture',DEEPSEEK_API_KEY:'unused-fixture-key'},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['gateway/src/seer.mjs'],{env:{PATH:process.env.PATH,SEER_PORT:'0',SEER_STATE_DIR:dir,JACO_GATEWAY_TOKEN:'test-token-12345678901234567890',JACO_RUNTIME_URL:url,JACO_LITERT_URL:url+'/v1',OLLAMA_BASE_URL:url,JACO_LLAMACPP_AUTODETECT:'0',JACO_LLAMACPP_URL:url+'/v1',JACO_WORKPLACE_REQUIRED:'0',JACO_SEER_LOCAL_PROVIDER:'litert',JACO_SEER_LOCAL_CHAT_URL:url+'/v1/chat/completions',JACO_SEER_LOCAL_MODEL:'test-gemma',JACO_SEER_LOCAL_SOURCE:'test-fixture',DEEPSEEK_API_KEY:'unused-fixture-key'},stdio:['ignore','pipe','pipe']});
   let output='';child.stderr.on('data',c=>output+=c);
   try{
     const port=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('SEER_START_TIMEOUT '+output)),5000);child.once('exit',()=>{clearTimeout(timer);reject(Error('SEER_EXIT '+output));});child.stdout.on('data',c=>{output+=c;const m=output.match(/JACO_SEER_LISTENING port=(\d+)/);if(m){clearTimeout(timer);resolve(m[1]);}});});
@@ -73,6 +73,9 @@ test('SEER rediscovery recovers when a local provider appears after bootstrap',a
   await new Promise(r=>runtime.listen(0,'127.0.0.1',r));
   const runtimeUrl=`http://127.0.0.1:${runtime.address().port}`;
 
+  // Until it appears the provider drops every connection. It keeps its port the whole time: a released port can be
+  // taken by another test before it is listened on again.
+  let appeared=false;
   const provider=createServer(async(req,res)=>{
     res.setHeader('content-type','application/json');
     if(req.method==='GET'&&req.url==='/v1/models'){
@@ -88,8 +91,8 @@ test('SEER rediscovery recovers when a local provider appears after bootstrap',a
   });
 
   await new Promise(r=>provider.listen(0,'127.0.0.1',r));
+  provider.on('connection',socket=>{ if(!appeared) socket.destroy(); });
   const providerPort=provider.address().port;
-  await new Promise(r=>provider.close(r));
 
   const child=spawn(process.execPath,[fileURLToPath(new URL('../../gateway/src/seer-start.mjs',import.meta.url))],{
     cwd:dir, // dotenv must not read the operator checkout's credentials/config.
@@ -142,10 +145,7 @@ test('SEER rediscovery recovers when a local provider appears after bootstrap',a
     assert.equal(before.status,503);
     assert.equal((await before.json()).error,'all_providers_failed');
 
-    await new Promise((resolve,reject)=>{
-      provider.once('error',reject);
-      provider.listen(providerPort,'127.0.0.1',resolve);
-    });
+    appeared=true;
 
     const after=await (await ask()).json();
     assert.equal(after.ok,true);

@@ -56,11 +56,14 @@ test('unpackaged checkout preserves legacy root layout for existing Windows and 
 });
 
 
-test('Windows setup publishing: stable is released from a tag or from main when its tag is missing; a changed preview version from main publishes a pre-release', () => {
+test('Windows setup publishing: stable is released only from a tag; a changed preview version from main publishes a pre-release', () => {
   const workflow = fs.readFileSync(new URL('../../.github/workflows/jaco-windows-release.yml', import.meta.url), 'utf8');
   assert.match(workflow, /publish-github-release:[\s\S]*?startsWith\(github\.ref, 'refs\/tags\/v'\)/);
   assert.match(workflow, /github\.ref == 'refs\/heads\/main' && needs\.windows-setup\.outputs\.version_changed == 'true' && needs\.windows-setup\.outputs\.channel == 'preview'/);
-  assert.match(workflow, /needs\.windows-setup\.outputs\.channel == 'stable' && needs\.windows-setup\.outputs\.release_missing == 'true'/);
+  assert.doesNotMatch(workflow, /release_missing/);
+  assert.match(workflow, /WINDOWS_STABLE_CODESIGN_REQUIRED/);
+  assert.match(workflow, /WINDOWS_STABLE_UPDATE_SIGNING_REQUIRED/);
+  assert.match(workflow, /--require-pinned-key/);
   assert.match(workflow, /make_latest: \$\{\{ needs\.windows-setup\.outputs\.channel == 'stable' \}\}/);
 });
 
@@ -162,7 +165,8 @@ test('Windows setup always uses current-user install, registry, and shortcuts', 
 test('installed launcher accepts optional DEGRADED only with all mandatory services and exact bundled identity', () => {
   const script=fs.readFileSync(new URL('../../windows/product/Start-JACO.ps1',import.meta.url),'utf8');
   assert.match(script, /\$startup\.state -ne 'DEGRADED'/);
-  assert.match(script, /'workplace', 'runtime', 'seer', 'nova'/);
+  assert.match(script, /'workplace', 'runtime' \|/);
+  assert.doesNotMatch(script, /'workplace', 'runtime', 'seer'/); // SEER degrades, never gates Desktop/Link
   assert.match(script, /\$startup\.ui\.state -ne 'HTTP_READY'/);
   assert.match(script, /\$process\.ExecutablePath -eq \$Node/);
   assert.match(script, /\$_\.OwningProcess -eq \[int\]\$receipt\.pid/);

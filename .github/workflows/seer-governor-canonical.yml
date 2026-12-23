@@ -1,4 +1,4 @@
-name: SEER Strategic Governor Gate
+name: SEER Planning Tool Gate
 
 on:
   pull_request:
@@ -17,7 +17,6 @@ on:
       - 'agents/lib/seer-client.mjs'
       - 'gateway/src/seer-strategy.mjs'
       - 'gateway/src/seer-mission-graph.mjs'
-      - 'gateway/src/seer-autonomy-loop.mjs'
       - 'runtime/src/server/connected/novaMissionControl.mjs'
       - 'gateway/src/seer-self-development.mjs'
       - 'gateway/test/seer-strategy.test.mjs'
@@ -31,9 +30,6 @@ on:
       - 'tests/nova/desktop-coding-execution.test.mjs'
       - 'tests/workplace/workplace-supervisor.test.mjs'
       - 'gateway/test/seer-mission-graph.test.mjs'
-      - 'gateway/test/seer-autonomy-loop.test.mjs'
-      - 'gateway/src/seer-development-cycle.mjs'
-      - 'gateway/test/seer-development-cycle.test.mjs'
       - 'gateway/test/seer-autonomy-resolution.test.mjs'
       - 'gateway/test/seer-self-development.test.mjs'
       - 'gateway/test/seer-self-development-integration.test.mjs'
@@ -65,16 +61,14 @@ jobs:
           node --check gateway/src/seer-start.mjs
           node --check gateway/src/seer-strategy.mjs
           node --check gateway/src/seer-mission-graph.mjs
-          node --check gateway/src/seer-autonomy-loop.mjs
           node --check runtime/src/server/connected/novaMissionControl.mjs
           node --check gateway/src/seer-self-development.mjs
           node --check gateway/src/seer.mjs
           node --check gateway/test/seer-goal-cancel.test.mjs
           node --check gateway/test/seer-self-development-integration.test.mjs
-          node --check gateway/test/seer-autonomy-loop.test.mjs
           node --check gateway/test/seer-autonomy-resolution.test.mjs
       - name: Strategic kernel tests
-        run: node --test gateway/test/seer-aura-planner.test.mjs gateway/test/seer-goal-cancel.test.mjs gateway/test/seer-model-provider.test.mjs gateway/test/seer-experience-store.test.mjs gateway/test/seer-strategy.test.mjs gateway/test/seer-mission-graph.test.mjs gateway/test/seer-autonomy-loop.test.mjs gateway/test/seer-development-cycle.test.mjs gateway/test/seer-autonomy-resolution.test.mjs gateway/test/seer-self-development.test.mjs gateway/test/seer-self-development-integration.test.mjs tests/nova/seer-integration.test.mjs tests/nova/aura-seer-chat.test.mjs
+        run: node --test gateway/test/seer-aura-planner.test.mjs gateway/test/seer-goal-cancel.test.mjs gateway/test/seer-model-provider.test.mjs gateway/test/seer-experience-store.test.mjs gateway/test/seer-strategy.test.mjs gateway/test/seer-mission-graph.test.mjs gateway/test/seer-autonomy-resolution.test.mjs gateway/test/seer-self-development.test.mjs gateway/test/seer-self-development-integration.test.mjs tests/nova/seer-integration.test.mjs tests/nova/aura-seer-chat.test.mjs
       - name: Autonomous executor and recovery contracts
         run: node --experimental-sqlite --test --test-timeout=30000 tests/nova/desktop-coding-execution.test.mjs tests/workplace/workplace-supervisor.test.mjs tests/nova/remote-startup-contract.test.mjs
       - name: Aura-only real Workplace registration and dispatch
@@ -86,8 +80,6 @@ jobs:
           SEER_PORT: '2997'
           JACO_WORKPLACE_REQUIRED: '0'
           JACO_ALLOW_PAID_MODELS: '0'
-          SEER_AUTONOMY_LOOP_MS: '0'
-          SEER_GOVERNOR_INTERVAL_MS: '0'
         run: |
           node --experimental-sqlite gateway/src/seer.mjs > "$RUNNER_TEMP/seer.log" 2>&1 &
           PID=$!
@@ -96,7 +88,7 @@ jobs:
             if curl -fsS http://127.0.0.1:2997/health > "$RUNNER_TEMP/health.json"; then break; fi
             sleep 1
           done
-          node -e "const x=require(process.env.RUNNER_TEMP+'/health.json'); if(!x.ok||x.strategic_governor!==true) process.exit(1)"
+          node -e "const x=require(process.env.RUNNER_TEMP+'/health.json'); if(!x.ok||x.role!=='planning-tool'||x.strategic_governor!==false) process.exit(1)"
           curl -fsS -H "Authorization: Bearer $JACO_GATEWAY_TOKEN" http://127.0.0.1:2997/cortex/strategy/state > "$RUNNER_TEMP/state.json"
           node -e "const x=require(process.env.RUNNER_TEMP+'/state.json'); if(!x.purpose||!Array.isArray(x.active_goals)||!Array.isArray(x.open_predictions)) process.exit(1)"
           curl -fsS -H "Authorization: Bearer $JACO_GATEWAY_TOKEN" -H 'Content-Type: application/json' \
