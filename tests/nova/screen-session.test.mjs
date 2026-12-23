@@ -37,7 +37,7 @@ function desktop({ grant = GRANT, images = true } = {}) {
   let seq = 0;
   d.frame = () => ({ state: 'OK', sessionId: 1, png: d.png, width: 1280, height: 720, capture: { x: 0, y: 0, width: 1920, height: 1080 }, at: new Date().toISOString(), seq: ++seq });
   d.session = createScreenSession({ taskEnabled: () => true, observe: d.observe, execute: d.execute, grant: () => d.grant, frame: () => d.frame(), imagesAllowed: () => d.images, blockedProcesses: ['keepass'], now: () => d.clock,
-    listWindows: async () => ({ ok: true, data: { windows: d.windows.map(({ children, ...w }) => w) } }) });
+    listWindows: async () => ({ ok: true, data: { windows: d.windows.map(({ children, ...w }) => w), stack: d.windows.map(({ hwnd, processId, rect }) => ({ hwnd, processId, rect })) } }) });
   return d;
 }
 const numberOf = (view, label) => view.elements.find(e => e.label === label).n;

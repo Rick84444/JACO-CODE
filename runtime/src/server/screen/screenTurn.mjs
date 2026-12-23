@@ -2,6 +2,8 @@
 // The holder is the authenticated connection, never a name an assistant gives itself.
 // Waiting assistants are served in order. A turn ends when it is released, left idle,
 // or has lasted SHARE_MS since someone else began to wait. A running action is never cut off.
+// Shorter than an offer lasts, so whoever comes back when told still has it.
+const RETRY_MS = 10_000;
 export const HOLD_MS = 60_000, OFFER_MS = 30_000, WAITING_MS = 5 * 60_000, SHARE_MS = 2 * 60_000, MAX_WAITING = 20;
 
 export function createScreenTurn({ now = Date.now, holdMs = HOLD_MS, offerMs = OFFER_MS, waitingMs = WAITING_MS, shareMs = SHARE_MS } = {}) {
@@ -28,7 +30,7 @@ export function createScreenTurn({ now = Date.now, holdMs = HOLD_MS, offerMs = O
     else if (queue.length < MAX_WAITING) queue.push({ holder, label, seenAt: at });
     if (owner && queue.length) contestedAt ??= at;
     const current = owner || offered, place = waiting(holder);
-    return { ok: false, heldBy: current.label, position: place < 0 ? null : place + 1, retryAfterMs: Math.max(1000, current.until - at) };
+    return { ok: false, heldBy: current.label, position: place < 0 ? null : place + 1, retryAfterMs: Math.min(RETRY_MS, Math.max(1000, current.until - at)) };
   };
 
   return {

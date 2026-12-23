@@ -33,8 +33,8 @@ async function realClient(t, state) {
   client.requests = [];
   client.runBridge = async request => {
     client.requests.push(structuredClone(request)); state.onRequest?.(request);
-    if (request.command === 'observe') return state.window ? { ok: true, data: structuredClone({ window: state.window, root: { name: state.window.name, controlType: 'Window', children: state.children } }) } : { ok: false, error: 'gone' };
-    if (request.command === 'windows') { const windows = structuredClone(state.windows || [state.window]); await new Promise(r => setTimeout(r, 20)); return { ok: true, data: { windows } }; }
+    if (request.command === 'observe') return state.window ? { ok: true, data: structuredClone({ ...state.extra, window: state.window, root: { name: state.window.name, controlType: 'Window', children: state.children } }) } : { ok: false, error: 'gone' };
+    if (request.command === 'windows') { const windows = structuredClone(state.windows || [state.window]); await new Promise(r => setTimeout(r, 20)); const stack = state.noStack ? undefined : state.stack || windows.filter(Boolean).map(({ hwnd, processId, rect }) => ({ hwnd, processId, rect })); return { ok: true, data: { windows, stack } }; }
     return state.act(request);
   };
   return { client, ledger: () => fs.readFileSync(path.join(dir, '.jaco/state/desktop-hands-off/action-ledger.jsonl'), 'utf8') };
@@ -106,12 +106,13 @@ test('4. what the operator switched off in Capabilities stays off', async t => {
 
 test('5. typed text that becomes a window title, a tab or an error never reaches the action log', async t => {
   const state = notes([field('Body'), button('private words', { controlType: 'TabItem', patterns: ['SelectionItem'] }), button('Save')]);
-  state.act = r => { state.window.name = 'private words - Notepad'; return r.command === 'select' ? { ok: false, error: "element 'private words' is disabled" } : { ok: true, data: { element: { name: r.selector.name, controlType: r.selector.controlType }, window: { name: state.window.name } } }; };
+  state.act = r => { state.window.name = 'private words - Notepad'; return r.command === 'select' ? { ok: false, error: "element 'private words' is disabled" } : { ok: true, data: { element: { ...r.selector }, window: { name: state.window.name } } }; };
   const { client, ledger } = await realClient(t, state), s = session(client);
   await act(s, await see(s), 'Body', 'type', { text: 'private words' });
+  state.children.push(button('Anna: private words', { automationId: 'msg-private words' })); await act(s, await see(s), 'Anna: private words', 'click');
   await act(s, await see(s), 'private words', 'click'); await act(s, await see(s), 'private words', 'select'); await act(s, await see(s), 'Save', 'click');
   assert.ok(!ledger().includes('private words'), ledger());
-  assert.match(ledger(), /"processName":"notepad"/); assert.match(ledger(), /"name":"Save"/, 'which button was pressed is still on record');
+  assert.match(ledger(), /"processName":"notepad"/); assert.match(ledger(), /"controlType":"Button"/, 'what kind of control was used is still on record');
 });
 
 const picture = (width = 200, height = 100) => encodePng({ width, height, data: Buffer.alloc(width * height * 3, 120) });
@@ -162,4 +163,60 @@ test('8. an outcome nobody could read is UNKNOWN, also when the executor breaks'
   const again = notes([button('Save')]), other = (await realClient(t, again)).client;
   const broken = session(other, { execute: async () => { throw new Error('pipe closed'); } });
   assert.equal((await act(broken, await see(broken), 'Save', 'click')).outcome, 'UNKNOWN');
+});
+
+// Second, independent review (2026-12-23).
+const liveSession = (client, extra = {}) => { let seq = 0; return session(client, { imagesAllowed: () => true, frameWaitMs: 1000,
+  frame: () => ({ state: 'OK', sessionId: 1, seq: ++seq, at: new Date().toISOString(), width: 200, height: 100, capture: { x: 0, y: 0, width: 200, height: 100 }, png: picture() }), ...extra }); };
+
+test('9. no picture when the check could not see everything, or when something lies on top', async t => {
+  const state = notes([button('Save')]), { client } = await realClient(t, state), why = async () => (await see(liveSession(client))).imageUnavailable;
+  assert.equal(await why(), undefined);
+  for (const [key, reason] of [['truncated', 'WINDOW_NOT_FULLY_READ'], ['passwordPresent', 'SECRET_FIELD_IN_WINDOW']]) { state.extra = { [key]: true }; assert.equal(await why(), reason); }
+  state.extra = {};
+  const target = { hwnd: 7, processId: 70, rect: { x: 0, y: 0, width: 200, height: 100 } }, bank = { hwnd: 8, processId: 80, rect: { x: 50, y: 20, width: 100, height: 60 } };
+  state.stack = [bank, target]; assert.equal(await why(), 'WINDOW_COVERED');
+  state.stack = [target, bank]; assert.equal(await why(), undefined, 'a window behind does not matter');
+  state.stack = [{ ...bank, rect: { x: 190, y: 0, width: 300, height: 100 } }, target]; assert.equal(await why(), undefined, 'borders of neighbours overlap a little');
+  state.stack = [bank]; assert.equal(await why(), 'WINDOW_COVERED', 'a window missing from the list is not known to be on top');
+  state.stack = undefined; state.noStack = true; assert.equal(await why(), 'WINDOWS_NOT_READABLE');
+});
+
+test('10. a secret shown as text gives no picture and is not listed', async t => {
+  const label = name => button(name, { controlType: 'Text', patterns: [] });
+  const state = notes([{ ...label(''), controlType: 'Group', children: [label('Recovery codes'), label('8f3a-99c1-22bd')] }, label('Hello 2026')]);
+  const { client } = await realClient(t, state), view = await see(liveSession(client));
+  assert.equal(view.imageUnavailable, 'SECRET_FIELD_IN_WINDOW'); assert.ok(!JSON.stringify(view).includes('8f3a')); assert.ok(JSON.stringify(view).includes('Hello 2026'));
+});
+
+test('11. more ways to write a payment or a secret, and ordinary words that only look like one', async t => {
+  const payment = ['Placera order', 'Attestera', 'Ta ut pengar', 'Skicka 500 kr', 'Send $500', 'Boka nu', 'Go Premium', 'Donera', 'Sälj', 'Withdraw', 'Förnya abonnemanget', 'Renew subscription', 'Join now', '99 € / month'];
+  const secret = ['Lösen', 'Ange kod', 'SMS-kod', 'Aktiveringskod', 'Access code', 'Confirmation code', '6-digit code', 'txtPass', 'Access key', 'Portkod', 'Card #', 'Kortets nummer', 'Kontonummer', 'IBAN', 'Security answer'];
+  const fine = ['Pin tab', 'Pin to taskbar', 'Compass', 'Kodexempel', 'Footprint', 'Passage', 'Sellers guide'];
+  const state = notes([...payment, ...fine].map(n => button(n)).concat(secret.map(n => field(n)))), { client } = await realClient(t, state);
+  const got = Object.fromEntries((await see(session(client))).elements.map(e => [e.label, e.blocked]));
+  assert.deepEqual(payment.filter(n => got[n] !== 'PAYMENT_NEEDS_OPERATOR'), []); assert.deepEqual(secret.filter(n => got[n] !== 'SECRET_FIELD'), []); assert.deepEqual(fine.filter(n => got[n]), []);
+  for (const title of ['Till betalningen', 'Payments']) { state.window.name = title; state.children = [button('Confirm')]; assert.equal((await see(session(client))).elements[0].blocked, 'PAYMENT_NEEDS_OPERATOR', title); }
+  state.window.name = 'Notes'; state.children = [field('Body')]; const s = session(client);
+  for (const text of ['4111  1111  1111  1111', '4111.1111.1111.1111', '4111\u00a01111\u00a01111\u00a01111']) await assert.rejects(act(s, await see(s), 'Body', 'type', { text }), /SCREEN_SECRET_FIELD/);
+  for (const text of ['Our carbon footprint report', 'Hotpot on Friday', 'Meeting with the secretary']) await act(s, await see(s), 'Body', 'type', { text });
+});
+
+test('12. the same button that now answers another question is not pressed', async t => {
+  const ask = question => [{ ...button(''), controlType: 'Pane', patterns: [], children: [button(question, { controlType: 'Text', patterns: [] }), button('12:04:31', { controlType: 'Text', patterns: [] }), button('Yes')] }];
+  const state = notes(ask('Delete draft.txt?')), { client } = await realClient(t, state), s = session(client), view = await see(s);
+  state.children = ask('Delete payroll.xlsx permanently?'); await assert.rejects(act(s, view, 'Yes', 'click'), /SCREEN_CHANGED/);
+  const next = await see(s); state.children[0].children[1].name = '12:04:35'; await act(s, next, 'Yes', 'click'); // a clock is not a question
+});
+
+test('13. a waiting assistant that follows the advice gets its turn', () => {
+  let at = 0; const turn = createScreenTurn({ now: () => at });
+  turn.claim('a', 'A'); turn.finish('a'); const told = turn.claim('b', 'B'); at += 1000; turn.release('a');
+  at += told.retryAfterMs; turn.claim('a', 'A'); assert.equal(turn.claim('b', 'B').ok, true);
+});
+
+test('14. text that did not land as asked is not reported as changed', async t => {
+  const state = notes([field('Body')]); state.act = () => { state.children[0].value = '12'; return { ok: true, data: { readBack: false } }; };
+  const { client } = await realClient(t, state), s = session(client);
+  assert.equal((await act(s, await see(s), 'Body', 'type', { text: '12 apples' })).outcome, 'UNKNOWN');
 });

@@ -84,10 +84,10 @@ export const BLOCKED_TITLE_PATTERN =
   '(?i)(user account control|windows security|kontokontroll|sign in to|enter your (pin|password)|administrator: )';
 
 export const SECRET_FIELD_PATTERN =
-  '(?i)(password|l\\u00f6senord|passcode|pin\\b|otp|one.?time|verification code|api.?key|secret|token|seed phrase|s\\u00e4kerhetskod|security.?code|eng\\u00e5ngskod|verifieringskod|bank.?id|(card|kort).?(number|nummer)|\\bcv[vc])';
+  '(?i)(password|l\\u00f6senord|passcode|(?<!s)pin\\b|otp(?!ath|r|ot)|one.?time|verification code|api.?key|secret(?!ar)|token(?!i[sz])|seed phrase|s\\u00e4kerhetskod|security.?code|eng\\u00e5ngskod|verifieringskod|bank.?id|(card|kort).?(number|nummer)|\\bcv[vc])';
 
 /** Text that must be typed by a human, never driven into a field by an agent. */
-const SECRET_TEXT = /(password|lösenord|passcode|one.?time|otp|verification code|api.?key|secret|private.?key|seed phrase)/i;
+const SECRET_TEXT = /(password|lösenord|passcode|one.?time|\botp\b|verification code|api.?key|\bsecrets?\b|private.?key|seed phrase)/i;
 
 const MUTATING: DesktopActionType[] = ['invoke', 'set_value', 'toggle', 'select', 'expand', 'collapse', 'scroll'];
 
@@ -108,18 +108,13 @@ function hashSnapshot(snapshot: unknown): string {
   return `sha256:${crypto.createHash('sha256').update(JSON.stringify(normalise(snapshot))).digest('hex')}`;
 }
 
-// Controls whose name is a fixed label. The name of a tab, a list row or a document can be what someone wrote.
-const LABEL_CONTROLS = new Set(['Button', 'SplitButton', 'MenuItem', 'CheckBox', 'RadioButton', 'Hyperlink']);
+// Everything on a screen can be something a person wrote: titles, tabs, list rows, and in mail and chat also buttons and ids.
+const SCREEN_TEXT = new Set(['name', 'automationId', 'value', 'text', 'root', 'children']);
 
-/** The receipt as kept on disk: which program and control, never window titles or text from the screen. */
+/** The receipt as kept on disk: program, kind of control and outcome, never text from the screen. */
 function withoutScreenText(receipt: DesktopReceipt): DesktopReceipt {
-  const clean = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(clean);
-    if (!value || typeof value !== 'object') return value;
-    const { name, value: _value, root: _root, children: _children, ...rest } = value as Record<string, unknown>;
-    const output = Object.fromEntries(Object.entries(rest).map(([key, item]) => [key, clean(item)]));
-    return typeof name === 'string' && LABEL_CONTROLS.has(String(rest.controlType)) ? { name, ...output } : output;
-  };
+  const clean = (value: unknown): unknown => Array.isArray(value) ? value.map(clean)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !SCREEN_TEXT.has(key)).map(([key, item]) => [key, clean(item)])) : value;
   return { ...receipt, window: clean(receipt.window) as Record<string, unknown> | null, result: clean(receipt.result),
     ...(receipt.error ? { error: receipt.error.replace(/'.*'/s, "'...'") } : {}) };
 }
@@ -418,7 +413,7 @@ export class DesktopHandsOffClient {
       // identical is reported as unverified rather than as success.
       const verified = action.type === 'observe'
         ? Boolean(afterHash)
-        : Boolean(beforeHash && afterHash && beforeHash !== afterHash);
+        : Boolean(beforeHash && afterHash && beforeHash !== afterHash) && response.data?.readBack !== false;
 
       const receipt: DesktopReceipt = {
         action_id: actionId,

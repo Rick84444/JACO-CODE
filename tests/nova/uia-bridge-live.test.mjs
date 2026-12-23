@@ -30,6 +30,10 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   const seen = ask({ command: 'observe', maxDepth: 5, maxNodes: 200 }).data, find = name => nodes(seen.root).find(n => n.name === name);
   t.diagnostic(`observed: ${JSON.stringify(seen).slice(0, 3000)}`);
   assert.ok(find('Open') && find('Field two'), 'the test window is not readable, so nothing below would prove anything');
+  assert.equal(seen.truncated, false); assert.equal(seen.passwordPresent, true);
+  assert.equal(ask({ command: 'observe', maxDepth: 0, maxNodes: 200 }).data.truncated, true, 'a tree that was cut says so');
+  const listed = ask({ command: 'windows' }).data, own = listed.stack.find(w => w.hwnd === hwnd);
+  assert.ok(own?.rect.width > 300, JSON.stringify(listed).slice(0, 1500));
   const expected = { title: seen.window.name, processId: seen.window.processId };
 
   await t.test('control: the named button is pressed', async () => {
@@ -47,7 +51,7 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   });
   await t.test('control: the field is typed in when nothing changed', async () => {
     const answer = ask({ command: 'set_value', selector: { name: 'Body', controlType: 'Edit' }, text: 'mine', expected: { ...expected, value: 'old' } });
-    assert.equal(answer.ok, true, JSON.stringify(answer)); await until(s => s.body === 'mine');
+    assert.equal(answer.ok, true, JSON.stringify(answer)); assert.equal(answer.data.readBack, true); await until(s => s.body === 'mine');
   });
   await t.test('a field that someone else changed is left alone', async () => {
     await change('Doc A', 'theirs');

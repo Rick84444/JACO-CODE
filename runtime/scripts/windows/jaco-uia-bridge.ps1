@@ -56,6 +56,13 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Drawing
 
+# Classic Win32 and Windows Forms controls get their role, patterns and password mark from these providers.
+# Without them a button is a nameless "Pane", and the name of a text box is what is written in it.
+try {
+  $providers = [System.Reflection.Assembly]::Load('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+  [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($providers.GetName())
+} catch { }
+
 $UIA = [System.Windows.Automation.AutomationElement]
 $TreeScope = [System.Windows.Automation.TreeScope]
 $Walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
@@ -178,6 +185,25 @@ public delegate bool EnumProc(System.IntPtr h, System.IntPtr p);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(System.IntPtr h, System.Text.StringBuilder s, int n);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(System.IntPtr h, System.Text.StringBuilder s, int n);
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+[DllImport("user32.dll")] public static extern int GetWindowLong(System.IntPtr h, int index);
+[StructLayout(LayoutKind.Sequential)] public struct Box { public int Left; public int Top; public int Right; public int Bottom; }
+[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(System.IntPtr h, int attribute, out Box value, int size);
+// Everything visible from the top down, with owned and untitled windows: "hwnd pid x y width height".
+public static System.Collections.Generic.List<string> Stack() {
+  var result = new System.Collections.Generic.List<string>();
+  EnumWindows((h, p) => {
+    int cloaked = 0; Box box; uint pid;
+    if (!IsWindowVisible(h)) return true;
+    DwmGetWindowAttribute(h, 14, out cloaked, 4);
+    if (cloaked != 0) return true;
+    // Layered and click-through: a drawing on top of the desktop, not a window with content of its own.
+    if ((GetWindowLong(h, -20) & 0x80020) == 0x80020) return true;
+    if (DwmGetWindowAttribute(h, 9, out box, 16) != 0 || box.Right <= box.Left || box.Bottom <= box.Top) return true;
+    GetWindowThreadProcessId(h, out pid);
+    result.Add(h.ToInt64() + " " + pid + " " + box.Left + " " + box.Top + " " + (box.Right - box.Left) + " " + (box.Bottom - box.Top));
+    return true; }, System.IntPtr.Zero);
+  return result;
+}
 [DllImport("user32.dll")] public static extern System.IntPtr GetWindow(System.IntPtr h, uint cmd);
 [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(System.IntPtr h, int attribute, out int value, int size);
 public static System.Collections.Generic.List<System.IntPtr> VisibleTopLevel() {
@@ -188,6 +214,14 @@ public static System.Collections.Generic.List<System.IntPtr> VisibleTopLevel() {
 '@ -ErrorAction Stop
   $script:Win32Ready = $true
 } catch { $script:Win32Ready = $false }
+
+function Get-WindowStack {
+  if (-not $script:Win32Ready) { return $null }
+  return @([JacoUia.TopWindows]::Stack() | ForEach-Object {
+    $part = $_ -split ' '
+    [ordered]@{ hwnd = [int64]$part[0]; processId = [int64]$part[1]; rect = [ordered]@{ x = [int]$part[2]; y = [int]$part[3]; width = [int]$part[4]; height = [int]$part[5] } }
+  })
+}
 
 function Get-TopLevelWindows {
   if (-not $script:Win32Ready) {
@@ -309,13 +343,15 @@ function Get-SupportedPatterns {
 # empty catch then swallowed, leaving every observation with a bare root node and
 # no children. Errors are now recorded on the node instead of discarded.
 $script:NodeBudget = 0
+$script:Truncated = $false
 
 function Convert-ElementToNode {
   param($Element, [int]$Depth, [int]$MaxDepth)
-  if ($null -eq $Element -or $script:NodeBudget -le 0) { return $null }
+  if ($null -eq $Element) { return $null }
+  if ($script:NodeBudget -le 0) { $script:Truncated = $true; return $null }
   $script:NodeBudget = $script:NodeBudget - 1
 
-  try { $current = $Element.Current } catch { return $null }
+  try { $current = $Element.Current } catch { $script:Truncated = $true; return $null }
 
   $controlType = 'Unknown'
   try {
@@ -332,6 +368,8 @@ function Convert-ElementToNode {
     offscreen    = [bool]$current.IsOffscreen
   }
   if ($current.IsPassword) { $node.isPassword = $true }
+  # A text box that Windows cannot describe: its name is its content, and nobody can tell whether it is a password.
+  if ($controlType -eq 'Pane' -and $current.ClassName -match '(?i)(^|\.)(rich)?edit') { $node.name = ''; $node.isPassword = $true }
 
   $patterns = @(Get-SupportedPatterns -Element $Element)
   if ($patterns.Count -gt 0) { $node.patterns = $patterns }
@@ -370,15 +408,19 @@ function Convert-ElementToNode {
     $children = @()
     try {
       $child = $Walker.GetFirstChild($Element)
-      while ($null -ne $child -and $script:NodeBudget -gt 0) {
+      while ($null -ne $child) {
+        if ($script:NodeBudget -le 0) { $script:Truncated = $true; break }
         $childNode = Convert-ElementToNode -Element $child -Depth ($Depth + 1) -MaxDepth $MaxDepth
         if ($null -ne $childNode) { $children += $childNode }
         $child = $Walker.GetNextSibling($child)
       }
     } catch {
+      $script:Truncated = $true
       $node.walkError = $_.Exception.Message
     }
     if ($children.Count -gt 0) { $node.children = $children }
+  } else {
+    try { if ($null -ne $Walker.GetFirstChild($Element)) { $script:Truncated = $true } } catch { $script:Truncated = $true }
   }
 
   return $node
@@ -402,8 +444,15 @@ function Get-Observation {
   }
 
   $script:NodeBudget = $MaxNodes
+  $script:Truncated = $false
   $observation.root = Convert-ElementToNode -Element $windowElement -Depth 0 -MaxDepth $MaxDepth
   $observation.nodeBudgetRemaining = $script:NodeBudget
+  $observation.truncated = $script:Truncated
+  # The whole window, also below the depth that was walked. Not readable counts as present.
+  try {
+    $isPassword = New-Object System.Windows.Automation.PropertyCondition($UIA::IsPasswordProperty, $true)
+    $observation.passwordPresent = $null -ne $windowElement.FindFirst($TreeScope::Descendants, $isPassword)
+  } catch { $observation.passwordPresent = $true }
   return $observation
 }
 
@@ -480,7 +529,8 @@ function Resolve-TargetElement {
         $type = $current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
         if ($type -ne $wantedType) { continue }
       }
-      if ($current.IsOffscreen) { continue }
+      # The caller's own checks leave out disabled controls; counting them here made a unique button ambiguous.
+      if ($current.IsOffscreen -or -not $current.IsEnabled) { continue }
       $matched += $candidate
     } catch { }
   }
@@ -561,7 +611,8 @@ try {
     'windows' {
       $topLevel = @(Get-TopLevelWindows)
       $enumeration = if ($script:Win32Ready) { 'user32-readonly' } else { 'uia' }
-      Write-Response (New-Response -Ok $true -Data @{ windows = $topLevel; interruptions = @(Get-Interruptions -Windows $topLevel); enumeration = $enumeration })
+      $stack = Get-WindowStack
+      Write-Response (New-Response -Ok $true -Data @{ windows = $topLevel; stack = $stack; interruptions = @(Get-Interruptions -Windows $topLevel); enumeration = $enumeration })
       exit 0
     }
 
@@ -621,7 +672,10 @@ try {
       $element.SetFocus()
       Confirm-Expected -WindowElement $windowElement -Value $valuePattern.Current.Value
       $valuePattern.SetValue($text)
-      Write-Response (New-Response -Ok $true -Data @{ element = $summary; characters = $text.Length })
+      # A field may cut, reformat or ignore what it is given. Line endings are the control's own business.
+      $readBack = $false
+      try { $readBack = Test-SameText -Left (([string]$valuePattern.Current.Value) -replace "`r`n?", "`n") -Right ($text -replace "`r`n?", "`n") } catch { }
+      Write-Response (New-Response -Ok $true -Data @{ element = $summary; characters = $text.Length; readBack = $readBack })
       exit 0
     }
 
@@ -681,6 +735,8 @@ try {
     }
   }
 } catch {
+  # Choosing the target comes before the action, so here it is known that nothing was done.
+  if ($_.Exception.Message -like 'selector *') { Write-Response (New-Response -Ok $false -Refusal 'DESKTOP_TRACTION_TARGET_MISSING'); exit 0 }
   Write-Response (New-Response -Ok $false -ErrorMessage $_.Exception.Message)
   exit 0
 }

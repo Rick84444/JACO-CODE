@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import { createScreenTurn } from './screenTurn.mjs';
 import { windowImage } from './screenImage.mjs';
-import { isCardText, isPaymentNode, isPaymentWindow, isSecretField, isSecretNode } from '../desktop/desktopSecrets.mjs';
+import { isCardText, isPaymentNode, isPaymentWindow, isSecretField, isSecretNode, looksLikeCode } from '../desktop/desktopSecrets.mjs';
 
 export const ACTIONS = Object.freeze({ click: 'invoke', type: 'set_value', toggle: 'toggle', select: 'select', expand: 'expand', collapse: 'collapse', scroll_down: 'scroll', scroll_up: 'scroll' });
 const taskOf = type => type === 'invoke' ? 'desktop-invoke' : 'desktop-action';
@@ -49,26 +49,47 @@ const leftToUser = (node, paymentWindow) => isSecretNode(node) ? 'SECRET_FIELD' 
 // The field's content as the bridge reported it, compared again before new text replaces it.
 const contentOf = node => ({ value: String(node.value ?? ''), ...(node.valueLength === undefined ? {} : { valueLength: node.valueLength }) });
 
+const CONTEXT = new Set(['Text', 'Group', 'DataItem', 'ListItem', 'TreeItem', 'Image', 'Header', 'Pane']);
+const CLOCK = /^\d{1,2}[:.]\d{2}([:.]\d{2})?$/;
+/** What stands around a control: the same "Yes" under another question is another button. Clocks do not count. */
+function contextOf(root, node) {
+  const path = [], find = at => { if (at === node) return true; for (const child of list(at?.children)) if (find(child)) { path.push(at); return true; } return false; };
+  find(root);
+  const around = nodesOf(path[0]).filter(item => item !== path[0] && !item.offscreen && CONTEXT.has(item.controlType));
+  return JSON.stringify([...path.slice(0, -1), ...around].map(item => text(item.name, 300)).filter(name => name && !CLOCK.test(name)));
+}
+/** Texts next to a label that announces a secret, such as the codes under "Recovery codes". */
+function shownSecrets(root) {
+  const hidden = new Set();
+  for (const parent of nodesOf(root)) {
+    const children = list(parent.children);
+    if (children.some(child => isSecretField(child)) || (parent !== root && isSecretField(parent))) {
+      for (const child of children.flatMap(nodesOf)) if (looksLikeCode(child.name) || looksLikeCode(child.value)) hidden.add(child);
+    }
+  }
+  return hidden;
+}
+
 /** Numbered elements for a model, and the private selector behind each number. */
 export function describeElements(root, grant, { windowRect = null, title = '' } = {}) {
-  const paymentWindow = isPaymentWindow(title, nodesOf(root));
+  const paymentWindow = isPaymentWindow(title, nodesOf(root)), hidden = shownSecrets(root);
   const visible = nodesOf(root).slice(1).filter(node => !node.offscreen);
   // The executor refuses an ambiguous target, so an element that is not unique is listed without actions.
   const seen = new Map();
   for (const node of visible) if (node.enabled !== false) { const key = keyOf(selectorOf(node)); seen.set(key, (seen.get(key) || 0) + 1); }
   const rows = visible.map(node => {
-    const selector = selectorOf(node), label = text(node.name, 120) || text(node.automationId, 80);
-    const user = leftToUser(node, paymentWindow), secret = user === 'SECRET_FIELD';
+    const selector = selectorOf(node), label = hidden.has(node) ? '[hidden]' : text(node.name, 120) || text(node.automationId, 80);
+    const user = hidden.has(node) ? 'SECRET_FIELD' : leftToUser(node, paymentWindow), secret = user === 'SECRET_FIELD';
     const unique = Boolean(selector.name || selector.automationId) && seen.get(keyOf(selector)) === 1;
     const can = node.enabled === false || user || !unique ? [] : actionsOf(node, grant);
     const why = user ? user : node.enabled === false ? 'DISABLED' : !unique && patternsOf(node).length ? 'NOT_UNIQUE' : null;
-    return { selector, can, content: contentOf(node), row: { type: text(node.controlType, 40), label, ...(secret || !text(node.value, 200) ? {} : { value: text(node.value, 200) }),
+    return { selector, can, content: contentOf(node), context: can.length ? contextOf(root, node) : '', row: { type: text(node.controlType, 40), label, ...(secret || !text(node.value, 200) ? {} : { value: text(node.value, 200) }),
       ...(node.toggleState ? { state: text(String(node.toggleState), 20) } : {}), can, ...(why ? { blocked: why } : {}),
       ...(windowRect && [node.rect?.x, node.rect?.y, node.rect?.width, node.rect?.height].every(Number.isFinite) ? { at: [node.rect.x - windowRect.x, node.rect.y - windowRect.y, node.rect.width, node.rect.height] } : {}) } };
   }).filter(entry => entry.row.label || entry.row.value || entry.can.length);
   // Elements that can be used come first when the window has more than fits.
   const kept = rows.length <= MAX_ELEMENTS ? rows : [...rows.filter(r => r.can.length), ...rows.filter(r => !r.can.length)].slice(0, MAX_ELEMENTS);
-  return { elements: kept.map((entry, i) => ({ n: i + 1, ...entry.row })), targets: kept.map(entry => ({ selector: entry.selector, can: entry.can, content: entry.content, blocked: entry.row.blocked || null })), omitted: rows.length - kept.length };
+  return { elements: kept.map((entry, i) => ({ n: i + 1, ...entry.row })), targets: kept.map(entry => ({ selector: entry.selector, can: entry.can, content: entry.content, context: entry.context, blocked: entry.row.blocked || null })), omitted: rows.length - kept.length };
 }
 
 /**
@@ -92,7 +113,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     const response = await listWindows();
     if (!response?.ok) return null;
     const windows = list(response.data?.windows);
-    return { windows, credentials: windows.some(closed) || list(response.data?.interruptions).some(item => item?.kind === 'credential-prompt') };
+    return { windows, stack: Array.isArray(response.data?.stack) ? response.data.stack : null, credentials: windows.some(closed) || list(response.data?.interruptions).some(item => item?.kind === 'credential-prompt') };
   };
   const observeNow = async hwnd => {
     const observed = await observe(hwnd);
@@ -100,6 +121,12 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     if (!observed?.root || !Number.isSafeInteger(observed.window?.hwnd)) throw refuse('SCREEN_WINDOW_NOT_FOUND', 404);
     return observed;
   };
+  const overlap = (a, b) => Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 16 && Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 16;
+  // The stack is ordered from the top. A picture shows pixels, so anything above the window would be in it.
+  const covered = (stack, hwnd) => { const at = stack.findIndex(w => w.hwnd === hwnd); return at < 0 || !stack[at].rect || stack.slice(0, at).some(w => !w.rect || overlap(w.rect, stack[at].rect)); };
+  const whyNoPicture = (observed, open) => !open?.stack ? 'WINDOWS_NOT_READABLE' : open.credentials ? 'CREDENTIAL_WINDOW_OPEN'
+    : observed.passwordPresent === true || showsSecret(observed) ? 'SECRET_FIELD_IN_WINDOW' : observed.truncated === true ? 'WINDOW_NOT_FULLY_READ'
+      : covered(open.stack, observed.window.hwnd) ? 'WINDOW_COVERED' : null;
   const showsSecret = observed => nodesOf(observed.root).some(node => !node.offscreen && isSecretField(node));
   const sameView = (a, b) => a.hwnd === b.hwnd && a.processId === b.processId && a.name === b.name && JSON.stringify(a.rect) === JSON.stringify(b.rect);
 
@@ -123,14 +150,12 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
   async function lookWithImage(hwnd) {
     const [before, openBefore] = await Promise.all([observeNow(hwnd), windowsNow()]);
     const without = reason => ({ observed: before, open: openBefore, reason });
-    if (!openBefore) return without('WINDOWS_NOT_READABLE');
-    if (openBefore.credentials) return without('CREDENTIAL_WINDOW_OPEN');
-    if (showsSecret(before)) return without('SECRET_FIELD_IN_WINDOW');
+    const first = whyNoPicture(before, openBefore);
+    if (first) return without(first);
     const { live, reason } = await newFrame();
     if (!live) return without(reason);
     const [observed, open] = await Promise.all([observeNow(before.window.hwnd), windowsNow()]);
-    const why = !open ? 'WINDOWS_NOT_READABLE' : open.credentials ? 'CREDENTIAL_WINDOW_OPEN' : showsSecret(observed) ? 'SECRET_FIELD_IN_WINDOW'
-      : !sameView(before.window, observed.window) ? 'WINDOW_CHANGED_DURING_PICTURE' : null;
+    const why = whyNoPicture(observed, open) || (!sameView(before.window, observed.window) ? 'WINDOW_CHANGED_DURING_PICTURE' : null);
     if (why) return { observed, open, reason: why };
     let picture = null;
     try { picture = windowImage(live, observed.window.rect); } catch { return { observed, open, reason: 'WITNESS_FRAME_UNREADABLE' }; }
@@ -163,6 +188,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     if (w.hwnd !== view.hwnd || w.processId !== view.processId || processKey(w.processName) !== view.process || titleKey(w.name) !== view.title) throw refuse('SCREEN_CHANGED');
     const same = nodesOf(current.root).slice(1).filter(node => !node.offscreen && node.enabled !== false && keyOf(selectorOf(node)) === keyOf(target.selector));
     if (same.length !== 1 || leftToUser(same[0], isPaymentWindow(w.name, nodesOf(current.root)))) throw refuse('SCREEN_CHANGED');
+    if (type !== 'scroll' && contextOf(current.root, same[0]) !== target.context) throw refuse('SCREEN_CHANGED');
     if (type === 'set_value' && JSON.stringify(contentOf(same[0])) !== JSON.stringify(target.content)) throw refuse('SCREEN_CHANGED');
     // Exactly what was just seen: the executor and the bridge check it again, the bridge in the same moment as it acts.
     return { title: String(w.name ?? ''), processId: w.processId, ...(type === 'set_value' ? target.content : {}) };
@@ -205,7 +231,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       // Numbers of the old view may now mean something else.
       for (const [id, item] of views) if (item.hwnd === view.hwnd) views.delete(id);
       // Without a reading afterwards nobody knows what happened; "no change" needs one.
-      const outcome = receipt?.success !== true || !receipt.after_hash ? 'UNKNOWN' : receipt.verified === true ? 'CHANGED' : 'NO_CHANGE_SEEN';
+      const outcome = receipt?.success !== true || !receipt.after_hash || receipt.result?.readBack === false ? 'UNKNOWN' : receipt.verified === true ? 'CHANGED' : 'NO_CHANGE_SEEN';
       let next = null;
       try { next = await look({ holder, hwnd: view.hwnd, image }); } catch (error) { next = { unavailable: error.message }; }
       if (done) turn.release(holder);
