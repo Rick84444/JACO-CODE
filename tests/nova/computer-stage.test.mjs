@@ -170,6 +170,17 @@ test('on Windows a real window gets the text while the glass gets the same keys,
   assert.deepEqual([typed.postconditionVerified, typed.effect.text, typed.effect.realKeys, typed.evidence], [true, 'PRESENT', Text.length - 1, 'text-read-back']);
   assert.deepEqual(seen.find(e => e.kind === 'aim').values.slice(2), [w.px, w.py]);
   assert.deepEqual(seen.find(e => e.kind === 'click').values, [w.px, w.py, 0]);
+  // Someone takes the mouse while Aura is typing: she stops at once and does not claim to know the result.
+  const take = spawn('powershell.exe', ['-NoProfile', '-Command', "Add-Type -Namespace T -Name M -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int x, int y);'; [Console]::WriteLine('ready'); [void][Console]::ReadLine(); Start-Sleep -Milliseconds 600; [void][T.M]::SetCursorPos(420, 260)"], { stdio: ['pipe', 'pipe', 'ignore'] });
+  await new Promise(resolve => take.stdout.once('data', resolve));
+  const long = 'x'.repeat(80), count = seen.length;
+  take.stdin.write('\n');
+  const stopped = await bridge.send({ op: 'type_text', Text: long, ...at }, 20_000);
+  assert.deepEqual([stopped.ok, stopped.error, stopped.outcomeUnknown], [false, 'OPERATOR_ACTIVE_AURA_YIELDED', true]);
+  const got = seen.length - count;
+  assert.ok(got > 0 && got < 80, 'typed ' + got);
+  assert.equal((await bridge.send({ op: 'mouse_click', X: w.px, Y: w.py, Button: 'left', ...at }, 20_000)).ok, true);
+  for (const Keys of ['end', ...Array(got).fill('backspace')]) assert.equal((await bridge.send({ op: 'key_press', Keys, ...at }, 20_000)).ok, true);
   assert.equal((await bridge.send({ op: 'key_press', Keys: 'tab', ...at }, 20_000)).ok, true);
   assert.deepEqual(seen.at(-1), { kind: 'keys', values: [9] });
   const before = seen.length;
@@ -183,4 +194,5 @@ test('on Windows a real window gets the text while the glass gets the same keys,
   const plain = vk => ({ 0xA0: 16, 0xA5: 18 })[vk] ?? vk;
   const shown = seen.filter(e => ['char', 'keys'].includes(e.kind)).flatMap(e => e.kind === 'char' ? e.values.slice(1) : e.values).map(plain).filter(vk => vk !== 9);
   assert.deepEqual(end.down.filter(vk => ![9, 17, 231].includes(vk)), shown);
+  t.diagnostic(`stopped after ${got} of 80 characters`);
 });
