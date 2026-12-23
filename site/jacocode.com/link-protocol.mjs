@@ -130,11 +130,12 @@ const WRITES = new Set([
   '/api/aura/workbench/link/workspace/status', // what became of a queued change or command
   '/api/aura/workbench/link/workspace/processes', // processes with RAM per process; protected ones are marked
   '/api/aura/workbench/link/workspace/kill-process', // stop one process inside the mandate; protected ones always refused
+  '/api/aura/workbench/link/live', // read only: load, what was done, the assistants' talk, and the screen when switched on
   '/api/aura/workbench/health/suggest', // queues a suggestion; only a click on the computer runs it
   '/api/aura/workbench/link/workspace/activate', // activate local JACO inside mandate; receipt AKTIVERAD or exact error
   '/api/aura/workbench/link/workspace/command', // one named command inside mandate; no shell, no free text
   '/api/aura/workbench/link/workspace/exec', // free-text shell, Python or Node under standing access or a "shell" mandate
-  '/api/aura/workbench/link/workspace/eyes-hands', // LaserVision/HandsOff/Nova unified status
+  '/api/aura/workbench/link/workspace/eyes-hands', // JACO Witness/HandsOff/Nova unified status
   '/api/aura/workbench/link/workspace/screen-see', // numbered elements of one window, plus an image when the operator allows it
   '/api/aura/workbench/link/workspace/screen-act', // one action on a numbered element, in turn, through the verified desktop executor
   '/api/aura/workbench/link/update', // update check/status/install; install is signed-only and always receipts

@@ -87,9 +87,9 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     // Another window can lie over this one, so no picture is taken while a password manager is open.
     if (windows.some(w => blocked.has(processKey(w.processName)))) return { reason: 'CREDENTIAL_WINDOW_OPEN' };
     const live = frame();
-    if (live?.state !== 'OK') return { reason: live?.error || 'LASER_VISION_STREAM_MISSING' };
+    if (live?.state !== 'OK') return { reason: live?.error || 'WITNESS_STREAM_MISSING' };
     let picture = null;
-    try { picture = windowImage(live, observed.window.rect); } catch { return { reason: 'LASER_VISION_FRAME_UNREADABLE' }; }
+    try { picture = windowImage(live, observed.window.rect); } catch { return { reason: 'WITNESS_FRAME_UNREADABLE' }; }
     return picture ? { image: { data: picture.png.toString('base64'), mimeType: 'image/png', width: picture.width, height: picture.height, scale: picture.scale, at: live.at, frame: live.seq } } : { reason: 'WINDOW_NOT_IN_FRAME' };
   };
 

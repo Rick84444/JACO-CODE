@@ -35,7 +35,7 @@ try {
           window.fixtureRequests.push(path);
           let status=200;
           let body={entries:[],items:[],plans:[],connections:[],messages:[]};
-          if(path==='/api/runtime/identity') body={success:true,version:'0.25.12',executionProfile:'full'};
+          if(path==='/api/runtime/identity') body={success:true,version:'0.25.14',executionProfile:'full'};
           if(path==='/api/aura/plan') body={plans:[{id:'p',title:'Preview',nodes:[
             {title:'Reported step',status:'DONE'},
             {title:'Verified step',status:'VERIFIED',evidenceRefs:['proof-preview']},
@@ -59,10 +59,12 @@ try {
     if(width<760){
       // Several accelerated presence ticks must not send quota-bearing RPCs.
       await page.waitForTimeout(240);
-      assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),[]);
+      assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity']);
+      await page.locator('#linkCommandTitle').waitFor();
+      await page.click('.link-advanced > summary');
       await page.click('#refresh-dashboard');
       await page.getByText('1/2 visible steps verified').waitFor();
-      assert.equal(await page.evaluate(()=>window.fixtureRequests.length),4);
+      assert.equal(await page.evaluate(()=>window.fixtureRequests.length),5);
       await page.click('[data-view="plan"]');
       await page.getByText(/Latest verification in this snapshot: Verified step/).waitFor();
       await page.fill('#receipt-id','action-1797385334688-df08fcec');
@@ -70,6 +72,7 @@ try {
       await page.getByText(/Mandate: mandate-test/).waitFor();
       assert.match(await page.locator('#receipt-status').textContent(),/SHA-256: a{64}/);
       assert.doesNotMatch(await page.locator('#receipt-status').textContent(),/not for Link/);
+      await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
       await page.click('[data-view="decisions"]');
       const approve=page.locator('#approvals').getByRole('button',{name:'Approve',exact:true});
       await approve.waitFor();
@@ -88,6 +91,7 @@ try {
       assert.equal(await page.evaluate(()=>window.fixtureRequests.filter(p=>p.endsWith('/decision')).length),1);
     }
 
+    await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
     await page.click('[data-view="call"]');
     // The call cover is the glass Aura button (#683): defined, drawn and visible, no portrait image.
     assert.ok(await page.locator('#auraCover').evaluate(el=>{
@@ -104,7 +108,7 @@ try {
     assert.equal(await page.locator('#running button').count(),initialWindows+2);
     const input=page.locator('.front input');
     await input.fill('version');await input.press('Enter');
-    await page.locator('.front pre').filter({hasText:'0.25.12'}).waitFor();
+    await page.locator('.front pre').filter({hasText:'0.25.14'}).waitFor();
     if(width>760)await page.click('#tile');
     await page.screenshot({path:'test-results/remote-desktop/tools-'+width+'.png'});
     await page.click('[aria-label="Minimize Terminal 2"]');
@@ -115,4 +119,23 @@ try {
     assert.deepEqual(errors,[]);
     await page.close();
   }
+  // Signed out: the simple hero is the first thing, before sign-in.
+  const out=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block'});
+  out.setDefaultTimeout(7500);
+  await out.route('**/*',async route=>{
+    const {pathname,origin}=new URL(route.request().url());
+    if(origin!=='https://remote.test')return route.abort();
+    if(pathname.startsWith('/link/v1/'))return route.fulfill({status:401,json:{error:'UNAUTHORIZED'}});
+    const path=pathname.slice(1);
+    const mime={mjs:'text/javascript',js:'text/javascript',html:'text/html',css:'text/css',webp:'image/webp',png:'image/png'};
+    try {await route.fulfill({body:await readFile(new URL(path,root)),contentType:mime[path.split('.').pop()]||'application/octet-stream'});}
+    catch{await route.abort();}
+  });
+  await out.goto('https://remote.test/link/remote.html');
+  await out.locator('#login:visible').waitFor();
+  await out.locator('#linkSimpleLoginTitle').waitFor();
+  assert.equal(await out.locator('#login .link-simple-examples a').count(),3);
+  assert.equal(await out.locator('#workspace').isHidden(),true);
+  await out.screenshot({path:'test-results/remote-desktop/signed-out-390.png'});
+  await out.close();
 } finally { await browser.close(); }

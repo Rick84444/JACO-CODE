@@ -255,6 +255,8 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     /** Persist a later state of an already queued action (mission execution updates). */
     recordReceipt,
     /** Every link-assistant action this runtime knows, durable ones included, oldest first. */
+    /** 'off', 'read' or 'act', as the operator set it on this computer. */
+    accessLevel: () => access(),
     receiptActions() {
       const byId = new Map(receiptStore.list().map(a => [a.id, a]));
       for (const action of queuedActions) { byId.delete(action.id); byId.set(action.id, action); }
@@ -523,22 +525,22 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: (mandate?.id || null), language: lang,
         exitCode, output: text, truncated: action.result.truncated, timedOut: timedOut === true, ...(missing ? { error: lang === 'python' ? 'PYTHON_NOT_FOUND' : lang === 'node' ? 'NODE_NOT_FOUND' : 'SHELL_NOT_FOUND' } : {}) };
     },
-    /** LaserVision + HandsOff + Nova as one eyes-and-hands status. Reading needs open tools;
+    /** JACO Witness + HandsOff + Nova as one eyes-and-hands status. Reading needs open tools;
      *  acting on screen stays behind scope "screen" and the existing verified executors. */
     async eyesHands() {
       need('read');
       if (!eyesHandsStatus) return { state: 'UNAVAILABLE', error: 'EYES_HANDS_NOT_WIRED',
-        message: 'LaserVision/HandsOff/Nova status is not wired into this runtime build.' };
+        message: 'JACO Witness/HandsOff/Nova status is not wired into this runtime build.' };
       const status = await eyesHandsStatus();
-      // OK only over live data: a stale or corrupt LaserVision stream names itself.
-      const laser = status?.laserVision;
-      if (laser && ['STALE', 'CORRUPT', 'MISSING'].includes(laser.state)) {
-        return { ...status, state: laser.state, error: laser.error || `LASER_VISION_STREAM_${laser.state}`,
-          message: `LaserVision stream is ${laser.state.toLowerCase()}${laser.at ? ` since ${laser.at}` : ''}; perception must restart to regenerate it.` };
+      // OK only over live data: a stale or corrupt JACO Witness stream names itself.
+      const witness = status?.witness;
+      if (witness && ['STALE', 'CORRUPT', 'MISSING'].includes(witness.state)) {
+        return { ...status, state: witness.state, error: witness.error || `WITNESS_STREAM_${witness.state}`,
+          message: `JACO Witness stream is ${witness.state.toLowerCase()}${witness.at ? ` since ${witness.at}` : ''}; perception must restart to regenerate it.` };
       }
-      if (laser && laser.state !== 'OK') {
-        return { ...status, state: 'UNAVAILABLE', error: laser.error || 'LASER_VISION_STREAM_UNKNOWN',
-          message: 'LaserVision stream state was not verified; refusing to report OK over unchecked data.' };
+      if (witness && witness.state !== 'OK') {
+        return { ...status, state: 'UNAVAILABLE', error: witness.error || 'WITNESS_STREAM_UNKNOWN',
+          message: 'JACO Witness stream state was not verified; refusing to report OK over unchecked data.' };
       }
       return { state: 'OK', ...status };
     },

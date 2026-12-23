@@ -22,7 +22,7 @@ const log = line => process.stderr.write(`[tool-loop] ${line}\n`);
 const client = () => createModelClient({ provider: opt('provider', 'claude-cli'), model: opt('model') });
 // Optional shared-memory notes (a JSON array of { kind, text }), written by the runtime's tool workshop.
 const hints = () => { const file = opt('hints-file'); if (!file) return []; const v = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')); return Array.isArray(v) ? v : []; };
-const loopOptions = () => ({ maxIterations: Number(opt('max-iterations', 5)), budgetUsd: Number(opt('budget-usd', 1)), hints: hints(), log });
+const loopOptions = () => ({ lessonPolicy: opt('lesson-policy', 'recent'), maxIterations: Number(opt('max-iterations', 5)), budgetUsd: Number(opt('budget-usd', 1)), hints: hints(), log });
 
 async function runTasks(tasks, stateDir, useMemory, model) {
   const reports = [];
@@ -41,7 +41,7 @@ async function runTasks(tasks, stateDir, useMemory, model) {
 }
 const summary = r => r.skipped ? { task: r.task, skipped: r.skipped } : { task: r.task, accepted: r.accepted, stopReason: r.stopReason,
   codeHash: r.verifiedCodeHash, iterations: r.iterationsUsed, firstPass: r.attempts.find(a => a.iteration === 1)?.passed ?? null, total: r.attempts.find(a => a.total)?.total ?? null,
-  lessonsOffered: r.lessonsOffered, lessonsRecorded: r.lessonsRecorded, lessons: r.lessons ?? [], hintsOffered: r.hintsOffered ?? 0, spentUsd: r.spentUsd, costComplete: r.costComplete === true, durationMs: r.durationMs };
+  lessonPolicy: r.lessonPolicy, selection: r.selection, lessonsOffered: r.lessonsOffered, lessonsRecorded: r.lessonsRecorded, lessons: r.lessons ?? [], hintsOffered: r.hintsOffered ?? 0, spentUsd: r.spentUsd, costComplete: r.costComplete === true, durationMs: r.durationMs };
 
 try {
   if (command === 'run') {

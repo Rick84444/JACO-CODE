@@ -33,14 +33,15 @@
     <button type="button" class="ide" id="workFocusBtn" aria-pressed="false" title="Show live work">Show work</button>
     <button type="button" class="ide" id="ideToggle" aria-pressed="false" title="Open the IDE beside Aura">Open IDE</button>
   </header>
+  <div class="init-banner" id="initBanner" role="alert" hidden><span id="initCause"></span><button type="button" id="initRetry">Försök igen</button></div>
   <main id="stage">
     <div class="rail left" id="railLeft" aria-label="Strategy and current work"></div>
     <section class="center" aria-label="Conversation with Aura">
       <div class="aura" id="aura">
-        <jaco-aura-button id="auraButton" size="large" state="idle"></jaco-aura-button>
+        <jaco-aura-button id="auraButton" size="large" state="connecting"></jaco-aura-button>
         <div class="aura-line" id="auraLine" aria-live="polite">Here with you</div>
         <div class="aura-model" id="auraModel"></div>
-        <div class="aura-camera-indicator" id="auraCameraStatus" role="status">Aura · Redo</div>
+        <div class="aura-camera-indicator" id="auraCameraStatus" role="status">Aura · Ansluter…</div>
       </div>
       <div class="log" id="log" role="log" aria-live="polite"></div>
       <form class="composer" id="composer">
@@ -117,7 +118,7 @@
       </div>
     </div>
     <button type="button" id="taskGallery" aria-label="Start: application gallery" aria-pressed="false">Start</button>
-    <jaco-aura-button id="callAura" size="small" state="idle" label="Ring Aura"></jaco-aura-button>
+    <jaco-aura-button id="callAura" size="small" state="connecting" label="Ring Aura"></jaco-aura-button>
     <button type="button" id="taskAura">Aura</button>
     <button type="button" id="taskBoard" aria-pressed="true">Gameboard</button>
     <button type="button" id="taskTerminal">Terminal</button>
@@ -129,6 +130,7 @@
     <div id="callViewport" aria-label="Aura"></div>
     <div class="call-controls"><strong>Aura</strong><span id="callState" role="status"></span><button type="button" id="hangUp" autofocus>Lägg på</button></div>
   </dialog>
-  <script type="module" src="/stage.js?v=aura-333e2-ide-2"></script>
+  <script src="/init-guard.js"></script>
+  <script type="module" id="stageScript" src="/stage.js?v=desktop-access-1"></script>
 </body>
 </html>

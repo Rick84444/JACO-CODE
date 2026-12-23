@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ROOT, configuration, inspectStatus, activate, processBirth, restartOwnedUnhealthyRuntime } from './local-stack.mjs';
 
+import { createHealthMaintenance, verifyOwnedProcessExit } from './health-maintenance.mjs';
 import { backgroundUpdateCheckEnabled, createWindowsUpdateObserver } from './windows-update-observer.mjs';
 
 const INTERVAL_MS = 30_000;
@@ -34,6 +35,7 @@ export async function guardianTick(c, state, {
   inspect = inspectStatus,
   activateStack = activate,
   restartCore = restartOwnedUnhealthyRuntime,
+  verifyExit = verifyOwnedProcessExit,
   now = Date.now(),
 } = {}) {
   const observed = await inspect(c);
@@ -48,7 +50,18 @@ export async function guardianTick(c, state, {
   if (!unhealthy.length) {
     state.failures = 0;
     state.nextAttemptAt = 0;
+    state.optionalNextLogAt = 0;
     return { kind: 'HEALTHY', unhealthy };
+  }
+  // Browser attachment alone (bridges READY, no Core tab attached) must not
+  // churn the whole stack: on DicksDator this fired 291 guardian events with
+  // repeated full activate() / STARTUP_ALREADY_IN_PROGRESS while every
+  // critical service was READY, destabilizing the runtime it protects.
+  // Degrade visibly instead, logged at most once per 10-minute cooldown.
+  if (unhealthy.length === 1 && unhealthy[0] === 'browser-attachment') {
+    if (now < (state.optionalNextLogAt || 0)) return { kind: 'COOLDOWN', unhealthy };
+    state.optionalNextLogAt = now + 10 * 60_000;
+    return { kind: 'DEGRADED_OPTIONAL', unhealthy, recycling: null };
   }
   if (now < (state.nextAttemptAt || 0)) return { kind: 'COOLDOWN', unhealthy };
   // The owner is reverified in local-stack. Never terminate Workplace/Nova: it
@@ -56,7 +69,17 @@ export async function guardianTick(c, state, {
   let recycling = null;
   const coreUnhealthyForMs = unhealthy.includes('runtime') ? Math.max(0, now - state.unhealthySinceByService.runtime) : 0;
   if (coreUnhealthyForMs >= 300_000) {
-    try { recycling = await restartCore(c, { unhealthyForMs: coreUnhealthyForMs }); }
+    try {
+      recycling = await restartCore(c, { unhealthyForMs: coreUnhealthyForMs });
+      // Existing recovery owns authorization and termination. Here we only
+      // observe the result; a request is not proof of process exit.
+      if (recycling?.restarted === true) {
+        const observedExit = Number.isSafeInteger(recycling.pid) && recycling.pid > 4
+          ? await verifyExit(recycling.pid, null)
+          : { verified: false, reason: 'PROCESS_IDENTITY_UNAVAILABLE' };
+        recycling = { ...recycling, stopVerified: observedExit.verified, stopEvidence: observedExit.reason };
+      }
+    }
     catch (cause) {
       // A failed diagnostic must not suppress the normal recovery attempt.
       recycling = { restarted: false, reason: 'CORE_RECYCLE_DIAGNOSTIC_FAILED', error: String(cause?.message || cause).slice(0, 160) };
@@ -113,6 +136,7 @@ export async function main() {
   const log = event => {
     try { fs.appendFileSync(logPath, JSON.stringify({ at: nowIso(), ...event }) + '\n'); } catch {}
   };
+  const maintenance = createHealthMaintenance({ root: c.dataRoot });
   const state = { unhealthySinceByService: {}, failures: 0, nextAttemptAt: 0 };
   try {
     checkUpdates();
@@ -125,6 +149,8 @@ export async function main() {
       // Re-read the persisted ports and operator settings on every tick.
       const result = await Promise.resolve().then(() => guardianTick(configuration(ROOT, process.env), state)).catch(error => ({ kind: 'ERROR', error: String(error?.message || error).slice(0, 240) }));
       if (result.kind !== 'HEALTHY' && result.kind !== 'COOLDOWN') log(result);
+      // Same guardian lock and cadence; never add a second supervisor.
+      if (result.kind === 'HEALTHY') await maintenance.tick(configuration(ROOT, process.env)).catch(error => log({kind:'MAINTENANCE_FAILED',error:String(error?.message||error).slice(0,100)}));
     }
   } finally {
     try {
@@ -136,3 +162,4 @@ export async function main() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { console.error('JACO_GUARDIAN_FAILED:' + String(error?.message || error).slice(0, 200)); process.exitCode = 1; });
 }
+

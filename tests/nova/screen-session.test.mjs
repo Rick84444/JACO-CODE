@@ -8,7 +8,7 @@ import { encodePng, windowImage, MAX_IMAGE_BYTES } from '../../runtime/src/serve
 import { createScreenSession } from '../../runtime/src/server/screen/screenSession.mjs';
 import { verifyDesktopTraction } from '../../runtime/src/server/desktop/desktopTraction.mjs';
 import { createLinkWorkspace } from '../../runtime/src/server/connected/linkWorkspace.mjs';
-import { decodePng } from '../../agents/lib/laser-vision-perception.mjs';
+import { decodePng } from '../../agents/lib/witness-perception.mjs';
 import { MAX_RESPONSE_BYTES } from '../../site/jacocode.com/link-protocol.mjs';
 
 const GRANT = { enabled: true, allowed_processes: ['notepad'], allow_invoke: true, allow_value_set: true, allow_toggle: true, allow_select: true, allow_scroll: true, expires_at: '2099-01-01T00:00:00Z' };
@@ -89,8 +89,8 @@ test('no picture while a password manager is open, or from a stale stream; crede
   d.windows.push({ hwnd: 9, processId: 90, processName: 'KeePass', name: 'Vault', children: [] });
   const view = await d.session.see({ holder: 'a' });
   assert.equal(view.imageUnavailable, 'CREDENTIAL_WINDOW_OPEN'); assert.ok(!JSON.stringify(view).includes('Vault'));
-  d.windows.pop(); d.frame = () => ({ state: 'STALE', error: 'LASER_VISION_STREAM_STALE' });
-  assert.equal((await d.session.see({ holder: 'a' })).imageUnavailable, 'LASER_VISION_STREAM_STALE');
+  d.windows.pop(); d.frame = () => ({ state: 'STALE', error: 'WITNESS_STREAM_STALE' });
+  assert.equal((await d.session.see({ holder: 'a' })).imageUnavailable, 'WITNESS_STREAM_STALE');
   d.windows[0].blocked = 'credential';
   await assert.rejects(d.session.see({ holder: 'a' }), /SCREEN_CREDENTIAL_WINDOW/);
 });

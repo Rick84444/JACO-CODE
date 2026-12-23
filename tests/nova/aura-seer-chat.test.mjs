@@ -332,11 +332,11 @@ test('Aura discovers Target Track for a natural goal without naming a low-level 
 
 test('perception names resolve to real tools in both chat prompt variants without claiming availability',()=>{
   for(const compactRules of [true,false]){
-    const {system}=buildAuraSeerPrompts({message:'Använd TARGET TRACK och LASER VISION',compactRules,toolCatalog:'- mcp_catalog: live tools'});
+    const {system}=buildAuraSeerPrompts({message:'Använd TARGET TRACK och JACO Witness',compactRules,toolCatalog:'- mcp_catalog: live tools'});
     assert.match(system,/TARGET TRACK is Auras cross-surface target-tracking capability/);
     assert.match(system,/prefer ONE target_track call/);
     assert.match(system,/dom_track is the legacy browser-only alias/);
-    assert.match(system,/LASER VISION maps to nova_screenshot/);
+    assert.match(system,/JACO Witness maps to nova_screenshot/);
     assert.match(system,/do not claim readiness without live evidence/);
   }
 });
@@ -347,15 +347,15 @@ const batchText=(...names)=>'TOOL_CALLS '+JSON.stringify(names.map(name=>({name,
 
 test('Aura executes distinct independent reads in one model reply and sends separate receipts',async()=>{
   const seen=[],prompts=[];
-  const replies=[batchText('health','dom_track','laser_vision','dom_track'),'Verifierat.'];
-  const tools=Object.fromEntries(['health','dom_track','laser_vision'].map(name=>[name,{description:'read',run:async()=>{seen.push(name);return {ok:true,marker:name};}}]));
+  const replies=[batchText('health','dom_track','witness','dom_track'),'Verifierat.'];
+  const tools=Object.fromEntries(['health','dom_track','witness'].map(name=>[name,{description:'read',run:async()=>{seen.push(name);return {ok:true,marker:name};}}]));
   const out=await auraChatViaSeer({message:'Kontrollera tre funktioner',toolbox:{tools},
     complete:async ({user})=>{prompts.push(user);return fixtureCompletion(replies.shift());}});
-  assert.deepEqual(seen,['health','dom_track','laser_vision']);
+  assert.deepEqual(seen,['health','dom_track','witness']);
   assert.deepEqual(out.toolReceipts.map(r=>r.name),seen);
   assert.equal(prompts.length,2);
   assert.match(prompts[1],/TOOL_RESULT \(ok/);
-  assert.match(prompts[1],/laser_vision/);
+  assert.match(prompts[1],/witness/);
 });
 
 test('invalid or unlisted batches have no side effects; Python-shaped output is never evaluated',async()=>{
@@ -375,10 +375,10 @@ test('invalid or unlisted batches have no side effects; Python-shaped output is 
 
 test('explicit tool failure stops the remainder of an independent-read batch and is not a success receipt',async()=>{
   let later=0;
-  const replies=[batchText('dom_track','laser_vision'),'Kunde inte läsa sidan.'];
+  const replies=[batchText('dom_track','witness'),'Kunde inte läsa sidan.'];
   const out=await auraChatViaSeer({message:'Inspect',toolbox:{tools:{
     dom_track:{description:'read',run:async()=>({isError:true})},
-    laser_vision:{description:'read',run:async()=>{later++;return {};}},
+    witness:{description:'read',run:async()=>{later++;return {};}},
   }},complete:async()=>fixtureCompletion(replies.shift())});
   assert.equal(later,0);
   assert.equal(out.toolReceipts.length,1);
@@ -433,7 +433,7 @@ test('a local model\'s prompt stays under the byte limit with many tools and a f
 });
 
 test('batch call budget is capped at twenty independently of model-round budget',async()=>{
-  const names=['health','dom_track','laser_vision','mission_list'];let runs=0;
+  const names=['health','dom_track','witness','mission_list'];let runs=0;
   const tools=Object.fromEntries(names.map(name=>[name,{description:'read',run:async()=>{runs++;return {};}}]));
   const out=await auraChatViaSeer({message:'Inspect',toolbox:{tools},complete:async()=>fixtureCompletion(batchText(...names))});
   assert.equal(runs,20);

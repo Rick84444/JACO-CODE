@@ -139,10 +139,49 @@ export function verifiedKnowledge(root) {
     const onDisk = fs.existsSync(toolFile) && shaFile(toolFile) === e.data.codeHash;
     tools.set(e.data.task, { ...e.data, promotionEventHash: e.hash, toolFile, onDisk });
   }
-  const promotionHashes = new Set([...tools.values()].map(t => t.promotionEventHash));
+
   const lessons = events.filter(e => e.type === 'lesson.recorded' && e.role === 'developer-model' &&
-    promotionHashes.has(e.data.promotionEventHash)).map(e => ({ task: e.data.task, text: e.data.text, eventHash: e.hash }));
+    tools.get(e.data.task)?.onDisk && tools.get(e.data.task).promotionEventHash === e.data.promotionEventHash).map(e => ({ task: e.data.task, text: e.data.text, eventHash: e.hash }));
   return { events: events.length, ledgerTip: events.at(-1)?.hash ?? CYCLE_ZERO_HASH, tools, lessons };
+}
+
+// A single offered lesson makes attribution less ambiguous. This is observational feedback.
+function selectLesson(eligible, events, client, target) {
+  const runs = new Map();
+  const outcomes = new Map(eligible.map(l => [l.eventHash, new Map()]));
+  for (const { type, role, data } of events) {
+    if (type === 'run.started' && role === 'operator' && data.task !== target &&
+        data.provider === client.provider && data.model === client.model &&
+        data.hintsOffered === 0 && data.lessonsOffered?.length === 1) {
+      const trials = outcomes.get(data.lessonsOffered[0]);
+      if (trials) runs.set(data.runId, { trials, task: data.task, reviewHash: data.reviewHash });
+    }
+    const run = runs.get(data.runId);
+    if (!run) continue;
+    if (type === 'model.called' && role === 'developer-model' && data.purpose === 'proposal' && !run.called) {
+      run.called = true;
+      if (data.model !== client.model) runs.delete(data.runId);
+    }
+    if (data.iteration === 1 && ((type === 'proposal.invalid' && role === 'runtime') ||
+        (type === 'proposal.made' && role === 'developer-model' && data.policy?.length))) run.pass = false;
+    if (type === 'review.completed' && role === 'reviewer' && data.task === run.task &&
+        data.reviewHash === run.reviewHash) {
+      if (data.iteration === 0) runs.delete(data.runId);
+      else if (data.iteration === 1 && data.source === 'model' && data.total > 0) run.pass = data.accepted;
+    }
+    if (type === 'run.finished' && role === 'runtime' && run.called && typeof run.pass === 'boolean') {
+      run.trials.set(run.task, run.pass);
+      runs.delete(data.runId);
+    }
+  }
+  let best = null;
+  for (const { eventHash } of eligible) {
+    const trials = outcomes.get(eventHash);
+    const wins = [...trials.values()].filter(Boolean).length;
+    const score = (wins + 1) / (trials.size + 2);
+    if (!best || score >= best.score) best = { eventHash, wins, trials: trials.size, score };
+  }
+  return best;
 }
 
 const DEVELOPER_SYSTEM = [
@@ -175,7 +214,9 @@ const LESSON_SYSTEM = 'You extract reusable engineering lessons. Reply with 1 to
  * One task, one loop. Returns a report; throws only on infrastructure failure (the journal keeps what happened).
  */
 export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TASKS_DIR, maxIterations = 5, maxStalls = 2,
-  budgetUsd = 1, useMemory = true, recordLessons = true, hints = [], reviewTimeoutMs = REVIEW_TIMEOUT_MS, log = () => {} }) {
+  budgetUsd = 1, useMemory = true, lessonPolicy = 'recent', recordLessons = true, hints = [], reviewTimeoutMs = REVIEW_TIMEOUT_MS, log = () => {} }) {
+  if (!['recent', 'adaptive'].includes(lessonPolicy)) throw new Error('TOOL_LOOP_POLICY_INVALID');
+  if (useMemory && lessonPolicy === 'adaptive' && !client?.model?.trim()) throw new Error('ADAPTIVE_EXPLICIT_MODEL_REQUIRED');
   if (!client?.complete) throw new Error('TOOL_LOOP_MODEL_REQUIRED');
   if (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 20) throw new Error('TOOL_LOOP_ITERATIONS_INVALID');
   if (!(budgetUsd > 0)) throw new Error('TOOL_LOOP_BUDGET_INVALID');
@@ -188,7 +229,10 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
     const runId = randomUUID();
     const runDir = safeDir(root, 'runs', runId);
     const knowledge = verifiedKnowledge(root);
-    const lessons = useMemory ? knowledge.lessons.filter(l => l.task !== task.id).slice(-MAX_LESSONS) : [];
+    const eligible = useMemory ? knowledge.lessons.filter(l => l.task !== task.id) : [];
+    const selection = eligible.length && lessonPolicy === 'adaptive'
+      ? selectLesson(eligible, journal.events, client, task.id) : null;
+    const lessons = selection ? eligible.filter(l => l.eventHash === selection.eventHash) : eligible.slice(-MAX_LESSONS);
     // Shared-memory notes from the caller (the runtime's Gameboard memory), bounded again: model input, not authority.
     const notes = useMemory && Array.isArray(hints) ? hints.slice(-MAX_HINTS).map(h => ({ kind: String(h?.kind || 'note').slice(0, 12), text: String(h?.text || '').slice(0, 500) })).filter(h => h.text.length > 1) : [];
     const started = Date.now();
@@ -196,7 +240,7 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
     const lessonTexts = [];
     const attempts = [];
     journal.append('run.started', 'operator', { runId, task: task.id, reviewHash: task.reviewHash, provider: client.provider,
-      model: client.model, maxIterations, budgetUsd, useMemory, lessonsOffered: lessons.map(l => l.eventHash),
+      model: client.model, maxIterations, budgetUsd, useMemory, lessonPolicy, selection, lessonsOffered: lessons.map(l => l.eventHash),
       hintsOffered: notes.length, hintsHash: notes.length ? sha(JSON.stringify(notes)) : null });
 
     const call = async (role, system, prompt) => {
@@ -295,7 +339,7 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
     }
     const report = { schema: 'jaco.tool-loop-report/v1', runId, task: task.id, provider: client.provider, model: client.model,
       accepted: Boolean(accepted), verifiedCodeHash: accepted?.report?.codeHash ?? null, stopReason, iterationsUsed: attempts.filter(a => a.iteration > 0).length, modelCalls,
-      spentUsd: Number(spentUsd.toFixed(6)), costComplete: !unknownCost, useMemory, lessonsOffered: lessons.length,
+      spentUsd: Number(spentUsd.toFixed(6)), costComplete: !unknownCost, useMemory, lessonPolicy, selection, lessonsOffered: lessons.length,
       promoted: Boolean(promotion), lessonsRecorded, lessons: lessonTexts, hintsOffered: notes.length,
       attempts, durationMs: Date.now() - started, ledgerTip: journal.events.at(-1).hash };
     journal.append('run.finished', 'runtime', { runId, accepted: report.accepted, stopReason, modelCalls, spentUsd: report.spentUsd });

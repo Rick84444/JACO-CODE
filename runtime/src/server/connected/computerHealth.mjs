@@ -6,8 +6,8 @@ import { HEALTH_SCHEMA, HEALTH_ACTIONS, sanitizeHealth } from '../../../../site/
 import { createProcessTools } from './processTools.mjs';
 
 // Computer Health: a read-only summary of this computer (internet, memory, disk, CPU, which AI clients are
-// connected) with recommendations. Nothing here changes the computer. The only changes are the named actions in
-// HEALTH_ACTIONS, and they run only through run(), which the server calls from a click in the local UI.
+// connected) with recommendations. Local run() also controls the opt-in guardian policy.
+// Only the existing same-origin local UI can change that policy.
 // A chat (through JACO Link) can only queue a suggestion with suggest(); it never runs one.
 const MB = 1024 * 1024, GB = 1024 * MB;
 const MAX_PENDING = 8;
@@ -94,6 +94,31 @@ export function createComputerHealth({ linkState = () => '', reconnectLink = asy
     try { fsImpl.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 }); fsImpl.writeFileSync(stateFile, JSON.stringify({ pending }), { mode: 0o600 }); } catch { /* the queue still works in memory */ }
   };
 
+  function maintenanceStatus() {
+    if (env.JACO_INSTALLED !== '1' || !env.JACO_DATA_DIR) return null;
+    const root = path.join(env.JACO_DATA_DIR, 'health-maintenance');
+    const policy = readJson(path.join(root,'policy.json'), { fsImpl });
+    const report = readJson(path.join(root,'status.json'), { fsImpl });
+    const enabled = env.JACO_AUTONOMOUS_HEALTH !== '0' && (policy?.schema === 'jaco.health-maintenance/v1' && typeof policy.enabled === 'boolean' ? policy.enabled : env.JACO_AUTONOMOUS_HEALTH === '1');
+    const valid = report?.schema === 'jaco.health-maintenance/v1';
+    return { enabled, checkedAt: valid ? report.checkedAt : null, lastAction: valid ? report.lastAction : '',
+      archiveId: valid ? report.latestArchive?.id : null, savedBytes: valid ? report.latestArchive?.savedBytes : null,
+      candidateCount: valid && Array.isArray(report.candidates) ? report.candidates.length : 0,
+      cpuLoadPct: valid ? report.cpuLoadPct : null };
+  }
+  // Existing local route only; suggestions and the Link allowlist cannot execute this.
+  function setMaintenancePolicy(enabled) {
+    if (env.JACO_INSTALLED !== '1' || !env.JACO_DATA_DIR || env.JACO_AUTONOMOUS_HEALTH === '0') throw Object.assign(Error('MAINTENANCE_DISABLED_BY_OPERATOR'), {status:403});
+    const root = path.resolve(env.JACO_DATA_DIR), target = path.join(root,'health-maintenance');
+    const safeDir = dir => { const s=fsImpl.lstatSync(dir); if (!s.isDirectory() || s.isSymbolicLink() || path.relative(dir,fsImpl.realpathSync(dir)) !== '') throw Error('UNSAFE_MAINTENANCE_DIRECTORY'); };
+    safeDir(root);
+    try { fsImpl.mkdirSync(target,{mode:0o700}); } catch(e) { if(e.code !== 'EEXIST') throw e; }
+    safeDir(target);
+    const file=path.join(target,'policy.json'), tmp=file+'.'+crypto.randomUUID()+'.tmp';
+    try { fsImpl.writeFileSync(tmp,JSON.stringify({schema:'jaco.health-maintenance/v1',enabled})+'\n',{flag:'wx',mode:0o600}); fsImpl.renameSync(tmp,file); }
+    finally { try {fsImpl.unlinkSync(tmp);} catch {} }
+  }
+
   async function snapshot() {
     const total = osImpl.totalmem(), free = osImpl.freemem(), cores = osImpl.cpus().length || 1;
     // loadavg() is always 0 on Windows, so load is unknown there rather than reported as idle.
@@ -111,6 +136,12 @@ export function createComputerHealth({ linkState = () => '', reconnectLink = asy
       topProcesses: await processTools.list({ limit: 15 }).then(r => r.processes).catch(() => []),
       pending,
     };
+    const maintenance = maintenanceStatus();
+    if (maintenance) {
+      raw.maintenance = maintenance;
+      const age = now() - Date.parse(maintenance.checkedAt);
+      if (raw.cpu.loadPct === null && maintenance.enabled && age >= 0 && age < 30 * 60_000 && Number.isFinite(maintenance.cpuLoadPct)) raw.cpu.loadPct = maintenance.cpuLoadPct;
+    }
     raw.recommendations = recommend(raw);
     const clean = sanitizeHealth(raw);
     if (!clean) throw Error('HEALTH_UNAVAILABLE');
@@ -131,6 +162,11 @@ export function createComputerHealth({ linkState = () => '', reconnectLink = asy
 
   /** Runs one named action. Only called from the local UI after a click. */
   async function run(action) {
+    if (action === 'enable-health-maintenance' || action === 'disable-health-maintenance') {
+      const enabled = action === 'enable-health-maintenance';
+      setMaintenancePolicy(enabled);
+      return {action, detail: enabled ? 'Local autonomous maintenance enabled.' : 'Local autonomous maintenance paused.', health: await snapshot()};
+    }
     if (!Object.hasOwn(HEALTH_ACTIONS, action)) throw Object.assign(Error('UNKNOWN_HEALTH_ACTION'), { status: 400 });
     let detail = 'Checked again.';
     if (action === 'reconnect-link') {
@@ -144,3 +180,4 @@ export function createComputerHealth({ linkState = () => '', reconnectLink = asy
 
   return { snapshot, suggest, dismiss, run, get pending() { return pending; } };
 }
+

@@ -1,6 +1,6 @@
 # Harden Aura Desktop: evidence, session identity and end-to-end acceptance
 
-Existing PR #362 reuses the canonical Aura runtime, Windows UI Automation/DOM Traction and Laser Vision, but source review found a mismatch between the mission's actual `metadata.executor` and the desktop preview check, plus divergent screenshot file paths. Those can make a green build appear ready while the visual panel never receives a frame.
+Existing PR #362 reuses the canonical Aura runtime, Windows UI Automation/DOM Traction and JACO Witness, but source review found a mismatch between the mission's actual `metadata.executor` and the desktop preview check, plus divergent screenshot file paths. Those can make a green build appear ready while the visual panel never receives a frame.
 
 ## Goal
 Preserve exactly one Aura and the original Mission Bus, ModelRelay, Win32 Input Bridge and GUI. Make desktop observation reproducible and fail closed across current mission, file integrity, real Windows interactive desktop and human takeover. Chrome Remote Desktop remains an independent viewer, not an actuator or a bypass.

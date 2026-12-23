@@ -1,6 +1,6 @@
 # JACO Desktop AgentOS
 
-**Laser Vision setup and verification:** [`JACO_LASER_VISION_SETUP.md`](JACO_LASER_VISION_SETUP.md). Desktop AgentOS contains semantic UIA operations; raw pixels, guest-verified Win32 input, operator GUI still images, privacy opt-in and Chrome Remote Desktop live-view requirements are documented in the linked runbook.
+**JACO Witness setup and verification:** [`JACO_WITNESS_SETUP.md`](JACO_WITNESS_SETUP.md). Desktop AgentOS contains semantic UIA operations; raw pixels, guest-verified Win32 input, operator GUI still images, privacy opt-in and Chrome Remote Desktop live-view requirements are documented in the linked runbook.
 
 ## Purpose
 

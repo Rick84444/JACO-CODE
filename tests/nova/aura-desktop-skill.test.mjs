@@ -20,7 +20,7 @@ test('Aura Desktop is a canonical skill, not a new agent or control plane', () =
 test('Skill discovery preserves mission task attenuation and does not grant desktop writes', () => {
   const skill = loadSkill([root], 'aura-desktop');
   const catalog = [{ id: skill.id, description: skill.description, tasks: skill.tasks }];
-  const goal = 'Aura Desktop Laser Vision remote sandbox observation';
+  const goal = 'Aura Desktop JACO Witness remote sandbox observation';
   assert.equal(relevantAuthorizedSkills(catalog, skill.tasks, goal).length, 1);
   assert.deepEqual(relevantAuthorizedSkills(catalog, ['desktop-windows','desktop-observe','screenshot','skill-load'], goal), []);
 });

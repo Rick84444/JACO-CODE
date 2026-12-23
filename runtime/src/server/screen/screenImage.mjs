@@ -1,6 +1,6 @@
-// The part of a Laser Vision frame that shows one window, small enough for JACO Link.
+// The part of a JACO Witness frame that shows one window, small enough for JACO Link.
 import { deflateSync } from 'node:zlib';
-import { decodePng, screenToImage } from '../../../../agents/lib/laser-vision-perception.mjs';
+import { decodePng, screenToImage } from '../../../../agents/lib/witness-perception.mjs';
 
 export const MAX_IMAGE_BYTES = 130 * 1024;
 const WIDTHS = [1024, 860, 720, 600, 480, 360];

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { decodePng } from './laser-vision-perception.mjs';
+import { decodePng, witnessEnv } from './witness-perception.mjs';
 
 const freshMs = 5000;
 const maxBytes = 512 * 1024;
@@ -14,7 +14,7 @@ const sameRect = (a,b) => rectOk(a) && rectOk(b) && ['x','y','width','height'].e
 // Local operator opt-in, bound to one mission/window and the mission's pinned
 // model. Nothing in a prompt, screen image or remote tool can set these values.
 export function modelVisionFeedEnabled(env = process.env, mission = null) {
-  return env.JACO_LASER_VISION_MODEL_FEED === '1' && !!mission?.id && mission.id === env.JACO_LASER_VISION_FEED_MISSION;
+  return witnessEnv(env, 'MODEL_FEED') === '1' && !!mission?.id && mission.id === witnessEnv(env, 'FEED_MISSION');
 }
 
 export function modelVisionTarget(mission, provider, allowedTasks, env = process.env, now = Date.now()) {
@@ -23,13 +23,13 @@ export function modelVisionTarget(mission, provider, allowedTasks, env = process
       provider.name !== mission.metadata?.modelPin?.provider || provider.model !== mission.metadata?.modelPin?.model ||
       !endpoints[provider.name]) return null;
   if (provider.url !== endpoints[provider.name]) return null;
-  const expiry = Date.parse(env.JACO_LASER_VISION_FEED_EXPIRES_AT || '');
+  const expiry = Date.parse(witnessEnv(env, 'FEED_EXPIRES_AT') || '');
   if (!(expiry > now && expiry - now <= 10 * 60_000)) return null;
-  const hwnd = Number(env.JACO_LASER_VISION_FEED_HWND), pid = Number(env.JACO_LASER_VISION_FEED_PID);
+  const hwnd = Number(witnessEnv(env, 'FEED_HWND')), pid = Number(witnessEnv(env, 'FEED_PID'));
   if (!natural(hwnd) || !natural(pid)) return null;
   const last = mission.receipts?.at(-1);
   if (last && (last.outcomeUnknown || last.ok !== true)) return null;
-  const processName = String(env.JACO_LASER_VISION_FEED_PROCESS || '').toLowerCase().replace(/\.exe$/, '');
+  const processName = String(witnessEnv(env, 'FEED_PROCESS') || '').toLowerCase().replace(/\.exe$/, '');
   if (!/^[a-z0-9_-]{2,64}$/.test(processName)) return null;
   return { hwnd, pid, processName };
 }
