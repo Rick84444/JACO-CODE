@@ -1415,9 +1415,9 @@ const notifyPhone = async (action) => {
   workWindow.start();
   const executeTerminalAction = (action: PendingAction): Promise<void> => {
     if (refuseLegacyLinkTerminalAction(action)) return Promise.resolve();
-    return workWindow.during('jaco', 'terminal', action.command || [action.executable, ...(action.args || [])].join(' '), async () => { await runTerminalAction(action); return action.result; }).then(() => {});
+    return workWindow.during('jaco', 'terminal', action.command || [action.executable, ...(action.args || [])].join(' '), async print => { await runTerminalAction(action, print); return action.result; }).then(() => {});
   };
-  const runTerminalAction = (action: PendingAction) => {
+  const runTerminalAction = (action: PendingAction, print?: (chunk: Buffer) => void) => {
     return new Promise<void>((resolve) => {
       let executable = action.executable;
       let args = action.args || [];
@@ -1462,6 +1462,7 @@ const notifyPhone = async (action) => {
         message:'Terminal command started',verified:false,receipt:{actionId:action.id,command:action.command || [executable,...args].join(' ')}});
       let lastOutputAt = 0, outputTruncated = false;
       const streamOutput = (data: Buffer) => {
+        print?.(data);
         const incoming = data.toString();
         if (outputMessage.length + incoming.length > 12000) outputTruncated = true;
         outputMessage = (outputMessage + incoming).slice(-12000);
@@ -3052,11 +3053,11 @@ const notifyPhone = async (action) => {
       });
     },
   });
-  const workspaceRoute = (name: string, run: (req: express.Request) => any) =>
+  const workspaceRoute = (name: string, run: (req: express.Request, print?: (chunk: Buffer) => void) => any) =>
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {
       // "status" only reads a receipt that was already shown.
       const body = req.body || {}, target = body.code ? `${body.language}: ${body.code}` : body.path || body.query || body.name || body.expectedName || '';
-      return workWindow.during(String(body.chat || 'chat'), name, String(target), async () => run(req));
+      return workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void) => run(req, print));
     }));
   const liveView = createLiveView({
     access: () => linkWorkspace.accessLevel(),
@@ -3100,7 +3101,7 @@ const notifyPhone = async (action) => {
   }));
   app.post('/api/aura/workbench/link/workspace/activate', requireLocalUi, workspaceRoute('activate', req => linkWorkspace.activate({ chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/command', requireLocalUi, workspaceRoute('command', req => linkWorkspace.command({ name: String(req.body?.name || ''), chat: String(req.body?.chat || '').slice(0, 60) })));
-  app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', req => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined })));
+  app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', (req, print) => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined }, { onOutput: print })));
   app.post('/api/aura/workbench/link/workspace/eyes-hands', requireLocalUi, workspaceRoute('eyes-hands', () => linkWorkspace.eyesHands()));
   app.post('/api/aura/workbench/link/workspace/processes', requireLocalUi, workspaceRoute('processes', req => linkWorkspace.processes({ limit: Number(req.body?.limit) || 60 })));
   app.post('/api/aura/workbench/link/workspace/kill-process', requireLocalUi, workspaceRoute('kill-process', req => linkWorkspace.killProcess({ pid: Number(req.body?.pid), expectedName: String(req.body?.expectedName || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) })));
@@ -6478,6 +6479,13 @@ const notifyPhone = async (action) => {
       const secrets = Object.entries(process.env).filter(([key]) => /secret|token|password|api_?key/i.test(key)).map(([, value]) => value).filter(Boolean);
       res.json({ success: true, ...readWork({ bus: connectedRuntime.bus, after: /^\d{1,16}$/.test(req.params.after) ? Number(req.params.after) : null, secrets: secrets as any }) });
     } catch { res.status(503).json({ success: false, error: 'WORK_FEED_UNAVAILABLE' }); }
+  });
+
+  // The same rows as the work window on this computer. JACO Link asks for them only while the person has the terminal open.
+  app.get(['/api/aura/work/screen', '/api/aura/work/screen/:after'], requireLocalUi, (req, res) => {
+    res.setHeader('cache-control', 'private, no-store');
+    const after = (req.params as Record<string, string | undefined>).after;
+    res.json({ success: true, ...workWindow.screen((after && /^\d{1,16}$/.test(after) ? Number(after) : null) as any) });
   });
 
   // Tool names and outcomes of a chat turn that is still running. Read by JACO Link on this computer only.

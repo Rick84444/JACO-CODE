@@ -38,6 +38,8 @@ Do not point the installed \`JACO_DATA_DIR\` into Program Files.
 ### Visible work
 When Aura or a connected chat uses a tool, a PowerShell window shows what runs, what it printed and how it went, and closes when nothing runs. It only shows: typing in it runs nothing and closing it stops nothing. Set `JACO_VISIBLE_WORK=0` to turn it off.
 
+While Aura uses the mouse and keyboard, a see-through glass keyboard at the bottom of the screen shows the keys she presses, and a pointer shows where she clicks. It shows no characters from password fields, lets your own clicks through, stores nothing and is left out of screenshots. Set `JACO_GLASS_KEYBOARD=0` to turn it off.
+
 ### Aura's computer (optional)
 The installer task *Create Aura's own Windows computer* runs `aura-computer/New-AuraComputer.ps1`. It installs VirtualBox if needed, downloads the Windows 11 Enterprise evaluation ISO from Microsoft (or uses `-IsoPath`), creates a VM with an unattended install and bootstraps JACO, Chrome and the Chrome Remote Desktop host inside it. Aura then works in that VM with continuous JACO Witness. Needs about 41 GB free disk and 8 GB RAM. The only manual step is signing in to Chrome Remote Desktop inside the VM. Windows is not redistributed; the evaluation runs 90 days, after which a licensed ISO is needed.
 ### Local JACO plugin candidate (Windows desktop only)

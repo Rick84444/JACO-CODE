@@ -11,7 +11,7 @@ const DEFAULT_ORIGIN = 'https://jacocode.com';
 // pairing and revocation. The Render validation relays are retired as Link origins.
 const TRUSTED_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
-const PROGRESS_MS = 1000, WORK_MS = 2000;
+const PROGRESS_MS = 1000, WORK_MS = 2000, SCREEN_MS = 600, SCREEN_WATCH_MS = 90_000;
 const RETRY_MS = 10_000;
 const localUpgradeFiles = new WeakMap();
 const json = (value) => JSON.stringify(value);
@@ -229,6 +229,7 @@ export function createJacoLinkHost({
       }
       else try{body=JSON.parse(text);}catch{body={error:'LOCAL_RESPONSE_INVALID_JSON'};}
       socket?.readyState===1 && socket.send(json({type:'rpc_result',id,status,body}));
+      if(request.path==='/api/aura/work/screen'&&r.ok&&Number.isSafeInteger(body?.cursor))watchScreen(socket,body.cursor);
     }catch(e){
       socket?.readyState===1 && socket.send(json({
         type:'rpc_result',id,status:503,body:{
@@ -317,6 +318,31 @@ export function createJacoLinkHost({
   }
   // Aura's mission steps go out as they happen. Nothing is sent while nothing happens, and nothing old is sent after a reconnect.
   let workTimer=null;
+  // A page has the terminal open. New rows are sent for a short while; the page asks again as long as someone looks.
+  // Nobody looking: nothing that a program prints leaves this computer.
+  let screen=null;
+  function watchScreen(target,cursor) {
+    const until=Date.now()+SCREEN_WATCH_MS;
+    if(screen?.target===target){screen.until=until;return;}
+    stopScreen();
+    const watch=screen={target,until,cursor,timer:null};
+    const look=async()=>{
+      if(screen!==watch)return;
+      if(Date.now()>watch.until||socket!==target||target.readyState!==1){stopScreen();return;}
+      try{
+        const r=await fetchImpl(localBaseUrl.replace(/\/$/,'')+'/api/aura/work/screen/'+watch.cursor,{redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(5000)});
+        const data=r.ok?JSON.parse(await r.text()):null;
+        if(screen!==watch||socket!==target||target.readyState!==1)return;
+        if(Number.isSafeInteger(data?.cursor)){
+          if(Array.isArray(data.rows)&&data.rows.length)target.send(json({type:'screen',rows:data.rows}));
+          watch.cursor=data.cursor;
+        }
+      }catch{/* Local service busy: the number keeps the place. */}
+      if(screen===watch){watch.timer=setTimeout(()=>void look(),SCREEN_MS);watch.timer.unref?.();}
+    };
+    watch.timer=setTimeout(()=>void look(),SCREEN_MS);watch.timer.unref?.();
+  }
+  function stopScreen() {if(screen?.timer)clearTimeout(screen.timer);screen=null;}
   function startWork(target) {
     stopWork();
     let after='now';
@@ -399,7 +425,7 @@ export function createJacoLinkHost({
     });
     candidate.on('close',(code)=>{
       if(socket!==candidate)return;
-      stopWakeReports();stopApprovalWatch();stopWork();
+      stopWakeReports();stopApprovalWatch();stopWork();stopScreen();
       socket=null;
       unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
       if(code===4003){stopped=true;persist({});report('REVOKED','Device revoked');return;}
@@ -443,7 +469,7 @@ export function createJacoLinkHost({
     if(saved?.hostToken){connect();return;}
     report('NOT_PAIRED');
   }
-  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();stopWork();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
+  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();stopWork();stopScreen();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
   const api={startPairing,beginUpgradeFrom,issueUpgradeAttestation,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth};
   localUpgradeFiles.set(api,process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file));

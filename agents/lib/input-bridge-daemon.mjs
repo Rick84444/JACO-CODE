@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 const MUTATING=new Set(['mouse_move','mouse_click','mouse_scroll','key_press','type_text']);
 const OPS=new Set([...MUTATING,'get_cursor','screenshot','window_frame','session_status','input_activity','self_test']);
 const MAX=64*1024;
-export function createInputBridgeDaemon(scriptPath,{spawnImpl=spawn,platform=process.platform,idleMs=600000}={}){
+export function createInputBridgeDaemon(scriptPath,{spawnImpl=spawn,platform=process.platform,idleMs=600000,onStage=null}={}){
   let child=null,pending=null,closed=false,queue=Promise.resolve(),queued=0;
   let idle, retiring=null;
   function scheduleIdle(){
@@ -44,6 +44,11 @@ export function createInputBridgeDaemon(scriptPath,{spawnImpl=spawn,platform=pro
         const line=buffer.slice(0,i).trim();buffer=buffer.slice(i+1);
         let value;try{value=JSON.parse(line);}catch{invalidate(c,'BRIDGE_INVALID_JSON');return;}
         const p=pending;
+        // What the worker just did, for the glass keyboard. It never settles a request and never counts as proof.
+        if(p?.staged&&p.child===c&&value?.reqId===p.reqId&&typeof value.stage==='string'&&value.ok===undefined){
+          try{onStage({kind:value.stage,values:Array.isArray(value.v)?value.v:[]});}catch{}
+          continue;
+        }
         if(!p||p.child!==c||value?.reqId!==p.reqId||typeof value.ok!=='boolean'||typeof value.verified!=='boolean'){
           invalidate(c,'BRIDGE_INVALID_RESPONSE');return;
         }
@@ -64,7 +69,7 @@ export function createInputBridgeDaemon(scriptPath,{spawnImpl=spawn,platform=pro
     if(retiring)return Promise.resolve(fail('BRIDGE_NOT_DISPATCHED'));
     if(platform!=='win32'||closed)return Promise.resolve(fail('BRIDGE_UNAVAILABLE'));
     if(!payload||!OPS.has(payload.op)||queued>=8)return Promise.resolve(fail('BRIDGE_REQUEST_REFUSED'));
-    const deadline=Date.now()+Math.max(100,Math.min(30000,Number(timeoutMs)||10000));
+    const deadline=Date.now()+Math.max(100,Math.min(60000,Number(timeoutMs)||10000));
     let body;try{body=JSON.stringify({...payload,DeadlineMs:deadline,reqId:randomUUID()});}catch{return Promise.resolve(fail('BRIDGE_INVALID_REQUEST'));}
     if(body.length>MAX)return Promise.resolve(fail('BRIDGE_REQUEST_TOO_LARGE'));
     const reqId=JSON.parse(body).reqId;
@@ -72,7 +77,7 @@ export function createInputBridgeDaemon(scriptPath,{spawnImpl=spawn,platform=pro
     const run=()=>new Promise(resolve=>{
       if(closed||Date.now()>=deadline){resolve(fail('BRIDGE_NOT_DISPATCHED'));return;}
       let c;try{c=start();}catch{resolve(fail('BRIDGE_START_FAILED'));return;}
-      const p={child:c,reqId,resolve,mutating:MUTATING.has(payload.op)};
+      const p={child:c,reqId,resolve,mutating:MUTATING.has(payload.op),staged:payload.Stage===true&&typeof onStage==='function'};
       pending=p;p.timer=setTimeout(()=>invalidate(c,'BRIDGE_TIMEOUT'),Math.max(1,deadline-Date.now()));
       try{c.stdin.write(body+'\n');}catch{invalidate(c,'BRIDGE_WRITE_FAILED');}
     });

@@ -8,7 +8,7 @@ const ui=fs.readFileSync(new URL('../site/jacocode.com/public/link/remote.js',im
 function fixture(approve=true) {
   const elements=new Map(), calls=[], messages=[], notices=[], views=[];
   const $=key=>{if(!elements.has(key))elements.set(key,{value:'',disabled:false});return elements.get(key);};
-  const ctx=vm.createContext({translator,toolWords,translatePage(){},renderMessage(){},renderChange(){},createWorkTerminal(){},window:{addEventListener(){}},navigator:{},document:{getElementById:$},URL,location:{href:'https://example.test/link/remote.html',protocol:'https:'},crypto:{randomUUID:()=> 'turn'},confirm:()=>approve,calls,messages,notices,views});
+  const ctx=vm.createContext({translator,toolWords,translatePage(){},renderMessage(){},renderChange(){},createWorkTerminal(){},createScreenTerminal:()=>({node:{},rows(){},computer(){}}),window:{addEventListener(){}},navigator:{},document:{getElementById:$},URL,location:{href:'https://example.test/link/remote.html',protocol:'https:'},crypto:{randomUUID:()=> 'turn'},confirm:()=>approve,calls,messages,notices,views});
   vm.runInContext(ui+String.raw`
     selected='RTX';
     wsSend=(method,path,body)=>new Promise((resolve,reject)=>calls.push({method,path,body,resolve,reject}));

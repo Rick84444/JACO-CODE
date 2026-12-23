@@ -110,6 +110,7 @@ const READS = new Set([
   '/api/aura/workbench/approvals',
   '/api/aura/workbench/link/connections', // MCP connections the operator shares on this computer
   '/api/aura/workbench/health', // read-only Computer Health report
+  '/api/aura/work/screen', // the work window's latest rows; the computer then sends new ones for a short while
 ]);
 const WRITES = new Set([
   '/api/aura/chat',
@@ -190,6 +191,17 @@ export function validateHostWork(value) {
       ...(Number.isInteger(i.exitCode) ? { exitCode: i.exitCode } : {}) });
   }
   return { type: 'work', items };
+}
+// New rows of the work window, for the account's own open pages. Plain text only: control characters are refused.
+const SCREEN_KINDS = new Set(['note', 'say', 'cmd', 'out', 'ok', 'warn', 'bad']);
+export function validateHostScreen(value) {
+  if (!value || value.type !== 'screen' || !Array.isArray(value.rows) || !value.rows.length || value.rows.length > 60) return null;
+  const rows = [];
+  for (const r of value.rows) {
+    if (!r || !Number.isSafeInteger(r.n) || r.n < 0 || !SCREEN_KINDS.has(r.k) || typeof r.t !== 'string' || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(r.t + (r.p ?? ''))) return null;
+    rows.push({ n: r.n, k: r.k, ...(typeof r.p === 'string' ? { p: r.p.slice(0, 40) } : {}), t: r.t.slice(0, 1300), ...(r.end === true ? { end: true } : {}) });
+  }
+  return { type: 'screen', rows };
 }
 export function validateHostResponse(value) {
   return Boolean(value && value.type === 'rpc_result' &&

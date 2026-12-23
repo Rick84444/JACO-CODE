@@ -76,7 +76,7 @@ try {
   await click('textarea');await page.keyboard.type('Check logs');await click('b send');
   assert.ok(calls.at(-1).endsWith('/mission-b/steer'));
   const panelText = async () => (await c.send('DOM.getFlattenedDocument',{depth:-1,pierce:true})).nodes.map(n=>n.nodeValue).join(' ');
-  assert.match(await panelText(),/JACO Witness · Fresh frame/);
+  assert.match(await panelText(),/Aura Eyes · Fresh frame/);
   if(process.env.JACO_PANEL_SCREENSHOT) await page.screenshot({path:process.env.JACO_PANEL_SCREENSHOT});
   await click('b stop');assert.equal(calls.length,3);
   await click('b stop sure');assert.ok(calls.at(-1).endsWith('/mission-b/cancel'));

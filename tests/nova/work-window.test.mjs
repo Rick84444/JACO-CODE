@@ -40,6 +40,23 @@ test('a tool is shown before it runs, then its output and outcome, and the calle
   assert.equal(opened[0].how.windowsHide, true);
 });
 
+test('what a program prints is shown line by line while it runs, and not again at the end', async t => {
+  const { window, rows } = setup(t);
+  const texts = () => rows().filter(r => r.k === 'out').map(r => r.t);
+  await window.during('Claude', 'exec', 'node', async print => {
+    print(Buffer.from('ett\ntv')); assert.deepEqual(texts(), ['  ett']);
+    const bytes = Buffer.from('å\n'); print(bytes.subarray(0, 1)); print(bytes.subarray(1)); assert.deepEqual(texts(), ['  ett', '  två']);
+    print('-----BEGIN ' + 'PRIVATE KEY-----\nabc123\n'); assert.equal(texts().length, 2, 'a key waits for its last line');
+    print('def\n-----END ' + 'PRIVATE KEY-----\nsist');
+    return { output: 'ett\ntvå\nsist', exitCode: 0 };
+  });
+  assert.deepEqual(texts(), ['  ett', '  två', '  [secret]', '  sist']);
+  assert.doesNotMatch(JSON.stringify(rows()), /abc123|def/);
+  await window.during('Claude', 'exec', 'node', async print => { print('x\n'.repeat(1000)); return {}; });
+  assert.equal(texts().length, 404);
+  assert.match(rows().at(-2).t, /600 rader till/);
+});
+
 test('every mission tool is shown from its event, with Aura\u2019s words and the proof', t => {
   const { window, bus, rows, opened } = setup(t);
   const mission = bus.createMission({ goal: 'x' }).id;
@@ -50,7 +67,7 @@ test('every mission tool is shown from its event, with Aura\u2019s words and the
   }
   window.look();
   const text = rows().map(r => r.t).join('\n');
-  for (const part of ['Aura: Jag kör shell', 'shell dir', 'ut shell', 'repo-edit a.txt', 'web-fetch example.com', '= shell: klart och bevisat', '= mouse-click: klart, men inte bevisat']) assert.ok(text.includes(part), part);
+  for (const part of ['Aura: Jag kör shell', 'shell dir', 'ut shell', 'repo-edit a.txt', 'web-fetch example.com', '= shell: klart och kontrollerat', '= mouse-click: klart, men inte kontrollerat']) assert.ok(text.includes(part), part);
   assert.equal(rows().filter(r => r.k === 'cmd').length, rows().filter(r => r.end).length);
   window.look();
   assert.equal(opened.length, 1);
