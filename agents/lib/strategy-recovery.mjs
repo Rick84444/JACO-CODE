@@ -35,7 +35,7 @@ export const CAPABILITY_ROUTES = Object.freeze({
     Object.freeze({ id: 'dom-track-observe', task: 'mcp-call', via: { server: 'cdp', tool: 'nova_observe' }, label: 'TARGET TRACK (browser/CDP): the observed page' }),
     Object.freeze({ id: 'dom-track-ax', task: 'mcp-call', via: { server: 'cdp', tool: 'nova_ax' }, label: 'TARGET TRACK (browser/CDP): the accessibility tree' }),
     Object.freeze({ id: 'dom-track-html', task: 'mcp-call', via: { server: 'cdp', tool: 'nova_html' }, label: 'TARGET TRACK (browser/CDP): the cleaned HTML' }),
-    Object.freeze({ id: 'laser-vision', task: 'mcp-call', via: { server: 'cdp', tool: 'nova_screenshot' }, label: 'LASER VISION: a screenshot of the page' }),
+    Object.freeze({ id: 'witness', task: 'mcp-call', via: { server: 'cdp', tool: 'nova_screenshot' }, label: 'JACO Witness: a screenshot of the page' }),
   ]),
   // The browser itself is down: reconnect the authorized local bridge, then look again.
   browser: Object.freeze([

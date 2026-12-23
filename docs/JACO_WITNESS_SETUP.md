@@ -1,10 +1,12 @@
-# JACO Laser Vision — installations- och verifieringsmanual
+# JACO Witness — installations- och verifieringsmanual
+
+> **Namn (2026-12-23):** modulen heter **JACO Witness** — JACO Compute agerar, JACO Witness bevisar med hash och kvitto. Användarnamnet i Link/Desktop är **AI Run Computer**. Gamla schema-strängar (`jaco.laser-vision-frame/v1`) och `JACO_LASER_VISION_*`-variabler läses fortfarande; nya kvitton och konfiguration använder `jaco.witness-frame/v1` respektive `JACO_WITNESS_*`.
 
 **Status (2026-11-21): implementerad och CI-testad, INTE livsverifierad på operatörens Windows/Hyper-V-gäst.** Den här sidan dokumenterar **vad som finns i kod och hur man konfigurerar det**, inte en påstådd installation som redan har gjorts på någon specifik dator.
 
 ## Update 2026-12-07: continuous perception and VirtualBox
 
-- **Continuous LASER VISION** (`agents/lib/laser-vision-perception.mjs`): while the desktop executor has virtual input, it captures the screen about every 400 ms on its own read-only bridge worker, detects changed regions and attaches `visualConsequence` to every raw mouse/keyboard receipt (did the target window visibly change after dispatch). `JACO_LASER_VISION_CONTINUOUS=0` turns it off. Spec: `openspec/changes/aura-continuous-laser-vision/`.
+- **Continuous JACO Witness** (`agents/lib/witness-perception.mjs`): while the desktop executor has virtual input, it captures the screen about every 400 ms on its own read-only bridge worker, detects changed regions and attaches `visualConsequence` to every raw mouse/keyboard receipt (did the target window visibly change after dispatch). `JACO_WITNESS_CONTINUOUS=0` turns it off. Spec: `openspec/changes/aura-continuous-witness/`.
 - **Operator view**: Aura Live Stage → Windows Desktop → *View Aura screen* shows the continuous stream (about 2-3 frames/s) whenever the executor runs, with or without a mission. Chrome Remote Desktop inside the guest remains the full-video viewer and takeover path.
 - **VirtualBox guest**: on Windows Home (no Hyper-V) run Aura in a VirtualBox Windows guest. `setup-desktop-agentos.ps1 -EnableSandboxInput` inside the guest detects `innotek GmbH / VirtualBox` and sets `JACO_AURA_DESKTOP_SANDBOX=virtualbox-guest`. The Hyper-V sections below apply equally; replace VMConnect with the VirtualBox window.
 - Status: unit-tested and run against real Win32 capture on a host session; **not yet verified inside a VirtualBox guest**.
@@ -20,7 +22,7 @@ Operatören -> Aura/SEER -> Nova Mission Bus och signerade mandat
                                      |
                    +-----------------+-----------------+
                    |                                   |
-          Windows UI Automation                 Laser Vision
+          Windows UI Automation                 JACO Witness
           desktopHandsOff.ts                    hands-off-agent.mjs
           jaco-uia-bridge.ps1                   input-bridge.ps1
                    |                                   |
@@ -101,7 +103,7 @@ Kör detta **i gästens interaktiva session**. `session_status` är läsning av 
 ```powershell
 .\agents\input-bridge.ps1 -Op session_status
 
-$probePng = Join-Path $env:TEMP 'jaco-laser-vision-probe.png'
+$probePng = Join-Path $env:TEMP 'jaco-witness-probe.png'
 .\agents\input-bridge.ps1 -Op screenshot -OutFile $probePng -MaxWidth 960 -MaxHeight 540
 Get-Item -LiteralPath $probePng | Select-Object Length,LastWriteTime
 Get-FileHash -LiteralPath $probePng -Algorithm SHA256
@@ -137,7 +139,7 @@ Använd **Ta över** i Windows Desktop-panelen. Aura begär paus via det befintl
 ## 7. Fysiskt slutprov (ännu inte utfört)
 
 1. Registrera en riktig dedikerad Hyper-V-gäst med granskad isolering och en aktiv, autentiserad Aura Runtime.
-2. Bevisa att `session_status`, UIA och Laser Vision läser samma interaktiva Windows-session som operatörens Chrome Remote Desktop/VMConnect-vy. Testa även återanslutning, låsning, upplösning och DPI.
+2. Bevisa att `session_status`, UIA och JACO Witness läser samma interaktiva Windows-session som operatörens Chrome Remote Desktop/VMConnect-vy. Testa även återanslutning, låsning, upplösning och DPI.
 3. Kör genom **den befintliga Aura-missionen** ett harmlöst, avgränsat Notepad-uppdrag: öppna, skriv förväntad text, spara en fil **i gästen**.
 4. Läs tillbaka filens **exakta bytes/hash oberoende av modellen**, verifiera minst ett äkta missionskvitto och se korrekt tillstånd i Gameboard. Ett verktygs-`ok` räcker inte.
 5. Prova avbruten viewer, fönsterflytt, förlorat fokus, paus/övertagande och återupptagning. Kräva refusal/re-observation efter osäkert resultat, inte blint omklick.
@@ -177,14 +179,14 @@ This is not video streaming into a normal ChatGPT conversation. Local Desktop pr
 
 For a supervised first Windows test, use a disposable Notepad window containing only test text. Arm the pilot **locally**, never by a chat instruction, with:
 
-- `JACO_LASER_VISION_MODEL_FEED=1` and the separate cloud-image consent `NOVA_ALLOW_CLOUD_IMAGES=1`.
-- `JACO_LASER_VISION_FEED_MISSION`: the exact active mission ID. The mission needs its operator-selected model pin and normal screenshot permission.
-- `JACO_LASER_VISION_FEED_HWND`, `JACO_LASER_VISION_FEED_PID`, `JACO_LASER_VISION_FEED_PROCESS`: the approved foreground window and process, with an active Desktop grant for that process.
-- `JACO_LASER_VISION_FEED_EXPIRES_AT`: expiry in ISO 8601, no more than ten minutes ahead.
+- `JACO_WITNESS_MODEL_FEED=1` and the separate cloud-image consent `NOVA_ALLOW_CLOUD_IMAGES=1`.
+- `JACO_WITNESS_FEED_MISSION`: the exact active mission ID. The mission needs its operator-selected model pin and normal screenshot permission.
+- `JACO_WITNESS_FEED_HWND`, `JACO_WITNESS_FEED_PID`, `JACO_WITNESS_FEED_PROCESS`: the approved foreground window and process, with an active Desktop grant for that process.
+- `JACO_WITNESS_FEED_EXPIRES_AT`: expiry in ISO 8601, no more than ten minutes ahead.
 
 Use a compatible vision model explicitly selected in JACO on the direct OpenAI or Gemini chat-completions API route. The subscription-based ChatGPT planner, the external Harness chat, and the Gemini native Computer Use adapter do not gain this feed. The feed makes no extra model calls, but images count toward the chosen model's normal budget. Only the exact pinned provider can receive them; no redirect or send to an alternate model is allowed by the feed.
 
-The feed reads only the named window's own surface, not a crop of the monitor. Changed focus, a mismatched process, a revoked grant, a changed mission, a paused/stopped executor or an expired test blocks further captures or delivery. Use the existing kill switch or create `laser-vision-feed.stop` in the executor's state directory to stop the feed. A stopped provider turn cannot recall an image already sent. Images are not stored in mission receipts; they are ephemeral in the executor, and the provider still receives the image when allowed.
+The feed reads only the named window's own surface, not a crop of the monitor. Changed focus, a mismatched process, a revoked grant, a changed mission, a paused/stopped executor or an expired test blocks further captures or delivery. Use the existing kill switch or create `witness-feed.stop` in the executor's state directory to stop the feed. A stopped provider turn cannot recall an image already sent. Images are not stored in mission receipts; they are ephemeral in the executor, and the provider still receives the image when allowed.
 
 Acceptance: with only test text, independently change the visible text twice during two planned turns. Verify the selected model receives the new window image each time without calling screenshot. Switch foreground, revoke the grant and use the stop file in separate cases; no later turn should get pixels. Reopening or moving the window is not permission to bind a replacement. Run on Windows against the exact candidate before calling the feed live.
 

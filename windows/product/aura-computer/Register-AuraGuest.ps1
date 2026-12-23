@@ -1,6 +1,6 @@
 # Runs inside Aura's VM at the end of the unattended Windows install (as SYSTEM).
 # Copies the bootstrap locally, keeps the desktop awake and unlocked (a locked screen blinds
-# Laser Vision), signs Aura in automatically and schedules the first-logon bootstrap.
+# JACO Witness), signs Aura in automatically and schedules the first-logon bootstrap.
 $ErrorActionPreference = 'Stop'
 $Target = 'C:\ProgramData\JACO\aura-setup'
 New-Item -ItemType Directory -Force -Path $Target | Out-Null

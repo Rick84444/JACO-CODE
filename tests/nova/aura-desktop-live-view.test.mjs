@@ -18,7 +18,7 @@ const mission={id:'mission-local-123',status:'ACTIVE',metadata:{executor:'deskto
 const opts={file:'fixture',env:{JACO_AURA_DESKTOP_SCREEN_VIEW:'1'},now,
   stat:()=>({size:png.length,mtimeMs:now-100,isFile:()=>true}),read:()=>png};
 
-test('Windows live preview reads the unchanged original mission-bound Laser Vision PNG',()=>{
+test('Windows live preview reads the unchanged original mission-bound JACO Witness PNG',()=>{
   const r=readAuraDesktopLiveFrame({mission,...opts});
   assert.equal(r.ok,true);
   assert.equal(r.sha256,sha);
@@ -36,7 +36,7 @@ test('preview fails closed without operator opt-in, active mission or the assign
 });
 test('preview never serves stale, overwritten, unverified or post-mutation frame',()=>{
   const absent=readAuraDesktopLiveFrame({mission:{...mission,receipts:[]},...opts});
-  assert.equal(absent.reason,'NO_FRESH_VERIFIED_LASER_VISION_FRAME');
+  assert.equal(absent.reason,'NO_FRESH_VERIFIED_WITNESS_FRAME');
   assert.equal(readAuraDesktopLiveFrame({mission:{...mission,receipts:[{...observation,verified:false}]},...opts}).ok,false);
   assert.equal(readAuraDesktopLiveFrame({mission:{...mission,receipts:[observation,{type:'mouse-click',ok:true,verified:true}]},...opts}).ok,false);
   assert.equal(readAuraDesktopLiveFrame({mission,...opts,now:now+13000}).ok,false);
@@ -58,20 +58,23 @@ test('shared screenshot path matches the original agent state directory, not run
   assert.doesNotMatch(server,/RELEASE_ROOT, 'agents', '\.agent-state'/);
 });
 
-test('continuous Laser Vision frame is preferred and shown without an active mission',async()=>{
+test('continuous JACO Witness frame is preferred and shown without an active mission',async()=>{
   const {mkdtempSync,writeFileSync}=await import('node:fs');
   const {tmpdir}=await import('node:os');
   const dir=mkdtempSync(path.join(tmpdir(),'lv-'));
   const live=Buffer.from([137,80,78,71,13,10,26,10,9,9,9]);
   const liveSha=createHash('sha256').update(live).digest('hex');
   writeFileSync(path.join(dir,'stream.png'),live);
-  writeFileSync(path.join(dir,'stream.json'),JSON.stringify({schema:'jaco.laser-vision-frame/v1',seq:7,at:new Date(now-200).toISOString(),sha256:liveSha,sessionId:2,changed:true}));
+  writeFileSync(path.join(dir,'stream.json'),JSON.stringify({schema:'jaco.witness-frame/v1',seq:7,at:new Date(now-200).toISOString(),sha256:liveSha,sessionId:2,changed:true}));
   const env={JACO_AURA_DESKTOP_SCREEN_VIEW:'1'};
   const r=readAuraDesktopLiveFrame({mission:null,file:'x',streamDir:dir,env,now});
   assert.equal(r.ok,true);assert.equal(r.source,'continuous');assert.equal(r.sha256,liveSha);assert.equal(r.missionId,null);
   // A stale stream falls back to the mission screenshot path.
   assert.equal(readAuraDesktopLiveFrame({mission:null,file:'x',streamDir:dir,env,now:now+5000}).reason,'NO_ACTIVE_DESKTOP_MISSION');
   assert.equal(readAuraDesktopLiveFrame({mission,...opts,streamDir:path.join(dir,'missing')}).source,'mission-screenshot');
+  // Frames published before the JACO Witness rename stay readable (legacy schema).
+  writeFileSync(path.join(dir,'stream.json'),JSON.stringify({schema:'jaco.laser-vision-frame/v1',seq:8,at:new Date(now-200).toISOString(),sha256:liveSha,sessionId:2,changed:true}));
+  assert.equal(readAuraDesktopLiveFrame({mission:null,file:'x',streamDir:dir,env,now}).ok,true);
   // Screen view opt-in still applies.
   assert.equal(readAuraDesktopLiveFrame({mission:null,file:'x',streamDir:dir,env:{},now}).reason,'DESKTOP_SCREEN_VIEW_NOT_ENABLED');
 });

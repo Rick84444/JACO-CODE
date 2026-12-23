@@ -15,9 +15,9 @@ function png(b=80){
 }
 function fixture(){
   const time=Date.now();
-  const env={JACO_LASER_VISION_MODEL_FEED:'1',NOVA_ALLOW_CLOUD_IMAGES:'1',JACO_LASER_VISION_FEED_MISSION:'m-test',
-    JACO_LASER_VISION_FEED_EXPIRES_AT:new Date(time+60000).toISOString(),
-    JACO_LASER_VISION_FEED_HWND:String(hwnd),JACO_LASER_VISION_FEED_PID:String(pid),JACO_LASER_VISION_FEED_PROCESS:'notepad'};
+  const env={JACO_WITNESS_MODEL_FEED:'1',NOVA_ALLOW_CLOUD_IMAGES:'1',JACO_WITNESS_FEED_MISSION:'m-test',
+    JACO_WITNESS_FEED_EXPIRES_AT:new Date(time+60000).toISOString(),
+    JACO_WITNESS_FEED_HWND:String(hwnd),JACO_WITNESS_FEED_PID:String(pid),JACO_WITNESS_FEED_PROCESS:'notepad'};
   const provider={name:'gemini',model:'vision-fixture',url:'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',chosen:true};
   const mission={id:'m-test',status:'ACTIVE',metadata:{modelPin:{provider:'gemini',model:'vision-fixture'}},receipts:[]};
   const observe=async id=>({root:{},window:{hwnd:id,processId:pid,processName:'notepad',rect}});
@@ -41,8 +41,8 @@ test('two turns automatically send two different fresh images on the single appr
 });
 test('off, expired, missing consent, unapproved provider and wrong mission never capture',async()=>{
   for(const change of [
-    f=>delete f.env.JACO_LASER_VISION_MODEL_FEED, f=>delete f.env.NOVA_ALLOW_CLOUD_IMAGES,
-    f=>{f.env.JACO_LASER_VISION_FEED_EXPIRES_AT=new Date(f.now()-1).toISOString();},
+    f=>delete f.env.JACO_WITNESS_MODEL_FEED, f=>delete f.env.NOVA_ALLOW_CLOUD_IMAGES,
+    f=>{f.env.JACO_WITNESS_FEED_EXPIRES_AT=new Date(f.now()-1).toISOString();},
     f=>{f.mission.id='other';}, f=>{f.mission.status='PAUSED';},
     f=>{f.provider.url='https://wrong.test/v1/chat/completions';},f=>{f.provider.name='chatgpt-plan';},
     f=>{f.provider.chosen=false;}, f=>{f.allowedTasks=[];},

@@ -1,6 +1,6 @@
 ---
 name: Integration Builder
-description: Build and verify an external integration, plugin or MCP adapter; integrering, integrationer, pluggin, plugin, LASER VISION and API workflow understanding.
+description: Build and verify an external integration, plugin or MCP adapter; integrering, integrationer, pluggin, plugin, JACO Witness and API workflow understanding.
 tasks: [repo-list, repo-read, repo-write, repo-edit, repo-test, web-fetch, browser-survey-site, mcp-call, propose-tool]
 ---
 
@@ -17,7 +17,7 @@ Aura owns the goal, reasoning, model selection and outcome. This procedure exten
 ## 2. Understand the actual website or application
 
 - Use an authorized public documentation page or isolated test account. Inspect with browser-survey-site and advertised read-only MCP observation tools. Map the current origin, workflow, controls, required inputs, states, expected transition and consequences. Do not interact with unrelated tabs or accounts.
-- When visual evidence is needed, use the existing LASER VISION capability through the advertised screenshot tool, with current target identity, fresh frame and the selected model's actually supported image transport. TARGET TRACK may provide independent semantic evidence. A screenshot receipt alone is not model visual interpretation. If pixels cannot reach the selected model with permission, record VISUAL_UNAVAILABLE and use permitted semantic observations when sufficient; never silently change models or report visual success.
+- When visual evidence is needed, use the existing JACO Witness capability through the advertised screenshot tool, with current target identity, fresh frame and the selected model's actually supported image transport. TARGET TRACK may provide independent semantic evidence. A screenshot receipt alone is not model visual interpretation. If pixels cannot reach the selected model with permission, record VISUAL_UNAVAILABLE and use permitted semantic observations when sufficient; never silently change models or report visual success.
 - Prefer an official API, OAuth or MCP endpoint for a documented programmatic operation. UI automation is appropriate only where explicitly permitted and necessary. The first experiment is read-only and free; no account creation, grant, payment, submission, credential capture, CAPTCHA bypass or production modification follows from this skill.
 
 ## 3. Design and build a scoped candidate

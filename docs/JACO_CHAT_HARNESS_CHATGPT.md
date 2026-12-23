@@ -144,7 +144,7 @@ progress and steps to every chat, but only a projection (title, status, failure)
 receipts or the verification evidence of a finished step, so a chat can see *that* a step is done but not *what
 proved it*. The shared memory (section 7) is a separate notes file; it is not yet tied to goals or to the Gameboard.
 
-**Aura** is the single root agent on the computer. Its desktop control (Laser Vision, mouse, keyboard, UI
+**Aura** is the single root agent on the computer. Its desktop control (JACO Witness, mouse, keyboard, UI
 Automation) is the *Aura Desktop* skill (`skills/aura-desktop`), run under signed mandates through ModelRelay,
 local only. No MCP tool exposes it to a chat today, and the link protocol offers no free shell or free
 input (only the bounded, approval-gated workspace tools above). A chat reaches desktop work only by giving Aura a goal (`jaco_submit_goal`). I found no existing feature
@@ -171,7 +171,7 @@ where Aura types into the user's own chat window through a browser window; that 
 ### Still open (each needs Rick's go-ahead)
 1. Dynamic client registration for the Gemini app, restricted to its redirect hosts, after testing against a real
    Gemini app (reports say its token exchange can fail even on working servers).
-2. Design, with Rick, how Aura works in a user's chat window (URL window, Laser Vision, mouse, keyboard) as a skill,
+2. Design, with Rick, how Aura works in a user's chat window (URL window, JACO Witness, mouse, keyboard) as a skill,
    and which of it a chat may call; this is the largest and most sensitive step.
 3. A screen in JACO on the computer for the shared memory (the routes exist).
 4. Jaco Connect built-in tools and mission steer/cancel tools (section 7).

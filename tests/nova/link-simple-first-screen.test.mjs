@@ -44,7 +44,7 @@ test('Windows setup and real compact gauges sit below the chat', () => {
   assert.match(html, /Connect your computer/);
   assert.match(html, /href="\/install\.ps1" download>Download Windows starter/);
   assert.match(core, /id="computerGauges"/);
-  for (const name of ['AI RUN COMPUTER', 'AI RUN YOUR WEB', 'LaserVision sees your screen', 'CDP drives your browser']) assert.ok(core.includes(name));
+  for (const name of ['AI RUN COMPUTER', 'AI RUN YOUR WEB', 'JACO Witness sees your screen', 'CDP drives your browser']) assert.ok(core.includes(name));
   assert.ok(core.indexOf('id="linkChatInput"') < core.indexOf('id="computerGauges"'));
   assert.match(css, /\.core-view \.gauges-grid\{grid-template-columns:repeat\(4/);
   assert.doesNotMatch(html, />Gameboard</);
