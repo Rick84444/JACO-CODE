@@ -60,7 +60,7 @@ try {
       // Several accelerated presence ticks must not send quota-bearing RPCs.
       await page.waitForTimeout(240);
       assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity']);
-      await page.locator('#linkSimpleTitle').waitFor();
+      await page.locator('#linkCommandTitle').waitFor();
       await page.click('.link-advanced > summary');
       await page.click('#refresh-dashboard');
       await page.getByText('1/2 visible steps verified').waitFor();
