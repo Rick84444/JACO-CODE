@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { HeartPulse, MessageSquare, Code2, Eye, ShieldCheck, Folder, GitBranch, Wrench, PlugZap, BookOpen, MonitorSmartphone, Search, CircleDollarSign, CircleAlert, ChevronRight, X, LogOut, Network, Smartphone, MoreHorizontal, Bot, Pin, PinOff, TerminalSquare } from 'lucide-react';
+import { TitaniumField } from './TitaniumField';
 import { JacoWordmark } from './JacoWordmark';
 import { GameboardMark } from './GameboardMark';
 import { CostChip } from './CostChip';
@@ -162,6 +163,7 @@ export function CognitiveWorkspace(props:Props) {
       <button type="button" onClick={props.onSignOut}>Sign out of Remote</button>
     </nav>}
     <div className="cognitive-body">
+      <TitaniumField active={props.status.tone==='active'}/>
       <nav className="cognitive-rail" aria-label={tr('Projektverktyg', 'Project tools')}>
         <button type="button" onClick={()=>{props.onCanvas('conversation');props.onCloseSidebar();}} aria-label={tr('Visa samtalet', 'Show conversation')} title={L('Samtal')} className={!showStage&&!props.sidePanelOpen?'active':''}><MessageSquare size={19}/></button>
         <span className="cognitive-rail-separator"/>
