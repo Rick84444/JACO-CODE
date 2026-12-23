@@ -82,6 +82,53 @@ test('a real foreign socket on the runtime port is routed around', async () => {
   } finally { foreign.close(); }
 });
 
+test('a moved service returns to its requested port once the foreign listener is gone', async () => {
+  const { config, dataRoot } = stack();
+  const first = config();
+  const requested = first.ports.runtime;
+  await resolveServicePorts(first, { probe: unreachable, occupied: async p => p === requested, owns: () => false, bindable: free });
+  const moved = first.ports.runtime;
+  assert.notEqual(moved, requested);
+  const second = config();
+  assert.equal(second.ports.runtime, moved, 'the stored fallback applies until startup checks again');
+  const moves = await resolveServicePorts(second, { probe: unreachable, occupied: async () => false, owns: () => false, bindable: free });
+  assert.deepEqual(moves, [{ service: 'runtime', from: moved, to: requested, reclaimed: true }]);
+  assert.equal(second.ports.runtime, requested);
+  assert.equal(second.env.JACO_RUNTIME_URL, `http://127.0.0.1:${requested}`);
+  assert.equal(readResolvedPorts(dataRoot).runtime, undefined, 'the stale fallback is forgotten');
+  assert.equal(config().ports.runtime, requested);
+});
+
+test('a moved service that is already running keeps its port, and a still-busy requested port is not reclaimed', async () => {
+  const { config } = stack();
+  const first = config();
+  const requested = first.ports.runtime;
+  await resolveServicePorts(first, { probe: unreachable, occupied: async p => p === requested, owns: () => false, bindable: free });
+  const running = config();
+  const moved = running.ports.runtime;
+  assert.deepEqual(await resolveServicePorts(running, { probe: async s => ({ id: s.id, state: 'READY' }), occupied: async () => false, owns: () => false, bindable: free }), []);
+  assert.equal(running.ports.runtime, moved);
+  const busy = config();
+  const moves = await resolveServicePorts(busy, { probe: unreachable, occupied: async p => p === requested, owns: () => false, bindable: free });
+  assert.ok(!moves.some(m => m.reclaimed));
+  assert.equal(busy.ports.runtime, moved);
+});
+
+test('an unhealthy but owned fallback listener prevents reclaim and duplicate runtime startup', async () => {
+  const { config } = stack();
+  const first = config();
+  const requested = first.ports.runtime;
+  await resolveServicePorts(first, { probe: unreachable, occupied: async p => p === requested, owns: () => false, bindable: free });
+  const recovering = config();
+  const fallback = recovering.ports.runtime;
+  assert.notEqual(fallback, requested);
+  assert.deepEqual(await resolveServicePorts(recovering, {
+    probe: unreachable, occupied: async p => p === fallback,
+    owns: (_, service) => service.id === 'runtime', bindable: free,
+  }), []);
+  assert.equal(recovering.ports.runtime, fallback);
+});
+
 test('portEnvironment publishes JACO_SEER_URL so the gateway health check follows a moved seer', () => {
   const env = {};
   portEnvironment(env, { runtime: 3000, workplace: 2995, seer: 2999, remote: 2994, a2a: 2998, novaBridge: 4244, cdp: 2996, gateway: 4251, chrome: 9222 });
@@ -101,4 +148,25 @@ test('tunnel ingress follows resolved runtime/gateway ports, credentials untouch
   // No moves -> identical text, and a foreign ingress port is never rewritten.
   assert.equal(syncTunnelIngress(yaml, { runtime: 3000, gateway: 4250 }, {}).text, yaml);
   assert.equal(syncTunnelIngress('service: http://127.0.0.1:8080', { runtime: 3001, gateway: 4251 }, {}).changed.length, 0);
+});
+
+test('a gateway that returns to its requested port takes the tunnel ingress with it', async () => {
+  const { config } = stack({ JACO_ENABLE_CHATGPT_GATEWAY: '1' });
+  const yaml = port => ['ingress:', '  - hostname: api.example.com', `    service: http://127.0.0.1:${port}`, '  - hostname: other.example.com', '    service: http://127.0.0.1:8080'].join('\n');
+  const first = config();
+  const requested = first.ports.gateway;
+  await resolveServicePorts(first, { probe: unreachable, occupied: async p => p === requested, owns: () => false, bindable: free });
+  const moved = first.ports.gateway;
+  assert.notEqual(moved, requested);
+  const second = config();
+  const moves = await resolveServicePorts(second, { probe: unreachable, occupied: async () => false, owns: () => false, bindable: free });
+  const { text, changed } = syncTunnelIngress(yaml(moved), second.ports, second.requestedPorts, moves);
+  assert.equal(text, yaml(requested));
+  assert.deepEqual(changed, [{ from: moved, to: requested }]);
+});
+
+test('a port now used by another tunneled service is not remapped by an old move', () => {
+  const yaml = 'service: http://127.0.0.1:4251';
+  const moves = [{ service: 'runtime', from: 4251, to: 3000 }];
+  assert.equal(syncTunnelIngress(yaml, { runtime: 3000, gateway: 4251 }, {}, moves).text, yaml);
 });

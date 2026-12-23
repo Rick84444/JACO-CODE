@@ -199,13 +199,18 @@ export function tunnelCommandMatches(command, config) {
 }
 // Tunnel ingress is static YAML, but service ports are resolved at startup: a foreign listener on
 // 4250 moves the gateway to 4251 and a static config would 502 forever. Before the tunnel starts,
-// rewrite loopback ingress ports that name a JACO service (its requested or default port) to the
-// resolved port. Credentials, tunnel id and non-JACO ingress are untouched.
-export function syncTunnelIngress(text, ports, requested = {}) {
+// rewrite loopback ingress ports that name a JACO service (its requested or default port, or the port
+// it just left, e.g. 4251 -> 4250 when a fallback is reclaimed) to the resolved port. Credentials,
+// tunnel id and non-JACO ingress are untouched.
+export function syncTunnelIngress(text, ports, requested = {}, moves = []) {
   const defaults = { runtime: 3000, gateway: 4250 };
   const remap = new Map();
   for (const key of Object.keys(defaults)) {
     for (const from of [requested[key], defaults[key]]) if (from && from !== ports[key]) remap.set(from, ports[key]);
+  }
+  const current = new Set(Object.keys(defaults).map(key => ports[key]));
+  for (const { service, from } of moves) {
+    if (service in defaults && from !== ports[service] && !current.has(from)) remap.set(from, ports[service]);
   }
   if (!remap.size) return { text, changed: [] };
   const changed = [];
@@ -453,6 +458,16 @@ export async function resolveServicePorts(c, io = {}) {
   for (const { key, service } of checks) {
     const port = c.ports[key];
     if ((await probeService(service)).state === 'READY') continue;
+    // A move is a fallback, not a new default: return to the requested port (3000 for the GUI)
+    // as soon as the foreign listener that forced the move is gone.
+    const requested = c.requestedPorts?.[key];
+    if (Number.isInteger(requested) && requested !== port
+        && !Object.entries(c.ports).some(([other, p]) => other !== key && p === requested)
+        && !(await isOccupied(port)) && !(await isOccupied(requested)) && await bindable(requested)) {
+      c.ports[key] = requested;
+      moves.push({ service: key, from: port, to: requested, reclaimed: true });
+      continue;
+    }
     if (!(await isOccupied(port))) continue;
     try { if (await owns(c, service)) continue; }
     catch (error) {
@@ -466,7 +481,10 @@ export async function resolveServicePorts(c, io = {}) {
   }
   if (!moves.length) return moves;
   const stored = readResolvedPorts(c.dataRoot);
-  for (const m of moves) stored[m.service] = { requested: c.requestedPorts?.[m.service] ?? m.from, port: m.to };
+  for (const m of moves) {
+    if (m.reclaimed) delete stored[m.service];
+    else stored[m.service] = { requested: c.requestedPorts?.[m.service] ?? m.from, port: m.to };
+  }
   const file = resolvedPortsFile(c.dataRoot);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file + '.tmp', JSON.stringify({ schema: 'jaco.resolved-ports/v1', updatedAt: new Date().toISOString(), ports: stored }, null, 2));
@@ -692,7 +710,7 @@ export async function activate(c, { open = false } = {}) {
       try {
       const config = path.resolve(c.root, c.env.JACO_TUNNEL_CONFIG || 'logs/cloudflared-config.yml');
       if (!fs.existsSync(config)) throw new Error('TUNNEL_CONFIGURATION_MISSING');
-      const synced = syncTunnelIngress(fs.readFileSync(config, 'utf8'), c.ports, c.requestedPorts);
+      const synced = syncTunnelIngress(fs.readFileSync(config, 'utf8'), c.ports, c.requestedPorts, portMoves);
       if (synced.changed.length) {
         fs.writeFileSync(config + '.tmp', synced.text);
         renameWithRetry(config + '.tmp', config);
