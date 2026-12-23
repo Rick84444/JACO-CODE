@@ -14,7 +14,7 @@ test('Desktop preview is hidden/off by default and server-exposed only to the si
   assert.equal(desktopLinkPreviewEnabled({...env,LINK_DESKTOP_PREVIEW:'1'},{...owner,email:'other@example.invalid'}),false);
   assert.equal(desktopLinkPreviewEnabled({...env,LINK_ENABLED:'0',LINK_DESKTOP_PREVIEW:'1'},owner),false);
   const html=fs.readFileSync(new URL('../../site/jacocode.com/public/link/remote.html',import.meta.url),'utf8');
-  assert.match(html,/<button data-view="desktop" hidden>/);
+  assert.match(html,/<button type="button" data-view="desktop" hidden>/);
   assert.match(html,/<section id="desktop"[^>]+ hidden>/);
 });
 

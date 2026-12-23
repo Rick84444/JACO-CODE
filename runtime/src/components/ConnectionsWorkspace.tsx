@@ -1,5 +1,6 @@
+import { DesktopSettings } from './DesktopSettings';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ProviderConnect } from './ProviderConnect';
+
 import { ApiVaultPanel } from './ApiVaultPanel';
 import { McpServersPanel, type McpProvider, type McpTool } from './McpServersPanel';
 import { SkillsView } from './SkillsView';
@@ -47,16 +48,8 @@ export function ConnectionsWorkspace({onSelectTool,initialTab='models',onTabChan
     {notice&&<p role="alert">{notice}</p>}
     {tab==='models'&&<section><h3>{tr('Tillgängliga modeller','Available LLMs')}</h3><p>{tr('Svarar betyder att modellistan gick att läsa. Det intygar inte modellens kvalitet eller förmåga att använda verktyg.','Responding means the model list could be read. It does not confirm the model\'s quality or tool capability.')}</p>
       {!providers.length&&<p>{errors.models?tr('Modellistan gick inte att kontrollera.','The model list could not be checked.'):tr('Väntar på svar från modellerna…','Waiting for model responses…')}</p>}{providers.map(p=><article key={p.id}><strong>{p.id}</strong><span>{errors.models?tr('Okänd status','Unknown status'):({ACTIVE:tr('Svarar','Responding'),NO_KEY:tr('Nyckel saknas','Key missing'),KEY_REJECTED:tr('Nyckeln avvisades','Key rejected'),UNREACHABLE:tr('Nås inte','Unreachable')} as any)[p.state]||p.state}</span><p>{p.baseUrl}</p>
-        {(p.modelIds||[]).map((model:string)=><div key={model} className="connection-model"><code>{model}</code><button type="button" disabled={!!busy||!!errors.models||!p.active} onClick={()=>void act('aura-model',async()=>{
-          const state=await request('/api/aura/model',{provider:p.id,model});
-          if(state.choice?.provider!==p.id||state.choice?.model!==model)throw Error('AURA_MODEL_NOT_CONFIRMED');
-          localStorage.setItem('jaco:aura:chat-provider:v2',JSON.stringify({provider:p.id,model}));
-          window.dispatchEvent(new Event('jaco:aura:provider-chosen'));
-          setNotice(tr('Aura använder nu och har kontrollerat modellen för chatt, planering och uppdrag: ','Aura model selected and verified for chat, planning and missions: ')+p.id+'/'+model);
-          return null;
-        })}>{tr('Använd för Aura','Use for Aura')}</button></div>)}
-        {!p.modelIds?.length&&<p>{tr('Ingen tillgänglig modell hittades.','No available model observed.')}</p>}
-      </article>)}<ProviderConnect onConnected={async()=>{await refresh();window.dispatchEvent(new Event('jaco:aura:provider-chosen'));}}/>
+        {(p.modelIds||[]).map((model:string)=><div key={model} className="connection-model"><code>{model}</code></div>)}
+      </article>)}<DesktopSettings />
     </section>}
     {tab==='logins'&&<><GitHubLoginPanel/><SiteLoginsPanel/></>}
     {tab==='mcp'&&<McpServersPanel observedAt={mcp?.observedAt||null} observationFailed={!!errors.mcp} providers={(mcp?.providers||[]).map((p:any)=>errors.mcp?{...p,status:'UNOBSERVED'}:p)} recentCalls={mcp?.recentCalls||[]} busy={busy} selectedToolId={null} onStart={id=>void act(id,async()=>{const value=await request('/api/aura/workbench/mcp/start',{providerId:id});await refresh();return value;})} onSelectTool={onSelectTool} onChanged={message=>{setNotice(message);void refresh();}}/>}

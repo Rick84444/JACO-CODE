@@ -11,12 +11,13 @@ for(const supported of [true,false])test('Aura desktop call, recognition '+suppo
   $('auraButton').parentNode=home;
   $('callViewport').append=c=>{c.parentNode=$('callViewport')};
   let compact=true;
-  const ctx={$,aura:{isCompact:()=>compact,setCompact:v=>compact=v},Event,dispatchEvent(){},detached:false,Recognition:supported,talking:false,voice:{on:false,stop(){events.push('stop')}},
+  const ctx={$,desktopText:(en)=>en,aura:{isCompact:()=>compact,setCompact:v=>compact=v},Event,dispatchEvent(){},detached:false,Recognition:supported,talking:false,voice:{on:false,stop(){events.push('stop')}},
     setTalking(v){events.push(v);ctx.talking=v},MutationObserver:class{observe(){}},setTimeout(){},clearTimeout(){}};
   vm.runInNewContext(source.slice(source.indexOf('function installAuraCall()'),source.indexOf('function applyDesktopWindowCommand')),ctx);
   assert.deepEqual(events,[]);
   await $('callAura')['aura-pressFn']();
   assert.equal(ctx.voice.on,supported);
+  assert.equal($('hangUp').textContent,supported?'Hang up':'Close');
   assert.equal($('auraButton').parentNode,$('callViewport'));assert.equal($('auraButton').state,supported?'listening':'error');
   assert.equal(compact,false);
   $('hangUp').clickFn();

@@ -15,6 +15,7 @@ import { auraToolIdentity } from './workplace/aura-tool-identity.mjs';
 import { plannerChoiceFile, readPlannerChoice } from '../../agents/lib/planner-choice.mjs';
 import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan } from '../../agents/lib/plan-model-authority.mjs';
 import { createStrategicKernel, SEER_PURPOSE, goalTaskScope } from './seer-strategy.mjs';
+import { reviewTask } from './team-review-delivery.mjs';
 import { createMissionGraph } from './seer-mission-graph.mjs';
 import { createMissionDispatcher } from './seer-mission-dispatch.mjs';
 import { AURA_IDENTITY } from '../../agents/lib/aura-identity.mjs';
@@ -769,12 +770,22 @@ async function reconcileGraphNode(graphId, nodeKey) {
 }
 
 // Mirrors the durable outcome of explicitly dispatched graph nodes; it never starts work.
+let reviewInFlight = false, reviewCursor = 0;
 async function reconcileNovaMissionGraphs() {
   if (novaReconcileInFlight) return;
   novaReconcileInFlight = true;
   try {
     await missionDispatcher.reconcile();
     const graphs = missionGraph.list().filter(graph => ['ACTIVE','NEEDS_REPLAN'].includes(graph.status));
+    // Limit local review I/O to one candidate per tick, independent of Nova work.
+    const reviews = graphs.filter(reviewTask);
+    if (reviews.length && !reviewInFlight) {
+      const candidate = reviews[reviewCursor++ % reviews.length];
+      reviewInFlight = true;
+      missionGraph.reconcileReview(candidate.id)
+        .catch(() => emit('mission_graph.team_review.unavailable', { graph_id:candidate.id }))
+        .finally(() => { reviewInFlight = false; });
+    }
     for (const graph of graphs) {
       for (const node of graph.nodes.filter(item => item.nova_mission_id && ['DISPATCHED','RUNNING'].includes(item.status))) {
         const key = `${graph.id}:${node.key}`;
