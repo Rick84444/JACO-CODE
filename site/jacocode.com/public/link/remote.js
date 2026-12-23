@@ -452,7 +452,7 @@ function setupCall(){
 }
 function openFromHash(){const view=location.hash.slice(1);if(views.includes(view)&&selected)selectView(view);}
 window.addEventListener('hashchange',openFromHash);
-function selectView(view){if(views.includes(view))desk.open(view);}
+function selectView(view){const more=document.querySelector('.nav-more');if(more)more.open=false;if(views.includes(view))desk.open(view);}
 function changeDevice(next){
   if(selected===next)return;
   verifiedHost=null;
