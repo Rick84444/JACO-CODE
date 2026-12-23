@@ -37,7 +37,7 @@ export function createGoalIntake({ file, now = () => Date.now() }) {
   const read = () => { try { const rows = JSON.parse(fs.readFileSync(file, 'utf8')).goals; return Array.isArray(rows) ? rows : []; } catch { return []; } };
   const write = goals => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify({ goals }, null, 2) + '\n'); fs.renameSync(tmp, file); };
   return {
-    record({ id, title = '', objective = '', requestId = '', engine = '' } = {}) {
+    record(row = {}) { const { id, title = '', objective = '', requestId = '', engine = '' } = row;
       if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(String(id || ''))) return null;
       const at = now();
       const row = { id: String(id), title: String(title || '').slice(0, 200), objective: String(objective || '').slice(0, 800),
