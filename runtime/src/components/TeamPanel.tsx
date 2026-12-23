@@ -2,22 +2,29 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { readAuraResponse } from '../lib/auraApi.mjs';
 import { useUiLanguage } from '../i18n/UiLanguage';
 
-type TeamTask = { id: string; subject: string; who: string[]; status: string; note: string | null; proof: string | null; updatedAt: string | null };
-type Team = { connected: boolean; paused: boolean; tasks: TeamTask[] };
+export type TeamTask = { id: string; subject: string; who: string[]; status: string; note: string | null; proof: string | null; updatedAt: string | null };
+export type Team = { connected: boolean; paused: boolean; tasks: TeamTask[] };
 
-// What the connected assistants do right now, from their shared task list.
-export function TeamPanel() {
-  const { tr } = useUiLanguage();
-  const [team, setTeam] = useState<Team | null>(null);
-  const [error, setError] = useState('');
+export type TeamFeed = { status: 'loading' | 'fresh' | 'stale' | 'unavailable'; data: Team | null; error: string };
+
+/** The assistants' shared task list, read once for the whole board. */
+export function useTeamFeed(): TeamFeed {
+  const [feed, setFeed] = useState<TeamFeed>({ status: 'loading', data: null, error: '' });
   const load = useCallback(async () => {
     if (document.hidden) return;
     try {
-      const value = await readAuraResponse(await fetch('/api/aura/gameboard/team', { cache: 'no-store' }));
-      setTeam(value); setError('');
-    } catch (e: any) { setError(String(e?.message || e)); }
+      const data = await readAuraResponse(await fetch('/api/aura/gameboard/team', { cache: 'no-store' }));
+      if (!Array.isArray(data.tasks)) throw new Error('TEAM_FEED_INVALID');
+      setFeed({ status: 'fresh', data, error: '' });
+    } catch (e: any) { setFeed(old => ({ status: old.data ? 'stale' : 'unavailable', data: old.data, error: String(e?.message || e) })); }
   }, []);
   useEffect(() => { void load(); const t = window.setInterval(() => void load(), 15000); return () => window.clearInterval(t); }, [load]);
+  return feed;
+}
+
+// What the connected assistants do right now, from their shared task list.
+export function TeamPanel({ feed: { data: team, error } }: { feed: TeamFeed }) {
+  const { tr } = useUiLanguage();
   if (!team?.connected && !error) return null;
   const words: Record<string, string> = { TAKEN: tr('Pågår', 'In progress'), OPEN: tr('Väntar på agent', 'Waiting for an agent'), BLOCKED: tr('Behöver dig', 'Needs you'), DONE: tr('Klar', 'Done') };
   const colors: Record<string, string> = { TAKEN: 'text-cyan-300', BLOCKED: 'text-amber-300', OPEN: 'text-neutral-400', DONE: 'text-teal-300' };
@@ -25,7 +32,8 @@ export function TeamPanel() {
   const row = (t: TeamTask) => <article key={t.id} className="rounded border border-neutral-700 bg-[#0b192b] p-2 text-xs">
     <div className="flex flex-wrap justify-between gap-2"><span className="text-neutral-100">{t.subject}</span><span className={colors[t.status] || 'text-neutral-400'}>{words[t.status] || t.status}</span></div>
     <div className="text-neutral-400">{t.who.join(', ')}{t.updatedAt ? ` · ${new Date(t.updatedAt).toLocaleString()}` : ''}</div>
-    {(t.proof || t.note) && <p className="mt-1 break-words text-neutral-300">{t.proof || t.note}</p>}
+    {t.note && t.status === 'BLOCKED' && <p className="mt-1 break-words text-neutral-100">{t.note}</p>}
+    {(t.proof || (t.note && t.status !== 'BLOCKED')) && <details className="mt-1 text-neutral-300"><summary className="cursor-pointer">{t.proof ? tr('Visa bevis', 'Show proof') : tr('Visa anteckning', 'Show note')}</summary><p className="mt-1 break-words">{t.proof || t.note}</p></details>}
   </article>;
   const done = tasks.filter(t => t.status === 'DONE');
   return <section aria-label={tr('Teamet', 'The team')} data-testid="gameboard-team" className="space-y-2">
