@@ -64,7 +64,7 @@ test('on a host, raw input goes only to a freshly observed window of a process t
   assert.equal(hostInputTargetAllowed(task(10),{receipts:[{...observed(10,'notepad'),verified:false}]},{}).reason,'HOST_INPUT_TARGET_UNOBSERVED');
 });
 
-test('Laser Vision only provides fresh, hashed mission-bound Windows screenshot to SEER with cloud opt-in',()=>{
+test('JACO Witness only provides fresh, hashed mission-bound Windows screenshot to SEER with cloud opt-in',()=>{
   const now=Date.now(),bytes=Buffer.from([137,80,78,71,13,10,26,10,1,2,3]);
   const sha=createHash('sha256').update(bytes).digest('hex');
   const screenshot={type:'screenshot',ok:true,verified:true,at:new Date(now-50).toISOString(),result:{imageSha256:sha,width:400,height:300,perception:{hwnd:17,capture:{x:40,y:60,width:400,height:300}}}};
@@ -75,7 +75,7 @@ test('Laser Vision only provides fresh, hashed mission-bound Windows screenshot 
   assert.ok(!local.note.includes('base64'));
   const allowed=desktopPlannerVision({receipts:[screenshot]},'not-present',{...deps,env:{NOVA_ALLOW_CLOUD_IMAGES:'1'}});
   assert.ok(allowed.image.startsWith('data:image/png;base64,'));
-  assert.match(allowed.note,/LASER_VISION_CURRENT_FRAME/);
+  assert.match(allowed.note,/WITNESS_CURRENT_FRAME/);
   assert.ok(!allowed.note.includes('base64'));
   const changed=desktopPlannerVision({receipts:[screenshot,{type:'mouse-click',ok:true,verified:true}]},'not-present',{...deps,env:{NOVA_ALLOW_CLOUD_IMAGES:'1'}});
   assert.equal(changed.image,undefined);

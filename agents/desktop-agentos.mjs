@@ -24,12 +24,12 @@ import { windowsWmiRead } from './lib/windows-wmi-read.mjs';
 import { CODE_TASKS } from './lib/coding-contract.mjs';
 import { readRoutineContext, routineContextText } from './lib/routine-experience.mjs';
 import { createInputBridgeDaemon } from './lib/input-bridge-daemon.mjs';
-import { laserVisionCapture } from './lib/laser-vision-capture.mjs';
+import { witnessCapture } from './lib/witness-capture.mjs';
 import { createOperatorPresence } from './lib/operator-presence.mjs';
 import { observedInputBinding } from './lib/mission-screen-frame.mjs';
 import {
-  createLaserVisionPerception, visualConsequence, laserVisionStreamDir, continuousPerceptionEnabled, clearPublishedFrame,
-} from './lib/laser-vision-perception.mjs';
+  createWitnessPerception, visualConsequence, witnessStreamDir, continuousPerceptionEnabled, clearPublishedFrame, witnessEnv,
+} from './lib/witness-perception.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -186,7 +186,7 @@ Desktop policy:
 5. Use stable automationId/controlType/name selectors from real observations; never invent hwnds or selectors.
 6. Never enter passwords, OTPs, API keys, tokens, private keys or other authentication secrets. Human entry is required.
 7. desktop-action always passes through ModelRelay, a signed autonomy mandate and verified UIA receipts. If no active mandate exists, do not request mutation.
-8. On the operator's own computer the operator always has priority: OPERATOR_ACTIVE_AURA_YIELDED means they touched the mouse or keyboard and nothing was dispatched. It is not a failure; observe again once they are idle, because the screen may have changed. LASER VISION watches the screen continuously while you work. A raw input receipt carries result.visualConsequence: observed:true with changed screen regions means the target window visibly changed after dispatch (still not proof of the intended effect); observed:false means no change was seen there, so re-observe before anything else and never repeat the input blindly. Visual perception is adaptive by default. Prefer desktop-observe/UIA structure first. When pixels are required use screenshot {hwnd,mode:"adaptive"} so the current UIA geometry selects and downsizes the relevant terminal/window ROI. Use mode:"full" only when the ROI cannot establish state. Never treat stored screen coordinates as reusable localization. Every raw pointer action requires expectedHwnd from a fresh screenshot with UIA window identity; raw keyboard actions require a fresh desktop-observe or bound screenshot. Observe again after each action; visual changes are not proof of the intended effect.
+8. On the operator's own computer the operator always has priority: OPERATOR_ACTIVE_AURA_YIELDED means they touched the mouse or keyboard and nothing was dispatched. It is not a failure; observe again once they are idle, because the screen may have changed. JACO Witness watches the screen continuously while you work. A raw input receipt carries result.visualConsequence: observed:true with changed screen regions means the target window visibly changed after dispatch (still not proof of the intended effect); observed:false means no change was seen there, so re-observe before anything else and never repeat the input blindly. Visual perception is adaptive by default. Prefer desktop-observe/UIA structure first. When pixels are required use screenshot {hwnd,mode:"adaptive"} so the current UIA geometry selects and downsizes the relevant terminal/window ROI. Use mode:"full" only when the ROI cannot establish state. Never treat stored screen coordinates as reusable localization. Every raw pointer action requires expectedHwnd from a fresh screenshot with UIA window identity; raw keyboard actions require a fresh desktop-observe or bound screenshot. Observe again after each action; visual changes are not proof of the intended effect.
 9. Target Track uses JACO's existing surface-neutral TargetTractionEngine: two fresh UIA observations must agree on unique element identity, HWND, process and geometry before every semantic mutation. A DESKTOP_TRACTION_* refusal is pre-dispatch evidence: re-observe/replan; never guess a different selector or replay uncertain writes.
 10. Coordinate input is ${ALLOW_COORDINATE_FALLBACK ? 'allowed only as a last resort after a fresh adaptive screenshot proves UIA cannot address the target' : 'disabled'}.
 11. Shell execution is ${ALLOW_SHELL ? 'allowed only when the mission explicitly requires local shell work; its exit code/output are primary terminal evidence and should be preferred over pixels' : 'disabled'}.
@@ -331,11 +331,11 @@ function startOperatorPresence() {
   return presence;
 }
 
-// Continuous LASER VISION: a read-only capture loop on its own bridge worker, so watching the
+// Continuous JACO Witness: a read-only capture loop on its own bridge worker, so watching the
 // screen never queues behind (or delays) the single input worker that dispatches actions.
 let perception = null;
-const PERCEPTION_DIR = laserVisionStreamDir();
-const CONSEQUENCE_TIMEOUT_MS = Math.max(300, Math.min(Number(process.env.JACO_LASER_VISION_CONSEQUENCE_MS || 2500), 15_000));
+const PERCEPTION_DIR = witnessStreamDir();
+const CONSEQUENCE_TIMEOUT_MS = Math.max(300, Math.min(Number(witnessEnv(process.env, 'CONSEQUENCE_MS') || 2500), 15_000));
 
 export async function withVisualConsequence(task, mission, dispatch, watcher = perception) {
   const baseline = watcher?.running ? watcher.latest() : null;
@@ -351,23 +351,23 @@ export async function withVisualConsequence(task, mission, dispatch, watcher = p
 // The bridge worker stops admitting requests after a timeout or crash, and its first start
 // compiles the Win32 helpers (can take well over 8 s). A read-only capture worker is safe to
 // replace, so start a fresh one instead of letting perception go blind for the session.
-export { laserVisionCapture } from './lib/laser-vision-capture.mjs';
+export { witnessCapture } from './lib/witness-capture.mjs';
 
 function startPerception() {
   if (perception || !continuousPerceptionEnabled(virtualInput)) return null;
-  const scratch = path.join(STATE_DIR, 'laser-vision-capture.png');
-  const maxWidth = Math.max(640, Math.min(Number(process.env.JACO_LASER_VISION_MAX_WIDTH || 1280), 1920));
+  const scratch = path.join(STATE_DIR, 'witness-capture.png');
+  const maxWidth = Math.max(640, Math.min(Number(witnessEnv(process.env, 'MAX_WIDTH') || 1280), 1920));
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  const capture = laserVisionCapture({ script: path.join(__dirname, 'input-bridge.ps1'), scratch, maxWidth });
+  const capture = witnessCapture({ script: path.join(__dirname, 'input-bridge.ps1'), scratch, maxWidth });
   const bridge = capture;
   let lastLogged = '';
-  perception = createLaserVisionPerception({
+  perception = createWitnessPerception({
     capture,
-    intervalMs: Number(process.env.JACO_LASER_VISION_INTERVAL_MS || 400),
+    intervalMs: Number(witnessEnv(process.env, 'INTERVAL_MS') || 400),
     publishDir: PERCEPTION_DIR,
     onError: error => {
       const message = error instanceof Error ? error.message : String(error);
-      if (message !== lastLogged) console.warn(`[AGENTOS] [laser-vision] ${message}`);
+      if (message !== lastLogged) console.warn(`[AGENTOS] [witness] ${message}`);
       lastLogged = message;
     },
   });
@@ -505,7 +505,7 @@ export function desktopAgentCard(status = { desktop: { evidenceState: 'UNKNOWN' 
       'windows-wmi-read is read-only and limited to fixed CIM profiles; arbitrary WQL/PowerShell is not exposed',
       'Mutations require an active signed autonomy mandate and pass ModelRelay single-writer lease',
       `virtual mouse/keyboard ${virtualInput.allowed ? (virtualInput.mode === 'host-operator' ? 'operator host opt-in (granted processes only)' : `verified sandbox guest (${virtualInput.mode})`) : virtualInput.reason}, shell ${ALLOW_SHELL ? 'enabled' : 'disabled'}`,
-      `LASER VISION ${continuousPerceptionEnabled(virtualInput) ? 'continuous screen perception with per-action visual consequence' : 'mission screenshots only'}`,
+      `JACO Witness ${continuousPerceptionEnabled(virtualInput) ? 'continuous screen perception with per-action visual consequence' : 'mission screenshots only'}`,
     ],
     preferredTasks: ['Windows system observation', 'desktop application control', 'IDE operation through UI Automation'],
   });
@@ -521,7 +521,7 @@ export async function main() {
     console.log(`[AGENTOS] [REAL] singleWriter=${status.relay.singleWriter === true}`);
     console.log(`[AGENTOS] [REAL] virtualInput=${status.virtualInput.reason} shell=${ALLOW_SHELL}`);
     const watcher = startPerception();
-    console.log(`[AGENTOS] [REAL] laserVision=${watcher ? `continuous interval=${watcher.status().intervalMs}ms` : 'off'}`);
+    console.log(`[AGENTOS] [REAL] witness=${watcher ? `continuous interval=${watcher.status().intervalMs}ms` : 'off'}`);
     console.log(`[AGENTOS] [REAL] operatorYield=${startOperatorPresence() ? 'on (touch mouse/keyboard to pause Aura)' : 'off'}`);
 
     // Same rule as every JACO executor: no READY Workplace session, no tool use.

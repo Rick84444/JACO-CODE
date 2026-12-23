@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { AURA_FUNCTION_DEFINITIONS } from './auraFunctions.mjs';
 // Questions inspect the current run. Starting work is the explicit mission action in the composer.
-const readTools = new Set(['attachment_read','health','termux_services','mcp_catalog','desktop_catalog','mcp_discover','repo_list','repo_read','jaco_source','mission_get','mission_list','agent_team','aura_runtime','org_mandate','causal_workspace','git_status','git_log','git_pr','mcp_read','seer_goals','gameboard_context','seer_memory','web_fetch','web_search','policy_get','target_track','dom_track','laser_vision']);
+const readTools = new Set(['attachment_read','health','termux_services','mcp_catalog','desktop_catalog','mcp_discover','repo_list','repo_read','jaco_source','mission_get','mission_list','agent_team','aura_runtime','org_mandate','causal_workspace','git_status','git_log','git_pr','mcp_read','seer_goals','gameboard_context','seer_memory','web_fetch','web_search','policy_get','target_track','dom_track','witness']);
 
 // The existing mcp_read tool is the sole authority for these convenience entry points.
 export function withPerceptionTools(tools) {
@@ -26,15 +26,15 @@ export function withPerceptionTools(tools) {
         return read(views[view]);
       },
     },
-    laser_vision: {
-      description:'LASER VISION: capture the pinned allowed browser page. Returns capture evidence, not visual interpretation in text chat. For pixel analysis use the existing vision-capable mission screenshot workflow. args: {}',
+    witness: {
+      description:'JACO Witness: capture the pinned allowed browser page. Returns capture evidence, not visual interpretation in text chat. For pixel analysis use the existing vision-capable mission screenshot workflow. args: {}',
       run: async (args = {}) => {
         validate(args,[]);
         const result=await read('nova_screenshot');
         const image=result?.content?.find(item=>item.type==='image' && item.mimeType==='image/png');
-        if (typeof image?.data !== 'string' || image.data.length > 8_000_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) throw Error('LASER_VISION_IMAGE_UNAVAILABLE');
+        if (typeof image?.data !== 'string' || image.data.length > 8_000_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) throw Error('WITNESS_IMAGE_UNAVAILABLE');
         const bytes=Buffer.from(image.data,'base64');
-        if (bytes.length < 24 || !bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw Error('LASER_VISION_INVALID_PNG');
+        if (bytes.length < 24 || !bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw Error('WITNESS_INVALID_PNG');
         return {captured:true,source:'browser/nova_screenshot',bytes:bytes.length,imageSha256:createHash('sha256').update(bytes).digest('hex'),visualAnalysis:'NOT_PERFORMED',note:'Pixels are not sent to the text chat model. For visual interpretation use the existing mission screenshot workflow with a compatible model.'};
       },
     },

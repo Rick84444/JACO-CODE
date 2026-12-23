@@ -24,6 +24,6 @@ test('host script reuses the VirtualBox Windows 11 profile and the guest sandbox
   assert.match(guest, /NODE_MSI_CHECKSUM_MISMATCH/);
   assert.match(guest, /\/JACO\/AuraGuest\/State/);
   const register = read('windows/product/aura-computer/Register-AuraGuest.ps1');
-  assert.match(register, /NoLockScreen/, 'a locked screen blinds Laser Vision');
+  assert.match(register, /NoLockScreen/, 'a locked screen blinds JACO Witness');
   assert.match(register, /RunLevel Highest/);
 });

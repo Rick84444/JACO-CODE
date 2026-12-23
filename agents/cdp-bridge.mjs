@@ -11,7 +11,7 @@ const EXPECTED_URL={type:'string',description:'Full URL of the page you are acti
 const definitions=[
   ['nova_targets','List allowed browser tabs','GET','/targets',{}],
   ['nova_observe','TARGET TRACK (browser/CDP): observe the pinned allowed page and its current state','GET','/observe',{}],
-  ['nova_screenshot','LASER VISION: capture pixels of the pinned allowed browser page; image observation, not semantic proof','GET','/screenshot',{}],
+  ['nova_screenshot','JACO Witness: capture pixels of the pinned allowed browser page; image observation, not semantic proof','GET','/screenshot',{}],
   ['nova_html','TARGET TRACK (browser/CDP): read the pinned allowed page as cleaned HTML: no scripts, comments, element values, hidden fields, token metadata, event handlers, data attributes, or URL query strings and fragments. Visible page text is returned as shown','GET','/html',{}],
   ['nova_navigate','Navigate within configured origins','POST','/navigate',{url:{type:'string'},actionId:{type:'string'}}],
   ['nova_click','Click a unique selector and verify an explicit transition','POST','/click',{selector:{type:'string'},expectedUrl:EXPECTED_URL,expect:{type:'object',properties:{url:{type:'string'},selector:{type:'string'}}},actionId:{type:'string'}}],

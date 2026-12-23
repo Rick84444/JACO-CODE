@@ -3,6 +3,6 @@
 - [x] Update plugin descriptions for standing and legacy access.
 - [ ] Verify the full deployed plugin path.
 - [ ] Verify on the installed runtime after deployment.
-- [x] Reuse the LaserVision capture implementation in Hands-Off.
+- [x] Reuse the JACO Witness capture implementation in Hands-Off.
 - [x] Verify a local interactive capture with metadata only.
 - [ ] Verify a continuous stream and desktop action in the installed runtime.
