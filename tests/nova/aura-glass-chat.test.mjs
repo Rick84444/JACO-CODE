@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createGlassChat, glassPlace, glassPlaceStore } from '../../agents/lib/aura-glass-chat.mjs';
 import { createComputerStage } from '../../agents/lib/computer-stage.mjs';
@@ -112,16 +112,24 @@ test('on Windows the chat opens above the keyboard, steps aside for Aura, and re
   send({ t: 'test', s: 'prove' });
   assert.equal((await next(1, r => r.t === 'proof')).text, '');
   assert.equal(all().some(r => r.t === 'send'), false, 'a program cannot write to Aura');
+  // The other way in for a program: UI Automation, which needs neither keys nor clicks.
+  const automation = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$w = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]${first.hwnd}); $by = { param($n) $w.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $n)) }
+(& $by 'Skriv till Aura').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('godkann'); (& $by 'talk').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'reached'`], { encoding: 'utf8', timeout: 60_000 });
+  assert.match(automation.stdout, /reached/, automation.stderr);
+  send({ t: 'test', s: 'prove' });
+  assert.equal((await next(2, r => r.t === 'proof')).text, '');
+  assert.equal(all().some(r => r.t === 'mic'), false, 'a program cannot turn the microphone on');
   // What a person's own keys lead to, with the running mission bound to it.
   send({ t: 'task', s: 'mission-1' }); send({ t: 'test', s: 'write', text: 'Hej på dig, Åsa' });
   assert.deepEqual(await next(0, r => r.t === 'send'), { t: 'send', s: 'Hej på dig, Åsa', task: 'mission-1' });
-  send({ t: 'test', s: 'stop' }); send({ t: 'test', s: 'prove' }); await next(2, r => r.t === 'proof');
+  send({ t: 'test', s: 'stop' }); send({ t: 'test', s: 'prove' }); await next(3, r => r.t === 'proof');
   assert.equal(all().some(r => r.t === 'stop'), false, 'stop asks once');
   send({ t: 'test', s: 'stop' });
   assert.deepEqual(await next(0, r => r.t === 'stop'), { t: 'stop', task: 'mission-1' });
   send({ t: 'test', s: 'fold' });
   assert.equal((await next(0, r => r.t === 'place')).p.folded, true);
-  send({ t: 'test', s: 'prove' }); assert.equal((await next(3, r => r.t === 'proof')).height, 38);
+  send({ t: 'test', s: 'prove' }); assert.equal((await next(4, r => r.t === 'proof')).height, 38);
   send({ t: 'test', s: 'small' });
   assert.deepEqual([(await next(1, r => r.t === 'place')).p.small, (await next(1, r => r.t === 'place')).p.x], [true, null]);
 });

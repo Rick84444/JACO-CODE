@@ -2,7 +2,7 @@
 
 The chat is a window of the glass process and uses JACO's existing chat, conversation, steering and stop. It adds no planner, no history and no voice engine.
 
-A person's click and a program's click look the same to a window. Windows can tell them apart while the message is handled (`GetCurrentInputMessageSource`), so the chat drops everything a program sent. Remote control programs that send input as a program are refused too.
+A person's click and a program's click look the same to a window. Windows can tell them apart while the message is handled (`GetCurrentInputMessageSource`), so the chat drops everything a program sent. Buttons pressed and text filled in through UI Automation are refused unless the person has just used a key or the mouse there. Remote control programs, voice typing and assistive tools that work the same way are refused too; they can use JACO's own chat window.
 
 When Aura is about to click where the chat is, the chat turns transparent and lets the click through, then comes back. When the person has not typed for eight seconds, the keyboard goes back to the program they came from.
 

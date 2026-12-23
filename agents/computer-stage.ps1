@@ -303,7 +303,7 @@ public class Talk {
   readonly Stage stage; readonly IDictionary words;
   readonly Window window; IntPtr handle, before;
   Border body; DockPanel content; StackPanel lines; ScrollViewer scroll; TextBox box; TextBlock state, hint; Button stop, fold, keys, mic;
-  DispatcherTimer back, sure, idleFocus, store; string task = ""; bool folded, small, moved; double openHeight = 210;
+  DispatcherTimer back, sure, idleFocus, store; string task = ""; bool folded, small, moved; double openHeight = 210; int foldedAt, handAt; string written = ""; bool own;
   const double Least = 250;
 
   string W(string key) { return words != null && words.Contains(key) ? Convert.ToString(words[key]) : key; }
@@ -315,6 +315,11 @@ public class Talk {
     Console.Out.WriteLine(line.ToString()); Console.Out.Flush();
   }
   static DispatcherTimer Once(double ms, Action then) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += (s, e) => { t.Stop(); then(); }; return t; }
+  // A program can also press a button or fill the field through UI Automation, without any key or click. So both need a
+  // key or a click from the person just before.
+  void Hand(object sender, RoutedEventArgs e) { if (Native.FromProgram()) e.Handled = true; else handAt = Math.Max(1, Environment.TickCount & int.MaxValue); }
+  bool ByHand() { return handAt != 0 && (Environment.TickCount & int.MaxValue) - handAt < 1500; }
+  void Write(string text) { own = true; box.Text = text; own = false; }
   static void Again(DispatcherTimer t) { t.Stop(); t.Start(); }
 
   Button Knob(string text, string name, Action press) {
@@ -325,7 +330,7 @@ public class Talk {
     b.Template = new ControlTemplate(typeof(Button)) { VisualTree = shape };
     b.MouseEnter += (s, e) => { if (b.Tag == null) b.Background = Ink(50, 255, 255, 255); }; b.MouseLeave += (s, e) => { if (b.Tag == null) b.Background = Brushes.Transparent; };
     System.Windows.Automation.AutomationProperties.SetName(b, name);
-    b.Click += (s, e) => press();
+    b.Click += (s, e) => { if (ByHand()) press(); };
     return b;
   }
 
@@ -346,9 +351,7 @@ public class Talk {
   bool Show(IDictionary place) {
     window.Content = body;
     // Input sent by a program is refused before any part of the chat sees it.
-    window.PreviewMouseDown += (s, e) => { if (Native.FromProgram()) e.Handled = true; };
-    window.PreviewKeyDown += (s, e) => { if (Native.FromProgram()) e.Handled = true; };
-    window.PreviewTextInput += (s, e) => { if (Native.FromProgram()) e.Handled = true; };
+    window.PreviewMouseDown += Hand; window.PreviewMouseUp += Hand; window.PreviewKeyDown += Hand; window.PreviewTextInput += Hand;
     window.Closing += (s, e) => { e.Cancel = true; };
     window.Show(); handle = new WindowInteropHelper(window).Handle;
     if (!Native.Chat(handle)) { window.Hide(); return false; }
@@ -360,7 +363,7 @@ public class Talk {
     idleFocus = Once(8000, GiveBack);
     store = Once(400, Store);
     window.LocationChanged += (s, e) => { if (moved) Again(store); };
-    window.SizeChanged += (s, e) => { if (!folded) openHeight = window.Height; if (window.IsActive) { moved = true; Again(store); } };
+    window.SizeChanged += (s, e) => { if (!folded) openHeight = window.Height; if (window.IsActive && Environment.TickCount - foldedAt > 400) { moved = true; Again(store); } };
     window.Activated += (s, e) => Again(idleFocus);
     return true;
   }
@@ -386,7 +389,7 @@ public class Talk {
     hint = new TextBlock { Text = W("hint"), FontFamily = new FontFamily("Consolas"), FontSize = 13.5, Foreground = Ink(190, 186, 215, 235), IsHitTestVisible = false, Margin = new Thickness(2, 2, 0, 0) };
     box = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Ink(255, 255, 255, 255), CaretBrush = Ink(255, 125, 211, 252), FontFamily = new FontFamily("Consolas"), FontSize = 13.5, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MaxHeight = 74, MaxLength = 2000, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 1, 0, 1) };
     System.Windows.Automation.AutomationProperties.SetName(box, W("hint"));
-    box.TextChanged += (s, e) => { hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden; Again(idleFocus); stage.Rest(); };
+    box.TextChanged += (s, e) => { if (!own && !ByHand()) { if (box.Text != written) Write(written); return; } written = box.Text; hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden; Again(idleFocus); stage.Rest(); };
     box.PreviewKeyDown += (s, e) => {
       if (Native.FromProgram()) { e.Handled = true; return; }
       if (e.Key == System.Windows.Input.Key.Enter && (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift) == 0) { e.Handled = true; Send(); }
@@ -414,6 +417,7 @@ public class Talk {
   void Store() { Out(new Dictionary<string, object> { { "t", "place" }, { "p", new Dictionary<string, object> { { "x", moved ? (object)Math.Round(window.Left) : null }, { "y", moved ? (object)Math.Round(window.Top) : null }, { "w", Math.Round(window.Width) }, { "h", Math.Round(openHeight) }, { "folded", folded }, { "small", small } } } }); }
   void Fold(bool on, bool save) {
     if (on == folded) return;
+    foldedAt = Environment.TickCount;
     double low = window.Top + window.Height; if (on) openHeight = window.Height;
     folded = on; scroll.Visibility = on ? Visibility.Collapsed : Visibility.Visible; 
     foreach (UIElement part in content.Children) if (part is DockPanel && DockPanel.GetDock(part) == Dock.Bottom) part.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
@@ -425,7 +429,7 @@ public class Talk {
   public void GiveBack() { idleFocus.Stop(); if (window.IsActive && before != IntPtr.Zero) Native.SetForegroundWindow(before); }
   public void Send() {
     string text = box.Text.Trim(); if (text.Length == 0) return;
-    box.Clear(); Line("you", text); Out(new Dictionary<string, object> { { "t", "send" }, { "s", text }, { "task", task } });
+    Write(""); Line("you", text); Out(new Dictionary<string, object> { { "t", "send" }, { "s", text }, { "task", task } });
     if (task.Length > 0) GiveBack();
   }
   void Calm() { sure.Stop(); stop.Tag = null; stop.Content = W("stop"); stop.Background = Brushes.Transparent; }
@@ -467,7 +471,7 @@ public class Talk {
   public void Test(IDictionary row) {
     string what = Convert.ToString(row["s"]);
     if (what == "prove") { Console.Out.WriteLine(Prove()); Console.Out.Flush(); }
-    else if (what == "write") { box.Text = Convert.ToString(row["text"]); Send(); }
+    else if (what == "write") { Write(Convert.ToString(row["text"])); Send(); }
     else if (what == "stop") Stop(); else if (what == "fold") Fold(!folded, true);
     else if (what == "small") { small = !small; stage.Shrink(small); Store(); }
   }
