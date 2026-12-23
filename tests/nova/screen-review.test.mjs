@@ -18,14 +18,16 @@ const button = (name, extra = {}) => ({ name, automationId: '', controlType: 'Bu
 const field = (name, extra = {}) => button(name, { controlType: 'Edit', className: 'Edit', patterns: ['Value'], value: '', ...extra });
 const temp = t => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-review-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
 
-// The real desktop client, bundled from TypeScript, with only the PowerShell process replaced.
+// The real desktop client, compiled from TypeScript, with only the PowerShell process replaced.
 let clientModule;
 async function realClient(t, state) {
   clientModule ||= (async () => {
-    const { build } = createRequire(path.join(root, 'runtime/package.json'))('esbuild');
+    // The TypeScript compiler, since CI installs without optional packages and so without esbuild.
+    const ts = createRequire(path.join(root, 'runtime/package.json'))('typescript'), source = path.join(root, 'runtime/src/server/desktop/desktopHandsOff.ts');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-client-')), outfile = path.join(dir, 'client.mjs');
     process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
-    await build({ entryPoints: [path.join(root, 'runtime/src/server/desktop/desktopHandsOff.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
+    const { outputText } = ts.transpileModule(fs.readFileSync(source, 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
+    fs.writeFileSync(outfile, outputText.replace(/from '(\.[^']+)'/g, (_, name) => `from '${new URL(name, pathToFileURL(source)).href}'`));
     return import(pathToFileURL(outfile).href);
   })();
   const { DesktopHandsOffClient } = await clientModule, dir = temp(t), client = new DesktopHandsOffClient(dir);
