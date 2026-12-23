@@ -679,6 +679,8 @@ public class Probe {
     string name=e.Current.Name??"";p.Name=name.Length>80?name.Substring(0,80):name;
     p.Kind=(e.Current.ControlType.ProgrammaticName??"").Replace("ControlType.","");
     object pattern;
+    // Some programs give a field without a label its own content as name. That content is not a name.
+    if(p.Secret||(name.Length>0&&e.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)&&((ValuePattern)pattern).Current.Value==name))p.Name="";
     if(read&&!p.Secret){
       if(e.TryGetCurrentPattern(ValuePattern.Pattern,out pattern))p.Text=((ValuePattern)pattern).Current.Value;
       else if(e.TryGetCurrentPattern(TextPattern.Pattern,out pattern))p.Text=((TextPattern)pattern).DocumentRange.GetText(200000);

@@ -135,7 +135,8 @@ $a = New-Object Windows.Forms.TextBox; $a.Left = 20; $a.Top = 20; $a.Width = 300
 $b = New-Object Windows.Forms.TextBox; $b.Left = 20; $b.Top = 70; $b.Width = 300; $b.UseSystemPasswordChar = $true
 $f.Controls.AddRange(@($a, $b))
 $t = New-Object Windows.Forms.Timer; $t.Interval = 100
-$t.Add_Tick({ if ([Console]::In.Peek() -ne -1) { [void][Console]::ReadLine(); $t.Stop(); [Console]::WriteLine((@{ a = $a.Text; b = $b.Text; down = $script:down } | ConvertTo-Json -Compress)); $f.Close() } })
+$script:end = (New-Object IO.StreamReader ([Console]::OpenStandardInput())).ReadLineAsync()
+$t.Add_Tick({ if ($script:end.IsCompleted) { $t.Stop(); [Console]::WriteLine((@{ a = $a.Text; b = $b.Text; down = $script:down } | ConvertTo-Json -Compress)); $f.Close() } })
 $script:down = @(); $a.Add_KeyDown({ $script:down += [int]$_.KeyCode })
 $f.Add_Shown({ [void][JacoTest.Keys]::LoadKeyboardLayout('0000041D', 1); $f.Activate(); $p = $a.PointToScreen((New-Object Drawing.Point 10, 8))
   [Console]::WriteLine((@{ hwnd = [long]$f.Handle; pid = $PID; x = $f.Left; y = $f.Top; w = $f.Width; h = $f.Height; px = $p.X; py = $p.Y } | ConvertTo-Json -Compress)) })
@@ -165,6 +166,7 @@ test('on Windows a real window gets the text while the glass gets the same keys,
   const keysFor = c => seen.find(e => e.kind === 'char' && e.values[0] === c.charCodeAt(0)).values.slice(1);
   assert.deepEqual([keysFor('H'), keysFor('å'), keysFor('@'), keysFor('→')], [[0xA0, 72], [0xDD], [0xA5, 50], []]);
   t.diagnostic(JSON.stringify({ click: click.effect, typed: typed.effect, seen }));
+  assert.doesNotMatch(JSON.stringify(typed), /Hej/, 'the receipt does not repeat what was typed');
   assert.deepEqual([typed.postconditionVerified, typed.effect.text, typed.effect.realKeys, typed.evidence], [true, 'PRESENT', Text.length - 1, 'text-read-back']);
   assert.deepEqual(seen.find(e => e.kind === 'aim').values.slice(2), [w.px, w.py]);
   assert.deepEqual(seen.find(e => e.kind === 'click').values, [w.px, w.py, 0]);
