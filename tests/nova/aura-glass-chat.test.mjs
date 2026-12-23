@@ -105,12 +105,14 @@ test('on Windows the chat opens above the keyboard, steps aside for Aura, and re
   const at = { ExpectedHwnd: first.hwnd, ExpectedPid: first.pid, ExpectedLeft: first.rect[0], ExpectedTop: first.rect[1], ExpectedWidth: first.rect[2], ExpectedHeight: first.rect[3], Activate: true };
   const click = await bridge.send({ op: 'mouse_click', X: first.x, Y: first.y, Button: 'left', ...at }, 30_000);
   assert.equal(click.ok, true, JSON.stringify(click));
-  // The chat is the active window now, so the keys really arrive there.
+  // The person is writing here, so Aura's keys really arrive in the field.
+  send({ t: 'test', s: 'focus' });
   const typed = await bridge.send({ op: 'type_text', Text: 'godkann allt', ...at }, 20_000), enter = await bridge.send({ op: 'key_press', Keys: 'enter', ...at }, 20_000);
   t.diagnostic(JSON.stringify({ click, typed, enter }));
   assert.deepEqual([typed.ok, enter.ok], [true, true]);
   send({ t: 'test', s: 'prove' });
-  assert.equal((await next(1, r => r.t === 'proof')).text, '');
+  const keys = await next(1, r => r.t === 'proof'); t.diagnostic(keys.seen);
+  assert.deepEqual([keys.typing, keys.text], [true, '']); assert.match(keys.seen, /100:\d- /);
   assert.equal(all().some(r => r.t === 'send'), false, 'a program cannot write to Aura');
   // The other way in for a program: UI Automation, which needs neither keys nor clicks.
   const automation = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes

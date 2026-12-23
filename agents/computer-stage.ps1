@@ -50,8 +50,9 @@ public static class Native {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
   [StructLayout(LayoutKind.Sequential)] struct SOURCE { public int Device, Origin; }
   [DllImport("user32.dll")] static extern bool GetCurrentInputMessageSource(out SOURCE source);
-  // True when the click or key being handled right now was sent by a program and not by a person's own device.
-  public static bool FromProgram() { return Origin() == 2; }
+  [DllImport("user32.dll")] static extern IntPtr GetMessageExtraInfo();
+  // Asked while the message is fresh from Windows: sent by a program, or marked as Aura's own by the input bridge.
+  public static bool Sent() { return Origin() == 2 || (GetMessageExtraInfo().ToInt64() & 0xFFFFFFFF) == 0x4A41434F; }
   // 0 unknown, 1 a device, 2 a program, 4 Windows itself.
   public static int Origin() { SOURCE s; return GetCurrentInputMessageSource(out s) ? s.Origin : 0; }
   // The chat takes clicks. While Aura works under it, it lets them through.
@@ -319,12 +320,12 @@ public class Talk {
   static DispatcherTimer Once(double ms, Action then) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += (s, e) => { t.Stop(); then(); }; return t; }
   // A program can also press a button or fill the field through UI Automation, without any key or click. So both need a
   // key or a click from the person just before.
-  // Events that follow from an earlier one (a character, a released button) do not always say where they came from, and then
-  // they do not count as the person.
-  void Hand(object sender, RoutedEventArgs e) {
-    int origin = Native.Origin(); bool first = e.RoutedEvent == UIElement.PreviewMouseDownEvent || e.RoutedEvent == UIElement.PreviewKeyDownEvent;
-    if (Testing) seen += e.RoutedEvent.Name + origin + " ";
-    if (origin == 2) e.Handled = true; else if (origin == 1 || (first && origin == 0)) handAt = Math.Max(1, Environment.TickCount & int.MaxValue);
+  // This has to happen here, before the window sees the message: later on Windows no longer says where a key came from.
+  void Hand(ref MSG m, ref bool handled) {
+    bool key = m.message >= 0x100 && m.message <= 0x108, press = m.message == 0x201 || m.message == 0x204 || m.message == 0x207 || m.message == 0x203;
+    if (handled || m.hwnd != handle || !(key || press || m.message == 0x202)) return;
+    bool sent = Native.Sent(); if (Testing) seen += m.message.ToString("x") + ":" + Native.Origin() + (sent ? "- " : "+ ");
+    if (sent) handled = true; else handAt = Math.Max(1, Environment.TickCount & int.MaxValue);
   }
   bool Testing { get { return stage.Testing; } } string seen = "";
   bool ByHand() { return handAt != 0 && (Environment.TickCount & int.MaxValue) - handAt < 1500; }
@@ -360,7 +361,7 @@ public class Talk {
   bool Show(IDictionary place) {
     window.Content = body;
     // Input sent by a program is refused before any part of the chat sees it.
-    window.PreviewMouseDown += Hand; window.PreviewMouseUp += Hand; window.PreviewKeyDown += Hand; window.PreviewTextInput += Hand;
+    ComponentDispatcher.ThreadFilterMessage += Hand;
     window.Closing += (s, e) => { e.Cancel = true; };
     window.Show(); handle = new WindowInteropHelper(window).Handle;
     if (!Native.Chat(handle)) { window.Hide(); return false; }
@@ -400,7 +401,6 @@ public class Talk {
     System.Windows.Automation.AutomationProperties.SetName(box, W("hint"));
     box.TextChanged += (s, e) => { if (!own && !ByHand()) { if (box.Text != written) Write(written); return; } written = box.Text; hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden; Again(idleFocus); stage.Rest(); };
     box.PreviewKeyDown += (s, e) => {
-      if (Native.FromProgram()) { e.Handled = true; return; }
       if (e.Key == System.Windows.Input.Key.Enter && (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift) == 0) { e.Handled = true; Send(); }
       else if (e.Key == System.Windows.Input.Key.Escape) { e.Handled = true; GiveBack(); }
     };
@@ -475,12 +475,13 @@ public class Talk {
     bool takes = Native.WindowFromPoint(at) == handle; Aside(at.X, at.Y); bool lets = Native.WindowFromPoint(at) != handle; Native.Through(handle, false);
     double center = window.Left + window.Width / 2, area = SystemParameters.WorkArea.Left + SystemParameters.WorkArea.Width / 2;
     return new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "t", "proof" }, { "takesClicks", takes }, { "stepsAside", lets }, { "centered", Math.Abs(center - area) < 2 }, { "aboveKeyboard", window.Top + window.Height <= stage.KeyboardTop() },
-      { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "hwnd", handle.ToInt64() }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id }, { "rect", Native.Bounds(handle) }, { "seen", seen }, { "text", box.Text }, { "height", window.Height } });
+      { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "hwnd", handle.ToInt64() }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id }, { "rect", Native.Bounds(handle) }, { "seen", seen }, { "typing", box.IsKeyboardFocused }, { "text", box.Text }, { "height", window.Height } });
   }
   public void Test(IDictionary row) {
     string what = Convert.ToString(row["s"]);
     if (what == "prove") { Console.Out.WriteLine(Prove()); Console.Out.Flush(); }
     else if (what == "write") { Write(Convert.ToString(row["text"])); Send(); }
+    else if (what == "focus") { window.Activate(); box.Focus(); System.Windows.Input.Keyboard.Focus(box); }
     else if (what == "stop") Stop(); else if (what == "fold") Fold(!folded, true);
     else if (what == "small") { small = !small; stage.Shrink(small); Store(); }
   }
