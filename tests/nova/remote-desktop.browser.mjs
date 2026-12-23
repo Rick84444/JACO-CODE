@@ -59,12 +59,12 @@ try {
     if(width<760){
       // Several accelerated presence ticks must not send quota-bearing RPCs.
       await page.waitForTimeout(240);
-      assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),[]);
-      await page.locator('#linkSimpleTitle').waitFor();
+      assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity']);
+      await page.locator('#linkCommandTitle').waitFor();
       await page.click('.link-advanced > summary');
       await page.click('#refresh-dashboard');
       await page.getByText('1/2 visible steps verified').waitFor();
-      assert.equal(await page.evaluate(()=>window.fixtureRequests.length),4);
+      assert.equal(await page.evaluate(()=>window.fixtureRequests.length),5);
       await page.click('[data-view="plan"]');
       await page.getByText(/Latest verification in this snapshot: Verified step/).waitFor();
       await page.fill('#receipt-id','action-1797385334688-df08fcec');
@@ -72,6 +72,7 @@ try {
       await page.getByText(/Mandate: mandate-test/).waitFor();
       assert.match(await page.locator('#receipt-status').textContent(),/SHA-256: a{64}/);
       assert.doesNotMatch(await page.locator('#receipt-status').textContent(),/not for Link/);
+      await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
       await page.click('[data-view="decisions"]');
       const approve=page.locator('#approvals').getByRole('button',{name:'Approve',exact:true});
       await approve.waitFor();
@@ -90,6 +91,7 @@ try {
       assert.equal(await page.evaluate(()=>window.fixtureRequests.filter(p=>p.endsWith('/decision')).length),1);
     }
 
+    await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
     await page.click('[data-view="call"]');
     // The call cover is the glass Aura button (#683): defined, drawn and visible, no portrait image.
     assert.ok(await page.locator('#auraCover').evaluate(el=>{

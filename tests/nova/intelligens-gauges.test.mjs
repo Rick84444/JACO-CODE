@@ -60,7 +60,7 @@ test('Link wires gauges, Desktop status and the light starter download', () => {
   assert.match(remote, /id="computerGauges"/);
   assert.match(remote, /\/link\/gauges\.css/);
   assert.match(remote, /id="desktopStartStatus"/);
-  assert.match(remote, /href="\/install\.ps1" download>Download JACO for Windows — small starter/);
+  assert.match(remote, /href="\/install\.ps1" download>Download Windows starter/);
   assert.doesNotMatch(remote, /JACO-Setup\.exe/);
   const install = read('site/jacocode.com/public/link/install.html');
   assert.match(install, /id="download"[^>]*href="\/install\.ps1"/);

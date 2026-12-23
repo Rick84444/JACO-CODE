@@ -6,76 +6,53 @@ const dir = 'site/jacocode.com/public/link/';
 const html = readFileSync(`${dir}remote.html`, 'utf8');
 const js = readFileSync(`${dir}remote.js`, 'utf8');
 const css = readFileSync(`${dir}hub.css`, 'utf8');
+const loggedIn = html.slice(html.indexOf('<main id="workspace"'));
+const core = loggedIn.slice(loggedIn.indexOf('<section id="core"'), loggedIn.indexOf('<details class="link-advanced">'));
 
-test('Link first screen is one plain path with three examples', () => {
-  const ws = html.indexOf('<main id="workspace"');
-  const hero = html.slice(html.indexOf('link-simple', ws), html.indexOf('desktop-launch'));
-  assert.match(hero, /Tell your computer what to do/);
-  assert.match(hero, /shows a receipt when it is done/);
-  assert.equal((hero.match(/data-example=/g) || []).length, 3);
-  assert.doesNotMatch(hero, /harness|mandate|runtime|pairing|TLS|integrity/i);
+test('logged-in Link puts one large command composer before plan and tools', () => {
+  assert.ok(core.indexOf('id="linkChatInput"') < core.indexOf('INTELLIGENS CONNECT'));
+  assert.ok(loggedIn.indexOf('id="linkChatInput"') < loggedIn.indexOf('id="plan"'));
+  assert.match(core, /Tell your computer what to do/);
+  assert.match(core, /id="linkChatSend"[^>]*>Send/);
+  assert.equal((core.match(/data-example=/g) || []).length, 3);
+  assert.match(js, /linkChatInput/);
+  assert.match(js, /sendChat\(\)/);
+  assert.match(js, /linkChat\.value=b\.dataset\.example;linkChat\.focus\(\)/);
 });
 
-test('advanced dashboard details exist but start hidden', () => {
-  const open = html.indexOf('<details class="link-advanced">');
-  const close = html.indexOf('</details>', open);
-  assert.ok(open > html.indexOf('desktop-launch'));
-  assert.match(html.slice(open, close), /More details/);
-  assert.ok(html.indexOf('Link integrity') > open && html.indexOf('Link integrity') < close);
-  assert.doesNotMatch(html.slice(open, open + 60), /open/);
+test('visible navigation has at most four choices; advanced views remain in More', () => {
+  const nav = loggedIn.slice(loggedIn.indexOf('<nav class="tabs"'), loggedIn.indexOf('</nav>'));
+  const direct = nav.slice(0, nav.indexOf('<details class="nav-more">'));
+  assert.equal((direct.match(/<button /g) || []).length, 3);
+  assert.match(direct, /data-desktop-nav data-view="ide">Desktop/);
+  assert.match(nav, /<summary>More<\/summary>/);
+  for (const view of ['ide', 'call', 'chats', 'chat', 'memory', 'decisions']) assert.match(nav, new RegExp(`data-view="${view}"`));
+  assert.match(nav, /data-view="desktop" hidden/);
 });
 
-test('an example opens the chat prefilled, never sent by itself', () => {
-  assert.match(js, /data-example/);
-  assert.match(js, /selectView\('chat'\)/);
-  assert.match(js, /q\.value=b\.dataset\.example/);
-  assert.doesNotMatch(js, /data-example[^;]*sendChat/);
+test('one visible connection status, green only after runtime identity reply', () => {
+  assert.equal((html.match(/id="state"/g) || []).length, 1);
+  assert.equal((html.match(/id="pcstate"/g) || []).length, 1);
+  assert.match(html, /id="runtimeIdentity" hidden/);
+  assert.match(js, /verifiedHost=identity\.startsWith\('v'\)\?hostAtStart:null/);
+  assert.match(js, /verifiedHost\?'Connected':'Runtime identity not verified'/);
+  assert.match(css, /\.state\[data-connected="true"\]/);
+  assert.match(html, /id="retry"/);
 });
 
-test('the simple hero is visible before sign-in, examples lead to sign-in', () => {
+test('Windows setup and real compact gauges sit below the chat', () => {
+  assert.match(html, /Set up your Windows computer/);
+  assert.match(html, /href="\/install\.ps1" download>Download Windows starter/);
+  assert.match(core, /id="computerGauges"/);
+  for (const name of ['AI RUN COMPUTER', 'AI RUN YOUR WEB', 'LaserVision sees your screen', 'CDP drives your browser']) assert.ok(core.includes(name));
+  assert.ok(core.indexOf('id="linkChatInput"') < core.indexOf('id="computerGauges"'));
+  assert.match(css, /\.core-view \.gauges-grid\{grid-template-columns:repeat\(4/);
+  assert.doesNotMatch(html, />Gameboard</);
+});
+
+test('signed-out path still leads to account sign-in', () => {
   const login = html.slice(html.indexOf('<section id="login"'), html.indexOf('<section id="pair"'));
   assert.match(login, /Tell your computer what to do/);
-  assert.match(login, /shows a receipt when it is done/);
-  assert.match(login, /Connected\. Working\. Done\. Money and deleting always ask first\./);
-  assert.equal((login.match(/<a href="\/auth\/google\?next=%2Flink%2Fremote\.html">/g) || []).length, 3);
   assert.match(login, /Sign in with Google/);
-  assert.ok(login.indexOf('Tell your computer what to do') < login.indexOf('Sign in with Google'));
-  assert.doesNotMatch(login, /harness|mandate|runtime|pairing|TLS|integrity/i);
-});
-
-
-test('Intelligens Connect: advanced names, plain meaning, orange AI Run Computer demo', () => {
-  assert.ok((html.match(/Intelligens Connect/gi) || []).length >= 5);
-  assert.doesNotMatch(html, />Gameboard</);
-  assert.match(html, /Your chats, connected to your computer/);
-  assert.match(html, /AI RUN COMPUTER/);
-  assert.match(html, /LaserVision<\/b> sees your screen/);
-  assert.match(html, /ChatGPT can run your computer/);
-  assert.match(html, /AI RUN YOUR WEB/);
-  assert.match(html, /CDP<\/b> drives your browser/);
-  assert.match(html, /aria-label="Demo: ChatGPT asks, the computer works, a receipt lands"/);
-  assert.match(css, /\.ai-run-computer\{border-color:#ff7a1a/);
-  assert.match(css, /@keyframes ai-cursor/);
   assert.match(css, /prefers-reduced-motion:reduce/);
-});
-
-test('Link is chat first: clean chat, IDE access one press away, compact plan strip', () => {
-  const core = html.slice(html.indexOf('ide-base'), html.indexOf('link-simple', html.indexOf('ide-base')));
-  assert.match(core, /ide-base/);
-  assert.match(core, /JACO LINK/);
-  assert.doesNotMatch(html, /LINK = LOCAL/);
-  assert.doesNotMatch(html, /\\u2014/);
-  assert.match(core, /Clean chat, full access/);
-  assert.match(core, /same receipt/);
-  assert.match(core, /id="linkChatInput"/);
-  assert.match(core, /data-go="ide">Open IDE/);
-  assert.match(core, /Intelligens Connect/);
-  assert.ok(html.indexOf('ide-base') < html.indexOf('link-simple', html.indexOf('ide-base')));
-  assert.match(html, />IDE<\/button>/);
-  assert.match(js, /linkChatInput/);
-  assert.match(js, /sendChat/);
-  assert.match(js, /chatRefreshGen/);
-  assert.match(js, /host!==selected\|\|gen!==chatRefreshGen/);
-  assert.match(js, /linkChatInput'\);if\(draft\)draft\.value=''/);
-  assert.match(css, /\.ide-base\{/);
 });

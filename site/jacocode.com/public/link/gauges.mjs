@@ -91,14 +91,11 @@ export function downloadPlan(latest) {
   };
 }
 
-export function mountGauges({ document, fetchImpl = fetch, navigatorImpl = navigator } = {}) {
+export function mountGauges({ document, fetchImpl = fetch } = {}) {
   const root = document.getElementById('computerGauges');
   if (!root) return null;
   const status = root.querySelector('[data-gauges-status]');
   const grid = root.querySelector('[data-gauges-grid]');
-  const desktopStatus = document.getElementById('desktopStartStatus');
-  const platform = `${navigatorImpl.userAgentData?.platform || navigatorImpl.platform || ''} ${navigatorImpl.userAgent || ''}`;
-  const windows = /Win/i.test(platform) && !/Phone|Android/i.test(platform);
 
   const render = model => {
     grid.replaceChildren(...model.gauges.map(g => {
@@ -152,19 +149,6 @@ export function mountGauges({ document, fetchImpl = fetch, navigatorImpl = navig
       .then(r => (r.ok ? r.json() : null)).catch(() => null)
       .then(latest => { downloadNote.textContent = downloadPlan(latest).label; });
   }
-
-  const desktopButton = document.querySelector('[data-view="core"]');
-  desktopButton?.addEventListener('click', () => {
-    const plan = desktopStartPlan({ windows });
-    if (desktopStatus) desktopStatus.textContent = plan.status;
-    if (plan.action === 'start-local') {
-      const a = document.createElement('a');
-      a.href = plan.startUrl;
-      document.body.append(a);
-      a.click();
-      a.remove();
-    }
-  });
 
   void load();
   const timer = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 60000);
