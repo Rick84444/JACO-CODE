@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import { createScreenTurn } from './screenTurn.mjs';
 import { windowImage } from './screenImage.mjs';
-import { isCardText, isPaymentNode, isPaymentWindow, isSecretField, isSecretNode, looksLikeCode } from '../desktop/desktopSecrets.mjs';
+import { isCardText, isPaymentNode, isPaymentWindow, isSecretField, isClickable, isSecretNode, looksLikeCode } from '../desktop/desktopSecrets.mjs';
 
 export const ACTIONS = Object.freeze({ click: 'invoke', type: 'set_value', toggle: 'toggle', select: 'select', expand: 'expand', collapse: 'collapse', scroll_down: 'scroll', scroll_up: 'scroll' });
 const taskOf = type => type === 'invoke' ? 'desktop-invoke' : 'desktop-action';
@@ -50,40 +50,51 @@ const leftToUser = (node, paymentWindow) => isSecretNode(node) ? 'SECRET_FIELD' 
 const contentOf = node => ({ value: String(node.value ?? ''), ...(node.valueLength === undefined ? {} : { valueLength: node.valueLength }) });
 
 const CONTEXT = new Set(['Text', 'Group', 'DataItem', 'ListItem', 'TreeItem', 'Image', 'Header', 'Pane']);
-const CLOCK = /^\d{1,2}[:.]\d{2}([:.]\d{2})?$/;
-/** What stands around a control: the same "Yes" under another question is another button. Clocks do not count. */
-function contextOf(root, node) {
-  const path = [], find = at => { if (at === node) return true; for (const child of list(at?.children)) if (find(child)) { path.push(at); return true; } return false; };
-  find(root);
-  const around = nodesOf(path[0]).filter(item => item !== path[0] && !item.offscreen && CONTEXT.has(item.controlType));
-  return JSON.stringify([...path.slice(0, -1), ...around].map(item => text(item.name, 300)).filter(name => name && !CLOCK.test(name)));
-}
-/** Texts next to a label that announces a secret, such as the codes under "Recovery codes". */
-function shownSecrets(root) {
-  const hidden = new Set();
-  for (const parent of nodesOf(root)) {
-    const children = list(parent.children);
-    if (children.some(child => isSecretField(child)) || (parent !== root && isSecretField(parent))) {
-      for (const child of children.flatMap(nodesOf)) if (looksLikeCode(child.name) || looksLikeCode(child.value)) hidden.add(child);
+const DIALOG_NODES = 60;
+// Clocks, counters and progress change by themselves and do not make it another question.
+const steady = value => text(value, 300).replace(/\d{1,2}[:.]\d{2}([:.]\d{2})?(\s?[ap]m)?/gi, '~').replace(/\d+([.,]\d+)?\s?%/g, '~')
+  .replace(/\d+\s?(ms|s|sec\w*|sek\w*|min\w*|h|hours?|tim\w*|days?|dag\w*)\b/gi, '~');
+/**
+ * What stands around a control: the same "Yes" under another question is another button. A dialog counts as a whole;
+ * in a big window only what is close does. Kept as a hash, since a view can hold many.
+ * @returns {(node:any)=>string}
+ */
+function contextReader(root) {
+  const parents = new Map(), hashes = new Map();
+  for (const node of nodesOf(root)) for (const child of list(node.children)) if (child && typeof child === 'object') parents.set(child, node);
+  return node => {
+    let scope = parents.get(node) || root;
+    while (parents.has(scope) && nodesOf(parents.get(scope)).length <= DIALOG_NODES) scope = parents.get(scope);
+    if (!hashes.has(scope)) {
+      const above = []; for (let at = scope; at && at !== root; at = parents.get(at)) above.push(steady(at.name));
+      const around = nodesOf(scope).filter(item => item !== scope && !item.offscreen).map(item => CONTEXT.has(item.controlType) ? steady(item.name) : item.readOnly === true ? steady(`${item.name || ''} ${item.value || ''}`) : '');
+      hashes.set(scope, crypto.createHash('sha256').update(JSON.stringify([above, around.filter(Boolean)])).digest('hex'));
     }
-  }
-  return hidden;
+    return hashes.get(scope);
+  };
 }
+/** In a window that announces a secret, such as "Recovery codes", every text that looks like a code is hidden. */
+function shownSecrets(root) {
+  const nodes = nodesOf(root).slice(1);
+  return new Set(nodes.some(node => !node.offscreen && isSecretField(node)) ? nodes.filter(node => !isClickable(node) && (looksLikeCode(node.name) || looksLikeCode(node.value))) : []);
+}
+// "API key: abc" keeps its name and loses its content.
+const withoutSecret = (node, label) => isClickable(node) ? label : label.replace(/([:=]).*$/, '$1 [hidden]');
 
 /** Numbered elements for a model, and the private selector behind each number. */
 export function describeElements(root, grant, { windowRect = null, title = '' } = {}) {
-  const paymentWindow = isPaymentWindow(title, nodesOf(root)), hidden = shownSecrets(root);
+  const paymentWindow = isPaymentWindow(title, nodesOf(root)), hidden = shownSecrets(root), contextOf = contextReader(root);
   const visible = nodesOf(root).slice(1).filter(node => !node.offscreen);
   // The executor refuses an ambiguous target, so an element that is not unique is listed without actions.
   const seen = new Map();
   for (const node of visible) if (node.enabled !== false) { const key = keyOf(selectorOf(node)); seen.set(key, (seen.get(key) || 0) + 1); }
   const rows = visible.map(node => {
-    const selector = selectorOf(node), label = hidden.has(node) ? '[hidden]' : text(node.name, 120) || text(node.automationId, 80);
-    const user = hidden.has(node) ? 'SECRET_FIELD' : leftToUser(node, paymentWindow), secret = user === 'SECRET_FIELD';
+    const selector = selectorOf(node), plain = text(node.name, 120) || text(node.automationId, 80);
+    const user = hidden.has(node) ? 'SECRET_FIELD' : leftToUser(node, paymentWindow), secret = user === 'SECRET_FIELD', label = hidden.has(node) ? '[hidden]' : secret ? withoutSecret(node, plain) : plain;
     const unique = Boolean(selector.name || selector.automationId) && seen.get(keyOf(selector)) === 1;
     const can = node.enabled === false || user || !unique ? [] : actionsOf(node, grant);
     const why = user ? user : node.enabled === false ? 'DISABLED' : !unique && patternsOf(node).length ? 'NOT_UNIQUE' : null;
-    return { selector, can, content: contentOf(node), context: can.length ? contextOf(root, node) : '', row: { type: text(node.controlType, 40), label, ...(secret || !text(node.value, 200) ? {} : { value: text(node.value, 200) }),
+    return { selector, can, content: contentOf(node), context: can.length ? contextOf(node) : '', row: { type: text(node.controlType, 40), label, ...(secret || !text(node.value, 200) ? {} : { value: text(node.value, 200) }),
       ...(node.toggleState ? { state: text(String(node.toggleState), 20) } : {}), can, ...(why ? { blocked: why } : {}),
       ...(windowRect && [node.rect?.x, node.rect?.y, node.rect?.width, node.rect?.height].every(Number.isFinite) ? { at: [node.rect.x - windowRect.x, node.rect.y - windowRect.y, node.rect.width, node.rect.height] } : {}) } };
   }).filter(entry => entry.row.label || entry.row.value || entry.can.length);
@@ -113,7 +124,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     const response = await listWindows();
     if (!response?.ok) return null;
     const windows = list(response.data?.windows);
-    return { windows, stack: Array.isArray(response.data?.stack) ? response.data.stack : null, credentials: windows.some(closed) || list(response.data?.interruptions).some(item => item?.kind === 'credential-prompt') };
+    return { windows, stack: Array.isArray(response.data?.stack) ? response.data.stack.filter(Boolean) : null, credentials: windows.some(closed) || list(response.data?.interruptions).some(item => item?.kind === 'credential-prompt') };
   };
   const observeNow = async hwnd => {
     const observed = await observe(hwnd);
@@ -188,7 +199,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     if (w.hwnd !== view.hwnd || w.processId !== view.processId || processKey(w.processName) !== view.process || titleKey(w.name) !== view.title) throw refuse('SCREEN_CHANGED');
     const same = nodesOf(current.root).slice(1).filter(node => !node.offscreen && node.enabled !== false && keyOf(selectorOf(node)) === keyOf(target.selector));
     if (same.length !== 1 || leftToUser(same[0], isPaymentWindow(w.name, nodesOf(current.root)))) throw refuse('SCREEN_CHANGED');
-    if (type !== 'scroll' && contextOf(current.root, same[0]) !== target.context) throw refuse('SCREEN_CHANGED');
+    if (type !== 'scroll' && contextReader(current.root)(same[0]) !== target.context) throw refuse('SCREEN_CHANGED');
     if (type === 'set_value' && JSON.stringify(contentOf(same[0])) !== JSON.stringify(target.content)) throw refuse('SCREEN_CHANGED');
     // Exactly what was just seen: the executor and the bridge check it again, the bridge in the same moment as it acts.
     return { title: String(w.name ?? ''), processId: w.processId, ...(type === 'set_value' ? target.content : {}) };

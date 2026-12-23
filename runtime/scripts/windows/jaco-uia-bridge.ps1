@@ -684,7 +684,12 @@ try {
       $valuePattern.SetValue($text)
       # A field may cut, reformat or ignore what it is given. Line endings are the control's own business.
       $readBack = $false
-      try { $readBack = Test-SameText -Left (([string]$valuePattern.Current.Value) -replace "`r`n?", "`n") -Right ($text -replace "`r`n?", "`n") } catch { }
+      $wantedText = ($text -replace "`r`n?", "`n").TrimEnd("`n")
+      foreach ($pause in 0, 150, 350, 500) {
+        Start-Sleep -Milliseconds $pause
+        try { $readBack = Test-SameText -Left (([string]$valuePattern.Current.Value) -replace "`r`n?", "`n").TrimEnd("`n") -Right $wantedText } catch { break }
+        if ($readBack) { break }
+      }
       Write-Response (New-Response -Ok $true -Data @{ element = $summary; characters = $text.Length; readBack = $readBack })
       exit 0
     }

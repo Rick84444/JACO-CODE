@@ -198,7 +198,7 @@ test('11. more ways to write a payment or a secret, and ordinary words that only
   assert.deepEqual(payment.filter(n => got[n] !== 'PAYMENT_NEEDS_OPERATOR'), []); assert.deepEqual(secret.filter(n => got[n] !== 'SECRET_FIELD'), []); assert.deepEqual(fine.filter(n => got[n]), []);
   for (const title of ['Till betalningen', 'Payments']) { state.window.name = title; state.children = [button('Confirm')]; assert.equal((await see(session(client))).elements[0].blocked, 'PAYMENT_NEEDS_OPERATOR', title); }
   state.window.name = 'Notes'; state.children = [field('Body')]; const s = session(client);
-  for (const text of ['4111  1111  1111  1111', '4111.1111.1111.1111', '4111\u00a01111\u00a01111\u00a01111']) await assert.rejects(act(s, await see(s), 'Body', 'type', { text }), /SCREEN_SECRET_FIELD/);
+  for (const text of ['4111  1111  1111  1111', '1 4111 1111 1111 1111', '4111.1111.1111.1111', '4111\u00a01111\u00a01111\u00a01111']) await assert.rejects(act(s, await see(s), 'Body', 'type', { text }), /SCREEN_SECRET_FIELD/);
   for (const text of ['Our carbon footprint report', 'Hotpot on Friday', 'Meeting with the secretary']) await act(s, await see(s), 'Body', 'type', { text });
 });
 
@@ -219,4 +219,37 @@ test('14. text that did not land as asked is not reported as changed', async t =
   const state = notes([field('Body')]); state.act = () => { state.children[0].value = '12'; return { ok: true, data: { readBack: false } }; };
   const { client } = await realClient(t, state), s = session(client);
   assert.equal((await act(s, await see(s), 'Body', 'type', { text: '12 apples' })).outcome, 'UNKNOWN');
+});
+
+// The same reviewer again, after the fixes.
+const say = (name, extra = {}) => button(name, { controlType: 'Text', patterns: [], ...extra });
+const pane = (...children) => ({ ...say(''), controlType: 'Pane', children });
+test('15. a code is hidden wherever in the window it stands, and ordinary words hide nothing', async t => {
+  const state = notes([]), { client } = await realClient(t, state);
+  for (const [children, secret] of [[[say('Your API key: sk-live-9aF3kQ7')], '9aF3kQ7'], [[say('Password: Sommar2026!')], 'Sommar'], [[pane(say('Recovery codes')), pane(say('8f3a-99c1-22bd'), say('abcd-efgh-ijkl'), say('8f3a 99c1'))], /8f3a|efgh/]]) {
+    state.children = children; const view = await see(liveSession(client)); assert.equal(view.imageUnavailable, 'SECRET_FIELD_IN_WINDOW'); assert.doesNotMatch(JSON.stringify(view.elements), new RegExp(secret));
+  }
+  state.children = [say('All 28 tests pass'), say('Boarding pass'), say('Tokens: 1,234'), say('Manage your tokens'), say('app.v2.ts'), button('Run1')];
+  const view = await see(liveSession(client)); assert.ok(view.image, view.imageUnavailable); assert.ok(!JSON.stringify(view).includes('[hidden]')); assert.deepEqual(view.elements.at(-1).can, ['click']);
+});
+test('16. the question counts wherever it stands in a dialog; counters and clocks do not', async t => {
+  const state = notes([]), { client } = await realClient(t, state), s = session(client);
+  const asks = [q => [say(q), pane(button('Yes'))], q => [pane(pane(say(q))), pane(say('Choose'), button('Yes'))], q => [field('Question', { value: q, readOnly: true }), pane(button('Yes'))]];
+  for (const ask of asks) { state.children = ask('Delete draft.txt?'); const view = await see(s); state.children = ask('Delete payroll.xlsx?'); await assert.rejects(act(s, view, 'Yes', 'click'), /SCREEN_CHANGED/); }
+  for (const [a, b] of [['CPU 3 %', 'CPU 14 %'], ['2 min ago', '3 min ago'], ['1:59 PM', '2:00 PM'], ['Downloading 41%', 'Downloading 42%'], ['Elapsed 0:00:07 s', 'Elapsed 0:00:09 s']]) {
+    state.children = [say(a), button('Yes')]; const view = await see(s); state.children = [say(b), button('Yes')]; await act(s, view, 'Yes', 'click');
+  }
+});
+test('17. amounts in rows, dates and phone numbers are not payments or cards', async t => {
+  const row = name => button(name, { controlType: 'ListItem' }), state = notes([row('Anna: lunchen kostade 99 kr'), row('invoice.pdf 4 500 kr'), button('Köp nu 500:-'), button('Sätt in 500'), button('Fortsätt kr 500'), field('Säkerhetsfråga'), field('Skriv in koden'), field('Body')]);
+  const { client } = await realClient(t, state), s = session(client), view = await see(s);
+  assert.deepEqual(view.elements.map(e => e.blocked || ''), ['', '', ...Array(3).fill('PAYMENT_NEEDS_OPERATOR'), 'SECRET_FIELD', 'SECRET_FIELD', '']);
+  for (const text of ['Leave 2026-12-23 - 2026-12-31', 'Call 070-123 45 67 / 08-765 43 21', 'Version 10.0.19045.3803.1234', 'Phone time is 3pm']) await act(s, await see(s), 'Body', 'type', { text });
+});
+test('18. views stay small, and an odd window entry does not break the look', async t => {
+  const state = notes(Array.from({ length: 480 }, (_, i) => i % 2 ? button(`B${i}`) : say(`${i} ${'x'.repeat(290)}`))), { client } = await realClient(t, state);
+  state.stack = [null, { hwnd: 7, rect: { x: 0, y: 0, width: 200, height: 100 } }]; assert.ok((await see(liveSession(client))).viewId);
+  const { describeElements } = await import('../../runtime/src/server/screen/screenSession.mjs');
+  const started = Date.now(), { targets } = describeElements({ name: 'Notes', children: state.children }, GRANT);
+  assert.ok(targets.every(target => target.context.length <= 64)); assert.ok(Date.now() - started < 1500, `${Date.now() - started} ms`);
 });

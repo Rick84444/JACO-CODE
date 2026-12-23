@@ -87,7 +87,7 @@ export const SECRET_FIELD_PATTERN =
   '(?i)(password|l\\u00f6senord|passcode|(?<!s)pin\\b|otp(?!ath|r|ot)|one.?time|verification code|api.?key|secret(?!ar)|token(?!i[sz])|seed phrase|s\\u00e4kerhetskod|security.?code|eng\\u00e5ngskod|verifieringskod|bank.?id|(card|kort).?(number|nummer)|\\bcv[vc])';
 
 /** Text that must be typed by a human, never driven into a field by an agent. */
-const SECRET_TEXT = /(password|lösenord|passcode|one.?time|\botp\b|verification code|api.?key|\bsecrets?\b|private.?key|seed phrase)/i;
+const SECRET_TEXT = /(password|lösenord|passcode|one.?time.?(code|pass|pin)|\botp\b|verification code|api.?key|\bsecrets?\b|private.?key|seed phrase)/i;
 
 const MUTATING: DesktopActionType[] = ['invoke', 'set_value', 'toggle', 'select', 'expand', 'collapse', 'scroll'];
 
