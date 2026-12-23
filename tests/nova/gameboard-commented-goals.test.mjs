@@ -122,3 +122,15 @@ test('a graph beyond the shown window does not suppress the awaiting row', () =>
   assert.equal(awaitingPlans(shown, intake, [], { now })[0].id, 'chat-active1');
   assert.equal(awaitingPlans([{ id: 'g9', policy: { strategic_goal_id: 'chat-active1' } }], intake, [], { now }).length, 0);
 });
+
+test('intake and a goal:-prefixed comment are one mission, and truncation keeps pickup', () => {
+  const now = Date.parse('2026-12-23T22:00:00Z');
+  const intake = [{ id: 'chat-x1', title: 'x', admittedAt: new Date(now - 60_000).toISOString() }];
+  const comments = [{ graphId: 'goal:chat-x1', at: new Date(now - 30_000).toISOString(), text: 'o', nodeKey: null }];
+  assert.equal(awaitingPlans([], intake, comments, { now }).length, 1);
+  const plans = [{ id: 'chat-x1', title: 'x', status: 'RECEIVED_NOT_VERIFIED', admittedAt: new Date(now).toISOString(),
+    pickup: { state: 'AURA_PICKUP_PENDING', cause: 'NO_MISSION_GRAPH_YET', ageSeconds: 60, stale: false, next: 'wait' },
+    objective: 'y'.repeat(3000), nodes: [] }];
+  const out = boundPlanResponse({ success: true, plans }, 1200);
+  assert.equal(out.plans[0].pickup.cause, 'NO_MISSION_GRAPH_YET');
+});

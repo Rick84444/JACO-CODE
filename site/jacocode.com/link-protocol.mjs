@@ -75,6 +75,9 @@ export function boundPlanResponse(body, maxBytes = MAX_RESPONSE_BYTES) {
         objective: planText(plan?.objective, 800 * textScale), intuition: planText(plan?.intuition, 300 * textScale),
         intuitionId: planText(plan?.intuitionId, 160), status: planText(plan?.status, 40),
         progress: { done: Number(plan?.progress?.done) || 0, total: Number(plan?.progress?.total) || 0 },
+        ...(plan?.admittedAt ? { admittedAt: planText(plan.admittedAt, 40) } : {}),
+        ...(plan?.pickup ? { pickup: { state: planText(plan.pickup.state, 40), cause: planText(plan.pickup.cause, 60),
+          ageSeconds: Number(plan.pickup.ageSeconds) || 0, stale: plan.pickup.stale === true, next: planText(plan.pickup.next, 300 * textScale) } } : {}),
         needsApproval: (Array.isArray(plan?.needsApproval) ? plan.needsApproval : []).slice(0, 10)
           .map(n => ({ kind: planText(n?.kind, 40), label: planText(n?.label, 200 * textScale), text: planText(n?.text, 200 * textScale) })),
         nodes: picked.map(node => ({
