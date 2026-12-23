@@ -19,3 +19,10 @@ test('only structured system receipts link to a goal', () => {
   assert.equal(receiptTarget({role:'assistant',meta:'intelligence:abc-123'}),null);
   assert.equal(receiptTarget({role:'system',meta:'intelligence:../other'}),null);
 });
+
+test('route actionable requests without treating filenames or cautions as commands', () => {
+  for (const text of ['Fixa koden och testa ändringen','Debug the code and run tests'])
+    assert.equal(handoffIntent(text),'multi',text);
+  for (const text of ['Build index.test.ts','Debug and test?','Debug and test but don’t deploy','Fixa och testa inte','Review and explain then test'])
+    assert.equal(handoffIntent(text),null,text);
+});

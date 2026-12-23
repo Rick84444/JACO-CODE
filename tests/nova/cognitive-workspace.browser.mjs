@@ -284,6 +284,14 @@ try {
   } finally {await setupPage.close();}
   const english = await browser.newPage({viewport:{width:1440,height:900}});
   try {
+    let languageWrites=0, language='en';
+    await english.route('**/api/aura/operator-language',route=>{
+      if(route.request().method()==='PUT'){
+        if(++languageWrites===1)return route.fulfill({status:503,json:{success:false}});
+        language=route.request().postDataJSON().language;
+      }
+      return route.fulfill({json:{success:true,language}});
+    });
     let modelWrites=0;
     await english.addInitScript(()=>localStorage.setItem('jaco:aura:chat-provider:v2',JSON.stringify({provider:'stale',model:'old'})));
     await english.route('**/api/aura/model',route=>{
@@ -293,6 +301,9 @@ try {
     await english.goto(base,{waitUntil:'domcontentloaded'});
     assert.equal(await english.evaluate(() => document.documentElement.lang),'en','English must be the default on a fresh browser');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Work',exact:true}).waitFor();
+    await english.getByRole('textbox',{name:'Message to JACO'}).fill('Debug the code and run tests');
+    await english.getByTestId('ic-route').getByRole('button').click();
+    assert.equal(await english.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'true');
     await english.getByRole('textbox',{name:'Message to JACO'}).fill('Keep the same Aura draft');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Runtime details',exact:true}).click();
     await english.getByTestId('agent-board').waitFor();
@@ -306,8 +317,18 @@ try {
     passed('IDE honors Desktop route without replaying stale browser credentials or model writes');
     await english.getByRole('combobox',{name:'Language'}).selectOption('sv');
     await english.getByRole('navigation',{name:'Arbetsyta'}).getByRole('button',{name:'Arbete',exact:true}).waitFor();
+    await english.getByRole('alert').filter({hasText:'Aura kunde inte bekräfta'}).getByRole('button').click();
+    await english.waitForFunction(()=>localStorage.getItem('jaco:aura:ui-language:v1')==='sv');
+    assert.equal(languageWrites,2);
     await english.reload({waitUntil:'domcontentloaded'});
     assert.equal(await english.evaluate(() => document.documentElement.lang),'sv','Operator language preference must persist');
+    const composer=english.getByRole('textbox',{name:'Meddelande till JACO'});
+    await composer.fill('Fixa koden och testa ändringen');
+    assert.equal(await english.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'true');
+    await composer.fill('Fixa koden och testa ändringen?');
+    assert.equal(await english.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'false');
+    assert.equal(languageWrites,2);
+    passed('Language retry and opt-in handoff survive reload while questions stay in chat');
     passed('New IDE sessions default to English; Swedish toggle persists across reload');
   } finally { await english.close(); }
   // The host can be paired while the workspace access endpoint is temporarily down.
@@ -779,13 +800,13 @@ try {
   await page.waitForFunction(()=>document.querySelector('.monaco-editor .view-lines')?.textContent.includes('userDraft'));
   code['example.ts']='export const serverVersion = true;\n';
   bus.event('NOVA_ACTION_RESULT',{missionId:mission.id,payload:{actionId:'write-code',type:'repo-write',ok:true,verified:true,result:{path:'example.ts'}}});
-  await page.getByText('The file changed in the workspace. Your draft is preserved.',{exact:false}).waitFor();
+  await page.getByText('Filen ändrades i arbetsytan. Ditt utkast finns kvar.',{exact:false}).waitFor();
   assert.ok((await page.locator('.monaco-editor .view-lines').innerText()).includes('userDraft'));
-  await page.getByRole('button',{name:'Save',exact:true}).click();
-  await page.getByText('File changed on disk. Reload before saving.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Spara',exact:true}).click();
+  await page.getByText('Filen ändrades på disken. Läs in den igen innan du sparar.',{exact:true}).waitFor();
   assert.equal(code['example.ts'],'export const serverVersion = true;\n');
   page.once('dialog',dialog=>dialog.accept());
-  await page.getByRole('button',{name:'Load latest file',exact:true}).click();
+  await page.getByRole('button',{name:'Läs in senaste versionen',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('.monaco-editor .view-lines')?.textContent.includes('serverVersion'));
   passed('A live file update preserves a dirty draft, rejects a conflicting save and requires explicit reload');
   await canvas('Samtal').click();await input().fill('Ett bevarat utkast');
@@ -859,7 +880,7 @@ try {
   code['missing.html']='<h1>Filen finns nu</h1>';
   await stage.getByRole('button',{name:'Försök läsa filen igen'}).click();
   await stage.frameLocator('iframe').getByRole('heading',{name:'Filen finns nu'}).waitFor();
-  assert.equal(await page.getByText('The work needs help',{exact:true}).count(),0,'a repaired file read cannot leave a stale global failure');
+  assert.equal(await page.getByText('Aura behöver hjälp för att fortsätta',{exact:true}).count(),0,'a repaired file read cannot leave a stale global failure');
   passed('Missing material exposes an actionable error and retry reads the real file instead of spinning forever');
   await screenshot('aura-stage-hardened-mobile');
   // Controlled receipt fixture: exercise the actual installed xterm renderer,
@@ -867,7 +888,7 @@ try {
   await page.setViewportSize({width:1440,height:960});
   await canvas('Kod').click();
   const terminalDock=page.locator('.cognitive-terminal-dock');
-  if(!await terminalDock.isVisible())await page.getByRole('button',{name:'Open terminal & details',exact:true}).click();
+  if(!await terminalDock.isVisible())await page.getByRole('button',{name:'Öppna terminal och detaljer',exact:true}).click();
   await terminalDock.getByRole('button',{name:'TERMINAL',exact:true}).click();
   await page.getByTestId('terminal-receipts-toggle').click();
   const receipts=page.getByTestId('receipt-terminal');
