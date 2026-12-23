@@ -5,6 +5,7 @@ on:
       - 'site/jacocode.com/public/link/**'
       - 'runtime/src/lib/auraCallHost.mjs'
       - 'tests/nova/remote-desktop.browser.mjs'
+      - 'tests/nova/link-runtime-start.browser.mjs'
       - '.github/workflows/remote-desktop-ui.yml'
 permissions:
   contents: read
@@ -24,6 +25,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/jaco-browser" --no-package-lock --no-audit --no-fund playwright@1.62.1
           node "$RUNNER_TEMP/jaco-browser/node_modules/playwright/cli.js" install --with-deps chromium
           JACO_PLAYWRIGHT_MODULE="$RUNNER_TEMP/jaco-browser/node_modules/playwright/index.mjs" node tests/nova/remote-desktop.browser.mjs
+          JACO_PLAYWRIGHT_MODULE="$RUNNER_TEMP/jaco-browser/node_modules/playwright/index.mjs" node tests/nova/link-runtime-start.browser.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
