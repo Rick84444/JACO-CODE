@@ -3186,8 +3186,11 @@ const notifyPhone = async (action) => {
         observed: (() => { try { return capabilityView(); } catch { return null; } })(),
       };
       const startedAt = boardStart.read();
-      const awaiting = awaitingPlans(graphs, goalIntake.list(), planComments.list(), { since: startedAt });
-      const plans = [...awaiting, ...goalsToShow(graphs, planComments.list(), Math.max(0, 10 - awaiting.length), startedAt).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }))];
+      // Awaiting is judged against the goals actually shown: a graph beyond the window must not
+      // suppress the admitted mission's row, or it is invisible on every surface again.
+      const shown = goalsToShow(graphs, planComments.list(), 10, startedAt);
+      const awaiting = awaitingPlans(shown, goalIntake.list(), planComments.list(), { since: startedAt });
+      const plans = [...awaiting, ...shown.slice(0, Math.max(0, 10 - awaiting.length)).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }))];
       res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and

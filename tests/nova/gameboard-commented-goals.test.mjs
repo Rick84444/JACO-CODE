@@ -113,3 +113,12 @@ test('plan truncation never cuts the active mission behind verified history', ()
   assert.ok(out.plans.some(p => p.id === 'chat-active1'));
   assert.equal(out.plans[0].id, 'chat-active1');
 });
+
+test('a graph beyond the shown window does not suppress the awaiting row', () => {
+  const now = Date.parse('2026-12-23T22:00:00Z');
+  const intake = [{ id: 'chat-active1', title: 'x', admittedAt: new Date(now - 60_000).toISOString() }];
+  const shown = [{ id: 'done1', status: 'VERIFIED' }];
+  // Judged against shown goals the mission appears; against every graph it would vanish.
+  assert.equal(awaitingPlans(shown, intake, [], { now })[0].id, 'chat-active1');
+  assert.equal(awaitingPlans([{ id: 'g9', policy: { strategic_goal_id: 'chat-active1' } }], intake, [], { now }).length, 0);
+});
