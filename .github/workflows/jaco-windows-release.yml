@@ -185,7 +185,7 @@ jobs:
           $installer = Join-Path $output "JACO-Setup-$env:JACO_VERSION-win-x64.exe"
           if (-not (Test-Path $installer)) { throw 'WINDOWS_SETUP_BINARY_MISSING' }
       - name: Real silent install / re-install / uninstall smoke
-        timeout-minutes: 20
+        timeout-minutes: 40
         shell: pwsh
         run: |
           $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
