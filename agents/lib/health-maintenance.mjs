@@ -255,7 +255,12 @@ function Set-Compression($file,$enable){
 }
 function Confirm-Blob($file,$hash){
   Assert-Plain $file.FullName
-  if($file.Length -gt 33554432 -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA512).Hash -ne $hash){throw 'CACHE_CHANGED'}
+  if($file.Length -gt 33554432){throw 'CACHE_CHANGED'}
+  $algorithm=[Security.Cryptography.SHA512]::Create()
+  $inputFile=[IO.File]::OpenRead($file.FullName)
+  try{$actual=[BitConverter]::ToString($algorithm.ComputeHash($inputFile)).Replace('-','')}
+  finally{$inputFile.Dispose();$algorithm.Dispose()}
+  if($actual -ne $hash){throw 'CACHE_CHANGED'}
 }
 Assert-Plain $store
 if(!(Test-Path -LiteralPath $base)){return 'NO_CACHE'}
