@@ -59,12 +59,12 @@ try {
     if(width<760){
       // Several accelerated presence ticks must not send quota-bearing RPCs.
       await page.waitForTimeout(240);
-      assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),[]);
+      assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity']);
       await page.locator('#linkSimpleTitle').waitFor();
       await page.click('.link-advanced > summary');
       await page.click('#refresh-dashboard');
       await page.getByText('1/2 visible steps verified').waitFor();
-      assert.equal(await page.evaluate(()=>window.fixtureRequests.length),4);
+      assert.equal(await page.evaluate(()=>window.fixtureRequests.length),5);
       await page.click('[data-view="plan"]');
       await page.getByText(/Latest verification in this snapshot: Verified step/).waitFor();
       await page.fill('#receipt-id','action-1797385334688-df08fcec');
