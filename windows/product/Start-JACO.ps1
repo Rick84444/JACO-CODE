@@ -24,7 +24,15 @@ try {
 } catch {}
 $Node = Join-Path $InstallRoot 'tools\node\node.exe'
 $EnvPath = Join-Path $DataRoot '.env'
-if (-not (Test-Path -LiteralPath $Node)) { throw "JACO bundled Node.js is missing: $Node" }
+if (-not (Test-Path -LiteralPath $Node)) {
+  # Setup holds node.exe aside while it replaces files, and leaves it so if it could not finish.
+  $unfinished = 'JACO is being installed, or Setup did not finish. Wait until Setup is done. If no Setup is running, run JACO Setup again. Your saved data is not touched.'
+  try {
+    New-Item -ItemType Directory -Force -Path (Join-Path $DataRoot 'logs\startup') | Out-Null
+    Add-Content -LiteralPath (Join-Path $DataRoot 'logs\startup\launcher.log') -Value $unfinished -Encoding UTF8
+  } catch {}
+  throw "$unfinished JACO bundled Node.js is missing: $Node"
+}
 if (-not (Test-Path -LiteralPath (Join-Path $InstallRoot 'runtime\dist\server.cjs'))) { throw 'JACO production runtime is missing.' }
 New-Item -ItemType Directory -Force -Path $DataRoot | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $DataRoot 'logs\startup') | Out-Null
