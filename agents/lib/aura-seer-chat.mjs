@@ -357,6 +357,9 @@ export function fitCompactPrompts(options, tools = {}, maxBytes = LOCAL_PROMPT_T
 
 // `toolbox` = { observe(): Promise<string>, tools: { name: { description, run(args) } } }.
 // Every tool result is recorded as a receipt; the model may only cite what a receipt shows.
+// Tells a listening interface which tool runs now. A display that fails never touches the turn.
+function reportStep(input,name,state){try{input.onStep?.({name,state});}catch{/* display only */}}
+
 async function runToolLoop(input, fetchImpl){
   const toolbox = input.toolbox;
   const tools = toolbox.tools || {};
@@ -438,6 +441,7 @@ async function runToolLoop(input, fetchImpl){
     for(const call of calls){
       const at=new Date().toISOString();
       let ok=false,result,unknown=false;
+      reportStep(input,call.name,'running');
       try{
         result=await tools[call.name].run(call.args);
         unknown=result?.outcomeUnknown===true||result?.dispatchState==='UNKNOWN';
@@ -449,6 +453,7 @@ async function runToolLoop(input, fetchImpl){
       try{text=(typeof result==='string'?result:JSON.stringify(result)??'null').slice(0,6000);}
       catch{text='ERROR: TOOL_RESULT_SERIALIZATION_FAILED';ok=false;unknown=!BATCH_READ_TOOLS.has(call.name);}
       receipts.push({name:call.name,args:call.args,ok,at,...(unknown?{outcomeUnknown:true}:{})});
+      reportStep(input,call.name,unknown?'unknown':ok?'ok':'failed');
       transcriptEntries.push({call,at,ok,text});
       if(unknown&&!BATCH_READ_TOOLS.has(call.name)){
         return {completion:{...completion,text:'A tool action has an unknown outcome. It was not retried. Inspect the current state before taking another action.'},receipts,modelCosts};

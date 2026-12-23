@@ -1,23 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { SV, translator } from '../../site/jacocode.com/public/link/words.mjs';
+import { messageParts } from '../../site/jacocode.com/public/link/message-view.mjs';
 
 const dir = 'site/jacocode.com/public/link/';
 const html = readFileSync(`${dir}remote.html`, 'utf8');
 const js = readFileSync(`${dir}remote.js`, 'utf8');
-const css = readFileSync(`${dir}hub.css`, 'utf8');
+const css = readFileSync(`${dir}link-app.css`, 'utf8');
 const loggedIn = html.slice(html.indexOf('<main id="workspace"'));
-const core = loggedIn.slice(loggedIn.indexOf('<section id="core"'), loggedIn.indexOf('<details class="link-advanced">'));
+const core = loggedIn.slice(loggedIn.indexOf('<section id="core"'), loggedIn.indexOf('<details class="link-advanced'));
 
-test('logged-in Link puts one large command composer before plan and tools', () => {
-  assert.ok(core.indexOf('id="linkChatInput"') < core.indexOf('INTELLIGENS CONNECT'));
-  assert.ok(loggedIn.indexOf('id="linkChatInput"') < loggedIn.indexOf('id="plan"'));
-  assert.match(core, /Tell your computer what to do/);
-  assert.match(core, /id="linkChatSend"[^>]*>Send/);
-  assert.equal((core.match(/data-example=/g) || []).length, 3);
-  assert.match(js, /linkChatInput/);
-  assert.match(js, /sendChat\(\)/);
-  assert.match(js, /linkChat\.value=b\.dataset\.example;linkChat\.focus\(\)/);
+test('the question and its answer share one conversation, and there is one message box', () => {
+  assert.ok(core.indexOf('id="messages"') < core.indexOf('id="question"'));
+  assert.ok(core.indexOf('id="question"') < core.indexOf('<aside'));
+  assert.equal((html.match(/<textarea/g) || []).length, 1);
+  assert.doesNotMatch(html + js, /linkChatInput|data-view="chat"/);
+  assert.match(core, /id="send"[^>]*>Send/);
+  assert.match(core, /id="start"[^>]*>Start mission/);
+});
+
+test('examples only fill the message box; nothing is sent by choosing one', () => {
+  const use = js.slice(js.indexOf('function useExample('), js.indexOf("$('question').addEventListener('input'"));
+  assert.doesNotMatch(use, /sendChat|startGoal|wsSend/);
+  for (const name of ['check', 'desktop', 'note']) {
+    assert.match(core, new RegExp(`data-example="${name}"`));
+    assert.match(html, new RegExp(`data-draft="${name}"`), 'the same example survives signing in');
+  }
+});
+
+test('nothing on the page pretends to work', () => {
+  assert.doesNotMatch(html, /\bDemo\b|ai-demo/i);
+  assert.match(core, /href="\/link\/live\.html"><strong>AI RUN COMPUTER/);
+  assert.match(core, /data-example="web"><strong>AI RUN YOUR WEB/);
 });
 
 test('visible navigation has at most four choices; advanced views remain in More', () => {
@@ -26,7 +41,7 @@ test('visible navigation has at most four choices; advanced views remain in More
   assert.equal((direct.match(/<button /g) || []).length, 3);
   assert.match(direct, /data-desktop-nav data-view="ide">Desktop/);
   assert.match(nav, /<summary>More<\/summary>/);
-  for (const view of ['ide', 'call', 'chats', 'chat', 'memory', 'decisions']) assert.match(nav, new RegExp(`data-view="${view}"`));
+  for (const view of ['ide', 'call', 'chats', 'memory', 'decisions']) assert.match(nav, new RegExp(`data-view="${view}"`));
   assert.match(nav, /data-view="desktop" hidden/);
 });
 
@@ -36,23 +51,37 @@ test('one visible connection status, green only after runtime identity reply', (
   assert.match(html, /id="runtimeIdentity" hidden/);
   assert.match(js, /verifiedHost=identity\.startsWith\('v'\)\?hostAtStart:null/);
   assert.match(js, /verifiedHost\?'Connected':'Runtime identity not verified'/);
-  assert.match(css, /\.state\[data-connected="true"\]/);
+  assert.match(css, /\.state\[data-connected=true\]/);
   assert.match(html, /id="retry"/);
 });
 
-test('Windows setup and real compact gauges sit below the chat', () => {
-  assert.match(html, /Connect your computer/);
-  assert.match(html, /href="\/install\.ps1" download>Download Windows starter/);
-  assert.match(core, /id="computerGauges"/);
-  for (const name of ['AI RUN COMPUTER', 'AI RUN YOUR WEB', 'JACO Witness sees your screen', 'CDP drives your browser']) assert.ok(core.includes(name));
-  assert.ok(core.indexOf('id="linkChatInput"') < core.indexOf('id="computerGauges"'));
-  assert.match(css, /\.core-view \.gauges-grid\{grid-template-columns:repeat\(4/);
-  assert.doesNotMatch(html, />Gameboard</);
-});
-
-test('signed-out path still leads to account sign-in', () => {
+test('signed-out path leads to account sign-in', () => {
   const login = html.slice(html.indexOf('<section id="login"'), html.indexOf('<section id="pair"'));
   assert.match(login, /Tell your computer what to do/);
-  assert.match(login, /Sign in with Google/);
+  assert.ok(login.indexOf('Sign in with Google') < login.indexOf('data-draft'), 'sign-in comes before the examples');
   assert.match(css, /prefers-reduced-motion:reduce/);
+});
+
+test('every word on the page has a Swedish text, and unknown words stay English', () => {
+  const body = html.slice(html.indexOf('<body>')).replace(/<script[\s\S]*?<\/script>/g, '');
+  const decode = s => s.replace(/&amp;/g, '&').trim();
+  const words = [...body.matchAll(/>([^<]+)</g)].map(m => decode(m[1])).filter(w => /[A-Za-z]{2}/.test(w));
+  for (const m of body.matchAll(/(?:aria-label|placeholder|title)="([^"]+)"/g)) words.push(decode(m[1]));
+  assert.deepEqual([...new Set(words)].filter(w => !Object.hasOwn(SV, w)), []);
+  const used = [...js.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)].map(m => m[1]);
+  assert.ok(used.length > 40);
+  assert.deepEqual([...new Set(used)].filter(w => !Object.hasOwn(SV, w)), []);
+  for (const [en, sv] of Object.entries(SV)) assert.deepEqual((sv.match(/\{\w+\}/g) || []).sort(), (en.match(/\{\w+\}/g) || []).sort(), en);
+  assert.equal(translator('sv-SE')('{n} min ago', { n: 4 }), 'för 4 min sedan');
+  assert.equal(translator('de')('Send'), 'Send');
+  assert.equal(translator('sv')('constructor'), 'constructor');
+});
+
+test('messages split into text and code without losing or inventing anything', () => {
+  assert.deepEqual(messageParts('Run:\n```js\nlet a = 1;\n\nb();\n```\nDone.'), [
+    { kind: 'text', text: 'Run:' }, { kind: 'code', language: 'js', text: 'let a = 1;\n\nb();' }, { kind: 'text', text: 'Done.' }]);
+  assert.deepEqual(messageParts('<img src=x onerror=alert(1)>'), [{ kind: 'text', text: '<img src=x onerror=alert(1)>' }]);
+  assert.deepEqual(messageParts('```\nnever closed'), [{ kind: 'code', language: '', text: 'never closed' }]);
+  assert.deepEqual(messageParts(null), []);
+  assert.doesNotMatch(readFileSync(`${dir}message-view.mjs`, 'utf8') + js, /innerHTML|insertAdjacentHTML/);
 });
