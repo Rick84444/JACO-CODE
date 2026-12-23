@@ -30,6 +30,52 @@ export function createPlanComments({ file, now = () => new Date() }) {
   return store;
 }
 
+// Admission is not a mission graph: Aura can accept a goal whose graph the planner has not created yet (or SEER is
+// down). Without a runtime record that goal is invisible on every surface while work may already be running.
+// The intake is that record: written at start-goal success, merged into the plan until the graph itself appears.
+export function createGoalIntake({ file, now = () => Date.now() }) {
+  const read = () => { try { const rows = JSON.parse(fs.readFileSync(file, 'utf8')).goals; return Array.isArray(rows) ? rows : []; } catch { return []; } };
+  const write = goals => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify({ goals }, null, 2) + '\n'); fs.renameSync(tmp, file); };
+  return {
+    record({ id, title = '', objective = '', requestId = '', engine = '' } = {}) {
+      if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(String(id || ''))) return null;
+      const at = now();
+      const row = { id: String(id), title: String(title || '').slice(0, 200), objective: String(objective || '').slice(0, 800),
+        requestId: String(requestId || '').slice(0, 100), engine: String(engine || '').slice(0, 20), admittedAt: new Date(at).toISOString() };
+      write([row, ...read().filter(r => r.id !== row.id && Date.parse(r.admittedAt) > at - 90 * 86400_000)].slice(0, 40));
+      return row;
+    },
+    list() { const at = now(); return read().filter(r => Date.parse(r.admittedAt) > at - 90 * 86400_000); },
+  };
+}
+
+// Goals admitted (intake) or talked on (recent comment) that have no mission graph yet, as plan rows with the exact
+// pickup cause. A graph always wins over its intake row; a stale comment never resurrects an old goal.
+export function awaitingPlans(graphs = [], intake = [], comments = [], { now = Date.now(), since = 0, limit = 3 } = {}) {
+  const have = new Set((Array.isArray(graphs) ? graphs : []).flatMap(g => [g?.id, g?.policy?.strategic_goal_id]).filter(Boolean));
+  const rows = new Map();
+  for (const r of Array.isArray(intake) ? intake : []) {
+    if (!r?.id || have.has(r.id) || rows.has(r.id)) continue;
+    const at = Date.parse(r.admittedAt); if (!Number.isFinite(at) || (since && at < since)) continue;
+    rows.set(r.id, { id: r.id, title: r.title || 'Goal received', objective: r.objective || null, at, source: 'intake' });
+  }
+  for (const c of Array.isArray(comments) ? comments : []) {
+    const at = Date.parse(c?.at);
+    if (!c?.graphId || have.has(c.graphId) || rows.has(c.graphId) || !Number.isFinite(at)) continue;
+    if (at < now - 7 * 86400_000 || (since && at < since)) continue;
+    rows.set(c.graphId, { id: c.graphId, title: 'Goal received', objective: null, at, source: 'comment' });
+  }
+  return [...rows.values()].sort((a, b) => b.at - a.at).slice(0, limit).map(r => {
+    const ageSeconds = Math.max(0, Math.floor((now - r.at) / 1000));
+    return { id: r.id, title: r.title, objective: r.objective, intuition: r.objective, intuitionId: null,
+      status: 'RECEIVED_NOT_VERIFIED', progress: { done: 0, total: 0 }, needsApproval: [], nodes: [], changes: [],
+      comments: (Array.isArray(comments) ? comments : []).filter(c => c.graphId === r.id && !c.nodeKey),
+      abilities: null, admittedAt: new Date(r.at).toISOString(),
+      pickup: { state: 'AURA_PICKUP_PENDING', cause: 'NO_MISSION_GRAPH_YET', source: r.source, ageSeconds,
+        stale: ageSeconds > 600, next: 'Aura has the goal; no mission graph exists yet. Nothing is verified.' } };
+  });
+}
+
 // The Gameboard shows a limited number of goals. An order written on a goal is activity too: without it, a goal that
 // agents still talk on falls outside the list and the operator never sees the order.
 // since: when the operator started the board over. Older goals keep their history but are not listed.
