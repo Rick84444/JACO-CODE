@@ -1,5 +1,6 @@
 // SEER Long-Horizon Mission Graph v1
 // SEER owns orchestration state; Nova remains the sole execution owner.
+import { deliveryEvidence, reviewTask, reviewResults } from './team-review-delivery.mjs';
 import { prepareStrategicPlan, projectStrategicBoard } from './seer-strategic-board.mjs';
 import { isStrategicStepExecutable } from '../../agents/lib/aura-strategic-board.mjs';
 import { compactStrategicBoard } from '../../agents/lib/strategic-context.mjs';
@@ -396,6 +397,28 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
     return checkpointRows(graphId).find(item => item.id === id);
   }
 
+  // Check again under the writer lock after reading runtime memory. Never
+  // substitute a team report for a dispatched or pending Nova action.
+  async function reconcileReview(graphId, { runtime, file } = {}) {
+    if (!reviewTask(get(graphId))) return false;
+    const entries = await reviewResults(graphId, runtime);
+    if (!entries?.length) return false;
+    return tx(() => {
+      const graph = get(graphId);
+      if (!reviewTask(graph)) return false;
+      assertOutcomeKnown(graphId);
+      if (db.prepare('SELECT 1 FROM mission_graph_dispatches WHERE graph_id=?').get(graphId)) return false;
+      const refs = deliveryEvidence(graph, entries, file);
+      if (!refs) return false;
+      db.prepare(`UPDATE mission_graph_nodes SET status='VERIFIED',evidence_refs=?,updated_at=?
+        WHERE graph_id=? AND node_key='review'`).run(js(refs), now(), graphId);
+      refresh(graphId);
+      makeCheckpoint(graphId, { label:'Team review delivered', node_key:'review', evidence_refs:refs });
+      emit('mission_graph.team_review.delivered', { graph_id:graphId, node_key:'review', evidence_refs:refs });
+      return true;
+    });
+  }
+
   function verify(graphId, key, input = {}) {
     return tx(() => {
       assertOutcomeKnown(graphId);
@@ -741,6 +764,7 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
     replan,
     recover,
     reconcileNova,
+    reconcileReview,
     cancel,
     quarantine,
     prepareDispatch,
