@@ -687,6 +687,11 @@ public class Probe {
   }
   // A program that does not answer in time is reported as unreadable. It never holds up the action.
   static Probe Ask(Func<Probe> look) { try { var t=Task.Factory.StartNew<Probe>(look); return t.Wait(700)?t.Result:null; } catch { return null; } }
+  // The first question to UI Automation starts it and takes far longer than the next ones. Asked once, before any input.
+  public static string Warm() {
+    try { var t=Task.Factory.StartNew<Probe>(()=>From(AutomationElement.RootElement,false)); return t.Wait(4000)?"READY":"SLOW"; }
+    catch(Exception e) { return e.GetBaseException().GetType().Name; }
+  }
   public static bool SecretField() { return AutomationElement.FocusedElement.Current.IsPassword; }
   public static Probe Focus(bool read) { return Ask(()=>From(AutomationElement.FocusedElement,read)); }
   public static Probe At(int x,int y) { return Ask(()=>From(AutomationElement.FromPoint(new System.Windows.Point(x,y)),false)); }
@@ -705,7 +710,8 @@ public class Probe {
 }
 '@
     [WinInput]::SecretField=[Delegate]::CreateDelegate([Func[bool]],[Probe].GetMethod('SecretField'))
-  } catch { $script:ProbeFailed=$true }
+    $script:ProbeState=[Probe]::Warm()
+  } catch { $script:ProbeFailed=$true;$script:ProbeState='NOT_AVAILABLE' }
 }
 function Get-Control($p) { if($null -eq $p){return $null}; return [ordered]@{name=$p.Name;type=$p.Kind} }
 # Deterministic Windows CI probe: compile Win32 bindings, exercise entropy and
@@ -740,7 +746,7 @@ param(
 )
 [WinInput]::ResetRequest($DeadlineMs)
 if($StageId){[WinInput]::StageFor($StageId)}
-if($Op -in @('screenshot','mouse_click','key_press','type_text')){Initialize-Probe}
+if($Op -in @('screenshot','mouse_click','key_press','type_text','self_test')){Initialize-Probe}
 $probe=-not $script:ProbeFailed
 if($Op -eq 'self_test'){
   $a=New-Object byte[] 4096
@@ -753,7 +759,7 @@ if($Op -eq 'self_test'){
   $rejected=$false
   try{[WinInput]::Configure(0,0,0,0,0,0,$false,0,0,$false)}catch{$rejected=$true}
   if(-not $rejected -or [WinInput]::DispatchAttempted){throw 'INVALID_BINDING_DISPATCHED'}
-  Write-Output '{"ok":true,"checks":3,"inputDispatched":false}'
+  [ordered]@{ok=$true;checks=3;inputDispatched=$false;fieldReader=$script:ProbeState} | ConvertTo-Json -Compress
   return
 }
 $mutating=$Op -in @('mouse_move','mouse_click','mouse_scroll','key_press','type_text')

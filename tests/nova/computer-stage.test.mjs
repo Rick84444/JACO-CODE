@@ -152,10 +152,11 @@ test('on Windows a real window gets the text while the glass gets the same keys,
   const line = async n => { for (const end = Date.now() + 40_000; Date.now() < end;) { const all = text.split('\n').filter(l => l.trim()); if (all.length > n) return JSON.parse(all[n]); await new Promise(r => setTimeout(r, 100)); } throw new Error('the test window did not answer: ' + text); };
   const w = await line(0);
   const at = { ExpectedHwnd: w.hwnd, ExpectedPid: w.pid, ExpectedLeft: w.x, ExpectedTop: w.y, ExpectedWidth: w.w, ExpectedHeight: w.h, Activate: true, Stage: true };
-  assert.equal((await bridge.send({ op: 'self_test', Stage: true }, 30_000)).ok, true);
+  const ready = await bridge.send({ op: 'self_test', Stage: true }, 30_000);
+  assert.deepEqual([ready.ok, ready.fieldReader], [true, 'READY']);
   const click = await bridge.send({ op: 'mouse_click', X: w.px, Y: w.py, Button: 'left', ...at }, 20_000);
   assert.equal(click.ok, true, JSON.stringify(click));
-  assert.deepEqual([click.effect.clicked.type, click.effect.keyboardIn.type], ['Edit', 'Edit']);
+  assert.deepEqual([click.effect.clicked?.type, click.effect.keyboardIn?.type], ['Edit', 'Edit'], JSON.stringify(click));
   // Capital, Swedish letter, AltGr and a character no key makes.
   const Text = 'Hej då @ €→';
   const typed = await bridge.send({ op: 'type_text', Text, ...at }, 20_000);
@@ -163,6 +164,7 @@ test('on Windows a real window gets the text while the glass gets the same keys,
   assert.equal(seen.filter(e => e.kind === 'char').map(e => String.fromCharCode(e.values[0])).join(''), Text);
   const keysFor = c => seen.find(e => e.kind === 'char' && e.values[0] === c.charCodeAt(0)).values.slice(1);
   assert.deepEqual([keysFor('H'), keysFor('å'), keysFor('@'), keysFor('→')], [[0xA0, 72], [0xDD], [0xA5, 50], []]);
+  t.diagnostic(JSON.stringify({ click: click.effect, typed: typed.effect, seen }));
   assert.deepEqual([typed.postconditionVerified, typed.effect.text, typed.effect.realKeys, typed.evidence], [true, 'PRESENT', Text.length - 1, 'text-read-back']);
   assert.deepEqual(seen.find(e => e.kind === 'aim').values.slice(2), [w.px, w.py]);
   assert.deepEqual(seen.find(e => e.kind === 'click').values, [w.px, w.py, 0]);
