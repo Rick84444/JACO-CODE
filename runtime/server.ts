@@ -103,6 +103,7 @@ import { MCP_INTEGRATION_CATALOG, pluginLoginPreset, marketplaceEntries, financi
 import { searchPluginRegistry } from './src/server/mcp/pluginRegistry.mjs';
 import { readGithubActions } from "./src/server/github/githubActions.mjs";
 import { createHuggingFaceAccount } from "./src/server/huggingface/huggingFaceAccount.mjs";
+import { eyesTopic, desktopFacts } from "../agents/lib/aura-immediate-context.mjs";
 import { auraChatViaSeer, AURA_CANONICAL_OBJECTIVE } from "../agents/lib/aura-seer-chat.mjs";
 import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget } from "../agents/lib/aura-always-answers.mjs";
 import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
@@ -6675,6 +6676,7 @@ const notifyPhone = async (action) => {
         activeFilePath,
         targetSubAgent,
         messagesHistory: messagesHistory || [],
+        desktopSnapshot: eyesTopic(userMsg,messagesHistory) ? desktopFacts(desktopHandsOff,()=>inspectPublishedFrame(witnessStreamDir())) : null,
         ragContext,
         chatMode: planningMode ? 'planning' : questionMode ? 'manual' : 'action',
         persona: auraState?.currentPersona || "default",
