@@ -20,10 +20,10 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   const change = async (title, body) => { fs.writeFileSync(path.join(dir, 'command.tmp'), JSON.stringify({ title, body })); fs.renameSync(path.join(dir, 'command.tmp'), path.join(dir, 'command.json')); await until(s => s.title === title && s.body === body); };
   const pressed = () => { try { return fs.readFileSync(path.join(dir, 'pressed.log'), 'utf8').split(/\r?\n/).filter(Boolean); } catch { return []; } };
   const { hwnd } = await until(s => s.hwnd);
-  const ask = request => {
+  const ask = (request, script = bridge) => {
     const requestFile = path.join(dir, 'request.json');
     fs.writeFileSync(requestFile, JSON.stringify({ hwnd, allowedProcesses: ['powershell'], blockedProcesses: ['keepass'], secretFieldPattern: '(?i)password', ...request }));
-    const out = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', bridge, '-RequestFile', requestFile], { encoding: 'utf8', timeout: 60_000 });
+    const out = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-RequestFile', requestFile], { encoding: 'utf8', timeout: 60_000 });
     return JSON.parse(out.stdout.trim().split('\n').at(-1));
   };
   const nodes = node => node ? [node, ...[].concat(node.children || []).flatMap(nodes)] : [];
@@ -62,5 +62,15 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
     await change('Doc B', 'theirs');
     assert.equal(ask({ command: 'invoke', selector: { name: 'Send', controlType: 'Button' }, expected }).refusal, 'DESKTOP_TRACTION_WINDOW_CHANGED');
     await wait(300); assert.deepEqual(pressed(), ['Open']);
+  });
+  // Negative control: the same window and requests against the faults these checks exist for.
+  await t.test('this test notices the old faults', async () => {
+    const source = fs.readFileSync(bridge, 'utf8'), broken = (name, from, to) => { assert.ok(source.includes(from)); const copy = path.join(dir, name); fs.writeFileSync(copy, source.replace(from, to)); return copy; };
+    const wildcard = broken('wildcard.ps1', 'if (-not (Test-SameText -Left $name.Trim() -Right $wantedName.Trim())) { continue }', 'if ($name -notlike "*$wantedName*") { continue }');
+    ask({ command: 'invoke', selector: { name: 'Save', controlType: 'Button' } }, wildcard); await wait(300);
+    assert.deepEqual(pressed(), ['Open', 'Save as']);
+    const unchecked = broken('unchecked.ps1', 'if ($mismatch) {', 'if ($false) {');
+    ask({ command: 'invoke', selector: { name: 'Send', controlType: 'Button' }, expected }, unchecked); await wait(300);
+    assert.deepEqual(pressed(), ['Open', 'Save as', 'Send']);
   });
 });
