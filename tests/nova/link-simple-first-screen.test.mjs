@@ -41,7 +41,7 @@ test('one visible connection status, green only after runtime identity reply', (
 });
 
 test('Windows setup and real compact gauges sit below the chat', () => {
-  assert.match(html, /Set up your Windows computer/);
+  assert.match(html, /Connect your computer/);
   assert.match(html, /href="\/install\.ps1" download>Download Windows starter/);
   assert.match(core, /id="computerGauges"/);
   for (const name of ['AI RUN COMPUTER', 'AI RUN YOUR WEB', 'LaserVision sees your screen', 'CDP drives your browser']) assert.ok(core.includes(name));

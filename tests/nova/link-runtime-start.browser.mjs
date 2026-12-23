@@ -25,6 +25,7 @@ try {
   });
   await page.addInitScript(() => {
     window.fixtureIdentityOk = false;
+    window.fixtureIdentityError = 'RUNTIME_UNAVAILABLE';
     window.WebSocket = class extends EventTarget {
       static OPEN = 1;
       constructor() { super(); this.readyState = 0; setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); }, 10); }
@@ -32,7 +33,7 @@ try {
         const { id, path } = JSON.parse(data);
         if (path !== '/api/runtime/identity') return;
         const status = window.fixtureIdentityOk ? 200 : 503;
-        const body = window.fixtureIdentityOk ? { success: true, version: '0.25.13', executionProfile: 'full' } : { error: 'RUNTIME_UNAVAILABLE' };
+        const body = window.fixtureIdentityOk ? { success: true, version: '0.25.13', executionProfile: 'full' } : { error: window.fixtureIdentityError };
         queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'rpc_result', id, status, body }) })));
       }
     };
@@ -54,9 +55,11 @@ try {
   await page.locator('#linkStartButton').click();
   await page.getByText(/Runtime identity check failed: RUNTIME_UNAVAILABLE/).waitFor();
   assert.equal(await page.locator('#workspace').isHidden(), true);
+  await page.evaluate(() => { window.fixtureIdentityError = 'RUNTIME_UNAVAILABLE_RETRY'; });
   await page.locator('#retry').click();
-  await page.getByText(/Runtime identity check failed: RUNTIME_UNAVAILABLE/).waitFor();
+  await page.getByText(/Runtime identity check failed: RUNTIME_UNAVAILABLE_RETRY/).waitFor();
   assert.equal(await page.locator('#state').getAttribute('data-connected'), 'false');
+  assert.equal(await page.locator('#pair').isVisible(), true);
 
   await page.evaluate(() => { window.fixtureIdentityOk = true; });
   await page.locator('#linkStartButton').click();
