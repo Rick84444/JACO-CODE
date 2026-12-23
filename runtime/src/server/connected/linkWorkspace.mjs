@@ -77,6 +77,15 @@ const MAX_CODE = 20_000, EXEC_DEFAULT_SECONDS = 30, EXEC_MAX_SECONDS = 40;
 export const touchesAccessSettings = code => /\/link\/workspace\/(standing-access|mission|access|mandate)\b/i.test(code);
 // Outgoing payments need the operator's own approval (AGENTS.md), so code that moves money is not run for a chat.
 export const movesMoney = code => /\b(stripe|paypal|swish|klarna|bankid)\b[^\n]*\b(charge|payout|transfer|pay|refund|create)\b|\bsend[-_ ]?money\b|\bwire[-_ ]?transfer\b/i.test(code);
+/**
+ * JACO loads keys into its own environment: model providers, its gateway, stored credentials. They belong to JACO, so a
+ * chat's code does not get them, and their values are removed from what it prints. The rest of the user's environment stays.
+ */
+export function jacoHeldSecrets(env = process.env, ownNames = []) {
+  const names = new Set(ownNames.filter(Boolean));
+  for (const name of Object.keys(env)) if (/^(JACO|NOVA|SEER|GATEWAY|STRIPE|CDP)_?.*(TOKEN|SECRET|KEY|PASSWORD)/i.test(name)) names.add(name);
+  return Object.fromEntries([...names].filter(name => env[name]).map(name => [name, String(env[name])]));
+}
 const isWindows = () => process.platform === 'win32';
 /** The program and arguments that run `code` in one language. Code travels as one argument: no temp file, nothing left behind. */
 export function execCommandLine(language, code, platform = process.platform) {
@@ -133,10 +142,10 @@ const inside = (base, target) => {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 /**
- * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean|(()=>boolean)}} options
+ * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, heldSecrets?:()=>Record<string,string>, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean|(()=>boolean)}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null, runExec = null, standingAccess: standingAccessOption = false, homedir = os.homedir },
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, heldSecrets = () => ({}), runNamed = null, runExec = null, standingAccess: standingAccessOption = false, homedir = os.homedir },
   processTools = createProcessTools()) {
   // Standing access is the operator's own local switch; it is read on every call so turning it off takes effect at once.
   const standingNow = typeof standingAccessOption === 'function' ? () => standingAccessOption() === true : () => standingAccessOption === true;
@@ -515,8 +524,11 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const preview = code.replace(/\s+/g, ' ').trim().slice(0, 160);
       const [file, args] = execCommandLine(lang, code);
       const run = runExec || runProgram;
-      const { exitCode, output, truncated, timedOut, missing } = await run(file, args, { cwd: project, env: process.env, timeoutMs: seconds * 1000, maxOutput: MAX_OUTPUT, onOutput });
-      const text = String(output || '').slice(-MAX_OUTPUT);
+      const held = heldSecrets(), env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !Object.hasOwn(held, name)));
+      const { exitCode, output, truncated, timedOut, missing } = await run(file, args, { cwd: project, env, timeoutMs: seconds * 1000, maxOutput: MAX_OUTPUT, onOutput });
+      let text = String(output || '');
+      for (const value of Object.values(held)) if (value.length >= 8) text = text.replaceAll(value, '[secret]');
+      text = text.slice(-MAX_OUTPUT);
       const done = exitCode === 0;
       const action = { id: newId(), type: 'shell_exec', createdAt: new Date().toISOString(), status: done ? 'executed' : 'failed', source: 'link-assistant',
         label: `${who} ran ${lang} code ${operator ? 'in the JACO Remote terminal' : 'under local access'}`, mandateId: (mandate?.id || null), command: preview, language: lang,
