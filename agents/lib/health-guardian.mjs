@@ -50,7 +50,18 @@ export async function guardianTick(c, state, {
   if (!unhealthy.length) {
     state.failures = 0;
     state.nextAttemptAt = 0;
+    state.optionalNextLogAt = 0;
     return { kind: 'HEALTHY', unhealthy };
+  }
+  // Browser attachment alone (bridges READY, no Core tab attached) must not
+  // churn the whole stack: on DicksDator this fired 291 guardian events with
+  // repeated full activate() / STARTUP_ALREADY_IN_PROGRESS while every
+  // critical service was READY, destabilizing the runtime it protects.
+  // Degrade visibly instead, logged at most once per 10-minute cooldown.
+  if (unhealthy.length === 1 && unhealthy[0] === 'browser-attachment') {
+    if (now < (state.optionalNextLogAt || 0)) return { kind: 'COOLDOWN', unhealthy };
+    state.optionalNextLogAt = now + 10 * 60_000;
+    return { kind: 'DEGRADED_OPTIONAL', unhealthy, recycling: null };
   }
   if (now < (state.nextAttemptAt || 0)) return { kind: 'COOLDOWN', unhealthy };
   // The owner is reverified in local-stack. Never terminate Workplace/Nova: it
