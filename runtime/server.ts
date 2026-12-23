@@ -40,7 +40,7 @@ import { NovaTractionEngine } from './src/server/nova/traction.js';
 import { IntuitionContractStore } from './src/server/autonomy/intuitionContractStore.js';
 import { createDesktopRouter } from './src/server/desktop/router.js';
 import { desktopTakeoverState } from './src/server/desktop/desktopTakeover.mjs';
-import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES } from './src/server/desktop/desktopHandsOff.js';
+import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES, BLOCKED_TITLE_PATTERN } from './src/server/desktop/desktopHandsOff.js';
 import { createScreenSession } from './src/server/screen/screenSession.mjs';
 import { createScreenControl } from './src/server/screen/screenControl.mjs';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
@@ -3014,10 +3014,12 @@ const notifyPhone = async (action) => {
     // Eyes and hands for any connected assistant, over the same perception stream, grant and verified executor.
     // Pixels leave the computer only with the operator's existing image opt-in.
     screen: createScreenSession({
-      observe: hwnd => desktopHandsOff.observe(hwnd), listWindows: () => desktopHandsOff.listWindows(),
+      observe: hwnd => desktopHandsOff.observe(hwnd), listWindows: () => desktopHandsOff.listWindows(-1),
       execute: action => desktopHandsOff.executeVerified(action), grant: () => screenControl.grant(),
       frame: () => inspectPublishedFrame(witnessStreamDir()), imagesAllowed: () => process.env.NOVA_ALLOW_CLOUD_IMAGES === '1',
-      blockedProcesses: BLOCKED_PROCESSES, askForControl: (label: string) => screenControl.ask(label),
+      // The operator's switches in Capabilities, read at every call like the desktop API does.
+      taskEnabled: (task: string) => connectedRuntime.capabilities?.isTaskEnabled?.(task) !== false && operatorTaskEnabled(WORKSPACE_ROOT, task),
+      blockedProcesses: BLOCKED_PROCESSES, blockedTitle: new RegExp(BLOCKED_TITLE_PATTERN.replace('(?i)', ''), 'i'), askForControl: (label: string) => screenControl.ask(label),
     }),
     // One eyes-and-hands status from the existing surfaces; nothing new is started here.
     eyesHandsStatus: async () => {

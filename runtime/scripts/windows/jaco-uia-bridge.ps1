@@ -331,6 +331,7 @@ function Convert-ElementToNode {
     enabled      = [bool]$current.IsEnabled
     offscreen    = [bool]$current.IsOffscreen
   }
+  if ($current.IsPassword) { $node.isPassword = $true }
 
   $patterns = @(Get-SupportedPatterns -Element $Element)
   if ($patterns.Count -gt 0) { $node.patterns = $patterns }
@@ -348,13 +349,14 @@ function Convert-ElementToNode {
   # except where the field is a secret, which is never copied into a snapshot.
   if ($patterns -contains 'Value') {
     $label = "$($current.Name) $($current.AutomationId)"
-    if ($script:SecretFieldPattern -and $label -match $script:SecretFieldPattern) {
+    if ($current.IsPassword -or ($script:SecretFieldPattern -and $label -match $script:SecretFieldPattern)) {
       $node.value = '[redacted: secret-bearing field]'
     } else {
       try {
         $valuePattern = $Element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         $text = $valuePattern.Current.Value
         if ($text) { $node.value = if ($text.Length -gt 400) { $text.Substring(0, 400) } else { $text } }
+        if ($text -and $text.Length -gt 400) { $node.valueLength = $text.Length }
         $node.readOnly = [bool]$valuePattern.Current.IsReadOnly
       } catch { }
     }
@@ -406,6 +408,38 @@ function Get-Observation {
 }
 
 # ── Element resolution ────────────────────────────────────────────────────────
+# Ordinal: PowerShell's own operators read * and [ as wildcards or skip invisible characters.
+function Test-SameText {
+  param([AllowEmptyString()][AllowNull()][string]$Left, [AllowEmptyString()][AllowNull()][string]$Right)
+  return [string]::Equals($Left, $Right, [System.StringComparison]::Ordinal)
+}
+
+# What the caller saw when it chose the target. Read again here, right before the action, because
+# a tab, a document or the field itself can change after the caller's last look.
+function Get-ExpectedMismatch {
+  param($Expected, [AllowEmptyString()][string]$Title, [int]$ProcessId, $Value = $null)
+  if ($null -eq $Expected) { return $null }
+  $has = { param($key) $Expected.PSObject.Properties[$key] -and $null -ne $Expected.$key }
+  if ((& $has 'title') -and -not (Test-SameText -Left ([string]$Expected.title) -Right $Title)) { return 'DESKTOP_TRACTION_WINDOW_CHANGED' }
+  if ((& $has 'processId') -and [int]$Expected.processId -ne $ProcessId) { return 'DESKTOP_TRACTION_WINDOW_CHANGED' }
+  if (& $has 'value') {
+    $now = [string]$Value
+    $length = if (& $has 'valueLength') { [int]$Expected.valueLength } else { ([string]$Expected.value).Length }
+    if ($now.Length -ne $length) { return 'DESKTOP_TRACTION_VALUE_CHANGED' }
+    if ($now.Length -gt 400) { $now = $now.Substring(0, 400) }
+    if (-not (Test-SameText -Left ([string]$Expected.value) -Right $now)) { return 'DESKTOP_TRACTION_VALUE_CHANGED' }
+  }
+  return $null
+}
+
+function Confirm-Expected {
+  param($WindowElement, $Value = $null)
+  if (-not $request.PSObject.Properties['expected']) { return }
+  $current = $WindowElement.Current
+  $mismatch = Get-ExpectedMismatch -Expected $request.expected -Title ([string]$current.Name) -ProcessId $current.ProcessId -Value $Value
+  if ($mismatch) { Write-Response (New-Response -Ok $false -Refusal $mismatch); exit 0 }
+}
+
 function Resolve-TargetElement {
   param($WindowElement, $Selector)
 
@@ -439,7 +473,8 @@ function Resolve-TargetElement {
       $current = $candidate.Current
       if ($wantedName) {
         $name = if ($current.Name) { $current.Name.ToLowerInvariant() } else { '' }
-        if ($name -notlike "*$wantedName*") { continue }
+        # The whole name, as the caller's own check compares it. A wildcard pressed "Save as" for "Save".
+        if (-not (Test-SameText -Left $name.Trim() -Right $wantedName.Trim())) { continue }
       }
       if ($wantedType) {
         $type = $current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
@@ -558,6 +593,7 @@ try {
       $summary = Get-ElementSummary -Element $element
       if (-not $summary.enabled) { throw "element '$($summary.name)' is disabled" }
       $summaryPatterns = @($summary.patterns)
+      Confirm-Expected -WindowElement $windowElement
       if ($summaryPatterns -contains 'Invoke') {
         $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
       } elseif ($summaryPatterns -contains 'SelectionItem') {
@@ -578,10 +614,12 @@ try {
       $element = Resolve-TargetElement -WindowElement $windowElement -Selector $request.selector
       $summary = Get-ElementSummary -Element $element
       if (@($summary.patterns) -notcontains 'Value') { throw "element '$($summary.name)' does not expose ValuePattern" }
+      if ($element.Current.IsPassword) { Write-Response (New-Response -Ok $false -Refusal 'a password field requires direct human entry'); exit 0 }
       $valuePattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
       if ($valuePattern.Current.IsReadOnly) { throw "element '$($summary.name)' is read-only" }
       [void](Restore-WindowIfMinimized -WindowElement $windowElement)
       $element.SetFocus()
+      Confirm-Expected -WindowElement $windowElement -Value $valuePattern.Current.Value
       $valuePattern.SetValue($text)
       Write-Response (New-Response -Ok $true -Data @{ element = $summary; characters = $text.Length })
       exit 0
@@ -593,6 +631,7 @@ try {
       if (@($summary.patterns) -notcontains 'Toggle') { throw "element '$($summary.name)' does not expose TogglePattern" }
       $pattern = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
       $before = $pattern.Current.ToggleState.ToString()
+      Confirm-Expected -WindowElement $windowElement
       $pattern.Toggle()
       Write-Response (New-Response -Ok $true -Data @{ element = $summary; before = $before; after = $pattern.Current.ToggleState.ToString() })
       exit 0
@@ -602,6 +641,7 @@ try {
       $element = Resolve-TargetElement -WindowElement $windowElement -Selector $request.selector
       $summary = Get-ElementSummary -Element $element
       if (@($summary.patterns) -notcontains 'SelectionItem') { throw "element '$($summary.name)' does not expose SelectionItemPattern" }
+      Confirm-Expected -WindowElement $windowElement
       $element.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
       Write-Response (New-Response -Ok $true -Data @{ element = $summary })
       exit 0
@@ -612,6 +652,7 @@ try {
       $summary = Get-ElementSummary -Element $element
       if (@($summary.patterns) -notcontains 'ExpandCollapse') { throw "element '$($summary.name)' does not expose ExpandCollapsePattern" }
       $pattern = $element.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+      Confirm-Expected -WindowElement $windowElement
       if ($command -eq 'expand') { $pattern.Expand() } else { $pattern.Collapse() }
       Write-Response (New-Response -Ok $true -Data @{ element = $summary; state = $pattern.Current.ExpandCollapseState.ToString() })
       exit 0
@@ -628,6 +669,7 @@ try {
       $patterns = @(Get-SupportedPatterns -Element $target)
       if (@($patterns) -notcontains 'Scroll') { throw 'target does not expose ScrollPattern' }
       $pattern = $target.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+      Confirm-Expected -WindowElement $windowElement
       $pattern.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::$amount)
       Write-Response (New-Response -Ok $true -Data @{ verticalPercent = $pattern.Current.VerticalScrollPercent })
       exit 0

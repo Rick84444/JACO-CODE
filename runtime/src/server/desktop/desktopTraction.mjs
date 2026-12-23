@@ -47,6 +47,17 @@ function attestedWindow(observation, hwnd) {
   return w;
 }
 
+/** What the caller saw when it chose the target: the same document, process and field content must still be there. */
+function assertExpected(observation, node, expected) {
+  if (!expected) return;
+  const w = observation.window;
+  if ((expected.title !== undefined && String(w.name ?? '') !== expected.title) ||
+      (expected.processId !== undefined && w.processId !== expected.processId)) throw Error('DESKTOP_TRACTION_WINDOW_CHANGED');
+  if (expected.value !== undefined && (String(node.value ?? '') !== expected.value || (node.valueLength ?? null) !== (expected.valueLength ?? null))) {
+    throw Error('DESKTOP_TRACTION_VALUE_CHANGED');
+  }
+}
+
 /**
  * Pure, non-actuating, fail-closed gate: bind the semantic target to the same
  * PID/HWND in TWO independent UIA snapshots before dispatch. Do not persist
@@ -75,6 +86,8 @@ export function verifyDesktopTraction(first, second, action, {
 
   const a = matchingTarget(first, selector);
   const b = matchingTarget(second, selector);
+  assertExpected(first, a, action.expected);
+  assertExpected(second, b, action.expected);
   if (identity(a) !== identity(b)) throw Error('DESKTOP_TRACTION_TARGET_CHANGED');
   if ((bounds(a) === null) !== (bounds(b) === null)) throw Error('DESKTOP_TRACTION_GEOMETRY_UNCERTAIN');
 

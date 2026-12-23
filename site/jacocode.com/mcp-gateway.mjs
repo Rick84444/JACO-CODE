@@ -205,6 +205,7 @@ const EXPLAIN = {
   SCREEN_PROGRAM_NOT_GRANTED: 'The user has not allowed control of that program. They choose programs in JACO on the computer.',
   SCREEN_SECRET_FIELD: 'That is a field for a password or code. The user fills it in.',
   SCREEN_CHANGED: 'The window or the element changed since you looked. Call jaco_see again.',
+  SCREEN_TURNED_OFF_BY_OPERATOR: 'The user has turned this off in JACO, under Capabilities. Only they can turn it on.',
   SCREEN_BUSY: 'Another desktop action is running. Wait a moment and try again.',
   SCREEN_ACTION_REFUSED: 'The desktop safety rules on the computer refused this action.',
   OUTCOME_UNKNOWN: 'The computer did not answer in time.',

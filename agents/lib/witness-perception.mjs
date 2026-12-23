@@ -329,7 +329,9 @@ export function inspectPublishedFrame(dir, { maxAgeMs = 3000, now = Date.now(), 
     return { state: 'CORRUPT', error: 'WITNESS_STREAM_HASH_MISMATCH', at: meta.at, ageMs, seq: meta.seq ?? null };
   if (ageMs > maxAgeMs) return { state: 'STALE', error: 'WITNESS_STREAM_STALE', at: meta.at, ageMs, seq: meta.seq ?? null, sha256: meta.sha256 };
   return { state: 'OK', error: null, at: meta.at, ageMs, seq: meta.seq, sessionId: meta.sessionId,
-    sha256: meta.sha256, changed: meta.changed === true, regions: meta.regions || [], png };
+    sha256: meta.sha256, changed: meta.changed === true, regions: meta.regions || [],
+    // Where on the screen the pixels are; without it nobody can cut out one window.
+    width: meta.width, height: meta.height, capture: meta.capture, png };
 }
 
 // Read the published frame for the operator view. Verified against its own metadata.

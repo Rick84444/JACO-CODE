@@ -36,6 +36,8 @@ export interface DesktopAction {
   text?: string;
   amount?: 'SmallIncrement' | 'SmallDecrement' | 'LargeIncrement' | 'LargeDecrement';
   wait_after_ms?: number;
+  /** What the caller saw. The action is refused, here and in the bridge, when any of it has changed. */
+  expected?: { title?: string; processId?: number; value?: string; valueLength?: number };
 }
 
 export interface DesktopGrant {
@@ -82,7 +84,7 @@ export const BLOCKED_TITLE_PATTERN =
   '(?i)(user account control|windows security|kontokontroll|sign in to|enter your (pin|password)|administrator: )';
 
 export const SECRET_FIELD_PATTERN =
-  '(?i)(password|l\\u00f6senord|passcode|pin\\b|otp|one.?time|verification code|api.?key|secret|token|seed phrase)';
+  '(?i)(password|l\\u00f6senord|passcode|pin\\b|otp|one.?time|verification code|api.?key|secret|token|seed phrase|s\\u00e4kerhetskod|security.?code|eng\\u00e5ngskod|verifieringskod|bank.?id|(card|kort).?(number|nummer)|\\bcv[vc])';
 
 /** Text that must be typed by a human, never driven into a field by an agent. */
 const SECRET_TEXT = /(password|lösenord|passcode|one.?time|otp|verification code|api.?key|secret|private.?key|seed phrase)/i;
@@ -104,6 +106,22 @@ function hashSnapshot(snapshot: unknown): string {
     return value;
   };
   return `sha256:${crypto.createHash('sha256').update(JSON.stringify(normalise(snapshot))).digest('hex')}`;
+}
+
+// Controls whose name is a fixed label. The name of a tab, a list row or a document can be what someone wrote.
+const LABEL_CONTROLS = new Set(['Button', 'SplitButton', 'MenuItem', 'CheckBox', 'RadioButton', 'Hyperlink']);
+
+/** The receipt as kept on disk: which program and control, never window titles or text from the screen. */
+function withoutScreenText(receipt: DesktopReceipt): DesktopReceipt {
+  const clean = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(clean);
+    if (!value || typeof value !== 'object') return value;
+    const { name, value: _value, root: _root, children: _children, ...rest } = value as Record<string, unknown>;
+    const output = Object.fromEntries(Object.entries(rest).map(([key, item]) => [key, clean(item)]));
+    return typeof name === 'string' && LABEL_CONTROLS.has(String(rest.controlType)) ? { name, ...output } : output;
+  };
+  return { ...receipt, window: clean(receipt.window) as Record<string, unknown> | null, result: clean(receipt.result),
+    ...(receipt.error ? { error: receipt.error.replace(/'.*'/s, "'...'") } : {}) };
 }
 
 interface BridgeResponse {
@@ -267,6 +285,8 @@ export class DesktopHandsOffClient {
   private windowsCache: { at: number; response: BridgeResponse } | null = null;
   public async listWindows(maxAgeMs = 1500): Promise<BridgeResponse> {
     if (this.windowsCache && Date.now() - this.windowsCache.at <= maxAgeMs) return this.windowsCache.response;
+    // A caller that asks for a fresh list must not get one that began before it asked.
+    if (maxAgeMs < 0 && this.windowsInFlight) await this.windowsInFlight.catch(() => null);
     if (!this.windowsInFlight) {
       this.windowsInFlight = this.runBridge({ command: 'windows' })
         .then(response => { if (response.ok) this.windowsCache = { at: Date.now(), response }; return response; })
@@ -379,6 +399,7 @@ export class DesktopHandsOffClient {
         selector: action.selector ?? null,
         text: action.text ?? null,
         amount: action.amount ?? null,
+        expected: action.expected ?? null,
         allowedProcesses: grant?.allowed_processes ?? [],
       });
 
@@ -433,7 +454,7 @@ export class DesktopHandsOffClient {
   }
 
   private appendReceipt(receipt: DesktopReceipt): void {
-    fs.appendFileSync(this.ledgerPath, `${JSON.stringify(receipt)}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.appendFileSync(this.ledgerPath, `${JSON.stringify(withoutScreenText(receipt))}\n`, { encoding: 'utf8', mode: 0o600 });
   }
 
   public async status(): Promise<Record<string, unknown>> {

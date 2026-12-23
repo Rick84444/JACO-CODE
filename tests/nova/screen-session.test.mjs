@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createScreenTurn } from '../../runtime/src/server/screen/screenTurn.mjs';
-import { encodePng, windowImage, MAX_IMAGE_BYTES } from '../../runtime/src/server/screen/screenImage.mjs';
+import { windowImage, MAX_IMAGE_BYTES } from '../../runtime/src/server/screen/screenImage.mjs';
+import { encodePng } from '../../runtime/src/server/connected/liveImage.mjs';
 import { createScreenSession } from '../../runtime/src/server/screen/screenSession.mjs';
 import { verifyDesktopTraction } from '../../runtime/src/server/desktop/desktopTraction.mjs';
 import { createLinkWorkspace } from '../../runtime/src/server/connected/linkWorkspace.mjs';
@@ -29,12 +30,13 @@ function desktop({ grant = GRANT, images = true } = {}) {
     const w = find(action.hwnd), hit = w.children.find(c => c.name === action.selector.name && c.controlType === action.selector.controlType);
     d.log.push({ window: w.title || w.name, process: w.processName, name: hit.name, type: action.type });
     if (action.type === 'set_value') { hit.value = action.text; d.typed.push(action.text); } else hit.pressed = (hit.pressed || 0) + 1;
-    return { success: true, verified: action.type === 'set_value', action_id: 'receipt-1' };
+    return { success: true, verified: action.type === 'set_value', after_hash: 'sha256:x', action_id: 'receipt-1' };
   };
   const noise = Buffer.alloc(1280 * 720 * 3); const random = prng(7); for (let i = 0; i < noise.length; i++) noise[i] = random(256);
   d.png = encodePng({ width: 1280, height: 720, data: noise });
-  d.frame = () => ({ state: 'OK', png: d.png, width: 1280, height: 720, capture: { x: 0, y: 0, width: 1920, height: 1080 }, at: 'now', seq: 1 });
-  d.session = createScreenSession({ observe: d.observe, execute: d.execute, grant: () => d.grant, frame: () => d.frame(), imagesAllowed: () => d.images, blockedProcesses: ['keepass'], now: () => d.clock,
+  let seq = 0;
+  d.frame = () => ({ state: 'OK', sessionId: 1, png: d.png, width: 1280, height: 720, capture: { x: 0, y: 0, width: 1920, height: 1080 }, at: new Date().toISOString(), seq: ++seq });
+  d.session = createScreenSession({ taskEnabled: () => true, observe: d.observe, execute: d.execute, grant: () => d.grant, frame: () => d.frame(), imagesAllowed: () => d.images, blockedProcesses: ['keepass'], now: () => d.clock,
     listWindows: async () => ({ ok: true, data: { windows: d.windows.map(({ children, ...w }) => w) } }) });
   return d;
 }
@@ -174,7 +176,7 @@ test('link workspace: permission, turn, receipts without the typed text, unknown
   assert.equal((await ws.screenAct({ holder: 'a', release: true })).released, true);
   assert.equal((await ws.screenAct({ holder: 'b', viewId: b2.viewId, element: numberOf(b2, 'Save'), action: 'click', chat: 'ChatGPT' })).status, 'DONE');
   const silent = createLinkWorkspace({ file: path.join(dir, 'state2', 'access.json'), root: () => project, protectedRoots: [path.join(dir, 'state2')], queue: x => actions.push(x), find: id => actions.find(x => x.id === id), standingAccess: true,
-    screen: createScreenSession({ observe: d.observe, listWindows: async () => ({ ok: false }), execute: async () => ({ success: false, error: 'bridge did not answer' }), grant: () => GRANT, frame: () => null, imagesAllowed: () => false }) });
+    screen: createScreenSession({ taskEnabled: () => true, observe: d.observe, listWindows: async () => ({ ok: false }), execute: async () => ({ success: false, error: 'bridge did not answer' }), grant: () => GRANT, frame: () => null, imagesAllowed: () => false }) });
   const v = await silent.screenSee({ holder: 'a' }), lost = await silent.screenAct({ holder: 'a', viewId: v.viewId, element: numberOf(v, 'Save'), action: 'click' });
   assert.equal(lost.status, 'UNKNOWN'); assert.equal(silent.status(lost.actionId).status, 'UNKNOWN');
 });

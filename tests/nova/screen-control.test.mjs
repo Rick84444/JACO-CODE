@@ -59,7 +59,7 @@ test('one decision on the phone gives control; a no is respected; a request expi
 test('chat to phone to action: refused, approved, looked again, done', async t => {
   const s = setup(t, { ...ENV, JACO_DESKTOP_GRANT_AT_START: '0' }); let pressed = 0;
   const window = { hwnd: 7, processId: 70, processName: 'notepad', name: 'Notes' }, root = { children: [{ name: 'Save', controlType: 'Button', enabled: true, patterns: ['Invoke'] }] };
-  const screen = createScreenSession({ observe: async () => ({ window, root }), listWindows: async () => ({ ok: true, data: { windows: [window] } }), execute: async () => { pressed++; return { success: true, verified: true }; }, grant: () => s.control.grant(), frame: () => null, imagesAllowed: () => false, askForControl: label => s.control.ask(label) });
+  const screen = createScreenSession({ taskEnabled: () => true, observe: async () => ({ window, root }), listWindows: async () => ({ ok: true, data: { windows: [window] } }), execute: async () => { pressed++; return { success: true, verified: true, after_hash: 'sha256:x' }; }, grant: () => s.control.grant(), frame: () => null, imagesAllowed: () => false, askForControl: label => s.control.ask(label) });
   const project = path.join(s.dir, 'p'); fs.mkdirSync(project);
   const ws = createLinkWorkspace({ file: path.join(s.dir, 'state', 'a.json'), root: () => project, protectedRoots: [path.join(s.dir, 'state')], queue: () => {}, find: () => null, standingAccess: true, screen });
   const act = v => ws.screenAct({ holder: 'a', viewId: v.viewId, element: 1, action: 'click', chat: 'Gemini' });
