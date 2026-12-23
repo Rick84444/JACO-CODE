@@ -19,6 +19,7 @@ export function reviewTask(graph) {
   const task = markers[0].slice(1,-1);
   // Only a delivery contract can be settled from the report itself.
   const legacy = n.contract.evidence === 'Numrerade steg, oklara ord och ett förenklingsförslag i teamposten.';
+  if (n.contract.evidence !== undefined && !legacy) return null;
   if (!legacy && n.contract.delivery !== 'team-report/v1') return null;
   if (Object.keys(n.contract).some(k => !['observation_only','delivery','evidence'].includes(k))) return null;
   return task;
@@ -34,7 +35,7 @@ export function deliveryEvidence(graph, entries, file = join(homedir(),'JACO Wor
     if (!task || task.holder || !task.proof?.trim() || task.proof.trim().length < 15) return null;
     const body = JSON.parse(task.body);
     if (body.goalId && body.goalId !== graph.id) return null;
-    if (graph.nodes[0].contract.delivery !== 'team-report/v1' &&
+    if (graph.nodes[0].contract.evidence !== undefined &&
       !(/\b1\.\s.+\b2\.\s/s.test(task.proof) && /oklara (?:ord|begrepp)\b/i.test(task.proof) && /förslag:/i.test(task.proof))) return null;
     const matches = entries.filter(e => e?.goalId === graph.id && e.kind === 'result' &&
       e.source === 'assistant' && e.text === task.proof && /^m-[a-f0-9]{10}$/.test(e.id));
