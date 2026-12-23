@@ -58,6 +58,7 @@ export function createComputerStage({ enabled = computerStageEnabled(), language
       else if (kind === 'char') say(w.type);
       else if (kind === 'hidden') say(w.hidden);
       else return;
+      // A character carries the keys that were really pressed for it, if any.
       row({ t: kind, v });
     },
     /** An action the program itself carried out (UI Automation). No key was pressed, so no key lights up. */

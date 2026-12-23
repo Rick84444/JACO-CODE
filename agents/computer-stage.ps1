@@ -7,7 +7,7 @@
 #
 # ASCII only: Windows PowerShell 5.1 reads a script without a byte order mark in the local code page.
 # Rows: {t:'aim',v:[x0,y0,x,y]} {t:'click',v:[x,y,button]} {t:'scroll',v:[x,y,delta]} {t:'mark',v:[x,y]}
-#       {t:'keys',v:[vk,...]} {t:'char',v:[code]} {t:'hidden'} {t:'say',s:'...'}
+#       {t:'keys',v:[vk,...]} {t:'char',v:[code,vk,...]} {t:'hidden'} {t:'say',s:'...'}
 param([string]$Proof = '', [int]$IdleSeconds = 90)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Web.Extensions
@@ -42,10 +42,8 @@ public static class Native {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
   [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScanEx(char c, IntPtr layout);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint MapVirtualKeyEx(uint code, uint kind, IntPtr layout);
   public static IntPtr Layout() { uint pid; return GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), out pid)); }
-  public static int KeyOf(char c, IntPtr layout) { return VkKeyScanEx(c, layout); }
   public static int VkOfScan(int scan, IntPtr layout) { return (int)MapVirtualKeyEx((uint)scan, 3, layout); }
   public static string LabelOf(int vk, IntPtr layout) {
     uint c = MapVirtualKeyEx((uint)vk, 2, layout) & 0x7fff;
@@ -138,7 +136,7 @@ public class Stage {
     r = Row(rows); Scans(r, 0x29, 0x29); Scans(r, 0x02, 0x0D); Key(r, 2, 0x08, "\u232B", 31);
     r = Row(rows); Key(r, 1.5, 0x09, "Tab", 31); Scans(r, 0x10, 0x1B); Key(r, 1.5, 0x0D, "Enter", 31);
     r = Row(rows); Key(r, 1.75, 0x14, "Caps", 31); Scans(r, 0x1E, 0x28); Scans(r, 0x2B, 0x2B); Key(r, 1.25, 0x0D, "\u21B5", 31);
-    r = Row(rows); Key(r, 1.5, 0x10, "Shift", 31); Scans(r, 0x56, 0x56); Scans(r, 0x2C, 0x35); Key(r, 2.5, 0x10, "Shift", 31);
+    r = Row(rows); Key(r, 1.5, 0xA0, "Shift", 31); Scans(r, 0x56, 0x56); Scans(r, 0x2C, 0x35); Key(r, 2.5, 0xA1, "Shift", 31);
     r = Row(rows); Key(r, 1.4, 0x11, "Ctrl", 31); Key(r, 1.1, 0x5B, "\u229E", 31); Key(r, 1.3, 0x12, "Alt", 31); Key(r, 5.9, 0x20, "", 31); Key(r, 1.3, 0xA5, "AltGr", 31);
     Key(r, 1, 0x25, "\u2190", 31); Key(r, 1, 0x26, "\u2191", 31); Key(r, 1, 0x28, "\u2193", 31); Key(r, 1, 0x27, "\u2192", 31);
 
@@ -214,15 +212,10 @@ public class Stage {
   }
   void Arrow() { arrow.BeginAnimation(UIElement.OpacityProperty, null); arrow.Opacity = 1; }
   public void Tail(string add) { typed += add; if (typed.Length > 30) typed = typed.Substring(typed.Length - 30); tail.Text = typed; }
-  void Down(int vk, bool hold) { List<GlassKey> found; if (keys.TryGetValue(vk, out found)) foreach (var k in found) if (hold) k.Hold(); else k.Press(vk >= 0x10 && vk <= 0x12 ? 150 : 95); }
-  public void Char(char c, bool hold) {
-    int found = c == '\n' || c == '\r' ? 0x0D : c == '\t' ? 0x09 : Native.KeyOf(c, layout);
-    if (found != -1 && (found & 0xffff) != 0xffff) {
-      int state = (found >> 8) & 7;
-      if ((state & 6) == 6) Down(0xA5, hold); else { if ((state & 2) != 0) Down(0x11, hold); if ((state & 4) != 0) Down(0x12, hold); }
-      if ((state & 1) != 0) Down(0x10, hold);
-      Down(found & 0xff, hold);
-    }
+  void Down(int vk, bool hold) { List<GlassKey> found; if (vk == 0x10) vk = 0xA0; if (keys.TryGetValue(vk, out found)) foreach (var k in found) if (hold) k.Hold(); else k.Press(vk == 0xA0 || vk == 0xA5 || vk == 0x11 || vk == 0x12 ? 150 : 95); }
+  // The keys come from the bridge: exactly those that were pressed. A character sent as text has none.
+  public void Char(char c, IList<int> pressed, bool hold) {
+    foreach (int vk in pressed) Down(vk, hold);
     Tail(c < 32 ? " " : c.ToString());
   }
   public void Say(string text) { caption.Text = text.Length > 60 ? text.Substring(0, 60) : text; }
@@ -236,7 +229,7 @@ public class Stage {
     else if ((kind == "click" || kind == "mark") && v.Count >= 2) { glide.Stop(); Clear(v[0], v[1]); At(v[0], v[1]); Arrow(); Ring(1.15); }
     else if (kind == "scroll" && v.Count == 3) { glide.Stop(); At(v[0], v[1]); Arrow(); Ring(0.6); }
     else if (kind == "keys") { tail.Text = typed = ""; foreach (int vk in v) Down(vk, false); }
-    else if (kind == "char" && v.Count == 1) Char((char)v[0], false);
+    else if (kind == "char" && v.Count >= 1) Char((char)v[0], v.GetRange(1, v.Count - 1), false);
     else if (kind == "hidden") { Tail("\u2022"); foreach (var k in letters) k.Press(20); }
   }
   public int Run(TextReader input, int idleSeconds) {
@@ -274,7 +267,7 @@ public class Stage {
 [void][Native]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $stage = New-Object Stage ([Native]::Layout())
 if ($Proof) {
-  $stage.Say('Aura types'); $stage.Tail('Hej d'); $stage.Char([char]0xC5, $true); $stage.Picture($Proof)
+  $stage.Say('Aura types'); $stage.Tail('Hej d'); $stage.Char([char]0xC5, [int[]](0xA0, 0xDD), $true); $stage.Picture($Proof)
   Write-Output '{"ok":true}'
   exit 0
 }

@@ -99,7 +99,8 @@ test('a key is shown after Windows accepted it, and a field that may be secret h
   const body = name => { const at = bridgeSource.indexOf(name); return bridgeSource.slice(at, bridgeSource.indexOf('\n  }\n', at)); };
   const typing = body('public static void TypeBatch');
   assert.ok(typing.indexOf('SendChecked(pair)') < typing.indexOf('Show("char"'));
-  assert.match(typing, /if\(hidden\)Show\("hidden",""\);else Show\("char"/);
+  assert.match(typing, /if\(hidden\)Show\("hidden",""\);\s+else Show\("char"/);
+  assert.match(typing, /pressed==null\?"":/, 'no key is reported for a character that was sent as text');
   const chord = body('public static void Chord');
   assert.ok(chord.indexOf('SendChecked(batch)') < chord.indexOf('Show("keys"'));
   assert.match(body('static bool Hidden()'), /SecretField==null\)return true[\s\S]*!look\.Wait\(700\)\|\|look\.Result[\s\S]*catch \{ return true; \}/);
@@ -128,13 +129,15 @@ test('on Windows clicks pass through the glass and it is left out of screenshots
 
 // A real window with one ordinary field and one password field, written to by the real bridge.
 const FORM = `Add-Type -AssemblyName System.Windows.Forms
+Add-Type -Namespace JacoTest -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr LoadKeyboardLayout(string id, uint flags);'
 $f = New-Object Windows.Forms.Form; $f.Text = 'JACO stage test'; $f.StartPosition = 'Manual'; $f.Left = 120; $f.Top = 90; $f.Width = 420; $f.Height = 220
 $a = New-Object Windows.Forms.TextBox; $a.Left = 20; $a.Top = 20; $a.Width = 300
 $b = New-Object Windows.Forms.TextBox; $b.Left = 20; $b.Top = 70; $b.Width = 300; $b.UseSystemPasswordChar = $true
 $f.Controls.AddRange(@($a, $b))
 $t = New-Object Windows.Forms.Timer; $t.Interval = 100
-$t.Add_Tick({ if ([Console]::In.Peek() -ne -1) { [void][Console]::ReadLine(); $t.Stop(); [Console]::WriteLine((@{ a = $a.Text; b = $b.Text } | ConvertTo-Json -Compress)); $f.Close() } })
-$f.Add_Shown({ $f.Activate(); $p = $a.PointToScreen((New-Object Drawing.Point 10, 8))
+$t.Add_Tick({ if ([Console]::In.Peek() -ne -1) { [void][Console]::ReadLine(); $t.Stop(); [Console]::WriteLine((@{ a = $a.Text; b = $b.Text; down = $script:down } | ConvertTo-Json -Compress)); $f.Close() } })
+$script:down = @(); $a.Add_KeyDown({ $script:down += [int]$_.KeyCode })
+$f.Add_Shown({ [void][JacoTest.Keys]::LoadKeyboardLayout('0000041D', 1); $f.Activate(); $p = $a.PointToScreen((New-Object Drawing.Point 10, 8))
   [Console]::WriteLine((@{ hwnd = [long]$f.Handle; pid = $PID; x = $f.Left; y = $f.Top; w = $f.Width; h = $f.Height; px = $p.X; py = $p.Y } | ConvertTo-Json -Compress)) })
 [void]$f.ShowDialog()
 `;
@@ -152,16 +155,28 @@ test('on Windows a real window gets the text while the glass gets the same keys,
   assert.equal((await bridge.send({ op: 'self_test', Stage: true }, 30_000)).ok, true);
   const click = await bridge.send({ op: 'mouse_click', X: w.px, Y: w.py, Button: 'left', ...at }, 20_000);
   assert.equal(click.ok, true, JSON.stringify(click));
-  const typed = await bridge.send({ op: 'type_text', Text: 'Hej då', ...at }, 20_000);
+  assert.deepEqual([click.effect.clicked.type, click.effect.keyboardIn.type], ['Edit', 'Edit']);
+  // Capital, Swedish letter, AltGr and a character no key makes.
+  const Text = 'Hej då @ €→';
+  const typed = await bridge.send({ op: 'type_text', Text, ...at }, 20_000);
   assert.equal(typed.ok, true, JSON.stringify(typed));
-  assert.equal(seen.filter(e => e.kind === 'char').map(e => String.fromCharCode(e.values[0])).join(''), 'Hej då');
+  assert.equal(seen.filter(e => e.kind === 'char').map(e => String.fromCharCode(e.values[0])).join(''), Text);
+  const keysFor = c => seen.find(e => e.kind === 'char' && e.values[0] === c.charCodeAt(0)).values.slice(1);
+  assert.deepEqual([keysFor('H'), keysFor('å'), keysFor('@'), keysFor('→')], [[0xA0, 72], [0xDD], [0xA5, 50], []]);
+  assert.deepEqual([typed.postconditionVerified, typed.effect.text, typed.effect.realKeys, typed.evidence], [true, 'PRESENT', Text.length - 1, 'text-read-back']);
   assert.deepEqual(seen.find(e => e.kind === 'aim').values.slice(2), [w.px, w.py]);
   assert.deepEqual(seen.find(e => e.kind === 'click').values, [w.px, w.py, 0]);
   assert.equal((await bridge.send({ op: 'key_press', Keys: 'tab', ...at }, 20_000)).ok, true);
   assert.deepEqual(seen.at(-1), { kind: 'keys', values: [9] });
   const before = seen.length;
-  assert.equal((await bridge.send({ op: 'type_text', Text: 'hemligt', ...at }, 20_000)).ok, true);
+  const secret = await bridge.send({ op: 'type_text', Text: 'hemligt', ...at }, 20_000);
+  assert.deepEqual([secret.ok, secret.postconditionVerified, secret.effect.text], [true, false, 'SECRET_FIELD']);
   assert.deepEqual(seen.slice(before), Array.from({ length: 7 }, () => ({ kind: 'hidden', values: [] })));
   form.stdin.write('\n');
-  assert.deepEqual(await line(1), { a: 'Hej då', b: 'hemligt' });
+  const end = await line(1);
+  assert.deepEqual([end.a, end.b], [Text, 'hemligt']);
+  // The window itself saw the keys the glass showed (Windows reports left and right Shift, Ctrl and Alt under one name each).
+  const plain = vk => ({ 0xA0: 16, 0xA5: 18 })[vk] ?? vk;
+  const shown = seen.filter(e => ['char', 'keys'].includes(e.kind)).flatMap(e => e.kind === 'char' ? e.values.slice(1) : e.values).map(plain).filter(vk => vk !== 9);
+  assert.deepEqual(end.down.filter(vk => ![9, 17, 231].includes(vk)), shown);
 });

@@ -178,7 +178,7 @@ public class WinInput {
     target=IntPtr.Zero;targetPid=0;pointRequired=false;
     DispatchAttempted=false;FocusDrifted=false;PostDispatchHwnd=0;CursorChanged=false;
     deadlineMs=deadline;
-    stageId=null;
+    stageId=null;KeysPressed=0;
   }
   // What the glass keyboard shows (agents/computer-stage.ps1). Written only after Windows accepted the input, on the same
   // private pipe as the receipt, never to disk. Showing must never change the action, so a failed write is ignored.
@@ -385,6 +385,52 @@ public class WinInput {
     SendChecked(batch);
     Show("keys",String.Join(",",Array.ConvertAll(keys,k=>k.ToString())));
   }
+  // Real key presses. A character is typed with the keys that produce it on the target's own keyboard layout, checked with
+  // Windows first. Anything else (other scripts, emoji, dead keys, new lines, a modifier the person holds down) is sent as text,
+  // as before, and then no key is reported as pressed.
+  [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern short VkKeyScanEx(char c,IntPtr layout);
+  [DllImport("user32.dll")] private static extern uint MapVirtualKeyEx(uint code,uint kind,IntPtr layout);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int ToUnicodeEx(uint vk,uint scan,byte[] state,[Out] char[] text,int size,uint flags,IntPtr layout);
+  [DllImport("user32.dll")] private static extern short GetKeyState(int key);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder name,int size);
+  public static int KeysPressed {get;private set;}
+  static IntPtr TargetLayout() {
+    var name=new System.Text.StringBuilder(64);uint pid;
+    // A console answers with the layout of another thread, so it keeps receiving text.
+    if(GetClassName(target,name,64)==0||name.ToString()=="ConsoleWindowClass")return IntPtr.Zero;
+    return GetKeyboardLayout(GetWindowThreadProcessId(target,out pid));
+  }
+  static ushort[] RealKeys(char c,IntPtr layout) {
+    if(layout==IntPtr.Zero||c<32)return null;
+    foreach(int held in new int[]{0x10,0x11,0x12,0x5B,0x5C})if((GetAsyncKeyState(held)&0x8000)!=0)return null;
+    int found=VkKeyScanEx(c,layout);
+    int vk=found&0xff,shift=(found>>8)&0xff;
+    if((found&0xffff)==0xffff||(shift!=0&&shift!=1&&shift!=6&&shift!=7))return null;
+    byte[] state=new byte[256];
+    if((shift&1)!=0)state[0x10]=state[0xA0]=0x80;
+    if((shift&6)==6)state[0x11]=state[0xA2]=state[0x12]=state[0xA5]=0x80;
+    state[0x14]=(byte)(GetKeyState(0x14)&1);
+    char[] made=new char[8];
+    // Flag 4: ask without touching the person's keyboard state.
+    if(ToUnicodeEx((uint)vk,MapVirtualKeyEx((uint)vk,0,layout),state,made,8,4,layout)!=1||made[0]!=c)return null;
+    var keys=new System.Collections.Generic.List<ushort>();
+    if((shift&6)==6)keys.Add(0xA5);
+    if((shift&1)!=0)keys.Add(0xA0);
+    keys.Add((ushort)vk);
+    return keys.ToArray();
+  }
+  // Down in order and up in reverse, in one block, so a modifier can never be left down.
+  static INPUT[] Strokes(ushort[] keys,IntPtr layout) {
+    INPUT[] batch=new INPUT[keys.Length*2];
+    for(int i=0;i<keys.Length;i++)foreach(bool up in new bool[]{false,true}){
+      int at=up?batch.Length-1-i:i;
+      batch[at].type=INPUT_KEYBOARD;batch[at].u.ki.wVk=keys[i];
+      batch[at].u.ki.wScan=(ushort)MapVirtualKeyEx(keys[i],0,layout);
+      batch[at].u.ki.dwFlags=(up?KEYEVENTF_KEYUP:0)|(keys[i]==0xA5?1u:0u);
+    }
+    return batch;
+  }
   // One character per send with a short pause. A single block of every key-down and key-up made the Windows 11 Notepad keep
   // the first characters and repeat the last one ("Aura 444444444444444", 2026-11-25); plain text boxes were unaffected.
   // SendChecked re-verifies the foreground window before and after each character, so typing stops the moment focus moves.
@@ -393,15 +439,22 @@ public class WinInput {
     // Short texts are typed at a pace the eye can follow while the glass keyboard is on; long ones keep the old pace.
     int pace=Staged?Math.Max(12,Math.Min(45,4000/text.Length)):12;
     bool hidden=Staged&&Hidden();
+    IntPtr layout=TargetLayout();
     for(int i=0;i<text.Length;i++){
+      ushort[] pressed=RealKeys(text[i],layout);
       INPUT[] pair=new INPUT[2];
-      pair[0].type=INPUT_KEYBOARD;pair[0].u.ki.wScan=text[i];pair[0].u.ki.dwFlags=4;
-      pair[1].type=INPUT_KEYBOARD;pair[1].u.ki.wScan=text[i];pair[1].u.ki.dwFlags=6;
+      if(pressed!=null)pair=Strokes(pressed,layout);
+      else {
+        pair[0].type=INPUT_KEYBOARD;pair[0].u.ki.wScan=text[i];pair[0].u.ki.dwFlags=4;
+        pair[1].type=INPUT_KEYBOARD;pair[1].u.ki.wScan=text[i];pair[1].u.ki.dwFlags=6;
+      }
       SendChecked(pair);
+      if(pressed!=null)KeysPressed++;
       if(Staged){
         // A tab or a new line can move to another field.
         if(text[i]=='\t'||text[i]=='\r'||text[i]=='\n')hidden=Hidden();
-        if(hidden)Show("hidden","");else Show("char",((int)text[i]).ToString());
+        if(hidden)Show("hidden","");
+        else Show("char",(int)text[i]+(pressed==null?"":","+String.Join(",",Array.ConvertAll(pressed,k=>k.ToString()))));
       }
       if(i+1<text.Length)System.Threading.Thread.Sleep(pace);
     }
@@ -605,17 +658,56 @@ function Measure-Roi($before,$after) {
   $signal=if($entropy -ge 0.45 -and $ratio -ge 0.015){'VISUAL_CHANGE_DETECTED'}elseif($ratio -gt 0){'VISUAL_CHANGE_WEAK'}else{'NO_VISUAL_CHANGE_DETECTED'}
   return [ordered]@{signal=$signal;changedPixelRatio=[Math]::Round($ratio,4);deltaEntropyBits=[Math]::Round($entropy,4)}
 }
-# Reads one fact for the glass keyboard: is the field with the keyboard focus a password field? Without an answer it counts as one.
-function Initialize-Stage {
-  if($script:StageReady){return}
-  $script:StageReady=$true
+# What an agent needs to know after it acted: which control was clicked, which field has the keyboard, and whether the text is
+# really there. The field is read here and compared here; its content never leaves this process. Password fields are not read.
+function Initialize-Probe {
+  if($script:ProbeReady){return}
+  $script:ProbeReady=$true
   try {
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
     $refs=@([System.Windows.Automation.AutomationElement],[System.Windows.Automation.ControlType],[System.Windows.Point] | ForEach-Object {$_.Assembly.Location})
-    Add-Type -ReferencedAssemblies $refs -TypeDefinition 'using System.Windows.Automation; public static class StageField { public static bool Secret() { AutomationElement e=AutomationElement.FocusedElement; return e==null||e.Current.IsPassword; } }' -ErrorAction Stop
-    [WinInput]::SecretField=[Delegate]::CreateDelegate([Func[bool]],[StageField].GetMethod('Secret'))
-  } catch { }
+    Add-Type -ReferencedAssemblies $refs -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Threading.Tasks;
+using System.Windows.Automation;
+using System.Windows.Automation.Text;
+public class Probe {
+  public string Name="",Kind="",Id="",Text; public bool Secret=true;
+  static Probe From(AutomationElement e,bool read) {
+    if(e==null)return null;
+    var p=new Probe{Secret=e.Current.IsPassword,Id=String.Join(".",Array.ConvertAll(e.GetRuntimeId(),n=>n.ToString()))};
+    string name=e.Current.Name??"";p.Name=name.Length>80?name.Substring(0,80):name;
+    p.Kind=(e.Current.ControlType.ProgrammaticName??"").Replace("ControlType.","");
+    object pattern;
+    if(read&&!p.Secret){
+      if(e.TryGetCurrentPattern(ValuePattern.Pattern,out pattern))p.Text=((ValuePattern)pattern).Current.Value;
+      else if(e.TryGetCurrentPattern(TextPattern.Pattern,out pattern))p.Text=((TextPattern)pattern).DocumentRange.GetText(200000);
+    }
+    return p;
+  }
+  // A program that does not answer in time is reported as unreadable. It never holds up the action.
+  static Probe Ask(Func<Probe> look) { try { var t=Task.Factory.StartNew<Probe>(look); return t.Wait(700)?t.Result:null; } catch { return null; } }
+  public static bool SecretField() { return AutomationElement.FocusedElement.Current.IsPassword; }
+  public static Probe Focus(bool read) { return Ask(()=>From(AutomationElement.FocusedElement,read)); }
+  public static Probe At(int x,int y) { return Ask(()=>From(AutomationElement.FromPoint(new System.Windows.Point(x,y)),false)); }
+  static string Plain(string s) { return s.Replace("\r","").Replace("\n","").Replace("\u00a0"," "); }
+  static int Count(string all,string part) { int n=0; for(int i=all.IndexOf(part,StringComparison.Ordinal);i>=0;i=all.IndexOf(part,i+1,StringComparison.Ordinal))n++; return n; }
+  // PRESENT needs one more occurrence than before, in the same field. Text that was already there proves nothing.
+  public static string Landed(Probe before,Probe after,string typed) {
+    if(before==null||after==null)return "UNREADABLE";
+    if(before.Secret||after.Secret)return "SECRET_FIELD";
+    if(before.Id!=after.Id)return "FIELD_CHANGED";
+    if(before.Text==null||after.Text==null)return "UNREADABLE";
+    string part=Plain(typed);
+    if(part.Trim().Length==0)return "UNREADABLE";
+    return Count(Plain(after.Text),part)>Count(Plain(before.Text),part)?"PRESENT":"NOT_FOUND";
+  }
 }
+'@
+    [WinInput]::SecretField=[Delegate]::CreateDelegate([Func[bool]],[Probe].GetMethod('SecretField'))
+  } catch { $script:ProbeFailed=$true }
+}
+function Get-Control($p) { if($null -eq $p){return $null}; return [ordered]@{name=$p.Name;type=$p.Kind} }
 # Deterministic Windows CI probe: compile Win32 bindings, exercise entropy and
 # invalid-binding refusal; never dispatch an actual input event.
 function Invoke-BridgeRequest {
@@ -647,7 +739,9 @@ param(
   [string]$StageId=""
 )
 [WinInput]::ResetRequest($DeadlineMs)
-if($StageId){Initialize-Stage;[WinInput]::StageFor($StageId)}
+if($StageId){[WinInput]::StageFor($StageId)}
+if($Op -in @('screenshot','mouse_click','key_press','type_text')){Initialize-Probe}
+$probe=-not $script:ProbeFailed
 if($Op -eq 'self_test'){
   $a=New-Object byte[] 4096
   $b=New-Object byte[] 4096
@@ -674,6 +768,9 @@ if($mutating){
       Do-MouseMove $X $Y
       Start-Sleep -Milliseconds 80
     }
+    $hit=$null;$landed=$null;$field=$null
+    if($probe -and $Op -eq 'mouse_click'){$hit=[Probe]::At($X,$Y)}
+    if($probe -and $Op -eq 'type_text'){$field=[Probe]::Focus($true)}
     $before=$null
     if($MeasureEntropy -and $Op -eq 'mouse_click'){
       try{$before=Get-GrayRoi $X $Y}catch{$visual=[ordered]@{signal='UNAVAILABLE'}}
@@ -695,7 +792,15 @@ if($mutating){
         $visual=Measure-Roi $before $after
       }catch{$visual=[ordered]@{signal='UNAVAILABLE_OR_TARGET_CHANGED'}}
     }
-    [ordered]@{ok=$true;verified=$true;outcomeUnknown=$false;postconditionVerified=$false;focusDriftedDuringDispatch=[WinInput]::FocusDrifted;evidence=$(if($Op -eq 'mouse_move'){'cursor-position-observed'}else{'input-dispatch-only'});visualObservation=$visual;telemetry=[ordered]@{hwnd=$ExpectedHwnd;pid=$ExpectedPid;postDispatchHwnd=[WinInput]::PostDispatchHwnd;dispatchAttempted=[WinInput]::DispatchAttempted;cursorMoveAttempted=[WinInput]::CursorChanged}} | ConvertTo-Json -Depth 5 -Compress
+    if($Op -eq 'type_text'){
+      Start-Sleep -Milliseconds 80
+      $now=if($probe){[Probe]::Focus($true)}else{$null}
+      $landed=if($probe){[Probe]::Landed($field,$now,$Text)}else{'UNREADABLE'}
+      # Some programs show the text a moment later. Look once more before saying it is missing.
+      if($landed -eq 'NOT_FOUND'){Start-Sleep -Milliseconds 350;$now=[Probe]::Focus($true);$landed=[Probe]::Landed($field,$now,$Text)}
+      $field=$now
+    }elseif($probe -and $Op -in @('mouse_click','key_press')){Start-Sleep -Milliseconds 60;$field=[Probe]::Focus($false)}
+    [ordered]@{ok=$true;verified=$true;outcomeUnknown=$false;postconditionVerified=($landed -eq 'PRESENT');effect=[ordered]@{clicked=(Get-Control $hit);keyboardIn=(Get-Control $field);text=$landed;realKeys=[WinInput]::KeysPressed};focusDriftedDuringDispatch=[WinInput]::FocusDrifted;evidence=$(if($Op -eq 'mouse_move'){'cursor-position-observed'}elseif($landed -eq 'PRESENT'){'text-read-back'}else{'input-dispatch-only'});visualObservation=$visual;telemetry=[ordered]@{hwnd=$ExpectedHwnd;pid=$ExpectedPid;postDispatchHwnd=[WinInput]::PostDispatchHwnd;dispatchAttempted=[WinInput]::DispatchAttempted;cursorMoveAttempted=[WinInput]::CursorChanged}} | ConvertTo-Json -Depth 5 -Compress
   } catch {
     $unknown=[WinInput]::DispatchAttempted -or ($Op -eq 'mouse_move' -and [WinInput]::CursorChanged)
     # Do not leak typed text or arbitrary exception content in the receipt.

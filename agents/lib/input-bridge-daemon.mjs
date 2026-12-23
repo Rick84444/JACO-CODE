@@ -69,7 +69,7 @@ export function createInputBridgeDaemon(scriptPath,{spawnImpl=spawn,platform=pro
     if(retiring)return Promise.resolve(fail('BRIDGE_NOT_DISPATCHED'));
     if(platform!=='win32'||closed)return Promise.resolve(fail('BRIDGE_UNAVAILABLE'));
     if(!payload||!OPS.has(payload.op)||queued>=8)return Promise.resolve(fail('BRIDGE_REQUEST_REFUSED'));
-    const deadline=Date.now()+Math.max(100,Math.min(30000,Number(timeoutMs)||10000));
+    const deadline=Date.now()+Math.max(100,Math.min(60000,Number(timeoutMs)||10000));
     let body;try{body=JSON.stringify({...payload,DeadlineMs:deadline,reqId:randomUUID()});}catch{return Promise.resolve(fail('BRIDGE_INVALID_REQUEST'));}
     if(body.length>MAX)return Promise.resolve(fail('BRIDGE_REQUEST_TOO_LARGE'));
     const reqId=JSON.parse(body).reqId;
