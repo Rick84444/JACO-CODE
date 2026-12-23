@@ -28,6 +28,8 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   };
   const nodes = node => node ? [node, ...[].concat(node.children || []).flatMap(nodes)] : [];
   const seen = ask({ command: 'observe', maxDepth: 5, maxNodes: 200 }).data, find = name => nodes(seen.root).find(n => n.name === name);
+  t.diagnostic(`observed: ${JSON.stringify(seen).slice(0, 3000)}`);
+  assert.ok(find('Open') && find('Field two'), 'the test window is not readable, so nothing below would prove anything');
   const expected = { title: seen.window.name, processId: seen.window.processId };
 
   await t.test('control: the named button is pressed', async () => {
