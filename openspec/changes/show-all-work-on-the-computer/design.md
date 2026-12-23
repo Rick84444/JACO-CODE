@@ -6,4 +6,4 @@ The runtime writes bounded, redacted lines to a private feed file, and a small P
 
 Rejected: running the commands inside the visible window. That would change how output, exit codes and time limits are captured, and a keypress could disturb the work.
 
-Known limits: mission output appears when a step ends, not line by line. Model calls and JACO's own upkeep are not tools and are not shown. The window is part of the screen, so it can cover what Laser Vision looks at.
+Known limits: mission output appears when a step ends, not line by line. Model calls and JACO's own upkeep are not tools and are not shown. The window is part of the screen, so it can cover what JACO Witness looks at.
