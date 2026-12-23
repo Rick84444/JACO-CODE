@@ -1,5 +1,5 @@
 ; Native Windows setup, built on windows-latest with the exact verified payload.
-; Build: ISCC.exe /DJacoVersion=0.25.16 /DJacoNodeSha256=<sha256> /DPayloadDir=C:\...\payload /DOutputDir=C:\...\out JACO.iss
+; Build: ISCC.exe /DJacoVersion=0.25.18 /DJacoNodeSha256=<sha256> /DPayloadDir=C:\...\payload /DOutputDir=C:\...\out JACO.iss
 #ifndef JacoVersion
   #error JacoVersion is required
 #endif
@@ -49,7 +49,9 @@ VersionInfoVersion={#JacoVersion}.0
 
 [Files]
 Source: "{#PayloadDir}\windows\product\JACO-Upgrade-Preflight.exe"; Flags: dontcopy
-Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: ".env,.git\*,logs\*,.jaco\*,*.log"
+Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: ".env,.git\*,logs\*,.jaco\*,*.log,tools\node\node.exe"
+; The bundled Node is the running runtime: never force-replace an identical locked node.exe (DeleteFile code 5 rolled back the whole upgrade and deleted new files). A newer Node version still replaces it.
+Source: "{#PayloadDir}\tools\node\node.exe"; DestDir: "{app}\tools\node"
 Source: "{#SourcePath}Start-JACO.ps1"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}JACO-launch.vbs"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}version.json"; DestDir: "{app}\windows\product"; Flags: ignoreversion
