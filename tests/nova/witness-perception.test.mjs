@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
-import { mkdtempSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, writeFileSync, readFileSync, renameSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -222,13 +223,19 @@ test('a dead stream names itself STALE, CORRUPT or MISSING instead of reading as
   assert.deepEqual(inspectPublishedFrame(dir, { now: clock.now() }),
     { state: 'MISSING', error: 'WITNESS_STREAM_MISSING' });
   const p = createWitnessPerception({ capture: shot(blank), intervalMs: 400, publishDir: dir, ...clock });
-  p.start(); await clock.advance(1); await p.stop();
+  p.start(); await clock.advance(1);
   assert.equal(inspectPublishedFrame(dir, { now: clock.now() }).state, 'OK');
   const stale = inspectPublishedFrame(dir, { now: clock.now() + 60_000 });
   assert.equal(stale.state, 'STALE'); assert.equal(stale.error, 'WITNESS_STREAM_STALE');
   assert.equal(stale.ageMs, 60_001); assert.equal(readPublishedFrame(dir, { now: clock.now() + 60_000 }), null);
-  // Corrupt the frame bytes: hash no longer matches its metadata.
-  writeFileSync(path.join(dir, 'stream.png'), dialog);
+  await p.stop();
+  // Stop clears the published frame instead of leaving it readable as live.
+  assert.equal(inspectPublishedFrame(dir, { now: clock.now() }).state, 'MISSING');
+  // Corrupt the named frame bytes: hash no longer matches its metadata.
+  const meta = { schema: 'jaco.witness-frame/v1', seq: 9, at: new Date(clock.now()).toISOString(),
+    sha256: createHash('sha256').update(blank).digest('hex'), sessionId: 1, file: 'stream-9.png' };
+  writeFileSync(path.join(dir, 'stream-9.png'), dialog);
+  writeFileSync(path.join(dir, 'stream.json'), JSON.stringify(meta));
   const corrupt = inspectPublishedFrame(dir, { now: clock.now() });
   assert.equal(corrupt.state, 'CORRUPT'); assert.equal(corrupt.error, 'WITNESS_STREAM_HASH_MISMATCH');
   writeFileSync(path.join(dir, 'stream.json'), '{not json');
@@ -246,4 +253,87 @@ test('starting perception regenerates the stream instead of serving the previous
   const frame = inspectPublishedFrame(dir, { now: clock.now() });
   assert.equal(frame.state, 'OK'); assert.equal(frame.seq, 1);
   await p.stop();
+});
+
+test('published frames are versioned and the pointer names the hashed file', async () => {
+  const clock = fakeClock(); const dir = mkdtempSync(path.join(tmpdir(), 'lvp-versioned-'));
+  let current = blank;
+  const p = createWitnessPerception({ capture: () => shot(current)(), intervalMs: 400, publishDir: dir, ...clock });
+  p.start(); await clock.advance(1);
+  let meta = JSON.parse(readFileSync(path.join(dir, 'stream.json'), 'utf8'));
+  assert.equal(meta.file, 'stream-1.png');
+  assert.equal(meta.sha256, createHash('sha256').update(blank).digest('hex'));
+  assert.equal(existsSync(path.join(dir, 'stream.png')), false);
+  assert.equal(inspectPublishedFrame(dir, { now: clock.now() }).file, 'stream-1.png');
+  current = dialog; await clock.advance(400);
+  meta = JSON.parse(readFileSync(path.join(dir, 'stream.json'), 'utf8'));
+  assert.equal(meta.file, 'stream-2.png');
+  // Previous frame stays for a reader holding the old pointer; older ones prune.
+  assert.equal(existsSync(path.join(dir, 'stream-1.png')), true);
+  await clock.advance(400);
+  assert.equal(existsSync(path.join(dir, 'stream-1.png')), false);
+  assert.equal(existsSync(path.join(dir, 'stream-2.png')), true);
+  assert.equal(readdirSync(dir).some(name => name.endsWith('.tmp')), false);
+  await p.stop();
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test('a reader mid-publish sees the previous complete frame, never a hash mismatch', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lvp-midpublish-'));
+  const now = Date.now();
+  writeFileSync(path.join(dir, 'stream-1.png'), blank);
+  writeFileSync(path.join(dir, 'stream.json'), JSON.stringify({ schema: 'jaco.witness-frame/v1', seq: 1,
+    at: new Date(now).toISOString(), sha256: createHash('sha256').update(blank).digest('hex'), sessionId: 1, file: 'stream-1.png' }));
+  // Next frame file has landed but the pointer has not swapped yet.
+  writeFileSync(path.join(dir, 'stream-2.png'), dialog);
+  const frame = inspectPublishedFrame(dir, { now });
+  assert.equal(frame.state, 'OK'); assert.equal(frame.seq, 1);
+  // A pointer naming a path outside the stream dir is corrupt, never followed.
+  writeFileSync(path.join(dir, 'stream.json'), JSON.stringify({ schema: 'jaco.witness-frame/v1', seq: 2,
+    at: new Date(now).toISOString(), sha256: createHash('sha256').update(dialog).digest('hex'), sessionId: 1, file: '../stream-2.png' }));
+  assert.equal(inspectPublishedFrame(dir, { now }).error, 'WITNESS_STREAM_META_INVALID');
+  // Legacy pointer without a file field still reads stream.png.
+  writeFileSync(path.join(dir, 'stream.png'), blank);
+  writeFileSync(path.join(dir, 'stream.json'), JSON.stringify({ schema: 'jaco.witness-frame/v1', seq: 3,
+    at: new Date(now).toISOString(), sha256: createHash('sha256').update(blank).digest('hex'), sessionId: 1 }));
+  assert.equal(inspectPublishedFrame(dir, { now }).state, 'OK');
+});
+
+test('publish retries a Windows rename refusal instead of dropping the frame', async () => {
+  const clock = fakeClock(); const dir = mkdtempSync(path.join(tmpdir(), 'lvp-rename-'));
+  let refusals = 0;
+  const renameImpl = (from, to) => {
+    if (refusals < 2) { refusals++; const error = new Error('busy'); error.code = 'EPERM'; throw error; }
+    renameSync(from, to);
+  };
+  const p = createWitnessPerception({ capture: shot(blank), intervalMs: 400, publishDir: dir,
+    renameImpl, renameRetryDelayMs: 1, ...clock });
+  p.start(); await clock.advance(1);
+  assert.equal(refusals, 2);
+  assert.equal(inspectPublishedFrame(dir, { now: clock.now() }).state, 'OK');
+  await p.stop();
+});
+
+test('a capture landing after stop publishes nothing, and restart runs one loop', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lvp-stopgen-'));
+  let release;
+  let first = true;
+  const capture = () => {
+    if (first) { first = false; return new Promise(resolve => { release = () => resolve({ ok: true, sessionId: 1, width: W, height: H, capture: { x: 0, y: 0, width: 1600, height: 900 }, png: blank }); }); }
+    return shot(dialog)();
+  };
+  const p = createWitnessPerception({ capture, intervalMs: 150, publishDir: dir });
+  p.start();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const stopping = p.stop();
+  release();
+  await stopping;
+  assert.equal(p.latest(), null);
+  assert.equal(existsSync(path.join(dir, 'stream.json')), false);
+  p.start();
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(p.latest()?.seq, 1);
+  assert.equal(inspectPublishedFrame(dir).state, 'OK');
+  await p.stop();
+  assert.equal(existsSync(path.join(dir, 'stream.json')), false);
 });
