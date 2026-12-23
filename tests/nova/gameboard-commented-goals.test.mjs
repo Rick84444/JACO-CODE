@@ -51,3 +51,28 @@ test('the team list shows who holds what, and reading it never changes it', () =
   assert.deepEqual(team.talk.map(m => [m.from, m.to, m.subject, m.text, m.on]), [['claude', ['muse'], 'Mail', 'Hej', 'Open']]);
   assert.deepEqual(team.tasks.map(t => [t.id, t.who, t.status]), [['b', ['claude'], 'TAKEN'], ['a', ['muse', 'chatgpt'], 'OPEN']]);
 });
+
+import { createMissionGraph } from '../../gateway/src/seer-mission-graph.mjs';
+import { randomUUID } from 'node:crypto';
+
+test('an active graph survives a full history window and polling preserves activity', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  let clock = 100;
+  const store = createMissionGraph({ db, uid: randomUUID, now: () => clock });
+  for (let i = 0; i <= 10; i++) {
+    const id = 'graph-' + i;
+    store.create({ id, title: id, objective: id, nodes: [{ key: 'read', objective: 'Read' }] });
+    if (i < 10) {
+      db.prepare("UPDATE mission_graph_nodes SET status='VERIFIED' WHERE graph_id=?").run(id);
+      store.get(id);
+    }
+  }
+  clock = 200;
+  const rows = store.list();
+  assert.equal(rows[0].id, 'graph-10');
+  assert.equal(store.get('graph-10').updated_at, 100);
+  const historyFirst = [...rows].reverse();
+  assert.equal(goalsToShow(historyFirst, [])[0].id, 'graph-10');
+  assert.equal(goalsToShow(historyFirst, [], 10, Math.max(...rows.map(g => g.created_at)) * 1000 + 1).length, 0);
+});

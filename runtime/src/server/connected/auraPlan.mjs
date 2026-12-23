@@ -40,7 +40,9 @@ export function goalsToShow(graphs, comments = [], limit = 10, since = 0) {
     if (Number.isFinite(at) && at > (latest.get(c.graphId) || 0)) latest.set(c.graphId, at);
   }
   const activity = g => Math.max((Number(g?.updated_at) || 0) * 1000, latest.get(g?.id) || 0);
-  return graphs.filter(g => !since || (Number(g?.created_at) || 0) * 1000 >= since).sort((a, b) => activity(b) - activity(a)).slice(0, limit);
+  return graphs.filter(g => !since || (Number(g?.created_at) || 0) * 1000 >= since)
+    .sort((a, b) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || activity(b) - activity(a))
+    .slice(0, limit);
 }
 
 // Starting over is a mark in time, never a deletion, so the operator can take it back.
