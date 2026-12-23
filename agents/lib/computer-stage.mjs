@@ -1,4 +1,4 @@
-// The glass keyboard and pointer a person sees while Aura uses this computer (operator 2026-12-23: "a small keyboard at
+// The glass keyboard and pointer a person sees while Aura uses this computer (operator 2026-12-23: "a small angled keyboard in the corner at
 // the bottom, in crystal glass, where you see the keys being pressed"). This side turns what the input bridge reports into
 // rows for agents/computer-stage.ps1. It shows only what Windows accepted, goes through a private pipe and is never stored,
 // and nothing it does can change, delay or fail an action.
