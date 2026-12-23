@@ -1,5 +1,6 @@
 // Controlled browser integration test. The test server never starts a model or an agent.
 // It uses the real mission store, encrypted chat store, live handler and production client.
+import { operatorStageAssets } from '../../runtime/operator-stage/assets.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -86,10 +87,23 @@ app.post('/api/aura/chat',(req,res)=>{
   requests.push({kind:'chat',body:req.body});
   res.json({success:true,reply:'Testsvaret använder de observerade händelserna. Uppdraget fortsätter.',provider:'test-fixture',model:'no-inference'});
 });
+import {createGoalRequestGuard,findAdmission} from '../../runtime/src/server/connected/goalRecovery.mjs';
+const acceptGoalRequest=createGoalRequestGuard();
+let lost=false;
+const admissions=[];
+app.get('/api/aura/workbench/goal-receipt/:requestId',(req,res)=>{
+  res.json({success:true,receipt:findAdmission(admissions,req.params.requestId)});
+});
 app.post('/api/aura/workbench/start-goal',(req,res)=>{
+  if(!acceptGoalRequest(req.body))return res.status(202).json({success:false,error:'CHECK_GOAL_RECEIPT'});
   requests.push({kind:'goal',body:req.body});
-  if(rejectGoal)return res.status(503).json({success:false,error:'TEST_GOAL_REJECTED'});
+  if(rejectGoal)return res.status(409).json({success:false,error:'TEST_GOAL_REJECTED'});
   const mission=bus.createMission({goal:req.body.goal,source:'browser-test'});
+  if(lost){
+    admissions.push({actor:'Aura Workbench',verified:true,type:'strategy.operator_goal.activated',
+      receipt:{requestId:req.body.requestId,engine:'seer',goalId:mission.id,execution:'NOT_VERIFIED',blocked:false}});
+    return res.destroy();
+  }
   res.status(201).json(liteAck?{success:true,lite:true,mission}:{success:true,goal:mission});
 });
 app.post('/api/aura/workbench/missions/:id/cancel',(req,res)=>{bus.db.prepare("UPDATE missions SET status='CANCELLED' WHERE id=?").run(req.params.id);res.json({success:true});});
@@ -173,11 +187,123 @@ const screenshot=async name=>{
   await page.screenshot({path:path.join(process.env.JACO_UI_SCREENSHOTS,name+'.png')});
 };
 try {
+  // Load the shipped HTML. A permissive DOM stub previously invented a missing
+  // camera button, hiding a startup exception before approval polling began.
+  const desktop=await browser.newPage({viewport:{width:1440,height:900},locale:'sv-SE'});
+  try {
+    desktop.setDefaultTimeout(15000);
+    const assets=operatorStageAssets(release);
+    assert.ok(assets.available(),'Desktop release assets');
+    const decisions=[],errors=[];
+    desktop.on('pageerror',error=>errors.push(error.message));
+    await desktop.route('**/*',route=>{
+      const req=route.request(),url=new URL(req.url());
+      if(url.origin!==base)return route.abort();
+      const asset=assets.resolve(url.pathname);
+      if(asset)return route.fulfill({contentType:asset.type,body:assets.read(asset)});
+      if(req.resourceType()==='eventsource')return route.fulfill({contentType:'text/event-stream',body:': keepalive\n\n'});
+      if(url.pathname.endsWith('/decision')){
+        decisions.push(req.postDataJSON());
+        return route.fulfill({json:{success:true,approvalId:'tool:fixture',decision:'approve',outcome:'recorded'}});
+      }
+      return route.fulfill({json:{success:true,choices:[],providers:[],messages:[],
+        schema:'jaco.operator-approval-center/v1',items:decisions.length?[]:[
+          {id:'tool:fixture',status:'PENDING',title:'Review HTTP client',risk:'LOW',actions:['approve','reject']}
+        ]}});
+    });
+    await desktop.goto(base+'/#models',{waitUntil:'domcontentloaded'});
+    await desktop.locator('body[data-init-state="ready"]').waitFor();
+    await desktop.locator('[data-app="settings"] .settings-group').waitFor();
+    await desktop.getByText('API Vault',{exact:true}).click();
+    await desktop.getByText('Preview',{exact:true}).waitFor();
+    await desktop.locator('#setupClose').click();
+    await desktop.locator('#galleryRunning').getByText('Decisions (1)').click();
+    await desktop.getByText('Review HTTP client',{exact:true}).first().click();
+    assert.equal(decisions.length,0);
+    desktop.once('dialog',dialog=>dialog.accept());
+    await desktop.getByRole('button',{name:'Approve',exact:true}).click();
+    await desktop.getByText('No decisions or blockers.',{exact:true}).waitFor();
+    assert.equal(decisions.length,1);
+    assert.equal(decisions[0].confirmation.approvalId,'tool:fixture');
+    assert.equal(decisions[0].confirmation.acknowledged,true);
+    assert.deepEqual(errors,[]);
+    passed('Desktop mounts real markup, opens Vault and completes one scoped tool decision');
+  } finally {await desktop.close();}
+  const setupPage=await browser.newPage({locale:'sv-SE'});
+  try {
+    const calls=[];
+    await setupPage.route('**/*',route=>{
+      const req=route.request(), url=new URL(req.url());
+      if(url.pathname==='/setup.js'||url.pathname==='/setup-steps.mjs'){
+        return route.fulfill({contentType:'text/javascript',path:path.join(release,'operator-stage',url.pathname==='/setup.js'?'setup.js':'setupSteps.mjs')});
+      }
+      if(url.pathname==='/vault-test')return route.fulfill({contentType:'text/html',body:'<button id="setupBtn"></button><div id="setup"><div id="setupBody"></div></div>'});
+      if(url.pathname==='/api/aura/model'){
+        const {provider,model}=req.postDataJSON();
+        return route.fulfill({json:{success:true,choice:{provider:provider==='wrong'?'other':provider,model}}});
+      }
+      if(url.pathname.endsWith('/secrets/bulk-import')){
+        const {text,dryRun}=req.postDataJSON();
+        calls.push({dryRun,lines:text.split('\n').length});
+        const names=text.split('\n').map(line=>line.split('=')[0]);
+        return route.fulfill({json:{success:true,ready:dryRun?names:[],imported:dryRun?[]:names,kept:[],pending:[],failed:[]}});
+      }
+      return route.fulfill({json:{success:true}});
+    });
+    await setupPage.goto(base+'/vault-test');
+    await setupPage.evaluate(async()=>{(await import('/setup.js')).open('vault');});
+    const input=setupPage.locator('input[type=password]');
+    await input.fill('OPENAI_API_KEY=fixture-one');
+    const save=setupPage.getByRole('button',{name:'Import',exact:true});
+    assert.ok(await save.isDisabled());
+    await setupPage.getByText('Preview',{exact:true}).click();
+    await setupPage.getByText(/Ready: OPENAI_API_KEY/).waitFor();
+    await input.evaluate(el=>{
+      const data=new DataTransfer();
+      data.setData('text/plain','OPENAI_API_KEY=fixture-one\nRENDER_API_KEY=fixture-two');
+      el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,cancelable:true}));
+    });
+    assert.ok(await save.isDisabled());
+    await setupPage.getByText('Preview',{exact:true}).click();
+    await setupPage.getByText(/Ready: OPENAI_API_KEY, RENDER_API_KEY/).waitFor();
+    await save.click();
+    await setupPage.getByText(/Imported: OPENAI_API_KEY, RENDER_API_KEY/).waitFor();
+    assert.equal(await input.inputValue(),'');
+    assert.doesNotMatch(await setupPage.locator('body').innerText(),/fixture-/);
+    assert.deepEqual(calls,[{dryRun:true,lines:1},{dryRun:true,lines:2},{dryRun:false,lines:2}]);
+    const checked=await setupPage.evaluate(async()=>{
+      const {selectDesktopModel}=await import('/setup.js');
+      const selected=await selectDesktopModel('fixture','test');
+      let rejected=false;
+      try{await selectDesktopModel('wrong','test');}catch(e){rejected=e.message==='MODEL_NOT_CONFIRMED';}
+      return {selected,rejected};
+    });
+    assert.deepEqual(checked,{selected:{provider:'fixture',model:'test'},rejected:true});
+    passed('Desktop requires the exact provider and model from the runtime');
+    passed('Desktop Vault defaults to English, invalidates old previews and clears masked batch input');
+  } finally {await setupPage.close();}
   const english = await browser.newPage({viewport:{width:1440,height:900}});
   try {
+    let languageWrites=0, language='en';
+    await english.route('**/api/aura/operator-language',route=>{
+      if(route.request().method()==='PUT'){
+        if(++languageWrites===1)return route.fulfill({status:503,json:{success:false}});
+        language=route.request().postDataJSON().language;
+      }
+      return route.fulfill({json:{success:true,language}});
+    });
+    let modelWrites=0;
+    await english.addInitScript(()=>localStorage.setItem('jaco:aura:chat-provider:v2',JSON.stringify({provider:'stale',model:'old'})));
+    await english.route('**/api/aura/model',route=>{
+      if(route.request().method()!=='GET')modelWrites++;
+      return route.fulfill({json:{success:true,choice:{provider:'desktop',model:'selected'}}});
+    });
     await english.goto(base,{waitUntil:'domcontentloaded'});
     assert.equal(await english.evaluate(() => document.documentElement.lang),'en','English must be the default on a fresh browser');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Work',exact:true}).waitFor();
+    await english.getByRole('textbox',{name:'Message to JACO'}).fill('Debug the code and run tests');
+    await english.getByTestId('ic-route').getByRole('button').click();
+    assert.equal(await english.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'true');
     await english.getByRole('textbox',{name:'Message to JACO'}).fill('Keep the same Aura draft');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Runtime details',exact:true}).click();
     await english.getByTestId('agent-board').waitFor();
@@ -186,10 +312,23 @@ try {
     assert.equal(await english.getByRole('textbox',{name:'Message to JACO'}).inputValue(),'Keep the same Aura draft');
     assert.equal(requests.some(r=>r.kind==='goal'),false,'runtime details must not start a parallel mission');
     passed('Runtime details shares the original Aura conversation without a second goal composer');
+    await english.getByText('desktop / selected',{exact:true}).first().waitFor();
+    assert.equal(modelWrites,0);
+    passed('IDE honors Desktop route without replaying stale browser credentials or model writes');
     await english.getByRole('combobox',{name:'Language'}).selectOption('sv');
     await english.getByRole('navigation',{name:'Arbetsyta'}).getByRole('button',{name:'Arbete',exact:true}).waitFor();
+    await english.getByRole('alert').filter({hasText:'Aura kunde inte bekräfta'}).getByRole('button').click();
+    await english.waitForFunction(()=>localStorage.getItem('jaco:aura:ui-language:v1')==='sv');
+    assert.equal(languageWrites,2);
     await english.reload({waitUntil:'domcontentloaded'});
     assert.equal(await english.evaluate(() => document.documentElement.lang),'sv','Operator language preference must persist');
+    const composer=english.getByRole('textbox',{name:'Meddelande till JACO'});
+    await composer.fill('Fixa koden och testa ändringen');
+    assert.equal(await english.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'true');
+    await composer.fill('Fixa koden och testa ändringen?');
+    assert.equal(await english.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'false');
+    assert.equal(languageWrites,2);
+    passed('Language retry and opt-in handoff survive reload while questions stay in chat');
     passed('New IDE sessions default to English; Swedish toggle persists across reload');
   } finally { await english.close(); }
   // The host can be paired while the workspace access endpoint is temporarily down.
@@ -362,6 +501,10 @@ try {
   await page.setViewportSize({width:393,height:852});
   await canvas('Arbete').click();
   await page.getByTestId('aura-live-stage').waitFor();
+  await page.getByRole('button',{name:'Granska verktygsbeslut',exact:true}).click();
+  await page.getByRole('dialog',{name:'Beslut som behöver dig'}).waitFor();
+  await page.getByRole('button',{name:'Stäng beslutspanelen'}).click();
+  passed('Desktop controls open decisions without changing the workspace');
   assert.equal(await page.getByRole('navigation',{name:'Mobilnavigation'}).getByRole('button',{name:'Arbete',exact:true}).getAttribute('aria-pressed'),'true');
   await canvas('Samtal').click();
   await canvas('Belägg').click();
@@ -506,6 +649,19 @@ try {
   assert.equal(await page.locator('[data-node-id="foundation"]').count(),1,'shared dependency only once');
   assert.equal(await page.locator('path.jaco-intuition-line[data-state="active"]').count(),2,'only real ancestry glows');
   assert.ok(await page.locator('path.jaco-intuition-line[data-state="pending"]').count()>0,'pending lines stay white');
+  await page.getByTestId('strategy-board').evaluate(el=>el.scrollIntoView({block:'start'}));
+  await screenshot('board-mission');
+  const evolution=page.getByTestId('goal-evolution');
+  await page.getByRole('button',{name:'Evolution',exact:true}).click();
+  await evolution.getByText('Spara baslinje').click();
+  await page.route('**/api/aura/workbench/autonomous-cycles',route=>route.fulfill({json:{
+    success:true,schema:'jaco.autonomous-cycle-board/v1',source:'LOCAL_LEDGER',mode:'DETERMINISTIC_SIMULATION',
+    summary:{cycles:12,reviewCasesPassed:100,reviewCasesExecuted:100}
+  }}));
+  await evolution.getByText('Läs labbrapport').click();
+  await evolution.getByText(/100\/100/).waitFor();
+  assert.equal(await page.getByTestId('goal-delta').innerText(),'0/4 → 0/4');
+  await page.getByRole('button',{name:'Mission',exact:true}).click();
   const logo=await page.getByTestId('gameboard-centered-logo').boundingBox();
   const center=await root.boundingBox();
   assert.ok(Math.abs((logo.x+logo.width/2)-(center.x+center.width/2))<12,'intuition aligned with logo');
@@ -525,6 +681,13 @@ try {
   await page.locator('[data-node-id="qa"][data-status="verified"][data-evidence-count="1"]').waitFor({timeout:15000});
   assert.equal(await page.locator('path.jaco-intuition-line[data-state="active"]').count(),0);
   assert.ok(await page.locator('path.jaco-intuition-line[data-state="verified"]').count()>0);
+  await evolution.getByText('0/4 → 1/4').waitFor();
+  await page.getByRole('button',{name:'Evolution',exact:true}).click();
+  await screenshot('board-evolution');
+  await evolution.getByRole('button',{name:'Verification',exact:true}).click();
+  await page.getByRole('dialog',{name:'Verification'}).waitFor();
+  await page.getByRole('button',{name:'Stäng',exact:true}).first().click();
+  passed('Graph receipt changes open the exact step while simulated cases never count');
   await page.getByTestId('gameboard-plan-history').locator('summary').click();
   await page.getByText('Verified test revised the active path').waitFor();
   await page.getByRole('button',{name:'Aktiv gren'}).click();
@@ -637,13 +800,13 @@ try {
   await page.waitForFunction(()=>document.querySelector('.monaco-editor .view-lines')?.textContent.includes('userDraft'));
   code['example.ts']='export const serverVersion = true;\n';
   bus.event('NOVA_ACTION_RESULT',{missionId:mission.id,payload:{actionId:'write-code',type:'repo-write',ok:true,verified:true,result:{path:'example.ts'}}});
-  await page.getByText('The file changed in the workspace. Your draft is preserved.',{exact:false}).waitFor();
+  await page.getByText('Filen ändrades i arbetsytan. Ditt utkast finns kvar.',{exact:false}).waitFor();
   assert.ok((await page.locator('.monaco-editor .view-lines').innerText()).includes('userDraft'));
-  await page.getByRole('button',{name:'Save',exact:true}).click();
-  await page.getByText('File changed on disk. Reload before saving.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Spara',exact:true}).click();
+  await page.getByText('Filen ändrades på disken. Läs in den igen innan du sparar.',{exact:true}).waitFor();
   assert.equal(code['example.ts'],'export const serverVersion = true;\n');
   page.once('dialog',dialog=>dialog.accept());
-  await page.getByRole('button',{name:'Load latest file',exact:true}).click();
+  await page.getByRole('button',{name:'Läs in senaste versionen',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('.monaco-editor .view-lines')?.textContent.includes('serverVersion'));
   passed('A live file update preserves a dirty draft, rejects a conflicting save and requires explicit reload');
   await canvas('Samtal').click();await input().fill('Ett bevarat utkast');
@@ -717,7 +880,7 @@ try {
   code['missing.html']='<h1>Filen finns nu</h1>';
   await stage.getByRole('button',{name:'Försök läsa filen igen'}).click();
   await stage.frameLocator('iframe').getByRole('heading',{name:'Filen finns nu'}).waitFor();
-  assert.equal(await page.getByText('The work needs help',{exact:true}).count(),0,'a repaired file read cannot leave a stale global failure');
+  assert.equal(await page.getByText('Aura behöver hjälp för att fortsätta',{exact:true}).count(),0,'a repaired file read cannot leave a stale global failure');
   passed('Missing material exposes an actionable error and retry reads the real file instead of spinning forever');
   await screenshot('aura-stage-hardened-mobile');
   // Controlled receipt fixture: exercise the actual installed xterm renderer,
@@ -725,7 +888,7 @@ try {
   await page.setViewportSize({width:1440,height:960});
   await canvas('Kod').click();
   const terminalDock=page.locator('.cognitive-terminal-dock');
-  if(!await terminalDock.isVisible())await page.getByRole('button',{name:'Open terminal & details',exact:true}).click();
+  if(!await terminalDock.isVisible())await page.getByRole('button',{name:'Öppna terminal och detaljer',exact:true}).click();
   await terminalDock.getByRole('button',{name:'TERMINAL',exact:true}).click();
   await page.getByTestId('terminal-receipts-toggle').click();
   const receipts=page.getByTestId('receipt-terminal');
@@ -827,16 +990,85 @@ try {
   assert.ok(await page.evaluate(()=>window.auraTestAbortCount>=2),'failed and dismissed recordings were aborted');
   assert.equal(requests.filter(request=>request.kind==='voice').length,voiceRequestsAfterReply,'reopening does not replay history');
   passed('Speech errors and dismissal revoke recording callbacks without changing the shared draft');
+  // Intelligence Connected: isolate the last interaction from the previous draft.
+  rejectGoal=false;liteAck=false;blockSession=false;
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(base,{waitUntil:'networkidle'});
+  let attempts=0;
+  const unavailable=route=>{
+    attempts++;
+    return route.fulfill({status:503,json:{success:false,error:'UNKNOWN'}});
+  };
+  const submitMission=page.getByRole('button',{name:'Ge uppdrag',exact:true});
+  await page.route('**/api/aura/workbench/start-goal',unavailable);
+  await input().fill('Kontrollera ett okänt svar');
+  await submitMission.click();
+  const warning=page.getByTestId('goal-recovery');
+  await warning.waitFor();
+  await page.reload({waitUntil:'networkidle'});
+  await warning.getByRole('button',{name:'Kontrollera kvittens'}).click();
+  await warning.getByText(/Ingen kvittens hittades/).waitFor();
+  await input().fill('Kontrollera ett okänt svar');
+  await submitMission.click();
+  await page.getByText(/Uppdragets registrering kunde inte bekräftas: Kvittens saknas/).last().waitFor();
+  await warning.getByRole('button',{name:/Jag har kontrollerat/}).click();
+  assert.equal(attempts,1);
+  await page.unroute('**/api/aura/workbench/start-goal',unavailable);
+  passed('Unknown receipt survives reload and prevents another POST until explicitly cleared');
+  await page.route('**/api/aura/workbench/start-goal',route=>route.fulfill({json:{
+    success:true,goal:{id:'blocked-model'},modelBlocker:'MODEL_CHANGED'
+  }}),{times:1});
+  await input().fill('Kontrollera modellen');
+  await page.getByRole('button',{name:'Ge uppdrag',exact:true}).click();
+  await page.getByText(/Kontrollera modellvalet i Desktop/).waitFor({timeout:8000});
+  passed('Saved mission with blocked model requests attention');
+  lost=true;
+  const beforeHandoff=requests.filter(r=>r.kind==='goal').length;
+  await input().fill('Granska modulen och testa den?');
+  assert.equal(await page.getByTestId('ic-route').count(),0);
+  await input().fill('Granska modulen och testa den');
+  await page.getByTestId('ic-route').getByRole('button').click();
+  await screenshot('intelligence-connected');
+  await input().press('Enter');
+  const receipt=page.getByTestId('ic-receipt').filter({hasNotText:'blocked-model'}).last();
+  await receipt.waitFor();
+  await screenshot('intelligence-receipt');
+  const linkedId=await receipt.locator('code').innerText();
+  assert.equal(admissions.length,1);
+  assert.equal(requests.filter(r=>r.kind==='goal').at(-1).body.receiptRecovery,true);
+  assert.equal(bus.getMission(linkedId).goal,'Granska modulen och testa den');
+  assert.ok(requests.filter(r=>r.kind==='goal').at(-1).body.requestId);
+  await page.close();
+  // Controlled worker, real SQLite ticket and receipt, no provider or live model.
+  const worker='ic-review';
+  bus.registerWorker(worker,['ic-check']);
+  bus.enqueueTicket({missionId:linkedId,capability:'ic-check',title:'Check saved module'});
+  const job=bus.claimNext(worker,['ic-check']);
+  assert.equal(job.missionId,linkedId);
+  bus.start(job.id,worker,job.leaseToken);
+  const digest=crypto.createHash('sha256').update(code['example.ts']).digest('hex');
+  bus.complete(job.id,worker,job.leaseToken,{result:{digest},evidence:[{sha256:digest}]});
+  assert.equal(bus.getMission(linkedId).status,'DONE');
+  livePlan={id:'ic-new-graph',strategicGoalId:linkedId,title:'Modul',objective:'Granska modulen och testa den',
+    status:'VERIFIED',progress:{done:1,total:1},needsApproval:[],comments:[],changes:[],
+    nodes:[{key:'test',title:'Granska',objective:'Granska',status:'VERIFIED',statusText:'Klar',dependencies:[],needs:[],comments:[],evidenceRefs:[digest]}]};
+  const reopened=await browser.newPage({viewport:{width:1440,height:900}});
+  await reopened.goto(base,{waitUntil:'networkidle'});
+  await reopened.getByTestId('ic-receipt').filter({hasText:linkedId}).getByRole('button').click({timeout:8000});
+  await reopened.getByTestId('plan-tree').waitFor({timeout:8000});
+  assert.equal(requests.filter(r=>r.kind==='goal').length,beforeHandoff+1);
+  await reopened.close();
+  passed('Intelligence Connected preserves the receipt across chat closure without resending');
   assert.deepEqual(errors,[], 'no unexpected uncaught app/browser errors');
   if(expectedEditorCancels.length) console.log('Monaco disposal cancellations observed: '+expectedEditorCancels.length);
-  const report={status:'PASS',checks:results.length,browser:browser.version(),observedAt:new Date().toISOString(),scope:'Controlled UI integration; no inference, Android or operator runtime execution',clientIndexSha256:crypto.createHash('sha256').update(fs.readFileSync(path.join(release,'dist/index.html'))).digest('hex'),results};
+  const report={status:'PASS',checks:results.length,browser:browser.version(),observedAt:new Date().toISOString(),scope:'Controlled UI integration; no inference, Android or operator runtime execution',clientIndexSha256:crypto.createHash('sha256').update(fs.readFileSync(path.join(clientDist,'index.html'))).digest('hex'),results};
   console.log(JSON.stringify(report,null,2));
   if(process.env.JACO_UI_SCREENSHOTS){
     fs.writeFileSync(path.join(process.env.JACO_UI_SCREENSHOTS,'cognitive-workspace-verification.json'),JSON.stringify(report,null,2)+'\n');
     fs.rmSync(path.join(process.env.JACO_UI_SCREENSHOTS,'cognitive-test-failure.png'),{force:true});
   }
 }catch(error){
-  if(process.env.JACO_UI_SCREENSHOTS)await screenshot('cognitive-test-failure');
+  if(!page.isClosed() && process.env.JACO_UI_SCREENSHOTS)await screenshot('cognitive-test-failure');
   console.error(error);process.exitCode=1;
 }finally {
   await browser.close();for(const response of liveResponses)response.end();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));bus.close();fs.rmSync(directory,{recursive:true,force:true});

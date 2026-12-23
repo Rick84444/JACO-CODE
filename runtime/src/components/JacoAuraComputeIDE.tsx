@@ -1,11 +1,13 @@
+import { DesktopSettings } from './DesktopSettings';
 import { terminalText } from '../lib/terminalText.mjs';
 import { ReceiptTerminal } from './ReceiptTerminal';
 import { AuraLiveTerminalWindow } from './AuraLiveTerminalWindow';
 import { AuraTerminalDock } from './AuraTerminalDock';
 import { MissionReview } from './MissionReview';
 import { ConnectionsWorkspace } from './ConnectionsWorkspace';
+import { useGoalRecovery } from './GoalRecovery';
 import { readAuraResponse as json, acknowledgeSavedDraft } from '../lib/auraApi.mjs';
-import { approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
+import { assertDecisionReceipt, approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
 import { InlineAuraApproval } from './InlineAuraApproval';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -63,12 +65,12 @@ import { canSwitchProject } from '../lib/auraProject.mjs';
 import { readWorkspaceDrafts, writeWorkspaceDrafts } from '../lib/auraRecovery.mjs';
 import { AuraIntegrationsPanel } from './AuraIntegrationsPanel';
 import { ActivationCard, useActivationReport } from './ActivationCard';
-import { FirstRunGuide } from './FirstRunGuide';
+
 // Loaded only when the operator opens this workspace; idle Aura stays small.
 const EconomyView = React.lazy(() => import('./EconomyView').then(module => ({ default: module.EconomyView })));
 // Loaded only when the operator opens this workspace; idle Aura stays small.
 const SkillsView = React.lazy(() => import('./SkillsView').then(module => ({ default: module.SkillsView })));
-import { ProviderConnect } from './ProviderConnect';
+
 import { GitHubActionsPanel } from './GitHubActionsPanel';
 // Loaded only when the operator opens this workspace; idle Aura stays small.
 const ComputerHealthView = React.lazy(() => import('./ComputerHealthView').then(module => ({ default: module.ComputerHealthView })));
@@ -345,7 +347,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const { tr } = useUiLanguage();
   const activation = useActivationReport();
   // A beginner with no AI model connected gets the guide first; it can be closed and does not come back this session.
-  const [guideClosed, setGuideClosed] = useState(false);
+
   // The chat and a shared link (?plan=<id>) open the blueprint of a plan directly.
   const [focusPlanId, setFocusPlanId] = useState<string | null>(() => { try { return new URLSearchParams(window.location.search).get('plan'); } catch { return null; } });
   const [focusNodeKey, setFocusNodeKey] = useState<string | null>(null);
@@ -393,7 +395,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
         setProjectName(String(data.root).replace(/\\/g,'/').split('/').filter(Boolean).at(-1) || 'Workspace');
         restoreDrafts(String(data.root),true);
       }
-    }).catch(()=>{if(active)setDraftStorageError('The project source could not be read. Drafts cannot be saved or restored safely.');});
+    }).catch(()=>{if(active)setDraftStorageError(tr("Projektet kunde inte läsas. Utkast kan inte sparas eller återställas säkert.", "The project source could not be read. Drafts cannot be saved or restored safely."));});
     const close=(event:KeyboardEvent)=>{if(event.key==='Escape')setSidePanelOpen(false);};
     window.addEventListener('keydown',close);
     return()=>{active=false;window.removeEventListener('keydown',close);};
@@ -423,12 +425,12 @@ export const JacoAuraComputeIDE: React.FC = () => {
       const paths=Object.keys(saved.drafts);
       setOpenFiles(current=>initial?[...new Set([...current,...paths])]:paths);
       setSelectedFile(current=>initial&&current?current:paths[0]||null);
-      if(paths.length)setDraftNotice('Local drafts restored. Check the file version before saving.');
+      if(paths.length)setDraftNotice(tr("Lokala utkast återställdes. Kontrollera filversionen innan du sparar.", "Local drafts restored. Check the file version before saving."));
       recoveryWritable.current=true;
     }catch{
       // Do not overwrite an unreadable existing archive with blank data.
       if(!initial){setDocuments({});setDrafts({});setSelectedFile(null);setOpenFiles([]);}
-      setDraftStorageError('Drafts could not be restored. Saved data is left untouched; copy current changes before reloading.');
+      setDraftStorageError(tr("Det gick inte att återställa utkasten. Sparade data finns kvar. Kopiera dina ändringar innan du laddar om.", "Drafts could not be restored. Saved data is left untouched; copy current changes before reloading."));
     }
     setProjectRoot(root);
   };
@@ -438,7 +440,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       writeWorkspaceDrafts(window.localStorage,projectRoot,'',drafts,documents);
       setDraftStorageError(null);
     }catch{
-      setDraftStorageError('Local browser drafts could not be saved. Save the project file or export the work before reloading.');
+      setDraftStorageError(tr("Utkastet kunde inte sparas i webbläsaren. Spara filen eller exportera arbetet innan du laddar om.", "Local browser drafts could not be saved. Save the project file or export the work before reloading."));
     }
   },[projectRoot,drafts,documents]);
   useEffect(()=>{
@@ -496,8 +498,21 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const [query, setQuery] = useState('');
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const recovery = useGoalRecovery();
   const [missionSubmitting, setMissionSubmitting] = useState(false);
   const [showApprovals, setShowApprovals] = useState(false);
+  const showApprovalCenter = () => {
+    try {
+      if(window.parent!==window && window.parent.document.getElementById('ideFrame')===window.frameElement &&
+         !window.parent.document.dispatchEvent(new CustomEvent('jaco:desktop-decisions',{cancelable:true})))return;
+    } catch { /* Remote and standalone sessions have their own drawer. */ }
+    setShowApprovals(true);
+  };
+  useEffect(()=>{
+    const show=showApprovalCenter;
+    window.addEventListener('jaco:review-approvals',show);
+    return ()=>window.removeEventListener('jaco:review-approvals',show);
+  },[]);
   useEffect(() => {
     if (!showApprovals) return;
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setShowApprovals(false); };
@@ -507,9 +522,9 @@ export const JacoAuraComputeIDE: React.FC = () => {
 
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
-  const [approvalAcknowledged, setApprovalAcknowledged] = useState<Record<string, boolean>>({});
+
   const [probeReceipts, setProbeReceipts] = useState<Record<string, any>>({});
-  const [useResult, setUseResult] = useState<Record<string, { ok: boolean; text: string }>>({});
+
   const [providerBusy, setProviderBusy] = useState<string | null>(null);
 
   // The file list changes rarely and is expensive; the snapshot is cheap and drives live state.
@@ -524,7 +539,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
     ]);
     if (workbenchResult.status === 'rejected') throw workbenchResult.reason;
     const workspaceFiles = filesResult.status === 'fulfilled' ? filesResult.value : null;
-    if(filesResult.status === 'rejected') setRuntimeError('Project files could not be read: '+String(filesResult.reason?.message || filesResult.reason));
+    if(filesResult.status === 'rejected') setRuntimeError(tr("Kunde inte läsa projektfilerna: ", "Project files could not be read: ")+String(filesResult.reason?.message || filesResult.reason));
     if (workspaceFiles) {
       // Conversation is the primary IDE surface. Repository discovery must not steal focus by
       // auto-opening the first file; files only become active after an explicit operator action.
@@ -758,7 +773,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       setMcpGitUrl('');
       setMcpGitRef('');
       setIntegrationNotice(`MCP source staged: ${data?.source?.id || repoUrl}. Approval is required before activation.`);
-      setShowApprovals(true);
+      showApprovalCenter();
       await refresh();
     } catch (error: any) {
       setRuntimeError(error?.message || String(error));
@@ -971,7 +986,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
     return()=>{active=false;window.clearInterval(timer);};
   },[selectedFile,workspaceView,projectKey,selectedFileEvent]);
   const acceptExternalFile=()=>{
-    if(!externalFile || !window.confirm('Load the latest file and replace your unsaved draft?'))return;
+    if(!externalFile || !window.confirm(tr("Vill du ersätta ditt osparade utkast med den senaste filversionen?", "Load the latest file and replace your unsaved draft?")))return;
     setDocuments(current=>({...current,[externalFile.path]:externalFile}));
     setDrafts(current=>{const next={...current};delete next[externalFile.path];return next;});
     setExternalFile(null);
@@ -987,11 +1002,13 @@ export const JacoAuraComputeIDE: React.FC = () => {
     if (!trimmed || missionSubmitting) return;
     setMissionSubmitting(true);
     try {
-      const data = await fetch('/api/aura/workbench/start-goal', {
+      const requestId = crypto.randomUUID();
+      const data = await recovery.send(requestId, () => fetch('/api/aura/workbench/start-goal', {
+        signal: AbortSignal.timeout(60000),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          goal: trimmed, attachmentIds, ...(executionMode ? { executionMode } : {}),
+          goal: trimmed, requestId, receiptRecovery: true, attachmentIds, ...(executionMode ? { executionMode } : {}),
           ...(harnessModel ? { harnessModel } : {}),
           toolHint: toolHint ? {
             kind: toolHint.kind,
@@ -1002,7 +1019,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
             toolName: toolHint.toolName,
           } : null,
         }),
-      }).then(json);
+      }));
       const acceptedGoal = data.goal || data.mission;
       if (!acceptedGoal?.id) throw new Error('GOAL_ACKNOWLEDGEMENT_INVALID');
       void refresh({ includeFiles: false }).catch(() => {});
@@ -1015,16 +1032,16 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const resolveApproval = async (approval: OperatorApproval, decision: string, inlineAcknowledged = false) => {
     const busyKey = `${approval.id}:${decision}`;
     if (approvalBusy) return;
-    const acknowledged = inlineAcknowledged === true || approvalAcknowledged[approval.id] === true;
+    const acknowledged = inlineAcknowledged === true;
     if (requiresOperatorConfirmation(decision) && !acknowledged) {
-      setApprovalError('Check the confirmation box so Aura receives an explicit, scoped approval.');
+      setApprovalError(tr("Granska begäran och bekräfta vad du tillåter.", "Review the request and confirm its scope."));
       return;
     }
     setApprovalBusy(busyKey);
     setApprovalError(null);
     setRuntimeError(null);
     try {
-      await fetch(`/api/aura/workbench/approvals/${encodeURIComponent(approval.id)}/decision`, {
+      const receipt = await fetch(`/api/aura/workbench/approvals/${encodeURIComponent(approval.id)}/decision`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1038,7 +1055,8 @@ export const JacoAuraComputeIDE: React.FC = () => {
           ),
         }),
       }).then(json);
-      setApprovalAcknowledged(current => { const next = { ...current }; delete next[approval.id]; return next; });
+      assertDecisionReceipt(receipt,approval.id,decision);
+
       await refresh();
     } catch (error: any) {
       setApprovalError(error?.message || String(error));
@@ -1046,25 +1064,6 @@ export const JacoAuraComputeIDE: React.FC = () => {
       setApprovalBusy(null);
     }
   };
-
-  const reasonText = (reason: string): string => {
-    const known: Record<string, string> = {
-      'The mission has stopped. Check the cause and choose whether JACO should continue or end it.': 'Uppdraget har stannat. Kontrollera orsaken och välj om Aura ska fortsätta eller avsluta det.',
-      'JACO proposes that the mission is complete. Check the result and confirm or end the mission.': 'Aura föreslår att uppdraget är klart. Kontrollera resultatet och bekräfta eller avsluta uppdraget.',
-      'JACO proposes that the mission is complete, but no step has a verified receipt. It cannot be confirmed. Let JACO try again or end the mission.': 'Aura föreslår att uppdraget är klart, men inget steg har ett kontrollerat kvitto. Det går inte att bekräfta. Låt Aura försöka igen eller avsluta uppdraget.',
-      'It is uncertain whether the latest change was carried out. Check what happened before you choose to continue.': 'Det är oklart om den senaste ändringen genomfördes. Kontrollera vad som hände innan du väljer att fortsätta.',
-    };
-    const action = /^JACO wants approval for one action: ([\s\S]*)\. Continue approves exactly that action, once\.$/.exec(reason);
-    return tr(known[reason] || (action ? `Aura vill ha ditt godkännande för en åtgärd: ${action[1]}. Återuppta godkänner exakt den åtgärden, en gång.` : reason), reason);
-  };
-
-  const approvalLabel = (action: string) => ({
-    approve: tr('Godkänn', 'Approve'),
-    reject: tr('Avvisa', 'Reject'),
-    confirm: tr('Bekräfta resultatet', 'Confirm result'),
-    resume: tr('Återuppta', 'Resume'),
-    cancel: tr('Avbryt uppdraget', 'Cancel mission'),
-  } as Record<string, string>)[action] || action;
 
   const probeProvider = async (id: string) => {
     setProviderBusy(id);
@@ -1082,43 +1081,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
 
   // One choice for everything the operator talks to or builds with: this provider (and its model) becomes Nova's
   // planner and the chat's model, so agents use what the GUI shows (operator 2026-10-13).
-  const useProviderEverywhere = async (provider: any) => {
-    setProviderBusy(provider.id);
-    try {
-      // Fail closed: "Use" must mean a real completion worked, not merely that a key string exists.
-      // Read the server's current model list, test the exact model, then persist the choice.
-      const plannerState = await fetch('/api/nova/planner', { cache: 'no-store' }).then(json);
-      const option = (plannerState?.choices || []).find((item: any) => item.provider === provider.id);
-      if (!option) throw new Error('PLANNER_PROVIDER_UNKNOWN');
-      if (!option.usable) throw new Error(option.keyConfigured ? 'PLANNER_PAID_MODELS_DISABLED' : 'PLANNER_KEY_MISSING');
-      const configured = String(provider.defaultModel || '');
-      const model = option.models?.includes(configured) ? configured : String(option.models?.[0] || configured || '');
-      if (!model) throw new Error('PLANNER_MODEL_UNKNOWN');
 
-      const tested = await fetch('/api/nova/planner/test', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: provider.id, model }),
-      }).then(json);
-      if (!tested?.result?.ok) throw new Error(`MODEL_TEST_FAILED:${tested?.result?.error || tested?.result?.status || 'no answer'}`);
-
-      const planner = await fetch('/api/nova/planner', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: provider.id, model }),
-      }).then(json);
-      const chosen = planner?.choice?.model || model;
-      try { localStorage.setItem('jaco:aura:chat-provider:v2', JSON.stringify({ provider: provider.id, model: chosen })); } catch { /* the chat then keeps its own choice */ }
-      window.dispatchEvent(new Event('jaco:aura:provider-chosen'));
-      setUseResult(current => ({ ...current, [provider.id]: { ok: true, text: `${provider.id} / ${chosen} verified (${tested.result.latencyMs ?? '?'} ms) and now selected for Aura chat and work` } }));
-    } catch (error: any) {
-      const code = String(error?.message || error);
-      const why = /PLANNER_KEY_MISSING/.test(code) ? 'key missing, add it under Add API key'
-        : /PAID_MODELS_DISABLED/.test(code) ? 'paid models are turned off'
-        : /PLANNER_ENV_PRIMARY/.test(code) ? 'the server controls the choice via JACO_PRIMARY_PROVIDER'
-        : /MODEL_TEST_FAILED/.test(code) ? code.replace(/^MODEL_TEST_FAILED:/, 'the model did not answer: ')
-        : code;
-      setUseResult(current => ({ ...current, [provider.id]: { ok: false, text: `Could not select ${provider.id}: ${why}` } }));
-    } finally {
-      setProviderBusy(null);
-    }
-  };
 
   const renderSidebar = () => {
     if (sidebar === 'explorer') {
@@ -1143,7 +1106,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
             />
           </div>
           <div className="px-3 py-2 text-[11px] uppercase tracking-wider text-neutral-300 flex items-center justify-between">
-            <span>Explorer</span><span>{files.length}</span>
+            <span>{tr("Projektfiler", "Explorer")}</span><span>{files.length}</span>
           </div>
           <div className="px-2 pb-2 space-y-1.5">
             <div className="flex items-center gap-2 bg-[#333436] border border-[#5a5b5d] rounded px-2 py-1.5">
@@ -1151,7 +1114,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
               <input
                 value={query}
                 onChange={event => setQuery(event.target.value)}
-                placeholder="Filter files"
+                placeholder={tr("Filtrera filer", "Filter files")}
                 className="w-full bg-transparent outline-none text-xs text-neutral-200"
               />
             </div>
@@ -1159,58 +1122,58 @@ export const JacoAuraComputeIDE: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setFileMutation({ mode: 'create', value: '' })}
-                className="border border-[#5a5b5d] rounded px-1 py-1 text-[8px] text-neutral-300 hover:text-white hover:bg-[#464749]"
+                className="border border-[#5a5b5d] rounded px-1 py-1 text-[11px] text-neutral-300 hover:text-white hover:bg-[#464749]"
               >
-                New file
+                {tr('Ny fil','New file')}
               </button>
               <button
                 type="button"
                 disabled={!selectedFile || !fileView}
                 onClick={() => selectedFile && setFileMutation({ mode: 'rename', value: selectedFile })}
-                className="border border-[#5a5b5d] rounded px-1 py-1 text-[8px] text-neutral-300 hover:text-white hover:bg-[#464749] disabled:opacity-30"
+                className="border border-[#5a5b5d] rounded px-1 py-1 text-[11px] text-neutral-300 hover:text-white hover:bg-[#464749] disabled:opacity-30"
               >
-                Rename
+                {tr('Byt namn','Rename')}
               </button>
               <button
                 type="button"
                 disabled={!selectedFile || !fileView}
                 onClick={() => selectedFile && setFileMutation({ mode: 'delete', value: selectedFile })}
-                className="border border-red-950 rounded px-1 py-1 text-[8px] text-red-400 hover:text-red-200 hover:bg-red-950/20 disabled:opacity-30"
+                className="border border-red-950 rounded px-1 py-1 text-[11px] text-red-400 hover:text-red-200 hover:bg-red-950/20 disabled:opacity-30"
               >
-                Delete
+                {tr('Ta bort','Delete')}
               </button>
             </div>
             {fileMutation && (
               <div className="border border-[#666769] rounded bg-[#27282a] p-2 space-y-1.5">
-                <div className="text-[8px] uppercase tracking-wider text-neutral-400">{fileMutation.mode} file</div>
+                <div className="text-[11px] uppercase tracking-wider text-neutral-400">{fileMutation.mode==='delete' ? tr('Ta bort fil','Delete file') : fileMutation.mode==='create' ? tr('Ny fil','New file') : tr('Byt filnamn','Rename file')}</div>
                 {fileMutation.mode !== 'delete' ? (
                   <input
                     autoFocus
                     value={fileMutation.value}
                     onChange={event => setFileMutation(current => current ? { ...current, value: event.target.value } : current)}
                     onKeyDown={event => { if (event.key === 'Enter') void runFileMutation(); if (event.key === 'Escape') setFileMutation(null); }}
-                    placeholder="relative/path/to/file.ts"
+                    placeholder={tr("mapp/fil.ts", "relative/path/to/file.ts")}
                     className="w-full bg-[#1f2022] border border-[#5a5b5d] rounded px-2 py-1.5 text-[9px] outline-none focus:border-neutral-700"
                   />
                 ) : (
                   <div className="text-[9px] text-red-300 break-all">
-                    Delete {fileMutation.value}? The server verifies the currently opened file hash before removal.
+                    {tr(`Ta bort ${fileMutation.value}? JACO kontrollerar först att filen inte har ändrats.`, `Delete ${fileMutation.value}? JACO first checks that the file has not changed.`)}
                   </div>
                 )}
                 <div className="flex gap-1 justify-end">
-                  <button type="button" onClick={() => setFileMutation(null)} className="px-2 py-1 text-[8px] text-neutral-400">Cancel</button>
+                  <button type="button" onClick={() => setFileMutation(null)} className="px-2 py-1 text-[11px] text-neutral-400">{tr("Avbryt", "Cancel")}</button>
                   <button
                     type="button"
                     disabled={fileMutationBusy || (fileMutation.mode !== 'delete' && !fileMutation.value.trim())}
                     onClick={() => void runFileMutation()}
-                    className={`px-2 py-1 rounded border text-[8px] disabled:opacity-30 ${fileMutation.mode === 'delete' ? 'border-red-900 text-red-300' : 'border-neutral-800 text-neutral-200'}`}
+                    className={`px-2 py-1 rounded border text-[11px] disabled:opacity-30 ${fileMutation.mode === 'delete' ? 'border-red-900 text-red-300' : 'border-neutral-800 text-neutral-200'}`}
                   >
-                    {fileMutationBusy ? 'Working…' : fileMutation.mode === 'delete' ? 'Confirm delete' : 'Apply'}
+                    {fileMutationBusy ? tr("Arbetar…", "Working…") : fileMutation.mode === 'delete' ? tr("Bekräfta borttagning", "Confirm delete") : tr("Verkställ", "Apply")}
                   </button>
                 </div>
               </div>
             )}
-            {fileMutationNotice && <div className="text-[8px] text-neutral-200 break-words">{fileMutationNotice}</div>}
+            {fileMutationNotice && <div className="text-[11px] text-neutral-200 break-words">{fileMutationNotice}</div>}
           </div>
           <AuraRepositoryTree
             key={projectKey}
@@ -1229,19 +1192,19 @@ export const JacoAuraComputeIDE: React.FC = () => {
       return (
         <>
           <div className="px-3 py-2 text-[11px] uppercase tracking-wider text-neutral-300 flex items-center justify-between">
-            <span>Source Control</span>
-            <span className="text-[9px] text-neutral-500">{snapshot?.git?.branch || 'no branch observed'}{snapshot?.git?.tracking ? ` → ${snapshot.git.tracking}` : ''}</span>
+            <span>{tr("Versionshantering", "Source Control")}</span>
+            <span className="text-[9px] text-neutral-500">{snapshot?.git?.branch || tr("ingen gren hittades", "no branch observed")}{snapshot?.git?.tracking ? ` → ${snapshot.git.tracking}` : ''}</span>
           </div>
           <div className="px-3 py-2 border-b border-[#414244] text-[10px] space-y-2">
             <GitHubLoginPanel />
             <div className="flex items-center justify-between">
-              <span className="text-neutral-400">Repository</span>
+              <span className="text-neutral-400">{tr("Kodarkiv", "Repository")}</span>
               <span className={snapshot?.git?.available ? 'text-emerald-400' : 'text-amber-400'}>
-                {snapshot?.git?.available ? (snapshot.git.dirty ? `${changes.length} change(s)` : 'clean') : 'unavailable'}
+                {snapshot?.git?.available ? (snapshot.git.dirty ? tr(`Ändringar: ${changes.length}`, `Changes: ${changes.length}`) : tr('inga ändringar','clean')) : tr('ej tillgängligt','unavailable')}
               </span>
             </div>
             {snapshot?.git?.available && (
-              <div className="flex items-center justify-between text-[8px] text-neutral-500">
+              <div className="flex items-center justify-between text-[11px] text-neutral-500">
                 <span>{snapshot.git.tracking || 'no upstream observed'}</span>
                 <span>↑{snapshot.git.ahead || 0} ↓{snapshot.git.behind || 0}</span>
             </div>
@@ -1268,7 +1231,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                       type="button"
                       onClick={() => void loadGitDiff(change.path)}
                       disabled={Boolean(gitBusy)}
-                      className="text-[8px] px-1.5 py-0.5 border border-[#696a6c] rounded text-neutral-300 hover:text-white disabled:opacity-30"
+                      className="text-[11px] px-1.5 py-0.5 border border-[#696a6c] rounded text-neutral-300 hover:text-white disabled:opacity-30"
                     >
                       Diff
                     </button>
@@ -1276,7 +1239,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                       type="button"
                       onClick={() => void queueGitAction(staged ? 'unstage' : 'stage', { path: change.path })}
                       disabled={Boolean(gitBusy)}
-                      className="text-[8px] px-1.5 py-0.5 border border-[#696a6c] rounded text-neutral-300 hover:text-white disabled:opacity-30"
+                      className="text-[11px] px-1.5 py-0.5 border border-[#696a6c] rounded text-neutral-300 hover:text-white disabled:opacity-30"
                     >
                       {staged ? 'Unstage' : 'Stage'}
                     </button>
@@ -1284,7 +1247,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                 </div>
               );
             })}
-            {snapshot?.git?.available && !changes.length && <div className="p-3 text-xs text-neutral-400">Working tree clean.</div>}
+            {snapshot?.git?.available && !changes.length && <div className="p-3 text-xs text-neutral-400">{tr("Inga lokala ändringar.", "Working tree clean.")}</div>}
             {!snapshot?.git?.available && <div className="p-3 text-xs text-amber-400">{snapshot?.git?.error || 'Git status unavailable.'}</div>}
           </div>
 
@@ -1293,15 +1256,20 @@ export const JacoAuraComputeIDE: React.FC = () => {
               value={gitCommitMessage}
               onChange={event => setGitCommitMessage(event.target.value)}
               rows={2}
-              placeholder="Commit message"
+              placeholder={tr("Beskriv ändringen", "Commit message")}
               className="w-full resize-none bg-[#1f2022] border border-[#505153] rounded px-2 py-1.5 text-[10px] outline-none focus:border-neutral-700"
             />
-            <div className="grid grid-cols-5 gap-1">
+            <details className="text-xs text-neutral-300">
+              <summary className="cursor-pointer">{tr('Git · Så fungerar versionshantering','Git · How version control works')}</summary>
+              <p>{tr('Fetch hämtar information om nya versioner. Pull hämtar ändringarna och lägger in dem i projektet.','Fetch checks for new versions. Pull downloads and applies changes to your project.')}</p>
+              <p>{tr('Stage väljer alla ändringar. Commit sparar dem som en lokal version. Push skickar dina versioner till fjärrarkivet.','Stage selects all changes. Commit saves them as a local version. Push sends your commits to the remote repository.')}</p>
+            </details>
+            <div className="grid grid-cols-3 gap-1">
               <button
                 type="button"
                 onClick={() => void queueGitAction('fetch')}
                 disabled={!snapshot?.git?.available || Boolean(gitBusy)}
-                className="px-1 py-1.5 rounded border border-[#696a6c] text-[8px] hover:bg-[#464749] disabled:opacity-30"
+                className="px-1 py-1.5 rounded border border-[#696a6c] text-[11px] hover:bg-[#464749] disabled:opacity-30"
               >
                 Fetch
               </button>
@@ -1309,7 +1277,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                 type="button"
                 onClick={() => void queueGitAction('pull')}
                 disabled={!snapshot?.git?.available || !snapshot?.git?.tracking || Boolean(gitBusy)}
-                className="px-1 py-1.5 rounded border border-[#696a6c] text-[8px] hover:bg-[#464749] disabled:opacity-30"
+                className="px-1 py-1.5 rounded border border-[#696a6c] text-[11px] hover:bg-[#464749] disabled:opacity-30"
               >
                 Pull
               </button>
@@ -1317,7 +1285,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                 type="button"
                 onClick={() => void queueGitAction('stage-all')}
                 disabled={!snapshot?.git?.available || !snapshot?.git?.dirty || Boolean(gitBusy)}
-                className="px-1 py-1.5 rounded border border-[#696a6c] text-[8px] hover:bg-[#464749] disabled:opacity-30"
+                className="px-1 py-1.5 rounded border border-[#696a6c] text-[11px] hover:bg-[#464749] disabled:opacity-30"
               >
                 Stage
               </button>
@@ -1325,7 +1293,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                 type="button"
                 onClick={() => void queueGitAction('commit', { message: gitCommitMessage })}
                 disabled={!gitCommitMessage.trim() || Boolean(gitBusy)}
-                className="px-1 py-1.5 rounded border border-neutral-800 text-neutral-200 text-[8px] hover:bg-neutral-900/30 disabled:opacity-30"
+                className="px-1 py-1.5 rounded border border-neutral-800 text-neutral-200 text-[11px] hover:bg-neutral-900/30 disabled:opacity-30"
               >
                 Commit
               </button>
@@ -1333,33 +1301,33 @@ export const JacoAuraComputeIDE: React.FC = () => {
                 type="button"
                 onClick={() => void queueGitAction('push')}
                 disabled={!snapshot?.git?.available || Boolean(gitBusy)}
-                className="px-1 py-1.5 rounded border border-amber-900 text-amber-300 text-[8px] hover:bg-amber-950/30 disabled:opacity-30"
+                className="px-1 py-1.5 rounded border border-amber-900 text-amber-300 text-[11px] hover:bg-amber-950/30 disabled:opacity-30"
               >
                 Push
               </button>
             </div>
             <div className="text-[8px] text-neutral-500">
-              Git read/write, stage, commit, pull, push and merge are Level-5 mission capabilities. Outgoing payments remain the operator gate.
+              {tr('Git sparar projektets versionshistorik. Kontrollera ändringarna innan du skickar dem till kodarkivet.','Git tracks project versions. Review changes before sending them to the shared repository.')}
             </div>
           </div>
         </>
       );
     }
 
-    if (sidebar === 'skills') return <React.Suspense fallback={<div className="p-3 text-xs">Opening skills…</div>}><SkillsView /></React.Suspense>;
-    if (sidebar === 'health') return <React.Suspense fallback={<div className="p-3 text-xs">Opening Computer Health…</div>}><ComputerHealthView /></React.Suspense>;
-    if (sidebar === 'devices') return <React.Suspense fallback={<div className="p-3 text-xs">Opening devices…</div>}><DevicesView browser={snapshot?.integrations?.cdp} onInspectBrowser={() => void selectMcpToolByName('cdp', 'nova_targets')} /></React.Suspense>;
+    if (sidebar === 'skills') return <React.Suspense fallback={<div className="p-3 text-xs">{tr("Öppnar färdigheter…", "Opening skills…")}</div>}><SkillsView /></React.Suspense>;
+    if (sidebar === 'health') return <React.Suspense fallback={<div className="p-3 text-xs">{tr("Öppnar datorstatus…", "Opening Computer Health…")}</div>}><ComputerHealthView /></React.Suspense>;
+    if (sidebar === 'devices') return <React.Suspense fallback={<div className="p-3 text-xs">{tr("Öppnar enheter…", "Opening devices…")}</div>}><DevicesView browser={snapshot?.integrations?.cdp} onInspectBrowser={() => void selectMcpToolByName('cdp', 'nova_targets')} /></React.Suspense>;
 
     if (sidebar === 'tools') {
       return (
         <>
           <div className="px-3 py-2 text-[11px] uppercase tracking-wider text-neutral-300 flex items-center justify-between">
-            <span>Tool Fabric</span>
+            <span>{tr("Verktygsnätverk", "Tool Fabric")}</span>
             <button onClick={() => setCommandPaletteOpen(true)} className="text-[9px] text-neutral-200 hover:text-neutral-200">Ctrl⇧P</button>
           </div>
 
           <div className="flex-1 overflow-auto">
-            <div className="px-3 py-1.5 text-[9px] uppercase tracking-wider text-neutral-500">INTEGRATION FABRIC</div>
+            <div className="px-3 py-1.5 text-[9px] uppercase tracking-wider text-neutral-500">{tr("ANSLUTNA SYSTEM", "INTEGRATION FABRIC")}</div>
             <div className="px-2 pb-2 grid grid-cols-2 gap-1.5">
               {([
                 ['Git', snapshot?.integrations?.git?.state || 'UNOBSERVED', () => setSidebar('source-control'), `${snapshot?.integrations?.git?.changeCount ?? 0} change(s)`],
@@ -1384,7 +1352,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
               })}
             </div>
 
-            <div className="px-3 py-1.5 text-[9px] uppercase tracking-wider text-neutral-500">Live execution tools</div>
+            <div className="px-3 py-1.5 text-[9px] uppercase tracking-wider text-neutral-500">{tr("Tillgängliga verktyg", "Live execution tools")}</div>
             {(snapshot?.workplace?.agents || []).filter(agent => agent.liveSessions > 0).map(agent => (
               <div key={agent.agentId} className="border-b border-[#414244]">
                 <div className="px-3 py-1.5 flex items-center gap-2 bg-[#2d2e30]">
@@ -1411,12 +1379,12 @@ export const JacoAuraComputeIDE: React.FC = () => {
                       <span className="text-[10px] text-neutral-200 truncate">{toolName}</span>
                     </button>
                   ))}
-                  {!agent.tools?.length && <div className="px-5 py-1 text-[9px] text-neutral-500">No advertised tools.</div>}
+                  {!agent.tools?.length && <div className="px-5 py-1 text-[9px] text-neutral-500">{tr("Inga verktyg har rapporterats.", "No advertised tools.")}</div>}
                 </div>
               </div>
             ))}
             {!snapshot?.workplace?.agents?.some(agent => agent.liveSessions > 0) && (
-              <div className="px-3 py-2 text-[10px] text-neutral-500">No READY Workplace agents observed.</div>
+              <div className="px-3 py-2 text-[10px] text-neutral-500">{tr("Inga agenter är redo i Workplace.", "No READY Workplace agents observed.")}</div>
             )}
 
             <AuraIntegrationsPanel workplace={snapshot?.workplace} observedAt={snapshot?.observedAt} providers={snapshot?.mcp?.providers || []} busy={mcpStarting} onConnect={id => void startMcpServer(id)} onHuggingFace={(enabled, tokenEnv) => void configureHuggingFace(enabled, tokenEnv)} notice={integrationNotice} />
@@ -1432,7 +1400,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
               onChanged={notice => { setIntegrationNotice(notice); void refresh({ includeFiles: false }); }}
             />
 
-            <div className="px-3 py-1.5 mt-2 text-[9px] uppercase tracking-wider text-neutral-500">Git MCP sources</div>
+            <div className="px-3 py-1.5 mt-2 text-[9px] uppercase tracking-wider text-neutral-500">{tr("Git-källor för MCP", "Git MCP sources")}</div>
             <div className="px-3 pb-2 space-y-1.5">
               <input
                 value={mcpGitUrl}
@@ -1444,7 +1412,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                 <input
                   value={mcpGitRef}
                   onChange={event => setMcpGitRef(event.target.value)}
-                  placeholder="ref/tag (optional)"
+                  placeholder={tr("version eller tagg (valfritt)", "ref/tag (optional)")}
                   className="min-w-0 flex-1 bg-[#1f2022] border border-[#505153] rounded px-2 py-1.5 text-[10px] outline-none focus:border-violet-800"
                 />
                 <button
@@ -1455,7 +1423,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                   {mcpImportBusy ? 'Importing…' : 'Stage'}
                 </button>
               </div>
-              <div className="text-[8px] text-neutral-500">Source is pinned to commit and cannot execute until Approval Center promotion.</div>
+              <div className="text-[8px] text-neutral-500">{tr("Källan är låst till en version. Du måste godkänna den innan den kan köras.", "Source is pinned to commit and cannot execute until Approval Center promotion.")}</div>
             </div>
             {(snapshot?.mcp?.sources || []).map(source => (
               <div key={source.id} className="px-3 py-2 border-b border-[#414244]">
@@ -1464,11 +1432,11 @@ export const JacoAuraComputeIDE: React.FC = () => {
                   <span className={`ml-auto text-[8px] ${source.status === 'OPERATOR_APPROVED' ? 'text-emerald-400' : source.status === 'QUARANTINED' ? 'text-red-400' : 'text-amber-400'}`}>{source.status}</span>
                 </div>
                 <div className="text-[8px] text-neutral-500 mt-1 truncate">{source.repoUrl} · {source.resolvedSha.slice(0,12)}</div>
-                <div className="text-[8px] text-neutral-600 mt-0.5">{source.manifest.dependencies} deps · not auto-executed</div>
+                <div className="text-[8px] text-neutral-600 mt-0.5">{source.manifest.dependencies} {tr('beroenden · körs inte automatiskt','deps · not auto-executed')}</div>
               </div>
             ))}
 
-            <div className="px-3 py-1.5 mt-2 text-[9px] uppercase tracking-wider text-neutral-500">Installed skills</div>
+            <div className="px-3 py-1.5 mt-2 text-[9px] uppercase tracking-wider text-neutral-500">{tr("Installerade färdigheter", "Installed skills")}</div>
             {(snapshot?.skills || []).map(skill => (
               <button
                 key={skill.id}
@@ -1490,16 +1458,16 @@ export const JacoAuraComputeIDE: React.FC = () => {
             ))}
             {!snapshot?.skills?.length && (
               <div className="px-3 py-2 text-[10px] text-neutral-500">
-                No skill manifests observed. Canonical Skill Runtime: {snapshot?.skillRuntime?.schema || 'UNOBSERVED'} · catalog {snapshot?.skillRuntime?.catalog?.count ?? 0}.
+                {tr('Inga beskrivningar av färdigheter hittades. Skill Runtime','No skill manifests observed. Canonical Skill Runtime:')} {snapshot?.skillRuntime?.schema || 'UNOBSERVED'} · {tr('i katalogen','catalog')} {snapshot?.skillRuntime?.catalog?.count ?? 0}.
               </div>
             )}
             {snapshot?.skillRuntime && (
               <div className="px-3 py-2 border-b border-[#414244] text-[9px] text-neutral-400">
-                Skill Runtime · {snapshot.skillRuntime.catalog?.active ?? 0} active · {snapshot.skillRuntime.catalog?.candidate ?? 0} candidate · {snapshot.skillRuntime.recentEvents?.length ?? 0} recent event(s)
+                Skill Runtime · {snapshot.skillRuntime.catalog?.active ?? 0}{tr(' aktiva ',' active ')}· {snapshot.skillRuntime.catalog?.candidate ?? 0}{tr(' kandidater ',' candidate ')}· {snapshot.skillRuntime.recentEvents?.length ?? 0} {tr('senaste händelser','recent event(s)')}
               </div>
             )}
 
-            <div className="px-3 py-1.5 mt-2 text-[9px] uppercase tracking-wider text-neutral-500">Workflows</div>
+            <div className="px-3 py-1.5 mt-2 text-[9px] uppercase tracking-wider text-neutral-500">{tr("Arbetsflöden", "Workflows")}</div>
             {AURA_PRODUCT_TOOLS.map(tool => (
               <button key={tool.id} onClick={() => openTool(tool)} className="w-full text-left px-3 py-2 border-b border-[#414244] hover:bg-[#464749]">
                 <div className="flex items-center gap-2">
@@ -1517,7 +1485,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
 
     return (
       <>
-        <div className="px-3 py-2 text-[11px] uppercase tracking-wider text-neutral-300">Providers</div>
+        <div className="px-3 py-2 text-[11px] uppercase tracking-wider text-neutral-300">{tr("Modelltjänster", "Providers")}</div>
         <div className="flex-1 overflow-auto px-2 space-y-2">
           {(snapshot?.providers || []).map(provider => {
             const receipt = probeReceipts[provider.id];
@@ -1529,13 +1497,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                     <span className={`text-[8px] border rounded px-1 ${statusClass(provider.status)}`}>{provider.status}</span>
                   </div>
                   <div className="flex gap-1.5 shrink-0">
-                    <button
-                      onClick={() => void useProviderEverywhere(provider)}
-                      disabled={providerBusy === provider.id || provider.disabled}
-                      className="text-[11px] border border-neutral-600 text-neutral-200 px-2.5 py-1.5 rounded hover:bg-neutral-900 disabled:opacity-40"
-                    >
-                      Use
-                    </button>
+
                     <button
                       onClick={() => void probeProvider(provider.id)}
                       disabled={providerBusy === provider.id}
@@ -1547,19 +1509,17 @@ export const JacoAuraComputeIDE: React.FC = () => {
                 </div>
                 <div className="text-[10px] mt-1">
                   {provider.disabled
-                    ? <span className="text-neutral-400">disabled (JACO_DISABLED_PROVIDERS)</span>
+                    ? <span className="text-neutral-400">{tr('avstängd','disabled')} (JACO_DISABLED_PROVIDERS)</span>
                     : provider.roles?.length
-                      ? <span className="text-emerald-300">used for: {provider.roles.join(' · ')}</span>
-                      : <span className="text-neutral-400">not in use</span>}
+                      ? <span className="text-emerald-300">{tr('används för','used for:')} {provider.roles.join(' · ')}</span>
+                      : <span className="text-neutral-400">{tr('används inte','not in use')}</span>}
                 </div>
                 <div className="text-[10px] text-neutral-400 mt-1 truncate">{provider.baseUrl}</div>
                 <div className="grid grid-cols-2 gap-1 mt-2 text-[10px]">
-                  <span>model</span><span className="text-neutral-200 truncate">{provider.defaultModel || 'not set'}</span>
-                  <span>API key</span><span className={provider.credentialConfigured ? 'text-emerald-300' : 'text-neutral-300'}>{provider.credentialConfigured ? 'Configured' : provider.apiKeyEnv ? 'Not configured' : 'No reference set'}</span>
+                  <span>{tr('modell','model')}</span><span className="text-neutral-200 truncate">{provider.defaultModel || tr('ej vald','not set')}</span>
+                  <span>{tr('API-nyckel','API key')}</span><span className={provider.credentialConfigured ? 'text-emerald-300' : 'text-neutral-300'}>{provider.credentialConfigured ? tr('Konfigurerad','Configured') : provider.apiKeyEnv ? tr('Ej konfigurerad','Not configured') : tr('Ingen referens angiven','No reference set')}</span>
                 </div>
-                {useResult[provider.id] && (
-                  <div className={`mt-2 text-[11px] border rounded p-1.5 ${statusClass(useResult[provider.id].ok ? 'VERIFIED' : 'FAILED')}`}>{useResult[provider.id].text}</div>
-                )}
+
                 {receipt && (
                   <div className={`mt-2 text-[10px] border rounded p-1.5 ${statusClass(receipt.ok ? 'VERIFIED' : 'FAILED')}`}>
                     {receipt.ok ? `probe OK · ${receipt.latencyMs ?? '?'} ms · ${receipt.models?.length ?? 0} model(s)` : `probe failed · ${receipt.error || receipt.status || 'unknown'}`}
@@ -1569,7 +1529,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
             );
           })}
 
-          <ProviderConnect onConnected={async () => { await refresh(); window.dispatchEvent(new Event('jaco:aura:provider-chosen')); }} />
+          <DesktopSettings />
         </div>
       </>
     );
@@ -1602,14 +1562,14 @@ export const JacoAuraComputeIDE: React.FC = () => {
   const pendingDecision: OperatorApproval | undefined = approvalDecisions(snapshot?.approvals)[0];
   const renderChatContent = () => (
     <>
-      {needsModel && !guideClosed && <FirstRunGuide onConnected={() => activation.read()} onClose={() => setGuideClosed(true)} />}
+      {needsModel && <DesktopSettings />}
       <div className="flex-1 min-h-0">
         <AuraChatPanel
           session={chatSession}
-          approvalPrompt={pendingDecision ? <InlineAuraApproval approval={pendingDecision} count={snapshot?.approvals?.count ?? 1}
+          approvalPrompt={pendingDecision && !showApprovals ? <InlineAuraApproval approval={pendingDecision} count={snapshot?.approvals?.count ?? 1}
             busy={Boolean(approvalBusy)} error={approvalError}
             onDecision={(action, acknowledged) => { void resolveApproval(pendingDecision, action, acknowledged); }}
-            onAll={() => setShowApprovals(true)} /> : null}
+            onAll={showApprovalCenter} /> : null}
           runControls={activation.report?.ok && !activation.error ? null : <ActivationCard activation={activation} projectName={projectName}
             repairBlocked={missionSubmitting || missions.some(item => item.status === 'ACTIVE')}
             onRepair={async problems => {
@@ -1647,16 +1607,16 @@ export const JacoAuraComputeIDE: React.FC = () => {
 
   const renderMissionList = () => (
     <>
-            {missions.length === 0 && <div className="text-neutral-400 p-1">No missions observed.</div>}
+            {missions.length === 0 && <div className="text-neutral-400 p-1">{tr("Inga uppdrag har rapporterats.", "No missions observed.")}</div>}
             {missions.map(m => {
               const result = m.lastAction?.result;
               return (
                 <div key={m.id} className={`min-w-0 overflow-hidden border rounded px-2 py-1.5 ${m.status === 'ACTIVE' ? 'border-neutral-700 bg-[#232426]' : 'border-[#444547] bg-[#232426]'}`}>
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className={`text-[9px] border rounded px-1 shrink-0 ${statusClass(m.status)}`}>{m.status}</span><button type="button" onClick={()=>{setReviewMissionId(m.id);setWorkspaceView('evidence');}}>Review changes</button>
+                    <span className={`text-[9px] border rounded px-1 shrink-0 ${statusClass(m.status)}`}>{m.status}</span><button type="button" onClick={()=>{setReviewMissionId(m.id);setWorkspaceView('evidence');}}>{tr("Granska ändringar", "Review changes")}</button>
                     <span className="min-w-0 flex-1 text-neutral-200 truncate" title={m.goal}>{m.goal}</span>
                     <span className="ml-auto text-[9px] text-neutral-400 shrink-0">
-                      step {m.step}{m.maxSteps ? `/${m.maxSteps}` : ''} · {formatTime(m.updatedAt)}
+                      {tr('steg','step')} {m.step}{m.maxSteps ? `/${m.maxSteps}` : ''} · {formatTime(m.updatedAt)}
                     </span>
                   </div>
                   {m.lastAction && (
@@ -1672,7 +1632,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                   )}
                   {m.answer && (
                     <details className="mt-1 text-[10px] min-w-0">
-                      <summary className="cursor-pointer text-neutral-200 truncate">Answer: {m.answer.split('\n')[0]}</summary>
+                      <summary className="cursor-pointer text-neutral-200 truncate">{tr('Svar','Answer:')} {m.answer.split('\n')[0]}</summary>
                       <div className="mt-1 whitespace-pre-wrap break-words text-neutral-200 max-h-60 overflow-auto">{m.answer}</div>
                       <div className={`mt-1 text-[9px] ${!m.evidence?.cited.length ? 'text-neutral-400' : m.evidence.ok ? 'text-emerald-400' : 'text-amber-400'}`}>
                         {!m.evidence?.cited.length
@@ -1682,7 +1642,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                             : `Evidence missing: ${[...m.evidence.missing, ...m.evidence.unverified].map(n => `#${n}`).join(', ')} not found as a verified receipt, so the answer is not approved automatically`}
                       </div>
                       {!m.claimCheck && m.status === 'AWAITING_VERIFICATION' && (
-                        <div className="mt-0.5 text-[9px] text-neutral-300">Claims are being checked against the evidence…</div>
+                        <div className="mt-0.5 text-[9px] text-neutral-300">{tr("Kontrollerar påståenden mot underlaget…", "Claims are being checked against the evidence…")}</div>
                       )}
                       {m.claimCheck && (
                         <div className={`mt-0.5 text-[9px] ${m.claimCheck.ok ? 'text-emerald-400' : 'text-amber-400'}`}>
@@ -1738,60 +1698,18 @@ export const JacoAuraComputeIDE: React.FC = () => {
           <div className="flex-1 overflow-auto p-4 space-y-3">
             {approvalError && <p role="alert" className="text-sm text-amber-300">{approvalError}</p>}
             {[...(snapshot?.approvals?.decisions ?? snapshot?.approvals?.items ?? []), ...(snapshot?.approvals?.blockers ?? [])].map(approval => (
-              <div key={approval.id} className="border border-[#5a5b5d] bg-[#2c2d2f] rounded-lg p-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[9px] px-1.5 py-0.5 rounded border border-neutral-600 text-neutral-300">{approval.status === 'BLOCKER' ? tr('Hinder', 'Blocker') : approval.kind}</span>
-                      <span className={`text-[9px] px-1.5 py-0.5 rounded border ${approval.risk === 'HIGH' || approval.risk === 'CRITICAL' ? 'border-red-900 text-red-300' : 'border-amber-900 text-amber-300'}`}>{approval.risk}</span>
-                    </div>
-                    <div className="text-xs font-semibold text-white mt-2 break-words">{approval.title}</div>
-                    <div className="text-[10px] text-neutral-300 mt-1 leading-4">{reasonText(approval.reason)}</div>
-                  </div>
-                  <span className="text-[9px] text-neutral-500 shrink-0">{approval.source}</span>
-                </div>
-
-                <div className="mt-3 border border-[#4c4d4f] rounded bg-[#1f2022] p-2">
-                  <div className="text-[9px] uppercase text-neutral-500 mb-1">{tr('Vad beslutet gäller och vilka belägg som finns', 'What the decision covers and available evidence')}</div>
-                  <pre className="text-[10px] leading-4 text-neutral-300 whitespace-pre-wrap break-words overflow-hidden">{JSON.stringify(approval.details || {}, null, 2)}</pre>
-                </div>
-
-                {approval.actions.some(requiresOperatorConfirmation) && (
-                  <label className="mt-3 flex cursor-pointer items-start gap-2 rounded border border-amber-900/60 bg-amber-950/10 p-2.5 text-xs leading-5 text-amber-100">
-                    <input type="checkbox" checked={approvalAcknowledged[approval.id] === true}
-                      onChange={event => setApprovalAcknowledged(current => ({ ...current, [approval.id]: event.target.checked }))}
-                      className="mt-0.5 h-4 w-4 accent-amber-300" />
-                    <span>{tr('Jag förstår åtgärden och risken som visas. Jag godkänner uttryckligen att Aura utför den valda åtgärden inom det här området.', 'I understand the displayed action and risk. I explicitly approve Aura to carry out the selected positive action within this scope.')}</span>
-                  </label>
-                )}
-
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {approval.actions.map(action => {
-                    const busy = approvalBusy === `${approval.id}:${action}`;
-                    const positive = ['approve','confirm','resume'].includes(action);
-                    return (
-                      <button
-                        key={action}
-                        onClick={() => void resolveApproval(approval, action)}
-                        disabled={Boolean(approvalBusy) || (positive && approvalAcknowledged[approval.id] !== true)}
-                        className={`text-[10px] rounded px-3 py-1.5 border disabled:opacity-40 ${positive ? 'bg-[#0e639c] border-[#1177bb] text-white' : 'border-[#797a7c] text-neutral-200 hover:bg-[#414244]'}`}
-                      >
-                        {busy ? tr('Sparar beslutet…', 'Saving decision…') : approvalLabel(action)}
-                      </button>
-                    );
-                  })}
-                  {!approval.actions.length && (
-                    <span className="text-[10px] text-amber-300">{tr('En inställning behöver ändras. Läs orsaken ovan och rätta den innan du går vidare.', 'A setting needs to change. See the reason above and fix it before continuing.')}</span>
-                  )}
-                </div>
-              </div>
+              <div key={approval.id}><InlineAuraApproval approval={approval} count={1}
+                busy={Boolean(approvalBusy)} error={null}
+                onDecision={(action, acknowledged) => { void resolveApproval(approval, action, acknowledged); }}
+                onAll={showApprovalCenter} /></div>
             ))}
 
-            {!snapshot?.approvals?.items?.length && (
+            {!Array.isArray(snapshot?.approvals?.items) && <p role="status">{tr('Beslut har inte kunnat kontrolleras.', 'Decisions have not been checked.')}</p>}
+            {snapshot?.approvals?.items?.length===0 && (
               <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center text-neutral-400">
                 <CheckCircle2 className="w-8 h-8 text-emerald-500 mb-3" />
-                <div className="text-sm text-neutral-200">No decisions are waiting for you</div>
-                <div className="text-[10px] mt-1">JACO is not waiting for any approval in the checked services.</div>
+                <div className="text-sm text-neutral-200">{tr('Inga beslut väntar','No decisions are waiting for you')}</div>
+                <div className="text-[10px] mt-1">{tr('Inga godkännanden krävs i kontrollerade tjänster.','No pending approvals in the checked services.')}</div>
               </div>
             )}
           </div>
@@ -1844,25 +1762,25 @@ export const JacoAuraComputeIDE: React.FC = () => {
       <div className="cognitive-file-tabs">
         {openFiles.map(path => <div key={path} className={selectedFile === path ? 'active' : ''}>
           <button type="button" onClick={() => setSelectedFile(path)}><FileCode2 size={13}/><span>{path.split('/').at(-1)}</span>{drafts[path] !== undefined && drafts[path] !== documents[path]?.content && <span className="cognitive-dirty-dot"/>}</button>
-          <button type="button" aria-label={'Close '+path} onClick={() => closeFile(path)}><X size={12}/></button>
+          <button type="button" aria-label={tr('Stäng ','Close ')+path} onClick={() => closeFile(path)}><X size={12}/></button>
         </div>)}
-        <button type="button" className="cognitive-file-picker" onClick={() => { setSidebar('explorer'); setSidePanelOpen(true); }}><Folder size={14}/>Open file</button>
+        <button type="button" className="cognitive-file-picker" onClick={() => { setSidebar('explorer'); setSidePanelOpen(true); }}><Folder size={14}/>{tr("Öppna fil", "Open file")}</button>
       </div>
-      {runtimeError&&<div role="alert" className="cognitive-operation-notice">{runtimeError}<button type="button" onClick={()=>setRuntimeError(null)} aria-label="Dismiss error message"><X size={13}/></button></div>}
+      {runtimeError&&<div role="alert" className="cognitive-operation-notice">{runtimeError}<button type="button" onClick={()=>setRuntimeError(null)} aria-label={tr("Stäng felmeddelandet", "Dismiss error message")}><X size={13}/></button></div>}
       <div className="cognitive-editor-body">
-        {editorFile && <div className="cognitive-editor-session" hidden={!fileView}><React.Suspense fallback={<div className="cognitive-empty-detail">Opening code editor…</div>}><AuraCodeEditor file={editorFile} draft={drafts[editorFile.path]} onDraftChange={updateDraft} onSaved={handleSaved}/></React.Suspense></div>}
-        {!fileView && <div className="cognitive-empty-detail"><FileCode2 size={30}/><h2>{selectedFile ? 'Opening '+selectedFile+'…' : 'The code, when you need it.'}</h2><p>Open a file from the project or from an event in the conversation.</p><button type="button" className="cognitive-primary-outline" onClick={() => { setSidebar('explorer'); setSidePanelOpen(true); }}>Show project files</button></div>}
+        {editorFile && <div className="cognitive-editor-session" hidden={!fileView}><React.Suspense fallback={<div className="cognitive-empty-detail">{tr("Öppnar kodredigeraren…", "Opening code editor…")}</div>}><AuraCodeEditor file={editorFile} draft={drafts[editorFile.path]} onDraftChange={updateDraft} onSaved={handleSaved}/></React.Suspense></div>}
+        {!fileView && <div className="cognitive-empty-detail"><FileCode2 size={30}/><h2>{selectedFile ? tr('Öppnar ','Opening ')+selectedFile+'…' : tr("Öppna projektets kod", "The code, when you need it.")}</h2><p>{tr("Öppna en fil från projektet eller från en händelse i samtalet.", "Open a file from the project or from an event in the conversation.")}</p><button type="button" className="cognitive-primary-outline" onClick={() => { setSidebar('explorer'); setSidePanelOpen(true); }}>{tr("Visa projektfiler", "Show project files")}</button></div>}
       </div>
-      <button type="button" className="cognitive-dock-toggle" aria-expanded={showTerminal} onClick={() => setShowTerminal(v => !v)}><Terminal size={13}/>{showTerminal ? 'Hide terminal & details' : 'Open terminal & details'}</button>
+      <button type="button" className="cognitive-dock-toggle" aria-expanded={showTerminal} onClick={() => setShowTerminal(v => !v)}><Terminal size={13}/>{showTerminal ? tr("Dölj terminal och detaljer", "Hide terminal & details") : tr("Öppna terminal och detaljer", "Open terminal & details")}</button>
       {showTerminal && (            <div className="cognitive-terminal-dock min-h-0 min-w-0 flex flex-col">
               <div className="h-9 px-3 flex items-center justify-between border-b border-[#444547] shrink-0">
                 <div className="flex items-center gap-4 text-[11px] h-full">
                   {([
-                    ['missions','MISSIONS'],
+                    ['missions',tr("UPPDRAG", "MISSIONS")],
                     ['terminal','TERMINAL'],
-                    ['problems','PROBLEMS'],
-                    ['output','OUTPUT'],
-                    ['evidence','EVIDENCE'],
+                    ['problems',tr("PROBLEM", "PROBLEMS")],
+                    ['output',tr("UTDATA", "OUTPUT")],
+                    ['evidence',tr("UNDERLAG", "EVIDENCE")],
                   ] as const).map(([id,label]) => (
                     <button
                       key={id}
@@ -1904,8 +1822,8 @@ export const JacoAuraComputeIDE: React.FC = () => {
                   {terminalMode === 'xterm' && terminalNotice && <div className="px-3 text-[11px] text-neutral-200">{terminalText(terminalNotice)}</div>}
                   <form onSubmit={event => { event.preventDefault(); void runTerminalCommand(); }} className="h-9 border-t border-[#444547] px-3 flex items-center gap-2 shrink-0">
                     <span className="text-emerald-400 font-mono text-xs">$</span>
-                    <input value={terminalCommand} onChange={event => setTerminalCommand(event.target.value)} placeholder="Run local shell / npm / node / git command" className="flex-1 bg-transparent outline-none text-[11px] font-mono text-neutral-200 placeholder:text-neutral-500" />
-                    <button className="text-[10px] px-2 py-1 border border-[#696a6c] rounded hover:bg-[#464749]">Run</button>
+                    <input value={terminalCommand} onChange={event => setTerminalCommand(event.target.value)} placeholder={tr("Kör ett lokalt kommando med shell, npm, node eller git", "Run local shell / npm / node / git command")} className="flex-1 bg-transparent outline-none text-[11px] font-mono text-neutral-200 placeholder:text-neutral-500" />
+                    <button className="text-[10px] px-2 py-1 border border-[#696a6c] rounded hover:bg-[#464749]">{tr("Kör", "Run")}</button>
                     <button type="button" data-testid="terminal-receipts-toggle" aria-pressed={terminalMode==='xterm'} onClick={()=>setTerminalMode(terminalMode==='xterm'?'raw':'xterm')} className="text-[10px] px-2 py-1 border border-[#696a6c] rounded">Xterm</button>
 
                   </form>
@@ -1919,7 +1837,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
                       {runtimeError && <div className="border border-red-900 bg-red-950/20 rounded p-2 text-red-300">{runtimeError}</div>}
                       {snapshot?.seer?.blocker && <div className="border border-amber-900 bg-amber-950/20 rounded p-2 text-amber-300">{snapshot.seer.blocker}</div>}
                     </div>
-                  ) : <div className="text-neutral-400">No observed runtime problems.</div>}
+                  ) : <div className="text-neutral-400">{tr("Inga driftproblem har upptäckts.", "No observed runtime problems.")}</div>}
                 </div>
               )}
 
@@ -1931,9 +1849,9 @@ export const JacoAuraComputeIDE: React.FC = () => {
                         Git diff · {gitDiff.path}
                       </div>
                       <div className="p-2">
-                        <div className="text-[9px] uppercase tracking-wider text-neutral-500 mb-1">STAGED</div>
+                        <div className="text-[9px] uppercase tracking-wider text-neutral-500 mb-1">{tr("FÖRBEREDDA ÄNDRINGAR", "STAGED")}</div>
                         <pre className="whitespace-pre-wrap break-words text-[10px] text-neutral-200">{gitDiff.staged || 'No staged diff observed.'}</pre>
-                        <div className="text-[9px] uppercase tracking-wider text-neutral-500 mt-3 mb-1">WORKTREE</div>
+                        <div className="text-[9px] uppercase tracking-wider text-neutral-500 mt-3 mb-1">{tr("LOKALA ÄNDRINGAR", "WORKTREE")}</div>
                         <pre className="whitespace-pre-wrap break-words text-[10px] text-neutral-200">{gitDiff.worktree || 'No unstaged diff observed.'}</pre>
                       </div>
                     </div>
@@ -1969,7 +1887,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       <button type="button" className="underline" onClick={()=>setWorkspaceView('evidence')}>{tr('Visa uppdrag och kvitton','View missions and receipts')}</button>
       <button type="button" className="underline" onClick={()=>{setConnectionsTab('routines');setWorkspaceView('connections');}}>{tr('Schemalagda rutiner','Scheduled routines')}</button>
     </section>
-    {sideMission&&<details className="aura-stage-mission-details"><summary>Mission · {sideMission.goal}</summary><MissionCard mission={sideMission as any} presence={presence} observation={sideObservation} onCancel={cancelMission} onEndGoal={endMissionGoal} onOpenWork={id=>{setReviewMissionId(id||null);setWorkspacePinned(false);setWorkspaceView('stage');}}/></details>}
+    {sideMission&&<details className="aura-stage-mission-details"><summary>{tr('Uppdrag','Mission')} · {sideMission.goal}</summary><MissionCard mission={sideMission as any} presence={presence} observation={sideObservation} onCancel={cancelMission} onEndGoal={endMissionGoal} onOpenWork={id=>{setReviewMissionId(id||null);setWorkspacePinned(false);setWorkspaceView('stage');}}/></details>}
     <AuraLiveStage projectRevision={projectKey} candidate={selectedStage} events={stageEvents} liveConnection={cognitiveLive.connection} preview={stagePreview}
     previewError={fileReadError?.path===stagePath?fileReadError.message:null} onRetryPreview={()=>setFileReadRevision(value=>value+1)}
     previewReady={Boolean(stagePreview)} active={status.tone==='active'}
@@ -1992,29 +1910,29 @@ export const JacoAuraComputeIDE: React.FC = () => {
     presence={presence}/>
   </div>;
   const canvasDetail = <>
-    {workspaceView==='economy'&&<React.Suspense fallback={<div className="cognitive-empty-detail">Opening economy…</div>}><EconomyView/></React.Suspense>}
+    {workspaceView==='economy'&&<React.Suspense fallback={<div className="cognitive-empty-detail">{tr("Öppnar ekonomin…", "Opening economy…")}</div>}><EconomyView/></React.Suspense>}
     {workspaceView==='connections'&&<ConnectionsWorkspace initialTab={connectionsTab} onTabChange={setConnectionsTab} onSelectTool={(provider:any,tool:any)=>{selectMcpTool(provider,tool);setWorkspaceView('conversation');}}/>}
     {(codeOpened||workspaceView==='code')&&<div className="cognitive-cached-code" hidden={workspaceView!=='code'}>{codeWorkspace}</div>}
-    {workspaceView==='agents'&&<React.Suspense fallback={<div className="cognitive-empty-detail">Opening Aura runtime details…</div>}><AuraAgentWorkspace onOpenConversation={openChat} onReview={()=>setWorkspaceView('evidence')} onCancelMission={cancelMission}/></React.Suspense>}
-    {workspaceView==='voice'&&<React.Suspense fallback={<div className="cognitive-empty-detail">Opening voice channel…</div>}><VoiceChannel/></React.Suspense>}
+    {workspaceView==='agents'&&<React.Suspense fallback={<div className="cognitive-empty-detail">{tr("Öppnar driftinformation för Aura…", "Opening Aura runtime details…")}</div>}><AuraAgentWorkspace onOpenConversation={openChat} onReview={()=>setWorkspaceView('evidence')} onCancelMission={cancelMission}/></React.Suspense>}
+    {workspaceView==='voice'&&<React.Suspense fallback={<div className="cognitive-empty-detail">{tr("Öppnar röstkanalen…", "Opening voice channel…")}</div>}><VoiceChannel/></React.Suspense>}
     {workspaceView==='preview'&&<CognitivePreview path={selectedFile} content={fileView ? (drafts[fileView.path] ?? fileView.content) : null} files={files} events={cognitiveEvents} onOpenFile={path => { openFile(path); setWorkspaceView('preview'); }}/>}
     {workspaceView==='evidence'&&<div className="cognitive-evidence-scroll"><MissionReview missions={missions} preferredMissionId={reviewMissionId} onDecisions={()=>setShowApprovals(true)}/><CognitiveEvidence events={cognitiveEvents} selected={selectedEvidence} onSelect={setSelectedEvidence} onOpenFile={openFile}/>
-      <details className="cognitive-mission-details"><summary>Missions & checks</summary>{renderMissionList()}</details></div>}
+      <details className="cognitive-mission-details"><summary>{tr("Uppdrag och kontroller", "Missions & checks")}</summary>{renderMissionList()}</details></div>}
   </>;
   const detail=<div className="cognitive-detail-wrapper">
-    {fileReadError?.path===selectedFile&&<div role="alert" className="cognitive-operation-notice">The file could not be read: {fileReadError.message}<button type="button" onClick={()=>setFileReadRevision(value=>value+1)}>Retry reading file</button></div>}
+    {fileReadError?.path===selectedFile&&<div role="alert" className="cognitive-operation-notice">{tr('Filen kunde inte läsas: ','The file could not be read: ')}{fileReadError.message}<button type="button" onClick={()=>setFileReadRevision(value=>value+1)}>{tr("Försök läsa filen igen", "Retry reading file")}</button></div>}
     {draftStorageError&&<div role="alert" className="cognitive-operation-notice">{draftStorageError}</div>}
     {draftNotice&&<div role="status" className="cognitive-operation-notice">{draftNotice}</div>}
-    {externalFile&&externalFile.path===selectedFile&&<div role="alert" className="cognitive-operation-notice">The file changed in the workspace. Your draft is preserved.<button type="button" onClick={acceptExternalFile}>Load latest file</button></div>}
+    {externalFile&&externalFile.path===selectedFile&&<div role="alert" className="cognitive-operation-notice">{tr('Filen ändrades i arbetsytan. Ditt utkast finns kvar.','The file changed in the workspace. Your draft is preserved.')}<button type="button" onClick={acceptExternalFile}>{tr("Läs in senaste versionen", "Load latest file")}</button></div>}
     <div className="cognitive-detail-body">{canvasDetail}</div>
   </div>;
-  const attention = !pendingDecision && (snapshot?.seer?.blocker || runtimeError) ? <section className="cognitive-decision" aria-label="This needs attention">
-    <div className="cognitive-decision-title"><ShieldAlert size={18}/><strong>The work needs help</strong></div>
+  const attention = !pendingDecision && (snapshot?.seer?.blocker || runtimeError) ? <section className="cognitive-decision" aria-label={tr("Behöver ses över", "This needs attention")}>
+    <div className="cognitive-decision-title"><ShieldAlert size={18}/><strong>{tr("Aura behöver hjälp för att fortsätta", "The work needs help")}</strong></div>
     <p>{snapshot?.seer?.blocker || runtimeError}</p>
     <div className="cognitive-decision-actions">
-      <button type="button" onClick={() => {setConnectionsTab('models');setWorkspaceView('connections');}}>Model connections</button>
-      <button type="button" onClick={() => setWorkspaceView('evidence')}>Show missions and checks</button>
-      {runtimeError && <button type="button" onClick={() => setRuntimeError(null)}>Dismiss message</button>}
+      <button type="button" onClick={() => {setConnectionsTab('models');setWorkspaceView('connections');}}>{tr("Modellanslutningar", "Model connections")}</button>
+      <button type="button" onClick={() => setWorkspaceView('evidence')}>{tr("Visa uppdrag och kontroller", "Show missions and checks")}</button>
+      {runtimeError && <button type="button" onClick={() => setRuntimeError(null)}>{tr("Stäng meddelandet", "Dismiss message")}</button>}
     </div>
   </section> : null;
   return <>
@@ -2036,13 +1954,14 @@ export const JacoAuraComputeIDE: React.FC = () => {
       onSidebar={view => { if(workspaceView==='gameboard')setWorkspaceView('conversation'); if(['tools','providers','skills'].includes(view)){setConnectionsTab(view==='tools'?'capabilities':view==='providers'?'models':'skills');setWorkspaceView('connections');setSidePanelOpen(false);}else{setSidebar(view);setSidePanelOpen(current => sidebar === view ? !current : true);} }}
       onCloseSidebar={() => setSidePanelOpen(false)} status={status} projectName={projectName}
       branch={snapshot?.git?.branch} changes={snapshot?.git?.changes?.length || 0}
-      approvalCount={snapshot?.approvals?.count || 0} onApprovals={() => setShowApprovals(true)}
+      approvalCount={snapshot?.approvals?.count || 0} onApprovals={showApprovalCenter}
       onCommands={() => setCommandPaletteOpen(true)} onSignOut={() => void signOut()}
       lastObservedAt={cognitiveLive.lastObservedAt || snapshot?.observedAt || null} error={connectionError}/>
     {/* The Gameboard fills the whole work area so it can be read; Aura's face, the chat or any tool in the rail closes it. */}
     {workspaceView==='gameboard'&&<div className="jaco-gameboard-full" role="region" aria-label="Gameboard"><React.Suspense fallback={<div className="cognitive-empty-detail">{tr('Öppnar Gameboard…','Opening the Gameboard…')}</div>}><StrategyBoard focusPlanId={focusPlanId} focusNodeKey={focusNodeKey} eventRevision={cognitiveEvents.at(-1)?.id || null} liveConnection={cognitiveLive.connection} onClose={()=>setWorkspaceView('conversation')}/><TechnicalGameboardDetails/></React.Suspense></div>}
     <AuraCommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} onOpenTool={openTool}/>
     {renderApprovals()}
+    {recovery.notice}
   </>;
 };
 

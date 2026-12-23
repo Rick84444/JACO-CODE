@@ -66,3 +66,12 @@ export function missionNeedsOperatorDecision({ pendingAction, uncertain, confirm
 export function approvalDecisions(snapshot) {
   return Array.isArray(snapshot?.decisions) ? snapshot.decisions : Array.isArray(snapshot?.items) ? snapshot.items : [];
 }
+
+// A successful HTTP exchange alone cannot establish what was decided.
+export function assertDecisionReceipt(receipt, approvalId, decision) {
+  if (receipt?.success !== true || receipt.approvalId !== approvalId ||
+      receipt.decision !== decision || receipt.outcome === 'failed') {
+    throw new Error('DECISION_NOT_CONFIRMED');
+  }
+  return receipt;
+}

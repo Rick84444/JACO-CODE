@@ -5,7 +5,8 @@
 import { execFile } from 'node:child_process';
 
 const MB = 1024 * 1024;
-export const MAX_PROCESSES = 200;
+// Above what a normal computer runs. A list that is cut short makes a small process look closed when it is not.
+export const MAX_PROCESSES = 1000;
 
 // Windows system-critical + security + shell, POSIX init/supervisors, and JACO itself.
 // Compared lower-case without a trailing .exe.

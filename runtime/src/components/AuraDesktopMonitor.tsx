@@ -148,6 +148,7 @@ export function AuraDesktopMonitor({
         {open ? tr('Dölj Auras skärm', 'Hide Aura screen') : tr('Visa Auras skärm', 'View Aura screen')}
       </button>
       {open && <span className="text-neutral-400"><RefreshCw size={12} className="inline" aria-hidden="true"/> {live ? tr('Live', 'Live') : tr('Senaste uppdragsbild', 'Latest mission frame')}</span>}
+      <button type="button" className="rounded border border-sky-700 px-2 py-1" onClick={()=>window.dispatchEvent(new Event("jaco:review-approvals"))}>{tr("Granska verktygsbeslut","Review tool approvals")}</button>
       {canShow && <button type="button" disabled={takeoverBusy || takeover === 'pending'}
         onClick={() => { void setOperatorPause(takeover === 'idle'); }}
         className="rounded border border-neutral-600 px-2 py-1 disabled:opacity-40">

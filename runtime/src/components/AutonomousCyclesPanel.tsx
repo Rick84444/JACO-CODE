@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Activity, CheckCircle2, GitCommitHorizontal, RefreshCw, ShieldCheck, Wrench, AlertTriangle } from 'lucide-react';
 import { readAuraResponse } from '../lib/auraApi.mjs';
 
-type CycleStatus = {
+export type CycleStatus = {
   success: boolean;
   schema: 'jaco.autonomous-cycle-board/v1';
   observedAt: string;

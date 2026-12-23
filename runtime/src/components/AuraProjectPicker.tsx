@@ -1,3 +1,4 @@
+import { useOptionalUiLanguage } from '../i18n/UiLanguage';
 import React, { useEffect, useState } from 'react';
 import { readAuraResponse } from '../lib/auraApi.mjs';
 import { isAbsoluteProjectPath, projectLabel } from '../lib/auraProject.mjs';
@@ -14,6 +15,7 @@ export const AuraProjectPicker: React.FC<{ disabled?: boolean; onOpened: (root: 
   disabled = false,
   onOpened,
 }) => {
+  const {tr} = useOptionalUiLanguage();
   const [project, setProject] = useState<ProjectData>({});
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
@@ -61,17 +63,17 @@ export const AuraProjectPicker: React.FC<{ disabled?: boolean; onOpened: (root: 
   return (
     <div className="flex flex-col gap-1 text-[11px] text-neutral-200">
       <div className="font-bold" title={project.root || ''}>
-        {projectLabel(project.root)}
+        {project.root ? projectLabel(project.root) : tr('Inget projekt','No project')}
         {project.git ? ' git' : ''}
       </div>
       {disabled ? (
-        <div className="text-amber-400">Save or discard edits before switching project</div>
+        <div className="text-amber-400">{tr("Spara eller ångra ändringarna innan du byter projekt", "Save or discard edits before switching project")}</div>
       ) : (
         <>
           <div className="flex items-center gap-1">
             <input
               className="min-w-0 flex-1 border border-[#5a5b5d] bg-[#333436] px-1 py-0.5 text-[11px]"
-              placeholder="Absolute folder path"
+              placeholder={tr("Fullständig sökväg till mappen", "Absolute folder path")}
               value={input}
               onChange={(event) => setInput(event.target.value)}
             />
@@ -80,11 +82,11 @@ export const AuraProjectPicker: React.FC<{ disabled?: boolean; onOpened: (root: 
               disabled={!canOpen}
               onClick={() => openProject(input.trim())}
             >
-              Open
+              {tr("Öppna", "Open")}
             </button>
           </div>
           {history.length > 1 ? (
-            <select
+            <select aria-label={tr('Senaste projekt','Recent projects')}
               className="border border-[#5a5b5d] bg-[#333436] px-1 py-0.5 text-[11px]"
               value={project.root || ''}
               onChange={(event) => {

@@ -1,4 +1,5 @@
 import { collectModelVisionFrame, modelVisionFeedEnabled } from './lib/model-vision-feed.mjs';
+import { createActivityPublisher } from './lib/aura-activity.mjs';
 import { laserVisionCapture } from './lib/laser-vision-capture.mjs';
 import { createLaserVisionPerception, laserVisionStreamDir, continuousPerceptionEnabled, clearPublishedFrame } from './lib/laser-vision-perception.mjs';
 import { virtualInputGrant } from './lib/aura-desktop-virtual-input.mjs';
@@ -2423,6 +2424,23 @@ async function agentIntroExtras(mission) {
 }
 
 let orphanLeasesReleasedFor = null;
+let reportOverlay = () => {};
+
+async function executeWithOverlay(task, state, mission) {
+  const phase = BROWSER_TASKS.has(task.type) ? 'BROWSER'
+    : task.type?.startsWith('desktop-') ? 'DESKTOP' : 'EXECUTING';
+  reportOverlay(phase, mission?.id);
+  const result = await executeTask(task, state, mission);
+  reportOverlay('CHECKING', mission?.id);
+  return BROWSER_TASKS.has(task.type) || task.type === 'web-fetch' ? redactDeep(result) : result;
+}
+
+async function reportMissionActivity({ phase, missionId }) {
+  reportOverlay(phase, missionId);
+  try { await activeWorkplace?.setActivity(phase === 'READY' ? 'READY' : 'BUSY', missionId); }
+  catch (error) { log('warn', 'workplace', 'Activity report failed: ' + error.message); }
+}
+
 async function runAgentLoop(state) {
   // Once per process: planning leases held by an earlier instance of this agent can never be released by it.
   // Per process, not in the saved state: a flag saved to disk would stop the next process from ever doing this.
@@ -2526,12 +2544,10 @@ async function runAgentLoop(state) {
     // Without this the loop's model errors, stalls and failed releases were silent: a mission stayed
     // ACTIVE with no claim and nothing in the activity log said why (2026-10-30).
     log: (level, message) => log(level, "agent-loop", message),
-    execute: async (task, mission) => { const result = await executeTask(task, state, mission); return BROWSER_TASKS.has(task.type) || task.type === "web-fetch" ? redactDeep(result) : result; },
-    onActivity: async ({ phase, missionId }) => {
-      try { await activeWorkplace?.setActivity(phase === 'READY' ? 'READY' : 'BUSY', missionId); }
-      catch (error) { log('warn', 'workplace', `Activity report failed: ${error.message}`); }
-    },
+    execute: (task, mission) => executeWithOverlay(task, state, mission),
+    onActivity: reportMissionActivity,
     onReceipt: async (receipt, task, mission) => {
+      reportOverlay(receipt.ok && receipt.verified ? 'VERIFIED' : 'UNVERIFIED', mission?.id);
       state.lastTaskReceipt = receipt;
       if (receipt.ok && receipt.verified) {
         state.completedTasks++;
@@ -2583,17 +2599,15 @@ async function runBrain(state) {
   }
   const turn = await processMissionTurn({
     client: missionClient, owner: state.agentId,
-    onActivity: async ({ phase, missionId }) => {
-      try { await activeWorkplace?.setActivity(phase === 'READY' ? 'READY' : 'BUSY', missionId); }
-      catch (error) { log('warn', 'workplace', `Activity report failed: ${error.message}`); }
-    },
+    onActivity: reportMissionActivity,
     acceptMission: mission => acceptNovaMission(mission,missionClient.executor),
     observe: observeForPlanning,
     plan: context => planWithContinuity(state, context),
     // Page content may show API keys, tokens or codes: they are replaced by handles before the planner
     // or the receipts see them (agents/lib/secret-capture.mjs); secret-store saves one by handle.
-    execute: async (task, mission) => { const result = await executeTask(task, state, mission); return BROWSER_TASKS.has(task.type) || task.type === "web-fetch" ? redactDeep(result) : result; },
+    execute: (task, mission) => executeWithOverlay(task, state, mission),
     onReceipt: async (receipt, task, mission) => {
+      reportOverlay(receipt.ok && receipt.verified ? 'VERIFIED' : 'UNVERIFIED', mission?.id);
       state.lastTaskReceipt = receipt;
       if (receipt.ok && receipt.verified) {
         state.completedTasks++;
@@ -2990,6 +3004,12 @@ export async function main() {
   try { await flushRelayReceipts(workplace.client); }
   catch (error) { log("warn", "workplace", `ChatGPT receipt pending: ${error.message}`); }
   let laserWatcher = null;
+  if (CONFIG.novaTransport === 'direct') {
+    reportOverlay = createActivityPublisher({
+      vision: () => laserWatcher?.status(),
+      post: pulse => novaApi('POST', '/aura/activity', pulse),
+    });
+  }
   let laserAttemptAt = 0;
   async function ensureLaserWatcher() {
     if (laserWatcher || DEVICE_MODE || process.env.JACO_AURA_DESKTOP_SANDBOX !== 'host-operator' || Date.now() - laserAttemptAt < 30_000) return;
