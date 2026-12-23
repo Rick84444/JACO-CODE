@@ -67,7 +67,7 @@ test('every mission tool is shown from its event, with Aura\u2019s words and the
   }
   window.look();
   const text = rows().map(r => r.t).join('\n');
-  for (const part of ['Aura: Jag kör shell', 'shell dir', 'ut shell', 'repo-edit a.txt', 'web-fetch example.com', '= shell: klart och bevisat', '= mouse-click: klart, men inte bevisat']) assert.ok(text.includes(part), part);
+  for (const part of ['Aura: Jag kör shell', 'shell dir', 'ut shell', 'repo-edit a.txt', 'web-fetch example.com', '= shell: klart och kontrollerat', '= mouse-click: klart, men inte kontrollerat']) assert.ok(text.includes(part), part);
   assert.equal(rows().filter(r => r.k === 'cmd').length, rows().filter(r => r.end).length);
   window.look();
   assert.equal(opened.length, 1);

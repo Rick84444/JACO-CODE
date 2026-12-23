@@ -108,10 +108,10 @@ export function overlaySource(language = 'en') {
     $('.target').textContent = target ? 'Hands-off · ' + target.replace(/^mission-/, '').slice(-8) : '';
     $('.target').title = target || '';
     const vision = $('.vision');
-    const stale = () => { vision.textContent = target ? 'JACO Witness · ' + W.missing : ''; vision.classList.remove('live'); };
+    const stale = () => { vision.textContent = target ? 'Aura Eyes · ' + W.missing : ''; vision.classList.remove('live'); };
     stale();
     if (target && data.visionMs > 0) {
-      vision.textContent = 'JACO Witness · ' + W.live;
+      vision.textContent = 'Aura Eyes · ' + W.live;
       vision.classList.add('live');
       fresh = setTimeout(stale, data.visionMs);
     }

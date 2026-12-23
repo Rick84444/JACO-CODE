@@ -31,8 +31,8 @@ test('examples only fill the message box; nothing is sent by choosing one', () =
 
 test('nothing on the page pretends to work', () => {
   assert.doesNotMatch(html, /\bDemo\b|ai-demo/i);
-  assert.match(core, /href="\/link\/live\.html"><strong>AI RUN COMPUTER/);
-  assert.match(core, /data-example="web"><strong>AI RUN YOUR WEB/);
+  assert.match(core, /href="\/link\/live\.html"><strong>Aura Eyes &amp; Hands/);
+  assert.match(core, /data-example="web"><strong>Aura on the web/);
 });
 
 test('visible navigation has at most four choices; advanced views remain in More', () => {

@@ -15,7 +15,7 @@ test('Aura Live Stage renders a real authenticated Windows screen monitor rather
   assert.match(monitor,/missionStatus !== 'ACTIVE'/);
   assert.match(monitor,/document.visibilityState !== 'visible'/);
   assert.match(monitor,/X-JACO-Frame-Source/);
-  assert.match(monitor,/JACO Witness stream/);
+  assert.match(monitor,/Aura Eyes stream/);
   assert.ok(!/SendInput|mouse_click|execFile|powershell/.test(monitor),'the viewer must never actuate the desktop');
 });
 test('desktop frame route is login-gated, read-only, no-store and bound to canonical mission',()=>{

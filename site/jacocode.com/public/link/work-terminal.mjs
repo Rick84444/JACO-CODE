@@ -13,7 +13,7 @@ export function createWorkTerminal(document, { title, words, t, prompt = 'aura',
   let closing = null, touched = false;
   // Someone who opens or closes it by hand decides from then on.
   bar.addEventListener('click', () => { touched = true; });
-  const label = state => t({ ok: 'done', verified: 'done and proven', unverified: 'done, not proven', failed: 'failed', unknown: 'unknown outcome', running: 'Running' }[state] || 'unknown outcome');
+  const label = state => t({ ok: 'done', verified: 'done and checked', unverified: 'done, not checked', failed: 'failed', unknown: 'unknown outcome', running: 'Running' }[state] || 'unknown outcome');
   const draw = row => {
     row.node.dataset.state = row.state;
     row.sign.textContent = SIGN[row.state] || '??';
@@ -21,7 +21,7 @@ export function createWorkTerminal(document, { title, words, t, prompt = 'aura',
     row.said.textContent = label(row.state) + (Number.isInteger(row.exitCode) ? ' · exit ' + row.exitCode : '');
     const run = rows.filter(r => r.state === 'running').length, bad = rows.filter(r => ['failed', 'unknown'].includes(r.state)).length, proven = rows.filter(r => r.state === 'verified').length;
     box.dataset.state = run ? 'running' : bad ? 'failed' : 'done';
-    sum.textContent = run ? t('running') : t('{n} steps · {s} s', { n: rows.length, s: Math.max(1, Math.round((now() - started) / 1000)) }) + (proven ? ' · ' + t('{n} proven', { n: proven }) : '') + (bad ? ' · ' + t('{n} failed', { n: bad }) : '');
+    sum.textContent = run ? t('running') : t('{n} steps · {s} s', { n: rows.length, s: Math.max(1, Math.round((now() - started) / 1000)) }) + (proven ? ' · ' + t('{n} checked', { n: proven }) : '') + (bad ? ' · ' + t('{n} failed', { n: bad }) : '');
   };
   const open = () => { cancel(closing); if (!touched) box.open = true; };
   const settle = () => { cancel(closing); if (!rows.some(r => r.state === 'running')) closing = schedule(() => { if (!touched) box.open = false; }, CLOSE_MS); };
