@@ -4,6 +4,7 @@ import { witnessCapture } from './lib/witness-capture.mjs';
 import { createWitnessPerception, witnessStreamDir, continuousPerceptionEnabled, clearPublishedFrame, witnessEnv } from './lib/witness-perception.mjs';
 import { virtualInputGrant } from './lib/aura-desktop-virtual-input.mjs';
 import { createInputBridgeDaemon } from './lib/input-bridge-daemon.mjs';
+import { createComputerStage } from './lib/computer-stage.mjs';
 import { createOperatorPresence } from './lib/operator-presence.mjs';
 import { compactPlannerStep, focusPlannerToolDescriptions } from './lib/context-packet.mjs';
 import { localCommandHint, shellHostGuidance } from './lib/local-command-inventory.mjs';
@@ -775,7 +776,9 @@ const INPUT_BRIDGE = join(__dirname, "input-bridge.ps1");
 // parallel screenshot store or second image-capture implementation.
 export const computerScreenshotPath = () => missionScreenshotPath();
 
-const inputBridgeDaemon=createInputBridgeDaemon(INPUT_BRIDGE);
+// What the person sees while Aura uses the mouse and keyboard: a glass keyboard and a pointer.
+export const computerStage=createComputerStage({language:()=>readOperatorLanguage()||'en'});
+const inputBridgeDaemon=createInputBridgeDaemon(INPUT_BRIDGE,{onStage:computerStage.show});
 // Isolate a timed-out capture from the actuator. This second bridge is only
 // called with the fixed read-only window_frame operation below.
 const modelVisionBridge=createInputBridgeDaemon(INPUT_BRIDGE);
@@ -825,6 +828,8 @@ async function modelVisionForTurn(mission, provider, allowedTasks, env = process
   });
 }
 
+// A mission looks at the screen before it acts: that is when the glass gets ready.
+const STAGED_OPS=new Set(['screenshot','mouse_move','mouse_click','mouse_scroll','key_press','type_text']);
 function runBridge(args) {
   if(process.platform!=='win32'||!existsSync(INPUT_BRIDGE))return Promise.resolve({ok:false,verified:false,error:'WINDOWS_INPUT_BRIDGE_UNAVAILABLE',outcomeUnknown:false});
   const payload={};
@@ -836,6 +841,7 @@ function runBridge(args) {
     if(!fields.has(key)||i+1>=args.length)return Promise.resolve({ok:false,verified:false,error:'BRIDGE_INVALID_ARGUMENTS',outcomeUnknown:false});
     payload[key==='Op'?'op':key]=args[++i];
   }
+  if(computerStage.enabled&&STAGED_OPS.has(payload.op)){payload.Stage=true;computerStage.warm();}
   // Never fall back to a separate process or retry a mutation when the bridge
   // lost its receipt. The existing mission reconciliation owns that boundary.
   return inputBridgeDaemon.send(payload);

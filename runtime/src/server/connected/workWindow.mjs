@@ -7,10 +7,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { redactTerminal } from '../mcp/auraTerminals.mjs';
 import { readWork } from './workFeed.mjs';
 
-const POLL_MS = 700, STARTING_MS = 15_000, ALIVE_MS = 4_000, QUIET_MS = 15 * 60_000, MAX_LINES = 40, MAX_LINE = 400;
+const POLL_MS = 700, STARTING_MS = 15_000, ALIVE_MS = 4_000, QUIET_MS = 15 * 60_000, MAX_LINES = 40, MAX_LIVE_LINES = 400, MAX_LINE = 400;
 const WORDS = {
   sv: { title: 'JACO - Aura arbetar', hint: 'Här ser du allt Aura kör. Fönstret visar bara: det du skriver här körs inte, och stänger du det fortsätter arbetet.',
     ok: 'klart', verified: 'klart och bevisat', unverified: 'klart, men inte bevisat', failed: 'misslyckades', unknown: 'okänt resultat, kontrollera', waiting: 'väntar på ditt godkännande', more: 'rader till visas inte', check: 'Svaret stämmer med bevisen.', nocheck: 'Allt i svaret är inte bevisat.', stopped: 'Arbetet stannade' },
@@ -74,6 +75,26 @@ const oneLine = value => plainText(value).replace(/\s+/g, ' ').trim();
 
 export const workWindowEnabled = (env = process.env, platform = process.platform) =>
   platform === 'win32' && env.JACO_VISIBLE_WORK !== '0' && (env.JACO_VISIBLE_WORK === '1' || env.JACO_START_MODE === 'production');
+
+// Whole lines as they are printed. A private key is held back until its last line, so it is hidden as one piece.
+function lineReader(show) {
+  const decoder = new StringDecoder('utf8');
+  let held = '';
+  const pass = text => { const lines = plainText(text).split('\n').map(line => line.trimEnd()).filter(Boolean); if (lines.length) show(lines); };
+  return {
+    push(chunk) {
+      held += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+      const key = held.search(/-----BEGIN [A-Z ]*PRIVATE KEY-----(?![\s\S]*-----END [A-Z ]*PRIVATE KEY-----)/);
+      const upTo = held.lastIndexOf('\n', key < 0 ? Infinity : key) + 1;
+      // A line without an end, or a key without one, never grows without limit: it is dropped, not shown in pieces.
+      if (!upTo) { if (held.length > 100_000) held = ''; return; }
+      const ready = held.slice(0, upTo);
+      held = held.slice(upTo);
+      pass(ready);
+    },
+    end() { held += decoder.end(); pass(held); held = ''; },
+  };
+}
 
 export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), language = () => 'en', secrets = () => [], pid = process.pid, now = Date.now, spawnImpl = spawn }) {
   let feed = null, openedAt = 0, quietUntil = 0, count = 0, cursor = null, timer = null;
@@ -142,14 +163,23 @@ export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), lang
     look: missions,
     /** One tool in a chat answer: Aura's reading tools have no mission event. */
     chatStep({ name, state }) { return write(state === 'running' ? [started('aura', name)] : [ended(name, state)]); },
-    /** Shows a tool while it runs. The result and the error pass through untouched, whatever happens to the window. */
+    /** Shows a tool while it runs, and what it prints line by line when the tool reports it. The result and the error pass through untouched, whatever happens to the window. */
     async during(who, tool, target, run) {
       write([started(who, tool, target)]);
+      let live = 0;
+      const lines = lineReader(list => {
+        const room = Math.max(0, MAX_LIVE_LINES - live), rows = list.slice(0, room).map(line => ({ k: 'out', t: '  ' + line.slice(0, MAX_LINE) }));
+        live += list.length;
+        write(rows);
+      });
+      const print = chunk => { try { lines.push(chunk); } catch { /* display only */ } };
+      const rest = value => { lines.end(); return live ? (live > MAX_LIVE_LINES ? [{ k: 'note', t: `  ... ${live - MAX_LIVE_LINES} ${words().more}` }] : []) : printed(value); };
       try {
-        const result = await run();
-        try { write([...printed(textOf(result)), ended(tool, stateOf(result), result?.exitCode)]); } catch { /* display only */ }
+        const result = await run(print);
+        try { write([...rest(textOf(result)), ended(tool, stateOf(result), result?.exitCode)]); } catch { /* display only */ }
         return result;
       } catch (error) {
+        try { lines.end(); } catch { /* display only */ }
         write([...printed(error?.message || error), ended(tool, 'failed')]);
         throw error;
       }

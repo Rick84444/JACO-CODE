@@ -25,6 +25,9 @@ on:
       - 'agents/lib/mission-screen-frame.mjs'
       - 'agents/input-bridge.ps1'
       - 'agents/lib/input-bridge-daemon.mjs'
+      - 'agents/computer-stage.ps1'
+      - 'agents/lib/computer-stage.mjs'
+      - 'tests/nova/computer-stage.test.mjs'
       - 'agents/aura-desktop-vm.ps1'
       - 'agents/aura-desktop-acceptance.ps1'
       - 'runtime/src/server/desktop/desktopTraction.mjs'
@@ -182,7 +185,8 @@ jobs:
             'agents/aura-desktop-vm.ps1',
             'agents/aura-desktop-acceptance.ps1',
             'agents/windows-wmi-read.ps1',
-            'agents/input-bridge.ps1'
+            'agents/input-bridge.ps1',
+            'agents/computer-stage.ps1'
           )
           $failed = $false
           foreach ($file in $files) {
@@ -209,6 +213,22 @@ jobs:
         run: |
           node --test tests/nova/input-bridge-daemon.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'PERSISTENT_INPUT_TRANSPORT_FAILED' }
+
+      - name: Verify the glass keyboard against a real window
+        shell: pwsh
+        env:
+          JACO_STAGE_PICTURE: ${{ runner.temp }}\glass-keyboard.png
+        run: |
+          node --test tests/nova/computer-stage.test.mjs tests/nova/input-bridge-typing.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'GLASS_KEYBOARD_FAILED' }
+
+      - name: Keep the picture for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: glass-keyboard
+          path: ${{ runner.temp }}/glass-keyboard.png
+          if-no-files-found: ignore
 
       - name: Execute startup safety contracts on Windows
         shell: powershell

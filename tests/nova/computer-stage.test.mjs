@@ -1,0 +1,167 @@
+// The glass keyboard shows what JACO pressed on this computer, only that, and never gets in the way.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { PassThrough, Writable } from 'node:stream';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createInputBridgeDaemon } from '../../agents/lib/input-bridge-daemon.mjs';
+import { createComputerStage, computerStageEnabled } from '../../agents/lib/computer-stage.mjs';
+
+const windows = process.platform === 'win32';
+const file = name => fileURLToPath(new URL('../../agents/' + name, import.meta.url));
+const bridgeSource = fs.readFileSync(file('input-bridge.ps1'), 'utf8').replace(/\r\n/g, '\n');
+const stageSource = fs.readFileSync(file('computer-stage.ps1'), 'utf8');
+
+function glass(options = {}) {
+  const started = [], rows = [];
+  const spawnImpl = (...args) => {
+    const c = new EventEmitter();
+    c.stdin = new Writable({ write(chunk, _e, done) { rows.push(...chunk.toString().trim().split('\n').map(line => JSON.parse(line))); done(); } });
+    started.push({ args, c });
+    return c;
+  };
+  return { stage: createComputerStage({ enabled: true, language: () => 'sv', spawnImpl, ...options }), started, rows };
+}
+function worker(handler) {
+  const c = new EventEmitter();
+  c.stdout = new PassThrough(); c.stderr = new PassThrough(); c.kill = () => { c.emit('exit'); return true; };
+  c.stdin = new Writable({ write(chunk, _e, done) { handler(JSON.parse(chunk.toString()), c); done(); } });
+  return c;
+}
+
+test('only the full JACO on Windows shows the glass, and it can be switched off', () => {
+  assert.equal(computerStageEnabled({ JACO_START_MODE: 'production' }, 'win32'), true);
+  assert.equal(computerStageEnabled({ JACO_START_MODE: 'production', JACO_GLASS_KEYBOARD: '0' }, 'win32'), false);
+  assert.equal(computerStageEnabled({}, 'win32'), false);
+  assert.equal(computerStageEnabled({ JACO_START_MODE: 'production' }, 'linux'), false);
+});
+
+test('keys, characters and clicks become rows with plain words', () => {
+  const { stage, rows, started } = glass();
+  stage.show({ kind: 'keys', values: [17, 83] });
+  stage.show({ kind: 'char', values: [97] });
+  stage.show({ kind: 'char', values: [229] });
+  stage.show({ kind: 'click', values: [10, 20, 1] });
+  assert.deepEqual(rows, [{ t: 'say', s: 'Aura trycker Ctrl + S' }, { t: 'keys', v: [17, 83] }, { t: 'say', s: 'Aura skriver' }, { t: 'char', v: [97] }, { t: 'char', v: [229] },
+    { t: 'say', s: 'Aura högerklickar' }, { t: 'click', v: [10, 20, 1] }]);
+  assert.equal(started.length, 1);
+  assert.equal(started[0].args[2].windowsHide, true);
+});
+
+test('a program that did the step itself lights no key', () => {
+  const { stage, rows } = glass();
+  stage.did('invoke', { name: 'Spara\u202E', rect: { x: 100, y: 80, width: 90, height: 34 } });
+  stage.did('focus', {});
+  assert.deepEqual(rows, [{ t: 'say', s: 'Aura trycker på ”Spara”' }, { t: 'mark', v: [145, 97] }]);
+});
+
+test('a glass that cannot open never disturbs the work, and is not tried forever', () => {
+  let tries = 0;
+  const broken = createComputerStage({ enabled: true, spawnImpl: () => { tries++; throw new Error('no desktop'); } });
+  broken.show({ kind: 'char', values: [97] }); broken.warm();
+  assert.equal(tries, 1);
+  const { stage, started } = glass();
+  stage.warm(); started[0].c.emit('exit', 0);
+  stage.warm(); assert.equal(started.length, 2, 'it rested and comes back');
+  started[1].c.emit('exit', 3);
+  stage.warm(); assert.equal(started.length, 2, 'this Windows cannot keep it out of the way');
+});
+
+test('what the bridge shows never settles a request and never counts as proof', async () => {
+  const seen = [];
+  const bridge = createInputBridgeDaemon('fixture', { platform: 'win32', onStage: e => { seen.push(e); throw new Error('display failed'); }, spawnImpl: () => worker((r, c) => {
+    c.stdout.write(JSON.stringify({ reqId: r.reqId, stage: 'char', v: [97] }) + '\n');
+    setTimeout(() => c.stdout.write(JSON.stringify({ reqId: r.reqId, ok: false, verified: false, outcomeUnknown: true, error: 'X' }) + '\n'), 20);
+  }) });
+  try {
+    const result = await bridge.send({ op: 'type_text', Stage: true });
+    assert.deepEqual([result.ok, result.verified, result.outcomeUnknown], [false, false, true]);
+    assert.deepEqual(seen, [{ kind: 'char', values: [97] }]);
+  } finally { bridge.close(); }
+  // Without a listener the same line is still a protocol fault.
+  const strict = createInputBridgeDaemon('fixture', { platform: 'win32', spawnImpl: () => worker((r, c) => c.stdout.write(JSON.stringify({ reqId: r.reqId, stage: 'char', v: [97] }) + '\n')) });
+  assert.equal((await strict.send({ op: 'type_text', Stage: true })).error, 'BRIDGE_INVALID_RESPONSE');
+});
+
+test('every field the bridge accepts reaches the action', () => {
+  // -Activate was accepted but not a parameter of the action, so a window behind another was never brought forward (2026-12-23).
+  const allowed = [...bridgeSource.match(/\$allowed=@\(([^)]*)\)/)[1].matchAll(/'(\w+)'/g)].map(m => m[1]);
+  const start = bridgeSource.indexOf('function Invoke-BridgeRequest {');
+  const params = bridgeSource.slice(start, bridgeSource.indexOf('\n)\n', start));
+  for (const name of allowed) assert.match(params, new RegExp('\\$' + (name === 'Stage' ? 'StageId' : name) + '\\b'), name);
+});
+
+test('a key is shown after Windows accepted it, and a field that may be secret hides its characters', () => {
+  const body = name => { const at = bridgeSource.indexOf(name); return bridgeSource.slice(at, bridgeSource.indexOf('\n  }\n', at)); };
+  const typing = body('public static void TypeBatch');
+  assert.ok(typing.indexOf('SendChecked(pair)') < typing.indexOf('Show("char"'));
+  assert.match(typing, /if\(hidden\)Show\("hidden",""\);else Show\("char"/);
+  const chord = body('public static void Chord');
+  assert.ok(chord.indexOf('SendChecked(batch)') < chord.indexOf('Show("keys"'));
+  assert.match(body('static bool Hidden()'), /SecretField==null\)return true[\s\S]*!look\.Wait\(700\)\|\|look\.Result[\s\S]*catch \{ return true; \}/);
+});
+
+test('the glass only shows: no input, no listening, no files', () => {
+  assert.match(stageSource, /^[\x00-\x7f]*$/);
+  assert.doesNotMatch(stageSource, /SendInput|keybd_event|mouse_event|SetCursorPos|SetWindowsHookEx|GetAsyncKeyState|GetKeyState|RegisterRawInput|Invoke-Expression|Start-Process/);
+  assert.equal(stageSource.match(/File\.|WriteAll|Out-File|Set-Content/g).length, 1, 'only the review picture is written');
+});
+
+const run = (args, options = {}) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', ...args], { encoding: 'utf8', timeout: 90_000, windowsHide: true, ...options });
+
+test('Windows draws the glass keyboard', { skip: !windows }, () => {
+  const png = process.env.JACO_STAGE_PICTURE || path.join(os.tmpdir(), `jaco-glass-${process.pid}.png`);
+  const made = run([file('computer-stage.ps1'), '-Proof', png]);
+  assert.equal(made.status, 0, made.stderr + made.stdout);
+  assert.ok(fs.statSync(png).size > 10_000);
+});
+
+test('on Windows clicks pass through the glass and it is left out of screenshots', { skip: !windows }, () => {
+  const shown = run([file('computer-stage.ps1'), '-IdleSeconds', '2'], { input: '{"t":"say","s":"Aura skriver"}\n{"t":"char","v":[97]}\n{"t":"keys","v":[17,83]}\n{"t":"aim","v":[10,10,300,300]}\n{"t":"click","v":[300,300,0]}\n' });
+  assert.equal(shown.status, 0, shown.stderr + shown.stdout);
+  assert.deepEqual(JSON.parse(shown.stdout.trim()), { ready: true, leftOutOfScreenshots: true, clicksPassThrough: true, visible: true });
+});
+
+// A real window with one ordinary field and one password field, written to by the real bridge.
+const FORM = `Add-Type -AssemblyName System.Windows.Forms
+$f = New-Object Windows.Forms.Form; $f.Text = 'JACO stage test'; $f.StartPosition = 'Manual'; $f.Left = 120; $f.Top = 90; $f.Width = 420; $f.Height = 220
+$a = New-Object Windows.Forms.TextBox; $a.Left = 20; $a.Top = 20; $a.Width = 300
+$b = New-Object Windows.Forms.TextBox; $b.Left = 20; $b.Top = 70; $b.Width = 300; $b.UseSystemPasswordChar = $true
+$f.Controls.AddRange(@($a, $b))
+$t = New-Object Windows.Forms.Timer; $t.Interval = 100
+$t.Add_Tick({ if ([Console]::In.Peek() -ne -1) { [void][Console]::ReadLine(); $t.Stop(); [Console]::WriteLine((@{ a = $a.Text; b = $b.Text } | ConvertTo-Json -Compress)); $f.Close() } })
+$f.Add_Shown({ $f.Activate(); $p = $a.PointToScreen((New-Object Drawing.Point 10, 8))
+  [Console]::WriteLine((@{ hwnd = [long]$f.Handle; pid = $PID; x = $f.Left; y = $f.Top; w = $f.Width; h = $f.Height; px = $p.X; py = $p.Y } | ConvertTo-Json -Compress)) })
+[void]$f.ShowDialog()
+`;
+test('on Windows a real window gets the text while the glass gets the same keys, except in a password field', { skip: !windows, timeout: 120_000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco stage ')), script = path.join(dir, 'form.ps1');
+  fs.writeFileSync(script, FORM);
+  const form = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const seen = [], bridge = createInputBridgeDaemon(file('input-bridge.ps1'), { onStage: e => seen.push(e) });
+  t.after(() => { bridge.close(); form.kill(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
+  let text = '';
+  form.stdout.on('data', d => { text += d; });
+  const line = async n => { for (const end = Date.now() + 40_000; Date.now() < end;) { const all = text.split('\n').filter(l => l.trim()); if (all.length > n) return JSON.parse(all[n]); await new Promise(r => setTimeout(r, 100)); } throw new Error('the test window did not answer: ' + text); };
+  const w = await line(0);
+  const at = { ExpectedHwnd: w.hwnd, ExpectedPid: w.pid, ExpectedLeft: w.x, ExpectedTop: w.y, ExpectedWidth: w.w, ExpectedHeight: w.h, Activate: true, Stage: true };
+  assert.equal((await bridge.send({ op: 'self_test', Stage: true }, 30_000)).ok, true);
+  const click = await bridge.send({ op: 'mouse_click', X: w.px, Y: w.py, Button: 'left', ...at }, 20_000);
+  assert.equal(click.ok, true, JSON.stringify(click));
+  const typed = await bridge.send({ op: 'type_text', Text: 'Hej då', ...at }, 20_000);
+  assert.equal(typed.ok, true, JSON.stringify(typed));
+  assert.equal(seen.filter(e => e.kind === 'char').map(e => String.fromCharCode(e.values[0])).join(''), 'Hej då');
+  assert.deepEqual(seen.find(e => e.kind === 'aim').values.slice(2), [w.px, w.py]);
+  assert.deepEqual(seen.find(e => e.kind === 'click').values, [w.px, w.py, 0]);
+  assert.equal((await bridge.send({ op: 'key_press', Keys: 'tab', ...at }, 20_000)).ok, true);
+  assert.deepEqual(seen.at(-1), { kind: 'keys', values: [9] });
+  const before = seen.length;
+  assert.equal((await bridge.send({ op: 'type_text', Text: 'hemligt', ...at }, 20_000)).ok, true);
+  assert.deepEqual(seen.slice(before), Array.from({ length: 7 }, () => ({ kind: 'hidden', values: [] })));
+  form.stdin.write('\n');
+  assert.deepEqual(await line(1), { a: 'Hej då', b: 'hemligt' });
+});

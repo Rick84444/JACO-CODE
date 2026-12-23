@@ -178,7 +178,40 @@ public class WinInput {
     target=IntPtr.Zero;targetPid=0;pointRequired=false;
     DispatchAttempted=false;FocusDrifted=false;PostDispatchHwnd=0;CursorChanged=false;
     deadlineMs=deadline;
+    stageId=null;
   }
+  // What the glass keyboard shows (agents/computer-stage.ps1). Written only after Windows accepted the input, on the same
+  // private pipe as the receipt, never to disk. Showing must never change the action, so a failed write is ignored.
+  static string stageId;
+  public static Func<bool> SecretField;
+  public static bool Staged {get{return stageId!=null;}}
+  public static void StageFor(string requestId) { stageId=requestId; }
+  static void Show(string kind,string value) {
+    if(stageId==null)return;
+    try { Console.Out.WriteLine("{\"reqId\":\""+stageId+"\",\"stage\":\""+kind+"\",\"v\":["+value+"]}"); } catch { }
+  }
+  // A password field, or a field that cannot be read, never has its characters shown.
+  static bool Hidden() {
+    if(stageId==null||SecretField==null)return true;
+    try {
+      var look=System.Threading.Tasks.Task.Factory.StartNew<bool>(SecretField);
+      return !look.Wait(700)||look.Result;
+    } catch { return true; }
+  }
+  // The glass pointer travels to the point first, so a person can follow it. If the person moves the mouse meanwhile,
+  // nothing has been sent yet: the action stops there and they keep the mouse.
+  public static void Aim(int x,int y) {
+    if(stageId==null)return;
+    POINT from,now;
+    if(!GetCursorPos(out from))return;
+    Show("aim",from.X+","+from.Y+","+x+","+y);
+    if(Math.Abs(from.X-x)+Math.Abs(from.Y-y)<4)return;
+    System.Threading.Thread.Sleep(380);
+    if(GetCursorPos(out now)&&Math.Abs(now.X-from.X)+Math.Abs(now.Y-from.Y)>3)
+      throw new InvalidOperationException("OPERATOR_ACTIVE_AURA_YIELDED");
+  }
+  public static void ShowClick(int x,int y,int button) { Show("click",x+","+y+","+button); }
+  public static void ShowScroll(int x,int y,int delta) { Show("scroll",x+","+y+","+delta); }
   static void AssertLive() {
     if(deadlineMs>0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=deadlineMs)
       throw new InvalidOperationException("BRIDGE_REQUEST_EXPIRED");
@@ -350,18 +383,27 @@ public class WinInput {
       int j=batch.Length-1-i;batch[j].type=INPUT_KEYBOARD;batch[j].u.ki.wVk=keys[i];batch[j].u.ki.dwFlags=KEYEVENTF_KEYUP;
     }
     SendChecked(batch);
+    Show("keys",String.Join(",",Array.ConvertAll(keys,k=>k.ToString())));
   }
   // One character per send with a short pause. A single block of every key-down and key-up made the Windows 11 Notepad keep
   // the first characters and repeat the last one ("Aura 444444444444444", 2026-11-25); plain text boxes were unaffected.
   // SendChecked re-verifies the foreground window before and after each character, so typing stops the moment focus moves.
   public static void TypeBatch(string text) {
     if(String.IsNullOrEmpty(text)||text.Length>2000)throw new InvalidOperationException("INVALID_TYPE_LENGTH");
+    // Short texts are typed at a pace the eye can follow while the glass keyboard is on; long ones keep the old pace.
+    int pace=Staged?Math.Max(12,Math.Min(45,4000/text.Length)):12;
+    bool hidden=Staged&&Hidden();
     for(int i=0;i<text.Length;i++){
       INPUT[] pair=new INPUT[2];
       pair[0].type=INPUT_KEYBOARD;pair[0].u.ki.wScan=text[i];pair[0].u.ki.dwFlags=4;
       pair[1].type=INPUT_KEYBOARD;pair[1].u.ki.wScan=text[i];pair[1].u.ki.dwFlags=6;
       SendChecked(pair);
-      if(i+1<text.Length)System.Threading.Thread.Sleep(12);
+      if(Staged){
+        // A tab or a new line can move to another field.
+        if(text[i]=='\t'||text[i]=='\r'||text[i]=='\n')hidden=Hidden();
+        if(hidden)Show("hidden","");else Show("char",((int)text[i]).ToString());
+      }
+      if(i+1<text.Length)System.Threading.Thread.Sleep(pace);
     }
   }
 
@@ -533,6 +575,7 @@ function Do-GetCursor {
 }
 
 function Do-Scroll($x, $y, $delta) {
+  [WinInput]::Aim($x,$y)
   Do-MouseMove $x $y
   Start-Sleep -Milliseconds 50
   $i = New-Object WinInput+INPUT
@@ -540,6 +583,7 @@ function Do-Scroll($x, $y, $delta) {
   $i.u.mi.dwFlags = [WinInput]::MOUSEEVENTF_WHEEL
   $i.u.mi.mouseData = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]($delta * 120)),0)
   [WinInput]::SendChecked([WinInput+INPUT[]]@($i))
+  [WinInput]::ShowScroll($x,$y,$delta)
 }
 
 
@@ -560,6 +604,17 @@ function Measure-Roi($before,$after) {
   $ratio=$changed/4096.0
   $signal=if($entropy -ge 0.45 -and $ratio -ge 0.015){'VISUAL_CHANGE_DETECTED'}elseif($ratio -gt 0){'VISUAL_CHANGE_WEAK'}else{'NO_VISUAL_CHANGE_DETECTED'}
   return [ordered]@{signal=$signal;changedPixelRatio=[Math]::Round($ratio,4);deltaEntropyBits=[Math]::Round($entropy,4)}
+}
+# Reads one fact for the glass keyboard: is the field with the keyboard focus a password field? Without an answer it counts as one.
+function Initialize-Stage {
+  if($script:StageReady){return}
+  $script:StageReady=$true
+  try {
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+    $refs=@([System.Windows.Automation.AutomationElement],[System.Windows.Automation.ControlType],[System.Windows.Point] | ForEach-Object {$_.Assembly.Location})
+    Add-Type -ReferencedAssemblies $refs -TypeDefinition 'using System.Windows.Automation; public static class StageField { public static bool Secret() { AutomationElement e=AutomationElement.FocusedElement; return e==null||e.Current.IsPassword; } }' -ErrorAction Stop
+    [WinInput]::SecretField=[Delegate]::CreateDelegate([Func[bool]],[StageField].GetMethod('Secret'))
+  } catch { }
 }
 # Deterministic Windows CI probe: compile Win32 bindings, exercise entropy and
 # invalid-binding refusal; never dispatch an actual input event.
@@ -587,9 +642,12 @@ param(
   [int]$ExpectedWidth = 0,
   [int]$ExpectedHeight = 0,
   [switch]$MeasureEntropy,
-  [long]$DeadlineMs=0
+  [switch]$Activate,
+  [long]$DeadlineMs=0,
+  [string]$StageId=""
 )
 [WinInput]::ResetRequest($DeadlineMs)
+if($StageId){Initialize-Stage;[WinInput]::StageFor($StageId)}
 if($Op -eq 'self_test'){
   $a=New-Object byte[] 4096
   $b=New-Object byte[] 4096
@@ -612,6 +670,7 @@ if($mutating){
     [WinInput]::Configure($ExpectedHwnd,$ExpectedPid,$ExpectedLeft,$ExpectedTop,$ExpectedWidth,$ExpectedHeight,$point,$X,$Y,[bool]$Activate)
     if($Op -eq 'mouse_click'){
       if($Button -notin @('left','right','middle')){throw 'INVALID_MOUSE_BUTTON'}
+      [WinInput]::Aim($X,$Y)
       Do-MouseMove $X $Y
       Start-Sleep -Milliseconds 80
     }
@@ -620,8 +679,8 @@ if($mutating){
       try{$before=Get-GrayRoi $X $Y}catch{$visual=[ordered]@{signal='UNAVAILABLE'}}
     }
     switch($Op){
-      'mouse_move' {Do-MouseMove $X $Y}
-      'mouse_click' {Do-MouseClick $X $Y $Button $Double}
+      'mouse_move' {[WinInput]::Aim($X,$Y);Do-MouseMove $X $Y}
+      'mouse_click' {Do-MouseClick $X $Y $Button $Double;[WinInput]::ShowClick($X,$Y,[array]::IndexOf(@('left','right','middle'),$Button))}
       'mouse_scroll' {Do-Scroll $X $Y $Delta}
       'key_press' {Do-KeyPress $Keys}
       'type_text' {Do-TypeText $Text}
@@ -673,7 +732,7 @@ if(-not $Daemon){
 # Strict local stdio protocol. No evaluation, no arbitrary command or script.
 [Console]::InputEncoding=New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
-$allowed=@('Op','X','Y','Button','Double','Delta','Keys','Text','OutFile','CropX','CropY','CropWidth','CropHeight','MaxWidth','MaxHeight','ExpectedHwnd','ExpectedPid','ExpectedLeft','ExpectedTop','ExpectedWidth','ExpectedHeight','MeasureEntropy','Activate','DeadlineMs')
+$allowed=@('Op','X','Y','Button','Double','Delta','Keys','Text','OutFile','CropX','CropY','CropWidth','CropHeight','MaxWidth','MaxHeight','ExpectedHwnd','ExpectedPid','ExpectedLeft','ExpectedTop','ExpectedWidth','ExpectedHeight','MeasureEntropy','Activate','DeadlineMs','Stage')
 while($null -ne ($line=[Console]::ReadLine())){
   $reqId=$null;$started=$false;$mutation=$false
   try{
@@ -686,7 +745,8 @@ while($null -ne ($line=[Console]::ReadLine())){
       $name=$property.Name
       if($name -eq 'reqId'){continue}
       if($allowed -notcontains $name){throw 'BRIDGE_INVALID_FIELD'}
-      if($name -in @('Double','MeasureEntropy','Activate') -and $property.Value -isnot [bool]){throw 'BRIDGE_INVALID_FLAG'}
+      if($name -in @('Double','MeasureEntropy','Activate','Stage') -and $property.Value -isnot [bool]){throw 'BRIDGE_INVALID_FLAG'}
+      if($name -eq 'Stage'){if($property.Value){$bound.StageId=$reqId};continue}
       $bound[$name]=$property.Value
     }
     if($bound.Op -notin @('mouse_move','mouse_click','mouse_scroll','key_press','type_text','get_cursor','screenshot','window_frame','session_status','input_activity','self_test')){throw 'UNKNOWN_INPUT_OPERATION'}

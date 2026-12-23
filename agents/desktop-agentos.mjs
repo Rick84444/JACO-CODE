@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { MissionClient, processMissionTurn } from './lib/mission-client.mjs';
 import { seerCompletion } from './lib/seer-client.mjs';
-import { loadState, executeTask as legacyExecuteTask, computerScreenshotPath, computerSessionStatus } from './hands-off-agent.mjs';
+import { loadState, executeTask as legacyExecuteTask, computerScreenshotPath, computerSessionStatus, computerStage } from './hands-off-agent.mjs';
 import { desktopPlannerVision, virtualInputGrant, hostInputTargetAllowed } from './lib/aura-desktop-virtual-input.mjs';
 import { buildAgentCard, joinWorkplace } from './lib/workplace-session.mjs';
 import { windowsWmiRead } from './lib/windows-wmi-read.mjs';
@@ -250,6 +250,7 @@ async function executeDesktopAction(task) {
     action,
   }, { mutation: true, timeoutMs: 35_000 });
 
+  if (result?.success === true && result?.receipt?.success === true) computerStage.did(action.type, result.receipt.result?.element);
   if (result?.success === true && result?.receipt?.verified === true) {
     return { ok: true, verified: true, receipt: result.receipt, relay: { consequence: result.consequence, lease: result.lease } };
   }

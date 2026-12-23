@@ -1,0 +1,73 @@
+// The glass keyboard and pointer a person sees while Aura uses this computer (operator 2026-12-23: "a small keyboard at
+// the bottom, in crystal glass, where you see the keys being pressed"). This side turns what the input bridge reports into
+// rows for agents/computer-stage.ps1. It shows only what Windows accepted, goes through a private pipe and is never stored,
+// and nothing it does can change, delay or fail an action.
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'computer-stage.ps1');
+const MAX_WAITING = 64 * 1024, MAX_FAILURES = 2;
+const WORDS = {
+  sv: { type: 'Aura skriver', press: 'Aura trycker', move: 'Aura flyttar musen', click: ['Aura klickar', 'Aura högerklickar', 'Aura klickar med mittknappen'], scroll: 'Aura rullar', hidden: 'Hemligt fält: tecknen visas inte',
+    invoke: 'Aura trycker på', toggle: 'Aura växlar', select: 'Aura väljer', expand: 'Aura öppnar', collapse: 'Aura stänger', set_value: 'Aura fyller i', scrolled: 'Aura rullar i' },
+  en: { type: 'Aura is typing', press: 'Aura presses', move: 'Aura moves the mouse', click: ['Aura clicks', 'Aura right-clicks', 'Aura clicks the middle button'], scroll: 'Aura scrolls', hidden: 'Secret field: characters are not shown',
+    invoke: 'Aura presses', toggle: 'Aura switches', select: 'Aura selects', expand: 'Aura opens', collapse: 'Aura closes', set_value: 'Aura fills in', scrolled: 'Aura scrolls in' },
+};
+const KEY_NAMES = { 8: 'Backspace', 9: 'Tab', 13: 'Enter', 16: 'Shift', 17: 'Ctrl', 18: 'Alt', 27: 'Esc', 32: 'Space', 33: 'PgUp', 34: 'PgDn', 35: 'End', 36: 'Home', 37: '←', 38: '↑', 39: '→', 40: '↓', 46: 'Del', 91: 'Windows' };
+const keyName = vk => KEY_NAMES[vk] || (vk >= 112 && vk <= 123 ? 'F' + (vk - 111) : /^[0-9A-Z]$/.test(String.fromCharCode(vk)) ? String.fromCharCode(vk) : '');
+
+export const computerStageEnabled = (env = process.env, platform = process.platform) =>
+  platform === 'win32' && env.JACO_GLASS_KEYBOARD !== '0' && (env.JACO_GLASS_KEYBOARD === '1' || env.JACO_START_MODE === 'production');
+
+export function createComputerStage({ enabled = computerStageEnabled(), language = () => 'en', spawnImpl = spawn, script = SCRIPT } = {}) {
+  let child = null, failures = 0, said = '';
+  const words = () => WORDS[language() === 'sv' ? 'sv' : 'en'];
+  function start() {
+    if (child || !enabled || failures >= MAX_FAILURES) return child;
+    try {
+      const c = spawnImpl('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+      const gone = failed => { if (child !== c) return; child = null; said = ''; if (failed) failures++; };
+      // It leaves by itself when nothing happens (code 0). Code 3: this Windows cannot keep the glass out of the way.
+      c.on('exit', code => { if (code === 3) failures = MAX_FAILURES; gone(code !== 0); });
+      c.on('error', () => gone(true));
+      c.stdin.on('error', () => {});
+      child = c;
+    } catch { failures = MAX_FAILURES; }
+    return child;
+  }
+  function row(value) {
+    try {
+      const c = start();
+      if (!c || c.stdin.writableLength > MAX_WAITING) return;
+      c.stdin.write(JSON.stringify(value) + '\n');
+    } catch { /* the work matters more than the picture of it */ }
+  }
+  const say = text => { if (text !== said) { said = text; row({ t: 'say', s: text }); } };
+  return {
+    enabled,
+    /** Get it ready while Aura is still looking, so the first key is seen. */
+    warm() { row({ t: 'warm' }); },
+    /** One event from the input bridge, reported after Windows accepted it (the aim is reported before the click). */
+    show({ kind, values = [] } = {}) {
+      const v = values.filter(Number.isSafeInteger), w = words();
+      if (kind === 'aim') say(w.move);
+      else if (kind === 'click') say(w.click[v[2]] || w.click[0]);
+      else if (kind === 'scroll') say(w.scroll);
+      else if (kind === 'keys') say(`${w.press} ${v.map(keyName).filter(Boolean).join(' + ')}`);
+      else if (kind === 'char') say(w.type);
+      else if (kind === 'hidden') say(w.hidden);
+      else return;
+      row({ t: kind, v });
+    },
+    /** An action the program itself carried out (UI Automation). No key was pressed, so no key lights up. */
+    did(type, element) {
+      const word = words()[type === 'scroll' ? 'scrolled' : type];
+      if (!word || type === 'press') return;
+      const name = String(element?.name || '').replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 40), r = element?.rect;
+      say(name ? `${word} ”${name}”` : word);
+      if (r && [r.x, r.y, r.width, r.height].every(Number.isSafeInteger) && r.width > 0 && r.height > 0) row({ t: 'mark', v: [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)] });
+    },
+    close() { const c = child; child = null; try { c?.stdin.end(); } catch { /* already gone */ } },
+  };
+}
