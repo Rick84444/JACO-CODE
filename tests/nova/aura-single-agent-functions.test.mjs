@@ -136,7 +136,7 @@ test('Aura perception tools use only the guarded canonical MCP read route',async
   for(const view of ['observe','accessibility','html']) await question.dom_track.run({view});
   await question.target_track.run({view:'observe'});
   assert.match(question.target_track.description,/TARGET TRACK \(browser\/CDP\)/);
-  const capture=await question.laser_vision.run({});
+  const capture=await question.witness.run({});
   assert.equal(capture.captured,true);
   assert.equal(capture.source,'browser/nova_screenshot');
   assert.equal(capture.visualAnalysis,'NOT_PERFORMED');
@@ -145,7 +145,7 @@ test('Aura perception tools use only the guarded canonical MCP read route',async
   assert.deepEqual(calls.map(x=>x.tool),['nova_observe','nova_ax','nova_html','nova_observe','nova_screenshot']);
   assert.ok(calls.every(x=>x.server==='browser' && Object.keys(x.arguments).length===0));
   await assert.rejects(()=>question.dom_track.run({view:'nova_click'}),/DOM_TRACK_VIEW_INVALID/);
-  await assert.rejects(()=>question.laser_vision.run({server:'other'}),/PERCEPTION_ARGUMENTS_INVALID/);
+  await assert.rejects(()=>question.witness.run({server:'other'}),/PERCEPTION_ARGUMENTS_INVALID/);
   assert.equal(calls.length,5);
   assert.equal(withPerceptionTools({}).dom_track,undefined);
   assert.equal(withPerceptionTools({}).target_track,undefined);
@@ -154,12 +154,12 @@ test('perception tools preserve denied and unsuccessful reads',async()=>{
   const denied=withPerceptionTools({mcp_read:{run:async()=>{throw Error('MANDATE_DENIED');}}});
   await assert.rejects(()=>denied.dom_track.run({}),/MANDATE_DENIED/);
   await assert.rejects(()=>denied.target_track.run({}),/MANDATE_DENIED/);
-  await assert.rejects(()=>denied.laser_vision.run({}),/MANDATE_DENIED/);
+  await assert.rejects(()=>denied.witness.run({}),/MANDATE_DENIED/);
   const failed=withPerceptionTools({mcp_read:{run:async()=>({isError:true})}});
   await assert.rejects(()=>failed.dom_track.run({}),/PERCEPTION_MCP_READ_FAILED/);
   await assert.rejects(()=>failed.target_track.run({}),/PERCEPTION_MCP_READ_FAILED/);
   const malformed=withPerceptionTools({mcp_read:{run:async()=>({content:[{type:'image',mimeType:'image/png',data:'YWJj'}]})}});
-  await assert.rejects(()=>malformed.laser_vision.run({}),/LASER_VISION_INVALID_PNG/);
+  await assert.rejects(()=>malformed.witness.run({}),/WITNESS_INVALID_PNG/);
 });
 test('Target Track finds a live browser goal with one guarded read, without clicking', async () => {
   const calls = [];

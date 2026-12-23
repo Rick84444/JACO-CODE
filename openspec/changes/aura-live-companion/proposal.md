@@ -1,1 +1,1 @@
-# Surface hands-off activity and Laser Vision freshness inside the existing browser overlay
+# Surface hands-off activity and JACO Witness freshness inside the existing browser overlay

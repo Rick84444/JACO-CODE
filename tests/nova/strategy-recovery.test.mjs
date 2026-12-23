@@ -24,7 +24,7 @@ test('a failing tool is answered with the next route the mission can actually ca
   assert.match(afterFetch.message, /browser-survey-site/);
 
   // 1b. Browser survey failed too -> TARGET TRACK (browser/CDP), then the accessibility tree, then pixels.
-  const chain = ['dom-track-observe', 'dom-track-ax', 'dom-track-html', 'laser-vision'];
+  const chain = ['dom-track-observe', 'dom-track-ax', 'dom-track-html', 'witness'];
   const receipts = [failed('web-fetch', 'FETCH_FAILED'), failed('browser-survey-site', 'SURVEY_EMPTY')];
   const attempted = [];
   for (const expected of chain) {
@@ -32,9 +32,9 @@ test('a failing tool is answered with the next route the mission can actually ca
     assert.equal(step.route.id, expected, `after ${attempted.join(',')}`);
     attempted.push(step.route.id);
   }
-  // 3. DOM insufficient -> LASER VISION was reached, and it is the last route for the family.
+  // 3. DOM insufficient -> JACO Witness was reached, and it is the last route for the family.
   const last = recoveryStrategy({ reason: 'the page could not be read', evidence: everything, receipts, attempted: attempted.slice(0, -1) });
-  assert.equal(last.route.id, 'laser-vision');
+  assert.equal(last.route.id, 'witness');
   assert.deepEqual(last.remaining, []);
   assert.match(last.message, /last route/);
 

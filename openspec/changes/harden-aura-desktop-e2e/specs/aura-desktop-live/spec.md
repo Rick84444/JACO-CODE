@@ -1,7 +1,7 @@
 # Aura Desktop live execution
 
 ### Requirement: One canonical screenshot source
-Aura SHALL read a Windows frame from the existing `NOVA_STATE_DIR`-bounded Laser Vision capture, using the same resolver in the executor and runtime.
+Aura SHALL read a Windows frame from the existing `NOVA_STATE_DIR`-bounded JACO Witness capture, using the same resolver in the executor and runtime.
 
 #### Scenario: A current desktop mission
 - **WHEN** the current durable mission has `metadata.executor=desktop-agentos` and a fresh verified screenshot receipt matching the unchanged PNG

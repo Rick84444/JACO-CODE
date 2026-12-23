@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
-### Requirement: Continuous Laser Vision perception
-The desktop executor SHALL run a read-only continuous screen perception loop whenever virtual input is allowed, unless `JACO_LASER_VISION_CONTINUOUS=0`.
+### Requirement: Continuous JACO Witness perception
+The desktop executor SHALL run a read-only continuous screen perception loop whenever virtual input is allowed, unless `JACO_WITNESS_CONTINUOUS=0`.
 
 #### Scenario: Visual consequence of a raw input
 - **WHEN** a raw mouse or keyboard input is dispatched successfully while perception runs

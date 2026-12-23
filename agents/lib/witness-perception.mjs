@@ -1,4 +1,10 @@
-// LASER VISION continuous perception.
+// JACO Witness — continuous, read-only perception with verified receipts.
+//
+// Naming: JACO Compute acts, JACO Witness proves. The user-facing name in Link and
+// Desktop is AI Run Computer. Legacy Laser Vision schema strings and
+// JACO_LASER_VISION_* environment variables are still read (never written), so
+// receipts, published frames and operator configuration from before the rename
+// keep working.
 //
 // One read-only capture loop over the existing Win32 screenshot bridge. It keeps a short
 // in-memory ring of frames, detects which screen regions changed between frames, and lets the
@@ -13,17 +19,26 @@ import { dirname, join } from 'node:path';
 import { missionScreenshotPath } from './mission-screen-frame.mjs';
 
 // Same state root as the mission screenshot, so the runtime view and the executor agree.
-export function laserVisionStreamDir(env = process.env) {
-  return join(dirname(missionScreenshotPath(env)), 'laser-vision');
+export function witnessStreamDir(env = process.env) {
+  return join(dirname(missionScreenshotPath(env)), 'witness');
 }
 
-// Continuous perception runs whenever Aura has virtual input; JACO_LASER_VISION_CONTINUOUS=0 turns it off.
+// Canonical JACO_WITNESS_* wins; legacy JACO_LASER_VISION_* is read as fallback.
+export function witnessEnv(env, name) {
+  return env?.[`JACO_WITNESS_${name}`] ?? env?.[`JACO_LASER_VISION_${name}`];
+}
+
+// Continuous perception runs whenever Aura has virtual input; JACO_WITNESS_CONTINUOUS=0 turns it off.
 export function continuousPerceptionEnabled(grant, env = process.env) {
-  return Boolean(grant?.allowed) && env.JACO_LASER_VISION_CONTINUOUS !== '0';
+  return Boolean(grant?.allowed) && witnessEnv(env, 'CONTINUOUS') !== '0';
 }
 
-export const PERCEPTION_SCHEMA = 'jaco.laser-vision-frame/v1';
-export const CONSEQUENCE_SCHEMA = 'jaco.laser-vision-consequence/v1';
+export const PERCEPTION_SCHEMA = 'jaco.witness-frame/v1';
+export const CONSEQUENCE_SCHEMA = 'jaco.witness-consequence/v1';
+// Read-only legacy aliases: frames published before the rename stay readable.
+export const LEGACY_PERCEPTION_SCHEMA = 'jaco.laser-vision-frame/v1';
+export const LEGACY_CONSEQUENCE_SCHEMA = 'jaco.laser-vision-consequence/v1';
+const ACCEPTED_PERCEPTION_SCHEMAS = new Set([PERCEPTION_SCHEMA, LEGACY_PERCEPTION_SCHEMA]);
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const MAX_PNG_BYTES = 8_000_000;
 
@@ -166,11 +181,11 @@ function validCapture(result) {
  * publishDir: when set, the newest frame is written atomically (stream.png + stream.json) for the
  * authenticated operator view; nothing else is persisted.
  */
-export function createLaserVisionPerception({
+export function createWitnessPerception({
   capture, intervalMs = 400, ringSize = 8, threshold = 6, publishDir = null,
   now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout, onError = () => {},
 } = {}) {
-  if (typeof capture !== 'function') throw new Error('LASER_VISION_CAPTURE_REQUIRED');
+  if (typeof capture !== 'function') throw new Error('WITNESS_CAPTURE_REQUIRED');
   const period = Math.max(150, Math.min(Number(intervalMs) || 400, 5000));
   const ring = [];
   const waiters = new Set();
@@ -209,7 +224,7 @@ export function createLaserVisionPerception({
     try {
       inFlight = capture();
       const result = await inFlight;
-      if (!validCapture(result) || !Buffer.isBuffer(result.png)) throw new Error(result?.error || 'LASER_VISION_CAPTURE_INVALID');
+      if (!validCapture(result) || !Buffer.isBuffer(result.png)) throw new Error(result?.error || 'WITNESS_CAPTURE_INVALID');
       const signature = frameSignature(decodePng(result.png));
       const previous = ring.at(-1);
       const sameSession = previous && previous.sessionId === result.sessionId;
@@ -295,24 +310,24 @@ export function inspectPublishedFrame(dir, { maxAgeMs = 3000, now = Date.now(), 
   try { meta = JSON.parse(read(join(dir, 'stream.json'), 'utf8')); }
   catch (error) {
     return error?.code === 'ENOENT'
-      ? { state: 'MISSING', error: 'LASER_VISION_STREAM_MISSING' }
-      : { state: 'CORRUPT', error: 'LASER_VISION_STREAM_META_CORRUPT' };
+      ? { state: 'MISSING', error: 'WITNESS_STREAM_MISSING' }
+      : { state: 'CORRUPT', error: 'WITNESS_STREAM_META_CORRUPT' };
   }
   let png;
   try { png = read(join(dir, 'stream.png')); }
   catch (error) {
     return error?.code === 'ENOENT'
-      ? { state: 'MISSING', error: 'LASER_VISION_STREAM_MISSING', at: meta?.at ?? null }
-      : { state: 'CORRUPT', error: 'LASER_VISION_STREAM_FRAME_CORRUPT', at: meta?.at ?? null };
+      ? { state: 'MISSING', error: 'WITNESS_STREAM_MISSING', at: meta?.at ?? null }
+      : { state: 'CORRUPT', error: 'WITNESS_STREAM_FRAME_CORRUPT', at: meta?.at ?? null };
   }
   const ageMs = now - Date.parse(meta?.at || '');
-  if (meta?.schema !== PERCEPTION_SCHEMA) return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_SCHEMA_INVALID', at: meta?.at ?? null };
-  if (!Number.isFinite(ageMs) || ageMs < 0) return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_TIME_INVALID', at: meta.at ?? null };
+  if (!ACCEPTED_PERCEPTION_SCHEMAS.has(meta?.schema)) return { state: 'CORRUPT', error: 'WITNESS_STREAM_SCHEMA_INVALID', at: meta?.at ?? null };
+  if (!Number.isFinite(ageMs) || ageMs < 0) return { state: 'CORRUPT', error: 'WITNESS_STREAM_TIME_INVALID', at: meta.at ?? null };
   if (!Number.isSafeInteger(meta.sessionId) || meta.sessionId <= 0 || !/^[a-f0-9]{64}$/.test(meta.sha256 || ''))
-    return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_META_INVALID', at: meta.at, ageMs };
+    return { state: 'CORRUPT', error: 'WITNESS_STREAM_META_INVALID', at: meta.at, ageMs };
   if (!png.subarray(0, 8).equals(PNG_SIGNATURE) || createHash('sha256').update(png).digest('hex') !== meta.sha256)
-    return { state: 'CORRUPT', error: 'LASER_VISION_STREAM_HASH_MISMATCH', at: meta.at, ageMs, seq: meta.seq ?? null };
-  if (ageMs > maxAgeMs) return { state: 'STALE', error: 'LASER_VISION_STREAM_STALE', at: meta.at, ageMs, seq: meta.seq ?? null, sha256: meta.sha256 };
+    return { state: 'CORRUPT', error: 'WITNESS_STREAM_HASH_MISMATCH', at: meta.at, ageMs, seq: meta.seq ?? null };
+  if (ageMs > maxAgeMs) return { state: 'STALE', error: 'WITNESS_STREAM_STALE', at: meta.at, ageMs, seq: meta.seq ?? null, sha256: meta.sha256 };
   return { state: 'OK', error: null, at: meta.at, ageMs, seq: meta.seq, sessionId: meta.sessionId,
     sha256: meta.sha256, changed: meta.changed === true, regions: meta.regions || [], png };
 }

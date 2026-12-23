@@ -15,13 +15,13 @@ test('Aura Live Stage renders a real authenticated Windows screen monitor rather
   assert.match(monitor,/missionStatus !== 'ACTIVE'/);
   assert.match(monitor,/document.visibilityState !== 'visible'/);
   assert.match(monitor,/X-JACO-Frame-Source/);
-  assert.match(monitor,/Laser Vision stream/);
+  assert.match(monitor,/JACO Witness stream/);
   assert.ok(!/SendInput|mouse_click|execFile|powershell/.test(monitor),'the viewer must never actuate the desktop');
 });
 test('desktop frame route is login-gated, read-only, no-store and bound to canonical mission',()=>{
   const server=read('server.ts');
   assert.match(server,/app.get\('\/api\/aura\/desktop\/live-frame', requireLocalUi/);
-  assert.match(server,/readAuraDesktopLiveFrame\(\{ mission, file, streamDir: laserVisionStreamDir\(\) \}\)/);
+  assert.match(server,/readAuraDesktopLiveFrame\(\{ mission, file, streamDir: witnessStreamDir\(\) \}\)/);
   assert.match(server,/connectedRuntime.novaMissions.current\(\)/);
   assert.match(server,/private, no-store, max-age=0/);
   assert.match(server,/X-Content-Type-Options', 'nosniff'/);
