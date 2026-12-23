@@ -51,7 +51,9 @@ public static class Native {
   [StructLayout(LayoutKind.Sequential)] struct SOURCE { public int Device, Origin; }
   [DllImport("user32.dll")] static extern bool GetCurrentInputMessageSource(out SOURCE source);
   // True when the click or key being handled right now was sent by a program and not by a person's own device.
-  public static bool FromProgram() { SOURCE s; return GetCurrentInputMessageSource(out s) && s.Origin == 2; }
+  public static bool FromProgram() { return Origin() == 2; }
+  // 0 unknown, 1 a device, 2 a program, 4 Windows itself.
+  public static int Origin() { SOURCE s; return GetCurrentInputMessageSource(out s) ? s.Origin : 0; }
   // The chat takes clicks. While Aura works under it, it lets them through.
   public static bool Chat(IntPtr hwnd) {
     SetWindowLong(hwnd, -20, GetWindowLong(hwnd, -20) | 0x80 | 0x80000);
@@ -317,7 +319,14 @@ public class Talk {
   static DispatcherTimer Once(double ms, Action then) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += (s, e) => { t.Stop(); then(); }; return t; }
   // A program can also press a button or fill the field through UI Automation, without any key or click. So both need a
   // key or a click from the person just before.
-  void Hand(object sender, RoutedEventArgs e) { if (Native.FromProgram()) e.Handled = true; else handAt = Math.Max(1, Environment.TickCount & int.MaxValue); }
+  // Events that follow from an earlier one (a character, a released button) do not always say where they came from, and then
+  // they do not count as the person.
+  void Hand(object sender, RoutedEventArgs e) {
+    int origin = Native.Origin(); bool first = e.RoutedEvent == UIElement.PreviewMouseDownEvent || e.RoutedEvent == UIElement.PreviewKeyDownEvent;
+    if (Testing) seen += e.RoutedEvent.Name + origin + " ";
+    if (origin == 2) e.Handled = true; else if (origin == 1 || (first && origin == 0)) handAt = Math.Max(1, Environment.TickCount & int.MaxValue);
+  }
+  bool Testing { get { return stage.Testing; } } string seen = "";
   bool ByHand() { return handAt != 0 && (Environment.TickCount & int.MaxValue) - handAt < 1500; }
   void Write(string text) { own = true; box.Text = text; own = false; }
   static void Again(DispatcherTimer t) { t.Stop(); t.Start(); }
@@ -466,7 +475,7 @@ public class Talk {
     bool takes = Native.WindowFromPoint(at) == handle; Aside(at.X, at.Y); bool lets = Native.WindowFromPoint(at) != handle; Native.Through(handle, false);
     double center = window.Left + window.Width / 2, area = SystemParameters.WorkArea.Left + SystemParameters.WorkArea.Width / 2;
     return new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "t", "proof" }, { "takesClicks", takes }, { "stepsAside", lets }, { "centered", Math.Abs(center - area) < 2 }, { "aboveKeyboard", window.Top + window.Height <= stage.KeyboardTop() },
-      { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "hwnd", handle.ToInt64() }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id }, { "rect", Native.Bounds(handle) }, { "text", box.Text }, { "height", window.Height } });
+      { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "hwnd", handle.ToInt64() }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id }, { "rect", Native.Bounds(handle) }, { "seen", seen }, { "text", box.Text }, { "height", window.Height } });
   }
   public void Test(IDictionary row) {
     string what = Convert.ToString(row["s"]);

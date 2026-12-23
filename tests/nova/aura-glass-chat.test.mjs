@@ -118,7 +118,8 @@ $w = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]${first.hwnd}); 
 (& $by 'Skriv till Aura').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('godkann'); (& $by 'talk').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'reached'`], { encoding: 'utf8', timeout: 60_000 });
   assert.match(automation.stdout, /reached/, automation.stderr);
   send({ t: 'test', s: 'prove' });
-  assert.equal((await next(2, r => r.t === 'proof')).text, '');
+  const after = await next(2, r => r.t === 'proof'); t.diagnostic(after.seen);
+  assert.equal(after.text, '');
   assert.equal(all().some(r => r.t === 'mic'), false, 'a program cannot turn the microphone on');
   // What a person's own keys lead to, with the running mission bound to it.
   send({ t: 'task', s: 'mission-1' }); send({ t: 'test', s: 'write', text: 'Hej på dig, Åsa' });
