@@ -60,6 +60,26 @@ test('closed manual pass delivers the exact review once across simultaneous poll
   team.exec("UPDATE items SET body='{}',proof='' WHERE kind='task'");
   assert.equal(await poll(),false);
   team.prepare("UPDATE items SET proof=? WHERE kind='task'").run(proof);
+  const malformed='The review report was delivered without the required numbered findings.';
+  const legacyWithDelivery={...graph.nodes[0].contract,delivery:'team-report/v1'};
+  db.prepare("UPDATE mission_graph_nodes SET contract=? WHERE graph_id=? AND node_key='review'")
+    .run(JSON.stringify(legacyWithDelivery),id);
+  team.prepare("UPDATE items SET proof=? WHERE kind='task'").run(malformed);
+  memory.add({chat:'Agent',kind:'result',goalId:id,text:malformed});
+  team.prepare("INSERT INTO items VALUES('M-3','message',NULL,NULL,'|lead|','agent',?,NULL,?,?)")
+    .run(JSON.stringify({text:malformed}),now+450,now+450);
+  assert.equal(await poll(),false);
+  assert.equal(store.get(id).status,'ACTIVE');
+  team.prepare("UPDATE items SET proof=? WHERE kind='task'").run(proof);
+  const contract={observation_only:true,delivery:'team-report/v1',evidence:'A screenshot of the tested result.'};
+  db.prepare("UPDATE mission_graph_nodes SET contract=? WHERE graph_id=? AND node_key='review'")
+    .run(JSON.stringify(contract),id);
+  assert.equal(await poll(),false);
+  assert.equal(store.get(id).status,'ACTIVE');
+  assert.equal(store.get(id).checkpoints.length,0);
+  delete contract.evidence;
+  db.prepare("UPDATE mission_graph_nodes SET contract=? WHERE graph_id=? AND node_key='review'")
+    .run(JSON.stringify(contract),id);
   assert.equal(planView(store.get(id)).progress.done,0);
   const polls = Number(process.env.JACO_REVIEW_STRESS) === 100 ? 100 : 2;
   const results = await Promise.all(Array.from({length:polls},poll));
