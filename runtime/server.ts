@@ -43,6 +43,7 @@ import { desktopTakeoverState } from './src/server/desktop/desktopTakeover.mjs';
 import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES } from './src/server/desktop/desktopHandsOff.js';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
+import { readWork } from './src/server/connected/workFeed.mjs';
 import { createChatProgress } from './src/server/connected/chatProgress.mjs';
 import { changePreview } from './src/lib/changePreview.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/connected/cognitiveQuestionToolbox.mjs';
@@ -6452,6 +6453,15 @@ const notifyPhone = async (action) => {
     } catch {
       res.status(503).json({ success: false, error: 'COGNITIVE_ACTIVATION_UNAVAILABLE' });
     }
+  });
+
+  // The steps of Aura's missions since a cursor, for the operator's own JACO Link page. Read by this computer only.
+  app.get('/api/aura/work/feed/:after', requireLocalUi, (req, res) => {
+    res.setHeader('cache-control', 'private, no-store');
+    try {
+      const secrets = Object.entries(process.env).filter(([key]) => /secret|token|password|api_?key/i.test(key)).map(([, value]) => value).filter(Boolean);
+      res.json({ success: true, ...readWork({ bus: connectedRuntime.bus, after: /^\d{1,16}$/.test(req.params.after) ? Number(req.params.after) : null, secrets: secrets as any }) });
+    } catch { res.status(503).json({ success: false, error: 'WORK_FEED_UNAVAILABLE' }); }
   });
 
   // Tool names and outcomes of a chat turn that is still running. Read by JACO Link on this computer only.

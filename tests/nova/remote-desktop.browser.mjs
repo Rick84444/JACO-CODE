@@ -36,7 +36,7 @@ try {
           window.fixtureRequests.push(path);
           let status=200;
           let body={entries:[],items:[],plans:[],connections:[],messages:[]};
-          if(path==='/api/aura/chat') body={reply:'Two files.\n```sh\nls\n```\n<b id="injected">x</b>',toolReceipts:[{name:'workspace-read',ok:true}]};
+          if(path==='/api/aura/chat') body={reply:'Two files.\n```sh\nls\n```\n<b id="injected">x</b>',toolReceipts:[{name:'web_search',ok:true},{name:'health',ok:true},{name:'repo_read',ok:true}]};
           if(path==='/api/runtime/identity') body={success:true,version:'0.25.14',executionProfile:'full'};
           if(path==='/api/aura/plan') body={plans:[{id:'p',title:'Preview',nodes:[
             {title:'Reported step',status:'DONE'},
@@ -124,13 +124,25 @@ try {
     await page.click('.tabs [data-view="core"]');
     await page.fill('#question','What is on my desktop?');
     await page.click('#send');
-    await page.locator('.working [data-outcome="running"]').filter({hasText:'Checked the computer'}).waitFor();
-    assert.equal(await page.locator('.working li').count(),2);
+    // The terminal opens with the tools the computer reports, and closes by itself after the answer.
+    const term=page.locator('#messages .term');
+    await term.locator('.term-row[data-state="running"]').filter({hasText:'health'}).waitFor();
+    assert.equal(await term.locator('.term-row').count(),2);
+    assert.equal(await term.evaluate(n=>n.open),true);
     await page.evaluate(()=>window.fixtureAnswer());
     await page.locator('.msg.aura pre code').filter({hasText:'ls'}).waitFor();
     assert.equal(await page.locator('#injected').count(),0);
     assert.equal(await page.locator('.msg.operator').count(),1);
     assert.equal(await page.locator('.working').count(),0);
+    await page.waitForFunction(()=>document.querySelector('#messages .term').open===false);
+    assert.equal(await term.getAttribute('data-state'),'done');
+    assert.equal(await term.locator('.term-row').count(),3,'a receipt without a live step is added, none is mixed up');
+    // Work that was not started here stays beside the conversation and shows its target as text.
+    const talkBefore=await page.locator('#messages > *').count();
+    await page.evaluate(()=>window.fixtureSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'work',deviceId:'abcdefghijklmnopqr',items:[{kind:'start',mission:'mission-other',tool:'shell',target:'dir <b id="injected">',say:'Not for this conversation'}]})})));
+    await page.locator('#nowTerminals .term-cmd').filter({hasText:'shell dir <b id="injected">'}).waitFor();
+    assert.equal(await page.locator('#injected').count(),0);
+    assert.equal(await page.locator('#messages > *').count(),talkBefore);
     // The same words can become a mission, but the person still presses Start.
     const sent=await page.evaluate(()=>window.fixtureRequests.length);
     await page.click('.do-it');

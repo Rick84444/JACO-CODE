@@ -175,6 +175,22 @@ export function validateHostProgress(value) {
   if (!value.steps.every(s => s && STEP_NAME.test(String(s.name || '')) && STEP_STATES.has(s.state))) return null;
   return { type: 'rpc_progress', id: value.id, steps: value.steps.map(({ name, state }) => ({ name, state })) };
 }
+// The steps of Aura's missions, for the account's own open pages. Every field is bounded; anything else is dropped.
+const WORK_KINDS = { start: null, result: ['verified', 'unverified', 'failed', 'unknown'], answer: null, check: ['verified', 'unverified'], stopped: null };
+const WORK_ID = /^[A-Za-z0-9_.:-]{1,120}$/;
+export function validateHostWork(value) {
+  if (!value || value.type !== 'work' || !Array.isArray(value.items) || !value.items.length || value.items.length > 20) return null;
+  const items = [];
+  for (const i of value.items) {
+    if (!i || !Object.hasOwn(WORK_KINDS, i.kind) || !WORK_ID.test(String(i.mission || ''))) return null;
+    const states = WORK_KINDS[i.kind], tool = ['start', 'result'].includes(i.kind);
+    if ((states && !states.includes(i.state)) || (tool && !STEP_NAME.test(String(i.tool || '')))) return null;
+    items.push({ kind: i.kind, mission: i.mission, ...(WORK_ID.test(String(i.graph || '')) ? { graph: i.graph } : {}), ...(tool ? { tool: i.tool } : {}), ...(states ? { state: i.state } : {}),
+      ...(typeof i.target === 'string' && i.target ? { target: i.target.slice(0, 160) } : {}), ...(typeof i.say === 'string' && i.say ? { say: i.say.slice(0, i.kind === 'answer' ? 3000 : 400) } : {}),
+      ...(Number.isInteger(i.exitCode) ? { exitCode: i.exitCode } : {}) });
+  }
+  return { type: 'work', items };
+}
 export function validateHostResponse(value) {
   return Boolean(value && value.type === 'rpc_result' &&
     ID.test(String(value.id || '')) &&

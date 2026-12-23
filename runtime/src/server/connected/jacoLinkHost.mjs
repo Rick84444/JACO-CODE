@@ -11,7 +11,7 @@ const DEFAULT_ORIGIN = 'https://jacocode.com';
 // pairing and revocation. The Render validation relays are retired as Link origins.
 const TRUSTED_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
-const PROGRESS_MS = 1000;
+const PROGRESS_MS = 1000, WORK_MS = 2000;
 const RETRY_MS = 10_000;
 const localUpgradeFiles = new WeakMap();
 const json = (value) => JSON.stringify(value);
@@ -315,6 +315,26 @@ export function createJacoLinkHost({
     approvalTimer.unref?.();
     void watchApprovals(target);
   }
+  // Aura's mission steps go out as they happen. Nothing is sent while nothing happens, and nothing old is sent after a reconnect.
+  let workTimer=null;
+  function startWork(target) {
+    stopWork();
+    let after='now';
+    const look=async()=>{
+      try{
+        const r=await fetchImpl(localBaseUrl.replace(/\/$/,'')+'/api/aura/work/feed/'+after,{redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(5000)});
+        const data=r.ok?JSON.parse(await r.text()):null;
+        if(socket!==target||target.readyState!==1)return;
+        if(Number.isSafeInteger(data?.cursor)){
+          if(Array.isArray(data.items)&&data.items.length)target.send(json({type:'work',items:data.items}));
+          after=data.cursor;
+        }
+      }catch{/* Local service busy: the cursor keeps the place. */}
+      if(socket===target&&target.readyState===1){workTimer=setTimeout(()=>void look(),WORK_MS);workTimer.unref?.();}
+    };
+    void look();
+  }
+  function stopWork() {if(workTimer)clearTimeout(workTimer);workTimer=null;}
   function stopApprovalWatch() {if(approvalTimer)clearInterval(approvalTimer);approvalTimer=null;seenApprovals=null;}
   // Another computer of this account is asleep: send it the magic packet, and say plainly whether that worked.
   async function helpWake(target,payload) {
@@ -334,7 +354,7 @@ export function createJacoLinkHost({
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
     socket=candidate;
-    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);void sendCapabilities(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
+    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);void sendCapabilities(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startWork(candidate);startHealth(candidate);}});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
       if(raw.length>64*1024)return;
@@ -379,7 +399,7 @@ export function createJacoLinkHost({
     });
     candidate.on('close',(code)=>{
       if(socket!==candidate)return;
-      stopWakeReports();stopApprovalWatch();
+      stopWakeReports();stopApprovalWatch();stopWork();
       socket=null;
       unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
       if(code===4003){stopped=true;persist({});report('REVOKED','Device revoked');return;}
@@ -423,7 +443,7 @@ export function createJacoLinkHost({
     if(saved?.hostToken){connect();return;}
     report('NOT_PAIRED');
   }
-  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
+  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();stopWork();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
   const api={startPairing,beginUpgradeFrom,issueUpgradeAttestation,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth};
   localUpgradeFiles.set(api,process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file));

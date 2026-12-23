@@ -3,6 +3,7 @@ import { mountGauges } from './gauges.mjs';
 import '/link/aura-button.mjs';
 import { translator, translatePage, toolWords } from './words.mjs';
 import { renderMessage, renderChange } from './message-view.mjs';
+import { createWorkTerminal } from './work-terminal.mjs';
 import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
@@ -132,6 +133,7 @@ function connect(){
     }else if(msg.type==='rpc_progress')pending.get(msg.id)?.onProgress?.(Array.isArray(msg.steps)?msg.steps:[]);
     // The computer has a new decision for the person: read it once, only for the computer that is shown.
     else if(msg.type==='decision_needed'){if(msg.deviceId===selected&&verifiedHost===selected)void refreshDecisions();}
+    else if(msg.type==='work'){if(msg.deviceId===selected&&verifiedHost===selected&&Array.isArray(msg.items))showWork(msg.items);}
     else if(msg.type==='wake_result')wakeResult(msg);
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
@@ -139,6 +141,7 @@ function connect(){
     desktopPreview?.clear();online=false;verifiedHost=null;identityError='';text($('buildInfo'),'Disconnected');state('Computer not responding','');
     show('pair',true);show('workspace',false);
     renderLinkStart();
+    for(const run of runs.values())run.leave();
     text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
     clearPending();resetReadViews();reconnectTimer=setTimeout(connect,5000);
   });
@@ -172,19 +175,52 @@ function showTalk(){
   const scroll=$('messages').parentElement,page=$('core');scroll.scrollTop=scroll.scrollHeight;
   page.scrollTop=Math.max(0,scroll.parentElement.offsetHeight-page.clientHeight); // on a phone the whole page scrolls
 }
-// One line that says Aura is still working, with the real time that has passed. It goes away with the answer.
+// One line says Aura is still working, with the real time. The terminal below it opens when the computer reports a tool.
+const terminal=title=>createWorkTerminal(document,{title,words:name=>t(toolWords(name)),t});
+const pcName=()=>String(hosts.find(h=>h.deviceId===selected)?.label||'pc').slice(0,24);
 function workingLine(){
-  const node=el('div','working'),line=el('p',''),list=el('ul','msg-tools'),started=Date.now();
-  node.append(line,list);
-  const draw=()=>{line.textContent=t('Aura is working… {s} s',{s:Math.floor((Date.now()-started)/1000)});};
+  const node=el('p','working'),started=Date.now(),term=terminal('aura@'+pcName());
+  const draw=()=>{node.textContent=t('Aura is working… {s} s',{s:Math.floor((Date.now()-started)/1000)});};
   draw();$('messages').append(node);showTalk();
   const timer=setInterval(draw,1000);
-  // The steps come from the computer while it works. An older JACO sends none, and then only the time is shown.
-  const steps=rows=>{list.replaceChildren(...rows.slice(-8).map(toolStep));showTalk();};
-  return {steps,end(){clearInterval(timer);node.remove();}};
+  // An older JACO sends no steps, and then only the time is shown.
+  const steps=rows=>{if(rows.length&&!term.node.isConnected)node.before(term.node);term.sync(rows);showTalk();};
+  return {steps,end(receipts=null){
+    clearInterval(timer);node.remove();
+    if(receipts?.length){if(!term.node.isConnected)$('messages').append(term.node);term.receipts(receipts);}
+    term.leave();
+  }};
 }
-const OUTCOME={ok:'OK',failed:'failed',unknown:'unknown outcome',running:'Running'};
-function toolStep({name,state}){const li=el('li','',t(toolWords(name))+(state==='ok'?'':' · '+t(OUTCOME[state]||'unknown outcome')));li.dataset.outcome=state;li.title=String(name);return li;}
+// Missions work by themselves. Those started here speak in the conversation: Aura's own words, then the terminal, then what
+// the receipt proves. Other work on the computer is shown beside the conversation, so it never talks over the person.
+let ours=new Set(),runs=new Map();
+try{ours=new Set(JSON.parse(sessionStorage.getItem('jaco.link.missions')||'[]').slice(-20));}catch{/* a new tab starts empty */}
+function rememberMission(ids){for(const id of ids)if(typeof id==='string'&&id)ours.add(id);try{sessionStorage.setItem('jaco.link.missions',JSON.stringify([...ours].slice(-20)));}catch{/* only this page then */}}
+function showWork(items){
+  for(const item of items){
+    const mine=ours.has(item.mission)||ours.has(item.graph);
+    let run=runs.get(item.mission);
+    if(item.kind==='start'){
+      // New words start a new terminal; a step without words continues in the one that is there.
+      if(mine&&item.say){run?.leave();insertMessage('aura',item.say);run=null;}
+      if(!run){
+        run=terminal((mine?'aura@':'')+pcName()+' · '+item.mission.slice(-8));runs.set(item.mission,run);
+        if(runs.size>30)runs.delete(runs.keys().next().value);
+        if(mine)$('messages').append(run.node);else{$('nowTerminals').prepend(run.node);while($('nowTerminals').children.length>3)$('nowTerminals').lastChild.remove();}
+      }
+      run.start(item.tool,item.target||'');
+    }else if(item.kind==='result'){
+      if(!run){run=terminal(pcName()+' · '+item.mission.slice(-8));runs.set(item.mission,run);(mine?$('messages'):$('nowTerminals')).append(run.node);}
+      run.end(item.tool,item.state,item.exitCode);
+    }else if(mine){
+      run?.leave();
+      if(item.kind==='answer')insertMessage('aura',item.say||t('Aura says the work is done. It is being checked.'));
+      else if(item.kind==='check')$('messages').append(el('p','proof '+item.state,t(item.state==='verified'?'Checked: the answer matches what was proven on the computer.':'Checked: not everything in the answer is proven. Look at the work before you rely on it.')));
+      else if(item.kind==='stopped')$('messages').append(el('p','proof unverified',t('The work stopped: ')+(item.say||'')));
+    }
+    if(mine)showTalk();
+  }
+}
 // Reading the history costs a call to the computer, so it happens when the person asks for it.
 async function refreshChat(){
   const host=selected,gen=chatRefreshGen;
@@ -216,16 +252,10 @@ async function sendChat(){
       connectedSession:{id:crypto.randomUUID(),source:'JACO Link Android'},
       messagesHistory:[],ragContext:[],
     },{timeout:275000,onProgress:working.steps});
-    working.end();
+    const receipts=Array.isArray(response.toolReceipts)?response.toolReceipts.slice(0,12):[];
+    working.end(receipts.filter(r=>typeof r?.name==='string').map(r=>({name:r.name.slice(0,50),state:r.outcomeUnknown?'unknown':r.ok?'ok':'failed'})));
     if(selected!==hostAtStart)return;
-    const answer=response.reply||response.text||t('Aura gave no answer.');
-    const receipts=Array.isArray(response.toolReceipts)?response.toolReceipts.slice(0,6):[];
-    const node=insertMessage('aura',answer), used=receipts.filter(r=>typeof r?.name==='string');
-    if(used.length){
-      const list=el('ul','msg-tools');list.setAttribute('aria-label',t('Tools used'));
-      for(const r of used)list.append(toolStep({name:r.name.slice(0,50),state:r.outcomeUnknown?'unknown':r.ok?'ok':'failed'}));
-      node.append(list);
-    }
+    const node=insertMessage('aura',response.reply||response.text||t('Aura gave no answer.'));
     offerMission(node,question);showTalk();
   }catch(e){if(selected===hostAtStart)error(t('The message could not be confirmed: ')+e.message);}
   finally{working.end();chatBusy=false;$('send').disabled=false;}
@@ -244,6 +274,7 @@ async function startGoal(){
     },{timeout:95000});
     const id=r.goal?.id||r.mission?.id;
     if(!id)throw Error('MISSION_ID_MISSING');
+    rememberMission([r.goalId,r.goal?.id,r.mission?.id]);
     if(selected===hostAtStart){
       insertMessage('aura',t('Mission received: {id}. It is not confirmed as running yet. Follow it under Work.',{id}));
       void refreshCore();
@@ -544,6 +575,7 @@ function changeDevice(next){
   desk.reset();clearPending();
   $('updateState').textContent='';
   resetReadViews();
+  runs.clear();$('nowTerminals').replaceChildren();
   for(const id of ['messages','memories','callLog','sharedTools'])$(id).replaceChildren();
   chatRefreshGen++;$('question').value='';setMode('ask');showTalk();text($('talkHistory'),t('Show earlier messages'));$('buildInfo').textContent='';
   tel={calls:[],ok:0,fail:0,events:[]};

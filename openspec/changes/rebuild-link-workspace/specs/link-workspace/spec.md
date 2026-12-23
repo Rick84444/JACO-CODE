@@ -25,6 +25,10 @@ JACO Link SHALL show which tools the computer reports during a chat turn, and SH
 - **WHEN** the computer reports a tool for a pending chat request
 - **THEN** only the browser waiting for that request shows it, and the request stays pending
 
+#### Scenario: Mission step
+- **WHEN** a mission started on the page begins and finishes a step
+- **THEN** Aura's own words, the tool and its target appear, and the terminal closes with proven, not proven, failed or unknown as the receipt says
+
 ### Requirement: Decisions show the change
 JACO Link SHALL show a pending file change with removed and added lines beside its decision, and SHALL withhold text that can hold a password or key.
 

@@ -8,14 +8,14 @@ const ui=fs.readFileSync(new URL('../site/jacocode.com/public/link/remote.js',im
 function fixture(approve=true) {
   const elements=new Map(), calls=[], messages=[], notices=[], views=[];
   const $=key=>{if(!elements.has(key))elements.set(key,{value:'',disabled:false});return elements.get(key);};
-  const ctx=vm.createContext({translator,toolWords,translatePage(){},renderMessage(){},renderChange(){},window:{addEventListener(){}},navigator:{},document:{getElementById:$},URL,location:{href:'https://example.test/link/remote.html',protocol:'https:'},crypto:{randomUUID:()=> 'turn'},confirm:()=>approve,calls,messages,notices,views});
+  const ctx=vm.createContext({translator,toolWords,translatePage(){},renderMessage(){},renderChange(){},createWorkTerminal(){},window:{addEventListener(){}},navigator:{},document:{getElementById:$},URL,location:{href:'https://example.test/link/remote.html',protocol:'https:'},crypto:{randomUUID:()=> 'turn'},confirm:()=>approve,calls,messages,notices,views});
   vm.runInContext(ui+String.raw`
     selected='RTX';
     wsSend=(method,path,body)=>new Promise((resolve,reject)=>calls.push({method,path,body,resolve,reject}));
     let connected=true;
-    canSend=()=>connected;workingLine=()=>({steps(){},end(){}});setMode=()=>{};offerMission=()=>{};fitComposer=()=>{};showTalk=()=>{};refreshCore=async()=>{};
+    canSend=()=>connected;workingLine=()=>({steps(){},end(rows){if(rows?.length)messages.push({role:'tools',content:rows.map(r=>r.name+':'+r.state).join()});}});setMode=()=>{};offerMission=()=>{};fitComposer=()=>{};showTalk=()=>{};refreshCore=async()=>{};
     el=(tag,css,value)=>({value,dataset:{},items:[],append(...nodes){this.items.push(...nodes);},setAttribute(){}});
-    insertMessage=(role,content)=>{messages.push({role,content});return {append:list=>messages.push({role:'tools',content:list.items.map(i=>i.value).join()})};};
+    insertMessage=(role,content)=>{messages.push({role,content});return {append(){}};};
     selectView=view=>views.push(view);
     error=message=>notices.push(message);
     globalThis.ui={sendChat,startGoal,disconnect:()=>{connected=false},setHost:host=>{selected=host}};
@@ -36,7 +36,7 @@ test('mission admission leaves chat usable, does not submit duplicates or change
   assert.equal(f.calls.length,2);
   f.calls[1].resolve({reply:'Ready',toolReceipts:[{name:'health',ok:true}]});
   await chat;
-  assert.ok(f.messages.some(x=>x.role==='tools'&&x.content==='Checked the computer'));
+  assert.ok(f.messages.some(x=>x.role==='tools'&&x.content==='health:ok'));
   f.calls[0].resolve({goal:{id:'g1'}});
   await mission;
   assert.equal(f.$('question').value,'Another background goal');

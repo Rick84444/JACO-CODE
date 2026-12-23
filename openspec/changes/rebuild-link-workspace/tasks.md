@@ -7,4 +7,5 @@
 - [x] Show the tools Aura uses while a turn runs, observed on a locally started Lite server with a fixture model.
 - [x] Show a proposed file change and its decision in the conversation, with secret-bearing text withheld.
 - [x] Offer work that changes something as a mission.
+- [x] Show mission steps as Aura's words and a terminal fed by the mission events.
 - [ ] Observe the page with a real sign-in and a connected Windows computer.

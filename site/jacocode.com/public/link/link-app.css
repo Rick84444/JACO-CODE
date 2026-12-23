@@ -106,11 +106,23 @@
 .msg-body figcaption{display:flex;justify-content:space-between;align-items:center;padding:2px 6px 2px 14px;background:#141a21;color:var(--jd-subtle);font-size:13px}
 .msg-body figcaption button{min-height:34px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--jd-accent);font-size:13px}
 .msg-body pre{margin:0;padding:14px;overflow:auto}
-.msg-tools{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0;padding:0;list-style:none}
-.msg-tools li{padding:3px 10px;border:1px solid var(--jd-line);border-radius:6px;font-size:13px;color:var(--jd-muted)}
-.msg-tools [data-outcome=failed]{border-color:#f19a9a66;color:#f6c4c4}.msg-tools [data-outcome=unknown]{border-color:#d6b27b66;color:var(--jd-warn)}
-.working p{margin:0;color:var(--act);font-size:15px;font-variant-numeric:tabular-nums}.working .msg-tools:empty{display:none}
-.msg-tools [data-outcome=running]{border-color:var(--act);color:var(--act)}
+.working{margin:0;color:var(--act);font-size:15px;font-variant-numeric:tabular-nums}
+/* The raw side: a terminal, plain as an old screen. Aura's own words stay in the page's normal type. */
+.term{min-width:0;border:1px solid #28402f;border-radius:4px;background:#040804;color:#8ef0a6;font:14px/1.6 ui-monospace,"Cascadia Mono",Consolas,monospace}
+.term summary{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px;min-height:38px;align-items:center;padding:4px 12px;cursor:pointer;list-style:none}
+.term summary::-webkit-details-marker{display:none}.term summary::before{content:"▸";color:#5ca26d;width:1ch}.term[open] summary::before{content:"▾"}
+.term-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#5ca26d}.term-sum{color:#8ef0a6}
+.term[data-state=running]{border-color:var(--act)}.term[data-state=running] .term-sum{color:var(--act)}.term[data-state=running] .term-sum::after{content:"█";margin-left:6px;animation:term-cursor 1s steps(1) infinite}
+.term[data-state=failed]{border-color:#7a3d3d}.term[data-state=failed] .term-sum{color:#ffb3b3}
+@keyframes term-cursor{50%{opacity:0}}
+.term-body{max-height:260px;overflow:auto;padding:6px 12px 12px;border-top:1px solid #16241a}
+.term-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 14px;padding:3px 0;animation:term-in .18s ease-out}
+@keyframes term-in{from{opacity:0;transform:translateY(3px)}}
+.term-cmd{font:inherit;overflow-wrap:anywhere;color:#c9f7d3}.term-cmd i{font-style:normal;color:#5ca26d}
+.term-sign{font-weight:400;color:#8ef0a6}.term-row[data-state=running] .term-sign{color:var(--act)}.term-row[data-state=failed] .term-sign{color:#ff9d9d}.term-row[data-state=unverified] .term-sign,.term-row[data-state=unknown] .term-sign{color:#f0cf8e}
+#app .term-row small{grid-column:1/-1;margin:0;font:inherit;font-size:13px;color:#5ca26d}
+.now-terminals{display:grid;gap:8px;margin:0 0 10px}.now-terminals:empty{display:none}.now-terminals .term{font-size:13px}
+#app .proof{margin:0;font-size:15px;line-height:1.5;color:var(--jd-ok)}#app .proof.unverified{color:var(--jd-warn)}
 #app .do-it{margin:10px 0 0;padding:0;min-height:36px}#app .talk-empty .talk-safe{margin:16px 0 0;font-size:15px}
 .talk-approvals{display:grid;gap:12px;width:min(100%,760px);margin:22px auto 0}
 .talk-approvals .card{margin:0;padding:18px;border:1px solid var(--jd-warn);border-radius:14px;background:#17150f}
