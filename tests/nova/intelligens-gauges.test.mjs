@@ -60,11 +60,12 @@ test('Link wires gauges, Desktop status and the light starter download', () => {
   assert.match(remote, /id="computerGauges"/);
   assert.match(remote, /\/link\/gauges\.css/);
   assert.match(remote, /id="desktopStartStatus"/);
-  assert.match(remote, /href="\/install\.ps1" download>Download Windows starter/);
+  assert.match(remote, /href="\/link\/install\.html">Follow the setup guide/); // one place decides which download is offered
+  assert.doesNotMatch(remote, /install\.ps1/);
   assert.doesNotMatch(remote, /JACO-Setup\.exe/);
   const install = read('site/jacocode.com/public/link/install.html');
   assert.match(install, /id="download"[^>]*href="\/install\.ps1"/);
   assert.doesNotMatch(install, /JACO-Setup\.exe/);
   const remoteJs = read('site/jacocode.com/public/link/remote.js');
-  assert.match(remoteJs, /mountGauges\(\{document\}\)/);
+  assert.match(remoteJs, /mountGauges\(\{document,t\}\)/);
 });

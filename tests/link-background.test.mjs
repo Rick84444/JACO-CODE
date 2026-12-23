@@ -2,19 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
+import {translator} from '../site/jacocode.com/public/link/words.mjs';
 const ui=fs.readFileSync(new URL('../site/jacocode.com/public/link/remote.js',import.meta.url),'utf8')
   .replace(/^import .*$/gm,'') .split(/\ndocument\.querySelectorAll\('\[data-view\]'\)/)[0];
 function fixture(approve=true) {
   const elements=new Map(), calls=[], messages=[], notices=[], views=[];
   const $=key=>{if(!elements.has(key))elements.set(key,{value:'',disabled:false});return elements.get(key);};
-  const ctx=vm.createContext({window:{addEventListener(){}},navigator:{},document:{getElementById:$},URL,location:{href:'https://example.test/link/remote.html',protocol:'https:'},crypto:{randomUUID:()=> 'turn'},confirm:()=>approve,calls,messages,notices,views});
+  const ctx=vm.createContext({translator,translatePage(){},renderMessage(){},window:{addEventListener(){}},navigator:{},document:{getElementById:$},URL,location:{href:'https://example.test/link/remote.html',protocol:'https:'},crypto:{randomUUID:()=> 'turn'},confirm:()=>approve,calls,messages,notices,views});
   vm.runInContext(ui+String.raw`
     selected='RTX';
     wsSend=(method,path,body)=>new Promise((resolve,reject)=>calls.push({method,path,body,resolve,reject}));
-    insertMessage=(role,content)=>messages.push({role,content});
+    let connected=true;
+    canSend=()=>connected;workingLine=()=>()=>{};fitComposer=()=>{};showTalk=()=>{};refreshCore=async()=>{};
+    el=(tag,css,value)=>({value,dataset:{},items:[],append(...nodes){this.items.push(...nodes);},setAttribute(){}});
+    insertMessage=(role,content)=>{messages.push({role,content});return {append:list=>messages.push({role:'tools',content:list.items.map(i=>i.value).join()})};};
     selectView=view=>views.push(view);
     error=message=>notices.push(message);
-    globalThis.ui={sendChat,startGoal,setHost:host=>{selected=host}};
+    globalThis.ui={sendChat,startGoal,disconnect:()=>{connected=false},setHost:host=>{selected=host}};
   `,ctx);
   return {$,calls,messages,notices,views,ui:ctx.ui};
 }
@@ -73,6 +77,17 @@ test('timeout must not resubmit a goal whose result is unknown',async()=>{
   f.calls[0].reject(new Error('OUTCOME_UNKNOWN_CHECK_PC'));
   await mission;
   assert.equal(f.calls.length,1);
-  assert.ok(f.notices.some(x=>x.includes('Game plan')));
-  assert.ok(!f.messages.some(x=>x.content.includes('Mission registered')));
+  assert.ok(f.notices.some(x=>x.includes('Check Work before sending')));
+  assert.ok(!f.messages.some(x=>x.content.includes('Mission received')));
+});
+test('without a connected computer nothing is sent and the text stays in the box',async()=>{
+  const f=fixture();
+  f.ui.disconnect();
+  f.$('question').value='Clean my desktop';
+  await f.ui.sendChat();
+  await f.ui.startGoal();
+  assert.equal(f.calls.length,0);
+  assert.equal(f.messages.length,0);
+  assert.equal(f.$('question').value,'Clean my desktop');
+  assert.ok(f.notices.every(x=>x.startsWith('Not sent')));
 });

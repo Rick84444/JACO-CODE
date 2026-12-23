@@ -35,6 +35,7 @@ try {
           window.fixtureRequests.push(path);
           let status=200;
           let body={entries:[],items:[],plans:[],connections:[],messages:[]};
+          if(path==='/api/aura/chat') body={reply:'Two files.\n```sh\nls\n```\n<b id="injected">x</b>',toolReceipts:[{name:'workspace-read',ok:true}]};
           if(path==='/api/runtime/identity') body={success:true,version:'0.25.13',executionProfile:'full'};
           if(path==='/api/aura/plan') body={plans:[{id:'p',title:'Preview',nodes:[
             {title:'Reported step',status:'DONE'},
@@ -61,6 +62,11 @@ try {
       await page.waitForTimeout(240);
       assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity']);
       await page.locator('#linkCommandTitle').waitFor();
+      // An example fills the box and sends nothing.
+      await page.click('[data-example="check"]');
+      assert.match(await page.inputValue('#question'),/Check my computer/);
+      assert.deepEqual(await page.evaluate(()=>window.fixtureRequests),['/api/runtime/identity']);
+      await page.fill('#question','');
       await page.click('.link-advanced > summary');
       await page.click('#refresh-dashboard');
       await page.getByText('1/2 visible steps verified').waitFor();
@@ -91,6 +97,16 @@ try {
       assert.equal(await page.evaluate(()=>window.fixtureRequests.filter(p=>p.endsWith('/decision')).length),1);
     }
 
+    // Question and answer stay in the same view, the answer is text and never markup, and the box is still in reach.
+    await page.click('.tabs [data-view="core"]');
+    await page.fill('#question','What is on my desktop?');
+    await page.click('#send');
+    await page.locator('.msg.aura pre code').filter({hasText:'ls'}).waitFor();
+    assert.equal(await page.locator('#injected').count(),0);
+    assert.equal(await page.locator('.msg.operator').count(),1);
+    assert.equal(await page.locator('.working').count(),0);
+    assert.ok(await page.locator('#question').evaluate(el=>{const r=el.getBoundingClientRect(),s=document.getElementById('surface').getBoundingClientRect();return r.top>=s.top&&r.bottom<=s.bottom;}));
+    await page.screenshot({path:'test-results/remote-desktop/conversation-'+width+'.png'});
     await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
     await page.click('[data-view="call"]');
     // The call cover is the glass Aura button (#683): defined, drawn and visible, no portrait image.
@@ -136,6 +152,11 @@ try {
   await out.locator('#linkSimpleLoginTitle').waitFor();
   assert.equal(await out.locator('#login .link-simple-examples a').count(),3);
   assert.equal(await out.locator('#workspace').isHidden(),true);
+  // The card once shrank and let its heading slide under the header, with the sign-in button outside the screen.
+  assert.ok(await out.evaluate(()=>{
+    const top=document.querySelector('.top').getBoundingClientRect(),h=document.getElementById('linkSimpleLoginTitle').getBoundingClientRect(),b=document.querySelector('#login .primary-link').getBoundingClientRect();
+    return h.top>=top.bottom&&b.bottom<=innerHeight&&document.documentElement.scrollWidth<=innerWidth;
+  }));
   await out.screenshot({path:'test-results/remote-desktop/signed-out-390.png'});
   await out.close();
 } finally { await browser.close(); }

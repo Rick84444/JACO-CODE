@@ -16,7 +16,12 @@ test('only an operator decision dispatches an approval; no blanket browser grant
 
 test('idle polling checks account presence, not quota-bearing runtime data', () => {
   const timers = js.match(/setInterval/g);
-  assert.equal(timers.length,1);
+  assert.equal(timers.length,2);
+  // The second timer counts seconds on screen while Aura answers. It must never reach the network.
+  const counter=js.split('function workingLine(){')[1].split('async function refreshChat(){')[0];
+  assert.match(counter,/setInterval\(draw,1000\)/);
+  assert.match(counter,/clearInterval\(timer\)/);
+  assert.doesNotMatch(counter,/wsSend|api\(|fetch\(|getHosts|refresh/);
   assert.match(js,/setInterval\(\(\)=>\{if\(document\.visibilityState==='visible'&&online\)\{void getHosts\(\);void loadChats\(\);\}\},30000\)/);
   const getHosts=js.split('async function getHosts(){')[1].split('async function refreshIdentity(){')[0];
   assert.match(getHosts,/api\('\/hosts'\)/);
