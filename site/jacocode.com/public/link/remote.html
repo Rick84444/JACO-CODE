@@ -2,31 +2,39 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#0d1014"><meta name="robots" content="noindex,nofollow">
 <link rel="manifest" href="/link/manifest.webmanifest"><link rel="stylesheet" href="/link/style.css"><link rel="stylesheet" href="/link/desktop.css"><link rel="stylesheet" href="/link/hub.css">
-<title>JACO Remote — Aura</title><link rel="stylesheet" href="/link/windows.css"><link rel="stylesheet" href="/link/gauges.css"></head>
+<title>JACO Link</title><link rel="stylesheet" href="/link/windows.css"><link rel="stylesheet" href="/link/gauges.css"><link rel="stylesheet" href="/link/link-app.css"></head>
 <body><div id="app" class="app">
 <header class="top"><a class="brand logo-link" href="/"><img src="/brand/jaco-logo-wide.png" alt="JACO IDE, build with intelligence" width="450" height="86"></a>
-<div class="top-right"><div class="status-pill"><span>SYSTEM</span><div id="state" class="state" role="status" aria-live="polite">Checking computer…</div></div><button id="callReturn" hidden>Call</button><button id="signout" class="signout" type="button" hidden aria-label="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></svg></button></div></header>
-<section class="connection"><div><p id="pcstate" hidden></p><small id="runtimeIdentity" hidden>Runtime not verified yet</small></div>
-<select id="host" aria-label="Choose computer" hidden></select><button id="retry" type="button" aria-label="Refresh connection">↻</button></section>
+<div class="connection"><p id="pcstate" hidden></p><select id="host" aria-label="Choose computer" hidden></select></div>
+<div class="top-right"><div class="status-pill"><div id="state" class="state" role="status" aria-live="polite">Checking computer…</div></div><button id="retry" type="button" class="icon-btn" aria-label="Refresh connection" title="Refresh connection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"/></svg></button><button id="callReturn" hidden>Call</button><button id="signout" class="signout" type="button" hidden aria-label="Sign out" title="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></svg></button></div></header>
 <section id="billing" class="billing-plan" hidden aria-labelledby="billingTitle"><h2 id="billingTitle">Plan</h2><p id="billingText"></p><button id="billingBuy" type="button" class="send" hidden>Pay 179 kr · 30 days</button></section>
-<section id="login" class="notice" hidden><section class="link-simple" aria-labelledby="linkSimpleLoginTitle"><h1 id="linkSimpleLoginTitle">Tell your computer what to do</h1><p>Write it in your own words. The computer does the work and shows a receipt when it is done.</p><div class="link-simple-examples"><a href="/auth/google?next=%2Flink%2Fremote.html">Check my computer</a><a href="/auth/google?next=%2Flink%2Fremote.html">Clean up my desktop</a><a href="/auth/google?next=%2Flink%2Fremote.html">Write a short note</a></div><div class="intel-connect"><p class="intel-eyebrow">INTELLIGENS CONNECT</p><p class="intel-line"><strong>Your chats, connected to your computer.</strong> They talk. Your computer does the work.</p><div class="ai-run-grid"><article class="ai-run ai-run-computer"><h3><span class="ai-run-dot" aria-hidden="true"></span>AI RUN COMPUTER</h3><p><b>JACO Witness</b> sees your screen — so ChatGPT can run your computer. You watch every step.</p><div class="ai-demo" role="img" aria-label="Demo: ChatGPT asks, the computer works, a receipt lands"><span class="ai-demo-chat">ChatGPT: Clean my desktop</span><span class="ai-demo-cursor" aria-hidden="true"></span><span class="ai-demo-file">Desktop cleaned</span><span class="ai-demo-receipt">Receipt</span><small>Demo</small></div></article><article class="ai-run ai-run-web"><h3>AI RUN YOUR WEB</h3><p><b>CDP</b> drives your browser — AI opens pages, clicks and fills forms. Sensitive steps always ask you first.</p></article></div></div><small>Connected. Working. Done. Money and deleting always ask first.</small></section><p>Sign in to reach your computer.</p>
-<a class="primary-link" href="/auth/google?next=%2Flink%2Fremote.html">Sign in with Google</a></section>
-<section id="pair" class="notice setup-card" hidden><p class="setup-eyebrow">JACO LINK / WINDOWS</p><h2>Connect your computer</h2><p id="linkStartStatus" role="status" aria-live="polite">Checking your computer…</p><button id="linkStartButton" type="button" class="link-start-button">Connect / start JACO</button><details><summary>First time on this Windows computer?</summary><p>Install JACO, then connect it to your account in Desktop.</p><div class="actions"><a class="primary-link" href="/install.ps1" download>Download Windows starter</a><a class="jd-btn" href="/link/install.html">Setup guide</a></div></details><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
+<section id="login" class="gate" hidden><div class="gate-main link-simple"><h1 id="linkSimpleLoginTitle">Tell your computer what to do</h1><p>Write it in your own words. Your Windows computer does the work and shows a receipt, proof of what was done.</p>
+<a class="primary-link" href="/auth/google?next=%2Flink%2Fremote.html">Sign in with Google</a>
+<p class="gate-try">Or start with an example. It is waiting in the message box when you have signed in.</p>
+<div class="link-simple-examples"><a href="/auth/google?next=%2Flink%2Fremote.html" data-draft="check">Check my computer</a><a href="/auth/google?next=%2Flink%2Fremote.html" data-draft="desktop">Clean up my desktop</a><a href="/auth/google?next=%2Flink%2Fremote.html" data-draft="note">Write a short note</a></div></div>
+<ol class="gate-how"><li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H10l-5 4v-4H4z"/></svg><div><h2>You write</h2><p>From your phone or any browser.</p></div></li>
+<li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v12H3zM9 20h6M12 16v4"/></svg><div><h2>Your computer works</h2><p>JACO runs on your own computer. Files stay there until you ask for them.</p></div></li>
+<li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg><div><h2>You decide</h2><p>Payments and other sensitive steps wait for your approval.</p></div></li></ol></section>
+<section id="pair" class="notice setup-card" hidden><h1>Connect your computer</h1><p id="linkStartStatus" role="status" aria-live="polite">Checking your computer…</p><button id="linkStartButton" type="button" class="link-start-button">Connect / start JACO</button><p class="setup-first">Is JACO not installed yet? <a href="/link/install.html">Follow the setup guide</a></p><div id="wake" class="wake" hidden><p id="wakeText" role="status" aria-live="polite"></p><button id="wakeButton" type="button" class="send" hidden>Wake computer</button></div></section>
 <div id="pairChats" class="chats-pair" hidden></div>
 <main id="workspace" class="workspace" hidden>
-<nav class="tabs" aria-label="JACO Remote navigation">
-<button type="button" data-view="core" aria-current="page">Chat</button><button type="button" data-view="plan">Intelligens Connect</button><button type="button" data-desktop-nav data-view="ide">Desktop</button><details class="nav-more"><summary>More</summary><div><button type="button" data-view="ide">IDE</button><button type="button" data-view="desktop" hidden>Desktop preview</button><button type="button" data-view="call">Call</button><button type="button" data-view="chats">Chats</button><button type="button" data-view="chat">Aura</button><button type="button" data-view="memory">Memory</button><button type="button" data-view="decisions">Approvals</button><button id="revoke" type="button" aria-label="Revoke this computer's access" hidden>Remove computer</button><button id="notify" type="button" hidden>Notify me</button></div></details></nav>
+<nav class="tabs" aria-label="JACO Link navigation">
+<button type="button" data-view="core" aria-current="page">Chat</button><button type="button" data-view="plan">Work</button><button type="button" data-desktop-nav data-view="ide">Desktop</button><details class="nav-more"><summary>More</summary><div><button type="button" data-view="decisions">Approvals</button><button type="button" data-view="call">Call</button><button type="button" data-view="chats">Chats</button><button type="button" data-view="memory">Memory</button><button type="button" data-view="ide">IDE</button><button type="button" data-view="desktop" hidden>Desktop preview</button><button id="revoke" type="button" aria-label="Revoke this computer's access" hidden>Remove computer</button><button id="notify" type="button" hidden>Notify me</button></div></details></nav>
 <div id="surface"><section id="core" class="view core-view">
-<section class="link-command" aria-labelledby="linkCommandTitle">
-<p class="command-eyebrow">JACO LINK / WINDOWS</p>
-<h1 id="linkCommandTitle">Tell your computer what to do</h1>
-<div class="command-composer"><label class="sr-only" for="linkChatInput">Message or mission for your computer</label><textarea id="linkChatInput" rows="4" placeholder="Ask your computer to do something…" aria-label="Message or mission for your computer"></textarea><button type="button" id="linkChatSend" class="send">Send</button></div>
-<div class="link-simple-examples" aria-label="Example requests"><button type="button" data-example="Check my computer and tell me if anything needs attention.">Check my computer</button><button type="button" data-example="Clean up my desktop and show me a receipt of what changed.">Clean up my desktop</button><button type="button" data-example="Write a short note for me and save it on my computer.">Write a short note</button></div>
-<details class="mission-option"><summary>Start a longer mission</summary><button type="button" id="linkChatMission" class="secondary">Start mission</button></details>
+<section class="talk" aria-labelledby="linkCommandTitle">
+<div class="talk-scroll"><div id="talkEmpty" class="talk-empty"><h1 id="linkCommandTitle">What should your computer do?</h1><p>Write it in your own words. Aura, the assistant in JACO, does the work on your computer and answers here.</p>
+<div class="link-simple-examples" aria-label="Example requests"><button type="button" data-example="check">Check my computer</button><button type="button" data-example="desktop">Clean up my desktop</button><button type="button" data-example="note">Write a short note</button></div><p class="talk-safe">New here? Start with “Check my computer”. Aura then only reads and changes nothing.</p><button id="talkHistory" type="button" class="link-btn">Show earlier messages</button></div>
+<div id="messages" class="messages" role="log" aria-label="Aura conversation" aria-live="polite"></div>
+<div id="talkApprovals" class="talk-approvals" aria-label="Waiting for your decision" hidden></div><p id="talkDecision" class="talk-decision" role="status"></p></div>
+<div id="screenTerm"></div>
+<div class="composer"><label class="sr-only" for="question">Message or mission for your computer</label><textarea id="question" rows="2" placeholder="Ask your computer to do something…"></textarea>
+<div class="composer-actions"><small id="composerHint" class="composer-hint">Send: Aura answers and only reads. Mission: Aura does the job on the computer.</small><button id="start" type="button" class="secondary">Start mission</button><button id="send" type="button" class="send">Send</button></div></div>
 </section>
-<section class="intel-connect" aria-label="Intelligens Connect"><div class="intel-heading"><p class="intel-eyebrow">INTELLIGENS CONNECT</p><button type="button" data-go="plan">View work →</button></div><div class="ai-run-grid"><article class="ai-run ai-run-computer"><h2>AI RUN COMPUTER</h2><p>JACO Witness sees your screen - ChatGPT can run your computer. You watch every step.</p></article><article class="ai-run ai-run-web"><h2>AI RUN YOUR WEB</h2><p>CDP drives your browser.</p></article></div></section>
-<section id="computerGauges" class="gauges" aria-labelledby="gaugesTitle"><h2 id="gaugesTitle">Your computer</h2><p data-gauges-status>Reading your computer…</p><div class="gauges-grid" data-gauges-grid></div><p id="desktopStartStatus" role="status" aria-live="polite"></p></section><details class="link-advanced"><summary>More details</summary><article class="hud chats-hud" aria-labelledby="chatsTitle"><h3 id="chatsTitle">CONNECTED CHATS <button type="button" class="link-btn" data-go="chats">MANAGE</button></h3><ul id="chatStrip" class="chat-strip"></ul></article>
-<div class="actions"><button id="refresh-dashboard" type="button">Read dashboard</button><small id="dashboard-status" role="status">Computer presence updates automatically. Read the dashboard to load runtime details.</small></div>
+<aside class="side" aria-label="Your computer and its work">
+<section class="side-box" aria-labelledby="nowTitle"><div class="side-head"><h2 id="nowTitle">Right now</h2><button id="refresh-dashboard" type="button" class="link-btn">Update</button></div><button id="nowApprovals" type="button" class="now-approvals" data-go="decisions" hidden></button><ol id="nowSteps" class="now-steps"></ol><div id="nowTerminals" class="now-terminals"></div><small id="dashboard-status" role="status">Press Update to read work and approvals from the computer.</small></section>
+<section class="side-box see" aria-label="See and steer"><a class="see-row see-computer" href="/link/live.html"><strong>Aura Eyes &amp; Hands</strong><span>Watch the screen while Aura sees, does and checks the work.</span></a><button type="button" class="see-row see-web" data-example="web"><strong>Aura on the web</strong><span>Give a task for the browser. CDP is how JACO controls Chrome.</span></button></section>
+<section id="computerGauges" class="gauges side-box" aria-labelledby="gaugesTitle"><h2 id="gaugesTitle">Your computer</h2><p data-gauges-status>Reading your computer…</p><div class="gauges-grid" data-gauges-grid></div><p id="desktopStartStatus" role="status" aria-live="polite"></p></section><details class="link-advanced side-box"><summary>More details</summary><p id="planNote" class="plan-note"></p><small id="runtimeIdentity" hidden>Runtime not verified yet</small><article class="hud chats-hud" aria-labelledby="chatsTitle"><h3 id="chatsTitle">CONNECTED CHATS <button type="button" class="link-btn" data-go="chats">MANAGE</button></h3><ul id="chatStrip" class="chat-strip"></ul></article>
+
 <div class="kpis">
 <article id="kpiPc" class="kpi"><h3>Computer</h3><b>—</b><em>checking</em></article>
 <article id="kpiMissions" class="kpi"><h3>Active missions</h3><b>—</b><em>waiting for computer</em></article>
@@ -42,17 +50,10 @@
 <article class="hud"><h3>Security</h3><ul class="protocols">
 <li>TLS transport<b id="protoTls">—</b></li><li>Operator approvals<b id="protoManual">—</b></li><li>Push alerts<b id="protoPush">—</b></li><li>Runtime identity<b id="protoRuntime">—</b></li></ul></article>
 <article class="hud"><h3>Event log</h3><ul id="events" class="events"></ul></article></details>
-
+</aside>
 </section>
 </div>
 <div class="taskline"><button id="newTerminal">＋ Terminal</button><button id="tile">Tile</button><div id="running" aria-label="Running apps"></div></div>
-<section id="chat" class="view chat-view" hidden>
-<div id="messages" class="messages" role="log" aria-label="Aura conversation" aria-live="polite"></div>
-<div class="composer"><textarea id="question" rows="2" placeholder="Message Aura..." aria-label="Message or mission for Aura"></textarea>
-<div class="composer-actions"><button id="send" type="button" class="send">Send</button>
-<button id="start" type="button" class="secondary">Start mission</button></div>
-<small class="composer-hint">Send may use the chat's read tools when needed. Start mission runs the work in the background.</small></div>
-</section>
 <section id="call" class="view call-view" hidden>
 <div class="portrait-frame"><jaco-aura-button id="auraCover" size="large" state="idle"></jaco-aura-button><span id="portraitWait">Aura · Redo</span><video id="callVideo" class="call-video" playsinline autoplay></video></div>
 <p id="callStatus" role="status" aria-live="polite">Press Aura to call your computer.</p>
@@ -66,8 +67,7 @@
 <article class="card"><h3>Connect once</h3><p>On Windows open JACO Link → Computer tools for assistants → Read files. Select the connections you want to share.</p>
 <div class="actions"><a class="primary-link" href="/link/assistants.html">ChatGPT · Claude · other chats</a><button data-go="decisions">Approval Center</button></div></article>
 <article class="card"><h3>Updates</h3><p id="buildInfo"></p><button id="installRemote" hidden>Install Remote</button><button id="updateCheck">Check Remote &amp; runtime</button>
-<p id="updateState" role="status"></p><button id="applyRemote" hidden>Reload Remote</button>
-<a class="primary-link" href="/install.ps1" download>Get JACO for Windows — small starter</a></article></section>
+<p id="updateState" role="status"></p><button id="applyRemote" hidden>Reload Remote</button></article></section>
 <section id="desktop" class="view" aria-label="Private Desktop preview" hidden>
   <div class="desktop-preview-window">
     <header class="desktop-preview-title"><strong>JACO Desktop</strong><small role="status" data-desktop-preview-status>Read-only preview</small></header>
@@ -75,11 +75,11 @@
     <div class="desktop-preview-content" data-desktop-preview-content></div>
   </div>
 </section>
-<section id="plan" class="view" hidden><h2>Intelligens Connect</h2><p>Every chat, every computer, one board. See what is working, done or blocked — with a receipt for each job. You can steer and stop missions.</p><div class="actions"><button id="refresh-plan" type="button">Refresh</button></div><p id="plan-status" role="status"></p><div id="plans"></div>
+<section id="plan" class="view" hidden><h2>Work</h2><p>Intelligens Connect: every chat, every computer, one board. See what is working, done or blocked — with a receipt for each job. You can steer and stop missions.</p><div class="actions"><button id="refresh-plan" type="button">Refresh</button></div><p id="plan-status" role="status"></p><div id="plans"></div>
 <form id="receipt-lookup" class="card"><h3>Check a receipt from a chat</h3><label for="receipt-id">Action ID</label><input id="receipt-id" name="actionId" required maxlength="32" pattern="action-[0-9]{10,16}-[a-f0-9]{8}" placeholder="action-…" autocomplete="off" spellcheck="false"><div class="actions"><button id="read-receipt" type="submit">Read receipt</button></div><p id="receipt-status" role="status"></p></form></section>
 <section id="memory" class="view" hidden><div class="memory-title"><img src="/link/memory-tree.png" alt="" width="50" height="50"><div><h2>Cognitive Memory</h2><p>Saved knowledge items and evidence from your computer</p></div></div><div id="memories"></div></section>
 <section id="decisions" class="view" hidden><h2>Operator decisions</h2><p>You can approve here from your phone or the cloud page. Each decision applies only to the action shown. Existing scoped access on your computer is unchanged.</p><div class="actions"><button id="refresh-approvals" type="button">Refresh approvals</button></div><p id="approvals-status" role="status"></p><p id="approval-chain" role="status" aria-live="polite" hidden></p><div id="approvals"></div></section>
 </main>
 <div id="error" class="error" role="alert" hidden></div>
-<footer>JACO CODE · Remote</footer>
+<footer>JACO Link</footer>
 </div><script type="module" src="/link/remote.js"></script></body></html>

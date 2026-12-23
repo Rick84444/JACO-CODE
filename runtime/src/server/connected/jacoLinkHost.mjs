@@ -11,6 +11,7 @@ const DEFAULT_ORIGIN = 'https://jacocode.com';
 // pairing and revocation. The Render validation relays are retired as Link origins.
 const TRUSTED_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
+const PROGRESS_MS = 1000, WORK_MS = 2000, SCREEN_MS = 600, SCREEN_WATCH_MS = 90_000;
 const RETRY_MS = 10_000;
 const localUpgradeFiles = new WeakMap();
 const json = (value) => JSON.stringify(value);
@@ -191,13 +192,30 @@ export function createJacoLinkHost({
       arm(()=>void poll(),RETRY_MS);
     }
   }
+  // While a chat answer is being made, pass on which tools are used. Reading them is local and free; a miss changes nothing.
+  function followTurn(id) {
+    let last='[]',timer=null,ended=false;
+    const target=socket;
+    const look=async()=>{
+      try{
+        const r=await fetchImpl(localBaseUrl.replace(/\/$/,'')+'/api/aura/chat/progress/'+id,{redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(3000)});
+        const steps=r.ok?JSON.parse(await r.text()).steps:null;
+        const text=JSON.stringify(steps);
+        if(!ended&&Array.isArray(steps)&&text!==last&&socket===target&&target?.readyState===1){last=text;target.send(json({type:'rpc_progress',id,steps}));}
+      }catch{/* the answer itself is what counts */}
+      if(!ended){timer=setTimeout(()=>void look(),PROGRESS_MS);timer.unref?.();}
+    };
+    timer=setTimeout(()=>void look(),PROGRESS_MS);timer.unref?.();
+    return ()=>{ended=true;clearTimeout(timer);};
+  }
   async function respond(id,request) {
     pendingCalls++;
+    const chat=request.path==='/api/aura/chat',stopFollowing=chat?followTurn(id):null;
     try{
       const method=request.method;
       const url=localBaseUrl.replace(/\/$/,'')+request.path;
       const options={method,redirect:'error',headers:{'accept':'application/json'}};
-      if(method==='POST'){options.headers['content-type']='application/json';options.body=json(request.body||{});}
+      if(method==='POST'){options.headers['content-type']='application/json';options.body=json(chat?{...request.body,turnId:id}:request.body||{});}
       const r=await fetchImpl(url,{...options,signal:AbortSignal.timeout(method==='GET'?15000:
         request.path==='/api/aura/chat'?265000:90000)});
       const text=await r.text();
@@ -211,6 +229,7 @@ export function createJacoLinkHost({
       }
       else try{body=JSON.parse(text);}catch{body={error:'LOCAL_RESPONSE_INVALID_JSON'};}
       socket?.readyState===1 && socket.send(json({type:'rpc_result',id,status,body}));
+      if(request.path==='/api/aura/work/screen'&&r.ok&&Number.isSafeInteger(body?.cursor))watchScreen(socket,body.cursor);
     }catch(e){
       socket?.readyState===1 && socket.send(json({
         type:'rpc_result',id,status:503,body:{
@@ -218,7 +237,7 @@ export function createJacoLinkHost({
           // Never replay a mutation because of network uncertainty.
         },
       }));
-    }finally{pendingCalls--;}
+    }finally{stopFollowing?.();pendingCalls--;}
   }
   // Local Aura can request operator/ChatGPT attention through the ONE existing
   // host WebSocket. This is an account-scoped inbox enqueue, NOT an LLM call.
@@ -297,6 +316,51 @@ export function createJacoLinkHost({
     approvalTimer.unref?.();
     void watchApprovals(target);
   }
+  // Aura's mission steps go out as they happen. Nothing is sent while nothing happens, and nothing old is sent after a reconnect.
+  let workTimer=null;
+  // A page has the terminal open. New rows are sent for a short while; the page asks again as long as someone looks.
+  // Nobody looking: nothing that a program prints leaves this computer.
+  let screen=null;
+  function watchScreen(target,cursor) {
+    const until=Date.now()+SCREEN_WATCH_MS;
+    if(screen?.target===target){screen.until=until;return;}
+    stopScreen();
+    const watch=screen={target,until,cursor,timer:null};
+    const look=async()=>{
+      if(screen!==watch)return;
+      if(Date.now()>watch.until||socket!==target||target.readyState!==1){stopScreen();return;}
+      try{
+        const r=await fetchImpl(localBaseUrl.replace(/\/$/,'')+'/api/aura/work/screen/'+watch.cursor,{redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(5000)});
+        const data=r.ok?JSON.parse(await r.text()):null;
+        if(screen!==watch||socket!==target||target.readyState!==1)return;
+        if(Number.isSafeInteger(data?.cursor)){
+          if(Array.isArray(data.rows)&&data.rows.length)target.send(json({type:'screen',rows:data.rows}));
+          watch.cursor=data.cursor;
+        }
+      }catch{/* Local service busy: the number keeps the place. */}
+      if(screen===watch){watch.timer=setTimeout(()=>void look(),SCREEN_MS);watch.timer.unref?.();}
+    };
+    watch.timer=setTimeout(()=>void look(),SCREEN_MS);watch.timer.unref?.();
+  }
+  function stopScreen() {if(screen?.timer)clearTimeout(screen.timer);screen=null;}
+  function startWork(target) {
+    stopWork();
+    let after='now';
+    const look=async()=>{
+      try{
+        const r=await fetchImpl(localBaseUrl.replace(/\/$/,'')+'/api/aura/work/feed/'+after,{redirect:'error',headers:{accept:'application/json'},signal:AbortSignal.timeout(5000)});
+        const data=r.ok?JSON.parse(await r.text()):null;
+        if(socket!==target||target.readyState!==1)return;
+        if(Number.isSafeInteger(data?.cursor)){
+          if(Array.isArray(data.items)&&data.items.length)target.send(json({type:'work',items:data.items}));
+          after=data.cursor;
+        }
+      }catch{/* Local service busy: the cursor keeps the place. */}
+      if(socket===target&&target.readyState===1){workTimer=setTimeout(()=>void look(),WORK_MS);workTimer.unref?.();}
+    };
+    void look();
+  }
+  function stopWork() {if(workTimer)clearTimeout(workTimer);workTimer=null;}
   function stopApprovalWatch() {if(approvalTimer)clearInterval(approvalTimer);approvalTimer=null;seenApprovals=null;}
   // Another computer of this account is asleep: send it the magic packet, and say plainly whether that worked.
   async function helpWake(target,payload) {
@@ -316,7 +380,7 @@ export function createJacoLinkHost({
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
     socket=candidate;
-    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);void sendCapabilities(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startHealth(candidate);}});
+    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);void sendCapabilities(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startWork(candidate);startHealth(candidate);}});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
       if(raw.length>64*1024)return;
@@ -361,7 +425,7 @@ export function createJacoLinkHost({
     });
     candidate.on('close',(code)=>{
       if(socket!==candidate)return;
-      stopWakeReports();stopApprovalWatch();
+      stopWakeReports();stopApprovalWatch();stopWork();stopScreen();
       socket=null;
       unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
       if(code===4003){stopped=true;persist({});report('REVOKED','Device revoked');return;}
@@ -405,7 +469,7 @@ export function createJacoLinkHost({
     if(saved?.hostToken){connect();return;}
     report('NOT_PAIRED');
   }
-  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
+  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();stopWork();stopScreen();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
   const api={startPairing,beginUpgradeFrom,issueUpgradeAttestation,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth};
   localUpgradeFiles.set(api,process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file));

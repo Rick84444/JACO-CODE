@@ -56,6 +56,9 @@ export function boundPlanResponse(body, maxBytes = MAX_RESPONSE_BYTES) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.plans)) return null;
   const originalBytes = planBytes(body);
   if (originalBytes <= maxBytes) return body;
+  // Truncation must never cut the active mission: unsettled plans first.
+  const settled = new Set(['VERIFIED', 'COMPLETED', 'CANCELLED', 'SUPERSEDED']);
+  body = { ...body, plans: [...body.plans].sort((a, b) => Number(settled.has(a?.status)) - Number(settled.has(b?.status))) };
   const summarize = (plansShown, nodesShown, textScale) => ({
     success: body.success !== false,
     truncated: true,
@@ -110,6 +113,7 @@ const READS = new Set([
   '/api/aura/workbench/approvals',
   '/api/aura/workbench/link/connections', // MCP connections the operator shares on this computer
   '/api/aura/workbench/health', // read-only Computer Health report
+  '/api/aura/work/screen', // the work window's latest rows; the computer then sends new ones for a short while
 ]);
 const WRITES = new Set([
   '/api/aura/chat',
@@ -169,6 +173,40 @@ export function validateRemoteCall(value) {
   if (value.method === 'POST' && (!value.body || typeof value.body !== 'object' ||
       Array.isArray(value.body))) return {ok:false,error:'REMOTE_BODY_REQUIRED'};
   return {ok:true,method:value.method,path:value.path,id:value.id,body:value.body||null,target:value.target||null};
+}
+// While a chat turn runs, the computer may say which tools it has used. Names and outcomes only, never arguments or text.
+const STEP_NAME = /^[A-Za-z0-9_.:-]{1,60}$/, STEP_STATES = new Set(['running', 'ok', 'failed', 'unknown']);
+export function validateHostProgress(value) {
+  if (!value || value.type !== 'rpc_progress' || !ID.test(String(value.id || '')) || !Array.isArray(value.steps) || value.steps.length > 40) return null;
+  if (!value.steps.every(s => s && STEP_NAME.test(String(s.name || '')) && STEP_STATES.has(s.state))) return null;
+  return { type: 'rpc_progress', id: value.id, steps: value.steps.map(({ name, state }) => ({ name, state })) };
+}
+// The steps of Aura's missions, for the account's own open pages. Every field is bounded; anything else is dropped.
+const WORK_KINDS = { start: null, result: ['verified', 'unverified', 'failed', 'unknown'], answer: null, check: ['verified', 'unverified'], stopped: null };
+const WORK_ID = /^[A-Za-z0-9_.:-]{1,120}$/;
+export function validateHostWork(value) {
+  if (!value || value.type !== 'work' || !Array.isArray(value.items) || !value.items.length || value.items.length > 20) return null;
+  const items = [];
+  for (const i of value.items) {
+    if (!i || !Object.hasOwn(WORK_KINDS, i.kind) || !WORK_ID.test(String(i.mission || ''))) return null;
+    const states = WORK_KINDS[i.kind], tool = ['start', 'result'].includes(i.kind);
+    if ((states && !states.includes(i.state)) || (tool && !STEP_NAME.test(String(i.tool || '')))) return null;
+    items.push({ kind: i.kind, mission: i.mission, ...(WORK_ID.test(String(i.graph || '')) ? { graph: i.graph } : {}), ...(tool ? { tool: i.tool } : {}), ...(states ? { state: i.state } : {}),
+      ...(typeof i.target === 'string' && i.target ? { target: i.target.slice(0, 160) } : {}), ...(typeof i.say === 'string' && i.say ? { say: i.say.slice(0, i.kind === 'answer' ? 3000 : 400) } : {}),
+      ...(Number.isInteger(i.exitCode) ? { exitCode: i.exitCode } : {}) });
+  }
+  return { type: 'work', items };
+}
+// New rows of the work window, for the account's own open pages. Plain text only: control characters are refused.
+const SCREEN_KINDS = new Set(['note', 'say', 'cmd', 'out', 'ok', 'warn', 'bad']);
+export function validateHostScreen(value) {
+  if (!value || value.type !== 'screen' || !Array.isArray(value.rows) || !value.rows.length || value.rows.length > 60) return null;
+  const rows = [];
+  for (const r of value.rows) {
+    if (!r || !Number.isSafeInteger(r.n) || r.n < 0 || !SCREEN_KINDS.has(r.k) || typeof r.t !== 'string' || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(r.t + (r.p ?? ''))) return null;
+    rows.push({ n: r.n, k: r.k, ...(typeof r.p === 'string' ? { p: r.p.slice(0, 40) } : {}), t: r.t.slice(0, 1300), ...(r.end === true ? { end: true } : {}) });
+  }
+  return { type: 'screen', rows };
 }
 export function validateHostResponse(value) {
   return Boolean(value && value.type === 'rpc_result' &&

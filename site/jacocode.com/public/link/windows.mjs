@@ -1,4 +1,6 @@
 import {makeDesktopTaskButton,desktopTaskButtonState} from './desktop-taskbar.mjs';
+import {translator} from './words.mjs';
+const t=translator(globalThis.navigator?.language);
 
 export function bounds(width,height,x,y,w,h){
   w=Math.min(width,Math.max(300,w));h=Math.min(height,Math.max(220,h));
@@ -56,7 +58,7 @@ export function desktop({activate,closeCall,createConsole}){
     const task=makeDesktopTaskButton(document,label,()=>current===id?dismiss(id,false):focus(id));
     const w={box,view,task,min:false};windows.set(id,w);bar.append(task);
     const control=(name,icon,fn)=>{
-      const b=makeDesktopTaskButton(document,icon,fn);b.title=name;b.setAttribute('aria-label',name+' '+label);head.append(b);
+      const b=makeDesktopTaskButton(document,icon,fn);b.title=t(name);b.setAttribute('aria-label',t(name)+' '+label);head.append(b);
     };
     control('Minimize','−',()=>dismiss(id,false));
     control('Maximize / restore','□',()=>box.classList.toggle('max'));
@@ -66,6 +68,8 @@ export function desktop({activate,closeCall,createConsole}){
     if(terminal)w.cleanup=createConsole(view,initial);
     const offset=22*((windows.size-1)%6);
     place(w,20+offset,18+offset,id==='call'?454:610,Math.min(690,area.clientHeight-50));
+    // Work, approvals and the other pages fill the middle column. Calls and terminals float, so several can be seen at once.
+    if(!terminal&&id!=='call')box.classList.add('max');
     box.addEventListener('pointerdown',()=>{if(current!==id)focus(id);});
     title.addEventListener('dblclick',()=>box.classList.toggle('max'));
     title.addEventListener('pointerdown',e=>{

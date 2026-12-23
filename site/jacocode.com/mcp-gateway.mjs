@@ -253,6 +253,9 @@ export function projectPlan(plan) {
     id: text(plan?.id, 160), title: text(plan?.title), objective: text(plan?.objective, 800), status: text(plan?.status, 40),
     progress: { done: Number(plan?.progress?.done) || 0, total: Number(plan?.progress?.total) || 0 },
     waitingForApproval: (Array.isArray(plan?.needsApproval) ? plan.needsApproval : []).slice(0, 10).map(n => text(n?.text || n?.label || n?.kind, 200)).filter(Boolean),
+    ...(plan?.admittedAt ? { admittedAt: text(plan.admittedAt, 40) } : {}),
+    ...(plan?.pickup ? { pickup: { state: text(plan.pickup.state, 40), cause: text(plan.pickup.cause, 60),
+      ageSeconds: Number(plan.pickup.ageSeconds) || 0, stale: plan.pickup.stale === true, next: text(plan.pickup.next, 300) } } : {}),
     // A finished step carries the evidence references Aura's mission graph recorded for it. A status alone proves nothing.
     steps: nodes.slice(0, 40).map(n => ({ title: text(n?.title, 200), status: text(n?.statusText || n?.status, 60),
       ...(n?.status === 'VERIFIED' ? { verified: true, evidence: (Array.isArray(n?.evidenceRefs) ? n.evidenceRefs : []).slice(0, 5).map(r => text(r, 160)).filter(Boolean), verifiedAt: text(String(n?.updatedAt ?? ''), 40) } : {}),
@@ -270,7 +273,10 @@ function planView(body, args) {
   // A submitted strategic goal can own several graphs. Preserve exact graph lookup.
   const exact = args.goalId ? plans.filter(p => p?.id === args.goalId) : plans;
   const selected = args.goalId && !exact.length ? plans.filter(p => p?.strategicGoalId === args.goalId) : exact;
-  const goals = selected.slice(0, 10).map(plan => {
+  // An active mission is never the one cut: unsettled goals first, history after, stable within each group.
+  const settled = new Set(['VERIFIED', 'COMPLETED', 'CANCELLED', 'SUPERSEDED']);
+  const ordered = args.goalId ? selected : [...selected].sort((a, b) => Number(settled.has(a?.status)) - Number(settled.has(b?.status)));
+  const goals = ordered.slice(0, 10).map(plan => {
     if (args.view !== 'brief') return projectPlan(plan);
     const nodes = Array.isArray(plan?.nodes) ? plan.nodes : [];
     const summary = projectPlan({ ...plan, nodes: [] });
@@ -302,7 +308,7 @@ function planView(body, args) {
     ...(body?.truncated === true ? { truncated: true,
       truncation: { reason: text(body?.truncation?.reason, 60), originalBytes: Number(body?.truncation?.originalBytes) || null,
         plansTotal: Number(body?.truncation?.plansTotal) || plans.length, plansShown: Number(body?.truncation?.plansShown) || plans.length } } : {}),
-    ...(args.view === 'brief' ? { goalsNotShown: selected.length - goals.length } : {}) };
+    goalsNotShown: selected.length - goals.length };
 }
 
 function checkArguments(definition, args) {

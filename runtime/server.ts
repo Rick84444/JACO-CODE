@@ -45,6 +45,10 @@ import { createScreenSession } from './src/server/screen/screenSession.mjs';
 import { createScreenControl } from './src/server/screen/screenControl.mjs';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
+import { readWork } from './src/server/connected/workFeed.mjs';
+import { createWorkWindow } from './src/server/connected/workWindow.mjs';
+import { createChatProgress } from './src/server/connected/chatProgress.mjs';
+import { changePreview } from './src/lib/changePreview.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/connected/cognitiveQuestionToolbox.mjs';
 import { seerLiveWorkstream } from './src/server/seer/liveWorkstream.js';
 import { createBrowserRouter } from './src/server/browser/router.js';
@@ -159,7 +163,7 @@ import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, v
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
-import { createPlanComments, createBoardStart, goalsToShow, planView } from "./src/server/connected/auraPlan.mjs";
+import { createPlanComments, createBoardStart, createGoalIntake, awaitingPlans, goalsToShow, planView } from "./src/server/connected/auraPlan.mjs";
 import { createLiveView } from './src/server/connected/liveView.mjs';
 import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
@@ -1414,8 +1418,16 @@ const notifyPhone = async (action) => {
   };
 
   // Actually runs an approved shell command safely using spawn with timeout and strict validation.
-  const executeTerminalAction = (action: PendingAction) => {
+  // Everything that uses a tool is shown in one window on this computer while it runs (JACO_VISIBLE_WORK=0 turns it off).
+  const workWindow = createWorkWindow({ bus: connectedRuntime.bus, dir: path.join(process.env.JACO_DATA_DIR || path.join(WORKSPACE_ROOT, '.jaco'), 'work-window'),
+    language: () => readOperatorLanguage({ ...process.env, JACO_WORKSPACE_ROOT: WORKSPACE_ROOT }) || 'en',
+    secrets: (() => Object.entries(process.env).filter(([key]) => /secret|token|password|api_?key/i.test(key)).map(([, value]) => value).filter(Boolean)) as any });
+  workWindow.start();
+  const executeTerminalAction = (action: PendingAction): Promise<void> => {
     if (refuseLegacyLinkTerminalAction(action)) return Promise.resolve();
+    return workWindow.during('jaco', 'terminal', action.command || [action.executable, ...(action.args || [])].join(' '), async print => { await runTerminalAction(action, print); return action.result; }).then(() => {});
+  };
+  const runTerminalAction = (action: PendingAction, print?: (chunk: Buffer) => void) => {
     return new Promise<void>((resolve) => {
       let executable = action.executable;
       let args = action.args || [];
@@ -1460,6 +1472,7 @@ const notifyPhone = async (action) => {
         message:'Terminal command started',verified:false,receipt:{actionId:action.id,command:action.command || [executable,...args].join(' ')}});
       let lastOutputAt = 0, outputTruncated = false;
       const streamOutput = (data: Buffer) => {
+        print?.(data);
         const incoming = data.toString();
         if (outputMessage.length + incoming.length > 12000) outputTruncated = true;
         outputMessage = (outputMessage + incoming).slice(-12000);
@@ -1508,6 +1521,9 @@ const notifyPhone = async (action) => {
   };
 
   const executeFileWriteAction = async (action: PendingAction) => {
+    await workWindow.during('jaco', 'file-write', action.targetFilePath || '', async () => { await writeApprovedFile(action); return { status: action.status === 'failed' ? 'FAILED' : 'DONE' }; });
+  };
+  const writeApprovedFile = async (action: PendingAction) => {
     let applied = false;
     try {
       if (action.fullPath && action.newContent) {
@@ -1699,7 +1715,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.14',
+    version: '0.25.19',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -2264,8 +2280,15 @@ const notifyPhone = async (action) => {
   };
 
 
+  // One picture per proposal; the proposal's text never changes after it is made.
+  const changePreviews = new WeakMap<object, any>();
+  const previewOf = (action: PendingAction) => {
+    if (!changePreviews.has(action)) changePreviews.set(action, changePreview({ path: action.targetFilePath || '', before: action.currentCode || '', after: action.newContent || '' }));
+    return changePreviews.get(action);
+  };
   const buildAuraApprovalCenter = () => {
     const items: any[] = [];
+    let fileChangesShown = 0;
     const activeMandates = modelRelay.mandates.list()
       .filter((mandate: any) => modelRelay.mandates.isActive(mandate.id))
       .map((mandate: any) => ({
@@ -2288,7 +2311,7 @@ const notifyPhone = async (action) => {
         actions: ['approve','reject'],
         details: action.type === 'terminal_exec'
           ? { type: action.type, command: action.command || null }
-          : { type: action.type, targetFilePath: action.targetFilePath || null, patchDescription: action.patchDescription || null },
+          : { type: action.type, targetFilePath: action.targetFilePath || null, patchDescription: action.patchDescription || null, ...(fileChangesShown++ < 6 ? { change: previewOf(action) } : {}) },
       });
     }
 
@@ -2990,7 +3013,7 @@ const notifyPhone = async (action) => {
   const runLinkTool = (mode: 'call' | 'change') => linkConnectionRoute(async req => {
     const connection = String(req.body?.connection || ''), tool = String(req.body?.tool || '').slice(0, 128);
     try {
-      const result = await linkConnections[mode](connection, tool, req.body?.arguments ?? {});
+      const result = await workWindow.during('chat', `${connection}.${tool}`, '', () => linkConnections[mode](connection, tool, req.body?.arguments ?? {}));
       seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: !result.isError, receipt: { server: connection, tool, mode, isError: result.isError } });
       return result;
     } catch (error: any) {
@@ -3051,8 +3074,12 @@ const notifyPhone = async (action) => {
       });
     },
   });
-  const workspaceRoute = (name: string, run: (req: express.Request) => any) =>
-    linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), run));
+  const workspaceRoute = (name: string, run: (req: express.Request, print?: (chunk: Buffer) => void) => any) =>
+    linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {
+      // "status" only reads a receipt that was already shown.
+      const body = req.body || {}, target = body.code ? `${body.language}: ${body.code}` : body.path || body.query || body.name || body.expectedName || '';
+      return workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void) => run(req, print));
+    }));
   const liveView = createLiveView({
     access: () => linkWorkspace.accessLevel(),
     receipts: () => projectLinkReceipts(linkWorkspace.receiptActions(), (id: string) => linkWorkspace.status(id), 30),
@@ -3095,7 +3122,7 @@ const notifyPhone = async (action) => {
   }));
   app.post('/api/aura/workbench/link/workspace/activate', requireLocalUi, workspaceRoute('activate', req => linkWorkspace.activate({ chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/command', requireLocalUi, workspaceRoute('command', req => linkWorkspace.command({ name: String(req.body?.name || ''), chat: String(req.body?.chat || '').slice(0, 60) })));
-  app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', req => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined })));
+  app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', (req, print) => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined }, { onOutput: print })));
   app.post('/api/aura/workbench/link/workspace/eyes-hands', requireLocalUi, workspaceRoute('eyes-hands', () => linkWorkspace.eyesHands()));
   // The holder comes from the signed-in connection at the gateway; an assistant cannot choose it.
   const screenHolder = (req: express.Request) => /^[a-f0-9]{16,64}$/.test(String(req.body?.holder || '')) ? String(req.body.holder) : 'local';
@@ -3147,6 +3174,7 @@ const notifyPhone = async (action) => {
   // The plan as the operator sees it (SEER's mission graphs, read only) and the operator's comments on it.
   const planComments = createPlanComments({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'plan-comments.json') });
   const boardStart = createBoardStart({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'board-start.json') });
+  const goalIntake = createGoalIntake({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'goal-intake.json') });
   const teamFile = path.join(os.homedir(), 'JACO Workspace', 'handoff', 'team.db');
   app.get('/api/aura/gameboard/team', requireLocalUi, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -3183,13 +3211,15 @@ const notifyPhone = async (action) => {
         observed: (() => { try { return capabilityView(); } catch { return null; } })(),
       };
       const startedAt = boardStart.read();
-      const plans = goalsToShow(graphs, planComments.list(), 10, startedAt).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }));
+      const awaiting = awaitingPlans(graphs, goalIntake.list(), planComments.list(), { since: startedAt });
+      const plans = [...awaiting, ...goalsToShow(graphs, planComments.list(), Math.max(0, 10 - awaiting.length), startedAt).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }))];
       res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and
       // receipts live in the runtime, so answer 200 with the exact graph
       // error instead of a 503 that hides everything else.
-      res.json({ success: true, plans: [], degraded: true, graphError: String(error?.message || error) });
+      const awaiting = awaitingPlans([], goalIntake.list(), planComments.list(), { since: boardStart.read() });
+      res.json({ success: true, plans: awaiting, degraded: true, graphError: String(error?.message || error) });
     }
   });
   // Aura's own notes on a step (what it found, why it stopped, which helpers it created). Token-protected: only the
@@ -3827,6 +3857,7 @@ const notifyPhone = async (action) => {
         seerLiveWorkstream.update({ primaryGoal: goal, activeModule: 'Nova' });
         seerLiveWorkstream.record({ actor: 'Aura Workbench', type: 'nova.mission.created', message: `Lite goal started as Nova mission ${created.mission.id}`, verified: true,
           receipt: { ...auraGoalReceipt(admitted), requestId, blocked:Boolean(modelBlocker), missionId: created.mission.id, testsRequired: created.testsRequired, testCommand: created.testCommand } });
+        try { goalIntake.record({ id: created.mission.id, title: goal, objective: goal, requestId, engine: 'nova' }); } catch { /* plan still reads graphs */ }
         return res.status(201).json({ success: true, lite: true, ...auraGoalReceipt(admitted), requestId, executionMode, mission: created.mission, testsRequired: created.testsRequired, testCommand: created.testCommand, initialized: created.initialized,
           ...(modelBlocker ? { modelBlocker } : {}), ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
       }
@@ -3849,6 +3880,7 @@ const notifyPhone = async (action) => {
           receipt: { ...receipt, requestId, blocked:Boolean(modelBlocker), requestedExecutionMode: executionMode },
         });
       }
+      try { goalIntake.record({ id: receipt.goalId, title: goal, objective: goal, requestId, engine: admitted.lite ? 'nova' : 'seer' }); } catch { /* plan still reads graphs */ }
       res.status(201).json({ success: true, ...result, ...receipt, requestId, executionMode,
         ...(admitted.lite ? { lite: true, mission: admitted.created.mission, testsRequired: admitted.created.testsRequired, testCommand: admitted.created.testCommand } : {}),
         ...(similar.done.length ? { similarDone: similar.done.slice(0, 3) } : {}),
@@ -6472,6 +6504,29 @@ const notifyPhone = async (action) => {
     }
   });
 
+  // The steps of Aura's missions since a cursor, for the operator's own JACO Link page. Read by this computer only.
+  app.get('/api/aura/work/feed/:after', requireLocalUi, (req, res) => {
+    res.setHeader('cache-control', 'private, no-store');
+    try {
+      const secrets = Object.entries(process.env).filter(([key]) => /secret|token|password|api_?key/i.test(key)).map(([, value]) => value).filter(Boolean);
+      res.json({ success: true, ...readWork({ bus: connectedRuntime.bus, after: /^\d{1,16}$/.test(req.params.after) ? Number(req.params.after) : null, secrets: secrets as any }) });
+    } catch { res.status(503).json({ success: false, error: 'WORK_FEED_UNAVAILABLE' }); }
+  });
+
+  // The same rows as the work window on this computer. JACO Link asks for them only while the person has the terminal open.
+  app.get(['/api/aura/work/screen', '/api/aura/work/screen/:after'], requireLocalUi, (req, res) => {
+    res.setHeader('cache-control', 'private, no-store');
+    const after = (req.params as Record<string, string | undefined>).after;
+    res.json({ success: true, ...workWindow.screen((after && /^\d{1,16}$/.test(after) ? Number(after) : null) as any) });
+  });
+
+  // Tool names and outcomes of a chat turn that is still running. Read by JACO Link on this computer only.
+  const chatProgress = createChatProgress();
+  app.get('/api/aura/chat/progress/:turn', requireLocalUi, (req, res) => {
+    res.setHeader('cache-control', 'private, no-store');
+    res.json({ success: true, ...chatProgress.read(req.params.turn) });
+  });
+
   app.post("/api/aura/chat", requireLocalUi, async (req, res) => {
     if (req.body?.interactionMode != null && !['question','planning','action'].includes(req.body.interactionMode)) {
       return res.status(400).json({ success:false, error:'AURA_CHAT_MODE_UNKNOWN' });
@@ -6644,8 +6699,11 @@ const notifyPhone = async (action) => {
         bus:connectedRuntime.bus,workstream:seerLiveWorkstream,limit:30,
         secrets:Object.entries(process.env).filter(([key])=>/secret|token|password|api_?key/i.test(key)).map(([,value])=>value).filter(Boolean),
       }), planningMode ? '' : userMsg) : allTools;
+      const reportTurn = chatProgress.start(req.body?.turnId);
+      const onStep = (step: { name: string; state: string }) => { reportTurn?.(step); workWindow.chatStep(step); };
       const ask = (choice: any) => auraChatViaSeer({
         message: userMsg,
+        onStep,
         activeFilePath,
         targetSubAgent,
         messagesHistory: messagesHistory || [],
@@ -8909,6 +8967,7 @@ const notifyPhone = async (action) => {
     timer.unref?.();
   });
   const shutdownRuntime = (signal: string) => {
+    workWindow.stop();
     if (runtimeShuttingDown) return;
     runtimeShuttingDown = true;
     void (async () => {

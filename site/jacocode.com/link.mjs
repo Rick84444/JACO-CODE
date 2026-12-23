@@ -6,7 +6,7 @@ import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady, desktopLinkPreviewEnabled, isOwnerSession } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { TERMS_VERSION } from './terms.mjs';
-import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest, negotiateLinkCapabilities } from './link-protocol.mjs';
+import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateHostProgress, validateHostWork, validateHostScreen, validateAuraCallRequest, negotiateLinkCapabilities } from './link-protocol.mjs';
 import { MAX_DEVICES, DEVICE_LIMIT_MESSAGE, billingConfigured, verifyStripeSignature, paidPlanFromEvent, createCheckout, planState, extendPaid } from './billing.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
@@ -888,7 +888,11 @@ export class JacoLinkRoom {
     }
     if(info?.role==='host' && value?.type==='wake_profile'){await this.saveWakeProfile(info,value);return;}
     if(info?.role==='host' && value?.type==='notify'){
-      if(typeof value.kind==='string'&&['DECISION_NEEDED','MISSION_DONE'].includes(value.kind))void this.pushPhones(value.kind).catch(()=>{});
+      if(typeof value.kind==='string'&&['DECISION_NEEDED','MISSION_DONE'].includes(value.kind)){
+        void this.pushPhones(value.kind).catch(()=>{});
+        // An open page may read the decision itself. The event carries no text from the computer.
+        if(value.kind==='DECISION_NEEDED')for(const phone of this.sockets('phone'))this.send(phone,{type:'decision_needed',deviceId:info.deviceId});
+      }
       return;
     }
     if(info?.role==='host' && value?.type==='wake_sent'){await this.wakeSent(info,value);return;}
@@ -908,6 +912,25 @@ export class JacoLinkRoom {
       // delivers an account-owned inbox event. Callback to ChatGPT itself
       // is exclusively a separately authorized MCP Events subscription.
       void this.receiveAuraCall(ws,info,value);
+      return;
+    }
+    if(info?.role==='host'&&value?.type==='work'){
+      // This room is one account: only the owner's own signed-in pages are here. Nothing is stored.
+      const work=validateHostWork(value);
+      if(work)for(const phone of this.sockets('phone'))this.send(phone,{...work,deviceId:info.deviceId});
+      return;
+    }
+    if(info?.role==='host'&&value?.type==='screen'){
+      const screen=validateHostScreen(value);
+      if(screen)for(const phone of this.sockets('phone'))this.send(phone,{...screen,deviceId:info.deviceId});
+      return;
+    }
+    if(info?.role==='host'&&value?.type==='rpc_progress'){
+      const progress=validateHostProgress(value);
+      // Only the browser that is waiting for this answer from this computer sees it. The request stays pending.
+      if(progress)for(const phone of this.sockets('phone')){
+        if((phone.deserializeAttachment()?.pending||[]).some(p=>p.id===progress.id&&p.hostSessionId===info.sessionId)){this.send(phone,progress);break;}
+      }
       return;
     }
     if(info?.role==='host'&&validateHostResponse(value)){
