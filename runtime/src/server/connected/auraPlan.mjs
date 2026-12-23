@@ -40,10 +40,10 @@ export function createGoalIntake({ file, now = () => Date.now() }) {
     record(row = {}) { const { id, title = '', objective = '', requestId = '', engine = '' } = row;
       if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(String(id || ''))) return null;
       const at = now();
-      const row = { id: String(id), title: String(title || '').slice(0, 200), objective: String(objective || '').slice(0, 800),
+      const entry = { id: String(id), title: String(title || '').slice(0, 200), objective: String(objective || '').slice(0, 800),
         requestId: String(requestId || '').slice(0, 100), engine: String(engine || '').slice(0, 20), admittedAt: new Date(at).toISOString() };
-      write([row, ...read().filter(r => r.id !== row.id && Date.parse(r.admittedAt) > at - 90 * 86400_000)].slice(0, 40));
-      return row;
+      write([entry, ...read().filter(r => r.id !== entry.id && Date.parse(r.admittedAt) > at - 90 * 86400_000)].slice(0, 40));
+      return entry;
     },
     list() { const at = now(); return read().filter(r => Date.parse(r.admittedAt) > at - 90 * 86400_000); },
   };
