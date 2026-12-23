@@ -205,6 +205,8 @@ test('Windows upgrades refuse a locked bundled Node unless the operator authoriz
   assert.match(setup, /ExtractTemporaryFile\('JACO-Upgrade-Preflight.exe'\)/);
   assert.match(setup, /JACO_SETUP_IN_USE/);
   assert.match(setup, /JACOQUIESCE\|0/);
+  assert.match(setup, /Excludes:[^\n]*node\.exe/, 'bundled Node excluded from force-replace payload');
+  assert.doesNotMatch(setup, /node\.exe"; DestDir: "[^"]*tools[^"]*"; Flags: ignoreversion/, 'identical locked Node is never force-replaced');
   assert.match(setup, /InitializeUninstall/);
   assert.match(guard, /QueryFullProcessImageName/);
   assert.match(guard, /identity.User.Equals\(user\)/);
