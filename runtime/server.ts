@@ -104,7 +104,7 @@ import { searchPluginRegistry } from './src/server/mcp/pluginRegistry.mjs';
 import { readGithubActions } from "./src/server/github/githubActions.mjs";
 import { createHuggingFaceAccount } from "./src/server/huggingface/huggingFaceAccount.mjs";
 import { auraChatViaSeer, AURA_CANONICAL_OBJECTIVE } from "../agents/lib/aura-seer-chat.mjs";
-import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget } from "../agents/lib/aura-always-answers.mjs";
+import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, answerLanguage, chatBudget } from "../agents/lib/aura-always-answers.mjs";
 import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
 import { createGoalRequestGuard, findAdmission, shareGoalPlanning } from './src/server/connected/goalRecovery.mjs';
 import { admitAuraGoal, auraGoalReceipt } from "./src/server/connected/auraGoalAdmission.mjs";
@@ -137,7 +137,7 @@ import { createWakeSupport } from './src/server/connected/wakeSupport.mjs';
 import { createAuraCallBroker, mountAuraCallRoutes } from './src/server/connected/auraCallBroker.mjs';
 import { createLinkConnections } from './src/server/connected/linkConnections.mjs';
 import { createComputerHealth } from './src/server/connected/computerHealth.mjs';
-import { createLinkWorkspace, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from './src/server/connected/linkWorkspace.mjs';
+import { jacoHeldSecrets, createLinkWorkspace, refuseLegacyLinkTerminalAction, verifyApprovedLinkWrite } from './src/server/connected/linkWorkspace.mjs';
 import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from '../site/jacocode.com/link-protocol.mjs';
 import { withLinkWorkspaceAudit } from './src/server/connected/linkWorkspaceAudit.mjs';
 import { createLinkStandingAccess } from './src/server/connected/linkStandingAccess.mjs';
@@ -3015,8 +3015,10 @@ const notifyPhone = async (action) => {
   // The computer's own tools for assistants. A mandate approved in chat governs scope; inside it
   // reads and writes run directly with a receipt, no workspace lock and no per-action approval.
   const linkStandingAccess = createLinkStandingAccess({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-standing-access.json') });
+  const storedSecretNames = (): string[] => { try { return new SecretStore({ env: process.env }).list().map((s: any) => s.name); } catch { return []; } };
   const linkWorkspace = createLinkWorkspace({
     standingAccess: () => linkStandingAccess.enabled(),
+    heldSecrets: () => jacoHeldSecrets(process.env, [...connectedRuntime.providers.list().map((p: any) => p.apiKeyEnv), ...storedSecretNames()]),
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
     // Only the open project. With none, linkWorkspace uses the mandate folder, else ~/JACO Workspace (prepareDefaultLinkFolder).
     root: () => projectRoot.selected(),
@@ -6449,7 +6451,7 @@ const notifyPhone = async (action) => {
 
   // Aura's own answer when no model can answer (agents/lib/aura-always-answers.mjs), with what JACO observes:
   // today's budget headroom and the local models on this computer.
-  const auraStatusAnswer = async (_question: string, failures: string[]) => {
+  const auraStatusAnswer = async (question: string, failures: string[]) => {
     let headroomUsd: number | null = null;
     try { const daily = continuumSurface.runtime.economic.snapshot().headroom.dailyUsd; headroomUsd = daily == null ? null : Number(daily); } catch {}
     let localModels: string[] = [];
@@ -6457,7 +6459,11 @@ const notifyPhone = async (action) => {
       const r = await fetch(`${String(process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '')}/api/tags`, { signal: AbortSignal.timeout(1500) });
       localModels = ((await r.json() as any)?.models || []).map((m: any) => String(m.name)).filter((n: string) => !/cloud/i.test(n));
     } catch {}
-    return auraStatusReply(failures, { headroomUsd, localModels, lite: process.env.JACO_LITE === '1', language: readOperatorLanguage({ ...process.env, JACO_WORKSPACE_ROOT: WORKSPACE_ROOT }) === 'sv' ? 'sv' : 'en' });
+    // A model that was asked and failed is a fault to explain. No model connected at all is an unfinished setup.
+    const asked = failures.some(line => /^[a-z0-9][a-z0-9_-]*\/[^:\s]+:/i.test(line) || /LITE_PROVIDER_FAILED|AURA_CLOUD_DENIED|SIWC_/.test(line));
+    const noModel = !asked && !localModels.length && !chatFallbackChoice(connectedRuntime.providers);
+    return auraStatusReply(failures, { headroomUsd, localModels, noModel, lite: process.env.JACO_LITE === '1', termux: Boolean(process.env.TERMUX_VERSION),
+      language: answerLanguage(readOperatorLanguage({ ...process.env, JACO_WORKSPACE_ROOT: WORKSPACE_ROOT }), question) });
   };
 
   app.get('/api/aura/chat/cognitive-activation', requireLocalUi, (req, res) => {
@@ -6783,7 +6789,7 @@ const notifyPhone = async (action) => {
       });
 
       // A status answer (no model answered) carries what the operator can do in one click.
-      if (result.degraded) result.hint = chatFailureHint({ message: String(result.reply || '') }, { hasProvider: Boolean(chatFallbackChoice(connectedRuntime.providers)) });
+      if (result.degraded && !result.hint) result.hint = chatFailureHint({ message: String(result.reply || '') }, { hasProvider: Boolean(chatFallbackChoice(connectedRuntime.providers)) });
       sendChatResult(result);
     } catch (error: any) {
       // Even an unexpected failure ends in an answer the operator can act on.

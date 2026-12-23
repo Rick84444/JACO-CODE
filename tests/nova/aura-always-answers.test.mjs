@@ -1,7 +1,7 @@
 // Operator 2026-10-09: "viktigast i hela ide att man alltid kan få svar och hjälp".
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { auraAlwaysAnswers, answerInOrder, auraStatusReply, auraStatusHints, answerWithin, auraChatDeadlines, chatBudget } from '../../agents/lib/aura-always-answers.mjs';
+import { answerLanguage, auraAlwaysAnswers, answerInOrder, auraStatusReply, auraStatusHints, answerWithin, auraChatDeadlines, chatBudget } from '../../agents/lib/aura-always-answers.mjs';
 
 // 2026-11-25: per-attempt limits added up to 6.5 minutes (chosen 120 + connected 45 + SEER 90 + local 150 s)
 // and the GUI clients gave up first with a transport timeout instead of an answer.
@@ -148,4 +148,23 @@ test('the status answer speaks the operator\'s language, and the failure lines s
   assert.match(sv, /- deepseek\/flash: PROVIDER_HTTP_402/);
   assert.doesNotMatch(sv, /No AI model|What you can do|Top up/);
   assert.match(auraStatusReply(failures, { language: 'en' }).reply, /^No AI model could answer right now/);
+});
+
+test('before any model is connected, Aura says what is left to do, not a list of errors', () => {
+  const failures = ['LITE_NO_AVAILABLE_MODELS: No registered local model', 'ollama: UNREACHABLE: fetch failed'];
+  for (const language of ['sv', 'en']) {
+    const r = auraStatusReply(failures, { language, noModel: true, lite: true });
+    assert.deepEqual([r.degraded, r.model, r.hint.code, r.hint.action], [true, 'status', 'NO_MODEL', 'open-providers']);
+    assert.doesNotMatch(r.reply, /[A-Z]+_[A-Z]+|fetch failed|127\.0\.0\.1|Termux|node /);
+    assert.match(r.reply, language === 'sv' ? /JACO är igång[\s\S]*Anslutningar/ : /JACO is running[\s\S]*Providers/);
+    assert.deepEqual(r.failures, failures, 'the causes are kept for support');
+  }
+  assert.deepEqual([answerLanguage(null, 'Hej, vad kan du göra?'), answerLanguage(null, 'What can you do?'), answerLanguage('en', 'Hej'), answerLanguage(null, 'Check the chair')], ['sv', 'en', 'en', 'en']);
+});
+
+test('advice about Termux is only given on Termux, and nobody is told to run a script', () => {
+  const failures = ['litert: UNREACHABLE: fetch failed'];
+  assert.doesNotMatch(auraStatusHints(failures, { lite: true }).join(' '), /Termux|litert-lm/);
+  assert.match(auraStatusHints(failures, { lite: true, termux: true }).join(' '), /Termux/);
+  assert.doesNotMatch(auraStatusHints(['SEER_BRAIN_HTTP_503']).join(' '), /local-stack/);
 });
