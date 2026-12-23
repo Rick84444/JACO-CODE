@@ -145,10 +145,9 @@ public class Stage {
       GradientStops = new GradientStopCollection { new GradientStop(C(95, 255, 255, 255), 0), new GradientStop(C(14, 255, 255, 255), 0.28), new GradientStop(C(0, 255, 255, 255), 0.5), new GradientStop(C(40, 186, 230, 253), 1) } } };
     glass.Children.Add(sheen);
     glass.Children.Add(new Border { Padding = new Thickness(12, 9, 12, 11), Child = rows });
-    return new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1.3), Child = glass, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, 18), RenderTransformOrigin = new Point(1, 1), RenderTransform = Angle(),
+    return new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1.3), Child = glass, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
       Background = Ink(118, 9, 24, 42), BorderBrush = Fade(C(225, 255, 255, 255), 0, C(70, 186, 230, 253), 0.6, C(150, 255, 255, 255), 1) };
   }
-  static Transform Angle() { var t = new TransformGroup(); t.Children.Add(new ScaleTransform(0.78, 0.66)); t.Children.Add(new SkewTransform(-7, 0)); t.Children.Add(new RotateTransform(-3.5)); return t; }
   static Panel Row(Panel to) { var r = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center }; to.Children.Add(r); return r; }
 
   static Window Bare(double w, double h) {
@@ -156,7 +155,7 @@ public class Stage {
       ResizeMode = ResizeMode.NoResize, IsHitTestVisible = false, Title = "", Width = w, Height = h, Left = -4000, Top = -4000 };
   }
   public string Open() {
-    board = Bare(520, 225); board.Content = Panel; Panel.Opacity = 0;
+    board = Bare(600, 300); board.Content = Panel; Panel.Opacity = 0;
     pointer = Bare(96, 96);
     var sky = new Canvas();
     ring = new Ellipse { Width = 60, Height = 60, StrokeThickness = 3, Stroke = Ink(255, 56, 189, 248), Fill = Ink(60, 125, 211, 252), Opacity = 0, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
@@ -184,8 +183,8 @@ public class Stage {
   static DispatcherTimer Timer(double ms, Action tick) { var t = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += (s, e) => tick(); return t; }
   void Place(bool top) {
     var area = SystemParameters.WorkArea; atTop = top;
-    board.Left = area.Right - board.Width - 4;
-    board.Top = top ? area.Top + 2 : area.Bottom - board.Height + 4;
+    board.Left = area.Left + (area.Width - board.Width) / 2;
+    board.Top = top ? area.Top + 4 : area.Bottom - board.Height + 12;
   }
   void Wake() {
     if (Panel.Opacity < 1 || quiet.IsEnabled == false) Panel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)));
@@ -199,7 +198,7 @@ public class Stage {
     At((int)(fromX + (toX - fromX) * e), (int)(fromY + (toY - fromY) * e));
     if (p >= 1) glide.Stop();
   }
-  // The glass sits angled in the bottom right corner so most of the screen stays free; it moves to the top right corner when the work is under it.
+  // The glass moves to the top of the screen when the work is under it.
   void Clear(int x, int y) {
     try {
       var p = Panel.PointFromScreen(new Point(x, y));
@@ -252,13 +251,13 @@ public class Stage {
   }
   // A picture of the glass over a light and a dark background, for review. Nothing is shown on the screen.
   public void Picture(string file) {
-    var over = new Grid { Width = 960, Height = 540 };
+    var over = new Grid { Width = 640, Height = 320 };
     over.ColumnDefinitions.Add(new ColumnDefinition()); over.ColumnDefinitions.Add(new ColumnDefinition());
     var light = new Border { Background = Brushes.White, Child = new TextBlock { Text = string.Join("\n", new string[] { "Dokument", "Rad ett", "Rad tva", "Rad tre", "Rad fyra", "Rad fem", "Rad sex", "Rad sju", "Rad atta" }), FontSize = 24, Margin = new Thickness(20), Foreground = Brushes.Black } };
     var dark = new Border { Background = Fade(C(255, 30, 41, 59), 0, C(255, 88, 28, 135), 0.6, C(255, 190, 80, 40), 1) }; Grid.SetColumn(dark, 1);
     over.Children.Add(light); over.Children.Add(dark); Grid.SetColumnSpan(Panel, 2); over.Children.Add(Panel);
-    over.Measure(new Size(960, 540)); over.Arrange(new Rect(0, 0, 960, 540)); over.UpdateLayout();
-    var image = new RenderTargetBitmap(1280, 720, 128, 128, PixelFormats.Pbgra32); image.Render(over);
+    over.Measure(new Size(640, 320)); over.Arrange(new Rect(0, 0, 640, 320)); over.UpdateLayout();
+    var image = new RenderTargetBitmap(1280, 640, 192, 192, PixelFormats.Pbgra32); image.Render(over);
     var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(image));
     using (var to = File.Create(file)) png.Save(to);
   }

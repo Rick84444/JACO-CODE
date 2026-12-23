@@ -109,17 +109,21 @@ test('a window that cannot open never stops the work', async t => {
 test('the viewer only reads, and opens without taking the keyboard', () => {
   assert.match(VIEWER + OPENER, /^[\x00-\x7f]*$/);
   assert.doesNotMatch(VIEWER, /Read-Host|ReadKey|Invoke-Expression|\biex\b|Start-Process|ReadLine\(\)\s*\|/);
-  assert.match(OPENER, /, 4, False/);
+  assert.match(OPENER, /, 0, False/, 'the PowerShell host never shows');
+  assert.doesNotMatch(VIEWER, /RawUI|Clear-Host|Write-Host|ForegroundColor/, 'no raw console colours');
+  assert.match(VIEWER, /RichTextBox/); assert.match(VIEWER, /ReadOnly = \$true/);
+  assert.match(VIEWER, /ShowWindow\(\$form\.Handle, 4\)/, 'shows without taking focus');
+  assert.match(VIEWER, /#0B0F14/, 'anthracite glass');
 });
 
-test('Windows PowerShell prints the feed and closes by itself', { skip: !windows }, t => {
+test('the glass window reads the feed and closes by itself', { skip: !windows }, t => {
   const { root } = setup(t);
   const script = path.join(root, 'show-work.ps1'), feed = path.join(root, 'feed å.jsonl');
   fs.writeFileSync(script, VIEWER);
   fs.writeFileSync(feed, [{ k: 'title', t: 'x' }, { k: 'cmd', p: 'aura > ', t: 'shell dir' }, { k: 'out', t: '  Räksmörgås $(1+1) `n' }, { k: 'ok', end: true, t: '  = klart' }].map(r => JSON.stringify(r) + '\n').join(''));
   const run = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Feed', feed, '-Owner', String(process.pid), '-Linger', '1'], { encoding: 'utf8', timeout: 60_000 });
   assert.equal(run.status, 0, run.stderr);
-  for (const part of ['aura > shell dir', 'Räksmörgås $(1+1) `n', '= klart']) assert.ok(run.stdout.includes(part), part + '\n' + run.stdout);
+  assert.equal(run.stdout.trim(), '', 'nothing is printed to a console');
   assert.deepEqual([fs.existsSync(feed), fs.existsSync(feed + '.alive'), fs.existsSync(feed + '.closed')], [false, false, true]);
 });
 

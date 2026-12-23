@@ -91,7 +91,7 @@ jobs:
           $allowUnsigned = $product.allowUnsignedStable
           if ($null -ne $allowUnsigned -and $allowUnsigned -isnot [bool]) { throw 'RELEASE_UNSIGNED_POLICY_INVALID' }
           $allowUnsigned = ($allowUnsigned -eq $true)
-          if ($allowUnsigned -and ($version -ne '0.25.15' -or $channel -ne 'stable')) { throw 'RELEASE_UNSIGNED_EXCEPTION_SCOPE_INVALID' }
+          if ($allowUnsigned -and ($version -ne '0.25.19' -or $channel -ne 'stable')) { throw 'RELEASE_UNSIGNED_EXCEPTION_SCOPE_INVALID' }
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'RELEASE_VERSION_INVALID' }
           if ($env:GITHUB_REF -like 'refs/tags/*') {
             if ($env:GITHUB_REF_NAME -ne "v$version") { throw "TAG_VERSION_MISMATCH expected=v$version actual=$env:GITHUB_REF_NAME" }

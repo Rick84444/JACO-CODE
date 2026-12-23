@@ -10,9 +10,10 @@ const html = readFileSync(new URL('terms.html', dir), 'utf8');
 const js = readFileSync(new URL('terms.js', dir), 'utf8');
 
 test('terms explain scoped consent, costs, quota visibility and draft status', () => {
-  for (const re of [/Dick Jacobsson/, /MIT License/, /does not pay any costs/, /shows your current plan and allowance/,
+  for (const re of [/Dick Jacobsson/, /program code is proprietary/, /does not pay any costs/, /shows your current plan and allowance/,
     /If payment is available/, /does not create a file mandate/, /choose its permissions separately/i, /not been reviewed by a lawyer/])
     assert.match(html, re);
+  assert.doesNotMatch(html, /MIT License|MIT-licensen/);
   assert.doesNotMatch(html, /I give full access|Payment is not switched on yet/);
   assert.match(html, /id="read"/);
   assert.match(html, /id="full"/); // Historic field is a wire-level acknowledgement, not an access grant.

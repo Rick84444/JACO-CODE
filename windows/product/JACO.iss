@@ -1,5 +1,5 @@
 ; Native Windows setup, built on windows-latest with the exact verified payload.
-; Build: ISCC.exe /DJacoVersion=0.25.15 /DJacoNodeSha256=<sha256> /DPayloadDir=C:\...\payload /DOutputDir=C:\...\out JACO.iss
+; Build: ISCC.exe /DJacoVersion=0.25.19 /DJacoNodeSha256=<sha256> /DPayloadDir=C:\...\payload /DOutputDir=C:\...\out JACO.iss
 #ifndef JacoVersion
   #error JacoVersion is required
 #endif
@@ -58,7 +58,8 @@ Source: "{#SourcePath}Stop-PreviousJaco.ps1"; DestDir: "{app}\windows\product"; 
 Source: "{#SourcePath}JACO-guardian-launch.vbs"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}aura-computer\*.ps1"; DestDir: "{app}\windows\product\aura-computer"; Flags: ignoreversion
 ; Keep last. Setup holds the installed node.exe aside, so JACO cannot start until every other file is in place.
-Source: "{#PayloadDir}\tools\node\node.exe"; DestDir: "{app}\tools\node"; Flags: ignoreversion
+; No ignoreversion: an identical node.exe is never force-replaced if it is still there and locked.
+Source: "{#PayloadDir}\tools\node\node.exe"; DestDir: "{app}\tools\node"
 
 [Icons]
 Name: "{userprograms}\JACO CODE"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\JACO.ico"; Comment: "Open JACO CODE and Aura"
