@@ -58,9 +58,18 @@ Add-Type -AssemblyName System.Drawing
 
 # Classic Win32 and Windows Forms controls get their role, patterns and password mark from these providers.
 # Without them a button is a nameless "Pane", and the name of a text box is what is written in it.
+# The first registration makes .NET look through the call stack for its default providers. That throws
+# under PowerShell, once: .NET does not look again, so the second registration is the one that counts.
+$script:ControlProviders = $false
 try {
   $providers = [System.Reflection.Assembly]::Load('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
-  [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($providers.GetName())
+  foreach ($attempt in 1, 2) {
+    try {
+      [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($providers.GetName())
+      $script:ControlProviders = $true
+      break
+    } catch { }
+  }
 } catch { }
 
 $UIA = [System.Windows.Automation.AutomationElement]
@@ -600,6 +609,7 @@ try {
       Write-Response (New-Response -Ok $true -Data ([ordered]@{
         actuation        = 'ui-automation'
         syntheticInput   = $false
+        controlProviders = $script:ControlProviders
         psVersion        = $PSVersionTable.PSVersion.ToString()
         os               = [System.Environment]::OSVersion.VersionString
         commands         = @('capabilities', 'windows', 'observe', 'focus', 'invoke', 'set_value', 'toggle', 'select', 'expand', 'collapse', 'scroll')

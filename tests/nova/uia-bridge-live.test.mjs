@@ -29,17 +29,6 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   const nodes = node => node ? [node, ...[].concat(node.children || []).flatMap(nodes)] : [];
   const seen = ask({ command: 'observe', maxDepth: 5, maxNodes: 200 }).data, find = name => nodes(seen.root).find(n => n.name === name);
   t.diagnostic(`observed: ${JSON.stringify(seen).slice(0, 3000)}`);
-  const probe = path.join(dir, 'probe.ps1');
-  fs.writeFileSync(probe, `
-Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes
-$ErrorActionPreference='Continue'
-function Look($tag) { try { $w=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]${hwnd}); $all=$w.FindAll('Descendants',[System.Windows.Automation.Condition]::TrueCondition); foreach($e in $all){ "observed: $tag $($e.Current.ControlType.ProgrammaticName) [$($e.Current.Name)] pw=$($e.Current.IsPassword) n=$(@($e.GetSupportedPatterns()).Count)" } } catch { "observed: $tag ERR $_" } }
-if ($args[0] -eq 'a') { Look 'plain' }
-if ($args[0] -eq 'b') { try { $a=[Reflection.Assembly]::Load('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'); "observed: loaded $($a.FullName)"; [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($a.GetName()) } catch { "observed: REGERR $($_.Exception.ToString())" }; Look 'reg' }
-if ($args[0] -eq 'c') { try { $a=[Reflection.Assembly]::Load('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'); $t=$a.GetType('UIAutomationClientsideProviders.UIAutomationClientSideProviders'); $f=$t.GetField('ClientSideProviderDescriptionTable'); $table=$f.GetValue($null); "observed: table $($table.Length)"; [System.Windows.Automation.ClientSettings]::RegisterClientSideProviders($table) } catch { "observed: TABERR $($_.Exception.ToString())" }; Look 'table' }
-if ($args[0] -eq 'd') { Look 'first'; try { $a=[Reflection.Assembly]::Load('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'); $t=$a.GetType('UIAutomationClientsideProviders.UIAutomationClientSideProviders'); [System.Windows.Automation.ClientSettings]::RegisterClientSideProviders($t.GetField('ClientSideProviderDescriptionTable').GetValue($null)) } catch { "observed: E $_" }; Look 'after' }
-`);
-  for (const mode of ['a', 'b', 'c', 'd']) for (const line of spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', probe, mode], { encoding: 'utf8' }).stdout.split(/\r?\n/)) if (line) t.diagnostic(line.startsWith('observed') ? line : 'observed: ' + line);
   assert.ok(find('Open') && find('Field two'), 'the test window is not readable, so nothing below would prove anything');
   assert.equal(seen.truncated, false); assert.equal(seen.passwordPresent, true);
   assert.equal(ask({ command: 'observe', maxDepth: 0, maxNodes: 200 }).data.truncated, true, 'a tree that was cut says so');
