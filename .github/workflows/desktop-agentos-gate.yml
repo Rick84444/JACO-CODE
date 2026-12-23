@@ -27,6 +27,8 @@ on:
       - 'agents/lib/input-bridge-daemon.mjs'
       - 'agents/computer-stage.ps1'
       - 'agents/lib/computer-stage.mjs'
+      - 'agents/try-hands.mjs'
+      - 'agents/try-hands.ps1'
       - 'tests/nova/computer-stage.test.mjs'
       - 'agents/aura-desktop-vm.ps1'
       - 'agents/aura-desktop-acceptance.ps1'
@@ -186,7 +188,8 @@ jobs:
             'agents/aura-desktop-acceptance.ps1',
             'agents/windows-wmi-read.ps1',
             'agents/input-bridge.ps1',
-            'agents/computer-stage.ps1'
+            'agents/computer-stage.ps1',
+            'agents/try-hands.ps1'
           )
           $failed = $false
           foreach ($file in $files) {
@@ -221,6 +224,12 @@ jobs:
         run: |
           node --test tests/nova/computer-stage.test.mjs tests/nova/input-bridge-typing.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'GLASS_KEYBOARD_FAILED' }
+
+      - name: Run the try-it-yourself window
+        shell: pwsh
+        run: |
+          node agents/try-hands.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'TRY_HANDS_FAILED' }
 
       - name: Keep the picture for review
         if: always()
