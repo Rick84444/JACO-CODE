@@ -128,15 +128,15 @@ test('on Windows clicks pass through the glass and it is left out of screenshots
 });
 
 // A real window with one ordinary field and one password field, written to by the real bridge.
-const FORM = `Add-Type -AssemblyName System.Windows.Forms
+const FORM = `[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type -Namespace JacoTest -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr LoadKeyboardLayout(string id, uint flags);'
 $f = New-Object Windows.Forms.Form; $f.Text = 'JACO stage test'; $f.StartPosition = 'Manual'; $f.Left = 120; $f.Top = 90; $f.Width = 420; $f.Height = 220
 $a = New-Object Windows.Forms.TextBox; $a.Left = 20; $a.Top = 20; $a.Width = 300
 $b = New-Object Windows.Forms.TextBox; $b.Left = 20; $b.Top = 70; $b.Width = 300; $b.UseSystemPasswordChar = $true
 $f.Controls.AddRange(@($a, $b))
 $t = New-Object Windows.Forms.Timer; $t.Interval = 100
-$script:end = (New-Object IO.StreamReader ([Console]::OpenStandardInput())).ReadLineAsync()
-$t.Add_Tick({ if ($script:end.IsCompleted) { $t.Stop(); [Console]::WriteLine((@{ a = $a.Text; b = $b.Text; down = $script:down } | ConvertTo-Json -Compress)); $f.Close() } })
+$t.Add_Tick({ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'stop')) { $t.Stop(); [Console]::WriteLine((@{ a = $a.Text; b = $b.Text; down = $script:down } | ConvertTo-Json -Compress)); $f.Close() } })
 $script:down = @(); $a.Add_KeyDown({ $script:down += [int]$_.KeyCode })
 $f.Add_Shown({ [void][JacoTest.Keys]::LoadKeyboardLayout('0000041D', 1); $f.Activate(); $p = $a.PointToScreen((New-Object Drawing.Point 10, 8))
   [Console]::WriteLine((@{ hwnd = [long]$f.Handle; pid = $PID; x = $f.Left; y = $f.Top; w = $f.Width; h = $f.Height; px = $p.X; py = $p.Y } | ConvertTo-Json -Compress)) })
@@ -145,7 +145,7 @@ $f.Add_Shown({ [void][JacoTest.Keys]::LoadKeyboardLayout('0000041D', 1); $f.Acti
 test('on Windows a real window gets the text while the glass gets the same keys, except in a password field', { skip: !windows, timeout: 120_000 }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco stage ')), script = path.join(dir, 'form.ps1');
   fs.writeFileSync(script, FORM);
-  const form = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const form = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], { stdio: ['ignore', 'pipe', 'inherit'] });
   const seen = [], bridge = createInputBridgeDaemon(file('input-bridge.ps1'), { onStage: e => seen.push(e) });
   t.after(() => { bridge.close(); form.kill(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   let text = '';
@@ -176,7 +176,7 @@ test('on Windows a real window gets the text while the glass gets the same keys,
   const secret = await bridge.send({ op: 'type_text', Text: 'hemligt', ...at }, 20_000);
   assert.deepEqual([secret.ok, secret.postconditionVerified, secret.effect.text], [true, false, 'SECRET_FIELD']);
   assert.deepEqual(seen.slice(before), Array.from({ length: 7 }, () => ({ kind: 'hidden', values: [] })));
-  form.stdin.write('\n');
+  fs.writeFileSync(path.join(dir, 'stop'), '');
   const end = await line(1);
   assert.deepEqual([end.a, end.b], [Text, 'hemligt']);
   // The window itself saw the keys the glass showed (Windows reports left and right Shift, Ctrl and Alt under one name each).
