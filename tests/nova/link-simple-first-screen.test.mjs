@@ -59,10 +59,12 @@ test('Intelligens Connect: advanced names, plain meaning, orange AI Run Computer
   assert.match(css, /prefers-reduced-motion:reduce/);
 });
 
-test('Link is IDE base: clean chat first, IDE access, compact plan strip', () => {
+test('Link is chat first: clean chat, IDE access one press away, compact plan strip', () => {
   const core = html.slice(html.indexOf('ide-base'), html.indexOf('link-simple', html.indexOf('ide-base')));
   assert.match(core, /ide-base/);
-  assert.match(core, /JACO IDE/);
+  assert.match(core, /JACO LINK/);
+  assert.doesNotMatch(html, /LINK = LOCAL/);
+  assert.doesNotMatch(html, /\\u2014/);
   assert.match(core, /Clean chat, full access/);
   assert.match(core, /same receipt/);
   assert.match(core, /id="linkChatInput"/);
@@ -72,5 +74,8 @@ test('Link is IDE base: clean chat first, IDE access, compact plan strip', () =>
   assert.match(html, />IDE<\/button>/);
   assert.match(js, /linkChatInput/);
   assert.match(js, /sendChat/);
+  assert.match(js, /chatRefreshGen/);
+  assert.match(js, /host!==selected\|\|gen!==chatRefreshGen/);
+  assert.match(js, /linkChatInput'\);if\(draft\)draft\.value=''/);
   assert.match(css, /\.ide-base\{/);
 });

@@ -12,7 +12,7 @@ const $=id=>document.getElementById(id);
 const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let preferred=null;
-let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,reconnectTimer=null,activeView='core';
+let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,chatRefreshGen=0,reconnectTimer=null,activeView='core';
 const pending=new Map();
 var tel={calls:[],ok:0,fail:0,events:[]};
 const LIMIT=80;
@@ -131,7 +131,9 @@ function insertMessage(role,content){if(typeof logEvent==='function')logEvent('o
   $('messages').scrollTop=$('messages').scrollHeight;
 }
 async function refreshChat(){
+  const host=selected,gen=chatRefreshGen;
   const data=await wsSend('GET','/api/aura/chat/session',undefined,{timeout:20000});
+  if(host!==selected||gen!==chatRefreshGen||chatBusy||goalBusy)return;
   const messages=Array.isArray(data.messages)?data.messages.slice(-40):[];
   $('messages').replaceChildren();
   if(!messages.length)insertMessage('aura','Aura is on your Windows computer. What would you like to do?');
@@ -141,7 +143,7 @@ async function sendChat(){
   const composer=$('question'), question=composer.value.trim();
   if(!question||chatBusy)return;
   const hostAtStart=selected;
-  chatBusy=true;$('send').disabled=true;composer.value='';insertMessage('operator',question);
+  chatRefreshGen++;chatBusy=true;$('send').disabled=true;composer.value='';insertMessage('operator',question);
   try{
     const response=await wsSend('POST','/api/aura/chat',{
       message:question,interactionMode:'question',selectedProvider:'seer',
@@ -162,7 +164,7 @@ async function startGoal(){
   if(!goal||goalBusy)return;
   if(!confirm('Start the mission in the background on your Windows computer within the existing mandate?'))return;
   const hostAtStart=selected;
-  goalBusy=true;$('start').disabled=true;composer.value='';
+  chatRefreshGen++;goalBusy=true;$('start').disabled=true;composer.value='';
   insertMessage('operator','Bakgrundsuppdrag: '+goal);
   try{
     const r=await wsSend('POST','/api/aura/workbench/start-goal',{
@@ -449,7 +451,7 @@ function changeDevice(next){
   $('updateState').textContent='';
   resetReadViews();
   for(const id of ['messages','memories','callLog','sharedTools'])$(id).replaceChildren();
-  $('question').value='';$('buildInfo').textContent='';
+  chatRefreshGen++;$('question').value='';const draft=$('linkChatInput');if(draft)draft.value='';$('buildInfo').textContent='';
   tel={calls:[],ok:0,fail:0,events:[]};
   selected=next;drawCore();
 }
