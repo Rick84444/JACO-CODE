@@ -90,6 +90,7 @@ try {
       assert.equal(await page.evaluate(()=>window.fixtureRequests.filter(p=>p.endsWith('/decision')).length),1);
     }
 
+    await page.locator('.nav-more summary').click();
     await page.click('[data-view="call"]');
     // The call cover is the glass Aura button (#683): defined, drawn and visible, no portrait image.
     assert.ok(await page.locator('#auraCover').evaluate(el=>{
