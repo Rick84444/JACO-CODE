@@ -209,7 +209,12 @@ export function createHealthMaintenance({root, now=Date.now, fetchImpl=fetch, ar
           researchDue = at + RESEARCH_INTERVAL;
           try { candidates=await researchOptimizations(fetchImpl); researchStatus='OBSERVED'; } catch { researchStatus='FAILED'; /* retain last unverified candidates */ }
         }
-        const report = {schema,enabled:true,checkedAt:new Date(at).toISOString(),researchDue,
+        let cache='SKIPPED';
+        if(process.platform==='win32' && config.env.JACO_INSTALLED==='1' && maintenanceEnabled(config.env,root)
+          && !fs.existsSync(path.join(root,'.jaco-emergency-stop.json')) && diskBefore.totalBytes>0 && diskBefore.freeBytes/diskBefore.totalBytes<0.15){
+          cache=await maintainCache(root).catch(()=>'UNKNOWN_CHECK_RECEIPT');
+        }
+        const report = {schema,cache,enabled:true,checkedAt:new Date(at).toISOString(),researchDue,
           memoryFreeBytes:os.freemem(),cpuLoadPct:cpu.loadPct,disk:disk(root),diskBefore,
           lastAction:result.state,latestArchive,candidates,researchStatus};
         atomic(path.join(dest,'status.json'),report);
@@ -221,6 +226,89 @@ export function createHealthMaintenance({root, now=Date.now, fetchImpl=fetch, ar
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command,id] = process.argv.slice(2);
-  if (command !== '--restore' || !process.env.JACO_DATA_DIR) { console.error('Use JACO_DATA_DIR and --restore <archive-id>'); process.exitCode=2; }
+  if(command==='--restore-cache' && process.env.JACO_DATA_DIR && /^[a-f0-9]{128}$/.test(id)){
+    setImmediate(()=>maintainCache(process.env.JACO_DATA_DIR,id).then(console.log).catch(()=>{console.error('RESTORE_UNVERIFIED');process.exitCode=1;}));
+  } else if (command !== '--restore' || !process.env.JACO_DATA_DIR) { console.error('Use JACO_DATA_DIR and --restore <archive-id>'); process.exitCode=2; }
   else restoreGuardianLog(process.env.JACO_DATA_DIR,id).then(r=>console.log(JSON.stringify(r))).catch(e=>{console.error(String(e.message));process.exitCode=1;});
+}
+
+// NTFS transparent compression keeps npm's content-addressed blobs usable.
+// Only old immutable cache entries; no deletion, relocation or user paths from receipts.
+import { execFile } from 'node:child_process';
+const cacheScript = String.raw`
+$ErrorActionPreference='Stop'
+$root=$env:JACO_DATA_DIR
+$store=Join-Path $root 'health-maintenance'
+$base=Join-Path $env:LOCALAPPDATA 'npm-cache/_cacache/content-v2/sha512'
+function Assert-Plain($p) {
+  $item=Get-Item -LiteralPath $p -Force
+  while($item){
+    if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'REPARSE_POINT'}
+    if($item.PSIsContainer){$item=$item.Parent}else{$item=$item.Directory}
+  }
+}
+function Set-Compression($file,$enable){
+  $mode=if($enable){'/C'}else{'/U'}
+  & "$env:SystemRoot/System32/compact.exe" $mode /Q $file.FullName | Out-Null
+  $file.Refresh()
+  if($LASTEXITCODE -ne 0 -or ([bool]($file.Attributes -band [IO.FileAttributes]::Compressed)) -ne $enable){throw 'COMPACT_FAILED'}
+}
+function Confirm-Blob($file,$hash){
+  Assert-Plain $file.FullName
+  if($file.Length -gt 33554432 -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA512).Hash -ne $hash){throw 'CACHE_CHANGED'}
+}
+Assert-Plain $store
+if(!(Test-Path -LiteralPath $base)){return 'NO_CACHE'}
+Assert-Plain $base
+if($env:JACO_RESTORE_HASH){
+  $hash=$env:JACO_RESTORE_HASH
+  if($hash -cnotmatch '^[a-f0-9]{128}$'){throw 'BAD_HASH'}
+  $receipt=Join-Path $store ("npm-"+$hash+".receipt")
+  Assert-Plain $receipt
+  if([IO.File]::ReadAllText($receipt) -cne $hash){throw 'INVALID_RECEIPT'}
+  $file=Get-Item -LiteralPath (Join-Path $base ($hash.Substring(0,2)+'/'+$hash.Substring(2,2)+'/'+$hash.Substring(4)))
+  Confirm-Blob $file $hash
+  Set-Compression $file $false
+  Confirm-Blob $file $hash
+  return 'RESTORED'
+}
+$first=Get-ChildItem -LiteralPath $base -Directory | Where-Object Name -Match '^[0-9a-f]{2}$' | Get-Random -Count 4
+foreach($a in $first){
+  Assert-Plain $a.FullName
+  foreach($b in (Get-ChildItem -LiteralPath $a.FullName -Directory | Where-Object Name -Match '^[0-9a-f]{2}$' | Get-Random -Count 16)){
+    Assert-Plain $b.FullName
+    foreach($file in (Get-ChildItem -LiteralPath $b.FullName -File | Select-Object -First 64)){
+      if($file.Name -cnotmatch '^[a-f0-9]{124}$' -or $file.Length -lt 262144 -or $file.Length -gt 33554432 -or $file.LastWriteTimeUtc -gt [datetime]::UtcNow.AddDays(-30) -or ($file.Attributes -band [IO.FileAttributes]::Compressed)){continue}
+      $hash=$a.Name+$b.Name+$file.Name
+      Confirm-Blob $file $hash
+      $receipt=Join-Path $store ("npm-"+$hash+".receipt")
+      if(Test-Path -LiteralPath $receipt){continue}
+      if(Test-Path -LiteralPath (Join-Path $root '.jaco-emergency-stop.json')){return 'STOPPED'}
+      $policy=Join-Path $store 'policy.json'
+      if((Test-Path -LiteralPath $policy) -and ((Get-Content -Raw -LiteralPath $policy | ConvertFrom-Json).enabled -ne $true)){return 'PAUSED'}
+      $stream=[IO.File]::Open($receipt,'CreateNew','Write','None')
+      try{$stream.Write([Text.Encoding]::ASCII.GetBytes($hash),0,128);$stream.Flush($true)}finally{$stream.Dispose()}
+      try{
+        Set-Compression $file $true
+        Confirm-Blob $file $hash
+        return ('VERIFIED '+$hash)
+      }catch{
+        Set-Compression $file $false
+        Confirm-Blob $file $hash
+        return 'ROLLED_BACK'
+      }
+    }
+  }
+}
+return 'NO_MATCH'
+`;
+export async function maintainCache(root,restoreHash='',run=promisify(execFile)){
+  if(restoreHash && !/^[a-f0-9]{128}$/.test(restoreHash))throw Error('BAD_HASH');
+  dir(root,'health-maintenance');
+  const {stdout}=await run(path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),
+    ['-NoProfile','-NonInteractive','-Command',cacheScript],
+    {windowsHide:true,timeout:30000,env:{...process.env,JACO_DATA_DIR:root,JACO_RESTORE_HASH:restoreHash}});
+  const result=stdout.trim();
+  if(!/^(VERIFIED [a-f0-9]{128}|NO_CACHE|NO_MATCH|RESTORED|ROLLED_BACK|PAUSED|STOPPED)$/.test(result))throw Error('CACHE_UNKNOWN');
+  return result;
 }
