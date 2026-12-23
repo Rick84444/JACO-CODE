@@ -41,11 +41,11 @@ test('manual update-key check cannot package a distributable update', () => {
   assert.doesNotMatch(probe, /--payload|--out-dir|upload-artifact/);
 });
 
-test('only the explicit 0.25.20 stable tag may use an unsigned Setup without weakening update verification', () => {
+test('only the explicit 0.25.21 stable tag may use an unsigned Setup without weakening update verification', () => {
   const product = JSON.parse(fs.readFileSync(path.join(root, 'windows/product/version.json'), 'utf8'));
   assert.equal(product.allowUnsignedStable, true);
-  assert.equal(product.version, '0.25.20');
-  assert.match(workflow, /\$allowUnsigned -and \(\$version -ne '0\.25\.20' -or \$channel -ne 'stable'\)/);
+  assert.equal(product.version, '0.25.21');
+  assert.match(workflow, /\$allowUnsigned -and \(\$version -ne '0\.25\.21' -or \$channel -ne 'stable'\)/);
   assert.match(workflow, /if \(\$env:GITHUB_REF -like 'refs\/tags\/\*' -and \$env:JACO_ALLOW_UNSIGNED_STABLE -eq 'true'\)/);
   assert.match(workflow, /WINDOWS_UNSIGNED_STABLE_ALLOWED/);
   assert.match(workflow, /signatureStatus=\$signatureStatus/);
