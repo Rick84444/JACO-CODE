@@ -36,7 +36,7 @@ try {
           let status=200;
           let body={entries:[],items:[],plans:[],connections:[],messages:[]};
           if(path==='/api/aura/chat') body={reply:'Two files.\n```sh\nls\n```\n<b id="injected">x</b>',toolReceipts:[{name:'workspace-read',ok:true}]};
-          if(path==='/api/runtime/identity') body={success:true,version:'0.25.13',executionProfile:'full'};
+          if(path==='/api/runtime/identity') body={success:true,version:'0.25.14',executionProfile:'full'};
           if(path==='/api/aura/plan') body={plans:[{id:'p',title:'Preview',nodes:[
             {title:'Reported step',status:'DONE'},
             {title:'Verified step',status:'VERIFIED',evidenceRefs:['proof-preview']},
@@ -124,7 +124,7 @@ try {
     assert.equal(await page.locator('#running button').count(),initialWindows+2);
     const input=page.locator('.front input');
     await input.fill('version');await input.press('Enter');
-    await page.locator('.front pre').filter({hasText:'0.25.13'}).waitFor();
+    await page.locator('.front pre').filter({hasText:'0.25.14'}).waitFor();
     if(width>760)await page.click('#tile');
     await page.screenshot({path:'test-results/remote-desktop/tools-'+width+'.png'});
     await page.click('[aria-label="Minimize Terminal 2"]');
