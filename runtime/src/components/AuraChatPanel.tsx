@@ -680,9 +680,15 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
 
   const goalRequest=useRef(false);
   const [goalSubmitting,setGoalSubmitting]=useState(false);
-  const [autoHandoff,setAutoHandoff]=useState(false);
+  const [autoHandoff,rememberHandoff]=useState(()=>{
+    try { return localStorage.getItem('jaco:aura:auto-handoff:v1')==='on'; } catch { return false; }
+  });
+  const setAutoHandoff=(enabled:boolean)=>{
+    rememberHandoff(enabled);
+    try { localStorage.setItem('jaco:aura:auto-handoff:v1',enabled?'on':'off'); } catch {}
+  };
   const [chatOnly,setChatOnly]=useState(false);
-  const intent = parseAuraMissionCommand(input) ? null : handoffIntent(input);
+  const intent = selectedTool || attachments.length || parseAuraMissionCommand(input) ? null : handoffIntent(input);
   const handingOff = !!intent && !chatOnly && (autoHandoff || intent==='background');
   const goal = async (automatic=false) => {
     const text=input.trim();
@@ -758,6 +764,10 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
 
       {showSettings && (
         <section id="aura-desktop-settings" aria-label={tr('Modell i Desktop','Desktop model')} className="shrink-0 p-2">
+          <label className="block p-2 text-sm">
+            <input type="checkbox" checked={autoHandoff} onChange={e=>{setAutoHandoff(e.target.checked);setChatOnly(false);}}/> {tr('Automatisk överlämning','Auto handoff')}
+            <small className="block">{tr('När du skickar en instruktion med flera steg kan Aura fortsätta i bakgrunden så länge JACO körs. Kontrollera valet ovanför meddelandet innan du skickar.','When you send a multi-step instruction, Aura can continue in the background while JACO is running. Check the choice above your message before sending.')}</small>
+          </label>
           <DesktopSettings />
         </section>
       )}
@@ -769,9 +779,9 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           {!storageReady && !storageError && <p className="cognitive-muted">{tr('Läser din sparade konversation…','Loading your saved conversation…')}</p>}
           {storageReady&&feed.length===0&&<div className="cognitive-welcome">
             <JacoWordmark size="lg"/>
-            <div className="cognitive-section-kicker">{tr('Din idé. Ett sammanhängande arbete.','Your idea. One continuous workflow.')}</div>
+            <div className="cognitive-section-kicker">AI Agent Coding</div>
             <h1>{tr('Vad vill du skapa?','What would you like to build?')}</h1>
-            <p>{tr('Beskriv det du vill få att fungera.','Describe what you want to make work.')}<br/>{tr('Följ arbetet, pröva resultatet och forma nästa steg tillsammans.','Follow the work, test the outcome, and shape the next step together.')}</p>
+            <p>{tr('Be Aura förklara koden i chatten.','Ask Aura to explain your code in chat.')}<br/>{tr('Starta ett uppdrag så kan Aura ändra filer och köra tester med de behörigheter du ger.','Start a mission so Aura can edit files and run tests with the permissions you grant.')}</p>
             <div className="cognitive-start-prompts">
               <button type="button" onClick={()=>prompt(tr('Undersök det öppna projektet. Förklara vad som fungerar och vilka fel du faktiskt kan verifiera.','Inspect the open project. Explain what works and which defects you can actually verify.'))}><SearchIcon/><span>{tr('Undersök mitt projekt','Inspect my project')}<small>{tr('Förstå koden och nästa steg','Understand the code and next steps')}</small></span><ArrowUpRight size={14}/></button>
               <button type="button" onClick={()=>prompt(tr('Hjälp mig förbättra en funktion i projektet. Börja med att kartlägga den relevanta koden.','Help improve one feature in this project. Start by mapping the relevant code.'))}><FileCode2 size={17}/><span>{tr('Utveckla vidare','Develop further')}<small>{tr('Bygg på det som redan finns','Build on what already exists')}</small></span><ArrowUpRight size={14}/></button>
@@ -801,8 +811,8 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
             <span aria-live="polite">{handingOff ? tr('Skicka ger Aura ett bakgrundsuppdrag','Send assigns a background mission to Aura') : tr('Skicka som samtal','Send as chat')}</span>
           </div>
           <button type="button" aria-pressed={handingOff} onClick={()=>{
-            setChatOnly(handingOff); setAutoHandoff(!handingOff);
-          }}>{handingOff ? tr('Bara chatt','Chat only') : tr('Auto för flerstegsjobb','Auto for multi-step work')}</button>
+            setChatOnly(handingOff); if (!handingOff && intent==='multi') setAutoHandoff(true);
+          }}>{handingOff ? tr('Bara chatt','Chat only') : intent==='background' ? tr('I bakgrunden','In background') : tr('Aktivera auto för flerstegsjobb','Enable auto for multi-step work')}</button>
         </div>}
           {!following&&<button type="button" className="cognitive-follow-latest" onClick={followLatest}><ArrowDown size={13}/>{tr('Följ senaste arbetet','Follow latest work')}</button>}
           <div className="cognitive-mission-row">
