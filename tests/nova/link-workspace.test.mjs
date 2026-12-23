@@ -313,7 +313,7 @@ test('activate, named command and eyes-hands run only inside their mandate scope
   const ws = createLinkWorkspace({ file: path.join(dir, 'state', 'access.json'), root: () => project,
     protectedRoots: [path.join(dir, 'state')], queue: a => actions.push(a), find: id => actions.find(a => a.id === id),
     runtimeInfo: () => ({ version: '0.25.4' }),
-    eyesHandsStatus: async () => ({ laserVision: { streamDir: 'x', state: 'OK', error: null }, handsOff: { android: { evidenceState: 'UNAVAILABLE' } }, nova: { plans: [] }, browser: { evidenceState: 'UNAVAILABLE' } }),
+    eyesHandsStatus: async () => ({ witness: { streamDir: 'x', state: 'OK', error: null }, handsOff: { android: { evidenceState: 'UNAVAILABLE' } }, nova: { plans: [] }, browser: { evidenceState: 'UNAVAILABLE' } }),
     runNamed: async () => ({ exitCode: 0, output: '## main\n' }) });
   ws.setMandate({ purpose: 'etapp3', scope: ['read', 'write'], folder: project, chat: 'test' });
   await assert.rejects(() => ws.activate({ chat: 'test' }), e => e.message === 'MANDATE_REQUIRED');
@@ -349,21 +349,21 @@ test('standing local action access survives reopening without a mandate', async 
   reopened.setAccess('off'); await assert.rejects(reopened.command({name:'node_version'}),/WORKSPACE_TOOLS_OFF/);
 });
 
-test('eyes-hands never reports OK over a stale or corrupt LaserVision stream', async t => {
+test('eyes-hands never reports OK over a stale or corrupt JACO Witness stream', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-eyes-dead-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const project = path.join(dir, 'project'); fs.mkdirSync(project);
-  for (const laserVision of [
-    { streamDir: 'x', state: 'STALE', error: 'LASER_VISION_STREAM_STALE', at: '2026-12-19T00:00:00.000Z', ageMs: 172800000 },
-    { streamDir: 'x', state: 'CORRUPT', error: 'LASER_VISION_STREAM_HASH_MISMATCH' },
+  for (const witness of [
+    { streamDir: 'x', state: 'STALE', error: 'WITNESS_STREAM_STALE', at: '2026-12-19T00:00:00.000Z', ageMs: 172800000 },
+    { streamDir: 'x', state: 'CORRUPT', error: 'WITNESS_STREAM_HASH_MISMATCH' },
     { streamDir: 'x' },
   ]) {
     const ws = createLinkWorkspace({ file: path.join(dir, 'state', 'access.json'), root: () => project,
       protectedRoots: [path.join(dir, 'state')], queue: () => {}, find: () => null,
-      standingAccess: true, eyesHandsStatus: async () => ({ laserVision, nova: { plans: [] } }) });
+      standingAccess: true, eyesHandsStatus: async () => ({ witness, nova: { plans: [] } }) });
     ws.setAccess('act');
     const eyes = await ws.eyesHands();
-    assert.notEqual(eyes.state, 'OK', JSON.stringify(laserVision));
+    assert.notEqual(eyes.state, 'OK', JSON.stringify(witness));
     assert.ok(eyes.error, 'exact cause is reported');
   }
 });

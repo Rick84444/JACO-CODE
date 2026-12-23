@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { createInputBridgeDaemon } from './input-bridge-daemon.mjs';
 
-export function laserVisionCapture({ script, scratch, maxWidth, createBridge = createInputBridgeDaemon, read = fs.readFileSync, unlink = fs.unlinkSync }) {
+export function witnessCapture({ script, scratch, maxWidth, createBridge = createInputBridgeDaemon, read = fs.readFileSync, unlink = fs.unlinkSync }) {
   let bridge = createBridge(script), warm = false;
   const capture = async () => {
     const result = await bridge.send({ op: 'screenshot', OutFile: scratch, MaxWidth: maxWidth, MaxHeight: Math.round(maxWidth * 9 / 16) }, warm ? 8000 : 30000);

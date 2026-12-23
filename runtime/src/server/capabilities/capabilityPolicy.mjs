@@ -53,7 +53,7 @@ const LABEL = {
   'web-fetch': 'Fetch a web page', 'browser-survey-site': 'Map a browser tab (RobotMower)', 'browser-click': 'Click tracked browser target (Target Track)',
   'browser-type': 'Type into tracked browser target (Target Track)',
   'desktop-windows': 'List windows', 'desktop-observe': 'Observe a window', 'desktop-action': 'Act in a window',
-  'desktop-invoke': 'Invoke a control', 'windows-wmi-read': 'Read Windows system info', screenshot: 'Laser Vision: observe screen',
+  'desktop-invoke': 'Invoke a control', 'windows-wmi-read': 'Read Windows system info', screenshot: 'JACO Witness: observe screen',
   'mouse-move': 'Move the mouse', 'mouse-click': 'Click the mouse', 'mouse-scroll': 'Scroll', 'key-press': 'Press keys',
   'type-text': 'Type text', 'get-cursor': 'Read the cursor position',
   'mcp-call': 'Call an MCP tool (read)', 'mcp-write': 'Call an MCP tool (write)', 'skill-load': 'Use a skill', 'propose-tool': 'Propose a new tool (you approve it)', 'local-write': 'Write a file outside the project (you approve each one)',

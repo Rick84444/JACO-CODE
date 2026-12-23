@@ -37,12 +37,12 @@ export const SV = {
   'Opened a web page': 'Öppnar en webbsida', 'Clicked on a page': 'Klickar på en sida', 'Typed on a page': 'Skriver på en sida', 'Saved a version (Git)': 'Sparar en version (Git)', 'Sent versions to GitHub': 'Skickar versioner till GitHub', 'Pressed a button in a program': 'Trycker på en knapp i ett program',
   'Checked the computer': 'Kontrollerar datorn', 'Looked at project files': 'Tittar bland projektets filer', 'Read a project file': 'Läser en fil i projektet', 'Read JACO’s own code': 'Läser JACO:s egen kod', 'Looked at missions': 'Tittar på uppdrag',
   'Looked at the plan': 'Tittar på planen', 'Read saved memory': 'Läser minnet', 'Checked saved versions (Git)': 'Kontrollerar sparade versioner (Git)', 'Read a connected tool': 'Läser ett anslutet verktyg', 'Read a web page': 'Läser en webbsida',
-  'Searched the web': 'Söker på webben', 'Looked at the browser': 'Tittar i webbläsaren', 'Took a picture of the page (Laser Vision)': 'Tar en bild av sidan (Laser Vision)', 'Read an attached file': 'Läser en bifogad fil', 'Checked what is allowed': 'Kontrollerar vad som är tillåtet', 'Looked at open programs': 'Tittar på program och verktyg',
+  'Searched the web': 'Söker på webben', 'Looked at the browser': 'Tittar i webbläsaren', 'Took a picture of the page (JACO Witness)': 'Tar en bild av sidan (JACO Witness)', 'Read an attached file': 'Läser en bifogad fil', 'Checked what is allowed': 'Kontrollerar vad som är tillåtet', 'Looked at open programs': 'Tittar på program och verktyg',
   'Start mission': 'Starta uppdrag', 'Send': 'Skicka',
   'Your computer and its work': 'Din dator och arbetet', 'Right now': 'Just nu', 'Update': 'Uppdatera',
   'Press Update to read work and approvals from the computer.': 'Tryck på Uppdatera för att läsa arbete och godkännanden från datorn.',
   'See and steer': 'Se och styr', 'AI RUN COMPUTER': 'AI RUN COMPUTER', 'AI RUN YOUR WEB': 'AI RUN YOUR WEB',
-  'Watch the screen live. Laser Vision is how JACO sees it.': 'Se skärmen direkt. Laser Vision är JACO:s sätt att se den.',
+  'Watch the screen live. JACO Witness is how JACO sees it.': 'Se skärmen direkt. JACO Witness är JACO:s sätt att se den.',
   'Give a task for the browser. CDP is how JACO controls Chrome.': 'Ge en uppgift till webbläsaren. CDP är JACO:s sätt att styra Chrome.',
   'Your computer': 'Din dator', 'Reading your computer…': 'Läser din dator…', 'More details': 'Fler detaljer', 'Runtime not verified yet': 'JACO på datorn är inte kontrollerat än',
   'CONNECTED CHATS': 'ANSLUTNA CHATTAR', 'MANAGE': 'HANTERA', 'Computer': 'Dator', 'checking': 'kontrollerar', 'Active missions': 'Pågående uppdrag', 'waiting for computer': 'väntar på datorn',
@@ -108,7 +108,7 @@ const TOOLS = { 'repo-read': 'Read a project file', 'read-file': 'Read a project
   health: 'Checked the computer', termux_services: 'Checked the computer', aura_runtime: 'Checked the computer', repo_list: 'Looked at project files', repo_read: 'Read a project file', jaco_source: 'Read JACO’s own code',
   mission_get: 'Looked at missions', mission_list: 'Looked at missions', agent_team: 'Looked at missions', seer_goals: 'Looked at the plan', gameboard_context: 'Looked at the plan', causal_workspace: 'Looked at the plan', seer_memory: 'Read saved memory',
   git_status: 'Checked saved versions (Git)', git_log: 'Checked saved versions (Git)', git_pr: 'Checked saved versions (Git)', mcp_read: 'Read a connected tool', mcp_catalog: 'Looked at open programs', mcp_discover: 'Looked at open programs', desktop_catalog: 'Looked at open programs',
-  web_fetch: 'Read a web page', web_search: 'Searched the web', target_track: 'Looked at the browser', dom_track: 'Looked at the browser', laser_vision: 'Took a picture of the page (Laser Vision)', attachment_read: 'Read an attached file', policy_get: 'Checked what is allowed', org_mandate: 'Checked what is allowed' };
+  web_fetch: 'Read a web page', web_search: 'Searched the web', target_track: 'Looked at the browser', dom_track: 'Looked at the browser', witness: 'Took a picture of the page (JACO Witness)', laser_vision: 'Took a picture of the page (JACO Witness)', attachment_read: 'Read an attached file', policy_get: 'Checked what is allowed', org_mandate: 'Checked what is allowed' };
 export const toolWords = name => Object.hasOwn(TOOLS, name) ? TOOLS[name] : String(name).replace(/_/g, ' ').slice(0, 60);
 export const isSwedish = language => /^sv\b/i.test(String(language || ''));
 export function translator(language) {

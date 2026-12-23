@@ -5,9 +5,10 @@ import { mkdtempSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
-  decodePng, frameSignature, diffSignatures, createLaserVisionPerception, visualConsequence,
+  decodePng, frameSignature, diffSignatures, createWitnessPerception, visualConsequence,
   readPublishedFrame, inspectPublishedFrame, clearPublishedFrame, continuousPerceptionEnabled, screenToImage, imageToScreen,
-} from '../../agents/lib/laser-vision-perception.mjs';
+  witnessEnv, PERCEPTION_SCHEMA, LEGACY_PERCEPTION_SCHEMA,
+} from '../../agents/lib/witness-perception.mjs';
 import { verifiedSandboxGuest, virtualInputGrant } from '../../agents/lib/aura-desktop-virtual-input.mjs';
 
 // Independent oracle: a straightforward PNG encoder (RGB, filter 0) built from the spec.
@@ -85,7 +86,7 @@ const shot = (png, sessionId = 1) => async () => ({ ok: true, sessionId, width: 
 test('continuous loop publishes frames, and waitForChange reports the consequence inside the target window', async () => {
   const clock = fakeClock(); const dir = mkdtempSync(path.join(tmpdir(), 'lvp-'));
   let current = blank;
-  const p = createLaserVisionPerception({ capture: () => shot(current)(), intervalMs: 400, publishDir: dir, ...clock });
+  const p = createWitnessPerception({ capture: () => shot(current)(), intervalMs: 400, publishDir: dir, ...clock });
   p.start(); await clock.advance(1);
   const base = p.latest(); assert.equal(base.seq, 1);
   assert.equal(readPublishedFrame(dir, { now: clock.now() })?.seq, 1);
@@ -103,7 +104,7 @@ test('continuous loop publishes frames, and waitForChange reports the consequenc
 
 test('a change outside the target window is not reported as the action consequence', async () => {
   const clock = fakeClock(); let current = blank;
-  const p = createLaserVisionPerception({ capture: () => shot(current)(), intervalMs: 400, ...clock });
+  const p = createWitnessPerception({ capture: () => shot(current)(), intervalMs: 400, ...clock });
   p.start(); await clock.advance(1);
   const wait = p.waitForChange({ sinceSeq: 1, region: { x: 0, y: 0, width: 400, height: 300 }, timeoutMs: 1000 });
   current = dialog; await clock.advance(1200);
@@ -114,7 +115,7 @@ test('a change outside the target window is not reported as the action consequen
 
 test('a session switch ends the wait instead of comparing different desktops', async () => {
   const clock = fakeClock(); let session = 1;
-  const p = createLaserVisionPerception({ capture: () => shot(blank, session)(), intervalMs: 400, ...clock });
+  const p = createWitnessPerception({ capture: () => shot(blank, session)(), intervalMs: 400, ...clock });
   p.start(); await clock.advance(1);
   const wait = p.waitForChange({ sinceSeq: 1, timeoutMs: 2000 });
   session = 2; await clock.advance(400);
@@ -125,7 +126,7 @@ test('a session switch ends the wait instead of comparing different desktops', a
 
 test('capture failures back off and are reported in status', async () => {
   const clock = fakeClock(); let calls = 0;
-  const p = createLaserVisionPerception({ capture: async () => { calls++; return { ok: false, error: 'SCREEN_LOCKED' }; }, intervalMs: 400, ...clock });
+  const p = createWitnessPerception({ capture: async () => { calls++; return { ok: false, error: 'SCREEN_LOCKED' }; }, intervalMs: 400, ...clock });
   p.start(); await clock.advance(3000);
   assert.ok(calls < 7, `backoff expected, got ${calls} captures`);
   assert.equal(p.status().lastError, 'SCREEN_LOCKED');
@@ -135,8 +136,13 @@ test('capture failures back off and are reported in status', async () => {
 test('continuous perception runs whenever virtual input is allowed and can be switched off', () => {
   assert.equal(continuousPerceptionEnabled({ allowed: true, mode: 'virtualbox-guest' }, {}), true);
   assert.equal(continuousPerceptionEnabled({ allowed: true, mode: 'host-operator' }, {}), true);
-  assert.equal(continuousPerceptionEnabled({ allowed: true, mode: 'virtualbox-guest' }, { JACO_LASER_VISION_CONTINUOUS: '0' }), false);
+  assert.equal(continuousPerceptionEnabled({ allowed: true, mode: 'virtualbox-guest' }, { JACO_WITNESS_CONTINUOUS: '0' }), false);
   assert.equal(continuousPerceptionEnabled({ allowed: false }, {}), false);
+  // Rename compat: legacy env still read, canonical JACO_WITNESS_* wins.
+  assert.equal(continuousPerceptionEnabled({ allowed: true }, { JACO_LASER_VISION_CONTINUOUS: '0' }), false);
+  assert.equal(witnessEnv({ JACO_LASER_VISION_INTERVAL_MS: '900' }, 'INTERVAL_MS'), '900');
+  assert.equal(witnessEnv({ JACO_WITNESS_INTERVAL_MS: '400', JACO_LASER_VISION_INTERVAL_MS: '900' }, 'INTERVAL_MS'), '400');
+  assert.equal(PERCEPTION_SCHEMA, 'jaco.witness-frame/v1');
 });
 
 test('VirtualBox guest is accepted as Aura sandbox; mode must match the hypervisor', () => {
@@ -153,7 +159,7 @@ test('VirtualBox guest is accepted as Aura sandbox; mode must match the hypervis
 });
 
 test('a timed-out capture worker is replaced instead of leaving perception blind', async () => {
-  const { laserVisionCapture } = await import('../../agents/desktop-agentos.mjs');
+  const { witnessCapture } = await import('../../agents/desktop-agentos.mjs');
   const created = [], timeouts = [];
   const createBridge = () => {
     const n = created.length;
@@ -161,7 +167,7 @@ test('a timed-out capture worker is replaced instead of leaving perception blind
       async send(_payload, timeout) { timeouts.push(timeout); return n === 0 ? { ok: false, error: 'BRIDGE_TIMEOUT' } : { ok: true, sessionId: 1 }; } };
     created.push(bridge); return bridge;
   };
-  const capture = laserVisionCapture({ script: 'x', scratch: 'y', maxWidth: 1280, createBridge, read: () => Buffer.from('png'), unlink: () => {} });
+  const capture = witnessCapture({ script: 'x', scratch: 'y', maxWidth: 1280, createBridge, read: () => Buffer.from('png'), unlink: () => {} });
   assert.equal((await capture()).error, 'BRIDGE_TIMEOUT');
   assert.equal(created.length, 2); assert.equal(created[0].closed, true);
   assert.equal((await capture()).ok, true);
@@ -199,7 +205,7 @@ test('target changes survive the region cap and a quiet center stays quiet', () 
 test('moving a same-size capture invalidates action evidence', async () => {
   const clock = fakeClock();
   let x = 0;
-  const p = createLaserVisionPerception({ capture: async () => {
+  const p = createWitnessPerception({ capture: async () => {
     const frame = await shot(x ? dialog : blank)();
     frame.capture.x = x;
     return frame;
@@ -214,26 +220,26 @@ test('moving a same-size capture invalidates action evidence', async () => {
 test('a dead stream names itself STALE, CORRUPT or MISSING instead of reading as live', async () => {
   const clock = fakeClock(); const dir = mkdtempSync(path.join(tmpdir(), 'lvp-dead-'));
   assert.deepEqual(inspectPublishedFrame(dir, { now: clock.now() }),
-    { state: 'MISSING', error: 'LASER_VISION_STREAM_MISSING' });
-  const p = createLaserVisionPerception({ capture: shot(blank), intervalMs: 400, publishDir: dir, ...clock });
+    { state: 'MISSING', error: 'WITNESS_STREAM_MISSING' });
+  const p = createWitnessPerception({ capture: shot(blank), intervalMs: 400, publishDir: dir, ...clock });
   p.start(); await clock.advance(1); await p.stop();
   assert.equal(inspectPublishedFrame(dir, { now: clock.now() }).state, 'OK');
   const stale = inspectPublishedFrame(dir, { now: clock.now() + 60_000 });
-  assert.equal(stale.state, 'STALE'); assert.equal(stale.error, 'LASER_VISION_STREAM_STALE');
+  assert.equal(stale.state, 'STALE'); assert.equal(stale.error, 'WITNESS_STREAM_STALE');
   assert.equal(stale.ageMs, 60_001); assert.equal(readPublishedFrame(dir, { now: clock.now() + 60_000 }), null);
   // Corrupt the frame bytes: hash no longer matches its metadata.
   writeFileSync(path.join(dir, 'stream.png'), dialog);
   const corrupt = inspectPublishedFrame(dir, { now: clock.now() });
-  assert.equal(corrupt.state, 'CORRUPT'); assert.equal(corrupt.error, 'LASER_VISION_STREAM_HASH_MISMATCH');
+  assert.equal(corrupt.state, 'CORRUPT'); assert.equal(corrupt.error, 'WITNESS_STREAM_HASH_MISMATCH');
   writeFileSync(path.join(dir, 'stream.json'), '{not json');
-  assert.equal(inspectPublishedFrame(dir, { now: clock.now() }).error, 'LASER_VISION_STREAM_META_CORRUPT');
+  assert.equal(inspectPublishedFrame(dir, { now: clock.now() }).error, 'WITNESS_STREAM_META_CORRUPT');
 });
 
 test('starting perception regenerates the stream instead of serving the previous run', async () => {
   const clock = fakeClock(); const dir = mkdtempSync(path.join(tmpdir(), 'lvp-regen-'));
-  writeFileSync(path.join(dir, 'stream.json'), JSON.stringify({ schema: 'jaco.laser-vision-frame/v1', at: new Date(0).toISOString() }));
+  writeFileSync(path.join(dir, 'stream.json'), JSON.stringify({ schema: 'jaco.witness-frame/v1', at: new Date(0).toISOString() }));
   writeFileSync(path.join(dir, 'stream.png'), blank);
-  const p = createLaserVisionPerception({ capture: shot(dialog), intervalMs: 400, publishDir: dir, ...clock });
+  const p = createWitnessPerception({ capture: shot(dialog), intervalMs: 400, publishDir: dir, ...clock });
   p.start();
   assert.equal(existsSync(path.join(dir, 'stream.json')), false, 'stale stream cleared at start');
   await clock.advance(1);

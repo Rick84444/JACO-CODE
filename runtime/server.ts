@@ -5,7 +5,7 @@ import { readRecordedMotionFile, readRecordedBodyFile } from './src/server/auraR
 import { readAuraServiceHealth } from '../agents/lib/aura-service-health.mjs';
 import { readAuraDesktopLiveFrame } from '../agents/lib/aura-desktop-live-view.mjs';
 import { missionScreenshotPath } from '../agents/lib/mission-screen-frame.mjs';
-import { laserVisionStreamDir, inspectPublishedFrame } from '../agents/lib/laser-vision-perception.mjs';
+import { witnessStreamDir, inspectPublishedFrame } from '../agents/lib/witness-perception.mjs';
 import { backgroundUpdateCheckEnabled, readWindowsUpdateObservation } from '../agents/lib/windows-update-observer.mjs';
 import { githubWindowsReleaseStatus } from './src/server/updates/githubRelease.mjs';
 import { createWindowsUpdateAction } from './src/server/updates/windowsUpdateAction.mjs';
@@ -3026,9 +3026,9 @@ const notifyPhone = async (action) => {
     eyesHandsStatus: async () => {
       const part = async (run: () => Promise<any>) => { try { return await run(); } catch (error: any) { return { evidenceState: 'UNAVAILABLE', error: String(error?.message || error).slice(0, 200) }; } };
       return {
-        laserVision: (() => { const streamDir = laserVisionStreamDir();
+        witness: (() => { const streamDir = witnessStreamDir();
           const { png: _png, regions: _regions, ...stream } = inspectPublishedFrame(streamDir);
-          return { streamDir, perception: 'agents/lib/laser-vision-perception.mjs', ...stream }; })(),
+          return { streamDir, perception: 'agents/lib/witness-perception.mjs', ...stream }; })(),
         handsOff: { android: await part(() => handsOff.status()), desktop: await part(() => desktopHandsOff.status()) },
         // Planner (SEER) and executor (Nova) as observed now, so a chat knows whether a goal can run before sending it.
         nova: { plans: handsOffPlans.list(5), ...(await part(() => auraReadiness({ seerHost }))) },
@@ -3062,7 +3062,7 @@ const notifyPhone = async (action) => {
     access: () => linkWorkspace.accessLevel(),
     receipts: () => projectLinkReceipts(linkWorkspace.receiptActions(), (id: string) => linkWorkspace.status(id), 30),
     team: () => readTeamBoard(path.join(os.homedir(), 'JACO Workspace', 'handoff', 'team.db')),
-    frame: () => inspectPublishedFrame(laserVisionStreamDir()), listWindows: () => desktopHandsOff.listWindows(-1),
+    frame: () => inspectPublishedFrame(witnessStreamDir()), listWindows: () => desktopHandsOff.listWindows(-1),
     imagesAllowed: () => process.env.NOVA_ALLOW_CLOUD_IMAGES === '1', blockedProcesses: BLOCKED_PROCESSES,
   });
   app.post('/api/aura/workbench/link/live', requireLocalUi, linkConnectionRoute(async req => liveView.read({ image: req.body?.image === true, have: req.body?.have })));
@@ -5377,7 +5377,7 @@ const notifyPhone = async (action) => {
     seerLiveWorkstream.record({ actor: event.actor, type: event.type, message: event.message, verified: event.verified });
   }, desktopHandsOff, modelRelay.mandates));
 
-  // A read-only operator view of what Aura's Laser Vision sees: the executor's continuous
+  // A read-only operator view of what Aura's JACO Witness sees: the executor's continuous
   // perception frame when present, otherwise the latest mission screenshot. This route never
   // captures the screen or executes tools.
   app.get('/api/aura/desktop/live-frame', requireLocalUi, (_req, res) => {
@@ -5391,7 +5391,7 @@ const notifyPhone = async (action) => {
     let mission: any = null;
     try { mission = connectedRuntime.novaMissions.current(); } catch {}
     const file = missionScreenshotPath();
-    const frame = readAuraDesktopLiveFrame({ mission, file, streamDir: laserVisionStreamDir() });
+    const frame = readAuraDesktopLiveFrame({ mission, file, streamDir: witnessStreamDir() });
     if ('reason' in frame) {
       return res.status(frame.reason === 'DESKTOP_SCREEN_VIEW_NOT_ENABLED' ? 403 : 409)
         .json({ success:false, error:frame.reason });
