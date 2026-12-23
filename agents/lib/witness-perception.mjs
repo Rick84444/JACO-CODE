@@ -12,9 +12,9 @@
 // input, never sends pixels to a model and never upgrades a dispatch into a verified effect:
 // a visible change in the target window is evidence that *something* happened there, not that
 // the intended outcome was reached.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { missionScreenshotPath } from './mission-screen-frame.mjs';
 
@@ -178,28 +178,70 @@ function validCapture(result) {
 
 /**
  * capture(): Promise<{ok, sessionId, width, height, capture, png: Buffer}> — a read-only screenshot.
- * publishDir: when set, the newest frame is written atomically (stream.png + stream.json) for the
- * authenticated operator view; nothing else is persisted.
+ * publishDir: when set, the newest frame is published for the authenticated operator view;
+ * nothing else is persisted. Publication is versioned: stream-<seq>.png is renamed into place
+ * first, then stream.json is atomically renamed over the old metadata pointing at that file
+ * with its sha256. A reader therefore always sees either the previous complete frame or the
+ * new one, never new pixels under old metadata (the old stream.png-first order produced
+ * hash-mismatch windows, and renaming over an open stream.png can fail on Windows).
+ * Legacy metadata without a file field still reads stream.png.
  */
 export function createWitnessPerception({
   capture, intervalMs = 400, ringSize = 8, threshold = 6, publishDir = null,
   now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout, onError = () => {},
+  renameImpl = renameSync, renameRetryMs = 15,
 } = {}) {
   if (typeof capture !== 'function') throw new Error('WITNESS_CAPTURE_REQUIRED');
   const period = Math.max(150, Math.min(Number(intervalMs) || 400, 5000));
   const ring = [];
   const waiters = new Set();
   let running = false, timer = null, seq = 0, failures = 0, lastError = null, inFlight = null;
+  // Generation invalidates in-flight ticks on stop/start: a capture that
+  // resolves after stop must not publish, settle waiters or schedule a tick.
+  let generation = 0, lastPublishedSeq = 0, publishChain = Promise.resolve();
 
-  function publish(frame) {
-    if (!publishDir) return;
+  // Bounded retry for Windows rename-over-open-file failures. The delay uses
+  // the real clock on purpose: an injected fake timer must not stall publish.
+  async function renameWithRetry(from, to, gen) {
+    for (let attempt = 0; ; attempt++) {
+      try { renameImpl(from, to); return; }
+      catch (error) {
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(error?.code) || attempt >= 6) throw error;
+        await new Promise(r => setTimeout(r, renameRetryMs * (attempt + 1)));
+        if (gen !== generation) throw Object.assign(new Error('WITNESS_PUBLISH_SUPERSEDED'), { code: 'WITNESS_PUBLISH_SUPERSEDED' });
+      }
+    }
+  }
+
+  async function doPublish(frame, gen) {
+    // Serialized by publishChain; an older seq never overwrites a newer one,
+    // and a stopped generation never publishes.
+    if (gen !== generation || frame.seq <= lastPublishedSeq) return;
+    const file = `stream-${frame.seq}.png`;
+    const unique = `${process.pid}-${frame.seq}-${randomUUID()}`;
+    const pngTmp = join(publishDir, `.stream-${unique}.png.tmp`);
+    const metaTmp = join(publishDir, `.stream-${unique}.json.tmp`);
     try {
       mkdirSync(publishDir, { recursive: true });
-      const png = join(publishDir, 'stream.png'), meta = join(publishDir, 'stream.json');
-      writeFileSync(png + '.tmp', frame.png); renameSync(png + '.tmp', png);
+      writeFileSync(pngTmp, frame.png);
+      await renameWithRetry(pngTmp, join(publishDir, file), gen);
+      if (gen !== generation) return; // stop() cleared the stream; orphan pruned later
       const { png: _bytes, signature: _sig, ...rest } = frame;
-      writeFileSync(meta + '.tmp', JSON.stringify(rest)); renameSync(meta + '.tmp', meta);
-    } catch (error) { onError(error); }
+      writeFileSync(metaTmp, JSON.stringify({ ...rest, file }));
+      await renameWithRetry(metaTmp, join(publishDir, 'stream.json'), gen);
+      lastPublishedSeq = frame.seq;
+      prunePublished(publishDir, frame.seq);
+    } catch (error) {
+      if (error?.code !== 'WITNESS_PUBLISH_SUPERSEDED') onError(error);
+    } finally {
+      for (const tmp of [pngTmp, metaTmp]) { try { unlinkSync(tmp); } catch {} }
+    }
+  }
+
+  function publish(frame, gen) {
+    if (!publishDir) return Promise.resolve();
+    publishChain = publishChain.then(() => doPublish(frame, gen), () => doPublish(frame, gen));
+    return publishChain;
   }
 
   function settleWaiters(frame) {
@@ -218,12 +260,20 @@ export function createWitnessPerception({
     }
   }
 
-  async function tick() {
-    timer = null;
-    if (!running) return;
+  function scheduleTick(gen, delay) {
+    if (!running || gen !== generation) return;
+    if (timer) clearTimer(timer);
+    timer = setTimer(() => { timer = null; return tick(gen); }, delay);
+  }
+
+  async function tick(gen) {
+    if (!running || gen !== generation) return;
+    const flight = (async () => capture())();
+    inFlight = flight;
     try {
-      inFlight = capture();
-      const result = await inFlight;
+      const result = await flight;
+      // Stopped or restarted while capturing: discard, never publish/settle.
+      if (!running || gen !== generation) return;
       if (!validCapture(result) || !Buffer.isBuffer(result.png)) throw new Error(result?.error || 'WITNESS_CAPTURE_INVALID');
       const signature = frameSignature(decodePng(result.png));
       const previous = ring.at(-1);
@@ -241,24 +291,39 @@ export function createWitnessPerception({
       ring.push(frame);
       if (ring.length > ringSize) ring.shift();
       failures = 0; lastError = null;
-      publish(frame);
+      await publish(frame, gen);
+      if (!running || gen !== generation) return;
       settleWaiters(frame);
     } catch (error) {
+      if (!running || gen !== generation) return;
       failures++; lastError = error instanceof Error ? error.message : String(error);
       onError(error);
-    } finally { inFlight = null; }
+    } finally { if (inFlight === flight) inFlight = null; }
     // Back off on repeated failures (locked screen, session switch) instead of spinning.
-    if (running) timer = setTimer(tick, failures ? Math.min(period * 2 ** Math.min(failures, 5), 10_000) : period);
+    scheduleTick(gen, failures ? Math.min(period * 2 ** Math.min(failures, 5), 10_000) : period);
   }
 
   return {
-    start() { if (running) return; if (publishDir) clearPublishedFrame(publishDir); running = true; timer = setTimer(tick, 0); },
+    start() {
+      if (running) return;
+      generation++;
+      if (publishDir) clearPublishedFrame(publishDir);
+      running = true;
+      scheduleTick(generation, 0);
+    },
     async stop() {
+      // Invalidate the in-flight tick first, clear the published frame at
+      // once so it cannot be served as live, then wait for the tick and any
+      // serialized publish to settle and clear again.
+      generation++;
       running = false;
       if (timer) clearTimer(timer);
       timer = null;
       for (const waiter of waiters) waiter.finish({ observed: false, reason: 'PERCEPTION_STOPPED' });
+      if (publishDir) clearPublishedFrame(publishDir);
       await inFlight?.catch?.(() => {});
+      await publishChain.catch(() => {});
+      if (publishDir && !running) clearPublishedFrame(publishDir);
     },
     get running() { return running; },
     latest() { return ring.at(-1) || null; },
@@ -313,8 +378,13 @@ export function inspectPublishedFrame(dir, { maxAgeMs = 3000, now = Date.now(), 
       ? { state: 'MISSING', error: 'WITNESS_STREAM_MISSING' }
       : { state: 'CORRUPT', error: 'WITNESS_STREAM_META_CORRUPT' };
   }
+  // Versioned metadata names its frame file; legacy metadata reads stream.png.
+  // Anything else is refused, never resolved as a path.
+  const file = meta?.file === undefined ? 'stream.png' : meta.file;
+  if (file !== 'stream.png' && !/^stream-\d+\.png$/.test(file))
+    return { state: 'CORRUPT', error: 'WITNESS_STREAM_META_INVALID', at: meta?.at ?? null };
   let png;
-  try { png = read(join(dir, 'stream.png')); }
+  try { png = read(join(dir, file)); }
   catch (error) {
     return error?.code === 'ENOENT'
       ? { state: 'MISSING', error: 'WITNESS_STREAM_MISSING', at: meta?.at ?? null }
@@ -329,7 +399,7 @@ export function inspectPublishedFrame(dir, { maxAgeMs = 3000, now = Date.now(), 
     return { state: 'CORRUPT', error: 'WITNESS_STREAM_HASH_MISMATCH', at: meta.at, ageMs, seq: meta.seq ?? null };
   if (ageMs > maxAgeMs) return { state: 'STALE', error: 'WITNESS_STREAM_STALE', at: meta.at, ageMs, seq: meta.seq ?? null, sha256: meta.sha256 };
   return { state: 'OK', error: null, at: meta.at, ageMs, seq: meta.seq, sessionId: meta.sessionId,
-    sha256: meta.sha256, changed: meta.changed === true, regions: meta.regions || [], png };
+    sha256: meta.sha256, changed: meta.changed === true, regions: meta.regions || [], file, png };
 }
 
 // Read the published frame for the operator view. Verified against its own metadata.
@@ -340,7 +410,30 @@ export function readPublishedFrame(dir, options = {}) {
   return rest;
 }
 
+const VERSIONED_FRAME = /^stream-(\d+)\.png$/;
+const PUBLISH_TMP = /^\.stream-.*\.tmp$|^stream\.(?:png|json)\.tmp$/;
+
+// Keep the current and previous versioned frames (a reader that just read the
+// previous metadata must still find its file); drop older frames and tmp files.
+function prunePublished(dir, currentSeq) {
+  let names;
+  try { names = readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    const versioned = VERSIONED_FRAME.exec(name);
+    if ((versioned && Number(versioned[1]) < currentSeq - 1) || PUBLISH_TMP.test(name)) {
+      try { unlinkSync(join(dir, name)); } catch {}
+    }
+  }
+}
+
 // Remove published frames when perception stops, so a stale view is never served as live.
 export function clearPublishedFrame(dir) {
   for (const name of ['stream.json', 'stream.png']) { try { unlinkSync(join(dir, name)); } catch {} }
+  let names;
+  try { names = readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    if (VERSIONED_FRAME.test(name) || PUBLISH_TMP.test(name)) {
+      try { unlinkSync(join(dir, name)); } catch {}
+    }
+  }
 }
