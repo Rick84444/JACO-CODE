@@ -4,7 +4,7 @@
 // this module never invents, interpolates or reuses a stale number as live.
 export const DESKTOP_LOCAL_URL = 'http://127.0.0.1:3000/';
 export const DESKTOP_START_URL = 'jaco://start';
-export const LIGHT_STARTER_URL = '/install.ps1';
+export const SETUP_URL = '/download/JACO-Setup.exe';
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 const clampPct = v => Math.max(0, Math.min(100, v));
@@ -76,18 +76,12 @@ export function desktopStartPlan({ windows = false } = {}) {
   };
 }
 
-// Light download: the starter script is small; the payload it then fetches is
-// named with its real size from latest.json, never called light itself.
-export function downloadPlan(latest) {
-  const win = latest?.files?.windows;
-  const mb = finite(win?.bytes) ? Math.round(win.bytes / 1048576) : null;
+// The main download is the full JACO. Its size is not in latest.json (that file
+// describes Lite), so no size is claimed here.
+export function downloadPlan() {
   return {
-    starterUrl: LIGHT_STARTER_URL,
-    version: typeof latest?.version === 'string' ? latest.version : null,
-    payloadMb: mb,
-    label: mb
-      ? `Small starter first — then it downloads JACO Lite for Windows (${mb} MB, checksum-verified).`
-      : 'Small starter first — then it downloads JACO Lite for Windows (size not observed; latest.json did not answer).',
+    setupUrl: SETUP_URL,
+    label: 'Setup installs the full JACO for Windows. Open the file and press Install.',
   };
 }
 
@@ -144,11 +138,7 @@ export function mountGauges({ document, fetchImpl = fetch } = {}) {
   }
 
   const downloadNote = root.querySelector('[data-download-note]');
-  if (downloadNote) {
-    fetchImpl('/download/latest.json', { cache: 'no-store' })
-      .then(r => (r.ok ? r.json() : null)).catch(() => null)
-      .then(latest => { downloadNote.textContent = downloadPlan(latest).label; });
-  }
+  if (downloadNote) downloadNote.textContent = downloadPlan().label;
 
   void load();
   const timer = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 60000);

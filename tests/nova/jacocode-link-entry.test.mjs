@@ -127,14 +127,19 @@ test('install page never confuses account presence with this device, including r
 });
 
 test('Windows Setup explains local installation without invoking remote consent', () => {
-  const onboarding = readFileSync('windows/product/install-local.txt', 'utf8');
   const iss = readFileSync('windows/product/JACO.iss', 'utf8');
-  assert.match(iss, /InfoBeforeFile=\{#SourcePath\}install-local\.txt/);
+  const onboarding = /^SelectTasksLabel2=(.*)$/m.exec(iss)?.[1] || '';
+  // One page and one press: no information page before it, no summary page after it.
+  assert.doesNotMatch(iss, /^InfoBeforeFile=/m);
+  assert.match(iss, /^DisableReadyPage=yes$/m);
+  assert.match(iss, /CurPageID = wpSelectTasks[\s\S]{0,80}NextButton\.Caption := SetupMessage\(msgButtonInstall\)/);
   assert.doesNotMatch(iss, /FullAccessPage|terms-full-access|CreateInputOptionPage/);
-  assert.match(onboarding, /No account, model provider, or assistant connection is required to install/);
-  assert.match(onboarding, /Setup does not grant remote read or write access/);
-  assert.match(onboarding, /To use ChatGPT, Claude, or another remote assistant later/);
-  assert.match(onboarding, /any write approval is separate/);
+  assert.match(onboarding, /No account is needed to install/);
+  assert.match(onboarding, /Setup does not give any chat access to this computer/);
+  assert.match(onboarding, /you approve that separately/);
+  // Programs that start by themselves stay a visible choice on that one page.
+  assert.match(iss, /^Name: autostart;/m);
+  assert.match(iss, /^Name: guardianautostart;/m);
   assert.match(readFileSync('windows/product/Prepare-Release.ps1', 'utf8'), /'package\.json', 'package-lock\.json', 'LICENSE'/);
   const wf = readFileSync('.github/workflows/jaco-windows-release.yml', 'utf8');
   assert.match(wf, /JACO-Setup-win-x64\.exe/);

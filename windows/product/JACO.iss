@@ -34,7 +34,8 @@ Compression=lzma2/fast
 SolidCompression=no
 WizardStyle=modern
 ; Local installation is independent of JACO Link terms and account consent.
-InfoBeforeFile={#SourcePath}install-local.txt
+; One page, one press: the choices below are the only page before installation.
+DisableReadyPage=yes
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayName=JACO CODE
@@ -46,6 +47,9 @@ UninstallDisplayIcon={app}\JACO.ico
 VersionInfoVersion={#JacoVersion}.0
 ; The Setup.exe does not request elevated permissions on JACO's behalf after installation.
 ; All running components are unelevated and keep their data in %LOCALAPPDATA%\JACO.
+
+[Messages]
+SelectTasksLabel2=JACO installs for your Windows user only. No account is needed to install, and your settings are kept if you already have JACO. Setup does not give any chat access to this computer: you approve that separately in JACO, under Devices.%n%nThe choices below work for most people. Press Install.
 
 [Files]
 Source: "{#PayloadDir}\windows\product\JACO-Upgrade-Preflight.exe"; Flags: dontcopy
@@ -64,10 +68,12 @@ Name: "{userdesktop}\JACO CODE"; Filename: "{sys}\wscript.exe"; Parameters: """{
 ; Run the existing guardian after sign-in without opening GUI or granting new permissions.
 Name: "{userstartup}\JACO Health Guardian"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-guardian-launch.vbs"""; WorkingDir: "{app}"; Tasks: guardianautostart
 
+; Advanced and optional. A virtual machine is a separate computer that runs in a window. -Ask explains the cost first.
+Name: "{userprograms}\Create Aura's computer"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -NoExit -File ""{app}\windows\product\aura-computer\New-AuraComputer.ps1"" -Ask"; WorkingDir: "{app}"; IconFilename: "{app}\JACO.ico"; Comment: "Optional: a separate virtual computer for Aura"
+
 [Tasks]
 Name: desktopicon; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
 Name: autostart; Description: "Start Aura automatically when I sign in (no browser window)"; GroupDescription: "Startup:"
-Name: auracomputer; Description: "Create Aura's own Windows computer (VirtualBox VM; downloads about 5 GB, needs about 40 GB free disk)"; GroupDescription: "Aura's computer:"; Flags: unchecked
 Name: guardianautostart; Description: "Resume JACO background missions on Windows sign-in"; GroupDescription: "Background operation:"; Flags: checkedonce
 
 [Registry]
@@ -81,8 +87,6 @@ Root: HKCU; Subkey: "Software\Classes\jaco\shell\open\command"; ValueType: strin
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JACO CODE"; ValueData: """{sys}\wscript.exe"" ""{app}\windows\product\JACO-launch.vbs"" --background"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-; Long-running and visible: installs VirtualBox if needed, builds the VM and reports progress.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -NoExit -File ""{app}\windows\product\aura-computer\New-AuraComputer.ps1"""; Description: "Create Aura's computer now"; Flags: postinstall skipifsilent runasoriginaluser nowait; Tasks: auracomputer
 Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; Description: "Launch JACO CODE and finish login + authorization (Koppla datorn)"; Flags: postinstall skipifsilent runasoriginaluser nowait; Check: VerifyBundledNode
 
 [UninstallRun]
@@ -130,6 +134,12 @@ begin
         MsgBox('Some programs of the older JACO could not be closed. Close them in Task Manager, then start JACO from the Start menu.', mbInformation, MB_OK);
     end;
   end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpSelectTasks then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

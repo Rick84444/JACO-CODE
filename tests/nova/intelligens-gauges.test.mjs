@@ -47,24 +47,28 @@ test('Desktop press starts local Desktop on Windows, exact reason elsewhere, nev
   assert.ok(win.status.length > 20 && other.status.length > 20);
 });
 
-test('light download names the real payload size, missing size is not observed', () => {
-  const plan = downloadPlan({ version: '0.25.13', files: { windows: { bytes: 185099405 } } });
-  assert.equal(plan.starterUrl, '/install.ps1');
-  assert.equal(plan.payloadMb, 177);
-  assert.match(plan.label, /Small starter first.*177 MB, checksum-verified/);
-  assert.match(downloadPlan(null).label, /size not observed/);
+test('the download plan is the full JACO Setup and names no size it has not observed', () => {
+  const plan = downloadPlan();
+  assert.equal(plan.setupUrl, '/download/JACO-Setup.exe');
+  assert.match(plan.label, /full JACO/);
+  assert.doesNotMatch(plan.label, /Lite|PowerShell|\d+ MB/);
 });
 
-test('Link wires gauges, Desktop status and the light starter download', () => {
+test('Link wires gauges, Desktop status and the full Setup download', () => {
   const remote = read('site/jacocode.com/public/link/remote.html');
   assert.match(remote, /id="computerGauges"/);
   assert.match(remote, /\/link\/gauges\.css/);
   assert.match(remote, /id="desktopStartStatus"/);
-  assert.match(remote, /href="\/install\.ps1" download>Download Windows starter/);
-  assert.doesNotMatch(remote, /JACO-Setup\.exe/);
+  // Rick 2026-12-23: simplify the installation, not the system. Every main button gives the full JACO.
+  assert.match(remote, /href="\/download\/JACO-Setup\.exe"/);
+  assert.doesNotMatch(remote, /href="\/install\.ps1"/);
   const install = read('site/jacocode.com/public/link/install.html');
-  assert.match(install, /id="download"[^>]*href="\/install\.ps1"/);
-  assert.doesNotMatch(install, /JACO-Setup\.exe/);
+  assert.match(install, /id="download"[^>]*href="\/download\/JACO-Setup\.exe"/);
+  assert.doesNotMatch(install, /Run with PowerShell|Kör med PowerShell/);
+  // Lite stays available, named as the smaller system it is and never as the main button.
+  assert.match(install, /<details class="pick" id="lite-choice">[\s\S]*?href="\/#lite-download"/);
+  // Setup is unsigned today: say so instead of telling every user to stop at an unknown publisher.
+  assert.match(install, /id="publisher-note"[^>]*>[^<]*not digitally signed yet/);
   const remoteJs = read('site/jacocode.com/public/link/remote.js');
   assert.match(remoteJs, /mountGauges\(\{document\}\)/);
 });

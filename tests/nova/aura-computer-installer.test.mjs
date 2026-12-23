@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 const read = p => fs.readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
 
-test('the Windows installer offers to create Aura\'s computer and ships its scripts', () => {
+test('Aura\'s computer is created from the Start menu, after a question, not during Setup', () => {
   const iss = read('windows/product/JACO.iss');
-  assert.match(iss, /Name: auracomputer;.*Flags: unchecked/);
+  assert.doesNotMatch(iss, /auracomputer/);
   assert.ok(iss.includes('Source: "{#SourcePath}aura-computer\\*.ps1"'));
-  assert.match(iss, /New-AuraComputer\.ps1.*Tasks: auracomputer/);
+  assert.match(iss, /^Name: "\{userprograms\}\\Create Aura's computer";[^\n]*New-AuraComputer\.ps1"" -Ask"/m);
+  const host = read('windows/product/aura-computer/New-AuraComputer.ps1');
+  const ask = host.indexOf('Read-Host'), work = host.indexOf("Step 'VirtualBox'");
+  assert.ok(ask > 0 && ask < work, 'the question comes before anything is installed or downloaded');
+  assert.match(host.slice(ask, work), /exit 0/);
 });
 
 test('host script reuses the VirtualBox Windows 11 profile and the guest sandbox mode the executor verifies', () => {

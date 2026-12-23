@@ -1,6 +1,6 @@
 // JACO Remote service worker: an offline app shell and Web Push. It never caches account data: the Link API,
 // the WebSocket and sign-in always go to the network, and notifications carry only a generic title.
-const CACHE = 'jaco-remote-v9';
+const CACHE = 'jaco-remote-v10';
 const SHELL = ['/link/remote.html', '/link/remote.js', '/link/start-state.mjs', '/link/gauges.mjs', '/link/gauges.css', '/link/gameboard-evidence.mjs', '/link/call.js', '/link/runtime-identity.js', '/link/style.css', '/link/theme.css', '/link/desktop.css', '/brand/jaco-logo.png', '/link/aura-button.mjs', '/link/windows.mjs', '/link/desktop-taskbar.mjs', '/link/local-tools.mjs', '/link/windows.css', '/link/hub.css', '/link/icon.svg', '/link/manifest.webmanifest', '/link/memory-tree.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(async cache => {

@@ -17,6 +17,8 @@ param(
   [int]$ImageIndex = 0,
   [int]$TimeoutMinutes = 180,
   [switch]$NoWait,
+  # Started from the Start menu: explain the cost and ask before anything is installed or downloaded.
+  [switch]$Ask,
   [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
@@ -49,6 +51,12 @@ function New-Password {
   $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
   try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
   return -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+}
+
+if ($Ask) {
+  Write-Host "This creates a virtual machine: a separate Windows computer in a window, where Aura can work without touching yours."
+  Write-Host 'It installs VirtualBox if needed, downloads about 5 GB and needs about 41 GB of free disk space and 8 GB of memory.'
+  if ((Read-Host 'Continue? Type y for yes') -notmatch '^\s*[yY]') { Write-Host 'Nothing was changed.'; exit 0 }
 }
 
 # --- 1. VirtualBox --------------------------------------------------------------------------
