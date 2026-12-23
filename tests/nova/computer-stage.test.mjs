@@ -112,15 +112,13 @@ test('the glass only shows: no input, no listening, no files', () => {
   assert.equal(stageSource.match(/File\.|WriteAll|Out-File|Set-Content/g).length, 1, 'only the review picture is written');
 });
 
-test('the glass sits angled in the corner so most of the screen stays free', () => {
-  assert.match(stageSource, /RenderTransformOrigin = new Point\(1, 1\), RenderTransform = Angle\(\)/);
-  assert.match(stageSource, /new ScaleTransform\(0\.78, 0\.66\)/);
-  assert.match(stageSource, /new SkewTransform\(-7, 0\)/);
-  assert.match(stageSource, /new RotateTransform\(-3\.5\)/);
-  assert.match(stageSource, /board\.Left = area\.Right - board\.Width - 4;/);
-  assert.doesNotMatch(stageSource, /\(area\.Width - board\.Width\) \/ 2/);
-});
-const run = (args, options = {}) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', ...args], { encoding: 'utf8', timeout: 90_000, windowsHide: true, ...options });
+test('the glass board is centered in its original place, never angled over the typing area', () => {
+  assert.match(stageSource, /HorizontalAlignment = HorizontalAlignment\.Center, VerticalAlignment = VerticalAlignment\.Center/);
+  assert.match(stageSource, /board = Bare\(600, 300\)/);
+  assert.match(stageSource, /board\.Left = area\.Left \+ \(area\.Width - board\.Width\) \/ 2;/);
+  assert.match(stageSource, /board\.Top = top \? area\.Top \+ 4 : area\.Bottom - board\.Height \+ 12;/);
+  assert.doesNotMatch(stageSource, /RenderTransform = Angle\(\)|SkewTransform|RotateTransform\(-3\.5\)/);
+});const run = (args, options = {}) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', ...args], { encoding: 'utf8', timeout: 90_000, windowsHide: true, ...options });
 
 test('Windows draws the glass keyboard', { skip: !windows }, () => {
   const png = process.env.JACO_STAGE_PICTURE || path.join(os.tmpdir(), `jaco-glass-${process.pid}.png`);
