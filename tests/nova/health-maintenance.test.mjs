@@ -130,3 +130,23 @@ test('pause during archive prevents source removal and rolls staging back',async
   assert.deepEqual(fs.readFileSync(f.log),original);
   assert.deepEqual(fs.readdirSync(f.archive),[]);
 });
+test('Windows cache compression and rollback preserve content in a temporary profile',{skip:process.platform!=='win32'},async t=>{
+  const {maintainCache}=await import('../../agents/lib/health-maintenance.mjs');
+  const {createHash}=await import('node:crypto');
+  const {execFile}=await import('node:child_process');
+  const {promisify}=await import('node:util');
+  const f=fixture(t);
+  const local=(exe,args,opts)=>promisify(execFile)(exe,args,{...opts,env:{...opts.env,LOCALAPPDATA:f.root}});
+  const bytes=Buffer.alloc(500000,65);
+  const hash=createHash('sha512').update(bytes).digest('hex');
+  const parent=path.join(f.root,'npm-cache','_cacache','content-v2','sha512',hash.slice(0,2),hash.slice(2,4));
+  fs.mkdirSync(parent,{recursive:true});
+  const file=path.join(parent,hash.slice(4));
+  fs.writeFileSync(file,bytes);
+  assert.equal(await maintainCache(f.root,'',local),'NO_MATCH');
+  fs.utimesSync(file,1000000000,1000000000);
+  assert.equal(await maintainCache(f.root,'',local),'VERIFIED '+hash);
+  assert.deepEqual(fs.readFileSync(file),bytes);
+  assert.equal(await maintainCache(f.root,hash,local),'RESTORED');
+  assert.deepEqual(fs.readFileSync(file),bytes);
+});
