@@ -110,3 +110,31 @@ test('visible pointer uses a slow shared glide duration and honors reduced motio
   assert.match(script, /clearTimeout\(ringTimer\)/);
   assert.doesNotThrow(() => new Function(script));
 });
+
+test('live handoff rejects stale targets and does not send an instruction as a second model question', async () => {
+  const cdp=fakeCdp(), calls=[];
+  const overlay=createAuraOverlay({CDPSession:cdp.Session, activity:()=>({missionId:'mission-live',phase:'PLANNING'}),
+    fetchImpl:async url=>{calls.push(url);return {json:async()=>({success:true,missionId:'mission-live',queuedForNextPlanningBoundary:true})};}});
+  await overlay.attach({id:'live',webSocketDebuggerUrl:'ws://test'});
+  const send = payload => cdp.fire('Runtime.bindingCalled',{name:OVERLAY_BINDING,executionContextId:7,payload:JSON.stringify(payload)});
+  send({type:'stop',target:'mission-old'});
+  send({type:'chat',target:'mission-live',text:'pause after this step'});
+  await settle();
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].endsWith('/mission-live/steer'));
+  assert.ok(cdp.sent.at(-1).params.expression.includes('queued'));
+});
+
+test('uncertain mission submission checks the same receipt and never posts twice', async () => {
+  const cdp=fakeCdp(), calls=[];
+  const overlay=createAuraOverlay({CDPSession:cdp.Session,activity:()=>({missionId:null,phase:'READY'}),
+    fetchImpl:async url=>{calls.push(url); throw Error('disconnected');}});
+  await overlay.attach({id:'live',webSocketDebuggerUrl:'ws://test'});
+  for(let i=0;i<2;i++){
+    cdp.fire('Runtime.bindingCalled',{name:OVERLAY_BINDING,executionContextId:7,payload:JSON.stringify({type:'start',target:null,text:'check the project'})});
+    await settle();
+  }
+  assert.equal(calls.filter(url=>url.endsWith('start-goal')).length,1);
+  assert.equal(calls.length,3);
+  assert.equal(calls[1],calls[2]);
+});
