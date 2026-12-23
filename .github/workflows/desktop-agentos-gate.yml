@@ -48,6 +48,10 @@ on:
       - 'tests/nova/operator-presence.test.mjs'
       - 'tests/nova/witness-perception.test.mjs'
       - 'tests/nova/desktop-uia-focus.test.mjs'
+      - 'runtime/scripts/windows/jaco-uia-bridge.ps1'
+      - 'runtime/src/server/screen/**'
+      - 'tests/nova/uia-bridge-live.test.mjs'
+      - 'tests/fixtures/uia-test-window.ps1'
       - 'openspec/changes/aura-continuous-witness/**'
       - 'runtime/src/components/AuraDesktopMonitor.tsx'
       - 'runtime/src/components/AuraLiveStage.tsx'
@@ -182,7 +186,8 @@ jobs:
             'agents/aura-desktop-vm.ps1',
             'agents/aura-desktop-acceptance.ps1',
             'agents/windows-wmi-read.ps1',
-            'agents/input-bridge.ps1'
+            'agents/input-bridge.ps1',
+            'runtime/scripts/windows/jaco-uia-bridge.ps1'
           )
           $failed = $false
           foreach ($file in $files) {
@@ -253,6 +258,12 @@ jobs:
           $src = Get-Content $bridge -Raw
           if ($src -notmatch 'InvokePattern') { throw 'UIA bridge lacks InvokePattern support' }
           if ($src -notmatch 'ValuePattern') { throw 'UIA bridge lacks ValuePattern support' }
+
+      - name: UIA bridge presses and types only what was seen, in a real window
+        shell: pwsh
+        run: |
+          node --test --test-reporter=spec tests/nova/uia-bridge-live.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'UIA_BRIDGE_LIVE_CONTRACT_FAILED' }
 
       - name: Verify fail-closed AgentOS startup gate
         shell: powershell

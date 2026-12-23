@@ -1,0 +1,165 @@
+// One test per finding from the review of jaco_see and jaco_act (2026-12-22).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createScreenSession } from '../../runtime/src/server/screen/screenSession.mjs';
+import { createScreenTurn } from '../../runtime/src/server/screen/screenTurn.mjs';
+import { encodePng } from '../../runtime/src/server/connected/liveImage.mjs';
+import { createWitnessPerception, inspectPublishedFrame } from '../../agents/lib/witness-perception.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const GRANT = { enabled: true, allowed_processes: ['notepad'], allow_invoke: true, allow_value_set: true, allow_toggle: true, allow_select: true, allow_scroll: true, expires_at: '2099-01-01T00:00:00Z' };
+const button = (name, extra = {}) => ({ name, automationId: '', controlType: 'Button', className: 'Button', enabled: true, offscreen: false, patterns: ['Invoke'], rect: { x: 10, y: 10, width: 60, height: 20 }, ...extra });
+const field = (name, extra = {}) => button(name, { controlType: 'Edit', className: 'Edit', patterns: ['Value'], value: '', ...extra });
+const temp = t => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-review-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
+
+// The real desktop client, bundled from TypeScript, with only the PowerShell process replaced.
+let clientModule;
+async function realClient(t, state) {
+  clientModule ||= (async () => {
+    const { build } = createRequire(path.join(root, 'runtime/package.json'))('esbuild');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-client-')), outfile = path.join(dir, 'client.mjs');
+    process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+    await build({ entryPoints: [path.join(root, 'runtime/src/server/desktop/desktopHandsOff.ts')], bundle: true, platform: 'node', format: 'esm', outfile, logLevel: 'silent' });
+    return import(pathToFileURL(outfile).href);
+  })();
+  const { DesktopHandsOffClient } = await clientModule, dir = temp(t), client = new DesktopHandsOffClient(dir);
+  client.configureGrant({ ...GRANT, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+  client.requests = [];
+  client.runBridge = async request => {
+    client.requests.push(structuredClone(request)); state.onRequest?.(request);
+    if (request.command === 'observe') return state.window ? { ok: true, data: structuredClone({ window: state.window, root: { name: state.window.name, controlType: 'Window', children: state.children } }) } : { ok: false, error: 'gone' };
+    if (request.command === 'windows') { const windows = structuredClone(state.windows || [state.window]); await new Promise(r => setTimeout(r, 20)); return { ok: true, data: { windows } }; }
+    return state.act(request);
+  };
+  return { client, ledger: () => fs.readFileSync(path.join(dir, '.jaco/state/desktop-hands-off/action-ledger.jsonl'), 'utf8') };
+}
+const notes = (children, extra = {}) => ({ window: { hwnd: 7, processId: 70, processName: 'notepad', name: 'Notes', rect: { x: 0, y: 0, width: 200, height: 100 } }, children, act: () => ({ ok: true, data: {} }), ...extra });
+const session = (client, extra = {}) => createScreenSession({ observe: hwnd => client.observe(hwnd), execute: action => client.executeVerified(action), listWindows: () => client.listWindows(-1), grant: () => GRANT, frame: () => null, imagesAllowed: () => false, taskEnabled: () => true, ...extra });
+const see = (s, options = {}) => s.see({ holder: 'a', ...options });
+const act = (s, view, label, action, extra = {}) => s.act({ holder: 'a', viewId: view.viewId, element: view.elements.find(e => e.label === label).n, action, image: false, ...extra });
+
+test('1. the bridge compares the whole name', () => {
+  const bridge = fs.readFileSync(path.join(root, 'runtime/scripts/windows/jaco-uia-bridge.ps1'), 'utf8');
+  assert.doesNotMatch(bridge, /-notlike "\*\$wantedName\*"/); // the behaviour itself is tested in uia-bridge-live.test.mjs
+});
+
+test('2. a document or a field that changed after the last look is not touched', async t => {
+  for (const [label, action, change] of [
+    ['Save', 'click', s => { s.window.name = 'Payroll'; }],
+    ['Body', 'type', s => { s.children[1].value = 'written by the user'; }],
+  ]) {
+    let dispatched = 0;
+    const state = notes([button('Save'), field('Body', { value: 'old' })], { act: () => { dispatched++; return { ok: true, data: {} }; } });
+    const { client } = await realClient(t, state), s = session(client), view = await see(s);
+    // The session's own check is the first observe after see(). The change comes right after it.
+    let looks = 0; state.onRequest = r => { if (r.command === 'observe' && ++looks === 2) change(state); };
+    await assert.rejects(act(s, view, label, action, { text: 'x' }), /SCREEN_CHANGED/); assert.equal(dispatched, 0);
+  }
+  // The bridge gets what was seen, so it can check once more in the same moment as it acts.
+  const state = notes([field('Body', { value: 'old' })]), { client } = await realClient(t, state), s = session(client);
+  await act(s, await see(s), 'Body', 'type', { text: 'x' });
+  assert.deepEqual(client.requests.find(r => r.command === 'set_value').expected, { title: 'Notes', processId: 70, value: 'old' });
+  // A field already changed before the action is refused as well.
+  const view = await see(s); state.children[0].value = 'new'; await assert.rejects(act(s, view, 'Body', 'type', { text: 'x' }), /SCREEN_CHANGED/);
+});
+
+test('3. secrets and payments are left to the user, however the label is written', async t => {
+  const secret = ['Säkerhetskod', 'Sa\u0308kerhetskod', 'BankID', 'Kortnummer', 'Card number', 'ＣＶＣ', 'CVV2', 'PIN-kod', 'Pass\u00adword', 'Engångskod', 'Verifieringskod', 'Security code', 'Personnummer', 'API-nyckel'];
+  const secretIds = ['txtSecurityCode', 'card_number', 'loginPwd', 'OTPCode', 'cvc'];
+  const payment = ['Slutför beställning', 'Purchase', 'Betala nu', 'Köp', 'Ko\u0308p nu', 'Ｐａｙ', 'Buy\u200b now', 'Bekräfta köp', 'Place your order', 'Godkänn betalning', 'Swisha 200 kr', 'Pay $20', 'Start my subscription'];
+  const paymentIds = ['btnBuyNow', 'PlaceOrderButton', 'checkout_submit'];
+  const fine = ['Kopiera', 'Payments overview', 'Spara', 'Pinned tabs', 'Shopping list', 'Secretary', 'Tokenizer', 'Reorder rows', 'Bekräfta'];
+  const state = notes([...secret.map(n => field(n, { value: 'v-secret' })), ...secretIds.map((id, i) => field(`Field ${i}`, { automationId: id, value: 'v-secret' })), field('Unnamed', { isPassword: true, value: 'v-secret' }),
+    ...payment.map(n => button(n)), ...paymentIds.map((id, i) => button(`Go ${i}`, { automationId: id })), ...fine.map(n => button(n))]);
+  const { client } = await realClient(t, state), view = await see(session(client));
+  assert.ok(!JSON.stringify(view).includes('v-secret'));
+  const blocked = view.elements.map(e => [e.label, e.blocked]);
+  assert.deepEqual(blocked.slice(0, 20).filter(([, b]) => b !== 'SECRET_FIELD'), []);
+  assert.deepEqual(blocked.slice(20, 20 + payment.length + paymentIds.length).filter(([, b]) => b !== 'PAYMENT_NEEDS_OPERATOR'), []);
+  // "Bekräfta" next to a card number field commits a payment. In an ordinary window it does not.
+  assert.deepEqual(blocked.slice(-fine.length).filter(([, b]) => b), [['Bekräfta', 'PAYMENT_NEEDS_OPERATOR']]);
+  state.children = [button('Bekräfta'), field('Body')]; const s = session(client), plain = await see(s);
+  assert.deepEqual(plain.elements[0].can, ['click']);
+  await assert.rejects(act(s, plain, 'Body', 'type', { text: '4242 4242 4242 4242' }), /SCREEN_SECRET_FIELD/);
+  // The payment step can appear after the look.
+  state.children = [button('Bekräfta'), field('Kortnummer')]; await assert.rejects(act(s, plain, 'Bekräfta', 'click'), /SCREEN_CHANGED/);
+});
+
+test('4. what the operator switched off in Capabilities stays off', async t => {
+  const state = notes([button('Save'), field('Body')]), { client } = await realClient(t, state), off = new Set();
+  const s = session(client, { taskEnabled: id => !off.has(id), imagesAllowed: () => true });
+  const view = await see(s, { image: false }); off.add('desktop-invoke');
+  await assert.rejects(act(s, view, 'Save', 'click'), /SCREEN_TURNED_OFF_BY_OPERATOR/);
+  off.add('desktop-action'); await assert.rejects(act(s, view, 'Body', 'type', { text: 'x' }), /SCREEN_TURNED_OFF_BY_OPERATOR/);
+  assert.ok((await see(s, { image: false })).elements.every(e => !e.can.length));
+  off.add('screenshot'); assert.equal((await see(s)).imageUnavailable, 'SCREEN_IMAGES_TURNED_OFF');
+  off.add('desktop-observe'); await assert.rejects(see(s), /SCREEN_TURNED_OFF_BY_OPERATOR/);
+  assert.ok(client.requests.every(r => ['observe', 'windows'].includes(r.command)));
+  assert.throws(() => createScreenSession({}), /taskEnabled/, 'a forgotten switch is an error, not a yes');
+});
+
+test('5. typed text that becomes a window title, a tab or an error never reaches the action log', async t => {
+  const state = notes([field('Body'), button('private words', { controlType: 'TabItem', patterns: ['SelectionItem'] }), button('Save')]);
+  state.act = r => { state.window.name = 'private words - Notepad'; return r.command === 'select' ? { ok: false, error: "element 'private words' is disabled" } : { ok: true, data: { element: { name: r.selector.name, controlType: r.selector.controlType }, window: { name: state.window.name } } }; };
+  const { client, ledger } = await realClient(t, state), s = session(client);
+  await act(s, await see(s), 'Body', 'type', { text: 'private words' });
+  await act(s, await see(s), 'private words', 'click'); await act(s, await see(s), 'private words', 'select'); await act(s, await see(s), 'Save', 'click');
+  assert.ok(!ledger().includes('private words'), ledger());
+  assert.match(ledger(), /"processName":"notepad"/); assert.match(ledger(), /"name":"Save"/, 'which button was pressed is still on record');
+});
+
+const picture = (width = 200, height = 100) => encodePng({ width, height, data: Buffer.alloc(width * height * 3, 120) });
+test('6. the picture reaches the chat, and never while a secret can be on screen', async t => {
+  // A frame as the real publisher writes it.
+  const dir = temp(t), perception = createWitnessPerception({ publishDir: dir, intervalMs: 150, capture: async () => ({ ok: true, sessionId: 1, width: 200, height: 100, capture: { x: 0, y: 0, width: 200, height: 100 }, png: picture() }) });
+  perception.start(); t.after(() => perception.stop());
+  for (let i = 0; i < 50 && inspectPublishedFrame(dir).state !== 'OK'; i++) await new Promise(r => setTimeout(r, 50));
+  const state = notes([button('Save')]), { client } = await realClient(t, state);
+  const live = (extra = {}) => session(client, { frame: () => inspectPublishedFrame(dir), imagesAllowed: () => true, blockedProcesses: ['keepass'], blockedTitle: /windows security/i, ...extra });
+  const view = await see(live()); assert.ok(view.image?.data, view.imageUnavailable); assert.equal(view.image.width, 200);
+
+  const vault = { hwnd: 9, processId: 90, processName: 'KeePass', name: 'Vault' }, prompt = { hwnd: 9, processId: 91, processName: 'explorer', name: 'Windows Security' };
+  for (const extra of [vault, prompt]) { state.windows = [state.window, extra]; const v = await see(live()); assert.equal(v.imageUnavailable, 'CREDENTIAL_WINDOW_OPEN'); assert.ok(!v.windows.some(w => w.hwnd === 9)); }
+  // Open only at the first or only at the last listing: the frame may still show it.
+  for (const when of [1, 2]) { let n = 0; state.onRequest = r => { if (r.command === 'windows') state.windows = ++n === when ? [state.window, vault] : [state.window]; }; assert.equal((await see(live())).imageUnavailable, 'CREDENTIAL_WINDOW_OPEN', `listing ${when}`); }
+  state.onRequest = null; state.windows = null;
+  state.children = [field('Kortnummer')]; assert.equal((await see(live())).imageUnavailable, 'SECRET_FIELD_IN_WINDOW');
+  state.children = [button('Save')]; await perception.stop();
+  assert.equal((await see(live({ frameWaitMs: 300 }))).image, undefined, 'a frame from before the check is not used');
+});
+
+test('6b. a fresh window list is never an answer that was already on its way', async t => {
+  const state = notes([]), { client } = await realClient(t, state);
+  const old = client.listWindows(); await new Promise(r => setTimeout(r, 5));
+  state.windows = [state.window, { hwnd: 9, processName: 'KeePass', name: 'Vault' }];
+  assert.equal((await client.listWindows(-1)).data.windows.length, 2); await old;
+});
+
+test('7. an active assistant gives way when others have waited two minutes', () => {
+  let at = 0; const turn = createScreenTurn({ now: () => at });
+  turn.claim('claude', 'Claude'); turn.finish('claude');
+  for (; at < 3_600_000; at += 20_000) { assert.equal(turn.claim('claude', 'Claude').ok, true, 'alone it keeps the screen'); turn.finish('claude'); }
+  const from = at; let served = null;
+  for (; at < from + 600_000 && served === null; at += 20_000) {
+    if (turn.claim('gpt', 'ChatGPT').ok) { served = at - from; break; }
+    if (turn.claim('claude', 'Claude').ok) turn.finish('claude');
+  }
+  assert.ok(served !== null && served <= 160_000, `served after ${served}`);
+  assert.equal(turn.claim('claude', 'Claude').position, 1, 'the first one waits its turn'); at += 200_000;
+  assert.equal(turn.claim('claude', 'Claude').ok, false, 'a running action is never cut off');
+});
+
+test('8. an outcome nobody could read is UNKNOWN, also when the executor breaks', async t => {
+  const state = notes([button('Save')]); state.act = () => { state.window = null; return { ok: true, data: {} }; };
+  const { client } = await realClient(t, state), s = session(client);
+  assert.equal((await act(s, await see(s), 'Save', 'click')).outcome, 'UNKNOWN');
+  const again = notes([button('Save')]), other = (await realClient(t, again)).client;
+  const broken = session(other, { execute: async () => { throw new Error('pipe closed'); } });
+  assert.equal((await act(broken, await see(broken), 'Save', 'click')).outcome, 'UNKNOWN');
+});
