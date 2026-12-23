@@ -8,7 +8,8 @@ const MAX_ITEMS = 20, READ = 120;
 const TOOL = /^[a-z0-9][a-z0-9_.:-]{0,59}$/i, ID = /^[A-Za-z0-9_.:-]{1,120}$/;
 const SECRET_PATH = /(^|[\\/])(\.env(\..*)?|\.npmrc|id_[a-z0-9]+|.*\.(pem|key|pfx|p12|kdbx))$/i;
 
-export function readWork({ bus, after = null, secrets = [] }) {
+/** output: also what a step printed. Only the window on this computer asks for it; it is never sent anywhere. */
+export function readWork({ bus, after = null, secrets = [], output = false }) {
   const rows = bus.listEvents(READ).slice().sort((a, b) => a.seq - b.seq);
   const last = rows.at(-1)?.seq || 0;
   // The first read only says where "now" is. Old work is never replayed as if it happened again.
@@ -38,7 +39,8 @@ export function readWork({ bus, after = null, secrets = [] }) {
     else if (row.type === 'NOVA_ACTION_RESULT' && TOOL.test(String(p.type || '')))
       // "verified" only when the receipt itself proves it. Done without proof is said as exactly that.
       items.push({ ...base, kind: 'result', tool: p.type, state: p.outcomeUnknown === true ? 'unknown' : p.ok !== true ? 'failed' : p.verified === true ? 'verified' : 'unverified',
-        ...(Number.isInteger(p.result?.exitCode) ? { exitCode: p.result.exitCode } : {}) });
+        ...(Number.isInteger(p.result?.exitCode) ? { exitCode: p.result.exitCode } : {}),
+        ...(output ? { output: [p.result?.output, p.result?.stdout, p.result?.stderr, p.error, p.result?.error].filter(v => typeof v === 'string' && v).join('\n').slice(0, 20_000) } : {}) });
     else if (row.type === 'NOVA_PLANNING_RESULT' && p.completionProposed)
       items.push({ ...base, kind: 'answer', say: safeCognitiveText(typeof p.reason === 'string' ? p.reason : '', 3000, secrets) });
     else if (row.type === 'NOVA_PLANNING_RESULT' && p.error && bus.getMission(mission)?.status === 'BLOCKED') items.push({ ...base, kind: 'stopped', say: clean(p.error, 200) });

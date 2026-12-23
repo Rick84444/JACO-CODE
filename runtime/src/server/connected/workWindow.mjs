@@ -1,0 +1,158 @@
+// A real PowerShell window on this computer that shows every tool Aura and the connected chats use: what runs, what it
+// printed and how it went (operator 2026-12-23: "everything that uses tools must run visibly, so I can verify it").
+//
+// The window shows, it does not run. The work goes through the same executors, rules and receipts as before, and the
+// window reads what they recorded. Typing in it does nothing and closing it stops nothing. It never takes the keyboard:
+// it opens without focus, so the person can keep writing in another program.
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { redactTerminal } from '../mcp/auraTerminals.mjs';
+import { readWork } from './workFeed.mjs';
+
+const POLL_MS = 700, STARTING_MS = 15_000, ALIVE_MS = 4_000, QUIET_MS = 15 * 60_000, MAX_LINES = 40, MAX_LINE = 400;
+const WORDS = {
+  sv: { title: 'JACO - Aura arbetar', hint: 'Här ser du allt Aura kör. Fönstret visar bara: det du skriver här körs inte, och stänger du det fortsätter arbetet.',
+    ok: 'klart', verified: 'klart och bevisat', unverified: 'klart, men inte bevisat', failed: 'misslyckades', unknown: 'okänt resultat, kontrollera', waiting: 'väntar på ditt godkännande', more: 'rader till visas inte', check: 'Svaret stämmer med bevisen.', nocheck: 'Allt i svaret är inte bevisat.', stopped: 'Arbetet stannade' },
+  en: { title: 'JACO - Aura is working', hint: 'Everything Aura runs is shown here. The window only shows: what you type is not run, and closing it does not stop the work.',
+    ok: 'done', verified: 'done and proven', unverified: 'done, not proven', failed: 'failed', unknown: 'unknown outcome, check it', waiting: 'waiting for your approval', more: 'more lines not shown', check: 'The answer matches the proof.', nocheck: 'Not everything in the answer is proven.', stopped: 'The work stopped' },
+};
+
+// ASCII only: Windows PowerShell 5.1 reads a script without a byte order mark in the local code page. All text comes from the feed.
+export const VIEWER = String.raw`param([string]$Feed, [int]$Owner = 0, [int]$Linger = 6)
+$ErrorActionPreference = 'SilentlyContinue'
+$utf8 = New-Object Text.UTF8Encoding $false
+try { [Console]::OutputEncoding = $utf8 } catch { }
+try { $Host.UI.RawUI.BackgroundColor = 'Black'; $Host.UI.RawUI.ForegroundColor = 'Green'; Clear-Host } catch { }
+$alive = "$Feed.alive"; $closed = "$Feed.closed"
+$colour = @{ note = 'DarkGray'; say = 'White'; cmd = 'Green'; out = 'Gray'; ok = 'Green'; warn = 'Yellow'; bad = 'Red' }
+$stream = New-Object IO.FileStream $Feed, 'Open', 'Read', 'ReadWrite, Delete'
+$reader = New-Object IO.StreamReader $stream, $utf8
+$open = 0; $quiet = [Diagnostics.Stopwatch]::StartNew(); $beat = [Diagnostics.Stopwatch]::StartNew()
+[IO.File]::WriteAllText($alive, '1')
+while ($true) {
+  if ($beat.ElapsedMilliseconds -gt 1000) { [IO.File]::WriteAllText($alive, '1'); $beat.Restart() }
+  $line = $reader.ReadLine()
+  if ($null -eq $line) {
+    $gone = $Owner -gt 0 -and -not (Get-Process -Id $Owner)
+    if ($gone -or ($open -le 0 -and $quiet.Elapsed.TotalSeconds -ge $Linger)) { break }
+    Start-Sleep -Milliseconds 60
+    continue
+  }
+  $quiet.Restart()
+  $row = $null; try { $row = $line | ConvertFrom-Json } catch { }
+  if ($null -eq $row) { continue }
+  if ($row.k -eq 'title') { try { $Host.UI.RawUI.WindowTitle = [string]$row.t } catch { }; continue }
+  $ink = $colour[[string]$row.k]; if (-not $ink) { $ink = 'Gray' }
+  if ($row.k -eq 'cmd') {
+    $open++
+    Write-Host -NoNewline -ForegroundColor DarkGreen ([string]$row.p)
+    $text = [string]$row.t; $wait = [Math]::Min(14, [int](700 / [Math]::Max(1, $text.Length)))
+    foreach ($c in $text.ToCharArray()) { Write-Host -NoNewline -ForegroundColor $ink $c; if ($wait -gt 0) { Start-Sleep -Milliseconds $wait } }
+    Write-Host ''
+  } else {
+    if ($row.end) { $open-- }
+    Write-Host -ForegroundColor $ink ([string]$row.t)
+  }
+}
+$reader.Close()
+[IO.File]::WriteAllText($closed, '1')
+Remove-Item -LiteralPath $alive, $Feed -Force
+`;
+// Window style 4: show the window, leave the active one active. The arguments are our own paths and a number.
+export const OPENER = `Dim a : Set a = WScript.Arguments
+CreateObject("WScript.Shell").Run "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File " & Chr(34) & a(0) & Chr(34) & " -Feed " & Chr(34) & a(1) & Chr(34) & " -Owner " & a(2), 4, False
+`;
+
+// Nothing in the text may steer the terminal: no escape codes, no control characters, no reversed writing.
+export const plainText = value => redactTerminal(String(value ?? '').replace(/\r\n?/g, '\n'))
+  .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\t/g, '  ').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
+const textOf = result => typeof result?.output === 'string' ? result.output : Array.isArray(result?.content) ? result.content.filter(c => c?.type === 'text').map(c => c.text).join('\n') : '';
+const stateOf = result => result?.isError === true || result?.success === false || ['FAILED', 'REJECTED'].includes(result?.status) ? 'failed'
+  : result?.verified === true ? 'verified' : ['PENDING_APPROVAL', 'RUNNING'].includes(result?.status) ? 'waiting' : result?.status === 'UNKNOWN' || result?.outcomeUnknown === true ? 'unknown' : 'ok';
+const oneLine = value => plainText(value).replace(/\s+/g, ' ').trim();
+
+export const workWindowEnabled = (env = process.env, platform = process.platform) =>
+  platform === 'win32' && env.JACO_VISIBLE_WORK !== '0' && (env.JACO_VISIBLE_WORK === '1' || env.JACO_START_MODE === 'production');
+
+export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), language = () => 'en', secrets = () => [], pid = process.pid, now = Date.now, spawnImpl = spawn }) {
+  let feed = null, openedAt = 0, quietUntil = 0, count = 0, cursor = null, timer = null;
+  const words = () => WORDS[language() === 'sv' ? 'sv' : 'en'];
+  const exists = file => { try { return fs.statSync(file); } catch { return null; } };
+
+  function isOpen() {
+    if (!feed || exists(feed + '.closed')) return false;
+    const beat = exists(feed + '.alive');
+    if (beat) { if (now() - beat.mtimeMs < ALIVE_MS) return true; }
+    else if (now() - openedAt < STARTING_MS) return true;
+    // It stopped without saying goodbye: the person closed it. Leave them in peace for a while.
+    if (beat) quietUntil = now() + QUIET_MS;
+    for (const end of ['', '.alive', '.closed']) fs.rmSync(feed + end, { force: true });
+    feed = null;
+    return false;
+  }
+  function write(rows) {
+    if (!enabled || !rows.length) return false;
+    try {
+      const text = rows.map(row => JSON.stringify(row) + '\n').join('');
+      if (isOpen()) { fs.appendFileSync(feed, text); return true; }
+      if (now() < quietUntil) return false;
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const viewer = path.join(dir, 'show-work.ps1'), opener = path.join(dir, 'open-window.vbs');
+      fs.writeFileSync(viewer, VIEWER); fs.writeFileSync(opener, OPENER);
+      feed = path.join(dir, `work-${pid}-${++count}.jsonl`);
+      for (const end of ['.alive', '.closed']) fs.rmSync(feed + end, { force: true });
+      fs.writeFileSync(feed, [{ k: 'title', t: words().title }, { k: 'note', t: words().hint }, { k: 'note', t: '' }].map(row => JSON.stringify(row) + '\n').join('') + text, { mode: 0o600 });
+      openedAt = now();
+      const child = spawnImpl('wscript.exe', ['//B', '//Nologo', opener, viewer, feed, String(pid)], { windowsHide: true, stdio: 'ignore', detached: true });
+      child.on?.('error', () => { quietUntil = now() + QUIET_MS; });
+      child.unref?.();
+      return true;
+    } catch { return false; } // The work matters more than the picture of it.
+  }
+  const started = (who, tool, target = '') => ({ k: 'cmd', p: `${oneLine(who).slice(0, 24)} > `, t: [oneLine(tool), oneLine(target)].filter(Boolean).join(' ').slice(0, MAX_LINE) });
+  const printed = value => {
+    const lines = plainText(value).split('\n').map(line => line.trimEnd()).filter(Boolean), left = lines.length - MAX_LINES;
+    return [...lines.slice(0, MAX_LINES).map(line => ({ k: 'out', t: '  ' + line.slice(0, MAX_LINE) })), ...(left > 0 ? [{ k: 'note', t: `  ... ${left} ${words().more}` }] : [])];
+  };
+  const ended = (tool, state, exitCode) => ({ k: ['ok', 'verified'].includes(state) ? 'ok' : state === 'failed' ? 'bad' : 'warn', end: true,
+    t: `  = ${oneLine(tool).slice(0, 60)}: ${words()[state] || words().unknown}${Number.isInteger(exitCode) ? ` (exit ${exitCode})` : ''}` });
+
+  function missions() {
+    const read = readWork({ bus, after: cursor, secrets: secrets(), output: true });
+    cursor = read.cursor;
+    const rows = [];
+    for (const item of read.items) {
+      if (item.kind === 'start') { if (item.say) rows.push({ k: 'say', t: '' }, { k: 'say', t: 'Aura: ' + oneLine(item.say) }); rows.push(started('aura', item.tool, item.target)); }
+      else if (item.kind === 'result') rows.push(...printed(item.output), ended(item.tool, item.state, item.exitCode));
+      else if (item.kind === 'answer' && item.say) rows.push({ k: 'say', t: '' }, { k: 'say', t: 'Aura: ' + oneLine(item.say).slice(0, 1200) });
+      else if (item.kind === 'check') rows.push({ k: item.state === 'verified' ? 'ok' : 'warn', t: item.state === 'verified' ? words().check : words().nocheck });
+      else if (item.kind === 'stopped') rows.push({ k: 'warn', t: `${words().stopped}: ${oneLine(item.say)}` });
+    }
+    write(rows);
+  }
+  return {
+    start() {
+      if (!enabled || timer) return;
+      try { cursor = readWork({ bus }).cursor; } catch { cursor = null; }
+      timer = setInterval(() => { try { missions(); } catch { /* the next look continues from the same place */ } }, POLL_MS);
+      timer.unref?.();
+    },
+    stop() { clearInterval(timer); timer = null; },
+    look: missions,
+    /** One tool in a chat answer: Aura's reading tools have no mission event. */
+    chatStep({ name, state }) { return write(state === 'running' ? [started('aura', name)] : [ended(name, state)]); },
+    /** Shows a tool while it runs. The result and the error pass through untouched, whatever happens to the window. */
+    async during(who, tool, target, run) {
+      write([started(who, tool, target)]);
+      try {
+        const result = await run();
+        try { write([...printed(textOf(result)), ended(tool, stateOf(result), result?.exitCode)]); } catch { /* display only */ }
+        return result;
+      } catch (error) {
+        write([...printed(error?.message || error), ended(tool, 'failed')]);
+        throw error;
+      }
+    },
+  };
+}

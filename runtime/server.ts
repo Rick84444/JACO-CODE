@@ -44,6 +44,7 @@ import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES } from './
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
 import { readWork } from './src/server/connected/workFeed.mjs';
+import { createWorkWindow } from './src/server/connected/workWindow.mjs';
 import { createChatProgress } from './src/server/connected/chatProgress.mjs';
 import { changePreview } from './src/lib/changePreview.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/connected/cognitiveQuestionToolbox.mjs';
@@ -1407,8 +1408,16 @@ const notifyPhone = async (action) => {
   };
 
   // Actually runs an approved shell command safely using spawn with timeout and strict validation.
-  const executeTerminalAction = (action: PendingAction) => {
+  // Everything that uses a tool is shown in one window on this computer while it runs (JACO_VISIBLE_WORK=0 turns it off).
+  const workWindow = createWorkWindow({ bus: connectedRuntime.bus, dir: path.join(process.env.JACO_DATA_DIR || path.join(WORKSPACE_ROOT, '.jaco'), 'work-window'),
+    language: () => readOperatorLanguage({ ...process.env, JACO_WORKSPACE_ROOT: WORKSPACE_ROOT }) || 'en',
+    secrets: (() => Object.entries(process.env).filter(([key]) => /secret|token|password|api_?key/i.test(key)).map(([, value]) => value).filter(Boolean)) as any });
+  workWindow.start();
+  const executeTerminalAction = (action: PendingAction): Promise<void> => {
     if (refuseLegacyLinkTerminalAction(action)) return Promise.resolve();
+    return workWindow.during('jaco', 'terminal', action.command || [action.executable, ...(action.args || [])].join(' '), async () => { await runTerminalAction(action); return action.result; }).then(() => {});
+  };
+  const runTerminalAction = (action: PendingAction) => {
     return new Promise<void>((resolve) => {
       let executable = action.executable;
       let args = action.args || [];
@@ -1501,6 +1510,9 @@ const notifyPhone = async (action) => {
   };
 
   const executeFileWriteAction = async (action: PendingAction) => {
+    await workWindow.during('jaco', 'file-write', action.targetFilePath || '', async () => { await writeApprovedFile(action); return { status: action.status === 'failed' ? 'FAILED' : 'DONE' }; });
+  };
+  const writeApprovedFile = async (action: PendingAction) => {
     let applied = false;
     try {
       if (action.fullPath && action.newContent) {
@@ -2989,7 +3001,7 @@ const notifyPhone = async (action) => {
   const runLinkTool = (mode: 'call' | 'change') => linkConnectionRoute(async req => {
     const connection = String(req.body?.connection || ''), tool = String(req.body?.tool || '').slice(0, 128);
     try {
-      const result = await linkConnections[mode](connection, tool, req.body?.arguments ?? {});
+      const result = await workWindow.during('chat', `${connection}.${tool}`, '', () => linkConnections[mode](connection, tool, req.body?.arguments ?? {}));
       seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: !result.isError, receipt: { server: connection, tool, mode, isError: result.isError } });
       return result;
     } catch (error: any) {
@@ -3041,7 +3053,11 @@ const notifyPhone = async (action) => {
     },
   });
   const workspaceRoute = (name: string, run: (req: express.Request) => any) =>
-    linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), run));
+    linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {
+      // "status" only reads a receipt that was already shown.
+      const body = req.body || {}, target = body.code ? `${body.language}: ${body.code}` : body.path || body.query || body.name || body.expectedName || '';
+      return workWindow.during(String(body.chat || 'chat'), name, String(target), async () => run(req));
+    }));
   const liveView = createLiveView({
     access: () => linkWorkspace.accessLevel(),
     receipts: () => projectLinkReceipts(linkWorkspace.receiptActions(), (id: string) => linkWorkspace.status(id), 30),
@@ -6643,7 +6659,8 @@ const notifyPhone = async (action) => {
         bus:connectedRuntime.bus,workstream:seerLiveWorkstream,limit:30,
         secrets:Object.entries(process.env).filter(([key])=>/secret|token|password|api_?key/i.test(key)).map(([,value])=>value).filter(Boolean),
       }), planningMode ? '' : userMsg) : allTools;
-      const onStep = chatProgress.start(req.body?.turnId) || undefined;
+      const reportTurn = chatProgress.start(req.body?.turnId);
+      const onStep = (step: { name: string; state: string }) => { reportTurn?.(step); workWindow.chatStep(step); };
       const ask = (choice: any) => auraChatViaSeer({
         message: userMsg,
         onStep,
@@ -8910,6 +8927,7 @@ const notifyPhone = async (action) => {
     timer.unref?.();
   });
   const shutdownRuntime = (signal: string) => {
+    workWindow.stop();
     if (runtimeShuttingDown) return;
     runtimeShuttingDown = true;
     void (async () => {
