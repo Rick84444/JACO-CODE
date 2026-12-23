@@ -3,14 +3,15 @@
 // the same conversation as in JACO. While a mission runs, the message also steers that mission.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createGlassMicrophone } from './aura-glass-voice.mjs';
 
 const WORDS = {
-  sv: { hint: 'Skriv till Aura', stop: 'Stoppa', sure: 'Säker?', keys: 'Mindre eller större tangentbord', fold: 'Fäll ihop', unfold: 'Fäll ut', thinking: 'tänker', working: 'arbetar', using: 'använder',
+  sv: { hint: 'Skriv till Aura', talk: 'Prata med Aura', quiet: 'Stäng av mikrofonen', stop: 'Stoppa', sure: 'Säker?', keys: 'Mindre eller större tangentbord', fold: 'Fäll ihop', unfold: 'Fäll ut', thinking: 'tänker', working: 'arbetar', using: 'använder',
     queued: 'Aura tar med det i nästa steg.', steerFailed: 'Uppdraget kunde inte ta emot det.', failed: 'Aura svarar inte just nu. Försök igen om en stund.',
-    stopped: 'Uppdraget är stoppat.', stopping: 'Stopp begärt. Aura avslutar steget hon är i.', stopFailed: 'Stoppet kunde inte bekräftas. Kontrollera uppdraget i JACO.', busy: 'Aura svarar redan. Vänta ett ögonblick.' },
-  en: { hint: 'Write to Aura', stop: 'Stop', sure: 'Sure?', keys: 'Smaller or larger keyboard', fold: 'Fold', unfold: 'Unfold', thinking: 'thinking', working: 'working', using: 'using',
+    stopped: 'Uppdraget är stoppat.', stopping: 'Stopp begärt. Aura avslutar steget hon är i.', stopFailed: 'Stoppet kunde inte bekräftas. Kontrollera uppdraget i JACO.' },
+  en: { hint: 'Write to Aura', talk: 'Talk to Aura', quiet: 'Turn the microphone off', stop: 'Stop', sure: 'Sure?', keys: 'Smaller or larger keyboard', fold: 'Fold', unfold: 'Unfold', thinking: 'thinking', working: 'working', using: 'using',
     queued: 'Aura includes it in her next step.', steerFailed: 'The mission could not take it.', failed: 'Aura is not answering right now. Try again in a moment.',
-    stopped: 'The mission is stopped.', stopping: 'Stop requested. Aura finishes the step she is in.', stopFailed: 'The stop could not be confirmed. Check the mission in JACO.', busy: 'Aura is already answering. Wait a moment.' },
+    stopped: 'The mission is stopped.', stopping: 'Stop requested. Aura finishes the step she is in.', stopFailed: 'The stop could not be confirmed. Check the mission in JACO.' },
 };
 export const glassChatWords = language => WORDS[language === 'sv' ? 'sv' : 'en'];
 
@@ -24,8 +25,9 @@ export function glassPlaceStore(file) {
   };
 }
 
-export function createGlassChat({ runtimeUrl = () => 'http://127.0.0.1:3000', fetchImpl = fetch, language = () => 'en', task = () => '', show = () => {}, stepEvery = 700 } = {}) {
-  let answering = false;
+export function createGlassChat({ runtimeUrl = () => 'http://127.0.0.1:3000', fetchImpl = fetch, language = () => 'en', task = () => '', show = () => {}, stepEvery = 700, openWindow } = {}) {
+  let answering = false; const waiting = [];
+  const microphone = createGlassMicrophone({ runtimeUrl, fetchImpl, language, show, ...(openWindow ? { openWindow } : {}), onSentence: s => { line('you', s); void written(s, task()); } });
   const words = () => glassChatWords(language());
   const line = (who, s) => show({ t: 'line', who, s });
   const state = s => show({ t: 'state', s });
@@ -39,7 +41,8 @@ export function createGlassChat({ runtimeUrl = () => 'http://127.0.0.1:3000', fe
   const quiet = promise => promise.catch(() => null);
 
   async function answer(text, steered) {
-    if (answering) return line('note', words().busy);
+    // What is said while she answers is taken in turn, never lost.
+    if (answering) { if (waiting.length < 5) waiting.push([text, steered]); return; }
     answering = true; state(words().thinking);
     const turnId = crypto.randomUUID();
     const steps = setInterval(async () => {
@@ -55,8 +58,16 @@ export function createGlassChat({ runtimeUrl = () => 'http://127.0.0.1:3000', fe
       const data = await quiet(call('/api/aura/chat', { message: text, interactionMode: steered ? 'question' : 'action', turnId, messagesHistory, connectedSession: { id: 'glass-' + turnId, source: 'Aura Eyes & Hands' } }));
       const reply = String(data?.reply || data?.text || '').trim();
       line(reply ? 'aura' : 'note', reply || words().failed);
+      if (microphone.on) microphone.say(reply || words().failed);
       return reply;
-    } finally { clearInterval(steps); answering = false; rest(); }
+    } finally { clearInterval(steps); answering = false; rest(); const next = waiting.shift(); if (next) void answer(...next); }
+  }
+  // The id is the mission the person saw. If it has ended, the words are an ordinary message.
+  async function written(text, id) {
+    if (!id || id !== task()) return answer(text, false);
+    const steered = await quiet(call(`/api/aura/workbench/missions/${encodeURIComponent(id)}/steer`, { instruction: text, requestId: crypto.randomUUID() }, 15_000));
+    line('note', steered?.queuedForNextPlanningBoundary && steered.missionId === id ? words().queued : words().steerFailed);
+    return answer(text, true);
   }
   return {
     /** One row from the glass. The task is the mission the person saw when they pressed the key. */
@@ -64,19 +75,15 @@ export function createGlassChat({ runtimeUrl = () => 'http://127.0.0.1:3000', fe
       const id = typeof row?.task === 'string' ? row.task : '';
       if (id && !/^mission-[A-Za-z0-9-]{1,140}$/.test(id)) return;
       if (row?.t === 'send' && typeof row.s === 'string' && row.s.trim()) {
-        const text = row.s.trim().slice(0, 2000);
-        if (id && id === task()) {
-          const steered = await quiet(call(`/api/aura/workbench/missions/${encodeURIComponent(id)}/steer`, { instruction: text, requestId: crypto.randomUUID() }, 15_000));
-          line('note', steered?.queuedForNextPlanningBoundary && steered.missionId === id ? words().queued : words().steerFailed);
-          return answer(text, true);
-        }
-        return answer(text, false);
+        if (microphone.on) microphone.hush();
+        return written(row.s.trim().slice(0, 2000), id);
       }
+      if (row?.t === 'mic') return microphone.toggle();
       if (row?.t === 'stop' && id) {
         const result = await quiet(call(`/api/aura/workbench/missions/${encodeURIComponent(id)}/cancel`, { reason: 'Stopped from the glass chat' }, 30_000));
         line('note', !result ? words().stopFailed : result.missions?.some(m => m.id === id && m.status === 'CANCELLED') ? words().stopped : words().stopping);
       }
     },
-    rest,
+    rest, close: () => microphone.close(),
   };
 }

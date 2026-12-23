@@ -116,7 +116,7 @@ test('the keyboard stays centred at the bottom and can be made smaller', () => {
   assert.match(stageSource, /board\.Left = area\.Left \+ \(area\.Width - board\.Width\) \/ 2;/);
   assert.match(stageSource, /HorizontalAlignment = HorizontalAlignment\.Center, VerticalAlignment = VerticalAlignment\.Bottom/);
   assert.doesNotMatch(stageSource, /SkewTransform|RotateTransform/);
-  assert.match(stageSource, /size\.ScaleX = size\.ScaleY = small \? 0\.5 : 0\.78/);
+  assert.match(stageSource, /size\.ScaleX = size\.ScaleY = small \? 0\.6 : 1/);
 });
 const run = (args, options = {}) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', ...args], { encoding: 'utf8', timeout: 90_000, windowsHide: true, ...options });
 

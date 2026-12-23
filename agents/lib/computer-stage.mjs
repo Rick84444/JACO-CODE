@@ -31,7 +31,7 @@ export function createComputerStage({ enabled = computerStageEnabled(), language
     if (child || !enabled || failures >= MAX_FAILURES) return child;
     try {
       const c = spawnImpl('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], { stdio: ['pipe', talk ? 'pipe' : 'ignore', 'ignore'], windowsHide: true });
-      const gone = failed => { if (child !== c) return; child = null; said = ''; if (failed) failures++; };
+      const gone = failed => { if (child !== c) return; child = null; said = ''; talk?.close(); if (failed) failures++; };
       // It leaves by itself when nothing happens (code 0). Code 3: this Windows cannot keep the glass out of the way.
       c.on('exit', code => { if (code === 3) failures = MAX_FAILURES; gone(code !== 0); });
       c.on('error', () => gone(true));
@@ -96,6 +96,6 @@ export function createComputerStage({ enabled = computerStageEnabled(), language
     },
     /** The mission that runs now, so the chat can steer or stop it. Empty when none does. */
     task(id) { const next = id || ''; if (next === task) return; task = next; if (child && talk) { row({ t: 'task', s: task }); talk.rest(); } },
-    close() { const c = child; child = null; try { c?.stdin.end(); } catch { /* already gone */ } },
+    close() { const c = child; child = null; talk?.close(); try { c?.stdin.end(); } catch { /* already gone */ } },
   };
 }

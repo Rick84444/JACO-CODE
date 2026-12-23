@@ -14,7 +14,7 @@ import os from 'node:os';
 const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-stage-src-'));
 const fixtureRoot = path.join(fixtureDir,'runtime');
 process.on('exit', () => fs.rmSync(fixtureDir, { recursive: true, force: true }));
-for (const rel of ['operator-stage/index.html', 'operator-stage/stage.css', 'operator-stage/stage.js', 'operator-stage/setup.js', 'operator-stage/setupSteps.mjs', 'operator-stage/initGuard.js',
+for (const rel of ['operator-stage/index.html', 'operator-stage/stage.css', 'operator-stage/stage.js', 'operator-stage/setup.js', 'operator-stage/setupSteps.mjs', 'operator-stage/initGuard.js', 'operator-stage/talk.html', 'operator-stage/talk.js',
   'src/lib/auraRigLightform.mjs', 'src/lib/workspaceActions.mjs', 'src/lib/speechParts.mjs',...Object.values(AURA_STAGE_FILES)]) {
   fs.mkdirSync(path.dirname(path.join(fixtureRoot, rel)), { recursive: true });
   fs.copyFileSync(path.join(runtimeRoot, rel), path.join(fixtureRoot, rel));
@@ -37,7 +37,7 @@ test('the stage page and the modules it shares with the IDE resolve to real file
   }
   assert.match(assets.resolve('/vendor/aura-rig.mjs').file, /src[\\/]lib[\\/]auraRigLightform\.mjs$/);
   assert.equal(assets.kind, 'source');
-  for (const p of ['/setup.js', '/setup-steps.mjs']) assert.ok(assets.resolve(p), p);
+  for (const p of ['/setup.js', '/setup-steps.mjs', '/talk.html', '/talk.js']) assert.ok(assets.resolve(p), p);
 });
 
 test('nothing outside three.js\'s own build and addon folders can be reached', () => {

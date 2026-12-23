@@ -111,6 +111,7 @@ import { admitAuraGoal, auraGoalReceipt } from "./src/server/connected/auraGoalA
 import { WORKSPACE_CONTROL_INSTRUCTION, STAGE_CONTROL_INSTRUCTION, workspaceReplyText, desktopAppCatalog, validateDesktopWindow, DESKTOP_CONTROL_INSTRUCTION } from "./src/lib/workspaceActions.mjs";
 import { PERFORMANCE_INSTRUCTION } from "./src/lib/auraPerformance.mjs";
 import { operatorStageAssets } from "./operator-stage/assets.mjs";
+import { createGlassVoice, mountGlassVoice } from "./src/server/connected/glassVoice.mjs";
 import { webSearch } from "./src/server/mcp/webSearch.mjs";
 import { geminiSpeak, geminiSpeakStream } from "./src/server/connected/geminiVoice.mjs";
 import { createStackRepair } from "./src/server/connected/stackRepair.mjs";
@@ -1237,6 +1238,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
     res.json({ success: true, explicitSelection: true, engines: { gemini: Boolean(process.env.GEMINI_API_KEY), neural: 'not-probed', piper: piperVoice.available() } });
   });
   mountAuraCallRoutes(app, createAuraCallBroker(), requireLocalUi);
+  mountGlassVoice(app, createGlassVoice(), requireLocalUiSameOrigin);
   app.post('/api/aura/voice/speak', requireLocalUiSameOrigin, async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
     if (!text.trim() || text.length > 6000) return res.status(400).json({ success: false, error: 'VOICE_TEXT_INVALID' });
@@ -8836,7 +8838,7 @@ const notifyPhone = async (action) => {
   // chat and voice are local only), and a release without the stage files falls back to the IDE.
   const stageAssets = operatorStageAssets(RELEASE_ROOT);
   const stageReady = stageAssets.available();
-  app.get(['/', '/stage.css', '/stage.js', '/setup.js', '/setup-steps.mjs', '/init-guard.js', '/vendor/*'], (req, res, next) => {
+  app.get(['/', '/stage.css', '/stage.js', '/setup.js', '/setup-steps.mjs', '/init-guard.js', '/talk.html', '/talk.js', '/vendor/*'], (req, res, next) => {
     if (!stageReady || (req as any).ideSession || (ideHost() && req.hostname === ideHost())) return next();
     const asset = stageAssets.resolve(req.path);
     if (!asset) return next();

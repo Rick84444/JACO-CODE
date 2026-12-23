@@ -13,7 +13,8 @@
 # Rows: {t:'aim',v:[x0,y0,x,y]} {t:'click',v:[x,y,button]} {t:'scroll',v:[x,y,delta]} {t:'mark',v:[x,y]}
 #       {t:'keys',v:[vk,...]} {t:'char',v:[code,vk,...]} {t:'hidden'} {t:'say',s:'...'}
 # Chat: {t:'chat',on:true,w:{words},p:{x,y,w,h,folded,small}} {t:'line',who:'you|aura|note',s:'...'} {t:'state',s:'...'} {t:'task',s:'mission id or empty'}
-# Out:  {"t":"send","s":"...","task":"..."} {"t":"stop","task":"..."} {"t":"place","p":{...}}
+#       {t:'mic',on:true} {t:'draft',s:'words being spoken'}
+# Out:  {"t":"mic"} {"t":"send","s":"...","task":"..."} {"t":"stop","task":"..."} {"t":"place","p":{...}}
 param([string]$Proof = '', [int]$IdleSeconds = 90, [switch]$ChatProof)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Web.Extensions
@@ -97,7 +98,7 @@ public class Stage {
   readonly Dictionary<int, List<GlassKey>> keys = new Dictionary<int, List<GlassKey>>();
   readonly List<GlassKey> letters = new List<GlassKey>();
   readonly IntPtr layout;
-  readonly ScaleTransform size = new ScaleTransform(0.78, 0.78);
+  readonly ScaleTransform size = new ScaleTransform(1, 1);
   Talk talk;
   Window board, pointer; IntPtr boardHandle, pointerHandle;
   public Border Panel; Border sheen; TextBlock caption, tail; Ellipse ring; Polygon arrow;
@@ -175,7 +176,7 @@ public class Stage {
       ResizeMode = ResizeMode.NoResize, IsHitTestVisible = false, Title = "", Width = w, Height = h, Left = -4000, Top = -4000 };
   }
   public string Open() {
-    board = Bare(520, 250); board.Content = Panel; Panel.Opacity = 0;
+    board = Bare(600, 300); board.Content = Panel; Panel.Opacity = 0;
     pointer = Bare(96, 96);
     var sky = new Canvas();
     ring = new Ellipse { Width = 60, Height = 60, StrokeThickness = 3, Stroke = Ink(255, 56, 189, 248), Fill = Ink(60, 125, 211, 252), Opacity = 0, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(1, 1) };
@@ -207,7 +208,7 @@ public class Stage {
     // The glass hangs at the bottom of its window, so at the top of the screen the empty part goes outside.
     board.Top = top ? area.Top + 8 - (board.Height - Panel.ActualHeight * size.ScaleY - 12) : area.Bottom - board.Height;
   }
-  public void Shrink(bool small) { size.ScaleX = size.ScaleY = small ? 0.5 : 0.78; board.UpdateLayout(); Place(atTop); }
+  public void Shrink(bool small) { size.ScaleX = size.ScaleY = small ? 0.6 : 1; board.UpdateLayout(); Place(atTop); }
   // Where the chat sits until the person moves it: just above the keyboard.
   public double KeyboardTop() { return SystemParameters.WorkArea.Bottom - 12 - Panel.ActualHeight * size.ScaleY; }
   public void Rest() { idle.Stop(); idle.Start(); }
@@ -253,7 +254,7 @@ public class Stage {
     if (kind == "warm") { Rest(); return; }
     if (kind == "chat") { if (talk == null) talk = Talk.Open(this, row); return; }
     if (kind == "test") { if (Testing && talk != null) talk.Test(row); return; }
-    if (kind == "line" || kind == "state" || kind == "task") { if (talk != null) { Rest(); talk.Row(kind, row); } return; }
+    if (kind == "line" || kind == "state" || kind == "task" || kind == "mic" || kind == "draft") { if (talk != null) { Rest(); talk.Row(kind, row); } return; }
     Wake();
     if (kind == "say") Say(Convert.ToString(row["s"]));
     else if (kind == "aim" && v.Count == 4) { fromX = v[0]; fromY = v[1]; toX = v[2]; toY = v[3]; glideFrom = DateTime.UtcNow; Clear(toX, toY); At(fromX, fromY); Arrow(); glide.Start(); }
@@ -287,7 +288,7 @@ public class Stage {
     var light = new Border { Background = Brushes.White, Child = new TextBlock { Text = string.Join("\n", new string[] { "Dokument", "Rad ett", "Rad tva", "Rad tre", "Rad fyra", "Rad fem", "Rad sex", "Rad sju", "Rad atta" }), FontSize = 24, Margin = new Thickness(20), Foreground = Brushes.Black } };
     var dark = new Border { Background = Fade(C(255, 30, 41, 59), 0, C(255, 88, 28, 135), 0.6, C(255, 190, 80, 40), 1) }; Grid.SetColumn(dark, 1);
     over.Children.Add(light); over.Children.Add(dark); Grid.SetColumnSpan(Panel, 2); over.Children.Add(Panel);
-    var chat = Talk.Sample(this, null); chat.VerticalAlignment = VerticalAlignment.Bottom; chat.HorizontalAlignment = HorizontalAlignment.Center; chat.Margin = new Thickness(0, 0, 0, 230); Grid.SetColumnSpan(chat, 2); over.Children.Add(chat);
+    var chat = Talk.Sample(this, null); chat.VerticalAlignment = VerticalAlignment.Bottom; chat.HorizontalAlignment = HorizontalAlignment.Center; chat.Margin = new Thickness(0, 0, 0, 290); Grid.SetColumnSpan(chat, 2); over.Children.Add(chat);
     over.Measure(new Size(960, 540)); over.Arrange(new Rect(0, 0, 960, 540)); over.UpdateLayout();
     var image = new RenderTargetBitmap(1280, 720, 128, 128, PixelFormats.Pbgra32); image.Render(over);
     var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(image));
@@ -298,7 +299,7 @@ public class Stage {
 public class Talk {
   readonly Stage stage; readonly IDictionary words;
   readonly Window window; IntPtr handle, before;
-  Border body; DockPanel content; StackPanel lines; ScrollViewer scroll; TextBox box; TextBlock state, hint; Button stop, fold, keys;
+  Border body; DockPanel content; StackPanel lines; ScrollViewer scroll; TextBox box; TextBlock state, hint; Button stop, fold, keys, mic;
   DispatcherTimer back, sure, idleFocus, store; string task = ""; bool folded, small, moved; double openHeight = 210;
   const double Least = 250;
 
@@ -367,7 +368,8 @@ public class Talk {
     stop = Knob(W("stop"), W("stop"), Stop); stop.Visibility = Visibility.Collapsed;
     keys = Knob("\u2328", W("keys"), () => { small = !small; stage.Shrink(small); if (!moved) Above(); Store(); });
     fold = Knob("\u2013", W("fold"), () => Fold(!folded, true));
-    right.Children.Add(stop); right.Children.Add(keys); right.Children.Add(fold); head.Children.Add(right);
+    mic = Knob("\uE720", W("talk"), () => Out(new Dictionary<string, object> { { "t", "mic" } })); mic.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"); mic.FontSize = 13;
+    right.Children.Add(stop); right.Children.Add(mic); right.Children.Add(keys); right.Children.Add(fold); head.Children.Add(right);
     head.Children.Add(new TextBlock { Text = "Aura", FontWeight = FontWeights.SemiBold, FontSize = 13, FontFamily = new FontFamily("Segoe UI"), Foreground = Ink(255, 255, 255, 255), VerticalAlignment = VerticalAlignment.Center });
     state = new TextBlock { FontSize = 12, FontFamily = new FontFamily("Segoe UI"), Foreground = Ink(235, 165, 220, 250), Margin = new Thickness(9, 1, 4, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     head.Children.Add(state);
@@ -439,6 +441,8 @@ public class Talk {
     string text = Convert.ToString(row["s"]) ?? "";
     if (kind == "line") Line(Convert.ToString(row["who"]), text.Length > 4000 ? text.Substring(0, 4000) : text);
     else if (kind == "state") state.Text = text;
+    else if (kind == "mic") { bool on = true.Equals(row["on"]); mic.Tag = on ? "on" : null; mic.Background = on ? Ink(255, 2, 132, 199) : Brushes.Transparent; mic.ToolTip = W(on ? "quiet" : "talk"); System.Windows.Automation.AutomationProperties.SetName(mic, W(on ? "quiet" : "talk")); }
+    else if (kind == "draft") { hint.Text = text.Length == 0 ? W("hint") : text.Length > 70 ? "\u2026" + text.Substring(text.Length - 70) : text; hint.Foreground = text.Length == 0 ? Ink(190, 186, 215, 235) : Ink(255, 186, 230, 253); }
     else if (task != text) { task = text; Calm(); stop.IsEnabled = true; stop.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed; }
   }
   // Aura is about to click here. The chat lets it through and comes back.
