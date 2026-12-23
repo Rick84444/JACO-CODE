@@ -27,7 +27,9 @@ on:
       - 'agents/lib/input-bridge-daemon.mjs'
       - 'agents/computer-stage.ps1'
       - 'agents/lib/computer-stage.mjs'
+      - 'agents/lib/aura-glass-chat.mjs'
       - 'tests/nova/computer-stage.test.mjs'
+      - 'tests/nova/aura-glass-chat.test.mjs'
       - 'agents/aura-desktop-vm.ps1'
       - 'agents/aura-desktop-acceptance.ps1'
       - 'runtime/src/server/desktop/desktopTraction.mjs'
@@ -219,7 +221,7 @@ jobs:
         env:
           JACO_STAGE_PICTURE: ${{ runner.temp }}\glass-keyboard.png
         run: |
-          node --test tests/nova/computer-stage.test.mjs tests/nova/input-bridge-typing.test.mjs
+          node --test tests/nova/computer-stage.test.mjs tests/nova/aura-glass-chat.test.mjs tests/nova/input-bridge-typing.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'GLASS_KEYBOARD_FAILED' }
 
       - name: Keep the picture for review
