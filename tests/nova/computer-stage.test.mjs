@@ -138,7 +138,7 @@ $f.Controls.AddRange(@($a, $b))
 $t = New-Object Windows.Forms.Timer; $t.Interval = 100
 $t.Add_Tick({ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'stop')) { $t.Stop(); [Console]::WriteLine((@{ a = $a.Text; b = $b.Text; down = $script:down } | ConvertTo-Json -Compress)); $f.Close() } })
 $script:down = @(); $a.Add_KeyDown({ $script:down += [int]$_.KeyCode })
-$f.Add_Shown({ [void][JacoTest.Keys]::LoadKeyboardLayout('0000041D', 1); $f.Activate(); $p = $a.PointToScreen((New-Object Drawing.Point 10, 8))
+$f.Add_Shown({ $t.Start(); [void][JacoTest.Keys]::LoadKeyboardLayout('0000041D', 1); $f.Activate(); $p = $a.PointToScreen((New-Object Drawing.Point 10, 8))
   [Console]::WriteLine((@{ hwnd = [long]$f.Handle; pid = $PID; x = $f.Left; y = $f.Top; w = $f.Width; h = $f.Height; px = $p.X; py = $p.Y } | ConvertTo-Json -Compress)) })
 [void]$f.ShowDialog()
 `;
