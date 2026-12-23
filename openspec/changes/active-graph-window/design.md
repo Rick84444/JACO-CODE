@@ -1,0 +1,1 @@
+Order active graphs before history at both list boundaries. Keep comment recency within each group. Preserve board reset and all approval checks. Status reads must preserve timestamps unless a node or graph changes.

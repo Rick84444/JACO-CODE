@@ -222,7 +222,13 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
       : failed.length && failed.every(item=>Object.hasOwn(exhausted,item.key)) && !hasWork ? 'EXHAUSTED'
       : failed.length ? 'NEEDS_REPLAN'
         : 'ACTIVE';
-    db.prepare('UPDATE mission_graphs SET status=?,updated_at=? WHERE id=?').run(status, now(), graphId);
+    // Polling the board must not turn every historical graph into recent activity.
+    const graph = rawGraph(graphId);
+    const latestNode = next.reduce((at, node) => Math.max(at, node.updated_at), graph.updated_at);
+    if (status !== graph.status || latestNode > graph.updated_at) {
+      db.prepare('UPDATE mission_graphs SET status=?,updated_at=? WHERE id=?')
+        .run(status, status !== graph.status ? now() : latestNode, graphId);
+    }
     return next;
   }
 
@@ -278,7 +284,7 @@ export function createMissionGraph({ db, emit = () => {}, uid, now, js = JSON.st
   function list(status = null) {
     const rows = status
       ? db.prepare('SELECT id FROM mission_graphs WHERE status=? ORDER BY updated_at DESC').all(status)
-      : db.prepare('SELECT id FROM mission_graphs ORDER BY updated_at DESC').all();
+      : db.prepare("SELECT id FROM mission_graphs ORDER BY (status='ACTIVE') DESC, updated_at DESC, id").all();
     return rows.map(row => get(row.id));
   }
 
