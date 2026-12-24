@@ -75,3 +75,5 @@ extensions/jaco-vscode/package-lock.json
 # Assembled from pinned Aura V39.1 parts at build time
 /runtime/public/branding/aura-v391.glb
 /runtime/public/branding/aura-v391.glb.*.tmp
+/runtime/public/branding/aura-office-v40.glb
+/runtime/public/branding/aura-office-v40.glb.*

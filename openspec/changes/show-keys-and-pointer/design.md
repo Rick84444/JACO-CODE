@@ -12,7 +12,7 @@ Typing a long text could pass the transport's 10 s limit and be cut off halfway 
 
 Steps carried out through UI Automation press no key. They show a caption and a mark on the control, and no key lights up.
 
-The pointer aim takes 380 ms. If the person moves the mouse during it, nothing is sent and the action yields to them. Short texts are typed at up to 45 ms per character, so that the eye can follow; long texts keep 12 ms.
+The pointer aim takes 380 ms. If the person moves the mouse during it, nothing is sent and the action yields to them. If they move it while a text is typed, typing stops at that character and the outcome is unknown. Short texts are typed at up to 45 ms per character, so that the eye can follow; long texts keep 12 ms.
 
 Rejected: a keyboard hook in the glass. It would also see what the person types.
 
