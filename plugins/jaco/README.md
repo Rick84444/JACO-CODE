@@ -23,6 +23,16 @@ Ten tools: account and computer health, running shell, Python or Node code, read
 
 **This gives an assistant real access to your computer.** Running code is powerful: grant only the scopes you need, and revoke access from the JACO Link page. Requests pass through jacocode.com over TLS and are not end-to-end encrypted. See https://jacocode.com/privacy.html.
 
+## Local install, without jacocode.com
+
+If JACO runs on the same computer as Claude Code, you need neither this plugin nor an account. Run once:
+
+```
+jaco-lite connect
+```
+
+It adds the local `jaco-editor` server to Claude Code (`--dry-run` shows the change first). Start JACO, then restart Claude Code. The local tools are different from the ten above: the open project, its files, git and giving Aura a goal. Nothing goes through jacocode.com.
+
 ## License
 
 JACO is proprietary. See the [LICENSE](https://github.com/Rick84444/JACO-CODE/blob/main/LICENSE).
