@@ -103,7 +103,10 @@ export function saveDesktopWorkspaceLayout(state,id,layout) {
 export function chooseDesktopPlan(plans,id) {
   const list=Array.isArray(plans)?plans:[];
   if(id===null)return null;
-  if(id==='@active')return list.find(p=>p?.status==='ACTIVE')||list[0]||null;
+  if(id==='@active')return list.find(p=>p?.status==='ACTIVE'&&p.pickup?.cause==='MOVE_RESERVED')
+    ||list.find(p=>p?.status==='ACTIVE'&&Array.isArray(p.nodes)&&p.nodes.some(n=>n.status==='RUNNING')&&!p.pickup)
+    ||list.find(p=>p?.status==='ACTIVE')
+    ||list.find(p=>p?.status==='RECEIVED_NOT_VERIFIED')||list[0]||null;
   return list.find(p=>p?.identity===id)||null;
 }
 

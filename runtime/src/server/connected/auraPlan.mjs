@@ -92,6 +92,21 @@ export function goalsToShow(graphs, comments = [], limit = 10, since = 0) {
     .slice(0, limit);
 }
 
+// Canonical read model for every operator/client surface. The mission board wins
+// over historical SEER graphs for the same goal. Never fabricate a graph from intake.
+export function canonicalPlanRows({ graphs = [], boardMissions = [], intake = [], comments = [], since = 0, skills = [], language = 'en', available = null } = {}) {
+  const boardIds = new Set(boardMissions.map(m => String(m.id).replace(/^goal:/, '')));
+  const merged = [...boardMissions, ...graphs.filter(g => !boardIds.has(String(g.id).replace(/^goal:/, '')) && !boardIds.has(g.policy?.strategic_goal_id))];
+  const shown = goalsToShow(merged, comments, 10, since);
+  const awaiting = awaitingPlans(shown, intake, comments, { since });
+  return [...awaiting.map(p => ({ ...p, source: 'INTAKE' })), ...shown.slice(0, Math.max(0, 10 - awaiting.length)).map(g => {
+    const isBoard = Array.isArray(g.moves);
+    const id = isBoard ? String(g.id).replace(/^goal:/, '') : g.id;
+    const options = { comments: comments.filter(c => c.graphId === id), skills, language, available };
+    return { ...(isBoard ? boardMissionPlan(g, options) : planView(g, options)), source: isBoard ? 'AGENT_BOARD' : 'SEER_GRAPH' };
+  })];
+}
+
 // Starting over is a mark in time, never a deletion, so the operator can take it back.
 export function createBoardStart({ file, now = () => Date.now() }) {
   const read = () => { try { const at = JSON.parse(fs.readFileSync(file, 'utf8')).startedAt; return Number.isFinite(at) ? at : 0; } catch { return 0; } };
