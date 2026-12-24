@@ -15,7 +15,7 @@ Then:
 2. In Claude Code, run `/mcp`, choose `jaco` and authenticate with the same Google account.
 3. Ask: "Check my JACO computer and show Gameboard status."
 
-Sign-in works only for accounts that JACO Link admits. While Link is in private preview, other accounts are refused.
+You sign in with your own Google account and reach only the computers paired to that account. Requests go through JACO on Cloudflare.
 
 ## What it can do
 
