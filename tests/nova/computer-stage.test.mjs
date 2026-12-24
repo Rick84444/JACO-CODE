@@ -19,7 +19,7 @@ const stageSource = fs.readFileSync(file('computer-stage.ps1'), 'utf8');
 function glass(options = {}) {
   const started = [], rows = [];
   const spawnImpl = (...args) => {
-    const c = new EventEmitter();
+    const c = new EventEmitter(); c.stdout = new PassThrough();
     c.stdin = new Writable({ write(chunk, _e, done) { rows.push(...chunk.toString().trim().split('\n').map(line => JSON.parse(line))); done(); } });
     started.push({ args, c });
     return c;
@@ -69,6 +69,45 @@ test('a glass that cannot open never disturbs the work, and is not tried forever
   stage.warm(); assert.equal(started.length, 2, 'it rested and comes back');
   started[1].c.emit('exit', 3);
   stage.warm(); assert.equal(started.length, 2, 'this Windows cannot keep it out of the way');
+});
+
+test('stage readiness distinguishes guard refusal, normal idle and spawn failures without exposing text', () => {
+  const states = [];
+  const { stage, started } = glass({ onStatus: s => states.push(s) });
+  stage.warm();
+  const first = started[0].c;
+  first.stdout.write('{"ready":true,"leftOutOfScreenshots":true,"clicksPassThrough":true,"visible":true}\n');
+  first.emit('exit', 0);
+  stage.warm();
+  started[1].c.stdout.write('{"ready":false,"leftOutOfScreenshots":false,"clicksPassThrough":true,"visible":true,"secret":"ignored"}\n');
+  started[1].c.emit('exit', 3);
+  assert.deepEqual(states.map(s => [s.surface, s.state, s.reason]), [
+    ['keyboard', 'STARTING', undefined], ['keyboard', 'READY', undefined],
+    ['keyboard', 'IDLE', undefined], ['keyboard', 'STARTING', undefined],
+    ['keyboard', 'UNAVAILABLE', 'GLASS_PROTECTION_NOT_READY'],
+  ]);
+  assert.equal(states.at(-1).leftOutOfScreenshots, false);
+  assert.equal(JSON.stringify(states).includes('secret'), false);
+  const broken = createComputerStage({ enabled: true, spawnImpl: () => { throw Error('private data'); }, onStatus: s => states.push(s) });
+  broken.warm();
+  assert.deepEqual(states.at(-1), { surface: 'keyboard', state: 'UNAVAILABLE', reason: 'GLASS_SPAWN_FAILED' });
+  assert.equal(JSON.stringify(states).includes('private data'), false);
+});
+
+test('a desktop warm reveals the keyboard without fabricated keys', () => {
+  assert.match(stageSource, /if \(kind == "warm"\) \{ Wake\(\); return; \}/);
+  const agentSource = fs.readFileSync(file('hands-off-agent.mjs'), 'utf8');
+  assert.match(agentSource, /if \(phase === 'DESKTOP' && computerStage\.enabled\) computerStage\.warm\(\);/);
+});
+
+test('revealing glass never relaxes privacy or source-of-input guards', () => {
+  assert.match(stageSource, /Ready = unseen && through && visible;/);
+  assert.match(stageSource, /if \(!Ready\) return 3;/);
+  assert.match(stageSource, /if \(!Native\.Chat\(handle\)\) \{\s*window\.Hide\(\); ComponentDispatcher\.ThreadFilterMessage -= Hand; return false;/);
+  assert.match(stageSource, /public static bool Sent\(\) \{ return Origin\(\) == 2 \|\| \(GetMessageExtraInfo\(\)\.ToInt64\(\) & 0xFFFFFFFF\) == 0x4A41434F; \}/);
+  assert.match(stageSource, /if \(sent\) handled = true; else handAt = Math\.Max/);
+  assert.match(stageSource, /if \(!own && !ByHand\(\)\)/);
+  assert.match(stageSource, /b\.Click \+= \(s, e\) => \{ if \(ByHand\(\)\) press\(\); \};/);
 });
 
 test('what the bridge shows never settles a request and never counts as proof', async () => {
