@@ -9,7 +9,7 @@ import { localConsole } from './local-tools.mjs';
 import { runtimeIdentityLabel } from './runtime-identity.js';
 import { createCall, callSupported } from './call.js';
 import { approvalChainText, projectApprovalOutcome, buildLinkDecisionBody, sanitizeApprovalText, approvalTimestampText, projectDesktopStart, desktopStartText, DESKTOP_START_URL, START_TIMEOUT_MS } from './start-state.mjs';
-import { planEvidence, latestPlanEvidence, workspaceReceiptText } from './gameboard-evidence.mjs';
+import { planEvidence, latestPlanEvidence, workspaceReceiptText, planTree, missionControls, workOverview } from './gameboard-evidence.mjs';
 // JACO Remote: browser transport only. No secrets, plans or memory are
 // stored in the cloud or in localStorage. Cloud transport is TLS, not E2EE.
 const $=id=>document.getElementById(id);
@@ -300,40 +300,92 @@ function fitComposer(){if(!$('question').value)setMode('ask');const c=$('questio
 async function refreshPlan(){
   const target=selected;
   text($('plan-status'),t('Reading plan…'));
-  let data;
-  try { data=await wsSend('GET','/api/aura/plan',undefined,{timeout:25000}); }
-  catch(e){if(selected===target)text($('plan-status'),t('Plan not refreshed: ')+e.message);return;}
+  // The plan is the page; the other two only add to it, so a computer that cannot answer them still shows its work.
+  const [planRead,overviewRead,approvalsRead]=await Promise.allSettled([
+    wsSend('GET','/api/aura/plan',undefined,{timeout:25000}),
+    wsSend('GET','/api/aura/workbench/link/overview',undefined,{timeout:25000}),
+    wsSend('GET','/api/aura/workbench/approvals',undefined,{timeout:20000})]);
   if(selected!==target)return;
+  if(planRead.status==='rejected'){text($('plan-status'),t('Plan not refreshed: ')+planRead.reason.message);return;}
+  const data=planRead.value;
+  const overview=overviewRead.status==='fulfilled'&&overviewRead.value?.schema==='jaco.link-overview/v1'?overviewRead.value:null;
+  const approvals=approvalsRead.status==='fulfilled'&&Array.isArray(approvalsRead.value?.items)?approvalsRead.value.items:null;
   const parent=$('plans');parent.replaceChildren();
+  drawWorkOverview(parent,workOverview({plans:Array.isArray(data?.plans)&&data.degraded!==true?data.plans:null,approvals,overview}),overview);
   if(!Array.isArray(data?.plans)){text($('plan-status'),t('The computer did not return a readable plan.'));return;}
   const plans=data.plans.slice(0,10);
   text($('plan-status'),t(data.degraded===true?'Plan is unavailable on the computer right now.':data.truncated===true?'Showing a partial plan from the computer.':'Plan read from the computer.'));
-  if(!plans.length){if(data.degraded!==true)parent.append(card(t('No current plans'),t('Aura shows the plan here once a mission exists.')));return;}
+  const missions=new Map((overview?.missions||[]).map(m=>[m.id,m]));
+  const shown=new Set();
+  if(!plans.length&&data.degraded!==true)parent.append(card(t('No current plans'),t('Aura shows the plan here once a mission exists.')));
   for(const p of plans){
     const nodes=Array.isArray(p.nodes)?p.nodes:[];
     const group=card(p.mainGoal||p.goal||p.title||'Plan',p.objective||'',String(p.id||p.graphId||''));
     const latest=latestPlanEvidence(nodes);
     if(latest)group.append(el('p','proof-detail',t('Latest verification in this snapshot: ')+(latest.node.title||latest.node.key||t('Step'))+' · '+latest.refs.join(', ')));
-    const omitted=Math.max(0,nodes.length-25)+(Number(p.nodesNotShown)||0);
+    const omitted=Math.max(0,nodes.length-STEP_LIMIT)+(Number(p.nodesNotShown)||0);
     if(omitted)group.append(el('small','',t('{n} more steps not shown.',{n:omitted})));
-    for(const node of nodes.slice(0,25)){
-      const proof=planEvidence(node);
-      const item=card(node.title||node.objective||'Step',node.objective||'',t(proof.label));
-      if(proof.refs.length)item.append(el('p','proof-detail',t(proof.verified?'Verification references: ':'Reported references: ')+proof.refs.join(', ')));
-      if(node.missionId){
-        controls(item,[
-          {label:t('Change direction'),run:async()=>{const instruction=prompt(t('Instruction for Aura about this mission:'));if(!instruction?.trim())return;
-            try{await wsSend('POST','/api/aura/workbench/missions/'+linkPathId(node.missionId)+'/steer',{instruction:instruction.trim(),requestId:crypto.randomUUID()});await refreshPlan();}
-            catch(e){error('The change could not be confirmed: '+e.message);}}},
-          {label:t('Stop'),danger:true,run:async()=>{if(!confirm('Request stop of mission '+node.missionId+'?'))return;
-            try{await wsSend('POST','/api/aura/workbench/missions/'+linkPathId(node.missionId)+'/cancel',{});await refreshPlan();}
-            catch(e){error('The stop could not be confirmed. Check Windows: '+e.message);}}}
-        ]);
-      }
-      group.append(item);
+    for(const id of new Set(nodes.map(n=>n.missionId).filter(Boolean))){
+      const mission=missions.get(id);
+      if(mission){shown.add(id);group.append(missionCard(mission));}
     }
+    const branch=(rows,list)=>{
+      for(const {node,repeat,children} of rows){
+        const li=el('li');
+        if(repeat)li.append(el('small','',t('Also needs: ')+(node.title||node.objective||t('Step'))));
+        else{
+          const proof=planEvidence(node);
+          const item=card(node.title||node.objective||'Step',node.objective||'',t(proof.label));
+          if(proof.refs.length)item.append(el('p','proof-detail',t(proof.verified?'Verification references: ':'Reported references: ')+proof.refs.join(', ')));
+          // A computer without the overview cannot say which state a mission is in: keep the two actions it always had.
+          if(node.missionId&&!overview)controls(item,[steerAction(node.missionId),stopAction(node.missionId)]);
+          li.append(item);
+          if(children.length){const sub=el('ul','plan-tree');branch(children,sub);li.append(sub);}
+        }
+        list.append(li);
+      }
+    };
+    const tree=el('ul','plan-tree');
+    branch(planTree({nodes:nodes.slice(0,STEP_LIMIT)}),tree);
+    group.append(tree);
     parent.append(group);
   }
+  // A live mission without a shown plan can still be paused or stopped.
+  for(const mission of missions.values())if(!shown.has(mission.id))parent.append(missionCard(mission));
+}
+const STEP_LIMIT=60;
+async function missionCall(id,action,body,failed){
+  try{await wsSend('POST','/api/aura/workbench/missions/'+linkPathId(id)+'/'+action,body);await refreshPlan();}
+  catch(e){error(t(failed)+e.message);}
+}
+function steerAction(id){return {label:t('Change direction'),run:async()=>{const instruction=prompt(t('Instruction for Aura about this mission:'));if(!instruction?.trim())return;
+  await missionCall(id,'steer',{instruction:instruction.trim(),requestId:crypto.randomUUID()},'The change could not be confirmed: ');}};}
+function stopAction(id){return {label:t('Stop'),danger:true,run:async()=>{if(!confirm(t('Request stop of mission {id}?',{id})))return;
+  await missionCall(id,'cancel',{},'The stop could not be confirmed. Check Windows: ');}};}
+function missionCard(mission){
+  const can=missionControls(mission);
+  const item=card(mission.goal||t('Mission'),'',t('Mission')+' · '+t(can.state));
+  const actions=[
+    ...(can.pause?[{label:t('Pause'),run:()=>missionCall(mission.id,'pause',{},'The pause could not be confirmed: ')}]:[]),
+    ...(can.resume?[{label:t('Resume'),run:()=>missionCall(mission.id,'resume',{},'The mission could not be confirmed resumed: ')}]:[]),
+    ...(can.steer?[steerAction(mission.id)]:[]),
+    ...(can.stop?[stopAction(mission.id)]:[])];
+  if(actions.length)controls(item,actions);
+  return item;
+}
+function drawWorkOverview(parent,view,overview){
+  const section=(title,lines)=>{const box=card(title,lines[0]||'');for(const line of lines.slice(1))box.append(el('p','',line));return box;};
+  const unread=t('Cannot be read right now.');
+  const {goal,team,waiting,money}=view;
+  const box=el('div','work-overview');
+  box.append(
+    section(t('The goal'),!goal.read?[unread]:!goal.text?[t('No goal yet. Give Aura a goal in the chat.')]:[goal.text,...(goal.total?[t('{done} of {total} steps done and checked',{done:goal.verified,total:goal.total})]:[])]),
+    section(t('The team is doing'),[...team.rows.slice(0,4).map(r=>r.who+': '+r.what),...(team.paused?[t('The team is paused.')]:[]),...(!team.read?[unread]:!team.rows.length?[t('Nobody is working right now.')]:[])]),
+    section(t('Waiting for you')+(waiting.items.length?' ('+waiting.items.length+')':''),[...waiting.items.slice(0,3),...(!waiting.read?[t('The list may be incomplete right now.')]:!waiting.items.length?[t('Nothing is waiting for you.')]:[])]),
+    section(t('Money in'),[(money.atLeast?t('At least')+' ':'')+(money.value==='Unknown'?t('Unknown'):money.value),t(money.note)]));
+  parent.append(box);
+  if(waiting.items.length)controls(box.children[2],[{label:t('Approve or decline'),run:()=>selectView('decisions')}]);
+  if(!overview)parent.append(el('p','proof-detail',t('Update JACO on the computer to see team, money and pause here.')));
 }
 async function lookupReceipt(event){
   event.preventDefault();
