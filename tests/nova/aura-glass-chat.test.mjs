@@ -98,9 +98,9 @@ test('on Windows the chat opens above the keyboard, steps aside for Aura, and re
   const w = { hint: 'Skriv till Aura', stop: 'Stoppa', sure: 'Säker?', keys: 'k', fold: 'f', unfold: 'u' };
   send({ t: 'chat', on: true, w });
   assert.equal((await next(0, r => r.ready !== undefined)).ready, true);
-  send({ t: 'warm' });
-  await new Promise(r => setTimeout(r, 350));
-  send({ t: 'test', s: 'prove' });
+  // Both requests enter the same dispatcher in order. Visibility must be true immediately after warm,
+  // even when WPF has not rendered or advanced its animation clock yet.
+  glass.stdin.write(JSON.stringify({ t: 'warm' }) + '\n' + JSON.stringify({ t: 'test', s: 'prove' }) + '\n');
   const first = await next(0, r => r.t === 'proof');
   t.diagnostic(JSON.stringify(first));
   assert.deepEqual([first.takesClicks, first.stepsAside, first.centered, first.aboveKeyboard, first.active, first.text, first.keyboardVisible], [true, true, true, true, false, '', true]);
