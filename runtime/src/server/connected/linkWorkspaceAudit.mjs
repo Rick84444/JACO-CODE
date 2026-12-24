@@ -1,4 +1,4 @@
-const TOOLS = new Set(['read', 'search', 'write', 'edit', 'run', 'exec', 'status', 'processes', 'kill-process']);
+const TOOLS = new Set(['read', 'search', 'write', 'edit', 'run', 'exec', 'status', 'processes', 'kill-process', 'screen-see', 'screen-act']);
 const ACTION_ID = /^action-[0-9]{12,16}-[a-f0-9]{8}$/;
 const messages = Object.freeze({
   PENDING: 'Workspace request is pending; no result yet.',
@@ -9,6 +9,9 @@ const messages = Object.freeze({
   REJECTED: 'Workspace request was rejected.',
   FAILED: 'Workspace action reported failure.',
   DONE: 'Workspace action reports completion; independent verification is not available here.',
+  WAITING_FOR_TURN: 'Another assistant has the screen; nothing was done.',
+  NEEDS_APPROVAL: 'Desktop control waits for the operator; nothing was done.',
+  RELEASED: 'The assistant gave the screen back.',
   OBSERVED: 'Workspace returned a local read observation.',
   UNKNOWN: 'Workspace outcome is unknown.',
   REFUSED: 'Workspace request was refused.',
@@ -26,7 +29,8 @@ function auditEvent(tool, result, refused) {
       status = reported;
     } else if (reported === undefined && ((operation === 'read' &&
         (result?.type === 'file' || (result?.type === 'directory' && Array.isArray(result.entries)))) ||
-        (operation === 'search' && Array.isArray(result?.matches)))) {
+        (operation === 'search' && Array.isArray(result?.matches)) ||
+        (operation === 'screen-see' && Array.isArray(result?.elements)))) {
       status = 'OBSERVED';
     }
   }

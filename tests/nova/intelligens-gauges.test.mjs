@@ -48,7 +48,7 @@ test('Desktop press starts local Desktop on Windows, exact reason elsewhere, nev
 });
 
 test('light download names the real payload size, missing size is not observed', () => {
-  const plan = downloadPlan({ version: '0.25.23', files: { windows: { bytes: 185099405 } } });
+  const plan = downloadPlan({ version: '0.25.24', files: { windows: { bytes: 185099405 } } });
   assert.equal(plan.starterUrl, '/install.ps1');
   assert.equal(plan.payloadMb, 177);
   assert.match(plan.label, /Small starter first.*177 MB, checksum-verified/);

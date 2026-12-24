@@ -36,6 +36,8 @@ export interface DesktopAction {
   text?: string;
   amount?: 'SmallIncrement' | 'SmallDecrement' | 'LargeIncrement' | 'LargeDecrement';
   wait_after_ms?: number;
+  /** What the caller saw. The action is refused, here and in the bridge, when any of it has changed. */
+  expected?: { title?: string; processId?: number; value?: string; valueLength?: number };
 }
 
 export interface DesktopGrant {
@@ -82,10 +84,10 @@ export const BLOCKED_TITLE_PATTERN =
   '(?i)(user account control|windows security|kontokontroll|sign in to|enter your (pin|password)|administrator: )';
 
 export const SECRET_FIELD_PATTERN =
-  '(?i)(password|l\\u00f6senord|passcode|pin\\b|otp|one.?time|verification code|api.?key|secret|token|seed phrase)';
+  '(?i)(password|l\\u00f6senord|passcode|(?<!s)pin\\b|otp(?!ath|r|ot)|one.?time|verification code|api.?key|secret(?!ar)|token(?!i[sz])|seed phrase|s\\u00e4kerhetskod|security.?code|eng\\u00e5ngskod|verifieringskod|bank.?id|(card|kort).?(number|nummer)|\\bcv[vc])';
 
 /** Text that must be typed by a human, never driven into a field by an agent. */
-const SECRET_TEXT = /(password|lösenord|passcode|one.?time|otp|verification code|api.?key|secret|private.?key|seed phrase)/i;
+const SECRET_TEXT = /(password|lösenord|passcode|one.?time.?(code|pass|pin)|\botp\b|verification code|api.?key|\bsecrets?\b|private.?key|seed phrase)/i;
 
 const MUTATING: DesktopActionType[] = ['invoke', 'set_value', 'toggle', 'select', 'expand', 'collapse', 'scroll'];
 
@@ -104,6 +106,17 @@ function hashSnapshot(snapshot: unknown): string {
     return value;
   };
   return `sha256:${crypto.createHash('sha256').update(JSON.stringify(normalise(snapshot))).digest('hex')}`;
+}
+
+// Everything on a screen can be something a person wrote: titles, tabs, list rows, and in mail and chat also buttons and ids.
+const SCREEN_TEXT = new Set(['name', 'automationId', 'value', 'text', 'root', 'children']);
+
+/** The receipt as kept on disk: program, kind of control and outcome, never text from the screen. */
+function withoutScreenText(receipt: DesktopReceipt): DesktopReceipt {
+  const clean = (value: unknown): unknown => Array.isArray(value) ? value.map(clean)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !SCREEN_TEXT.has(key)).map(([key, item]) => [key, clean(item)])) : value;
+  return { ...receipt, window: clean(receipt.window) as Record<string, unknown> | null, result: clean(receipt.result),
+    ...(receipt.error ? { error: receipt.error.replace(/'.*'/s, "'...'") } : {}) };
 }
 
 interface BridgeResponse {
@@ -267,6 +280,8 @@ export class DesktopHandsOffClient {
   private windowsCache: { at: number; response: BridgeResponse } | null = null;
   public async listWindows(maxAgeMs = 1500): Promise<BridgeResponse> {
     if (this.windowsCache && Date.now() - this.windowsCache.at <= maxAgeMs) return this.windowsCache.response;
+    // A caller that asks for a fresh list must not get one that began before it asked.
+    if (maxAgeMs < 0 && this.windowsInFlight) await this.windowsInFlight.catch(() => null);
     if (!this.windowsInFlight) {
       this.windowsInFlight = this.runBridge({ command: 'windows' })
         .then(response => { if (response.ok) this.windowsCache = { at: Date.now(), response }; return response; })
@@ -379,6 +394,7 @@ export class DesktopHandsOffClient {
         selector: action.selector ?? null,
         text: action.text ?? null,
         amount: action.amount ?? null,
+        expected: action.expected ?? null,
         allowedProcesses: grant?.allowed_processes ?? [],
       });
 
@@ -397,7 +413,7 @@ export class DesktopHandsOffClient {
       // identical is reported as unverified rather than as success.
       const verified = action.type === 'observe'
         ? Boolean(afterHash)
-        : Boolean(beforeHash && afterHash && beforeHash !== afterHash);
+        : Boolean(beforeHash && afterHash && beforeHash !== afterHash) && response.data?.readBack !== false;
 
       const receipt: DesktopReceipt = {
         action_id: actionId,
@@ -433,7 +449,7 @@ export class DesktopHandsOffClient {
   }
 
   private appendReceipt(receipt: DesktopReceipt): void {
-    fs.appendFileSync(this.ledgerPath, `${JSON.stringify(receipt)}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.appendFileSync(this.ledgerPath, `${JSON.stringify(withoutScreenText(receipt))}\n`, { encoding: 'utf8', mode: 0o600 });
   }
 
   public async status(): Promise<Record<string, unknown>> {

@@ -55,10 +55,9 @@ const fewerColours = (picture, bits) => {
   return { ...picture, data: picture.data.map(v => table[v]) };
 };
 
-/** @returns {{png:Buffer,width:number,height:number}|null} null when no size fits. */
-export function screenImage(source, maxBytes = MAX_IMAGE_BYTES) {
-  const image = decodePng(source), box = { x: 0, y: 0, width: image.width, height: image.height };
-  for (const width of WIDTHS.map(w => Math.min(w, image.width)).filter((w, i, all) => all.indexOf(w) === i)) {
+/** Part of a decoded picture as PNG, with fewer colours or pixels until it fits. @returns {{png:Buffer,width:number,height:number}|null} */
+export function fitImage(image, box, widths, maxBytes = MAX_IMAGE_BYTES) {
+  for (const width of widths.map(w => Math.min(w, box.width)).filter((w, i, all) => all.indexOf(w) === i)) {
     const small = resize(image, box, width);
     for (const bits of COLOUR_BITS) {
       const png = encodePng(fewerColours(small, bits));
@@ -66,4 +65,10 @@ export function screenImage(source, maxBytes = MAX_IMAGE_BYTES) {
     }
   }
   return null;
+}
+
+/** @returns {{png:Buffer,width:number,height:number}|null} null when no size fits. */
+export function screenImage(source, maxBytes = MAX_IMAGE_BYTES) {
+  const image = decodePng(source);
+  return fitImage(image, { x: 0, y: 0, width: image.width, height: image.height }, WIDTHS, maxBytes);
 }

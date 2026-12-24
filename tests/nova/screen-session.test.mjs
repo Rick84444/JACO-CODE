@@ -1,0 +1,182 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createScreenTurn } from '../../runtime/src/server/screen/screenTurn.mjs';
+import { windowImage, MAX_IMAGE_BYTES } from '../../runtime/src/server/screen/screenImage.mjs';
+import { encodePng } from '../../runtime/src/server/connected/liveImage.mjs';
+import { createScreenSession } from '../../runtime/src/server/screen/screenSession.mjs';
+import { verifyDesktopTraction } from '../../runtime/src/server/desktop/desktopTraction.mjs';
+import { createLinkWorkspace } from '../../runtime/src/server/connected/linkWorkspace.mjs';
+import { decodePng } from '../../agents/lib/witness-perception.mjs';
+import { MAX_RESPONSE_BYTES } from '../../site/jacocode.com/link-protocol.mjs';
+
+const GRANT = { enabled: true, allowed_processes: ['notepad'], allow_invoke: true, allow_value_set: true, allow_toggle: true, allow_select: true, allow_scroll: true, expires_at: '2099-01-01T00:00:00Z' };
+const prng = seed => n => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) % n; };
+const button = (name, extra = {}) => ({ name, automationId: '', controlType: 'Button', className: 'Button', enabled: true, offscreen: false, patterns: ['Invoke'], rect: { x: 110, y: 120, width: 60, height: 20 }, ...extra });
+const field = (name, extra = {}) => ({ ...button(name), controlType: 'Edit', className: 'Edit', patterns: ['Value'], value: '', ...extra });
+
+// A desktop with the same contract as the Windows bridge. The executor below runs the real target lock.
+function desktop({ grant = GRANT, images = true } = {}) {
+  const d = { clock: Date.now(), grant, images, log: [], typed: [], beforeExecute: null,
+    windows: [{ hwnd: 7, processId: 70, processName: 'notepad', name: 'Notes', rect: { x: 100, y: 100, width: 640, height: 360 }, children: [button('Save'), field('Body')] }] };
+  const find = hwnd => d.windows.find(w => hwnd === undefined ? true : w.hwnd === hwnd);
+  d.observe = async hwnd => { const w = find(hwnd); if (!w) return null; const { children, blocked, ...window } = w; return structuredClone(blocked ? { window, blocked, root: null } : { window, root: { name: w.name, controlType: 'Window', children } }); };
+  d.execute = async action => {
+    d.beforeExecute?.();
+    const first = await d.observe(action.hwnd), second = await d.observe(action.hwnd), now = Date.now();
+    try { verifyDesktopTraction(first, second, action, { firstAt: now, secondAt: now, now }); } catch (error) { return { success: false, verified: false, refusal: error.message }; }
+    const w = find(action.hwnd), hit = w.children.find(c => c.name === action.selector.name && c.controlType === action.selector.controlType);
+    d.log.push({ window: w.title || w.name, process: w.processName, name: hit.name, type: action.type });
+    if (action.type === 'set_value') { hit.value = action.text; d.typed.push(action.text); } else hit.pressed = (hit.pressed || 0) + 1;
+    return { success: true, verified: action.type === 'set_value', after_hash: 'sha256:x', action_id: 'receipt-1' };
+  };
+  const noise = Buffer.alloc(1280 * 720 * 3); const random = prng(7); for (let i = 0; i < noise.length; i++) noise[i] = random(256);
+  d.png = encodePng({ width: 1280, height: 720, data: noise });
+  let seq = 0;
+  d.frame = () => ({ state: 'OK', sessionId: 1, png: d.png, width: 1280, height: 720, capture: { x: 0, y: 0, width: 1920, height: 1080 }, at: new Date().toISOString(), seq: ++seq });
+  d.session = createScreenSession({ taskEnabled: () => true, observe: d.observe, execute: d.execute, grant: () => d.grant, frame: () => d.frame(), imagesAllowed: () => d.images, blockedProcesses: ['keepass'], now: () => d.clock,
+    listWindows: async () => ({ ok: true, data: { windows: d.windows.map(({ children, ...w }) => w), stack: d.windows.map(({ hwnd, processId, rect }) => ({ hwnd, processId, rect })) } }) });
+  return d;
+}
+const numberOf = (view, label) => view.elements.find(e => e.label === label).n;
+
+test('turns: one holder, a fair queue, idle timeout and release, whatever model asks', () => {
+  let at = 0; const turn = createScreenTurn({ now: () => at });
+  assert.deepEqual(turn.claim('claude', 'Claude'), { ok: true }); turn.finish('claude');
+  assert.equal(turn.claim('gpt', 'ChatGPT').position, 1);
+  assert.equal(turn.claim('muse', 'Muse').position, 2);
+  assert.equal(turn.claim('gpt', 'ChatGPT').position, 1, 'asking again keeps the place');
+  assert.equal(turn.release('claude'), true);
+  assert.equal(turn.claim('muse', 'Muse').heldBy, 'ChatGPT', 'the first in line is offered the screen');
+  assert.equal(turn.claim('gpt', 'ChatGPT').ok, true);
+  at += 120_000; assert.equal(turn.claim('muse', 'Muse').ok, false, 'a running action never loses the turn');
+  turn.finish('gpt'); at += 60_001;
+  assert.equal(turn.claim('muse', 'Muse').ok, true, 'an idle holder gives way');
+  turn.finish('muse'); turn.claim('gone', 'Gone'); turn.claim('claude', 'Claude'); turn.release('muse');
+  at += 30_001; assert.equal(turn.claim('claude', 'Claude').ok, true, 'an unused offer passes on');
+});
+
+test('the image shows only the window, stays under the limit and is a valid picture', () => {
+  const d = desktop(), rect = { x: 0, y: 0, width: 1920, height: 1080 };
+  const picture = windowImage(d.frame(), rect);
+  assert.ok(picture.png.length <= MAX_IMAGE_BYTES); assert.ok(d.png.length > MAX_IMAGE_BYTES);
+  assert.equal(decodePng(picture.png).width, picture.width);
+  const flat = Buffer.alloc(100 * 100 * 3); for (let y = 40; y < 80; y++) for (let x = 20; x < 60; x++) flat[(y * 100 + x) * 3] = 200;
+  const crop = windowImage({ png: encodePng({ width: 100, height: 100, data: flat }), width: 100, height: 100, capture: { x: 0, y: 0, width: 200, height: 200 } }, { x: 40, y: 80, width: 80, height: 80 });
+  const pixels = decodePng(crop.png); assert.equal(crop.width, 40);
+  assert.ok(pixels.data.every((v, i) => v === (i % 3 ? 0 : 200)), 'nothing outside the window is in the picture');
+  assert.equal(windowImage(d.frame(), { x: 5000, y: 0, width: 100, height: 100 }), null);
+});
+
+test('a model without vision can see and act; a full view with an image fits JACO Link', async () => {
+  const d = desktop({ images: false });
+  let view = await d.session.see({ holder: 'a' });
+  assert.equal(view.imageUnavailable, 'SCREEN_IMAGES_NOT_ALLOWED'); assert.equal(view.image, undefined);
+  const result = await d.session.act({ holder: 'a', viewId: view.viewId, element: numberOf(view, 'Body'), action: 'type', text: 'Hej' });
+  assert.equal(result.outcome, 'CHANGED'); assert.equal(result.view.elements.find(e => e.label === 'Body').value, 'Hej');
+  const pressed = await d.session.act({ holder: 'a', viewId: result.view.viewId, element: numberOf(result.view, 'Save'), action: 'click' });
+  assert.equal(pressed.outcome, 'NO_CHANGE_SEEN', 'an unchanged window is never reported as success');
+  d.images = true; d.windows[0].rect = { x: 0, y: 0, width: 1920, height: 1080 };
+  d.windows[0].children = Array.from({ length: 400 }, (_, i) => field(`Field ${i} ${'å'.repeat(100)}`, { value: 'ö'.repeat(400) }));
+  view = await d.session.see({ holder: 'a' });
+  assert.ok(view.image); assert.equal(view.elements.length, 120); assert.equal(view.omitted, 280);
+  assert.ok(Buffer.byteLength(JSON.stringify({ success: true, ...view })) < MAX_RESPONSE_BYTES, 'fits in one Link answer');
+});
+
+test('no picture while a password manager is open, or from a stale stream; credential windows are closed to both', async () => {
+  const d = desktop();
+  assert.ok((await d.session.see({ holder: 'a' })).image);
+  d.windows.push({ hwnd: 9, processId: 90, processName: 'KeePass', name: 'Vault', children: [] });
+  const view = await d.session.see({ holder: 'a' });
+  assert.equal(view.imageUnavailable, 'CREDENTIAL_WINDOW_OPEN'); assert.ok(!JSON.stringify(view).includes('Vault'));
+  d.windows.pop(); d.frame = () => ({ state: 'STALE', error: 'WITNESS_STREAM_STALE' });
+  assert.equal((await d.session.see({ holder: 'a' })).imageUnavailable, 'WITNESS_STREAM_STALE');
+  d.windows[0].blocked = 'credential';
+  await assert.rejects(d.session.see({ holder: 'a' }), /SCREEN_CREDENTIAL_WINDOW/);
+});
+
+// Seen on a real Windows desktop: deep in the tree PowerShell serializes nested values as text.
+test('patterns joined into one string and an unreadable rectangle still give usable elements', async () => {
+  const d = desktop();
+  d.windows[0].children = [button('File', { patterns: 'Invoke ScrollItem', rect: 'System.Collections.Specialized.OrderedDictionary' }), button('Row', { patterns: ['Invoke Value SelectionItem ScrollItem'] }), button('Plain', { patterns: ['ScrollItem'] })];
+  const view = await d.session.see({ holder: 'a' }), of = label => view.elements.find(e => e.label === label);
+  assert.deepEqual(of('File').can, ['click']); assert.equal(of('File').at, undefined);
+  assert.deepEqual(of('Row').can, ['click', 'type', 'select']); assert.deepEqual(of('Plain').can, [], 'ScrollItem is not Scroll');
+  await d.session.act({ holder: 'a', viewId: view.viewId, element: of('File').n, action: 'click' }); assert.equal(d.log.at(-1).name, 'File');
+});
+
+test('refusals: no grant, wrong program, secrets, payments, another model\'s view, spent and old views', async () => {
+  const d = desktop();
+  d.windows[0].children.push(field('Lösenord', { value: 'hemligt' }), button('Betala nu'), button('OK'), button('OK'), button('Payments overview'));
+  let view = await d.session.see({ holder: 'a' });
+  const act = (label, action, extra = {}) => d.session.act({ holder: 'a', viewId: view.viewId, element: numberOf(view, label), action, ...extra });
+  assert.ok(!JSON.stringify(view.elements).includes('hemligt'));
+  await assert.rejects(act('Lösenord', 'type', { text: 'x' }), /SCREEN_SECRET_FIELD/);
+  await assert.rejects(act('Betala nu', 'click'), /PAYMENT_NEEDS_OPERATOR/);
+  assert.equal(view.elements.find(e => e.label === 'OK').blocked, 'NOT_UNIQUE');
+  assert.deepEqual(view.elements.find(e => e.label === 'Payments overview').can, ['click'], 'a word that only contains pay is not a payment');
+  await assert.rejects(act('OK', 'click'), /SCREEN_ACTION_NOT_AVAILABLE/);
+  await assert.rejects(d.session.act({ holder: 'b', viewId: view.viewId, element: 1, action: 'click' }), /SCREEN_VIEW_UNKNOWN/);
+  await assert.rejects(d.session.act({ holder: 'a', viewId: view.viewId, element: 1, action: 'constructor' }), /SCREEN_ACTION_NOT_SUPPORTED/);
+  d.grant = { ...GRANT, expires_at: '2000-01-01T00:00:00Z' }; await assert.rejects(act('Save', 'click'), /SCREEN_CONTROL_NOT_GRANTED/);
+  d.grant = { ...GRANT, allowed_processes: ['code'] }; await assert.rejects(act('Save', 'click'), /SCREEN_PROGRAM_NOT_GRANTED/);
+  assert.ok((await d.session.see({ holder: 'a' })).elements.every(e => e.can.length === 0));
+  d.grant = GRANT; await act('Save', 'click'); await assert.rejects(act('Save', 'click'), /SCREEN_VIEW_UNKNOWN/);
+  view = await d.session.see({ holder: 'a' }); d.clock += 180_001; await assert.rejects(act('Save', 'click'), /SCREEN_VIEW_EXPIRED/);
+  assert.equal(d.log.length, 1);
+});
+
+test('a moved window is still found; another document, process or element is not', async () => {
+  for (const [change, ok] of [
+    [w => { w.rect.x += 400; w.children.forEach(c => { c.rect.x += 400; }); }, true], [w => { w.name = '*Notes'; }, true],
+    [w => { w.name = 'Other file'; }, false], [w => { w.processId = 71; }, false], [w => { w.children.shift(); }, false],
+    [w => { w.children[0].enabled = false; }, false], [w => { w.children.push(button('Save')); }, false],
+  ]) {
+    const d = desktop(), view = await d.session.see({ holder: 'a' }); change(d.windows[0]);
+    const run = d.session.act({ holder: 'a', viewId: view.viewId, element: numberOf(view, 'Save'), action: 'click' });
+    if (ok) { await run; assert.equal(d.log.length, 1); } else { await assert.rejects(run, /SCREEN_CHANGED/); assert.equal(d.log.length, 0); }
+  }
+});
+
+test('three models, 600 attempts, a desktop that keeps changing: never a wrong element', async t => {
+  const random = prng(42);
+  const d = desktop(), names = ['Save', 'Open', 'Close', 'Next']; let done = 0, stopped = 0;
+  const shake = () => { const w = d.windows[0]; [() => { w.rect.x = random(900); }, () => { w.name = random(2) ? 'Notes' : 'Other'; }, () => { w.processId = 70 + random(2); }, () => { w.children.reverse(); }, () => { w.children.push(button(names[random(4)])); }, () => { w.children = names.slice(0, 1 + random(4)).map(n => button(n)); }][random(6)](); };
+  for (let i = 0; i < 600; i++) {
+    const holder = ['claude', 'gpt', 'muse'][random(3)], view = await d.session.see({ holder, image: false });
+    const wanted = view.elements.filter(e => e.can.includes('click'))[0]; if (!wanted) { d.windows[0].children = names.map(n => button(n)); continue; }
+    const seenTitle = view.window.title, before = d.log.length;
+    if (random(3) === 0) shake(); d.beforeExecute = random(6) === 0 ? shake : null;
+    try {
+      await d.session.act({ holder, viewId: view.viewId, element: wanted.n, action: 'click', image: false, done: random(2) === 0 });
+      assert.equal(d.log.length, before + 1); assert.equal(d.log.at(-1).name, wanted.label); done++;
+      if (!d.beforeExecute) assert.equal(d.log.at(-1).window, seenTitle);
+    } catch (error) { assert.match(error.message, /^SCREEN_(CHANGED|TAKEN)$/); assert.equal(d.log.length, before, 'a refusal touches nothing'); stopped++; d.clock += 61_000; }
+  }
+  t.diagnostic(`done ${done}, stopped ${stopped}`); assert.ok(done > 200 && stopped > 50, `done ${done}, stopped ${stopped}`);
+});
+
+test('link workspace: permission, turn, receipts without the typed text, unknown outcomes', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-screen-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const project = path.join(dir, 'project'); fs.mkdirSync(project); const d = desktop(), actions = [];
+  const make = extra => createLinkWorkspace({ file: path.join(dir, 'state', 'access.json'), root: () => project, protectedRoots: [path.join(dir, 'state')], queue: a => actions.push(a), find: id => actions.find(a => a.id === id), screen: d.session, ...extra });
+  const ws = make(); ws.setAccess('act');
+  await assert.rejects(ws.screenSee({ holder: 'a' }), /MANDATE_REQUIRED/);
+  ws.setMandate({ purpose: 'shell only', scope: ['read', 'shell'], folder: project, chat: 't' }); await assert.rejects(ws.screenSee({ holder: 'a' }), /MANDATE_REQUIRED/);
+  ws.setMandate({ purpose: 'use the screen', scope: ['read', 'screen'], folder: project, chat: 't' });
+  const a = await ws.screenSee({ holder: 'a' });
+  const typed = await ws.screenAct({ holder: 'a', viewId: a.viewId, element: numberOf(a, 'Body'), action: 'type', text: 'privat text', chat: 'Claude' });
+  assert.equal(typed.status, 'DONE'); assert.equal(typed.verified, true); assert.equal(ws.status(typed.actionId).status, 'DONE');
+  assert.ok(!fs.readFileSync(path.join(dir, 'state', 'link-receipts.jsonl'), 'utf8').includes('privat text'));
+  const b2 = await ws.screenSee({ holder: 'b' });
+  const wait = await ws.screenAct({ holder: 'b', viewId: b2.viewId, element: numberOf(b2, 'Save'), action: 'click', chat: 'ChatGPT' });
+  assert.equal(wait.status, 'WAITING_FOR_TURN'); assert.equal(wait.turn.heldBy, 'Claude'); assert.equal(d.log.length, 1);
+  assert.equal((await ws.screenAct({ holder: 'a', release: true })).released, true);
+  assert.equal((await ws.screenAct({ holder: 'b', viewId: b2.viewId, element: numberOf(b2, 'Save'), action: 'click', chat: 'ChatGPT' })).status, 'DONE');
+  const silent = createLinkWorkspace({ file: path.join(dir, 'state2', 'access.json'), root: () => project, protectedRoots: [path.join(dir, 'state2')], queue: x => actions.push(x), find: id => actions.find(x => x.id === id), standingAccess: true,
+    screen: createScreenSession({ taskEnabled: () => true, observe: d.observe, listWindows: async () => ({ ok: false }), execute: async () => ({ success: false, error: 'bridge did not answer' }), grant: () => GRANT, frame: () => null, imagesAllowed: () => false }) });
+  const v = await silent.screenSee({ holder: 'a' }), lost = await silent.screenAct({ holder: 'a', viewId: v.viewId, element: numberOf(v, 'Save'), action: 'click' });
+  assert.equal(lost.status, 'UNKNOWN'); assert.equal(silent.status(lost.actionId).status, 'UNKNOWN');
+});

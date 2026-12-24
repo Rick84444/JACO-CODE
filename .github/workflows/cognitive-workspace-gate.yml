@@ -28,6 +28,9 @@ on:
       - 'runtime/src/components/StrategyBoard.tsx'
       - 'runtime/src/lib/liveWorkspaceProjection.mjs'
       - 'runtime/src/lib/gameboardTree.test.tsx'
+      - 'runtime/src/lib/gameboardOverview.test.tsx'
+      - 'runtime/src/components/BoardOverview.tsx'
+      - 'runtime/src/components/TeamPanel.tsx'
       - 'tests/nova/live-workspace-projection.test.mjs'
       - 'runtime/src/components/Cognitive*.tsx'
       - 'runtime/src/components/AuraChatPanel.tsx'
@@ -73,6 +76,9 @@ on:
       - 'runtime/src/components/StrategyBoard.tsx'
       - 'runtime/src/lib/liveWorkspaceProjection.mjs'
       - 'runtime/src/lib/gameboardTree.test.tsx'
+      - 'runtime/src/lib/gameboardOverview.test.tsx'
+      - 'runtime/src/components/BoardOverview.tsx'
+      - 'runtime/src/components/TeamPanel.tsx'
       - 'tests/nova/live-workspace-projection.test.mjs'
       - 'runtime/src/components/Cognitive*.tsx'
       - 'runtime/src/components/AuraChatPanel.tsx'
@@ -121,7 +127,7 @@ jobs:
           node --import tsx --test ../tests/browser/browser-session-attach.test.mjs ../tests/browser/market-watch-integrity.test.mjs ../tests/browser/approval-gate-dedup.test.mjs ../tests/browser/standing-actuator-routes.test.mjs
       - name: Parallel Gameboard path regression
         working-directory: runtime
-        run: node --import tsx --test src/lib/gameboardTree.test.tsx
+        run: node --import tsx --test src/lib/gameboardTree.test.tsx src/lib/gameboardOverview.test.tsx
       - name: Install isolated browser test tools
         run: |
           npm install --prefix "$RUNNER_TEMP/jaco-browser" --no-package-lock --no-audit --no-fund playwright@1.62.1
