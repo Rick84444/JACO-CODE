@@ -37,7 +37,7 @@ try {
           let status=200;
           let body={entries:[],items:[],plans:[],connections:[],messages:[]};
           if(path==='/api/aura/chat') body={reply:'Two files.\n```sh\nls\n```\n<b id="injected">x</b>',toolReceipts:[{name:'web_search',ok:true},{name:'health',ok:true},{name:'repo_read',ok:true}]};
-          if(path==='/api/runtime/identity') body={success:true,version:'0.25.22',executionProfile:'full'};
+          if(path==='/api/runtime/identity') body={success:true,version:'0.25.23',executionProfile:'full'};
           if(path==='/api/aura/work/screen') body={success:true,cursor:102,rows:[{n:101,k:'cmd',p:'aura > ',t:'shell dir'},{n:102,k:'out',t:'  <b id="injectedRow">x</b>'}]};
           if(path==='/api/aura/plan') body={plans:[{id:'p',title:'Preview',nodes:[
             {title:'Reported step',status:'DONE'},
