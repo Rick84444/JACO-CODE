@@ -1059,8 +1059,13 @@ test('direct MCP tools share one workspace and one receipt per request without a
   assert.equal(pc.seen.some(r => r.path.endsWith('/start-goal')), false);
   // Reopen the durable workspace with a fresh process-local queue. The original
   // result must still match a second independent chat and the IDE projection.
+  actions.length=0;
   ws = openWorkspace();
   const second = (await w.connect('owner')).tokens.access_token;
+  const recovered=(await w.call(second,'jaco_write_file',{path:'sample.txt',expectedHash:proposal.sha256,content:'next',requestId:'fixture-write-0001'})).structuredContent;
+  assert.deepEqual([recovered.state,recovered.actionId,recovered.verified,recovered.sha256,recovered.duplicate],
+    ['DONE',written.actionId,true,written.sha256,true]);
+  assert.equal(actions.length,0,'durable receipt recovery does not write or queue again');
   const fromSecond=(await w.call(second,'jaco_action_status',{actionId:proposal.actionId})).structuredContent;
   const fromBoard=projectLinkReceipts(ws.receiptActions(), id=>ws.status(id)).find(r=>r.actionId===proposal.actionId);
   assert.equal(fromSecond.verified,true);
@@ -1340,4 +1345,60 @@ test('jaco_see and jaco_act: any client, picture as its own block, the turn foll
   const refused = await (await w.rpc(first, 'tools/call', { name: 'jaco_act', arguments: { ...args, holder: 'x' } })).json(); assert.match(refused.error.message, /unknown argument/);
   const reader = (await w.connect('alice', { ticked: ['jaco.read', 'jaco.tools'] })).tokens.access_token;
   assert.equal((await w.call(reader, 'jaco_act', args)).structuredContent.error, 'PERMISSION_MISSING');
+});
+
+test('a repeated write recovers its own durable receipt without exposing another tool or repeating the write', async () => {
+  const w=world(), token=(await w.connect('owner')).tokens.access_token;
+  const hash=createHash('sha256').update('hello').digest('hex'), actionId='action-fixture-9001';
+  let receipt={success:true,status:'DONE',type:'write',verified:true,afterHash:hash,bytes:5,mandateId:'mandate-fixture'};
+  const pc=await w.pc('owner',async rpc=>{
+    if(rpc.path==='/api/runtime/identity')return {status:200,body:{version:'0.25.24'}};
+    if(rpc.path.endsWith('/workspace/write'))return {status:200,body:{success:true,status:'DONE',actionId,verified:true,sha256:hash,bytes:5,mandateId:'mandate-fixture'}};
+    if(rpc.path.endsWith('/workspace/status')){assert.equal(rpc.body.actionId,actionId);return receipt?{status:200,body:receipt}:{status:404,body:{error:'NOT_FOUND'}};}
+    throw Error('unexpected route '+rpc.path);
+  });
+  const args={path:'sample.txt',content:'hello',requestId:'receipt-retry-001'};
+  const first=(await w.call(token,'jaco_write_file',args)).structuredContent;
+  assert.equal(first.state,'DONE');
+  const second=(await w.call(token,'jaco_write_file',args)).structuredContent;
+  assert.deepEqual([second.state,second.actionId,second.verified,second.sha256,second.duplicate],['DONE',actionId,true,hash,true]);
+  assert.equal(second.mandateId,'mandate-fixture');
+  assert.equal(pc.seen.filter(x=>x.path.endsWith('/workspace/write')).length,1);
+  assert.equal(pc.seen.filter(x=>x.path.endsWith('/workspace/status')).length,1);
+  // A receipt mismatch or disappearance is unknown; never fall back to another write.
+  receipt={...receipt,afterHash:'not-a-sha'};
+  assert.equal((await w.call(token,'jaco_write_file',args)).structuredContent.state,'UNKNOWN');
+  receipt={...receipt,afterHash:'a'.repeat(64)};
+  assert.equal((await w.call(token,'jaco_write_file',args)).structuredContent.state,'UNKNOWN','valid but wrong digest cannot verify original content');
+  receipt={...receipt,afterHash:hash,bytes:4};
+  assert.equal((await w.call(token,'jaco_write_file',args)).structuredContent.state,'UNKNOWN','wrong byte count cannot verify original content');
+  receipt=null;
+  assert.equal((await w.call(token,'jaco_write_file',args)).structuredContent.state,'UNKNOWN');
+  assert.equal(pc.seen.filter(x=>x.path.endsWith('/workspace/write')).length,1);
+});
+test('file admission binds the resolved device without adding file receipts to goal intake',async()=>{
+  const storage=new Storage(), changed=createGoalAdmission(storage,{limits:{prefix:'change:v1:',perHour:60,kept:100}});
+  assert.equal((await changed.reserve({requestId:'receipt-device-01',goalHash:'hash',target:PC})).state,'RESERVED');
+  assert.equal(await changed.settle({requestId:'receipt-device-01',outcome:'ACCEPTED',goalId:'action-fixture-9001'}),true);
+  assert.deepEqual(await changed.intake({target:PC}),[]);
+  assert.equal((await changed.reserve({requestId:'receipt-device-01',goalHash:'hash',target:PC2})).state,'CONFLICT');
+  assert.equal((await changed.reserve({requestId:'receipt-device-01',goalHash:'hash',target:PC})).goalId,'action-fixture-9001');
+  await changed.reserve({requestId:'legacy-receipt-01',goalHash:'hash'});
+  await changed.settle({requestId:'legacy-receipt-01',outcome:'ACCEPTED',goalId:'action-old'});
+  assert.deepEqual(await changed.reserve({requestId:'legacy-receipt-01',goalHash:'hash',target:PC}),{state:'DUPLICATE',outcome:'UNKNOWN',goalId:null});
+});
+
+test('implicit target changing to another paired computer cannot recover or resend the original write',async()=>{
+  const w=world(),token=(await w.connect('owner')).tokens.access_token;
+  const first=await w.pc('owner',async rpc=>rpc.path==='/api/runtime/identity'?{status:200,body:{version:'0.25.24'}}:
+    {status:200,body:{success:true,status:'DONE',actionId:'action-original-0001',sha256:'b'.repeat(64),bytes:3,verified:true}});
+  const args={path:'safe.txt',content:'one',requestId:'receipt-device-switch'};
+  assert.equal((await w.call(token,'jaco_write_file',args)).structuredContent.state,'DONE');
+  first.host.close();
+  const second=await w.pc('owner',async()=>({status:200,body:{success:true,version:'0.25.24'}}),PC2);
+  const conflict=await w.call(token,'jaco_write_file',args);
+  assert.equal(conflict.isError,true);
+  assert.equal(conflict.structuredContent.error,'REQUEST_CONFLICT');
+  assert.equal(second.seen.filter(x=>x.path.includes('/workspace/')).length,0);
+  assert.equal(first.seen.filter(x=>x.path.endsWith('/workspace/write')).length,1);
 });
