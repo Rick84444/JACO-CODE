@@ -144,8 +144,34 @@ test('old job reads return their own tested code even after the same tool runs a
 });
 
 test('workshop is opt-in and remote development requires its own separate opt-in', () => {
-  assert.deepEqual(workshopConsent({}), { localEnabled:false, remoteEnabled:false });
-  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP:'1'}), { localEnabled:false, remoteEnabled:false });
-  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_TOOL_WORKSHOP:'1'}), { localEnabled:true, remoteEnabled:false });
-  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_TOOL_WORKSHOP:'1',JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP:'1'}), { localEnabled:true, remoteEnabled:true });
+  assert.deepEqual(workshopConsent({}), { localEnabled:false, remoteEnabled:false, modelEnabled:false });
+  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP:'1'}), { localEnabled:false, remoteEnabled:false, modelEnabled:false });
+  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_TOOL_WORKSHOP:'1'}), { localEnabled:true, remoteEnabled:false, modelEnabled:true });
+  assert.deepEqual(workshopConsent({JACO_EXPERIMENTAL_TOOL_WORKSHOP:'1',JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP:'1'}), { localEnabled:true, remoteEnabled:true, modelEnabled:true });
+});
+
+test('review-only mode stops direct paid launches but allows independent hidden-case review', async () => {
+  const env = { JACO_EXPERIMENTAL_TOOL_WORKSHOP:'1', JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP:'1', JACO_EXPERIMENTAL_TOOL_WORKSHOP_MODE:'review-only' };
+  const policy = workshopConsent(env);
+  assert.equal(policy.localEnabled,true);
+  assert.equal(policy.remoteEnabled,true);
+  assert.equal(policy.modelEnabled,false);
+  assert.equal(workshopConsent({...env,JACO_EXPERIMENTAL_TOOL_WORKSHOP_MODE:'typo'}).modelEnabled,false);
+  const {calls,spawnImpl}=fakeSpawn();
+  const w=createToolWorkshop({agentsRoot:AGENTS,stateDir:tmp(),spawnImpl,allowModels:()=>false});
+  assert.throws(()=>w.start({requestId:'review-only-01',task:{ref:'token-bucket'},budgetUsd:0.1}), /WORKSHOP_MODEL_EXECUTION_DISABLED/);
+  const bad=await w.test({taskRef:'token-bucket',code:'export function createTokenBucket(){ return {}; }'});
+  assert.equal(bad.accepted,false);
+  const good=await w.test({taskRef:'token-bucket',code:fs.readFileSync(path.join(fixtures,'token-bucket.mjs'),'utf8')});
+  assert.equal(good.accepted,true);
+  assert.equal(calls.length,0);
+  assert.equal(w.catalog().jobs.length,0);
+});
+
+test('no model permission also blocks direct start before any process or job exists', () => {
+  const {calls,spawnImpl}=fakeSpawn();
+  const w=createToolWorkshop({agentsRoot:AGENTS,stateDir:tmp(),spawnImpl,allowModels:()=>false});
+  assert.throws(()=>w.start({requestId:'review-only-02',task:{ref:'csv-parse'}}), /WORKSHOP_MODEL_EXECUTION_DISABLED/);
+  assert.equal(calls.length,0);
+  assert.equal(w.catalog().jobs.length,0);
 });
