@@ -1718,7 +1718,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.23',
+    version: '0.25.24',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
