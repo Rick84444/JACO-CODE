@@ -428,7 +428,7 @@ public class Talk {
     if (on == folded) return;
     foldedAt = Environment.TickCount;
     double low = window.Top + window.Height; if (on) openHeight = window.Height;
-    folded = on; scroll.Visibility = on ? Visibility.Collapsed : Visibility.Visible; 
+    folded = on; scroll.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
     foreach (UIElement part in content.Children) if (part is DockPanel && DockPanel.GetDock(part) == Dock.Bottom) part.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
     window.ResizeMode = on ? ResizeMode.NoResize : ResizeMode.CanResizeWithGrip;
     window.Height = on ? 38 : openHeight; window.Top = low - window.Height;
