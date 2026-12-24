@@ -427,7 +427,8 @@ export class NovaMissionControl {
     // is preserved. Project missions require an exact goal, root and contract,
     // never fuzzy dedup across different worktrees or grants.
     const listed = this.bus.listMissions(500);
-    const pendingApproval = listed.find(item =>
+    const boardAssigned = source === 'gameboard' && Boolean(parent);
+    const pendingApproval = boardAssigned ? null : listed.find(item =>
       String(item.status || '').toUpperCase() === 'BLOCKED'
       && (item.metadata?.executor || 'nova') === normalizedExecutor
       && item.goal === goal.trim()
@@ -440,7 +441,7 @@ export class NovaMissionControl {
     const open = listed
       .filter(item => ['ACTIVE', 'AWAITING_VERIFICATION'].includes(String(item.status || '').toUpperCase()))
       .map(item => ({ id: item.id, goal: item.goal, executor: item.metadata?.executor || 'nova' }));
-    const duplicate = codingContract ? null : findDuplicate(goal, normalizedExecutor, open);
+    const duplicate = codingContract || boardAssigned ? null : findDuplicate(goal, normalizedExecutor, open);
     if (duplicate) {
       this.bus.event('MISSION_DEDUPED', { missionId: duplicate.id, payload: { source, similarity: Number(duplicate.score.toFixed(3)), goal: goal.slice(0, 300) } });
       return { ...this.get(duplicate.id), deduplicated: true };
@@ -459,6 +460,8 @@ export class NovaMissionControl {
           ...(parent.agent ? {agent:{id:'task:'+JSON.stringify([String(parent.graphId).slice(0,200),String(parent.nodeKey).slice(0,120)]),name:String(parent.agent.name || goal).slice(0,300),parentKey:typeof parent.agent.parentKey === 'string' ? parent.agent.parentKey.slice(0,120) : null,kind:'task-agent'}} : {}),
           ...(parent.strategicBoard ? { strategicBoard: parent.strategicBoard, selectedMove: parent.selectedMove || null } : {}) }} : {}) },
     });
+    if (boardAssigned && (mission.metadata?.parent?.graphId !== String(parent.graphId).slice(0,200)
+      || mission.metadata?.parent?.nodeKey !== String(parent.nodeKey).slice(0,120))) throw new Error('NOVA_ASSIGNMENT_IDENTITY_MISMATCH');
     this.db.prepare("INSERT OR IGNORE INTO nova_sessions(mission_id,phase) VALUES(?,'READY')").run(mission.id);
     return this.get(mission.id);
   }

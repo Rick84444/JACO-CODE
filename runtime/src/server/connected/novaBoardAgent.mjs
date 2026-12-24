@@ -12,6 +12,8 @@ const asArray = value => Array.isArray(value) ? value : [];
 const BOARD_ONLY_KEYS = new Set(['required_capabilities', 'consequence', 'external_spend', 'project_root', 'allowed_tasks']);
 const LIVE_STATES = new Set(['ACTIVE', 'INTERRUPTED']);
 const ENDED_STATES = new Set(['CLOSED', 'ABANDONED']);
+const matchesMove = (mission, graphId, key) =>
+  mission?.metadata?.parent?.graphId === graphId && mission?.metadata?.parent?.nodeKey === key;
 
 /** Split a move contract into the Nova coding contract and the project root it runs in. */
 export function novaSpecForMove(blueprint) {
@@ -81,6 +83,10 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
       if (!missionId || !ENDED_STATES.has(a.state) || live.has(missionId)) continue;
       try {
         const before = novaMissions.get(missionId);
+        if (!matchesMove(before, a.mission_id, a.move_key)) {
+          report({ type: 'nova_agent.binding_mismatch', assignmentId: a.id, novaMissionId: missionId });
+          continue;
+        }
         const after = novaMissions.requestCancel(missionId, `Gameboard assignment ${a.id} ended: ${a.outcome || a.state}`);
         if (after?.status !== before?.status) { cancelled.push(missionId); report({ type: 'nova_agent.cancelled', assignmentId: a.id, novaMissionId: missionId }); }
       } catch (error) {
@@ -103,6 +109,10 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
       if (!missionId) {
         const created = novaMissions.create(novaSpecForMove(blueprint));
         missionId = String(created.id);
+        if (!matchesMove(created, blueprint.assignment.mission.id, blueprint.assignment.move.key)) {
+          board.fail(id, { token, reason: 'NOVA_BINDING_IDENTITY_MISMATCH' });
+          return { failed: 'NOVA_BINDING_IDENTITY_MISMATCH' };
+        }
         board.heartbeat(id, { token, handoff: { executor_ref: `nova:${missionId}`, summary: 'Nova mission started' } });
         report({ type: 'nova_agent.started', assignmentId: id, missionId: blueprint.assignment.mission.id, key: blueprint.assignment.move.key, novaMissionId: missionId });
         return { started: missionId };
@@ -113,6 +123,11 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
         if (String(error?.message) !== 'NOVA_MISSION_NOT_FOUND') throw error;
         board.fail(id, { token, reason: 'NOVA_BINDING_MISSING_OUTCOME_UNKNOWN' });
         return { failed: 'NOVA_BINDING_MISSING_OUTCOME_UNKNOWN' };
+      }
+      if (!matchesMove(mission, blueprint.assignment.mission.id, blueprint.assignment.move.key)) {
+        board.fail(id, { token, reason: 'NOVA_BINDING_IDENTITY_MISMATCH' });
+        report({ type: 'nova_agent.binding_mismatch', assignmentId: id, novaMissionId: missionId });
+        return { failed: 'NOVA_BINDING_IDENTITY_MISMATCH' };
       }
       const next = classifyNovaMission(mission);
       if (next.action === 'submit') {

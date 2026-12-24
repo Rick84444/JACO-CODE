@@ -24,7 +24,7 @@ function fakeNova() {
   const missions = new Map();
   return {
     missions,
-    create(spec) { const id = `nova-${missions.size + 1}`; missions.set(id, { id, status: 'ACTIVE', receipts: [], spec }); return missions.get(id); },
+    create(spec) { const id = `nova-${missions.size + 1}`; missions.set(id, { id, status: 'ACTIVE', receipts: [], metadata: { parent: spec.parent }, spec }); return missions.get(id); },
     get(id) { if (!missions.has(id)) throw new Error('NOVA_MISSION_NOT_FOUND'); return missions.get(id); },
     requestCancel(id) { const m = this.get(id); if (m.status !== 'DONE' && m.status !== 'CANCELLED') m.status = 'CANCELLED'; return m; },
   };
@@ -144,4 +144,50 @@ test('a live planning blocker is surfaced without releasing the original reserve
   assert.equal(boardMissionPlan(withObservedBoardExecutors(board.view(),id=>control.get(id))[0]).pickup.cause,'MOVE_RESERVED');
   assert.deepEqual(await agent.tick(),{waiting:started});
   assert.equal(bus.listMissions(10).length,1);
+});
+
+test('identical text in distinct Gameboard moves cannot bind the same Nova mission', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-nova-parent-'));
+  const bus = new DurableMissionBus(path.join(root, 'bus'));
+  t.after(() => { bus.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const control = new NovaMissionControl(bus);
+  const a = { goal: 'Inspect the runtime status and report', source: 'gameboard', idempotencyKey: 'gameboard:assignment-a', parent: { graphId: 'goal:a', nodeKey: 'check', mainGoal: 'A' } };
+  const b = { ...a, idempotencyKey: 'gameboard:assignment-b', parent: { graphId: 'goal:b', nodeKey: 'check', mainGoal: 'B' } };
+  const first = control.create(a);
+  const second = control.create(b);
+  assert.notEqual(first.id, second.id, 'same objective text is not the same assignment');
+  assert.equal(second.metadata.parent.graphId, 'goal:b');
+  assert.equal(control.create(a).id, first.id, 'the exact original request resumes its own mission');
+});
+
+test('a stale executor binding cannot complete a different Gameboard move', async () => {
+  const { board, mission } = boardWith([{ key: 'a', title: 'A', objective: 'Do A' }]);
+  const nova = fakeNova();
+  const agent = createNovaBoardAgent({ board, novaMissions: nova });
+  const { started } = await agent.tick();
+  Object.assign(nova.missions.get(started), { status: 'DONE', metadata: { parent: { graphId: 'goal:other', nodeKey: 'a' } }, verifiedEvidenceRefs: ['nova:foreign:receipt:x'] });
+  assert.deepEqual(await agent.tick(), { failed: 'NOVA_BINDING_IDENTITY_MISMATCH' });
+  assert.equal(board.mission(mission.id).status, 'NEEDS_REPLAN');
+});
+
+test('the same assignment key cannot point to another Gameboard parent', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-nova-key-parent-'));
+  const bus = new DurableMissionBus(path.join(root, 'bus'));
+  t.after(() => { bus.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const control = new NovaMissionControl(bus);
+  const a = { goal: 'Inspect the runtime status and report', source: 'gameboard', idempotencyKey: 'gameboard:assignment-a', parent: { graphId: 'goal:a', nodeKey: 'check', mainGoal: 'A' } };
+  const first = control.create(a);
+  assert.throws(() => control.create({ ...a, parent: { ...a.parent, graphId: 'goal:b' } }), /NOVA_ASSIGNMENT_IDENTITY_MISMATCH/);
+  assert.equal(control.create(a).id, first.id);
+});
+
+test('ending a stale board binding cannot cancel another mission', async () => {
+  const { board, mission } = boardWith([{ key: 'a', title: 'A', objective: 'Do A' }]);
+  const nova = fakeNova();
+  const agent = createNovaBoardAgent({ board, novaMissions: nova });
+  const { started } = await agent.tick();
+  nova.missions.get(started).metadata.parent.graphId = 'goal:other';
+  board.cancelMission(mission.id, { reason: 'operator' });
+  await agent.tick();
+  assert.equal(nova.missions.get(started).status, 'ACTIVE');
 });
