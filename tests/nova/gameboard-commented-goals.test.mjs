@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readTeamBoard } from '../../runtime/src/server/connected/teamBoard.mjs';
-import { createBoardStart, createGoalIntake, awaitingPlans, goalsToShow } from '../../runtime/src/server/connected/auraPlan.mjs';
+import { createBoardStart, createGoalIntake, awaitingPlans, goalsToShow, boardMissionPlan } from '../../runtime/src/server/connected/auraPlan.mjs';
 import { boundPlanResponse } from '../../site/jacocode.com/link-protocol.mjs';
 
 const graphs = Array.from({ length: 12 }, (_, i) => ({ id: `g${i}`, updated_at: 1000 - i }));
@@ -133,4 +133,25 @@ test('intake and a goal:-prefixed comment are one mission, and truncation keeps 
     objective: 'y'.repeat(3000), nodes: [] }];
   const out = boundPlanResponse({ success: true, plans }, 1200);
   assert.equal(out.plans[0].pickup.cause, 'NO_MISSION_GRAPH_YET');
+});
+
+test('a planned board mission is the graph: no NO_MISSION_GRAPH_YET, pickup tells the truth', () => {
+  const now = Date.parse('2026-12-24T12:00:00Z');
+  const intake = [{ id: 'chat-board1', title: 'x', admittedAt: new Date(now - 60_000).toISOString() }];
+  const mission = { id: 'goal:chat-board1', title: 'Verify model', objective: 'verify', intuition: 'verify', status: 'ACTIVE',
+    created_at: now / 1000 - 60, updated_at: now / 1000 - 60,
+    moves: [{ key: 'implement', title: 'Verify', objective: 'verify', status: 'READY', dependencies: [], evidence_refs: [], failure_reason: null, updated_at: now / 1000 - 60 }] };
+  assert.equal(awaitingPlans([mission], intake, [], { now }).length, 0);
+  const row = boardMissionPlan(mission);
+  assert.equal(row.id, 'chat-board1');
+  assert.equal(row.status, 'ACTIVE');
+  assert.deepEqual(row.progress, { done: 0, total: 1 });
+  assert.equal(row.pickup.cause, 'QUEUED_FOR_EXECUTOR');
+  const running = boardMissionPlan({ ...mission, moves: [{ ...mission.moves[0], status: 'RESERVED' }] });
+  assert.equal(running.nodes[0].status, 'RUNNING');
+  assert.equal(running.pickup.state, 'AURA_PICKED_UP');
+  const done = boardMissionPlan({ ...mission, status: 'VERIFIED', moves: [{ ...mission.moves[0], status: 'VERIFIED', evidence_refs: ['nova:m1:receipt'] }] });
+  assert.deepEqual(done.progress, { done: 1, total: 1 });
+  assert.deepEqual(done.nodes[0].evidenceRefs, ['nova:m1:receipt']);
+  assert.equal(done.pickup, undefined);
 });
