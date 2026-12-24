@@ -440,7 +440,13 @@ public class WinInput {
     int pace=Staged?Math.Max(12,Math.Min(45,4000/text.Length)):12;
     bool hidden=Staged&&Hidden();
     IntPtr layout=TargetLayout();
+    POINT start,now;
+    bool placed=GetCursorPos(out start);
     for(int i=0;i<text.Length;i++){
+      // The person takes the mouse in the middle of a text: stop at this character. What was typed stays, and the
+      // outcome is reported as unknown so that the field is looked at again before anything more is typed.
+      if(placed&&GetCursorPos(out now)&&Math.Abs(now.X-start.X)+Math.Abs(now.Y-start.Y)>3)
+        throw new InvalidOperationException("OPERATOR_ACTIVE_AURA_YIELDED");
       ushort[] pressed=RealKeys(text[i],layout);
       INPUT[] pair=new INPUT[2];
       if(pressed!=null)pair=Strokes(pressed,layout);
