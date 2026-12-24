@@ -101,7 +101,7 @@ export function configuration(root = ROOT, inherited = process.env, overrides = 
   const enabledPorts = Object.entries(ports).filter(([key]) => key === 'gateway' ? gateway : ['chrome','cdp','novaBridge'].includes(key) ? cdp : true).map(([, value]) => value);
   if (new Set(enabledPorts).size !== enabledPorts.length) throw new Error('DUPLICATE_LISTENER_PORT');
   Object.assign(env, { HOST: '127.0.0.1', JACO_WORKPLACE_HOST: '127.0.0.1', JACO_A2A_HOST: '127.0.0.1', GATEWAY_TOKEN: env.JACO_GATEWAY_TOKEN || env.GATEWAY_TOKEN || '', SEER_TOKEN: env.JACO_GATEWAY_TOKEN || env.GATEWAY_TOKEN || '', DISABLE_HMR: 'true', JACO_WORKPLACE_SUPERVISE_NOVA: '1', JACO_WORKPLACE_SUPERVISE_SEER: '1', JACO_WORKPLACE_REQUIRED: '1', JACO_MCP_REPO_ROOT: root, JACO_INSTALL_ROOT: root, JACO_RUNTIME_DIR: runtime });
-  // Single Aura runtime: SEER (strategy) and Nova (execution) are internal capabilities.
+  // Single Aura runtime: Seer strategy and Desktop AgentOS execution are internal capabilities; legacy service ID 'nova' is not a second agent.
   // Do not spin up or pin Ollama simply because it happens to be installed.
   // Reject the retired independent-model profile, rather than silently changing its security policy.
   if (env.JACO_AURA_UNIFIED_RUNTIME === '0') throw new Error('AURA_LEGACY_MODEL_PROFILE_UNSUPPORTED');
@@ -303,12 +303,21 @@ function save(c, result) {
   fs.writeFileSync(file + '.tmp', JSON.stringify(result, null, 2));
   renameWithRetry(file + '.tmp', file);
 }
-// The same semantic Nova checks are used for startup and later read-only inspection.
+// The same Aura execution-session checks are used for startup and later read-only inspection.
+export function expectedWorkplaceAgentName(env = {}) {
+  const executor = String(env.JACO_EXECUTOR || env.JACO_NOVA_EXECUTOR || '').trim().toLowerCase();
+  return String(env.JACO_AURA_UNIFIED_RUNTIME || '') === '1' || executor === 'desktop-agentos' ? 'Desktop AgentOS' : null;
+}
+export function hasWorkplaceExecutionSession(data = {}, env = {}) {
+  const expectedName = expectedWorkplaceAgentName(env);
+  return Boolean(data.agents?.some(agent => (expectedName ? agent.requestedName === expectedName : ['Nova', 'Aura'].includes(agent.requestedName)) && agent.sessions?.some(session => ['READY', 'BUSY', 'AVAILABLE'].includes(session.status))));
+}
 function novaReadiness(c) {
   const workplace = definitions(c).find(s => s.id === 'workplace');
+  // `nova-session` is a legacy service key. In the unified Aura runtime its healthy session is Desktop AgentOS.
   return [
     { ...workplace, id: 'nova-supervisor', accept: d => d.supervisedAgents?.nova?.supervised === true && d.supervisedAgents.nova.state === 'RUNNING' },
-    { id: 'nova-session', token: c.env.JACO_WORKPLACE_TOKEN || '', url: c.env.JACO_WORKPLACE_URL + '/v1/agents', accept: d => d.agents?.some(a => (c.env.JACO_EXECUTOR === 'desktop-agentos' ? a.requestedName === 'Desktop AgentOS' : ['Nova', 'Aura'].includes(a.requestedName)) && a.sessions?.some(s => ['READY', 'BUSY', 'AVAILABLE'].includes(s.status))) },
+    { id: 'nova-session', token: c.env.JACO_WORKPLACE_TOKEN || '', url: c.env.JACO_WORKPLACE_URL + '/v1/agents', accept: d => hasWorkplaceExecutionSession(d, c.env) },
   ];
 }
 // HTTP delivery proof only: this does not claim that React has rendered on a device.

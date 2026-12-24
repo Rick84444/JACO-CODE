@@ -11,7 +11,7 @@
 <meta name="keywords" content="AI coding agent, autonomous coding agent, open source, local-first, MCP, Ollama, VS Code, verifiable agent, Aura">
 <link rel="icon" type="image/png" href="/brand/jaco-icon-192.png">
 <link rel="apple-touch-icon" href="/brand/jaco-icon-192.png">
-<link rel="stylesheet" href="/style.css?v=glass-8">
+<link rel="stylesheet" href="/style.css?v=glass-9">
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="JACO">
@@ -114,7 +114,7 @@
 <script src="/replay.js" defer></script>
 <script src="/intro.js" defer></script>
 <script src="/sky.js?v=points-1" defer></script>
-<script src="/auth.js" defer></script>
+<script src="/auth.js?v=link-1" defer></script>
 </head>
 <body>
 <div class="sky" aria-hidden="true"></div>
@@ -134,7 +134,7 @@
     <a href="#faq">FAQ</a>
     <a href="#open">Open source</a>
   </nav>
-  <a class="signin" id="signin" href="/auth/google">Sign in with Google</a>
+  <a class="signin" id="signin" href="/login">JACO Link sign-in</a>
 </header>
 
 <main>
@@ -144,7 +144,7 @@
     <p class="lede">An autonomous coding agent that works in your project, on your machine, with the model you choose. It runs inside a contract, works on its own branch, and has to pass your tests before it says it is done. Every action leaves a receipt, and the workspace beside the chat shows the thing being built while it is being built &mdash; not a log of it.</p>
     <p class="cta">
       <a class="btn" href="#lite">Get JACO Lite, free</a>
-      <a class="ghost" href="/cloud">Open JACO Cloud (preview)</a>
+      <a class="ghost" href="/login">Sign in to JACO Link</a>
       <a class="ghost" href="#link">Use JACO on Android</a>
       <a class="ghost" href="#replay">See a real run</a>
       <a class="ghost" href="https://github.com/Rick84444/JACO-CODE" rel="noopener">Source on GitHub</a>
@@ -154,14 +154,15 @@
   <section id="link" aria-labelledby="link-title">
     <p class="kicker">JACO LINK &middot; CLOUD PREVIEW</p>
     <h2 id="link-title">Your Aura. Your computers.</h2>
-    <p class="lead">JACO Link is the mobile interface for your local JACO runtime. Start from JACO Cloud on Android, not a local terminal.</p>
+    <p class="lead">JACO Link is the mobile interface for your local JACO runtime: Aura chat, the Gameboard, memory and your pending decisions, from any browser. Sign in at <a href="/login">jacocode.com/login</a>, not in a local terminal.</p>
     <ol class="install">
-      <li>Install JACO on Windows, sign in with Google and approve the computer once in JACO Link.</li>
-      <li>On Android, open JACO Cloud and sign in with the same Google account. Previously authorized JACO computers are discovered through your account when the service is available.</li>
+      <li>Install JACO on Windows. In JACO, open Devices &rarr; JACO Link, sign in with Google and approve the computer once in JACO Link. The computer then connects outward on its own; no port, tunnel or router setting is needed.</li>
+      <li>On Android, open <a href="/login">jacocode.com/login</a> and sign in with the same Google account. Previously authorized JACO computers are discovered through your account when the service is available.</li>
       <li>Choose an available computer to use Aura. Open the browser menu to install the web app if your browser offers that option.</li>
     </ol>
     <p class="dl-note">No Termux installation is needed for remote access. Google sign-in alone does not grant remote control of a new computer. Cloud and Link remain a preview; public availability and mobile voice calls are not yet verified.</p>
-    <p class="cta"><a class="btn" href="/cloud">Open JACO Cloud on Android (preview)</a> <a class="ghost" href="#lite-download">Set up a computer</a></p>
+    <p class="cta"><a class="btn" href="/login">Sign in to JACO Link</a> <a class="ghost" href="#lite-download">Set up a computer</a> <a class="ghost" href="/cloud">Open JACO Cloud on Android (preview)</a></p>
+    <p class="dl-note">Everything Aura does still runs on your computer and stays within the mandates you set there. Link carries messages over TLS; it is not end-to-end encrypted. You can revoke a computer from the Link page at any time.</p>
   </section>
 
   <section class="intro" aria-label="Aura">

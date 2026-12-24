@@ -7,7 +7,8 @@ import { ChatMarkdown } from './ChatMarkdown';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import { JacoWordmark } from './JacoWordmark';
 import { initialAuraRunMode } from '../lib/auraRunModes.mjs';
-import { parseAuraMissionCommand } from '../lib/auraChatCommands.mjs';
+import { parseAuraMissionCommand, parseAuraWorkOrderIntent } from '../lib/auraChatCommands.mjs';
+import { buildMissionFollowUp, isActiveMissionStatus, isMissionNoticeStatus, isTerminalMissionStatus } from '../lib/missionChatFollowUp.mjs';
 import { CognitiveEventCard } from './CognitiveEventCard';
 import type { CognitiveEvent } from '../hooks/useCognitiveLive';
 import { safeCognitiveText } from '../lib/cognitiveEvents.mjs';
@@ -17,7 +18,7 @@ import { BudgetCard } from './CostChip';
 import { StandingMandatePanel } from './StandingMandatePanel';
 import { AuraOverview } from './AuraOverview';
 import { boundChatHistory } from '../lib/chatHistory.mjs';
-import { extractWorkspaceActions, workspaceReplyText } from '../lib/workspaceActions.mjs';
+import { extractWorkspaceActions, workspaceReplyText, parseDesktopDirectives } from '../lib/workspaceActions.mjs';
 import { rememberPerformancePlan } from '../lib/auraPerformance.mjs';
 import { CHAT_FEED_PAGE, chatFeedWindow, isLongChatMessage } from '../lib/chatFeedWindow.mjs';
 
@@ -191,7 +192,7 @@ interface Props {
   onOpenEvidence?: (event:CognitiveEvent)=>void;
   onOpenFile?: (path:string)=>void;
   activity?: AuraChatActivity[];
-  missions?: Array<{id:string;goal:string;status:string;cancelRequested?:boolean}>;
+  missions?: Array<{id:string;goal:string;status:string;cancelRequested?:boolean;phase?:string;receipts?:any[];updatedAt?:string;createdAt?:string;reviewAvailable?:boolean;lastError?:string;blocker?:string}>;
 }
 
 
@@ -204,9 +205,98 @@ async function chatJson(response: Response) {
   return data;
 }
 
+async function requestDesktopWindow(action: { app:string; action:string }) {
+  const parent = window.parent;
+  if (!parent || parent === window) return { verified:false, error:'DESKTOP_PARENT_UNAVAILABLE' };
+  const requestId = `desktop-${crypto.randomUUID()}`;
+  return await new Promise<{verified:boolean;state?:string;error?:string}>(resolve => {
+    let settled = false;
+    const finish = (result:{verified?:boolean;state?:string;error?:string}|null) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('message', onMessage);
+      window.clearTimeout(timer);
+      resolve({ verified:result?.verified===true, state:result?.state, error:result?.error || (result?.verified ? undefined : 'DESKTOP_WINDOW_NOT_CONFIRMED') });
+    };
+    const onMessage = (event:MessageEvent) => {
+      if (event.origin !== window.location.origin || event.source !== parent || event.data?.type !== 'jaco:desktop-window-result' || event.data?.requestId !== requestId) return;
+      finish(event.data.result || null);
+    };
+    window.addEventListener('message', onMessage);
+    const timer = window.setTimeout(() => finish({verified:false,error:'DESKTOP_WINDOW_ACK_TIMEOUT'}), 5000);
+    parent.postMessage({ type:'jaco:desktop-window-action', requestId, action }, window.location.origin);
+  });
+}
+
 export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalPrompt, activeFilePath, activeFileContent, selectedTool, onClearSelectedTool, onStartGoal, onCancelMission, onSteerMission, onOpenProviders, activity = [], missions = [], liveEvents = [], liveConnection, historyTruncated = false, runtimeError, onOpenEvidence, onOpenFile }) => {
   const { messages, setMessages, appendMessage, storageReady, storageError, retryStorage, input, setInput, busy, setBusy, toolArguments, setToolArguments } = session;
   const { tr, language } = useUiLanguage();
+  const appendMessageRef = useRef(appendMessage);
+  const [missionTrackerRevision, setMissionTrackerRevision] = useState(0);
+  const trackedMissionIdsRef = useRef<Set<string>>(new Set());
+  const notifiedMissionStatusesRef = useRef<Set<string>>(new Set());
+  const trackedMissionStorageKey = 'jaco:aura:tracked-missions:v1';
+  useEffect(() => { appendMessageRef.current = appendMessage; }, [appendMessage]);
+  const rememberMission = (id:string) => {
+    if (!id || trackedMissionIdsRef.current.has(id)) return;
+    trackedMissionIdsRef.current.add(id);
+    setMissionTrackerRevision(value => value + 1);
+    try {
+      const saved = JSON.parse(localStorage.getItem(trackedMissionStorageKey) || '[]');
+      const next = [...new Set([...(Array.isArray(saved) ? saved.filter((value:any)=>typeof value==='string') : []), id])].slice(-60);
+      localStorage.setItem(trackedMissionStorageKey, JSON.stringify(next));
+    } catch {}
+  };
+  const forgetMission = (id:string) => {
+    trackedMissionIdsRef.current.delete(id);
+    try {
+      const saved = JSON.parse(localStorage.getItem(trackedMissionStorageKey) || '[]');
+      const next = (Array.isArray(saved) ? saved : []).filter((value:any)=>value!==id);
+      localStorage.setItem(trackedMissionStorageKey, JSON.stringify(next));
+    } catch {}
+  };
+  useEffect(() => {
+    if (!storageReady) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(trackedMissionStorageKey) || '[]');
+      if (Array.isArray(saved)) for (const id of saved.slice(-60)) if (typeof id === 'string' && id) trackedMissionIdsRef.current.add(id);
+    } catch {}
+  }, [storageReady]);
+  useEffect(() => {
+    if (!storageReady) return;
+
+    for (const mission of missions) {
+      const id = String(mission?.id || '');
+      const status = String(mission?.status || '').toUpperCase();
+      if (!id || !status) continue;
+      if (isActiveMissionStatus(status) && !trackedMissionIdsRef.current.has(id)) rememberMission(id);
+      const terminal = isTerminalMissionStatus(status);
+      if (!isMissionNoticeStatus(status) || !trackedMissionIdsRef.current.has(id)) continue;
+      const safeId = id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0,80);
+      const noticeId = `mission:${safeId}:${status.toLowerCase()}`;
+      if (notifiedMissionStatusesRef.current.has(noticeId)) continue;
+      if (messages.some(message => message.id === noticeId)) {
+        notifiedMissionStatusesRef.current.add(noticeId);
+        if (terminal) forgetMission(id);
+        continue;
+      }
+      notifiedMissionStatusesRef.current.add(noticeId);
+      void (async () => {
+        let review:any = null;
+        if (terminal) {
+          try {
+            const data = await fetch(`/api/aura/workbench/missions/${encodeURIComponent(id)}/review`, { cache:'no-store' }).then(chatJson);
+            review = data.review || null;
+          } catch {}
+        }
+        const followUp = buildMissionFollowUp(mission, review, language);
+        if (!followUp) return;
+        const saved = await appendMessageRef.current({ id:noticeId, role:'assistant', content:safeCognitiveText(followUp.content), meta:tr('Automatisk uppdragsåterkoppling · ', 'Automatic mission follow-up · ')+id });
+        if (terminal && saved !== null) forgetMission(id);
+        if (saved === null) notifiedMissionStatusesRef.current.delete(noticeId);
+      })();
+    }
+  }, [missions, messages, storageReady, language, missionTrackerRevision]);
   const [attachments, setAttachments] = useState<Array<{id:string;files:Array<{path:string;format:string}>}>>(()=>{
     try {const saved=JSON.parse(localStorage.getItem('jaco:aura:attachments:v1')||'[]');return Array.isArray(saved)?saved.filter(item=>typeof item?.id==='string'&&/^[a-f0-9-]{36}$/.test(item.id)&&Array.isArray(item.files)&&item.files.length<=200&&item.files.every((file:any)=>typeof file?.path==='string'&&['text','binary'].includes(file.format))).slice(0,16):[];}catch{return [];}
   });
@@ -576,6 +666,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       if(!rawAnswer) throw new Error(tr('Modellen returnerade ett tomt svar.', 'The model returned an empty response.'));
       // Aura may ask the workspace to show a view, the terminal or a file; the GUI performs it and hides the directive.
       const workspace=extractWorkspaceActions(rawAnswer);
+      const desktopActions = !data.degraded && !data.replayed ? parseDesktopDirectives(rawAnswer) : [];
       for(const action of workspace.actions) if(action.type!=='motion'&&action.type!=='focus'&&!data.degraded&&!data.replayed)window.dispatchEvent(new CustomEvent('jaco:workspace-action',{detail:action}));
       rememberPerformancePlan(`${user.id}:reply`,rawAnswer,!data.degraded&&!data.replayed);
       const answer=workspaceReplyText(rawAnswer);
@@ -599,6 +690,14 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
             : null,
         ].filter(Boolean).join(' · '),
       });
+      for (const action of desktopActions) {
+        const receipt = await requestDesktopWindow(action);
+        const actionState = receipt.state || action.action;
+        const resultText = receipt.verified
+          ? tr(`JACO Desktop bekräftade: ${action.app} · ${actionState}.`, `JACO Desktop confirmed: ${action.app} · ${actionState}.`)
+          : tr(`JACO Desktop kunde inte bekräfta ${action.app} · ${action.action}: `, `JACO Desktop could not confirm ${action.app} · ${action.action}: `) + safeCognitiveText(receipt.error || 'DESKTOP_WINDOW_NOT_CONFIRMED');
+        await appendMessage({ id:`${user.id}:desktop:${action.app}:${action.action}`, role:'system', content:resultText, meta:`Desktop UI receipt · ${action.app}.${action.action}` });
+      }
       // No model answered and Aura gave its status answer: offer the one thing that would fix it.
       if (data.degraded && data.hint?.action) {
         setMessages(current => [...current, {
@@ -693,18 +792,27 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
     }
   };
 
-  // Send to the durable execution ledger, not to a second LLM and not as a new goal.
-  const steerCurrentMission = async (id: string) => {
-    const instruction = input.trim();
-    if (!onSteerMission || !instruction || missionSteerBusy || !storageReady || uploading || attachments.length) return;
+  const contextualizeShortFollowUp = (text:string) => {
+    const context = messages.filter(message=>message.role==='user'||message.role==='assistant').slice(-4)
+      .map(message=>`${message.role==='user'?'Operator':'Aura'}: ${safeCognitiveText(message.content).slice(0,520)}`).join('\n');
+    return context
+      ? `Operator's latest instruction: ${text}\n\nRecent conversation context (use only to resolve this continuation):\n${context}\n\nContinue the immediately preceding agreed task. Preserve its scope, constraints and existing authority; do not invent a new objective.`.slice(0,3200)
+      : text;
+  };
+
+  // Send direction to the existing durable mission; short follow-ups retain the conversation context.
+  const steerCurrentMission = async (id: string, instructionOverride?:string) => {
+    const displayText = input.trim();
+    const instruction = instructionOverride || displayText;
+    if (!onSteerMission || !displayText || !instruction || missionSteerBusy || !storageReady || uploading || attachments.length) return;
     setMissionSteerBusy(true);
     setMissionSteerNotice(null);
     try {
       const result = await onSteerMission(id, instruction, crypto.randomUUID());
-      setInput(previous => previous.trim() === instruction ? '' : previous);
+      setInput(previous => previous.trim() === displayText ? '' : previous);
       setMissionSteerNotice(tr('Ändringen sparades för nästa planeringssteg. Pågående verktyg avbryts inte.', 'Direction saved for the next planning step. Running tools are not interrupted.'));
       try {
-        await appendMessage({ id: crypto.randomUUID(), role: 'user', content: instruction, meta: `Steer · mission ${id} · revision ${result.steering.revision}` });
+        await appendMessage({ id: crypto.randomUUID(), role: 'user', content: displayText, meta: `Steer · mission ${id} · revision ${result.steering.revision}` });
       } catch {
         setMissionSteerNotice(tr('Ändringen sparades men chatthistoriken kunde inte uppdateras.', 'Direction was saved but chat history could not be updated.'));
       }
@@ -731,9 +839,12 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
     }
   };
 
-  const goal = async () => {
-    const text=input.trim();
-    if(!text || busy || uploading || !storageReady)return;
+  const goal = async (goalText=input.trim(), displayText=goalText) => {
+    const text = String(displayText || '').trim();
+    const requestedGoal = String(goalText || '').trim();
+    if(!text || !requestedGoal || busy || uploading || !storageReady)return;
+    const intent = parseAuraWorkOrderIntent(text);
+    const missionGoal = intent?.contextRequired ? contextualizeShortFollowUp(text) : requestedGoal;
     setBusy('goal');
     try {
       await appendMessage({id:crypto.randomUUID(),role:'user',content:text,attachments:attachments.map(item=>({id:item.id,name:item.files[0]?.path.split('/')[0]||tr('Bilaga', 'Attachment'),fileCount:item.files.length}))});
@@ -741,12 +852,13 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       // Core validates and persists it for the planner and the local executor before
       // dispatch; JACO standard keeps the canonical currently selected model.
       const harnessModel = selectedProvider === 'seer' ? undefined : {providerId:selectedProvider,model:chatModel};
-      const accepted=await onStartGoal(text,selectedTool,attachments.map(item=>item.id),'autonomous',harnessModel);
+      const accepted=await onStartGoal(missionGoal,selectedTool,attachments.map(item=>item.id),'autonomous',harnessModel);
       if(!accepted?.goal?.id)throw new Error(tr('Runtime bekräftade inte uppdragets ID.', 'Runtime did not confirm the mission ID.'));
+      rememberMission(String(accepted.goal.id));
       const routed = accepted.harnessModel?.choice;
       await appendMessage({id:crypto.randomUUID(),role:'system',
-        content: routed ? tr(`Uppdraget är registrerat med vald modell ${routed.provider}/${routed.model}. Planering och resultat visas här när runtime rapporterar dem.`, `Mission registered with the chosen model ${routed.provider}/${routed.model}. Planning and results appear here when the runtime reports them.`)
-          : tr('Uppdraget är registrerat. Planering och resultat visas här när runtime rapporterar dem.', 'Mission registered. Planning and results appear here when the runtime reports them.'),
+        content: routed ? tr(`Uppdraget är registrerat med vald modell ${routed.provider}/${routed.model}. Aura återkommer här med status och verifierat resultat.`, `Mission registered with the chosen model ${routed.provider}/${routed.model}. Aura will report status and verified results here.`)
+          : tr('Uppdraget är registrerat. Aura återkommer här med status och verifierat resultat.', 'Mission registered. Aura will report status and verified results here.'),
         meta:tr('Uppdrag', 'Mission')+': '+accepted.goal.id});
       setInput('');setAttachments([]); // Mode is retained; chat is still available while the mission runs.
     } catch(error:any) {
@@ -761,7 +873,16 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       setShowBuildAgent(true);setInput('');
       return;
     }
-    return ask(); // Conversation remains available; direct mission start is explicit.
+    const command = parseAuraMissionCommand(input);
+    if (command?.kind === 'start') return goal(command.goal, input.trim());
+    const intent = parseAuraWorkOrderIntent(input);
+    if (intent?.kind === 'mission') {
+      if (intent.contextRequired && currentMission?.status === 'ACTIVE' && onSteerMission) {
+        return steerCurrentMission(currentMission.id, contextualizeShortFollowUp(input.trim()));
+      }
+      return goal(input.trim());
+    }
+    return ask(); // Questions stay conversational; clear work orders become durable missions.
   };
   const prompt=(text:string)=>{
     setInput(text);
@@ -773,7 +894,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
     <div className="cognitive-chat h-full min-h-0 flex flex-col">
       <QuantumConversationField active={Boolean(busy)}/>
       <div className="cognitive-chat-heading">
-        <span><AuraFace thinking={Boolean(busy)||currentMission?.status==='ACTIVE'} size={5} label={tr('Öppna Gameboard','Open the Gameboard')}/>Aura <span className="cognitive-chat-subtitle">{tr('Samtal & skapande','Conversation & creation')}</span></span>
+        <span><AuraFace thinking={Boolean(busy)||currentMission?.status==='ACTIVE'} size={5} label={tr('Öppna Gameboard','Open the Gameboard')}/>Aura <span className="cognitive-chat-subtitle">{tr('Samtal & uppdrag','Conversation & missions')}</span></span>
         <button type="button" onClick={()=>setShowSettings(v=>!v)} aria-expanded={showSettings} aria-label={tr('Chattinställningar','Chat settings')} title={tr('Modell och budget','Model and budget')}><Settings2 size={15}/><span>{modelLabel}</span></button>
       </div>
 
@@ -927,7 +1048,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
               }}
               rows={2}
               aria-label={tr('Meddelande till JACO','Message to JACO')}
-              placeholder={tr('Skriv till Aura. Du kan fråga medan arbetet pågår…','Message Aura. You can ask questions while work continues…')}
+              placeholder={tr('Skriv till Aura. Frågor besvaras i chatten; arbetsorder startas automatiskt…','Message Aura. Questions stay in chat; work orders start automatically…')}
               className="block w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[14px] leading-6 text-neutral-100 outline-none placeholder:text-neutral-500"
             />
             {selectedTool && ['mcp','skill'].includes(selectedTool.kind) && (
@@ -971,7 +1092,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
                 className="rounded border border-neutral-600 px-2 py-1.5 text-xs text-neutral-200 disabled:opacity-40">
                 {tr('Starta uppdrag','Start mission')}
               </button>
-              <button data-testid="jaco-chat-send" type="submit" aria-label={tr('Skicka meddelande','Send message')} title={tr('Skicka','Send')} disabled={!input.trim()||(Boolean(busy)&&!parseAuraMissionCommand(input))||chatControlBusy||uploading||!storageReady} className="cognitive-send-button">{busy?<Loader2 size={16} className="animate-spin"/>:<ArrowUp size={18}/>}</button>
+              <button data-testid="jaco-chat-send" type="submit" aria-label={tr('Skicka meddelande','Send message')} title={tr('Skicka · arbetsorder startas automatiskt','Send · work orders start automatically')} disabled={!input.trim()||(Boolean(busy)&&!parseAuraMissionCommand(input))||chatControlBusy||uploading||!storageReady} className="cognitive-send-button">{busy?<Loader2 size={16} className="animate-spin"/>:<ArrowUp size={18}/>}</button>
             </div>
           </div>
           <AttachmentPicker items={attachments} onChange={setAttachments} onBusy={setUploading} disabled={Boolean(busy)}/>
@@ -981,7 +1102,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
               {tr(' Föreslagna skills',' Skill candidates')}: {cognitiveSuggestions.skills}
               <span title={tr('Ett skillförslag ger inte verktygsbehörighet. Varje steg kontrolleras av runtimen.','Skill discovery grants no tool permissions. Each step must pass runtime checks.')}> · <span className="text-neutral-600">◇</span></span>
             </p>}
-          <p className="cognitive-composer-help">{tr('Aura är autonom från start. Starta uppdrag för arbete via Gameboard; skicka meddelanden för samtal och kontroll. Befintliga mandat gäller.','Aura is autonomous from startup. Start mission for Gameboard work; send messages for conversation and control. Existing permissions apply.')}</p>
+          <p className="cognitive-composer-help">{tr('Arbetsorder startas automatiskt och följs upp här. Frågor stannar i chatten. Kortkommandot Starta uppdrag finns kvar för uttryckliga uppdrag. Befintliga mandat gäller.','Work orders start automatically and are followed up here. Questions stay in chat. Start mission remains available for explicit missions. Existing permissions apply.')}</p>
         </div>
       </form>
     </div>

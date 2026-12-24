@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyStartupServices, optionalStartupService, optionalOwnershipFailure, processBirth, pendingProcess, configuration, resolveServicePorts, chromeExecutable, chromeLaunchArgs } from './local-stack.mjs';
+import { classifyStartupServices, optionalStartupService, optionalOwnershipFailure, processBirth, pendingProcess, configuration, resolveServicePorts, chromeExecutable, chromeLaunchArgs, expectedWorkplaceAgentName, hasWorkplaceExecutionSession } from './local-stack.mjs';
 const ready = id => ({ id, state: 'READY' });
 const failed = id => ({ id, state: 'UNAVAILABLE' });
 const core = ['runtime', 'workplace', 'seer', 'nova-supervisor', 'nova-session'].map(ready);
@@ -69,4 +69,16 @@ test('Pixel headless Chromium retains loopback debug and dedicated profile witho
   assert.ok(!args.includes('--no-sandbox'));
   assert.ok(!chromeLaunchArgs({...c,env:{DISPLAY:':0'}},'linux').includes('--headless=new'));
   assert.ok(!chromeLaunchArgs(c,'win32').includes('--headless=new'));
+});
+
+test('unified Aura runtime waits for the Desktop AgentOS execution session, not a legacy Aura/Nova card', () => {
+  assert.equal(expectedWorkplaceAgentName({JACO_AURA_UNIFIED_RUNTIME:'1'}), 'Desktop AgentOS');
+  assert.equal(expectedWorkplaceAgentName({JACO_EXECUTOR:'desktop-agentos'}), 'Desktop AgentOS');
+  assert.equal(expectedWorkplaceAgentName({JACO_AURA_UNIFIED_RUNTIME:'0'}), null);
+  const agents = [
+    {requestedName:'Aura',sessions:[{status:'OFFLINE'}]},
+    {requestedName:'Desktop AgentOS',sessions:[{status:'READY'}]}
+  ];
+  assert.equal(hasWorkplaceExecutionSession({agents},{JACO_AURA_UNIFIED_RUNTIME:'1'}), true);
+  assert.equal(hasWorkplaceExecutionSession({agents},{JACO_AURA_UNIFIED_RUNTIME:'0'}), false);
 });

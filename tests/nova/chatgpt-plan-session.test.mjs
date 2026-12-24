@@ -165,3 +165,12 @@ test('the runtime uses the plan only for the operator\'s own interface and never
   assert.match(server, /background: !fromOperatorInterface/);
   assert.match(server, /const planOnly = chatChoice\?\.providerId === 'chatgpt-plan'/);
 });
+
+test('choosing another model switches the plan off even after its sign-in expired', () => {
+  const store = memoryStore({ ...record(), reconnect: true, models: [{ id: 'plan-model' }], use: { enabled: true, model: 'plan-model', backgroundAllowed: false } });
+  const plan = session(store, openai());
+  assert.equal(plan.status().connected, false);
+  assert.equal(plan.status().use.enabled, true);
+  assert.equal(plan.use({ enabled: false }).use.enabled, false);
+  assert.throws(() => plan.use({ enabled: true, model: 'plan-model' }), /SIWC_SESSION_REQUIRED/);
+});

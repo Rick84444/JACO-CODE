@@ -1,0 +1,23 @@
+# JACO
+
+> JACO is a free, open source (MIT) AI coding agent and IDE that runs on your own computer. Its agent, Aura, plans with the model you choose, works on a separate git branch with real tools, leaves a receipt for every action, and does not report done until the project's own tests pass.
+
+JACO is local-first: execution, memory and model keys stay on the user's computer. There is no public hosted Aura API on this site; external agents cannot hire or call JACO through jacocode.com. Remote access (JACO Link) only reaches computers that their owner has signed in with and approved.
+
+## Product
+
+- [Home page](https://jacocode.com/): what JACO does, a recorded run, installation and FAQ
+- [JACO Lite download](https://jacocode.com/#lite): the IDE and Aura as one folder; Windows, Linux and macOS; Node.js 22.5 or newer, installed if missing
+- [Source code](https://github.com/Rick84444/JACO-CODE): the whole runtime, agent and IDE (MIT)
+- [VS Code extension](https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide): opens the local JACO IDE in a VS Code tab
+
+## JACO Link (remote access, preview)
+
+- [Sign in to JACO Link](https://jacocode.com/login): Google sign-in, then Aura chat, Gameboard, memory and pending decisions for the user's own approved computers
+- The Windows computer connects outward over WSS; no inbound port or tunnel. Messages are protected by TLS in transit and are not end-to-end encrypted.
+- Google sign-in alone does not grant control of a computer; each computer is approved once by its owner. Public availability is not yet verified.
+
+## Policies
+
+- [Privacy](https://jacocode.com/privacy.html)
+- Contact: hello@jacocode.com

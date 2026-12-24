@@ -61,14 +61,14 @@ const aura = (() => {
     const canvas=$('orb');canvas.dataset.rigAttempted='true';
     let failure=null;
     try{
-      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=office-v40-speech-1');
+      const {createAuraRigLightform}=await import('/vendor/aura-rig.mjs?v=aura-gray-cheeks-333e2-1');
       const instance=await createAuraRigLightform(canvas,{trackPointer:false,stars:false,fullFigure:true,operatorStudio:true,webcam:true,
         onRenderStatus:status=>{if(serial===generation)cameraStatus(status);},
         onError:error=>{if(serial!==generation)return;failure=error;cameraStatus('failed');if(!loading)recover();}
       });
       if(serial!==generation){instance.dispose();return;}
       if(failure){instance.dispose();throw failure;}
-      rig=instance;document.body.classList.toggle('full-body',['V31','V39.1','V40'].includes(canvas.dataset.avatarVersion));
+      rig=instance;document.body.classList.toggle('full-body',['V31','V39.1','V40','333E2-G'].includes(canvas.dataset.avatarVersion));
       rig.setSuspended(compact);rig.setEconomy(economy);rig.setState(state);
     }catch(error){if(serial===generation){console.warn('Aura camera unavailable:',error?.message||error);cameraStatus('failed');recover();}}
     finally{if(serial===generation)loading=false;}
@@ -78,7 +78,9 @@ const aura = (() => {
     setWorkView(on) { state.workView = on; rig?.setState({workView:on}); },
     setEconomy(on) { economy = on; rig?.setEconomy(on); fallback?.setEconomy(on); },
     retryCamera(){if(loading)return false;attempt=0;void bootRig();return true;},
+    isCompact(){return compact;},
     setCompact(on) {
+      if($('auraCall')?.open)on=false;
       if (!gallery && on && !compact && rig && $('orb').dataset.studio === 'operator') {
         const canvas = $('orb'), bounds = canvas.getBoundingClientRect();
         const avatar = $('aura').getBoundingClientRect();
@@ -768,6 +770,25 @@ async function loadHistory() {
 function note(text) { const n = $('voiceNote'); n.textContent = text; n.hidden = !text; }
 const stored = (key,def=false) => { try { const v=localStorage.getItem(key);return v===null?def:v==='1'; } catch { return def; } };
 const store = (key, on) => { try { localStorage.setItem(key, on ? '1' : '0'); } catch { /* storage unavailable */ } };
+// Keep spoken replies conversational without changing the displayed answer or voice provider.
+function stageVoiceStyle(text,lang) {
+  if(lang!=='sv-SE')return {text,rate:1,pitch:1};
+  const spoken=/https?:\/\/|`/.test(text)?text:text
+    .replace(/^(?:Absolut|Självklart)[.!]\s+(?=Jag\b)/i,'')
+    .replace(/^Jag ska (?:nu )?kontrollera\b/i,'Jag kollar')
+    .replace(/^Det innebär att\b/i,'Det betyder att')
+    .replace(/^För närvarande\b/i,'Just nu')
+    .replace(/^Sammanfattningsvis:\s*/i,'Kort sagt: ');
+  return {text:spoken,rate:1.07,pitch:1.08};
+}
+function stageAudioStyle(audio,rate) {
+  audio.defaultPlaybackRate=rate;
+  audio.playbackRate=rate;
+  // A 7% resampling increase raises the rendered voice by about one semitone.
+  // The media source clock still drives the original PCM cue timeline.
+  if('preservesPitch' in audio)audio.preservesPitch=rate===1;
+}
+
 const voice = (() => {
   let readAloud = stored('jaco.stage.voice',true), current = null, recentPlayback = '', recentUntil = 0;
   const rememberPlayback = handle => { if(handle?.text){recentPlayback=handle.text;recentUntil=Date.now()+1800;} };
@@ -788,7 +809,7 @@ const voice = (() => {
   addEventListener('pointerdown', wake, true); addEventListener('keydown', wake, true);
   // Plays each part while it is still being generated. Returns how many parts were heard, so the caller can speak
   // the rest from whole files if streaming is not available.
-  async function speakStreamed(parts, lang, handle, controller) {
+  async function speakStreamed(parts, lang, handle, controller, rate=1) {
     wake();
     if (!sound) return 0;
     await Promise.race([sound.resume().catch(() => {}), new Promise(r => setTimeout(r, 300))]);
@@ -815,8 +836,8 @@ const voice = (() => {
           const read = pcmSamples(carry, value); carry = read.carry;
           if (!read.samples.length) continue;
           const buffer = sound.createBuffer(1, read.samples.length, 24000); buffer.copyToChannel(read.samples, 0);
-          const source = sound.createBufferSource(); source.buffer = buffer; source.connect(out);
-          at = Math.max(at, sound.currentTime + 0.05); source.start(at); at += buffer.duration;
+          const source = sound.createBufferSource(); source.buffer = buffer; source.playbackRate.value=rate; source.connect(out);
+          at = Math.max(at, sound.currentTime + 0.05); source.start(at); at += buffer.duration/rate;
           sources.add(source); source.onended = () => sources.delete(source);
           if (!started) { started = true; aura.voice(tap.stream); }
         }
@@ -831,14 +852,16 @@ const voice = (() => {
   // Sentence by sentence: the next one is synthesized while the current one plays, so she starts quickly.
   async function speak(plan,onCue=()=>{}) {
     if(!readAloud||current)return;
-    const {text,parts}=plan;if(!parts.length)return;
+    const {text}=plan;if(!plan.parts.length)return;
     const lang = /[åäö]|\b(och|jag|det|är|inte|du|har)\b/i.test(text) ? 'sv-SE' : 'en-US';
+    const style=stageVoiceStyle(text,lang);
+    const parts=plan.parts.map(part=>({...part,text:stageVoiceStyle(part.text,lang).text}));
     const controller = new AbortController(), audio = new Audio(), urls = [];
     let generation=0,index=0;
     const gate=createCueGate(onCue),token=gate.begin();
     const clear=()=>{generation++;aura.speechPlayback(null,null);};
     const cue=()=>gate.play(token,index,parts[index]?.cues);
-    const handle = { text, onCancel:[], cancel() { gate.cancel();controller.abort(); audio.pause(); clear();this.onCancel.forEach(f=>f());urls.forEach(u => URL.revokeObjectURL(u)); } };
+    const handle = { text:parts.map(p=>p.text).join(' '), onCancel:[], cancel() { gate.cancel();controller.abort(); audio.pause(); clear();this.onCancel.forEach(f=>f());urls.forEach(u => URL.revokeObjectURL(u)); } };
     current = handle;
     // Keep recognition available during playback. Its transcript echo guard and
     // the serialized chat queue prevent replay from becoming another chat turn.
@@ -855,7 +878,7 @@ const voice = (() => {
       audio.onpause=()=>{if(current===handle)aura.voice(null);};
       audio.onended=()=>{aura.voice(null);finish();};
       audio.onerror=()=>finish(Error('VOICE_PLAYBACK_FAILED'));
-      audio.src=part.url;audio.play().catch(finish);
+      audio.src=part.url;stageAudioStyle(audio,style.rate);audio.play().catch(finish);
     });
     try {
       if(engine==='browser'){
@@ -869,7 +892,7 @@ const voice = (() => {
         for(index=0;index<parts.length;index++){
           if(current!==handle)return;
           await new Promise((ok,no)=>{
-            const utterance=new SpeechSynthesisUtterance(parts[index].text);utterance.lang=lang;utterance.voice=chosen;utterance.rate=1;
+            const utterance=new SpeechSynthesisUtterance(parts[index].text);utterance.lang=lang;utterance.voice=chosen;utterance.rate=style.rate;utterance.pitch=style.pitch;
             const cancel=()=>finish(Error('VOICE_CANCELLED'));
             const finish=err=>{controller.signal.removeEventListener('abort',cancel);err?no(err):ok();};
             controller.signal.addEventListener('abort',cancel,{once:true});
@@ -887,7 +910,7 @@ const voice = (() => {
         if(capabilities.engines?.[engine]===false)throw Error('VOICE_ENGINE_NOT_CONFIGURED');
       }
       // Keep streamed voice on the legacy view; V31 and explicit cues use measured PCM and actual audio-clock timing.
-      const from = engine==='gemini'&&!['V31','V39.1','V40'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
+      const from = engine==='gemini'&&!['V31','V39.1','V40','333E2-G'].includes($('orb').dataset.avatarVersion)&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller,style.rate):0;
       if(current!==handle||from>=parts.length)return;
       let next = synth(parts[from].text);
       for (let i = from; i < parts.length; i++) {
@@ -1011,6 +1034,55 @@ async function setTalking(on) {
 }
 $('talk').addEventListener('click', () => setTalking(!talking));
 document.addEventListener('visibilitychange', () => { if (!detached) { if (document.hidden) { stopListening(); } else listen(); } });
+
+
+// Reuse the current conversation and its single recognition owner.
+function installAuraCall(){
+  const panel=$('auraCall'), mic=$('talk'), status=$('callState'), end=$('hangUp');
+  if(!panel || detached)return;
+  let previous, wasCompact, home;
+  const viewport=$('callViewport');
+  function refresh(){
+    if(!panel.open)return;
+    const state=mic.dataset.speechState;
+    status.textContent=!Recognition?'Taligenkänning saknas i webbläsaren':
+      !talking?(state==='error'?mic.title:'Mikrofonen är av. Kontrollera behörigheten.'):
+      ({listening:'Lyssnar',hearing:'Hör dig',processing:'Bearbetar',retry:'Återansluter',error:mic.title}[state]||'Ansluter…');
+    end.textContent=talking?'Lägg på':'Stäng';
+  }
+  new MutationObserver(refresh).observe(mic,{attributes:true,attributeFilter:['data-speech-state','aria-pressed']});
+  $('callAura').addEventListener('click',async()=>{
+    if(panel.open)return;
+    panel.showModal();
+    previous=voice.on;
+    wasCompact=aura.isCompact();
+    const canvas=$('orb');
+    home=canvas.parentNode;
+    viewport.append(canvas);
+    aura.setCompact(false);
+    dispatchEvent(new Event('resize'));
+    if(Recognition){
+      voice.on=true;
+      if(!talking){const ready=setTalking(true);refresh();await ready;}
+    }
+    refresh();
+  });
+  function hangUp(){
+    if(!panel.open)return;
+    if(Recognition){
+      void setTalking(false);
+      voice.stop();
+      voice.on=previous;
+    }
+    panel.close();
+    home.prepend($('orb'));
+    aura.setCompact(wasCompact);
+    dispatchEvent(new Event('resize'));
+  }
+  end.addEventListener('click',hangUp);
+  panel.addEventListener('cancel',event=>{event.preventDefault();hangUp();});
+}
+installAuraCall();
 
 function applyDesktopWindowCommand(command,source='operator'){
   const receipt=gallery?.dispatch(command)||{verified:false,error:'DESKTOP_NOT_AVAILABLE'};
@@ -2066,6 +2138,13 @@ if (detached) {
   addEventListener('jaco:model-changed', () => void header());
   try{initDesktopWorkspaces();}catch(error){console.error('Workspace startup failed',error);note('Workspace preferences could not be loaded.');}
   try{gallery=createGalleryDesktop();}catch(error){console.error('Gallery startup failed',error);note('Gallery unavailable; using existing stage.');}
+  addEventListener('message', event => {
+    if (event.origin !== location.origin || !event.source || event.source === window) return;
+    const data = event.data;
+    if (data?.type !== 'jaco:desktop-window-action' || typeof data.requestId !== 'string' || data.requestId.length > 120) return;
+    const receipt = applyDesktopWindowCommand(data.action, 'Aura GUI');
+    try { event.source.postMessage({ type:'jaco:desktop-window-result', requestId:data.requestId, result:receipt }, event.origin); } catch {}
+  });
   for(const start of [header,loadHistory,pollTerminals,pollCalls,connectLive,refreshBoard,()=>initSetup({autoOpen:!gallery}).then(()=>gallery?.refreshApps())]){
     try{Promise.resolve(start()).catch(error=>console.error('Startup:',start.name,error));}catch(error){console.error('Startup:',start.name,error);}
   }

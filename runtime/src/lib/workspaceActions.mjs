@@ -11,7 +11,9 @@ export const WORKSPACE_CONTROL_INSTRUCTION = [
   'Write a directive on its own line; the GUI performs it and hides it from the reply:',
   `[[jaco:open VIEW]] where VIEW is one of ${WORKSPACE_VIEWS.join(', ')};`,
   '[[jaco:terminal]] opens the terminal; [[jaco:file RELATIVE/PATH]] opens a project file in the editor.',
-  'Use them only when showing something helps the operator, at most three per reply.',
+  'You can also open a JACO desktop app with [[jaco:desktop open APP]] on its own line. APP may be browser, tools, mission, files, ide, agents, plugins, remote or settings. Use this when the operator asks to see a page, browser, tool activity or another app.',
+  'The desktop directive only opens or focuses the visual window. For actual web navigation, use browser MCP tools such as nova_tab_open and nova_tab_switch; inspect with nova_observe or nova_screenshot, and use the relevant click tool only when requested. Do not claim a page changed unless the tool returns a successful receipt.',
+  'Use workspace and desktop directives only when showing something helps the operator, at most three per reply.',
   'They only change what is shown; they never run commands or change files.',
 ].join(' ');
 
