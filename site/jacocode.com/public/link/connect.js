@@ -5,7 +5,11 @@ const sv=/^sv\b/i.test(globalThis.navigator?.language||''),t=(swedish,english)=>
 if(sv){document.documentElement.lang='sv';document.title='Godkänn din dator';for(const el of document.querySelectorAll('[data-sv]'))el.textContent=el.dataset.sv;}
 const valid=/^[A-Za-z0-9_-]{18,28}$/.test(code);
 $('paircode').textContent=valid?t('Kod: ','Pairing code: ')+code:code?t('Koden är ogiltig. Börja om från JACO på datorn.','The pairing code is missing or invalid.'):'';
-if(!valid)document.getElementById("authorize").hidden=true;
+if(!valid){$('authorize').hidden=true;$('confirm-row').hidden=true;}
+// Anyone can start a pairing and send its link to someone else, so approval needs an explicit "I started this".
+let ready=false;
+const allow=()=>{$('authorize').disabled=!(ready&&$('confirm').checked);};
+$('confirm').addEventListener('change',allow);
 const next=valid?'/link/connect.html?code='+encodeURIComponent(code):'/link/connect.html';
 async function run(){
 
@@ -25,7 +29,7 @@ async function run(){
       const link=document.createElement('a');link.href='/link/terms.html?next='+encodeURIComponent(next);link.textContent=t('Läs villkoren och behörigheterna','Review the connection terms and permissions');
       $('account').append(t('. Godkänn villkoren först: ','. Before the computer can be paired you must accept the terms: '),link);return;
     }
-    if(valid)$('authorize').disabled=false; else await showInbox();
+    if(valid){ready=true;allow();} else await showInbox();
   }catch(e){$('account').textContent=t('Kontot kunde inte läsas: ','Could not check the account: ')+e.message;}
 }
 $('authorize').addEventListener('click',async()=>{
@@ -38,7 +42,7 @@ $('authorize').addEventListener('click',async()=>{
     const result=await r.json();
     if(!r.ok)throw Error(result.message||result.error||'PAIRING_FAILED');
     $('response').textContent=t('Godkänd. Datorn ansluter av sig själv.','Approved. The Windows computer connects automatically. Now open JACO Remote on your phone with the same account.');
-  }catch(e){$('response').textContent=t('Datorn kunde inte godkännas: ','The pairing could not be confirmed: ')+e.message;$('authorize').disabled=false;}
+  }catch(e){$('response').textContent=t('Datorn kunde inte godkännas: ','The pairing could not be confirmed: ')+e.message;allow();}
 });
 let busy=false;
 const inboxUrl='/link/v1/enrollment/pending';
