@@ -234,7 +234,7 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
 // graphs live in SEER. The plan must read both, or a planned mission shows NO_MISSION_GRAPH_YET
 // forever even though its graph exists and an executor may already hold a move.
 const BOARD_STEP = { RESERVED: 'RUNNING', HELD: 'BLOCKED' };
-export function boardMissionPlan(mission, { comments = [], skills = [], language = 'en', available = null } = {}) {
+export function boardMissionPlan(mission, { comments = [], skills = [], language = 'en', available = null, now = Date.now() } = {}) {
   const words = STATUS[language] || STATUS.en;
   const id = String(mission.id || '').replace(/^goal:/, '');
   const nodes = (mission.moves || []).map(m => {
@@ -249,12 +249,23 @@ export function boardMissionPlan(mission, { comments = [], skills = [], language
   });
   const open = nodes.filter(n => !['VERIFIED', 'SUPERSEDED', 'CANCELLED'].includes(n.status));
   const active = nodes.filter(n => !['SUPERSEDED', 'CANCELLED'].includes(n.status));
-  const held = (mission.moves || []).some(m => m.status === 'HELD');
+  const moves = mission.moves || [];
+  const held = moves.some(m => m.status === 'HELD');
   const running = nodes.some(n => n.status === 'RUNNING');
+  const ready = moves.some(m => m.status === 'READY');
+  // Age is time since the oldest observed move in this state, not the age of
+  // the current poll or proof that a reserved executor's lease is stale.
+  const ageFor = status => {
+    const timestamps = moves.filter(m => m.status === status).map(m => m.updated_at)
+      .filter(t => Number.isSafeInteger(t) && t > 0 && t * 1000 <= now);
+    return timestamps.length ? Math.floor((now - Math.min(...timestamps) * 1000) / 1000) : null;
+  };
+  const ageSeconds = running ? ageFor('RESERVED') : held ? ageFor('HELD') : ready ? ageFor('READY') : null;
   const pickup = mission.status !== 'ACTIVE' ? null
-    : running ? { state: 'AURA_PICKED_UP', cause: 'MOVE_RESERVED', next: 'Aura has the mission graph and an executor holds a move.' }
-    : held ? { state: 'AURA_PICKUP_PENDING', cause: 'WAITING_OPERATOR_APPROVAL', next: 'Mission graph exists; a move waits for the operator.' }
-    : { state: 'AURA_PICKUP_PENDING', cause: 'QUEUED_FOR_EXECUTOR', next: 'Mission graph exists; waiting for an executor to take the next move.' };
+    : running ? { state: 'AURA_PICKED_UP', cause: 'MOVE_RESERVED', ageSeconds, stale: null, next: 'Aura has the mission graph and an executor holds a move.' }
+    : held ? { state: 'AURA_PICKUP_PENDING', cause: 'WAITING_OPERATOR_APPROVAL', ageSeconds, stale: null, next: 'Mission graph exists; a move waits for the operator.' }
+    : ready ? { state: 'AURA_PICKUP_PENDING', cause: 'QUEUED_FOR_EXECUTOR', ageSeconds, stale: ageSeconds === null ? null : ageSeconds > 600, next: 'Mission graph exists; waiting for an executor to take the next move.' }
+    : { state: 'AURA_PICKUP_PENDING', cause: 'NO_READY_MOVE', ageSeconds: null, stale: null, next: 'No ready move observed; inspect blockers and dependencies before retrying.' };
   return { strategicGoalId: id, id, title: productNames(mission.title), objective: productNames(mission.objective),
     intuition: productNames(mission.intuition || mission.objective), intuitionId: null, status: mission.status,
     progress: { done: nodes.filter(n => n.status === 'VERIFIED').length, total: active.length },

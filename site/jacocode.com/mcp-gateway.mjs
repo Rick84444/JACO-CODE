@@ -3,7 +3,7 @@
 import { sanitizeHealth, HEALTH_ACTIONS } from './computer-health.mjs';
 import { SCOPES, sha } from './oauth-issuer.mjs';
 import { REQUEST_ID } from './goal-admission.mjs';
-import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE } from './link-protocol.mjs';
+import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE, projectPickupTiming } from './link-protocol.mjs';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const MAX_BODY = 48 * 1024;
@@ -255,7 +255,7 @@ export function projectPlan(plan) {
     waitingForApproval: (Array.isArray(plan?.needsApproval) ? plan.needsApproval : []).slice(0, 10).map(n => text(n?.text || n?.label || n?.kind, 200)).filter(Boolean),
     ...(plan?.admittedAt ? { admittedAt: text(plan.admittedAt, 40) } : {}),
     ...(plan?.pickup ? { pickup: { state: text(plan.pickup.state, 40), cause: text(plan.pickup.cause, 60),
-      ageSeconds: Number(plan.pickup.ageSeconds) || 0, stale: plan.pickup.stale === true, next: text(plan.pickup.next, 300) } } : {}),
+      ...projectPickupTiming(plan.pickup), next: text(plan.pickup.next, 300) } } : {}),
     // A finished step carries the evidence references Aura's mission graph recorded for it. A status alone proves nothing.
     steps: nodes.slice(0, 40).map(n => ({ title: text(n?.title, 200), status: text(n?.statusText || n?.status, 60),
       ...(n?.status === 'VERIFIED' ? { verified: true, evidence: (Array.isArray(n?.evidenceRefs) ? n.evidenceRefs : []).slice(0, 5).map(r => text(r, 160)).filter(Boolean), verifiedAt: text(String(n?.updatedAt ?? ''), 40) } : {}),

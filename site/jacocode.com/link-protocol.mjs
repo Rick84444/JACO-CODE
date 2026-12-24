@@ -52,6 +52,11 @@ const planNodeRank = node =>
   node?.status === 'FAILED' || node?.failure ? 1 :
   ['RUNNING', 'READY', 'PENDING', 'BLOCKED', 'DISPATCHED'].includes(node?.status) ? 2 :
   node?.status === 'VERIFIED' ? 3 : 4;
+// Missing or invalid timing is unknown, not evidence that the executor just queued.
+export function projectPickupTiming(pickup) {
+  return { ageSeconds: Number.isSafeInteger(pickup?.ageSeconds) && pickup.ageSeconds >= 0 ? pickup.ageSeconds : null,
+    stale: typeof pickup?.stale === 'boolean' ? pickup.stale : null };
+}
 export function boundPlanResponse(body, maxBytes = MAX_RESPONSE_BYTES) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.plans)) return null;
   const originalBytes = planBytes(body);
@@ -77,7 +82,7 @@ export function boundPlanResponse(body, maxBytes = MAX_RESPONSE_BYTES) {
         progress: { done: Number(plan?.progress?.done) || 0, total: Number(plan?.progress?.total) || 0 },
         ...(plan?.admittedAt ? { admittedAt: planText(plan.admittedAt, 40) } : {}),
         ...(plan?.pickup ? { pickup: { state: planText(plan.pickup.state, 40), cause: planText(plan.pickup.cause, 60),
-          ageSeconds: Number(plan.pickup.ageSeconds) || 0, stale: plan.pickup.stale === true, next: planText(plan.pickup.next, 300 * textScale) } } : {}),
+          ...projectPickupTiming(plan.pickup), next: planText(plan.pickup.next, 300 * textScale) } } : {}),
         needsApproval: (Array.isArray(plan?.needsApproval) ? plan.needsApproval : []).slice(0, 10)
           .map(n => ({ kind: planText(n?.kind, 40), label: planText(n?.label, 200 * textScale), text: planText(n?.text, 200 * textScale) })),
         nodes: picked.map(node => ({
