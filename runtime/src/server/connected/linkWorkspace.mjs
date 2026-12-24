@@ -133,10 +133,10 @@ const inside = (base, target) => {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 /**
- * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean|(()=>boolean)}} options
+ * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, screen?:any, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean|(()=>boolean)}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, runNamed = null, runExec = null, standingAccess: standingAccessOption = false, homedir = os.homedir },
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, screen = null, runNamed = null, runExec = null, standingAccess: standingAccessOption = false, homedir = os.homedir },
   processTools = createProcessTools()) {
   // Standing access is the operator's own local switch; it is read on every call so turning it off takes effect at once.
   const standingNow = typeof standingAccessOption === 'function' ? () => standingAccessOption() === true : () => standingAccessOption === true;
@@ -543,6 +543,33 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
           message: 'JACO Witness stream state was not verified; refusing to report OK over unchecked data.' };
       }
       return { state: 'OK', ...status };
+    },
+    /** What is on screen: numbered elements, and an image when the operator allows it. Standing access or scope "screen". */
+    async screenSee({ holder, hwnd, image } = {}) {
+      const { mandate } = need('read');
+      if (!standingNow() && !(mandate && mandate.scope.includes('screen'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!screen) throw refuse('SCREEN_NOT_AVAILABLE', 503);
+      return screen.see({ holder, hwnd, image });
+    },
+    /** One action on one numbered element, in turn with other assistants. The receipt never holds the typed text. */
+    async screenAct({ holder, viewId, element, action: kind, text: typed, image, done, release, chat } = {}) {
+      const { mandate } = need('act');
+      if (!standingNow() && !(mandate && mandate.scope.includes('screen'))) throw refuse('MANDATE_REQUIRED', 403);
+      if (!screen) throw refuse('SCREEN_NOT_AVAILABLE', 503);
+      if (release === true) return { status: 'RELEASED', ...screen.release({ holder }) };
+      let result;
+      try { result = await screen.act({ holder, label: chat || 'An assistant', viewId, element, action: kind, text: typed, image, done }); }
+      catch (error) {
+        if (error.message === 'SCREEN_TAKEN') return { status: 'WAITING_FOR_TURN', turn: error.turn };
+        if (error.message === 'SCREEN_CONTROL_NOT_GRANTED' && error.request) return { status: 'NEEDS_APPROVAL', request: error.request };
+        throw error;
+      }
+      const changed = result.outcome === 'CHANGED', at = new Date().toISOString();
+      const action = { id: newId(), type: 'screen_action', createdAt: at, status: result.outcome === 'UNKNOWN' ? 'unknown' : 'executed', source: 'link-assistant',
+        label: `${chat || 'An assistant'} used ${kind} on screen`, mandateId: (mandate?.id || null), command: String(kind),
+        result: { success: result.outcome !== 'UNKNOWN', verified: changed, state: result.outcome, at } };
+      queue(action);
+      return { actionId: action.id, status: result.outcome === 'UNKNOWN' ? 'UNKNOWN' : 'DONE', verified: changed, mandateId: (mandate?.id || null), screen: result };
     },
     status(id) {
       const action = (find ? find(String(id ?? '')) : null) || receiptStore.get(id);

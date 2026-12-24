@@ -1,0 +1,5 @@
+- [x] One failing test per finding before the fix
+- [x] Bridge tested on a real window on Windows in CI
+- [x] Independent review, findings fixed
+- [ ] Seen working from a chat on a user's computer
+- [ ] Offered to chats (`VERIFIED_TOOLS`), after the owner's decision
