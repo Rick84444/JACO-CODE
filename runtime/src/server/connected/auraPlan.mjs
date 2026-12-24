@@ -238,11 +238,12 @@ const BOARD_STEP = { RESERVED: 'RUNNING', HELD: 'BLOCKED' };
 // and mission-parent identifiers. This is read-only: it does not change a lease,
 // transfer a pin, authorize retry, or infer execution from an agent's handoff.
 export function withObservedBoardExecutors(view, getNovaMission) {
-  const assignments = new Map((view?.assignments || []).filter(a=>a.state==='ACTIVE' && a.agent==='computer:nova')
+  const assignments = new Map((view?.assignments || []).filter(a=>['ACTIVE','INTERRUPTED'].includes(a.state) && a.agent==='computer:nova')
     .map(a=>[JSON.stringify([a.mission_id,a.move_key]),a]));
   return (view?.missions || []).map(mission=>({ ...mission, moves:(mission.moves || []).map(move=>{
     if (move.status!=='RESERVED') return move;
     const a=assignments.get(JSON.stringify([mission.id,move.key]));
+    if (a?.state==='INTERRUPTED') return {...move,executorObservation:{kind:'BLOCKED',code:'NOVA_LEASE_RECONCILIATION_REQUIRED'}};
     const ref=/^nova:(mission-[A-Za-z0-9_.:-]+)$/.exec(String(a?.handoff?.executor_ref || ''))?.[1];
     if (!ref) return move;
     let execution; try { execution=getNovaMission(ref); } catch { return move; }

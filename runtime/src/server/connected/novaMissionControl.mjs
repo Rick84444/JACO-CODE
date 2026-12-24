@@ -384,6 +384,13 @@ export class NovaMissionControl {
       observedAt: at === null ? null : new Date(at).toISOString() };
   }
 
+  // Read-only lookup for recovery when the board's first executor_ref was not saved.
+  findBoardAssignment(assignmentId, graphId, key) {
+    const row = this.db.prepare("SELECT id FROM missions WHERE json_extract(metadata_json,'$.idempotencyKey')=? AND json_extract(metadata_json,'$.parent.graphId')=? AND json_extract(metadata_json,'$.parent.nodeKey')=? LIMIT 1")
+      .get('nova:gameboard:'+String(assignmentId), String(graphId), String(key));
+    return row?.id || null;
+  }
+
   create({ goal, idempotencyKey, source = 'operator', mandateId = null, contract = null, allowedTasks = null, executor = 'nova',parent=null, projectRoot = null }) {
     if (typeof goal !== 'string' || !goal.trim() || goal.length > 12000) throw new Error('GOAL_REQUIRED');
     // Project mode: the operator's own repository. Nova runs such a mission in a per-mission worktree.

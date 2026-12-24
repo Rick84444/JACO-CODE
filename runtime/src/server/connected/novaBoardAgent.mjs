@@ -75,7 +75,8 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
   /** Cancel Nova missions whose board assignment ended (mission cancelled, move closed, lease abandoned). */
   function reconcileEnded() {
     const assignments = (board.view().assignments || []).filter(a => a.agent === AGENT);
-    const ref = a => String(a.handoff?.executor_ref || '').replace(/^nova:/, '');
+    const ref = a => String(a.handoff?.executor_ref || '').replace(/^nova:/, '')
+      || novaMissions.findBoardAssignment?.(a.id, a.mission_id, a.move_key) || '';
     const live = new Set(assignments.filter(a => LIVE_STATES.has(a.state)).map(ref).filter(Boolean));
     const cancelled = [];
     for (const a of assignments) {

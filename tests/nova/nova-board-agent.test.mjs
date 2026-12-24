@@ -191,3 +191,85 @@ test('ending a stale board binding cannot cancel another mission', async () => {
   await agent.tick();
   assert.equal(nova.missions.get(started).status, 'ACTIVE');
 });
+
+test('after Nova creates a mission but loses its handoff, lease expiry cannot create another mission', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-nova-start-gap-'));
+  const bus = new DurableMissionBus(path.join(root, 'bus'));
+  t.after(() => { bus.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const control = new NovaMissionControl(bus);
+  let now = 1700000000;
+  const board = createScheduledAgentBoard({ db: new DatabaseSync(':memory:'), now: () => now, leaseSeconds: 30, abandonSeconds: 60 });
+  board.createMission({ id: 'goal:gap', title: 'Gap', objective: 'Inspect the runtime', moves: [{ key: 'check', title: 'Check', objective: 'Inspect runtime status' }] });
+  const interrupted = board.activate({ agent: 'computer:nova', capabilities: ['nova'] });
+  const original = control.create(novaSpecForMove(interrupted)); // Process dies before heartbeat stores executor_ref.
+  now += 31; board.sweep();
+  now += 61; board.sweep();
+  const recovered = await createNovaBoardAgent({ board, novaMissions: control }).tick();
+  assert.equal(recovered.started || recovered.waiting, original.id);
+  assert.equal(bus.listMissions(500).length, 1, 'one durable mission is retained after restart');
+  assert.throws(() => board.heartbeat(interrupted.assignment.id, { token: interrupted.lease.token }), /LEASE_TOKEN_INVALID|LEASE_NOT_ACTIVE/);
+});
+
+test('other agents cannot steal an interrupted Nova execution with unknown handoff', () => {
+  let now = 1700000000;
+  const board = createScheduledAgentBoard({ db: new DatabaseSync(':memory:'), now: () => now, leaseSeconds: 30, abandonSeconds: 60 });
+  board.createMission({ id: 'goal:gap', title: 'Gap', objective: 'Inspect runtime', moves: [{ key: 'check', title: 'Check', objective: 'Inspect runtime status' }] });
+  const initial = board.activate({ agent: 'computer:nova', capabilities: ['nova'] });
+  now += 31; board.sweep();
+  now += 61; board.sweep();
+  assert.equal(board.activate({ agent: 'chat:Claude' }).assignment.mode, 'idle');
+  assert.equal(board.activate({ agent: 'computer:nova', capabilities: ['nova'] }).assignment.id, initial.assignment.id);
+});
+
+test('cancelling the board after mission creation but before the handoff does not leave an orphan', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-nova-cancel-gap-'));
+  const bus = new DurableMissionBus(path.join(root, 'bus'));
+  t.after(() => { bus.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const control = new NovaMissionControl(bus);
+  const { board, mission } = boardWith([{ key: 'check', title: 'Check', objective: 'Inspect runtime status' }]);
+  const assignment = board.activate({ agent: 'computer:nova', capabilities: ['nova'] });
+  const original = control.create(novaSpecForMove(assignment));
+  board.cancelMission(mission.id, { reason: 'operator' });
+  await createNovaBoardAgent({ board, novaMissions: control }).tick();
+  assert.equal(control.get(original.id).status, 'CANCELLED');
+  assert.equal(bus.listMissions(500).length, 1, 'reconcile never creates a mission when cancelling');
+});
+
+test('both durable stores reopen after loss of the first handoff and independent work remains available', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-reopen-start-gap-'));
+  let now = 1700000000;
+  const opts = { file: path.join(root,'board.sqlite'), now: () => now, leaseSeconds: 30, abandonSeconds: 60 };
+  let board = createScheduledAgentBoard(opts);
+  let bus = new DurableMissionBus(path.join(root,'bus'));
+  t.after(() => { board.close(); bus.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const control = new NovaMissionControl(bus);
+  board.createMission({ id: 'goal:reopen', title: 'Reopen', objective: 'Inspect runtime', moves: [
+    { key: 'check', title: 'Check', objective: 'Inspect runtime status', contract: { required_capabilities: ['nova'] } },
+    { key: 'docs', title: 'Docs', objective: 'Read docs', contract: { required_capabilities: ['docs'] } }
+  ] });
+  const initial = board.activate({ agent: 'computer:nova', capabilities: ['nova'] });
+  const original = control.create(novaSpecForMove(initial));
+  board.close(); bus.close();
+  now += 120;
+  board = createScheduledAgentBoard(opts);
+  bus = new DurableMissionBus(path.join(root,'bus'));
+  const other = board.activate({ agent: 'chat:Claude', capabilities: ['docs'] });
+  assert.equal(other.assignment.move.key, 'docs', 'unrelated work is not blocked by the old Nova lease');
+  const recovered = await createNovaBoardAgent({ board, novaMissions: new NovaMissionControl(bus) }).tick();
+  assert.equal(recovered.started || recovered.waiting, original.id);
+  assert.equal(bus.listMissions(500).length, 1);
+  assert.equal(board.assignment(initial.assignment.id).handoff.executor_ref, 'nova:'+original.id);
+});
+
+test('interrupted Nova lease is visibly waiting for reconciliation, not running', () => {
+  let now = 1700000000;
+  const board = createScheduledAgentBoard({ db: new DatabaseSync(':memory:'), now: () => now, leaseSeconds: 30 });
+  board.createMission({ id: 'goal:gap', title: 'Gap', objective: 'Inspect runtime', moves: [{ key: 'check', title: 'Check', objective: 'Inspect runtime status' }] });
+  board.activate({ agent: 'computer:nova', capabilities: ['nova'] });
+  now += 31; board.sweep();
+  const [m] = withObservedBoardExecutors(board.view(), () => { throw new Error('NO_LOOKUP_NEEDED'); });
+  const result = boardMissionPlan(m);
+  assert.equal(result.nodes[0].status, 'BLOCKED');
+  assert.equal(result.nodes[0].blocker, 'NOVA_LEASE_RECONCILIATION_REQUIRED');
+  assert.equal(result.pickup.cause, 'EXECUTOR_BLOCKED');
+});
