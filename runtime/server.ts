@@ -161,7 +161,7 @@ import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, v
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
-import { createPlanComments, createBoardStart, createGoalIntake, awaitingPlans, goalsToShow, planView } from "./src/server/connected/auraPlan.mjs";
+import { createPlanComments, createBoardStart, createGoalIntake, awaitingPlans, goalsToShow, planView, boardMissionPlan } from "./src/server/connected/auraPlan.mjs";
 import { createLiveView } from './src/server/connected/liveView.mjs';
 import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
@@ -3187,18 +3187,30 @@ const notifyPhone = async (action) => {
         observed: (() => { try { return capabilityView(); } catch { return null; } })(),
       };
       const startedAt = boardStart.read();
+      // The planner writes missions to the agent board; SEER holds older graphs. One plan, both
+      // stores, board wins on the same goal — otherwise planned missions read NO_MISSION_GRAPH_YET.
+      let boardMissions: any[] = [];
+      try { boardMissions = agentBoard.view().missions || []; } catch { /* SEER graphs still show */ }
+      const boardIds = new Set(boardMissions.map((m: any) => String(m.id).replace(/^goal:/, '')));
+      const merged = [...boardMissions, ...graphs.filter((g: any) => !boardIds.has(String(g.id).replace(/^goal:/, '')) && !boardIds.has(g.policy?.strategic_goal_id))];
       // Awaiting is judged against the goals actually shown: a graph beyond the window must not
       // suppress the admitted mission's row, or it is invisible on every surface again.
-      const shown = goalsToShow(graphs, planComments.list(), 10, startedAt);
+      const shown = goalsToShow(merged, planComments.list(), 10, startedAt);
       const awaiting = awaitingPlans(shown, goalIntake.list(), planComments.list(), { since: startedAt });
-      const plans = [...awaiting, ...shown.slice(0, Math.max(0, 10 - awaiting.length)).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }))];
+      const plans = [...awaiting, ...shown.slice(0, Math.max(0, 10 - awaiting.length)).map((g: any) => Array.isArray(g.moves)
+        ? boardMissionPlan(g, { comments: planComments.list(String(g.id).replace(/^goal:/, '')), skills, language, available })
+        : planView(g, { comments: planComments.list(g.id), skills, language, available }))];
       res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and
       // receipts live in the runtime, so answer 200 with the exact graph
       // error instead of a 503 that hides everything else.
-      const awaiting = awaitingPlans([], goalIntake.list(), planComments.list(), { since: boardStart.read() });
-      res.json({ success: true, plans: awaiting, degraded: true, graphError: String(error?.message || error) });
+      let boardMissions: any[] = [];
+      try { boardMissions = agentBoard.view().missions || []; } catch { /* intake still shows */ }
+      const shownBoard = goalsToShow(boardMissions, planComments.list(), 10, boardStart.read());
+      const awaiting = awaitingPlans(shownBoard, goalIntake.list(), planComments.list(), { since: boardStart.read() });
+      const plans = [...awaiting, ...shownBoard.slice(0, Math.max(0, 10 - awaiting.length)).map((g: any) => boardMissionPlan(g, { comments: planComments.list(String(g.id).replace(/^goal:/, '')) }))];
+      res.json({ success: true, plans, degraded: true, graphError: String(error?.message || error) });
     }
   });
   // Aura's own notes on a step (what it found, why it stopped, which helpers it created). Token-protected: only the
