@@ -1,0 +1,1 @@
+- [x] Check wrong goal, missing proof, duplicate polls, restart and delivery status.

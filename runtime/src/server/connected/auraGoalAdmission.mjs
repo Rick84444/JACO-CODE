@@ -2,6 +2,7 @@
 // the operator's intent; it does not grant tool permissions or bypass policy.
 import path from 'node:path';
 import fs from 'node:fs';
+import { isVisualProjectGoal } from '../../../../gateway/src/seer-project.mjs';
 
 const preDispatch = code => Object.assign(new Error(code),{preDispatch:true});
 
@@ -23,9 +24,8 @@ export function resolveAuraMissionWorkspace({projectRoot,workspaceRoot,targetWor
   // An external visual-production request may not silently become JACO source
   // development because the default repository happens to be open in the IDE.
   const text=String(goal||'');
-  const visual=/\bblender\b|\.blend\b/i.test(text)&&/modellering|modeling|modelling|render|visuell|visual|animat/i.test(text);
-  const ownCode=/\b(?:runtime|integration|integrering|mcp|connector|plugin|testkod)\b/i.test(text);
-  if(visual&&!ownCode&&path.resolve(target)===path.resolve(workspaceRoot))throw preDispatch('AURA_EXTERNAL_WORKSPACE_REQUIRED');
+  const visual=isVisualProjectGoal(text);
+  if(visual&&path.resolve(target)===path.resolve(workspaceRoot))throw preDispatch('AURA_EXTERNAL_WORKSPACE_REQUIRED');
   return target;
 }
 
@@ -40,13 +40,33 @@ export async function admitAuraGoal({goal, projectRoot, workspaceRoot, targetWor
     if (!created.mission?.id) throw new Error('AURA_MISSION_REGISTRATION_UNCONFIRMED');
     return {lite:true,goalId:String(created.mission.id),created};
   }
-  const result=await callStrategy({
-    goal:text,priority:1,horizon,
-    ...(observationOnly?{invariants:['observation_only']}:{}),
-    tool_hint:toolHint?.toolName ? toolHint : null,
-    project_root:path.resolve(projectRoot)===path.resolve(workspaceRoot)?null:projectRoot,
-    ...(requestId?{request_id:requestId}:{}),
-  });
+  let result;
+  try {
+    result=await callStrategy({
+      goal:text,priority:1,horizon,
+      ...(observationOnly?{invariants:['observation_only']}:{}),
+      tool_hint:toolHint?.toolName ? toolHint : null,
+      project_root:path.resolve(projectRoot)===path.resolve(workspaceRoot)?null:projectRoot,
+      ...(requestId?{request_id:requestId}:{}),
+    });
+  } catch (error) {
+    // A refused connection proves SEER could not accept this request. A
+    // timeout or an HTTP error does not: it can arrive after SEER started it.
+    // The local path also cannot enforce SEER's observation-only constraint.
+    if (observationOnly || error?.cause?.code !== 'ECONNREFUSED' || typeof createLite !== 'function') throw error;
+    const created=await createLite({goal:text,projectRoot,initGit,...(requestId?{idempotencyKey:requestId}:{})});
+    if (!created?.ok || !created.mission?.id) throw error;
+    return {lite:true,degraded:true,seerError:'SEER_UNREACHABLE',goalId:String(created.mission.id),created};
+  }
   if(result?.schema!=='jaco.operator-goal/v1'||!result?.goal?.id) throw new Error('AURA_CANONICAL_GOAL_REJECTED');
   return {lite:false,goalId:String(result.goal.id),result};
+}
+
+
+// One receipt format for the HTTP route and the workstream. This confirms
+// admission, never execution, and never claims Nova work was started by SEER.
+export function auraGoalReceipt(admitted) {
+  const engine = admitted.lite ? 'nova' : 'seer';
+  return { goalId: admitted.goalId, engine, execution: 'NOT_VERIFIED',
+    ...(admitted.degraded ? { degraded: true, seerError: admitted.seerError } : {}) };
 }

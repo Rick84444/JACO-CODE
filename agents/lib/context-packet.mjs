@@ -286,10 +286,14 @@ export function compactPlannerStep(context, {profile='compact'} = {}) {
 // Keep every callable schema and its authority. Spend descriptive tokens on the
 // relevant tools, rather than hiding a capability a later step may need.
 export function focusPlannerToolDescriptions(tools, mission) {
-  const terms=new Set(String(mission?.goal||'').toLowerCase().match(/[a-z0-9_]{3,}/g)||[]);
+  // Match compound tool names and avoid rewarding repeated keywords.
+  const tokens = value => String(value || '').replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [];
+  const terms = new Set(tokens(mission?.goal));
+  const overlap = value => [...new Set(tokens(value))].filter(term => terms.has(term)).length;
   const recent=new Set((mission?.receipts||[]).slice(-3).map(r=>r.input?.tool||r.input?.toolName).filter(Boolean));
   const ranked=tools.map((tool,index)=>({tool,index,score:(recent.has(tool.name)?100:0)+
-    (String(tool.name+' '+tool.description).toLowerCase().match(/[a-z0-9_]{3,}/g)||[]).reduce((sum,term)=>sum+(terms.has(term)?1:0),0)}))
+    3 * overlap(tool.name) + overlap(tool.description)}))
     .sort((a,b)=>b.score-a.score||a.index-b.index);
   const selected=new Set(ranked.slice(0,8).map(item=>item.index));
   return tools.map((tool,index)=>selected.has(index)?tool:{...tool,description:''});

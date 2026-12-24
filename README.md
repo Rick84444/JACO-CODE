@@ -2,9 +2,17 @@
 
 JACO is a local-first runtime for persistent, policy-bound and verifiable agent execution.
 
-JACO is an open source (MIT) AI coding agent and IDE that runs on your own computer and model. Its agent, Aura, plans, edits code on a separate git branch, drives a browser and speaks, and every action leaves a receipt. Download and docs: [jacocode.com](https://jacocode.com/) · [Hugging Face Space](https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide).
+JACO is a proprietary AI coding agent and IDE that runs on your own computer and model. Its agent, Aura, plans, edits code on a separate git branch, drives a browser and speaks, and every action leaves a receipt. Download and docs: [jacocode.com](https://jacocode.com/) · [Hugging Face Space](https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide).
 
 The model is replaceable. JACO owns the execution state around it: goals, tools, policy, durable mission state, verification, receipts and restart continuity.
+
+## Agent service discovery
+
+External agents can evaluate JACOcode's scoped responsive website development service using the [machine-readable service catalog](https://raw.githubusercontent.com/Rick84444/JACO-CODE/main/site/jacocode.com/public/agent-services.json) (JSON served by GitHub as text/plain). This repository URL is a discovery fallback while publication on jacocode.com is pending; it is not an execution endpoint.
+
+The catalog specifies inputs, deliverables, indicative SEK pricing and a non-binding email quote request. Initial inquiries: hello@jacocode.com. Do not include secrets or private source code. Final scope, price, taxes and delivery date require confirmation; an inquiry does not authorize work or payment.
+
+Public A2A execution, public MCP execution and automated payment are not offered by this catalog. No protocol certification, mailbox delivery or search indexing is implied by catalog availability.
 
 ## Product contract
 
@@ -92,13 +100,14 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) before sub
 
 ## Ownership and licence
 
-JACO Code is owned by Dick Jacobsson and published under the MIT Licence; see
-[LICENSE](LICENSE) for the terms and the copyright holder. "JACO", "JACO Code",
-"MIMIR", "SEER" and "Nova" are names used by that owner for this project. The MIT
-Licence grants rights to the software; it grants no rights to the names or to the
-jacocode.com domain.
+JACO Code is owned by Dick Jacobsson and proprietary: all rights reserved. You may
+run the official releases; copying, changing, redistributing or reusing the code needs
+written permission. See [LICENSE](LICENSE) for the terms and the copyright holder. "JACO", "JACO Code",
+"MIMIR", "SEER" and "Nova" are names used by that owner for this project. No rights
+are granted to the names or to the jacocode.com domain. Versions up to and including
+0.25.19 were published under the MIT Licence.
 
-## Open-source release note
+## Source release note
 
 This repository is a clean source snapshot. Its root commit, `eebf427` ("JACO Code
 0.22.0 release candidate"), has no parent: the release was produced from the

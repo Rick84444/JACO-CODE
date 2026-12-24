@@ -41,6 +41,6 @@ JACO exposes structured node manifests (`AgentCard` schema version `1.0.0-A2A`) 
 - `GET /ai-plugin.json`: OpenAPI / ChatGPT AI plugin specification.
 
 ### 6. Frequently Asked Questions
-- **Is JACO open source?** Yes, hosted at https://github.com/Rick84444/jaco-code.
+- **Is JACO open source?** No. JACO is proprietary, all rights reserved. Official releases: https://jacocode.com.
 - **Can JACO run offline on Android?** Yes, via Termux with local Ollama models (Gemma, Qwen, DeepSeek).
 - **How does JACO differ from LangGraph or AutoGPT?** JACO combines an on-device runtime, Termux system bridges, interactive UI, and an A2A marketplace protocol in a single unified OS.

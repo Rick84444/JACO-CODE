@@ -1,0 +1,109 @@
+/* Operator Stage work area. App content remains in its original DOM node. */
+#app:has(#workspace:not([hidden])){max-width:none;height:100dvh;min-height:0;padding:0;overflow:hidden}
+#workspace:not([hidden]){display:flex;flex:1;min-height:0;overflow:hidden}
+#app:has(#workspace:not([hidden])) footer{display:none}
+#workspace .tabs,.taskline,#running,.launch-grid{display:flex;align-items:center;gap:6px}
+#workspace .tabs,.taskline{position:static;justify-content:flex-start;background:#11171e;overflow:auto;flex:none;padding:7px 12px;border:1px solid var(--jd-line)}
+#surface{flex:1;min-height:0;position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 42% 40%,#1d3345,#0b1016 78%)}
+#core{position:absolute;inset:0;overflow:auto;z-index:0}
+#running{overflow-x:auto;min-width:0}
+.taskline{padding-bottom:max(8px,env(safe-area-inset-bottom))}
+#workspace .tabs button,.taskline button,.launch-grid button,#updateCheck,#applyRemote,.console button{white-space:nowrap;flex:none;color:var(--jd-text);background:var(--jd-raised);border:1px solid var(--jd-edge);border-radius:7px;font:500 13px var(--jd-font);padding:9px 13px;min-height:36px}
+#workspace .tabs button[aria-current=page],#running button[aria-pressed=true],#newTerminal{color:#b4dcff;border-color:#629ac7;background:#1a3348}
+#running [data-window-state=minimized]{opacity:.66}
+.pane{display:flex;flex-direction:column;position:absolute;box-sizing:border-box;overflow:hidden;resize:both;min-width:min(300px,100%);min-height:min(220px,100%);max-width:100%;max-height:100%;border:1px solid #495563;border-radius:13px;background:#141a21;box-shadow:0 16px 52px #0009}
+.pane.front{border-color:#679bc5;box-shadow:0 24px 70px #000b,0 0 0 1px #6699cc33}
+.pane[hidden],#workspace [hidden]{display:none!important}
+.pane>header{display:flex;align-items:center;background:var(--jd-brushed);border-bottom:1px solid var(--jd-edge);padding:3px 6px;flex:none}
+.pane>header strong{flex:1;padding:9px 10px;cursor:move;touch-action:none;user-select:none;font:600 13px var(--jd-font)}
+.pane>header button{background:transparent;border:0;border-radius:5px;color:#cfdae8;font-size:19px;width:40px;height:34px}
+.pane>header button:hover{background:#ffffff20}
+.pane>header button:last-child:hover{background:#a13b46}
+.pane.max{inset:0!important;width:100%!important;height:100%!important;resize:none}
+.pane>.view{margin:0;max-width:none;width:100%;overflow:auto;flex:1;min-height:0;box-sizing:border-box}
+.pane>.console{background:#080e15;padding:14px}
+.console pre{white-space:pre-wrap;overflow-wrap:anywhere;flex:1;overflow:auto;color:#bcdbef;font:14px/1.6 ui-monospace,monospace}
+.console form{display:flex;gap:8px}
+.console input{flex:1;min-width:0;padding:10px;border:1px solid #49627c;background:#131f2c;color:white;border-radius:7px;font:16px monospace}
+.launch-grid{flex-wrap:wrap}
+#ide .card{display:grid;gap:12px}
+.portrait-frame{position:relative;flex:none;display:grid;place-items:center;min-height:160px;background:linear-gradient(160deg,#30353c,#14161b);border-radius:12px;text-align:center;overflow:hidden}
+#auraCover{width:100%;height:auto;max-height:45dvh;object-fit:contain;background:#232428}
+#portraitWait{position:absolute;bottom:10px;left:12px;padding:5px 10px;font-size:12px;line-height:1.4;background:#080b10cc;color:#e3edf8;border-radius:20px}
+#call .portrait-frame{min-height:0}
+#call .call-log{min-height:52px}
+#call .call-log:empty{display:none}
+#callStatus{margin:0;text-align:center}
+.pane:has(#call){container-type:size}
+#call .portrait-frame{width:100%;height:clamp(115px,calc(100cqh - 193px),540px)}
+#call #auraCover,#call #callVideo.live{height:100%;width:100%;min-height:0;max-height:100%;object-fit:contain;position:absolute;inset:0}
+#portraitWait{z-index:1}
+#call .actions button{flex:1;min-height:46px;font-weight:600}
+#call .actions #callStart{background:#96d6fb;color:#102334;border:0}
+#call .actions #callEnd{background:#592937;color:#ffdcdf}
+#call .actions #callMic{background:#243548;color:#d4e6f4}
+#app .state[data-connected=true]::before{background:#8ed8bf}
+#workspace .tabs{margin:0}
+#app .connection #revoke{font-size:12px}
+@media(max-width:600px){
+ #workspace .tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:4px 8px}
+ #workspace .tabs button{padding:5px 1px;font-size:12px;min-height:38px;overflow:hidden}
+ #app .connection #pcstate{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ #app .connection #host{max-width:38%;font-size:12px}
+ #app .connection #runtimeIdentity{display:none}
+ #app .connection>div{min-width:84px}
+ #app .connection #revoke{min-width:0}
+ #app .top{min-height:46px}
+ #app .connection #pcstate{margin:0}
+ #app #workspace .taskline button{padding:7px 10px}
+}
+#surface #core{display:block;box-sizing:border-box}
+#core>.hero,#core>.hud,#core>.duo,#core>.kpis{margin-bottom:12px}
+#app .connection select{min-width:0}
+#workspace .taskline{order:10}
+#app .taskline button:hover,#workspace .tabs button:hover,.launch-grid button:hover{border-color:var(--jd-active)}
+@media(min-width:761px){#surface #core{padding:20px max(16px,calc((100% - 1120px)/2))}}
+
+#callVideo.live{display:block;width:100%;max-height:45dvh;object-fit:contain;transform:none}
+#callVideo:not(.live){display:none}
+#call .actions{display:flex;flex-wrap:wrap;gap:8px}
+#app .connection{margin:0;padding:7px 14px;min-height:0;flex:none}
+#app .connection small{overflow-wrap:anywhere}
+#app #host{max-width:32%}
+#app .top{padding:8px 14px}
+#workspace button:focus-visible{outline:2px solid #b6e2ff;outline-offset:-3px}
+@media(max-width:760px){
+ .pane{inset:0!important;width:100%!important;height:100%!important;resize:none;border-radius:0}
+ .pane>header button:nth-of-type(2),#tile,.connection strong{display:none}
+ .pane>header strong{cursor:auto}
+ #workspace .tabs button,.taskline button,.pane>header button{min-height:42px}
+ #workspace .tabs,.taskline{padding:4px 7px;scrollbar-width:none}
+ #workspace .taskline{padding-bottom:max(4px,env(safe-area-inset-bottom))}
+ #app .connection{gap:4px;padding:4px 8px;flex-wrap:wrap}
+ #app .connection>div{min-width:135px}
+ #app .connection small{font-size:10px}
+ #app .connection button{width:auto;min-width:36px;height:36px;padding:4px 7px}
+ #app .top{padding:4px 10px}
+ #app .logo-sm{max-height:30px}
+}
+.desktop-launch{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px}
+.desktop-launch button{background:linear-gradient(125deg,#243342,#161d26);color:#eaf2fa;text-align:left;border:1px solid #36485a;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;font:600 16px var(--jd-font);min-height:96px;gap:6px;border-radius:12px;padding:12px}
+.desktop-launch button:hover{border-color:var(--jd-active)}
+.desktop-launch small{display:block;color:#a6c1dc;font:400 13px var(--jd-font)}
+.desktop-launch .contact{flex-direction:row;align-items:center;justify-content:flex-start;gap:12px}
+.contact img{border-radius:9px;object-fit:cover}
+.contact small{margin-top:5px}
+@media(max-width:850px){.desktop-launch{grid-template-columns:repeat(2,1fr)}.desktop-launch button{min-height:72px;font-size:14px;padding:8px}.contact img{width:48px;height:48px}.desktop-launch .contact{gap:7px}}
+
+#callReturn{border:1px solid #73d6b7;border-radius:20px;background:#193e35;color:#adf2d8;padding:7px 10px}
+#callReturn::before{content:'● ';color:#83e5bb}
+#callReturn[hidden]{display:none}
+@media(max-width:520px){.top:has(#callReturn:not([hidden])) .brand em,.top:has(#callReturn:not([hidden])) .status-pill{display:none}}
+/* Aura glass button (avatar off, no fallback): one shared component. */
+.contact jaco-aura-button{flex:none}
+#call #auraCover{position:static;width:auto;height:auto;background:transparent}
+#call .actions #callStart{background:transparent}
+
+/* More is a menu, so the four-item Link navigation must not clip it. */
+#workspace .tabs{overflow:visible}
+@media(max-width:600px){#app .connection #runtimeIdentity:not([hidden]){display:block}}

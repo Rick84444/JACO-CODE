@@ -12,9 +12,13 @@ import path from 'node:path';
 const JS = 'text/javascript; charset=utf-8';
 const TYPES = { '.webp':'image/webp', '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': JS, '.mjs': JS, '.bin':'application/octet-stream','.md':'text/plain; charset=utf-8','':'text/plain; charset=utf-8' };
 export const AURA_STAGE_FILES=Object.freeze({
+  'vendor/operator-approval.mjs':'src/lib/operatorApproval.mjs',
+  'vendor/desktop-taskbar.mjs':'../site/jacocode.com/public/link/desktop-taskbar.mjs',
+  'vendor/aura-button.mjs':'../site/jacocode.com/public/link/aura-button.mjs',
   'vendor/aura334.webp':'operator-stage/aura334.webp',
   'vendor/blink334.webp':'operator-stage/blink334.webp',
   "vendor/gameboard-mark.mjs": "public/branding/gameboard-mark.mjs",
+  "vendor/reverseGoalLayout.mjs": "src/lib/reverseGoalLayout.mjs",
   "vendor/auraSpeechTimeline.mjs": "src/lib/auraSpeechTimeline.mjs",
   "vendor/auraSpeechAnalysis.mjs": "src/lib/auraSpeechAnalysis.mjs",
   "vendor/auraFaceCoordination.mjs": "src/lib/auraFaceCoordination.mjs",
@@ -46,6 +50,7 @@ export const AURA_STAGE_FILES=Object.freeze({
   "vendor/auraPhotoParts.mjs": "src/lib/auraPhotoParts.mjs",
   "vendor/auraOutfitParts.mjs": "src/lib/auraOutfitParts.mjs",
   "vendor/stageText.mjs": "src/lib/stageText.mjs",
+  "vendor/desktopInit.mjs": "src/lib/desktopInit.mjs",
   "vendor/auraReflectionGate.mjs": "src/lib/auraReflectionGate.mjs",
   "vendor/vendor/headaudio/LICENSE": "src/lib/vendor/headaudio/LICENSE",
   "vendor/vendor/headaudio/NOTICE.md": "src/lib/vendor/headaudio/NOTICE.md",
@@ -64,7 +69,7 @@ function layout(runtimeRoot) {
   const source = {
     files: {
       '/': path.join(stage, 'index.html'), '/stage.css': path.join(stage, 'stage.css'), '/stage.js': path.join(stage, 'stage.js'),
-      '/setup.js': path.join(stage, 'setup.js'), '/setup-steps.mjs': path.join(stage, 'setupSteps.mjs'),
+      '/setup.js': path.join(stage, 'setup.js'), '/setup-steps.mjs': path.join(stage, 'setupSteps.mjs'), '/init-guard.js': path.join(stage, 'initGuard.js'),
       '/vendor/aura-rig.mjs': path.join(runtimeRoot, 'src/lib/auraRigLightform.mjs'),
       '/vendor/workspace-actions.mjs': path.join(runtimeRoot, 'src/lib/workspaceActions.mjs'),
       '/vendor/speech-parts.mjs': path.join(runtimeRoot, 'src/lib/speechParts.mjs'),
@@ -79,7 +84,7 @@ function layout(runtimeRoot) {
   const release = {
     files: {
       '/': path.join(built, 'index.html'), '/stage.css': path.join(built, 'stage.css'), '/stage.js': path.join(built, 'stage.js'),
-      '/setup.js': path.join(built, 'setup.js'), '/setup-steps.mjs': path.join(built, 'setup-steps.mjs'),
+      '/setup.js': path.join(built, 'setup.js'), '/setup-steps.mjs': path.join(built, 'setup-steps.mjs'), '/init-guard.js': path.join(built, 'init-guard.js'),
       '/vendor/aura-rig.mjs': path.join(built, 'vendor/aura-rig.mjs'),
       '/vendor/workspace-actions.mjs': path.join(built, 'vendor/workspace-actions.mjs'),
       '/vendor/speech-parts.mjs': path.join(built, 'vendor/speech-parts.mjs'),

@@ -3,8 +3,8 @@
 // This module is read-only: it never grants permissions or executes a mission.
 export const AURA_FUNCTION_DEFINITIONS = Object.freeze([
   { id: 'reason', name: 'Reasoning', implementation: 'Aura Model Runtime', authority: 'model-inference', reads: ['health'] },
-  { id: 'plan', name: 'Planning', implementation: 'Aura Strategy Runtime', authority: 'existing-goal-contract', reads: ['seer_goals'] },
-  { id: 'execute', name: 'Execution', implementation: 'Aura Durable Execution', authority: 'existing-mission-lease', reads: ['mission_list', 'mission_get'] },
+  { id: 'plan', name: 'Planning', implementation: 'SEER (Aura tool)', authority: 'existing-goal-contract', reads: ['seer_goals'] },
+  { id: 'execute', name: 'Execution', implementation: 'Nova (Aura tool)', authority: 'existing-mission-lease', reads: ['mission_list', 'mission_get'] },
   { id: 'memory', name: 'Memory', implementation: 'Aura Memory + Workplace', authority: 'existing-memory-policy', reads: ['seer_memory'] },
   { id: 'tools', name: 'Tools', implementation: 'MCP Tool Fabric', authority: 'existing-tool-policy', reads: ['repo_list', 'git_status'] },
   { id: 'verify', name: 'Verification', implementation: 'Mission receipts + contract gates', authority: 'evidence-before-claim', reads: ['mission_get', 'runtime_events'] },
@@ -29,7 +29,7 @@ export function projectAuraFunctions({ workplace = null, coordinator = null, gra
     return Number.isFinite(at) && Number.isFinite(Date.parse(now)) && Date.parse(now) - at >= 0 && Date.parse(now) - at <= 180000;
   }).length;
   const toolRows = Array.isArray(tools) ? tools : null;
-  const connectedTools = toolRows?.filter(tool => tool.status === 'READY').length ?? null;
+  const connectedTools = toolRows?.filter(tool => tool.status === 'READY' || tool.status === 'IDLE').length ?? null;
   const states = {
     reason: chosen ? 'OBSERVED' : seerReachable ? observed(Boolean(model?.model), 'NO_MODEL_OBSERVED') : 'UNAVAILABLE',
     plan: !seerReachable ? 'UNAVAILABLE' : observed(Array.isArray(graphs), 'UNOBSERVED'),
@@ -49,7 +49,7 @@ export function projectAuraFunctions({ workplace = null, coordinator = null, gra
   return {
     schema: 'jaco.aura-functions/v1',
     observedAt: now,
-    identity: { id: 'aura', name: 'Aura', agentCount: 1, meaning: 'operator-facing-identity-only' },
+    identity: { id: 'aura', name: 'Aura', agentCount: 1, meaning: 'sole-built-in-agent' },
     // Historical planner/executor/Workplace process identifiers and agent records remain
     // observable in technical diagnostics; do not misreport reduced process count.
     runtimeConsolidated: false,

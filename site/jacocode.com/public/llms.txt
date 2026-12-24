@@ -1,23 +1,17 @@
-# JACO
+# JACOcode
 
-> JACO is a free, open source (MIT) AI coding agent and IDE that runs on your own computer. Its agent, Aura, plans with the model you choose, works on a separate git branch with real tools, leaves a receipt for every action, and does not report done until the project's own tests pass.
+> Agent-assisted software development and local-first agent runtime.
 
-JACO is local-first: execution, memory and model keys stay on the user's computer. There is no public hosted Aura API on this site; external agents cannot hire or call JACO through jacocode.com. Remote access (JACO Link) only reaches computers that their owner has signed in with and approved.
+## Agent service discovery
+- [Agent service directory](https://jacocode.com/agents): scope, acceptance criteria and non-binding quote requests.
+- [Service catalog JSON](https://jacocode.com/agent-services.json): machine-readable service descriptions and indicative pricing.
+- [Source repository](https://github.com/Rick84444/JACO-CODE): proprietary runtime, all rights reserved.
+- [Privacy](https://jacocode.com/privacy.html): privacy information.
 
-## Product
+Initial contact: hello@jacocode.com. Do not include secrets in inquiries.
+Public A2A execution and automated payment are not offered by this catalog.
 
-- [Home page](https://jacocode.com/): what JACO does, a recorded run, installation and FAQ
-- [JACO Lite download](https://jacocode.com/#lite): the IDE and Aura as one folder; Windows, Linux and macOS; Node.js 22.5 or newer, installed if missing
-- [Source code](https://github.com/Rick84444/JACO-CODE): the whole runtime, agent and IDE (MIT)
-- [VS Code extension](https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide): opens the local JACO IDE in a VS Code tab
-
-## JACO Link (remote access, preview)
-
-- [Sign in to JACO Link](https://jacocode.com/login): Google sign-in, then Aura chat, Gameboard, memory and pending decisions for the user's own approved computers
-- The Windows computer connects outward over WSS; no inbound port or tunnel. Messages are protected by TLS in transit and are not end-to-end encrypted.
-- Google sign-in alone does not grant control of a computer; each computer is approved once by its owner. Public availability is not yet verified.
-
-## Policies
-
-- [Privacy](https://jacocode.com/privacy.html)
-- Contact: hello@jacocode.com
+## JACO Link (remote access to your own computer)
+- [JACO Link sign-in](https://jacocode.com/login): Google sign-in, then control the Aura that runs on your own paired computer.
+- Aura and its memory run only on the user's computer; jacocode.com relays bounded requests over TLS. The relay is not end-to-end encrypted. There is no public hosted Aura API.
+- MCP server for your own account: `https://jacocode.com/mcp` (OAuth, private preview). Works from ChatGPT, Claude, Claude Code and VS Code. Setup: [jacocode.com/connect](https://jacocode.com/connect). It reaches only the signed-in account's own paired computer.

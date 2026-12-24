@@ -25,7 +25,7 @@ to Aura, not to a roster of competing personalities.
 | Aura function | Existing owner | Evidence boundary |
 | --- | --- | --- |
 | `reason` | SEER + selected local model | Do not claim inference without observed model response |
-| `plan` | SEER Strategic Governor | Active strategy goal != dispatched plan |
+| `plan` | SEER planner (`/cortex/plan`) | Active strategy goal != dispatched plan |
 | `execute` | Durable Nova | Accepted/queued != executed; require action receipts |
 | `memory` | Workplace and canonical memory stores | Store session/event state; no secret storage in prompts |
 | `tools` | Existing MCP fabric | READY != tool invoked; apply authority gates |

@@ -12,6 +12,15 @@ const PROJECT_READ_TASKS = ['repo-list', 'repo-read', 'git-status', 'git-diff', 
 // Explicit operator restrictions are executable policy, not prompt advice. This
 // is deliberately narrow: only clear negative language removes capabilities;
 // ambiguous goals retain the normal project contract and are bounded elsewhere.
+// Visual production is not a source-code worktree. A goal about integrating Blender
+// into the runtime remains a coding mission rather than a directory mission.
+export function isVisualProjectGoal(statement) {
+  const text = String(statement || '');
+  return /\bblender\b|\.blend\b/i.test(text)
+    && /modell|model|render|visuell|visual|animat/i.test(text)
+    && !/\b(?:runtime|integration|integrering|mcp|connector|plugin|testkod)\b/i.test(text);
+}
+
 export function projectGoalCapabilities(statement) {
   const text = String(statement || '');
   // A prohibition makes the goal read-only only when it covers the project as a whole ("do not edit files", "ändra inte
@@ -22,7 +31,15 @@ export function projectGoalCapabilities(statement) {
   const END = '(?=\\s*(?:[.,;!]|$| or | eller ))';
   const readOnly = new RegExp(`\\b(?:read[ -]?only|change nothing|no (?:edits?|changes?|writes?))\\b|\\bdo not (?:edit|change|modify|write)${OBJECT_EN}${END}|(?:^|[^\\p{L}])(?:ändra|modifiera|skriv) inte${OBJECT_SV}${END}|(?:^|[^\\p{L}])(?:inga (?:ändringar|skrivningar)|ändra ingenting)(?![\\p{L}])`, 'iu').test(text);
   const noNetwork = /\bno (?:network|internet)\b|\b(?:do not|don't|without)\b[^.\n]*\b(?:network|internet)\b|\b(?:inget|ingen|utan) (?:nätverk|internet)\b/i.test(text);
+  const visual = isVisualProjectGoal(text);
   const tasks = readOnly ? [...PROJECT_READ_TASKS] : [...PROJECT_TASKS];
+  if (visual) {
+    for (let i = tasks.length - 1; i >= 0; i--) {
+      if (tasks[i].startsWith('git-') || ['repo-service','repo-test'].includes(tasks[i])) tasks.splice(i, 1);
+    }
+    tasks.push('desktop-windows','desktop-observe','screenshot','skill-load');
+    if (!readOnly) tasks.push('shell','mcp-write','desktop-action','desktop-invoke','mouse-click','mouse-move','mouse-scroll','key-press','type-text');
+  }
   // A browser observation remains an Aura mission even when an IDE project is
   // open. Project binding scopes repository access; it must not erase the CDP
   // capability the operator explicitly requested.
@@ -31,7 +48,7 @@ export function projectGoalCapabilities(statement) {
   if (browserObservation) tasks.push('browser-survey-site');
   // restricted: the operator narrowed the scope in words. Otherwise SEER does not pick tools at all:
   // planning is one of Aura's abilities and the mission gets whatever Aura has switched on.
-  return { readOnly, restricted: readOnly || noNetwork, tasks: [...new Set(noNetwork ? tasks.filter(task => !['web-fetch', 'mcp-call'].includes(task)) : tasks)] };
+  return { readOnly, restricted: readOnly || noNetwork || visual, tasks: [...new Set(noNetwork ? tasks.filter(task => !['web-fetch', 'mcp-call', 'mcp-write'].includes(task)) : tasks)] };
 }
 
 export function normalizeProjectRoot(value) {
@@ -43,7 +60,9 @@ export function normalizeProjectRoot(value) {
 export function projectNodeContract({ title, objective, mainGoal, projectRoot = null, discoveredTestCommand = undefined }) {
   const what = String(objective || title || '').trim();
   if (!what) throw new Error('PROJECT_NODE_OBJECTIVE_REQUIRED');
-  const { readOnly } = projectGoalCapabilities(`${what}\n${String(mainGoal || '')}`);
+  const statement = `${what}\n${String(mainGoal || '')}`;
+  const { readOnly } = projectGoalCapabilities(statement);
+  const visual = isVisualProjectGoal(statement);
   // A mission that creates something new (a demo page, a document, a prototype) in its own files has no existing code
   // to regress: the project's whole test suite is not its proof. Requiring it made such a mission impossible to finish in a
   // fresh worktree (no installed packages, and a suite that already fails), 2026-11-06.
@@ -55,20 +74,23 @@ export function projectNodeContract({ title, objective, mainGoal, projectRoot = 
   const needsNewTests = !readOnly && /\b(?:test|tests|testing|fix|bug|debug|repair|regression|verify|verification|falsifier|testa|felsök)\b/i.test(what);
   return {
     schema: 'jaco.coding-contract/v1',
+    ...(visual ? { workspace_mode: 'directory' } : {}),
     objective: `${what}\n\nPart of the operator goal: ${String(mainGoal || '').slice(0, 2000)}`.slice(0, 12000),
     scope: { allowed: ['**'] },
-    acceptance: readOnly
+    acceptance: visual
+      ? [readOnly ? 'Inspect the selected project without changing it and report verified observations.' : 'Perform the requested visual work in the selected directory; preserve source assets and verify the resulting deliverable by inspecting its actual output. Do not claim a render exists without evidence.']
+      : readOnly
       ? [`${String(title || what).slice(0, 300)} is answered from verified read receipts`, 'No repository mutation is permitted']
       : [`${String(title || what).slice(0, 300)} is implemented in the project and observable through a receipt`, testCommand ? `The project's tests (${testCommand}) pass after the last change` : needsNewTests ? 'Create and pass a new workspace test after the final code change' : 'No project test command is required for this ticket; report that automated tests were not verified'],
     execution: {
       autonomous: true,
       require_human_before_destructive_action: true,
-      allow_git_commit: !readOnly,
-      require_git_commit: !readOnly,
+      allow_git_commit: !readOnly && !visual,
+      require_git_commit: !readOnly && !visual,
       allow_git_push: false,
       allow_git_merge: false,
     },
-    verification: { change_required: buildsSomethingNew, tests_required: Boolean(testCommand) || needsNewTests, allow_workspace_tests: !readOnly, falsifier_required: false, receipt_required: true, commands: testCommand ? [testCommand] : [] },
+    verification: { change_required: !visual && buildsSomethingNew, tests_required: !visual && (Boolean(testCommand) || needsNewTests), allow_workspace_tests: !readOnly && !visual, falsifier_required: false, receipt_required: true, commands: !visual && testCommand ? [testCommand] : [] },
     budget: { max_steps: 60, max_tool_calls: 120, max_failures: 5, max_duration_ms: 3_600_000 },
   };
 }

@@ -16,9 +16,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { standingToolAuthority, mcpAuthorityRoot, operatorTaskEnabled } from '../../../../agents/lib/standing-tool-authority.mjs';
 import path from 'node:path';
-import { HttpMcpClient } from './httpMcpClient.mjs';
+import { HttpMcpClient, mcpCredential } from './httpMcpClient.mjs';
 import {isOAuthReference,oauthDefinitionMatches,readonlyOAuthCredentials} from './oauthReadonlyCredentials.mjs';
-import { MCP_INTEGRATION_CATALOG, catalogDefinitionMatches, pluginLoginPreset } from '../../lib/mcpIntegrationCatalog.mjs';
+import { MCP_INTEGRATION_CATALOG, catalogDefinitionMatches, pluginLoginPreset, isGuidedCredentialRef, guidedCredentialMatches } from '../../lib/mcpIntegrationCatalog.mjs';
 
 const PROTOCOL_VERSION = '2025-06-18';
 // Classify a failed MCP child without leaking its stderr, which may contain
@@ -50,7 +50,7 @@ export const AGENT_ACCESS = ['off', 'read', 'write'];
 // Logos the IDE ships (src/components/mcpLogos.ts); anything else shows the MCP logo.
 export const ICONS = ['jaco', 'mcp', 'git', 'github', 'cloudflare', 'huggingface', 'nodejs'];
 // Paths an agent may never write through a tool, whatever the server's access.
-const PROTECTED_PATH = /(^|[\\/])(\.env(\.[^\\/]*)?|\.git|node_modules)([\\/]|$)|secret|credential|(^|[\\/])\.jaco[\\/](?:state[\\/](?:autonomy|capabilities\.json(?:\.initialized)?)|org[\\/]organization\.json|mcp[\\/]servers\.json)([\\/]|$)/i;
+const PROTECTED_PATH = /(^|[\\/])(\.env(\.[^\\/]*)?|\.git|node_modules)([\\/]|$)|secret|credential|(^|[\\/])\.jaco[\\/](?:state[\\/](?:autonomy|capabilities\.json(?:\.initialized)?)|org[\\/]organization\.json|mcp[\\/](?:servers|shared-connections)\.json)([\\/]|$)/i;
 
 function commercialDiscoveryServers() {
   return {
@@ -117,6 +117,10 @@ export function defaultServers({ repoRoot, runtimeRoot }) {
       name: 'Git', role: `git status, diff, log, fetch, pull, commit and fast-forward merge in ${repoRoot}`, icon: 'git', agentAccess: 'write', deny: ['git_reset', 'git_checkout', 'git_init'],
       command: process.execPath, args: [path.join(runtimeRoot, 'tools', 'jaco-git-mcp.mjs'), repoRoot],
       cwd: runtimeRoot, env: { JACO_GIT_WORKSPACE: repoRoot },
+      // READY must mean git actually answers in this workspace. initialize/tools/list never
+      // touch the git binary, the repository or the remote, so without this probe the IDE
+      // showed Git READY while every git call failed (no repo, no git, no credentials).
+      probe: { tool: 'git_status', args: {} },
     },
     fetch: {
       name: 'Fetch', role: 'fetch web pages as text', icon: 'mcp', agentAccess: 'read',
@@ -208,12 +212,14 @@ export function loadServerConfig({ configFile, repoRoot, runtimeRoot }) {
   for (const [id, s] of Object.entries(custom)) {
     if (!ID.test(id)) continue;
     if (s === null || s.enabled === false) { delete servers[id]; continue; }
+    if((id==='stripe-sandbox'||isGuidedCredentialRef(s.tokenEnv)||s.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY')&&s.transport!=='http'){servers[id]={name:'Stripe Sandbox',role:'',transport:'http',validationError:'MCP_CONFIGURATION_INVALID'};continue;}
     if (s.transport === 'http') {
       try {
       const url = new URL(s.url);
       if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw Error('MCP_HTTPS_URL_REQUIRED');
       if (s.tokenEnv && !/^[A-Z][A-Z0-9_]{0,79}$/.test(s.tokenEnv)) throw Error('MCP_TOKEN_ENV_INVALID');
       if(isOAuthReference(s.tokenEnv)&&(!oauthDefinitionMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write'))throw Error('MCP_OAUTH_CREDENTIAL_SCOPE_INVALID');
+      if(s.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY'||((id==='stripe-sandbox'||isGuidedCredentialRef(s.tokenEnv))&&(!guidedCredentialMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write')))throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
       servers[id] = withAccess({ name: String(s.name || id), role: String(s.role || ''), transport: 'http', url: url.toString(), tokenEnv: s.tokenEnv || null, allowOpenLogin: s.allowOpenLogin === true, icon: id === 'huggingface' ? 'huggingface' : undefined }, s);
       } catch { servers[id] = { name: String(s.name || id), role: '', transport: 'http', validationError: 'MCP_CONFIGURATION_INVALID' }; }
       continue;
@@ -259,8 +265,10 @@ export function validateServerEntry(id, s = {}) {
     if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw Error('MCP_HTTPS_URL_REQUIRED');
     if (s.tokenEnv && !/^[A-Z][A-Z0-9_]{0,79}$/.test(s.tokenEnv)) throw Error('MCP_TOKEN_ENV_INVALID');
       if(isOAuthReference(s.tokenEnv)&&(!oauthDefinitionMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write'))throw Error('MCP_OAUTH_CREDENTIAL_SCOPE_INVALID');
+      if(s.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY'||((id==='stripe-sandbox'||isGuidedCredentialRef(s.tokenEnv))&&(!guidedCredentialMatches(id,{transport:'http',url:url.toString(),tokenEnv:s.tokenEnv})||s.agentAccess==='write')))throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
     return { ...common, transport: 'http', url: url.toString(), tokenEnv: s.tokenEnv || null, ...(s.allowOpenLogin === true ? {allowOpenLogin:true} : {}) };
   }
+  if(id==='stripe-sandbox'||isGuidedCredentialRef(s.tokenEnv)||s.tokenEnv==='STRIPE_SANDBOX_PROBE_KEY')throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
   const command = String(s.command || '').trim();
   if (!command || command.length > 300) throw Error('MCP_COMMAND_REQUIRED');
   if (!Array.isArray(s.args) || s.args.length > 40) throw Error('MCP_ARGS_INVALID');
@@ -290,6 +298,8 @@ class StdioClient {
     this.id = id; this.def = def; this.log = log;
     this.proc = null; this.buf = ''; this.nextId = 1; this.pending = new Map();
     this.ready = null; this.tools = []; this.error = null; this.startedAt = null;
+    // Idle stop: when the last call ended, and the verified tool list of a server stopped only for being idle.
+    this.lastUsedAt = 0; this.idleTools = null;
   }
 
   start() {
@@ -341,7 +351,20 @@ class StdioClient {
         inputSchema: t.inputSchema || { type: 'object', properties: {} },
         readOnly: t.annotations?.readOnlyHint === true,
       }));
-      this.error = null; this.initialized = true;
+      // A server with a probe is READY only when a real read call answers. Handshake and
+      // tool discovery alone proved nothing about the underlying service (Git showed READY
+      // with no repository, no git binary and no credentials behind it).
+      if (this.def.probe?.tool) {
+        const probeTool = this.def.probe.tool;
+        if (!this.tools.some(t => t.name === probeTool)) throw Error(`MCP_PROBE_TOOL_MISSING:${this.id}.${probeTool}`);
+        const probed = await this.request('tools/call', { name: probeTool, arguments: this.def.probe.args || {} }, 30_000);
+        if (this.proc !== proc) throw Error(`MCP_START_SUPERSEDED:${this.id}`);
+        if (probed?.isError === true || !Array.isArray(probed?.content)) {
+          const detail = String((probed?.content || []).map(x => x?.text || '').join(' ')).replace(/\s+/g, ' ').slice(0, 200);
+          throw Error(`MCP_PROBE_FAILED:${this.id}.${probeTool}${detail ? `: ${detail}` : ''}`);
+        }
+      }
+      this.error = null; this.initialized = true; this.idleTools = null; this.lastUsedAt = Date.now();
       return this;
     })().catch(e => { if (this.proc === startingProc) { this.error = String(e.message || e); this.stop(); } throw e; });
     return this.ready;
@@ -367,23 +390,47 @@ class StdioClient {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`MCP_TIMEOUT:${this.id}.${method}`)); }, timeoutMs);
-      this.pending.set(id, { resolve: v => { clearTimeout(timer); resolve(v); }, reject: e => { clearTimeout(timer); reject(e); } });
+      const settle = () => { clearTimeout(timer); this.lastUsedAt = Date.now(); };
+      this.pending.set(id, { resolve: v => { settle(); resolve(v); }, reject: e => { settle(); reject(e); } });
       this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     });
   }
 
   notify(method, params) { this.proc?.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, ...(params ? { params } : {}) }) + '\n'); }
   failPending(message) { for (const p of this.pending.values()) p.reject(new Error(message)); this.pending.clear(); }
+  // Stop a verified server that nobody is using. Its tool list stays known, so the catalog and the planner
+  // keep it, and the next call starts it again (call() and start() already do).
+  park() {
+    if (!this.initialized || this.pending.size || !this.proc) return false;
+    const tools = this.tools;
+    this.stop();
+    this.idleTools = tools;
+    return true;
+  }
+
   stop() {
     const proc = this.proc;
+    this.idleTools = null;
     this.proc = null; this.ready = null; this.initialized = false; this.tools = [];
     this.failPending(`MCP_SERVER_STOPPED:${this.id}`);
     try { proc?.kill(); } catch {}
   }
 }
 
+// How long a built-in tool server may sit unused before it is stopped. JACO_MCP_IDLE_STOP_MS overrides the
+// default of 10 minutes; 0 keeps every server running, as before.
+export function mcpIdleStopMs(env = process.env) {
+  const raw = env.JACO_MCP_IDLE_STOP_MS;
+  if (raw === undefined || raw === '') return 10 * 60_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 10 * 60_000;
+}
+
+// Servers that hold a live session (editor connection, browser pages, remote control) are never idle-stopped.
+const STATEFUL_SERVERS = new Set(['editor', 'browser', 'remote']);
+
 // What restarts a server: changing its command, not its access settings.
-const launchKey = def => JSON.stringify([def.transport, def.command, def.args, def.env, def.cwd, def.url, def.tokenEnv]);
+const launchKey = def => JSON.stringify([def.transport, def.command, def.args, def.env, def.cwd, def.url, def.tokenEnv, def.probe || null]);
 
 export class StdioMcpHost {
   constructor({ configFile, repoRoot, runtimeRoot, log = () => {}, now = () => Date.now(), oauthCredentials = readonlyOAuthCredentials }) {
@@ -395,6 +442,33 @@ export class StdioMcpHost {
   }
 
   servers() { return loadServerConfig(this); }
+
+  // Which servers may be stopped when idle: JACO's own stdio tools that keep no live session. The editor, the
+  // browser and remote control hold connections, and the operator's own servers may hold state, so they stay up.
+  idleEligible(id, def) {
+    return def.transport !== 'http' && Boolean(defaultServers(this)[id]) && !STATEFUL_SERVERS.has(id);
+  }
+
+  /** Stop eligible servers with no call in flight and none for idleMs. Returns the ids stopped. */
+  stopIdle(idleMs, at = Date.now()) {
+    if (!(idleMs > 0)) return [];
+    const defs = this.servers(), stopped = [];
+    for (const [id, c] of this.clients) {
+      const def = defs[id];
+      if (!def || !(c instanceof StdioClient) || !this.idleEligible(id, def)) continue;
+      if (c.initialized && !c.pending.size && at - c.lastUsedAt >= idleMs && c.park()) stopped.push(id);
+    }
+    if (stopped.length) this.log(`MCP_IDLE_STOPPED:${stopped.join(',')}`);
+    return stopped;
+  }
+
+  /** Check every minute (or idleMs, if shorter). The timer never keeps the runtime alive. Returns a stop function. */
+  startIdleSweep(idleMs) {
+    if (!(idleMs > 0)) return () => {};
+    const timer = setInterval(() => { try { this.stopIdle(idleMs); } catch {} }, Math.min(60_000, idleMs));
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }
 
   useWorkspaceRoot(root) {
     const resolved=fs.realpathSync(root);
@@ -412,6 +486,8 @@ export class StdioMcpHost {
     const temporary = `${this.configFile}.${process.pid}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(config, null, 2), { mode: 0o600 });
     fs.renameSync(temporary, this.configFile);
+    // Set by linkConnections: shares that no longer apply end here.
+    try { this.onConfigChange?.(); } catch { /* the configuration itself is saved */ }
   }
 
   configureHuggingFace({ enabled = true, tokenEnv = '' } = {}) {
@@ -476,6 +552,7 @@ export class StdioMcpHost {
     if (!current) throw Error(`MCP_SERVER_UNKNOWN:${id}`);
     if (agentAccess !== undefined && !AGENT_ACCESS.includes(agentAccess)) throw Error('MCP_AGENT_ACCESS_INVALID');
     if(isOAuthReference(current.tokenEnv)&&agentAccess==='write')throw Error('MCP_OAUTH_READ_ONLY');
+    if(isGuidedCredentialRef(current.tokenEnv)&&agentAccess==='write')throw Error('MCP_CREDENTIAL_SCOPE_INVALID');
     if(allowOpenLogin!==undefined&&typeof allowOpenLogin!=='boolean')throw Error('MCP_LOGIN_OPT_IN_INVALID');
     if(allowOpenLogin===true&&!pluginLoginPreset(id,{...current,agentAccess:agentAccess??current.agentAccess}))throw Error('MCP_LOGIN_OPT_IN_NOT_SUPPORTED');
     const config = this.readConfig();
@@ -499,6 +576,11 @@ export class StdioMcpHost {
     return c;
   }
 
+  // Retire the session and its current-account evidence without rewriting configuration.
+  resetConnection(id) {
+    this.clients.get(id)?.stop(); this.clients.delete(id); this.stats.delete(id);
+  }
+
   // Status without starting anything: what the IDE shows on every refresh.
   status() {
     const root = mcpAuthorityRoot(this);
@@ -512,7 +594,8 @@ export class StdioMcpHost {
       if (def.validationError) return { id, catalogMatch:MCP_INTEGRATION_CATALOG.some(p=>p.id===id)?false:undefined, name: def.name, role: def.role, transport: def.transport || 'stdio', command: '', status: 'FAILED', tools: [], error: def.validationError, startedAt: null, icon: 'mcp', agentAccess: 'off', deny: [], allowOpenLogin: false, stats };
       const sameLaunch = Boolean(c && launchKey(c.def) === launchKey(def));
       const oauthStatus=isOAuthReference(def.tokenEnv)?this.oauthCredentials.status():null;
-      const tools = (sameLaunch && c.initialized && oauthStatus?.credentialConfigured!==false ? c.tools : []).map(t => {
+      const idle = Boolean(sameLaunch && !c.ready && c.idleTools);
+      const tools = (sameLaunch && (c.initialized || idle) && oauthStatus?.credentialConfigured!==false ? (idle ? c.idleTools : c.tools) : []).map(t => {
         const reads = Boolean(t.readOnly || KNOWN_READ_ONLY[id]?.has(t.name));
         const consequence = reads ? 'READ' : id === 'git' && /push|merge|release|publish/i.test(t.name) ? 'PUBLISH'
           : ['shell','filesystem','git','repo','editor'].includes(id) ? 'LOCAL_MUTATION' : 'EXTERNAL_MUTATION';
@@ -524,14 +607,14 @@ export class StdioMcpHost {
       });
       return { id, name: def.name, role: def.role, transport: def.transport || 'stdio', command: def.transport === 'http' ? new URL(def.url).origin + new URL(def.url).pathname : `${path.basename(def.command)} ${def.args.join(' ')}`.slice(0, 200),
         credentialEnv: def.tokenEnv || undefined,
-        credentialConfigured: oauthStatus?oauthStatus.credentialConfigured:def.tokenEnv ? Boolean(process.env[def.tokenEnv]) : null,
+        credentialConfigured: oauthStatus?oauthStatus.credentialConfigured:def.tokenEnv ? Boolean(mcpCredential(id, def)) : null,
         ...(oauthStatus?{oauthState:oauthStatus.state,accountVerifiedAt:oauthStatus.verifiedAt}:{}),
         allowOpenLogin: def.allowOpenLogin === true,
         catalogMatch: MCP_INTEGRATION_CATALOG.some(p=>p.id===id)?catalogDefinitionMatches(id,def):undefined,
         loginOpeningSupported: Boolean(pluginLoginPreset(id,def)),
         builtIn: Boolean(defaultServers(this)[id]),
         icon: def.icon, agentAccess: def.agentAccess, deny: def.deny, stats,
-        status: oauthStatus?.credentialConfigured===false?'FAILED':sameLaunch ? (c.initialized ? 'READY' : c.ready ? 'STARTING' : c.error ? 'FAILED' : 'STOPPED') : 'STOPPED',
+        status: oauthStatus?.credentialConfigured===false?'FAILED':sameLaunch ? (c.initialized ? 'READY' : c.ready ? 'STARTING' : idle ? 'IDLE' : c.error ? 'FAILED' : 'STOPPED') : 'STOPPED',
         tools, error: oauthStatus?.credentialConfigured===false?'MCP_AUTH_REQUIRED':sameLaunch ? c.error || null : null, startedAt: sameLaunch ? c.startedAt || null : null };
     });
   }
@@ -600,7 +683,7 @@ export class StdioMcpHost {
     } catch (e) {
       const message = String(e.message || e).slice(0,300); done('failed',message);
       // A JSON-RPC protocol rejection (invalid params, unknown method) means the server ran nothing.
-      throw Object.assign(new Error(message),{dispatchState: e?.preDispatch === true ? 'NOT_DISPATCHED' : 'UNKNOWN'});
+      throw Object.assign(new Error(message),{dispatchState: e?.preDispatch === true ? 'NOT_DISPATCHED' : 'UNKNOWN', handedToServer: true});
     }
   }
 

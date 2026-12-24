@@ -14,6 +14,11 @@ export const JACO_MCP_COGNITIVE_COLLABORATE = Object.freeze([
 ]);
 export function selectJacoMcpTools(registry, profile = process.env.JACO_MCP_TOOL_PROFILE || 'full') {
   if(profile === 'full') return registry;
+  if(profile === 'windows-local-identity') {
+    const tool=registry.find(entry=>entry.name==='jaco_identity');
+    if(!tool)throw new Error('JACO_MCP_LOCAL_IDENTITY_PROFILE_INCOMPLETE');
+    return [tool];
+  }
   if(profile !== 'cognitive-read' && profile !== 'cognitive-collaborate')
     throw new Error('JACO_MCP_TOOL_PROFILE_INVALID');
   const allowed = profile === 'cognitive-read'

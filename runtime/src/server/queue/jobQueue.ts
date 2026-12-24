@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { auraLegacyStatePath } from '../../lib/auraLegacyStatePath.mjs';
 import path from 'path';
 import crypto from 'crypto';
 import { JobRecord, JobStatus, JobType, EnqueueOptions } from './jobTypes';
@@ -6,7 +7,7 @@ import { JobRecord, JobStatus, JobType, EnqueueOptions } from './jobTypes';
 // In-memory map with asynchronous file persistence to .jaco/job_queue.json
 // This gives very fast access and zero C++ build dependencies (works directly in every environment: Node, Bun, Cloud Run and Termux).
 
-const STORAGE_DIR = path.join(process.cwd(), '.jaco');
+const STORAGE_DIR = auraLegacyStatePath();
 const STORAGE_FILE = path.join(STORAGE_DIR, 'job_queue.json');
 
 const jobs = new Map<string, JobRecord>();

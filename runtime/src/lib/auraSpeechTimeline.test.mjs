@@ -48,3 +48,8 @@ test('real pinned upstream model runs on PCM; all-silence is neutral; malformed 
   assert.throws(()=>decodeSpeechModel(new ArrayBuffer(16)),/INVALID/);
   assert.throws(()=>classifySpeech(signal,48000,model),/INPUT/);
 });
+test('a blink is still shown once when frames are slower than the blink itself',()=>{
+  const blink=createNaturalBlink();let closed=0;
+  for(let t=0;t<60;t+=.5){if(blink(t)>.9)closed++;}
+  assert.ok(closed>=5,'slow frames still catch blinks, got '+closed);
+});

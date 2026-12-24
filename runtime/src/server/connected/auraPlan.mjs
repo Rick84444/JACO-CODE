@@ -6,23 +6,107 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { needsFor } from '../../../../agents/lib/capability-needs.mjs';
 
+import { planCommentAuthor } from '../../../../agents/lib/live-plan-context.mjs';
+
 export function createPlanComments({ file, now = () => new Date() }) {
   const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { comments: [] }; } };
   const write = state => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n'); fs.renameSync(tmp, file); };
-  return {
-    list(graphId) { return read().comments.filter(c => !graphId || c.graphId === graphId); },
-    add({ graphId, nodeKey = null, text, author = 'operator' }) {
+  const store = {
+    list(graphId) { return read().comments.filter(c => !graphId || c.graphId === graphId).map(c => ({ ...c, author: planCommentAuthor(c) })); },
+    addAssistant({ graphId, nodeKey, text, chat }) {
+      return store.add({ graphId, nodeKey, text, author: 'assistant', source: ('assistant ' + String(chat || '')).trim() });
+    },
+    add({ graphId, nodeKey = null, text, author = 'unknown', source = '' }) {
       const t = String(text || '').trim();
       if (!graphId || typeof graphId !== 'string') throw new Error('PLAN_COMMENT_GRAPH_REQUIRED');
       if (t.length < 2 || t.length > 2000) throw new Error('PLAN_COMMENT_TEXT_INVALID');
       const state = read();
-      const comment = { id: `c-${crypto.randomBytes(4).toString('hex')}`, graphId, nodeKey: nodeKey ? String(nodeKey).slice(0, 120) : null, text: t, author: author === 'aura' ? 'aura' : 'operator', at: now().toISOString() };
+      const comment = { id: `c-${crypto.randomBytes(4).toString('hex')}`, graphId, nodeKey: nodeKey ? String(nodeKey).slice(0, 120) : null, text: t, author: planCommentAuthor({ author, source }), ...(source ? { source: String(source).replace(/[^\w .:#-]/g, '').slice(0, 60) } : {}), at: now().toISOString() };
       state.comments.push(comment);
       state.comments = state.comments.slice(-500);
       write(state); return comment;
     },
   };
+  return store;
 }
+
+// Admission is not a mission graph: Aura can accept a goal whose graph the planner has not created yet (or SEER is
+// down). Without a runtime record that goal is invisible on every surface while work may already be running.
+// The intake is that record: written at start-goal success, merged into the plan until the graph itself appears.
+export function createGoalIntake({ file, now = () => Date.now() }) {
+  const read = () => { try { const rows = JSON.parse(fs.readFileSync(file, 'utf8')).goals; return Array.isArray(rows) ? rows : []; } catch { return []; } };
+  const write = goals => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify({ goals }, null, 2) + '\n'); fs.renameSync(tmp, file); };
+  return {
+    record(row = {}) { const { id, title = '', objective = '', requestId = '', engine = '' } = row;
+      if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(String(id || ''))) return null;
+      const at = now();
+      const entry = { id: String(id), title: String(title || '').slice(0, 200), objective: String(objective || '').slice(0, 800),
+        requestId: String(requestId || '').slice(0, 100), engine: String(engine || '').slice(0, 20), admittedAt: new Date(at).toISOString() };
+      write([entry, ...read().filter(r => r.id !== entry.id && Date.parse(r.admittedAt) > at - 90 * 86400_000)].slice(0, 40));
+      return entry;
+    },
+    list() { const at = now(); return read().filter(r => Date.parse(r.admittedAt) > at - 90 * 86400_000); },
+  };
+}
+
+// Goals admitted (intake) or talked on (recent comment) that have no mission graph yet, as plan rows with the exact
+// pickup cause. A graph always wins over its intake row; a stale comment never resurrects an old goal.
+export function awaitingPlans(graphs = [], intake = [], comments = [], { now = Date.now(), since = 0, limit = 3 } = {}) {
+  const keyOf = id => String(id).replace(/^goal:/, '');
+  const have = new Set((Array.isArray(graphs) ? graphs : []).flatMap(g => [g?.id, g?.id && keyOf(g.id), g?.policy?.strategic_goal_id]).filter(Boolean));
+  const rows = new Map();
+  for (const r of Array.isArray(intake) ? intake : []) {
+    if (!r?.id || have.has(r.id) || have.has(keyOf(r.id)) || rows.has(keyOf(r.id))) continue;
+    const at = Date.parse(r.admittedAt); if (!Number.isFinite(at) || (since && at < since)) continue;
+    rows.set(keyOf(r.id), { id: keyOf(r.id), title: r.title || 'Goal received', objective: r.objective || null, at, source: 'intake' });
+  }
+  for (const c of Array.isArray(comments) ? comments : []) {
+    const at = Date.parse(c?.at);
+    if (!c?.graphId || have.has(c.graphId) || have.has(keyOf(c.graphId)) || rows.has(keyOf(c.graphId)) || !Number.isFinite(at)) continue;
+    if (at < now - 7 * 86400_000 || (since && at < since)) continue;
+    rows.set(keyOf(c.graphId), { id: keyOf(c.graphId), title: 'Goal received', objective: null, at, source: 'comment' });
+  }
+  return [...rows.values()].sort((a, b) => b.at - a.at).slice(0, limit).map(r => {
+    const ageSeconds = Math.max(0, Math.floor((now - r.at) / 1000));
+    return { id: r.id, title: r.title, objective: r.objective, intuition: r.objective, intuitionId: null,
+      status: 'RECEIVED_NOT_VERIFIED', progress: { done: 0, total: 0 }, needsApproval: [], nodes: [], changes: [],
+      comments: (Array.isArray(comments) ? comments : []).filter(c => c.graphId === r.id && !c.nodeKey),
+      abilities: null, admittedAt: new Date(r.at).toISOString(),
+      pickup: { state: 'AURA_PICKUP_PENDING', cause: 'NO_MISSION_GRAPH_YET', source: r.source, ageSeconds,
+        stale: ageSeconds > 600, next: 'Aura has the goal; no mission graph exists yet. Nothing is verified.' } };
+  });
+}
+
+// The Gameboard shows a limited number of goals. An order written on a goal is activity too: without it, a goal that
+// agents still talk on falls outside the list and the operator never sees the order.
+// since: when the operator started the board over. Older goals keep their history but are not listed.
+export function goalsToShow(graphs, comments = [], limit = 10, since = 0) {
+  const latest = new Map();
+  for (const c of comments) {
+    const at = Date.parse(c?.at);
+    if (Number.isFinite(at) && at > (latest.get(c.graphId) || 0)) latest.set(c.graphId, at);
+  }
+  const activity = g => Math.max((Number(g?.updated_at) || 0) * 1000, latest.get(g?.id) || 0);
+  return graphs.filter(g => !since || (Number(g?.created_at) || 0) * 1000 >= since)
+    .sort((a, b) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || activity(b) - activity(a))
+    .slice(0, limit);
+}
+
+// Starting over is a mark in time, never a deletion, so the operator can take it back.
+export function createBoardStart({ file, now = () => Date.now() }) {
+  const read = () => { try { const at = JSON.parse(fs.readFileSync(file, 'utf8')).startedAt; return Number.isFinite(at) ? at : 0; } catch { return 0; } };
+  const write = startedAt => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ startedAt }) + '\n'); fs.renameSync(tmp, file);
+    return startedAt;
+  };
+  // Goals are stored in whole seconds; round up so a goal from the same second does not stay on the new board.
+  return { read, start: () => write(Math.ceil((now() + 1) / 1000) * 1000), undo: () => write(0) };
+}
+
+const SETTLED_STEP = new Set(['VERIFIED', 'SUPERSEDED', 'CANCELLED', 'FAILED']);
+const ENDED_GOAL = new Set(['VERIFIED', 'COMPLETED', 'CANCELLED', 'SUPERSEDED']);
 
 const STATUS = {
   sv: { BLOCKED: 'Väntar', READY: 'Redo', DISPATCHED: 'Startad', RUNNING: 'Pågår', VERIFIED: 'Klart', FAILED: 'Misslyckades', SUPERSEDED: 'Ersatt', CANCELLED: 'Avbruten' },
@@ -96,8 +180,12 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
   const intuition = typeof graph?.policy?.intuition_statement === 'string' && graph.policy.intuition_statement.trim()
     ? graph.policy.intuition_statement.slice(0, 1500)
     : graph.objective;
+  // A cancelled goal is ended: a step that was still waiting or running when it was cancelled is shown as cancelled,
+  // not as in progress. Steps that finished or were replaced keep their own status and evidence.
+  const goalCancelled = graph?.status === 'CANCELLED';
+  const stepStatus = n => goalCancelled && !SETTLED_STEP.has(n.status) ? 'CANCELLED' : n.status;
   const nodes = (graph.nodes || []).map(n => ({
-    key: n.key, title: productNames(n.title), objective: productNames(n.objective), status: n.status, statusText: words[n.status] || n.status,
+    key: n.key, title: productNames(n.title), objective: productNames(n.objective), status: stepStatus(n), statusText: words[stepStatus(n)] || stepStatus(n),
     dependencies: n.dependencies || [], missionId: n.nova_mission_id || null, failure: productNames(n.failure_reason || null),
     // Evidence comes from Aura's persisted mission graph node record. It is never inferred
     // from text, capability registration, simulation, or an asserted status.
@@ -110,15 +198,53 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
   const done = nodes.filter(n => n.status === 'VERIFIED').length;
   const active = nodes.filter(n => !['SUPERSEDED', 'CANCELLED'].includes(n.status));
   return {
+    ...(typeof graph.policy?.strategic_goal_id === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(graph.policy.strategic_goal_id)
+      ? { strategicGoalId: graph.policy.strategic_goal_id } : {}),
     id: graph.id, title: productNames(graph.title), objective: productNames(graph.objective),
     intuition: productNames(intuition), intuitionId: graph?.policy?.intuition_id || null,
     status: graph.status,
     progress: { done, total: active.length },
-    needsApproval: [...new Map(nodes.flatMap(n => n.needs.filter(x => x.approval)).map(x => [x.kind, x])).values()],
+    // Approvals are asked for the steps still ahead. A goal that has ended asks for nothing, and a finished step has
+    // already had its approvals.
+    needsApproval: ENDED_GOAL.has(graph.status) ? [] : [...new Map(open.flatMap(n => n.needs.filter(x => x.approval)).map(x => [x.kind, x])).values()],
     nodes,
     changes: (graph.replans || []).map(r => ({ at: Number.isFinite(r.created_at) ? new Date(r.created_at * 1000).toISOString() : null, reason: r.reason || null, replaced: r.failed_node_key || null, replacement: r.replacement_node_key || null })),
     comments: comments.filter(c => !c.nodeKey),
     // What Aura lacks for the steps still ahead, in her own words. Only computed when availability is known.
     abilities: available ? gapSummary(open, language) : null,
   };
+}
+
+// The planner writes missions to the runtime agent board (goal:<id> with moves), while older
+// graphs live in SEER. The plan must read both, or a planned mission shows NO_MISSION_GRAPH_YET
+// forever even though its graph exists and an executor may already hold a move.
+const BOARD_STEP = { RESERVED: 'RUNNING', HELD: 'BLOCKED' };
+export function boardMissionPlan(mission, { comments = [], skills = [], language = 'en', available = null } = {}) {
+  const words = STATUS[language] || STATUS.en;
+  const id = String(mission.id || '').replace(/^goal:/, '');
+  const nodes = (mission.moves || []).map(m => {
+    const status = BOARD_STEP[m.status] || m.status;
+    return { key: m.key, title: productNames(m.title), objective: productNames(m.objective), status,
+      statusText: words[status] || status, dependencies: m.dependencies || [], missionId: mission.id,
+      failure: productNames(m.failure_reason || null),
+      evidenceRefs: Array.isArray(m.evidence_refs) ? m.evidence_refs.filter(x => typeof x === 'string').slice(0, 40) : [],
+      updatedAt: m.updated_at ?? null,
+      needs: needsFor(`${m.title}\n${m.objective}`, { skills, language }).map(need => ({ ...need, state: available ? needStatus(need, available) : null })),
+      comments: comments.filter(c => c.nodeKey === m.key) };
+  });
+  const open = nodes.filter(n => !['VERIFIED', 'SUPERSEDED', 'CANCELLED'].includes(n.status));
+  const active = nodes.filter(n => !['SUPERSEDED', 'CANCELLED'].includes(n.status));
+  const held = (mission.moves || []).some(m => m.status === 'HELD');
+  const running = nodes.some(n => n.status === 'RUNNING');
+  const pickup = mission.status !== 'ACTIVE' ? null
+    : running ? { state: 'AURA_PICKED_UP', cause: 'MOVE_RESERVED', next: 'Aura has the mission graph and an executor holds a move.' }
+    : held ? { state: 'AURA_PICKUP_PENDING', cause: 'WAITING_OPERATOR_APPROVAL', next: 'Mission graph exists; a move waits for the operator.' }
+    : { state: 'AURA_PICKUP_PENDING', cause: 'QUEUED_FOR_EXECUTOR', next: 'Mission graph exists; waiting for an executor to take the next move.' };
+  return { strategicGoalId: id, id, title: productNames(mission.title), objective: productNames(mission.objective),
+    intuition: productNames(mission.intuition || mission.objective), intuitionId: null, status: mission.status,
+    progress: { done: nodes.filter(n => n.status === 'VERIFIED').length, total: active.length },
+    needsApproval: mission.status === 'ACTIVE' && held ? [{ kind: 'operator', label: language === 'sv' ? 'Ditt godkännande' : 'Your approval' }] : [],
+    nodes, changes: [], comments: comments.filter(c => !c.nodeKey),
+    abilities: available ? gapSummary(open, language) : null,
+    ...(pickup ? { pickup } : {}) };
 }

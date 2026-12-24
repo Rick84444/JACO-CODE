@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  assertDecisionReceipt,
   buildOperatorConfirmation,
   requiresOperatorConfirmation,
   validateOperatorConfirmation,
@@ -19,4 +20,12 @@ test('positive approval decisions require one explicit scoped confirmation', () 
 test('declining or ending work never needs a positive-risk checkbox', () => {
   assert.equal(buildOperatorConfirmation('mission:m1', 'cancel', false, ''), null);
   assert.equal(validateOperatorConfirmation(null, 'mission:m1', 'cancel'), null);
+});
+
+test('only an exact successful receipt acknowledges a scoped decision',()=>{
+  const r={success:true,approvalId:'tool:x%2Fy',decision:'approve',outcome:'recorded'};
+  assert.equal(assertDecisionReceipt(r,r.approvalId,r.decision),r);
+  for(const delta of [{approvalId:'tool:x/y'},{decision:'cancel'},{success:false},{outcome:'failed'}]){
+    assert.throws(()=>assertDecisionReceipt({...r,...delta},r.approvalId,r.decision),/DECISION_NOT_CONFIRMED/);
+  }
 });

@@ -1,0 +1,81 @@
+name: Lite verification
+on:
+  workflow_call:
+    outputs:
+      auto_publish:
+        description: Whether this exact source revision permits automatic Lite publication from main
+        value: ${{ jobs.verified-lite.outputs.auto_publish }}
+permissions:
+  contents: read
+jobs:
+  verified-lite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      auto_publish: ${{ steps.publication_policy.outputs.auto_publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: runtime/package-lock.json
+      - name: Read Lite publication policy from the verified revision
+        id: publication_policy
+        run: |
+          node -e '
+            const { holdLiteAutoPublish } = require("./windows/product/version.json");
+            if (holdLiteAutoPublish !== undefined && typeof holdLiteAutoPublish !== "boolean") {
+              throw new Error("INVALID_LITE_PUBLICATION_POLICY");
+            }
+            console.log("auto_publish=" + (holdLiteAutoPublish !== true));
+          ' >> "$GITHUB_OUTPUT"
+      - name: Verify the account MCP contract across supported runtimes
+        run: node --test tests/nova/account-mcp-gateway.test.mjs tests/nova/live-plan-context.test.mjs tests/nova/shared-memory.test.mjs
+      - name: Verify post-deploy cache and byte-check behavior against a local fixture
+        run: node --test tests/nova/verify-public-lite.test.mjs
+      - name: Strict OpenSpec CLI validation of Pixel delivery contract
+        run: npx --yes --package=@fission-ai/openspec@1.16.1 openspec validate harden-pixel-avf-terminal-release --strict --no-interactive
+      - run: npm ci --prefix runtime
+      - run: node --test tests/nova/lite-chat-routing.test.mjs tests/nova/lite.test.mjs tests/nova/lite-install.test.mjs tests/nova/gameboard-mcp-access.test.mjs tests/nova/automatic-connections.test.mjs tests/nova/aura-provider-registry.test.mjs tests/nova/provider-env-selection.test.mjs tests/nova/jacocode-site.test.mjs tests/nova/jaco-link-saas.test.mjs tests/nova/jacocode-link-entry.test.mjs tests/nova/link-account-enrollment.test.mjs
+      - run: npm run lint --prefix runtime
+      - name: Build the actual download from this commit
+        env:
+          JACO_BUILD_SOURCE_COMMIT: ${{ github.sha }}
+        run: node tools/build-lite.mjs
+      - name: Unpack and run the actual download
+        run: node tools/verify-lite.mjs build/lite/jaco-lite-*.zip
+      - name: Unpack and run the per-platform downloads
+        run: |
+          node tools/verify-lite.mjs build/lite/platforms/jaco-lite-windows-*.zip
+          node tools/verify-lite.mjs build/lite/platforms/jaco-lite-android-*.zip
+      - name: Install with install.sh from the built files, start it, update, uninstall
+        run: |
+          set -eu
+          SERVE="$RUNNER_TEMP/serve"; mkdir -p "$SERVE"
+          cp build/lite/jaco-lite-*.zip "$SERVE/jaco-lite.zip"
+          cp build/lite/latest.json lite/install.sh "$SERVE/"
+          node tools/serve-dir.mjs "$SERVE" 8791 > "$RUNNER_TEMP/serve.log" 2>&1 &
+          for i in 1 2 3 4 5 6 7 8 9 10; do grep -q ready "$RUNNER_TEMP/serve.log" && break; sleep 1; done
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME" "$RUNNER_TEMP/project"
+          export JACO_LITE_BASE_URL=http://127.0.0.1:8791 JACO_LITE_INSTALL_URL=http://127.0.0.1:8791/install.sh
+          sh lite/install.sh
+          export PATH="$HOME/.local/bin:$PATH"
+          cd "$RUNNER_TEMP/project" && git init -q .
+          jaco-lite doctor | tee "$RUNNER_TEMP/doctor.txt"
+          grep -q 'installation OK' "$RUNNER_TEMP/doctor.txt"   # start.mjs ran through the current symlink
+          sh "$HOME/.local/share/jaco-lite/install.sh" | grep -q "already up to date"
+          jaco-lite uninstall --yes
+          test ! -e "$HOME/.local/share/jaco-lite"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-jaco-lite
+          path: |
+            build/lite/*.zip
+            build/lite/*.sha256
+            build/lite/*.receipt.json
+            build/lite/latest.json
+            build/lite/platforms/*.zip
+            build/lite/platforms/*.sha256
+            build/lite/platforms/*.receipt.json
+          if-no-files-found: error

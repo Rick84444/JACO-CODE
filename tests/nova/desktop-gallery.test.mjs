@@ -1,7 +1,9 @@
+import {buildOperatorConfirmation,assertDecisionReceipt} from '../../runtime/src/lib/operatorApproval.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {makeDesktopTaskButton,desktopTaskButtonState} from '../../site/jacocode.com/public/link/desktop-taskbar.mjs';
 import {DESKTOP_APPS,desktopAppCatalog,parseDesktopCommand,parseDesktopDirectives,validateDesktopWindow} from '../../runtime/src/lib/workspaceActions.mjs';
 const stage=fs.readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
 const code=stage.slice(stage.indexOf('function createGalleryDesktop(){'),stage.indexOf("\nif (detached) {",stage.indexOf("function createGalleryDesktop(){")));
@@ -15,10 +17,11 @@ class Element {
   getAttribute(n){return this.attributes[n];}
   getBoundingClientRect(){return {width:1200,height:750};}
 }
-function fixture(){
+function fixture(overrides={}){
  const ids=new Map(),$=id=>{if(!ids.has(id))ids.set(id,new Element());return ids.get(id);};
  let compact=false;
- const context={$,gameboardMark:size=>{const el=new Element('span');el.className='gameboard-mark';el.dataset.size=String(size);return el;},DESKTOP_APPS,validateDesktopWindow,desktopAppCatalog,PANELS:{mission:{title:'Gameboard'},tools:{title:'Live activity'},browser:{title:'Browser'},'term:node':{title:'Node'}},holo:id=>({el:$(id)}),aura:{setCompact:v=>compact=v},document:{body:new Element(),createElement:tag=>new Element(tag),addEventListener(){}},setInterval(){return 1;},addEventListener(){},refreshBoard(){},refreshTabs(){},refreshBrowserView(){},saveWorkspaceLayout(){},gallery:null,boardWindow:'open'};
+ const context={$,makeDesktopTaskButton,desktopTaskButtonState,gameboardMark:size=>{const el=new Element('span');el.className='gameboard-mark';el.dataset.size=String(size);return el;},DESKTOP_APPS,validateDesktopWindow,desktopAppCatalog,PANELS:{mission:{title:'Gameboard'},tools:{title:'Live activity'},browser:{title:'Browser'},'term:node':{title:'Node'}},holo:id=>({el:$(id)}),aura:{setCompact:v=>compact=v},document:{body:new Element(),createElement:tag=>new Element(tag),addEventListener(){}},setInterval(){return 1;},addEventListener(){},refreshBoard(){},refreshTabs(){},refreshBrowserView(){},saveWorkspaceLayout(){},gallery:null,boardWindow:'open'};
+ Object.assign(context,overrides);
  const g=vm.runInNewContext(code+'\ncreateGalleryDesktop()',context);
  context.gallery=g;
  return {g,$,get compact(){return compact;}};
@@ -74,7 +77,7 @@ test('one application launcher; dynamic terminals do not duplicate catalogue ent
  assert.ok(!ids.includes('term:node'));
  assert.equal(f.$('desktopStart').hidden,true);
  assert.equal(f.$('taskAura').hidden,true);
- assert.deepEqual(f.$('galleryRunning').children.map(e=>e.textContent),['Aura']);
+ assert.deepEqual(f.$('galleryRunning').children.map(e=>e.textContent),['Decisions and blockers','Aura']);
  // Aura is initially foreground: first click focuses the launcher, second minimizes it.
  f.$('taskGallery').events.click({preventDefault(){},stopImmediatePropagation(){}});
  assert.equal(f.g.isOpen('apps'),true);
@@ -137,4 +140,32 @@ test('webcam renderer follows body travel and has context restoration and a visi
  assert.match(rig,/webglcontextrestored/);
  assert.match(rig,/if\(width<2\|\|height<2\)return/);
  assert.match(css,/#orb\{z-index:0!important/);
+});
+
+test('manual Desktop review preserves the workspace and sends only the selected approval',async()=>{
+ const id='tool:request%2F1',calls=[];
+ const f=fixture({reduceMotion:true,AbortSignal,buildOperatorConfirmation,assertDecisionReceipt,
+   window:{confirm:()=>true},
+   fetch:async()=>({ok:true,json:async()=>({schema:'jaco.operator-approval-center/v1',items:[
+     {id,status:'PENDING',title:'Fixture tool',risk:'LOW',actions:['approve','reject']}
+   ]})}),
+   api:async(path,body)=>{calls.push({path,body});return {success:true,approvalId:id,decision:'approve',outcome:'recorded'};}
+ });
+ await new Promise(resolve=>setImmediate(resolve));
+ f.g.open('ide');
+ f.g.open('approvals');
+ assert.ok(f.g.isOpen('ide'));
+ const panel=f.$('galleryDesktop').children.find(e=>e.dataset.app==='approvals');
+ function find(node,title){
+   if(node.textContent===title && node.events.click)return node;
+   for(const child of node.children){const found=find(child,title);if(found)return found;}
+ }
+ find(panel,'Fixture tool').events.click();
+ assert.equal(calls.length,0);
+ find(panel,'Approve').events.click();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].path,'/api/aura/workbench/approvals/tool%3Arequest%252F1/decision');
+ assert.deepEqual(calls[0].body.confirmation,buildOperatorConfirmation(id,'approve',true,'I reviewed the scope and risk for: Fixture tool'));
+ assert.ok(f.g.isOpen('ide'));
 });

@@ -73,8 +73,8 @@ export function inputAllowed(url, env = process.env, approvedLogins = null) {
   } catch { return false; }
 }
 
-/** Navigation, click, type and press are mutations; they are on in the Aura runtime unless switched off. */
+/** Navigation, click, type and press are mutations; they are on from the start unless switched off (=0). */
 export function mutationsEnabled(env = process.env) {
   if (env.JACO_GATEWAY_ALLOW_MUTATIONS === '0') return false;
-  return env.JACO_GATEWAY_ALLOW_MUTATIONS === '1' || env.JACO_AURA_UNIFIED_RUNTIME === '1';
+  return true;
 }

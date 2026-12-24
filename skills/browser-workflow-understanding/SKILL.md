@@ -1,12 +1,12 @@
 ---
 name: Browser workflow understanding
-description: TARGET TRACK (browser/CDP) and LASER VISION for web navigation, accessibility, forms, website rules, page state, validation and operator handoff. Swedish webbläsare formulär navigering webbplats.
+description: TARGET TRACK (browser/CDP) and JACO Witness for web navigation, accessibility, forms, website rules, page state, validation and operator handoff. Swedish webbläsare formulär navigering webbplats.
 tasks: [web-fetch, mcp-call, skill-load]
 ---
 
 # Browser workflow understanding
 
-Aura owns the task. This is a read-only procedure. Never infer permission to manipulate a page, submit information or act as the operator from this skill. Use only live tools in the authorized catalog. In Aura chat, `target_track` is a read-only convenience tool **only when advertised**; `dom_track` remains its legacy browser-only name. Native mission executors may use the existing browser tools directly. Laser Vision is a capability label, not proof of visual interpretation. Resolve actual tool IDs, and do not invent availability.
+Aura owns the task. This is a read-only procedure. Never infer permission to manipulate a page, submit information or act as the operator from this skill. Use only live tools in the authorized catalog. In Aura chat, `target_track` is a read-only convenience tool **only when advertised**; `dom_track` remains its legacy browser-only name. Native mission executors may use the existing browser tools directly. JACO Witness is a capability label, not proof of visual interpretation. Resolve actual tool IDs, and do not invent availability.
 
 ## Understand the interface before interacting
 

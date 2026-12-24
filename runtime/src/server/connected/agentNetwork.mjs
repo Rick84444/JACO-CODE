@@ -1,34 +1,20 @@
 // Read-only projection. Aura is the sole root agent; strategy and execution are internal services.
 // No registry, scheduler or authority is created by this view.
-export function projectAgentNetwork({ agents, missions, graphs, coordinator, workers = [], missionTruncated = false, text, now }) {
+export function projectAgentNetwork({ agents, missions, graphs, coordinator, workers = [], toolHosts = [], missionTruncated = false, text, now }) {
   const nodes = [], links = [], plans = [];
   const root = 'coordinator:aura';
   const taskId = (graphId, key) => 'task:' + JSON.stringify([text(String(graphId), 200), text(String(key), 120)]);
   const health = coordinator?.reachable === true;
-  const auraExecutor = agents.find(agent => ['nova', 'aura'].includes(agent.stableId)
-    && ['execution', 'aura-executor'].includes(agent.role));
-  const executorActive = Number(auraExecutor?.liveSessions || 0) > 0;
+  const executorActive = toolHosts.some(host => host.toolId === 'nova' && host.liveSessions > 0);
   nodes.push({ id:root,kind:'coordinator',name:'Aura',role:'Main agent',parentId:null,
     status:health ? 'CONNECTED' : executorActive ? 'DEGRADED' : 'UNAVAILABLE',
     purpose:"The operator's only agent: conversation, strategy, tools, execution and verification.",
     model:text(coordinator?.health?.local_model?.model,200),source:'Aura runtime',missionIds:[],planIds:[],
     lastSeenAt:health || executorActive ? now : null });
   let truncated=missionTruncated || agents.length>200 || workers.length>100 || (Array.isArray(graphs)&&graphs.length>50);
-  const agentIds = new Map();
+  const agentIds = new Map(toolHosts.map(host => [host.agentId, root]));
+  nodes[0].missionIds.push(...missions.filter(m => agentIds.has(m.agentId)).map(m => m.id));
   for (const agent of agents.slice(0,200)) {
-    if (agent.stableId === 'seer' && agent.role === 'strategic-governor') {
-      // Ignore historical SEER agent registrations after migration. They are
-      // not live Aura agents and cannot become dispatch candidates.
-      continue;
-    }
-    if (['nova', 'aura'].includes(agent.stableId)
-        && ['execution', 'aura-executor'].includes(agent.role)) {
-      // Nova is a legacy internal stable ID for Aura's executor. Preserve
-      // registry/lease identity but never draw it as a second agent.
-      agentIds.set(agent.agentId,root);
-      nodes[0].missionIds.push(...missions.filter(m=>m.agentId===agent.agentId).map(m=>m.id));
-      continue;
-    }
     const id='agent:'+agent.agentId;
     agentIds.set(agent.agentId,id);
     nodes.push({ id,kind:'agent',name:agent.name,role:agent.role || 'Connected agent',parentId:null,
@@ -37,6 +23,7 @@ export function projectAgentNetwork({ agents, missions, graphs, coordinator, wor
     links.push({from:root,to:id,kind:'connection'});
   }
   for (const worker of workers.slice(0,100)) {
+    if (worker.id === 'nova-worker') continue; // Internal Aura tool worker, not a peer node.
     const id='worker:'+text(worker.id,240);
     const fresh=Number.isFinite(Date.parse(worker.heartbeatAt)) && Date.parse(now)-Date.parse(worker.heartbeatAt) <= 180000;
     nodes.push({ id,kind:'worker',name:text(worker.metadata?.name || worker.id,160),role:'Worker process',parentId:null,

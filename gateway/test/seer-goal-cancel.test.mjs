@@ -24,7 +24,7 @@ async function startSeer(t, env = {}) {
     env: { PATH: process.env.PATH, SEER_PORT: '0', SEER_STATE_DIR: path.join(root, 'seer'),
       JACO_GATEWAY_TOKEN: token, JACO_RUNTIME_URL: 'http://127.0.0.1:9',
       JACO_WORKPLACE_REQUIRED: '0', JACO_WORKPLACE_URL: 'http://127.0.0.1:9',
-      SEER_AUTONOMY_LOOP_MS: '0', SEER_GOVERNOR_INTERVAL_MS: '0', A2ACOLONY_SYNC_INTERVAL_MS: '0',
+      A2ACOLONY_SYNC_INTERVAL_MS: '0',
       JACO_ALLOW_PAID_MODELS: '0', JACO_LITERT_URL: 'http://127.0.0.1:9/v1', OLLAMA_BASE_URL: 'http://127.0.0.1:9',
       JACO_SEER_MODEL_DISCOVERY_TIMEOUT_MS: '100', ...env,
     }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -35,12 +35,14 @@ async function startSeer(t, env = {}) {
   child.stdout.on('data', data => output += data);
   child.stderr.on('data', data => output += data);
   const port = await until(() => /JACO_SEER_LISTENING port=(\d+)/.exec(output)?.[1], Boolean);
-  return async (route, payload) => {
+  const call = async (route, payload) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, { method: payload ? 'POST' : 'GET',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(payload ? { body: JSON.stringify(payload) } : {}) });
     return { status: response.status, data: await response.json() };
   };
+  call.close=async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await exited;};
+  return call;
 }
 
 test('cancelling a graph keeps its goal; the goal ends only on an explicit, confirmed cancel', { timeout: 20000 }, async t => {
@@ -90,65 +92,33 @@ test('ending the primary goal clears it instead of leaving {} behind', { timeout
   assert.equal((await call('/cortex/memory/seer.operator_primary_goal')).data.value, null, 'the cleared primary goal must not linger as {}');
 });
 
-test('stale legacy governor settings cannot start a second agent or plan goal-less work', { timeout: 15000 }, async t => {
-  const call = await startSeer(t, { SEER_GOVERNOR_INTERVAL_MS: '60000' });
-  // The historical value is still present, but the 1.5-second legacy
-  // startup-governor callback must not run without a fresh Aura opt-in.
-  await call('/cortex/memory', { key: 'seer.operator_primary_goal', value: {}, source: 'operator' });
-  const health = await call('/health');
-  assert.equal(health.data.agent_identity, 'aura');
-  assert.equal(health.data.independent_governor_enabled, false);
-  await new Promise(resolve => setTimeout(resolve, 1700));
-  const events = (await call('/cortex/events')).data;
-  assert.ok(!events.some(event => event.type === 'development_cycle.governor_turn'),
-    'stale SEER_GOVERNOR_INTERVAL_MS must not trigger independent model reasoning');
-  const graphs = (await call('/cortex/mission-graphs')).data;
-  assert.equal((Array.isArray(graphs) ? graphs : graphs.graphs || []).length, 0,
-    'no graph may be planned without an operator goal');
-});
+test('SEER is a planning tool: a goal is planned on request, never started, and no control loop exists', { timeout: 20000 }, async t => {
+  const call = await startSeer(t);
+  const health = (await call('/health')).data;
+  assert.equal(health.role, 'planning-tool');
+  assert.equal(health.strategic_governor, false);
+  assert.ok(!('aura_control' in health) && !('autonomy' in health) && !('development_cycle' in health));
+  assert.equal((await call('/cortex/aura/control/claim', { owner: 'aura-core' })).status, 404);
 
-test('a real strategy adapter fences Aura Core control without exposing the lease in health', {timeout:20000}, async t=>{
-  const call=await startSeer(t);
-  const initial=(await call('/health')).data;
-  assert.equal(initial.aura_control.owner,'aura-fallback');
-  assert.equal(initial.aura_control.runtimeConsolidated,false);
-  const grant=await call('/cortex/aura/control/claim',{owner:'aura-core'});
-  assert.equal(grant.status,201);
-  assert.equal(grant.data.owner,'aura-core');
-  assert.ok(typeof grant.data.token==='string' && grant.data.token.length>=30);
-  const whileOwned=(await call('/health')).data;
-  assert.equal(whileOwned.aura_control.owner,'aura-core');
-  assert.doesNotMatch(JSON.stringify(whileOwned),new RegExp(grant.data.token));
-  const duplicate=await call('/cortex/aura/control/claim',{owner:'aura-core'});
-  assert.equal(duplicate.status,400);
-  assert.equal(duplicate.data.error,'AURA_CONTROL_LEASE_HELD');
-  const stale=await call('/cortex/aura/control/tick',{token:'not-the-token'});
-  assert.equal(stale.status,400);
-  assert.equal(stale.data.error,'AURA_CONTROL_LEASE_INVALID');
-  const valid=await call('/cortex/aura/control/tick',{token:grant.data.token});
-  assert.equal(valid.status,200);
-  assert.equal(valid.data.ok,true);
-  assert.deepEqual(valid.data.phases,['reconcile'],'planning was disabled in this fixture');
-  const released=await call('/cortex/aura/control/release',{token:grant.data.token});
-  assert.equal(released.status,200);
-  assert.equal(released.data.owner,'aura-fallback');
-  assert.equal((await call('/health')).data.aura_control.owner,'aura-fallback');
-});
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-plan-project-'));
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+  const started = await call('/cortex/strategy/start', { goal: 'Fix the failing login test', project_root: project });
+  assert.equal(started.status, 201);
+  assert.equal(started.data.planning.owner, 'runtime-gameboard');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal((await call('/cortex/mission-graphs')).data.length, 0, 'admission alone creates no work');
 
-test('Core lease suppresses an explicitly opted-in legacy SEER governor watchdog', {timeout:20000}, async t=>{
-  const call=await startSeer(t,{
-    JACO_AURA_LEGACY_GOVERNOR:'1',
-    SEER_GOVERNOR_INTERVAL_MS:'1000',
-    SEER_AUTONOMY_LOOP_MS:'0',
-  });
-  const grant=await call('/cortex/aura/control/claim',{owner:'aura-core'});
-  assert.equal(grant.status,201);
-  const health=(await call('/health')).data;
-  assert.equal(health.independent_governor_enabled,true,'test intentionally enables the old governor');
-  assert.equal(health.aura_control.owner,'aura-core');
-  await new Promise(resolve=>setTimeout(resolve,1700));
-  const events=(await call('/cortex/events')).data;
-  assert.equal(events.filter(e=>e.type==='development_cycle.governor_turn').length,0,
-    'an old governor timer cannot invoke model reasoning while Core holds ownership');
-  await call('/cortex/aura/control/release',{token:grant.data.token});
+  const plan = await call('/cortex/plan', { goal_id: started.data.goal.id });
+  assert.equal(plan.status, 200);
+  assert.equal(plan.data.schema, 'jaco.plan/v1');
+  assert.equal(plan.data.intuition, 'Fix the failing login test');
+  assert.ok(plan.data.moves.length >= 1);
+  assert.equal(fs.realpathSync(plan.data.moves[0].contract.project_root), fs.realpathSync(project));
+  assert.equal((await call('/cortex/mission-graphs')).data.length, 0, 'planning never creates SEER-owned execution');
+
+  const noModel = await call('/cortex/strategy/start', { goal: 'Research the market' });
+  const refused = await call('/cortex/plan', { goal_id: noModel.data.goal.id });
+  assert.equal(refused.status, 400);
+  assert.match(refused.data.error, /planner|provider|model/i, 'no model means no plan, never a silent skip');
+  assert.equal((await call('/cortex/plan', { goal_id: 'missing-goal' })).data.error, 'PLAN_GOAL_NOT_ACTIVE');
 });

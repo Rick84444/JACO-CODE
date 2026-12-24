@@ -28,7 +28,7 @@ The self-development builder always forbids mutation of:
 - the active Nova executor
 - the coding-contract validator
 - the coding workspace executor
-- the SEER governor, strategy kernel, self-development policy builder and mission-graph implementation
+- the SEER planner, strategy kernel, self-development policy builder and mission-graph implementation
 - Nova mission-control enforcement
 - `legacy/**`
 

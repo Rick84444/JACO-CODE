@@ -1,0 +1,48 @@
+name: Cognitive health regression
+on:
+  pull_request:
+    paths:
+      - 'agents/lib/health-*.mjs'
+      - 'agents/lib/input-bridge-daemon.mjs'
+      - 'agents/input-bridge.ps1'
+      - 'runtime/src/server/connected/computerHealth.mjs'
+      - 'runtime/src/components/ComputerHealthView.tsx'
+      - 'site/jacocode.com/computer-health.mjs'
+      - 'tests/nova/*health*.mjs'
+      - 'tests/nova/input-bridge-daemon.test.mjs'
+      - '.github/workflows/cognitive-health-regression.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  maintenance:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test tests/nova/health-maintenance.test.mjs tests/nova/input-bridge-daemon.test.mjs
+      - name: Measure performance candidate on a disposable runner
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.title, 'perf')
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { performance } from 'node:perf_hooks';
+          import { sanitizeHealth, HEALTH_SCHEMA } from './site/jacocode.com/computer-health.mjs';
+          import assert from 'node:assert/strict';
+          const sample = {schema: HEALTH_SCHEMA, memory:{usedPct:75}, topProcesses:Array.from({length:15},(_,pid)=>({pid:pid+1,name:'node',ramMb:55}))};
+          const times=[];
+          for(let round=0;round<5;round++){
+            const start=performance.now();
+            for(let i=0;i<2000;i++) assert.equal(sanitizeHealth(sample).topProcesses.length,15);
+            times.push(performance.now()-start);
+          }
+          console.log('Health report median ms per 2000', times.sort((a,b)=>a-b)[2]);
+          JS

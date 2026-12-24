@@ -2,7 +2,7 @@
 
 Status: **implemented code path; not verified on a live operator VM** (2026-11-21).
 
-**Installationsmanual för Laser Vision:** [JACO_LASER_VISION_SETUP.md](JACO_LASER_VISION_SETUP.md) beskriver den faktiska konfigurationen, opt-in, bildflödet, diagnostik, fjärrvisning, kvitton och det ännu ej genomförda fysiska acceptanstestet.
+**Installationsmanual för JACO Witness:** [JACO_WITNESS_SETUP.md](JACO_WITNESS_SETUP.md) beskriver den faktiska konfigurationen, opt-in, bildflödet, diagnostik, fjärrvisning, kvitton och det ännu ej genomförda fysiska acceptanstestet.
 
 ## Non-negotiable ownership
 Aura is the **single root agent**. Desktop AgentOS is an executor/tool, not another planner.
@@ -15,7 +15,7 @@ The unique existing JACO code is retained as the source of truth:
 | Strategy and operator goal | Aura Cognitive Runtime (single planner and mission authority) |
 | Durable execution/receipts | `MissionClient`, `NovaMissionControl`, canonical Mission Bus and Gameboard |
 | Decision/mission authority and consequence policy | `runtime/src/server/relay/modelRelay.ts`, autonomy mandates, actuator leases |
-| Laser Vision | `agents/lib/mission-screen-frame.mjs`, `agents/input-bridge.ps1`; fresh screenshot, ROI, image hash and cloud-vision opt-in |
+| JACO Witness | `agents/lib/mission-screen-frame.mjs`, `agents/input-bridge.ps1`; fresh screenshot, ROI, image hash and cloud-vision opt-in |
 | Target Track, identity and Manifold Drift | `runtime/src/server/nova/tractionCore.mjs`, `TargetTractionEngine` / `NovaTractionEngine` |
 | Desktop semantic observation and action | `runtime/src/server/desktop/desktopHandsOff.ts`, `runtime/scripts/windows/jaco-uia-bridge.ps1` |
 | Browser specialist | RobotMower and CDP; do not use DOM queries against non-browser apps |
@@ -33,7 +33,7 @@ The unique existing JACO code is retained as the source of truth:
 
 The existing `DesktopHandsOffClient.executeVerified` performs this gate before the unchanged Windows UIA bridge. It continues to use the same grant, ModelRelay mandate, single-writer lease, before/after observation, action receipt, mission scope and recovery rules. A successful UI change is not automatically proof that the overall user goal is complete.
 
-Target Track's browser adapter operates on web documents through CDP. **Desktop Traction** consumes Windows UI Automation trees; it does not pretend that arbitrary Windows applications have HTML DOMs. Laser Vision supplies fresh pixels where UIA is insufficient; the existing screen-binding policy prevents stale cross-window raw input.
+Target Track's browser adapter operates on web documents through CDP. **Desktop Traction** consumes Windows UI Automation trees; it does not pretend that arbitrary Windows applications have HTML DOMs. JACO Witness supplies fresh pixels where UIA is insufficient; the existing screen-binding policy prevents stale cross-window raw input.
 
 ### One intent, minimal commands
 
@@ -46,7 +46,7 @@ For full autonomous missions, ask Aura for the **goal**, not a sequence of DOM/A
 JACO **already** provides the complete native Windows primitives:
 - `agents/input-bridge.ps1`: `screenshot` uses `System.Drawing.Graphics.CopyFromScreen` on the actual Windows virtual desktop (multiple monitors included), with optional crop and resize. It creates PNG; no Chrome Remote Desktop API, PrintScreen clipboard or parallel screen engine is needed.
 - `agents/hands-off-agent.mjs`: `computerTools.screenshot` hashes the PNG, records capture geometry/window and exposes the existing mission receipt. `agents/lib/mission-screen-frame.mjs` accepts **only the current mission's** fresh, hashed unchanged image.
-- `agents/desktop-agentos.mjs`: Aura's planning adapter uses the original Laser Vision screenshot **only when `NOVA_ALLOW_CLOUD_IMAGES=1`**, because the underlying model connection may route to a remote provider. When transfer is off, the planner receives only a textual provenance note, never pixels. Historical `seer*` function names are compatibility interfaces, not a separate agent.
+- `agents/desktop-agentos.mjs`: Aura's planning adapter uses the original JACO Witness screenshot **only when `NOVA_ALLOW_CLOUD_IMAGES=1`**, because the underlying model connection may route to a remote provider. When transfer is off, the planner receives only a textual provenance note, never pixels. Historical `seer*` function names are compatibility interfaces, not a separate agent.
 - The **same** `agents/input-bridge.ps1` supports `mouse_move`, `mouse_click`, `mouse_scroll`, `key_press` and `type_text` via the original Win32 SendInput; `agents/lib/input-bridge-daemon.mjs` serializes calls, associates receipts and refuses uncertain retries.
 - `observedInputBinding` requires a fresh mission-bound HWND, PID, window geometry and screenshot capture for pointer input. Keyboard input needs a fresh bound UIA observation or screenshot. Dispatch attestation is **not** semantic postcondition verification.
 

@@ -1,0 +1,7 @@
+JACO CODE for Windows
+
+Install for the current Windows user. No account, model provider, or assistant connection is required to install. Setup does not grant remote read or write access. If you are upgrading an existing installation, it keeps your settings and previously approved connections.
+
+After installation, start JACO CODE and open a project. A compatible model is needed for Aura's model-backed features. You can connect a local model or choose another supported model in Connections > Models. Keep passwords and API keys out of chat. If an integration requires a key, manage it yourself under Connections > API & Vault.
+
+To use ChatGPT, Claude, or another remote assistant later, open Devices > JACO Link. This optional step signs in and pairs your computer in your browser. Pairing alone is not permission to read or change workspace files. In Devices, keep computer tools off or choose read-only; any write approval is separate.

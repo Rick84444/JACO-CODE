@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve, dirname } from 'node:path';
-import worker, { ROBOTS } from '../../site/jacocode.com/worker.mjs';
+import worker from '../../site/jacocode.com/worker.mjs';
+import { ROBOTS } from '../../site/jacocode.com/site-routes.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../site/jacocode.com');
 const pub = file => resolve(root, 'public', file);
@@ -145,6 +146,23 @@ test('worker serves robots.txt with the sitemap, redirects www and adds security
 });
 
 
+test('OpenAI domain challenge serves only the worker variable, exact plain text, and 404s when unset', async () => {
+  const route = `${ORIGIN}/.well-known/openai-apps-challenge`;
+  const value = 'test-challenge-value';
+  const ok = await worker.fetch(new Request(route), { OPENAI_APPS_CHALLENGE: value });
+  assert.equal(ok.status, 200);
+  assert.equal(await ok.text(), value);
+  assert.equal(ok.headers.get('content-type'), 'text/plain; charset=utf-8');
+  assert.equal(ok.headers.get('cache-control'), 'no-store');
+  for (const env of [{}, { OPENAI_APPS_CHALLENGE: '' }]) {
+    const missing = await worker.fetch(new Request(route), env);
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.get('cache-control'), 'no-store');
+  }
+  const post = await worker.fetch(new Request(route, { method: 'POST' }), { OPENAI_APPS_CHALLENGE: value });
+  assert.equal(post.status, 405);
+});
+
 test('JACO Cloud preview has a downloadable Windows launcher and a fixed authenticated app destination', async () => {
   assert.match(html, /href="\/cloud">JACO Cloud</);
   assert.match(html, /href="\/download\/JACO-Cloud\.cmd" download/);
@@ -152,18 +170,56 @@ test('JACO Cloud preview has a downloadable Windows launcher and a fixed authent
   assert.ok(cmd.includes('https://jacocode.com/install.ps1'));
   assert.ok(cmd.includes('if errorlevel 1 exit /b %ERRORLEVEL%'));
   assert.ok(!/\|\s*iex/i.test(cmd));
-  const dest='https://jaco-cloud-relay-validation.onrender.com/link/remote.html';
+  // The installer starts JACO Lite after installing, instead of only telling the user to find it in the Start menu.
+  assert.match(cmd, /start "JACO Lite" \/D "%USERPROFILE%" "%JACO_LAUNCHER%"/);
+  assert.match(cmd, /LOCALAPPDATA%\\JACO Lite\\bin\\jaco-lite\.cmd/);
+  const dest=ORIGIN+'/link/remote.html';
   const www=await worker.fetch(new Request('https://www.jacocode.com/cloud'), {});
   assert.equal(www.status,301);
   assert.equal(www.headers.get('location'), ORIGIN+'/cloud');
   for(const suffix of ['/cloud','/cloud/','/cloud?next=https://example.invalid']){
-    const response=await worker.fetch(new Request(ORIGIN+suffix), {});
+    const response=await worker.fetch(new Request(ORIGIN+suffix), {LINK_ENABLED:'1'});
     assert.equal(response.status,302);
     assert.equal(response.headers.get('location'),dest);
   }
+  const unconfigured=await worker.fetch(new Request(ORIGIN+'/cloud'), {});
+  assert.equal(unconfigured.status,503);
+  assert.equal(unconfigured.headers.get('location'),null);
   const post=await worker.fetch(new Request(ORIGIN+'/cloud',{method:'POST'}), {});
   assert.equal(post.status,405);
   const dl=await worker.fetch(new Request(ORIGIN+'/download/JACO-Cloud.cmd'), {ASSETS:{fetch:async()=>new Response(cmd)}});
   assert.equal(dl.status,200);
   assert.equal(dl.headers.get('content-disposition'),'attachment; filename="JACO-Cloud.cmd"');
+});
+
+// The sign-in is one clear path: login returns to JACO Remote, the account panel and the header share one script,
+// and "JACO today" is a section of the page that the navigation reaches.
+test('login returns to JACO Remote and the account panel and "JACO today" section exist', () => {
+  assert.match(html, /id="signin" href="\/login"/);
+  const panel = /<div id="account"[\s\S]*?<\/div>/.exec(html)?.[0];
+  assert.ok(panel, 'account panel');
+  assert.match(panel, /id="account-login" href="\/auth\/google\?next=\/link\/remote\.html"/);
+  assert.match(panel, /id="account-remote" href="\/link\/remote\.html" hidden/);
+  assert.match(panel, /id="account-logout"[^>]*hidden/);
+  assert.match(html, /<section id="today"/);
+  assert.match(html, /<a href="#today">/);
+  const script = readFileSync(pub('auth.js'), 'utf8');
+  for (const id of ['signin', 'account-status', 'account-login', 'account-remote', 'account-logout']) assert.ok(script.includes(`'${id}'`), id);
+  assert.match(script, /\/auth\/me/);
+});
+
+test('the three Lite archives redirect to the versioned GitHub release when they are not site assets', async () => {
+  const env = { ASSETS: { fetch: async request => new URL(request.url || request).pathname === '/download/latest.json' ? Response.json({ version: '0.23.4' }) : new Response('missing', { status: 404 }) } };
+  const expected = {
+    '/download/jaco-lite.zip': 'jaco-lite-0.23.4.zip',
+    '/download/jaco-lite-windows.zip': 'jaco-lite-windows-0.23.4.zip',
+    '/download/jaco-lite-android.zip': 'jaco-lite-android-0.23.4.zip',
+  };
+  for (const [route, file] of Object.entries(expected)) {
+    const response = await worker.fetch(new Request(ORIGIN + route), env);
+    assert.equal(response.status, 302, route);
+    assert.equal(response.headers.get('location'), `https://github.com/Rick84444/JACO-CODE/releases/download/lite-v0.23.4/${file}`);
+  }
+  const bad = await worker.fetch(new Request(ORIGIN + '/download/jaco-lite.zip'), { ASSETS: { fetch: async () => new Response('x', { status: 404 }) } });
+  assert.equal(bad.status, 503);
 });

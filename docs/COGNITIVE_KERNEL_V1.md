@@ -23,7 +23,7 @@ The intended loop is:
 - `EvidenceLedger` remains the proof boundary.
 - `HypothesisEngine` remains the hypothesis owner.
 - `CapabilityCompiler` remains the trajectory/capability owner.
-- SEER remains the strategic governor.
+- SEER is a planning tool (`POST /cortex/plan`); the runtime Gameboard owns execution.
 - Durable Nova / ModelRelay / Desktop AgentOS execution boundaries are unchanged.
 - `RuntimeSelfModel` is a **derived projection** over canonical stores; it has no independent database.
 - `CognitiveKernel` is a facade over canonical services, not a new control plane.

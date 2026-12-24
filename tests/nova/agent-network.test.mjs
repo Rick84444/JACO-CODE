@@ -7,8 +7,6 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { compactMissionForBrain } from '../../agents/hands-off-agent.mjs';
 import { normalizeCodingContract } from '../../agents/lib/coding-contract.mjs';
-import { createAutonomyLoop } from '../../gateway/src/seer-autonomy-loop.mjs';
-import { createMissionDispatcher } from '../../gateway/src/seer-mission-dispatch.mjs';
 import { createMissionGraph } from '../../gateway/src/seer-mission-graph.mjs';
 import { DurableMissionBus } from '../../runtime/src/server/connected/durableMissionBus.mjs';
 import { NovaMissionControl } from '../../runtime/src/server/connected/novaMissionControl.mjs';
@@ -95,29 +93,6 @@ test('radial layout is deterministic and terminates with cycles and missing pare
   for(const position of Object.values(a.positions)){assert.ok(Number.isFinite(position.x));assert.ok(Number.isFinite(position.y));}
   assert.equal(a.positions.root.x,a.width/2);
   assert.equal(a.positions.root.y,a.height/2);
-});
-
-
-test('a planner decomposition becomes durable child agents through the actual reconciliation and autonomy loop',async t=>{
-  const f=fixture(t);
-  const created=f.graph.create({title:'Adapt the work',objective:'Inspect and verify an interface',policy:{autonomy:'closed-loop',allowedTasks:['repo-read']},nodes:[{key:'work',title:'Interface agent',objective:'Inspect and verify the interface',contract:normalizeCodingContract({objective:'Inspect the interface',scope:{allowed:['src/**']},acceptance:['Observed API'],verification:{tests_required:false,falsifier_required:false}})}]});
-  const dispatcher=createMissionDispatcher({missionGraph:f.graph,createNova:async spec=>f.control.create(spec),cancelNova:async id=>f.control.requestCancel(id)});
-  const dispatched=await dispatcher.dispatch(created.id,'work');
-  const lease=f.control.claim(dispatched.nova.id,'actual-agent');
-  f.control.release(dispatched.nova.id,{owner:'actual-agent',token:lease.token,replanRequest:{reason:'Separate discovery from synthesis',subgoals:[{title:'Contract researcher',objective:'Read the current API contract'},{title:'Evidence synthesizer',objective:'Compare observations against the original goal'}]}});
-  const result=f.graph.reconcileNova(created.id,'work',f.control.get(dispatched.nova.id));
-  assert.equal(result.outcome,'failed');
-  const loop=createAutonomyLoop({missionGraph:f.graph,dispatch:dispatcher.dispatch,callLLM:()=>assert.fail('Reuse the planner decomposition instead of inventing another plan')});
-  await loop.turn();
-  const graph=f.graph.get(created.id);
-  const research=graph.nodes.find(n=>n.title==='Contract researcher');
-  assert.equal(research.strategy.delegatedFrom,'work');
-  assert.ok(research.nova_mission_id,'the child must be dispatched, not merely drawn');
-  const child=f.control.get(research.nova_mission_id);
-  assert.equal(child.metadata.parent.agent.name,'Contract researcher');
-  const network=buildAgentBoard({bus:f.bus,control:f.control,workplace,coordinator,graphs:[graph]}).network;
-  assert.equal(network.nodes.find(n=>n.name==='Contract researcher').parentId,network.nodes.find(n=>n.name==='Interface agent').id);
-  assert.ok(network.plans[0].replans.length>0);
 });
 
 

@@ -1,0 +1,3 @@
+- [x] Failing test on a copied installation, then the fix.
+- [x] Related control, Lite and Git tests.
+- [ ] Observe the reason in the log of an installed JACO on Windows.

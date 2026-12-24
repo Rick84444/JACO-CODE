@@ -4,6 +4,9 @@ import { useUiLanguage } from '../i18n/UiLanguage';
 import { workspaceReplyText } from '../lib/workspaceActions.mjs';
 import { takePerformancePlan, createCueGate } from '../lib/auraPerformance.mjs';
 import { analyzeAuraSpeech } from '../lib/auraSpeechAnalysis.mjs';
+import { createAuraCallHost } from '../lib/auraCallHost.mjs';
+import { AuraButton } from './AuraButton';
+import { auraAvatarGate } from '../lib/auraAvatarGate.mjs';
 
 export interface AuraPortraitChat {
   input: string;
@@ -37,8 +40,10 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
   onClose: () => void;
 }) {
   const { tr, language } = useUiLanguage();
+  // Fail closed: no portrait model (and no silent fallback) until the correct
+  // Blender Aura is hash-verified. Call/voice below stay fully answerable.
+  const avatar = auraAvatarGate();
   const dialog = useRef<HTMLDialogElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
   const dictation = useRef<Dictation | null>(null);
   // The reply currently being read aloud: the neural voice (audio element) or the browser fallback.
   const utterance = useRef<{ cancel: () => void } | null>(null);
@@ -46,22 +51,41 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
   const [readReplies, setReadReplies] = useState(savedConversation);
   const [speaking, setSpeaking] = useState(false);
   const [voiceError, setVoiceError] = useState(false);
-  const [maskError, setMaskError] = useState(false);
-  const [bodyMotionReady,setBodyMotionReady]=useState(false);
-  const [motionFeedback,setMotionFeedback]=useState('');
   // Conversation mode: listen, send after a pause, hear the reply, listen again.
   const [conversation, setConversation] = useState(savedConversation);
   const [awaiting, setAwaiting] = useState(false);
   const conversationRef = useRef(false);
-  const rig = useRef<Awaited<ReturnType<typeof import('../lib/auraRigLightform.mjs')['createAuraRigLightform']>> | null>(null);
   const latestReply = chat?.messages.filter(message => message.role === 'assistant' && message.content.trim()).at(-1);
   const lastRead = useRef(latestReply?.id);
   const active = tone === 'active' || speaking;
-  const rigState = useRef({active:false,speaking:false,listening:false,x:0,y:0});
-  useEffect(()=>{
-    Object.assign(rigState.current,{active,speaking,listening});
-    rig.current?.setState(rigState.current);
-  },[active,speaking,listening]);
+  // Phone call: the phone's words go through the normal composer; Aura's reply is read aloud and streamed back.
+  const callHost = useRef<ReturnType<typeof createAuraCallHost> | null>(null);
+  const callActive = useRef(false);
+  const [callState, setCallState] = useState('idle');
+  const [callError, setCallError] = useState('');
+  const latestRef = useRef(latestReply);
+  latestRef.current = latestReply;
+  const phoneText = useRef<(text: string) => void>(() => {});
+  phoneText.current = text => {
+    if (!chat || chat.busy || !chat.storageReady) return;
+    chat.setInput(() => text);
+    setTimeout(() => submitDraft(), 60);
+  };
+  useEffect(() => {
+    const host = createAuraCallHost({
+      getCanvas: () => null,
+      onUserText: text => phoneText.current(text),
+      onState: (state, detail) => {
+        callActive.current = state === 'active' || state === 'connecting';
+        if (callActive.current) lastRead.current = latestRef.current?.id; // never read old history into a new call
+        setCallState(state);
+        setCallError(state === 'error' ? String(detail || 'CALL_FAILED') : '');
+      },
+    });
+    callHost.current = host;
+    host.start();
+    return () => { host.stop(); callHost.current = null; callActive.current = false; };
+  }, []);
   const locale = language === 'sv' ? 'sv-SE' : 'en-US';
   const speechWindow = window as Window & {
     SpeechRecognition?: new () => Dictation;
@@ -98,8 +122,10 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
   useEffect(() => {
     if (!latestReply || lastRead.current === latestReply.id) return;
     lastRead.current = latestReply.id;
+    const calling = callActive.current;
+    if (calling) callHost.current?.sendReply(workspaceReplyText(latestReply.content));
     // Never play into an open microphone, read restored history or start audio in a hidden tab.
-    if (!readReplies || !chat?.storageReady || document.hidden || dictation.current) return;
+    if ((!readReplies && !calling) || !chat?.storageReady || (document.hidden && !calling) || dictation.current) return;
     if (utterance.current) {
       const previous = utterance.current;
       utterance.current = null;
@@ -109,8 +135,8 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
     const text = workspaceReplyText(latestReply.content);
     const plan=takePerformancePlan(latestReply.id,text);
     const gate=createCueGate((cue:{type:string;value:string})=>{
-      if(cue.type==='motion')rig.current?.requestMotion(cue.value);
-      if(cue.type==='expression')rig.current?.setState({presentationTone:cue.value});
+      void cue;
+
     });
     const token=gate.begin();let cueIndex=0;
     // Aura's own female neural voice (the same engine as her voice notes), played through an audio element so
@@ -121,10 +147,10 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
     const audio = new Audio();
     const urls: string[] = [];
     let partGeneration=0;
-    const clearPlayback=()=>{partGeneration++;rig.current?.setState({audioSource:null,speechPlayback:null});};
+    const clearPlayback=()=>{partGeneration++;};
     const handle = {
       cancel: () => {
-        gate.cancel();rig.current?.setState({presentationTone:'neutral'});
+        gate.cancel();
         controller.abort();
         audio.pause();
         urls.forEach(u => URL.revokeObjectURL(u));
@@ -135,7 +161,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
       if (utterance.current !== handle) return;
       utterance.current = null;
       setSpeaking(false);
-      gate.cancel();rig.current?.setState({presentationTone:'neutral'});
+      gate.cancel();
       clearPlayback();
       urls.forEach(u => URL.revokeObjectURL(u));
     };
@@ -175,7 +201,8 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
       gate.play(token,cueIndex,parts[cueIndex]?.cues);
       let tap: MediaStream | null=null;
       try{tap=(audio as HTMLAudioElement & {captureStream?:()=>MediaStream}).captureStream?.()??null;}catch{/* PCM analysis works without captureStream. */}
-      rig.current?.setState({ audioSource: tap, speaking: true });
+
+      callHost.current?.attachAudio(audio);
     };
     const playPart = (part: Awaited<ReturnType<typeof synthesize>>) => new Promise<void>((resolve, reject) => {
       clearPlayback();
@@ -183,7 +210,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
       // Join late analysis against currentTime, never restart or delay audible speech.
       void part.analysis.then(timeline=>{
         if(!timeline||controller.signal.aborted||utterance.current!==handle||generation!==partGeneration)return;
-        rig.current?.setState({speechPlayback:{audio,timeline}});
+
       });
       const finish=(error?:unknown)=>{controller.signal.removeEventListener('abort',cancel);clearPlayback();error?reject(error):resolve();};
       const cancel=()=>finish(new Error('VOICE_CANCELLED'));
@@ -202,7 +229,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
           const part = await next;
           if (utterance.current !== handle) return;
           // Prefetch the following sentence while this one plays.
-          cueIndex=index;rig.current?.setState({presentationTone:'neutral'});
+          cueIndex=index;
           if (index + 1 < parts.length) { next = synthesize(parts[index + 1].text); next.catch(() => {}); }
           await playPart(part);
           started = true;
@@ -351,41 +378,24 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
     return () => { element?.close(); };
   }, []);
 
-  useEffect(()=>{
-    const controller=new AbortController();
-    const element=canvas.current;
-    if(!element)return;
-    void import('../lib/auraRigLightform.mjs').then(({createAuraRigLightform})=>
-      createAuraRigLightform(element,{signal:controller.signal,onError:()=>{if(!controller.signal.aborted)setMaskError(true);}})
-    ).then(instance=>{
-      if(controller.signal.aborted){instance.dispose();return;}
-      rig.current=instance;instance.setState(rigState.current);
-      setBodyMotionReady(['V31','V39.1'].includes(element.dataset.avatarVersion||''));
-    }).catch(()=>{if(!controller.signal.aborted)setMaskError(true);});
-    return()=>{controller.abort();rig.current?.dispose();rig.current=null;};
-  },[]);
 
   return <dialog ref={dialog} className="aura-portrait" aria-labelledby="aura-portrait-title"
     onCancel={event => { event.preventDefault(); onClose(); }}
     onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } }}>
     <header>
       <h2 id="aura-portrait-title">Aura</h2>
-      <button type="button" onClick={onClose} aria-label={tr('Stäng Auras porträtt', 'Close Aura portrait')}><X size={20}/></button>
+      <button type="button" onClick={onClose} aria-label={tr('Stäng Aura', 'Close Aura')}><X size={20}/></button>
     </header>
-    <div className="aura-portrait-scene" onPointerMove={event => {
-      const rect = event.currentTarget.getBoundingClientRect();
-      const p={x:2*(event.clientX-rect.left)/rect.width-1,y:2*(event.clientY-rect.top)/rect.height-1};
-      Object.assign(rigState.current,p);rig.current?.setState(p);
-    }} onPointerLeave={() => { Object.assign(rigState.current,{x:0,y:0});rig.current?.setState({x:0,y:0}); }}>
-      <canvas ref={canvas} width={480} height={480} role="img"
-        aria-label={tr('Auras tredimensionella porträtt', 'Aura’s three-dimensional portrait')}/>
+    {!avatar.enabled && <p role="status" data-avatar="off" data-avatar-reason={avatar.reason}>{tr('Avatar avstängd: rätt Blender-Aura är inte hash-verifierad ännu, så ingen reservavatar visas. Samtal och röst fungerar utan porträtt.', 'Avatar off: the correct Blender Aura is not hash-verified yet, so no fallback avatar is shown. Calls and voice work without the portrait.')}</p>}
+    <div className="aura-portrait-scene">
+      <AuraButton size="large" state={callState==='error'||voiceError?'error':listening?'listening':speaking||active?'working':conversation?'connecting':'idle'}
+        label={callState==='error'?callError:undefined}
+        onPress={() => toggleConversation()}/>
     </div>
-    {maskError && <p role="status">{tr('Den tredimensionella gestalten kunde inte laddas. Chatten är fortfarande tillgänglig.', 'The 3D lightform could not load. Chat remains available.')}</p>}
+    {callState === 'error' && <p role="alert" data-call="error">{tr('Samtalet kunde inte tas emot: ', 'The call could not be taken: ')}{callError}</p>}
+    {(callState === 'active' || callState === 'connecting') && <p role="status" data-call={callState}>{callState === 'active' ? tr('Samtal med telefonen pågår', 'Phone call in progress') : tr('Ansluter samtal från telefonen…', 'Connecting phone call…')}
+      <button type="button" onClick={() => void callHost.current?.hangUp()}>{tr('Lägg på', 'Hang up')}</button></p>}
     <p data-tone={tone}>{label}</p>
-    {bodyMotionReady&&<div className="aura-portrait-controls" aria-label={tr('Auras rörelser','Aura motion')}>
-      {([['explain','Visa','Present'],['show-four','Fyra fingrar','Four fingers'],['advance','Gå framåt','Step forward'],['return','Tillbaka','Return']] as const).map(([action,sv,en])=><button type="button" key={action} onClick={()=>setMotionFeedback(rig.current?.requestMotion(action)?'':tr('Rörelsen är inte tillgänglig just nu.','Motion is unavailable right now.'))}>{tr(sv,en)}</button>)}
-      {motionFeedback&&<span role="status">{motionFeedback}</span>}
-    </div>}
     {chat && <div className="aura-portrait-conversation">
       {latestReply && <div className="aura-portrait-reply" aria-live="polite">{workspaceReplyText(latestReply.content)}</div>}
       <textarea value={chat.input} onChange={event => { const text = event.currentTarget.value; chat.setInput(() => text); }}

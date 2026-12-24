@@ -17,6 +17,7 @@ export const STAGE_FILES = {
   'stage.js': 'operator-stage/stage.js',
   'setup.js': 'operator-stage/setup.js',
   'setup-steps.mjs': 'operator-stage/setupSteps.mjs',
+  'init-guard.js': 'operator-stage/initGuard.js',
   'vendor/aura-rig.mjs': 'src/lib/auraRigLightform.mjs',
   'vendor/workspace-actions.mjs': 'src/lib/workspaceActions.mjs',
   'vendor/speech-parts.mjs': 'src/lib/speechParts.mjs',

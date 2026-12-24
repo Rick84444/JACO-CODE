@@ -14,10 +14,10 @@
   "migrations": [
     { "tag": "jaco-link-v1", "new_sqlite_classes": ["JacoLinkPairing", "JacoLinkRoom"] }
   ],
-  // The live worker serves JACO Link (verified 2026-12-10: /link/v1/me answers 401, not 503, and the operator's
-  // Windows host is CONNECTED to https://jacocode.com). `vars` here override the deployed values, so "0" would
-  // switch Link off for every paired computer on the next deploy. Roll back by setting "0" deliberately.
-  "vars": { "LINK_ENABLED": "1" },
+  // Keep the dashboard-owned Link mode and owner settings across website releases. They are deliberately not listed
+  // in "vars". LINK_ENABLED: "private" admits only LINK_OWNER_EMAIL (live since 2026-12-10), "1" admits every Google
+  // account, anything else answers 503. MCP_ENABLED: "1" also serves /mcp for ChatGPT, Claude and other assistants.
+  "keep_vars": true,
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",

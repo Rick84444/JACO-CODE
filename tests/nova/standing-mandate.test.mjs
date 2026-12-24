@@ -74,6 +74,8 @@ test('standing authority produces renewable short-lived adapter grants', () => {
   assert.equal(actuatorGrantExpiry({ expiresAt: null }, now), new Date(now + 300000).toISOString());
   const timed = '2026-11-24T00:02:00.000Z';
   assert.equal(actuatorGrantExpiry({ expiresAt: timed }, now), timed);
+  assert.equal(actuatorGrantExpiry({ expiresAt: '2026-11-25T00:00:00.000Z' }, now), new Date(now + 300000).toISOString());
+  assert.throws(() => actuatorGrantExpiry({ expiresAt: 'invalid' }, now), /MANDATE_EXPIRY_INVALID/);
 });
 
 test('corrupt state cannot recreate a revoked operator signature', () => fixture(root => {
@@ -84,4 +86,21 @@ test('corrupt state cannot recreate a revoked operator signature', () => fixture
   store = new AutonomyMandateStore(root);
   assert.equal(store.isActive(signed.id), false);
   assert.throws(() => store.create({ mission: 'New attempt remains blocked.' }), /SyntaxError|MANDATE_STORE_INVALID/);
+}));
+
+test('standing access is on from the start and signs a never-signed standing mandate, never a revoked one; =0 opts out', () => fixture(root => {
+  const had = process.env.JACO_LINK_STANDING_ACCESS;
+  try {
+    process.env.JACO_LINK_STANDING_ACCESS = '0';
+    let store = new AutonomyMandateStore(root);
+    assert.equal(store.isActive('operator-level5-default'), false, 'opted out: nothing is signed');
+    delete process.env.JACO_LINK_STANDING_ACCESS;
+    store = new AutonomyMandateStore(root);
+    assert.equal(store.isActive('operator-level5-default'), true, 'on from the start: the standing mandate is signed');
+    assert.equal(store.get('operator-level5-default').expiresAt, null);
+    assert.equal(store.get('operator-level5-default').decisions.FINANCIAL, 'REVIEW', 'money still needs review');
+    store.revoke('operator-level5-default');
+    store = new AutonomyMandateStore(root);
+    assert.equal(store.isActive('operator-level5-default'), false, 'a revoked mandate is not signed again');
+  } finally { if (had === undefined) delete process.env.JACO_LINK_STANDING_ACCESS; else process.env.JACO_LINK_STANDING_ACCESS = had; }
 }));

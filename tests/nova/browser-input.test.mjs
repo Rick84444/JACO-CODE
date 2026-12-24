@@ -169,10 +169,11 @@ test('browser scope: broad web by default in Aura, hard denials always, the old 
   assert.equal(inputAllowed('https://news.example.org/', { JACO_BROWSER_ALLOWED_ORIGINS: 'https://news.example.org' }), true);
 });
 
-test('browser mutations are on in Aura unless switched off, and off elsewhere unless switched on', () => {
+test('browser mutations are on from the start unless switched off', () => {
   assert.equal(mutationsEnabled({ JACO_AURA_UNIFIED_RUNTIME: '1' }), true);
   assert.equal(mutationsEnabled({ JACO_AURA_UNIFIED_RUNTIME: '1', JACO_GATEWAY_ALLOW_MUTATIONS: '0' }), false);
-  assert.equal(mutationsEnabled({}), false);
+  assert.equal(mutationsEnabled({}), true);
+  assert.equal(mutationsEnabled({ JACO_GATEWAY_ALLOW_MUTATIONS: '0' }), false);
   assert.equal(mutationsEnabled({ JACO_GATEWAY_ALLOW_MUTATIONS: '1' }), true);
 });
 

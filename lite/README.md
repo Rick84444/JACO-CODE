@@ -21,6 +21,7 @@ Then, in any project folder: `jaco-lite`. Later:
 | `jaco-lite update` | safely stages a checked new build, including while an older launcher is running; the next launch uses it |
 | `jaco-lite rollback` | goes back to the previous build |
 | `jaco-lite doctor` | shows what is installed and whether it can start |
+| `jaco-lite connect` | adds JACO to Claude Desktop, Claude Code and Gemini CLI on this computer (no key, backed up, safe to repeat). `--dry-run` shows what it would do |
 | `jaco-lite uninstall` | removes it (your projects and `~/.jaco` are not touched) |
 
 Where things go: `~/.local/share/jaco-lite` on Linux (`~/.jaco-lite` in Termux) and `%LOCALAPPDATA%\JACO Lite` on Windows, with the `jaco-lite` command in `~/.local/bin` (Windows: the folder is added to your user PATH, plus a Start menu entry). Options are environment variables: `JACO_LITE_HOME`, `JACO_LITE_BASE_URL`, `JACO_LITE_NO_MODIFY_PATH=1`, `JACO_LITE_NO_SHORTCUT=1`; the top of each script lists them. Read the scripts first if you like: [install.sh](https://jacocode.com/install.sh), [install.ps1](https://jacocode.com/install.ps1).
@@ -208,7 +209,7 @@ Autonomy defaults to level 5: verified work, typed jobs and staged MCP sources p
 spend has no caps until you set them: turn on a daily, monthly or per-task limit in the IDE's budget panel (or in
 `<project>/.jaco/continuum/economic-policy.json`); an empty field means no cap. Lite never overwrites your changes.
 
-Licensed under the MIT License (see `LICENSE`).
+Proprietary software, all rights reserved (see `LICENSE`).
 
 ### Update during operation
 `jaco-lite update` downloads and verifies a new immutable build, without stopping a running launcher or deleting older build directories. The running process keeps its original code; no live module replacement or automatic restart is performed. Finish the current tool action and stop normally before launching the staged version in the same project. The runtime record `~/.jaco/lite-runtime.json` includes the running source commit and installation directory on new builds. Old installations may use a cached installer: obtain the current installer from jacocode.com once after this change is published. Old builds consume disk space and are intentionally not pruned automatically; only remove them after all launchers are stopped.

@@ -17,18 +17,19 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { MissionClient, processMissionTurn } from './lib/mission-client.mjs';
 import { seerCompletion } from './lib/seer-client.mjs';
-import { loadState, executeTask as legacyExecuteTask, computerScreenshotPath, computerSessionStatus } from './hands-off-agent.mjs';
+import { loadState, executeTask as legacyExecuteTask, computerScreenshotPath, computerSessionStatus, computerStage } from './hands-off-agent.mjs';
 import { desktopPlannerVision, virtualInputGrant, hostInputTargetAllowed } from './lib/aura-desktop-virtual-input.mjs';
 import { buildAgentCard, joinWorkplace } from './lib/workplace-session.mjs';
 import { windowsWmiRead } from './lib/windows-wmi-read.mjs';
 import { CODE_TASKS } from './lib/coding-contract.mjs';
 import { readRoutineContext, routineContextText } from './lib/routine-experience.mjs';
 import { createInputBridgeDaemon } from './lib/input-bridge-daemon.mjs';
+import { witnessCapture } from './lib/witness-capture.mjs';
 import { createOperatorPresence } from './lib/operator-presence.mjs';
 import { observedInputBinding } from './lib/mission-screen-frame.mjs';
 import {
-  createLaserVisionPerception, visualConsequence, laserVisionStreamDir, continuousPerceptionEnabled, clearPublishedFrame,
-} from './lib/laser-vision-perception.mjs';
+  createWitnessPerception, visualConsequence, witnessStreamDir, continuousPerceptionEnabled, clearPublishedFrame, witnessEnv,
+} from './lib/witness-perception.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -185,7 +186,8 @@ Desktop policy:
 5. Use stable automationId/controlType/name selectors from real observations; never invent hwnds or selectors.
 6. Never enter passwords, OTPs, API keys, tokens, private keys or other authentication secrets. Human entry is required.
 7. desktop-action always passes through ModelRelay, a signed autonomy mandate and verified UIA receipts. If no active mandate exists, do not request mutation.
-8. On the operator's own computer the operator always has priority: OPERATOR_ACTIVE_AURA_YIELDED means they touched the mouse or keyboard and nothing was dispatched. It is not a failure; observe again once they are idle, because the screen may have changed. LASER VISION watches the screen continuously while you work. A raw input receipt carries result.visualConsequence: observed:true with changed screen regions means the target window visibly changed after dispatch (still not proof of the intended effect); observed:false means no change was seen there, so re-observe before anything else and never repeat the input blindly. Visual perception is adaptive by default. Prefer desktop-observe/UIA structure first. When pixels are required use screenshot {hwnd,mode:"adaptive"} so the current UIA geometry selects and downsizes the relevant terminal/window ROI. Use mode:"full" only when the ROI cannot establish state. Never treat stored screen coordinates as reusable localization. Every raw pointer action requires expectedHwnd from a fresh screenshot with UIA window identity; raw keyboard actions require a fresh desktop-observe or bound screenshot. Observe again after each action; visual changes are not proof of the intended effect.
+8. On the operator's own computer the operator always has priority: OPERATOR_ACTIVE_AURA_YIELDED means they touched the mouse or keyboard and nothing was dispatched. It is not a failure; observe again once they are idle, because the screen may have changed. JACO Witness watches the screen continuously while you work. A raw input receipt carries result.visualConsequence: observed:true with changed screen regions means the target window visibly changed after dispatch (still not proof of the intended effect); observed:false means no change was seen there, so re-observe before anything else and never repeat the input blindly. Visual perception is adaptive by default. Prefer desktop-observe/UIA structure first. When pixels are required use screenshot {hwnd,mode:"adaptive"} so the current UIA geometry selects and downsizes the relevant terminal/window ROI. Use mode:"full" only when the ROI cannot establish state. Never treat stored screen coordinates as reusable localization. Every raw pointer action requires expectedHwnd from a fresh screenshot with UIA window identity; raw keyboard actions require a fresh desktop-observe or bound screenshot. Observe again after each action; visual changes are not proof of the intended effect.
+9. A raw input receipt carries effect: clicked (the control under the pointer), keyboardIn (the field that has the keyboard) and text. PRESENT proves the typed text is in that field. NOT_FOUND means it is not: check keyboardIn and click the right field instead of typing again. UNREADABLE and SECRET_FIELD mean unknown. If clicked is not the control you meant, correct that first.
 9. Target Track uses JACO's existing surface-neutral TargetTractionEngine: two fresh UIA observations must agree on unique element identity, HWND, process and geometry before every semantic mutation. A DESKTOP_TRACTION_* refusal is pre-dispatch evidence: re-observe/replan; never guess a different selector or replay uncertain writes.
 10. Coordinate input is ${ALLOW_COORDINATE_FALLBACK ? 'allowed only as a last resort after a fresh adaptive screenshot proves UIA cannot address the target' : 'disabled'}.
 11. Shell execution is ${ALLOW_SHELL ? 'allowed only when the mission explicitly requires local shell work; its exit code/output are primary terminal evidence and should be preferred over pixels' : 'disabled'}.
@@ -217,8 +219,16 @@ async function resolveMandateId(mission) {
     if (!active.some(item => item.id === requested)) throw new Error(`AUTONOMY_MANDATE_NOT_ACTIVE:${requested}`);
     return requested;
   }
+  return pickActiveMandateId(active);
+}
+
+// One active mandate is used as is. When a timed mandate and the operator's standing mandate are both active, the
+// standing one governs: a timed mandate expiring must never make desktop work stop or become ambiguous.
+export function pickActiveMandateId(active) {
   if (active.length === 1) return active[0].id;
   if (active.length === 0) throw new Error('ACTIVE_SIGNED_AUTONOMY_MANDATE_REQUIRED');
+  const standing = active.filter(item => item.validity === 'STANDING' && item.expiresAt == null);
+  if (standing.length === 1) return standing[0].id;
   throw new Error('AUTONOMY_MANDATE_AMBIGUOUS');
 }
 
@@ -241,6 +251,7 @@ async function executeDesktopAction(task) {
     action,
   }, { mutation: true, timeoutMs: 35_000 });
 
+  if (result?.success === true && result?.receipt?.success === true) computerStage.did(action.type, result.receipt.result?.element);
   if (result?.success === true && result?.receipt?.verified === true) {
     return { ok: true, verified: true, receipt: result.receipt, relay: { consequence: result.consequence, lease: result.lease } };
   }
@@ -322,11 +333,11 @@ function startOperatorPresence() {
   return presence;
 }
 
-// Continuous LASER VISION: a read-only capture loop on its own bridge worker, so watching the
+// Continuous JACO Witness: a read-only capture loop on its own bridge worker, so watching the
 // screen never queues behind (or delays) the single input worker that dispatches actions.
 let perception = null;
-const PERCEPTION_DIR = laserVisionStreamDir();
-const CONSEQUENCE_TIMEOUT_MS = Math.max(300, Math.min(Number(process.env.JACO_LASER_VISION_CONSEQUENCE_MS || 2500), 15_000));
+const PERCEPTION_DIR = witnessStreamDir();
+const CONSEQUENCE_TIMEOUT_MS = Math.max(300, Math.min(Number(witnessEnv(process.env, 'CONSEQUENCE_MS') || 2500), 15_000));
 
 export async function withVisualConsequence(task, mission, dispatch, watcher = perception) {
   const baseline = watcher?.running ? watcher.latest() : null;
@@ -342,36 +353,23 @@ export async function withVisualConsequence(task, mission, dispatch, watcher = p
 // The bridge worker stops admitting requests after a timeout or crash, and its first start
 // compiles the Win32 helpers (can take well over 8 s). A read-only capture worker is safe to
 // replace, so start a fresh one instead of letting perception go blind for the session.
-export function laserVisionCapture({ script, scratch, maxWidth, createBridge = createInputBridgeDaemon, read = fs.readFileSync, unlink = fs.unlinkSync }) {
-  let bridge = createBridge(script), warm = false;
-  const capture = async () => {
-    const result = await bridge.send({ op: 'screenshot', OutFile: scratch, MaxWidth: maxWidth, MaxHeight: Math.round(maxWidth * 9 / 16) }, warm ? 8000 : 30000);
-    if (result?.ok !== true) {
-      if (/^BRIDGE_/.test(String(result?.error || ''))) { bridge.close(); bridge = createBridge(script); warm = false; }
-      return result;
-    }
-    warm = true;
-    try { return { ...result, png: read(scratch) }; } finally { try { unlink(scratch); } catch {} }
-  };
-  capture.close = () => bridge.close();
-  return capture;
-}
+export { witnessCapture } from './lib/witness-capture.mjs';
 
 function startPerception() {
   if (perception || !continuousPerceptionEnabled(virtualInput)) return null;
-  const scratch = path.join(STATE_DIR, 'laser-vision-capture.png');
-  const maxWidth = Math.max(640, Math.min(Number(process.env.JACO_LASER_VISION_MAX_WIDTH || 1280), 1920));
+  const scratch = path.join(STATE_DIR, 'witness-capture.png');
+  const maxWidth = Math.max(640, Math.min(Number(witnessEnv(process.env, 'MAX_WIDTH') || 1280), 1920));
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  const capture = laserVisionCapture({ script: path.join(__dirname, 'input-bridge.ps1'), scratch, maxWidth });
+  const capture = witnessCapture({ script: path.join(__dirname, 'input-bridge.ps1'), scratch, maxWidth });
   const bridge = capture;
   let lastLogged = '';
-  perception = createLaserVisionPerception({
+  perception = createWitnessPerception({
     capture,
-    intervalMs: Number(process.env.JACO_LASER_VISION_INTERVAL_MS || 400),
+    intervalMs: Number(witnessEnv(process.env, 'INTERVAL_MS') || 400),
     publishDir: PERCEPTION_DIR,
     onError: error => {
       const message = error instanceof Error ? error.message : String(error);
-      if (message !== lastLogged) console.warn(`[AGENTOS] [laser-vision] ${message}`);
+      if (message !== lastLogged) console.warn(`[AGENTOS] [witness] ${message}`);
       lastLogged = message;
     },
   });
@@ -509,7 +507,7 @@ export function desktopAgentCard(status = { desktop: { evidenceState: 'UNKNOWN' 
       'windows-wmi-read is read-only and limited to fixed CIM profiles; arbitrary WQL/PowerShell is not exposed',
       'Mutations require an active signed autonomy mandate and pass ModelRelay single-writer lease',
       `virtual mouse/keyboard ${virtualInput.allowed ? (virtualInput.mode === 'host-operator' ? 'operator host opt-in (granted processes only)' : `verified sandbox guest (${virtualInput.mode})`) : virtualInput.reason}, shell ${ALLOW_SHELL ? 'enabled' : 'disabled'}`,
-      `LASER VISION ${continuousPerceptionEnabled(virtualInput) ? 'continuous screen perception with per-action visual consequence' : 'mission screenshots only'}`,
+      `JACO Witness ${continuousPerceptionEnabled(virtualInput) ? 'continuous screen perception with per-action visual consequence' : 'mission screenshots only'}`,
     ],
     preferredTasks: ['Windows system observation', 'desktop application control', 'IDE operation through UI Automation'],
   });
@@ -525,7 +523,7 @@ export async function main() {
     console.log(`[AGENTOS] [REAL] singleWriter=${status.relay.singleWriter === true}`);
     console.log(`[AGENTOS] [REAL] virtualInput=${status.virtualInput.reason} shell=${ALLOW_SHELL}`);
     const watcher = startPerception();
-    console.log(`[AGENTOS] [REAL] laserVision=${watcher ? `continuous interval=${watcher.status().intervalMs}ms` : 'off'}`);
+    console.log(`[AGENTOS] [REAL] witness=${watcher ? `continuous interval=${watcher.status().intervalMs}ms` : 'off'}`);
     console.log(`[AGENTOS] [REAL] operatorYield=${startOperatorPresence() ? 'on (touch mouse/keyboard to pause Aura)' : 'off'}`);
 
     // Same rule as every JACO executor: no READY Workplace session, no tool use.

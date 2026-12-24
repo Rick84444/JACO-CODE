@@ -102,7 +102,8 @@ test('Aura notes are kept apart from the operator comments', () => {
   try {
     const c = createPlanComments({ file: path.join(d, 'c.json') });
     assert.equal(c.add({ graphId: 'g', nodeKey: 'a', text: 'Hittade tre forum', author: 'aura' }).author, 'aura');
-    assert.equal(c.add({ graphId: 'g', text: 'Bra', author: 'something-else' }).author, 'operator');
+    assert.equal(c.add({ graphId: 'g', text: 'Human note', author: 'operator' }).author, 'operator');
+    assert.equal(c.add({ graphId: 'g', text: 'Bra', author: 'something-else' }).author, 'unknown');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
@@ -141,4 +142,63 @@ test('an API need is had only when an MCP tool is observed answering, and missin
   assert.equal(needStatus({ kind: 'api' }, { observed: { usable: ['web-fetch'], blocked: [] } }), 'missing', 'a built-in task is not a service connection');
   assert.equal(needStatus({ kind: 'api' }, { observed: { usable: ['mcp:git.git_log'], blocked: [] } }), 'have');
   assert.equal(needStatus({ kind: 'api' }, { observed: { usable: ['mcp:git.git_log'], blocked: [{ tool: 'mcp:git.git_push' }] } }), 'missing', 'one observed failure is reported, not hidden');
+});
+
+test('a goal that has ended asks for no approval, and a cancelled goal cancels the steps that were still open', () => {
+  const csv = { id: 'g-csv', title: 'Fraktklar CSV', objective: 'Make the freight CSV and test it locally with the price column', status: 'VERIFIED',
+    nodes: [
+      { key: 'a', title: 'Write the CSV exporter', objective: 'Export orders with a price column', status: 'VERIFIED' },
+      { key: 'b', title: 'Sell nothing: test locally', objective: 'Run the local CSV test', status: 'VERIFIED' },
+    ] };
+  const done = planView(csv, { language: 'en' });
+  assert.deepEqual(done.needsApproval, [], 'a verified goal has nothing waiting for approval');
+  assert.ok(!needsFor('Export orders with a price column').some(n => n.kind === 'payment'), 'a price column is not a payment');
+  assert.ok(needsFor('Take payment with Stripe').some(n => n.kind === 'payment' && n.approval));
+
+  const live = planView({ ...csv, status: 'ACTIVE', nodes: [{ key: 'p', title: 'Take payment with Stripe', objective: '', status: 'READY' }] }, { language: 'en' });
+  assert.ok(live.needsApproval.some(n => n.kind === 'payment'), 'an open step still asks');
+  const finishedStepOnly = planView({ ...csv, status: 'ACTIVE', nodes: [{ key: 'p', title: 'Take payment with Stripe', objective: '', status: 'VERIFIED' }, { key: 'q', title: 'Write notes', objective: '', status: 'READY' }] }, { language: 'en' });
+  assert.deepEqual(finishedStepOnly.needsApproval, [], 'a finished step has had its approval');
+
+  const cancelled = planView({ id: 'g-cap', title: 'Capital Mission 001', objective: 'x', status: 'CANCELLED',
+    nodes: [{ key: 'a', title: 'Run', objective: '', status: 'RUNNING' }, { key: 'b', title: 'Done before', objective: '', status: 'VERIFIED', evidence_refs: ['r1'] }, { key: 'c', title: 'Old', objective: '', status: 'SUPERSEDED' }] }, { language: 'en' });
+  assert.deepEqual(cancelled.nodes.map(n => n.status), ['CANCELLED', 'VERIFIED', 'SUPERSEDED']);
+  assert.equal(cancelled.nodes[0].statusText, 'Cancelled');
+  assert.deepEqual(cancelled.progress, { done: 1, total: 1 });
+  assert.deepEqual(cancelled.needsApproval, []);
+});
+
+test('a plan too large for Link returns a bounded summary with goal ids and receipts, not LOCAL_RESPONSE_TOO_LARGE', async () => {
+  const { boundPlanResponse, MAX_RESPONSE_BYTES } = await import('../../site/jacocode.com/link-protocol.mjs');
+  const big = 'å'.repeat(4000);
+  const plans = Array.from({ length: 10 }, (_, g) => ({
+    id: 'graph-' + g, strategicGoalId: 'goal-' + g, title: 'Goal ' + g + big, objective: big, status: 'ACTIVE',
+    progress: { done: 5, total: 80 }, needsApproval: [{ kind: 'account', label: big }],
+    nodes: Array.from({ length: 80 }, (_, i) => ({
+      key: 'n' + i, title: 'Step ' + i + big, objective: big,
+      status: i < 5 ? 'VERIFIED' : i === 5 ? 'FAILED' : 'READY', statusText: 'x',
+      dependencies: ['n0'], missionId: 'm-' + g + '-' + i, failure: i === 5 ? big : null,
+      evidenceRefs: i < 5 ? ['receipt-' + g + '-' + i] : [], updatedAt: '2026-12-15T00:00:00Z',
+      needs: [{ kind: 'code', label: big }], comments: [{ text: big }],
+    })),
+    comments: [{ text: big }], changes: [{ reason: big }],
+  }));
+  const body = { success: true, plans };
+  const before = Buffer.byteLength(JSON.stringify(body));
+  assert.ok(before > MAX_RESPONSE_BYTES, 'the fixture really is too large: ' + before);
+  const summary = boundPlanResponse(body);
+  const after = Buffer.byteLength(JSON.stringify(summary));
+  assert.ok(after <= MAX_RESPONSE_BYTES, `summary fits the Link limit: ${before} -> ${after} bytes`);
+  assert.equal(summary.truncated, true);
+  assert.equal(summary.truncation.reason, 'LOCAL_RESPONSE_TOO_LARGE');
+  assert.equal(summary.truncation.originalBytes, before);
+  assert.deepEqual(summary.plans.map(p => p.id), plans.map(p => p.id), 'every goal id survives');
+  assert.deepEqual(summary.plans.map(p => p.strategicGoalId), plans.map(p => p.strategicGoalId));
+  const receipts = summary.plans.flatMap(p => p.nodes.flatMap(n => n.evidenceRefs));
+  assert.equal(receipts.length, 50, 'every verified receipt survives');
+  assert.ok(receipts.includes('receipt-9-4'));
+  assert.ok(summary.plans.every(p => p.nodes.some(n => n.status === 'FAILED')), 'the failure step survives');
+  assert.ok(summary.plans.every(p => p.nodesNotShown > 0), 'omitted steps are counted, not hidden');
+  assert.equal(boundPlanResponse({ success: true, plans: [] }).truncated, undefined, 'a small plan is unchanged');
+  assert.equal(boundPlanResponse({ nope: true }), null, 'a non-plan body still fails closed');
 });

@@ -1,14 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyStartupServices, optionalStartupService, optionalOwnershipFailure, processBirth, pendingProcess, configuration, resolveServicePorts, chromeExecutable, chromeLaunchArgs, expectedWorkplaceAgentName, hasWorkplaceExecutionSession } from './local-stack.mjs';
+import { classifyStartupServices, startupExitCode, optionalStartupService, optionalOwnershipFailure, processBirth, pendingProcess, configuration, resolveServicePorts, chromeExecutable, chromeLaunchArgs } from './local-stack.mjs';
 const ready = id => ({ id, state: 'READY' });
 const failed = id => ({ id, state: 'UNAVAILABLE' });
-const core = ['runtime', 'workplace', 'seer', 'nova-supervisor', 'nova-session'].map(ready);
+const core = ['runtime', 'workplace'].map(ready);
 test('optional helper failure does not block core', () => {
-  for (const id of ['remote', 'a2a', 'novaBridge', 'cdp', 'gateway', 'tunnel']) {
+  for (const id of ['seer', 'remote', 'a2a', 'novaBridge', 'cdp', 'gateway', 'tunnel']) {
     assert.equal(optionalStartupService(id), true);
     assert.equal(classifyStartupServices([...core, failed(id)]), 'DEGRADED');
   }
+});
+test('dead or blocked SEER degrades startup, never blocks Desktop/Link', () => {
+  assert.equal(optionalStartupService('seer'), true);
+  assert.equal(classifyStartupServices([...core, failed('seer')]), 'DEGRADED');
+  assert.equal(classifyStartupServices([ready('runtime'), ready('workplace'), failed('seer')]), 'DEGRADED');
+});
+test('degraded start with core ready exits 0, only blocked exits 1', () => {
+  const base = { schema: 'jaco.local-startup/v1', phase: 'complete' };
+  // Proven live 2026-12-20: browserAttachment FAILED, then gateway/nova
+  // OPTIONAL_SERVICE_UNAVAILABLE, core READY, yet exit 1 killed start.
+  assert.equal(startupExitCode({ ...base, state: 'DEGRADED', browserAttachment: 'FAILED' }), 0);
+  assert.equal(startupExitCode({ ...base, state: 'DEGRADED', browserAttachment: 'ATTACHED', warnings: ['OPTIONAL_SERVICE_UNAVAILABLE:gateway', 'OPTIONAL_SERVICE_UNAVAILABLE:nova-supervisor'] }), 0);
+  assert.equal(startupExitCode({ ...base, state: 'READY' }), 0);
+  assert.equal(startupExitCode({ ...base, state: 'BLOCKED' }), 1);
+  assert.equal(startupExitCode({ schema: 'jaco.startup-preflight/v1' }), 0);
 });
 test('required failure and missing core cannot report ready', () => {
   for (const item of core) assert.equal(classifyStartupServices(core.map(s => s.id === item.id ? failed(s.id) : s)), 'BLOCKED');
@@ -23,7 +38,8 @@ import os from 'node:os';
 import path from 'node:path';
 test('missing ownership evidence degrades optional bridges, never required Core',()=>{
   for(const id of ['novaBridge','cdp','chrome','gateway'])assert.equal(optionalOwnershipFailure(id,Error('PROCESS_OWNER_NOT_VERIFIED:'+id)),true);
-  for(const id of ['runtime','workplace','seer'])assert.equal(optionalOwnershipFailure(id,Error('PROCESS_OWNER_NOT_VERIFIED:'+id)),false);
+  for(const id of ['runtime','workplace'])assert.equal(optionalOwnershipFailure(id,Error('PROCESS_OWNER_NOT_VERIFIED:'+id)),false);
+  assert.equal(optionalOwnershipFailure('seer',Error('PROCESS_OWNER_NOT_VERIFIED:seer')),true);
 });
 test('Linux process identity is stable and legacy live receipt is not trusted', {skip:process.platform!=='linux'},t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-linux-owner-'));
@@ -69,16 +85,4 @@ test('Pixel headless Chromium retains loopback debug and dedicated profile witho
   assert.ok(!args.includes('--no-sandbox'));
   assert.ok(!chromeLaunchArgs({...c,env:{DISPLAY:':0'}},'linux').includes('--headless=new'));
   assert.ok(!chromeLaunchArgs(c,'win32').includes('--headless=new'));
-});
-
-test('unified Aura runtime waits for the Desktop AgentOS execution session, not a legacy Aura/Nova card', () => {
-  assert.equal(expectedWorkplaceAgentName({JACO_AURA_UNIFIED_RUNTIME:'1'}), 'Desktop AgentOS');
-  assert.equal(expectedWorkplaceAgentName({JACO_EXECUTOR:'desktop-agentos'}), 'Desktop AgentOS');
-  assert.equal(expectedWorkplaceAgentName({JACO_AURA_UNIFIED_RUNTIME:'0'}), null);
-  const agents = [
-    {requestedName:'Aura',sessions:[{status:'OFFLINE'}]},
-    {requestedName:'Desktop AgentOS',sessions:[{status:'READY'}]}
-  ];
-  assert.equal(hasWorkplaceExecutionSession({agents},{JACO_AURA_UNIFIED_RUNTIME:'1'}), true);
-  assert.equal(hasWorkplaceExecutionSession({agents},{JACO_AURA_UNIFIED_RUNTIME:'0'}), false);
 });

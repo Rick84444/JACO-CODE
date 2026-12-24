@@ -17,3 +17,14 @@ test('development and production both serve the release-owned UI', () => {
   assert.match(server,/configFile: path\.join\(RELEASE_ROOT, 'vite.config.ts'\)/);
   assert.match(server,/const distPath = path\.join\(RELEASE_ROOT, 'dist'\)/);
 });
+
+test('runtime identity reads the immutable manifest from the resolved release root', () => {
+  const server=fs.readFileSync(new URL('../../runtime/server.ts',import.meta.url),'utf8');
+  const start=server.indexOf("app.get('/api/runtime/identity'");
+  const end=server.indexOf("\n  });",start);
+  assert.ok(start>=0 && end>start);
+  const route=server.slice(start,end);
+  assert.ok(route.includes("path.join(RELEASE_ROOT, 'release.json')"));
+  assert.ok(route.includes("path.join(RELEASE_ROOT, 'package.json')"));
+  assert.ok(!route.includes('process.cwd()'));
+});

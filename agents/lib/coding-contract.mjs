@@ -4,7 +4,7 @@ import path from 'node:path';
 export const CODING_CONTRACT_SCHEMA = 'jaco.coding-contract/v1';
 export const CODE_TASKS = new Set(['repo-list','repo-read','repo-write','repo-edit','repo-test','repo-service','git-status','git-diff','git-commit','git-push','git-merge']);
 
-const DEFAULT_FORBIDDEN = ['.git/**','**/.git/**','.env','.env.*','**/.env','**/.env.*','node_modules/**','**/node_modules/**','**/*secret*','**/*credential*','.jaco/state/autonomy/**','**/.jaco/state/autonomy/**','.jaco/state/capabilities.json','**/.jaco/state/capabilities.json','.jaco/state/capabilities.json.initialized','**/.jaco/state/capabilities.json.initialized','.jaco/org/organization.json','**/.jaco/org/organization.json','.jaco/mcp/servers.json','**/.jaco/mcp/servers.json'];
+const DEFAULT_FORBIDDEN = ['.git/**','**/.git/**','.env','.env.*','**/.env','**/.env.*','node_modules/**','**/node_modules/**','**/*secret*','**/*credential*','.jaco/state/autonomy/**','**/.jaco/state/autonomy/**','.jaco/state/capabilities.json','**/.jaco/state/capabilities.json','.jaco/state/capabilities.json.initialized','**/.jaco/state/capabilities.json.initialized','.jaco/org/organization.json','**/.jaco/org/organization.json','.jaco/mcp/servers.json','**/.jaco/mcp/servers.json','.jaco/mcp/shared-connections.json','**/.jaco/mcp/shared-connections.json'];
 const DEFAULT_PHASES = ['UNDERSTAND','REPOSITORY_MODEL','HYPOTHESES','PLAN','IMPLEMENT','TEST','FALSIFY','VERIFY','COMMIT','RECEIPT'];
 const asInt = (value, fallback, min, max) => {
   const n = Number(value);
@@ -76,6 +76,9 @@ export function canListContractPath(contract, candidate) {
 export function normalizeCodingContract(input = {}, fallbackObjective = '') {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('CODING_CONTRACT_REQUIRED');
   if (input.schema && input.schema !== CODING_CONTRACT_SCHEMA) throw new Error('CODING_CONTRACT_SCHEMA_UNSUPPORTED');
+  const directoryMode = input.workspace_mode === 'directory';
+  if (input.workspace_mode !== undefined && !['directory','git'].includes(input.workspace_mode)) throw new Error('CODING_WORKSPACE_MODE_INVALID');
+  if (directoryMode && (input.execution?.allow_git_commit !== false || input.execution?.require_git_commit === true || input.execution?.allow_git_push !== false || input.execution?.allow_git_merge !== false)) throw new Error('DIRECTORY_GIT_AUTHORITY_DENIED');
   const objective = String(input.objective || fallbackObjective || '').trim();
   if (!objective || objective.length > 12000) throw new Error('CODING_CONTRACT_OBJECTIVE_REQUIRED');
   const allowed = normalizePatterns(input.scope?.allowed || []);
@@ -102,6 +105,7 @@ export function normalizeCodingContract(input = {}, fallbackObjective = '') {
   const preApproved = [...new Set((input.preApproved || []).map(String).filter(id => Object.hasOwn(PRE_APPROVABLE, id)))];
   return {
     schema: CODING_CONTRACT_SCHEMA,
+    ...(directoryMode ? { workspace_mode: 'directory' } : {}),
     objective,
     preApproved,
     scope: { allowed, forbidden },
@@ -247,6 +251,7 @@ export function workspaceNodeTestPath(command) {
 export function validateCodingTask(task, contract, receipts = []) {
   if (!CODE_TASKS.has(task?.type)) return task;
   if (!contract) throw new Error('CODING_CONTRACT_REQUIRED');
+  if (contract?.workspace_mode === 'directory' && (task.type.startsWith('git-') || task.type === 'repo-service')) throw new Error('DIRECTORY_GIT_OR_SERVICE_TASK_DENIED');
   const data = { ...(task.data || {}) };
   if (task.type === 'repo-service') {
     if (!['start','status','stop'].includes(data.action) || !contract.services?.some(s=>s.id===data.id)) throw new Error('CODING_SERVICE_NOT_CONTRACTED');

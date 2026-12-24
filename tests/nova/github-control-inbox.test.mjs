@@ -420,3 +420,97 @@ test('a credential the API rejects falls back to the git transport instead of re
   assert.ok(gitReads > 0, 'the command came from the git ref');
   assert.equal(apiCalls, callsBefore, 'the rejected credential is never retried');
 });
+
+// Tomgångsanrop: idle polling must back off instead of hitting GitHub at the
+// base interval forever, cap at maxPollMs, and reset on real activity.
+test('idle polls back off exponentially, cap, and reset on activity', async () => {
+  let serveCommand = false;
+  const fetchImpl = async (url, options = {}) => {
+    const method = options.method || 'GET';
+    if (method === 'GET' && url.includes('/issues?')) {
+      if (!serveCommand) return response(200, []);
+      return response(200, [{
+        number: 43,
+        title: '[JACO NOVA] wake',
+        user: { login: 'Rick84444' },
+        body: '<!-- jaco-nova-control:v1 -->\n```json\n' + JSON.stringify({
+          schema: 'jaco.nova-control/v1', commandId: 'wake-after-idle-001',
+          op: 'mission.create', goal: 'wake up', allowedTasks: ['repo-list'],
+        }) + '\n```',
+      }]);
+    }
+    if (method === 'POST' && url.endsWith('/issues/43/comments')) return response(201, { id: 9002 });
+    if (method === 'PATCH' && url.endsWith('/issues/43')) return response(200, {});
+    throw new Error('unexpected fetch ' + method + ' ' + url);
+  };
+  const client = {
+    async create() { return { id: 'mission-wake', status: 'DONE', phase: 'DONE', turn: 1, failures: 0, receipts: [] }; },
+    async get() { return { id: 'mission-wake', status: 'DONE', phase: 'DONE', turn: 1, failures: 0, receipts: [] }; },
+    async resolve() { throw new Error('unexpected'); },
+  };
+  const inbox = createGithubNovaControlInbox({
+    missionClient: client, fetchImpl, repo: 'Rick84444/jaco-code',
+    token: 'test-token', actor: 'Rick84444', pollMs: 5000, maxPollMs: 20000,
+  });
+  assert.equal(inbox.pollMs, 5000);
+  assert.equal(inbox.basePollMs, 5000);
+  const state = {};
+  assert.equal((await inbox.poll(state, { force: true })).nextPollMs, 10000, 'first idle poll doubles');
+  assert.equal((await inbox.poll(state, { force: true })).nextPollMs, 20000);
+  assert.equal((await inbox.poll(state, { force: true })).nextPollMs, 20000, 'capped at maxPollMs');
+  assert.equal(inbox.pollMs, 20000);
+  assert.equal(inbox.idleStreak, 3);
+  serveCommand = true;
+  const active = await inbox.poll(state, { force: true });
+  assert.equal(active.accepted.length, 1);
+  assert.equal(active.activity, true);
+  assert.equal(active.nextPollMs, 5000, 'activity resets to base interval');
+  assert.equal(inbox.idleStreak, 0);
+});
+
+test('poll errors back off instead of hammering a failing endpoint', async () => {
+  const inbox = createGithubNovaControlInbox({
+    missionClient: { async create() {}, async get() {}, async resolve() {} },
+    fetchImpl: async () => response(500, { message: 'boom' }),
+    repo: 'Rick84444/jaco-code', token: 'test-token', actor: 'Rick84444',
+    pollMs: 5000, maxPollMs: 60000,
+  });
+  const state = {};
+  const first = await inbox.poll(state, { force: true });
+  assert.match(String(first.error), /GITHUB_CONTROL_HTTP_500/);
+  assert.equal(first.nextPollMs, 10000);
+  assert.equal((await inbox.poll(state, { force: true })).nextPollMs, 20000);
+});
+
+test('a disabled inbox reports the exact reason, never a generic invalid', async () => {
+  const lite = createGithubNovaControlInbox({
+    missionClient: {}, repo: '',
+    disabledReason: 'GITHUB_CONTROL_LITE_NO_OWN_REPO:test reason',
+  });
+  assert.equal(lite.enabled, false);
+  assert.equal(lite.disabledReason, 'GITHUB_CONTROL_LITE_NO_OWN_REPO:test reason');
+  assert.equal((await lite.poll({}, { force: true })).disabledReason, 'GITHUB_CONTROL_LITE_NO_OWN_REPO:test reason');
+  const invalid = createGithubNovaControlInbox({ missionClient: {}, repo: 'no-slash' });
+  assert.match(invalid.disabledReason, /^GITHUB_CONTROL_REPO_INVALID:no-slash/);
+  const on = createGithubNovaControlInbox({ missionClient: {}, repo: 'Rick84444/jaco-code', actor: 'Rick84444' });
+  assert.equal(on.enabled, true, 'starts by default with a configured repo');
+  assert.equal(on.disabledReason, null);
+  assert.equal(on.status().enabled, true);
+});
+
+// Regression: on the Windows local hub, JACO_AURA_ONLY_OPERATOR=1 was wired
+// to repo:'' so GitHub control never started, and polling only began after
+// Workplace join. It must start by default, early, with an exact status.
+test('hands-off agent starts GitHub control by default and before Workplace', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../agents/hands-off-agent.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /JACO_AURA_ONLY_OPERATOR === '1' \? \{ repo: '' \}/, 'Aura-only must not disable the inbox');
+  assert.match(src, /JACO_GITHUB_CONTROL/, 'explicit opt-out exists');
+  assert.match(src, /Started by default for/, 'start is logged with configuration');
+  assert.match(src, /Not started: \$\{githubControl\.disabledReason/, 'not-started is logged with exact reason');
+  assert.ok(
+    src.indexOf('const githubControlTimer = startGithubControlPolling(state);') < src.indexOf('const workplace = await joinWorkplace({'),
+    'polling starts before Workplace join, not after it',
+  );
+  assert.doesNotMatch(src, /setInterval\(\(\) => \{\s*void pollGithubControlInBackground/, 'no fixed-interval idle polling');
+});

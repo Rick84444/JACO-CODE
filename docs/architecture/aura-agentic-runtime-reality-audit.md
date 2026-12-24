@@ -28,7 +28,7 @@
 | Context compression | `agents/lib/condenser.mjs` | Bounded, deterministic summaries; retained logs not proof of equivalent semantic context |
 | Prior experience | `verified-outcome-context.mjs` and `KnowledgeStore` | Verified-only relevance hints; stale revision is labelled |
 | Verification | Mission coding contracts, `EvidenceLedger`, `OutcomeKnowledgeCompiler` | In-process attestations are not independent OS isolation |
-| Control plane | `docs/architecture/aura-control-plane-migration-2026-11-09.md` | Aura owns orchestration lease but migration of remaining compatibility processes is incomplete |
+| Control plane | `docs/scheduled-agent-orchestration.md` | Runtime Gameboard owns activations, leases and moves; SEER is a planning tool only |
 
 ## Reproduced defect and repair
 

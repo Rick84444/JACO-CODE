@@ -1,17 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MessageSquare, Code2, Eye, ShieldCheck, Folder, GitBranch, Wrench, PlugZap, BookOpen, MonitorSmartphone, Search, CircleDollarSign, CircleAlert, ChevronRight, X, LogOut, Network, Smartphone, MoreHorizontal, Bot, Pin, PinOff, TerminalSquare } from 'lucide-react';
+import { HeartPulse, MessageSquare, Code2, Eye, ShieldCheck, Folder, GitBranch, Wrench, PlugZap, BookOpen, MonitorSmartphone, Search, CircleDollarSign, CircleAlert, ChevronRight, X, LogOut, Network, Smartphone, MoreHorizontal, Bot, Pin, PinOff, TerminalSquare } from 'lucide-react';
 import { JacoWordmark } from './JacoWordmark';
 import { GameboardMark } from './GameboardMark';
 import { CostChip } from './CostChip';
+import { JacoStartupChecklist } from './JacoStartupChecklist';
 import { JacoWindowsUpdates } from './JacoWindowsUpdates';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import type { AuraPortraitChat } from './AuraPortrait';
+import { AuraButton } from './AuraButton';
 
 const VSCODE_OPEN_URL = 'vscode://jacocode.jaco-cognitive-ide/open';
 const AuraPortrait = React.lazy(() => import('./AuraPortrait'));
 
 export type CognitiveCanvas='conversation'|'stage'|'agents'|'code'|'preview'|'evidence'|'gameboard'|'voice'|'connections'|'economy';
-type Sidebar='explorer'|'source-control'|'tools'|'skills'|'devices'|'providers';
+type Sidebar='explorer'|'source-control'|'tools'|'skills'|'devices'|'providers'|'health';
 interface Props {
   remoteMode?:boolean;
   canvas:CognitiveCanvas;onCanvas:(view:CognitiveCanvas)=>void;conversation:React.ReactNode;detail:React.ReactNode;
@@ -23,13 +25,17 @@ interface Props {
   attention?:React.ReactNode;
   liveTerminalOpen:boolean;onToggleLiveTerminal:()=>void;liveTerminal:React.ReactNode;
   portraitChat?: AuraPortraitChat;
+  // Observed SEER/Nova/runtime status from the existing workbench snapshot projection.
+  // Text is derived by the caller from observed fields only; degraded means an exact
+  // observed blocker, never a guessed failure. Absent means unobserved, shown as such.
+  systemStatus?: { seer: string; nova: string; degraded: boolean };
 }
-const views=[['conversation',MessageSquare,'Samtal'],['agents',Bot,'Agenter'],['code',Code2,'Kod'],['connections',PlugZap,'Anslutningar'],['economy',CircleDollarSign,'Ekonomi'],['preview',Eye,'Förhandsvisa'],['evidence',ShieldCheck,'Belägg'],['gameboard',GameboardMark,'Spelplan'],['voice',Smartphone,'WhatsApp']] as const;
-const tools=[['explorer',Folder,'Projektfiler'],['source-control',GitBranch,'Git & ändringar'],['tools',Wrench,'Verktyg'],['skills',BookOpen,'Färdigheter'],['providers',PlugZap,'Modellanslutningar'],['devices',MonitorSmartphone,'Enheter']] as const;
+const views=[['conversation',MessageSquare,'Samtal'],['agents',Bot,'Driftstatus'],['code',Code2,'Kod'],['connections',PlugZap,'Anslutningar'],['economy',CircleDollarSign,'Ekonomi'],['preview',Eye,'Förhandsvisa'],['evidence',ShieldCheck,'Belägg'],['gameboard',GameboardMark,'Spelplan'],['voice',Smartphone,'WhatsApp']] as const;
+const tools=[['explorer',Folder,'Projektfiler'],['source-control',GitBranch,'Git & ändringar'],['tools',Wrench,'Verktyg'],['skills',BookOpen,'Färdigheter'],['providers',PlugZap,'Modellanslutningar'],['devices',MonitorSmartphone,'Enheter'],['health',HeartPulse,'Computer Health']] as const;
 
 const EN_LABELS: Record<string, string> = {
   "Samtal": "Conversation",
-  "Agenter": "Agents",
+  "Driftstatus": "Runtime details",
   "Kod": "Code",
   "Anslutningar": "Connections",
   "Förhandsvisa": "Preview",
@@ -83,6 +89,13 @@ export function CognitiveWorkspace(props:Props) {
   const canOpenInVsCode = typeof window !== 'undefined' && ['localhost','127.0.0.1','[::1]'].includes(window.location.hostname) && window.self === window.top;
   const menu = useRef<HTMLDialogElement>(null);
   const [portraitOpen, setPortraitOpen] = useState(false);
+  // An Aura call from the phone opens the portrait so the call can be answered and streamed.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      fetch('/api/aura/call/pending', { cache: 'no-store' }).then(r => r.json()).then(d => { if (d?.call) setPortraitOpen(true); }).catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, []);
   // Desktop shortcuts are intentionally inactive while composing chat, editing
   // code or using another control. No agent authority is changed by navigation.
   useEffect(() => {
@@ -122,13 +135,13 @@ export function CognitiveWorkspace(props:Props) {
   return <div className="cognitive-workspace" data-cognitive-workspace="true" data-remote-mode={props.remoteMode ? "true" : "false"}>
     <header className="cognitive-topbar">
       <div className="cognitive-brand"><JacoWordmark/><span className="cognitive-brand-divider"/>
-        <button type="button" className="cognitive-product aura-portrait-trigger" aria-haspopup="dialog"
-          aria-label={tr('Öppna Auras porträtt', 'Open Aura portrait')} onClick={() => setPortraitOpen(true)}>Aura</button>
+        <AuraButton size="small" label={tr('Öppna Aura','Open Aura')} onPress={() => setPortraitOpen(true)}/>
       </div>
       <button type="button" className="cognitive-project" aria-label={`${tr('Öppna projekt', 'Open project')}: ${props.projectName}`} onClick={()=>openPanel('explorer')}><Folder size={14}/><span>{props.projectName}</span><ChevronRight size={12}/><span className="cognitive-branch">{props.branch || tr('Projekt', 'Project')}</span></button>
       <div className="cognitive-top-actions">
         <CostChip onOpen={()=>props.onCanvas('economy')}/>
         <JacoWindowsUpdates/>
+        {!props.remoteMode && <JacoStartupChecklist openDevices={()=>openPanel('devices')}/>}
         <button type="button" data-testid="aura-live-terminal-toggle" aria-expanded={props.liveTerminalOpen}
           aria-controls="aura-live-terminal" aria-label={tr('Öppna Aura Live Terminal', 'Open Aura Live Terminal')}
           title={tr('Aura Live Terminal', 'Aura Live Terminal')} onClick={props.onToggleLiveTerminal}><TerminalSquare size={16}/></button>
@@ -137,7 +150,7 @@ export function CognitiveWorkspace(props:Props) {
         <button type="button" aria-label={tr('Sök verktyg och kommandon', 'Search tools and commands')} title={tr('Sök', 'Search')+' · Ctrl+Shift+P'} onClick={props.onCommands}><Search size={16}/></button>
       </div>
     </header>
-    {portraitOpen && <React.Suspense fallback={null}>
+    {portraitOpen && <React.Suspense fallback={<div role="status" className="cognitive-operation-notice">{tr('Öppnar Aura…','Opening Aura…')}</div>}>
       <AuraPortrait tone={props.status.tone} label={L(props.status.label)} chat={props.portraitChat} onClose={() => setPortraitOpen(false)}/>
     </React.Suspense>}
     {props.remoteMode && <nav className="cognitive-remote-navigation" aria-label="Remote control">
@@ -162,7 +175,7 @@ export function CognitiveWorkspace(props:Props) {
         <div className="cognitive-contextbar">
           {props.status.tone !== 'idle' && <div className="cognitive-status" data-tone={props.status.tone} role="status"><span/>{L(props.status.label)}</div>}
           <nav className="cognitive-stage-switcher" aria-label={tr('Arbetsyta','Workspace')}>
-            {([['stage', Eye, 'Arbete'], ['agents', Bot, 'Agenter'], ['code', Code2, 'Kod'], ['preview', Eye, 'Förhandsvisa'], ['evidence', ShieldCheck, 'Belägg'], ['connections', PlugZap, 'Anslutningar'], ['economy', CircleDollarSign, 'Ekonomi'], ['gameboard', GameboardMark, 'Spelplan']] as const).map(([view, Icon, label]) =>
+            {([['stage', Eye, 'Arbete'], ['agents', Bot, 'Driftstatus'], ['code', Code2, 'Kod'], ['preview', Eye, 'Förhandsvisa'], ['evidence', ShieldCheck, 'Belägg'], ['connections', PlugZap, 'Anslutningar'], ['economy', CircleDollarSign, 'Ekonomi'], ['gameboard', GameboardMark, 'Spelplan']] as const).map(([view, Icon, label]) =>
               <button key={view} type="button" title={L(label)+(({stage:1,code:2,preview:3,evidence:4} as Record<string,number>)[view] ? ' · Ctrl/Cmd+Shift+'+({stage:1,code:2,preview:3,evidence:4} as Record<string,number>)[view] : '')} aria-pressed={props.canvas===view || (view==='stage' && props.canvas==='conversation')} onClick={()=>props.onCanvas(view)}><Icon size={14}/><span>{L(label)}</span></button>)}
           </nav>
           <button type="button" className="cognitive-mobile-focus" onClick={()=>props.onCanvas(showStage?'conversation':'stage')}>
@@ -194,7 +207,7 @@ export function CognitiveWorkspace(props:Props) {
             <div className="cognitive-canvas-content">{hasDetail?props.detail:props.stage}</div>
           </aside>
         </main>
-        <footer className="cognitive-footbar"><span><span className="cognitive-footer-dot"/>JACO CODE · Aura</span><span>{props.lastObservedAt ? tr('Senast observerat','Last observed')+' '+new Date(props.lastObservedAt).toLocaleTimeString(language === 'sv' ? 'sv-SE' : 'en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit'}) : tr('Väntar på första observationen', 'Waiting for first observation')}</span></footer>
+        <footer className="cognitive-footbar"><span><span className="cognitive-footer-dot"/>JACO CODE · Aura</span><span role="status" data-system-status="true" data-degraded={props.systemStatus?.degraded ? 'true' : 'false'}>SEER: {props.systemStatus?.seer ?? 'UNOBSERVED'} · Nova: {props.systemStatus?.nova ?? 'UNOBSERVED'}</span><span>{props.lastObservedAt ? tr('Senast observerat','Last observed')+' '+new Date(props.lastObservedAt).toLocaleTimeString(language === 'sv' ? 'sv-SE' : 'en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit'}) : tr('Väntar på första observationen', 'Waiting for first observation')}</span></footer>
       </div>
       {props.sidePanelOpen&&<>
         <button type="button" className="cognitive-sidebar-scrim" aria-label={tr('Stäng projektpanelen','Close project panel')} onClick={props.onCloseSidebar}/>
@@ -205,7 +218,7 @@ export function CognitiveWorkspace(props:Props) {
       </>}
     </div>
     <nav className="cognitive-mobile-nav" aria-label={tr('Mobilnavigation','Mobile navigation')}>
-      {([['conversation', MessageSquare, 'Samtal'], ['stage', Eye, 'Arbete'], ['agents', Bot, 'Agenter']] as const).map(([id, Icon, label]) =>
+      {([['conversation', MessageSquare, 'Samtal'], ['stage', Eye, 'Arbete'], ['agents', Bot, 'Driftstatus']] as const).map(([id, Icon, label]) =>
         <button key={id} type="button" aria-pressed={!props.sidePanelOpen && props.canvas===id} onClick={()=>navigate(id)}><Icon size={21}/><span>{L(label)}</span></button>)}
       <button type="button" aria-pressed={props.sidePanelOpen && props.sidebar==='explorer'} onClick={()=>openPanel('explorer')}><Folder size={21}/><span>{L('Filer')}</span></button>
       <button type="button" aria-label={tr('Fler funktioner','More features')} onClick={()=>menu.current?.showModal()}><MoreHorizontal size={21}/><span>{L('Mer')}</span></button>
@@ -216,7 +229,7 @@ export function CognitiveWorkspace(props:Props) {
         <p>{tr('Modeller, verktyg och projektinställningar','Models, tools and project settings')}</p>
         <div className="cognitive-mobile-menu-grid">
           {views.filter(([id])=>!['conversation','agents'].includes(id)).map(([id,Icon,label])=><button key={id} type="button" onClick={()=>navigate(id)}><Icon size={20}/>{L(label)}</button>)}
-          {tools.filter(([id])=>['source-control','devices'].includes(id)).map(([id,Icon,label])=><button key={id} type="button" onClick={()=>openPanel(id)}><Icon size={20}/>{L(label)}</button>)}
+          {tools.filter(([id])=>['source-control','devices','health'].includes(id)).map(([id,Icon,label])=><button key={id} type="button" onClick={()=>openPanel(id)}><Icon size={20}/>{L(label)}</button>)}
           <button type="button" onClick={()=>{menu.current?.close();props.onToggleLiveTerminal();}}><TerminalSquare size={20}/>{tr('Live-terminal','Live terminal')}</button>
           <button type="button" onClick={()=>{menu.current?.close();props.onApprovals();}}><ShieldCheck size={20}/>{L('Beslut')}{props.approvalCount>0 ? ` (${props.approvalCount})` : ''}</button>
           <button type="button" onClick={()=>{menu.current?.close();props.onCommands();}}><Search size={20}/>{L('Sök funktion')}</button>

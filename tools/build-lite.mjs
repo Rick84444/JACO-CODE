@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createZip, readZip } from './lib/zip.mjs';
 import { windowsNode as fetchWindowsNode } from './lib/node-runtime.mjs';
+import { bundleEditorMcp } from '../runtime/scripts/build-editor-mcp.mjs';
 
 // What dist/server.cjs requires at run time (checked against the bundle: express, ws, zod,
 // @google/genai and typescript are required; dotenv and undici by the Nova agent bundle). vite is loaded only in dev.
@@ -55,8 +56,9 @@ export function workspaceBuild(dist) {
 }
 
 export async function bundleConnections(stage, { repoRoot, runtimeDir }) {
+  await bundleEditorMcp(runtimeDir, path.join(stage, 'dist'));
   const esbuild = createRequire(path.join(runtimeDir, 'package.json'))('esbuild');
-  for (const [source, target] of [[path.join(runtimeDir, 'src', 'server', 'connected', 'voiceLink.mjs'), 'voice-link.mjs'], [path.join(runtimeDir, 'tools', 'jaco-editor-mcp.mjs'), 'jaco-editor.mjs'], [path.join(repoRoot, 'gateway', 'src', 'workplace', 'workplace-server.mjs'), 'workplace.mjs'], [path.join(runtimeDir, 'tools', 'jaco-shell-mcp.mjs'), 'jaco-shell.mjs'], [path.join(runtimeDir, 'tools', 'jaco-filesystem-mcp.mjs'), 'jaco-filesystem.mjs'], [path.join(repoRoot, 'agents', 'nova-bridge.mjs'), 'nova-bridge.mjs'], [path.join(repoRoot, 'agents', 'cdp-bridge.mjs'), 'cdp-bridge.mjs'], [path.join(repoRoot, 'agents', 'lib', 'lite-browser-supervisor.mjs'), 'lite-browser-supervisor.mjs']]) {
+  for (const [source, target] of [[path.join(runtimeDir, 'src', 'server', 'connected', 'voiceLink.mjs'), 'voice-link.mjs'], [path.join(runtimeDir, 'src', 'server', 'connected', 'connectCli.mjs'), 'connect-clients.mjs'], [path.join(repoRoot, 'gateway', 'src', 'workplace', 'workplace-server.mjs'), 'workplace.mjs'], [path.join(runtimeDir, 'tools', 'jaco-shell-mcp.mjs'), 'jaco-shell.mjs'], [path.join(runtimeDir, 'tools', 'jaco-filesystem-mcp.mjs'), 'jaco-filesystem.mjs'], [path.join(repoRoot, 'agents', 'nova-bridge.mjs'), 'nova-bridge.mjs'], [path.join(repoRoot, 'agents', 'cdp-bridge.mjs'), 'cdp-bridge.mjs'], [path.join(repoRoot, 'agents', 'lib', 'lite-browser-supervisor.mjs'), 'lite-browser-supervisor.mjs'], [path.join(repoRoot, 'gateway', 'src', 'seer-start.mjs'), 'seer.mjs']]) {
     await esbuild.build({ entryPoints: [source], bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile: path.join(stage, 'dist', target), logLevel: 'error' });
   }
 }
@@ -165,7 +167,7 @@ export async function buildLite({ repoRoot, runtimeDir, outDir, install = defaul
   for (const file of TEMPLATE_FILES) fs.copyFileSync(path.join(repoRoot, 'lite', file), path.join(stage, file));
   fs.copyFileSync(path.join(repoRoot, 'LICENSE'), path.join(stage, 'LICENSE'));
   fs.writeFileSync(path.join(stage, 'package.json'), `${JSON.stringify({
-    name: 'jaco-lite', version: pkg.version, private: true, license: 'MIT',
+    name: 'jaco-lite', version: pkg.version, private: true, license: 'SEE LICENSE IN LICENSE',
     description: 'JACO IDE on your own computer, with your own AI models.',
     scripts: { start: 'node start.mjs' }, engines: { node: '>=22.5' }, dependencies,
   }, null, 2)}\n`);

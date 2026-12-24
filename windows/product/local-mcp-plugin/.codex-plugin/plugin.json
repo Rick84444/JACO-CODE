@@ -1,0 +1,11 @@
+{
+  "name": "chat-remote-control-jaco",
+  "version": "0.2.1",
+  "description": "JACO Aura Control: Windows local read-only connection to the installed runtime.",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "JACO Aura Control",
+    "shortDescription": "Read the Aura runtime on this Windows PC."
+  },
+  "requires_local_executor": true
+}
