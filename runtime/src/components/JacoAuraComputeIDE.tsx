@@ -43,6 +43,7 @@ import type { AuraEditorFile } from './AuraCodeEditor';
 const AuraCodeEditor = React.lazy(() => import('./AuraCodeEditor').then(module => ({default:module.AuraCodeEditor})));
 import { AuraChatPanel, useAuraChatSession, type AuraSelectedTool } from './AuraChatPanel';
 import { AuraCommandPalette } from './AuraCommandPalette';
+import { TitaniumField } from './TitaniumField';
 import { CognitiveWorkspace, type CognitiveCanvas } from './CognitiveWorkspace';
 const AuraAgentWorkspace = React.lazy(() => import('./AuraAgentBoard').then(module => ({ default: module.AuraAgentWorkspace })));
 // Loaded only when the operator opens this workspace; idle Aura stays small.
@@ -1958,7 +1959,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       onCommands={() => setCommandPaletteOpen(true)} onSignOut={() => void signOut()}
       lastObservedAt={cognitiveLive.lastObservedAt || snapshot?.observedAt || null} error={connectionError}/>
     {/* The Gameboard fills the whole work area so it can be read; Aura's face, the chat or any tool in the rail closes it. */}
-    {workspaceView==='gameboard'&&<div className="jaco-gameboard-full" role="region" aria-label="Gameboard"><React.Suspense fallback={<div className="cognitive-empty-detail">{tr('Öppnar Gameboard…','Opening the Gameboard…')}</div>}><StrategyBoard focusPlanId={focusPlanId} focusNodeKey={focusNodeKey} eventRevision={cognitiveEvents.at(-1)?.id || null} liveConnection={cognitiveLive.connection} onClose={()=>setWorkspaceView('conversation')}/><TechnicalGameboardDetails/></React.Suspense></div>}
+    {workspaceView==='gameboard'&&<><TitaniumField className="titanium-field-board"/><div className="jaco-gameboard-full" role="region" aria-label="Gameboard"><React.Suspense fallback={<div className="cognitive-empty-detail">{tr('Öppnar Gameboard…','Opening the Gameboard…')}</div>}><StrategyBoard focusPlanId={focusPlanId} focusNodeKey={focusNodeKey} eventRevision={cognitiveEvents.at(-1)?.id || null} liveConnection={cognitiveLive.connection} onClose={()=>setWorkspaceView('conversation')}/><TechnicalGameboardDetails/></React.Suspense></div></>}
     <AuraCommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} onOpenTool={openTool}/>
     {renderApprovals()}
     {recovery.notice}

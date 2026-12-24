@@ -428,11 +428,30 @@ try {
     const box=root.querySelector('.cognitive-input-box');
     const input=box?.querySelector('textarea');
     if(!box||!input)throw Error('canonical composer missing');
-    return {background:rootStyle.backgroundColor, contrast:ratio(rootStyle.color,rootStyle.backgroundColor), composer:ratio(getComputedStyle(input).color,getComputedStyle(box).backgroundColor)};
+    return {background:rootStyle.backgroundColor, composerBackground:getComputedStyle(box).backgroundColor, contrast:ratio(rootStyle.color,rootStyle.backgroundColor), composer:ratio(getComputedStyle(input).color,getComputedStyle(box).backgroundColor)};
   });
-  assert.equal(visual.background,'rgb(13, 16, 20)','canonical obsidian working surface');
+  assert.equal(visual.background,'rgb(29, 31, 33)','canonical titanium working surface');
+  assert.equal(visual.composerBackground,'rgb(55, 59, 63)','composer contrast is measured on its lightest tone, not on transparency');
   assert.ok(visual.contrast>=4.5&&visual.composer>=4.5,'primary text on tested solid surfaces must be readable');
-  passed('Obsidian theme preserves readable primary and composer text on measured solid surfaces');
+  passed('Titanium theme preserves readable primary and composer text on measured solid surfaces');
+  // The wave and the shadows move; the frame lines do not. Reduced motion stops everything.
+  const depth=()=>page.evaluate(()=>{
+    const box=document.querySelector('.cognitive-input-box'),rect=box.getBoundingClientRect(),style=getComputedStyle(box);
+    return {wave:[...document.querySelectorAll('.titanium-field>i')].map(e=>getComputedStyle(e).transform),shadow:getComputedStyle(box,'::before').transform,
+      frame:[rect.x,rect.y,rect.width,rect.height,style.boxShadow,style.backgroundImage,style.animationName].join('|'),
+      blocks:getComputedStyle(document.querySelector('.titanium-field')).pointerEvents};
+  });
+  const before=await depth();await page.waitForTimeout(700);const after=await depth();
+  assert.equal(before.wave.length,2);assert.equal(before.blocks,'none');
+  assert.ok(before.wave.every((value,i)=>value!==after.wave[i]),'both wave layers move');
+  assert.notEqual(before.shadow,after.shadow,'the shadow under the composer moves');
+  assert.equal(before.frame,after.frame,'the frame line and its glow stay still');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const still=await depth();await page.waitForTimeout(400);
+  assert.deepEqual(await depth(),still,'reduced motion stops the wave and the shadows');
+  assert.deepEqual([...still.wave,still.shadow],['none','none','none']);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  passed('Titanium frames stand still while the wave and shadows move, and reduced motion stops them');
   await screenshot('cognitive-workspace-desktop');
   for(const width of [360,393,412]){
     await page.setViewportSize({width,height:852});
