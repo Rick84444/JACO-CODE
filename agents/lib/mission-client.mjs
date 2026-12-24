@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { executionExceptionResult } from './replay-semantics.mjs';
 import { classifyEffectEvidence } from './effect-evidence.mjs';
+import { isModelSelectionBlocker, isTransientModelFailure } from './mission-health-policy.mjs';
 
 export class MissionClient {
   // device: true for a Nova on a joined device; baseUrl is then the hub's public URL and token the
@@ -96,7 +97,16 @@ async function runMissionTurn({ client, owner, plan, execute, observe = async ()
   try {
     before = await observe(mission).catch(() => null);
     const planningContext = { mission, observation: before || mission.observation, lease };
-    let proposal = await plan(planningContext);
+    const askPlan = async context => {
+      try { return await plan(context); }
+      catch (error) {
+        const reason = String(error?.message || error);
+        if (isTransientModelFailure(reason) || /^MODEL_TEMPORARILY_LIMITED/.test(reason)) return {deferred:true,reason};
+        if (isModelSelectionBlocker(reason)) return {blocked:true,reason};
+        throw error;
+      }
+    };
+    let proposal = await askPlan(planningContext);
     // The full-ledger acceptance projection is supplied by Core, not the model.
     // Give a premature completion one correction turn before using the existing
     // durable failure budget. Do not retry actual tool calls, consent or policy
@@ -104,7 +114,7 @@ async function runMissionTurn({ client, owner, plan, execute, observe = async ()
     if (proposal?.complete === true && mission.contract && mission.contractStatus?.machineVerified === false &&
         Array.isArray(mission.contractStatus.missing) && mission.contractStatus.missing.length) {
       const missing = mission.contractStatus.missing.join(', ').slice(0, 500);
-      proposal = await plan({ ...planningContext, planningCorrection: 'COMPLETION REFUSED: ' + missing + '. Choose the next authorized action that satisfies an outstanding acceptance gate. Do not repeat verified work.' });
+      proposal = await askPlan({ ...planningContext, planningCorrection: 'COMPLETION REFUSED: ' + missing + '. Choose the next authorized action that satisfies an outstanding acceptance gate. Do not repeat verified work.' });
     }
     if (proposal?.replan === true) {
       await client.release(mission.id, { ...lease, ...(steerVersion ? { steerVersion } : {}), replanRequest: { reason: proposal.reason, subgoals: proposal.subgoals } });

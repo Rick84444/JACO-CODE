@@ -175,7 +175,7 @@ import { agentName } from './src/server/connected/toolWorkshopAssignments.mjs';
 import { createScheduledAgentBoard } from './src/server/connected/scheduledAgentBoard.mjs';
 import { createNovaBoardAgent } from './src/server/connected/novaBoardAgent.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
-import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest } from "../agents/lib/plan-model-authority.mjs";
+import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest, resolveAuraChatChoice } from "../agents/lib/plan-model-authority.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
 import { OllamaModel, CodeFile } from "./src/types.js";
 import {
@@ -4687,9 +4687,10 @@ const notifyPhone = async (action) => {
     if (!agentCanUseKey(plannerChoices(process.env, extra)[provider]?.keyEnv)) throw Object.assign(new Error('KEY_NOT_AVAILABLE_TO_AGENT'), { status: 422 });
     const probe = await testPlannerModel(valid, { extra, timeoutMs: 30_000 });
     if (!probe.ok) throw Object.assign(new Error(`PLANNER_MODEL_TEXT_PROBE_FAILED:${probe.error || probe.status || 'NO_ANSWER'}`), { probe, status: 422 });
-    const saved = writePlannerChoice(plannerChoicePath, valid, 'operator');
-    // Both the organization panel and the planner picker must finish switching before resuming missions.
+    // Disable the old plan before saving the new route. A failed revocation
+    // must not report a model switch or silently restore GPT after restart.
     if (chatGPTPlan.status().use.enabled) chatGPTPlan.use({ enabled: false });
+    const saved = writePlannerChoice(plannerChoicePath, valid, 'operator');
     return connectedRuntime.novaMissions.recoverModelSelection(saved);
   };
   const chooseAuraModel = async (req: express.Request, res: express.Response) => {
@@ -4698,8 +4699,8 @@ const notifyPhone = async (action) => {
       const provider = String(req.body?.provider || '');
       let recoveredMissions: string[] = [];
       if (provider === 'auto') {
-        clearPlannerChoice(plannerChoicePath);
         if (chatGPTPlan.status().use.enabled) chatGPTPlan.use({ enabled: false });
+        clearPlannerChoice(plannerChoicePath);
       } else {
         try { recoveredMissions = await choosePlanner({ provider, model: req.body?.model }); }
         catch (error: any) {
@@ -4911,11 +4912,16 @@ const notifyPhone = async (action) => {
   const chatGPTPlan = new ChatGPTPlanSession();
   // Migrate an already enabled plan selection (not a mere sign-in) to the shared model authority.
   // Never grant background consent here. On restart a disconnected pin remains a blocker.
-  const migratePlanChoice = () => {
+  const migratePlanChoice = (explicit = false) => {
     const status = chatGPTPlan.status();
     if (!status.use.enabled || !validPlannerModelId(status.use.model)) return;
     if (process.env.JACO_PRIMARY_PROVIDER && process.env.JACO_AURA_UNIFIED_RUNTIME !== '1') return;
     const saved = readPlannerChoice(plannerChoicePath);
+    if (!explicit && saved?.by === 'operator' && saved.provider !== CHATGPT_PLAN) {
+      // Only a new operator action can replace the existing canonical selection.
+      try { chatGPTPlan.use({ enabled: false }); } catch { /* canonical selection stays unchanged */ }
+      return;
+    }
     if (saved?.provider !== CHATGPT_PLAN || saved.model !== status.use.model || saved.by !== 'operator')
       writePlannerChoice(plannerChoicePath,{provider:CHATGPT_PLAN,model:status.use.model},'operator');
   };
@@ -4967,7 +4973,16 @@ const notifyPhone = async (action) => {
     try {res.json({success:true,...await chatGPTPlan.discover()});} catch(e){planError(res,e);}
   });
   app.post('/api/aura/workbench/chatgpt-plan/test',requirePlanLocal,async(req,res)=>{
-    try {res.json({success:true,...await chatGPTPlan.test(String(req.body?.model||''))});} catch(e){planError(res,e);}
+    try {
+      const probe = await chatGPTPlan.test(String(req.body?.model||''));
+      const current = readPlannerChoice(plannerChoicePath);
+      let recoveredMissions: string[] = [];
+      try {
+        assertPlanAuthority({status:chatGPTPlan.status(),choice:current,model:probe.model,background:true});
+        recoveredMissions = connectedRuntime.novaMissions.recoverModelSelection(current);
+      } catch { /* a successful foreground test is not background consent */ }
+      res.json({success:true,...probe,recoveredMissions});
+    } catch(e){planError(res,e);}
   });
   app.post('/api/aura/workbench/chatgpt-plan/use',requirePlanLocal,(req,res)=>{
     try {
@@ -4975,7 +4990,7 @@ const notifyPhone = async (action) => {
         return res.status(409).json({success:false,error:'PLANNER_ENV_PRIMARY_AUTHORITATIVE'});
       const state = chatGPTPlan.use({ enabled: req.body?.enabled === true, model: typeof req.body?.model === 'string' ? req.body.model : undefined,
         backgroundAllowed: typeof req.body?.backgroundAllowed === 'boolean' ? req.body.backgroundAllowed : undefined });
-      migratePlanChoice();
+      migratePlanChoice(req.body?.enabled === true);
       seerLiveWorkstream.record({ actor: 'Aura GUI', type: 'aura.model.chosen', message: state.use.enabled ? `Aura chat uses the ChatGPT plan: ${state.use.model}` : 'Aura chat no longer uses the ChatGPT plan', verified: true, receipt: { use: state.use } });
       res.json({success:true,...state});
     } catch(e){planError(res,e);}
@@ -6654,27 +6669,19 @@ const notifyPhone = async (action) => {
       const providerChoice = typeof selectedProvider === 'string' && selectedProvider !== 'seer'
         ? { providerId: selectedProvider, model: String(model || (selectedModel && selectedModel !== 'seer' ? selectedModel : '') || auraChatProviderCatalog(connectedRuntime.providers).find(p=>p.id===selectedProvider)?.defaultModel || '') }
         : cloudModel ? { providerId: 'ollama', model: cloudModel } : null;
-      // Chat uses the operator's *existing* shared planner-model choice directly where
-      // that provider is registered. This avoids scheduling interactive dialogue behind
-      // SEER's planner HTTP route; the same provider cost governor still applies.
-      const sharedModel = selectedProvider === 'seer' || !selectedProvider
-        ? readPlannerChoice(plannerChoiceFile()) : null;
-      const connectedModel = sharedModel && auraChatProviderCatalog(connectedRuntime.providers)
-        .find(p => p.id === sharedModel.provider && p.credentialReady && sharedModel.model);
-      // The operator's ChatGPT plan, when they turned it on for chat, comes before the shared model choice.
-      const planChoice = !providerChoice && (!selectedProvider || selectedProvider === 'seer') ? chatGPTPlan.chatChoice() : null;
+      // The persisted operator selection is authoritative, even when a provider is
+      // unavailable. Do not silently drop it and transmit this context elsewhere.
       const canonicalPlan=readPlannerChoice(plannerChoicePath);
-      if(canonicalPlan?.provider===CHATGPT_PLAN) {
-        const selected=providerChoice || planChoice;
-        if(!selected||selected.providerId!==CHATGPT_PLAN||selected.model!==canonicalPlan.model)
-          return res.status(409).json({success:false,error:'AURA_PLAN_SELECTION_CHANGED'});
-      } else if(chatGPTPlan.status().use.enabled) {
-        return res.status(409).json({success:false,error:'AURA_PLAN_SELECTION_CHANGED'});
-      }
-      const chatChoice = providerChoice || planChoice || (connectedModel
-        ? { providerId: sharedModel.provider, model: sharedModel.model } : null);
       // A request from the operator's own page; anything else counts as background use of the plan.
       const fromOperatorInterface = Boolean(req.get('origin') && new URL(String(req.get('origin'))).host === req.get('host'));
+      let chatChoice;
+      try {
+        chatChoice = resolveAuraChatChoice({canonical:canonicalPlan, requested:providerChoice,
+          planStatus:chatGPTPlan.status(), background:!fromOperatorInterface});
+      } catch (error:any) {
+        const status = await auraStatusAnswer(userMsg, [String(error?.message || error)]);
+        return sendChatResult({...status,hint:chatFailureHint(error)});
+      }
       if (!selectedProvider && selectedModel && selectedModel !== 'seer' && (!cloudModel || !auraOllamaModelCatalog().includes(cloudModel))) {
         return res.status(400).json({ success: false, error: 'AURA_MODEL_NOT_AVAILABLE' });
       }
@@ -6788,12 +6795,16 @@ const notifyPhone = async (action) => {
       // First query real /models at local endpoints; failed local inference falls
       // through to another local model and finally one budget-authorized cloud
       // candidate. Explicit operator choices are tried first, never silently replaced.
-      // A failed plan answer ends the turn: no other (possibly paid) model is tried without the operator choosing it.
+      // Every explicit route (including the ChatGPT plan) ends the turn on failure.
+      // No automatic second provider receives the same conversation or tool context.
       const planOnly = chatChoice?.providerId === 'chatgpt-plan';
-      const planResult: any = planOnly
-        ? await budget.within(() => ask(chatChoice), deadlines.chosenMs).catch((error: any) => auraStatusAnswer(userMsg, [`chatgpt-plan/${chatChoice!.model}: ${String(error?.message || error).slice(0, 160)}`]))
-        : null;
-      const liteResult = !planOnly && process.env.JACO_LITE === '1'
+      const pinnedChoice = planOnly || Boolean(chatChoice);
+      const planResult: any = pinnedChoice
+        ? await auraAlwaysAnswers({
+          choice: chatChoice, ask: choice => budget.within(() => ask(choice), deadlines.chosenMs),
+          status: failures => auraStatusAnswer(userMsg, failures), fallbackAllowed: false,
+        }) : null;
+      const liteResult = !pinnedChoice && process.env.JACO_LITE === '1'
         ? await liteChatAnswer({
           choice: chatChoice,
           providers: connectedRuntime.providers,

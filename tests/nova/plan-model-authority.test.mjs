@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {CHATGPT_PLAN, selectedPlanModel, assertPlanAuthority, isInternalPlanRequest, completeSelectedPlan, explicitModelPin, assertMissionModelPin} from '../../agents/lib/plan-model-authority.mjs';
+import {CHATGPT_PLAN, selectedPlanModel, assertPlanAuthority, isInternalPlanRequest, completeSelectedPlan, explicitModelPin, assertMissionModelPin, resolveAuraChatChoice} from '../../agents/lib/plan-model-authority.mjs';
 
 const model='gpt-test';
 const choice={provider:CHATGPT_PLAN,model,by:'operator'};
@@ -110,4 +110,13 @@ test('mission model pin survives ledger restart and rejects a different selectio
     bus?.close();
     fs.rmSync(dir,{recursive:true,force:true});
   }
+});
+
+test('desktop route ignores stale plan status when canonical selection changed; rejects stale explicit requests',()=>{
+  const selected={provider:'gemini',model:'models/gemma-4-26b-a4b-it',by:'operator'};
+  assert.deepEqual(resolveAuraChatChoice({canonical:selected,planStatus:status}),{providerId:'gemini',model:selected.model});
+  assert.throws(()=>resolveAuraChatChoice({canonical:selected,requested:{providerId:CHATGPT_PLAN,model},planStatus:status}),/AURA_MODEL_SELECTION_CHANGED/);
+  assert.throws(()=>resolveAuraChatChoice({canonical:null,requested:{providerId:CHATGPT_PLAN,model},planStatus:status}),/AURA_PLAN_SELECTION_CHANGED/);
+  assert.throws(()=>resolveAuraChatChoice({canonical:choice,planStatus:{...status,use:{...status.use,enabled:false}}}),/AURA_PLAN_SELECTION_CHANGED/);
+  assert.deepEqual(resolveAuraChatChoice({canonical:choice,planStatus:status}),{providerId:CHATGPT_PLAN,model});
 });

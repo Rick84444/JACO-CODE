@@ -612,7 +612,9 @@ export class NovaMissionControl {
       // Do not reassign remote, commercial, or other explicitly routed workers.
       if ((mission.metadata?.executor || 'nova') !== 'nova' || mission.source === COMMERCIAL_SOURCE || mission.source === 'seer-mission-graph') continue;
       const failure = this.bus.lastMissionEvent(id, 'NOVA_PLANNING_RESULT');
-      if (!failure || failure.payload?.error !== 'PLANNER_BLOCKED:AURA_MODEL_SELECTION_REQUIRED') continue;
+      if (!failure || !/^(?:PLANNER_BLOCKED:)?(?:AURA_MODEL_SELECTION_REQUIRED|AURA_MISSION_MODEL_CHANGED|SIWC_PLAN_LIMIT|SIWC_RESPONSE_FAILED)$/.test(String(failure.payload?.error || ''))) continue;
+      const pin = mission.metadata?.modelPin;
+      if (pin && (pin.provider !== choice.provider || pin.model !== choice.model)) continue;
       const blockers = ['NOVA_OPERATOR_APPROVAL_REQUIRED','NOVA_SPEND_BLOCKED','NOVA_PREFLIGHT_BLOCKED','NOVA_ACTION_RESULT','NOVA_LEASE_EXPIRED','NOVA_CANCEL_REQUEST','NOVA_OPERATOR_RESOLUTION','NOVA_MODEL_SELECTION_REQUEUED','NOVA_REPLAN_REQUEST'];
       if (blockers.some(type => (this.bus.lastMissionEvent(id,type)?.seq || 0) > failure.seq)) continue;
       if (mission.contract) {

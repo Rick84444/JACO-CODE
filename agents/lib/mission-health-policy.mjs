@@ -22,3 +22,9 @@ export function isTransientPreflightBlockers(blockers) {
   return Array.isArray(blockers) && blockers.length > 0 &&
     blockers.every(code => code === 'RUNTIME_PREFLIGHT_UNAVAILABLE' || code === 'BROWSER_BRIDGE_UNAVAILABLE');
 }
+
+// The structured and native planning entry points stop on the same explicit
+// selection/quota boundary. Never convert an execution error to a model block.
+export function isModelSelectionBlocker(message) {
+  return /^(?:AURA_(?:MODEL_SELECTION_REQUIRED|SELECTED_MODEL_UNAVAILABLE|MISSION_MODEL_CHANGED|PLAN_SELECTION_CHANGED)|MODEL_VISION_FEED_|SIWC_(?:PLAN_LIMIT|RECONNECT_REQUIRED|SESSION_REQUIRED|BACKGROUND_CONSENT_REQUIRED|RESPONSE_FAILED))/.test(String(message || ''));
+}

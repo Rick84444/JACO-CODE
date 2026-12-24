@@ -104,3 +104,16 @@ test('unified Aura model selection overrides stale env primary but not spend gat
   assert.equal(result.choice.model,'gemma3:4b');
   assert.equal(readPlannerChoice(file).by,'operator');
 });
+
+test('desktop, IDE and chat read the canonical route, not a second plan-account owner',()=>{
+  const root=path.resolve(import.meta.dirname,'../..');
+  const server=fs.readFileSync(path.join(root,'runtime/server.ts'),'utf8');
+  const route=server.slice(server.indexOf('app.post("/api/aura/chat"'),server.indexOf('app.post("/api/aura/memory/add"'));
+  for(const name of ['runtime/operator-stage/stage.js','runtime/src/components/AuraChatPanel.tsx']){
+    const source=fs.readFileSync(path.join(root,name),'utf8');
+    assert.doesNotMatch(source,/plan\?\.connected && plan\.use\?\.enabled \? \{\s*provider/);
+  }
+  assert.match(route,/const canonicalPlan=readPlannerChoice\(plannerChoicePath\)/);
+  assert.match(route,/fallbackAllowed: false/);
+  assert.doesNotMatch(route,/readPlannerChoice\(plannerChoiceFile\(\)\)/);
+});
