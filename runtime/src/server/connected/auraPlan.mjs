@@ -53,17 +53,17 @@ export function createGoalIntake({ file, now = () => Date.now() }) {
 // pickup cause. A graph always wins over its intake row; a stale comment never resurrects an old goal.
 export function awaitingPlans(graphs = [], intake = [], comments = [], { now = Date.now(), since = 0, limit = 3 } = {}) {
   const have = new Set((Array.isArray(graphs) ? graphs : []).flatMap(g => [g?.id, g?.policy?.strategic_goal_id]).filter(Boolean));
-  const rows = new Map();
+  const rows = new Map(); const keyOf = id => String(id).replace(/^goal:/, '');
   for (const r of Array.isArray(intake) ? intake : []) {
-    if (!r?.id || have.has(r.id) || rows.has(r.id)) continue;
+    if (!r?.id || have.has(r.id) || have.has(keyOf(r.id)) || rows.has(keyOf(r.id))) continue;
     const at = Date.parse(r.admittedAt); if (!Number.isFinite(at) || (since && at < since)) continue;
-    rows.set(r.id, { id: r.id, title: r.title || 'Goal received', objective: r.objective || null, at, source: 'intake' });
+    rows.set(keyOf(r.id), { id: keyOf(r.id), title: r.title || 'Goal received', objective: r.objective || null, at, source: 'intake' });
   }
   for (const c of Array.isArray(comments) ? comments : []) {
     const at = Date.parse(c?.at);
-    if (!c?.graphId || have.has(c.graphId) || rows.has(c.graphId) || !Number.isFinite(at)) continue;
+    if (!c?.graphId || have.has(c.graphId) || have.has(keyOf(c.graphId)) || rows.has(keyOf(c.graphId)) || !Number.isFinite(at)) continue;
     if (at < now - 7 * 86400_000 || (since && at < since)) continue;
-    rows.set(c.graphId, { id: c.graphId, title: 'Goal received', objective: null, at, source: 'comment' });
+    rows.set(keyOf(c.graphId), { id: keyOf(c.graphId), title: 'Goal received', objective: null, at, source: 'comment' });
   }
   return [...rows.values()].sort((a, b) => b.at - a.at).slice(0, limit).map(r => {
     const ageSeconds = Math.max(0, Math.floor((now - r.at) / 1000));

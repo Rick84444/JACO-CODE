@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,10 +16,14 @@ const GRAPH_TERMINAL = new Set(['VERIFIED','CANCELLED','EXHAUSTED']);
 // Mission-control validation codes: resubmitting the same command can never succeed.
 const PERMANENT_MISSION_ERROR = /^(CHATGPT_STRATEGY_[A-Z_]+|INVALID_[A-Z_]+|GOAL_REQUIRED|IDEMPOTENCY_KEY_REQUIRED|CODING_CONTRACT_REQUIRED|WINDOWS_WMI_REQUIRES_DESKTOP_AGENTOS|NOVA_MISSION_NOT_FOUND)\b/;
 
+// An installed copy has no source checkout, so it has no default control repository. This looks at where
+// JACO's own code lies, not at JACO_REPO_ROOT, which can point at the operator's project.
+const SOURCE_CHECKOUT = existsSync(resolve(DEFAULT_REPO_ROOT, '.git'));
+
 export function createGithubNovaControlInbox({
   missionClient,
   fetchImpl = globalThis.fetch,
-  repo = process.env.JACO_GITHUB_CONTROL_REPO || 'Rick84444/jaco-code',
+  repo = process.env.JACO_GITHUB_CONTROL_REPO || (SOURCE_CHECKOUT ? 'Rick84444/jaco-code' : ''),
   token = process.env.JACO_GITHUB_CONTROL_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '',
   transportMode = process.env.JACO_GITHUB_CONTROL_TRANSPORT || 'auto',
   actor = process.env.JACO_GITHUB_CONTROL_ACTOR || String(repo).split('/')[0],
@@ -46,7 +51,9 @@ export function createGithubNovaControlInbox({
   // one setting that enables it, instead of a generic "invalid" status.
   const effectiveDisabledReason = configured ? null
     : disabledReason
-    || (!owner || !name
+    || (!repo && !SOURCE_CHECKOUT
+      ? 'GITHUB_CONTROL_INSTALLED_NO_OWN_REPO:an installed JACO takes no commands from the source repository (set JACO_GITHUB_CONTROL_REPO=owner/repository to use your own)'
+      : !owner || !name
       ? `GITHUB_CONTROL_REPO_INVALID:${repo || '(empty)'} (set JACO_GITHUB_CONTROL_REPO=owner/repository)`
       : 'GITHUB_CONTROL_ACTOR_REQUIRED (set JACO_GITHUB_CONTROL_ACTOR=<github-login>)');
   // A token the API rejects is worse than no token: observed 2026-11-21, the inbox retried the same rejected

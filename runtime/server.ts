@@ -103,6 +103,7 @@ import { MCP_INTEGRATION_CATALOG, pluginLoginPreset, marketplaceEntries, financi
 import { searchPluginRegistry } from './src/server/mcp/pluginRegistry.mjs';
 import { readGithubActions } from "./src/server/github/githubActions.mjs";
 import { createHuggingFaceAccount } from "./src/server/huggingface/huggingFaceAccount.mjs";
+import { eyesTopic, desktopFacts } from "../agents/lib/aura-immediate-context.mjs";
 import { auraChatViaSeer, AURA_CANONICAL_OBJECTIVE } from "../agents/lib/aura-seer-chat.mjs";
 import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget } from "../agents/lib/aura-always-answers.mjs";
 import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
@@ -1705,7 +1706,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.19',
+    version: '0.25.21',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -3186,8 +3187,11 @@ const notifyPhone = async (action) => {
         observed: (() => { try { return capabilityView(); } catch { return null; } })(),
       };
       const startedAt = boardStart.read();
-      const awaiting = awaitingPlans(graphs, goalIntake.list(), planComments.list(), { since: startedAt });
-      const plans = [...awaiting, ...goalsToShow(graphs, planComments.list(), Math.max(0, 10 - awaiting.length), startedAt).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }))];
+      // Awaiting is judged against the goals actually shown: a graph beyond the window must not
+      // suppress the admitted mission's row, or it is invisible on every surface again.
+      const shown = goalsToShow(graphs, planComments.list(), 10, startedAt);
+      const awaiting = awaitingPlans(shown, goalIntake.list(), planComments.list(), { since: startedAt });
+      const plans = [...awaiting, ...shown.slice(0, Math.max(0, 10 - awaiting.length)).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }))];
       res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and
@@ -6680,6 +6684,7 @@ const notifyPhone = async (action) => {
         activeFilePath,
         targetSubAgent,
         messagesHistory: messagesHistory || [],
+        desktopSnapshot: eyesTopic(userMsg,messagesHistory) ? desktopFacts(desktopHandsOff,()=>inspectPublishedFrame(witnessStreamDir())) : null,
         ragContext,
         chatMode: planningMode ? 'planning' : questionMode ? 'manual' : 'action',
         persona: auraState?.currentPersona || "default",

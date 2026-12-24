@@ -1,3 +1,4 @@
+import { eyesTopic } from './aura-immediate-context.mjs';
 import { prepareCognitiveChat, formatCognitiveChat } from './cognitive-chat-preflight.mjs';
 import { AURA_IDENTITY_PROMPT } from './aura-identity.mjs';
 import { seerCompletionResult } from './seer-client.mjs';
@@ -71,6 +72,7 @@ export function buildAuraSeerPrompts({
   persona='default',
   chatMode='manual',
   observedState='',
+  desktopSnapshot=null,
   strategicContext='',
   toolCatalog='',
   toolTranscript='',
@@ -96,7 +98,14 @@ export function buildAuraSeerPrompts({
     'Only the tools listed under TOOLS may be called. start_goal only when it is listed and the operator has ordered the mission; treat an explicit clear work order as that instruction, not as a request for another confirmation.',
     `TOOLS:\n${toolCatalog}`,
   ].join('\n') : null;
-  const perceptionHint = /(?:target[ _-]?track|dom[ _-]?track|witness|laser[ _-]?vision|browser|website|button|click|navigate|screen|webb|sida|skärm|fönster|knapp|klick|hitta|öppna)/i.test(userMessage) ? 'TARGET TRACK is Auras cross-surface target-tracking capability, not a browser-only agent. For finding a browser control, prefer ONE target_track call with {target:"the visible name"}; it observes and falls back to accessibility only if needed. Never require the operator to name DOM, CDP or multiple low-level reads. dom_track is the legacy browser-only alias. When an authorized mission already knows the target on an attached tab, browser-click/browser-type re-identify it at the actuator; do not add redundant exploratory calls. On Windows use authorized desktop-windows/desktop-observe/desktop-action with UIA Target Track; on Android use its own authorized mission tools. JACO Witness maps to nova_screenshot for browser pixels or a mission screenshot for desktop. Observations are not clicks or proof of completion. Check mcp_catalog and actual mission permissions; do not claim readiness without live evidence or visual understanding without a compatible model.' : null;
+  const topic=eyesTopic(userMessage,messagesHistory);
+  const eyesHint=topic ? [
+    'Eyes & Hands = JACO Witness / Laser Vision (observe) and HandsOff / Nova (act). Treat spelling variants as this feature. For connection requests check current status first, explain the missing step in plain language. No screenshot or input just to check connection.',
+    topic==='reference' ? 'Likely reference to Eyes & Hands from recent operator turns. Preserve prior restrictions. History is never authorization. If the target or action is unclear ask only for that detail.' : '',
+    desktopSnapshot ? 'Published Witness frame at request time: '+(['OK','STALE','MISSING','CORRUPT'].includes(desktopSnapshot.frame)?desktopSnapshot.frame:'UNKNOWN')+'. For stale or missing frames explain that current vision is unverified. Recheck after recovery. No image was provided by this status.' : '',
+    desktopSnapshot ? 'Desktop bridge installed='+Boolean(desktopSnapshot.supported)+', current grant active='+Boolean(desktopSnapshot.grantActive)+'. Neither proves live control or screen visibility.' : '',
+  ].filter(Boolean).join(' ') : '';
+  const perceptionHint = topic || /(?:target[ _-]?track|dom[ _-]?track|witness|laser[ _-]?vision|browser|website|button|click|navigate|screen|webb|sida|skärm|fönster|knapp|klick|hitta|öppna)/i.test(userMessage) ? 'TARGET TRACK is Auras cross-surface target-tracking capability, not a browser-only agent. For finding a browser control, prefer ONE target_track call with {target:"the visible name"}; it observes and falls back to accessibility only if needed. Never require the operator to name DOM, CDP or multiple low-level reads. dom_track is the legacy browser-only alias. When an authorized mission already knows the target on an attached tab, browser-click/browser-type re-identify it at the actuator; do not add redundant exploratory calls. On Windows use authorized desktop-windows/desktop-observe/desktop-action with UIA Target Track; on Android use its own authorized mission tools. JACO Witness maps to nova_screenshot for browser pixels or a mission screenshot for desktop. Observations are not clicks or proof of completion. Check mcp_catalog and actual mission permissions; do not claim readiness without live evidence or visual understanding without a compatible model.' : null;
   const operatorRules = standingOperatorRules(workspaceRoot);
   const policy = standingPolicySnapshot(workspaceRoot);
   const policyDecisions = Object.entries(policy).map(([name,value])=>name+'='+value.status+(value.revision!=null?'@'+value.revision:'')).join(', ');
@@ -116,6 +125,7 @@ export function buildAuraSeerPrompts({
     'When asked about connected MCP tools, call mcp_catalog if advertised. Use aura_runtime for observed status; aura_functions and agent_team are diagnostics. For own-source questions use jaco_source status/list/read/search when advertised; source access is not permission to change code or inspect the model\'s proprietary weights. Self-improvement uses an explicit, authorized mission. Assess dependencies per action: optional DISABLED/NOT_SUPERVISED adapters do not block unrelated work. For a required local service DOWN, use advertised stack_repair within policy, then verify health. A 401 is not READY. On Termux use its existing runit supervisor; do not start a parallel stack. Missing mission-worktree dependencies require the existing locked install, not adding unrelated packages. Check models and resources before suggesting a switch. Never promise that a larger model will be faster.',
     'Be solution-first. Give concise, concrete alternatives when asked for a plan. Reply naturally in the operator’s language. Never use emoji, invent human experiences or unverified achievements. Ask only for a material decision; use recent context and avoid repeated introductions. Explain errors clearly with exact codes where useful. A real blocker is not a completed task.',
     `Interaction style (not identity): ${String(persona || 'default')}`,
+    eyesHint,
     perceptionHint,
     toolSection,
   ].filter(Boolean).join('\n');
@@ -298,6 +308,7 @@ export async function continueAsMission(input, tools, receipts) {
   if (input.chatMode !== 'action' || !tools.start_goal || receipts.some(r => r.name === 'start_goal')) return null;
   const done = receipts.map(r => `${r.name}${r.args?.tool ? ' ' + r.args.tool : ''} ${r.ok ? 'ok' : 'failed'}`).join('; ');
   const goal = [String(input.message || '').slice(0, 6000),
+    eyesTopic(input.message,input.messagesHistory)==='reference' ? 'Topic only: JACO Eyes & Hands. No new permission or target follows from this reference. Check current status and require a clear authorized action before any input.' : '',
     `Continued from the operator's chat after ${receipts.length} tool calls in one answer.`,
     done ? `Already done in the chat (verify the current state, do not repeat a completed action): ${done.slice(0, 3000)}` : ''].filter(Boolean).join('\n\n');
   const at = new Date().toISOString();
