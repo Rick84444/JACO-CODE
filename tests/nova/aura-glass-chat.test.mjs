@@ -70,18 +70,19 @@ test('the place is remembered as plain numbers only', () => {
 });
 
 test('the glass opens with the chat, its lines reach Aura and the running mission reaches the glass', async () => {
-  const rows = [], placed = [], { calls, fetchImpl } = runtime({ '/chat/session': {}, '/aura/chat': { reply: 'Hej!' } });
+  const rows = [], placed = [], states = [], { calls, fetchImpl } = runtime({ '/chat/session': {}, '/aura/chat': { reply: 'Hej!' } });
   const child = new EventEmitter(); child.stdout = new PassThrough();
   child.stdin = new Writable({ write(chunk, _e, done) { rows.push(...chunk.toString().trim().split('\n').map(l => JSON.parse(l))); done(); } });
-  const stage = createComputerStage({ enabled: true, language: () => 'sv', spawnImpl: () => child, chat: { fetchImpl, runtimeUrl: () => 'http://127.0.0.1:3000', place: { read: () => null, write: p => placed.push(p) } } });
+  const stage = createComputerStage({ enabled: true, language: () => 'sv', spawnImpl: () => child, onStatus: s => states.push(s), chat: { fetchImpl, runtimeUrl: () => 'http://127.0.0.1:3000', place: { read: () => null, write: p => placed.push(p) } } });
   stage.task('mission-1'); stage.warm();
   assert.equal(rows[0].t, 'chat'); assert.equal(rows[0].w.hint, 'Skriv till Aura');
   assert.deepEqual(rows[1], { t: 'task', s: 'mission-1' });
   stage.task(''); assert.deepEqual(rows.filter(r => r.t === 'task').at(-1), { t: 'task', s: '' });
-  const out = Buffer.from('{"ready":true}\nnot json\n{"t":"place","p":{"x":5}}\n{"t":"send","s":"Hej på dig","task":""}\n');
+  const out = Buffer.from('{"ready":true,"leftOutOfScreenshots":true,"clicksPassThrough":true,"visible":true}\n{"t":"chat_status","ready":true}\nnot json\n{"t":"place","p":{"x":5}}\n{"t":"send","s":"Hej på dig","task":""}\n');
   child.stdout.write(out.subarray(0, out.length - 22)); child.stdout.write(out.subarray(out.length - 22));
   for (let i = 0; i < 50 && !rows.some(r => r.who === 'aura'); i++) await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(placed, [{ x: 5 }]);
+  assert.deepEqual(states.map(s => [s.surface, s.state]), [['keyboard', 'STARTING'], ['keyboard', 'READY'], ['chat', 'READY']]);
   assert.equal(calls.find(c => c.route === '/api/aura/chat').body.message, 'Hej på dig');
   assert.deepEqual(rows.filter(r => r.t === 'line'), [{ t: 'line', who: 'aura', s: 'Hej!' }]);
 });
@@ -97,10 +98,12 @@ test('on Windows the chat opens above the keyboard, steps aside for Aura, and re
   const w = { hint: 'Skriv till Aura', stop: 'Stoppa', sure: 'Säker?', keys: 'k', fold: 'f', unfold: 'u' };
   send({ t: 'chat', on: true, w });
   assert.equal((await next(0, r => r.ready !== undefined)).ready, true);
+  send({ t: 'warm' });
+  await new Promise(r => setTimeout(r, 350));
   send({ t: 'test', s: 'prove' });
   const first = await next(0, r => r.t === 'proof');
   t.diagnostic(JSON.stringify(first));
-  assert.deepEqual([first.takesClicks, first.stepsAside, first.centered, first.aboveKeyboard, first.active, first.text], [true, true, true, true, false, '']);
+  assert.deepEqual([first.takesClicks, first.stepsAside, first.centered, first.aboveKeyboard, first.active, first.text, first.keyboardVisible], [true, true, true, true, false, '', true]);
   // A program's click and keys, sent by the real bridge to the text box.
   const at = { ExpectedHwnd: first.hwnd, ExpectedPid: first.pid, ExpectedLeft: first.rect[0], ExpectedTop: first.rect[1], ExpectedWidth: first.rect[2], ExpectedHeight: first.rect[3], Activate: true };
   const click = await bridge.send({ op: 'mouse_click', X: first.x, Y: first.y, Button: 'left', ...at }, 30_000);
