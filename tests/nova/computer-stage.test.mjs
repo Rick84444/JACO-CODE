@@ -95,7 +95,9 @@ test('stage readiness distinguishes guard refusal, normal idle and spawn failure
 });
 
 test('a desktop warm reveals the keyboard without fabricated keys', () => {
-  assert.match(stageSource, /if \(kind == "warm"\) \{ Wake\(\); return; \}/);
+  assert.match(stageSource, /if \(kind == "warm"\) \{ Wake\(true\); return; \}/);
+  assert.match(stageSource, /if \(immediately\) \{[\s\S]*?Panel\.BeginAnimation\(UIElement\.OpacityProperty, null\);\s*Panel\.Opacity = 1;/);
+  assert.match(stageSource, /quiet\.Stop\(\); quiet\.Start\(\); idle\.Stop\(\); idle\.Start\(\);/);
   const agentSource = fs.readFileSync(file('hands-off-agent.mjs'), 'utf8');
   assert.match(agentSource, /if \(phase === 'DESKTOP' && computerStage\.enabled\) computerStage\.warm\(\);/);
 });
