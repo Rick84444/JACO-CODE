@@ -221,3 +221,18 @@ test('Windows CI reports seconds for each installed first-start step', () => {
   assert.match(probe, /Add-CiTiming "setup-\$operation"/);
   assert.match(probe, /Add-CiTiming 'start-total'/);
 });
+
+test('Setup keeps JACO from starting until every file is in place', () => {
+  const product = (file) => fs.readFileSync(new URL('../../windows/product/' + file, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const setup = product('JACO.iss');
+  const files = setup.slice(setup.indexOf('[Files]'), setup.indexOf('[Icons]')).split('\n').filter(line => line.startsWith('Source:'));
+  assert.match(files.at(-1), /tools\\node\\node\.exe"; DestDir: "\{app\}\\tools\\node"/);
+  assert.match(files[1], /Excludes: "[^"]*,\\tools\\node\\node\.exe"/);
+  assert.match(setup, /WizardSilent, True\)/);
+  assert.match(setup, /UninstallSilent, False\)/);
+  const guard = product('Upgrade-Preflight.cs');
+  const hold = guard.slice(guard.indexOf('static int Hold('), guard.indexOf('public static int Main('));
+  assert.ok(hold.indexOf('File.Move(target, held)') < hold.indexOf('Running(images, user, stop)'), 'rename before stopping');
+  assert.match(product('Start-JACO.ps1'), /run JACO Setup again/);
+  assert.match(product('Test-InstalledReadOnly.ps1'), /CI_SETUP_HALFWAY_LEFT_RUNNABLE_MIX/);
+});

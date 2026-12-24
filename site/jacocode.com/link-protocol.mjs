@@ -75,6 +75,9 @@ export function boundPlanResponse(body, maxBytes = MAX_RESPONSE_BYTES) {
         objective: planText(plan?.objective, 800 * textScale), intuition: planText(plan?.intuition, 300 * textScale),
         intuitionId: planText(plan?.intuitionId, 160), status: planText(plan?.status, 40),
         progress: { done: Number(plan?.progress?.done) || 0, total: Number(plan?.progress?.total) || 0 },
+        ...(plan?.admittedAt ? { admittedAt: planText(plan.admittedAt, 40) } : {}),
+        ...(plan?.pickup ? { pickup: { state: planText(plan.pickup.state, 40), cause: planText(plan.pickup.cause, 60),
+          ageSeconds: Number(plan.pickup.ageSeconds) || 0, stale: plan.pickup.stale === true, next: planText(plan.pickup.next, 300 * textScale) } } : {}),
         needsApproval: (Array.isArray(plan?.needsApproval) ? plan.needsApproval : []).slice(0, 10)
           .map(n => ({ kind: planText(n?.kind, 40), label: planText(n?.label, 200 * textScale), text: planText(n?.text, 200 * textScale) })),
         nodes: picked.map(node => ({
@@ -140,6 +143,8 @@ const WRITES = new Set([
   '/api/aura/workbench/link/workspace/command', // one named command inside mandate; no shell, no free text
   '/api/aura/workbench/link/workspace/exec', // free-text shell, Python or Node under standing access or a "shell" mandate
   '/api/aura/workbench/link/workspace/eyes-hands', // JACO Witness/HandsOff/Nova unified status
+  '/api/aura/workbench/link/workspace/screen-see', // numbered elements of one window, plus an image when the operator allows it
+  '/api/aura/workbench/link/workspace/screen-act', // one action on a numbered element, in turn, through the verified desktop executor
   '/api/aura/workbench/link/update', // update check/status/install; install is signed-only and always receipts
   '/api/aura/workbench/link/develop/start', // tool workshop job on this computer; needs "act" access, one job at a time
   '/api/aura/workbench/link/develop/test', // test a chat's module against a task's hidden review in the sandbox

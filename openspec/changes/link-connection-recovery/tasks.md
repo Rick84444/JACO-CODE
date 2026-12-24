@@ -1,0 +1,5 @@
+- [x] Reproduce the faults with failing tests against a real local HTTP and WebSocket server
+- [x] Keep the pairing unless the relay itself refuses the device
+- [x] Plan an attempt for every other refusal and show the exact code
+- [x] End a silent connection after two unanswered pings
+- [ ] Verify on Windows: sleep and wake, and a change of network, reconnect without pairing again

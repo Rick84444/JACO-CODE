@@ -10,9 +10,9 @@ type LayoutEdge = {id:string;from:string;to:string;status:'active'|'verified'|'p
 type Layout = {schema:string;width:number;height:number;nodes:LayoutNode[];edges:LayoutEdge[];activeCount:number;reportedActiveCount:number;executionFresh:boolean;totalSteps:number;visibleSteps:number;revisionCount:number;hiddenSuperseded:number;activeOnly:boolean;activePathsObserved:boolean};
 
 const CANVAS_STYLE = String.raw`
-.jaco-intuition-canvas{position:relative;border:1px solid #30343a;border-radius:14px;background:radial-gradient(ellipse at 50% 4%,rgba(25,63,106,.16),transparent 65%),#05070c;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;min-height:320px;max-height:min(70vh,920px);scrollbar-color:#4b5563 transparent}
+.jaco-intuition-canvas{position:relative;border:1px solid #81878d;border-radius:14px;background:radial-gradient(ellipse at 50% 4%,#5a606655,transparent 65%),#1c1e20b3;box-shadow:inset 0 2px 18px #000a,0 0 16px #c9dbe826;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;min-height:320px;max-height:min(70vh,920px);scrollbar-color:#4b5563 transparent}
 .jaco-intuition-stage{position:relative;transform-origin:top left;user-select:none}
-.jaco-intuition-node{position:absolute;display:flex;flex-direction:column;justify-content:center;gap:4px;overflow:hidden;white-space:normal;text-align:center;padding:9px 12px;background:#080b11;border:1px solid rgba(255,255,255,.74);border-radius:12px;color:#fff;cursor:pointer;transition:border-color .22s,background-color .22s;box-shadow:0 5px 20px rgba(0,0,0,.28)}
+.jaco-intuition-node{position:absolute;display:flex;flex-direction:column;justify-content:center;gap:4px;overflow:hidden;white-space:normal;text-align:center;padding:9px 12px;background:linear-gradient(170deg,#3f4448,#282b2e);box-shadow:0 14px 24px #000a,inset 0 1px 0 #ffffff2e;border:1px solid #c4c9cd;border-radius:12px;color:#fff;cursor:pointer;transition:border-color .22s,background-color .22s}
 .jaco-intuition-node:hover,.jaco-intuition-node:focus-visible{outline:2px solid #9ebdff;outline-offset:2px}
 .jaco-intuition-node[data-state="active"]{border-color:#56a5ff;box-shadow:0 0 0 1px rgba(65,149,255,.3),0 0 19px rgba(60,134,240,.26);animation:jaco-intuition-nodepulse 3s ease-in-out infinite}
 .jaco-intuition-node[data-state="verified"]{border:2px solid #60a5fa;background:#0d1b30}
@@ -25,7 +25,7 @@ const CANVAS_STYLE = String.raw`
 .jaco-intuition-line[data-state="active"]{stroke:#5398ef;stroke-width:2.8;stroke-dasharray:7 9;filter:drop-shadow(0 0 3px rgba(74,146,240,.62));animation:jaco-intuition-edgepulse 3.4s linear infinite}
 @keyframes jaco-intuition-nodepulse{0%,100%{box-shadow:0 0 0 1px rgba(65,149,255,.23),0 0 10px rgba(60,134,240,.16)}50%{box-shadow:0 0 0 1px rgba(65,149,255,.42),0 0 25px rgba(60,134,240,.38)}}
 @keyframes jaco-intuition-edgepulse{0%{stroke-dashoffset:0;opacity:.5}50%{opacity:1}100%{stroke-dashoffset:-64;opacity:.5}}
-.jaco-intuition-expand{position:absolute;width:25px;height:25px;display:grid;place-items:center;border:1px solid #526174;border-radius:50%;background:#101822;color:#e2e8f0;font-size:16px;z-index:2}
+.jaco-intuition-expand{position:absolute;width:25px;height:25px;display:grid;place-items:center;border:1px solid #81878d;border-radius:50%;background:#33373b;color:#e2e8f0;font-size:16px;z-index:2}
 .jaco-intuition-expand:focus-visible{outline:2px solid #9ebdff}
 @media(prefers-reduced-motion:reduce){.jaco-intuition-line[data-state="active"],.jaco-intuition-node[data-state="active"]{animation:none;stroke-dasharray:none}}
 `;
@@ -93,7 +93,7 @@ export function ReverseGoalCanvas({
   };
   return <section aria-label={tr('Levande intuitionsträd','Living intuition tree')} data-testid="living-gameboard" className="space-y-3">
     <style>{CANVAS_STYLE}</style>
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#101419] px-3 py-2">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#2b2e31] px-3 py-2">
       <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-300">
         <span><strong className="text-white">{progress.verified}/{progress.total}</strong> {tr('steg verifierade med kvitto','steps verified with evidence')}</span>
         <span className="text-sky-300">{ready?.activeCount??0} {tr('aktiva','active')}</span>

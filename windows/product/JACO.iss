@@ -1,5 +1,5 @@
 ; Native Windows setup, built on windows-latest with the exact verified payload.
-; Build: ISCC.exe /DJacoVersion=0.25.19 /DJacoNodeSha256=<sha256> /DPayloadDir=C:\...\payload /DOutputDir=C:\...\out JACO.iss
+; Build: ISCC.exe /DJacoVersion=0.25.24 /DJacoNodeSha256=<sha256> /DPayloadDir=C:\...\payload /DOutputDir=C:\...\out JACO.iss
 #ifndef JacoVersion
   #error JacoVersion is required
 #endif
@@ -49,9 +49,7 @@ VersionInfoVersion={#JacoVersion}.0
 
 [Files]
 Source: "{#PayloadDir}\windows\product\JACO-Upgrade-Preflight.exe"; Flags: dontcopy
-Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: ".env,.git\*,logs\*,.jaco\*,*.log,tools\node\node.exe"
-; The bundled Node is the running runtime: never force-replace an identical locked node.exe (DeleteFile code 5 rolled back the whole upgrade and deleted new files). A newer Node version still replaces it.
-Source: "{#PayloadDir}\tools\node\node.exe"; DestDir: "{app}\tools\node"
+Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: ".env,.git\*,logs\*,.jaco\*,*.log,\tools\node\node.exe"
 Source: "{#SourcePath}Start-JACO.ps1"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}JACO-launch.vbs"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}version.json"; DestDir: "{app}\windows\product"; Flags: ignoreversion
@@ -59,6 +57,9 @@ Source: "{#SourcePath}Stop-JACO-Guardian.ps1"; DestDir: "{app}\windows\product";
 Source: "{#SourcePath}Stop-PreviousJaco.ps1"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}JACO-guardian-launch.vbs"; DestDir: "{app}\windows\product"; Flags: ignoreversion
 Source: "{#SourcePath}aura-computer\*.ps1"; DestDir: "{app}\windows\product\aura-computer"; Flags: ignoreversion
+; Keep last. Setup holds the installed node.exe aside, so JACO cannot start until every other file is in place.
+; No ignoreversion: an identical node.exe is never force-replaced if it is still there and locked.
+Source: "{#PayloadDir}\tools\node\node.exe"; DestDir: "{app}\tools\node"
 
 [Icons]
 Name: "{userprograms}\JACO CODE"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\JACO.ico"; Comment: "Open JACO CODE and Aura"
@@ -87,10 +88,16 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -NoExit -File ""{app}\windows\product\aura-computer\New-AuraComputer.ps1"""; Description: "Create Aura's computer now"; Flags: postinstall skipifsilent runasoriginaluser nowait; Tasks: auracomputer
 Filename: "{sys}\wscript.exe"; Parameters: """{app}\windows\product\JACO-launch.vbs"""; Description: "Launch JACO CODE and finish login + authorization (Koppla datorn)"; Flags: postinstall skipifsilent runasoriginaluser nowait; Check: VerifyBundledNode
 
+[UninstallDelete]
+Type: files; Name: "{app}\tools\node\node.exe.setup-hold"
+
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\windows\product\Stop-JACO-Guardian.ps1"""; Flags: runhidden
 
 [Code]
+
+var
+  NodeHeldByThisRun, CopyStarted: Boolean;
 
 function VerifyBundledNode: Boolean;
 var
@@ -136,19 +143,49 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then CopyStarted := True;
   if (CurStep = ssPostInstall) and not VerifyBundledNode then
     RaiseException('JACO_SETUP_NODE_HASH_MISMATCH: The installed Node file does not match this installer. Do not start JACO. Close JACO and retry Setup.');
+  if CurStep = ssPostInstall then DeleteFile(ExpandConstant('{app}\tools\node\node.exe.setup-hold'));
   if CurStep = ssPostInstall then ClosePreviousJaco;
 end;
 
-function QuiesceBundledRuntime(Helper: String; Silent: Boolean): String;
+{ Give the name back only when no file was replaced. A mix of old and new files must not start. }
+procedure DeinitializeSetup;
+var
+  NodeFile: String;
+begin
+  if not NodeHeldByThisRun then Exit;
+  NodeFile := ExpandConstant('{localappdata}\Programs\JACO CODE\tools\node\node.exe');
+  if FileExists(NodeFile) then Exit;
+  if not CopyStarted then
+  begin
+    if not RenameFile(NodeFile + '.setup-hold', NodeFile) then Log('JACO_SETUP_NODE_NOT_RELEASED');
+  end
+  else
+  begin
+    Log('JACO_SETUP_UNFINISHED: JACO stays off until Setup has been run again.');
+    SuppressibleMsgBox('JACO was not fully installed, so it will not start yet. Your saved data is not touched. Run this Setup again to finish.', mbError, MB_OK, IDOK);
+  end;
+end;
+
+{ With Hold, nothing can start this installation again until Setup has put node.exe back. }
+function QuiesceBundledRuntime(Helper: String; Silent, Hold: Boolean): String;
 var
   Code: Integer;
+  StopMode: String;
 begin
   Result := '';
+  StopMode := 'stop';
+  if Hold then StopMode := 'hold-stop';
   if not Exec(Helper, 'probe', '', SW_HIDE, ewWaitUntilTerminated, Code) then
     Code := 20;
-  if Code = 0 then Exit;
+  if Code = 0 then
+  begin
+    if Hold and (not Exec(Helper, 'hold', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0)) then
+      Result := 'JACO_SETUP_IN_USE: JACO was started again. Close JACO, then run Setup again. No files were replaced.';
+    Exit;
+  end;
   if Code <> 10 then
   begin
     Result := 'JACO_SETUP_PREFLIGHT_FAILED: Setup could not verify the installed Node file. No files were replaced.';
@@ -167,13 +204,17 @@ begin
     Result := 'JACO_SETUP_IN_USE: Close JACO after your jobs finish, then run Setup again.';
     Exit;
   end;
-  if not Exec(Helper, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  if not Exec(Helper, StopMode, '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     Result := 'JACO_SETUP_FILE_LOCKED: The bundled Node file is still in use or cannot be replaced. Restart Windows, then run Setup before starting JACO. Do not skip files.';
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  NodeFile: String;
+  WasInstalled: Boolean;
 begin
   Result := '';
+  NodeFile := ExpandConstant('{app}\tools\node\node.exe');
   { Never upgrade the legacy machine-wide path in place, even with /DIR. }
   if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')),
       ExpandConstant('{localappdata}\Programs\JACO CODE')) <> 0 then
@@ -181,7 +222,9 @@ begin
   else
   begin
     ExtractTemporaryFile('JACO-Upgrade-Preflight.exe');
-    Result := QuiesceBundledRuntime(ExpandConstant('{tmp}\JACO-Upgrade-Preflight.exe'), WizardSilent);
+    WasInstalled := FileExists(NodeFile);
+    Result := QuiesceBundledRuntime(ExpandConstant('{tmp}\JACO-Upgrade-Preflight.exe'), WizardSilent, True);
+    if WasInstalled and not FileExists(NodeFile) then NodeHeldByThisRun := True;
     if Result <> '' then Log(Result);
   end;
 end;
@@ -190,7 +233,7 @@ function InitializeUninstall: Boolean;
 var
   Failure: String;
 begin
-  Failure := QuiesceBundledRuntime(ExpandConstant('{app}\windows\product\JACO-Upgrade-Preflight.exe'), UninstallSilent);
+  Failure := QuiesceBundledRuntime(ExpandConstant('{app}\windows\product\JACO-Upgrade-Preflight.exe'), UninstallSilent, False);
   Result := Failure = '';
   if not Result then
   begin

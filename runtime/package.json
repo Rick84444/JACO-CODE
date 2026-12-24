@@ -1,7 +1,7 @@
 {
   "name": "jaco-autonomus-ide",
   "private": true,
-  "version": "0.25.19",
+  "version": "0.25.24",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -80,7 +80,7 @@
     "recharts": "^3.10.0",
     "stripe": "^22.5.0",
     "three": "0.186.1",
-    "vite": "^6.4.5",
+    "vite": "^6.4.6",
     "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
@@ -93,7 +93,7 @@
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
-    "vite": "^6.4.5"
+    "vite": "^6.4.6"
   },
   "bin": {
     "jaco": "./dist/server.cjs"

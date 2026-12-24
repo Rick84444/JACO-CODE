@@ -40,7 +40,9 @@ import { NovaTractionEngine } from './src/server/nova/traction.js';
 import { IntuitionContractStore } from './src/server/autonomy/intuitionContractStore.js';
 import { createDesktopRouter } from './src/server/desktop/router.js';
 import { desktopTakeoverState } from './src/server/desktop/desktopTakeover.mjs';
-import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES } from './src/server/desktop/desktopHandsOff.js';
+import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES, BLOCKED_TITLE_PATTERN } from './src/server/desktop/desktopHandsOff.js';
+import { createScreenSession } from './src/server/screen/screenSession.mjs';
+import { createScreenControl } from './src/server/screen/screenControl.mjs';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
 import { readWork } from './src/server/connected/workFeed.mjs';
@@ -103,6 +105,7 @@ import { MCP_INTEGRATION_CATALOG, pluginLoginPreset, marketplaceEntries, financi
 import { searchPluginRegistry } from './src/server/mcp/pluginRegistry.mjs';
 import { readGithubActions } from "./src/server/github/githubActions.mjs";
 import { createHuggingFaceAccount } from "./src/server/huggingface/huggingFaceAccount.mjs";
+import { eyesTopic, desktopFacts } from "../agents/lib/aura-immediate-context.mjs";
 import { auraChatViaSeer, AURA_CANONICAL_OBJECTIVE } from "../agents/lib/aura-seer-chat.mjs";
 import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget } from "../agents/lib/aura-always-answers.mjs";
 import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
@@ -111,11 +114,13 @@ import { admitAuraGoal, auraGoalReceipt } from "./src/server/connected/auraGoalA
 import { WORKSPACE_CONTROL_INSTRUCTION, STAGE_CONTROL_INSTRUCTION, workspaceReplyText, desktopAppCatalog, validateDesktopWindow, DESKTOP_CONTROL_INSTRUCTION } from "./src/lib/workspaceActions.mjs";
 import { PERFORMANCE_INSTRUCTION } from "./src/lib/auraPerformance.mjs";
 import { operatorStageAssets } from "./operator-stage/assets.mjs";
+import { createGlassVoice, mountGlassVoice } from "./src/server/connected/glassVoice.mjs";
 import { webSearch } from "./src/server/mcp/webSearch.mjs";
 import { geminiSpeak, geminiSpeakStream } from "./src/server/connected/geminiVoice.mjs";
 import { createStackRepair } from "./src/server/connected/stackRepair.mjs";
 import { createPiperVoice } from "./src/server/connected/piperVoice.mjs";
 import { renewStandingGrants } from "./src/server/desktop/grantAtStart.mjs";
+import { desktopGrantRequest } from "./src/server/desktop/grantAtStart.mjs";
 const repairStack = createStackRepair();
 import { answerVoiceMessageThroughAura, createVoiceChannel, createMissionNotifier, synthesize as synthesizeVoice } from "./src/server/connected/voiceChannel.mjs";
 import { qrSvg } from "./src/server/connected/qrSvg.mjs";
@@ -160,7 +165,7 @@ import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, v
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
-import { createPlanComments, createBoardStart, createGoalIntake, awaitingPlans, goalsToShow, planView } from "./src/server/connected/auraPlan.mjs";
+import { createPlanComments, createBoardStart, createGoalIntake, awaitingPlans, goalsToShow, planView, boardMissionPlan } from "./src/server/connected/auraPlan.mjs";
 import { createLiveView } from './src/server/connected/liveView.mjs';
 import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
@@ -300,6 +305,13 @@ const standingGrants = renewStandingGrants({
   desktop: desktopHandsOff,
   env: process.env,
   log: (level, message) => console[level === 'warn' ? 'warn' : 'log'](`[grant-at-start] ${message}`),
+});
+const screenControl = createScreenControl({
+  desktop: desktopHandsOff, standing: () => desktopGrantRequest(process.env),
+  // An explicit yes in the Approval Center counts even when the grant at start is switched off.
+  onApproval: () => desktopGrantRequest({ ...process.env, JACO_DESKTOP_GRANT_AT_START: '1' }),
+  standingExpiry: standingGrants.applied.find((item: any) => item.surface === 'desktop' && item.state === 'ACTIVE')?.expiresAt || null,
+  log: message => console.log(`[screen-control] ${message}`),
 });
 const handsOffPlans = createHandsOffPlanRunner(handsOff, WORKSPACE_ROOT);
 const novaTraction = new NovaTractionEngine();
@@ -1237,6 +1249,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
     res.json({ success: true, explicitSelection: true, engines: { gemini: Boolean(process.env.GEMINI_API_KEY), neural: 'not-probed', piper: piperVoice.available() } });
   });
   mountAuraCallRoutes(app, createAuraCallBroker(), requireLocalUi);
+  mountGlassVoice(app, createGlassVoice(), requireLocalUiSameOrigin);
   app.post('/api/aura/voice/speak', requireLocalUiSameOrigin, async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
     if (!text.trim() || text.length > 6000) return res.status(400).json({ success: false, error: 'VOICE_TEXT_INVALID' });
@@ -1705,7 +1718,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.19',
+    version: '0.25.24',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -2305,6 +2318,7 @@ const notifyPhone = async (action) => {
       });
     }
 
+    items.push(...screenControl.approvals());
     for (const proposal of toolProposals.list().filter((item: any) => item.status === 'PENDING')) {
       items.push({
         id: `tool:${proposal.id}`,
@@ -3023,6 +3037,16 @@ const notifyPhone = async (action) => {
     protectedRoots: [process.env.JACO_WORKSPACE_ROOT, process.env.JACO_DATA_DIR, process.env.JACO_STATE_DIR],
     queue: (action: any) => { pendingActions.push(action as PendingAction); },
     runtimeInfo: () => { try { return { version: JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version }; } catch { return {}; } },
+    // Eyes and hands for any connected assistant, over the same perception stream, grant and verified executor.
+    // Pixels leave the computer only with the operator's existing image opt-in.
+    screen: createScreenSession({
+      observe: hwnd => desktopHandsOff.observe(hwnd), listWindows: () => desktopHandsOff.listWindows(-1),
+      execute: action => desktopHandsOff.executeVerified(action), grant: () => screenControl.grant(),
+      frame: () => inspectPublishedFrame(witnessStreamDir()), imagesAllowed: () => process.env.NOVA_ALLOW_CLOUD_IMAGES === '1',
+      // The operator's switches in Capabilities, read at every call like the desktop API does.
+      taskEnabled: (task: string) => connectedRuntime.capabilities?.isTaskEnabled?.(task) !== false && operatorTaskEnabled(WORKSPACE_ROOT, task),
+      blockedProcesses: BLOCKED_PROCESSES, blockedTitle: new RegExp(BLOCKED_TITLE_PATTERN.replace('(?i)', ''), 'i'), askForControl: (label: string) => screenControl.ask(label),
+    }),
     // One eyes-and-hands status from the existing surfaces; nothing new is started here.
     eyesHandsStatus: async () => {
       const part = async (run: () => Promise<any>) => { try { return await run(); } catch (error: any) { return { evidenceState: 'UNAVAILABLE', error: String(error?.message || error).slice(0, 200) }; } };
@@ -3103,6 +3127,10 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/workspace/command', requireLocalUi, workspaceRoute('command', req => linkWorkspace.command({ name: String(req.body?.name || ''), chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', (req, print) => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined }, { onOutput: print })));
   app.post('/api/aura/workbench/link/workspace/eyes-hands', requireLocalUi, workspaceRoute('eyes-hands', () => linkWorkspace.eyesHands()));
+  // The holder comes from the signed-in connection at the gateway; an assistant cannot choose it.
+  const screenHolder = (req: express.Request) => /^[a-f0-9]{16,64}$/.test(String(req.body?.holder || '')) ? String(req.body.holder) : 'local';
+  app.post('/api/aura/workbench/link/workspace/screen-see', requireLocalUi, workspaceRoute('screen-see', req => linkWorkspace.screenSee({ holder: screenHolder(req), hwnd: req.body?.window == null ? undefined : Number(req.body.window), image: req.body?.image !== false })));
+  app.post('/api/aura/workbench/link/workspace/screen-act', requireLocalUi, workspaceRoute('screen-act', req => linkWorkspace.screenAct({ holder: screenHolder(req), viewId: String(req.body?.viewId || '').slice(0, 40), element: Number(req.body?.element), action: String(req.body?.action || '').slice(0, 20), text: typeof req.body?.text === 'string' ? req.body.text : undefined, image: req.body?.image !== false, done: req.body?.done === true, release: req.body?.release === true, chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/processes', requireLocalUi, workspaceRoute('processes', req => linkWorkspace.processes({ limit: Number(req.body?.limit) || 60 })));
   app.post('/api/aura/workbench/link/workspace/kill-process', requireLocalUi, workspaceRoute('kill-process', req => linkWorkspace.killProcess({ pid: Number(req.body?.pid), expectedName: String(req.body?.expectedName || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) })));
   // One approval per mission, given by the operator in JACO's own page on this computer.
@@ -3186,15 +3214,30 @@ const notifyPhone = async (action) => {
         observed: (() => { try { return capabilityView(); } catch { return null; } })(),
       };
       const startedAt = boardStart.read();
-      const awaiting = awaitingPlans(graphs, goalIntake.list(), planComments.list(), { since: startedAt });
-      const plans = [...awaiting, ...goalsToShow(graphs, planComments.list(), Math.max(0, 10 - awaiting.length), startedAt).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }))];
+      // The planner writes missions to the agent board; SEER holds older graphs. One plan, both
+      // stores, board wins on the same goal — otherwise planned missions read NO_MISSION_GRAPH_YET.
+      let boardMissions: any[] = [];
+      try { boardMissions = agentBoard.view().missions || []; } catch { /* SEER graphs still show */ }
+      const boardIds = new Set(boardMissions.map((m: any) => String(m.id).replace(/^goal:/, '')));
+      const merged = [...boardMissions, ...graphs.filter((g: any) => !boardIds.has(String(g.id).replace(/^goal:/, '')) && !boardIds.has(g.policy?.strategic_goal_id))];
+      // Awaiting is judged against the goals actually shown: a graph beyond the window must not
+      // suppress the admitted mission's row, or it is invisible on every surface again.
+      const shown = goalsToShow(merged, planComments.list(), 10, startedAt);
+      const awaiting = awaitingPlans(shown, goalIntake.list(), planComments.list(), { since: startedAt });
+      const plans = [...awaiting, ...shown.slice(0, Math.max(0, 10 - awaiting.length)).map((g: any) => Array.isArray(g.moves)
+        ? boardMissionPlan(g, { comments: planComments.list(String(g.id).replace(/^goal:/, '')), skills, language, available })
+        : planView(g, { comments: planComments.list(g.id), skills, language, available }))];
       res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and
       // receipts live in the runtime, so answer 200 with the exact graph
       // error instead of a 503 that hides everything else.
-      const awaiting = awaitingPlans([], goalIntake.list(), planComments.list(), { since: boardStart.read() });
-      res.json({ success: true, plans: awaiting, degraded: true, graphError: String(error?.message || error) });
+      let boardMissions: any[] = [];
+      try { boardMissions = agentBoard.view().missions || []; } catch { /* intake still shows */ }
+      const shownBoard = goalsToShow(boardMissions, planComments.list(), 10, boardStart.read());
+      const awaiting = awaitingPlans(shownBoard, goalIntake.list(), planComments.list(), { since: boardStart.read() });
+      const plans = [...awaiting, ...shownBoard.slice(0, Math.max(0, 10 - awaiting.length)).map((g: any) => boardMissionPlan(g, { comments: planComments.list(String(g.id).replace(/^goal:/, '')) }))];
+      res.json({ success: true, plans, degraded: true, graphError: String(error?.message || error) });
     }
   });
   // Aura's own notes on a step (what it found, why it stopped, which helpers it created). Token-protected: only the
@@ -3959,6 +4002,8 @@ const notifyPhone = async (action) => {
           action.status = 'rejected';
           outcome = 'rejected';
         } else throw new Error('INVALID_ACTION_DECISION');
+      } else if (kind === 'screen') {
+        outcome = screenControl.decide(id, decision).state === 'GRANTED' ? 'applied' : 'rejected';
       } else if (kind === 'job') {
         if (decision === 'approve') {
           if (!approve(id, 'Aura Approval Center')) throw new Error('JOB_NOT_PENDING');
@@ -6680,6 +6725,7 @@ const notifyPhone = async (action) => {
         activeFilePath,
         targetSubAgent,
         messagesHistory: messagesHistory || [],
+        desktopSnapshot: eyesTopic(userMsg,messagesHistory) ? desktopFacts(desktopHandsOff,()=>inspectPublishedFrame(witnessStreamDir())) : null,
         ragContext,
         chatMode: planningMode ? 'planning' : questionMode ? 'manual' : 'action',
         persona: auraState?.currentPersona || "default",
@@ -7085,7 +7131,7 @@ const notifyPhone = async (action) => {
       version: "0.21.0",
       description: "Local-first autonomous engineering runtime. Live capabilities and external endpoints must be observed or explicitly configured by this installation.",
       author: "Dick Jacobsson",
-      license: "MIT",
+      license: "Proprietary",
       endpoints: {
         agentCardUrl: "/api/a2a/agentcard.json",
         invokeUrl: "/api/a2a/invoke",
@@ -8841,7 +8887,7 @@ const notifyPhone = async (action) => {
   // chat and voice are local only), and a release without the stage files falls back to the IDE.
   const stageAssets = operatorStageAssets(RELEASE_ROOT);
   const stageReady = stageAssets.available();
-  app.get(['/', '/stage.css', '/stage.js', '/setup.js', '/setup-steps.mjs', '/init-guard.js', '/vendor/*'], (req, res, next) => {
+  app.get(['/', '/stage.css', '/stage.js', '/setup.js', '/setup-steps.mjs', '/init-guard.js', '/talk.html', '/talk.js', '/vendor/*'], (req, res, next) => {
     if (!stageReady || (req as any).ideSession || (ideHost() && req.hostname === ideHost())) return next();
     const asset = stageAssets.resolve(req.path);
     if (!asset) return next();

@@ -5,6 +5,7 @@ import { createWitnessPerception, witnessStreamDir, continuousPerceptionEnabled,
 import { virtualInputGrant } from './lib/aura-desktop-virtual-input.mjs';
 import { createInputBridgeDaemon } from './lib/input-bridge-daemon.mjs';
 import { createComputerStage } from './lib/computer-stage.mjs';
+import { glassPlaceStore } from './lib/aura-glass-chat.mjs';
 import { createOperatorPresence } from './lib/operator-presence.mjs';
 import { compactPlannerStep, focusPlannerToolDescriptions } from './lib/context-packet.mjs';
 import { localCommandHint, shellHostGuidance } from './lib/local-command-inventory.mjs';
@@ -776,8 +777,9 @@ const INPUT_BRIDGE = join(__dirname, "input-bridge.ps1");
 // parallel screenshot store or second image-capture implementation.
 export const computerScreenshotPath = () => missionScreenshotPath();
 
-// What the person sees while Aura uses the mouse and keyboard: a glass keyboard and a pointer.
-export const computerStage=createComputerStage({language:()=>readOperatorLanguage()||'en'});
+// What the person sees while Aura uses the mouse and keyboard: a glass keyboard, a pointer and a small chat.
+export const computerStage=createComputerStage({language:()=>readOperatorLanguage()||'en',
+  chat:{runtimeUrl:()=>process.env.JACO_RUNTIME_URL||CONFIG.runtimeUrl,place:glassPlaceStore(join(STATE_DIR,'aura-glass-chat.json'))}});
 const inputBridgeDaemon=createInputBridgeDaemon(INPUT_BRIDGE,{onStage:computerStage.show});
 // Isolate a timed-out capture from the actuator. This second bridge is only
 // called with the fixed read-only window_frame operation below.
@@ -2146,7 +2148,8 @@ const missionClient = DEVICE_MODE
 // generic "configuration invalid". Aura remains the sole operator ingress
 // for goals; the GitHub inbox is a transport into the same durable Mission
 // Bus, so Aura-only mode no longer switches it off. The only off switches
-// are explicit: JACO_GITHUB_CONTROL=0/off/false/no, or a Lite download with
+// are explicit: JACO_GITHUB_CONTROL=0/off/false/no, an installed copy (no
+// source checkout; decided in github-control-inbox.mjs) or a Lite download with
 // no repository of its own (a Lite installation must never take commands
 // from the maintainers' GitHub repository). Either way the exact reason is
 // carried in githubControl.disabledReason and logged at start, never silent.
@@ -2438,6 +2441,7 @@ let reportOverlay = () => {};
 async function executeWithOverlay(task, state, mission) {
   const phase = BROWSER_TASKS.has(task.type) ? 'BROWSER'
     : task.type?.startsWith('desktop-') ? 'DESKTOP' : 'EXECUTING';
+  computerStage.task(mission?.id);
   reportOverlay(phase, mission?.id);
   const result = await executeTask(task, state, mission);
   reportOverlay('CHECKING', mission?.id);
@@ -2445,6 +2449,7 @@ async function executeWithOverlay(task, state, mission) {
 }
 
 async function reportMissionActivity({ phase, missionId }) {
+  computerStage.task(phase === 'READY' ? '' : missionId);
   reportOverlay(phase, missionId);
   try { await activeWorkplace?.setActivity(phase === 'READY' ? 'READY' : 'BUSY', missionId); }
   catch (error) { log('warn', 'workplace', 'Activity report failed: ' + error.message); }

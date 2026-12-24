@@ -287,7 +287,10 @@ public class WinInput {
     bool same=SameForeground();if(!same)FocusDrifted=true;return same;
   }
 
+  // Every input says that it is Aura's, so that the chat on the glass never takes it for the person's. The signature "JACO".
+  static readonly IntPtr Mine = new IntPtr(0x4A41434F);
   public static void SendChecked(INPUT[] inputs) {
+    for (int n = 0; n < inputs.Length; n++) { if (inputs[n].type == 0) inputs[n].u.mi.dwExtraInfo = Mine; else inputs[n].u.ki.dwExtraInfo = Mine; }
     AssertTarget(pointRequired);
     AssertLive();
     DispatchAttempted=true;
@@ -440,7 +443,13 @@ public class WinInput {
     int pace=Staged?Math.Max(12,Math.Min(45,4000/text.Length)):12;
     bool hidden=Staged&&Hidden();
     IntPtr layout=TargetLayout();
+    POINT start,now;
+    bool placed=GetCursorPos(out start);
     for(int i=0;i<text.Length;i++){
+      // The person takes the mouse in the middle of a text: stop at this character. What was typed stays, and the
+      // outcome is reported as unknown so that the field is looked at again before anything more is typed.
+      if(placed&&GetCursorPos(out now)&&Math.Abs(now.X-start.X)+Math.Abs(now.Y-start.Y)>3)
+        throw new InvalidOperationException("OPERATOR_ACTIVE_AURA_YIELDED");
       ushort[] pressed=RealKeys(text[i],layout);
       INPUT[] pair=new INPUT[2];
       if(pressed!=null)pair=Strokes(pressed,layout);

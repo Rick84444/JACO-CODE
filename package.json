@@ -1,6 +1,6 @@
 {
   "name": "jaco-autonomus-ide",
-  "version": "0.25.19",
+  "version": "0.25.24",
   "description": "JACO: model-agnostic local runtime for persistent, policy-bound and verifiable agent execution.",
   "type": "module",
   "main": "./agents/hands-off-agent.mjs",
@@ -45,7 +45,7 @@
     "email": "hello@jacocode.com",
     "url": "https://jacocode.com"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "https://github.com/Rick84444/jaco-code.git"
@@ -79,7 +79,7 @@
     "pm2": "^7.1.2"
   },
   "devDependencies": {
-    "vite": "^8.3.6"
+    "vite": "^8.4.5"
   },
   "files": [
     "JACO-Terminal.cmd",

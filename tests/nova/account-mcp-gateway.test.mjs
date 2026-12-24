@@ -1311,3 +1311,33 @@ test('workshop is not sent to an installed 0.25.5 computer', async () => {
   assert.equal(old.reason, 'NOT_AVAILABLE_ON_THIS_COMPUTER_YET');
   assert.equal(pc.seen.some(r => r.path.includes('/develop/')), false);
 });
+
+test('jaco_see and jaco_act: any client, picture as its own block, the turn follows the sign-in, nothing is sent twice', async () => {
+  const w = world(), png = Buffer.from([137, 80, 78, 71]).toString('base64');
+  const view = { viewId: 'view-0123456789ab', window: { hwnd: 7, title: 'Notes', process: 'notepad' }, elements: [{ n: 1, type: 'Button', label: 'Save', can: ['click'] }], turn: { state: 'FREE' }, image: { data: png, mimeType: 'image/png', width: 10, height: 5, scale: 1, at: 'now' } };
+  let reply = () => ({ success: true, ...view });
+  const { seen } = await w.pc('alice', rpc => ({ status: 200, body: reply(rpc) }));
+  const first = (await w.connect('alice')).tokens.access_token, second = (await w.connect('alice')).tokens.access_token;
+  const looked = await w.call(first, 'jaco_see', { window: '7' });
+  assert.deepEqual(looked.content.map(c => c.type), ['text', 'image']); assert.equal(looked.content[1].data, png);
+  assert.ok(!looked.content[0].text.includes(png), 'the picture is not repeated as text'); assert.equal(looked.structuredContent.elements[0].label, 'Save');
+  assert.equal(seen.at(-1).body.window, 7);
+  reply = () => { const { image, ...plain } = view; return { success: true, ...plain, imageUnavailable: 'SCREEN_IMAGES_NOT_ALLOWED' }; };
+  const plain = await w.call(second, 'jaco_see', { image: 'no' });
+  assert.equal(plain.content.length, 1); assert.equal(seen.at(-1).body.image, false);
+  const holders = seen.map(r => r.body.holder); assert.match(holders[0], /^[a-f0-9]{32}$/); assert.notEqual(holders[0], holders[1], 'two sign-ins take turns');
+  const args = { viewId: view.viewId, element: '1', action: 'click', requestId: 'screen-click-0001', chat: 'Any model' };
+  reply = () => ({ success: true, status: 'WAITING_FOR_TURN', turn: { heldBy: 'Claude', position: 1, retryAfterMs: 5000 } });
+  const wait = await w.call(first, 'jaco_act', args); assert.equal(wait.structuredContent.state, 'WAITING_FOR_TURN'); assert.equal(wait.structuredContent.heldBy, 'Claude');
+  reply = () => ({ success: true, actionId: 'action-1797890814531-71fec6b5', status: 'DONE', verified: true, screen: { outcome: 'CHANGED', view: { ...view, viewId: 'view-ba9876543210' } } });
+  const acted = await w.call(first, 'jaco_act', { ...args, last: 'yes' });
+  assert.equal(acted.structuredContent.outcome, 'CHANGED'); assert.equal(acted.structuredContent.viewId, 'view-ba9876543210'); assert.equal(acted.content[1].type, 'image'); assert.equal(seen.at(-1).body.done, true);
+  reply = () => ({ success: true, status: 'NEEDS_APPROVAL', request: { state: 'WAITING_FOR_USER', id: 'x' } });
+  const ask = (await w.call(first, 'jaco_act', { ...args, requestId: 'screen-click-0002' })).structuredContent; assert.equal(ask.state, 'NEEDS_APPROVAL'); assert.equal(ask.approveUrl, ORIGIN + '/link/remote.html#decisions');
+  reply = () => ({ success: true, status: 'NEEDS_APPROVAL', request: { state: 'DECLINED', retryAfterMs: 600000 } });
+  const no = (await w.call(first, 'jaco_act', { ...args, requestId: 'screen-click-0002' })).structuredContent; assert.equal(no.declined, true); assert.equal(no.approveUrl, undefined);
+  const sent = seen.length; assert.equal((await w.call(first, 'jaco_act', { ...args, last: 'yes' })).structuredContent.state, 'ALREADY_SENT'); assert.equal(seen.length, sent);
+  const refused = await (await w.rpc(first, 'tools/call', { name: 'jaco_act', arguments: { ...args, holder: 'x' } })).json(); assert.match(refused.error.message, /unknown argument/);
+  const reader = (await w.connect('alice', { ticked: ['jaco.read', 'jaco.tools'] })).tokens.access_token;
+  assert.equal((await w.call(reader, 'jaco_act', args)).structuredContent.error, 'PERMISSION_MISSING');
+});

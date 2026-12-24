@@ -171,6 +171,51 @@ try {
           if ($ownedFixture -and !$ownedFixture.HasExited) { $ownedFixture.Kill(); $ownedFixture.WaitForExit() }
         }
       }
+      if ($result.ExitCode -eq 0) {
+        # The installed copy in $InstallDir came from the same Setup, so it is the reference for a complete install.
+        function Assert-CompleteInstall([string]$Step) {
+          $wrong = @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File | Where-Object { $_.Name -notmatch '^unins\d+\.' } | Where-Object {
+            $installed = Get-Item -LiteralPath (Join-Path $perUser $_.FullName.Substring($InstallDir.TrimEnd('\').Length + 1)) -ErrorAction SilentlyContinue
+            !$installed -or $installed.Length -ne $_.Length
+          })
+          if ($wrong.Count) { throw "CI_SETUP_${Step}_LEFT_INCOMPLETE_INSTALL:$($wrong.Count)" }
+        }
+        # Something (guardian, sign-in autostart, a connected chat) keeps starting JACO's own Node while Setup copies.
+        $stopFlag = Join-Path $ProofDir 'stop-restarter.txt'
+        $restarterFile = Join-Path $ProofDir 'restarter.ps1'
+        Set-Content -LiteralPath $restarterFile -Encoding UTF8 -Value @"
+while (!(Test-Path -LiteralPath '$stopFlag')) {
+  try { Start-Process -FilePath '$node' -ArgumentList '-e','"setTimeout(() => {}, 20000)"' -WindowStyle Hidden } catch {}
+  Start-Sleep -Seconds 3
+}
+"@
+        $restarter = Start-Process -FilePath powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $restarterFile) -WindowStyle Hidden -PassThru
+        try {
+          $busyLog = Join-Path $ProofDir 'setup-RESTARTED.log'
+          $busy = Start-Process -FilePath $setup -ArgumentList ($setupArgs + '/JACOQUIESCE=1' + ('/LOG="{0}"' -f $busyLog)) -PassThru -Wait
+          if ($busy.ExitCode -ne 0) { throw "CI_STANDARD_USER_SETUP_RESTARTED_FAILED:$($busy.ExitCode)" }
+          Assert-CompleteInstall 'RESTARTED'
+        } finally {
+          Set-Content -LiteralPath $stopFlag -Value 'stop'
+          if (!$restarter.WaitForExit(15000)) { $restarter.Kill() }
+        }
+        # A Setup that has to give up halfway must not leave a half new, half old JACO that can start.
+        $blocked = Join-Path $perUser 'runtime\dist\server.cjs'
+        $hold = [IO.File]::Open($blocked, 'Open', 'Read', 'None')
+        try {
+          $halfLog = Join-Path $ProofDir 'setup-HALFWAY.log'
+          $half = Start-Process -FilePath $setup -ArgumentList ($setupArgs + '/JACOQUIESCE=1' + ('/LOG="{0}"' -f $halfLog)) -PassThru -Wait
+        } finally { $hold.Dispose() }
+        if ($half.ExitCode -eq 0) { throw 'CI_SETUP_HALFWAY_EXPECTED_FAILURE' }
+        if (Test-Path -LiteralPath $node) { throw 'CI_SETUP_HALFWAY_LEFT_RUNNABLE_MIX' }
+        # The same Setup run once more repairs it.
+        $repairLog = Join-Path $ProofDir 'setup-REPAIR.log'
+        $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $repairLog)) -PassThru -Wait
+        if ($result.ExitCode -ne 0) { throw "CI_STANDARD_USER_SETUP_REPAIR_FAILED:$($result.ExitCode)" }
+        Assert-CompleteInstall 'REPAIR'
+        if (Test-Path -LiteralPath "$node.setup-hold") { throw 'CI_SETUP_LEFT_HOLD_FILE' }
+        Set-Content -LiteralPath (Join-Path $ProofDir 'upgrade-restart-ok.txt') -Value 'standard-user-upgrade-restart-ok'
+      }
     } else {
       $clock = [Diagnostics.Stopwatch]::StartNew()
       $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
@@ -247,7 +292,7 @@ try {
   $installArg = if ($ProfileOnly) { 'profile-only' } else { $install }
   $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}" "{3}" "{4}"' -f $childFile,$installArg,$proofDir,$userSid,$mode
   $child = Start-Process -FilePath $powershell -ArgumentList $args -Credential $credential -LoadUserProfile -WindowStyle Hidden -WorkingDirectory $proofDir -PassThru
-  if (!$child.WaitForExit(600000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
+  if (!$child.WaitForExit(1200000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
   $tempVerified = (Get-Content -LiteralPath (Join-Path $proofDir 'temp-ok.txt') -ErrorAction SilentlyContinue) -eq 'standard-user-temp-ok'
   if ($tempVerified) { Write-Host 'JACO_STANDARD_USER_TEMP_WRITE_READ_VERIFIED' }
   foreach ($line in @(Get-Content -LiteralPath (Join-Path $proofDir 'timings.txt') -ErrorAction SilentlyContinue)) {
@@ -258,6 +303,10 @@ try {
       throw 'CI_STANDARD_USER_UPGRADE_LOCK_PROOF_MISSING'
     }
     Write-Host 'JACO_STANDARD_USER_UPGRADE_WITH_LOCK_AND_UNRELATED_NODE_VERIFIED'
+    if ((Get-Content -LiteralPath (Join-Path $proofDir 'upgrade-restart-ok.txt')) -ne 'standard-user-upgrade-restart-ok') {
+      throw 'CI_STANDARD_USER_UPGRADE_RESTART_PROOF_MISSING'
+    }
+    Write-Host 'JACO_STANDARD_USER_UPGRADE_WHILE_JACO_RESTARTS_AND_HALFWAY_REPAIR_VERIFIED'
   }
   if ($child.ExitCode -ne 0) {
     $fail = Get-Content -LiteralPath (Join-Path $proofDir 'failed.txt') -ErrorAction SilentlyContinue
@@ -266,7 +315,7 @@ try {
     if ($summary -match '^state=[A-Z]+ phase=[a-zA-Z:-]+ cause=[A-Z_]+ runtime=[A-Z,]+ workplace=[A-Z,]+$') {
       Write-Host "CI_STANDARD_USER_EDITOR_MCP_STARTUP:$summary"
     }
-    if ($fail -match '^CI_STANDARD_USER_SETUP_(INSTALL|REINSTALL)_FAILED:') {
+    if ($fail -match '^CI_STANDARD_USER_SETUP_(INSTALL|REINSTALL|RESTARTED|REPAIR)_FAILED:') {
       $setupLog = Join-Path $proofDir "setup-$($Matches[1]).log"
       if (Test-Path -LiteralPath $setupLog) {
         Get-Content -LiteralPath $setupLog -Tail 30 | Write-Host

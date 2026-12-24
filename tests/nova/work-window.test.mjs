@@ -135,5 +135,6 @@ test('the real window opens on Windows, reads everything and closes', { skip: !w
   const files = end => fs.existsSync(dir) && fs.readdirSync(dir).some(name => name.endsWith(end));
   await window.during('test', 'exec', 'powershell: Get-Date', async () => { assert.ok(await until(() => files('.alive'), 40_000), 'the window did not start'); return { status: 'DONE', output: 'x', exitCode: 0 }; });
   assert.ok(await until(() => files('.closed'), 30_000), 'the window did not close');
-  assert.equal(files('.jsonl'), false);
+  // It says that it is closed first, so that no row is written to it any more, and removes its feed right after.
+  assert.ok(await until(() => !files('.jsonl'), 10_000), 'the window left its feed behind');
 });

@@ -2,11 +2,11 @@
 
 ## English
 
-JACO is a development project published for free use under the MIT License (see `LICENSE`). Copyright remains with the
+JACO is a proprietary development project (see `LICENSE`). Copyright remains with the
 holder named in `LICENSE`.
 
 - **No warranty.** The software is provided "as is", without warranty of any kind. The authors and copyright holder are
-  not liable for any claim, damages, data loss, costs or other liability arising from its use (MIT License).
+  not liable for any claim, damages, data loss, costs or other liability arising from its use, to the extent permitted by law.
 - **It acts on your computer.** JACO's agents can run commands, edit and delete files, open a browser and call paid model
   providers. Run it in a separate user account, a virtual machine or a sandbox, and review what it is allowed to do.
 - **Use your own keys and limits.** The repository contains no keys, wallets or accounts. You supply your own provider keys
@@ -19,7 +19,7 @@ holder named in `LICENSE`.
 
 ## Svenska
 
-JACO är ett utvecklingsprojekt som publiceras för fri användning under MIT-licensen (se `LICENSE`). Upphovsrätten
+JACO är ett proprietärt utvecklingsprojekt (se `LICENSE`). Upphovsrätten
 tillhör den som anges i `LICENSE`.
 
 - **Ingen garanti.** Programvaran tillhandahålls "i befintligt skick" utan garantier. Upphovsrättsinnehavaren och
