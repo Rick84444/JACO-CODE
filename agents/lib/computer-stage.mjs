@@ -5,6 +5,8 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { StringDecoder } from 'node:string_decoder';
+import { createGlassChat, glassChatWords } from './aura-glass-chat.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'computer-stage.ps1');
 const MAX_WAITING = 64 * 1024, MAX_FAILURES = 2;
@@ -20,21 +22,44 @@ const keyName = vk => KEY_NAMES[vk] || (vk >= 112 && vk <= 123 ? 'F' + (vk - 111
 export const computerStageEnabled = (env = process.env, platform = process.platform) =>
   platform === 'win32' && env.JACO_GLASS_KEYBOARD !== '0' && (env.JACO_GLASS_KEYBOARD === '1' || env.JACO_START_MODE === 'production');
 
-export function createComputerStage({ enabled = computerStageEnabled(), language = () => 'en', spawnImpl = spawn, script = SCRIPT } = {}) {
-  let child = null, failures = 0, said = '';
+export function createComputerStage({ enabled = computerStageEnabled(), language = () => 'en', spawnImpl = spawn, script = SCRIPT, chat = null } = {}) {
+  let child = null, failures = 0, said = '', task = '';
+  // chat: { runtimeUrl, place: { read, write }, fetchImpl }. Without it the glass is only the keyboard and the pointer.
+  const talk = chat && createGlassChat({ ...chat, language, task: () => task, show: value => { if (child) row(value); } });
   const words = () => WORDS[language() === 'sv' ? 'sv' : 'en'];
   function start() {
     if (child || !enabled || failures >= MAX_FAILURES) return child;
     try {
-      const c = spawnImpl('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
-      const gone = failed => { if (child !== c) return; child = null; said = ''; if (failed) failures++; };
+      const c = spawnImpl('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], { stdio: ['pipe', talk ? 'pipe' : 'ignore', 'ignore'], windowsHide: true });
+      const gone = failed => { if (child !== c) return; child = null; said = ''; talk?.close(); if (failed) failures++; };
       // It leaves by itself when nothing happens (code 0). Code 3: this Windows cannot keep the glass out of the way.
       c.on('exit', code => { if (code === 3) failures = MAX_FAILURES; gone(code !== 0); });
       c.on('error', () => gone(true));
       c.stdin.on('error', () => {});
       child = c;
+      if (talk) {
+        listen(c);
+        c.stdin.write(JSON.stringify({ t: 'chat', on: true, w: glassChatWords(language()), p: chat.place?.read?.() || undefined }) + '\n');
+        c.stdin.write(JSON.stringify({ t: 'task', s: task }) + '\n'); talk.rest();
+      }
     } catch { failures = MAX_FAILURES; }
     return child;
+  }
+  // The chat's own lines: what a person wrote, where they put it, and stop. Anything else is ignored.
+  function listen(c) {
+    const text = new StringDecoder('utf8'); let rest = '';
+    c.stdout?.on('data', chunk => {
+      rest += text.write(chunk);
+      for (let end; (end = rest.indexOf('\n')) >= 0;) {
+        const line = rest.slice(0, end); rest = rest.slice(end + 1);
+        let value; try { value = JSON.parse(line); } catch { continue; }
+        if (child !== c || value?.ready !== undefined) continue;
+        if (value?.t === 'place') chat.place?.write?.(value.p);
+        else Promise.resolve(talk.heard(value)).catch(() => {});
+      }
+      if (rest.length > MAX_WAITING) rest = '';
+    });
+    c.stdout?.on('error', () => {});
   }
   function row(value) {
     try {
@@ -69,6 +94,8 @@ export function createComputerStage({ enabled = computerStageEnabled(), language
       say(name ? `${word} ”${name}”` : word);
       if (r && [r.x, r.y, r.width, r.height].every(Number.isSafeInteger) && r.width > 0 && r.height > 0) row({ t: 'mark', v: [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)] });
     },
-    close() { const c = child; child = null; try { c?.stdin.end(); } catch { /* already gone */ } },
+    /** The mission that runs now, so the chat can steer or stop it. Empty when none does. */
+    task(id) { const next = id || ''; if (next === task) return; task = next; if (child && talk) { row({ t: 'task', s: task }); talk.rest(); } },
+    close() { const c = child; child = null; talk?.close(); try { c?.stdin.end(); } catch { /* already gone */ } },
   };
 }

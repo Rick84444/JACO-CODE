@@ -1,14 +1,21 @@
 # JACO glass keyboard: shows on the screen which keys and mouse buttons JACO just pressed on this computer.
 #
-# It only shows. It reads what the input bridge reports after Windows accepted the input, one JSON line at a time on its own
-# private input pipe. It never sends input, never listens to the person's keyboard or mouse, and writes nothing to disk.
-# Its windows let every click through, never take the keyboard and are left out of screenshots, so JACO Witness sees the
-# programs and not the glass. If Windows cannot give those three properties the glass closes itself (exit code 3).
+# The keyboard and the pointer only show. They read what the input bridge reports after Windows accepted the input, one JSON
+# line at a time on a private input pipe. They let every click through, never take the keyboard and are left out of
+# screenshots, so JACO Witness sees the programs and not the glass. If Windows cannot give those three properties the glass
+# closes itself (exit code 3).
+# Above the keyboard is a small chat with Aura. It is the only part a person can click. It can be moved, resized and folded,
+# is also left out of screenshots, steps aside when Aura works under it, and ignores input that was sent by a program: Aura
+# can never write to herself. What is written there goes out as one JSON line on the output pipe.
+# Nothing here sends input, listens to other programs or writes to disk.
 #
 # ASCII only: Windows PowerShell 5.1 reads a script without a byte order mark in the local code page.
 # Rows: {t:'aim',v:[x0,y0,x,y]} {t:'click',v:[x,y,button]} {t:'scroll',v:[x,y,delta]} {t:'mark',v:[x,y]}
 #       {t:'keys',v:[vk,...]} {t:'char',v:[code,vk,...]} {t:'hidden'} {t:'say',s:'...'}
-param([string]$Proof = '', [int]$IdleSeconds = 90)
+# Chat: {t:'chat',on:true,w:{words},p:{x,y,w,h,folded,small}} {t:'line',who:'you|aura|note',s:'...'} {t:'state',s:'...'} {t:'task',s:'mission id or empty'}
+#       {t:'mic',on:true} {t:'draft',s:'words being spoken'}
+# Out:  {"t":"mic"} {"t":"send","s":"...","task":"..."} {"t":"stop","task":"..."} {"t":"place","p":{...}}
+param([string]$Proof = '', [int]$IdleSeconds = 90, [switch]$ChatProof)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Web.Extensions
 $refs = @([System.Windows.Window], [System.Windows.Media.Visual], [System.Windows.Threading.Dispatcher], [System.Xaml.XamlReader], [System.Web.Script.Serialization.JavaScriptSerializer] | ForEach-Object { $_.Assembly.Location })
@@ -39,7 +46,25 @@ public static class Native {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
-  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+  [StructLayout(LayoutKind.Sequential)] struct SOURCE { public int Device, Origin; }
+  [DllImport("user32.dll")] static extern bool GetCurrentInputMessageSource(out SOURCE source);
+  [DllImport("user32.dll")] static extern IntPtr GetMessageExtraInfo();
+  // Asked while the message is fresh from Windows: sent by a program, or marked as Aura's own by the input bridge.
+  public static bool Sent() { return Origin() == 2 || (GetMessageExtraInfo().ToInt64() & 0xFFFFFFFF) == 0x4A41434F; }
+  // 0 unknown, 1 a device, 2 a program, 4 Windows itself.
+  public static int Origin() { SOURCE s; return GetCurrentInputMessageSource(out s) ? s.Origin : 0; }
+  // The chat takes clicks. While Aura works under it, it lets them through.
+  public static bool Chat(IntPtr hwnd) {
+    SetWindowLong(hwnd, -20, GetWindowLong(hwnd, -20) | 0x80 | 0x80000);
+    uint now;
+    return SetWindowDisplayAffinity(hwnd, 0x11) && GetWindowDisplayAffinity(hwnd, out now) && now == 0x11;
+  }
+  struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+  public static int[] Bounds(IntPtr hwnd) { RECT r; GetWindowRect(hwnd, out r); return new[] { r.L, r.T, r.R - r.L, r.B - r.T }; }
+  public static void Through(IntPtr hwnd, bool on) { int now = GetWindowLong(hwnd, -20); SetWindowLong(hwnd, -20, on ? now | 0x20 : now & ~0x20); }
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
   [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint MapVirtualKeyEx(uint code, uint kind, IntPtr layout);
@@ -79,12 +104,14 @@ public class Stage {
   readonly Dictionary<int, List<GlassKey>> keys = new Dictionary<int, List<GlassKey>>();
   readonly List<GlassKey> letters = new List<GlassKey>();
   readonly IntPtr layout;
+  readonly ScaleTransform size = new ScaleTransform(1, 1);
+  Talk talk;
   Window board, pointer; IntPtr boardHandle, pointerHandle;
   public Border Panel; Border sheen; TextBlock caption, tail; Ellipse ring; Polygon arrow;
   DispatcherTimer quiet, idle, glide; bool atTop; string typed = "";
   int fromX, fromY, toX, toY; DateTime glideFrom;
 
-  static Brush Ink(byte a, byte r, byte g, byte b) { var x = new SolidColorBrush(Color.FromArgb(a, r, g, b)); x.Freeze(); return x; }
+  public static Brush Ink(byte a, byte r, byte g, byte b) { var x = new SolidColorBrush(Color.FromArgb(a, r, g, b)); x.Freeze(); return x; }
   static Brush Fade(params object[] stops) {
     var x = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0.25, 1) };
     for (int i = 0; i < stops.Length; i += 2) x.GradientStops.Add(new GradientStop((Color)stops[i], Convert.ToDouble(stops[i + 1])));
@@ -145,12 +172,12 @@ public class Stage {
       GradientStops = new GradientStopCollection { new GradientStop(C(95, 255, 255, 255), 0), new GradientStop(C(14, 255, 255, 255), 0.28), new GradientStop(C(0, 255, 255, 255), 0.5), new GradientStop(C(40, 186, 230, 253), 1) } } };
     glass.Children.Add(sheen);
     glass.Children.Add(new Border { Padding = new Thickness(12, 9, 12, 11), Child = rows });
-    return new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1.3), Child = glass, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+    return new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1.3), Child = glass, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 12), LayoutTransform = size,
       Background = Ink(118, 9, 24, 42), BorderBrush = Fade(C(225, 255, 255, 255), 0, C(70, 186, 230, 253), 0.6, C(150, 255, 255, 255), 1) };
   }
   static Panel Row(Panel to) { var r = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center }; to.Children.Add(r); return r; }
 
-  static Window Bare(double w, double h) {
+  public static Window Bare(double w, double h) {
     return new Window { WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, ShowInTaskbar = false, ShowActivated = false, Topmost = true, Focusable = false,
       ResizeMode = ResizeMode.NoResize, IsHitTestVisible = false, Title = "", Width = w, Height = h, Left = -4000, Top = -4000 };
   }
@@ -178,15 +205,22 @@ public class Stage {
     Ready = unseen && through && visible;
     return "{\"ready\":" + J(Ready) + ",\"leftOutOfScreenshots\":" + J(unseen) + ",\"clicksPassThrough\":" + J(through) + ",\"visible\":" + J(visible) + "}";
   }
-  public bool Ready;
+  public bool Ready, Testing;
   static string J(bool b) { return b ? "true" : "false"; }
   static DispatcherTimer Timer(double ms, Action tick) { var t = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += (s, e) => tick(); return t; }
   void Place(bool top) {
     var area = SystemParameters.WorkArea; atTop = top;
     board.Left = area.Left + (area.Width - board.Width) / 2;
-    board.Top = top ? area.Top + 4 : area.Bottom - board.Height + 12;
+    // The glass hangs at the bottom of its window, so at the top of the screen the empty part goes outside.
+    board.Top = top ? area.Top + 8 - (board.Height - Panel.ActualHeight * size.ScaleY - 12) : area.Bottom - board.Height;
   }
+  public void Shrink(bool small) { size.ScaleX = size.ScaleY = small ? 0.6 : 1; board.UpdateLayout(); Place(atTop); }
+  // Where the chat sits until the person moves it: just above the keyboard.
+  public double KeyboardTop() { return SystemParameters.WorkArea.Bottom - 12 - Panel.ActualHeight * size.ScaleY; }
+  public void Rest() { idle.Stop(); idle.Start(); }
   void Wake() {
+    // Another window can have been put on top since the last time.
+    Native.SetWindowPos(boardHandle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
     if (Panel.Opacity < 1 || quiet.IsEnabled == false) Panel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)));
     quiet.Stop(); quiet.Start(); idle.Stop(); idle.Start();
   }
@@ -198,8 +232,9 @@ public class Stage {
     At((int)(fromX + (toX - fromX) * e), (int)(fromY + (toY - fromY) * e));
     if (p >= 1) glide.Stop();
   }
-  // The glass moves to the top of the screen when the work is under it.
+  // The keyboard sits in the middle at the bottom and moves to the top when the work is under it. The chat lets the click through.
   void Clear(int x, int y) {
+    if (talk != null) talk.Aside(x, y);
     try {
       var p = Panel.PointFromScreen(new Point(x, y));
       if (p.X > -30 && p.X < Panel.ActualWidth + 30 && p.Y > -30 && p.Y < Panel.ActualHeight + 30) Place(!atTop);
@@ -222,7 +257,10 @@ public class Stage {
   public void Row(IDictionary row) {
     string kind = row["t"] as string; var list = row.Contains("v") ? row["v"] as IList : null; var v = new List<int>();
     if (list != null) foreach (var n in list) v.Add(Convert.ToInt32(n));
-    if (kind == "warm") { idle.Stop(); idle.Start(); return; }
+    if (kind == "warm") { Rest(); return; }
+    if (kind == "chat") { if (talk == null) talk = Talk.Open(this, row); return; }
+    if (kind == "test") { if (Testing && talk != null) talk.Test(row); return; }
+    if (kind == "line" || kind == "state" || kind == "task" || kind == "mic" || kind == "draft") { if (talk != null) { Rest(); talk.Row(kind, row); } return; }
     Wake();
     if (kind == "say") Say(Convert.ToString(row["s"]));
     else if (kind == "aim" && v.Count == 4) { fromX = v[0]; fromY = v[1]; toX = v[2]; toY = v[3]; glideFrom = DateTime.UtcNow; Clear(toX, toY); At(fromX, fromY); Arrow(); glide.Start(); }
@@ -256,10 +294,196 @@ public class Stage {
     var light = new Border { Background = Brushes.White, Child = new TextBlock { Text = string.Join("\n", new string[] { "Dokument", "Rad ett", "Rad tva", "Rad tre", "Rad fyra", "Rad fem", "Rad sex", "Rad sju", "Rad atta" }), FontSize = 24, Margin = new Thickness(20), Foreground = Brushes.Black } };
     var dark = new Border { Background = Fade(C(255, 30, 41, 59), 0, C(255, 88, 28, 135), 0.6, C(255, 190, 80, 40), 1) }; Grid.SetColumn(dark, 1);
     over.Children.Add(light); over.Children.Add(dark); Grid.SetColumnSpan(Panel, 2); over.Children.Add(Panel);
-    over.Measure(new Size(640, 320)); over.Arrange(new Rect(0, 0, 640, 320)); over.UpdateLayout();
-    var image = new RenderTargetBitmap(1280, 640, 192, 192, PixelFormats.Pbgra32); image.Render(over);
+    var chat = Talk.Sample(this, null); chat.VerticalAlignment = VerticalAlignment.Bottom; chat.HorizontalAlignment = HorizontalAlignment.Center; chat.Margin = new Thickness(0, 0, 0, 290); Grid.SetColumnSpan(chat, 2); over.Children.Add(chat);
+    over.Measure(new Size(960, 540)); over.Arrange(new Rect(0, 0, 960, 540)); over.UpdateLayout();
+    var image = new RenderTargetBitmap(1280, 720, 128, 128, PixelFormats.Pbgra32); image.Render(over);
     var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(image));
     using (var to = File.Create(file)) png.Save(to);
+  }
+}
+// The small chat above the keyboard. Plain words come in as rows; what the person writes goes out as rows.
+public class Talk {
+  readonly Stage stage; readonly IDictionary words;
+  readonly Window window; IntPtr handle, before;
+  Border body; DockPanel content; StackPanel lines; ScrollViewer scroll; TextBox box; TextBlock state, hint; Button stop, fold, keys, mic;
+  DispatcherTimer back, sure, idleFocus, store; string task = ""; bool folded, small, moved; double openHeight = 210; int foldedAt, handAt; string written = ""; bool own;
+  const double Least = 250;
+
+  string W(string key) { return words != null && words.Contains(key) ? Convert.ToString(words[key]) : key; }
+  static Brush Ink(byte a, byte r, byte g, byte b) { return Stage.Ink(a, r, g, b); }
+  // Plain ASCII, so the letters survive whatever code page the pipe has.
+  static void Out(object row) {
+    var line = new System.Text.StringBuilder();
+    foreach (char c in new JavaScriptSerializer().Serialize(row)) if (c < 127) line.Append(c); else line.Append("\\u").Append(((int)c).ToString("x4"));
+    Console.Out.WriteLine(line.ToString()); Console.Out.Flush();
+  }
+  static DispatcherTimer Once(double ms, Action then) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += (s, e) => { t.Stop(); then(); }; return t; }
+  // A program can also press a button or fill the field through UI Automation, without any key or click. So both need a
+  // key or a click from the person just before.
+  // This has to happen here, before the window sees the message: later on Windows no longer says where a key came from.
+  void Hand(ref MSG m, ref bool handled) {
+    bool key = m.message >= 0x100 && m.message <= 0x108, press = m.message == 0x201 || m.message == 0x204 || m.message == 0x207 || m.message == 0x203;
+    if (handled || m.hwnd != handle || !(key || press || m.message == 0x202)) return;
+    bool sent = Native.Sent(); if (Testing) seen += m.message.ToString("x") + ":" + Native.Origin() + (sent ? "- " : "+ ");
+    if (sent) handled = true; else handAt = Math.Max(1, Environment.TickCount & int.MaxValue);
+  }
+  bool Testing { get { return stage.Testing; } } string seen = "";
+  bool ByHand() { return handAt != 0 && (Environment.TickCount & int.MaxValue) - handAt < 1500; }
+  void Write(string text) { own = true; box.Text = text; own = false; }
+  static void Again(DispatcherTimer t) { t.Stop(); t.Start(); }
+
+  Button Knob(string text, string name, Action press) {
+    var b = new Button { Content = text, Focusable = false, Cursor = System.Windows.Input.Cursors.Hand, Foreground = Ink(235, 226, 242, 255), Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(7, 2, 7, 2), FontSize = 12, FontFamily = new FontFamily("Segoe UI"), ToolTip = name };
+    var shape = new FrameworkElementFactory(typeof(Border)); shape.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+    shape.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+    var inner = new FrameworkElementFactory(typeof(ContentPresenter)); inner.SetValue(FrameworkElement.MarginProperty, new Thickness(7, 2, 7, 3)); shape.AppendChild(inner);
+    b.Template = new ControlTemplate(typeof(Button)) { VisualTree = shape };
+    b.MouseEnter += (s, e) => { if (b.Tag == null) b.Background = Ink(50, 255, 255, 255); }; b.MouseLeave += (s, e) => { if (b.Tag == null) b.Background = Brushes.Transparent; };
+    System.Windows.Automation.AutomationProperties.SetName(b, name);
+    b.Click += (s, e) => { if (ByHand()) press(); };
+    return b;
+  }
+
+  public static Talk Open(Stage stage, IDictionary row) {
+    var talk = new Talk(stage, row["w"] as IDictionary);
+    return talk.Show(row.Contains("p") ? row["p"] as IDictionary : null) ? talk : null;
+  }
+  // Only the look of it, for the review picture.
+  public static Border Sample(Stage stage, IDictionary labels) {
+    var talk = new Talk(stage, labels); talk.state.Text = "Aura"; talk.stop.Visibility = Visibility.Visible;
+    talk.Line("you", "Hej"); talk.Line("aura", "Hej! Jag skriver i dokumentet nu."); talk.Line("note", "Aura tar med det."); talk.body.Width = 400; talk.body.Height = 190; return talk.body;
+  }
+  Talk(Stage owner, IDictionary labels) {
+    stage = owner; words = labels;
+    window = Stage.Bare(400, openHeight); window.IsHitTestVisible = true; window.Focusable = true; window.ResizeMode = ResizeMode.CanResizeWithGrip; window.MinWidth = Least; window.MinHeight = 38; window.Title = "Aura";
+    Build();
+  }
+  bool Show(IDictionary place) {
+    window.Content = body;
+    // Input sent by a program is refused before any part of the chat sees it.
+    ComponentDispatcher.ThreadFilterMessage += Hand;
+    window.Closing += (s, e) => { e.Cancel = true; };
+    window.Show(); handle = new WindowInteropHelper(window).Handle;
+    if (!Native.Chat(handle)) { window.Hide(); return false; }
+    Native.SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x40);
+    Settle(place);
+    back = Once(1600, () => { Native.Through(handle, false); body.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220))); });
+    sure = Once(5000, Calm);
+    // The keyboard goes back to the program the person came from, so Aura never waits for the chat.
+    idleFocus = Once(8000, GiveBack);
+    store = Once(400, Store);
+    window.LocationChanged += (s, e) => { if (moved) Again(store); };
+    window.SizeChanged += (s, e) => { if (!folded) openHeight = window.Height; if (window.IsActive && Environment.TickCount - foldedAt > 400) { moved = true; Again(store); } };
+    window.Activated += (s, e) => Again(idleFocus);
+    return true;
+  }
+  void Build() {
+    content = new DockPanel { LastChildFill = true };
+    var head = new DockPanel { Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.SizeAll, Margin = new Thickness(11, 5, 6, 3) };
+    var right = new StackPanel { Orientation = Orientation.Horizontal }; DockPanel.SetDock(right, Dock.Right);
+    stop = Knob(W("stop"), W("stop"), Stop); stop.Visibility = Visibility.Collapsed;
+    keys = Knob("\u2328", W("keys"), () => { small = !small; stage.Shrink(small); if (!moved) Above(); Store(); });
+    fold = Knob("\u2013", W("fold"), () => Fold(!folded, true));
+    mic = Knob("\uE720", W("talk"), () => Out(new Dictionary<string, object> { { "t", "mic" } })); mic.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"); mic.FontSize = 13;
+    right.Children.Add(stop); right.Children.Add(mic); right.Children.Add(keys); right.Children.Add(fold); head.Children.Add(right);
+    head.Children.Add(new TextBlock { Text = "Aura", FontWeight = FontWeights.SemiBold, FontSize = 13, FontFamily = new FontFamily("Segoe UI"), Foreground = Ink(255, 255, 255, 255), VerticalAlignment = VerticalAlignment.Center });
+    state = new TextBlock { FontSize = 12, FontFamily = new FontFamily("Segoe UI"), Foreground = Ink(235, 165, 220, 250), Margin = new Thickness(9, 1, 4, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    head.Children.Add(state);
+    head.MouseLeftButtonDown += (s, e) => { if (e.ClickCount == 2) { Fold(!folded, true); return; } moved = true; try { window.DragMove(); } catch (InvalidOperationException) { } };
+    DockPanel.SetDock(head, Dock.Top); content.Children.Add(head);
+
+    var entry = new DockPanel { Margin = new Thickness(11, 3, 14, 9) }; DockPanel.SetDock(entry, Dock.Bottom);
+    var prompt = new TextBlock { Text = "\u203A", FontFamily = new FontFamily("Consolas"), FontSize = 16, FontWeight = FontWeights.Bold, Foreground = Ink(255, 125, 211, 252), Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Top };
+    DockPanel.SetDock(prompt, Dock.Left); entry.Children.Add(prompt);
+    var both = new Grid();
+    hint = new TextBlock { Text = W("hint"), FontFamily = new FontFamily("Consolas"), FontSize = 13.5, Foreground = Ink(190, 186, 215, 235), IsHitTestVisible = false, Margin = new Thickness(2, 2, 0, 0) };
+    box = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Ink(255, 255, 255, 255), CaretBrush = Ink(255, 125, 211, 252), FontFamily = new FontFamily("Consolas"), FontSize = 13.5, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MaxHeight = 74, MaxLength = 2000, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 1, 0, 1) };
+    System.Windows.Automation.AutomationProperties.SetName(box, W("hint"));
+    box.TextChanged += (s, e) => { if (!own && !ByHand()) { if (box.Text != written) Write(written); return; } written = box.Text; hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden; Again(idleFocus); stage.Rest(); };
+    box.PreviewKeyDown += (s, e) => {
+      if (e.Key == System.Windows.Input.Key.Enter && (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift) == 0) { e.Handled = true; Send(); }
+      else if (e.Key == System.Windows.Input.Key.Escape) { e.Handled = true; GiveBack(); }
+    };
+    // Remember where the person was before the chat took the keyboard.
+    window.PreviewMouseDown += (s, e) => { var now = Native.GetForegroundWindow(); if (now != handle) before = now; };
+    both.Children.Add(hint); both.Children.Add(box); entry.Children.Add(both); content.Children.Add(entry);
+
+    lines = new StackPanel { Margin = new Thickness(11, 2, 11, 2) };
+    scroll = new ScrollViewer { Content = lines, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false }; content.Children.Add(scroll);
+    body = new Border { CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1.2), Child = content, Background = Ink(205, 8, 20, 36), BorderBrush = Ink(150, 186, 230, 253) };
+  }
+  void Above() { var area = SystemParameters.WorkArea; window.Left = area.Left + (area.Width - window.Width) / 2; window.Top = Math.Max(area.Top, stage.KeyboardTop() - window.Height - 10); }
+  static double N(IDictionary p, string key, double or) { if (p == null || !p.Contains(key) || p[key] == null) return or; try { return Convert.ToDouble(p[key]); } catch { return or; } }
+  void Settle(IDictionary p) {
+    small = p != null && p.Contains("small") && true.Equals(p["small"]); if (small) stage.Shrink(true);
+    window.Width = Math.Max(Least, Math.Min(900, N(p, "w", 400))); openHeight = Math.Max(130, Math.Min(700, N(p, "h", 210))); window.Height = openHeight;
+    double x = N(p, "x", double.NaN), y = N(p, "y", double.NaN);
+    double left = SystemParameters.VirtualScreenLeft, top = SystemParameters.VirtualScreenTop, wide = SystemParameters.VirtualScreenWidth, high = SystemParameters.VirtualScreenHeight;
+    // A place on a screen that is no longer there is forgotten.
+    if (x >= left && y >= top && x <= left + wide - 80 && y <= top + high - 38) { moved = true; window.Left = x; window.Top = y; } else Above();
+    if (p != null && p.Contains("folded") && true.Equals(p["folded"])) Fold(true, false);
+  }
+  void Store() { Out(new Dictionary<string, object> { { "t", "place" }, { "p", new Dictionary<string, object> { { "x", moved ? (object)Math.Round(window.Left) : null }, { "y", moved ? (object)Math.Round(window.Top) : null }, { "w", Math.Round(window.Width) }, { "h", Math.Round(openHeight) }, { "folded", folded }, { "small", small } } } }); }
+  void Fold(bool on, bool save) {
+    if (on == folded) return;
+    foldedAt = Environment.TickCount;
+    double low = window.Top + window.Height; if (on) openHeight = window.Height;
+    folded = on; scroll.Visibility = on ? Visibility.Collapsed : Visibility.Visible; 
+    foreach (UIElement part in content.Children) if (part is DockPanel && DockPanel.GetDock(part) == Dock.Bottom) part.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+    window.ResizeMode = on ? ResizeMode.NoResize : ResizeMode.CanResizeWithGrip;
+    window.Height = on ? 38 : openHeight; window.Top = low - window.Height;
+    fold.Content = on ? "\u25A1" : "\u2013"; fold.ToolTip = W(on ? "unfold" : "fold"); System.Windows.Automation.AutomationProperties.SetName(fold, W(on ? "unfold" : "fold"));
+    if (save) Store();
+  }
+  public void GiveBack() { idleFocus.Stop(); if (window.IsActive && before != IntPtr.Zero) Native.SetForegroundWindow(before); }
+  public void Send() {
+    string text = box.Text.Trim(); if (text.Length == 0) return;
+    Write(""); Line("you", text); Out(new Dictionary<string, object> { { "t", "send" }, { "s", text }, { "task", task } });
+    if (task.Length > 0) GiveBack();
+  }
+  void Calm() { sure.Stop(); stop.Tag = null; stop.Content = W("stop"); stop.Background = Brushes.Transparent; }
+  void Stop() {
+    if (task.Length == 0) return;
+    if (stop.Tag == null) { stop.Tag = "sure"; stop.Content = W("sure"); stop.Background = Ink(235, 185, 28, 28); sure.Start(); return; }
+    Calm(); stop.IsEnabled = false; Out(new Dictionary<string, object> { { "t", "stop" }, { "task", task } });
+  }
+  public void Line(string who, string text) {
+    var t = new TextBlock { Text = (who == "you" ? "\u203A " : "") + text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily(who == "you" ? "Consolas" : "Segoe UI"), FontSize = 13.5, Margin = new Thickness(0, 2, 0, 3),
+      Foreground = who == "you" ? Ink(255, 186, 230, 253) : who == "aura" ? Ink(255, 255, 255, 255) : Ink(220, 165, 190, 210) };
+    lines.Children.Add(t); while (lines.Children.Count > 60) lines.Children.RemoveAt(0);
+    scroll.ScrollToEnd();
+  }
+  public void Row(string kind, IDictionary row) {
+    string text = Convert.ToString(row["s"]) ?? "";
+    if (kind == "line") Line(Convert.ToString(row["who"]), text.Length > 4000 ? text.Substring(0, 4000) : text);
+    else if (kind == "state") state.Text = text;
+    else if (kind == "mic") { bool on = true.Equals(row["on"]); mic.Tag = on ? "on" : null; mic.Background = on ? Ink(255, 2, 132, 199) : Brushes.Transparent; mic.ToolTip = W(on ? "quiet" : "talk"); System.Windows.Automation.AutomationProperties.SetName(mic, W(on ? "quiet" : "talk")); }
+    else if (kind == "draft") { hint.Text = text.Length == 0 ? W("hint") : text.Length > 70 ? "\u2026" + text.Substring(text.Length - 70) : text; hint.Foreground = text.Length == 0 ? Ink(190, 186, 215, 235) : Ink(255, 186, 230, 253); }
+    else if (task != text) { task = text; Calm(); stop.IsEnabled = true; stop.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed; }
+  }
+  // Aura is about to click here. The chat lets it through and comes back.
+  public void Aside(int x, int y) {
+    try {
+      var p = body.PointFromScreen(new Point(x, y));
+      if (p.X < -12 || p.Y < -12 || p.X > body.ActualWidth + 12 || p.Y > body.ActualHeight + 12) return;
+      Native.Through(handle, true); body.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.12, TimeSpan.FromMilliseconds(90))); Again(back);
+    } catch (InvalidOperationException) { }
+  }
+  // For the Windows test only (-ChatProof): what the window is, and what a program's click and keys do to it.
+  public string Prove() {
+    window.UpdateLayout(); var mid = box.PointToScreen(new Point(box.ActualWidth / 2, 8)); var at = new Native.POINT { X = (int)mid.X, Y = (int)mid.Y };
+    bool takes = Native.WindowFromPoint(at) == handle; Aside(at.X, at.Y); bool lets = Native.WindowFromPoint(at) != handle; Native.Through(handle, false);
+    double center = window.Left + window.Width / 2, area = SystemParameters.WorkArea.Left + SystemParameters.WorkArea.Width / 2;
+    return new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "t", "proof" }, { "takesClicks", takes }, { "stepsAside", lets }, { "centered", Math.Abs(center - area) < 2 }, { "aboveKeyboard", window.Top + window.Height <= stage.KeyboardTop() },
+      { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "hwnd", handle.ToInt64() }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id }, { "rect", Native.Bounds(handle) }, { "seen", seen }, { "typing", box.IsKeyboardFocused }, { "text", box.Text }, { "height", window.Height } });
+  }
+  public void Test(IDictionary row) {
+    string what = Convert.ToString(row["s"]);
+    if (what == "prove") { Console.Out.WriteLine(Prove()); Console.Out.Flush(); }
+    else if (what == "write") { Write(Convert.ToString(row["text"])); Send(); }
+    else if (what == "focus") { window.Activate(); box.Focus(); System.Windows.Input.Keyboard.Focus(box); }
+    else if (what == "stop") Stop(); else if (what == "fold") Fold(!folded, true);
+    else if (what == "small") { small = !small; stage.Shrink(small); Store(); }
   }
 }
 '@
@@ -273,4 +497,5 @@ if ($Proof) {
 }
 $utf8 = New-Object Text.UTF8Encoding $false
 $pipe = New-Object IO.StreamReader ([Console]::OpenStandardInput()), $utf8
+$stage.Testing = [bool]$ChatProof
 exit $stage.Run($pipe, $IdleSeconds)

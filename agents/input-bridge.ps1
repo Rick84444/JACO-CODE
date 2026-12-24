@@ -287,7 +287,10 @@ public class WinInput {
     bool same=SameForeground();if(!same)FocusDrifted=true;return same;
   }
 
+  // Every input says that it is Aura's, so that the chat on the glass never takes it for the person's. The signature "JACO".
+  static readonly IntPtr Mine = new IntPtr(0x4A41434F);
   public static void SendChecked(INPUT[] inputs) {
+    for (int n = 0; n < inputs.Length; n++) { if (inputs[n].type == 0) inputs[n].u.mi.dwExtraInfo = Mine; else inputs[n].u.ki.dwExtraInfo = Mine; }
     AssertTarget(pointRequired);
     AssertLive();
     DispatchAttempted=true;
