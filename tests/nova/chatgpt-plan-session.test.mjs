@@ -185,7 +185,9 @@ test('an expired plan can be deselected without reconnecting or granting consent
 test('both operator model pickers retire the old plan before mission recovery', () => {
   const server = fs.readFileSync(new URL('../../runtime/server.ts', import.meta.url), 'utf8');
   const picker = server.slice(server.indexOf('const choosePlanner ='), server.indexOf('const chooseAuraModel ='));
-  const order = ['await testPlannerModel(', 'if (!probe.ok)', 'writePlannerChoice(', 'chatGPTPlan.use({ enabled: false })', 'recoverModelSelection('];
+  // A successful alternative probe comes first; fail closed if the old plan
+  // cannot be retired. Persist the new choice only after revoking plan use.
+  const order = ['await testPlannerModel(', 'if (!probe.ok)', 'chatGPTPlan.use({ enabled: false })', 'writePlannerChoice(', 'recoverModelSelection('];
   let previous = -1;
   for (const step of order) {
     const index = picker.indexOf(step);

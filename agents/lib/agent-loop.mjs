@@ -23,7 +23,7 @@ import { verifiedOutcomeHints } from './verified-outcome-context.mjs';
 import { decisionLessonHints } from './meta-reasoning.mjs';
 import { observeMissionCapabilities, capabilityDenialCorrection } from './capability-recovery.mjs';
 import { recoveryStrategy } from './strategy-recovery.mjs';
-import { isTransientModelFailure, isRecoverableToolHealthError } from './mission-health-policy.mjs';
+import { isTransientModelFailure, isRecoverableToolHealthError, isModelSelectionBlocker } from './mission-health-policy.mjs';
 
 const RESULT_CHARS = 6000;
 const clip = (text, max = RESULT_CHARS) => {
@@ -429,7 +429,7 @@ export async function runAgentMission({
           return end({ deferred: true, recovery: 'WAIT_PROVIDER', reason: modelIssue }, {});
         }
         // Configuration, credentials and policies remain explicit blockers.
-        if (/^(?:AURA_(?:MODEL_SELECTION_REQUIRED|SELECTED_MODEL_UNAVAILABLE)|MODEL_VISION_FEED_)/.test(modelIssue)) {
+        if (isModelSelectionBlocker(modelIssue)) {
           return end({ blocked: true, reason: modelIssue }, { error: `PLANNER_BLOCKED:${modelIssue}` });
         }
         // No model answered at all: give the mission back untouched; the next tick tries again.

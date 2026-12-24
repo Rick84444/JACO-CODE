@@ -65,9 +65,10 @@ export async function answerInOrder(attempts, ask, firstError = null, within = (
  *   status: (failures: string[]) => Promise<any> | any,
  *   onFallback?: (fallback: { from: string, reason: string }, result: any) => void,
  *   onNoModel?: (failures: string[]) => void,
+ *   fallbackAllowed?: boolean,
  * }} options
  */
-export async function auraAlwaysAnswers({ choice, ask, status, onFallback = () => {}, onNoModel = () => {} }) {
+export async function auraAlwaysAnswers({ choice, ask, status, onFallback = () => {}, onNoModel = () => {}, fallbackAllowed = true }) {
   const failures = [];
   let fallback = null;
   if (choice) {
@@ -78,6 +79,7 @@ export async function auraAlwaysAnswers({ choice, ask, status, onFallback = () =
     } catch (error) {
       fallback = { from: `${choice.providerId}/${choice.model || 'default'}`, reason: clean(error) };
       failures.push(`${fallback.from}: ${fallback.reason}`);
+      if (!fallbackAllowed) { const result = await status(failures); onNoModel(failures); return result; }
     }
   }
   try {

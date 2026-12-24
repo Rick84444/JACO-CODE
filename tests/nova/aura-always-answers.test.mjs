@@ -149,3 +149,17 @@ test('the status answer speaks the operator\'s language, and the failure lines s
   assert.doesNotMatch(sv, /No AI model|What you can do|Top up/);
   assert.match(auraStatusReply(failures, { language: 'en' }).reply, /^No AI model could answer right now/);
 });
+
+test('selected model quota returns a status without replaying context to another provider', async () => {
+  for (const [providerId,error] of [['chatgpt-plan','SIWC_PLAN_LIMIT'],['gemini','PROVIDER_HTTP_429']]) {
+    const calls=[];
+    const result=await auraAlwaysAnswers({
+      choice:{providerId,model:'selected'}, fallbackAllowed:false,
+      ask:async c=>{calls.push(c);throw Error(error);},status,
+      onFallback:()=>assert.fail('explicit model must never dispatch a fallback')
+    });
+    assert.equal(result.degraded,true);
+    assert.deepEqual(calls,[{providerId,model:'selected'}]);
+    assert.match(result.reply,new RegExp(error));
+  }
+});

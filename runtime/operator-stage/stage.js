@@ -1109,6 +1109,14 @@ async function runChatTurn(text) {
     answer=plan.text;
     const meta = [data.degraded ? 'status reply, no model answered' : null, data.modelUsed || [data.provider, data.model].filter(Boolean).join('/'), `${((performance.now() - started) / 1000).toFixed(1)} s`].filter(Boolean).join(' · ');
     thinking.remove(); message('assistant', answer, meta);
+    if (data.degraded) {
+      // Opening the existing picker is local UI only. It never submits the failed turn.
+      const pop = $('modelPop');
+      if (pop && $('modelBtn')) { pop.hidden = false; $('modelBtn').setAttribute('aria-expanded', 'true');
+        await header(); fillModels(currentModel?.provider, currentModel?.model);
+        $('modelState').textContent = desktopText('Selected model could not answer. Choose a model; the previous message is saved.','Vald modell kunde inte svara. Välj modell; förra meddelandet är sparat.');
+      }
+    }
     if(!data.degraded&&!data.replayed&&!plan.parts.some(p=>p.cues.some(c=>c.type==='focus'))){
       const panels=mentioned(answer);if(panels.length&&plan.parts[0])plan.parts[0].cues.unshift({type:'focus',value:panels[0]});
     }
@@ -1427,7 +1435,7 @@ function connectLive() {
 
 // ---------- Desktop owns the shared runtime choice (POST /api/aura/model) ----------
 const modelLabel = c => c ? `${c.provider} / ${String(c.model || '').replace(/^models\//, '')}` : 'no model chosen';
-let modelChoices = [], currentModel = null;
+let modelChoices = [], currentModel = null, modelHeaderRevision = 0;
 // One init state at a time (c-6608ec46): connecting, ready or error with its exact
 // cause and one retry. Controls are disabled with the reason, never silently dead.
 function applyInitView(state, cause = '') {
@@ -1452,18 +1460,21 @@ function applyInitView(state, cause = '') {
   }
 }
 async function header({ init = false } = {}) {
+  const revision = ++modelHeaderRevision;
   if (init) applyInitView('connecting');
   const result = await runDesktopInit(async () => {
     const response = await fetch('/api/aura/model', { cache: 'no-store', signal: AbortSignal.timeout(DESKTOP_INIT_TIMEOUT_MS) });
     if (!response.ok) throw new Error(desktopText('GET /api/aura/model returned HTTP ','GET /api/aura/model svarade HTTP ') + response.status);
     const p = await response.json();
-    const plan = await fetch('/api/aura/workbench/chatgpt-plan', { cache: 'no-store', signal: AbortSignal.timeout(3000) }).then(r => r.json()).catch(() => null);
-    // The ChatGPT plan, when turned on for chat, answers instead of the shared model choice.
-    currentModel = plan?.connected && plan.use?.enabled ? { provider: 'chatgpt-plan', model: plan.use.model } : p?.choice || null;
+    if (revision !== modelHeaderRevision) return;
+    // Account connection and model selection are distinct. One canonical choice
+    // is displayed here; each answer's receipt shows the model that actually ran.
+    currentModel = p?.choice || null;
     modelChoices = (p?.choices || []).filter(c => c.usable && Array.isArray(c.models) && c.models.length);
     $('auraModel').textContent = modelLabel(currentModel);
     $('modelBtn').textContent = 'Model: ' + (currentModel ? String(currentModel.model).replace(/^models\//, '').slice(0, 28) : 'none');
   },{language:document.documentElement.lang});
+  if (!init && revision !== modelHeaderRevision) return result;
   if (result.state === 'ready') {
     if (init) applyInitView('ready'); else $('status').textContent = 'Connected';
   } else if (init) applyInitView('error', result.cause);

@@ -59,3 +59,20 @@ export function assertMissionModelPin(mission, choice) {
   if (!current || current.provider!==pin.provider || current.model!==pin.model)
     throw Error('AURA_MISSION_MODEL_CHANGED');
 }
+
+/** Resolve the same operator selection as /api/aura/model, regardless of provider health.
+ * A missing credential is a blocker for the selected route, not consent to another one.
+ * @param {{ canonical?: any, requested?: { providerId: string, model: string } | null, planStatus?: any, background?: boolean }} [options]
+ */
+export function resolveAuraChatChoice({ canonical, requested = null, planStatus, background = false } = {}) {
+  const pin = explicitModelPin(canonical);
+  if (canonical?.by === 'operator' && !pin) throw Error('AURA_MODEL_SELECTION_REQUIRED');
+  if (pin && requested && (requested.providerId !== pin.provider || requested.model !== pin.model))
+    throw Error(pin.provider === CHATGPT_PLAN ? 'AURA_PLAN_SELECTION_CHANGED' : 'AURA_MODEL_SELECTION_CHANGED');
+  const choice = pin ? { providerId: pin.provider, model: pin.model } : requested;
+  if (pin?.provider === CHATGPT_PLAN || requested?.providerId === CHATGPT_PLAN) {
+    if (!choice || choice.providerId !== CHATGPT_PLAN) throw Error('AURA_PLAN_SELECTION_CHANGED');
+    assertPlanAuthority({ status: planStatus, choice: canonical, model: choice.model, background });
+  }
+  return choice;
+}

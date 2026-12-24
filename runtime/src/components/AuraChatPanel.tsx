@@ -196,12 +196,9 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       const current=++revision;
       try {
         const options={cache:'no-store' as const,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(8000)])};
-        const [result,plan]=await Promise.all([
-          fetch('/api/aura/model',options).then(apiJson),
-          fetch('/api/aura/workbench/chatgpt-plan',options).then(apiJson).catch(()=>null)
-        ]);
+        const result=await fetch('/api/aura/model',options).then(apiJson);
         if(current!==revision)return;
-        const choice=plan?.connected && plan.use?.enabled ? {provider:'chatgpt-plan',model:plan.use.model} : result.choice;
+        const choice=result.choice;
         if(active)setRouteLabel(choice?.provider && choice?.model ? choice.provider+' / '+choice.model : '');
       } catch { if(active && current===revision)setRouteLabel(''); }
     }
