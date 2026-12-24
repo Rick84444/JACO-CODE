@@ -488,6 +488,16 @@ export class NovaMissionControl {
     const lastResolution = this.bus.lastMissionEvent(id,'NOVA_OPERATOR_RESOLUTION');
     const lastResult = this.bus.lastMissionEvent(id,'NOVA_ACTION_RESULT');
     const spend = this.bus.lastMissionEvent(id,'NOVA_SPEND_BLOCKED');
+    // A planning failure can block before the first tool receipt. Report only
+    // the still-current, bounded error code, not an earlier error after recovery.
+    let planningBlocker = null;
+    if (base.status === 'BLOCKED' && row.phase === 'BLOCKED') {
+      const plan = this.bus.lastMissionEvent(id,'NOVA_PLANNING_RESULT');
+      const requeued = this.bus.lastMissionEvent(id,'NOVA_MODEL_SELECTION_REQUEUED');
+      const latestOther = Math.max(lastResult?.seq || 0, lastResolution?.seq || 0, replan?.seq || 0, spend?.seq || 0, requeued?.seq || 0);
+      const code = /^(?:PLANNER_BLOCKED:)?((?:AURA_(?:MISSION_MODEL|MODEL|SELECTED_MODEL)_[A-Z0-9_]+|SIWC_[A-Z0-9_]+|PROVIDER_[A-Z0-9_]+|MODEL_[A-Z0-9_]+))$/.exec(String(plan?.payload?.error || ''))?.[1];
+      if (code && plan.seq > latestOther) planningBlocker = { code, at: plan.ts };
+    }
     const used = row.turn - (row.budget_turn_base || 0);
     const remainingBudget = contract ? {
       max_steps: Math.max(0, contract.budget.max_steps - used),
@@ -498,7 +508,7 @@ export class NovaMissionControl {
     // and one file read per task blocked the event loop for seconds.
     const permitted = (Array.isArray(base.metadata?.allowedTasks) ? base.metadata.allowedTasks : []).filter(t => this.allowedTasks.includes(t));
     return { ...base, phase: row.phase, turn: row.turn,
-      remainingBudget,
+      remainingBudget, planningBlocker,
       pendingOperatorAction: this.pendingOperatorAction(id),
       spendApprovalPending: base.status === 'BLOCKED' && Boolean(spend && spend.seq > (lastResolution?.seq || 0) && spend.seq > (lastResult?.seq || 0)),
       hasUncertainOutcome: row.phase === 'INTERRUPTED' || proof.some(r => r.outcomeUnknown === true || (r.ok === true && r.verified !== true)),

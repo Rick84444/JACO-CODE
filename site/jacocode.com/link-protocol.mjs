@@ -90,7 +90,7 @@ export function boundPlanResponse(body, maxBytes = MAX_RESPONSE_BYTES) {
           objective: planText(node?.objective, 300 * textScale), status: planText(node?.status, 40),
           statusText: planText(node?.statusText, 60),
           dependencies: (Array.isArray(node?.dependencies) ? node.dependencies : []).slice(0, 20).map(d => planText(d, 120)),
-          missionId: planText(node?.missionId, 160), failure: planText(node?.failure, 300 * textScale),
+          missionId: planText(node?.missionId, 160), failure: planText(node?.failure, 300 * textScale), blocker: planText(node?.blocker, 160),
           evidenceRefs: (Array.isArray(node?.evidenceRefs) ? node.evidenceRefs : []).slice(0, 5).map(r => planText(r, 160)),
           updatedAt: node?.updatedAt ?? null, needs: [], comments: [],
         })),

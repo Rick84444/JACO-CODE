@@ -259,6 +259,7 @@ export function projectPlan(plan) {
     // A finished step carries the evidence references Aura's mission graph recorded for it. A status alone proves nothing.
     steps: nodes.slice(0, 40).map(n => ({ title: text(n?.title, 200), status: text(n?.statusText || n?.status, 60),
       ...(n?.status === 'VERIFIED' ? { verified: true, evidence: (Array.isArray(n?.evidenceRefs) ? n.evidenceRefs : []).slice(0, 5).map(r => text(r, 160)).filter(Boolean), verifiedAt: text(String(n?.updatedAt ?? ''), 40) } : {}),
+      ...(n?.blocker ? { blocker: text(n.blocker, 160) } : {}),
       ...(n?.failure ? { failure: text(typeof n.failure === 'string' ? n.failure : JSON.stringify(n.failure), 300) } : {}) })),
     // A truncated summary from the computer already omitted steps; say so instead of implying completeness.
     ...((nodes.length > 40 || Number(plan?.nodesNotShown) > 0)

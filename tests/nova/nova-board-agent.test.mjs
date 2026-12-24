@@ -11,6 +11,7 @@ import { createNovaBoardAgent, classifyNovaMission, novaSpecForMove } from '../.
 import { DurableMissionBus } from '../../runtime/src/server/connected/durableMissionBus.mjs';
 import { NovaMissionControl } from '../../runtime/src/server/connected/novaMissionControl.mjs';
 import { projectNodeContract } from '../../gateway/src/seer-project.mjs';
+import { withObservedBoardExecutors, boardMissionPlan } from '../../runtime/src/server/connected/auraPlan.mjs';
 
 function boardWith(moves) {
   let seq = 0;
@@ -109,4 +110,38 @@ test('cancelling a board mission cancels the Nova mission bound to it', async ()
   board.cancelMission('goal:g1', { reason: 'operator' });
   await agent.tick();
   assert.equal(nova.missions.get('nova-1').status, 'CANCELLED');
+});
+
+test('a live planning blocker is surfaced without releasing the original reserved mission',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-blocked-planner-'));
+  const bus=new DurableMissionBus(path.join(root,'bus'));
+  t.after(()=>{bus.close();fs.rmSync(root,{recursive:true,force:true});});
+  const original={provider:'gemini',model:'gemini-test',by:'operator'};
+  let selected=original;
+  const control=new NovaMissionControl(bus,{modelChoice:()=>selected});
+  const {board}=boardWith([{key:'a',title:'A',objective:'Inspect runtime'}]);
+  const agent=createNovaBoardAgent({board,novaMissions:control});
+  const {started}=await agent.tick();
+  const {token}=control.claim(started,'nova');
+  selected={provider:'gemini',model:'different-test',by:'operator'};
+  control.release(started,{owner:'nova',token,error:'PLANNER_BLOCKED:AURA_MISSION_MODEL_CHANGED'});
+  const blocked=control.get(started);
+  assert.equal(blocked.status,'BLOCKED');
+  assert.equal(blocked.planningBlocker?.code,'AURA_MISSION_MODEL_CHANGED');
+  assert.match(classifyNovaMission(blocked).summary,/AURA_MISSION_MODEL_CHANGED/);
+  assert.deepEqual(await agent.tick(),{waiting:started});
+  assert.equal(board.mission('goal:g1').moves[0].status,'RESERVED');
+  const observed=withObservedBoardExecutors(board.view(),id=>control.get(id));
+  assert.equal(boardMissionPlan(observed[0]).pickup.cause,'WAITING_MODEL');
+  assert.equal(boardMissionPlan(observed[0]).nodes[0].blocker,'AURA_MISSION_MODEL_CHANGED');
+  assert.equal(board.mission('goal:g1').moves[0].status,'RESERVED','projection never mutates the durable move');
+  const wrong=withObservedBoardExecutors(board.view(),id=>({...control.get(id),metadata:{parent:{graphId:'different',nodeKey:'a'}}}));
+  assert.equal(wrong[0].moves[0].executorObservation,undefined,'never join merely by a handoff ref');
+  assert.deepEqual(control.recoverModelSelection(selected),[],'a different model may not rebind the reserved mission');
+  selected=original;
+  assert.deepEqual(control.recoverModelSelection(original),[started],'the same explicit pin can recover the same mission');
+  assert.equal(control.get(started).planningBlocker,null);
+  assert.equal(boardMissionPlan(withObservedBoardExecutors(board.view(),id=>control.get(id))[0]).pickup.cause,'MOVE_RESERVED');
+  assert.deepEqual(await agent.tick(),{waiting:started});
+  assert.equal(bus.listMissions(10).length,1);
 });

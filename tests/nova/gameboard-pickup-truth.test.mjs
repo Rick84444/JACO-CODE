@@ -47,3 +47,12 @@ test('real zero and real old age retain their meaning through both views',()=>{
     assert.deepEqual([b.plans[0].pickup.ageSeconds,b.plans[0].pickup.stale],[ageSeconds,stale]);
   }
 });
+
+test('a reserved but model-blocked executor is not presented as running',()=>{
+  const plan=boardMissionPlan(mission([{status:'RESERVED',updated_at:at(3600),executorObservation:{kind:'MODEL',code:'AURA_MISSION_MODEL_CHANGED'}}]),{now});
+  assert.equal(plan.nodes[0].status,'BLOCKED');
+  assert.equal(plan.nodes[0].blocker,'AURA_MISSION_MODEL_CHANGED');
+  assert.equal(plan.pickup.cause,'WAITING_MODEL');
+  assert.match(plan.pickup.next,/AURA_MISSION_MODEL_CHANGED/);
+  assert.equal(plan.progress.done,0);
+});

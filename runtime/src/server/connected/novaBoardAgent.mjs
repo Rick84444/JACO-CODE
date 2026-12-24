@@ -57,7 +57,8 @@ export function classifyNovaMission(mission) {
       return { action: 'fail', reason: `NOVA_KNOWN_FAILURE:${String(latest?.error || latest?.result?.error || 'budget exhausted').slice(0, 500)}`,
         evidence_refs: known.slice(-3).map(r => `nova:${mission.id}:known-failure:${r.actionId || r.at || 'failed'}`) };
     }
-    return { action: 'wait', summary: 'Nova is blocked and retrying within its budget' };
+    if (mission.planningBlocker?.code) return { action: 'wait', summary: 'Nova is blocked: ' + mission.planningBlocker.code + '. Waiting for safe model recovery.' };
+    return { action: 'wait', summary: 'Nova is blocked; waiting for safe recovery' };
   }
   return { action: 'wait', summary: status === 'AWAITING_VERIFICATION' ? 'Nova is verifying the result' : 'Nova is working' };
 }
