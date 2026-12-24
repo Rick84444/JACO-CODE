@@ -108,6 +108,21 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
       const token = blueprint.lease.token;
       let missionId = String(blueprint.assignment.handoff?.executor_ref || '').replace(/^nova:/, '') || null;
       if (!missionId) {
+        // Read the original durable creation before going through create's current
+        // capability/model gates. A lost handoff is never a new creation request.
+        const existingId = novaMissions.findBoardAssignment?.(id, blueprint.assignment.mission.id, blueprint.assignment.move.key);
+        if (existingId) {
+          const existing = novaMissions.get(existingId);
+          if (!matchesMove(existing, blueprint.assignment.mission.id, blueprint.assignment.move.key)) {
+            board.fail(id, { token, reason: 'NOVA_BINDING_IDENTITY_MISMATCH' });
+            return { failed: 'NOVA_BINDING_IDENTITY_MISMATCH' };
+          }
+          missionId = String(existingId);
+          board.heartbeat(id, { token, handoff: { executor_ref: 'nova:'+missionId, summary: 'Recovered existing durable Nova mission' } });
+          report({ type: 'nova_agent.recovered', assignmentId: id, novaMissionId: missionId });
+        }
+      }
+      if (!missionId) {
         const created = novaMissions.create(novaSpecForMove(blueprint));
         missionId = String(created.id);
         if (!matchesMove(created, blueprint.assignment.mission.id, blueprint.assignment.move.key)) {

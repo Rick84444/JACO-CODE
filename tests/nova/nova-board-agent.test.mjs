@@ -273,3 +273,20 @@ test('interrupted Nova lease is visibly waiting for reconciliation, not running'
   assert.equal(result.nodes[0].blocker, 'NOVA_LEASE_RECONCILIATION_REQUIRED');
   assert.equal(result.pickup.cause, 'EXECUTOR_BLOCKED');
 });
+
+test('recovering the exact durable Nova mission never invokes create again', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-nova-lookup-first-'));
+  const bus = new DurableMissionBus(path.join(root, 'bus'));
+  t.after(() => { bus.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const control = new NovaMissionControl(bus);
+  const { board } = boardWith([{ key: 'check', title: 'Check', objective: 'Inspect runtime status' }]);
+  const assignment = board.activate({ agent: 'computer:nova', capabilities: ['nova'] });
+  const original = control.create(novaSpecForMove(assignment));
+  // New capabilities/selection could reject create even though old durable mission remains valid.
+  const recovery = Object.create(control);
+  recovery.create = () => { throw new Error('DUPLICATE_CREATE_FORBIDDEN'); };
+  const result = await createNovaBoardAgent({ board, novaMissions: recovery }).tick();
+  assert.equal(result.waiting || result.started || result.recovered, original.id);
+  assert.equal(board.assignment(assignment.assignment.id).handoff.executor_ref, 'nova:'+original.id);
+  assert.equal(bus.listMissions(500).length, 1);
+});
