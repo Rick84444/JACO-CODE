@@ -167,7 +167,7 @@ export async function buildLite({ repoRoot, runtimeDir, outDir, install = defaul
   for (const file of TEMPLATE_FILES) fs.copyFileSync(path.join(repoRoot, 'lite', file), path.join(stage, file));
   fs.copyFileSync(path.join(repoRoot, 'LICENSE'), path.join(stage, 'LICENSE'));
   fs.writeFileSync(path.join(stage, 'package.json'), `${JSON.stringify({
-    name: 'jaco-lite', version: pkg.version, private: true, license: 'MIT',
+    name: 'jaco-lite', version: pkg.version, private: true, license: 'SEE LICENSE IN LICENSE',
     description: 'JACO IDE on your own computer, with your own AI models.',
     scripts: { start: 'node start.mjs' }, engines: { node: '>=22.5' }, dependencies,
   }, null, 2)}\n`);

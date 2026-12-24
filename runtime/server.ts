@@ -161,7 +161,7 @@ import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, v
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
-import { createPlanComments, createBoardStart, goalsToShow, planView } from "./src/server/connected/auraPlan.mjs";
+import { createPlanComments, createBoardStart, createGoalIntake, awaitingPlans, goalsToShow, planView } from "./src/server/connected/auraPlan.mjs";
 import { createLiveView } from './src/server/connected/liveView.mjs';
 import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
@@ -1706,7 +1706,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.18',
+    version: '0.25.21',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -3150,6 +3150,7 @@ const notifyPhone = async (action) => {
   // The plan as the operator sees it (SEER's mission graphs, read only) and the operator's comments on it.
   const planComments = createPlanComments({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'plan-comments.json') });
   const boardStart = createBoardStart({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'board-start.json') });
+  const goalIntake = createGoalIntake({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'goal-intake.json') });
   const teamFile = path.join(os.homedir(), 'JACO Workspace', 'handoff', 'team.db');
   app.get('/api/aura/gameboard/team', requireLocalUi, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -3186,13 +3187,18 @@ const notifyPhone = async (action) => {
         observed: (() => { try { return capabilityView(); } catch { return null; } })(),
       };
       const startedAt = boardStart.read();
-      const plans = goalsToShow(graphs, planComments.list(), 10, startedAt).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }));
+      // Awaiting is judged against the goals actually shown: a graph beyond the window must not
+      // suppress the admitted mission's row, or it is invisible on every surface again.
+      const shown = goalsToShow(graphs, planComments.list(), 10, startedAt);
+      const awaiting = awaitingPlans(shown, goalIntake.list(), planComments.list(), { since: startedAt });
+      const plans = [...awaiting, ...shown.slice(0, Math.max(0, 10 - awaiting.length)).map((g: any) => planView(g, { comments: planComments.list(g.id), skills, language, available }))];
       res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and
       // receipts live in the runtime, so answer 200 with the exact graph
       // error instead of a 503 that hides everything else.
-      res.json({ success: true, plans: [], degraded: true, graphError: String(error?.message || error) });
+      const awaiting = awaitingPlans([], goalIntake.list(), planComments.list(), { since: boardStart.read() });
+      res.json({ success: true, plans: awaiting, degraded: true, graphError: String(error?.message || error) });
     }
   });
   // Aura's own notes on a step (what it found, why it stopped, which helpers it created). Token-protected: only the
@@ -3830,6 +3836,7 @@ const notifyPhone = async (action) => {
         seerLiveWorkstream.update({ primaryGoal: goal, activeModule: 'Nova' });
         seerLiveWorkstream.record({ actor: 'Aura Workbench', type: 'nova.mission.created', message: `Lite goal started as Nova mission ${created.mission.id}`, verified: true,
           receipt: { ...auraGoalReceipt(admitted), requestId, blocked:Boolean(modelBlocker), missionId: created.mission.id, testsRequired: created.testsRequired, testCommand: created.testCommand } });
+        try { goalIntake.record({ id: created.mission.id, title: goal, objective: goal, requestId, engine: 'nova' }); } catch { /* plan still reads graphs */ }
         return res.status(201).json({ success: true, lite: true, ...auraGoalReceipt(admitted), requestId, executionMode, mission: created.mission, testsRequired: created.testsRequired, testCommand: created.testCommand, initialized: created.initialized,
           ...(modelBlocker ? { modelBlocker } : {}), ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
       }
@@ -3852,6 +3859,7 @@ const notifyPhone = async (action) => {
           receipt: { ...receipt, requestId, blocked:Boolean(modelBlocker), requestedExecutionMode: executionMode },
         });
       }
+      try { goalIntake.record({ id: receipt.goalId, title: goal, objective: goal, requestId, engine: admitted.lite ? 'nova' : 'seer' }); } catch { /* plan still reads graphs */ }
       res.status(201).json({ success: true, ...result, ...receipt, requestId, executionMode,
         ...(admitted.lite ? { lite: true, mission: admitted.created.mission, testsRequired: admitted.created.testsRequired, testCommand: admitted.created.testCommand } : {}),
         ...(similar.done.length ? { similarDone: similar.done.slice(0, 3) } : {}),
@@ -7082,7 +7090,7 @@ const notifyPhone = async (action) => {
       version: "0.21.0",
       description: "Local-first autonomous engineering runtime. Live capabilities and external endpoints must be observed or explicitly configured by this installation.",
       author: "Dick Jacobsson",
-      license: "MIT",
+      license: "Proprietary",
       endpoints: {
         agentCardUrl: "/api/a2a/agentcard.json",
         invokeUrl: "/api/a2a/invoke",

@@ -1,6 +1,6 @@
 # Contributing to JACO
 
-JACO is a local-first autonomous engineering runtime (IDE, Aura chat, Nova agents, Workplace coordination). It is MIT licensed, and contributions are welcome.
+JACO is a local-first autonomous engineering runtime (IDE, Aura chat, Nova agents, Workplace coordination). It is proprietary software owned by Dick Jacobsson (see `LICENSE`). Talk to the owner before you start on a change.
 
 ## Set up
 
@@ -20,7 +20,7 @@ Run the IDE with `npm run jaco:start` (see `README.md` and `docs/INSTALLATION.md
 
 ## Changing something
 
-1. Fork, then branch from `master`.
+1. Agree on the change with the owner, then branch from `main`.
 2. Keep the change focused. A bug fix gets a test that fails without it.
 3. Run the tests and the lint above, and any suite for the area you touched.
 4. Open a pull request. Say what you ran and what you did **not** run.
@@ -44,4 +44,4 @@ Be kind and specific. See `CODE_OF_CONDUCT.md`.
 
 ## License
 
-By contributing you agree that your contribution is licensed under the MIT License (`LICENSE`).
+JACO is proprietary (`LICENSE`). By contributing you confirm that you have the right to submit the contribution, and you grant Dick Jacobsson a perpetual, worldwide, irrevocable, royalty-free right to use, change, sublicense and sell it as part of JACO.
