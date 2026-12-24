@@ -1420,3 +1420,20 @@ test('first write result cannot claim verified DONE with a mismatched receipt; e
   assert.deepEqual([retry.state,retry.sha256,retry.bytes,retry.verified],['DONE',hash,bytes,true]);
   assert.equal(pc.seen.filter(x=>x.path.endsWith('/workspace/write')).length,1);
 });
+
+test('the same write can recover from another chat with a different label and explicit same computer',async()=>{
+  const w=world(),a=(await w.connect('owner')).tokens.access_token,b=(await w.connect('owner')).tokens.access_token;
+  const content='shared',bytes=Buffer.byteLength(content),hash=createHash('sha256').update(content).digest('hex'),actionId='action-fixture-cross-chat';
+  const pc=await w.pc('owner',async rpc=>{
+    if(rpc.path==='/api/runtime/identity')return {status:200,body:{version:'0.25.24'}};
+    if(rpc.path.endsWith('/workspace/write'))return {status:200,body:{success:true,status:'DONE',actionId,verified:true,sha256:hash,bytes}};
+    if(rpc.path.endsWith('/workspace/status'))return {status:200,body:{success:true,status:'DONE',type:'write',verified:true,afterHash:hash,bytes}};
+    throw Error('unexpected route '+rpc.path);
+  });
+  const args={path:'safe.txt',content,requestId:'receipt-cross-chat-01'};
+  assert.equal((await w.call(a,'jaco_write_file',{...args,chat:'Claude'})).structuredContent.state,'DONE');
+  const second=await w.call(b,'jaco_write_file',{...args,chat:'Aura',computer:PC});
+  assert.equal(second.structuredContent.state,'DONE'); assert.equal(second.structuredContent.actionId,actionId);
+  assert.equal(pc.seen.filter(x=>x.path.endsWith('/workspace/write')).length,1);
+  assert.equal((await w.call(b,'jaco_write_file',{...args,chat:'Aura',computer:PC,content:'changed'})).structuredContent.error,'REQUEST_CONFLICT');
+});

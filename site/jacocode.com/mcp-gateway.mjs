@@ -403,7 +403,12 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
   /** A change or command is only proposed: the computer queues it for the user's approval. Sent at most once per requestId. */
   async function propose(account, args, token, route, body) {
     const target = await computer(account, args.computer), admission = changes(token), requestId = args.requestId;
-    const reserved = await admission.reserve({ requestId, target, goalHash: await sha(canonical([route, args.computer || '', body])) });
+    // A write belongs to the account, resolved computer and exact operation; a
+    // different assistant label or explicitly naming the same computer is not a new edit.
+    const requestIdentity = route === '/write'
+      ? [route, target, { path: body.path, content: body.content, expectedHash: body.expectedHash }]
+      : [route, args.computer || '', body];
+    const reserved = await admission.reserve({ requestId, target, goalHash: await sha(canonical(requestIdentity)) });
     if (reserved.state === 'DUPLICATE') {
       // Only an exact replay of this account's own write, bound to the same resolved
       // device, may recover its original receipt. Never send the mutation again.
