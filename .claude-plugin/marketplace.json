@@ -1,0 +1,12 @@
+{
+  "name": "jaco",
+  "description": "Official JACO plugins for Claude Code.",
+  "owner": { "name": "JACO", "url": "https://jacocode.com" },
+  "plugins": [
+    {
+      "name": "jaco",
+      "source": "./plugins/jaco",
+      "description": "Let Claude work through JACO on your own computer. Preview."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "jaco",
+  "version": "1.0.0",
+  "description": "JACO harness for Claude: work on your own computer through JACO, with receipts. Preview.",
+  "author": { "name": "JACO", "url": "https://jacocode.com" },
+  "homepage": "https://jacocode.com",
+  "repository": "https://github.com/Rick84444/JACO-CODE",
+  "license": "SEE LICENSE IN https://github.com/Rick84444/JACO-CODE/blob/main/LICENSE",
+  "keywords": ["jaco", "aura", "gameboard", "harness", "receipts", "local-first"]
+}
