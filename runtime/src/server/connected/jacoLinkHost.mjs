@@ -12,7 +12,24 @@ const DEFAULT_ORIGIN = 'https://jacocode.com';
 const TRUSTED_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
 const PROGRESS_MS = 1000, WORK_MS = 2000, SCREEN_MS = 600, SCREEN_WATCH_MS = 90_000;
-const RETRY_MS = 10_000;
+const RETRY_MS = 10_000, REFUSED_RETRY_MS = 60_000;
+// A ping goes out this often. Two unanswered in a row end the connection: one alone can be this computer catching up
+// after standing still, with the answer waiting unread.
+const HEARTBEAT_MS = 20_000, MISSED_PINGS = 2;
+// Only the relay itself can end a pairing. A 403 without one of these comes from something in between.
+const DEVICE_REFUSED = new Set(['LINK_ACCOUNT_NOT_ALLOWED','DEVICE_INVALID','HOST_TOKEN_EXPIRED','DEVICE_REVOKED']);
+// The relay's own error code from a refused handshake, or null. Bounded in size and time.
+function refusalCode(response) {
+  return new Promise(resolve=>{
+    let text='',timer=null;
+    const done=()=>{clearTimeout(timer);let code=null;try{code=JSON.parse(text).error;}catch{}
+      resolve(/^[A-Z][A-Z0-9_]{2,60}$/.test(code)?code:null);};
+    timer=setTimeout(done,3000);timer.unref?.();
+    response.on?.('data',part=>{if(text.length<4096)text+=part;});
+    for(const event of ['end','error','close'])response.on?.(event,done);
+    response.resume();
+  });
+}
 const localUpgradeFiles = new WeakMap();
 const json = (value) => JSON.stringify(value);
 const validHostToken = x => typeof x==='string' && x.length>80 && x.length<1600;
@@ -55,6 +72,7 @@ const isLocal = input => {
  *   wake?: {describe:()=>Promise<any>, wake:(mac:string)=>Promise<any>}|null
  *   healthProvider?: (()=>Promise<any>)|null,
  *   healthEveryMs?: number,
+ *   heartbeatMs?: number,
  *   identityProvider?: (()=>Promise<{name:string, machineId:string}>)|null
  *   capabilityVersion?: (()=>string|Promise<string>)|null
  * }} [options]
@@ -62,7 +80,7 @@ const isLocal = input => {
 export function createJacoLinkHost({
   file, localBaseUrl='http://127.0.0.1:3000', origin=DEFAULT_ORIGIN,
   fetchImpl=fetch, websocketFactory=(url,options)=>new WebSocket(url,options),
-  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, identityProvider=null, capabilityVersion=null,
+  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, heartbeatMs=HEARTBEAT_MS, identityProvider=null, capabilityVersion=null,
 }={}) {
   if(!file || !isLocal(localBaseUrl)) throw Error('LINK_REQUIRES_LOCAL_AURA');
   if(!TRUSTED_ORIGINS.has(origin))
@@ -371,6 +389,22 @@ export function createJacoLinkHost({
     catch(error) {reply={type:'wake_sent',id,sent:false,error:String(error?.message||'WAKE_SEND_FAILED').slice(0,80)};}
     if(socket===target&&target.readyState===1)target.send(json(reply));
   }
+  // Sleep, a changed network or a silent router can kill the connection without a word. Without this the computer kept
+  // saying CONNECTED while no call could reach it. Cloudflare answers protocol pings itself, without waking the room.
+  function startHeartbeat(target) {
+    if(typeof target.ping!=='function'||typeof target.terminate!=='function')return;
+    let missed=0;
+    const alive=()=>{missed=0;};
+    target.on('pong',alive);target.on('message',alive);
+    const beat=setInterval(()=>{
+      if(socket!==target||target.readyState!==1){clearInterval(beat);return;}
+      if(missed>=MISSED_PINGS){clearInterval(beat);target.terminate();return;}
+      missed++;
+      try{target.ping();}catch{/* the next beat ends it */}
+    },heartbeatMs);
+    beat.unref?.();
+    target.on('close',()=>clearInterval(beat));
+  }
   function connect() {
     if(stopped || !saved?.hostToken)return;
     if(socket && (socket.readyState===0 || socket.readyState===1)){
@@ -380,7 +414,7 @@ export function createJacoLinkHost({
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
     socket=candidate;
-    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);void sendCapabilities(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startWork(candidate);startHealth(candidate);}});
+    candidate.on('open',()=>{if(socket===candidate){report('CONNECTED');void sendIdentity(candidate);void sendCapabilities(candidate);startWakeReports(candidate);startApprovalWatch(candidate);startWork(candidate);startHealth(candidate);startHeartbeat(candidate);}});
     candidate.on('message',raw=>{
       if(socket!==candidate)return;
       if(raw.length>64*1024)return;
@@ -405,23 +439,33 @@ export function createJacoLinkHost({
     });
     candidate.on('error',err=>{if(socket===candidate)report('RECONNECTING',String(err.message||err).slice(0,120));});
     candidate.on('unexpected-response',(_req,response)=>{
-      response.resume();
-      if (socket !== candidate || stopped) return;
+      if (socket !== candidate || stopped) {response.resume();return;}
       // ws leaves an intercepted HTTP response in CONNECTING. Retire this
       // attempt before closing so a late event cannot affect its replacement.
       socket = null;
-      candidate.close();
-      if(response.statusCode===401||response.statusCode===403) {
+      const status = response.statusCode;
+      const refused=()=>{
         // Relay rejected the saved credential: it can never reconnect.
         // Clear it so the next Koppla datorn press starts real pairing.
+        if(timer)cancel(timer);timer=null;
         persist({});
         report('AUTH_REQUIRED','Device credential expired or revoked');
         stopped=true;
-      } else {
-        const status = response.statusCode;
-        if (status === 408 || (status >= 500 && status < 600)) arm(connect, RETRY_MS);
-        report('RECONNECTING','LINK_WS_HTTP_'+status);
-      }
+      };
+      if(status===401){response.resume();candidate.close();refused();return;}
+      // RECONNECTING always means that a new attempt is planned.
+      const brief=status===408||(status>=500&&status<600);
+      arm(connect,brief?RETRY_MS:REFUSED_RETRY_MS);
+      report('RECONNECTING','LINK_WS_HTTP_'+status);
+      if(brief){response.resume();candidate.close();return;}
+      const credential=saved?.hostToken;
+      void refusalCode(response).then(code=>{
+        candidate.close();
+        // The operator stopped, paired again or a new attempt started meanwhile: this answer is old.
+        if(!code||stopped||socket||saved?.hostToken!==credential||saved?.pending)return;
+        if(status===403&&DEVICE_REFUSED.has(code))refused();
+        else report('RECONNECTING',code);
+      }).catch(e=>report('RECONNECTING',String(e?.message||e).slice(0,120)));
     });
     candidate.on('close',(code)=>{
       if(socket!==candidate)return;
