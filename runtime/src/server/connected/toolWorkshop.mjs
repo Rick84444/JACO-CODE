@@ -29,7 +29,11 @@ const text = value => { if (typeof value !== 'string') throw refuse('FIELD_INVAL
 // is not consent for paid development or for executing assistant-written tests.
 export function workshopConsent(env = process.env) {
   const localEnabled = env.JACO_EXPERIMENTAL_TOOL_WORKSHOP === '1';
-  return { localEnabled, remoteEnabled: localEnabled && env.JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP === '1' };
+  const mode = env.JACO_EXPERIMENTAL_TOOL_WORKSHOP_MODE;
+  // Preserve the existing explicitly enabled preview, but a review-only or unknown
+  // mode can never start a model. Review and model execution are separate grants.
+  const modelEnabled = localEnabled && (mode === undefined || mode === 'model');
+  return { localEnabled, remoteEnabled: localEnabled && env.JACO_EXPERIMENTAL_REMOTE_TOOL_WORKSHOP === '1', modelEnabled };
 }
 
 function writeJson(file, value) {
@@ -268,6 +272,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
       if (!REQUEST.test(String(requestId || ''))) throw refuse('REQUEST_ID_INVALID');
       const existing = all().find(j => j.requestId === requestId);
       if (existing) return { ...project(existing), duplicate: true };
+      if (!allowModels()) throw refuse('WORKSHOP_MODEL_EXECUTION_DISABLED', 403);
       if (running) throw refuse('WORKSHOP_BUSY', 409);
       if (!PROVIDERS.includes(provider)) throw refuse('PROVIDER_UNKNOWN');
       if (model !== undefined && model !== null && !MODEL.test(String(model))) throw refuse('MODEL_INVALID');
