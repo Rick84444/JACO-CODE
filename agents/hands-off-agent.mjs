@@ -779,6 +779,7 @@ export const computerScreenshotPath = () => missionScreenshotPath();
 
 // What the person sees while Aura uses the mouse and keyboard: a glass keyboard, a pointer and a small chat.
 export const computerStage=createComputerStage({language:()=>readOperatorLanguage()||'en',
+  onStatus: status => log(status.state === 'UNAVAILABLE' ? 'warn' : 'info', 'computer-stage', `${status.surface}: ${status.state}${status.reason ? ' (' + status.reason + ')' : ''}`, { glass: status }),
   chat:{runtimeUrl:()=>process.env.JACO_RUNTIME_URL||CONFIG.runtimeUrl,place:glassPlaceStore(join(STATE_DIR,'aura-glass-chat.json'))}});
 const inputBridgeDaemon=createInputBridgeDaemon(INPUT_BRIDGE,{onStage:computerStage.show});
 // Isolate a timed-out capture from the actuator. This second bridge is only
@@ -2442,6 +2443,8 @@ async function executeWithOverlay(task, state, mission) {
   const phase = BROWSER_TASKS.has(task.type) ? 'BROWSER'
     : task.type?.startsWith('desktop-') ? 'DESKTOP' : 'EXECUTING';
   computerStage.task(mission?.id);
+  // UI Automation desktop steps do not run the raw-input bridge. Reveal the same stage without inventing a key event.
+  if (phase === 'DESKTOP' && computerStage.enabled) computerStage.warm();
   reportOverlay(phase, mission?.id);
   const result = await executeTask(task, state, mission);
   reportOverlay('CHECKING', mission?.id);

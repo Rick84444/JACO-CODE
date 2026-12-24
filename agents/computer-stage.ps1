@@ -257,8 +257,16 @@ public class Stage {
   public void Row(IDictionary row) {
     string kind = row["t"] as string; var list = row.Contains("v") ? row["v"] as IList : null; var v = new List<int>();
     if (list != null) foreach (var n in list) v.Add(Convert.ToInt32(n));
-    if (kind == "warm") { Rest(); return; }
-    if (kind == "chat") { if (talk == null) talk = Talk.Open(this, row); return; }
+    // A deliberate warm from a desktop observation must actually reveal the keyboard, even without a raw input event.
+    if (kind == "warm") { Wake(); return; }
+    if (kind == "chat") {
+      if (talk == null) {
+        try { talk = Talk.Open(this, row); } catch { }
+        // Never allow an unprotected chat as a fallback. Report the exact surface, not chat contents.
+        Console.Out.WriteLine("{\"t\":\"chat_status\",\"ready\":" + J(talk != null) + "}"); Console.Out.Flush();
+      }
+      return;
+    }
     if (kind == "test") { if (Testing && talk != null) talk.Test(row); return; }
     if (kind == "line" || kind == "state" || kind == "task" || kind == "mic" || kind == "draft") { if (talk != null) { Rest(); talk.Row(kind, row); } return; }
     Wake();
@@ -363,8 +371,16 @@ public class Talk {
     // Input sent by a program is refused before any part of the chat sees it.
     ComponentDispatcher.ThreadFilterMessage += Hand;
     window.Closing += (s, e) => { e.Cancel = true; };
-    window.Show(); handle = new WindowInteropHelper(window).Handle;
-    if (!Native.Chat(handle)) { window.Hide(); return false; }
+    try {
+      window.Show(); handle = new WindowInteropHelper(window).Handle;
+      if (!Native.Chat(handle)) {
+        window.Hide(); ComponentDispatcher.ThreadFilterMessage -= Hand; return false;
+      }
+    } catch {
+      // A failure before screenshot exclusion is established must never leave the chat visible.
+      try { window.Hide(); } catch { }
+      ComponentDispatcher.ThreadFilterMessage -= Hand; return false;
+    }
     Native.SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x40);
     Settle(place);
     back = Once(1600, () => { Native.Through(handle, false); body.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220))); });
@@ -475,7 +491,7 @@ public class Talk {
     bool takes = Native.WindowFromPoint(at) == handle; Aside(at.X, at.Y); bool lets = Native.WindowFromPoint(at) != handle; Native.Through(handle, false);
     double center = window.Left + window.Width / 2, area = SystemParameters.WorkArea.Left + SystemParameters.WorkArea.Width / 2;
     return new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "t", "proof" }, { "takesClicks", takes }, { "stepsAside", lets }, { "centered", Math.Abs(center - area) < 2 }, { "aboveKeyboard", window.Top + window.Height <= stage.KeyboardTop() },
-      { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "hwnd", handle.ToInt64() }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id }, { "rect", Native.Bounds(handle) }, { "seen", seen }, { "typing", box.IsKeyboardFocused }, { "text", box.Text }, { "height", window.Height } });
+      { "keyboardVisible", stage.Panel.Opacity > 0.95 }, { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "hwnd", handle.ToInt64() }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id }, { "rect", Native.Bounds(handle) }, { "seen", seen }, { "typing", box.IsKeyboardFocused }, { "text", box.Text }, { "height", window.Height } });
   }
   public void Test(IDictionary row) {
     string what = Convert.ToString(row["s"]);

@@ -22,38 +22,60 @@ const keyName = vk => KEY_NAMES[vk] || (vk >= 112 && vk <= 123 ? 'F' + (vk - 111
 export const computerStageEnabled = (env = process.env, platform = process.platform) =>
   platform === 'win32' && env.JACO_GLASS_KEYBOARD !== '0' && (env.JACO_GLASS_KEYBOARD === '1' || env.JACO_START_MODE === 'production');
 
-export function createComputerStage({ enabled = computerStageEnabled(), language = () => 'en', spawnImpl = spawn, script = SCRIPT, chat = null } = {}) {
+export function createComputerStage({ enabled = computerStageEnabled(), language = () => 'en', spawnImpl = spawn, script = SCRIPT, chat = null, onStatus = () => {} } = {}) {
   let child = null, failures = 0, said = '', task = '';
   // chat: { runtimeUrl, place: { read, write }, fetchImpl }. Without it the glass is only the keyboard and the pointer.
   const talk = chat && createGlassChat({ ...chat, language, task: () => task, show: value => { if (child) row(value); } });
   const words = () => WORDS[language() === 'sv' ? 'sv' : 'en'];
+  // Surface only readiness metadata. No typed characters, stdout snippets or window contents in diagnostics.
+  const report = status => { try { onStatus(status); } catch { /* a diagnostic must not fail the work */ } };
   function start() {
     if (child || !enabled || failures >= MAX_FAILURES) return child;
     try {
-      const c = spawnImpl('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], { stdio: ['pipe', talk ? 'pipe' : 'ignore', 'ignore'], windowsHide: true });
-      const gone = failed => { if (child !== c) return; child = null; said = ''; talk?.close(); if (failed) failures++; };
+      const c = spawnImpl('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+      let readinessFailed = false;
+      const gone = (failed, code) => {
+        if (child !== c) return;
+        child = null; said = ''; talk?.close(); if (failed) failures++;
+        if (!readinessFailed) report(failed
+          ? { surface: 'keyboard', state: 'UNAVAILABLE', reason: code === 3 ? 'GLASS_PROTECTION_NOT_READY' : 'GLASS_PROCESS_FAILED', exitCode: Number.isInteger(code) ? code : null }
+          : { surface: 'keyboard', state: 'IDLE' });
+      };
       // It leaves by itself when nothing happens (code 0). Code 3: this Windows cannot keep the glass out of the way.
-      c.on('exit', code => { if (code === 3) failures = MAX_FAILURES; gone(code !== 0); });
-      c.on('error', () => gone(true));
+      c.on('exit', code => { if (code === 3) failures = MAX_FAILURES; gone(code !== 0, code); });
+      c.on('error', () => gone(true, null));
       c.stdin.on('error', () => {});
       child = c;
+      report({ surface: 'keyboard', state: 'STARTING' });
+      listen(c, () => { readinessFailed = true; });
       if (talk) {
-        listen(c);
         c.stdin.write(JSON.stringify({ t: 'chat', on: true, w: glassChatWords(language()), p: chat.place?.read?.() || undefined }) + '\n');
         c.stdin.write(JSON.stringify({ t: 'task', s: task }) + '\n'); talk.rest();
       }
-    } catch { failures = MAX_FAILURES; }
+    } catch { failures = MAX_FAILURES; report({ surface: 'keyboard', state: 'UNAVAILABLE', reason: 'GLASS_SPAWN_FAILED' }); }
     return child;
   }
   // The chat's own lines: what a person wrote, where they put it, and stop. Anything else is ignored.
-  function listen(c) {
+  function listen(c, markReadinessFailed) {
     const text = new StringDecoder('utf8'); let rest = '';
     c.stdout?.on('data', chunk => {
       rest += text.write(chunk);
       for (let end; (end = rest.indexOf('\n')) >= 0;) {
         const line = rest.slice(0, end); rest = rest.slice(end + 1);
         let value; try { value = JSON.parse(line); } catch { continue; }
-        if (child !== c || value?.ready !== undefined) continue;
+        if (child !== c) continue;
+        if (value?.t === 'chat_status') {
+          report({ surface: 'chat', state: value.ready === true ? 'READY' : 'UNAVAILABLE', ...(value.ready === true ? {} : { reason: 'GLASS_CHAT_NOT_READY' }) });
+          continue;
+        }
+        if (typeof value?.ready === 'boolean') {
+          const protection = { leftOutOfScreenshots: value.leftOutOfScreenshots === true, clicksPassThrough: value.clicksPassThrough === true, visible: value.visible === true };
+          const ready = value.ready && Object.values(protection).every(Boolean);
+          if (!ready) markReadinessFailed();
+          report({ surface: 'keyboard', state: ready ? 'READY' : 'UNAVAILABLE', ...(ready ? {} : { reason: 'GLASS_PROTECTION_NOT_READY' }), ...protection });
+          continue;
+        }
+        if (!talk) continue;
         if (value?.t === 'place') chat.place?.write?.(value.p);
         else Promise.resolve(talk.heard(value)).catch(() => {});
       }

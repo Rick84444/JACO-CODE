@@ -24,3 +24,6 @@ The microphone SHALL be on only after the person turned it on, and the words SHA
 #### Scenario: Aura is speaking
 - **WHEN** the person says something new
 - **THEN** Aura stops speaking and listens
+
+### Requirement: Desktop preparation and stage readiness
+The stage SHALL reveal the existing keyboard when preparing an explicit desktop operation, including operations through UI Automation that emit no raw key event. It SHALL not invent a key event. Failure of the screenshot-exclusion, click-through or chat guard SHALL remain fail-closed and SHALL be distinguishable from ordinary idle shutdown in runtime diagnostics. These diagnostics contain only readiness metadata, not typed text, window contents or raw process output.
