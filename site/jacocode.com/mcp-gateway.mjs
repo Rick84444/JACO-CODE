@@ -393,6 +393,13 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     message: 'This feature is not available on the user’s computer yet. Check the selected computer in jaco_account and continue with the available tools.' + (name === 'jaco_change_connection' ? ' Nothing was changed.' : '') });
   const LINK_PATH = '/api/aura/workbench/link/connections';
   const WORKSPACE_PATH = '/api/aura/workbench/link/workspace';
+  async function writeProofMatches(content, digest, bytes) {
+    const desired = new TextEncoder().encode(content);
+    if (!Number.isInteger(bytes) || bytes !== desired.length || bytes < 0 || bytes > 40 * 1024) return false;
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', desired));
+    return digest === Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
   /** A change or command is only proposed: the computer queues it for the user's approval. Sent at most once per requestId. */
   async function propose(account, args, token, route, body) {
     const target = await computer(account, args.computer), admission = changes(token), requestId = args.requestId;
@@ -406,12 +413,8 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         try {
           const result = await account.call('POST', WORKSPACE_PATH + '/status', { target, body: { actionId }, timeoutMs: 10_000 });
           const r = result?.body;
-          const desired = new TextEncoder().encode(body.content);
-          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', desired));
-          const desiredHash = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
           if (result?.status === 200 && r?.success === true && r.type === 'write' && r.status === 'DONE' &&
-              r.verified === true && r.afterHash === desiredHash && r.bytes === desired.length &&
-              Number.isInteger(r.bytes) && r.bytes >= 0 && r.bytes <= 40 * 1024) {
+              r.verified === true && await writeProofMatches(body.content, r.afterHash, r.bytes)) {
             return answer({ state: 'DONE', actionId, verified: true, sha256: r.afterHash, bytes: r.bytes, mandateId: text(r.mandateId, 80),
               duplicate: true, receiptSource: 'durable_status', message: 'Original receipt recovered. Nothing was written again.' });
           }
@@ -447,6 +450,11 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const actionId = text(result.body.actionId, 60);
       await settled(admission, { requestId, outcome: 'ACCEPTED', goalId: actionId });
       const state = text(result.body.status, 30) || 'PENDING_APPROVAL';
+      if (route === '/write' && state === 'DONE' && (result.body.verified !== true ||
+          !await writeProofMatches(body.content, result.body.sha256, result.body.bytes))) {
+        return answer({ state: 'UNKNOWN', actionId, verified: false,
+          message: 'The received write receipt does not verify the requested bytes. The write may have happened. Do not send a new request; the same requestId can recover the original receipt.' });
+      }
       if (route === '/screen-act') return screenAnswer({ state, actionId, outcome: text(result.body.screen?.outcome, 30), verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80) }, result.body.screen?.view);
       return answer({ state, actionId,
         verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80), missionId: text(result.body.mission?.id, 80), sha256: text(result.body.sha256, 64), bytes: Number.isInteger(result.body.bytes) ? result.body.bytes : undefined,

@@ -1391,7 +1391,7 @@ test('file admission binds the resolved device without adding file receipts to g
 test('implicit target changing to another paired computer cannot recover or resend the original write',async()=>{
   const w=world(),token=(await w.connect('owner')).tokens.access_token;
   const first=await w.pc('owner',async rpc=>rpc.path==='/api/runtime/identity'?{status:200,body:{version:'0.25.24'}}:
-    {status:200,body:{success:true,status:'DONE',actionId:'action-original-0001',sha256:'b'.repeat(64),bytes:3,verified:true}});
+    {status:200,body:{success:true,status:'DONE',actionId:'action-original-0001',sha256:createHash('sha256').update('one').digest('hex'),bytes:3,verified:true}});
   const args={path:'safe.txt',content:'one',requestId:'receipt-device-switch'};
   assert.equal((await w.call(token,'jaco_write_file',args)).structuredContent.state,'DONE');
   first.host.close();
@@ -1401,4 +1401,22 @@ test('implicit target changing to another paired computer cannot recover or rese
   assert.equal(conflict.structuredContent.error,'REQUEST_CONFLICT');
   assert.equal(second.seen.filter(x=>x.path.includes('/workspace/')).length,0);
   assert.equal(first.seen.filter(x=>x.path.endsWith('/workspace/write')).length,1);
+});
+
+test('first write result cannot claim verified DONE with a mismatched receipt; exact retry may recover it',async()=>{
+  const w=world(),token=(await w.connect('owner')).tokens.access_token;
+  const content='hej ÅÄÖ', bytes=Buffer.byteLength(content,'utf8'), hash=createHash('sha256').update(content).digest('hex');
+  const actionId='action-fixture-first-bad';
+  const pc=await w.pc('owner',async rpc=>{
+    if(rpc.path==='/api/runtime/identity')return {status:200,body:{version:'0.25.24'}};
+    if(rpc.path.endsWith('/workspace/write'))return {status:200,body:{success:true,status:'DONE',actionId,verified:true,sha256:'f'.repeat(64),bytes}};
+    if(rpc.path.endsWith('/workspace/status'))return {status:200,body:{success:true,status:'DONE',type:'write',verified:true,afterHash:hash,bytes,mandateId:'mandate-fixture'}};
+    throw Error('unexpected route '+rpc.path);
+  });
+  const args={path:'safe.txt',content,requestId:'receipt-first-bad-01'};
+  const first=(await w.call(token,'jaco_write_file',args)).structuredContent;
+  assert.equal(first.state,'UNKNOWN'); assert.equal(first.actionId,actionId); assert.equal(first.verified,false);
+  const retry=(await w.call(token,'jaco_write_file',args)).structuredContent;
+  assert.deepEqual([retry.state,retry.sha256,retry.bytes,retry.verified],['DONE',hash,bytes,true]);
+  assert.equal(pc.seen.filter(x=>x.path.endsWith('/workspace/write')).length,1);
 });
