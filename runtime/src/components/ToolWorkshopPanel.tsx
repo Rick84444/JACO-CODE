@@ -86,7 +86,7 @@ function WorkshopDetails({ goalId }: { goalId: string }) {
     </div>}
     {enabled && spec && <details className="mt-1 text-xs text-neutral-400"><summary>{tr('Vad som ska byggas', 'What to build')}</summary><pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap">{spec.slice(0, 2000)}</pre></details>}
     {error && <p role="alert" className="mt-1 text-xs text-amber-300">{error}</p>}
-    {enabled && <WorkshopAssignments key={String(modelsEnabled)} goalId={goalId} modelsEnabled={modelsEnabled}/>}
+    {enabled && <WorkshopAssignments goalId={goalId} modelsEnabled={modelsEnabled}/>}
     {jobs.length > 0 && <ul className="mt-2 space-y-1 text-sm">{jobs.map(j => <li key={j.id} className={j.state === 'ACCEPTED' ? 'text-emerald-300' : j.state === 'RUNNING' ? 'text-sky-300' : 'text-amber-200'}>
       {j.task.id} · {tr(STATE_SV[j.state] ?? j.state, j.state)}
       {j.result && <> · {tr('modellförsök', 'model attempts')} {j.result.iterations}{j.result.firstPass !== null && j.result.total !== null && <> · {tr('första försöket', 'first attempt')} {j.result.firstPass}/{j.result.total}</>} · {j.result.costComplete === true ? '$' + j.result.spentUsd.toFixed(4) : tr('Kostnad ej verifierad', 'Cost unverified')}</>}
@@ -116,15 +116,17 @@ function WorkshopAssignments({ goalId, modelsEnabled }: { goalId: string; models
   useEffect(() => { void load(); }, [load]);
   const active = items.some(a => a.stage !== 'DONE' && a.stage !== 'BLOCKED');
   useEffect(() => { if (!active) return; const t = window.setInterval(() => void load(), 5000); return () => window.clearInterval(t); }, [active, load]);
-  const sameModel = Boolean(tests) && tests === code;
+  const selectedTests = modelsEnabled ? tests : '';
+  const selectedCode = modelsEnabled ? code : '';
+  const sameModel = Boolean(selectedTests) && selectedTests === selectedCode;
   const valid = /^[a-z][a-z0-9-]{0,47}$/.test(taskId) && spec.trim().length >= 10 && !sameModel;
   const create = async () => {
     if (!valid || busy) return;
-    if ((tests || code) && !window.confirm(tr('Modellerna du valt kör på den här datorn och kan använda modellkvot eller medföra kostnad. Skapa uppdraget?', 'The models you chose run on this computer and can use model quota or cost money. Create the assignment?'))) return;
+    if ((selectedTests || selectedCode) && !window.confirm(tr('Modellerna du valt kör på den här datorn och kan använda modellkvot eller medföra kostnad. Skapa uppdraget?', 'The models you chose run on this computer and can use model quota or cost money. Create the assignment?'))) return;
     setBusy(true); setError('');
     try {
       const r = await fetch('/api/aura/workbench/develop/assignments', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId: newRequestId(), goalId, task: { id: taskId, spec }, roles: { tests: tests || null, code: code || null } }) }).then(readAuraResponse);
+        body: JSON.stringify({ requestId: newRequestId(), goalId, task: { id: taskId, spec }, roles: { tests: selectedTests || null, code: selectedCode || null } }) }).then(readAuraResponse);
       if (r.success === false) throw new Error(r.error);
       setTaskId(''); setSpec(''); await load();
     } catch (e: any) { setError(String(e?.message || e)); } finally { setBusy(false); }
@@ -142,8 +144,8 @@ function WorkshopAssignments({ goalId, modelsEnabled }: { goalId: string; models
       <input aria-label={tr('Uppgiftens id', 'Task id')} placeholder={tr('id, t.ex. clamp', 'id, e.g. clamp')} value={taskId} onChange={e => setTaskId(e.target.value.toLowerCase())} className="rounded border border-neutral-700 bg-black px-2 py-1 text-sm"/>
       <textarea aria-label={tr('Vad som ska byggas', 'What to build')} placeholder={tr('Beskriv verktyget: funktionens namn, indata, utdata och fel.', 'Describe the tool: function name, input, output and errors.')} value={spec} onChange={e => setSpec(e.target.value)} rows={3} className="rounded border border-neutral-700 bg-black px-2 py-1 text-sm"/>
       <div className="flex flex-wrap items-center gap-2">
-        {roleSelect(tr('Tester:', 'Tests:'), tests, setTests)}
-        {roleSelect(tr('Kod:', 'Code:'), code, setCode)}
+        {roleSelect(tr('Tester:', 'Tests:'), selectedTests, setTests)}
+        {roleSelect(tr('Kod:', 'Code:'), selectedCode, setCode)}
         <button type="button" disabled={!valid || busy} onClick={() => void create()} className="rounded border border-neutral-600 px-3 text-sm disabled:opacity-50">{tr('Skapa uppdrag', 'Create assignment')}</button>
       </div>
       {sameModel && <p role="alert" className="text-xs text-amber-300">{tr('Tester och kod måste komma från olika modeller, annars är testerna inte oberoende.', 'Tests and code must come from different models, or the tests are not independent.')}</p>}
