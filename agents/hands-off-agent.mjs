@@ -2148,7 +2148,8 @@ const missionClient = DEVICE_MODE
 // generic "configuration invalid". Aura remains the sole operator ingress
 // for goals; the GitHub inbox is a transport into the same durable Mission
 // Bus, so Aura-only mode no longer switches it off. The only off switches
-// are explicit: JACO_GITHUB_CONTROL=0/off/false/no, or a Lite download with
+// are explicit: JACO_GITHUB_CONTROL=0/off/false/no, an installed copy (no
+// source checkout; decided in github-control-inbox.mjs) or a Lite download with
 // no repository of its own (a Lite installation must never take commands
 // from the maintainers' GitHub repository). Either way the exact reason is
 // carried in githubControl.disabledReason and logged at start, never silent.

@@ -26,7 +26,7 @@ export const VIEWER = String.raw`param([string]$Feed, [int]$Owner = 0, [int]$Lin
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class JacoShow { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd); }'
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class JacoShow { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd); [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int val, int size); }'
 $utf8 = New-Object Text.UTF8Encoding $false
 $alive = "$Feed.alive"; $closed = "$Feed.closed"
 $ink = @{ note = '#8A94A6'; say = '#FFFFFF'; cmd = '#7CC4FF'; out = '#C9D4E3'; ok = '#4ADE80'; warn = '#FACC15'; bad = '#F87171' }
@@ -93,6 +93,7 @@ $timer.Add_Tick({
 })
 $timer.Start()
 $form.CreateControl()
+$dark = 1; [void][JacoShow]::DwmSetWindowAttribute($form.Handle, 20, [ref]$dark, 4)
 [void][JacoShow]::ShowWindow($form.Handle, 4)
 [Windows.Forms.Application]::Run($form)
 $timer.Stop(); $stream.Close()

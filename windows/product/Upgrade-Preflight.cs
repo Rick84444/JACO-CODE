@@ -56,10 +56,62 @@ internal static class UpgradePreflight
             return clear && !file.IsInvalid;
     }
 
+    static bool Running(string[] images, SecurityIdentifier user, bool stop)
+    {
+        bool found = false;
+        foreach (Process candidate in Process.GetProcessesByName("node"))
+        using (candidate)
+        using (var process = OpenProcess(Query | Synchronize | (stop ? Terminate : 0), false, candidate.Id))
+        {
+            // Windows may report the old or the new name of a renamed program.
+            if (!IsOwnedImage(process, images[0], user) && !IsOwnedImage(process, images[1], user)) continue;
+            if (WaitForSingleObject(process, 0) == 0) continue;
+            found = true;
+            if (stop && TerminateProcess(process, 1)) WaitForSingleObject(process, 500);
+        }
+        return found;
+    }
+
+    // Everything in JACO starts through this one path. Renaming it first means nothing can start again
+    // while Setup copies, also from versions that know nothing about Setup.
+    static int Hold(string target, SecurityIdentifier user, bool stop)
+    {
+        string held = target + ".setup-hold";
+        var images = new[] { target, held };
+        var clock = Stopwatch.StartNew();
+        for (bool moved = false; !moved; )
+        {
+            try {
+                if (stop) Running(new[] { held, held }, user, true);
+                File.Delete(held);
+                File.Move(target, held);
+                moved = true;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (moved) break;
+            if (clock.ElapsedMilliseconds > 8000) return 10;
+            Thread.Sleep(200);
+        }
+        int quiet = 0;
+        clock.Restart();
+        try {
+            while (clock.ElapsedMilliseconds < 8000)
+            {
+                if (!Running(images, user, stop)) { if (++quiet == 5) return 0; }
+                else if (!stop) break;
+                else quiet = 0;
+                Thread.Sleep(200);
+            }
+        } catch { File.Move(held, target); throw; }
+        File.Move(held, target);
+        return 10;
+    }
+
     public static int Main(string[] args)
     {
         try {
-            if (args.Length != 1 || (args[0] != "probe" && args[0] != "stop")) return 20;
+            if (args.Length != 1 || Array.IndexOf(new[] { "probe", "stop", "hold", "hold-stop" }, args[0]) < 0) return 20;
             var target = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             // Do not follow junctions/symlinks into another installation or user's directory.
             foreach (string part in new[] { "Programs", "JACO CODE", "tools", "node", "node.exe" })
@@ -73,6 +125,7 @@ internal static class UpgradePreflight
             using (var identity = WindowsIdentity.GetCurrent())
             {
                 if (args[0] == "probe") return Pass(target, identity.User, false) ? 0 : 10;
+                if (args[0] != "stop") return Hold(target, identity.User, args[0] == "hold-stop");
                 int stable = 0;
                 var clock = Stopwatch.StartNew();
                 while (clock.ElapsedMilliseconds < 8000)
