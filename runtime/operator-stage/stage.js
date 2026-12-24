@@ -720,15 +720,26 @@ async function api(path, body, ms = 15000) {
   if (!res.ok || data.success === false) throw new Error(data.hint?.message || data.error || `HTTP ${res.status}`);
   return data;
 }
-async function loadHistory() {
+let restoringHistory;
+function loadHistory(){
+  return restoringHistory ??= restoreConversation();
+}
+async function restoreConversation() {
   try {
-    const data = await (await fetch('/api/aura/chat/session', { cache: 'no-store', signal: AbortSignal.timeout(8000) })).json();
-    for (const m of (data.messages || []).filter(m => m.role !== 'system').slice(-8)) {
+    const response = await fetch('/api/aura/chat/session', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    const data = await response.json();
+    if(!response.ok || !Array.isArray(data.messages))throw Error('CHAT_HISTORY_UNAVAILABLE');
+    for (const m of (data.messages || []).filter(m => m.role === 'user' || m.role === 'assistant').slice(-12)) {
       history.push({ role: m.role, content: m.content });
       message(m.role, m.role === 'assistant' ? workspaceReplyText(m.content) : m.content);
     }
     log.scrollTop = log.scrollHeight;
-  } catch { message('system', 'Chat history could not be read. You can still talk to Aura.'); }
+  } catch {
+    // A cold runtime can still be opening the encrypted store. Retry on the
+    // first send, never replay older history over a conversation already in progress.
+    if(!busy && !history.length)restoringHistory=undefined;
+    message('system', desktopText('Chat history could not be read. You can still talk to Aura.', 'Chatthistoriken kunde inte läsas. Du kan fortfarande prata med Aura.'));
+  }
 }
 
 // ---------- Voice: Aura answers aloud in her voice; the operator can talk to her ----------
@@ -1055,13 +1066,14 @@ async function runChatTurn(text) {
     return;
   }
   markConversation();
-  if (/^(\u00f6:aura[,:]\u00f6\s+)\u00f6(\u00f6:visa|\u00f6ppna|show|open)\s+(\u00f6:gameboard|gameboarden|gameboardet)[.!]\u00f6\s*$/iu.test(text.trim())) {
+  if (/^(?:aura[,:]?\s+)?(?:visa|öppna|show|open)\s+(?:gameboard|gameboarden|gameboardet)[.!]?\s*$/iu.test(text.trim())) {
     openBoardWindow();listen();return;
   }
   const ideIntent = stageIdeIntent(text);
   if (ideIntent) setIde(true);
   if (ideIntent === 'open') { listen(); return; }
   busy = true; $('send').disabled = false; aura.hold(true); unfocus(); listen();
+  await loadHistory();
   const id = crypto.randomUUID(), started = performance.now();
   message('user', text);
   // Asking what is going on brings the strategy forward while Aura answers.
