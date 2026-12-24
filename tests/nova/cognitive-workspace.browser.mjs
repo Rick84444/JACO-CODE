@@ -728,6 +728,13 @@ try {
   const receipts=page.getByTestId('gameboard-link-receipts');
   const approvalPanel=page.getByTestId('gameboard-approvals');
   const refreshBoard=page.getByTestId('strategy-board').locator('button[aria-label="Uppdatera"]');
+  // Receipts and their ids are folded: the words are one step away, the hashes two.
+  await receipts.getByText(hashFixture,{exact:true}).waitFor({state:'attached'});
+  assert.equal(await receipts.getByText('Controlled write receipt').isVisible(),false);
+  await page.getByRole('button',{name:'Bevis',exact:true}).click();
+  await receipts.getByText('Controlled write receipt').waitFor();
+  assert.equal(await receipts.getByText(hashFixture,{exact:true}).isVisible(),false);
+  await receipts.getByText('Tekniska uppgifter').click();
   await receipts.getByText(hashFixture,{exact:true}).waitFor();
   await approvalPanel.getByText('Review fixture tool',{exact:true}).waitFor();
   assert.equal(await page.getByTestId('intuition-root').count(),0,'receipts and approvals rendered before the held plan');
@@ -737,6 +744,10 @@ try {
   holdPlanRead=null;
   releasePlanRead();
   await page.getByTestId('intuition-root').waitFor();
+  const overview=page.getByTestId('gameboard-overview');
+  await overview.getByText('Review fixture tool').waitFor();
+  assert.equal(await page.getByTestId('gameboard-money').getAttribute('data-known'),'false','no Stripe answer is unknown, never 0 kr');
+  assert.doesNotMatch(await overview.innerText(),/0 kr|action-gameboard-1/);
   boardFeedDown=approvalFeedDown=true;
   await refreshBoard.click();
   await page.getByTestId('gameboard-link-receipts').and(page.locator('[data-feed-state="stale"]')).waitFor();
