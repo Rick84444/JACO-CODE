@@ -218,10 +218,14 @@ public class Stage {
   // Where the chat sits until the person moves it: just above the keyboard.
   public double KeyboardTop() { return SystemParameters.WorkArea.Bottom - 12 - Panel.ActualHeight * size.ScaleY; }
   public void Rest() { idle.Stop(); idle.Start(); }
-  void Wake() {
+  void Wake(bool immediately = false) {
     // Another window can have been put on top since the last time.
     Native.SetWindowPos(boardHandle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
-    if (Panel.Opacity < 1 || quiet.IsEnabled == false) Panel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)));
+    if (immediately) {
+      // A prepared keyboard is visible in this dispatcher turn; cancel any prior hide/fade animation.
+      Panel.BeginAnimation(UIElement.OpacityProperty, null);
+      Panel.Opacity = 1;
+    } else if (Panel.Opacity < 1 || quiet.IsEnabled == false) Panel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)));
     quiet.Stop(); quiet.Start(); idle.Stop(); idle.Start();
   }
   void Put(int x, int y) { Native.SetWindowPos(pointerHandle, new IntPtr(-1), x, y, 0, 0, 0x1 | 0x10); }
@@ -258,7 +262,7 @@ public class Stage {
     string kind = row["t"] as string; var list = row.Contains("v") ? row["v"] as IList : null; var v = new List<int>();
     if (list != null) foreach (var n in list) v.Add(Convert.ToInt32(n));
     // A deliberate warm from a desktop observation must actually reveal the keyboard, even without a raw input event.
-    if (kind == "warm") { Wake(); return; }
+    if (kind == "warm") { Wake(true); return; }
     if (kind == "chat") {
       if (talk == null) {
         try { talk = Talk.Open(this, row); } catch { }
