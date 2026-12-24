@@ -45,6 +45,11 @@ test('new startup replaces a stale READY receipt before probing and retains fail
   t.after(()=>new Promise(resolve=>server.close(resolve)));
   const c = configuration(root,{GATEWAY_TOKEN:'x'.repeat(32),PORT:String(server.address().port),JACO_START_MODE:'production',JACO_ENABLE_CDP:'0',JACO_DATA_DIR:dataRoot});
   await assert.rejects(activate(c),/OTHER_JACO_INSTANCE_RUNNING:runtime/);
+  // Every start leaves seconds per step, so a slow or stuck start can be measured instead of guessed.
+  const timed = JSON.parse(fs.readFileSync(receiptPath,'utf8')).timings;
+  assert.ok(Array.isArray(timed) && timed.length > 0,'startup receipt must contain step timings');
+  assert.equal(timed[0].phase,'preflight');
+  assert.ok(timed.every((t,n) => Number.isInteger(t.ms) && t.ms >= (n ? timed[n-1].ms : 0)));
   assert.equal(during.state,'STARTING');assert.notEqual(during.runId,'stale');
   const receipt = JSON.parse(fs.readFileSync(receiptPath));
   assert.equal(receipt.state,'BLOCKED');assert.equal(receipt.phase,'preflight');

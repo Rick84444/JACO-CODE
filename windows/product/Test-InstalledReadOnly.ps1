@@ -38,6 +38,11 @@ try {
   @'
 param($InstallDir,$ProofDir,$ExpectedSid,$Mode)
 $ErrorActionPreference = 'Stop'
+# Seconds per first-start step on this runner. A measurement, not a pass/fail limit.
+function Add-CiTiming([string]$Step, [double]$Seconds) {
+  $value = $Seconds.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
+  Add-Content -LiteralPath (Join-Path $ProofDir 'timings.txt') -Value ($Step + ' ' + $value) -Encoding Ascii
+}
 try {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $principal = [Security.Principal.WindowsPrincipal]$identity
@@ -125,6 +130,7 @@ try {
   $operations = if ($Mode -eq 'per-user') { @('INSTALL') } else { @('INSTALL','REINSTALL') }
   foreach ($operation in $operations) {
     $setupLog = Join-Path $ProofDir ("setup-$operation.log")
+    $clock = $null
     if ($operation -eq 'REINSTALL') {
       # Keep the actual installed executable running and an unrelated copy on the same account.
       # Do not stop either before invoking the upgraded Setup.
@@ -150,7 +156,9 @@ try {
             !(Select-String -Quiet -LiteralPath $deniedLog -Pattern 'JACO_SETUP_IN_USE')) {
           throw 'CI_SETUP_LOCK_EXPECTED_SAFE_REFUSAL'
         }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
         $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + '/JACOQUIESCE=1' + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
+        $clock.Stop()
         if (!$locker.WaitForExit(3000) -or $unrelated.HasExited -or
             [IO.File]::ReadAllText($marker) -ne 'preserve user data') {
           throw 'CI_SETUP_LOCK_WRONG_PROCESS_OR_DATA_LOST'
@@ -209,8 +217,11 @@ while (!(Test-Path -LiteralPath '$stopFlag')) {
         Set-Content -LiteralPath (Join-Path $ProofDir 'upgrade-restart-ok.txt') -Value 'standard-user-upgrade-restart-ok'
       }
     } else {
+      $clock = [Diagnostics.Stopwatch]::StartNew()
       $result = Start-Process -FilePath $setup -ArgumentList ($setupArgs + ('/LOG="{0}"' -f $setupLog)) -PassThru -Wait
+      $clock.Stop()
     }
+    Add-CiTiming "setup-$operation" $clock.Elapsed.TotalSeconds
     if ($result.ExitCode -ne 0) { throw "CI_STANDARD_USER_SETUP_${operation}_FAILED:$($result.ExitCode)" }
     $startUp = Join-Path $startupDir 'JACO Health Guardian.lnk'
     $registeredPath = Get-ItemPropertyValue -Path 'HKCU:\Software\JACO CODE' -Name 'InstallRoot'
@@ -233,12 +244,18 @@ while (!(Test-Path -LiteralPath '$stopFlag')) {
   Set-Content -LiteralPath (Join-Path $ProofDir 'identity.json') -Value (@{
     standardUser=$true; perUserSetupVerified=$true; installWriteDenied=$denied; dataRoot=$data; bootRoot=$bootRoot
   } | ConvertTo-Json -Compress) -Encoding UTF8
+  $clock = [Diagnostics.Stopwatch]::StartNew()
   & (Join-Path $bootRoot 'windows\product\Start-JACO.ps1') -NoBrowser
+  Add-CiTiming 'start-total' $clock.Elapsed.TotalSeconds
   $node = Join-Path $bootRoot 'tools\node\node.exe'
   $editor = Join-Path $bootRoot 'runtime\dist\jaco-editor.mjs'
   if (!(Test-Path -LiteralPath $editor -PathType Leaf)) { throw 'CI_STANDARD_USER_EDITOR_MCP_MISSING' }
   # The clean CI profile is a disposable workspace. No user files or external client settings are read.
   $status = Get-Content -LiteralPath (Join-Path $data 'logs\startup\status.json') -Raw | ConvertFrom-Json
+  # Phase names come from our own receipt; accept only the known shape.
+  foreach ($entry in @($status.timings)) {
+    if ($entry -and $entry.phase -match '^[a-zA-Z0-9:-]{1,40}$') { Add-CiTiming ('start-' + $entry.phase) ([double]$entry.ms / 1000) }
+  }
   # Record exactly the snapshot the MCP gate evaluates. Never dump urls, file paths or raw errors.
   $phase = if ($status.phase -match '^(preflight|ports-resolved|chrome|nova|browser-attachment|browser-attached|browser-degraded|tunnel|tunnel-degraded|complete|(?:service|ready|degraded):(?:runtime|workplace|seer|novaBridge|cdp|gateway|remote|a2a|nova-supervisor|nova-session))$') { $status.phase } else { 'OTHER' }
   $startupState = if ($status.state -match '^(STARTING|READY|DEGRADED|BLOCKED)$') { $status.state } else { 'UNKNOWN' }
@@ -278,6 +295,9 @@ while (!(Test-Path -LiteralPath '$stopFlag')) {
   if (!$child.WaitForExit(1200000)) { throw 'CI_STANDARD_USER_START_TIMED_OUT' }
   $tempVerified = (Get-Content -LiteralPath (Join-Path $proofDir 'temp-ok.txt') -ErrorAction SilentlyContinue) -eq 'standard-user-temp-ok'
   if ($tempVerified) { Write-Host 'JACO_STANDARD_USER_TEMP_WRITE_READ_VERIFIED' }
+  foreach ($line in @(Get-Content -LiteralPath (Join-Path $proofDir 'timings.txt') -ErrorAction SilentlyContinue)) {
+    if ($line -match '^([a-zA-Z0-9:-]{1,50}) ([0-9]+\.[0-9])$') { Write-Host "JACO_TIMING mode=$mode step=$($Matches[1]) seconds=$($Matches[2])" }
+  }
   if ($child.ExitCode -eq 0 -and $mode -eq 'full') {
     if ((Get-Content -LiteralPath (Join-Path $proofDir 'upgrade-lock-ok.txt')) -ne 'standard-user-upgrade-lock-ok') {
       throw 'CI_STANDARD_USER_UPGRADE_LOCK_PROOF_MISSING'

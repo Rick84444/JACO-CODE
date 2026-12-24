@@ -70,5 +70,8 @@ foreach ($dir in @((Join-Path $Destination 'agents'), (Join-Path $Destination 'g
 Get-ChildItem -LiteralPath $Destination -Recurse -Force -File |
   Where-Object { $_.Name -in @('.env', '.env.local', '.env.production') -or $_.Name -like '*.pem' } |
   Remove-Item -Force
+# Only the staged copy is pruned; release.json above proves the destination is a payload.
+& $node (Join-Path $root 'scripts\prune-windows-payload.mjs') $Destination
+if ($LASTEXITCODE -ne 0) { throw 'PAYLOAD_PRUNE_FAILED' }
 $nodeVersion = & (Join-Path $nodeDir 'node.exe') --version
 Write-Host "JACO_WINDOWS_PAYLOAD_READY version=$version node=$nodeVersion"
