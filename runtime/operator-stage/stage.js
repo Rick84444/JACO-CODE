@@ -621,11 +621,11 @@ function renderLiveWorkbench(){
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function renderBoard(plan, subs) {
   const h = holo('mission'), host = h.el.querySelector('.board-host');
-  if (!plan?.nodes?.length) { host.replaceChildren(); boardKey = ''; h.none.hidden = false; h.none.textContent='No blueprint observed'; renderLiveWorkbench(); return; }
-  const key = JSON.stringify([plan.identity, plan.objective, plan.nodes.map(n => [n.identity, n.title, n.status,n.dependencies,n.evidenceRefs]), subs]);
+  if (!plan) { host.replaceChildren(); boardKey = ''; h.none.hidden = false; h.none.textContent='No goal observed'; renderLiveWorkbench(); return; }
+  const nodes = Array.isArray(plan.nodes) ? plan.nodes : [];
+  const key = JSON.stringify([plan.identity, plan.objective, plan.status, plan.pickup?.cause, nodes.map(n => [n.identity, n.title, n.status,n.dependencies,n.evidenceRefs]), subs]);
   if (key === boardKey) return;
   boardKey = key;
-  const nodes = plan.nodes;
   const { verified, total } = verifiedPlanProgress(nodes);
   const node = (tag, cls, value) => {
     const el = document.createElement(tag); el.className = cls;
@@ -633,7 +633,13 @@ function renderBoard(plan, subs) {
     return el;
   };
   const blueprint = node('h3','gb-live-heading','01 / Blueprint');
-  const source = node('p','gb-live-muted','Aura Strategy Runtime | '+plan.status+' | '+plan.identity);
+  const pickup = {
+    MOVE_RESERVED: 'Executor has reserved a step (not yet verified)',
+    QUEUED_FOR_EXECUTOR: 'Waiting for an executor',
+    WAITING_OPERATOR_APPROVAL: 'Waiting for your decision',
+    NO_MISSION_GRAPH_YET: 'Goal received; no plan yet',
+  }[plan.pickup?.cause];
+  const source = node('p','gb-live-muted','Aura Strategy Runtime | '+(pickup || plan.status)+' | '+plan.identity);
   const objective = node('div', 'board-objective', plan.objective || 'Current mission');
   const summary = node('div', 'board-summary', verified + ' / ' + total + ' verified');
   const progress = document.createElement('progress'); progress.className = 'board-progress';
@@ -644,7 +650,7 @@ function renderBoard(plan, subs) {
     const status = String(n.status || 'PENDING').toUpperCase();
     const row = node('div', 'board-step'); row.dataset.state = status; row.setAttribute('role', 'listitem');
     if (status === 'RUNNING') row.setAttribute('aria-current', 'step');
-    row.append(node('span', 'board-marker', ''), node('span', 'board-step-title', n.title || n.identity || 'Step ' + (i + 1)), node('span', 'board-state', status.toLowerCase().replace(/_/g, ' ')));
+    row.append(node('span', 'board-marker', ''), node('span', 'board-step-title', n.title || n.identity || 'Step ' + (i + 1)), node('span', 'board-state', status === 'RUNNING' && plan.pickup?.cause === 'MOVE_RESERVED' ? 'reserved' : status.toLowerCase().replace(/_/g, ' ')));
     list.append(row);
     const deps=Array.isArray(n.dependencies)?n.dependencies:[];
     const refs=Array.isArray(n.evidenceRefs)?n.evidenceRefs:[];
