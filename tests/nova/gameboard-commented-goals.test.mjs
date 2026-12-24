@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readTeamBoard } from '../../runtime/src/server/connected/teamBoard.mjs';
-import { createBoardStart, goalsToShow } from '../../runtime/src/server/connected/auraPlan.mjs';
+import { createBoardStart, createGoalIntake, awaitingPlans, goalsToShow } from '../../runtime/src/server/connected/auraPlan.mjs';
+import { boundPlanResponse } from '../../site/jacocode.com/link-protocol.mjs';
 
 const graphs = Array.from({ length: 12 }, (_, i) => ({ id: `g${i}`, updated_at: 1000 - i }));
 
@@ -75,4 +76,61 @@ test('an active graph survives a full history window and polling preserves activ
   const historyFirst = [...rows].reverse();
   assert.equal(goalsToShow(historyFirst, [])[0].id, 'graph-10');
   assert.equal(goalsToShow(historyFirst, [], 10, Math.max(...rows.map(g => g.created_at)) * 1000 + 1).length, 0);
+});
+
+test('an admitted goal with no mission graph yet is visible with the exact pickup cause', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'intake-')), 'state', 'goal-intake.json');
+  let clock = Date.parse('2026-12-23T21:50:00Z');
+  const intake = createGoalIntake({ file, now: () => clock });
+  intake.record({ id: 'chat-active1', title: 'Intelligens Connect', objective: 'heart', requestId: 'r1', engine: 'seer' });
+  clock += 20 * 60_000;
+  const rows = awaitingPlans([{ id: 'old', status: 'VERIFIED' }], intake.list(), [], { now: clock });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 'chat-active1');
+  assert.equal(rows[0].status, 'RECEIVED_NOT_VERIFIED');
+  assert.equal(rows[0].pickup.cause, 'NO_MISSION_GRAPH_YET');
+  assert.equal(rows[0].pickup.stale, true);
+  // Once the graph exists it wins; the intake row never duplicates it.
+  assert.equal(awaitingPlans([{ id: 'chat-active1', status: 'ACTIVE' }], intake.list(), [], { now: clock }).length, 0);
+  assert.equal(awaitingPlans([{ id: 'g1', policy: { strategic_goal_id: 'chat-active1' } }], intake.list(), [], { now: clock }).length, 0);
+});
+
+test('a recent order on a graph-less goal shows it; a stale comment does not resurrect one', () => {
+  const now = Date.parse('2026-12-23T22:00:00Z');
+  const fresh = [{ graphId: 'chat-live', at: new Date(now - 60_000).toISOString(), text: 'order', nodeKey: null }];
+  const rows = awaitingPlans([], [], fresh, { now });
+  assert.equal(rows[0].id, 'chat-live');
+  assert.equal(rows[0].pickup.source, 'comment');
+  const stale = [{ graphId: 'chat-old', at: new Date(now - 8 * 86400_000).toISOString(), text: 'x', nodeKey: null }];
+  assert.equal(awaitingPlans([], [], stale, { now }).length, 0);
+  assert.equal(awaitingPlans([], [], fresh, { now, since: now }).length, 0);
+});
+
+test('plan truncation never cuts the active mission behind verified history', () => {
+  const plans = Array.from({ length: 12 }, (_, i) => ({ id: `done${i}`, title: 'x'.repeat(400), objective: 'y'.repeat(2000), status: 'VERIFIED', nodes: [] }));
+  plans.push({ id: 'chat-active1', title: 'active', objective: 'now', status: 'RECEIVED_NOT_VERIFIED', nodes: [] });
+  const out = boundPlanResponse({ success: true, plans }, 4000);
+  assert.ok(out.plans.some(p => p.id === 'chat-active1'));
+  assert.equal(out.plans[0].id, 'chat-active1');
+});
+
+test('a graph beyond the shown window does not suppress the awaiting row', () => {
+  const now = Date.parse('2026-12-23T22:00:00Z');
+  const intake = [{ id: 'chat-active1', title: 'x', admittedAt: new Date(now - 60_000).toISOString() }];
+  const shown = [{ id: 'done1', status: 'VERIFIED' }];
+  // Judged against shown goals the mission appears; against every graph it would vanish.
+  assert.equal(awaitingPlans(shown, intake, [], { now })[0].id, 'chat-active1');
+  assert.equal(awaitingPlans([{ id: 'g9', policy: { strategic_goal_id: 'chat-active1' } }], intake, [], { now }).length, 0);
+});
+
+test('intake and a goal:-prefixed comment are one mission, and truncation keeps pickup', () => {
+  const now = Date.parse('2026-12-23T22:00:00Z');
+  const intake = [{ id: 'chat-x1', title: 'x', admittedAt: new Date(now - 60_000).toISOString() }];
+  const comments = [{ graphId: 'goal:chat-x1', at: new Date(now - 30_000).toISOString(), text: 'o', nodeKey: null }];
+  assert.equal(awaitingPlans([], intake, comments, { now }).length, 1);
+  const plans = [{ id: 'chat-x1', title: 'x', status: 'RECEIVED_NOT_VERIFIED', admittedAt: new Date(now).toISOString(),
+    pickup: { state: 'AURA_PICKUP_PENDING', cause: 'NO_MISSION_GRAPH_YET', ageSeconds: 60, stale: false, next: 'wait' },
+    objective: 'y'.repeat(3000), nodes: [] }];
+  const out = boundPlanResponse({ success: true, plans }, 1200);
+  assert.equal(out.plans[0].pickup.cause, 'NO_MISSION_GRAPH_YET');
 });

@@ -1,21 +1,59 @@
-MIT License
+JACO Proprietary License
 
-Copyright (c) 2026 Dick Jacobsson
+Copyright (c) 2026 Dick Jacobsson. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+"JACO" means the source code, builds, documentation, designs and other material
+in this repository and in the official JACO releases, except third-party material.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Ownership
+   JACO is owned by Dick Jacobsson ("the Owner"). It is licensed, not sold. Every
+   right that is not expressly granted below is reserved. That the source code can
+   be viewed does not make it open source or give any further right to it.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+2. What you may do
+   You may download, install and run unmodified, official JACO releases on devices
+   you control, for your own personal or internal business use. This permission is
+   non-exclusive, non-transferable and revocable, and it covers the copies that
+   installing, running and backing up the release require. Paid services and
+   features may have their own terms.
+
+3. What you may not do without prior written permission from the Owner
+   a) copy, publish, distribute, sublicense, rent, sell or host JACO for others;
+   b) modify JACO or create derivative works, or use its source code, in whole or in
+      part, in another product or service;
+   c) reverse engineer, decompile or bypass technical protection in JACO;
+   d) use JACO or its source code to build or train a competing product, or as
+      training data for machine learning models;
+   e) remove or change copyright, ownership or license notices.
+   Nothing here limits rights that mandatory law gives you and that cannot be waived
+   by agreement, or the rights that GitHub's Terms of Service give GitHub users to
+   view and fork public repositories on GitHub.
+
+4. Names
+   No right is granted to the names JACO, JACO Code, JACO Link, Aura, Witness, SEER,
+   Nova or MIMIR, to the logos, or to the jacocode.com domain.
+
+5. Third-party material
+   Third-party components keep their own licenses, which are included next to them
+   or in their packages. This license does not restrict rights given by them.
+
+6. Earlier versions
+   Versions published under the MIT License, up to and including commit
+   cb503a120c19b633132f3e1c1354faef72354b66 (0.25.19), remain available under that
+   license to those who received them. This license applies to all later versions.
+
+7. Termination
+   Your permission ends automatically if you break these terms. You must then stop
+   using JACO and delete your copies.
+
+8. No warranty and limited liability
+   JACO is provided "as is", without warranty of any kind, express or implied,
+   including merchantability, fitness for a particular purpose and noninfringement.
+   To the extent permitted by law, the Owner is not liable for any claim, damages or
+   other liability arising from JACO or its use.
+
+9. Governing law
+   Swedish law applies, without its conflict of law rules. Mandatory consumer
+   protection in your country of residence is not affected.
+
+Permission requests: hello@jacocode.com

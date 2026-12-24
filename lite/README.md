@@ -209,7 +209,7 @@ Autonomy defaults to level 5: verified work, typed jobs and staged MCP sources p
 spend has no caps until you set them: turn on a daily, monthly or per-task limit in the IDE's budget panel (or in
 `<project>/.jaco/continuum/economic-policy.json`); an empty field means no cap. Lite never overwrites your changes.
 
-Licensed under the MIT License (see `LICENSE`).
+Proprietary software, all rights reserved (see `LICENSE`).
 
 ### Update during operation
 `jaco-lite update` downloads and verifies a new immutable build, without stopping a running launcher or deleting older build directories. The running process keeps its original code; no live module replacement or automatic restart is performed. Finish the current tool action and stop normally before launching the staged version in the same project. The runtime record `~/.jaco/lite-runtime.json` includes the running source commit and installation directory on new builds. Old installations may use a cached installer: obtain the current installer from jacocode.com once after this change is published. Old builds consume disk space and are intentionally not pruned automatically; only remove them after all launchers are stopped.

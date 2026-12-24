@@ -8,7 +8,7 @@
 <link rel="canonical" href="https://jacocode.com/">
 <meta name="robots" content="index, follow, max-image-preview:large, max-video-preview:-1">
 <meta name="theme-color" content="#03080d">
-<meta name="keywords" content="AI coding agent, autonomous coding agent, open source, local-first, MCP, Ollama, VS Code, verifiable agent, Aura">
+<meta name="keywords" content="AI coding agent, autonomous coding agent, local-first, MCP, Ollama, VS Code, verifiable agent, Aura">
 <link rel="icon" type="image/png" href="/brand/jaco-icon-192.png">
 <link rel="apple-touch-icon" href="/brand/jaco-icon-192.png">
 <link rel="stylesheet" href="/style.css?v=glass-10">
@@ -23,7 +23,7 @@
 <meta property="og:image:height" content="720">
 <meta property="og:image:alt" content="A JACO Lite run with its receipts beside the recording">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="JACO – open source AI coding agent that proves every step">
+<meta name="twitter:title" content="JACO – AI coding agent that proves every step">
 <meta name="twitter:description" content="An autonomous coding agent on your own machine and your own model. Every action leaves a receipt.">
 <meta name="twitter:image" content="https://jacocode.com/replay/poster.jpg">
 
@@ -49,7 +49,7 @@
       "@id": "https://jacocode.com/#website",
       "url": "https://jacocode.com/",
       "name": "JACO",
-      "description": "Open source, local-first AI coding agent with receipts for every action.",
+      "description": "Local-first AI coding agent with receipts for every action.",
       "publisher": { "@id": "https://jacocode.com/#org" },
       "inLanguage": "en"
     },
@@ -82,7 +82,7 @@
       "@id": "https://jacocode.com/#source",
       "name": "JACO",
       "codeRepository": "https://github.com/Rick84444/JACO-CODE",
-      "license": "https://opensource.org/license/mit",
+      "license": "https://github.com/Rick84444/JACO-CODE/blob/main/LICENSE",
       "programmingLanguage": ["JavaScript", "TypeScript"],
       "publisher": { "@id": "https://jacocode.com/#org" }
     },
@@ -90,7 +90,7 @@
       "@type": "FAQPage",
       "@id": "https://jacocode.com/#faq",
       "mainEntity": [
-        { "@type": "Question", "name": "What is JACO?", "acceptedAnswer": { "@type": "Answer", "text": "JACO is a free, open source (MIT) AI coding agent and IDE that runs on your own computer. Its agent, Aura, plans with the model you choose, works on a separate git branch with real tools, and leaves a receipt for every action." } },
+        { "@type": "Question", "name": "What is JACO?", "acceptedAnswer": { "@type": "Answer", "text": "JACO is an AI coding agent and IDE that runs on your own computer. Its agent, Aura, plans with the model you choose, works on a separate git branch with real tools, and leaves a receipt for every action." } },
         { "@type": "Question", "name": "Does JACO need a cloud account?", "acceptedAnswer": { "@type": "Answer", "text": "No. JACO Lite is one folder on your computer. You connect a model yourself, either a local one such as Ollama or LM Studio, or an API key from a provider. Nothing runs in the JACO cloud, and your code stays on your machine." } },
         { "@type": "Question", "name": "Which AI models can JACO use?", "acceptedAnswer": { "@type": "Answer", "text": "Ollama and LM Studio on your own machine, or an API key for DeepSeek, Groq, OpenAI, Anthropic, Gemini, Mistral, xAI, Qwen, Together, OpenRouter or Hugging Face. JACO checks the key and keeps the model inside a contract of allowed tools, budgets and approvals." } },
         { "@type": "Question", "name": "How does JACO prove what the agent did?", "acceptedAnswer": { "@type": "Answer", "text": "Every action is a mission step that leaves a receipt. A separate model checks the final answer claim by claim against those receipts, and an answer that does not hold is sent back. The agent does not report done until your project's own tests pass." } },
@@ -415,7 +415,7 @@
     <div class="cards">
       <article class="card">
         <h3>What is JACO?</h3>
-        <p>JACO is a free, open source (MIT) AI coding agent and IDE that runs on your own computer. Its agent, Aura, plans with the model you choose, works on a separate git branch with real tools, and leaves a receipt for every action.</p>
+        <p>JACO is an AI coding agent and IDE that runs on your own computer. Its agent, Aura, plans with the model you choose, works on a separate git branch with real tools, and leaves a receipt for every action.</p>
       </article>
       <article class="card">
         <h3>Does JACO need a cloud account?</h3>
@@ -441,13 +441,13 @@
   </section>
 
   <section id="open" class="open" aria-labelledby="open-title">
-    <h2 id="open-title">Open source</h2>
-    <p class="lead">Read the code, follow the work and try it where you already are.</p>
+    <h2 id="open-title">JACO elsewhere</h2>
+    <p class="lead">Follow the work and try it where you already are.</p>
     <div class="cards">
       <article class="card link-card">
         <h3><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</h3>
-        <p>The whole runtime, the agent and the IDE, MIT licensed. Read how the receipts and checks work, open an issue or send a change.</p>
-        <p><a class="ghost" href="https://github.com/Rick84444/JACO-CODE" rel="noopener">JACO source code on GitHub</a></p>
+        <p>Releases, changes and issues. JACO is proprietary software, all rights reserved.</p>
+        <p><a class="ghost" href="https://github.com/Rick84444/JACO-CODE" rel="noopener">JACO on GitHub</a></p>
       </article>
       <article class="card link-card">
         <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8.6" cy="10" r="1.3" fill="currentColor"/><circle cx="15.4" cy="10" r="1.3" fill="currentColor"/><path d="M7.8 14.2c1 1.6 2.5 2.4 4.2 2.4s3.2-.8 4.2-2.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>Hugging Face</h3>
@@ -460,7 +460,7 @@
 
 <footer class="foot">
   <p>Contact <a href="mailto:hello@jacocode.com">hello@jacocode.com</a> · <a href="/link/terms.html">Terms</a> · <a href="/privacy.html">Privacy</a> · <a href="https://github.com/Rick84444/JACO-CODE" rel="noopener">GitHub</a> · <a href="https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE" rel="noopener">Hugging Face</a> · <a href="https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide" rel="noopener">VS Code</a></p>
-  <p><a href="#today">JACO today</a> · <a href="/cloud">JACO Cloud</a> · <a href="#link">JACO Link</a> · <a href="#gameboard">Gameboard</a> · <a href="#workspace">Workspace</a> · <a href="#vscode">VS Code extension</a> · <a href="#agents">For agents</a> · <a href="#open">Open source</a></p>
+  <p><a href="#today">JACO today</a> · <a href="/cloud">JACO Cloud</a> · <a href="#link">JACO Link</a> · <a href="#gameboard">Gameboard</a> · <a href="#workspace">Workspace</a> · <a href="#vscode">VS Code extension</a> · <a href="#agents">For agents</a> · <a href="#open">GitHub</a></p>
   <p>&copy; 2026 JACO</p>
 </footer>
 <script src="/harness-demo.js" defer></script>
