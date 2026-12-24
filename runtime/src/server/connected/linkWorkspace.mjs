@@ -372,9 +372,20 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
         return { actionId: action.id, status: 'RUNNING', creates: current === null, mission: { id: mission.id, goal: mission.goal, expiresAt: mission.expiresAt } };
       }
       fs.mkdirSync(path.dirname(full), { recursive: true });
-      const temp = `${full}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, content, { mode: 0o600 });
-      fs.renameSync(temp, full);
+      // The scratch file must be newly created, never an existing hardlink or
+      // symlink that bypasses the selected destination's path checks.
+      const temp = path.join(path.dirname(full), '.jaco-write-'+crypto.randomUUID()+'.tmp');
+      let ownsTemp = false;
+      try {
+        const fd = fs.openSync(temp, 'wx', 0o600);
+        ownsTemp = true;
+        try { fs.writeFileSync(fd, content); }
+        finally { fs.closeSync(fd); }
+        fs.renameSync(temp, full);
+        ownsTemp = false;
+      } finally {
+        if (ownsTemp) { try { fs.unlinkSync(temp); } catch { /* do not hide the original write failure */ } }
+      }
       const readBack = fs.readFileSync(full);
       const afterHash = sha(readBack);
       if (afterHash !== sha(content) || readBack.length !== Buffer.byteLength(content)) throw refuse('LINK_WRITE_READBACK_UNVERIFIED', 500);
