@@ -367,3 +367,19 @@ test('eyes-hands never reports OK over a stale or corrupt JACO Witness stream', 
     assert.ok(eyes.error, 'exact cause is reported');
   }
 });
+
+test('a stale write scratch file cannot modify a separate file outside the mandate', t => {
+  const { ws, root } = build(t);
+  const external = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-ws-synthetic-external-'));
+  t.after(() => fs.rmSync(external,{recursive:true,force:true}));
+  const outside = path.join(external,'sentinel.txt');
+  fs.writeFileSync(outside,'original');
+  const predictable = path.join(root,'src','a.txt.'+process.pid+'.tmp');
+  fs.linkSync(outside,predictable);
+  ws.setMandate({purpose:'test exact write only',scope:['read','write']});
+  const done=ws.proposeWrite({path:'src/a.txt',content:'updated'});
+  assert.equal(done.verified,true);
+  assert.equal(fs.readFileSync(outside,'utf8'),'original');
+  assert.equal(fs.readFileSync(predictable,'utf8'),'original','unrelated scratch file remains unchanged');
+  assert.equal(fs.readFileSync(path.join(root,'src','a.txt'),'utf8'),'updated');
+});
