@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {EventEmitter} from 'node:events';
-import {createHarnessGlassPublisher,readHarnessGlass,startHarnessGlassWatcher} from '../../agents/lib/harness-glass-activity.mjs';
+import {glassExcerpt,createHarnessGlassPublisher,readHarnessGlass,startHarnessGlassWatcher} from '../../agents/lib/harness-glass-activity.mjs';
 import {createComputerStage} from '../../agents/lib/computer-stage.mjs';
 function fixture(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'harness-glass-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return path.join(dir,'status.json');}
 test('real workspace action displays only start and factual finish, without granting input or leaking data',async t=>{
@@ -55,9 +55,29 @@ test('display-only watcher and existing glass stage show truthful Harness activi
   const p=publisher.during('read',()=>new Promise(r=>release=r));
   tick();assert.equal(calls.length,1);assert.ok(rows.some(x=>x.t==='say'&&x.s.includes('reading file')));
   assert.ok(!rows.some(x=>['keys','char','click','aim'].includes(x.t)));
+  assert.ok(!rows.some(x=>x.t==='replay'));
+  assert.deepEqual(rows.filter(x=>x.t==='work').at(-1),{t:'work',v:[1]});
   time+=3000;beat();tick();assert.ok(rows.filter(x=>x.t==='warm').length>=2);
   release({verified:true});await p;tick();
   assert.ok(rows.some(x=>x.t==='say'&&x.s.includes('verified')));
+  assert.deepEqual(rows.filter(x=>x.t==='work').at(-1),{t:'work',v:[0]});
   assert.equal(calls.length,1);
   stop();
+});
+test('text that was written is played back only after success, and is cleared from disk',async t=>{
+  const file=fixture(t),timers=[];let time=1000;
+  const publisher=createHarnessGlassPublisher({file,now:()=>time,every:()=>({}),cancel:()=>{},later:f=>{timers.push(f);return {};}});
+  await publisher.during('write',()=>({verified:true}),{path:'notes/a.md',text:'Hello glass'});
+  assert.equal(readHarnessGlass(file,time).text,'Hello glass');
+  timers.shift()();
+  assert.equal(readHarnessGlass(file,time).text,undefined);
+  assert.doesNotMatch(fs.readFileSync(file,'utf8'),/Hello glass/);
+  await publisher.during('edit',()=>({status:'NEEDS_APPROVAL'}),{path:'a.md',text:'not yet written'});
+  assert.equal(readHarnessGlass(file,time).text,undefined);
+});
+test('secret files and secret-looking text are never played back',()=>{
+  for(const [file,text] of [['.env','PORT=1'],['keys/server.pem','abc'],['a.js','const password = "x1"'],['a.md','ghp_'+'a1B2'.repeat(9)],['a.md','Zq8vT2nLx7Rk4Wm9Pd3Hs6Yb1Cf5'],['a.md','postgres://me:pw@host/db']])
+    assert.equal(glassExcerpt(file,text),'',file+' '+text);
+  assert.equal(glassExcerpt('src/a.js','const answer = 42;\r\n'),'const answer = 42;\n');
+  assert.equal(glassExcerpt('a.md','x'.repeat(500)).length,120);
 });

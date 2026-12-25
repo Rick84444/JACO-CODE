@@ -3088,7 +3088,9 @@ const notifyPhone = async (action) => {
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {
       // "status" only reads a receipt that was already shown.
       const body = req.body || {}, target = body.code ? `${body.language}: ${body.code}` : body.path || body.query || body.name || body.expectedName || '';
-      return harnessGlass.during(name, () => workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void, processStarted: (info: { pid: number; program: string }) => void) => run(req, print, processStarted)));
+      // Only what a write or edit puts in a file is played back on the glass, never commands or output.
+      const written = name === 'write' ? { path: String(body.path || ''), text: body.content } : name === 'edit' ? { path: String(body.path || ''), text: body.newText } : undefined;
+      return harnessGlass.during(name, () => workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void, processStarted: (info: { pid: number; program: string }) => void) => run(req, print, processStarted)), written);
     }));
   const liveView = createLiveView({
     access: () => linkWorkspace.accessLevel(),
@@ -8924,11 +8926,12 @@ const notifyPhone = async (action) => {
     const currentVersion = process.env.JACO_INSTALLED === '1' && fs.existsSync(versionFile)
       ? JSON.parse(fs.readFileSync(versionFile, 'utf8')).version
       : JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version;
+    res.setHeader('Cache-Control', 'private, no-store');
+    if(process.env.JACO_STORE_MANAGED==='1')return res.json({success:true,status:'store_managed',currentVersion,installed:true});
     const result = await githubWindowsReleaseStatus({
       currentVersion,
       installed: process.env.JACO_INSTALLED === '1'
     });
-    res.setHeader('Cache-Control', 'private, no-store');
     const updatesEnabled = process.platform === 'win32' && process.env.JACO_INSTALLED === '1' &&
       backgroundUpdateCheckEnabled(process.env) && Boolean(process.env.JACO_DATA_DIR);
     const observation = updatesEnabled ? await readWindowsUpdateObservation(process.env.JACO_DATA_DIR!, currentVersion) : null;
