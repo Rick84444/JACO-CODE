@@ -105,3 +105,29 @@ test('repo-read reports raw bytes, not a lossy UTF-8 reconstruction of a changed
   assert.equal(text.bytes,good.length);assert.equal(text.content,good.toString('utf8'));
   assert.equal(text.sha256,createHash('sha256').update(good).digest('hex'));
 });
+test('a write planned from a verified file read cannot overwrite a later external edit',async t=>{
+  const {root,contract,workspace}=fixture(t);
+  const {validateCodingTask}=await import('../../agents/lib/coding-contract.mjs');
+  const file=path.join(root,'src','shared.txt');fs.writeFileSync(file,'original');
+  const read=await workspace.execute({type:'repo-read',data:{path:'src/shared.txt'}},contract);
+  const receipt={actionId:'fixture:turn:1',type:'repo-read',ok:true,verified:true,result:read};
+  const admitted=validateCodingTask({type:'repo-write',data:{path:'src/shared.txt',content:'planned change'}},contract,[receipt]);
+  fs.writeFileSync(file,'external edit');
+  await assert.rejects(workspace.execute(admitted,contract),/CODING_FILE_CHANGED/);
+  assert.equal(fs.readFileSync(file,'utf8'),'external edit');
+  const fresh=await workspace.execute({type:'repo-read',data:{path:'src/shared.txt'}},contract);
+  const updated=validateCodingTask({type:'repo-edit',data:{path:'src/shared.txt',old:'external',new:'reviewed'}},contract,[receipt,{...receipt,actionId:'fixture:turn:2',result:fresh}]);
+  const result=await workspace.execute(updated,contract);
+  assert.ok(result.verified);assert.equal(fs.readFileSync(file,'utf8'),'reviewed edit');
+});
+test('file changed while scratch file is being synced is not overwritten',async t=>{
+  const {root,contract,workspace}=fixture(t);
+  const target=path.join(root,'src','shared.txt');fs.writeFileSync(target,'original');
+  const sync=fs.fsyncSync;
+  fs.fsyncSync=function(fd){const result=sync(fd);fs.writeFileSync(target,'concurrent change');return result;};
+  try{
+    await assert.rejects(workspace.execute({type:'repo-write',data:{path:'src/shared.txt',content:'planned change'}},contract),/CODING_FILE_CHANGED/);
+  }finally{fs.fsyncSync=sync;}
+  assert.equal(fs.readFileSync(target,'utf8'),'concurrent change');
+  assert.deepEqual(fs.readdirSync(path.dirname(target)),['shared.txt']);
+});

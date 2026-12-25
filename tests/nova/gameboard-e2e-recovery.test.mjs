@@ -148,3 +148,25 @@ test('fresh conflicting file read prevents completion despite green syntax and t
   control.release(mission.id,{owner:'nova',token:lease.token,error:'fixture stops for replan'});
   assert.equal(fs.readFileSync(path.join(root,'src/value.mjs'),'utf8'),'export const value = 13;\n','no blind overwrite');
 });
+test('durable Nova admission carries the exact previously observed digest into execution',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-e2e-stale-write-'));
+  const root=path.join(dir,'project');fs.mkdirSync(path.join(root,'src'),{recursive:true});
+  const file=path.join(root,'src','value.mjs');fs.writeFileSync(file,'export const value = 1;\n');
+  const bus=new DurableMissionBus(path.join(dir,'bus'));t.after(()=>{bus.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const control=new NovaMissionControl(bus,{allowedTasks:['repo-read','repo-write']});
+  const mission=control.create({goal:'Update observed file',idempotencyKey:'stale-file-proof',contract:{
+    schema:'jaco.coding-contract/v1',objective:'Update observed file',scope:{allowed:['src/**']},acceptance:['verified file'],allowed_tasks:['repo-read','repo-write'],verification:{tests_required:false,receipt_required:true}
+  }});
+  const workspace=createCodingWorkspace({root});
+  let lease=control.claim(mission.id,'nova');
+  const readTask=control.begin(mission.id,{owner:'nova',token:lease.token,task:{type:'repo-read',data:{path:'src/value.mjs'}}});
+  const read=await workspace.execute(readTask,control.get(mission.id).contract);
+  control.finish(mission.id,{owner:'nova',token:lease.token,actionId:readTask.id,receipt:{ok:true,verified:true,result:read}});
+  fs.writeFileSync(file,'export const value = 2;\n');
+  lease=control.claim(mission.id,'nova');
+  const write=control.begin(mission.id,{owner:'nova',token:lease.token,task:{type:'repo-write',data:{path:'src/value.mjs',content:'export const value = 3;\n'}}});
+  assert.equal(write.data.expectedSha256,read.sha256);
+  await assert.rejects(workspace.execute(write,control.get(mission.id).contract),/CODING_FILE_CHANGED/);
+  assert.equal(fs.readFileSync(file,'utf8'),'export const value = 2;\n');
+  assert.equal(control.get(mission.id).verifiedEvidenceRefs.length,1,'no successful write receipt can be invented');
+});

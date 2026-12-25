@@ -286,6 +286,24 @@ export function validateCodingTask(task, contract, receipts = []) {
     if (data.path.includes('*')) throw new Error(`CODING_PATH_GLOB_NOT_SUPPORTED:use a concrete path instead of ${data.path}`);
     if (!(task.type === 'repo-list' ? canListContractPath(contract, data.path) : isPathAllowed(contract, data.path))) throw new Error(`CODING_SCOPE_DENIED:${data.path}`);
   }
+  if (task.type === 'repo-write' || task.type === 'repo-edit') {
+    // Bind mutation admission to the newest verified file evidence already in the mission.
+    // The executor rechecks it against the actual bytes; no extra approval is needed.
+    const keyOf = value => {
+      try { const file=normalizePath(value); return process.platform === 'win32' ? file.toLowerCase() : file; }
+      catch { return null; }
+    };
+    const seen = receipts.filter(r => r?.ok === true && r.verified === true && receiptTurn(r) >= 0
+      && ['repo-read','repo-write','repo-edit'].includes(r.type) && keyOf(r.result?.path) === keyOf(data.path))
+      .sort((a,b) => receiptTurn(b)-receiptTurn(a))
+      .map(r => r.type === 'repo-read' ? r.result.sha256 : r.result.afterSha256)
+      .find(digest => /^[a-f0-9]{64}$/i.test(digest || ''));
+    if (data.expectedSha256 !== undefined) {
+      if (typeof data.expectedSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(data.expectedSha256)) throw new Error('CODING_FILE_PRECONDITION_INVALID');
+      data.expectedSha256 = data.expectedSha256.toLowerCase();
+      if (seen && seen.toLowerCase() !== data.expectedSha256) throw new Error('CODING_FILE_PRECONDITION_STALE');
+    } else if (seen) data.expectedSha256 = seen.toLowerCase();
+  }
   if (task.type === 'repo-write') {
     if (typeof data.content !== 'string' || data.content.length > 250_000) throw new Error('CODING_WRITE_CONTENT_INVALID');
   }

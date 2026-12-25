@@ -77,7 +77,7 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
     return absolute;
   };
   // Write to a temp file, fsync, re-check the path, then rename over the target.
-  const atomicWrite = (relative, absolute, content) => {
+  const atomicWrite = (relative, absolute, content, expectedBefore) => {
     const temp = `${absolute}.${crypto.randomUUID()}.tmp`;
     // Preserve executable mode: a content-identical write must not silently
     // alter the Git tree and bypass post-write verification or the commit gate.
@@ -90,6 +90,10 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
       fs.fsyncSync(fd);
       fs.closeSync(fd); fd = undefined;
       resolvePath(relative);
+      // The target may have changed while the scratch file was prepared. Check
+      // again immediately before replacement; this is not a cross-process lock.
+      const current = fs.existsSync(absolute) ? sha(fs.readFileSync(absolute)) : null;
+      if (current !== expectedBefore) throw new Error('CODING_FILE_CHANGED');
       fs.renameSync(temp, absolute);
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
@@ -223,7 +227,9 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
           fs.mkdirSync(path.dirname(absolute), { recursive: true });
           resolvePath(data.path);
           const before = fs.existsSync(absolute) ? fs.readFileSync(absolute) : null;
-          atomicWrite(data.path, absolute, data.content);
+          const beforeHash = before ? sha(before) : null;
+          if (data.expectedSha256 !== undefined && beforeHash !== data.expectedSha256) throw new Error('CODING_FILE_CHANGED');
+          atomicWrite(data.path, absolute, data.content, beforeHash);
           const after = fs.readFileSync(absolute);
           return { ok: true, verified: true, path: data.path, bytes: after.length, beforeSha256: before ? sha(before) : null, afterSha256: sha(after), implementationActor: actor };
         }
@@ -234,6 +240,8 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
           const stat = fs.statSync(absolute);
           if (!stat.isFile() || stat.size > 512_000) throw new Error('CODING_EDIT_FILE_INVALID');
           const originalBytes = fs.readFileSync(absolute);
+          const beforeHash = sha(originalBytes);
+          if (data.expectedSha256 !== undefined && beforeHash !== data.expectedSha256) throw new Error('CODING_FILE_CHANGED');
           // A lossy UTF-8 decode could make an edit appear byte-identical while
           // silently corrupting the file. Require valid text before editing.
           let before;
@@ -247,7 +255,7 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
           if (count === 0) throw new Error('CODING_EDIT_OLD_NOT_FOUND');
           if (count > 1 && !data.replaceAll) throw new Error(`CODING_EDIT_OLD_NOT_UNIQUE:${count}`);
           const content = data.replaceAll ? before.split(old).join(replacement) : before.replace(old, () => replacement);
-          atomicWrite(data.path, absolute, content);
+          atomicWrite(data.path, absolute, content, beforeHash);
           const after = fs.readFileSync(absolute);
           return { ok: true, verified: true, path: data.path, replacements: data.replaceAll ? count : 1, bytes: after.length, beforeSha256: sha(originalBytes), afterSha256: sha(after), implementationActor: actor };
         }
