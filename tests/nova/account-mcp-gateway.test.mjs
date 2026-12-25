@@ -1195,10 +1195,10 @@ test('hidden update operation contract always answers with a receipt', async () 
     : { status: 200, body: {} });
   const checked = (await w.runtimeCall(token, 'jaco_update_status', {})).structuredContent.receipt;
   assert.equal(checked.state, 'CHECKED'); assert.equal(checked.latestVersion, '0.25.4'); assert.equal(checked.backgroundDiscovery, 'on');
-  const refused = (await w.runtimeCall(token, 'jaco_update_install', { requestId: 'req-update-gw-0001' })).structuredContent.receipt;
+  const refused = (await w.runtimeCall(token, 'jaco_update_install', { requestId: 'req-update-gw-0001', expectedVersion:'0.25.4' })).structuredContent.receipt;
   assert.equal(refused.state, 'FAILED'); assert.equal(refused.error, 'UPDATE_SIGNATURE_MISSING');
   assert.equal(refused.versionBefore, '0.25.3'); assert.equal(refused.versionAfter, '0.25.3');
-  const repeat = (await w.runtimeCall(token, 'jaco_update_install', { requestId: 'req-update-gw-0001' })).structuredContent;
+  const repeat = (await w.runtimeCall(token, 'jaco_update_install', { requestId: 'req-update-gw-0001', expectedVersion:'0.25.4' })).structuredContent;
   assert.equal(repeat.state, 'ALREADY_SENT'); assert.equal(repeat.duplicate, true);
   assert.equal(pc.seen.filter(r => r.body?.action === 'install').length, 1, 'install is sent at most once per requestId');
 });
@@ -1560,7 +1560,7 @@ test('public cached special tools fail closed without identity probe or device d
     ['jaco_edit_file',{computer:PC,path:'fixture.txt',oldText:'old',newText:'new',requestId:'preview-edit001'}],
     ['jaco_action_status',{computer:PC,actionId:'action-1797521903727-b0fbc8ed'}],
     ['jaco_update_status',{computer:PC}],
-    ['jaco_update_install',{computer:PC,requestId:'preview-install001'}],
+    ['jaco_update_install',{computer:PC,expectedVersion:'0.25.4',requestId:'preview-install001'}],
     ['jaco_develop_status',{computer:PC}],
     ['jaco_develop_test',{computer:PC,taskRef:'csv-parse',code:'export function parse() {}'}],
     ['jaco_develop_start',{computer:PC,requestId:'preview-start001',task:{ref:'csv-parse'}}],
@@ -2032,4 +2032,18 @@ test('process stop receipts require exact PID, name, birth and verified terminat
  const receipt={status:'DONE',verified:true,result:'terminated',pid:101,name:'Fixture',birthId:request.expectedBirth};
  assert.equal(processStopReceiptMatches(request,receipt),true);
  for(const change of [{birthId:undefined},{birthId:'638000000000000001'},{pid:102},{name:123},{name:'other'},{verified:false},{status:'FAILED'},{result:'unknown'}])assert.equal(processStopReceiptMatches(request,{...receipt,...change}),false);
+});
+
+test('update manifest review carries exact version and does not project a verified payload or activation',async()=>{
+ const w=world(),token=(await w.connect('owner')).tokens.access_token;
+ const pc=await w.pc('owner',async rpc=>({status:200,body:{success:true,receipt:{action:'review',state:'MANIFEST_VERIFIED',expectedVersion:rpc.body.expectedVersion,latestVersion:'0.25.4',versionBefore:'0.25.3',versionAfter:'0.25.3',sha256:'a'.repeat(64),sourceCommit:'b'.repeat(40),payloadVerified:false,activation:'NOT_STARTED'}}}));
+ const r=(await w.runtimeCall(token,'jaco_update_status',{mode:'verify',expectedVersion:'0.25.4'})).structuredContent.receipt;
+ assert.equal(r.state,'MANIFEST_VERIFIED');assert.equal(r.expectedVersion,'0.25.4');assert.equal(r.payloadVerified,false);assert.equal(r.activation,'NOT_STARTED');assert.equal(r.sourceCommit,'b'.repeat(40));assert.ok(pc.seen.some(r=>r.body?.action==='verify'&&r.body.expectedVersion==='0.25.4'));
+});
+
+test('update metadata review cannot credit a different release or claim payload activation',async()=>{
+ const w=world(),token=(await w.connect('owner')).tokens.access_token;
+ await w.pc('owner',async()=>({status:200,body:{success:true,receipt:{action:'review',state:'MANIFEST_VERIFIED',expectedVersion:'0.25.4',latestVersion:'0.25.5',versionBefore:'0.25.3',versionAfter:'0.25.3',sha256:'a'.repeat(64),sourceCommit:'b'.repeat(40),payloadVerified:false,activation:'NOT_STARTED'}}}));
+ const r=(await w.runtimeCall(token,'jaco_update_status',{mode:'verify',expectedVersion:'0.25.4'})).structuredContent;
+ assert.equal(r.state,'UNKNOWN');assert.equal(r.verified,false);
 });

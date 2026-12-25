@@ -9,7 +9,7 @@ import { witnessStreamDir, inspectPublishedFrame } from '../agents/lib/witness-p
 import { backgroundUpdateCheckEnabled, readWindowsUpdateObservation } from '../agents/lib/windows-update-observer.mjs';
 import { githubWindowsReleaseStatus } from './src/server/updates/githubRelease.mjs';
 import { createWindowsUpdateAction } from './src/server/updates/windowsUpdateAction.mjs';
-import { createSignedUpdateInstaller } from './src/server/updates/signedUpdateInstall.mjs';
+import { createSignedUpdateReviewer } from './src/server/updates/signedUpdateInstall.mjs';
 import { sharedObservation } from './src/server/connected/sharedObservation.mjs';
 import { readMissionReview } from './src/server/connected/missionReview.mjs';
 import { createMissionWorktrees } from '../agents/lib/mission-worktree.mjs';
@@ -3116,10 +3116,7 @@ const notifyPhone = async (action) => {
     const action = createWindowsUpdateAction({
       root: dataRoot,
       installed: process.env.JACO_INSTALLED === '1',
-      installSigned: createSignedUpdateInstaller({
-        dataRoot,
-        installRoot: path.join(RELEASE_ROOT, '..'),
-      }),
+      reviewSigned:createSignedUpdateReviewer(),
       currentVersion: () => process.env.JACO_INSTALLED === '1' && fs.existsSync(versionFile)
         ? JSON.parse(fs.readFileSync(versionFile, 'utf8')).version
         : JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version,
@@ -3127,7 +3124,9 @@ const notifyPhone = async (action) => {
     const mode = String(req.body?.action || '');
     if (mode === 'check') return { receipt: await action.check() };
     if (mode === 'status') return { receipt: await action.status() };
-    if (mode === 'install') return { receipt: await action.install({ requestId: String(req.body?.requestId || ''), chat: String(req.body?.chat || '').slice(0, 60) }) };
+    if (mode === 'verify') return {receipt:await action.review({expectedVersion:req.body?.expectedVersion})};
+    // Never let remote Link RPC restart the machine without a separate local operator approval.
+    if (mode === 'install') return {receipt:await action.refuseRemoteInstall({expectedVersion:req.body?.expectedVersion})};
     throw Object.assign(new Error('UPDATE_ACTION_INVALID'), { status: 400 });
   }));
   app.post('/api/aura/workbench/link/workspace/activate', requireLocalUi, workspaceRoute('activate', req => linkWorkspace.activate({ chat: String(req.body?.chat || '').slice(0, 60) })));

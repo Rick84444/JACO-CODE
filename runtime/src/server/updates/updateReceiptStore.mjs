@@ -73,7 +73,7 @@ export async function claimUpdateActivation(plan) {
   return withUpdateReceiptLock(plan.dataRoot,async()=>{
     const store=await readUpdateReceiptStore(plan.dataRoot),receipt=store.receipts.find(r=>r.actionId===plan.actionId);
     if(!/^update-[0-9]{13}-[a-f0-9]{8}$/.test(plan.actionId||'')||!receipt||receipt.action!=='install'||receipt.requestId!==plan.requestId||
-      receipt.versionBefore!==plan.versionBefore||receipt.latestVersion!==plan.versionAfter||
+      receipt.versionBefore!==plan.versionBefore||receipt.latestVersion!==plan.versionAfter||(receipt.expectedVersion!==undefined&&receipt.expectedVersion!==plan.versionAfter)||
       receipt.sha256!==plan.sha256||receipt.sourceCommit!==plan.sourceCommit||receipt.activation?.newRoot!==plan.newRoot||receipt.activation?.previousRoot!==plan.previousRoot||receipt.activation?.previousVersion!==plan.previousVersion)
       throw updateStoreError('UPDATE_ACTIVATION_RECEIPT_MISMATCH','Activation plan does not match the admitted signed update. Nothing was stopped.');
     if(updateTerminal(receipt)||receipt.state==='ACTIVATING')return {run:false,receipt};
