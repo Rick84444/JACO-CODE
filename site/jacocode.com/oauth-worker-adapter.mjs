@@ -1,6 +1,6 @@
 // Release gate and composition of the account MCP gateway. The Worker sends its routes here; JacoLinkRoom sends its
 // internal state operations to handleGatewayRoomRequest.
-import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
+import { linkEnabled, privateOwner, privateLinkReady, isOwnerSession } from './link-mode.mjs';
 import { verifySiteSession } from './auth.mjs';
 import { createGrantStore } from './oauth-grant-store.mjs';
 import { createGoalAdmission, CHANGES } from './goal-admission.mjs';
@@ -10,10 +10,11 @@ import { createMcpGateway } from './mcp-gateway.mjs';
 
 const ORIGIN = 'https://jacocode.com';
 const RESOURCE_METADATA = new Set(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']);
-const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-server', '/oauth/authorize', '/oauth/token', '/oauth/revoke',
-  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke']);
-const GRANT_OPS = ['issue', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list'];
+const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-server', '/oauth/authorize', '/oauth/token', '/oauth/revoke', '/oauth/register',
+  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token']);
+const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list'];
 const GOAL_OPS = ['reserve', 'settle'];
+const GOAL_INTAKE_OPS = [...GOAL_OPS, 'intake'];
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 
 export const gatewayEnabled = env => env?.MCP_ENABLED === '1' && linkEnabled(env) && privateLinkReady(env) &&
@@ -29,15 +30,24 @@ function overLimit(storage, grant) {
   return seen.calls.get(grant) > MAX_CALLS_PER_MINUTE;
 }
 /** Called only from JacoLinkRoom.fetch. The room is already the account: no operation names one. */
-export async function handleGatewayRoomRequest(storage, request, url) {
+export async function handleGatewayRoomRequest(storage, request, url, exempt = false) {
   const [store, ops] = url.pathname === '/oauth/grants' ? [createGrantStore(storage), GRANT_OPS]
-    : url.pathname === '/goals' ? [createGoalAdmission(storage), GOAL_OPS]
+    : url.pathname === '/goals' ? [createGoalAdmission(storage), GOAL_INTAKE_OPS]
       : url.pathname === '/changes' ? [createGoalAdmission(storage, { limits: CHANGES }), GOAL_OPS] : [];
   if (!store) return null;
   const { op, args } = await request.json();
   if (!ops.includes(op)) return json({ error: 'OPERATION_UNKNOWN' }, 400);
-  if (op === 'verify' && overLimit(storage, String(args?.id))) return json({ error: 'RATE_LIMITED' }, 429);
-  return json({ value: (await store[op](args || {})) ?? null });
+  if (op === 'verify' && !exempt && overLimit(storage, String(args?.id))) return json({ error: 'RATE_LIMITED' }, 429);
+  // Exempt is set only server-side: by the room (owner mark / private mode) or by the gateway
+  // wrapper below from a verified owner token. An MCP client never supplies reserve args.
+  const callArgs = op === 'reserve' ? { ...(args || {}), exempt: exempt || args?.exempt === true } : (args || {});
+  return json({ value: (await store[op](callArgs)) ?? null });
+}
+
+/** Admission operations for one token; an owner token reserves without the hourly limit. */
+function admissionOps(env, token, ops, path) {
+  const operations = roomOperations(env.LINK_ROOMS, token.sub, ops, path);
+  return { ...operations, reserve: args => operations.reserve({ ...args, exempt: token.exempt === true }) };
 }
 
 export async function handleGateway(request, env, url) {
@@ -48,28 +58,44 @@ export async function handleGateway(request, env, url) {
   const admits = session => !owner || String(session.email).trim().toLowerCase() === owner;
   const grants = sub => roomOperations(env.LINK_ROOMS, sub, GRANT_OPS, '/oauth/grants');
 
+  const termsAccepted = async sub => {
+    try {
+      const response = await env.LINK_ROOMS.get(env.LINK_ROOMS.idFromName('account:' + sub)).fetch('https://internal/terms');
+      return response.ok && (await response.json()).accepted === true;
+    } catch { return false; }
+  };
+  const issuerFor = () => createIssuer({
+    origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants, termsAccepted, isOwner: session => isOwnerSession(env, session),
+    member: async () => owner ? sha('owner:' + owner) : null,
+    allow: async (identity, limit) => (await env.LINK_PAIRINGS.get(env.LINK_PAIRINGS.idFromName('quota:' + identity))
+      .fetch('https://internal/quota', { method: 'POST', body: JSON.stringify({ limit }) })).ok,
+  });
   if (url.pathname.startsWith('/link/v1/assistants')) {
     const session = await verifySiteSession(request, env.SESSION_SECRET);
     if (!session) return json({ error: 'ACCOUNT_LOGIN_REQUIRED' }, 401);
     if (!admits(session)) return json({ error: 'LINK_ACCOUNT_NOT_ALLOWED' }, 403);
     const list = url.pathname === '/link/v1/assistants';
+    if (url.pathname === '/link/v1/assistants/token') {
+      if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
+      if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
+      if (!await termsAccepted(session.sub)) return json({ error: 'TERMS_REQUIRED' }, 403);
+      const body = await request.json().catch(() => null);
+      const made = await issuerFor().personalToken(session.sub, { name: body?.name, scopes: body?.scopes }, session);
+      return made ? json(made) : json({ error: 'TOKEN_NOT_CREATED', message: 'Name 1-60 characters, at least one allowed scope, and room for another assistant (remove one first).' }, 400);
+    }
     if (request.method !== (list ? 'GET' : 'POST')) return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
     if (list) return json({ assistants: await grants(session.sub).list({}) });
     if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
     const body = await request.json().catch(() => null);
     return json({ revoked: await grants(session.sub).revoke({ id: String(body?.id || '').slice(0, 64) }) });
   }
-  const issuer = createIssuer({
-    origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants,
-    member: async () => owner ? sha('owner:' + owner) : null,
-    allow: async (identity, limit) => (await env.LINK_PAIRINGS.get(env.LINK_PAIRINGS.idFromName('quota:' + identity))
-      .fetch('https://internal/quota', { method: 'POST', body: JSON.stringify({ limit }) })).ok,
-  });
+  const issuer = issuerFor();
   const gateway = createMcpGateway({
-    origin, verify: issuer.verify,
-    link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt }),
-    goals: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/goals'),
-    changes: token => roomOperations(env.LINK_ROOMS, token.sub, GOAL_OPS, '/changes'),
+    origin, verify: issuer.verify, reviewerPreviewConfig: env.MCP_REVIEWER_PREVIEW, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
+    link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt, exempt: token.exempt === true }),
+    assistants: token => grants(token.sub).list({}),
+    goals: token => admissionOps(env, token, GOAL_INTAKE_OPS, '/goals'),
+    changes: token => admissionOps(env, token, GOAL_OPS, '/changes'),
   });
   if (RESOURCE_METADATA.has(url.pathname)) return gateway.metadata(request);
   return url.pathname === '/mcp' ? gateway.handle(request) : issuer.handle(request, url);

@@ -1,0 +1,1 @@
+- [x] Verify a tied eleventh active graph survives repeated reads and board reset filtering.

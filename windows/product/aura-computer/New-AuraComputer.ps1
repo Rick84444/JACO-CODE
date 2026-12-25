@@ -1,6 +1,6 @@
 # Creates Aura's own Windows computer: a VirtualBox VM with an unattended Windows install,
 # guest additions and a first-logon bootstrap that installs JACO, Chrome and the Chrome Remote
-# Desktop host inside the guest and starts Aura there with continuous Laser Vision.
+# Desktop host inside the guest and starts Aura there with continuous JACO Witness.
 #
 # Runs as the signed-in user. VirtualBox installation (if missing) asks for Windows UAC consent.
 # Windows itself is not redistributed: by default the official Windows 11 Enterprise evaluation
@@ -167,7 +167,7 @@ while ((Get-Date) -lt $deadline) {
   if ($state -ne $last) { Write-Host ("{0:HH:mm:ss}  {1}" -f (Get-Date), $state); $last = $state }
   if ($state -eq 'READY') {
     Write-Host ''
-    Write-Host "Aura's computer is ready. JACO runs inside $VMName with continuous Laser Vision." -ForegroundColor Green
+    Write-Host "Aura's computer is ready. JACO runs inside $VMName with continuous JACO Witness." -ForegroundColor Green
     Write-Host 'Last step (yours): in the VM, open Chrome at https://remotedesktop.google.com/access, sign in and turn on remote access.'
     Write-Host 'After that you can watch and take over Aura from any device through Chrome Remote Desktop.'
     exit 0

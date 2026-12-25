@@ -33,6 +33,7 @@ export const HELP = [
   '  --verbose        also print the server log',
   '  (set JACO_LITE_NO_UPDATE_CHECK=1 to stop it looking for a newer download on jacocode.com)',
   '  --whatsapp +NN…  let agents message you on WhatsApp: shows a QR code to scan with the agent\'s phone, then starts as usual',
+  '  connect          (as  jaco-lite connect ) add JACO to Claude Desktop, Claude Code and Gemini CLI, once; see  connect --help',
   '  --whatsapp-check check that WhatsApp support and a voice engine are available, then exit',
   '  --help           print this text',
   '',
@@ -423,8 +424,19 @@ export function serverEnv({ env, installDir, project, port, token }) {
   };
 }
 
+// SEER, Aura's planner, ships as dist/seer.mjs and runs inside the IDE server (a worker thread the server owns),
+// so Lite has the same Gameboard planning as full JACO without another process. Its state stays in the project.
+export function liteSeerEnv({ installDir, project, seerPort, token, fsImpl = fs }) {
+  const entry = path.join(installDir, 'dist', 'seer.mjs');
+  if (!seerPort || !fsImpl.existsSync(entry)) return {};
+  return { JACO_SEER_HOST: 'runtime', JACO_SEER_ENTRY: entry, SEER_PORT: String(seerPort), SEER_URL: `http://127.0.0.1:${seerPort}`,
+    SEER_STATE_DIR: path.join(project, '.jaco', 'seer'), SEER_TOKEN: token,
+    // SEER loads dotenv; never from the operator's project .env, whose keys are not JACO's to use.
+    DOTENV_CONFIG_PATH: path.join(project, '.jaco', 'seer', 'seer.env') };
+}
+
 // The Nova agent is one bundled file next to the server. It finds its missions in the runtime and runs them
-// in git copies of the project; Workplace is launched locally, while SEER is not part of Lite.
+// in git copies of the project; Workplace is launched locally, and SEER runs inside the server (liteSeerEnv).
 export function agentCommand(installDir, execPath = process.execPath, fsImpl = fs) {
   const file = path.join(installDir, 'dist', 'nova.mjs');
   return fsImpl.existsSync(file) ? { cmd: execPath, args: [file] } : null;
@@ -530,7 +542,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   // Pin the running launcher to the immutable version directory, never the movable current link.
   const installDir = deps.installDir ?? fs.realpathSync(path.dirname(fileURLToPath(import.meta.url)));
   const fsImpl = deps.fs ?? fs;
-  const args = parseArgs(argv);
+  // `jaco-lite connect ...` has its own options; it is handled by dist/connect-clients.mjs after the installation checks.
+  // (The launcher may put its own flags, such as --no-open on Android, before it.)
+  const connectAt = argv.findIndex(a => !String(a).startsWith('-'));
+  const connect = connectAt >= 0 && argv[connectAt] === 'connect';
+  const args = parseArgs(connect ? [] : argv);
   if (args.help) { out(HELP); return 0; }
   if (args.errors.length) { for (const e of args.errors) err(`jaco-lite: ${e}`); err('Try: node start.mjs --help'); return 2; }
   if (!nodeSupported(deps.nodeVersion)) {
@@ -549,6 +565,15 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     return 3;
   }
   const release = JSON.parse(fsImpl.readFileSync(path.join(installDir, 'release.json'), 'utf8'));
+  if (connect) {
+    const connector = path.join(installDir, 'dist', 'connect-clients.mjs');
+    if (!fsImpl.existsSync(connector)) { err('jaco-lite: this download has no connect support (dist/connect-clients.mjs is missing). Run: jaco-lite update'); return 3; }
+    // Point clients at the movable "current" build so a later update does not leave them on an old folder.
+    const current = env.JACO_LITE_HOME ? path.join(env.JACO_LITE_HOME, 'current', 'dist', 'jaco-editor.mjs') : '';
+    const entry = current && fsImpl.existsSync(current) ? current : path.join(installDir, 'dist', 'jaco-editor.mjs');
+    const run = (deps.spawnSync ?? spawnSync)(deps.execPath ?? process.execPath, [connector, ...argv.slice(connectAt + 1)], { stdio: 'inherit', cwd: installDir, env: { ...env, JACO_CONNECT_ENTRY: entry } });
+    return run.status ?? 1;
+  }
   childEnv = liteMobileEnv(childEnv, release, deps.platform ?? process.platform);
   // The WhatsApp voice channel (see src/server/connected/voiceChannel.mjs in the runtime): link once from the terminal.
   if (args.whatsappCheck || args.whatsapp) {
@@ -661,6 +686,14 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const log = fsImpl.createWriteStream ? fsImpl.createWriteStream(logFile, { flags: 'a' }) : null;
   // JACO_LITE_TOKEN lets a test follow the agent's missions; normally the token is random and never shown.
   const token = env.JACO_LITE_TOKEN || crypto.randomBytes(24).toString('hex');
+  {
+    const taken = new Set([port, workplacePort, ...['CDP_PORT', 'NOVA_BRIDGE_PORT', 'JACO_CDP_BRIDGE_PORT'].map(k => Number(connectedEnv[k])).filter(Boolean)]);
+    let seerPort = 0;
+    try { seerPort = await (deps.findPort ?? findFreePort)(Number(env.SEER_PORT) || 2997, { check: p => !taken.has(p) && isPortFree(p) }); } catch {}
+    const seerEnv = liteSeerEnv({ installDir, project, seerPort, token, fsImpl });
+    if (seerEnv.JACO_SEER_HOST) connectedEnv = { ...connectedEnv, ...seerEnv };
+    else lifecycle({ component: 'seer', event: 'UNAVAILABLE', reason: seerPort ? 'SEER_BUNDLE_MISSING' : 'SEER_PORT_UNAVAILABLE' });
+  }
   const child = (deps.spawnImpl ?? spawn)(command.cmd, command.args, {
     cwd: project,
     env: serverEnv({ env: connectedEnv, installDir, project, port, token }),

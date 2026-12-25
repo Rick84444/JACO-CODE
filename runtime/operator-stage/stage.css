@@ -944,3 +944,16 @@ body.gallery-desktop #galleryDesktop{background:radial-gradient(ellipse at 76% 0
 .call-controls{display:flex;align-items:center;gap:12px;padding:14px;flex-wrap:wrap}
 #callState{color:#d2d7de;flex:1;font-size:14px}
 #hangUp{background:#b12c3c;color:white;border:none;border-radius:24px;padding:10px 16px;cursor:pointer}
+/* Aura glass button (avatar off, no fallback): one shared component. */
+#auraButton{display:grid;place-items:center;margin:18px auto 6px}
+#callViewport{display:grid;place-items:center;min-height:min(70dvh,560px)}
+#callViewport #auraButton{margin:auto}
+body.split #auraButton{display:none}
+
+/* Desktop init truth (c-6608ec46): exact cause + one retry, disabled means explained. */
+.init-banner { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 999; display: flex; gap: 12px; align-items: center; max-width: min(92vw, 640px); padding: 12px 16px; border: 1px solid rgba(255,120,130,.55); border-radius: 12px; background: rgba(24,10,14,.94); color: #ffd7db; font-size: 14px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+.init-banner[hidden] { display: none; }
+.init-banner button { flex: none; padding: 8px 14px; border-radius: 8px; border: 1px solid rgba(255,180,188,.7); background: rgba(255,120,130,.16); color: #fff; cursor: pointer; }
+body[data-init-state="connecting"] button:disabled, body[data-init-state="error"] button:disabled,
+body[data-init-state="connecting"] input:disabled, body[data-init-state="error"] input:disabled,
+body[data-init-state="connecting"] select:disabled, body[data-init-state="error"] select:disabled { opacity: .45; cursor: not-allowed; }

@@ -19,7 +19,7 @@ export function roomOperations(namespace, sub, ops, path) {
   return Object.fromEntries(ops.map(op => [op, async args =>
     (await roomJson(room, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op, args }) })).value]));
 }
-export function createAccountLink({ namespace, sub, expiresAt, now = () => Date.now() }) {
+export function createAccountLink({ namespace, sub, expiresAt, exempt = false, now = () => Date.now() }) {
   const room = accountRoom(namespace, sub);
   return {
     hosts: async () => (await roomJson(room, '/hosts')).hosts,
@@ -33,7 +33,7 @@ export function createAccountLink({ namespace, sub, expiresAt, now = () => Date.
       if (!valid.ok) throw Error(valid.error);
       if (expiresAt <= now()) throw Error('TOKEN_EXPIRED');
       const response = await room.fetch(new Request('https://internal/ws', { headers: {
-        upgrade: 'websocket', 'x-jaco-link-role': 'phone', 'x-jaco-link-client': 'assistant', 'x-jaco-link-session-exp': String(expiresAt) } }));
+        upgrade: 'websocket', 'x-jaco-link-role': 'phone', 'x-jaco-link-client': 'assistant', 'x-jaco-link-session-exp': String(expiresAt), ...(exempt ? { 'x-jaco-link-owner-exempt': '1' } : {}) } }));
       const ws = response.webSocket;
       if (response.status !== 101 || !ws) throw Error(response.status === 429 ? 'TOO_MANY_PENDING_REQUESTS' : 'LINK_ROOM_UNAVAILABLE');
       return new Promise((resolve, reject) => {

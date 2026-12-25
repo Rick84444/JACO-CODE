@@ -140,6 +140,17 @@ public class WinInput {
 
   [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd,IntPtr hdc,uint flags);
+  public static int[] WindowSurfaceRect() {
+    AssertTarget(false); RECT r;
+    if(IsIconic(target)||!GetWindowRect(target,out r))throw new InvalidOperationException("MODEL_WINDOW_NOT_VISIBLE");
+    return new int[]{r.Left,r.Top,r.Right-r.Left,r.Bottom-r.Top};
+  }
+  public static void CopyWindowSurface(IntPtr hdc) {
+    AssertTarget(false);
+    if(!PrintWindow(target,hdc,2))throw new InvalidOperationException("MODEL_WINDOW_CAPTURE_FAILED");
+    AssertTarget(false);
+  }
   [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd,int cmd);
   [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hwnd);
   [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -167,7 +178,40 @@ public class WinInput {
     target=IntPtr.Zero;targetPid=0;pointRequired=false;
     DispatchAttempted=false;FocusDrifted=false;PostDispatchHwnd=0;CursorChanged=false;
     deadlineMs=deadline;
+    stageId=null;KeysPressed=0;
   }
+  // What the glass keyboard shows (agents/computer-stage.ps1). Written only after Windows accepted the input, on the same
+  // private pipe as the receipt, never to disk. Showing must never change the action, so a failed write is ignored.
+  static string stageId;
+  public static Func<bool> SecretField;
+  public static bool Staged {get{return stageId!=null;}}
+  public static void StageFor(string requestId) { stageId=requestId; }
+  static void Show(string kind,string value) {
+    if(stageId==null)return;
+    try { Console.Out.WriteLine("{\"reqId\":\""+stageId+"\",\"stage\":\""+kind+"\",\"v\":["+value+"]}"); } catch { }
+  }
+  // A password field, or a field that cannot be read, never has its characters shown.
+  static bool Hidden() {
+    if(stageId==null||SecretField==null)return true;
+    try {
+      var look=System.Threading.Tasks.Task.Factory.StartNew<bool>(SecretField);
+      return !look.Wait(700)||look.Result;
+    } catch { return true; }
+  }
+  // The glass pointer travels to the point first, so a person can follow it. If the person moves the mouse meanwhile,
+  // nothing has been sent yet: the action stops there and they keep the mouse.
+  public static void Aim(int x,int y) {
+    if(stageId==null)return;
+    POINT from,now;
+    if(!GetCursorPos(out from))return;
+    Show("aim",from.X+","+from.Y+","+x+","+y);
+    if(Math.Abs(from.X-x)+Math.Abs(from.Y-y)<4)return;
+    System.Threading.Thread.Sleep(380);
+    if(GetCursorPos(out now)&&Math.Abs(now.X-from.X)+Math.Abs(now.Y-from.Y)>3)
+      throw new InvalidOperationException("OPERATOR_ACTIVE_AURA_YIELDED");
+  }
+  public static void ShowClick(int x,int y,int button) { Show("click",x+","+y+","+button); }
+  public static void ShowScroll(int x,int y,int delta) { Show("scroll",x+","+y+","+delta); }
   static void AssertLive() {
     if(deadlineMs>0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=deadlineMs)
       throw new InvalidOperationException("BRIDGE_REQUEST_EXPIRED");
@@ -243,7 +287,10 @@ public class WinInput {
     bool same=SameForeground();if(!same)FocusDrifted=true;return same;
   }
 
+  // Every input says that it is Aura's, so that the chat on the glass never takes it for the person's. The signature "JACO".
+  static readonly IntPtr Mine = new IntPtr(0x4A41434F);
   public static void SendChecked(INPUT[] inputs) {
+    for (int n = 0; n < inputs.Length; n++) { if (inputs[n].type == 0) inputs[n].u.mi.dwExtraInfo = Mine; else inputs[n].u.ki.dwExtraInfo = Mine; }
     AssertTarget(pointRequired);
     AssertLive();
     DispatchAttempted=true;
@@ -339,18 +386,86 @@ public class WinInput {
       int j=batch.Length-1-i;batch[j].type=INPUT_KEYBOARD;batch[j].u.ki.wVk=keys[i];batch[j].u.ki.dwFlags=KEYEVENTF_KEYUP;
     }
     SendChecked(batch);
+    Show("keys",String.Join(",",Array.ConvertAll(keys,k=>k.ToString())));
+  }
+  // Real key presses. A character is typed with the keys that produce it on the target's own keyboard layout, checked with
+  // Windows first. Anything else (other scripts, emoji, dead keys, new lines, a modifier the person holds down) is sent as text,
+  // as before, and then no key is reported as pressed.
+  [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern short VkKeyScanEx(char c,IntPtr layout);
+  [DllImport("user32.dll")] private static extern uint MapVirtualKeyEx(uint code,uint kind,IntPtr layout);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int ToUnicodeEx(uint vk,uint scan,byte[] state,[Out] char[] text,int size,uint flags,IntPtr layout);
+  [DllImport("user32.dll")] private static extern short GetKeyState(int key);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder name,int size);
+  public static int KeysPressed {get;private set;}
+  static IntPtr TargetLayout() {
+    var name=new System.Text.StringBuilder(64);uint pid;
+    // A console answers with the layout of another thread, so it keeps receiving text.
+    if(GetClassName(target,name,64)==0||name.ToString()=="ConsoleWindowClass")return IntPtr.Zero;
+    return GetKeyboardLayout(GetWindowThreadProcessId(target,out pid));
+  }
+  static ushort[] RealKeys(char c,IntPtr layout) {
+    if(layout==IntPtr.Zero||c<32)return null;
+    foreach(int held in new int[]{0x10,0x11,0x12,0x5B,0x5C})if((GetAsyncKeyState(held)&0x8000)!=0)return null;
+    int found=VkKeyScanEx(c,layout);
+    int vk=found&0xff,shift=(found>>8)&0xff;
+    if((found&0xffff)==0xffff||(shift!=0&&shift!=1&&shift!=6&&shift!=7))return null;
+    byte[] state=new byte[256];
+    if((shift&1)!=0)state[0x10]=state[0xA0]=0x80;
+    if((shift&6)==6)state[0x11]=state[0xA2]=state[0x12]=state[0xA5]=0x80;
+    state[0x14]=(byte)(GetKeyState(0x14)&1);
+    char[] made=new char[8];
+    // Flag 4: ask without touching the person's keyboard state.
+    if(ToUnicodeEx((uint)vk,MapVirtualKeyEx((uint)vk,0,layout),state,made,8,4,layout)!=1||made[0]!=c)return null;
+    var keys=new System.Collections.Generic.List<ushort>();
+    if((shift&6)==6)keys.Add(0xA5);
+    if((shift&1)!=0)keys.Add(0xA0);
+    keys.Add((ushort)vk);
+    return keys.ToArray();
+  }
+  // Down in order and up in reverse, in one block, so a modifier can never be left down.
+  static INPUT[] Strokes(ushort[] keys,IntPtr layout) {
+    INPUT[] batch=new INPUT[keys.Length*2];
+    for(int i=0;i<keys.Length;i++)foreach(bool up in new bool[]{false,true}){
+      int at=up?batch.Length-1-i:i;
+      batch[at].type=INPUT_KEYBOARD;batch[at].u.ki.wVk=keys[i];
+      batch[at].u.ki.wScan=(ushort)MapVirtualKeyEx(keys[i],0,layout);
+      batch[at].u.ki.dwFlags=(up?KEYEVENTF_KEYUP:0)|(keys[i]==0xA5?1u:0u);
+    }
+    return batch;
   }
   // One character per send with a short pause. A single block of every key-down and key-up made the Windows 11 Notepad keep
   // the first characters and repeat the last one ("Aura 444444444444444", 2026-11-25); plain text boxes were unaffected.
   // SendChecked re-verifies the foreground window before and after each character, so typing stops the moment focus moves.
   public static void TypeBatch(string text) {
     if(String.IsNullOrEmpty(text)||text.Length>2000)throw new InvalidOperationException("INVALID_TYPE_LENGTH");
+    // Short texts are typed at a pace the eye can follow while the glass keyboard is on; long ones keep the old pace.
+    int pace=Staged?Math.Max(12,Math.Min(45,4000/text.Length)):12;
+    bool hidden=Staged&&Hidden();
+    IntPtr layout=TargetLayout();
+    POINT start,now;
+    bool placed=GetCursorPos(out start);
     for(int i=0;i<text.Length;i++){
+      // The person takes the mouse in the middle of a text: stop at this character. What was typed stays, and the
+      // outcome is reported as unknown so that the field is looked at again before anything more is typed.
+      if(placed&&GetCursorPos(out now)&&Math.Abs(now.X-start.X)+Math.Abs(now.Y-start.Y)>3)
+        throw new InvalidOperationException("OPERATOR_ACTIVE_AURA_YIELDED");
+      ushort[] pressed=RealKeys(text[i],layout);
       INPUT[] pair=new INPUT[2];
-      pair[0].type=INPUT_KEYBOARD;pair[0].u.ki.wScan=text[i];pair[0].u.ki.dwFlags=4;
-      pair[1].type=INPUT_KEYBOARD;pair[1].u.ki.wScan=text[i];pair[1].u.ki.dwFlags=6;
+      if(pressed!=null)pair=Strokes(pressed,layout);
+      else {
+        pair[0].type=INPUT_KEYBOARD;pair[0].u.ki.wScan=text[i];pair[0].u.ki.dwFlags=4;
+        pair[1].type=INPUT_KEYBOARD;pair[1].u.ki.wScan=text[i];pair[1].u.ki.dwFlags=6;
+      }
       SendChecked(pair);
-      if(i+1<text.Length)System.Threading.Thread.Sleep(12);
+      if(pressed!=null)KeysPressed++;
+      if(Staged){
+        // A tab or a new line can move to another field.
+        if(text[i]=='\t'||text[i]=='\r'||text[i]=='\n')hidden=Hidden();
+        if(hidden)Show("hidden","");
+        else Show("char",(int)text[i]+(pressed==null?"":","+String.Join(",",Array.ConvertAll(pressed,k=>k.ToString()))));
+      }
+      if(i+1<text.Length)System.Threading.Thread.Sleep(pace);
     }
   }
 
@@ -485,6 +600,35 @@ function Do-Screenshot($outFile, $cropX, $cropY, $cropWidth, $cropHeight, $maxWi
   } | ConvertTo-Json -Depth 4 -Compress
 }
 
+# This captures only the target's own window surface. Never use CopyFromScreen
+# here: a foreground overlay can contain pixels from another process.
+function Do-ModelWindowFrame($OutFile,$TargetHwnd,$TargetPid,$Left,$Top,$Width,$Height) {
+  $session=[WinInput]::InteractiveSessionId()
+  Add-Type -AssemblyName System.Drawing
+  [WinInput]::Configure($TargetHwnd,$TargetPid,$Left,$Top,$Width,$Height,$false,0,0,$false)
+  $bounds=[WinInput]::WindowSurfaceRect()
+  if($bounds[2] -lt 1 -or $bounds[3] -lt 1 -or [long]$bounds[2]*$bounds[3] -gt 12000000){throw 'MODEL_WINDOW_SIZE_REFUSED'}
+  $source=New-Object System.Drawing.Bitmap($bounds[2],$bounds[3])
+  try {
+    $gfx=[System.Drawing.Graphics]::FromImage($source)
+    try {
+      $gfx.Clear([System.Drawing.Color]::Black)
+      $dc=$gfx.GetHdc()
+      try {[WinInput]::CopyWindowSurface($dc)} finally {$gfx.ReleaseHdc($dc)}
+    } finally {$gfx.Dispose()}
+    $scale=[Math]::Min(1.0,[Math]::Min(800.0/$bounds[2],600.0/$bounds[3]))
+    $w=[Math]::Max(1,[int][Math]::Round($bounds[2]*$scale))
+    $h=[Math]::Max(1,[int][Math]::Round($bounds[3]*$scale))
+    $image=New-Object System.Drawing.Bitmap($source,$w,$h)
+    try {
+      $after=[WinInput]::WindowSurfaceRect()
+      if(($after -join ',') -ne ($bounds -join ',') -or [WinInput]::InteractiveSessionId() -ne $session){throw 'MODEL_WINDOW_CHANGED'}
+      $image.Save($OutFile,[System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {$image.Dispose()}
+    [ordered]@{ok=$true;verified=$true;scope='window-only';hwnd=$TargetHwnd;pid=$TargetPid;sessionId=$session;rect=[ordered]@{x=$Left;y=$Top;width=$Width;height=$Height}} | ConvertTo-Json -Compress -Depth 4
+  } finally {$source.Dispose()}
+}
+
 function Do-GetCursor {
   [void][WinInput]::InteractiveSessionId()
   $p = New-Object WinInput+POINT
@@ -493,6 +637,7 @@ function Do-GetCursor {
 }
 
 function Do-Scroll($x, $y, $delta) {
+  [WinInput]::Aim($x,$y)
   Do-MouseMove $x $y
   Start-Sleep -Milliseconds 50
   $i = New-Object WinInput+INPUT
@@ -500,6 +645,7 @@ function Do-Scroll($x, $y, $delta) {
   $i.u.mi.dwFlags = [WinInput]::MOUSEEVENTF_WHEEL
   $i.u.mi.mouseData = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]($delta * 120)),0)
   [WinInput]::SendChecked([WinInput+INPUT[]]@($i))
+  [WinInput]::ShowScroll($x,$y,$delta)
 }
 
 
@@ -521,6 +667,64 @@ function Measure-Roi($before,$after) {
   $signal=if($entropy -ge 0.45 -and $ratio -ge 0.015){'VISUAL_CHANGE_DETECTED'}elseif($ratio -gt 0){'VISUAL_CHANGE_WEAK'}else{'NO_VISUAL_CHANGE_DETECTED'}
   return [ordered]@{signal=$signal;changedPixelRatio=[Math]::Round($ratio,4);deltaEntropyBits=[Math]::Round($entropy,4)}
 }
+# What an agent needs to know after it acted: which control was clicked, which field has the keyboard, and whether the text is
+# really there. The field is read here and compared here; its content never leaves this process. Password fields are not read.
+function Initialize-Probe {
+  if($script:ProbeReady){return}
+  $script:ProbeReady=$true
+  try {
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+    $refs=@([System.Windows.Automation.AutomationElement],[System.Windows.Automation.ControlType],[System.Windows.Point] | ForEach-Object {$_.Assembly.Location})
+    Add-Type -ReferencedAssemblies $refs -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Threading.Tasks;
+using System.Windows.Automation;
+using System.Windows.Automation.Text;
+public class Probe {
+  public string Name="",Kind="",Id="",Text; public bool Secret=true;
+  static Probe From(AutomationElement e,bool read) {
+    if(e==null)return null;
+    var p=new Probe{Secret=e.Current.IsPassword,Id=String.Join(".",Array.ConvertAll(e.GetRuntimeId(),n=>n.ToString()))};
+    string name=e.Current.Name??"";p.Name=name.Length>80?name.Substring(0,80):name;
+    p.Kind=(e.Current.ControlType.ProgrammaticName??"").Replace("ControlType.","");
+    object pattern;
+    // Some programs give a field without a label its own content as name. That content is not a name.
+    if(p.Secret||(name.Length>0&&e.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)&&((ValuePattern)pattern).Current.Value==name))p.Name="";
+    if(read&&!p.Secret){
+      if(e.TryGetCurrentPattern(ValuePattern.Pattern,out pattern))p.Text=((ValuePattern)pattern).Current.Value;
+      else if(e.TryGetCurrentPattern(TextPattern.Pattern,out pattern))p.Text=((TextPattern)pattern).DocumentRange.GetText(200000);
+    }
+    return p;
+  }
+  // A program that does not answer in time is reported as unreadable. It never holds up the action.
+  static Probe Ask(Func<Probe> look) { try { var t=Task.Factory.StartNew<Probe>(look); return t.Wait(700)?t.Result:null; } catch { return null; } }
+  // The first question to UI Automation starts it and takes far longer than the next ones. Asked once, before any input.
+  public static string Warm() {
+    try { var t=Task.Factory.StartNew<Probe>(()=>From(AutomationElement.RootElement,false)); return t.Wait(4000)?"READY":"SLOW"; }
+    catch(Exception e) { return e.GetBaseException().GetType().Name; }
+  }
+  public static bool SecretField() { return AutomationElement.FocusedElement.Current.IsPassword; }
+  public static Probe Focus(bool read) { return Ask(()=>From(AutomationElement.FocusedElement,read)); }
+  public static Probe At(int x,int y) { return Ask(()=>From(AutomationElement.FromPoint(new System.Windows.Point(x,y)),false)); }
+  static string Plain(string s) { return s.Replace("\r","").Replace("\n","").Replace("\u00a0"," "); }
+  static int Count(string all,string part) { int n=0; for(int i=all.IndexOf(part,StringComparison.Ordinal);i>=0;i=all.IndexOf(part,i+1,StringComparison.Ordinal))n++; return n; }
+  // PRESENT needs one more occurrence than before, in the same field. Text that was already there proves nothing.
+  public static string Landed(Probe before,Probe after,string typed) {
+    if(before==null||after==null)return "UNREADABLE";
+    if(before.Secret||after.Secret)return "SECRET_FIELD";
+    if(before.Id!=after.Id)return "FIELD_CHANGED";
+    if(before.Text==null||after.Text==null)return "UNREADABLE";
+    string part=Plain(typed);
+    if(part.Trim().Length==0)return "UNREADABLE";
+    return Count(Plain(after.Text),part)>Count(Plain(before.Text),part)?"PRESENT":"NOT_FOUND";
+  }
+}
+'@
+    [WinInput]::SecretField=[Delegate]::CreateDelegate([Func[bool]],[Probe].GetMethod('SecretField'))
+    $script:ProbeState=[Probe]::Warm()
+  } catch { $script:ProbeFailed=$true;$script:ProbeState='NOT_AVAILABLE' }
+}
+function Get-Control($p) { if($null -eq $p){return $null}; return [ordered]@{name=$p.Name;type=$p.Kind} }
 # Deterministic Windows CI probe: compile Win32 bindings, exercise entropy and
 # invalid-binding refusal; never dispatch an actual input event.
 function Invoke-BridgeRequest {
@@ -547,9 +751,14 @@ param(
   [int]$ExpectedWidth = 0,
   [int]$ExpectedHeight = 0,
   [switch]$MeasureEntropy,
-  [long]$DeadlineMs=0
+  [switch]$Activate,
+  [long]$DeadlineMs=0,
+  [string]$StageId=""
 )
 [WinInput]::ResetRequest($DeadlineMs)
+if($StageId){[WinInput]::StageFor($StageId)}
+if($Op -in @('screenshot','mouse_click','key_press','type_text','self_test')){Initialize-Probe}
+$probe=-not $script:ProbeFailed
 if($Op -eq 'self_test'){
   $a=New-Object byte[] 4096
   $b=New-Object byte[] 4096
@@ -561,7 +770,7 @@ if($Op -eq 'self_test'){
   $rejected=$false
   try{[WinInput]::Configure(0,0,0,0,0,0,$false,0,0,$false)}catch{$rejected=$true}
   if(-not $rejected -or [WinInput]::DispatchAttempted){throw 'INVALID_BINDING_DISPATCHED'}
-  Write-Output '{"ok":true,"checks":3,"inputDispatched":false}'
+  [ordered]@{ok=$true;checks=3;inputDispatched=$false;fieldReader=$script:ProbeState} | ConvertTo-Json -Compress
   return
 }
 $mutating=$Op -in @('mouse_move','mouse_click','mouse_scroll','key_press','type_text')
@@ -572,16 +781,20 @@ if($mutating){
     [WinInput]::Configure($ExpectedHwnd,$ExpectedPid,$ExpectedLeft,$ExpectedTop,$ExpectedWidth,$ExpectedHeight,$point,$X,$Y,[bool]$Activate)
     if($Op -eq 'mouse_click'){
       if($Button -notin @('left','right','middle')){throw 'INVALID_MOUSE_BUTTON'}
+      [WinInput]::Aim($X,$Y)
       Do-MouseMove $X $Y
       Start-Sleep -Milliseconds 80
     }
+    $hit=$null;$landed=$null;$field=$null
+    if($probe -and $Op -eq 'mouse_click'){$hit=[Probe]::At($X,$Y)}
+    if($probe -and $Op -eq 'type_text'){$field=[Probe]::Focus($true)}
     $before=$null
     if($MeasureEntropy -and $Op -eq 'mouse_click'){
       try{$before=Get-GrayRoi $X $Y}catch{$visual=[ordered]@{signal='UNAVAILABLE'}}
     }
     switch($Op){
-      'mouse_move' {Do-MouseMove $X $Y}
-      'mouse_click' {Do-MouseClick $X $Y $Button $Double}
+      'mouse_move' {[WinInput]::Aim($X,$Y);Do-MouseMove $X $Y}
+      'mouse_click' {Do-MouseClick $X $Y $Button $Double;[WinInput]::ShowClick($X,$Y,[array]::IndexOf(@('left','right','middle'),$Button))}
       'mouse_scroll' {Do-Scroll $X $Y $Delta}
       'key_press' {Do-KeyPress $Keys}
       'type_text' {Do-TypeText $Text}
@@ -596,7 +809,15 @@ if($mutating){
         $visual=Measure-Roi $before $after
       }catch{$visual=[ordered]@{signal='UNAVAILABLE_OR_TARGET_CHANGED'}}
     }
-    [ordered]@{ok=$true;verified=$true;outcomeUnknown=$false;postconditionVerified=$false;focusDriftedDuringDispatch=[WinInput]::FocusDrifted;evidence=$(if($Op -eq 'mouse_move'){'cursor-position-observed'}else{'input-dispatch-only'});visualObservation=$visual;telemetry=[ordered]@{hwnd=$ExpectedHwnd;pid=$ExpectedPid;postDispatchHwnd=[WinInput]::PostDispatchHwnd;dispatchAttempted=[WinInput]::DispatchAttempted;cursorMoveAttempted=[WinInput]::CursorChanged}} | ConvertTo-Json -Depth 5 -Compress
+    if($Op -eq 'type_text'){
+      Start-Sleep -Milliseconds 80
+      $now=if($probe){[Probe]::Focus($true)}else{$null}
+      $landed=if($probe){[Probe]::Landed($field,$now,$Text)}else{'UNREADABLE'}
+      # Some programs show the text a moment later. Look once more before saying it is missing.
+      if($landed -eq 'NOT_FOUND'){Start-Sleep -Milliseconds 350;$now=[Probe]::Focus($true);$landed=[Probe]::Landed($field,$now,$Text)}
+      $field=$now
+    }elseif($probe -and $Op -in @('mouse_click','key_press')){Start-Sleep -Milliseconds 60;$field=[Probe]::Focus($false)}
+    [ordered]@{ok=$true;verified=$true;outcomeUnknown=$false;postconditionVerified=($landed -eq 'PRESENT');effect=[ordered]@{clicked=(Get-Control $hit);keyboardIn=(Get-Control $field);text=$landed;realKeys=[WinInput]::KeysPressed};focusDriftedDuringDispatch=[WinInput]::FocusDrifted;evidence=$(if($Op -eq 'mouse_move'){'cursor-position-observed'}elseif($landed -eq 'PRESENT'){'text-read-back'}else{'input-dispatch-only'});visualObservation=$visual;telemetry=[ordered]@{hwnd=$ExpectedHwnd;pid=$ExpectedPid;postDispatchHwnd=[WinInput]::PostDispatchHwnd;dispatchAttempted=[WinInput]::DispatchAttempted;cursorMoveAttempted=[WinInput]::CursorChanged}} | ConvertTo-Json -Depth 5 -Compress
   } catch {
     $unknown=[WinInput]::DispatchAttempted -or ($Op -eq 'mouse_move' -and [WinInput]::CursorChanged)
     # Do not leak typed text or arbitrary exception content in the receipt.
@@ -608,6 +829,7 @@ if($mutating){
   if(-not [WinInput]::EnableDpiV2()){throw 'DPI_CONTEXT_UNVERIFIED'}
   switch($Op){
     'screenshot' {Do-Screenshot $OutFile $CropX $CropY $CropWidth $CropHeight $MaxWidth $MaxHeight}
+    'window_frame' {Do-ModelWindowFrame $OutFile $ExpectedHwnd $ExpectedPid $ExpectedLeft $ExpectedTop $ExpectedWidth $ExpectedHeight}
     'get_cursor' {Do-GetCursor}
     'session_status' {
       $sessionId=[WinInput]::InteractiveSessionId()
@@ -632,7 +854,7 @@ if(-not $Daemon){
 # Strict local stdio protocol. No evaluation, no arbitrary command or script.
 [Console]::InputEncoding=New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
-$allowed=@('Op','X','Y','Button','Double','Delta','Keys','Text','OutFile','CropX','CropY','CropWidth','CropHeight','MaxWidth','MaxHeight','ExpectedHwnd','ExpectedPid','ExpectedLeft','ExpectedTop','ExpectedWidth','ExpectedHeight','MeasureEntropy','Activate','DeadlineMs')
+$allowed=@('Op','X','Y','Button','Double','Delta','Keys','Text','OutFile','CropX','CropY','CropWidth','CropHeight','MaxWidth','MaxHeight','ExpectedHwnd','ExpectedPid','ExpectedLeft','ExpectedTop','ExpectedWidth','ExpectedHeight','MeasureEntropy','Activate','DeadlineMs','Stage')
 while($null -ne ($line=[Console]::ReadLine())){
   $reqId=$null;$started=$false;$mutation=$false
   try{
@@ -645,10 +867,11 @@ while($null -ne ($line=[Console]::ReadLine())){
       $name=$property.Name
       if($name -eq 'reqId'){continue}
       if($allowed -notcontains $name){throw 'BRIDGE_INVALID_FIELD'}
-      if($name -in @('Double','MeasureEntropy','Activate') -and $property.Value -isnot [bool]){throw 'BRIDGE_INVALID_FLAG'}
+      if($name -in @('Double','MeasureEntropy','Activate','Stage') -and $property.Value -isnot [bool]){throw 'BRIDGE_INVALID_FLAG'}
+      if($name -eq 'Stage'){if($property.Value){$bound.StageId=$reqId};continue}
       $bound[$name]=$property.Value
     }
-    if($bound.Op -notin @('mouse_move','mouse_click','mouse_scroll','key_press','type_text','get_cursor','screenshot','session_status','input_activity','self_test')){throw 'UNKNOWN_INPUT_OPERATION'}
+    if($bound.Op -notin @('mouse_move','mouse_click','mouse_scroll','key_press','type_text','get_cursor','screenshot','window_frame','session_status','input_activity','self_test')){throw 'UNKNOWN_INPUT_OPERATION'}
     if(-not $bound.DeadlineMs -or [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$bound.DeadlineMs){throw 'BRIDGE_REQUEST_EXPIRED'}
     $mutation=$bound.Op -in @('mouse_move','mouse_click','mouse_scroll','key_press','type_text')
     $started=$true

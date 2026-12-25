@@ -26,6 +26,17 @@ function fakePool(){
   const admissions=new Set();
   return {
     setFailRead(value){failRead=value;},
+    async connect(){
+      // Single-process fake: transaction control statements are no-ops; data statements share the pool's map.
+      const pool=this;
+      return {
+        async query(sql,args){
+          if(/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)||sql.startsWith('SELECT pg_advisory_xact_lock'))return {rows:[],rowCount:0};
+          return pool.query(sql,args);
+        },
+        release(){}
+      };
+    },
     async query(sql,args=[]){
       if(sql.startsWith('SELECT ciphertext FROM jaco_link_kv')){
         if(failRead)throw Error('DATABASE_DOWN');

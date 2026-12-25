@@ -43,7 +43,7 @@ export function safeAuthReturn(value, nativeOAuth=false) {
   try {
     const url = new URL(value, 'https://jacocode.com');
     if (url.origin !== 'https://jacocode.com' ||
-        !['/link/connect.html','/link/remote.html','/link/assistants.html'].includes(url.pathname)) return '/';
+        !['/link/live.html','/link/install.html','/link/connect.html','/link/remote.html','/link/assistants.html','/link/terms.html','/link/health.html'].includes(url.pathname)) return '/';
     return url.pathname + url.search;
   } catch {return '/';}
 }
@@ -122,9 +122,11 @@ export async function handleAuth(request, env, url, fetchImpl = fetch) {
     if (!valid) return message(400, 'The sign-in could not be verified.', clear);
     const session = await seal({ sub: claims.sub, email: claims.email, name: claims.name || claims.email, exp: now + SESSION_DAYS * 86400 }, env.SESSION_SECRET);
     const requestedReturn = safeAuthReturn(pending.returnTo,env.MCP_OAUTH_NATIVE==='1'||env.MCP_ENABLED==='1');
-    // General site login opens private Link only for its configured, verified owner.
+    // A plain sign-in lands in the JACO deck (Aura, chats, plan), not on the marketing page: in private mode only for the
+    // configured, verified owner, otherwise for every account once Link is open to all.
     const owner = typeof env.LINK_OWNER_EMAIL==='string' ? env.LINK_OWNER_EMAIL.trim().toLowerCase() : '';
-    const returnTo = requestedReturn==='/' && env.LINK_ENABLED==='private' && owner && String(claims.email).trim().toLowerCase()===owner ? '/link/remote.html' : requestedReturn;
+    const deckOpen = env.LINK_ENABLED==='1' || (env.LINK_ENABLED==='private' && owner && String(claims.email).trim().toLowerCase()===owner);
+    const returnTo = requestedReturn==='/' && deckOpen ? '/link/remote.html' : requestedReturn;
     const res = new Response(null, { status: 302, headers: { location: returnTo } });
     res.headers.append('set-cookie', clear);
     res.headers.append('set-cookie', cookie('jaco_session', session, { maxAge: SESSION_DAYS * 86400 }));

@@ -8,6 +8,7 @@
  * MimirPower Gateway = Network & Control Plane (Presence, Push, Schema Negotiation, A2A discovery)
  */
 
+import { auraLegacyStatePath } from '../../lib/auraLegacyStatePath.mjs';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -41,11 +42,9 @@ export class MimirWorkspaceProvisioner {
   private static instance: MimirWorkspaceProvisioner;
   private currentIdentity: WorkspaceIdentity | null = null;
   private storagePath: string;
-  private publicDir: string;
 
   private constructor() {
-    this.storagePath = path.resolve(process.cwd(), '.jaco', 'workspace', 'provisioner.json');
-    this.publicDir = path.resolve(process.cwd(), 'dist');
+    this.storagePath = auraLegacyStatePath('workspace', 'provisioner.json');
     this.loadState();
   }
 

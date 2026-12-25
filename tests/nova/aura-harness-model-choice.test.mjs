@@ -72,7 +72,10 @@ test('UI and backend route share the selection rather than spawning another mode
   const parent=fs.readFileSync(path.join(root,'runtime/src/components/JacoAuraComputeIDE.tsx'),'utf8');
   const server=fs.readFileSync(path.join(root,'runtime/server.ts'),'utf8');
   const seer=fs.readFileSync(path.join(root,'gateway/src/seer.mjs'),'utf8');
-  assert.match(gui,/selectedProvider === 'seer' \? undefined : \{providerId:selectedProvider,model:chatModel\}/);
+  const desktop=fs.readFileSync(path.join(root,'runtime/operator-stage/setup.js'),'utf8');
+  assert.match(desktop,/post\('\/api\/aura\/model',\{provider,model\}/);
+  assert.match(gui,/selectedProvider:'seer'/);
+  assert.doesNotMatch(gui,/chat-provider:v2|setModelOverride|providerId:selectedProvider/);
   assert.match(parent,/\.\.\.\(harnessModel \? \{ harnessModel \} : \{\}\)/);
   assert.match(server,/await synchronizeAuraHarnessModel\(req\.body\.harnessModel/);
   assert.match(server,/testPlannerModel\(valid/);
@@ -100,4 +103,17 @@ test('unified Aura model selection overrides stale env primary but not spend gat
   const result=await synchronizeAuraHarnessModel(local,{file,env:unified,probe:async()=>({ok:true})});
   assert.equal(result.choice.model,'gemma3:4b');
   assert.equal(readPlannerChoice(file).by,'operator');
+});
+
+test('desktop, IDE and chat read the canonical route, not a second plan-account owner',()=>{
+  const root=path.resolve(import.meta.dirname,'../..');
+  const server=fs.readFileSync(path.join(root,'runtime/server.ts'),'utf8');
+  const route=server.slice(server.indexOf('app.post("/api/aura/chat"'),server.indexOf('app.post("/api/aura/memory/add"'));
+  for(const name of ['runtime/operator-stage/stage.js','runtime/src/components/AuraChatPanel.tsx']){
+    const source=fs.readFileSync(path.join(root,name),'utf8');
+    assert.doesNotMatch(source,/plan\?\.connected && plan\.use\?\.enabled \? \{\s*provider/);
+  }
+  assert.match(route,/const canonicalPlan=readPlannerChoice\(plannerChoicePath\)/);
+  assert.match(route,/fallbackAllowed: false/);
+  assert.doesNotMatch(route,/readPlannerChoice\(plannerChoiceFile\(\)\)/);
 });

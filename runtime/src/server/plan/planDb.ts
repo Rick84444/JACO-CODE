@@ -1,10 +1,11 @@
 import fs from 'fs';
+import { auraLegacyStatePath } from '../../lib/auraLegacyStatePath.mjs';
 import path from 'path';
 import crypto from 'crypto';
 import { createRequire } from 'node:module';
 import { Plan } from './planTree.js';
 
-const DB_DIR = path.join(process.cwd(), '.jaco', 'queue');
+const DB_DIR = auraLegacyStatePath('queue');
 const DB_PATH = path.join(DB_DIR, 'jobs.db');
 const JSON_BACKUP_PATH = path.join(DB_DIR, 'plans_db.json');
 

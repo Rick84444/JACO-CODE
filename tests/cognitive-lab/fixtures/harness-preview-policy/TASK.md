@@ -1,0 +1,1 @@
+Validate hidden tool admission: first eligible group 15, remaining 8 stay blocked until separate controlled tests; exact owner/device/expiry/scope; review-only mode.

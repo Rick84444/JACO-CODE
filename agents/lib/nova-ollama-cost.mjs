@@ -14,7 +14,7 @@ export async function novaOllamaCostRequest(path, body, { runtimeUrl, token, fet
 }
 
 // Providers bill an image by tiles, not by the length of its base64 encoding. Counting the data URL as prompt
-// text made one full-screen Laser Vision frame several hundred kilobytes of "prompt", the reservation route
+// text made one full-screen JACO Witness frame several hundred kilobytes of "prompt", the reservation route
 // refused it as invalid (promptBytes > 200000) and the mission stopped right after its first screenshot
 // (observed 2026-11-22, live desktop test). Each image now costs a fixed, deliberately generous byte budget
 // that covers the largest tiled image a provider charges for, so the spend estimate stays an upper bound.

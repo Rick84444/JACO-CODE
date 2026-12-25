@@ -194,7 +194,7 @@ export function AuraLiveStage({ candidate, projectRevision, events, liveConnecti
     <AuraLiveToolSurfaces events={events} missionId={activeMission?.id || null} connection={liveConnection} onInspect={onInspect} onOpenFile={onOpenFile} onOpenPlan={onOpenPlan}/>
     <AuraDesktopMonitor active={active} missionId={activeMission?.id || null} missionStatus={activeMission?.status || null}/>
     {capturedPage ? <CapturedPage page={capturedPage} onClose={()=>setCapturedPage(null)}/> : !event ? screenshot ? <div className="aura-live-standalone-cdp" aria-label={tr('Observerad webbläsarsida','Observed browser page')}>
-      <div className="aura-live-cdp-frame-bar"><Camera size={13}/> {tr('Nova-bryggans fästa CDP-flik','Nova bridge attached CDP tab')} · {time(screenshot.at, language)}
+      <div className="aura-live-cdp-frame-bar"><Camera size={13}/> {tr('Ansluten webbläsarflik (CDP)','Attached browser tab (CDP)')} · {time(screenshot.at, language)}
         <button type="button" disabled={pageBusy} onClick={()=>void capturePageHtml()}>{pageBusy?tr('Hämtar sidan…','Loading page…'):tr('Hämta HTML','Fetch HTML')}</button>
         <button type="button" onClick={()=>setScreenshot(null)}>{tr('Tillbaka','Back')}</button></div>
       <img src={screenshot.src} alt={tr('Faktisk CDP-skärmbild utan modifiering','Unmodified CDP screenshot')}/>
@@ -246,7 +246,7 @@ export function AuraLiveStage({ candidate, projectRevision, events, liveConnecti
         {imageLoad==='loaded' && <small>{tr('Aktuell bild från projektfilen. Originalbildens bytehash från agenthändelsen är inte verifierad.','Current image from project file. The source image hash from the agent event is not verified.')}</small>}
       </div>}
       {screenshot && <div className="aura-live-visual aura-live-cdp-frame" aria-label={tr('Faktisk bild från CDP:s fästa webbläsarflik','Actual image from attached CDP browser tab')}>
-        <div className="aura-live-cdp-frame-bar"><Camera size={13}/> {tr('Aktuell bild från Nova-bryggans fästa flik','Current screenshot from Nova bridge attached tab')} · {time(screenshot.at, language)}
+        <div className="aura-live-cdp-frame-bar"><Camera size={13}/> {tr('Aktuell bild från ansluten webbläsarflik','Current screenshot from the attached browser tab')} · {time(screenshot.at, language)}
           <button type="button" onClick={()=>setScreenshot(null)}>{tr('Återgå till materialet','Return to material')}</button></div>
         <img src={screenshot.src} alt={tr('Observerad PNG-skärmbild från den anslutna CDP-bryggan','Observed PNG screenshot from the connected CDP bridge')}/>
         <small>{tr('Fliken kommer från bryggans aktiva mål, inte från en valbar lista. Inga webbläsaråtgärder utfördes.','The tab comes from the bridge’s active target, not a selectable list. No browser actions were performed.')}</small>

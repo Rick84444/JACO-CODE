@@ -216,3 +216,17 @@ test('coding cycle derives next steps from canonical acceptance and never assume
   assert.match(codingCycleContext({...base,contractStatus:{missing:[]},receipts:[{outcomeUnknown:true}]}),/RECONCILE/);
   assert.equal(codingCycleContext({}), '');
 });
+
+test('conflicting file evidence is reconciled only by the same file and newer tests',()=>{
+  const contract=normalizeCodingContract({...contractInput,verification:{tests_required:true,receipt_required:true},execution:{allow_git_commit:false}});
+  const a='a'.repeat(64),b='b'.repeat(64),other='c'.repeat(64);
+  const proof=(turn,type,result)=>({ok:true,verified:true,actionId:'fixture:turn:'+turn,type,result});
+  const rows=[proof(1,'repo-write',{path:'agents/value.mjs',afterSha256:a}),proof(2,'repo-test',{kind:'test'}),proof(3,'repo-read',{path:'agents/value.mjs',sha256:b}),proof(4,'repo-read',{path:'agents/other.mjs',sha256:other})];
+  assert.ok(contractVerificationStatus(contract,rows).missing.includes('file_changed_since_write'));
+  rows.push(proof(5,'repo-test',{kind:'test'}));
+  assert.ok(contractVerificationStatus(contract,rows).missing.includes('file_changed_since_write'));
+  rows.push(proof(6,'repo-read',{path:'agents/value.mjs',sha256:a}));
+  assert.deepEqual(contractVerificationStatus(contract,rows).missing,['tests']);
+  rows.push(proof(7,'repo-test',{kind:'test'}));
+  assert.equal(contractVerificationStatus(contract,rows).machineVerified,true);
+});

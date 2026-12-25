@@ -1,7 +1,7 @@
 // What a step of the plan needs, in words the operator can follow: a skill, web research, the browser, an account
 // somewhere, an API, code and files, a payment or wallet. Read from the step's own goal, so the plan shows its needs
 // before anything runs. Needs that leave the computer or touch money are marked as needing the operator's approval.
-// It describes; it never grants. The mission contract and the operator's approvals stay the authority.
+// A bare "price" is not a payment: it is a column in a local file as often as a charge. It describes; it never grants. The mission contract and the operator's approvals stay the authority.
 const RULES = [
   { kind: 'research', label: { sv: 'Undersökning på webben', en: 'Web research' }, match: /\b(research|undersök\w*|sök\w*|trend\w*|jämför\w*|marknad\w*|analys\w*|search|compare|market)\b/i },
   { kind: 'browser', label: { sv: 'Webbläsaren', en: 'The browser' }, match: /\b(öppna|klicka|webbsida|sajten?|browser|click|open the|on the page|sign ?up)\b/i },
@@ -9,7 +9,7 @@ const RULES = [
   { kind: 'api', label: { sv: 'Koppling till en tjänst (API)', en: 'A connection to a service (API)' }, approval: true, match: /\b(api|koppla in|integrer\w*|webhook|connect to|integrate)\b/i },
   { kind: 'code', label: { sv: 'Kod och filer', en: 'Code and files' }, match: /\b(bygg\w*|skapa en? (sida|fil|app|webbsida)|kod\w*|fil\w*|html|app|build|code|file|page|website)\b/i },
   { kind: 'publish', label: { sv: 'Publicering', en: 'Publishing' }, approval: true, match: /\b(publicer\w*|lägg ut|posta|inlägg|publish|post on|deploy)\b/i },
-  { kind: 'payment', label: { sv: 'Betalning eller plånbok', en: 'A payment or wallet' }, approval: true, match: /\b(betal\w*|pris\w*|inkomst\w*|intäkt\w*|sälj\w*|wallet|plånbok|stripe|payment|price|income|revenue|sell)\b/i },
+  { kind: 'payment', label: { sv: 'Betalning eller plånbok', en: 'A payment or wallet' }, approval: true, match: /\b(betal\w*|inkomst\w*|intäkt\w*|sälj\w*|wallet|plånbok|stripe|payment|income|revenue|sell)\b/i },
   { kind: 'helpers', label: { sv: 'Hjälpagenter', en: 'Helper agents' }, match: /\b(hjälpagent\w*|underagent\w*|helper agents?|sub-?agents?|parallel\w*)\b/i },
 ];
 

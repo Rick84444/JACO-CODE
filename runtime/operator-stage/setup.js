@@ -3,7 +3,7 @@
 // 5 activate everything. Uses only the endpoints the IDE already uses; no secret value is ever displayed or kept here.
 import { setupSteps, suggestModel, plausibleKey, vaultRows } from '/setup-steps.mjs';
 
-const sv = (navigator.language || '').toLowerCase().startsWith('sv');
+const sv = remembered('jaco:aura:ui-language:v1') === 'sv';
 const t = (swedish, english) => (sv ? swedish : english);
 const $ = id => document.getElementById(id);
 
@@ -175,6 +175,50 @@ function brainPanel() {
     suggestion && !state.report?.providers?.some(p => p.active) ? el('p', { class: 'setup-hint' }, t('Redan tillgängligt: ', 'Already available: '), `${suggestion.provider} / ${suggestion.model}`) : null);
 }
 
+function manualImport() {
+  const hint = t('En nyckel eller klistra in flera rader med NAMN=värde. Befintliga nycklar behålls.',
+    'Enter one NAME=value or paste multiple lines. Existing keys are kept.');
+  const input = el('input', {type:'password','aria-label':hint,autocomplete:'off',spellcheck:'false',placeholder:'NAME=value'});
+  const info = el('p',{role:'status',class:'setup-hint'});
+  let batch = '', busy = false;
+  const clear = () => { batch=''; input.value=''; info.textContent=''; save.disabled=true; };
+  input.addEventListener('input',()=>{batch=''; info.textContent=''; save.disabled=true;});
+  input.addEventListener('paste',event=>{
+    const value=event.clipboardData?.getData('text/plain');
+    if(!value || !/[\r\n]/.test(value))return;
+    event.preventDefault();
+    clear();
+    batch=value.replace(/\r\n?/g,'\n');
+    input.value='••••••';
+    info.textContent=t('Flera rader inklistrade. Granska före import.','Batch pasted. Preview before import.');
+  });
+  async function submit(dryRun) {
+    if(busy || state.busy || (!dryRun && save.disabled))return;
+    const text=batch||input.value;
+    if(!text.trim())return;
+    busy=true; input.disabled=preview.disabled=save.disabled=true;
+    info.textContent=t('Arbetar…','Working…');
+    try {
+      const {ok,data}=await post('/api/aura/workbench/secrets/bulk-import',{text,dryRun});
+      if(!ok || data.success!==true || !['ready','kept','imported','failed','pending'].every(k=>Array.isArray(data[k])))throw Error();
+      const names=dryRun ? data.ready : data.imported;
+      const skipped=data.pending.length+data.failed.length;
+      if(!dryRun)clear();
+      info.textContent=(dryRun?t('Redo','Ready'):t('Importerade','Imported'))+': '+(names.join(', ')||'—')+
+        t(' · Behållna ',' · Kept ')+data.kept.length+t(' · Ej importerade ',' · Unresolved ')+skipped+
+        (data.providerRefresh==='PENDING'?t(' · Uppdatering väntar',' · Refresh pending'):'');
+      save.disabled=!dryRun || !names.length || skipped>0;
+      if(!dryRun && names.length)dispatchEvent(new Event('jaco:model-changed'));
+    } catch {
+      clear();
+      info.textContent=t('Inget bekräftat svar. Kontrollera valvet innan nytt försök.','No confirmation. Check Vault before retrying.');
+    } finally {busy=false;input.disabled=preview.disabled=false;}
+  }
+  const preview=button(t('Granska','Preview'),()=>submit(true));
+  const save=button(t('Importera','Import'),()=>submit(false),{primary:true,disabled:true});
+  return el('div',{},el('p',{},hint),el('div',{class:'setup-row'},input,preview,save),info);
+}
+
 function vaultPanel() {
   const rows = vaultRows(state.vault), pending = rows.filter(row => row.state === 'PENDING').map(row => row.name);
   const fetch1 = async name => {
@@ -190,15 +234,26 @@ function vaultPanel() {
   const labels = { FETCHED: t('✓ Hämtad', '✓ Fetched'), PRESENT: t('✓ Finns redan', '✓ Already set') };
   const list = rows.map(({ name, state: held }) => el('li', { class: held === 'PENDING' ? 'pending' : 'held' }, el('code', {}, name), ' ',
     held === 'PENDING' ? button(t('Hämta', 'Fetch'), () => act('vault-' + name, fetchSome([name])), { disabled: Boolean(state.busy) }) : el('span', { class: 'held-mark' }, labels[held])));
-  const summary = !rows.length ? t('Inga sparade nycklar hittades i Windows-valvet.', 'No saved keys were found in the Windows vault.')
+  const summary = !state.vault?.available ? t('Windows-valvet är inte tillgängligt.', 'Windows vault unavailable.') : !rows.length ? t('Inga sparade nycklar hittades i Windows-valvet.', 'No saved keys were found in the Windows vault.')
     : !pending.length ? t(`Alla ${rows.length} nycklar är hämtade.`, `All ${rows.length} keys are fetched.`)
     : t(`${rows.length - pending.length} av ${rows.length} nycklar är hämtade.`, `${rows.length - pending.length} of ${rows.length} keys are fetched.`);
   return el('div', {},
+    state.checking ? el('p',{},t('Kontrollerar…','Checking…')) : manualImport(),
     el('p', {}, t('Sparade nycklar i Windows-valvet kan hämtas in i JACO:s egna krypterade förvar. Värdena visas aldrig.', 'Credentials saved in the Windows vault can be fetched into JACO\'s own encrypted store. The values are never shown.')),
     el('p', { class: 'setup-hint', role: 'status' }, summary),
     rows.length ? el('ul', { class: 'setup-list' }, list) : null,
     pending.length ? el('div', { class: 'setup-row' }, button(t('Hämta alla', 'Fetch all'), () => act('vault-all', fetchSome(pending)), { primary: true, disabled: Boolean(state.busy) }),
       button(t('Hoppa över', 'Skip'), () => { state.skippedVault = true; remember('jaco.setup.skipVault', '1'); state.view = null; render(); refresh(); })) : null);
+}
+
+// Runtime probes the model, persists the choice and handles plan switching.
+export async function selectDesktopModel(provider,model) {
+  if(!provider || !model)throw Error('MODEL_REQUIRED');
+  const r=await post('/api/aura/model',{provider,model},60000);
+  if(!r.ok || r.data.choice?.provider!==provider || r.data.choice?.model!==model){
+    throw Error(String(r.data.probe?.error || r.data.error || 'MODEL_NOT_CONFIRMED').slice(0,160));
+  }
+  return r.data.choice;
 }
 
 function providerPanel() {
@@ -212,8 +267,7 @@ function providerPanel() {
   return el('div', {},
     el('p', {}, t('Välj modellen Aura ska tänka med. JACO ställer en testfråga innan den godkänns.', 'Choose the model Aura thinks with. JACO asks a test question before it is accepted.')),
     usable.length ? el('div', { class: 'setup-row' }, prov, model, button(t('Koppla', 'Connect'), () => act('provider', async () => {
-      const r = await post('/api/aura/model', { provider: prov.value, model: model.value }, 60000);
-      if (!r.ok || r.data.choice?.model !== model.value) throw new Error(String(r.data?.probe?.error || r.data?.error || t('Modellen svarade inte på testfrågan.', 'The model did not answer the test question.')).slice(0, 160));
+      await selectDesktopModel(prov.value,model.value);
       state.message = t('Modellen svarade. Den är kopplad.', 'The model answered. It is connected.');
     }), { primary: true, disabled: Boolean(state.busy) })) : el('p', {}, t('Ingen modell är tillgänglig än. Gå tillbaka till steg 2.', 'No model is available yet. Go back to step 2.')));
 }
@@ -250,8 +304,8 @@ export function render() {
   if (typing && typing !== document.activeElement && body.contains(typing)) typing.focus();
 }
 
-export function open() { state.open = true; state.view = null; $('setup').hidden = false; render(); void refresh(); }
-export function close() { state.open = false; if (keyFields) keyFields.key.value = ''; $('setup').hidden = true; }
+export function open(step) { state.open = true; state.view = step==='vault'||step==='brain' ? step : null; $('setup').hidden = false; render(); void refresh(); }
+export function close() { state.open = false; if (keyFields) keyFields.key.value = ''; $('setup').hidden = true; $('setupBody').replaceChildren(); }
 
 export async function init({autoOpen=true}={}) {
   $('setupBtn').addEventListener('click', open);

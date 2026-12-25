@@ -64,3 +64,28 @@ For a clean-room reset, use a *new* state directory instead of deleting producti
 2. Run independent tests, property-based checking, mutation testing, security checks and benchmarks in sandboxed workers.
 3. Implement signed evidence, durable lease reservations, idempotent side-effect receipts, crash resume and deterministic replay.
 4. Run repeated unseen coding missions and compare first-pass acceptance, cumulative repair work, regression rate, actual cost and recovery. Promote knowledge only if holdout benchmarks improve.
+
+## Adaptive lesson selection in the model workshop
+
+The demo entry point remains deterministic. The separate workshop supports an opt-in retrieval experiment with a configured provider. Running this command can incur provider charges. Budget checks happen between calls and cannot cap an individual call.
+
+```sh
+node agents/cognitive-lab/tool-loop.mjs run --provider claude-cli --model "${MODEL_ID:?Set MODEL_ID to the exact provider model ID}" --task csv-parse,token-bucket,line-diff,expr-eval --lesson-policy adaptive --state .jaco/adaptive --budget-usd 1
+```
+
+The default recent policy offers up to eight lessons. Adaptive offers one, ranking by (first-review wins + 1) / (distinct trials + 2), newest first on ties. The selection field reports the lesson event hash and counts. Only completed single-lesson runs without shared hints for the same provider and model count. Adaptive requires an explicit model ID. Exclude first responses reporting a different or missing model ID. Invalid or policy-rejected first proposals count as failures. Ignore the target task and cached tool reviews. Keep the latest observation per task. Changing the source tool on disk invalidates its lessons under both policies.
+
+For a control, repeat with --lesson-policy recent and a fresh state directory. Compare first-attempt acceptance on the same held-out tasks across repeated paired runs, alternating arm order. Report missing costs, skips, final acceptance and spend separately. The experiment subcommand compares memory against no memory. Task difficulty, model variability and prompt length can confound results. Scripted regression tests verify selection behavior only. No weights are updated.
+
+## Review-only workshop (no model jobs)
+
+For an explicit zero-model-cost trial, set both workshop preview opt-ins and
+`JACO_EXPERIMENTAL_TOOL_WORKSHOP_MODE=review-only` for the JACO process. This
+keeps the existing reviewer and chat-held roles available, but refuses direct
+model jobs and new assignments with computer-model roles before starting a process.
+Already queued computer roles remain paused in this mode. Unknown mode values
+also disable model execution. The existing opt-in and workspace permissions still
+apply. The legacy explicitly enabled model preview remains compatible when no
+mode is specified; `model` explicitly selects that mode. Switching requires a
+controlled restart. Note that model-free review is not an autonomous model run,
+and enabling the local preview is not evidence that MCP exposes the tool.

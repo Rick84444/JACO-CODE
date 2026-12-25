@@ -384,6 +384,13 @@ export class NovaMissionControl {
       observedAt: at === null ? null : new Date(at).toISOString() };
   }
 
+  // Read-only lookup for recovery when the board's first executor_ref was not saved.
+  findBoardAssignment(assignmentId, graphId, key) {
+    const row = this.db.prepare("SELECT id FROM missions WHERE json_extract(metadata_json,'$.idempotencyKey')=? AND json_extract(metadata_json,'$.parent.graphId')=? AND json_extract(metadata_json,'$.parent.nodeKey')=? LIMIT 1")
+      .get('nova:gameboard:'+String(assignmentId), String(graphId), String(key));
+    return row?.id || null;
+  }
+
   create({ goal, idempotencyKey, source = 'operator', mandateId = null, contract = null, allowedTasks = null, executor = 'nova',parent=null, projectRoot = null }) {
     if (typeof goal !== 'string' || !goal.trim() || goal.length > 12000) throw new Error('GOAL_REQUIRED');
     // Project mode: the operator's own repository. Nova runs such a mission in a per-mission worktree.
@@ -427,7 +434,8 @@ export class NovaMissionControl {
     // is preserved. Project missions require an exact goal, root and contract,
     // never fuzzy dedup across different worktrees or grants.
     const listed = this.bus.listMissions(500);
-    const pendingApproval = listed.find(item =>
+    const boardAssigned = source === 'gameboard' && Boolean(parent);
+    const pendingApproval = boardAssigned ? null : listed.find(item =>
       String(item.status || '').toUpperCase() === 'BLOCKED'
       && (item.metadata?.executor || 'nova') === normalizedExecutor
       && item.goal === goal.trim()
@@ -440,7 +448,7 @@ export class NovaMissionControl {
     const open = listed
       .filter(item => ['ACTIVE', 'AWAITING_VERIFICATION'].includes(String(item.status || '').toUpperCase()))
       .map(item => ({ id: item.id, goal: item.goal, executor: item.metadata?.executor || 'nova' }));
-    const duplicate = codingContract ? null : findDuplicate(goal, normalizedExecutor, open);
+    const duplicate = codingContract || boardAssigned ? null : findDuplicate(goal, normalizedExecutor, open);
     if (duplicate) {
       this.bus.event('MISSION_DEDUPED', { missionId: duplicate.id, payload: { source, similarity: Number(duplicate.score.toFixed(3)), goal: goal.slice(0, 300) } });
       return { ...this.get(duplicate.id), deduplicated: true };
@@ -459,6 +467,8 @@ export class NovaMissionControl {
           ...(parent.agent ? {agent:{id:'task:'+JSON.stringify([String(parent.graphId).slice(0,200),String(parent.nodeKey).slice(0,120)]),name:String(parent.agent.name || goal).slice(0,300),parentKey:typeof parent.agent.parentKey === 'string' ? parent.agent.parentKey.slice(0,120) : null,kind:'task-agent'}} : {}),
           ...(parent.strategicBoard ? { strategicBoard: parent.strategicBoard, selectedMove: parent.selectedMove || null } : {}) }} : {}) },
     });
+    if (boardAssigned && (mission.metadata?.parent?.graphId !== String(parent.graphId).slice(0,200)
+      || mission.metadata?.parent?.nodeKey !== String(parent.nodeKey).slice(0,120))) throw new Error('NOVA_ASSIGNMENT_IDENTITY_MISMATCH');
     this.db.prepare("INSERT OR IGNORE INTO nova_sessions(mission_id,phase) VALUES(?,'READY')").run(mission.id);
     return this.get(mission.id);
   }
@@ -488,6 +498,16 @@ export class NovaMissionControl {
     const lastResolution = this.bus.lastMissionEvent(id,'NOVA_OPERATOR_RESOLUTION');
     const lastResult = this.bus.lastMissionEvent(id,'NOVA_ACTION_RESULT');
     const spend = this.bus.lastMissionEvent(id,'NOVA_SPEND_BLOCKED');
+    // A planning failure can block before the first tool receipt. Report only
+    // the still-current, bounded error code, not an earlier error after recovery.
+    let planningBlocker = null;
+    if (base.status === 'BLOCKED' && row.phase === 'BLOCKED') {
+      const plan = this.bus.lastMissionEvent(id,'NOVA_PLANNING_RESULT');
+      const requeued = this.bus.lastMissionEvent(id,'NOVA_MODEL_SELECTION_REQUEUED');
+      const latestOther = Math.max(lastResult?.seq || 0, lastResolution?.seq || 0, replan?.seq || 0, spend?.seq || 0, requeued?.seq || 0);
+      const code = /^(?:PLANNER_BLOCKED:)?((?:AURA_(?:MISSION_MODEL|MODEL|SELECTED_MODEL)_[A-Z0-9_]+|SIWC_[A-Z0-9_]+|PROVIDER_[A-Z0-9_]+|MODEL_[A-Z0-9_]+))$/.exec(String(plan?.payload?.error || ''))?.[1];
+      if (code && plan.seq > latestOther) planningBlocker = { code, at: plan.ts };
+    }
     const used = row.turn - (row.budget_turn_base || 0);
     const remainingBudget = contract ? {
       max_steps: Math.max(0, contract.budget.max_steps - used),
@@ -496,9 +516,9 @@ export class NovaMissionControl {
     } : null;
     // The operator's switches are read once for the whole mission: the Gameboard reads thirty missions at a time,
     // and one file read per task blocked the event loop for seconds.
-    const permitted = base.metadata.allowedTasks.filter(t => this.allowedTasks.includes(t));
+    const permitted = (Array.isArray(base.metadata?.allowedTasks) ? base.metadata.allowedTasks : []).filter(t => this.allowedTasks.includes(t));
     return { ...base, phase: row.phase, turn: row.turn,
-      remainingBudget,
+      remainingBudget, planningBlocker,
       pendingOperatorAction: this.pendingOperatorAction(id),
       spendApprovalPending: base.status === 'BLOCKED' && Boolean(spend && spend.seq > (lastResolution?.seq || 0) && spend.seq > (lastResult?.seq || 0)),
       hasUncertainOutcome: row.phase === 'INTERRUPTED' || proof.some(r => r.outcomeUnknown === true || (r.ok === true && r.verified !== true)),
@@ -612,7 +632,9 @@ export class NovaMissionControl {
       // Do not reassign remote, commercial, or other explicitly routed workers.
       if ((mission.metadata?.executor || 'nova') !== 'nova' || mission.source === COMMERCIAL_SOURCE || mission.source === 'seer-mission-graph') continue;
       const failure = this.bus.lastMissionEvent(id, 'NOVA_PLANNING_RESULT');
-      if (!failure || failure.payload?.error !== 'PLANNER_BLOCKED:AURA_MODEL_SELECTION_REQUIRED') continue;
+      if (!failure || !/^(?:PLANNER_BLOCKED:)?(?:AURA_MODEL_SELECTION_REQUIRED|AURA_MISSION_MODEL_CHANGED|SIWC_PLAN_LIMIT|SIWC_RESPONSE_FAILED)$/.test(String(failure.payload?.error || ''))) continue;
+      const pin = mission.metadata?.modelPin;
+      if (pin && (pin.provider !== choice.provider || pin.model !== choice.model)) continue;
       const blockers = ['NOVA_OPERATOR_APPROVAL_REQUIRED','NOVA_SPEND_BLOCKED','NOVA_PREFLIGHT_BLOCKED','NOVA_ACTION_RESULT','NOVA_LEASE_EXPIRED','NOVA_CANCEL_REQUEST','NOVA_OPERATOR_RESOLUTION','NOVA_MODEL_SELECTION_REQUEUED','NOVA_REPLAN_REQUEST'];
       if (blockers.some(type => (this.bus.lastMissionEvent(id,type)?.seq || 0) > failure.seq)) continue;
       if (mission.contract) {
@@ -1044,8 +1066,30 @@ export class NovaMissionControl {
   // route cannot impersonate it by supplying authority in a request body.
   resolveAutomatic(id, verdict) { return this.resolve(id, { ...verdict, authority: 'aura' }, true); }
 
+  // A durable mission can outlive its Nova session row (restart, upgrade,
+  // partial restore). The approval list is built from the durable mission,
+  // so offering Resume and then dying with NOVA_MISSION_NOT_FOUND stops the
+  // operator for a bookkeeping gap. Recreate the session idempotently from
+  // the saved mission payload and let the same operator decision apply;
+  // never ask the operator to approve the same thing again. Only Nova
+  // missions are recreated here; another executor's mission is an exact
+  // error, not a silent takeover. Money/spend gates below are untouched.
+  ensureSessionForDecision(id) {
+    try { return this.get(id); }
+    catch (error) {
+      if (error?.message !== 'NOVA_MISSION_NOT_FOUND') throw error;
+      const base = this.bus.getMission(id);
+      if (!base || !String(base.goal || '').trim()) throw error;
+      const executor = String(base.metadata?.executor || 'nova');
+      if (executorKind(executor) !== 'nova') throw new Error('MISSION_EXECUTOR_NOT_NOVA');
+      this.db.prepare("INSERT OR IGNORE INTO nova_sessions(mission_id,phase) VALUES(?,'READY')").run(id);
+      this.bus.event('NOVA_SESSION_RECREATED', { missionId: id, payload: { reason: 'operator-decision', executor } });
+      return this.get(id);
+    }
+  }
+
   resolve(id, { decision, note, authority = 'operator' }, internal = false) {
-    const mission = this.get(id);
+    const mission = this.ensureSessionForDecision(id);
     if (TERMINAL.has(mission.status)) throw new Error('MISSION_TERMINAL');
 
     const normalizedAuthority = String(authority || 'operator').toLowerCase();

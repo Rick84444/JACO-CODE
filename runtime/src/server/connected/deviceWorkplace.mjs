@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { auraToolIdentity } from '../../../../gateway/src/workplace/aura-tool-identity.mjs';
 
 // The hub's existing Workplace remains the only log/owner. Devices get their
 // own restricted sessions, never the hub's Workplace or operator credential.
@@ -24,13 +25,14 @@ export function mountDeviceWorkplace(app, registry, {baseUrl, token, fetchImpl=f
         const card=input.agentCard;
         if (!card?.identity?.requested_name) return res.status(400).json({error:'AGENT_CARD_REQUIRED'});
         const identity=crypto.createHash('sha256').update(String(card.identity.stable_id||card.identity.requested_name)).digest('hex').slice(0,24);
-        input.agentCard={...card,identity:{...card.identity,stable_id:`linked-${device.name}-${identity}`},session:{...card.session,device:device.name,environment:`device:${device.name}`}};
+        const internalExecutor = auraToolIdentity(card) === 'nova';
+        input.agentCard={...card,identity:{...card.identity,stable_id:`linked-${device.name}-${identity}`,...(internalExecutor ? {agent_type:'aura-tool'} : {})},role:{...card.role,...(internalExecutor ? {primary:'aura-executor'} : {})},session:{...card.session,device:device.name,environment:`device:${device.name}`}};
         const r=await upstream('/v1/linked/register','POST',input);return res.status(r.status).json(r.data);
       }
       // Check the device-bound session before forwarding any reads or mutations.
       const discovery=await upstream('/v1/agents','GET');
       if (discovery.status!==200) return res.status(503).json({error:'WORKPLACE_UNAVAILABLE'});
-      const agent=discovery.data.agents?.find(a=>a.sessions?.some(s=>s.sessionId===input.sessionId));
+      const agent=[...(discovery.data.agents || []), ...(discovery.data.capabilityHosts || [])].find(a=>a.sessions?.some(s=>s.sessionId===input.sessionId));
       if (!agent || agent.card?.session?.device!==device.name) return res.status(403).json({error:'DEVICE_SESSION_MISMATCH'});
       const r=await upstream(route,'POST',input,String(req.headers['x-jaco-session-token']||''));
       return res.status(r.status).json(r.data);

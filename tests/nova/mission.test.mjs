@@ -7,11 +7,11 @@ import {DurableMissionBus} from '../../runtime/src/server/connected/durableMissi
 import {NovaMissionControl, validateTask, mountNovaMissionRoutes, compactTaskInput} from '../../runtime/src/server/connected/novaMissionControl.mjs';
 import {MissionClient,processMissionTurn,checkedReceipt} from '../../agents/lib/mission-client.mjs';
 import {goalTaskScope} from '../../gateway/src/seer-strategy.mjs';
-function setup(t, allowedTasks=['health-check','browser-click']) {
+function setup(t, allowedTasks=['health-check','browser-click'], modelChoice=()=>null) {
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nova-test-'));
  let clock=Date.now();
  let bus=new DurableMissionBus(dir);
- let control=new NovaMissionControl(bus,{allowedTasks,now:()=>clock});
+ let control=new NovaMissionControl(bus,{allowedTasks,now:()=>clock,modelChoice});
  t.after(()=>{bus.close();fs.rmSync(dir,{recursive:true,force:true});});
  const routes=new Map();
  const auth=()=>{};
@@ -27,7 +27,7 @@ function setup(t, allowedTasks=['health-check','browser-click']) {
    handlers.at(-1)({body:opts.body?JSON.parse(opts.body):undefined,params:{id:match?.[1]},query:Object.fromEntries(new URL(url).searchParams)},{status(n){status=n;return this;},json(value){data=value;}});
    return {ok:status===200,status,json:async()=>data};
  });
- return {client,get control(){return control;},advance(ms){clock+=ms;},reopen(){bus.close();bus=new DurableMissionBus(dir);control=new NovaMissionControl(bus,{allowedTasks,now:()=>clock});}};
+ return {client,get control(){return control;},advance(ms){clock+=ms;},reopen(){bus.close();bus=new DurableMissionBus(dir);control=new NovaMissionControl(bus,{allowedTasks,now:()=>clock,modelChoice});}};
 }
 test('executor observation is authenticated, expires and never changes mission state', async t => {
  const s=setup(t);
@@ -609,4 +609,36 @@ test('model recovery does not lift another blocker, later approval or operator p
  }
  assert.deepEqual(s.control.recoverModelSelection({provider:'fixture',model:'text',by:'operator'}),[]);
  assert.equal(s.control.current(),null);
+});
+
+test('quota-blocked mission preserves pin and budget until the same model is verified',t=>{
+ const pin={provider:'chatgpt-plan',model:'gpt-test'};
+ const s=setup(t,undefined,()=>({...pin,by:'operator'}));
+ const m=s.control.create({...goal,idempotencyKey:'quota-model-recovery'});
+ assert.deepEqual(m.metadata.modelPin,pin);
+ const {token}=s.control.claim(m.id,'nova');
+ s.control.release(m.id,{owner:'nova',token,error:'PLANNER_BLOCKED:SIWC_PLAN_LIMIT'});
+ assert.equal(s.control.get(m.id).status,'BLOCKED');
+ assert.deepEqual(s.control.recoverModelSelection({provider:'gemini',model:'g',by:'operator'}),[]);
+ const blocked=s.control.get(m.id);
+ assert.deepEqual(blocked.metadata.modelPin,pin);
+ assert.deepEqual(s.control.recoverModelSelection({...pin,by:'operator'}),[m.id]);
+ const resumed=s.control.get(m.id);
+ assert.equal(resumed.status,'ACTIVE');
+ assert.equal(resumed.failures,blocked.failures);
+ assert.deepEqual(resumed.metadata.modelPin,blocked.metadata.modelPin);
+ assert.deepEqual(resumed.receipts,blocked.receipts);
+});
+
+test('structured planning returns quota blocker without repeated model calls or dispatch',async t=>{
+  const s=setup(t);
+  const m=await s.client.create({...goal,idempotencyKey:'structured-quota'});
+  let calls=0;
+  const r=await processMissionTurn({client:s.client,owner:'nova',
+    plan:async()=>{calls++;throw Error('SIWC_PLAN_LIMIT');},
+    execute:()=>assert.fail('never dispatch after quota blocker')});
+  assert.equal(r.blocked,true);
+  assert.equal(calls,1);
+  assert.equal(s.control.get(m.id).status,'BLOCKED');
+  assert.equal(s.control.get(m.id).receipts.length,0);
 });

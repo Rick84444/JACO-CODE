@@ -1,24 +1,42 @@
 // JACO Link SaaS control/transport plane. One account = one isolated Durable Object room.
 // PC makes an outbound WebSocket, Android uses the existing jacocode.com Google session.
 // Nothing on this cloud worker executes Aura, reads local files, or owns missions.
+import { sanitizeHealth } from './computer-health.mjs';
 import { verifySiteSession } from './auth.mjs';
-import { linkEnabled, privateOwner, privateLinkReady } from './link-mode.mjs';
+import { linkEnabled, privateOwner, privateLinkReady, desktopLinkPreviewEnabled, isOwnerSession } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
-import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateAuraCallRequest } from './link-protocol.mjs';
+import { TERMS_VERSION } from './terms.mjs';
+import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateHostProgress, validateHostWork, validateHostScreen, validateAuraCallRequest, negotiateLinkCapabilities } from './link-protocol.mjs';
+import { MAX_DEVICES, DEVICE_LIMIT_MESSAGE, billingConfigured, verifyStripeSignature, paidPlanFromEvent, createCheckout, planState, extendPaid } from './billing.mjs';
+import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
+import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 const CODE = /^[A-Za-z0-9_-]{18,28}$/;
 const MAX_BROWSERS = 8;
 const MAX_ASSISTANT_CALLS = 16;
 const MAX_PAIR_AGE = 10 * 60 * 1000;
-const TOKEN_AGE = 90 * 86400;
+// A paired computer is not logged out by time: it works until the owner revokes it (/link/v1/revoke) or the account
+// runs out of calls. The signed ticket still carries an expiry, so it is long rather than absent.
+const TOKEN_AGE = 5 * 365 * 86400;
+// Free calls per Google account. After them a paid period (billing.mjs), added only by a verified Stripe webhook and
+// never by the client, gives unlimited calls.
+const FREE_CALLS = 10000;
 const ORIGIN = 'https://jacocode.com';
+// Production can only run the enrollment pilot in the existing owner-only mode;
+// a dashboard switch cannot open it to every Google account by accident.
+const accountEnrollmentEnabled = env => env.LINK_ACCOUNT_PAIRING==='1' &&
+  ((env.PUBLIC_ORIGIN||ORIGIN)!==ORIGIN || (env.LINK_ENABLED==='private' && Boolean(privateOwner(env))));
 const random = n => b64u(crypto.getRandomValues(new Uint8Array(n)));
 const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const unb64 = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c=>c.charCodeAt(0));
 const key = secret => crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
 const sha = async text => b64u(await crypto.subtle.digest('SHA-256',enc.encode(text)));
 const json = (payload,status=200) => Response.json(payload,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
+// Name shown for a computer: the owner's own name, else the computer's real name (hostname), else a generic one.
+const cleanName = (x,max) => typeof x === 'string' ? x.replace(/[\u0000-\u001f\u007f<>]/g,' ').replace(/\s+/g,' ').trim().slice(0,max) : '';
+const displayName = value => value?.customLabel || value?.name || 'Windows PC';
+const MACHINE_ID = /^[a-f0-9]{32}$/;
 const validCode = x => typeof x === 'string' && CODE.test(x);
 const safeJson = async request => {
   if (Number(request.headers.get('content-length')||0)>4096) throw Error('REQUEST_TOO_LARGE');
@@ -85,19 +103,139 @@ export async function handleLink(request,env,url) {
       return json({error:'PAIRING_CREDENTIALS_REQUIRED'},401);
     return pending(env,code).fetch('https://internal/poll?hash='+encodeURIComponent(await sha(token.slice(7))));
   }
+  if (route==='/link/v1/enrollment/attest' && request.method==='POST') {
+    if(!accountEnrollmentEnabled(env)||env.LINK_UPGRADE_ATTESTATION!=='1')
+      return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    const auth=request.headers.get('authorization')||'';
+    const claims=auth.startsWith('Bearer ')&&auth.length<1600
+      ? await checkTicket(auth.slice(7),env.LINK_SIGNING_KEY):null;
+    if(!claims)return json({error:'DEVICE_TOKEN_INVALID'},401);
+    const owner=env.LINK_ENABLED==='private'?privateOwner(env):'';
+    if(owner&&claims.pilot!==await sha(owner))return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
+    const data=await safeJson(request).catch(()=>null);
+    const version=cleanName(data?.version,32), issuedAt=data?.issuedAt, createdAt=Date.now();
+    if(!validCode(data?.nonce)||!/^[A-Za-z0-9_-]{43}$/.test(data?.pollHash||'')||
+       !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(version)||
+       !Number.isSafeInteger(issuedAt)||issuedAt<createdAt-60_000||issuedAt>createdAt+5_000)
+      return json({error:'INVALID_UPGRADE_REQUEST'},400);
+    if(!(await quota(env,'upgrade:'+await sha(claims.sub+':'+claims.did),12)).ok)
+      return json({error:'PAIRING_RATE_LIMITED'},429);
+    const requestId=random(18), until=createdAt+MAX_PAIR_AGE, account=room(env,claims.sub);
+    const reservation=await account.fetch('https://internal/enrollment/upgrade-reserve',{
+      method:'POST',body:JSON.stringify({deviceId:claims.did,nonce:data.nonce,issuedAt}),
+    });
+    if(!reservation.ok)return reservation;
+    const {name}=await reservation.json();
+    const started=await pending(env,requestId).fetch('https://internal/start',{
+      method:'POST',body:JSON.stringify({hash:data.pollHash,until,account:claims.sub,previousDevice:claims.did}),
+    });
+    if(!started.ok)return json({error:'PAIR_START_FAILED'},503);
+    const queued=await account.fetch('https://internal/enrollment/pending',{
+      method:'POST',body:JSON.stringify({requestId,name,version,createdAt,until,upgrade:true,previousDevice:claims.did}),
+    });
+    if(!queued.ok)return json({error:'PAIR_QUEUE_UNAVAILABLE'},503);
+    return json({requestId,expiresAt:new Date(until).toISOString()},201);
+  }
+  if (route==='/link/v1/enrollment/poll' && request.method==='POST') {
+    if(!accountEnrollmentEnabled(env))return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    const auth=request.headers.get('authorization')||'';
+    const body=await safeJson(request).catch(()=>null);
+    if(!validCode(body?.requestId)||!/^Bearer [A-Za-z0-9_-]{43}$/.test(auth))
+      return json({error:'PAIRING_CREDENTIALS_REQUIRED'},401);
+    return pending(env,body.requestId).fetch('https://internal/enrollment/poll',{
+      method:'POST',body:JSON.stringify({hash:await sha(auth.slice(7)),allowUpgrade:env.LINK_UPGRADE_ATTESTATION==='1'}),
+    });
+  }
+  if (route==='/link/v1/billing/webhook' && request.method==='POST') {
+    // Stripe calls this, not a browser: no cookie, only the signature over the raw body proves the sender.
+    if(!billingConfigured(env))return json({error:'BILLING_NOT_CONFIGURED'},503);
+    if(Number(request.headers.get('content-length')||0)>65536)return json({error:'REQUEST_TOO_LARGE'},413);
+    const raw=await request.text();
+    if(raw.length>65536)return json({error:'REQUEST_TOO_LARGE'},413);
+    if(!await verifyStripeSignature(raw,request.headers.get('stripe-signature')||'',env.STRIPE_WEBHOOK_SECRET))
+      return json({error:'SIGNATURE_INVALID'},400);
+    let event;try{event=JSON.parse(raw);}catch{return json({error:'INVALID_JSON'},400);}
+    const plan=event.livemode===env.STRIPE_SECRET_KEY.startsWith('sk_live_')?paidPlanFromEvent(event):null;
+    if(!plan)return json({received:true,ignored:true});
+    return room(env,plan.account).fetch('https://internal/billing-grant',{method:'POST',body:JSON.stringify({sessionId:plan.sessionId})});
+  }
   // All other account requests require the *existing Google* site session.
   const session=await signedIn(request,env);
   if (!session?.sub) return json({error:'ACCOUNT_LOGIN_REQUIRED'},401);
   const owner=env.LINK_ENABLED==='private'?privateOwner(env):'';
   if(owner && String(session.email).trim().toLowerCase()!==owner) return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
   if (route==='/link/v1/me' && request.method==='GET')
-    return json({signedIn:true,name:session.name||'',email:session.email||''});
+    return json({signedIn:true,name:session.name||'',email:session.email||'',...(desktopLinkPreviewEnabled(env,session)?{features:{desktopPreview:true}}:{})});
+  if (route.startsWith('/link/v1/enrollment/')) {
+    if(!accountEnrollmentEnabled(env))return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    const account=room(env,session.sub);
+    if(route==='/link/v1/enrollment/pending' && request.method==='GET'){
+      const list=await (await account.fetch('https://internal/enrollment/pending')).json();
+      return json({pending:(list.pending||[]).filter(row=>!row.upgrade||env.LINK_UPGRADE_ATTESTATION==='1').map(({previousDevice:_source,...visible})=>visible)});
+    }
+    if(request.method!=='POST')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    const data=await safeJson(request).catch(()=>null);
+    if(!data)return json({error:'INVALID_JSON'},400);
+    if(route==='/link/v1/enrollment/start'){
+      const name=cleanName(data.name,80), version=cleanName(data.version,32);
+      if(!name||!/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/.test(version))
+        return json({error:'INVALID_DEVICE_METADATA'},400);
+      if(!(await quota(env,'enrollment:'+await sha(session.sub),8)).ok)
+        return json({error:'PAIRING_RATE_LIMITED'},429);
+      const requestId=random(18), pollToken=random(32), createdAt=Date.now(), until=createdAt+MAX_PAIR_AGE;
+      const started=await pending(env,requestId).fetch('https://internal/start',{
+        method:'POST',body:JSON.stringify({hash:await sha(pollToken),until,account:session.sub}),
+      });
+      if(!started.ok)return json({error:'PAIR_START_FAILED'},503);
+      const queued=await account.fetch('https://internal/enrollment/pending',{
+        method:'POST',body:JSON.stringify({requestId,name,version,createdAt,until}),
+      });
+      if(!queued.ok)return json({error:'PAIR_QUEUE_UNAVAILABLE'},503);
+      return json({requestId,pollToken,expiresAt:new Date(until).toISOString()},201);
+    }
+    if(route==='/link/v1/enrollment/approve'){
+      if(!validCode(data.requestId))return json({error:'PAIR_REQUEST_INVALID'},400);
+      if(!(await quota(env,'enrollment-approve:'+await sha(session.sub),30)).ok)
+        return json({error:'PAIRING_RATE_LIMITED'},429);
+      const terms=await (await account.fetch('https://internal/terms')).json();
+
+      if(!terms.accepted)return json({error:'TERMS_REQUIRED',version:TERMS_VERSION},403);
+      const now=Math.floor(Date.now()/1000);
+      const listing=await (await account.fetch('https://internal/enrollment/pending')).json();
+      const entry=listing.pending?.find(row=>row.requestId===data.requestId);
+      const token=await signTicket({aud:'jaco-link',role:'host',sub:session.sub,did:data.requestId,iat:now,exp:now+TOKEN_AGE,
+        ...(entry?.upgrade ? {upgradePending:true} : {}),...(owner?{pilot:await sha(owner)}:{})},env.LINK_SIGNING_KEY);
+      if(entry?.upgrade){
+        if(env.LINK_UPGRADE_ATTESTATION!=='1')return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+        const source=await account.fetch('https://internal/enrollment/upgrade-source',{
+          method:'POST',body:JSON.stringify({deviceId:entry.previousDevice}),
+        });
+        if(!source.ok)return source;
+      }
+      const result=await pending(env,data.requestId).fetch('https://internal/enrollment/approve',{
+        method:'POST',body:JSON.stringify({account:session.sub,token,previousDevice:entry?.previousDevice}),
+      });
+      if(!result.ok)return result;
+      await account.fetch('https://internal/enrollment/pending',{
+        method:'DELETE',body:JSON.stringify({requestId:data.requestId}),
+      });
+      return json({success:true});
+    }
+    return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+  }
   if (route==='/link/v1/claim' && request.method==='POST') {
     if (!originOk(request,env)) return json({error:'ORIGIN_DENIED'},403);
     const body=await safeJson(request);
     if(!validCode(body.code))return json({error:'PAIR_CODE_INVALID'},400);
     const r=await quota(env,'account:'+await sha(session.sub),40);
     if(!r.ok)return json({error:'PAIRING_RATE_LIMITED'},429);
+    // A computer is only paired after this account has accepted the current terms, including the connection acknowledgement.
+    const terms=await (await room(env,session.sub).fetch('https://internal/terms')).json();
+    if(!terms.accepted)return json({error:'TERMS_REQUIRED',version:TERMS_VERSION},403);
+    // At most MAX_DEVICES computers per account. Computers already paired are never removed by this.
+    const {hosts=[]}=await (await room(env,session.sub).fetch('https://internal/hosts')).json();
+    if(billingConfigured(env)&&hosts.length>=MAX_DEVICES)return json({error:'DEVICE_LIMIT',message:DEVICE_LIMIT_MESSAGE,maxDevices:MAX_DEVICES},409);
     const now=Math.floor(Date.now()/1000);
     const hostToken=await signTicket({
       aud:'jaco-link',role:'host',sub:session.sub,did:body.code,iat:now,exp:now+TOKEN_AGE,
@@ -109,10 +247,57 @@ export async function handleLink(request,env,url) {
     if(!result.ok)return json({error:'PAIR_CODE_EXPIRED_OR_USED'},409);
     return json({success:true,deviceId:body.code});
   }
+  if (route==='/link/v1/terms' && request.method==='GET')
+    return room(env,session.sub).fetch('https://internal/terms');
+  if (route==='/link/v1/terms' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    const body=await safeJson(request);
+    return room(env,session.sub).fetch('https://internal/terms',{method:'POST',body:JSON.stringify({
+      version:body.version,fullAccess:body.fullAccess===true,read:body.read===true,
+    })});
+  }
+  if (route==='/link/v1/usage' && request.method==='GET')
+    return room(env,session.sub).fetch(new Request('https://internal/usage',{
+      headers:isOwnerSession(env,session)?{'x-jaco-link-owner-exempt':'1'}:{}}));
+  if (route==='/link/v1/billing/checkout' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    if(isOwnerSession(env,session))return json({error:'OWNER_PLAN_INCLUDED'},409);
+    if(!billingConfigured(env))return json({error:'BILLING_NOT_CONFIGURED'},503);
+    const r=await quota(env,'checkout:'+await sha(session.sub),20);
+    if(!r.ok)return json({error:'CHECKOUT_RATE_LIMITED'},429);
+    const checkout=await createCheckout(env,session.sub,env.PUBLIC_ORIGIN||ORIGIN);
+    return checkout?json({url:checkout}):json({error:'CHECKOUT_UNAVAILABLE'},502);
+  }
   if (route==='/link/v1/hosts' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/hosts');
+  if (route==='/link/v1/push/key' && request.method==='GET')
+    return pushConfigured(env)?json({publicKey:env.LINK_VAPID_PUBLIC}):json({error:'PUSH_NOT_CONFIGURED'},503);
+  if (route==='/link/v1/push/subscribe' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    if(!pushConfigured(env))return json({error:'PUSH_NOT_CONFIGURED'},503);
+    const data=await safeJson(request);
+    if(!validateSubscription(data.subscription).ok)return json({error:'PUSH_SUBSCRIPTION_INVALID'},400);
+    return room(env,session.sub).fetch('https://internal/push-subscribe',{method:'POST',body:JSON.stringify({subscription:data.subscription})});
+  }
+  if (route==='/link/v1/push/unsubscribe' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    const data=await safeJson(request);
+    return room(env,session.sub).fetch('https://internal/push-unsubscribe',{method:'POST',body:JSON.stringify({endpoint:String(data.endpoint||'').slice(0,600)})});
+  }
+  if (route==='/link/v1/wake' && request.method==='GET')
+    return room(env,session.sub).fetch('https://internal/wake-status');
+  if (route==='/link/v1/health' && request.method==='GET')
+    return room(env,session.sub).fetch('https://internal/health');
   if (route==='/link/v1/calls' && request.method==='GET')
     return room(env,session.sub).fetch('https://internal/calls');
+  if (route==='/link/v1/rename' && request.method==='POST') {
+    if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
+    const data=await safeJson(request);
+    if(!validCode(data.deviceId))return json({error:'INVALID_DEVICE'},400);
+    return room(env,session.sub).fetch('https://internal/rename',{
+      method:'POST',body:JSON.stringify({deviceId:data.deviceId,name:data.name}),
+    });
+  }
   if (route==='/link/v1/revoke' && request.method==='POST') {
     if(!originOk(request,env))return json({error:'ORIGIN_DENIED'},403);
     const data=await safeJson(request);
@@ -126,7 +311,7 @@ export async function handleLink(request,env,url) {
     if (role==='phone') {
       if(!originOk(request,env))return socketError('ORIGIN_DENIED');
       return room(env,session.sub).fetch(new Request('https://internal/ws',{
-        headers:{upgrade:'websocket','x-jaco-link-role':'phone','x-jaco-link-session-exp':String(session.expiresAt)},
+        headers:{upgrade:'websocket','x-jaco-link-role':'phone','x-jaco-link-session-exp':String(session.expiresAt),...(isOwnerSession(env,session)?{'x-jaco-link-owner-exempt':'1'}:{})},
       }));
     }
   }
@@ -145,8 +330,11 @@ export async function handleLinkHostSocket(request,env,url) {
   if(!claims)return json({error:'DEVICE_TOKEN_INVALID'},401);
   const owner=env.LINK_ENABLED==='private'?privateOwner(env):'';
   if(owner && claims.pilot!==await sha(owner))return json({error:'LINK_ACCOUNT_NOT_ALLOWED'},403);
+  // Devices behind the same public address are on the same home network. Only a hash is passed on.
+  const address=request.headers.get('cf-connecting-ip')||'';
+  const net=address?await sha('net:'+address):'';
   return room(env,claims.sub).fetch(new Request('https://internal/ws',{
-    headers:{upgrade:'websocket','x-jaco-link-role':'host','x-jaco-link-device':claims.did,'x-jaco-link-token-exp':String(claims.exp)},
+    headers:{upgrade:'websocket','x-jaco-link-role':'host','x-jaco-link-device':claims.did,'x-jaco-link-token-exp':String(claims.exp),'x-jaco-link-net':net,'x-jaco-link-upgrade-pending':claims.upgradePending===true?'1':'0'},
   }));
 }
 
@@ -173,13 +361,43 @@ export class JacoLinkPairing {
       if(!data.hash || !Number.isFinite(data.until)||data.until>Date.now()+MAX_PAIR_AGE+1000)
         return json({error:'BAD_PAIR'},400);
       if(await this.ctx.storage.get('pair'))return json({error:'DUPLICATE_PAIR'},409);
-      await this.ctx.storage.put('pair',{hash:data.hash,until:data.until,token:null,delivered:false});
+      await this.ctx.storage.put('pair',{hash:data.hash,until:data.until,token:null,delivered:false,...(data.account?{account:data.account}:{}),...(data.previousDevice?{previousDevice:data.previousDevice}:{})});
       // Pairing attempts are short-lived. Remove stale DO state so unclaimed
       // customer codes do not create permanent storage cost.
       await this.ctx.storage.setAlarm(data.until+60_000);
       return json({ok:true});
     }
+    if(['/enrollment/approve','/enrollment/poll'].includes(url.pathname) && request.method==='POST'){
+      const data=await request.json();
+      return this.ctx.storage.transaction(async tx=>{
+        const current=await tx.get('pair');
+        if(!current?.account)return json({error:'PAIR_REQUEST_NOT_FOUND'},404);
+        if(url.pathname==='/enrollment/approve' && current.account!==data.account)
+          return json({error:'PAIR_REQUEST_NOT_FOUND'},404);
+        if(url.pathname==='/enrollment/poll'){
+          if(current.previousDevice && data.allowUpgrade!==true)return json({error:'LINK_ROUTE_NOT_FOUND'},404);
+          const hash=typeof data.hash==='string'?data.hash:'';
+          let diff=hash.length^current.hash.length;
+          for(let i=0;i<current.hash.length;i++)diff|=(hash.charCodeAt(i)||0)^current.hash.charCodeAt(i);
+          if(diff)return json({error:'POLL_UNAUTHORIZED'},401);
+        }
+        if(current.until<=Date.now())return json({error:'PAIR_EXPIRED'},410);
+        if(current.delivered)return json({error:'PAIR_ALREADY_DELIVERED'},410);
+        if(url.pathname==='/enrollment/approve'){
+          if(current.previousDevice && current.previousDevice!==data.previousDevice)
+            return json({error:'UPGRADE_SOURCE_NOT_VERIFIED'},403);
+          if(current.token)return json({error:'PAIR_USED'},409);
+          if(typeof data.token!=='string'||data.token.length>1500)return json({error:'TOKEN_INVALID'},400);
+          await tx.put('pair',{...current,token:data.token});
+          return json({ok:true});
+        }
+        if(!current.token)return json({state:'PENDING'});
+        await tx.put('pair',{...current,token:null,delivered:true});
+        return json({state:'APPROVED',hostToken:current.token});
+      });
+    }
     const value=await this.ctx.storage.get('pair');
+    if(value?.account)return json({error:'PAIR_REQUEST_NOT_FOUND'},404);
     if(!value || value.until<Date.now())return json({error:'PAIR_EXPIRED'},410);
     if(url.pathname==='/claim' && request.method==='POST') {
       if(value.token || value.delivered)return json({error:'PAIR_USED'},409);
@@ -206,8 +424,23 @@ export class JacoLinkPairing {
 // Per-account single-writer relay. All WebSockets are scoped by the Worker to a
 // verified account. The cloud never stores missions, messages or model prompts.
 export class JacoLinkRoom {
-  constructor(ctx) {
+  constructor(ctx, env) {
     this.ctx=ctx;
+    this.env=env;
+    this.lastPush=new Map();
+    this.freeCalls=Number.isInteger(Number(env?.LINK_FREE_CALLS))&&Number(env?.LINK_FREE_CALLS)>0?Number(env.LINK_FREE_CALLS):FREE_CALLS;
+    // The counter lives in memory so a call is admitted or refused synchronously, like before. In a real Durable Object
+    // blockConcurrencyWhile loads it before any message is handled; every change is written straight back to storage.
+    this.usageState={used:0,credits:0,paidUntil:0};
+    const load=async()=>{
+      const state=await ctx.storage.get('usage');
+      const whole=x=>Number.isSafeInteger(x)&&x>0?x:0;
+      // A call counted, or a payment granted, before the stored value arrived is never forgotten.
+      this.usageState={used:Math.max(this.usageState.used,whole(state?.used)),credits:whole(state?.credits),
+        paidUntil:Math.max(this.usageState.paidUntil,whole(state?.paidUntil))};
+      this.ownerMark=await ctx.storage.get('owner-account');
+    };
+    this.ready=typeof ctx.blockConcurrencyWhile==='function'?ctx.blockConcurrencyWhile(load):load();
     // Pending RPC ownership is stored in each phone WebSocket attachment, which
     // Cloudflare serializes across Durable Object hibernation and re-instantiation.
     this.counters=new WeakMap();
@@ -215,15 +448,159 @@ export class JacoLinkRoom {
   sockets(role) {
     return this.ctx.getWebSockets().filter(ws=>ws.deserializeAttachment()?.role===role);
   }
+  // Private mode admits only the owner, so its room is always exempt. In public mode the Worker sets the
+  // internal exempt header only from a verified owner session or an owner grant; a client header is never forwarded.
+  // A verified owner session also marks the account, so assistants approved before the mark existed are exempt too.
+  // The mark holds a hash of the owner email and stops counting when LINK_OWNER_EMAIL changes.
+  async ownerExempt(request) {
+    if(this.env?.LINK_ENABLED==='private')return true;
+    await this.ready;
+    const owner=privateOwner(this.env), mark=owner?await sha('owner:'+owner):null;
+    if(request?.headers?.get('x-jaco-link-owner-exempt')!=='1')return mark!==null&&this.ownerMark===mark;
+    if(mark&&this.ownerMark!==mark&&request.headers.get('x-jaco-link-client')!=='assistant'){
+      this.ownerMark=mark;
+      await this.ctx.storage.put('owner-account',mark);
+    }
+    return true;
+  }
+  usage(exempt=false) {
+    const plan=planState(this.usageState,this.freeCalls);
+    return exempt?{...plan,plan:'owner',exempt:true,allowed:true,message:undefined,price:null,paidUntil:null,daysLeft:null}:plan;
+  }
+  saveUsage() {
+    const {used,credits,paidUntil}=this.usageState;
+    return this.ctx.storage.transaction(async tx=>{
+      const saved=await tx.get('usage');
+      await tx.put('usage',{used:Math.max(used,saved?.used||0),credits,
+        paidUntil:Math.max(paidUntil,saved?.paidUntil||0)});
+    });
+  }
   async fetch(request) {
     const url=new URL(request.url);
-    const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url);
+    const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url,await this.ownerExempt(request));
     if(gateway)return gateway;
+    if(['/enrollment/upgrade-reserve','/enrollment/upgrade-source'].includes(url.pathname) && request.method==='POST'){
+      const data=await request.json();
+      return this.ctx.storage.transaction(async tx=>{
+        const device=await tx.get('device:'+data.deviceId);
+        if(!device||await tx.get('revoked:'+data.deviceId))return json({error:'UPGRADE_SOURCE_NOT_VERIFIED'},403);
+        if(url.pathname==='/enrollment/upgrade-source')return json({name:displayName(device)});
+        if(!Number.isSafeInteger(data.issuedAt)||data.issuedAt<Date.now()-60_000||data.issuedAt>Date.now()+5_000)
+          return json({error:'INVALID_UPGRADE_REQUEST'},400);
+        const key='upgrade-nonces:'+data.deviceId;
+        const seen=(await tx.get(key)||[]).filter(row=>row.until>Date.now());
+        if(seen.some(row=>row.nonce===data.nonce))return json({error:'UPGRADE_REQUEST_REPLAY'},409);
+        if(seen.length>=12)return json({error:'PAIRING_RATE_LIMITED'},429);
+        seen.push({nonce:data.nonce,until:Date.now()+MAX_PAIR_AGE});
+        await tx.put(key,seen);
+        return json({name:displayName(device)});
+      });
+    }
+    if(url.pathname==='/enrollment/pending'){
+      const data=request.method==='GET'?null:await request.json();
+      return this.ctx.storage.transaction(async tx=>{
+        let entries=(await tx.get('enrollments')||[]).filter(row=>row.until>Date.now());
+        if(request.method==='POST'){
+          if(entries.length>=8)return json({error:'TOO_MANY_PENDING'},429);
+          entries.push(data);
+        }else if(request.method==='DELETE'){
+          entries=entries.filter(row=>row.requestId!==data.requestId);
+        }else if(request.method!=='GET')return json({error:'METHOD_NOT_ALLOWED'},405);
+        await tx.put('enrollments',entries);
+        return json({pending:entries});
+      });
+    }
+    if(url.pathname==='/usage'){const exempt=await this.ownerExempt(request);return json({...this.usage(exempt),checkoutAvailable:!exempt&&billingConfigured(this.env)});}
+    if(url.pathname==='/billing-grant'&&request.method==='POST'){
+      // Only reached from the verified Stripe webhook. Stripe retries deliveries, so each Checkout Session is
+      // applied once: the grant record and the new period are written together.
+      await this.ready;
+      const {sessionId}=await request.json();
+      if(typeof sessionId!=='string'||!sessionId||sessionId.length>255)return json({error:'SESSION_INVALID'},400);
+      if(await this.ownerExempt())return json({received:true,ignored:true});
+      const grant=await this.ctx.storage.transaction(async tx=>{
+        if(await tx.get('grant:'+sessionId))return {duplicate:true};
+        const saved=await tx.get('usage');
+        const paidUntil=extendPaid(Math.max(this.usageState.paidUntil,saved?.paidUntil||0));
+        await tx.put('grant:'+sessionId,{at:Date.now(),paidUntil});
+        await tx.put('usage',{used:this.usageState.used,credits:this.usageState.credits,paidUntil});
+        return {paidUntil};
+      });
+      if(grant.paidUntil)this.usageState.paidUntil=Math.max(this.usageState.paidUntil,grant.paidUntil);
+      return json({received:true,...(grant.duplicate?{duplicate:true}:{}),...this.usage()});
+    }
+    if(url.pathname==='/terms'){
+      // Acceptance is kept per account: which version, when, and that the connection was acknowledged. A new version of the
+      // terms needs a new acceptance. The client can only say yes to the version this Worker serves.
+      const saved=await this.ctx.storage.get('terms');
+      // Legacy wire/storage field fullAccess is only an acknowledgement; it never creates workspace grants.
+      if(request.method==='POST'){
+        const body=await request.json();
+        if(body.version!==TERMS_VERSION||body.fullAccess!==true||body.read!==true)return json({error:'TERMS_NOT_ACCEPTED',version:TERMS_VERSION},400);
+        const record={version:TERMS_VERSION,fullAccess:true,acceptedAt:new Date().toISOString()};
+        await this.ctx.storage.put('terms',record);
+        return json({accepted:true,...record});
+      }
+      const ok=saved?.version===TERMS_VERSION&&saved.fullAccess===true;
+      return json({accepted:ok,currentVersion:TERMS_VERSION,...(ok?{version:saved.version,acceptedAt:saved.acceptedAt}:{})});
+    }
     if(url.pathname==='/hosts'){
+      const online=new Map(this.sockets('host').map(ws=>{const attachment=ws.deserializeAttachment();return [attachment.deviceId,attachment];}));
+      const devices=await this.ctx.storage.list({prefix:'device:'});
+      const hosts=[...devices].map(([key,value])=>{
+        const deviceId=key.slice(7), attachment=online.get(deviceId);
+        return {deviceId,online:Boolean(attachment),label:displayName(value),name:value?.name||'',createdAt:value?.createdAt,
+          ...(this.env?.LINK_CAPABILITIES==='1'&&attachment?{linkCapabilities:attachment.linkCapabilities??negotiateLinkCapabilities()}: {})};
+      });
+      return json({hosts,online:online.size>0});
+    }
+    if(url.pathname==='/health' && request.method==='GET'){
+      // The latest report each computer sent over its host socket. A report older than 15 minutes is marked stale
+      // so a computer that went away is never shown with healthy numbers.
       const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
       const devices=await this.ctx.storage.list({prefix:'device:'});
-      const hosts=[...devices].map(([key,value])=>({deviceId:key.slice(7),online:online.has(key.slice(7)),label:value?.label||'Windows PC',createdAt:value?.createdAt}));
-      return json({hosts,online:online.size>0});
+      const reports=await this.ctx.storage.list({prefix:'health:'});
+      // An old pairing that never identified itself, while the same account has an identified computer online, is
+      // most likely the same machine paired again. It is only marked: the owner decides whether to remove it.
+      const identifiedOnline=[...devices].some(([key,value])=>value?.machineId&&online.has(key.slice(7)));
+      return json({computers:[...devices].map(([key,value])=>{
+        const id=key.slice(7),report=reports.get('health:'+id)||null;
+        const at=report?Date.parse(report.collectedAt):NaN;
+        return {deviceId:id,label:displayName(value),name:value?.name||'',renamed:Boolean(value?.customLabel),
+          possibleDuplicate:!online.has(id)&&!value?.machineId&&identifiedOnline,online:online.has(id),
+          receivedAt:report?.receivedAt||null,stale:!(Number.isFinite(at)&&Date.now()-at<15*60_000),health:report?.health||null};
+      })});
+    }
+    if(url.pathname==='/push-subscribe'&&request.method==='POST'){
+      const {subscription}=await request.json();
+      const valid=validateSubscription(subscription);
+      if(!valid.ok)return json({error:'PUSH_SUBSCRIPTION_INVALID'},400);
+      const existing=await this.ctx.storage.list({prefix:'push:'});
+      const id='push:'+await sha(valid.subscription.endpoint);
+      if(!existing.has(id)&&existing.size>=5)return json({error:'TOO_MANY_PUSH_DEVICES'},429);
+      await this.ctx.storage.put(id,{...valid.subscription,createdAt:Date.now()});
+      return json({subscribed:true,devices:existing.has(id)?existing.size:existing.size+1});
+    }
+    if(url.pathname==='/push-unsubscribe'&&request.method==='POST'){
+      const {endpoint}=await request.json();
+      await this.ctx.storage.delete('push:'+await sha(String(endpoint||'')));
+      return json({subscribed:false});
+    }
+    if(url.pathname==='/wake-status'){
+      const devices=await this.ctx.storage.list({prefix:'device:'});
+      const profiles=await this.ctx.storage.list({prefix:'wake:'});
+      const onlineIds=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
+      const entries=[...devices].map(([key,value])=>{
+        const deviceId=key.slice(7);
+        return {deviceId,online:onlineIds.has(deviceId),label:displayName(value),profile:profiles.get('wake:'+deviceId)||null};
+      });
+      return json({computers:entries.map(entry=>{
+        const helpers=entry.profile?pickHelpers({deviceId:entry.deviceId,profile:entry.profile,netId:entry.profile.netId},
+          entries.map(e=>({deviceId:e.deviceId,online:e.online,profile:e.profile,netId:e.profile?.netId}))):[];
+        return {deviceId:entry.deviceId,label:entry.label,online:entry.online,
+          wake:{known:Boolean(entry.profile),advice:wakeAdvice(entry.profile),link:entry.profile?.link||'unknown',
+            verifiedAt:entry.profile?.verifiedAt||null,helpers:helpers.map(h=>h.deviceId.slice(0,8)),ready:Boolean(entry.profile)&&helpers.length>0}};
+      })});
     }
     if(url.pathname==='/calls' && request.method==='GET'){
       // This route is only reached through a verified Google site session in
@@ -240,14 +617,18 @@ export class JacoLinkRoom {
     }
     if(url.pathname==='/revoke'&&request.method==='POST'){
       const {deviceId}=await request.json();
-      // Revocation is permanent for this device token. Never age out previous
-      // revocations just because newer devices were registered.
-      await this.ctx.storage.put('revoked:'+deviceId,true);
-      await this.ctx.storage.delete('device:'+deviceId);
-      for(const ws of this.sockets('host')){
-        if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4003,'Device revoked');
-      }
+      await this.removeDevice(deviceId);
       return json({revoked:true,deviceId});
+    }
+    if(url.pathname==='/rename'&&request.method==='POST'){
+      const {deviceId,name}=await request.json();
+      const record=await this.ctx.storage.get('device:'+deviceId);
+      if(!record)return json({error:'DEVICE_NOT_FOUND'},404);
+      // An empty name goes back to the computer's own name.
+      const customLabel=cleanName(name,60);
+      const {customLabel:_old,...rest}=record;
+      await this.ctx.storage.put('device:'+deviceId,{...rest,...(customLabel?{customLabel}:{})});
+      return json({renamed:true,deviceId,label:displayName({...rest,customLabel})});
     }
     if(url.pathname!=='/ws'||request.headers.get('upgrade')?.toLowerCase()!=='websocket')
       return json({error:'NOT_FOUND'},404);
@@ -258,20 +639,28 @@ export class JacoLinkRoom {
     if(role==='host'){
       if(!validCode(deviceId))return json({error:'DEVICE_INVALID'},403);
       if(!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now())return json({error:'HOST_TOKEN_EXPIRED'},403);
-      if(await this.ctx.storage.get('revoked:'+deviceId))return json({error:'DEVICE_REVOKED'},403);
-      if(!(await this.ctx.storage.get('device:'+deviceId)))await this.ctx.storage.put('device:'+deviceId,{
-        label:'Windows PC',createdAt:new Date().toISOString(),
+      const admitted=await this.ctx.storage.transaction(async tx=>{
+        if(await tx.get('revoked:'+deviceId))return 'DEVICE_REVOKED';
+        if(await tx.get('device:'+deviceId))return null;
+        const upgrade=request.headers.get('x-jaco-link-upgrade-pending')==='1';
+        if(billingConfigured(this.env)&&!upgrade&&(await tx.list({prefix:'device:'})).size>=MAX_DEVICES)return 'DEVICE_LIMIT';
+        await tx.put('device:'+deviceId,{createdAt:new Date().toISOString(),...(upgrade?{upgradePending:true}:{})});
+        return null;
       });
+      if(admitted)return json({error:admitted,...(admitted==='DEVICE_LIMIT'?{message:DEVICE_LIMIT_MESSAGE,maxDevices:MAX_DEVICES}:{})},admitted==='DEVICE_LIMIT'?409:403);
       for(const ws of this.sockets('host')){
         if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4001,'Host replaced');
       }
+      await this.confirmWake(deviceId);
     }
     // Assistant calls have their own limit, so ChatGPT or Claude can never lock the operator's phone out.
     const assistant=role==='phone'&&request.headers.get('x-jaco-link-client')==='assistant';
     if(role==='phone'&&this.sockets('phone').filter(ws=>Boolean(ws.deserializeAttachment().assistant)===assistant).length>=(assistant?MAX_ASSISTANT_CALLS:MAX_BROWSERS))
       return json({error:'TOO_MANY_PHONES'},429);
     const sessionExpiry=Number(request.headers.get('x-jaco-link-session-exp')||0);
-    const attachment={role,...(assistant?{assistant}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
+    const ownerExempt=role==='phone'&&await this.ownerExempt(request);
+    const attachment={role,...(assistant?{assistant}:{}),...(ownerExempt?{ownerExempt:true}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
+      ...(role==='host'?{netId:(request.headers.get('x-jaco-link-net')||'').slice(0,64)}:{}),
       expiresAt:role==='host'?expiresAt:(sessionExpiry||null),pending:[]};
     // Render injects an HTTPS/WSS adapter; Cloudflare keeps its native upgrade.
     if(this.ctx.upgrade)return this.ctx.upgrade(attachment);
@@ -280,7 +669,106 @@ export class JacoLinkRoom {
     server.serializeAttachment(attachment);
     return new Response(null,{status:101,webSocket:client});
   }
+  // Revocation is permanent for this device token. Never age out previous revocations just because newer devices
+  // were registered.
+  async removeDevice(deviceId){
+    await this.ctx.storage.put('revoked:'+deviceId,true);
+    for(const prefix of ['device:','health:','wake:','wakepending:'])await this.ctx.storage.delete(prefix+deviceId);
+    for(const ws of this.sockets('host')){
+      if(ws.deserializeAttachment().deviceId===deviceId)ws.close(4003,'Device revoked');
+    }
+  }
+  // A computer tells who it is: its real name and a machine id that is a hash, never the raw operating system id.
+  // When the same machine pairs again, the new pairing replaces the old one. Only pairings that are offline are
+  // replaced, so two computers that are running at the same time are never merged by mistake.
+  async saveIdentity(info,value){
+    const record=await this.ctx.storage.get('device:'+info.deviceId);
+    if(!record)return;
+    const name=cleanName(value?.name,64),machineId=MACHINE_ID.test(value?.machineId)?value.machineId:'';
+    const next={...record,...(name?{name}:{}),...(machineId?{machineId}:{})};
+    if(machineId && !record.upgradePending){
+      const online=new Set(this.sockets('host').map(ws=>ws.deserializeAttachment().deviceId));
+      for(const [key,other] of await this.ctx.storage.list({prefix:'device:'})){
+        const id=key.slice(7);
+        if(other?.upgradePending)continue;
+        if(id===info.deviceId||other?.machineId!==machineId||online.has(id))continue;
+        if(other.customLabel&&!next.customLabel)next.customLabel=other.customLabel;
+        await this.removeDevice(id);
+      }
+    }
+    await this.ctx.storage.put('device:'+info.deviceId,next);
+  }
   send(ws,value){try{ws.send(JSON.stringify(value));}catch{/* client disconnected */}}
+  // One generic notification per kind and minute. Dead subscriptions (404/410) are forgotten.
+  async pushPhones(kind){
+    if(!PUSH_KINDS[kind]||!pushConfigured(this.env))return;
+    const now=Date.now();
+    if(now-(this.lastPush.get(kind)||0)<60_000)return;
+    this.lastPush.set(kind,now);
+    const subs=await this.ctx.storage.list({prefix:'push:'});
+    for(const [key,subscription] of subs){
+      try{
+        const status=await sendPush(subscription,kind,this.env);
+        if(status===404||status===410)await this.ctx.storage.delete(key);
+      }catch{/* A push that fails never affects the connection. */}
+    }
+  }
+  tellPhones(value){for(const phone of this.sockets('phone'))if(!phone.deserializeAttachment()?.assistant)this.send(phone,value);}
+  // A computer that comes back right after a wake request proves the wake path works for this network.
+  async confirmWake(deviceId){
+    const pending=await this.ctx.storage.get('wakepending:'+deviceId);
+    if(!pending)return;
+    await this.ctx.storage.delete('wakepending:'+deviceId);
+    if(Date.now()-pending.at>WAKE_VERIFY_WINDOW_MS)return;
+    const profile=await this.ctx.storage.get('wake:'+deviceId);
+    if(profile)await this.ctx.storage.put('wake:'+deviceId,{...profile,verifiedAt:Date.now()});
+    this.tellPhones({type:'wake_result',target:deviceId,state:'WOKE'});
+  }
+  async saveWakeProfile(info,value){
+    const valid=validateWakeProfile(value?.profile);
+    if(!valid.ok||!info.deviceId)return;
+    const prior=await this.ctx.storage.get('wake:'+info.deviceId);
+    const same=prior&&prior.mac===valid.profile.mac&&prior.subnet===valid.profile.subnet&&prior.netId===info.netId;
+    await this.ctx.storage.put('wake:'+info.deviceId,{...valid.profile,netId:info.netId||'',reportedAt:Date.now(),
+      ...(same&&prior.verifiedAt?{verifiedAt:prior.verifiedAt}:{})});
+  }
+  // The phone asks; another device of the same account on the same home network sends the packet.
+  async requestWake(ws,value){
+    const reply=(state,extra={})=>this.send(ws,{type:'wake_result',id:String(value?.id||'').slice(0,100),state,...extra});
+    const valid=validateWakeRequest(value);
+    if(!valid.ok)return reply('REJECTED');
+    const info=ws.deserializeAttachment();
+    if(info?.assistant)return reply('NOT_PERMITTED');
+    if(!(await this.ctx.storage.get('device:'+valid.target)))return reply('UNKNOWN_DEVICE');
+    const hosts=this.sockets('host');
+    if(hosts.some(h=>h.deserializeAttachment().deviceId===valid.target))return reply('ALREADY_ONLINE');
+    const profile=await this.ctx.storage.get('wake:'+valid.target);
+    if(!profile)return reply('NO_PROFILE');
+    const candidates=[];
+    for(const h of hosts){
+      const a=h.deserializeAttachment();
+      candidates.push({deviceId:a.deviceId,online:true,netId:a.netId,profile:await this.ctx.storage.get('wake:'+a.deviceId),socket:h});
+    }
+    const helpers=pickHelpers({deviceId:valid.target,profile,netId:profile.netId},candidates);
+    if(!helpers.length)return reply('NO_HELPER',{advice:wakeAdvice(profile)});
+    const prior=await this.ctx.storage.get('wakepending:'+valid.target);
+    if(prior&&Date.now()-prior.at<WAKE_COOLDOWN_MS)return reply('COOLDOWN');
+    const helper=helpers[0];
+    await this.ctx.storage.put('wakepending:'+valid.target,{at:Date.now(),id:valid.id,helper:helper.deviceId});
+    this.send(helper.socket,{type:'wake_request',id:valid.id,mac:profile.mac});
+    reply('REQUESTED',{advice:wakeAdvice(profile)});
+  }
+  async wakeSent(info,value){
+    const sent=validateWakeSent(value);
+    if(!sent.ok)return;
+    const pending=await this.ctx.storage.list({prefix:'wakepending:'});
+    for(const [key,item] of pending){
+      if(item.id!==sent.id||item.helper!==info.deviceId)continue;
+      if(!sent.sent)await this.ctx.storage.delete(key);
+      this.tellPhones({type:'wake_result',id:sent.id,target:key.slice(12),state:sent.sent?'SENT':'HELPER_FAILED',...(sent.error?{error:sent.error}:{})});
+      return;
+    }
+  }
   // Only a paired, online host can publish a local Aura attention request.
   // State is account-scoped, durable across Worker hibernation, and carries
   // no arbitrary prompt text, access tokens, file contents or device commands.
@@ -312,6 +800,7 @@ export class JacoLinkRoom {
         return {state:'PENDING_CHATGPT_SUBSCRIPTION'};
       });
       this.send(ws,{type:'aura_call_ack',eventId:call.eventId,...result});
+      if(!result.duplicate&&result.state==='PENDING_CHATGPT_SUBSCRIPTION')void this.pushPhones('NEEDS_YOU').catch(()=>{});
     }catch {
       this.send(ws,{type:'aura_call_ack',eventId:call.eventId,
         state:'UNKNOWN',error:'AURA_CALL_PERSISTENCE_UNVERIFIED'});
@@ -324,6 +813,13 @@ export class JacoLinkRoom {
     const info=ws.deserializeAttachment();
     if(info?.role==='phone'){
       if(info.expiresAt&&info.expiresAt<=Date.now()){ws.close(4003,'Session expired');return;}
+      if(value?.type==='wake'){
+        const count=this.counters.get(ws)||{start:Date.now(),used:0};
+        if(Date.now()-count.start>60_000){count.start=Date.now();count.used=0;}
+        if(++count.used>20){this.send(ws,{type:'error',error:'RATE_LIMIT'});return;}
+        this.counters.set(ws,count);
+        return this.requestWake(ws,value);
+      }
       if(value?.type!=='rpc')return this.send(ws,{type:'error',error:'UNKNOWN_MESSAGE_TYPE'});
       const count=this.counters.get(ws)||{start:Date.now(),used:0};
       if(Date.now()-count.start>60_000){count.start=Date.now();count.used=0;}
@@ -357,6 +853,11 @@ export class JacoLinkRoom {
       });
       if(hosts.length!==1)return this.send(ws,{type:'rpc_result',id:valid.id,status:503,
         body:{error:hosts.length?'SELECT_A_PC':'PC_OFFLINE'}});
+      // Quota per Google account instead of a time limit. The call is refused with an explicit message before it is
+      // reserved or sent, so nothing is half-executed, and the computer stays connected.
+      const quota=this.usage(info.ownerExempt===true);
+      if(!quota.allowed)return this.send(ws,{type:'rpc_result',id:valid.id,status:402,
+        body:{error:'QUOTA_EXCEEDED',message:quota.message,used:quota.used,limit:quota.limit,plan:quota.plan,paidUntil:quota.paidUntil}});
       // Render persists mutation admission before network delivery. A restart or
       // timeout cannot turn a previous unknown write into a fresh dispatch.
       if(valid.method==='POST'&&this.ctx.reserveRpc){
@@ -365,6 +866,10 @@ export class JacoLinkRoom {
         catch{return this.send(ws,{type:'rpc_result',id:valid.id,status:503,body:{error:'ADMISSION_OUTCOME_UNKNOWN'}});}
         if(!admitted)return this.send(ws,{type:'rpc_result',id:valid.id,status:409,body:{error:'DUPLICATE_REQUEST_ID'}});
         if(!this.sockets('host').includes(hosts[0])||!this.sockets('phone').includes(ws))return this.send(ws,{type:'rpc_result',id:valid.id,status:503,body:{error:'PC_DISCONNECTED_OUTCOME_UNKNOWN'}});
+      }
+      if(!quota.exempt&&quota.plan!=='paid'){
+        this.usageState.used+=1;
+        void Promise.resolve(this.saveUsage()).catch(()=>{});
       }
       const current=ws.deserializeAttachment();
       ws.serializeAttachment({...current,pending:[...(current.pending||[]),
@@ -375,11 +880,57 @@ export class JacoLinkRoom {
     if(info?.role==='host'&&info.expiresAt&&info.expiresAt<=Date.now()){
       ws.close(4003,'Credential expired');this.webSocketClose(ws);return;
     }
+    if(info?.role==='host' && value?.type==='host_identity'){await this.saveIdentity(info,value);return;}
+    if(info?.role==='host' && value?.type==='host_capabilities'){
+      if(this.env?.LINK_CAPABILITIES==='1'&&!info.linkCapabilities)
+        ws.serializeAttachment({...info,linkCapabilities:negotiateLinkCapabilities(value)});
+      return;
+    }
+    if(info?.role==='host' && value?.type==='wake_profile'){await this.saveWakeProfile(info,value);return;}
+    if(info?.role==='host' && value?.type==='notify'){
+      if(typeof value.kind==='string'&&['DECISION_NEEDED','MISSION_DONE'].includes(value.kind)){
+        void this.pushPhones(value.kind).catch(()=>{});
+        // An open page may read the decision itself. The event carries no text from the computer.
+        if(value.kind==='DECISION_NEEDED')for(const phone of this.sockets('phone'))this.send(phone,{type:'decision_needed',deviceId:info.deviceId});
+      }
+      return;
+    }
+    if(info?.role==='host' && value?.type==='wake_sent'){await this.wakeSent(info,value);return;}
+    if(info?.role==='host' && value?.type==='host_health'){
+      const health=sanitizeHealth(value.health);
+      if(!health)return;
+      // Throttle: one report per 20 seconds per computer is plenty and bounds storage writes.
+      const last=await this.ctx.storage.get('health:'+info.deviceId);
+      if(last&&Date.now()-Date.parse(last.receivedAt)<20_000)return;
+      const device=await this.ctx.storage.get('device:'+info.deviceId);
+      if(device&&!device.name&&health.computer.name)await this.ctx.storage.put('device:'+info.deviceId,{...device,name:health.computer.name});
+      await this.ctx.storage.put('health:'+info.deviceId,{collectedAt:health.collectedAt,receivedAt:new Date().toISOString(),health});
+      return;
+    }
     if(info?.role==='host' && value?.type==='aura_call_requested'){
       // No second relay or agent: the same authenticated host WebSocket
       // delivers an account-owned inbox event. Callback to ChatGPT itself
       // is exclusively a separately authorized MCP Events subscription.
       void this.receiveAuraCall(ws,info,value);
+      return;
+    }
+    if(info?.role==='host'&&value?.type==='work'){
+      // This room is one account: only the owner's own signed-in pages are here. Nothing is stored.
+      const work=validateHostWork(value);
+      if(work)for(const phone of this.sockets('phone'))this.send(phone,{...work,deviceId:info.deviceId});
+      return;
+    }
+    if(info?.role==='host'&&value?.type==='screen'){
+      const screen=validateHostScreen(value);
+      if(screen)for(const phone of this.sockets('phone'))this.send(phone,{...screen,deviceId:info.deviceId});
+      return;
+    }
+    if(info?.role==='host'&&value?.type==='rpc_progress'){
+      const progress=validateHostProgress(value);
+      // Only the browser that is waiting for this answer from this computer sees it. The request stays pending.
+      if(progress)for(const phone of this.sockets('phone')){
+        if((phone.deserializeAttachment()?.pending||[]).some(p=>p.id===progress.id&&p.hostSessionId===info.sessionId)){this.send(phone,progress);break;}
+      }
       return;
     }
     if(info?.role==='host'&&validateHostResponse(value)){

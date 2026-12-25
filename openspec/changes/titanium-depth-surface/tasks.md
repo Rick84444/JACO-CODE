@@ -1,0 +1,5 @@
+- [x] Replace the scripted chat backdrop with one CSS backdrop.
+- [x] Titanium tokens, raised plates and Gameboard surface.
+- [x] Browser test for still frames, moving wave and shadows, and reduced motion.
+- [x] Measure text contrast over the wave and main-thread time before and after (headless Chromium, software rendering).
+- [ ] Observe on an installed JACO on Windows and on a phone.

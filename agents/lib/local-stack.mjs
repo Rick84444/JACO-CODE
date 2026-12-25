@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'dotenv';
 import { ensureGatewayToken } from '../../scripts/setup.mjs';
+import { auraToolIdentity } from '../../gateway/src/workplace/aura-tool-identity.mjs';
 import { readStartupEvidence } from './startup-evidence.mjs';
 import { WORKER_WITHHELD_KEY } from './planner-choice.mjs';
 import { executable, chromeExecutable, chromeLaunchArgs } from './chrome-bootstrap.mjs';
@@ -60,6 +61,8 @@ export function portEnvironment(env, ports, previous = null) {
   env.JACO_BASE_URL = env.JACO_RUNTIME_URL;
   env.JACO_WORKPLACE_URL = local('workplace');
   env.SEER_URL = local('seer');
+  env.JACO_SEER_URL = env.SEER_URL;
+  env.JACO_GATEWAY_URL = local('gateway');
   env.JACO_REMOTE_BRIDGE_URL = local('remote');
   env.JACO_NOVA_URL = local('novaBridge');
   env.NOVA_BRIDGE_URL = env.JACO_NOVA_URL;
@@ -72,6 +75,27 @@ export function configuration(root = ROOT, inherited = process.env, overrides = 
   const file = path.join(dataRoot, '.env');
   const env = { ...(fs.existsSync(file) ? parse(fs.readFileSync(file)) : {}), ...inherited, ...overrides };
   env.JACO_DATA_DIR = dataRoot;
+  if (env.JACO_INSTALLED === '1') {
+    // All supervised children must resolve writable state outside the immutable
+    // payload. Keep explicit absolute, external locations and source defaults.
+    const outsidePackage = (key, fallback) => {
+      const dir = String(env[key] || fallback).trim();
+      const resolved = path.resolve(dir);
+      const relative = path.relative(root, resolved);
+      if (!path.isAbsolute(dir) || !relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))) {
+        throw new Error(`INSTALLED_STATE_PATH_OUTSIDE_PACKAGE_REQUIRED:${key}`);
+      }
+      return resolved;
+    };
+    env.JACO_DATA_DIR = outsidePackage('JACO_DATA_DIR', dataRoot);
+    const customSeer = Boolean(env.SEER_STATE_DIR);
+    env.SEER_STATE_DIR = outsidePackage('SEER_STATE_DIR', path.join(dataRoot, '.agent-state', 'seer'));
+    env.JACO_MEMORY_DIR = outsidePackage('JACO_MEMORY_DIR', customSeer
+      ? path.join(env.SEER_STATE_DIR, 'memory')
+      : path.join(dataRoot, '.jaco', 'memory', 'seer'));
+    env.NOVA_STATE_DIR = outsidePackage('NOVA_STATE_DIR', path.join(dataRoot, '.agent-state', 'nova'));
+    env.JACO_CDP_ACTION_DIR = outsidePackage('JACO_CDP_ACTION_DIR', path.join(env.NOVA_STATE_DIR, 'cdp-actions'));
+  }
   delete env.NODE_TLS_REJECT_UNAUTHORIZED;
   const runtime = runtimeDirectory(root, env.JACO_RUNTIME_DIR);
   const manifest = JSON.parse(fs.readFileSync(path.join(runtime, 'package.json'), 'utf8'));
@@ -100,7 +124,7 @@ export function configuration(root = ROOT, inherited = process.env, overrides = 
   const gateway = env.JACO_ENABLE_CHATGPT_GATEWAY === '1' || env.JACO_ENABLE_CDP === '1';
   const enabledPorts = Object.entries(ports).filter(([key]) => key === 'gateway' ? gateway : ['chrome','cdp','novaBridge'].includes(key) ? cdp : true).map(([, value]) => value);
   if (new Set(enabledPorts).size !== enabledPorts.length) throw new Error('DUPLICATE_LISTENER_PORT');
-  Object.assign(env, { HOST: '127.0.0.1', JACO_WORKPLACE_HOST: '127.0.0.1', JACO_A2A_HOST: '127.0.0.1', GATEWAY_TOKEN: env.JACO_GATEWAY_TOKEN || env.GATEWAY_TOKEN || '', SEER_TOKEN: env.JACO_GATEWAY_TOKEN || env.GATEWAY_TOKEN || '', DISABLE_HMR: 'true', JACO_WORKPLACE_SUPERVISE_NOVA: '1', JACO_WORKPLACE_SUPERVISE_SEER: '1', JACO_WORKPLACE_REQUIRED: '1', JACO_MCP_REPO_ROOT: root, JACO_INSTALL_ROOT: root, JACO_RUNTIME_DIR: runtime });
+  Object.assign(env, { HOST: '127.0.0.1', JACO_WORKPLACE_HOST: '127.0.0.1', JACO_A2A_HOST: '127.0.0.1', GATEWAY_TOKEN: env.JACO_GATEWAY_TOKEN || env.GATEWAY_TOKEN || '', SEER_TOKEN: env.JACO_GATEWAY_TOKEN || env.GATEWAY_TOKEN || '', DISABLE_HMR: 'true', JACO_WORKPLACE_SUPERVISE_NOVA: '1', JACO_WORKPLACE_SUPERVISE_SEER: '0', JACO_SEER_HOST: 'runtime', JACO_WORKPLACE_REQUIRED: '1', JACO_MCP_REPO_ROOT: root, JACO_INSTALL_ROOT: root, JACO_RUNTIME_DIR: runtime });
   // Single Aura runtime: SEER (strategy) and Nova (execution) are internal capabilities.
   // Do not spin up or pin Ollama simply because it happens to be installed.
   // Reject the retired independent-model profile, rather than silently changing its security policy.
@@ -173,6 +197,31 @@ export function tunnelCommandMatches(command, config) {
   const value = match?.[1] || match?.[2] || match?.[3];
   return Boolean(value && path.resolve(value).toLowerCase() === path.resolve(config).toLowerCase() && /\btunnel\b.*\brun\b/i.test(command));
 }
+// Tunnel ingress is static YAML, but service ports are resolved at startup: a foreign listener on
+// 4250 moves the gateway to 4251 and a static config would 502 forever. Before the tunnel starts,
+// rewrite loopback ingress ports that name a JACO service (its requested or default port, or the port
+// it just left, e.g. 4251 -> 4250 when a fallback is reclaimed) to the resolved port. Credentials,
+// tunnel id and non-JACO ingress are untouched.
+export function syncTunnelIngress(text, ports, requested = {}, moves = []) {
+  const defaults = { runtime: 3000, gateway: 4250 };
+  const remap = new Map();
+  for (const key of Object.keys(defaults)) {
+    for (const from of [requested[key], defaults[key]]) if (from && from !== ports[key]) remap.set(from, ports[key]);
+  }
+  const current = new Set(Object.keys(defaults).map(key => ports[key]));
+  for (const { service, from } of moves) {
+    if (service in defaults && from !== ports[service] && !current.has(from)) remap.set(from, ports[service]);
+  }
+  if (!remap.size) return { text, changed: [] };
+  const changed = [];
+  const next = String(text).replace(/(service:\s*["']?https?:\/\/(?:127\.0\.0\.1|localhost):)(\d+)/gi, (m, prefix, port) => {
+    const to = remap.get(Number(port));
+    if (!to) return m;
+    changed.push({ from: Number(port), to });
+    return prefix + to;
+  });
+  return { text: next, changed };
+}
 async function probe(s, token) {
   try {
     token = s.token ?? token;
@@ -191,7 +240,16 @@ async function occupied(url) {
   });
 }
 export function optionalStartupService(id) {
-  return ['remote', 'a2a', 'novaBridge', 'cdp', 'gateway', 'tunnel'].includes(id);
+  // SEER is the planner, not the product surface: a dead or blocked planner must
+  // degrade startup with its exact error visible, never stop Desktop or Link.
+  // Destructive execution stays fail-closed behind mandate/approval elsewhere.
+  return ['seer', 'nova', 'nova-supervisor', 'nova-session', 'remote', 'a2a', 'novaBridge', 'cdp', 'gateway', 'tunnel'].includes(id);
+}
+// DEGRADED means core is READY and only optional services (browser
+// attachment, gateway, nova, ...) failed: startup succeeded with warnings
+// and must exit 0. Only BLOCKED (core not ready) is a failed start.
+export function startupExitCode(result) {
+  return result?.schema === 'jaco.local-startup/v1' && result.state === 'BLOCKED' ? 1 : 0;
 }
 export function classifyStartupServices(observed) {
   const failed = observed.filter(s => s.state !== 'READY');
@@ -209,7 +267,8 @@ export async function waitReady(s, token, timeout = 180000, { child = null, prob
     if (result.state === 'READY') return result;
     await sleep(1500);
   } while (Date.now() < deadline);
-  throw new Error(`SERVICE_NOT_READY:${s.id}:see logs/startup/${s.id}.err.log`);
+  const logService = s.id === 'seer' ? 'runtime' : s.id; // SEER runs in the runtime process and writes to its log.
+  throw new Error(`SERVICE_NOT_READY:${s.id}:see logs/startup/${logService}.err.log`);
 }
 function launch(c, s) {
   const logs = path.join(c.dataRoot || c.root, 'logs', 'startup'); fs.mkdirSync(logs, { recursive: true });
@@ -261,12 +320,15 @@ export function pendingProcess(c, id) {
 export function recoverableListener(ownedPid,listenerPid) {
   return Number.isInteger(ownedPid)&&ownedPid>0&&ownedPid===listenerPid;
 }
-function ownsListener(c,s) {
-  const pid=pendingProcess(c,s.id);
-  if(!pid||process.platform!=='win32')return false;
-  const port=Number(new URL(s.url).port);
-  const listener=Number(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',`(Get-NetTCPConnection -LocalPort ${port} -ErrorAction SilentlyContinue | Where-Object { $_.RemotePort -eq 0 } | Select-Object -First 1).OwningProcess`],{encoding:'utf8',windowsHide:true,timeout:15000}).trim());
-  return recoverableListener(pid,listener);
+function windowsListenerPid(port) {
+  return Number(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',`(Get-NetTCPConnection -LocalPort ${port} -ErrorAction SilentlyContinue | Where-Object { $_.RemotePort -eq 0 } | Select-Object -First 1).OwningProcess`],{encoding:'utf8',windowsHide:true,timeout:15000}).trim());
+}
+export function ownsListener(c,s,io={}) {
+  // SEER runs inside the runtime (JACO_SEER_HOST=runtime), so its port belongs to the runtime's recorded process.
+  const ownerId=s.id==='seer'&&c.env?.JACO_SEER_HOST==='runtime'?'runtime':s.id;
+  const pid=(io.pendingProcess||pendingProcess)(c,ownerId);
+  if(!pid||(io.platform||process.platform)!=='win32')return false;
+  return recoverableListener(pid,(io.listenerPid||windowsListenerPid)(Number(new URL(s.url).port)));
 }
 // Only the canonical installed Core can be recycled for sustained unresponsiveness.
 // Verify its recorded PID, birth time and listener again immediately before termination.
@@ -308,7 +370,7 @@ function novaReadiness(c) {
   const workplace = definitions(c).find(s => s.id === 'workplace');
   return [
     { ...workplace, id: 'nova-supervisor', accept: d => d.supervisedAgents?.nova?.supervised === true && d.supervisedAgents.nova.state === 'RUNNING' },
-    { id: 'nova-session', token: c.env.JACO_WORKPLACE_TOKEN || '', url: c.env.JACO_WORKPLACE_URL + '/v1/agents', accept: d => d.agents?.some(a => (c.env.JACO_EXECUTOR === 'desktop-agentos' ? a.requestedName === 'Desktop AgentOS' : ['Nova', 'Aura'].includes(a.requestedName)) && a.sessions?.some(s => ['READY', 'BUSY', 'AVAILABLE'].includes(s.status))) },
+    { id: 'nova-session', token: c.env.JACO_WORKPLACE_TOKEN || '', url: c.env.JACO_WORKPLACE_URL + '/v1/agents', accept: d => (c.env.JACO_EXECUTOR === 'desktop-agentos' ? (d.agents || []).filter(a => a.requestedName === 'Desktop AgentOS') : [...(d.capabilityHosts || []), ...(d.agents || [])].filter(a => auraToolIdentity(a) === 'nova')).some(a => a.sessions?.some(s => ['READY', 'BUSY', 'AVAILABLE'].includes(s.status))) },
   ];
 }
 // HTTP delivery proof only: this does not claim that React has rendered on a device.
@@ -396,6 +458,16 @@ export async function resolveServicePorts(c, io = {}) {
   for (const { key, service } of checks) {
     const port = c.ports[key];
     if ((await probeService(service)).state === 'READY') continue;
+    // A move is a fallback, not a new default: return to the requested port (3000 for the GUI)
+    // as soon as the foreign listener that forced the move is gone.
+    const requested = c.requestedPorts?.[key];
+    if (Number.isInteger(requested) && requested !== port
+        && !Object.entries(c.ports).some(([other, p]) => other !== key && p === requested)
+        && !(await isOccupied(port)) && !(await isOccupied(requested)) && await bindable(requested)) {
+      c.ports[key] = requested;
+      moves.push({ service: key, from: port, to: requested, reclaimed: true });
+      continue;
+    }
     if (!(await isOccupied(port))) continue;
     try { if (await owns(c, service)) continue; }
     catch (error) {
@@ -409,7 +481,10 @@ export async function resolveServicePorts(c, io = {}) {
   }
   if (!moves.length) return moves;
   const stored = readResolvedPorts(c.dataRoot);
-  for (const m of moves) stored[m.service] = { requested: c.requestedPorts?.[m.service] ?? m.from, port: m.to };
+  for (const m of moves) {
+    if (m.reclaimed) delete stored[m.service];
+    else stored[m.service] = { requested: c.requestedPorts?.[m.service] ?? m.from, port: m.to };
+  }
   const file = resolvedPortsFile(c.dataRoot);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file + '.tmp', JSON.stringify({ schema: 'jaco.resolved-ports/v1', updatedAt: new Date().toISOString(), ports: stored }, null, 2));
@@ -483,7 +558,7 @@ export async function activate(c, { open = false } = {}) {
     if (portMoves.length) {
       result.portResolutions = portMoves;
       for (const m of portMoves) console.log(`PORT_REASSIGNED ${m.service} ${m.from} -> ${m.to}`);
-      if (c.tunnel && portMoves.some(m => m.service === 'runtime')) result.warnings.push('TUNNEL_INGRESS_PORT_CHANGED');
+      if (c.tunnel && portMoves.some(m => ['runtime','gateway'].includes(m.service))) result.warnings.push('TUNNEL_INGRESS_PORT_CHANGED');
       checkpoint('ports-resolved');
     }
     // Reject foreign listeners before starting any optional helper.
@@ -554,7 +629,7 @@ export async function activate(c, { open = false } = {}) {
       let child = null;
       if (state.state !== 'READY' && !chromeAvailable && ['novaBridge','cdp'].includes(s.id)) throw new Error('BROWSER_CHROME_UNAVAILABLE');
       if (state.state !== 'READY') {
-        // Workplace exclusively owns SEER and Nova. Never launch a second copy.
+        // The runtime owns SEER (JACO_SEER_HOST=runtime) and Workplace owns Nova. Never launch a second copy.
         if (s.id !== 'seer') {
           if (await occupied(s.url) && !ownsListener(c,s)) throw new Error(`PORT_CONFLICT_OR_UNHEALTHY:${s.id}`);
           const pending = pendingProcess(c, s.id);
@@ -579,18 +654,27 @@ export async function activate(c, { open = false } = {}) {
       } catch (error) {
         if (!optionalStartupService(s.id)) throw error;
         result.services.push({ id: s.id, state: 'UNAVAILABLE', url: s.url });
-        result.warnings.push(`OPTIONAL_SERVICE_UNAVAILABLE:${s.id}`);
+        result.warnings.push(`OPTIONAL_SERVICE_UNAVAILABLE:${s.id}:${String(error?.message || error).slice(0, 200)}`);
         checkpoint(`degraded:${s.id}`);
       }
     }
     checkpoint('nova');
+    let novaReady = true;
     for (const check of novaReadiness(c)) {
       checkpoint(`service:${check.id}`);
       console.log(`WAITING ${check.id}`);
-      await waitReady(check, c.env.GATEWAY_TOKEN);
-      console.log(`READY ${check.id}`);
+      try {
+        await waitReady(check, c.env.GATEWAY_TOKEN, 30000);
+        console.log(`READY ${check.id}`);
+      } catch (error) {
+        // Executor readiness degrades startup; it never blocks Desktop/Link.
+        novaReady = false;
+        result.warnings.push(`OPTIONAL_SERVICE_UNAVAILABLE:${check.id}:${String(error?.message || error).slice(0, 200)}`);
+        checkpoint(`degraded:${check.id}`);
+        break;
+      }
     }
-    result.services.push({ id: 'nova', state: 'READY', owner: 'workplace' });
+    result.services.push({ id: 'nova', state: novaReady ? 'READY' : 'UNAVAILABLE', owner: 'workplace' });
     if (c.cdp) {
       checkpoint('browser-attachment');
       if (!chromeAvailable) {
@@ -626,6 +710,12 @@ export async function activate(c, { open = false } = {}) {
       try {
       const config = path.resolve(c.root, c.env.JACO_TUNNEL_CONFIG || 'logs/cloudflared-config.yml');
       if (!fs.existsSync(config)) throw new Error('TUNNEL_CONFIGURATION_MISSING');
+      const synced = syncTunnelIngress(fs.readFileSync(config, 'utf8'), c.ports, c.requestedPorts, portMoves);
+      if (synced.changed.length) {
+        fs.writeFileSync(config + '.tmp', synced.text);
+        renameWithRetry(config + '.tmp', config);
+        result.warnings.push('TUNNEL_INGRESS_PORT_SYNCED:' + synced.changed.map(m => `${m.from}->${m.to}`).join(','));
+      }
       // A tunnel is a single long-lived service. Query process ownership before spawn.
       const running = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "$items=@(Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | ForEach-Object { $_.CommandLine }); ConvertTo-Json -InputObject $items -Compress"], { encoding: 'utf8', windowsHide: true }).trim());
       const matches = running.filter(command => tunnelCommandMatches(command, config));
@@ -661,7 +751,7 @@ if (process.env.JACO_LITE !== '1' && process.argv[1] && import.meta.url === path
   console.log(JSON.stringify(r, null, 2));
   // Preflight is read-only and has no READY state. Only startup/status results
   // should influence the command exit code.
-  if (r.schema === 'jaco.local-startup/v1' && r.state !== 'READY') process.exitCode = 1;
+  process.exitCode = startupExitCode(r);
 }).catch(e => {
   console.error(e.message);
   const dir = path.join(process.env.JACO_DATA_DIR || ROOT, 'logs/startup');

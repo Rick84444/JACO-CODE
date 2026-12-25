@@ -1,13 +1,19 @@
+import { GoalEvolution } from './GoalEvolution';
 import { FinancialOptionsPanel, type FinancialOptions } from './FinancialOptionsPanel';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, ShieldAlert, MessageSquare, GitBranch, X } from 'lucide-react';
 import { readAuraResponse } from '../lib/auraApi.mjs';
-import { buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
+import { createBoardFeedReader, updateBoardFeed } from '../lib/gameboardFeeds.mjs';
+import { assertDecisionReceipt, approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import { LocalMemoryPanel } from './LocalMemoryPanel';
 import { MetaLessonsPanel } from './MetaLessonsPanel';
+import { verifiedPlanProgress } from '../lib/reverseGoalLayout.mjs';
 import { ReverseGoalCanvas } from './ReverseGoalCanvas';
 import { GameboardMark } from './GameboardMark';
+import { ToolWorkshopPanel } from './ToolWorkshopPanel';
+import { BoardStartOver, TeamPanel, useTeamFeed } from './TeamPanel';
+import { BoardOverview, type Money } from './BoardOverview';
 
 // The Gameboard: one plan at a time, drawn like a family tree read backwards. The goal (what the operator wants) is
 // always first, at the top. Below it hang the subgoals that lead to it, and below each subgoal what it needs first;
@@ -16,7 +22,7 @@ import { GameboardMark } from './GameboardMark';
 // what it builds on and leads to, what it needs, and the notes Aura and its helpers left; the operator can answer
 // there, and Aura takes it into the next steps.
 type Need = { kind: string; label: string; approval: boolean; state?: 'have' | 'missing' | 'approval' | null };
-type Comment = { id: string; nodeKey: string | null; text: string; at: string; author?: 'aura' | 'operator' };
+type Comment = { id: string; nodeKey: string | null; text: string; at: string; author?: 'aura' | 'operator' | 'assistant' | 'unknown' };
 type Node = { key: string; title: string; objective: string; status: string; statusText: string; failure: string | null; dependencies: string[]; needs: Need[]; comments: Comment[]; missionId?: string | null; evidenceRefs?: string[]; updatedAt?: number | string | null };
 // A decision waiting for the operator (the runtime's approval center), tied to a step through its mission.
 export type Decision = { id: string; kind: string; title: string; risk: string; reason: string; actions: string[]; details?: Record<string, any> };
@@ -24,6 +30,9 @@ const decisionMission = (d: Decision): string | null => d.details?.missionId || 
 // A mission as the board observes it (from /api/aura/workbench/gameboard): its ledger state decides which operator
 // controls the board may offer. Nothing here is inferred from the goal's wording.
 type TacticalStrategy = { status: 'HOLD' | 'RECOMMENDATION_ONLY'; reason: string; receiptCount: number; steeringRevision: number; recommendedMove: string | null; moves: Array<{ id: string; title: string; score: number; preferred: boolean }> };
+// A chat receipt as the runtime projects it: the identical actionId/status/SHA-256/mandateId
+// the chat harness reports. Null hash or mandateId is shown as missing, never filled in.
+export type LinkReceipt = { actionId: string; createdAt: string | null; type: string | null; label: string; status: string; verified: boolean; sha256: string | null; mandateId: string | null; path: string | null; bytes: number | null };
 export type ObservedMission = { tacticalStrategy?: TacticalStrategy; identity: string; goal: string; status: string; verifiedActions: number; paused?: { at: string | null } | null; cancelRequested?: boolean; steeringRevision?: number | null; graphId?: string | null };
 export type MissionControlState = { live: boolean; pause: boolean; resume: boolean; steer: boolean; end: boolean; endGoal: boolean; state: 'working' | 'paused' | 'blocked' | 'verifying' | 'ending' | 'closed' };
 // Pure, so the rules are testable: pause only while Aura may act, resume only while paused, a change only while the
@@ -46,7 +55,7 @@ const MISSION_STATE_WORD: Record<MissionControlState['state'], [string, string]>
   working: ['arbetar', 'working'], paused: ['pausat', 'paused'], blocked: ['blockerat', 'blocked'],
   verifying: ['väntar på verifiering', 'awaiting verification'], ending: ['avslutas', 'ending'], closed: ['avslutat', 'closed'],
 };
-type Plan = { id: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
+type Plan = { id: string; strategicGoalId?: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
 
 // Aura's text never uses emoji: the state of a need is a word and a colour.
 const STATE_WORD: Record<string, [string, string]> = { have: ['påslagen', 'enabled'], missing: ['saknas', 'missing'], approval: ['ditt ja', 'your yes'] };
@@ -159,7 +168,7 @@ function Notes({ comments }: { comments: Comment[] }) {
   if (!comments.length) return null;
   return <div className="mt-3 space-y-1.5">{comments.map(c => <div key={c.id} className="flex gap-1.5 text-sm">
     {c.author === 'aura' ? <img src="/branding/aura-memory.png" alt="" aria-hidden="true" width={20} height={20} className="mt-0.5 h-5 w-5 shrink-0 rounded-full" title={tr('Sparat i minnet', 'Saved to memory')} /> : <MessageSquare size={14} className="mt-0.5 text-neutral-300" />}
-    <span><strong className="font-medium">{c.author === 'aura' ? 'Aura' : tr('Du', 'You')}:</strong> {c.text}</span>
+    <span><strong className="font-medium">{c.author === 'aura' ? 'Aura' : c.author === 'operator' ? tr('Du', 'You') : tr('Observation', 'Observation')}:</strong> {c.text}</span>
   </div>)}</div>;
 }
 
@@ -220,7 +229,7 @@ function DecisionRow({ decision, onDone, compact = false }: { decision: Decision
         note: `Operator decision from the Gameboard: ${action}`,
         confirmation: buildOperatorConfirmation(decision.id, action, acknowledged, guidance.acknowledgement),
       }) }).then(readAuraResponse);
-      if (r.success === false) throw new Error(r.error);
+      assertDecisionReceipt(r,decision.id,action);
       onDone();
     } catch (e: any) { setError(String(e?.message || e)); }
     finally { setBusy(null); }
@@ -249,7 +258,7 @@ function DecisionRow({ decision, onDone, compact = false }: { decision: Decision
 function AllowNeed({ graphId, node, need, onSaved }: { graphId: string; node: Node; need: Need; onSaved: () => void }) {
   const { tr } = useUiLanguage();
   const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const allowed = node.comments.some(c => c.author !== 'aura' && c.text.includes(need.label) && /^(Ja|Yes):/.test(c.text));
+  const allowed = node.comments.some(c => c.author === 'operator' && c.text.includes(need.label) && /^(Ja|Yes):/.test(c.text));
   if (allowed || state === 'saved') return <span className="rounded bg-emerald-950 px-2 py-0.5 text-xs text-emerald-200">{need.label}: {tr('ditt ja finns', 'you said yes')}</span>;
   const text = need.kind === 'payment'
     ? tr(`Ja: ${need.label} får förberedas i det här steget. Fråga mig vid själva betalningen.`, `Yes: ${need.label} may be prepared in this step. Ask me at the payment itself.`)
@@ -388,10 +397,10 @@ function Card({ label, onClose, children }: { label: string; onClose: () => void
   </div>;
 }
 
-function StepCard({ plan, node, decisions, missions, onPick, onClose, onSaved }: { plan: Plan; node: Node; decisions: Decision[]; missions: ObservedMission[]; onPick: (key: string | null) => void; onClose: () => void; onSaved: () => void }) {
+function StepCard({ plan, node, planCurrent, decisions, missions, onPick, onClose, onSaved }: { plan: Plan; node: Node; planCurrent: boolean; decisions: Decision[]; missions: ObservedMission[]; onPick: (key: string | null) => void; onClose: () => void; onSaved: () => void }) {
   const { tr } = useUiLanguage();
   const waiting = decisions.filter(d => node.missionId && decisionMission(d) === node.missionId);
-  const askYes = node.needs.filter(x => x.approval || x.state === 'approval');
+  const askYes = planCurrent ? node.needs.filter(x => x.approval || x.state === 'approval') : [];
   const receipts = node.evidenceRefs || [];
   const stepMission = missions.find(m => node.missionId && m.identity === node.missionId && missionControlState(m).live) || null;
   const reportedWithoutReceipt = node.status === 'VERIFIED' && receipts.length === 0;
@@ -432,11 +441,12 @@ function StepCard({ plan, node, decisions, missions, onPick, onClose, onSaved }:
   </Card>;
 }
 
-function GoalCard({ plan, missions, onClose, onSaved }: { plan: Plan; missions: ObservedMission[]; onClose: () => void; onSaved: () => void }) {
+function GoalCard({ plan, planCurrent, missions, onClose, onSaved }: { plan: Plan; planCurrent: boolean; missions: ObservedMission[]; onClose: () => void; onSaved: () => void }) {
   const { tr } = useUiLanguage();
+  const progress = verifiedPlanProgress(plan.nodes);
   const mine = missions.filter(m => missionControlState(m).live && plan.nodes.some(n => n.missionId === m.identity));
   return <Card label={plan.objective} onClose={onClose}>
-    <div className="flex items-center gap-2 text-xs uppercase tracking-widest text-yellow-300"><GoalMark size={40} />{tr('Målet', 'The goal')} · {tr('Klart', 'Done')} {plan.progress.done}/{plan.progress.total}</div>
+    <div className="flex items-center gap-2 text-xs uppercase tracking-widest text-yellow-300"><GoalMark size={40} />{tr('Målet', 'The goal')} · {tr('Verifierat', 'Verified')} {progress.verified}/{progress.total}</div>
     <h3 className="mt-1 pr-6 text-xl font-semibold leading-snug">{plan.intuition || plan.objective}</h3>
     {plan.intuition && plan.intuition !== plan.objective && <p className="mt-3 rounded border border-neutral-700 p-2 text-xs text-neutral-300">{tr('Nuvarande strategiskt delmål','Current strategic subgoal')}: {plan.objective}</p>}
     {plan.abilities && <p className={`mt-3 text-sm ${plan.abilities.missing.length ? 'text-amber-200' : 'text-emerald-300'}`} data-testid="aura-abilities">{plan.abilities.text}</p>}
@@ -445,6 +455,7 @@ function GoalCard({ plan, missions, onClose, onSaved }: { plan: Plan; missions: 
     {plan.needsApproval.length > 0 && <p className="mt-3 flex items-center gap-1.5 text-sm text-amber-300"><ShieldAlert size={14} />{tr('Behöver ditt godkännande när det blir aktuellt', 'Needs your approval when the time comes')}: {plan.needsApproval.map(n => n.label).join(', ')}</p>}
     {plan.changes.length > 0 && <div className="mt-4"><div className="flex items-center gap-1 text-xs uppercase tracking-widest text-neutral-400"><GitBranch size={12} />{tr('Ändringar i planen', 'Changes to the plan')}</div>
       {plan.changes.map((c, i) => <p key={i} className="mt-1 text-sm text-neutral-300">{c.reason}</p>)}</div>}
+    {planCurrent && <ToolWorkshopPanel goalId={plan.id} />}
     <Notes comments={plan.comments} />
     <CommentBox graphId={plan.id} nodeKey={null} onSaved={onSaved} />
   </Card>;
@@ -471,106 +482,219 @@ function Branch({ item, order, onPick, lit = '', waitingOn }: { item: TreeItem; 
 
 const short = (text: string, max = 70) => text.length > max ? text.slice(0, max - 1) + '…' : text;
 
+type BoardFeed<T> = { status: 'loading' | 'fresh' | 'stale' | 'unavailable'; data: T | null; error: string };
+type BoardPosition = { operatorGoal?: { statement: string } | null; missions: ObservedMission[]; next?: { text: string }; financialOptions?: FinancialOptions; linkReceipts: LinkReceipt[] };
+const unreadBoardFeed = { status: 'loading', data: null, error: '' } as const;
+
+async function readBoardSource(path: string, signal: AbortSignal) {
+  const response = await fetch(path, { cache: 'no-store', signal });
+  if (response.status === 401 || response.status === 403) {
+    throw Object.assign(new Error('HTTP_' + response.status), { status: response.status });
+  }
+  return readAuraResponse(response);
+}
+
 export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose, eventRevision = null, liveConnection = 'unavailable' }: { focusPlanId?: string | null; focusNodeKey?: string | null; onClose?: () => void; eventRevision?: string | null; liveConnection?: string }) {
   const { tr, language } = useUiLanguage();
-  const [plans, setPlans] = useState<Plan[] | null>(null);
-  const [observed, setObserved] = useState<{operatorGoal?:{statement:string}|null;missions?:ObservedMission[];next?:{text:string};financialOptions?:FinancialOptions}|null>(null);
-  const [error, setError] = useState('');
-  const [decisions, setDecisions] = useState<Decision[]>([]);
+  const [planFeed, setPlanFeed] = useState<BoardFeed<Plan[]>>(unreadBoardFeed);
+  const [positionFeed, setPositionFeed] = useState<BoardFeed<BoardPosition>>(unreadBoardFeed);
+  const [approvalFeed, setApprovalFeed] = useState<BoardFeed<Decision[]>>(unreadBoardFeed);
+  const [moneyFeed, setMoneyFeed] = useState<BoardFeed<Money>>(unreadBoardFeed);
+  const teamFeed = useTeamFeed();
   const [chosen, setChosen] = useState<string | null>(focusPlanId);
   const [pinned, setPinned] = useState(Boolean(focusPlanId));
-  const readGeneration = useRef(0);
-  // The open card: a step's key, 'goal' for the goal, or nothing.
+  const [startedAt, setStartedAt] = useState<string | null>(null);
+  const readers = useRef<ReturnType<typeof createBoardFeedReader>[]>([]);
+  const eventRefresh = useRef<number | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => { if (focusPlanId) { setChosen(focusPlanId); setPinned(true); } setOpen(focusNodeKey); }, [focusPlanId,focusNodeKey]);
-  const load = useCallback(async () => {
-    const generation = ++readGeneration.current;
-    // Planning may be late or unavailable while the operator's goal and durable
-    // missions are already recorded. Read both sources independently.
-    const [planned, position, approvals] = await Promise.allSettled([
-      fetch(`/api/aura/plan?language=${encodeURIComponent(language)}`, {cache:'no-store'}).then(readAuraResponse),
-      fetch('/api/aura/workbench/gameboard', {cache:'no-store'}).then(readAuraResponse),
-      fetch('/api/aura/workbench/approvals', {cache:'no-store'}).then(readAuraResponse),
-    ]);
-    if (generation !== readGeneration.current) return;
-    if (planned.status === 'fulfilled' && planned.value?.success !== false) { setPlans(planned.value.plans || []); setError(''); }
-    else { setPlans(current=>current??[]); setError(planned.status === 'rejected' ? String(planned.reason?.message || planned.reason) : String(planned.value?.error || 'PLAN_UNAVAILABLE')); }
-    if (position.status === 'fulfilled' && position.value?.schema === 'jaco.gameboard-fabric/v1') setObserved(position.value);
-    else setObserved(null);
-    setDecisions(approvals.status === 'fulfilled' && Array.isArray(approvals.value?.items) ? approvals.value.items : []);
-  }, [language]);
+  const load = useCallback(() => readers.current.forEach(reader => reader.refresh()), []);
   useEffect(() => {
-    void load();
-    const t=window.setInterval(()=>{if(document.visibilityState==='visible')void load();},10000);
-    const visible=()=>{if(document.visibilityState==='visible')void load();};
-    document.addEventListener('visibilitychange',visible);
-    return ()=>{window.clearInterval(t);document.removeEventListener('visibilitychange',visible);readGeneration.current++;};
-  },[load]);
-  // Reuse the EXISTING Aura live stream; don't open another SSE connection.
-  // Debounce bursts so one logical mission update results in one graph refresh.
-  useEffect(()=>{
-    if(!eventRevision||document.visibilityState!=='visible')return;
-    const id=window.setTimeout(()=>void load(),450);
-    return ()=>window.clearTimeout(id);
-  },[eventRevision,load]);
+    readers.current = [
+      createBoardFeedReader({
+        read: async (signal: AbortSignal) => {
+          const value = await readBoardSource(`/api/aura/plan?language=${encodeURIComponent(language)}`, signal);
+          if (!Array.isArray(value.plans)) throw new Error('PLAN_FEED_INVALID');
+          setStartedAt(typeof value.startedAt === 'string' ? value.startedAt : null);
+          return value.plans;
+        },
+        publish: result => setPlanFeed(previous => updateBoardFeed(previous, result)),
+      }),
+      createBoardFeedReader({
+        read: async (signal: AbortSignal) => {
+          const value = await readBoardSource('/api/aura/workbench/gameboard', signal);
+          if (value.schema !== 'jaco.gameboard-fabric/v1' || !Array.isArray(value.missions) || !Array.isArray(value.linkReceipts)) {
+            throw new Error('GAMEBOARD_POSITION_INVALID');
+          }
+          return value;
+        },
+        publish: result => setPositionFeed(previous => updateBoardFeed(previous, result)),
+      }),
+      createBoardFeedReader({
+        read: async (signal: AbortSignal) => {
+          const value = await readBoardSource('/api/aura/workbench/approvals', signal);
+          if (!Array.isArray(value.decisions) && !Array.isArray(value.items)) throw new Error('APPROVAL_FEED_INVALID');
+          return approvalDecisions(value);
+        },
+        publish: result => setApprovalFeed(previous => updateBoardFeed(previous, result)),
+      }),
+      createBoardFeedReader({
+        read: (signal: AbortSignal) => readBoardSource('/api/revenue/stripe', signal),
+        publish: result => setMoneyFeed(previous => updateBoardFeed(previous, result)),
+      }),
+    ];
+    const visible = () => { if (!document.hidden) load(); };
+    visible();
+    const t = window.setInterval(visible, 10000);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      window.clearInterval(t);
+      if (eventRefresh.current !== null) window.clearTimeout(eventRefresh.current);
+      eventRefresh.current = null;
+      document.removeEventListener('visibilitychange', visible);
+      readers.current.forEach(reader => reader.stop());
+      readers.current = [];
+    };
+  }, [language, load]);
+  // Use the existing stream. A fixed coalescing window, unlike a resetting
+  // debounce, still refreshes when missions continuously emit revisions.
+  useEffect(() => {
+    if (!eventRevision || document.hidden || eventRefresh.current !== null) return;
+    eventRefresh.current = window.setTimeout(() => {
+      eventRefresh.current = null;
+      if (!document.hidden) load();
+    }, 450);
+  }, [eventRevision, load]);
+  const plans = planFeed.data;
+  const observed = positionFeed.data;
+  const decisions = approvalFeed.data || [];
+  const approvalsCurrent = approvalFeed.status === 'fresh';
+  const positionCurrent = positionFeed.status === 'fresh';
+  const planCurrent = planFeed.status === 'fresh';
+  const toolMissions = positionCurrent ? observed?.missions || [] : [];
   // Follow the live working graph as Aura evolves it; only an explicit
   // operator selection pins a historical graph. Never silently replace a
   // manually selected intuition while the person is reading it.
-  const plan = pickPlan(plans || [], pinned ? chosen : null);
+  const receiptFocus = pinned && chosen && chosen === focusPlanId;
+  const plan: Plan | null = receiptFocus
+    ? plans?.find(p => p.id === chosen || p.strategicGoalId === chosen) ?? null
+    : pickPlan(plans || [], pinned ? chosen : null);
   // Stable node identities come from Aura's durable mission graph.
   // Tree layout is derived by ReverseGoalCanvas from the canonical DAG.
   const planMissions = new Set((plan?.nodes || []).map(n => n.missionId).filter((m): m is string => Boolean(m)));
   // Decisions for this plan's missions, and a tool Aura proposes for herself, which belongs to no single step.
-  const planDecisions = decisions.filter(d => d.kind === 'TOOL' || planMissions.has(decisionMission(d) || ''));
-  const waitingOn = new Set<string>(planDecisions.map(d => String(decisionMission(d) || '')).filter(Boolean));
+  const planDecisions = decisions.filter(d => !plan || d.kind === 'TOOL' || planMissions.has(decisionMission(d) || ''));
+  // Every decision waits for the operator, also one that belongs to another plan. This plan's come first.
+  const allDecisions = [...planDecisions, ...decisions.filter(d => !planDecisions.includes(d))];
+  const waitingOn = new Set<string>(approvalsCurrent ? planDecisions.map(d => String(decisionMission(d) || '')).filter(Boolean) : []);
   // Missions the operator can act on from the board: the plan's own first, then any other live mission.
-  const liveMissions = (observed?.missions || []).filter(m => missionControlState(m).live)
+  const liveMissions = toolMissions.filter(m => missionControlState(m).live)
     .sort((a, b) => Number(planMissions.has(b.identity)) - Number(planMissions.has(a.identity))).slice(0, 6);
   // Never infer an active line from a tool registration or simulation.
   const node = plan && open && open !== 'goal' ? plan.nodes.find(n => n.key === open) || null : null;
   const close = useCallback(() => setOpen(null), []);
+  const goalText = plan ? plan.intuition || plan.objective : observed?.operatorGoal?.statement || '';
 
   return <section data-testid="strategy-board" className="min-h-full space-y-3 bg-black p-4 text-neutral-100">
     <style>{BOARD_CSS}</style>
     <header className="space-y-3">
-      <div data-testid="gameboard-centered-logo" className="flex w-full flex-col items-center justify-center gap-1 text-center">
-        <GoalMark size={72} />
-        <h2 className="text-base font-semibold tracking-[.26em] text-white">GAMEBOARD</h2>
-        <p className="text-[10px] uppercase tracking-[.18em] text-sky-200/70">{tr('Aura · levande målmodell','Aura · living goal model')}</p>
+      <div data-testid="gameboard-centered-logo" className="flex w-full items-center justify-center gap-3 text-center">
+        <GoalMark size={34} />
+        <h2 className="text-lg tracking-[.08em] font-medium text-sky-50">Intelligence Connected</h2>
+        <p className="hidden md:block text-xs uppercase tracking-widest text-sky-200/70">{tr('Aura · levande målmodell','Aura · living goal model')}</p>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2">
         {plans && plans.length > 1 && <select aria-label={tr('Välj plan', 'Choose plan')} value={plan?.id || ''} onChange={e => { setChosen(e.target.value); setPinned(true); setOpen(null); }}
-          className="max-w-[22rem] rounded border border-neutral-700 bg-black px-2 py-1 text-xs">
+          className="max-w-full md:max-w-[22rem] rounded border border-neutral-700 bg-black px-2 py-1 text-xs">
           {plans.map(p => <option key={p.id} value={p.id}>{short(p.intuition || p.objective)}</option>)}
         </select>}
         {pinned && <button type="button" onClick={()=>{setPinned(false);setChosen(null);setOpen(null);}} className="rounded border border-sky-900 px-2 py-1 text-xs text-sky-200">{tr('Följ Auras aktuella mål','Follow Aura’s current goal')}</button>}
+        <BoardStartOver startedAt={startedAt} onDone={() => { setPinned(false); setChosen(null); setOpen(null); load(); }} />
         <button type="button" onClick={() => void load()} aria-label={tr('Uppdatera', 'Refresh')}><RefreshCw size={14} /></button>
         {onClose && <button type="button" onClick={onClose} title={tr('Tillbaka till Aura', 'Back to Aura')} aria-label={tr('Tillbaka till Aura', 'Back to Aura')} className="flex items-center gap-2 rounded-full border border-white/30 py-0.5 pl-0.5 pr-3 text-xs text-white/80 hover:border-sky-400">Aura</button>}
       </div>
     </header>
-    <p className="text-center text-xs text-neutral-400">{tr('Intuitionen är målet. Aura härleder förutsättningarna baklänges och utför dem i verklig beroendeordning. Klicka på ett steg för att granska varför det behövs.', 'Intuition is the goal. Aura derives prerequisites backwards and executes them in real dependency order. Select a step to inspect why it is needed.')}</p>
-    <FinancialOptionsPanel options={observed?.financialOptions} missions={liveMissions.filter(m=>missionControlState(m).steer)} onSaved={()=>void load()}/>
-    {planDecisions.length > 0 && <section aria-label={tr('Väntar på dig', 'Waiting for you')} className="space-y-2">
-      <div className="text-xs font-semibold uppercase tracking-widest text-amber-300">{tr('Väntar på dig', 'Waiting for you')} ({planDecisions.length})</div>
-      {planDecisions.map(d => <React.Fragment key={d.id}><DecisionRow decision={d} onDone={() => void load()} /></React.Fragment>)}
+    <BoardOverview goal={goalText ? { text: goalText, ...(plan ? verifiedPlanProgress(plan.nodes) : {}) } : null} goalState={planFeed.status}
+      team={teamFeed} missions={toolMissions.map(m => ({ goal: m.goal, state: missionControlState(m).state }))} missionsCurrent={positionCurrent}
+      decisions={approvalFeed} money={moneyFeed}
+      onWaiting={() => { const at = document.querySelector<HTMLElement>('[data-testid=gameboard-approvals]'); at?.focus({ preventScroll: true }); at?.scrollIntoView({ block: 'start' }); }} />
+    <nav aria-label={tr('Gå till','Jump to')} className="sticky top-0 z-10 grid grid-cols-4 gap-1 rounded-xl border border-sky-900/50 bg-[#09131f] p-1 text-sm">
+      {['Mission','Live','Evolution',tr('Bevis','Evidence')].map((label,i)=>
+        <button type="button" key={label} className="rounded-lg py-2 text-sky-100 hover:bg-sky-900/50 focus:bg-sky-900/60"
+          onClick={event=>{
+            const section=(event.currentTarget as HTMLElement).closest('section')?.querySelectorAll<HTMLElement>('[data-board-stop]')[i];
+            section?.querySelector<HTMLDetailsElement>('details[data-open-on-jump]')?.setAttribute('open','');
+            section?.focus({preventScroll:true});
+            section?.scrollIntoView({block:'start'});
+          }}>{label}</button>)}
+    </nav>
+    {(allDecisions.length > 0 || approvalFeed.error) && <section aria-label={tr('Godkännanden', 'Approvals')} data-testid="gameboard-approvals" tabIndex={-1} data-feed-state={approvalFeed.status} className="scroll-mt-16 space-y-2">
+      {approvalsCurrent && <div className="text-xs font-semibold uppercase tracking-widest text-amber-300">{tr('Godkännanden', 'Approvals')} ({allDecisions.length})</div>}
+      {approvalFeed.error && <p role="status" className="text-xs text-amber-300">{approvalFeed.status === 'stale'
+        ? tr('Senast kända godkännanden visas. Uppdatera innan du fattar ett beslut.', 'Showing last known approvals. Refresh before making a decision.')
+        : tr('Godkännanden kan inte läsas just nu.', 'Approvals cannot be read right now.')} ({approvalFeed.error})</p>}
+      {allDecisions.map(d => <React.Fragment key={d.id}>{approvalsCurrent ? <DecisionRow decision={d} onDone={load}/>
+        : <p className="text-sm text-neutral-300">{d.title}</p>}</React.Fragment>)}
     </section>}
-    {liveMissions.length > 0 && <section aria-label={tr('Pågående uppdrag', 'Missions in progress')} data-testid="gameboard-mission-controls" className="space-y-2">
-      <div className="text-xs font-semibold uppercase tracking-widest text-neutral-400">{tr('Pågående uppdrag', 'Missions in progress')} ({liveMissions.length})</div>
-      {liveMissions.map(m => <React.Fragment key={m.identity}><MissionControls mission={m} onDone={() => void load()} /></React.Fragment>)}
-    </section>}
-    {error && <p role="alert" className="text-sm text-amber-300">{tr('Planen kunde inte läsas just nu.', 'The plan could not be read right now.')} ({error})</p>}
-    {plans && plans.length === 0 && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
+    <div tabIndex={-1} data-board-stop="" className="scroll-mt-16 space-y-3">
+    {planFeed.error && <p role="status" data-testid="gameboard-plan-error" className="text-sm text-amber-300">{planFeed.status === 'stale'
+      ? tr('Senast kända plan visas. En ny läsning misslyckades.', 'Showing the last known plan. A new read failed.')
+      : tr('Planen kunde inte läsas just nu.', 'The plan could not be read right now.')} ({planFeed.error})</p>}
+    {planFeed.status === 'loading' && <p role="status" className="text-xs text-neutral-400">{tr('Läser planen…', 'Reading the plan…')}</p>}
+    {receiptFocus && !plan && <div role="status" className="ic-receipt">
+      <strong>{chosen}</strong><p>{tr('Ingen matchande plan syns ännu. Körstatus är okänd.','No matching plan visible yet. Execution status unknown.')}</p>
+      <button type="button" onClick={()=>setPinned(false)}>{tr('Visa alla mål','Show all goals')}</button>
+    </div>}
+    {!receiptFocus && !plan && startedAt && planCurrent ? <p data-testid="gameboard-fresh" className="text-sm text-neutral-300">{tr('Tavlan är ny. Nästa mål visas här.', 'The board is new. The next goal shows here.')}</p>
+      : !receiptFocus && !plan && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
       <div className="flex flex-col items-center gap-3"><div>
         <div className="text-xs uppercase tracking-widest text-sky-300">INTUITION · {tr('registrerat mål','recorded goal')}</div>
         <div className="text-sm font-semibold text-white">{observed?.operatorGoal?.statement || observed?.missions?.[0]?.goal}</div>
       </div></div>
-      <p className="text-xs text-amber-200">{tr('Målet finns, men Aura har ännu inte rapporterat en plan med verifierbara delsteg. Inga steg hittas på.', 'The goal exists, but Aura has not yet reported a plan with verifiable steps. No steps are fabricated.')}</p>
+      <p className="text-xs text-amber-200">{planCurrent ? tr('Målet finns, men Aura har ännu inte rapporterat en plan med verifierbara delsteg.', 'The goal exists, but Aura has not yet reported a plan with verifiable steps.') : tr('Målet finns, men planen är inte bekräftad för tillfället.', 'The recorded goal is available, but its plan is not currently confirmed.')}</p>
       {observed?.missions?.filter(m=>!missionControlState(m).live).slice(0,4).map(m=><div key={m.identity} className="rounded border border-neutral-700 p-2 text-xs">
         <div className="text-neutral-100">{m.goal}</div><div className="text-neutral-400">{m.status} · {m.verifiedActions} {tr('verifierade verktygssteg', 'verified tool actions')}</div>
       </div>)}
       {observed?.next?.text&&<p className="text-xs text-neutral-300">{observed.next.text}</p>}
-    </article>:<p className="text-sm text-neutral-300">{tr('Inget aktivt mål eller plan observerat. Ge Aura ett mål i chatten.', 'No active goal or plan observed. Give Aura a goal in the chat.')}</p>)}
-    {plan && <div data-testid="plan-tree"><ReverseGoalCanvas plan={plan} executionFresh={!error && liveConnection==='live'} waitingOn={waitingOn} onGoal={()=>setOpen('goal')} onSelect={setOpen}/></div>}
+    </article>:planCurrent && positionCurrent && <p className="text-sm text-neutral-300">{tr('Inget aktivt mål eller plan observerat. Ge Aura ett mål i chatten.', 'No active goal or plan observed. Give Aura a goal in the chat.')}</p>)}
+
+    {plan && <div data-testid="plan-tree"><ReverseGoalCanvas plan={plan} executionFresh={planCurrent && liveConnection==='live'} waitingOn={waitingOn} onGoal={()=>setOpen('goal')} onSelect={setOpen}/></div>}
+    </div>
+    <div tabIndex={-1} data-board-stop="" className="scroll-mt-16 space-y-3">
+      {!liveMissions.length && <p className="text-sm text-neutral-400">{tr('Inga pågående uppdrag visas','No live missions shown')}</p>}
+    {liveMissions.length > 0 && <section aria-label={tr('Pågående uppdrag', 'Missions in progress')} data-testid="gameboard-mission-controls" className="space-y-2">
+      <div className="text-xs font-semibold uppercase tracking-widest text-neutral-400">{tr('Pågående uppdrag', 'Missions in progress')} ({liveMissions.length})</div>
+      {liveMissions.map(m => <React.Fragment key={m.identity}><MissionControls mission={m} onDone={() => void load()} /></React.Fragment>)}
+    </section>}
+      <TeamPanel feed={teamFeed} />
+    </div>
+    <div key={plan?.id} tabIndex={-1} data-board-stop="" className="scroll-mt-16">
+      <GoalEvolution plan={plan} fresh={planCurrent} inspect={setOpen} />
+    </div>
+    <div tabIndex={-1} data-board-stop="" className="scroll-mt-16">
+    <section aria-label={tr('Senaste kvitton från chattar', 'Latest receipts from chats')} data-testid="gameboard-link-receipts" data-feed-state={positionFeed.status} className="space-y-2">
+      {positionFeed.error && <p role="status" className="text-xs text-amber-300">{positionFeed.status === 'stale'
+        ? tr('Senast kända kvitton visas. Aktuellt uppdragsläge kan inte bekräftas.', 'Showing last known receipts. Current mission status cannot be confirmed.')
+        : tr('Kvitton och uppdragsläge kan inte läsas just nu.', 'Receipts and mission status cannot be read right now.')} ({positionFeed.error})</p>}
+      {positionFeed.status === 'loading' && <p role="status" className="text-xs text-neutral-400">{tr('Läser kvitton…', 'Reading receipts…')}</p>}
+      <details data-open-on-jump="" className="rounded border border-neutral-800 p-3">
+      <summary className="cursor-pointer text-sm text-neutral-200">{tr('Senaste kvitton från chattar', 'Latest receipts from chats')}{observed?.linkReceipts?.length ? ` · ${Math.min(10, observed.linkReceipts.length)}` : ''}</summary>
+      <div className="mt-3 space-y-2">
+      {observed?.linkReceipts?.length ? observed.linkReceipts.slice(0, 10).map(receipt => <article key={receipt.actionId} className="rounded border border-neutral-700 bg-[#0b192b] p-2 text-xs space-y-1">
+        <div className="flex flex-wrap justify-between gap-2">
+          <span className="break-words text-sm text-neutral-100">{receipt.label}</span>
+          <span className={receipt.status === 'DONE' && receipt.verified ? 'text-emerald-300' : receipt.status === 'FAILED' || receipt.status === 'REJECTED' ? 'text-rose-300' : 'text-amber-300'}>{receipt.status} · {tr('Verifierad', 'Verified')}: {receipt.verified ? tr('ja', 'yes') : tr('nej', 'no')}</span>
+        </div>
+        <div className="text-neutral-300 break-words">{receipt.createdAt ? new Date(receipt.createdAt).toLocaleString() : tr('Tid okänd', 'Time unknown')}{receipt.path ? ` · ${receipt.path}` : ''}{receipt.bytes !== null ? ` · ${receipt.bytes} byte` : ''}</div>
+        <details className="text-neutral-400"><summary className="cursor-pointer">{tr('Tekniska uppgifter', 'Technical details')}</summary>
+        <div>{tr('Kvitto', 'Receipt')}: <code className="break-all text-neutral-200">{receipt.actionId}</code></div>
+        <div>SHA-256: {receipt.sha256 ? <code className="break-all text-neutral-200">{receipt.sha256}</code> : tr('saknas i kvittot', 'missing in receipt')}</div>
+        <div className="text-neutral-400">mandateId: {receipt.mandateId ? <code className="break-all text-neutral-200">{receipt.mandateId}</code> : tr('saknas i kvittot', 'missing in receipt')}</div></details>
+      </article>) : positionCurrent && <p className="text-xs text-neutral-400">{tr('Inga kvitton från chattar i den här körningen ännu. Skriv en fil från en chatt inom mandatet, så visas samma kvitto här.', 'No receipts from chats in this run yet. Write a file from a chat inside the mandate and the same receipt appears here.')}</p>}
+      </div></details>
+    </section>
+    </div>
+    {positionCurrent && <FinancialOptionsPanel options={observed?.financialOptions} missions={liveMissions.filter(m=>missionControlState(m).steer)} onSaved={load}/>}
     {plan?.changes?.length>0 && <details className="rounded border border-neutral-800 p-3 text-xs text-neutral-300" data-testid="gameboard-plan-history">
       <summary className="cursor-pointer">{tr('Planens versionshistorik','Plan revision history')} · {plan.changes.length}</summary>
       <div className="mt-2 space-y-2">{plan.changes.map((change,i)=><p key={i}>{change.at?new Date(change.at).toLocaleString():tr('Tid okänd','Time unknown')} · {change.reason || tr('Ändring utan orsak','Change without reason')}</p>)}</div>
@@ -583,7 +707,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       <summary className="cursor-pointer">{tr('Auras lärdomar om sina beslut','Aura’s lessons about her decisions')}</summary>
       <div className="mt-3"><MetaLessonsPanel /></div>
     </details>
-    {plan && open === 'goal' && <GoalCard plan={plan} missions={observed?.missions || []} onClose={close} onSaved={load} />}
-    {plan && node && <StepCard plan={plan} node={node} decisions={decisions} missions={observed?.missions || []} onPick={key => setOpen(key ?? 'goal')} onClose={close} onSaved={load} />}
+    {plan && open === 'goal' && <GoalCard plan={plan} planCurrent={planCurrent} missions={toolMissions} onClose={close} onSaved={load} />}
+    {plan && node && <StepCard plan={plan} node={node} planCurrent={planCurrent} decisions={approvalsCurrent ? decisions : []} missions={toolMissions} onPick={key => setOpen(key ?? 'goal')} onClose={close} onSaved={load} />}
   </section>;
 }

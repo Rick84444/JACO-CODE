@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   REVERSE_GOAL_GRAPH_SCHEMA, REVERSE_GOAL_ROOT,
-  reverseGoalLayout, nodeVisualState, hasVerifiedReceipt,
+  reverseGoalLayout, nodeVisualState, hasVerifiedReceipt, verifiedPlanProgress,
 } from '../../runtime/src/lib/reverseGoalLayout.mjs';
 
 const node = (key, dependencies=[], status='READY', evidenceRefs=[]) => ({
@@ -111,4 +111,19 @@ test('senior audit: an offline runtime must stop blue motion, while retaining th
   assert.equal(stale.edges.filter(e=>e.status==='active').length,0);
   assert.equal(stale.nodes.find(n=>n.id==='run').status,'stale');
   assert.deepEqual(stale.nodes.map(({id,x,y})=>[id,x,y]),live.nodes.map(({id,x,y})=>[id,x,y]));
+});
+
+test('verified counters require explicit verified status and a non-empty reference', () => {
+  assert.equal(hasVerifiedReceipt(node('a',[],'VERIFIED',['', ' '])),false);
+  assert.equal(hasVerifiedReceipt(node('a',[],'DONE',['receipt:123'])),false);
+  assert.equal(hasVerifiedReceipt(node('a',[],'VERIFIED',['receipt:123'])),true);
+});
+
+test('verified progress ignores superseded work and never counts a report without evidence', () => {
+  const sample = [
+    node('a',[],'VERIFIED',['receipt:123']), node('b',[],'VERIFIED',[]),
+    node('c',[],'DONE',['reported-only']), node('d',[],'CANCELLED',[]),
+    node('e',[],'SUPERSEDED',[]),
+  ];
+  assert.deepEqual(verifiedPlanProgress(sample),{verified:1,total:3});
 });

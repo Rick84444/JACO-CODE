@@ -2,6 +2,15 @@ name: JACO Windows installer
 
 on:
   workflow_dispatch:
+    inputs:
+      sign_setup:
+        description: Require a verified publisher signature for the unpublished test artifact
+        type: boolean
+        default: false
+      verify_update_key:
+        description: Validate the private update key against this branch's public pin without signing an update
+        type: boolean
+        default: false
   push:
     branches: [main]
     tags:
@@ -15,8 +24,12 @@ on:
       - 'runtime/package.json'
       - 'runtime/package-lock.json'
       - 'runtime/voice-kit/**'
+      - 'runtime/scripts/build-editor-mcp.mjs'
+      - 'runtime/tools/jaco-editor-mcp.mjs'
       - 'runtime/gateway/src/**'
       - 'tests/nova/windows-local-mcp.test.mjs'
+      - 'tests/nova/work-window.test.mjs'
+      - 'runtime/src/server/connected/workWindow.mjs'
       - 'runtime/gateway/package.json'
       - 'runtime/gateway/package-lock.json'
       - 'runtime/src/auraEngine.ts'
@@ -33,6 +46,8 @@ on:
       - 'gateway/src/seer.mjs'
       - 'gateway/src/seer-project.mjs'
       - 'tests/nova/reverse-goal-layout.test.mjs'
+      - 'runtime/src/server/workspace/**'
+      - 'runtime/src/lib/auraLegacyStatePath.mjs'
       - 'runtime/server.ts'
       - 'agents/lib/local-stack.mjs'
       - 'tests/nova/github-release-status.test.mjs'
@@ -50,6 +65,7 @@ jobs:
       version: ${{ steps.product-version.outputs.version }}
       version_changed: ${{ steps.product-version.outputs.version_changed }}
       channel: ${{ steps.product-version.outputs.channel }}
+      signature_status: ${{ steps.release-manifest.outputs.signature_status }}
     env:
       PUPPETEER_SKIP_DOWNLOAD: '1'
     steps:
@@ -73,6 +89,10 @@ jobs:
           # when the version changes (the in-app updater never offers pre-releases).
           $channel = if ($product.channel) { [string]$product.channel } else { 'stable' }
           if ($channel -notin @('stable','preview')) { throw "RELEASE_CHANNEL_INVALID:$channel" }
+          $allowUnsigned = $product.allowUnsignedStable
+          if ($null -ne $allowUnsigned -and $allowUnsigned -isnot [bool]) { throw 'RELEASE_UNSIGNED_POLICY_INVALID' }
+          $allowUnsigned = ($allowUnsigned -eq $true)
+          if ($allowUnsigned -and ($version -ne '0.25.26' -or $channel -ne 'stable')) { throw 'RELEASE_UNSIGNED_EXCEPTION_SCOPE_INVALID' }
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'RELEASE_VERSION_INVALID' }
           if ($env:GITHUB_REF -like 'refs/tags/*') {
             if ($env:GITHUB_REF_NAME -ne "v$version") { throw "TAG_VERSION_MISMATCH expected=v$version actual=$env:GITHUB_REF_NAME" }
@@ -93,6 +113,12 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version_changed=$changed" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "JACO_ALLOW_UNSIGNED_STABLE=$($allowUnsigned.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "JACO_CODESIGNED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Verify the disposable standard Windows profile before packaging
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./windows/product/Test-InstalledReadOnly.ps1 -ProfileOnly
       - name: Install locked dependencies
         shell: pwsh
         run: |
@@ -117,7 +143,7 @@ jobs:
       - name: Run Windows release contract tests
         shell: pwsh
         run: |
-          node --test tests/nova/github-release-status.test.mjs tests/nova/windows-product-install.test.mjs tests/nova/windows-local-mcp.test.mjs tests/nova/startup-safety.test.mjs tests/nova/capability-recovery.test.mjs tests/nova/agent-loop.test.mjs tests/nova/reverse-goal-layout.test.mjs tests/nova/ide-access.test.mjs tests/nova/local-memory-activity.test.mjs tests/nova/local-write.test.mjs
+          node --test tests/nova/windows-background-update.test.mjs tests/nova/github-release-status.test.mjs tests/nova/windows-product-install.test.mjs tests/nova/windows-upgrade-parity.test.mjs tests/nova/windows-local-mcp.test.mjs tests/nova/work-window.test.mjs tests/nova/seer-aura-startup.test.mjs tests/nova/startup-safety.test.mjs tests/nova/capability-recovery.test.mjs tests/nova/agent-loop.test.mjs tests/nova/reverse-goal-layout.test.mjs tests/nova/ide-access.test.mjs tests/nova/local-memory-activity.test.mjs tests/nova/local-write.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_UPDATE_CONTRACT_FAILED' }
           node --test runtime/gateway/test/mcp-profile.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_MCP_PROFILE_TEST_FAILED' }
@@ -135,7 +161,7 @@ jobs:
           if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw 'PREPARE_RELEASE_FAILED' }
           & windows/product/Generate-JacoIcon.ps1
           $payload = 'build/windows/payload'
-          foreach ($file in @('JACO.ico','tools/node/node.exe','tools/node/npm.cmd','tools/node/node_modules/npm/package.json','runtime/dist/index.html','runtime/dist/server.cjs','agents/lib/local-stack.mjs','gateway/src/workplace/workplace-server.mjs','runtime/node_modules/express/package.json')) {
+          foreach ($file in @('JACO.ico','tools/node/node.exe','tools/node/npm.cmd','tools/node/node_modules/npm/package.json','runtime/dist/index.html','runtime/dist/server.cjs','runtime/dist/jaco-editor.mjs','agents/lib/local-stack.mjs','gateway/src/workplace/workplace-server.mjs','runtime/node_modules/express/package.json')) {
             if (-not (Test-Path (Join-Path $payload $file))) { throw "PAYLOAD_MISSING:$file" }
           }
           if (Test-Path "$payload/.env") { throw 'PAYLOAD_CONTAINS_PRIVATE_ENV' }
@@ -160,19 +186,31 @@ jobs:
           $payload = (Resolve-Path 'build/windows/payload').Path
           $output = Join-Path (Get-Location) 'build/windows/output'
           New-Item -ItemType Directory -Force $output | Out-Null
-          & $env:ISCC "/DJacoVersion=$env:JACO_VERSION" "/DPayloadDir=$payload" "/DOutputDir=$output" 'windows/product/JACO.iss'
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $helperDir = Join-Path $payload 'windows\product'
+          New-Item -ItemType Directory -Force $helperDir | Out-Null
+          $helper = Join-Path $helperDir 'JACO-Upgrade-Preflight.exe'
+          & $compiler /nologo /target:winexe "/out:$helper" 'windows\product\Upgrade-Preflight.cs'
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $helper)) { throw 'WINDOWS_SETUP_PREFLIGHT_BUILD_FAILED' }
+          $nodeSha256 = (Get-FileHash -LiteralPath (Join-Path $payload 'tools\node\node.exe') -Algorithm SHA256).Hash
+          & $env:ISCC "/DJacoNodeSha256=$nodeSha256" "/DJacoVersion=$env:JACO_VERSION" "/DPayloadDir=$payload" "/DOutputDir=$output" 'windows/product/JACO.iss'
           if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_SETUP_COMPILE_FAILED' }
           $installer = Join-Path $output "JACO-Setup-$env:JACO_VERSION-win-x64.exe"
           if (-not (Test-Path $installer)) { throw 'WINDOWS_SETUP_BINARY_MISSING' }
       - name: Real silent install / re-install / uninstall smoke
+        timeout-minutes: 40
         shell: pwsh
         run: |
           $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
-          $installDir = Join-Path $env:RUNNER_TEMP 'JACO-ProgramFiles-Test'
-          $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$installDir")
-          $first = Start-Process -FilePath $exe -ArgumentList $args -Wait -PassThru
-          if ($first.ExitCode -ne 0) { throw "INSTALL_FAILED:$($first.ExitCode)" }
-          foreach ($file in @('runtime/dist/index.html','runtime/dist/server.cjs','tools/node/node.exe','windows/product/Start-JACO.ps1','windows/product/JACO-guardian-launch.vbs')) {
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\JACO CODE'
+          $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=guardianautostart')
+          $setupLog = Join-Path $env:RUNNER_TEMP 'jaco-setup-first.log'
+          $first = Start-Process -FilePath $exe -ArgumentList ($args + ('/LOG="{0}"' -f $setupLog)) -Wait -PassThru
+          if ($first.ExitCode -ne 0) {
+            Get-Content -LiteralPath $setupLog -Tail 30 -ErrorAction SilentlyContinue | Write-Host
+            throw "INSTALL_FAILED:$($first.ExitCode)"
+          }
+          foreach ($file in @('runtime/dist/index.html','runtime/dist/server.cjs','runtime/dist/jaco-editor.mjs','tools/node/node.exe','windows/product/Start-JACO.ps1','windows/product/JACO-guardian-launch.vbs')) {
             if (-not (Test-Path (Join-Path $installDir $file))) { throw "INSTALLED_FILE_MISSING:$file" }
           }
           # Check the real per-user startup shortcut, not just the Inno definition.
@@ -185,7 +223,7 @@ jobs:
           $env:JACO_START_MODE = 'production'
           $result = & (Join-Path $installDir 'tools/node/node.exe') (Join-Path $installDir 'agents/lib/local-stack.mjs') --preflight | Out-String
           if ($LASTEXITCODE -ne 0 -or $result -notmatch 'jaco.startup-preflight/v1') { throw "PACKAGED_PREFLIGHT_FAILED:$result" }
-          if (Test-Path (Join-Path $installDir '.env')) { throw 'PRIVATE_ENV_IN_PROGRAM_FILES' }
+          if (Test-Path (Join-Path $installDir '.env')) { throw 'PRIVATE_ENV_IN_PAYLOAD' }
 
           # Boot the ACTUAL installed Core and request the real GUI, with no cloud model configured.
           # Assert the identity served by the installed payload, never a stale CI constant.
@@ -195,6 +233,13 @@ jobs:
           $env:JACO_RELEASE_ROOT = Join-Path $installDir 'runtime'
           $manifest = Get-Content (Join-Path $env:JACO_RELEASE_ROOT 'release.json') -Raw | ConvertFrom-Json
           if ($manifest.sourceCommit -ne $env:GITHUB_SHA -or $manifest.version -ne $expectedRuntimeVersion) { throw 'INSTALLED_SOURCE_COMMIT_MISMATCH' }
+          # Copy the resulting payload into Program Files (no machine-wide Setup).
+          $protected = Join-Path $env:ProgramFiles 'JACO-CI-Payload'
+          & robocopy.exe $installDir $protected /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NJH /NJS
+          if ($LASTEXITCODE -ge 8) { throw 'CI_PROTECTED_PAYLOAD_COPY_FAILED' }
+          & windows/product/Test-InstalledReadOnly.ps1 -InstallDir $protected -Installer $exe -ExpectedRuntimeVersion $expectedRuntimeVersion -ExpectedCommit $env:GITHUB_SHA
+          & windows/product/Test-InstalledReadOnly.ps1 -InstallDir $protected -Installer $exe -ExpectedRuntimeVersion $expectedRuntimeVersion -ExpectedCommit $env:GITHUB_SHA -PerUserBoot
+
           $env:JACO_GATEWAY_TOKEN = 'ci_test_operator_token_exceeding_twenty_four_chars'
           $env:JACO_MODEL_PROVIDER = 'aura'
           $env:NODE_ENV = 'production'
@@ -246,14 +291,67 @@ jobs:
           if ($remove.ExitCode -ne 0) { throw "UNINSTALL_FAILED:$($remove.ExitCode)" }
           if (Test-Path -LiteralPath $autostart) { throw 'JACO_GUARDIAN_AUTOSTART_LEFT_BEHIND' }
           Write-Host 'JACO_WINDOWS_INSTALL_REINSTALL_UNINSTALL_VERIFIED'
+      - name: Sign Setup EXE (stable tags or explicitly signed test artifact)
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.sign_setup == true)
+        shell: pwsh
+        env:
+          CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
+          CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
+        run: |
+          if (-not $env:CODESIGN_PFX_BASE64) {
+            if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:JACO_ALLOW_UNSIGNED_STABLE -eq 'true') {
+              Write-Host 'WINDOWS_UNSIGNED_STABLE_ALLOWED: explicit allowUnsignedStable, installer is unsigned and SmartScreen may warn'
+              return
+            }
+            throw 'WINDOWS_STABLE_CODESIGN_REQUIRED'
+          }
+          $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64))
+          try {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw 'SIGNTOOL_NOT_FOUND' }
+            & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:CODESIGN_PFX_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $exe
+            if ($LASTEXITCODE -ne 0) { throw 'SIGNTOOL_SIGN_FAILED' }
+            & $signtool.FullName verify /pa $exe
+            if ($LASTEXITCODE -ne 0) { throw 'SIGNTOOL_VERIFY_FAILED' }
+            "JACO_CODESIGNED=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } finally { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
+      - name: Verify the update signing key without publishing
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_update_key == true
+        shell: pwsh
+        env:
+          JACO_UPDATE_SIGNING_KEY: ${{ secrets.JACO_UPDATE_SIGNING_KEY }}
+          JACO_UPDATE_SIGNING_KEY_ID: ${{ vars.JACO_UPDATE_SIGNING_KEY_ID }}
+        run: |
+          node scripts/sign-windows-update.mjs --check-pinned-key --key-id $env:JACO_UPDATE_SIGNING_KEY_ID
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_UPDATE_KEY_PREFLIGHT_FAILED' }
+      - name: Package and sign Windows update (required for stable tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          JACO_UPDATE_SIGNING_KEY: ${{ secrets.JACO_UPDATE_SIGNING_KEY }}
+          JACO_UPDATE_SIGNING_KEY_ID: ${{ vars.JACO_UPDATE_SIGNING_KEY_ID }}
+        run: |
+          if (-not $env:JACO_UPDATE_SIGNING_KEY -or -not $env:JACO_UPDATE_SIGNING_KEY_ID) { throw 'WINDOWS_STABLE_UPDATE_SIGNING_REQUIRED' }
+          $dir = 'build/windows/output'
+          $zip = Join-Path $dir "JACO-Payload-$env:JACO_VERSION-win-x64.zip"
+          # Archive contents at the root and retain dot-prefixed payload entries.
+          tar.exe -a -cf $zip -C build/windows/payload .
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_UPDATE_ARCHIVE_FAILED' }
+          node scripts/sign-windows-update.mjs --payload $zip --version $env:JACO_VERSION --source-commit $env:GITHUB_SHA --key-id $env:JACO_UPDATE_SIGNING_KEY_ID --out-dir $dir --require-pinned-key
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_STABLE_UPDATE_SIGNING_FAILED' }
       - name: SHA256 release manifest
+        id: release-manifest
         shell: pwsh
         run: |
           $exe = (Resolve-Path "build/windows/output/JACO-Setup-$env:JACO_VERSION-win-x64.exe").Path
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $output = Join-Path (Split-Path $exe -Parent) ((Split-Path $exe -Leaf) + '.sha256')
           "$hash  $(Split-Path $exe -Leaf)" | Out-File $output -Encoding ascii
-          $receipt = @{ schema='jaco.windows-release-receipt/v1'; sourceCommit=$env:GITHUB_SHA; version=$env:JACO_VERSION; sha256=$hash; file=(Split-Path $exe -Leaf) } | ConvertTo-Json
+          $signatureStatus = if ($env:JACO_CODESIGNED -eq 'true') { 'signed' } else { 'unsigned' }
+          "signature_status=$signatureStatus" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $receipt = @{ schema='jaco.windows-release-receipt/v1'; sourceCommit=$env:GITHUB_SHA; version=$env:JACO_VERSION; sha256=$hash; file=(Split-Path $exe -Leaf); codesigned=($env:JACO_CODESIGNED -eq 'true'); signatureStatus=$signatureStatus } | ConvertTo-Json
           $receipt | Out-File "$exe.receipt.json" -Encoding ascii
           Write-Host "WINDOWS_INSTALLER_SHA256=$hash sourceCommit=$env:GITHUB_SHA"
       - uses: actions/upload-artifact@v4
@@ -263,11 +361,12 @@ jobs:
             build/windows/output/JACO-Setup-*-win-x64.exe
             build/windows/output/JACO-Setup-*-win-x64.exe.sha256
             build/windows/output/JACO-Setup-*-win-x64.exe.receipt.json
+            build/windows/output/JACO-Payload-*-win-x64.*
           if-no-files-found: error
 
   publish-github-release:
     name: Publish verified Windows installer
-    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && needs.windows-setup.outputs.version_changed == 'true' && needs.windows-setup.outputs.channel == 'preview'))
+    if: github.event_name == 'push' && ((startsWith(github.ref, 'refs/tags/v') && needs.windows-setup.outputs.channel == 'stable') || (github.ref == 'refs/heads/main' && needs.windows-setup.outputs.version_changed == 'true' && needs.windows-setup.outputs.channel == 'preview'))
     needs: windows-setup
     runs-on: ubuntu-latest
     permissions:
@@ -277,14 +376,22 @@ jobs:
         with:
           name: jaco-full-windows-setup
           path: release
+      - name: Fixed-name copy for jacocode.com/download/JACO-Setup.exe
+        run: |
+          cp release/JACO-Setup-*-win-x64.exe release/JACO-Setup-win-x64.exe
       - uses: softprops/action-gh-release@v2
         with:
           draft: false
           prerelease: ${{ needs.windows-setup.outputs.channel == 'preview' }}
+          make_latest: ${{ needs.windows-setup.outputs.channel == 'stable' }}
           tag_name: v${{ needs.windows-setup.outputs.version }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
+          body: >-
+            ${{ needs.windows-setup.outputs.signature_status == 'unsigned' && needs.windows-setup.outputs.channel == 'stable' && 'Unsigned Windows installer: no Authenticode publisher signature. Windows SmartScreen may warn. Verify the SHA-256 in the .sha256 file and receipt.json; the auto-update payload is signed with the pinned JACO update key.' || 'Windows installer release. Verify the SHA-256 in the .sha256 file and receipt.json.' }}
           files: |
             release/JACO-Setup-*-win-x64.exe
+            release/JACO-Setup-win-x64.exe
             release/JACO-Setup-*-win-x64.exe.sha256
             release/JACO-Setup-*-win-x64.exe.receipt.json
+            release/JACO-Payload-*-win-x64.*

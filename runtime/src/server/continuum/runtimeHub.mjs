@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { atomicWriteJson, readJson, nowIso, makeId, deepClone, redactSensitive, sha256, canonicalJson } from './util.mjs';
 
+import { splitWorkplaceParticipants } from '../../../../gateway/src/workplace/aura-tool-identity.mjs';
+
 const HEARTBEAT_SAVE_MS=10_000;
 const DEFINITION_FIELDS=['name','role','provider','model','capabilities','tools','permissions','status','executionMode','sandboxId','metadata'];
 function agentDefinition(a){return canonicalJson(Object.fromEntries(DEFINITION_FIELDS.map(k=>[k,a?.[k]??null])));}
@@ -47,6 +49,7 @@ export class RuntimeHub {
   }
   heartbeat(id,input={}){const a=this.state.agents[id];if(!a)throw new Error(`agent '${id}' not registered`);a.status=input.status?String(input.status).slice(0,40):'ONLINE';a.lastHeartbeatAt=nowIso();if(input.currentMissionId!==undefined)a.currentMissionId=input.currentMissionId?String(input.currentMissionId).slice(0,180):null;if(input.currentTaskId!==undefined)a.currentTaskId=input.currentTaskId?String(input.currentTaskId).slice(0,180):null;if(input.idleJustification!==undefined)a.idleJustification=input.idleJustification?String(input.idleJustification).slice(0,1000):null;if(input.progressHash!==undefined){const ph=input.progressHash?String(input.progressHash).slice(0,240):null;if(ph!==a.lastProgressHash){a.lastProgressHash=ph;a.progressAt=nowIso();}}if(input.progress===true)a.progressAt=nowIso();this.#saveSoon();return deepClone(a);}
   setExecutionMode(id,{mode='NORMAL',sandboxId=null,reason=null}={}){const a=this.state.agents[id];if(!a)throw new Error(`agent '${id}' not registered`);a.executionMode=String(mode).slice(0,40);a.sandboxId=sandboxId?String(sandboxId).slice(0,180):null;a.executionModeReason=reason?String(reason).slice(0,1000):null;a.revision=Number(a.revision||0)+1;this.#save();this.events.append({stream:'hub',type:'agent.execution_mode',entityId:id,actor:'risk-router',data:{mode:a.executionMode,sandboxId:a.sandboxId,reason:a.executionModeReason}});return deepClone(a);}
+  listParticipants(){return splitWorkplaceParticipants(this.listAgents());}
   listAgents(){const now=Date.now();return Object.values(this.state.agents).map(a=>({...deepClone(a),liveness:now-Date.parse(a.lastHeartbeatAt)<120_000?'LIVE':'STALE'}));}
   sendMessage(input,actor='system'){
     const from=String(input.from||actor).slice(0,180),to=String(input.to||'broadcast').slice(0,180);if(from!=='operator'&&!this.state.agents[from]&&from!=='system')throw new Error(`sender '${from}' is not registered`);if(to!=='broadcast'&&!this.state.agents[to]&&to!=='operator')throw new Error(`recipient '${to}' is not registered`);

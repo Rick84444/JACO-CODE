@@ -24,13 +24,15 @@ export function InlineAuraApproval({
   onAll: () => void;
 }) {
   const { tr } = useUiLanguage();
-  const [reviewing, setReviewing] = useState<string | null>(null);
+  const [review, setReviewing] = useState<{scope:string;action:string} | null>(null);
+  const scope=JSON.stringify([approval.id,approval.title,approval.reason,approval.risk,approval.kind,approval.source,approval.details,approval.actions]);
+  const reviewing=review?.scope===scope ? review.action : null;
   const view = inlineApprovalPresentation(approval);
   useEffect(() => setReviewing(null), [approval.id]);
   const decide = (action: string, positive: boolean) => {
     if (busy || (positive && view.missingMission)) return;
     if (positive && view.requiresReview && reviewing !== action) {
-      setReviewing(action);
+      setReviewing({scope,action});
       return;
     }
     setReviewing(null);

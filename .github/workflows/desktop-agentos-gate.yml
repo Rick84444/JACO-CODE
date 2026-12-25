@@ -25,6 +25,18 @@ on:
       - 'agents/lib/mission-screen-frame.mjs'
       - 'agents/input-bridge.ps1'
       - 'agents/lib/input-bridge-daemon.mjs'
+      - 'agents/computer-stage.ps1'
+      - 'agents/lib/computer-stage.mjs'
+      - 'agents/lib/harness-glass-activity.mjs'
+      - 'agents/try-hands.mjs'
+      - 'agents/try-hands.ps1'
+      - 'agents/lib/aura-glass-chat.mjs'
+      - 'agents/lib/aura-glass-voice.mjs'
+      - 'runtime/src/server/connected/glassVoice.mjs'
+      - 'tests/nova/aura-glass-voice.test.mjs'
+      - 'tests/nova/computer-stage.test.mjs'
+      - 'tests/nova/harness-glass-activity.test.mjs'
+      - 'tests/nova/aura-glass-chat.test.mjs'
       - 'agents/aura-desktop-vm.ps1'
       - 'agents/aura-desktop-acceptance.ps1'
       - 'runtime/src/server/desktop/desktopTraction.mjs'
@@ -43,12 +55,16 @@ on:
       - 'runtime/src/server/handsOff/actuatorLease.ts'
       - 'openspec/changes/harden-aura-desktop-e2e/**'
       - 'agents/lib/aura-desktop-live-view.mjs'
-      - 'agents/lib/laser-vision-perception.mjs'
+      - 'agents/lib/witness-perception.mjs'
       - 'agents/lib/operator-presence.mjs'
       - 'tests/nova/operator-presence.test.mjs'
-      - 'tests/nova/laser-vision-perception.test.mjs'
+      - 'tests/nova/witness-perception.test.mjs'
       - 'tests/nova/desktop-uia-focus.test.mjs'
-      - 'openspec/changes/aura-continuous-laser-vision/**'
+      - 'runtime/scripts/windows/jaco-uia-bridge.ps1'
+      - 'runtime/src/server/screen/**'
+      - 'tests/nova/uia-bridge-live.test.mjs'
+      - 'tests/fixtures/uia-test-window.ps1'
+      - 'openspec/changes/aura-continuous-witness/**'
       - 'runtime/src/components/AuraDesktopMonitor.tsx'
       - 'runtime/src/components/AuraLiveStage.tsx'
       - 'runtime/server.ts'
@@ -125,8 +141,8 @@ jobs:
       - name: Run Nova tests
         run: npm test
 
-      - name: Verify Laser Vision / DOM Traction desktop safety
-        run: node --test tests/nova/desktop-traction.test.mjs tests/nova/mission-screen-frame.test.mjs tests/nova/desktop-uia-focus.test.mjs tests/nova/aura-desktop-skill.test.mjs tests/nova/aura-desktop-virtual-input.test.mjs tests/nova/aura-desktop-live-view.test.mjs tests/nova/aura-desktop-monitor.test.mjs tests/nova/aura-desktop-takeover.test.mjs tests/nova/laser-vision-perception.test.mjs tests/nova/operator-presence.test.mjs
+      - name: Verify JACO Witness / DOM Traction desktop safety
+        run: node --test tests/nova/desktop-traction.test.mjs tests/nova/mission-screen-frame.test.mjs tests/nova/desktop-uia-focus.test.mjs tests/nova/aura-desktop-skill.test.mjs tests/nova/aura-desktop-virtual-input.test.mjs tests/nova/aura-desktop-live-view.test.mjs tests/nova/aura-desktop-monitor.test.mjs tests/nova/aura-desktop-takeover.test.mjs tests/nova/witness-perception.test.mjs tests/nova/operator-presence.test.mjs
 
       - name: Run Workplace regression suite
         run: npm run test:workplace
@@ -182,7 +198,10 @@ jobs:
             'agents/aura-desktop-vm.ps1',
             'agents/aura-desktop-acceptance.ps1',
             'agents/windows-wmi-read.ps1',
-            'agents/input-bridge.ps1'
+            'agents/input-bridge.ps1',
+            'runtime/scripts/windows/jaco-uia-bridge.ps1',
+            'agents/computer-stage.ps1',
+            'agents/try-hands.ps1'
           )
           $failed = $false
           foreach ($file in $files) {
@@ -209,6 +228,29 @@ jobs:
         run: |
           node --test tests/nova/input-bridge-daemon.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'PERSISTENT_INPUT_TRANSPORT_FAILED' }
+
+      - name: Verify the glass keyboard against a real window
+        shell: pwsh
+        env:
+          JACO_STAGE_PICTURE: ${{ runner.temp }}\glass-keyboard.png
+        run: |
+          # One screen and one keyboard: these tests cannot run side by side.
+          node --test --test-concurrency=1 tests/nova/harness-glass-activity.test.mjs tests/nova/computer-stage.test.mjs tests/nova/aura-glass-chat.test.mjs tests/nova/aura-glass-voice.test.mjs tests/nova/input-bridge-typing.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'GLASS_KEYBOARD_FAILED' }
+
+      - name: Run the try-it-yourself window
+        shell: pwsh
+        run: |
+          node agents/try-hands.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'TRY_HANDS_FAILED' }
+
+      - name: Keep the picture for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: glass-keyboard
+          path: ${{ runner.temp }}/glass-keyboard.png
+          if-no-files-found: ignore
 
       - name: Execute startup safety contracts on Windows
         shell: powershell
@@ -253,6 +295,12 @@ jobs:
           $src = Get-Content $bridge -Raw
           if ($src -notmatch 'InvokePattern') { throw 'UIA bridge lacks InvokePattern support' }
           if ($src -notmatch 'ValuePattern') { throw 'UIA bridge lacks ValuePattern support' }
+
+      - name: UIA bridge presses and types only what was seen, in a real window
+        shell: pwsh
+        run: |
+          node --test --test-reporter=spec tests/nova/uia-bridge-live.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'UIA_BRIDGE_LIVE_CONTRACT_FAILED' }
 
       - name: Verify fail-closed AgentOS startup gate
         shell: powershell

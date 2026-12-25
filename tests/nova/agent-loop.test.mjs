@@ -1202,3 +1202,14 @@ test('provider loss after verified work preserves receipts and waits for recover
   assert.equal(s.control.get(m.id).receipts.length,1);
   assert.equal(s.control.get(m.id).failures,0);
 });
+
+test('plan quota blocks at the first planning failure with no tool execution',async t=>{
+  const s=setup(t,['web-fetch']);
+  const mission=s.control.create({goal:'Read an authorized page',idempotencyKey:'quota-block',allowedTasks:['web-fetch']});
+  let attempts=0;
+  const result=await run(s,{chat:async()=>{attempts++;throw Error('SIWC_PLAN_LIMIT');}},async()=>assert.fail('no tool execution'));
+  assert.equal(result.blocked,true);
+  assert.equal(attempts,1);
+  assert.equal(s.control.get(mission.id).status,'BLOCKED');
+  assert.equal(s.control.get(mission.id).receipts.length,0);
+});

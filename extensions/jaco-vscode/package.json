@@ -2,14 +2,14 @@
   "name": "jaco-cognitive-ide",
   "displayName": "JACO Code IDE",
   "description": "Connect VS Code to your existing JACO Core: Aura plans and verifies work while you choose a local or cloud model.",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "publisher": "jacocode",
   "icon": "media/icon.png",
   "galleryBanner": {
     "color": "#0b1220",
     "theme": "dark"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://jacocode.com/",
   "bugs": {
     "url": "https://github.com/Rick84444/JACO-CODE/issues"

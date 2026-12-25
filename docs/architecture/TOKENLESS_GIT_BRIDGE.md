@@ -34,7 +34,7 @@ Default: if JACO has no GitHub token in its environment, it already selects Git 
 JACO_GITHUB_CONTROL_TRANSPORT=git-ref
 ```
 
-Set `JACO_GITHUB_CONTROL_REPO=owner/repository` only if not using the repository configured in the existing agent runtime. No API token needs to be generated. Ordinary Git origin must match the configured GitHub repository, otherwise outgoing status is denied.
+Set `JACO_GITHUB_CONTROL_REPO=owner/repository` only if not using the repository configured in the existing agent runtime. An installed copy has no default repository: control stays off there until this is set. No API token needs to be generated. Ordinary Git origin must match the configured GitHub repository, otherwise outgoing status is denied.
 
 The poll interval for Git-only mode is at least 30 seconds. A newly published mission is **not accepted** until the running local agent fetches and validates it.
 

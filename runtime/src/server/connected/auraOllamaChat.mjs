@@ -1,4 +1,5 @@
 // Aura chat is a client of the canonical Aura cost engine; it does not own token prices.
+import { validPlannerModelId } from '../../../../agents/lib/planner-choice.mjs';
 import {
   auraProviderPrices, ollamaCloudPrices, ollamaCloudCostUsd, modelPrice, novaProviderCostUsd,
   auraCostQuote, auraCostSettlement, NOT_BILLED_FAILURE,
@@ -44,7 +45,7 @@ export function auraChatProviderCatalog(providers, env = process.env) {
 }
 
 export async function manualAuraProviderCompletion({ providerId, model, system, user, temperature = 0.2 }, { providers, economic, env = process.env, plan = null, background = false }) {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(model || '')) throw new Error('AURA_MODEL_INVALID');
+  if (!validPlannerModelId(model)) throw new Error('AURA_MODEL_INVALID');
   // The operator's own ChatGPT plan (chatgptPlanSession.mjs): included in their subscription, so no API spend is
   // reserved. It is offered only where the caller hands in the signed-in session.
   if (providerId === 'chatgpt-plan' && plan) {
@@ -164,6 +165,7 @@ export function chatFailureHint(error, { hasProvider = true } = {}) {
   if (code === 'TASK_COST_LIMIT') return { code, message: 'The answer would cost more than the per-task limit. Raise it under Providers.', action: 'open-budget', actionLabel: 'Open budget' };
   if (/AURA_PROVIDER_CREDENTIAL_MISSING|PROVIDER_KEY_MISSING/.test(text)) return { code: 'KEY_MISSING', message: 'The selected provider has no key. Add it under Providers.', action: 'open-providers', actionLabel: 'Open Providers' };
   if (/PROVIDER_HTTP_401|PROVIDER_HTTP_403/.test(text)) return { code: 'KEY_REJECTED', message: 'The provider rejected the key. Check that it is valid under Providers.', action: 'open-providers', actionLabel: 'Open Providers' };
+  if (/SIWC_PLAN_LIMIT|SIWC_RESPONSE_FAILED|AURA_PLAN_SELECTION_CHANGED|AURA_MODEL_SELECTION_(?:REQUIRED|CHANGED)/.test(text)) return { code: 'MODEL_SELECTION_REQUIRED', message: 'The selected model could not answer. Choose a working model in Desktop. No automatic provider switch was made.', action: 'open-providers', actionLabel: 'Choose model' };
   if (/PROVIDER_HTTP_429/.test(text)) return { code: 'RATE_LIMITED', message: 'The provider is rate limiting requests right now. Try again shortly or choose another model.', action: 'open-providers', actionLabel: 'Choose model' };
   if (/timeout|TimeoutError|aborted/i.test(text)) return { code: 'TIMEOUT', message: 'The model did not answer in time. A local model on weak hardware can be too slow: connect a cloud model under Providers.', action: 'open-providers', actionLabel: 'Connect model' };
   if (!hasProvider || /all_providers_failed|AURA_SEER_CHAT_UNAVAILABLE|NO_PLANNER/.test(text)) return { code: 'NO_MODEL', message: 'No connected model can answer. Connect one under Providers (paste an address such as deepseek.com).', action: 'open-providers', actionLabel: 'Connect model' };

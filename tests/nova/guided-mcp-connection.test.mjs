@@ -229,3 +229,24 @@ test('canonical host dispatches sandbox account read after restart and enforces 
     assert.equal(calls.length,before);
   }finally{restarted.stopAll();}
 });
+
+
+test('guided access updates reject write before persisting and preserve legitimate read/off controls', t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-guided-access-'));
+  const configFile=path.join(root,'.jaco','mcp','servers.json');
+  const previousState=process.env.JACO_STATE_DIR, previousKey=process.env.JACO_SECRET_KEY;
+  process.env.JACO_STATE_DIR=path.join(root,'vault');delete process.env.JACO_SECRET_KEY;
+  const host=new StdioMcpHost({configFile,repoRoot:root,runtimeRoot:root});
+  t.after(()=>{host.stopAll();if(previousState===undefined)delete process.env.JACO_STATE_DIR;else process.env.JACO_STATE_DIR=previousState;if(previousKey===undefined)delete process.env.JACO_SECRET_KEY;else process.env.JACO_SECRET_KEY=previousKey;fs.rmSync(root,{recursive:true,force:true});});
+  for(const id of ['github-remote','render','stripe-sandbox']){
+    const preset=guidedMcpPreset(id);
+    host.saveServer(id,{name:preset.name,transport:'http',url:preset.target,tokenEnv:preset.credentialRef,agentAccess:'read'});
+    const before=fs.readFileSync(configFile,'utf8');
+    assert.throws(()=>host.setAccess(id,{agentAccess:'write'}),/MCP_CREDENTIAL_SCOPE_INVALID/);
+    assert.equal(fs.readFileSync(configFile,'utf8'),before);
+    assert.equal(host.servers()[id].agentAccess,'read');
+    assert.equal(host.servers()[id].validationError,undefined);
+    assert.equal(host.setAccess(id,{agentAccess:'off'}).agentAccess,'off');
+    assert.equal(host.setAccess(id,{agentAccess:'read'}).agentAccess,'read');
+  }
+});

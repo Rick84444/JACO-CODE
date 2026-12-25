@@ -1,6 +1,6 @@
 ---
 name: Authorized browser action
-description: Execute permitted web forms and GUI operations through TARGET TRACK (browser/CDP) and LASER VISION, with exact approval, safe input, readback, evidence and recovery. Swedish klicka fylla formulär.
+description: Execute permitted web forms and GUI operations through TARGET TRACK (browser/CDP) and JACO Witness, with exact approval, safe input, readback, evidence and recovery. Swedish klicka fylla formulär.
 tasks: [web-fetch, mcp-call, mcp-write, skill-load]
 ---
 
@@ -34,7 +34,7 @@ account-bound JACO MCP Events connector is unavailable.
   pairing. Duplicate event IDs are idempotent; conflicting mission bindings
   are rejected. Never include vault contents, full mission context or
   confidential source code in the callback prompt.
-- DOM TRACK and Laser Vision are **observability aids** only where the
+- DOM TRACK and JACO Witness are **observability aids** only where the
   website's current terms and permissions allow them. They do not grant
   consent, an authenticated ChatGPT integration or a right to extract
   ChatGPT output. Do not programmatically scrape responses or automate a

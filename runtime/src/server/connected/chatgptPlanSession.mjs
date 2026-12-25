@@ -70,6 +70,14 @@ export class ChatGPTPlanSession {
   }
   /** @param {{enabled?: boolean, model?: string, backgroundAllowed?: boolean}} [choice] */
   use({enabled,model=this.#use.model,backgroundAllowed=this.#use.backgroundAllowed}={}) {
+    // Changing planners must still be possible after refresh was refused.
+    // Persist the revocation first and keep the reconnect marker across restarts.
+    if (enabled === false && this.#state === 'expired' && this.#session) {
+      const use = { enabled: false, model: this.#use.model, backgroundAllowed: false };
+      this.#save({ use, reconnect: true });
+      this.#use = use;
+      return this.status();
+    }
     if(!this.status().connected)throw new Error('SIWC_SESSION_REQUIRED');
     if(enabled&&!this.#models.some(m=>m.id===model))throw new Error('SIWC_MODEL_NOT_DISCOVERED');
     this.#use={enabled:enabled===true,model:String(model||''),backgroundAllowed:backgroundAllowed===true};
