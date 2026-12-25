@@ -197,6 +197,18 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     if (level === 'act' && have !== 'act') throw refuse('WORKSPACE_TOOLS_READ_ONLY', 403);
     return { project, grant, mandate: null };
   };
+  // Bind an in-flight screen operation to the access used at admission, not a later replacement grant.
+  const screenAccess = level => {
+    const admitted = need(level);
+    const permitted = entry => standingNow() || entry.mandate?.scope.includes('screen');
+    if (!permitted(admitted)) throw refuse('MANDATE_REQUIRED', 403);
+    return { mandate: admitted.mandate, authorize: () => {
+      let current;
+      try { current = need(level); } catch { throw refuse('SCREEN_WORKSPACE_ACCESS_CHANGED', 403); }
+      if (!permitted(current) || (current.mandate?.id || null) !== (admitted.mandate?.id || null)
+        || path.relative(admitted.project, current.project)) throw refuse('SCREEN_WORKSPACE_ACCESS_CHANGED', 403);
+    } };
+  };
   // One approval per mission: the operator approves a goal for one project folder and a time window, on this computer.
   // While it runs, the assistant's file changes in that folder apply at once (backup + receipt kept by the host).
   // It is never started by an assistant, and it ends on its own, when the project changes or access is turned off.
@@ -557,24 +569,26 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     },
     /** What is on screen: numbered elements, and an image when the operator allows it. Standing access or scope "screen". */
     async screenSee({ holder, hwnd, image } = {}) {
-      const { mandate } = need('read');
-      if (!standingNow() && !(mandate && mandate.scope.includes('screen'))) throw refuse('MANDATE_REQUIRED', 403);
+      const { authorize } = screenAccess('read');
       if (!screen) throw refuse('SCREEN_NOT_AVAILABLE', 503);
-      return screen.see({ holder, hwnd, image });
+      const result = await screen.see({ holder, hwnd, image, authorize });
+      authorize();
+      return result;
     },
     /** One action on one numbered element, in turn with other assistants. The receipt never holds the typed text. */
     async screenAct({ holder, viewId, element, action: kind, text: typed, image, done, release, chat } = {}) {
-      const { mandate } = need('act');
-      if (!standingNow() && !(mandate && mandate.scope.includes('screen'))) throw refuse('MANDATE_REQUIRED', 403);
+      const { mandate, authorize } = screenAccess('act');
       if (!screen) throw refuse('SCREEN_NOT_AVAILABLE', 503);
       if (release === true) return { status: 'RELEASED', ...screen.release({ holder }) };
       let result;
-      try { result = await screen.act({ holder, label: chat || 'An assistant', viewId, element, action: kind, text: typed, image, done }); }
+      try { result = await screen.act({ holder, label: chat || 'An assistant', viewId, element, action: kind, text: typed, image, done, authorize }); }
       catch (error) {
         if (error.message === 'SCREEN_TAKEN') return { status: 'WAITING_FOR_TURN', turn: error.turn };
         if (error.message === 'SCREEN_CONTROL_NOT_GRANTED' && error.request) return { status: 'NEEDS_APPROVAL', request: error.request };
         throw error;
       }
+      // The action may already have run: retain its receipt, but never deliver a view after revocation.
+      try { authorize(); } catch { result = { outcome: result.outcome, action: result.action, element: result.element, receiptId: result.receiptId, view: { unavailable: 'SCREEN_WORKSPACE_ACCESS_CHANGED' } }; }
       const changed = result.outcome === 'CHANGED', at = new Date().toISOString();
       const action = { id: newId(), type: 'screen_action', createdAt: at, status: result.outcome === 'UNKNOWN' ? 'unknown' : 'executed', source: 'link-assistant',
         label: `${chat || 'An assistant'} used ${kind} on screen`, mandateId: (mandate?.id || null), command: String(kind),

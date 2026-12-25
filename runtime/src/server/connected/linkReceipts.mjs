@@ -105,9 +105,12 @@ const COMPACT_RATIO = 3;
 export function createLinkReceiptStore(file) {
   const byId = new Map();
   let lines = 0;
+  let needsDelimiter = false;
   try {
     if (!file) throw new Error('no ledger file');
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    const contents = fs.readFileSync(file, 'utf8');
+    needsDelimiter = contents.length > 0 && !contents.endsWith('\n');
+    for (const line of contents.split('\n')) {
       if (!line) continue;
       lines++;
       let record = null;
@@ -120,6 +123,7 @@ export function createLinkReceiptStore(file) {
       const temp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(temp, [...byId.values()].map(r => JSON.stringify(r)).join('\n') + '\n', { mode: 0o600 });
       fs.renameSync(temp, file);
+      needsDelimiter = false;
     }
   } catch { /* no ledger yet: first receipt creates it */ }
   return {
@@ -129,7 +133,15 @@ export function createLinkReceiptStore(file) {
       if (!record) return null;
       if (file) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.appendFileSync(file, JSON.stringify(record) + '\n', { mode: 0o600 });
+        // On startup (or a failed append) an unterminated partial JSON record
+        // may remain. Delimit it once in the single-writer ledger.
+        try {
+          fs.appendFileSync(file, (needsDelimiter ? '\n' : '') + JSON.stringify(record) + '\n', { mode: 0o600 });
+          needsDelimiter = false;
+        } catch (error) {
+          needsDelimiter = true;
+          throw error;
+        }
       }
       byId.delete(record.id);
       byId.set(record.id, record);

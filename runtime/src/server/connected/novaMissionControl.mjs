@@ -384,6 +384,13 @@ export class NovaMissionControl {
       observedAt: at === null ? null : new Date(at).toISOString() };
   }
 
+  // Read-only lookup for recovery when the board's first executor_ref was not saved.
+  findBoardAssignment(assignmentId, graphId, key) {
+    const row = this.db.prepare("SELECT id FROM missions WHERE json_extract(metadata_json,'$.idempotencyKey')=? AND json_extract(metadata_json,'$.parent.graphId')=? AND json_extract(metadata_json,'$.parent.nodeKey')=? LIMIT 1")
+      .get('nova:gameboard:'+String(assignmentId), String(graphId), String(key));
+    return row?.id || null;
+  }
+
   create({ goal, idempotencyKey, source = 'operator', mandateId = null, contract = null, allowedTasks = null, executor = 'nova',parent=null, projectRoot = null }) {
     if (typeof goal !== 'string' || !goal.trim() || goal.length > 12000) throw new Error('GOAL_REQUIRED');
     // Project mode: the operator's own repository. Nova runs such a mission in a per-mission worktree.
@@ -427,7 +434,8 @@ export class NovaMissionControl {
     // is preserved. Project missions require an exact goal, root and contract,
     // never fuzzy dedup across different worktrees or grants.
     const listed = this.bus.listMissions(500);
-    const pendingApproval = listed.find(item =>
+    const boardAssigned = source === 'gameboard' && Boolean(parent);
+    const pendingApproval = boardAssigned ? null : listed.find(item =>
       String(item.status || '').toUpperCase() === 'BLOCKED'
       && (item.metadata?.executor || 'nova') === normalizedExecutor
       && item.goal === goal.trim()
@@ -440,7 +448,7 @@ export class NovaMissionControl {
     const open = listed
       .filter(item => ['ACTIVE', 'AWAITING_VERIFICATION'].includes(String(item.status || '').toUpperCase()))
       .map(item => ({ id: item.id, goal: item.goal, executor: item.metadata?.executor || 'nova' }));
-    const duplicate = codingContract ? null : findDuplicate(goal, normalizedExecutor, open);
+    const duplicate = codingContract || boardAssigned ? null : findDuplicate(goal, normalizedExecutor, open);
     if (duplicate) {
       this.bus.event('MISSION_DEDUPED', { missionId: duplicate.id, payload: { source, similarity: Number(duplicate.score.toFixed(3)), goal: goal.slice(0, 300) } });
       return { ...this.get(duplicate.id), deduplicated: true };
@@ -459,6 +467,8 @@ export class NovaMissionControl {
           ...(parent.agent ? {agent:{id:'task:'+JSON.stringify([String(parent.graphId).slice(0,200),String(parent.nodeKey).slice(0,120)]),name:String(parent.agent.name || goal).slice(0,300),parentKey:typeof parent.agent.parentKey === 'string' ? parent.agent.parentKey.slice(0,120) : null,kind:'task-agent'}} : {}),
           ...(parent.strategicBoard ? { strategicBoard: parent.strategicBoard, selectedMove: parent.selectedMove || null } : {}) }} : {}) },
     });
+    if (boardAssigned && (mission.metadata?.parent?.graphId !== String(parent.graphId).slice(0,200)
+      || mission.metadata?.parent?.nodeKey !== String(parent.nodeKey).slice(0,120))) throw new Error('NOVA_ASSIGNMENT_IDENTITY_MISMATCH');
     this.db.prepare("INSERT OR IGNORE INTO nova_sessions(mission_id,phase) VALUES(?,'READY')").run(mission.id);
     return this.get(mission.id);
   }
@@ -488,6 +498,16 @@ export class NovaMissionControl {
     const lastResolution = this.bus.lastMissionEvent(id,'NOVA_OPERATOR_RESOLUTION');
     const lastResult = this.bus.lastMissionEvent(id,'NOVA_ACTION_RESULT');
     const spend = this.bus.lastMissionEvent(id,'NOVA_SPEND_BLOCKED');
+    // A planning failure can block before the first tool receipt. Report only
+    // the still-current, bounded error code, not an earlier error after recovery.
+    let planningBlocker = null;
+    if (base.status === 'BLOCKED' && row.phase === 'BLOCKED') {
+      const plan = this.bus.lastMissionEvent(id,'NOVA_PLANNING_RESULT');
+      const requeued = this.bus.lastMissionEvent(id,'NOVA_MODEL_SELECTION_REQUEUED');
+      const latestOther = Math.max(lastResult?.seq || 0, lastResolution?.seq || 0, replan?.seq || 0, spend?.seq || 0, requeued?.seq || 0);
+      const code = /^(?:PLANNER_BLOCKED:)?((?:AURA_(?:MISSION_MODEL|MODEL|SELECTED_MODEL)_[A-Z0-9_]+|SIWC_[A-Z0-9_]+|PROVIDER_[A-Z0-9_]+|MODEL_[A-Z0-9_]+))$/.exec(String(plan?.payload?.error || ''))?.[1];
+      if (code && plan.seq > latestOther) planningBlocker = { code, at: plan.ts };
+    }
     const used = row.turn - (row.budget_turn_base || 0);
     const remainingBudget = contract ? {
       max_steps: Math.max(0, contract.budget.max_steps - used),
@@ -498,7 +518,7 @@ export class NovaMissionControl {
     // and one file read per task blocked the event loop for seconds.
     const permitted = (Array.isArray(base.metadata?.allowedTasks) ? base.metadata.allowedTasks : []).filter(t => this.allowedTasks.includes(t));
     return { ...base, phase: row.phase, turn: row.turn,
-      remainingBudget,
+      remainingBudget, planningBlocker,
       pendingOperatorAction: this.pendingOperatorAction(id),
       spendApprovalPending: base.status === 'BLOCKED' && Boolean(spend && spend.seq > (lastResolution?.seq || 0) && spend.seq > (lastResult?.seq || 0)),
       hasUncertainOutcome: row.phase === 'INTERRUPTED' || proof.some(r => r.outcomeUnknown === true || (r.ok === true && r.verified !== true)),

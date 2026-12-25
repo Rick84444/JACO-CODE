@@ -85,3 +85,13 @@ test('messages split into text and code without losing or inventing anything', (
   assert.deepEqual(messageParts(null), []);
   assert.doesNotMatch(readFileSync(`${dir}message-view.mjs`, 'utf8') + js, /innerHTML|insertAdjacentHTML/);
 });
+
+test('phone chat has a focus view with an explicit way back and the original composer',()=>{
+  assert.match(html,/id="focusChat"[^>]*>Full screen chat/);
+  assert.match(html,/id="backFromChat"[^>]*>Back/);
+  assert.match(js,/function setMobileChatFocus\(on\)/);
+  assert.match(css,/#app\.mobile-chat-expanded #surface #core/);
+  assert.match(css,/#app\.mobile-chat-expanded #core \.side[^}]*display:none/);
+  assert.match(css,/#app\.mobile-chat-expanded \.talk-scroll[^}]*overflow:auto/);
+  assert.equal((html.match(/<textarea/g)||[]).length,1);
+});

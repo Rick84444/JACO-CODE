@@ -19,6 +19,7 @@ import { createStrategicBoard, rankStrategicMoves } from '../../../../agents/lib
 const TRIGGERS = new Set(['scheduled', 'connected', 'event', 'manual']);
 const HELD_CONSEQUENCES = new Set(['FINANCIAL', 'EXTERNAL_COMMITMENT', 'IRREVERSIBLE']);
 const MAX_HANDOFF_BYTES = 16_000;
+const DURABLE_NOVA_AGENT = 'computer:nova';
 export const DEFAULT_LEASE_SECONDS = 1800;
 
 const refuse = (code, status = 400) => Object.assign(new Error(code), { status });
@@ -213,7 +214,7 @@ export function createScheduledAgentBoard({
       } else if (row.state === 'ACTIVE' && row.lease_expires_at <= t) {
         tx(() => setState(row.id, 'INTERRUPTED', 'LEASE_EXPIRED'));
         report('assignment.interrupted', { assignmentId: row.id, agent: row.agent, missionId: row.mission_id, key: row.move_key });
-      } else if (row.state === 'INTERRUPTED' && row.updated_at + abandonAfter <= t) {
+      } else if (row.state === 'INTERRUPTED' && row.agent !== DURABLE_NOVA_AGENT && row.updated_at + abandonAfter <= t) {
         tx(() => {
           setState(row.id, 'ABANDONED', 'NO_TAKEOVER');
           db.prepare("UPDATE board_moves SET status='READY',assignment_id=NULL,updated_at=? WHERE mission_id=? AND key=? AND assignment_id=?")
@@ -284,9 +285,29 @@ export function createScheduledAgentBoard({
       return blueprint(assignment(own.id), { mode: 'resume', agent, trigger, plain: lease.plain });
     }
 
+    // A Nova mission may already exist even if its first executor_ref write was lost.
+    // Keep its original assignment ID (the durable Nova creation key), and fence the
+    // old lease. Only Nova can reconcile this binding; other moves remain executable.
+    if (agent === DURABLE_NOVA_AGENT) {
+      const interrupted = assignmentRow(db.prepare("SELECT * FROM board_assignments WHERE state='INTERRUPTED' AND agent=? ORDER BY created_at LIMIT 1").get(agent));
+      if (interrupted && capable(move(interrupted.mission_id, interrupted.move_key)?.contract, capabilities)) {
+        const lease = newLease();
+        const restored = tx(() => {
+          const result = db.prepare("UPDATE board_assignments SET state='ACTIVE',token_hash=?,lease_expires_at=?,run_id=?,trigger=?,heartbeat_at=?,updated_at=?,outcome=NULL WHERE id=? AND state='INTERRUPTED'")
+            .run(lease.hash, lease.expires, runId, trigger, now(), now(), interrupted.id);
+          if (Number(result.changes) !== 1) return false;
+          bump(); return true;
+        });
+        if (restored) {
+          report('assignment.reconciled', { assignmentId: interrupted.id, agent });
+          return blueprint(assignment(interrupted.id), { mode: 'resume', agent, trigger, plain: lease.plain });
+        }
+      }
+    }
+
     // 2. An interrupted lease from another agent, with its handoff.
     for (const prev of db.prepare("SELECT * FROM board_assignments WHERE state='INTERRUPTED' ORDER BY updated_at").all().map(assignmentRow)) {
-      if (!capable(move(prev.mission_id, prev.move_key)?.contract, capabilities)) continue;
+      if (prev.agent === DURABLE_NOVA_AGENT || !capable(move(prev.mission_id, prev.move_key)?.contract, capabilities)) continue;
       const lease = newLease(), id = `agn-${uid()}`;
       const taken = tx(() => {
         const moved = db.prepare("UPDATE board_assignments SET state='TAKEN_OVER',outcome=?,updated_at=? WHERE id=? AND state='INTERRUPTED'").run(`TAKEN_OVER_BY:${id}`, now(), prev.id);
