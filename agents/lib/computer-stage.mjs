@@ -101,6 +101,8 @@ export function createComputerStage({ enabled = computerStageEnabled(), language
       if(!Object.hasOwn(labels[lang],tool)||!Object.hasOwn(statuses[lang],state)||!label||!status)return;
       if(state==='RUNNING')row({t:'warm'});
       say('JACO Harness: '+label+' - '+status+(active>1?' ('+active+')':''));
+      // A light over the keys while the work runs; no key is reported as pressed.
+      row({t:'work',v:[state==='RUNNING'||active>0?1:0]});
     },
     /** Get it ready while Aura is still looking, so the first key is seen. */
     warm() { row({ t: 'warm' }); },

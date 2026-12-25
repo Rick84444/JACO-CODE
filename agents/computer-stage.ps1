@@ -107,7 +107,9 @@ public class Stage {
   readonly ScaleTransform size = new ScaleTransform(1, 1);
   Talk talk;
   Window board, pointer; IntPtr boardHandle, pointerHandle;
-  public Border Panel; Border sheen; TextBlock caption, tail; Ellipse ring; Polygon arrow;
+  public Border Panel; Border sheen;
+
+  Border sweep; TranslateTransform slide; TextBlock caption, tail; Ellipse ring; Polygon arrow;
   DispatcherTimer quiet, idle, glide; bool atTop, manualDock; public bool KeyboardDismissed { get; private set; } string typed = "";
   int fromX, fromY, toX, toY; DateTime glideFrom;
 
@@ -172,6 +174,11 @@ public class Stage {
       GradientStops = new GradientStopCollection { new GradientStop(C(95, 255, 255, 255), 0), new GradientStop(C(14, 255, 255, 255), 0.28), new GradientStop(C(0, 255, 255, 255), 0.5), new GradientStop(C(40, 186, 230, 253), 1) } } };
     glass.Children.Add(sheen);
     glass.Children.Add(new Border { Padding = new Thickness(12, 9, 12, 11), Child = rows });
+    // Work without key presses (files, code) passes over the keys as a violet light. A lit key still means a real press.
+    slide = new TranslateTransform(-1, 0);
+    sweep = new Border { CornerRadius = new CornerRadius(17), IsHitTestVisible = false, Opacity = 0, Background = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0), RelativeTransform = slide,
+      GradientStops = new GradientStopCollection { new GradientStop(C(0, 167, 139, 250), 0.25), new GradientStop(C(150, 167, 139, 250), 0.5), new GradientStop(C(0, 167, 139, 250), 0.75) } } };
+    glass.Children.Add(sweep);
     return new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1.3), Child = glass, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 12), LayoutTransform = size,
       Background = Ink(118, 9, 24, 42), BorderBrush = Fade(C(225, 255, 255, 255), 0, C(70, 186, 230, 253), 0.6, C(150, 255, 255, 255), 1) };
   }
@@ -286,6 +293,15 @@ public class Stage {
     foreach (int vk in pressed) Down(vk, hold);
     Tail(c < 32 ? " " : c.ToString());
   }
+  // Each call lasts a few seconds, so the light goes out by itself if the work stops reporting.
+  public void Working(bool on) {
+    if (!on) { slide.BeginAnimation(TranslateTransform.XProperty, null); sweep.BeginAnimation(UIElement.OpacityProperty, null); return; }
+    slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-0.8, 0.8, TimeSpan.FromMilliseconds(1600)) { RepeatBehavior = new RepeatBehavior(TimeSpan.FromMilliseconds(3200)) });
+    var shine = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+    shine.KeyFrames.Add(new DiscreteDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+    shine.KeyFrames.Add(new DiscreteDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(3200))));
+    sweep.BeginAnimation(UIElement.OpacityProperty, shine);
+  }
   public void Say(string text) { caption.Text = text.Length > 60 ? text.Substring(0, 60) : text; }
   public void Row(IDictionary row) {
     string kind = row["t"] as string; var list = row.Contains("v") ? row["v"] as IList : null; var v = new List<int>();
@@ -304,6 +320,7 @@ public class Stage {
     if (kind == "line" || kind == "state" || kind == "task" || kind == "mic" || kind == "draft") { if (talk != null) { Rest(); talk.Row(kind, row); } return; }
     Wake();
     if (kind == "say") Say(Convert.ToString(row["s"]));
+    else if (kind == "work") Working(v.Count == 0 || v[0] != 0);
     else if (kind == "aim" && v.Count == 4) { fromX = v[0]; fromY = v[1]; toX = v[2]; toY = v[3]; glideFrom = DateTime.UtcNow; Clear(toX, toY); At(fromX, fromY); Arrow(); glide.Start(); }
     else if ((kind == "click" || kind == "mark") && v.Count >= 2) { glide.Stop(); Clear(v[0], v[1]); At(v[0], v[1]); Arrow(); Ring(1.15); }
     else if (kind == "scroll" && v.Count == 3) { glide.Stop(); At(v[0], v[1]); Arrow(); Ring(0.6); }
