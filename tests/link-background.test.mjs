@@ -6,9 +6,13 @@ import {translator,toolWords} from '../site/jacocode.com/public/link/words.mjs';
 const ui=fs.readFileSync(new URL('../site/jacocode.com/public/link/remote.js',import.meta.url),'utf8')
   .replace(/^import .*$/gm,'') .split(/\ndocument\.querySelectorAll\('\[data-view\]'\)/)[0];
 function fixture(approve=true) {
-  const elements=new Map(), calls=[], messages=[], notices=[], views=[];
-  const $=key=>{if(!elements.has(key))elements.set(key,{value:'',disabled:false});return elements.get(key);};
-  const ctx=vm.createContext({translator,toolWords,translatePage(){},renderMessage(){},renderChange(){},createWorkTerminal(){},createScreenTerminal:()=>({node:{},rows(){},computer(){}}),window:{addEventListener(){}},navigator:{},document:{getElementById:$},URL,location:{href:'https://example.test/link/remote.html',protocol:'https:'},crypto:{randomUUID:()=> 'turn'},confirm:()=>approve,calls,messages,notices,views});
+  const elements=new Map(), calls=[], messages=[], notices=[], views=[], classes=new Set(), listeners=new Map();
+  let focused=null, mediaChanged;
+  const media={matches:false,addEventListener(type,fn){assert.equal(type,'change');mediaChanged=fn;}};
+  const $=key=>{if(!elements.has(key))elements.set(key,{value:'',disabled:false,hidden:false,
+    addEventListener(type,fn){listeners.set(key+':'+type,fn);},focus(){focused=key;},
+    classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);}}});return elements.get(key);};
+  const ctx=vm.createContext({translator,toolWords,translatePage(){},renderMessage(){},renderChange(){},createWorkTerminal(){},createScreenTerminal:()=>({node:{},rows(){},computer(){}}),window:{addEventListener(){}},matchMedia:query=>{assert.equal(query,'(max-width: 520px)');return media;},requestAnimationFrame:fn=>fn(),navigator:{},document:{getElementById:$},URL,location:{href:'https://example.test/link/remote.html',protocol:'https:'},crypto:{randomUUID:()=> 'turn'},confirm:()=>approve,calls,messages,notices,views});
   vm.runInContext(ui+String.raw`
     selected='RTX';
     wsSend=(method,path,body)=>new Promise((resolve,reject)=>calls.push({method,path,body,resolve,reject}));
@@ -20,7 +24,7 @@ function fixture(approve=true) {
     error=message=>notices.push(message);
     globalThis.ui={sendChat,startGoal,disconnect:()=>{connected=false},setHost:host=>{selected=host}};
   `,ctx);
-  return {$,calls,messages,notices,views,ui:ctx.ui};
+  return {$,calls,messages,notices,views,ui:ctx.ui,classes,click:id=>listeners.get(id+':click')(),focused:()=>focused,resize:mobile=>{media.matches=mobile;mediaChanged();}};
 }
 test('mission admission leaves chat usable, does not submit duplicates or change views',async()=>{
   const f=fixture();
@@ -90,4 +94,23 @@ test('without a connected computer nothing is sent and the text stays in the box
   assert.equal(f.messages.length,0);
   assert.equal(f.$('question').value,'Clean my desktop');
   assert.ok(f.notices.every(x=>x.startsWith('Not sent')));
+});
+
+test('phone focus uses the existing draft and always exits when viewport becomes desktop',()=>{
+  const f=fixture();
+  f.$('question').value='Unsent draft';
+  f.click('focusChat');
+  assert.equal(f.classes.has('mobile-chat-expanded'),false);
+  f.resize(true);
+  f.click('focusChat');
+  assert.equal(f.classes.has('mobile-chat-expanded'),true);
+  assert.equal(f.focused(),'backFromChat');
+  f.click('backFromChat');
+  assert.equal(f.classes.has('mobile-chat-expanded'),false);
+  assert.equal(f.focused(),'focusChat');
+  f.click('focusChat');
+  f.resize(false);
+  assert.equal(f.classes.has('mobile-chat-expanded'),false);
+  assert.equal(f.$('question').value,'Unsent draft');
+  assert.equal(f.calls.length,0);
 });
