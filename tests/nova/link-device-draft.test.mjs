@@ -27,3 +27,20 @@ test('unsent message follows its original computer through an offline interval, 
   assert.equal(f.question.value,'Other device');
   f.change('pc-a'); assert.equal(f.question.value,'','a sent or cleared draft must never reappear');
 });
+
+test('revoking PC A while switching to PC B removes only the revoked device draft',async()=>{
+  let complete;
+  const calls=[],changes=[],drafts=new Map([['pc-a',{value:'A draft'}],['pc-b',{value:'B draft'}]]);
+  const handler=source.slice(source.indexOf("$('revoke').addEventListener"),source.indexOf("$('signout').addEventListener"));
+  const ctx=vm.createContext({selected:'pc-a',preferred:'pc-a',deviceDrafts:drafts,confirm:()=>true,
+    $:()=>({addEventListener(type,fn){assert.equal(type,'click');ctx.revoke=fn;}}),
+    api:(path,options)=>{calls.push(JSON.parse(options.body).deviceId);return new Promise(resolve=>{complete=resolve;});},
+    changeDevice:next=>{changes.push(next);ctx.selected=next;},error(){},getHosts:async()=>{}});
+  vm.runInContext(handler,ctx);
+  const pending=ctx.revoke();assert.deepEqual(calls,['pc-a']);
+  ctx.selected='pc-b';ctx.preferred='pc-b';complete();await pending;
+  assert.equal(drafts.has('pc-a'),false);
+  assert.equal(drafts.get('pc-b').value,'B draft');
+  assert.equal(ctx.selected,'pc-b');assert.equal(ctx.preferred,'pc-b');
+  assert.deepEqual(changes,[]);
+});

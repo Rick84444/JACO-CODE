@@ -693,11 +693,14 @@ $('billingBuy').addEventListener('click',async()=>{
   catch(e){error(e.message==='BILLING_NOT_CONFIGURED'?'Payment is not available yet.':'Could not open the payment page: '+e.message);$('billingBuy').disabled=false;}
 });
 $('revoke').addEventListener('click',async()=>{
-  if(!selected)return;
+  const revoked=selected;
+  if(!revoked)return;
   if(!confirm('Revoke access for this Windows computer to JACO Link? It will have to be paired again.'))return;
   try{
-    await api('/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({deviceId:selected})});
-    const revoked=selected;preferred=null;changeDevice(null);deviceDrafts.delete(revoked);error('');await getHosts();
+    await api('/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({deviceId:revoked})});
+    if(preferred===revoked)preferred=null;
+    if(selected===revoked)changeDevice(null);
+    deviceDrafts.delete(revoked);error('');await getHosts();
   }catch(e){error('The revocation could not be confirmed: '+e.message);}
 });
 $('signout').addEventListener('click',()=>{
