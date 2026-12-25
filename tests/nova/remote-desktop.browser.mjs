@@ -10,11 +10,12 @@ try {
     const page=await browser.newPage({viewport:{width,height},serviceWorkers:'block'});
     page.setDefaultTimeout(7500);
     const errors=[];
+    let firstOnline=true;
     page.on('pageerror',err=>errors.push(err.message));
     await page.route('**/*',async route=>{
       const {pathname,origin}=new URL(route.request().url());
       if(origin!=='https://remote.test')return route.abort();
-      if(pathname.startsWith('/link/v1/'))return route.fulfill({json:{email:'fixture@example.invalid',hosts:[{label:'Test PC',deviceId:'abcdefghijklmnopqr',online:true},...(width<760?[{label:'Other PC',deviceId:'qrstuvwxyzabcdefgh',online:true}]:[])],assistants:[]}});
+      if(pathname.startsWith('/link/v1/'))return route.fulfill({json:{email:'fixture@example.invalid',hosts:[{label:'Test PC',deviceId:'abcdefghijklmnopqr',online:firstOnline},...(width<760?[{label:'Other PC',deviceId:'qrstuvwxyzabcdefgh',online:true}]:[])],assistants:[]}});
       const path=pathname.slice(1);
       const mime={mjs:'text/javascript',js:'text/javascript',html:'text/html',css:'text/css',webp:'image/webp',png:'image/png'};
       try {await route.fulfill({body:await readFile(new URL(path,root)),contentType:mime[path.split('.').pop()]||'application/octet-stream'});}
@@ -197,6 +198,19 @@ try {
     await page.click('[aria-label="Close Terminal 2"]');
     assert.equal(await page.locator('#running button').count(),initialWindows+1);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    if(width<760){
+      await page.click('.tabs [data-view="core"]');
+      await page.fill('#question','Unsent Android message');
+      const sentBefore=await page.evaluate(()=>window.fixtureRequests.filter(p=>p==='/api/aura/chat').length);
+      firstOnline=false;
+      await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+      await page.locator('#pair:visible').waitFor();
+      firstOnline=true;
+      await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+      await page.locator('#workspace:visible').waitFor();
+      assert.equal(await page.inputValue('#question'),'Unsent Android message','reconnect to the same PC preserves the unsent draft');
+      assert.equal(await page.evaluate(()=>window.fixtureRequests.filter(p=>p==='/api/aura/chat').length),sentBefore,'no automatic send on reconnect');
+    }
     assert.deepEqual(errors,[]);
     await page.close();
   }

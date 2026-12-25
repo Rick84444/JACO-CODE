@@ -20,6 +20,8 @@ wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let preferred=null;
 let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,chatRefreshGen=0,reconnectTimer=null,activeView='core';
 let verifiedHost=null;
+// Unsent text stays only in this tab, keyed to its intended computer.
+const deviceDrafts=new Map();
 const platform=(navigator.userAgentData?.platform||navigator.platform||'')+' '+navigator.userAgent;
 const localWindows=/Win/i.test(platform)&&!/Phone|Android/i.test(platform);
 let startPressedAt=null,startTimer=null,hostsReadable=false,identityError='';
@@ -522,7 +524,7 @@ async function setupPush(){
   };
   $('applyRemote').onclick=()=>{
     if(call?.active||chatBusy||goalBusy||pending.size||$('question').value.trim())return text($('updateState'),'Finish the call, requests or message first.');
-    if(confirm('Reload Remote? Open terminal history will be cleared.'))location.reload();
+    if(confirm(deviceDrafts.size?'Reload Remote? Unsent text for a disconnected computer and open terminal history will be cleared.':'Reload Remote? Open terminal history will be cleared.'))location.reload();
   };
   if(!registration.pushManager||!('PushManager' in window)||!('Notification' in window))return;
   const button=$('notify');
@@ -577,13 +579,20 @@ window.addEventListener('hashchange',openFromHash);
 function selectView(view){const more=document.querySelector('.nav-more');if(more)more.open=false;if(views.includes(view))desk.open(view);}
 function changeDevice(next){
   if(selected===next)return;
+  if(selected){
+    const value=$('question').value;
+    if(value)deviceDrafts.set(selected,{value,mode:document.querySelector('.composer').dataset.mode==='mission'?'mission':'ask'});
+    else deviceDrafts.delete(selected);
+  }
+  const returning=next?deviceDrafts.get(next):null;
+  if(next)deviceDrafts.delete(next);
   verifiedHost=null;identityError='';
   desk.reset();clearPending();
   $('updateState').textContent='';
   resetReadViews();
   runs.clear();$('nowTerminals').replaceChildren();
   for(const id of ['messages','memories','callLog','sharedTools'])$(id).replaceChildren();
-  chatRefreshGen++;$('question').value='';setMode('ask');showTalk();text($('talkHistory'),t('Show earlier messages'));$('buildInfo').textContent='';
+  chatRefreshGen++;$('question').value=returning?.value||'';setMode(returning?.mode||'ask');fitComposer();showTalk();text($('talkHistory'),t('Show earlier messages'));$('buildInfo').textContent='';
   tel={calls:[],ok:0,fail:0,events:[]};
   selected=next;drawCore();
   if(next&&socket?.readyState===WebSocket.OPEN)void refreshIdentity();
@@ -678,12 +687,12 @@ $('revoke').addEventListener('click',async()=>{
   if(!confirm('Revoke access for this Windows computer to JACO Link? It will have to be paired again.'))return;
   try{
     await api('/revoke',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({deviceId:selected})});
-    preferred=null;changeDevice(null);error('');await getHosts();
+    const revoked=selected;preferred=null;changeDevice(null);deviceDrafts.delete(revoked);error('');await getHosts();
   }catch(e){error('The revocation could not be confirmed: '+e.message);}
 });
 $('signout').addEventListener('click',()=>{
   // Ends only this browser's site session. Paired computers stay paired; use Remove to revoke one.
-  changeDevice(null);$('signout').disabled=true;socket?.close();
+  changeDevice(null);deviceDrafts.clear();$('signout').disabled=true;socket?.close();
   fetch('/auth/logout',{method:'POST',credentials:'same-origin'}).finally(()=>location.reload());
 });
 $('retry').addEventListener('click',()=>{identityError='';if(socket?.readyState!==1)connect();void getHosts().then(()=>{if(selected)void refreshIdentity();});});
