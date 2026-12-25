@@ -1,5 +1,5 @@
 # Tasks
 
-- [x] Light and unit tests
+- [x] Playback and unit tests
 - [ ] CI green
 - [ ] Seen on a real Windows screen

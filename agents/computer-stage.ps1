@@ -68,6 +68,7 @@ public static class Native {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
   [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint MapVirtualKeyEx(uint code, uint kind, IntPtr layout);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScanEx(char c, IntPtr layout);
   public static IntPtr Layout() { uint pid; return GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), out pid)); }
   public static int VkOfScan(int scan, IntPtr layout) { return (int)MapVirtualKeyEx((uint)scan, 3, layout); }
   public static string LabelOf(int vk, IntPtr layout) {
@@ -107,9 +108,8 @@ public class Stage {
   readonly ScaleTransform size = new ScaleTransform(1, 1);
   Talk talk;
   Window board, pointer; IntPtr boardHandle, pointerHandle;
-  public Border Panel; Border sheen;
-
-  Border sweep; TranslateTransform slide; TextBlock caption, tail; Ellipse ring; Polygon arrow;
+  public Border Panel; Border sheen; TextBlock caption, tail; Ellipse ring; Polygon arrow;
+  DispatcherTimer replay; string replayText = ""; int replayAt;
   DispatcherTimer quiet, idle, glide; bool atTop, manualDock; public bool KeyboardDismissed { get; private set; } string typed = "";
   int fromX, fromY, toX, toY; DateTime glideFrom;
 
@@ -174,11 +174,6 @@ public class Stage {
       GradientStops = new GradientStopCollection { new GradientStop(C(95, 255, 255, 255), 0), new GradientStop(C(14, 255, 255, 255), 0.28), new GradientStop(C(0, 255, 255, 255), 0.5), new GradientStop(C(40, 186, 230, 253), 1) } } };
     glass.Children.Add(sheen);
     glass.Children.Add(new Border { Padding = new Thickness(12, 9, 12, 11), Child = rows });
-    // Work without key presses (files, code) passes over the keys as a violet light. A lit key still means a real press.
-    slide = new TranslateTransform(-1, 0);
-    sweep = new Border { CornerRadius = new CornerRadius(17), IsHitTestVisible = false, Opacity = 0, Background = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0), RelativeTransform = slide,
-      GradientStops = new GradientStopCollection { new GradientStop(C(0, 167, 139, 250), 0.25), new GradientStop(C(150, 167, 139, 250), 0.5), new GradientStop(C(0, 167, 139, 250), 0.75) } } };
-    glass.Children.Add(sweep);
     return new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1.3), Child = glass, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 12), LayoutTransform = size,
       Background = Ink(118, 9, 24, 42), BorderBrush = Fade(C(225, 255, 255, 255), 0, C(70, 186, 230, 253), 0.6, C(150, 255, 255, 255), 1) };
   }
@@ -293,15 +288,26 @@ public class Stage {
     foreach (int vk in pressed) Down(vk, hold);
     Tail(c < 32 ? " " : c.ToString());
   }
-  // Each call lasts a few seconds, so the light goes out by itself if the work stops reporting.
-  public void Working(bool on) {
-    if (!on) { slide.BeginAnimation(TranslateTransform.XProperty, null); sweep.BeginAnimation(UIElement.OpacityProperty, null); return; }
-    slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-0.8, 0.8, TimeSpan.FromMilliseconds(1600)) { RepeatBehavior = new RepeatBehavior(TimeSpan.FromMilliseconds(3200)) });
-    var shine = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
-    shine.KeyFrames.Add(new DiscreteDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.Zero)));
-    shine.KeyFrames.Add(new DiscreteDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(3200))));
-    sweep.BeginAnimation(UIElement.OpacityProperty, shine);
+  // Plays text that was written to a file over the keys, one character at a time. Nothing is typed.
+  public void Replay(string text) {
+    StopReplay(); tail.Text = typed = "";
+    if (string.IsNullOrEmpty(text)) return;
+    replayText = text.Length > 120 ? text.Substring(0, 120) : text; replayAt = 0;
+    if (replay == null) replay = Timer(55, ReplayStep);
+    replay.Start();
   }
+  public void ReplayStep() {
+    if (replayAt >= replayText.Length) { replay.Stop(); return; }
+    char c = replayText[replayAt++];
+    short scan = c == '\n' ? (short)0x0D : Native.VkKeyScanEx(c, layout);
+    if (scan != -1) {
+      int state = (scan >> 8) & 0xFF;
+      if ((state & 6) == 6) Down(0xA5, false); else if ((state & 1) != 0) Down(0xA0, false);
+      Down(scan & 0xFF, false);
+    }
+    Tail(c < 32 ? " " : c.ToString()); if (idle != null) Rest();
+  }
+  void StopReplay() { if (replay != null && replay.IsEnabled) { replay.Stop(); tail.Text = typed = ""; } }
   public void Say(string text) { caption.Text = text.Length > 60 ? text.Substring(0, 60) : text; }
   public void Row(IDictionary row) {
     string kind = row["t"] as string; var list = row.Contains("v") ? row["v"] as IList : null; var v = new List<int>();
@@ -320,13 +326,13 @@ public class Stage {
     if (kind == "line" || kind == "state" || kind == "task" || kind == "mic" || kind == "draft") { if (talk != null) { Rest(); talk.Row(kind, row); } return; }
     Wake();
     if (kind == "say") Say(Convert.ToString(row["s"]));
-    else if (kind == "work") Working(v.Count == 0 || v[0] != 0);
+    else if (kind == "replay") Replay(Convert.ToString(row["s"]));
     else if (kind == "aim" && v.Count == 4) { fromX = v[0]; fromY = v[1]; toX = v[2]; toY = v[3]; glideFrom = DateTime.UtcNow; Clear(toX, toY); At(fromX, fromY); Arrow(); glide.Start(); }
     else if ((kind == "click" || kind == "mark") && v.Count >= 2) { glide.Stop(); Clear(v[0], v[1]); At(v[0], v[1]); Arrow(); Ring(1.15); }
     else if (kind == "scroll" && v.Count == 3) { glide.Stop(); At(v[0], v[1]); Arrow(); Ring(0.6); }
-    else if (kind == "keys") { tail.Text = typed = ""; foreach (int vk in v) Down(vk, false); }
-    else if (kind == "char" && v.Count >= 1) Char((char)v[0], v.GetRange(1, v.Count - 1), false);
-    else if (kind == "hidden") { Tail("\u2022"); foreach (var k in letters) k.Press(20); }
+    else if (kind == "keys") { StopReplay(); tail.Text = typed = ""; foreach (int vk in v) Down(vk, false); }
+    else if (kind == "char" && v.Count >= 1) { StopReplay(); Char((char)v[0], v.GetRange(1, v.Count - 1), false); }
+    else if (kind == "hidden") { StopReplay(); Tail("\u2022"); foreach (var k in letters) k.Press(20); }
   }
   public int Run(TextReader input, int idleSeconds) {
     idle = Timer(idleSeconds * 1000.0, () => Dispatcher.CurrentDispatcher.InvokeShutdown());
