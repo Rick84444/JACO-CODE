@@ -20,6 +20,7 @@ export const MAX_ROUNDS = 3;
 export const MAX_CODE_SUBMITS = 6;
 const ASSIGNMENT = /^asg-[a-f0-9-]{36}$/;
 const CLAIM = /^clm-[a-f0-9-]{36}$/;
+const REVIEW_ACTOR = /^chat:mcp-[A-Za-z0-9_-]{32}$/;
 const AGENT = /^(?:chat|computer):[\p{L}\p{N} ._#-]{1,60}$/u;
 const TASK_ID = /^[a-z][a-z0-9-]{0,47}$/;
 const GOAL = /^[A-Za-z0-9_.:-]{1,160}$/;
@@ -54,7 +55,7 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
   const inFlight = new Set();
 
   function project(a) {
-    return { id: a.id, requestId: a.requestId, goalId: a.goalId, task: { id: a.task.id, spec: a.task.spec }, stage: a.stage, round: a.round,
+    return { id: a.id, requestId: a.requestId, goalId: a.goalId, task: { id: a.task.id, spec: a.task.spec }, ...(a.reviewOnly === true ? {reviewOnly:true} : {}), stage: a.stage, round: a.round,
       testsBy: a.testsBy ?? null, codeBy: a.codeBy ?? null, auto: a.auto,
       lease: a.lease ? { agent: a.lease.agent, stage: a.lease.stage, until: a.lease.until } : null,
       cases: a.cases ?? null, codeSubmits: a.codeSubmits || 0, lastFailure: a.lastFailure ?? null, note: a.note ?? null, origin: a.origin,
@@ -80,10 +81,10 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
     const a = read(id); if (!a) throw refuse('ASSIGNMENT_NOT_FOUND', 404);
     return expire(a);
   }
-  function held(claimId, agent) {
+  function held(claimId, agent, reviewOnly = false) {
     if (!CLAIM.test(String(claimId || ''))) throw refuse('CLAIM_ID_INVALID');
     const a = current().find(x => x.lease?.claimId === claimId);
-    if (!a || a.lease.agent !== agent) throw refuse('CLAIM_NOT_HELD', 409);
+    if (!a || a.lease.agent !== agent || (a.reviewOnly === true) !== (reviewOnly === true)) throw refuse('CLAIM_NOT_HELD', 409);
     return a;
   }
 
@@ -130,7 +131,7 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
     // The sandbox is asynchronous: the claim could have expired, been released,
     // or been superseded. Reload the current assignment to fence the old result
     // and retain events recorded while the reviewer was working.
-    a = held(claimId, agent);
+    a = held(claimId, agent, a.reviewOnly === true);
     if (!check.accepted) { record(a, 'tests.refused', { agent, reason: String(check.reason).slice(0, 300) }); return { accepted: false, stage: 'TESTS', reason: check.reason }; }
     fs.writeFileSync(reviewFile(a.id), review, { mode: 0o600 });
     Object.assign(a, { reviewHash: sha(review), testsBy: agent, cases: check.total, codeSubmits: 0, lastFailure: null, lastCode: null });
@@ -141,7 +142,7 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
     if (typeof code !== 'string' || !code.trim() || code.length > MAX_CODE) throw refuse('CODE_INVALID');
     const claimId = a.lease.claimId;
     const report = await testCode({ review: reviewFile(a.id), reviewHash: a.reviewHash, taskId: a.task.id }, code);
-    a = held(claimId, agent);
+    a = held(claimId, agent, a.reviewOnly === true);
     // Do not promote a candidate merely because a reviewer returned accepted.
     if (typeof report?.accepted !== 'boolean' || (report.accepted === true && (report.codeHash !== sha(code) || report.reviewHash !== a.reviewHash ||
         !Number.isSafeInteger(a.cases) || a.cases < 1 || report.passed !== a.cases || report.total !== a.cases)))
@@ -160,11 +161,16 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
   }
 
   return {
-    /** @param {{ requestId?: any, goalId?: any, taskId?: any, spec?: any, auto?: any, origin?: string }} [input] */
-    create({ requestId, goalId, taskId, spec, auto = {}, origin = 'local' } = {}) {
+    /** @param {{ requestId?: any, goalId?: any, taskId?: any, spec?: any, auto?: any, origin?: string, reviewOnly?: boolean }} [input] */
+    create({ requestId, goalId, taskId, spec, auto = {}, origin = 'local', reviewOnly = false } = {}) {
       if (!REQUEST.test(String(requestId || ''))) throw refuse('REQUEST_ID_INVALID');
+      if (reviewOnly && (!REVIEW_ACTOR.test(origin) || auto?.tests || auto?.code)) throw refuse('REVIEW_ONLY_ASSIGNMENT_REQUIRED',403);
       const existing = all().find(a => a.requestId === requestId);
-      if (existing) return { ...project(existing), duplicate: true };
+      if (existing) {
+        if ((existing.reviewOnly === true || reviewOnly) && ((existing.reviewOnly === true) !== (reviewOnly === true) || existing.origin !== origin ||
+            existing.task.id !== taskId || existing.task.spec !== spec || existing.goalId !== (goalId || null))) throw refuse('REQUEST_CONFLICT',409);
+        return { ...project(existing), duplicate: true };
+      }
       if (goalId !== undefined && goalId !== null && goalId !== '' && !GOAL.test(String(goalId))) throw refuse('GOAL_ID_INVALID');
       if (!TASK_ID.test(String(taskId || ''))) throw refuse('TASK_ID_INVALID');
       if (typeof spec !== 'string' || spec.trim().length < 10 || spec.length > MAX_SPEC) throw refuse('TASK_SPEC_INVALID');
@@ -174,7 +180,7 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
       if (roles.tests && roles.tests === roles.code) throw refuse('ROLES_MUST_DIFFER');
       const a = { schema: 'jaco.tool-workshop-assignment/v1', id: `asg-${randomUUID()}`, requestId, goalId: goalId || null,
         task: { id: String(taskId), spec }, stage: 'TESTS', round: 1, codeSubmits: 0, lease: null, origin: String(origin).slice(0, 120),
-        auto: roles, createdAt: at(), history: [] };
+        auto: roles, ...(reviewOnly ? { reviewOnly: true } : {}), createdAt: at(), history: [] };
       return project(record(a, 'created', { origin: a.origin, auto: roles }));
     },
     list({ goalId } = {}) { return current().filter(a => !goalId || a.goalId === goalId).map(project); },
@@ -196,26 +202,26 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
       return out;
     },
     /** Hand the agent its current role, or the oldest open one it may take; null when there is nothing for it. */
-    next({ agent }) {
-      if (!AGENT.test(String(agent || ''))) throw refuse('AGENT_INVALID');
-      const assignments = current();
+    next({ agent, reviewOnly = false }) {
+      if (!AGENT.test(String(agent || '')) || (reviewOnly && !REVIEW_ACTOR.test(agent))) throw refuse('AGENT_INVALID');
+      const assignments = current().filter(a => (a.reviewOnly === true) === (reviewOnly === true));
       const mine = assignments.find(a => a.lease?.agent === agent);
       if (mine) return claimView(mine);
       const open = assignments.find(a => mayTake(a, agent));
       return open ? claimView(lease(open, agent, agent.startsWith('computer:') ? COMPUTER_LEASE_MS : LEASE_MS)) : null;
     },
     /** Give a held role back without doing it. */
-    release({ claimId, agent, reason }) {
-      const a = held(claimId, agent);
+    release({ claimId, agent, reason, reviewOnly = false }) {
+      const a = held(claimId, agent, reviewOnly);
       a.lease = null; record(a, 'role.released', { agent, ...(reason ? { reason: String(reason).slice(0, 300) } : {}) });
       return project(a);
     },
     /**
      * The work for a held role: review (TESTS), code (CODE) or verdict + reason (DEBUG).
-     * @param {{ claimId?: any, agent?: any, review?: any, code?: any, verdict?: any, reason?: any }} [input]
+     * @param {{ claimId?: any, agent?: any, review?: any, code?: any, verdict?: any, reason?: any, reviewOnly?: boolean }} [input]
      */
-    async submit({ claimId, agent, review, code, verdict, reason } = {}) {
-      const a = held(claimId, agent);
+    async submit({ claimId, agent, review, code, verdict, reason, reviewOnly = false } = {}) {
+      const a = held(claimId, agent, reviewOnly);
       if (a.stage === 'TESTS' || a.stage === 'CODE') {
         if (inFlight.has(claimId)) throw refuse('ASSIGNMENT_SUBMIT_IN_PROGRESS', 409);
         inFlight.add(claimId);

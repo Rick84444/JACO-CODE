@@ -1813,7 +1813,7 @@ const notifyPhone = async (action) => {
       relayProtocol: 'JACO-SEMANTIC-RELAY/1',
       // Capability truth for preflight: chats and the gateway read this instead of calling a tool
       // that can only refuse. Same consent the workshop routes enforce, one truth.
-      capabilities: { toolWorkshop: workshopConsent() },
+      capabilities: { toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true } },
       seerLiveWorkstream: true,
       evidence: 'RUNTIME_SELF_REPORT',
     });
@@ -3351,23 +3351,31 @@ const notifyPhone = async (action) => {
   const workshopJob = (req: express.Request, origin: string) => toolWorkshop.start({ requestId: req.body?.requestId, task: req.body?.task,
     provider: req.body?.provider, model: req.body?.model, maxIterations: req.body?.maxIterations, budgetUsd: req.body?.budgetUsd, goalId: req.body?.goalId, origin });
   const workshopChat = (req: express.Request) => agentName(req.body?.chat || 'assistant');
+  const workshopReviewOnly = (req: express.Request) => {
+    if (req.body?.reviewOnly !== true) return false;
+    const policy = workshopConsent();
+    if (!policy.remoteEnabled || policy.modelEnabled || !/^mcp-[A-Za-z0-9_-]{32}$/.test(String(req.body?.chat || '')))
+      throw Object.assign(new Error('WORKSHOP_REVIEW_ONLY_REQUIRED'), { status: 403 });
+    return true;
+  };
   // A task with a spec but no tests (and no ref) becomes an assignment: separate agents write the tests and the code.
   const workshopAssignment = (req: express.Request, origin: string) => {
     const auto = { tests: req.body?.roles?.tests || null, code: req.body?.roles?.code || null };
     if ((auto.tests || auto.code) && !workshopConsent().modelEnabled) throw Object.assign(new Error('WORKSHOP_MODEL_EXECUTION_DISABLED'), { status: 403 });
     return toolWorkshop.assignments.create({ requestId: req.body?.requestId, goalId: req.body?.goalId,
-      taskId: req.body?.task?.id, spec: req.body?.task?.spec, auto, origin });
+      taskId: req.body?.task?.id, spec: req.body?.task?.spec, auto, origin, reviewOnly: workshopReviewOnly(req) });
   };
   const isAssignment = (req: express.Request) => Boolean(req.body?.task && !req.body.task.ref && req.body.task.review === undefined);
   app.post('/api/aura/workbench/link/develop/start', requireLocalUi, workshopRoute(req => { workshopAccess('act'); requireWorkshopOptIn(true);
+    if (workshopReviewOnly(req) && (!isAssignment(req) || req.body?.roles?.tests || req.body?.roles?.code)) throw Object.assign(new Error('REVIEW_ONLY_ASSIGNMENT_REQUIRED'), {status:403});
     return isAssignment(req) ? { assignment: workshopAssignment(req, workshopChat(req)) } : { job: workshopJob(req, workshopChat(req)) }; }));
   app.post('/api/aura/workbench/link/develop/next', requireLocalUi, workshopRoute(req => { workshopAccess('act'); requireWorkshopOptIn(true);
-    const role = toolWorkshop.assignments.next({ agent: workshopChat(req) });
+    const role = toolWorkshop.assignments.next({ agent: workshopChat(req), reviewOnly: workshopReviewOnly(req) });
     return role ? { role } : { role: null, message: 'Nothing for you on the Gameboard right now: no open role you may take.' }; }));
   app.post('/api/aura/workbench/link/develop/submit', requireLocalUi, workshopRoute(async req => { workshopAccess('act'); requireWorkshopOptIn(true);
-    const agent = workshopChat(req), claimId = req.body?.claimId;
-    if (req.body?.release === true) return { assignment: toolWorkshop.assignments.release({ claimId, agent, reason: req.body?.reason }) };
-    return { outcome: await toolWorkshop.assignments.submit({ claimId, agent, review: req.body?.review, code: req.body?.code, verdict: req.body?.verdict, reason: req.body?.reason }) }; }));
+    const agent = workshopChat(req), claimId = req.body?.claimId, reviewOnly = workshopReviewOnly(req);
+    if (req.body?.release === true) return { assignment: toolWorkshop.assignments.release({ claimId, agent, reason: req.body?.reason, reviewOnly }) };
+    return { outcome: await toolWorkshop.assignments.submit({ claimId, agent, review: req.body?.review, code: req.body?.code, verdict: req.body?.verdict, reason: req.body?.reason, reviewOnly }) }; }));
   app.post('/api/aura/workbench/link/develop/test', requireLocalUi, workshopRoute(async req => { workshopAccess('act'); requireWorkshopOptIn(true); return { review: await toolWorkshop.test({ taskRef: req.body?.taskRef, code: req.body?.code }) }; }));
   app.post('/api/aura/workbench/link/develop/status', requireLocalUi, workshopRoute(req => { workshopAccess('read');
     if (req.body?.jobId) return { job: toolWorkshop.status(req.body.jobId) };

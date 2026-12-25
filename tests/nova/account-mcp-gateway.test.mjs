@@ -1800,3 +1800,87 @@ test('expanded preview expiry preserves narrow mutation receipts without leaking
     }finally{Date.now=real;}
   }
 });
+
+test('private review-only assignment passes actual Lab with separate OAuth grants and refuses paid or legacy work',async t=>{
+  const {createToolWorkshop}=await import('../../runtime/src/server/connected/toolWorkshop.mjs');
+  const {agentName}=await import('../../runtime/src/server/connected/toolWorkshopAssignments.mjs');
+  const {tmpdir}=await import('node:os');const path=await import('node:path');
+  const {fileURLToPath}=await import('node:url');
+  const root=fs.mkdtempSync(path.join(tmpdir(),'jaco-gateway-private-assignment-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const agentsRoot=fileURLToPath(new URL('../../agents',import.meta.url));let starts=0;
+  const lab=createToolWorkshop({stateDir:root,agentsRoot,allowModels:()=>false,spawnImpl:()=>{starts++;throw Error('MODEL_START_NOT_ALLOWED');}});
+  const old=lab.assignments.create({requestId:'old-manual-001',taskId:'legacy',spec:'A previous assignment must not be touched.'});
+  const names=['jaco_develop_start','jaco_develop_next','jaco_develop_submit'];
+  const w=reviewerWorld('owner',names);let mode={remoteEnabled:true,modelEnabled:false,assignmentLeaseFenced:true};
+  let probes=0,flip=false;
+  const pc=await w.pc('owner',async rpc=>{
+    if(rpc.path==='/api/runtime/identity'){probes++;return identityFixture(flip&&probes%2===0?{...mode,modelEnabled:true}:mode);}
+    const b=rpc.body, agent=agentName(b.chat), ok=v=>({status:200,body:{success:true,...v}});
+    assert.equal(b.reviewOnly,true);assert.match(agent,/^chat:mcp-[A-Za-z0-9_-]{32}$/);
+    try{
+      if(rpc.path.endsWith('/develop/start'))return ok({assignment:lab.assignments.create({requestId:b.requestId,taskId:b.task.id,spec:b.task.spec,goalId:b.goalId,origin:agent,reviewOnly:true})});
+      if(rpc.path.endsWith('/develop/next'))return ok({role:lab.assignments.next({agent,reviewOnly:true})});
+      if(rpc.path.endsWith('/develop/submit'))return ok(b.release?{assignment:lab.assignments.release({claimId:b.claimId,agent,reviewOnly:true})}:{outcome:await lab.assignments.submit({...b,agent,reviewOnly:true})});
+      throw Error('unexpected path');
+    }catch(e){return {status:e.status||500,body:{success:false,error:e.message}};}
+  });
+  const a=(await w.connect('owner')).tokens.access_token,b=(await w.connect('owner')).tokens.access_token;
+  const call=(token,name,args={})=>w.call(token,name,{computer:PC,...args});
+  const task={id:'clamp',spec:'Export clamp(n,lo,hi) within its range.'};
+  const input={requestId:'review-only-create-001',task,chat:'Same name'};
+  const listed=(await(await w.rpc(a,'tools/list',{})).json()).result.tools.find(x=>x.name==='jaco_develop_start');
+  assert.deepEqual(Object.keys(listed.inputSchema.properties).sort(),['chat','computer','goalId','requestId','task']);
+  assert.deepEqual(listed.inputSchema.properties.task.required,['id','spec']);
+  for(const bad of [{task:{ref:'csv-parse'}},{task:{...task,review:'export const entry="x";'}},{provider:'claude-cli'},{roles:{tests:'codex-cli'}},{budgetUsd:1},{maxIterations:1}]){
+    const denied=await(await w.rpc(a,'tools/call',{name:'jaco_develop_start',arguments:{computer:PC,...input,...bad}})).json();
+    assert.equal(denied.result?.structuredContent?.error ?? denied.error?.code, 'REVIEW_ONLY_ASSIGNMENT_REQUIRED',JSON.stringify({bad,denied}));
+  }
+  assert.equal(pc.seen.length,0);assert.equal((await call(a,'jaco_develop_next',{chat:'Same name'})).structuredContent.role,null);
+  const created=(await call(a,'jaco_develop_start',input)).structuredContent;
+  assert.equal(created.stage,'TESTS',JSON.stringify({created,seen:pc.seen}));assert.match(created.assignmentId,/^asg-/);
+  assert.equal((await call(a,'jaco_develop_start',{...input,chat:'Renamed'})).structuredContent.assignmentId,created.assignmentId);
+  assert.equal((await call(a,'jaco_develop_start',{...input,task:{...task,spec:'Changed specification must conflict.'}})).structuredContent.error,'REQUEST_CONFLICT');
+  const tRole=(await call(a,'jaco_develop_next',{chat:'writer'})).structuredContent.role;
+  assert.equal(tRole.assignmentId,created.assignmentId);
+  // Another grant cannot submit the first grant's claim, even with its label.
+  const forbidden=await call(b,'jaco_develop_submit',{claimId:tRole.claimId,chat:'writer',release:true});
+  assert.equal(forbidden.structuredContent.error,'CLAIM_NOT_HELD');
+  const review=`export const entry='clamp'; export const cases=[{name:'inside',run:m=>m.clamp(5,0,10)===5},{name:'below',run:m=>m.clamp(-2,0,10)===0},{name:'above',run:m=>m.clamp(42,0,10)===10},{name:'bad',run:m=>{try{m.clamp(1,5,0);return false;}catch(e){return e instanceof RangeError;}}}];`;
+  const tested=(await call(a,'jaco_develop_submit',{claimId:tRole.claimId,chat:'new writer label',review})).structuredContent;
+  assert.equal(tested.outcome.stage,'CODE');assert.equal(tested.outcome.cases,4);
+  assert.equal((await call(a,'jaco_develop_next',{chat:'pretend different developer'})).structuredContent.role,null);
+  const c=(await call(b,'jaco_develop_next',{chat:'writer'})).structuredContent.role;assert.equal(c.stage,'CODE');assert.equal(c.review,undefined);
+  probes=0;flip=true;const denied=await call(b,'jaco_develop_submit',{claimId:c.claimId,chat:'writer',code:'export function clamp(){}'});assert.equal(denied.structuredContent.error,'TOOL_NOT_VERIFIED');flip=false;
+  const code='export function clamp(n,lo,hi){if(lo>hi)throw new RangeError();return Math.max(lo,Math.min(hi,n));}';
+  const done=(await call(b,'jaco_develop_submit',{claimId:c.claimId,chat:'writer',code})).structuredContent.outcome;
+  assert.deepEqual([done.stage,done.passed,done.total],['DONE',4,4]);
+  const final=lab.assignments.get(created.assignmentId);assert.equal(final.tool,code);assert.notEqual(final.testsBy,final.codeBy);
+  assert.equal(lab.assignments.get(old.id).stage,'TESTS');assert.equal(lab.assignments.get(old.id).lease,null);assert.equal(starts,0);
+});
+
+test('expiry during private assignment returns only narrow status, never a new task, code or claim',async()=>{
+  const {createMcpGateway}=await import('../../site/jacocode.com/mcp-gateway.mjs');
+  const real=Date.now,start=real();const id='asg-11111111-1111-1111-1111-111111111111';
+  const claimId='clm-22222222-2222-2222-2222-222222222222';
+  const cases=[
+    ['jaco_develop_start',{requestId:'expiry-assignment-01',task:{id:'fixture',spec:'Synthetic fixture work'}},{assignment:{id,stage:'TESTS',task:{spec:'private fixture detail'}}},'TESTS'],
+    ['jaco_develop_next',{chat:'fixture'},{role:{assignmentId:id,claimId,stage:'CODE',spec:'private fixture detail'}},'CODE'],
+    ['jaco_develop_submit',{claimId,chat:'fixture',code:'export function fixture(){}'},{outcome:{stage:'DONE',accepted:true,tool:'private fixture detail'}},'DONE'],
+  ];
+  for(const [name,args,body,stage] of cases){
+    let calls=0;
+    const token={sub:'synthetic-owner',exempt:true,expiresAt:start+3600000,scopes:['jaco.read','jaco.tools','jaco.write','jaco.goal'],grant:'fixture-grant'};
+    const gateway=createMcpGateway({origin:ORIGIN,verify:async()=>token,
+      reviewerPreviewConfig:JSON.stringify({subject:token.sub,deviceId:PC,issuedAtMs:start-1,expiresAtMs:start+1000,tools:[name]}),
+      link:()=>({hosts:async()=>[{deviceId:PC,online:true}],call:async(method,path)=>{
+        if(path==='/api/runtime/identity')return identityFixture({remoteEnabled:true,modelEnabled:false,assignmentLeaseFenced:true});
+        calls++;Date.now=()=>start+2000;return {status:200,body:{success:true,...body}};
+      }})});
+    try{
+      const result=(await(await gateway.handle(new Request(ORIGIN+'/mcp',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+'fixture'.repeat(10)},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:{computer:PC,...args}}})}))).json()).result;
+      assert.equal(calls,1);assert.equal(result.structuredContent.state,stage);assert.equal(result.structuredContent.resultWithheld,true);
+      if(name!=='jaco_develop_submit')assert.equal(result.structuredContent.assignmentId,id);
+      assert.ok(!JSON.stringify(result).includes('private fixture detail'));assert.ok(!JSON.stringify(result).includes(claimId));
+    }finally{Date.now=real;}
+  }
+});

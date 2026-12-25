@@ -18,7 +18,11 @@ const SCOPES = Object.freeze({
   jaco_act: 'jaco.write',
   jaco_develop_status: 'jaco.read',
   jaco_develop_test: 'jaco.write',
+  jaco_develop_start: 'jaco.goal',
+  jaco_develop_next: 'jaco.write',
+  jaco_develop_submit: 'jaco.write',
 });
+export const REVIEWER_ASSIGNMENT_TOOLS = Object.freeze(['jaco_develop_start','jaco_develop_next','jaco_develop_submit']);
 export const REVIEWER_PREVIEW_TOOLS = Object.freeze(Object.keys(SCOPES));
 const KEYS = ['subject', 'deviceId', 'issuedAtMs', 'expiresAtMs', 'tools'];
 const subjectPattern = /^[A-Za-z0-9_-]{1,160}$/;
@@ -56,7 +60,9 @@ function available(config, token, hosts, workshop, nowMs) {
   return config.tools.filter(name => token.scopes.includes(SCOPES[name]) &&
     // Test only when fresh runtime identity proves remote review-only mode;
     // status is intentionally available when the workshop is off.
-    (name !== 'jaco_develop_test' || (workshop?.remoteEnabled === true && workshop.modelEnabled === false)));
+    (name !== 'jaco_develop_test' || (workshop?.remoteEnabled === true && workshop.modelEnabled === false)) &&
+    (!REVIEWER_ASSIGNMENT_TOOLS.includes(name) || (workshop?.remoteEnabled === true && workshop.modelEnabled === false &&
+      workshop.assignmentLeaseFenced === true && typeof token.grant === 'string' && token.grant.length > 0 && token.grant.length <= 160)));
 }
 
 /** Return only experimental names; callers keep verified core tools separate. */

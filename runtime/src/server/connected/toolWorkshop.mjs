@@ -209,6 +209,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
   }
   const later = () => setImmediate(pump);
 
+  const requireReviewOnlyMode = input => { if (input?.reviewOnly === true && allowModels()) throw refuse('WORKSHOP_REVIEW_ONLY_REQUIRED',403); };
   const api = {
     providers: PROVIDERS,
     /** Built-in tasks a chat can develop against (their reviews stay hidden) and the most recent jobs. */
@@ -253,15 +254,15 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
     /** Development assignments: roles for separate agents, taken in turn. */
     assignments: {
       /** @param {any} input */
-      create(input) { const out = assignments.create(input); later(); return out; },
+      create(input) { requireReviewOnlyMode(input); const out = assignments.create(input); later(); return out; },
       list: (/** @type {any} */ input) => assignments.list(input),
       get: (/** @type {any} */ id) => assignments.get(id),
-      /** @param {{ agent: string }} input */
-      next(input) { if (String(input?.agent || '').startsWith('computer:')) throw refuse('AGENT_INVALID'); return assignments.next(input); },
+      /** @param {{ agent: string, reviewOnly?: boolean }} input */
+      next(input) { requireReviewOnlyMode(input); if (String(input?.agent || '').startsWith('computer:')) throw refuse('AGENT_INVALID'); return assignments.next(input); },
       /** @param {any} input */
-      release(input) { const out = assignments.release(input); later(); return out; },
+      release(input) { requireReviewOnlyMode(input); const out = assignments.release(input); later(); return out; },
       /** @param {any} input */
-      async submit(input) { const out = await assignments.submit(input); later(); return out; },
+      async submit(input) { requireReviewOnlyMode(input); const out = await assignments.submit(input); later(); return out; },
       pump: later,
     },
   };
