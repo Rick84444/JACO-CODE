@@ -209,7 +209,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     if (type !== 'scroll' && contextReader(current.root)(same[0]) !== target.context) throw refuse('SCREEN_CHANGED');
     if (type === 'set_value' && JSON.stringify(contentOf(same[0])) !== JSON.stringify(target.content)) throw refuse('SCREEN_CHANGED');
     // Exactly what was just seen: the executor and the bridge check it again, the bridge in the same moment as it acts.
-    return { title: String(w.name ?? ''), processId: w.processId, ...(type === 'set_value' ? target.content : {}) };
+    return { expected: { title: String(w.name ?? ''), processId: w.processId, ...(type === 'set_value' ? target.content : {}) }, node: same[0] };
   }
 
   return {
@@ -238,7 +238,12 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       if (!claimed.ok) throw refuse('SCREEN_TAKEN', 409, { turn: claimed });
       let receipt;
       try {
-        const expected = await recheck(view, target, type);
+        const { expected, node } = await recheck(view, target, type);
+        // Observation is asynchronous; an expired, revoked or reduced grant cannot authorize a later action.
+        const freshGrant = activeGrant();
+        if (!freshGrant) throw refuse('SCREEN_CONTROL_NOT_GRANTED', 403);
+        if (!allowed(freshGrant, view.process)) throw refuse('SCREEN_PROGRAM_NOT_GRANTED', 403);
+        if (!actionsOf(node, capabilities(freshGrant)).includes(action)) throw refuse('SCREEN_ACTION_NOT_AVAILABLE', 403);
         if (!taskEnabled(taskOf(type))) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
         // From here the action may have happened, so an error is an unknown outcome and not a refusal.
         receipt = await execute({ type, expected, hwnd: view.hwnd, selector: target.selector, ...(type === 'set_value' ? { text: typed } : {}),

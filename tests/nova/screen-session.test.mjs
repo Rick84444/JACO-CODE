@@ -190,3 +190,18 @@ test('revoking image consent while a fresh frame is pending withholds the late p
   assert.equal(view.imageUnavailable,'SCREEN_IMAGES_NOT_ALLOWED');
   assert.equal(d.log.length,0);
 });
+
+test('a late revocation of the local control grant prevents the actuator from executing',async()=>{
+  for(const changedGrant of [null,{...GRANT,allowed_processes:['code']},{...GRANT,allow_invoke:false}]){
+    const d=desktop({images:false});
+    let revoke=false;
+    const session=createScreenSession({taskEnabled:()=>true,observe:async hwnd=>{
+      const observed=await d.observe(hwnd);
+      if(revoke)d.grant=changedGrant;
+      return observed;
+    },execute:d.execute,listWindows:async()=>({ok:false}),grant:()=>d.grant,imagesAllowed:()=>false});
+    const v=await session.see({holder:'a',image:false});revoke=true;
+    await assert.rejects(session.act({holder:'a',viewId:v.viewId,element:numberOf(v,'Save'),action:'click',image:false}),/SCREEN_(CONTROL_NOT_GRANTED|PROGRAM_NOT_GRANTED|ACTION_NOT_AVAILABLE)/);
+    assert.equal(d.log.length,0,'revoked or reduced grant must not actuate');
+  }
+});
