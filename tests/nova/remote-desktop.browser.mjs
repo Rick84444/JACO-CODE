@@ -210,6 +210,18 @@ try {
       await page.locator('#workspace:visible').waitFor();
       assert.equal(await page.inputValue('#question'),'Unsent Android message','reconnect to the same PC preserves the unsent draft');
       assert.equal(await page.evaluate(()=>window.fixtureRequests.filter(p=>p==='/api/aura/chat').length),sentBefore,'no automatic send on reconnect');
+      await page.click('#focusChat');
+      await page.locator('#backFromChat:visible').waitFor();
+      assert.equal(await page.locator('#core .side').isHidden(),true);
+      assert.equal(await page.locator('.tabs').isHidden(),true);
+      assert.equal(await page.locator('textarea').count(),1);
+      await page.setViewportSize({width:390,height:430});
+      await page.locator('#question').focus();
+      assert.ok(await page.locator('#question').evaluate(el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}),'composer remains above resized phone viewport');
+      await page.click('#backFromChat');
+      assert.equal(await page.locator('.tabs').isVisible(),true);
+      assert.equal(await page.inputValue('#question'),'Unsent Android message');
+      await page.setViewportSize({width,height});
     }
     assert.deepEqual(errors,[]);
     await page.close();

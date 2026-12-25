@@ -576,6 +576,15 @@ function setupCall(){
 }
 function openFromHash(){const view=location.hash.slice(1).replace(/^chat$/,'core');if(views.includes(view)&&selected)selectView(view);}
 window.addEventListener('hashchange',openFromHash);
+const mobileChatMedia=matchMedia('(max-width: 520px)');
+function setMobileChatFocus(on){
+  const expanded=Boolean(on&&mobileChatMedia.matches&&activeView==='core'&&!$('workspace').hidden);
+  $('app').classList.toggle('mobile-chat-expanded',expanded);
+  if(expanded)requestAnimationFrame(showTalk);
+}
+$('focusChat').addEventListener('click',()=>{setMobileChatFocus(true);$('backFromChat').focus();});
+$('backFromChat').addEventListener('click',()=>{setMobileChatFocus(false);$('focusChat').focus();});
+mobileChatMedia.addEventListener('change',()=>{if(!mobileChatMedia.matches)setMobileChatFocus(false);});
 function selectView(view){const more=document.querySelector('.nav-more');if(more)more.open=false;if(views.includes(view))desk.open(view);}
 function changeDevice(next){
   if(selected===next)return;
@@ -670,6 +679,7 @@ const desk=desktop({
   activate(view){
     const changed=activeView!==view;
     activeView=view;
+    if(view!=='core')setMobileChatFocus(false);
     document.querySelectorAll('[data-view]').forEach(button=>button.setAttribute('aria-current',button.dataset.view===view?'page':'false'));
     if(changed&&view!=='terminal')void refresh(view).catch(e=>error(e.message));
   },

@@ -1,6 +1,7 @@
 // Swedish for JACO Link. The English text is the key, so a missing word shows English instead of nothing.
 // Technical words are kept and explained where they are first met.
 export const SV = {
+  'Full screen chat': 'Chatt i helskärm', 'Back': 'Tillbaka',
   'Terminal': 'Terminal',
   'New lines below': 'Nya rader nedanför',
   'Shows what JACO runs on the computer. Nothing can be typed here.': 'Visar vad JACO kör på datorn. Här går det inte att skriva.',
