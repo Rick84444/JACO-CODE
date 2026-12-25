@@ -33,7 +33,7 @@ try {
         const { id, path } = JSON.parse(data);
         if (path !== '/api/runtime/identity') return;
         const status = window.fixtureIdentityOk ? 200 : 503;
-        const body = window.fixtureIdentityOk ? { success: true, version: '0.25.26', executionProfile: 'full' } : { error: window.fixtureIdentityError };
+        const body = window.fixtureIdentityOk ? { success: true, version: '0.25.27', executionProfile: 'full' } : { error: window.fixtureIdentityError };
         queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'rpc_result', id, status, body }) })));
       }
     };
