@@ -63,9 +63,9 @@ test('no answer is said plainly', async () => {
 test('the place is remembered as plain numbers only', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glass-')), store = glassPlaceStore(path.join(dir, 'a', 'place.json'));
   assert.equal(store.read(), null);
-  store.write({ x: 10, y: 'evil', w: 300, h: 200, folded: true, small: 1, extra: 'x' });
-  assert.deepEqual(store.read(), { x: 10, y: null, w: 300, h: 200, folded: true, small: false });
-  assert.deepEqual(glassPlace(null), { x: null, y: null, w: 400, h: 210, folded: false, small: false });
+  store.write({ x: 10, y: 'evil', w: 300, h: 200, folded: true, small: 1, keyboardHidden:true, extra: 'x' });
+  assert.deepEqual(store.read(), { x: 10, y: null, w: 300, h: 200, folded: true, small: false, keyboardHidden:true });
+  assert.deepEqual(glassPlace(null), { x: null, y: null, w: 400, h: 210, folded: false, small: false, keyboardHidden:false });
   fs.rmSync(dir, { recursive: true });
 });
 
@@ -138,4 +138,14 @@ $w = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]${first.hwnd}); 
   send({ t: 'test', s: 'prove' }); assert.equal((await next(4, r => r.t === 'proof')).height, 38);
   send({ t: 'test', s: 'small' });
   assert.deepEqual([(await next(1, r => r.t === 'place')).p.small, (await next(1, r => r.t === 'place')).p.x], [true, null]);
+  send({t:'test',s:'moveKeyboard'});send({t:'test',s:'prove'});
+  const moved=await next(5,r=>r.t==='proof');
+  assert.notEqual(moved.keyboardLeft,first.keyboardLeft);
+  assert.equal(moved.keyboardPassThrough,true);
+  send({t:'test',s:'hideKeyboard'});send({t:'warm'});send({t:'test',s:'prove'});
+  const hidden=await next(6,r=>r.t==='proof');
+  assert.deepEqual([hidden.keyboardHidden,hidden.keyboardVisible],[true,false],'actual work cannot reopen the dismissed keyboard');
+  send({t:'test',s:'showKeyboard'});send({t:'test',s:'prove'});
+  const restored=await next(7,r=>r.t==='proof');
+  assert.deepEqual([restored.keyboardHidden,restored.keyboardVisible,restored.keyboardPassThrough],[false,true,true]);
 });

@@ -34,24 +34,34 @@ $form = New-Object Windows.Forms.Form
 $form.Text = 'JACO'
 $form.Size = New-Object Drawing.Size 900, 560
 $form.MinimumSize = New-Object Drawing.Size 520, 320
-$form.BackColor = [Drawing.ColorTranslator]::FromHtml('#0B0F14')
+$form.BackColor = [Drawing.ColorTranslator]::FromHtml('#000000')
 $form.ForeColor = [Drawing.ColorTranslator]::FromHtml('#E8EEF6')
 $form.Font = New-Object Drawing.Font 'Segoe UI', 10
 $form.StartPosition = 'Manual'
 $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $form.Location = New-Object Drawing.Point ([Math]::Max($area.Left, $area.Right - 924)), ([Math]::Max($area.Top, $area.Bottom - 584))
+$header = New-Object Windows.Forms.Panel
+$header.Dock = 'Top'; $header.Height = 38; $header.BackColor = [Drawing.Color]::Black
 $head = New-Object Windows.Forms.Label
-$head.Dock = 'Top'; $head.Height = 34; $head.Padding = New-Object Windows.Forms.Padding 14, 8, 14, 0
+$head.Dock = 'Fill'; $head.Padding = New-Object Windows.Forms.Padding 8, 9, 8, 0
 $head.Font = New-Object Drawing.Font 'Segoe UI Semibold', 12
 $head.ForeColor = [Drawing.ColorTranslator]::FromHtml('#FFFFFF')
 $head.Text = 'JACO'
+$logo = New-Object Windows.Forms.PictureBox
+$logo.Dock = 'Left'; $logo.Width = 110; $logo.SizeMode = 'Zoom'
+$logoFile = Join-Path $PSScriptRoot 'jaco-logo.png'
+try {
+  if (Test-Path -LiteralPath $logoFile) { $logo.Image = [Drawing.Image]::FromFile($logoFile); $header.Controls.Add($head); $header.Controls.Add($logo) }
+  else { $header.Controls.Add($head) }
+} catch { $header.Controls.Add($head) }
 $box = New-Object Windows.Forms.RichTextBox
 $box.Dock = 'Fill'; $box.ReadOnly = $true; $box.TabStop = $false
-$box.BorderStyle = 'None'; $box.BackColor = [Drawing.ColorTranslator]::FromHtml('#10161F')
+$box.BorderStyle = 'None'; $box.BackColor = [Drawing.ColorTranslator]::FromHtml('#000000')
 $box.ForeColor = [Drawing.ColorTranslator]::FromHtml('#C9D4E3')
 $box.Font = New-Object Drawing.Font 'Segoe UI', 10
 $box.DetectUrls = $false
-$form.Controls.Add($box); $form.Controls.Add($head)
+$box.Font = New-Object Drawing.Font 'Consolas', 10
+$form.Controls.Add($box); $form.Controls.Add($header)
 $stream = New-Object IO.FileStream $Feed, 'Open', 'Read', 'ReadWrite, Delete'
 $script:open = 0; $script:quiet = [Diagnostics.Stopwatch]::StartNew(); $script:beat = [Diagnostics.Stopwatch]::StartNew()
 $script:pending = ''
@@ -96,7 +106,7 @@ $form.CreateControl()
 $dark = 1; [void][JacoShow]::DwmSetWindowAttribute($form.Handle, 20, [ref]$dark, 4)
 [void][JacoShow]::ShowWindow($form.Handle, 4)
 [Windows.Forms.Application]::Run($form)
-$timer.Stop(); $stream.Close()
+$timer.Stop(); $stream.Close(); if ($logo.Image) { $logo.Image.Dispose() }
 [IO.File]::WriteAllText($closed, '1')
 Remove-Item -LiteralPath $alive, $Feed -Force
 `;
@@ -136,11 +146,20 @@ function lineReader(show) {
   };
 }
 
-export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), language = () => 'en', secrets = () => [], pid = process.pid, now = Date.now, spawnImpl = spawn }) {
+export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), language = () => 'en', secrets = () => [], pid = process.pid, now = Date.now, spawnImpl = spawn, logoPath = null }) {
   let feed = null, openedAt = 0, quietUntil = 0, count = 0, cursor = null, timer = null;
   // The latest rows, in memory only, for the person's own JACO Link page. The numbers keep rising when JACO restarts.
   const screen = []; let row = now();
   const words = () => WORDS[language() === 'sv' ? 'sv' : 'en'];
+  // Same real child output, with known runtime credentials masked before rendering.
+  const safe = value => {
+    let text=String(value??'');
+    try {
+      const known=[...new Set(secrets().flatMap(s=>typeof s==='string'?s.split(/\r?\n/).filter(Boolean):[]))].sort((a,b)=>b.length-a.length);
+      for(const secret of known)text=text.split(secret).join('[secret]');
+    }catch{/* pattern-based redaction remains */}
+    return plainText(text);
+  };
   const exists = file => { try { return fs.statSync(file); } catch { return null; } };
 
   function isOpen() {
@@ -165,6 +184,8 @@ export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), lang
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const viewer = path.join(dir, 'show-work.ps1'), opener = path.join(dir, 'open-window.vbs');
       fs.writeFileSync(viewer, VIEWER); fs.writeFileSync(opener, OPENER);
+      // The exact shipped branding asset, not a second or downloaded logo.
+      try { if (logoPath && fs.lstatSync(logoPath).isFile()) fs.copyFileSync(logoPath, path.join(dir,'jaco-logo.png')); } catch { /* text fallback */ }
       feed = path.join(dir, `work-${pid}-${++count}.jsonl`);
       for (const end of ['.alive', '.closed']) fs.rmSync(feed + end, { force: true });
       fs.writeFileSync(feed, [{ k: 'title', t: words().title }, { k: 'note', t: words().hint }, { k: 'note', t: '' }].map(row => JSON.stringify(row) + '\n').join('') + text, { mode: 0o600 });
@@ -175,9 +196,9 @@ export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), lang
       return true;
     } catch { return false; } // The work matters more than the picture of it.
   }
-  const started = (who, tool, target = '') => ({ k: 'cmd', p: `${oneLine(who).slice(0, 24)} > `, t: [oneLine(tool), oneLine(target)].filter(Boolean).join(' ').slice(0, MAX_LINE) });
+  const started = (who, tool, target = '') => ({ k: 'cmd', p: `${oneLine(safe(who)).slice(0, 24)} > `, t: [oneLine(tool), oneLine(safe(target))].filter(Boolean).join(' ').slice(0, MAX_LINE) });
   const printed = value => {
-    const lines = plainText(value).split('\n').map(line => line.trimEnd()).filter(Boolean), left = lines.length - MAX_LINES;
+    const lines = safe(value).split('\n').map(line => line.trimEnd()).filter(Boolean), left = lines.length - MAX_LINES;
     return [...lines.slice(0, MAX_LINES).map(line => ({ k: 'out', t: '  ' + line.slice(0, MAX_LINE) })), ...(left > 0 ? [{ k: 'note', t: `  ... ${left} ${words().more}` }] : [])];
   };
   const ended = (tool, state, exitCode) => ({ k: ['ok', 'verified'].includes(state) ? 'ok' : state === 'failed' ? 'bad' : 'warn', end: true,
@@ -221,14 +242,19 @@ export function createWorkWindow({ bus, dir, enabled = workWindowEnabled(), lang
       write([started(who, tool, target)]);
       let live = 0;
       const lines = lineReader(list => {
-        const room = Math.max(0, MAX_LIVE_LINES - live), rows = list.slice(0, room).map(line => ({ k: 'out', t: '  ' + line.slice(0, MAX_LINE) }));
+        const room = Math.max(0, MAX_LIVE_LINES - live), rows = list.slice(0, room).map(line => ({ k: 'out', t: '  ' + safe(line).slice(0, MAX_LINE) }));
         live += list.length;
         write(rows);
       });
       const print = chunk => { try { lines.push(chunk); } catch { /* display only */ } };
+      // The executor emits this only after a real child-process spawn.
+      const processStarted = info => {
+        if (Number.isSafeInteger(info?.pid) && info.pid>0 && typeof info?.program==='string' && /^[A-Za-z0-9._-]{1,60}$/.test(info.program))
+          write([{k:'note',t:'  '+info.program+'  PID '+info.pid}]);
+      };
       const rest = value => { lines.end(); return live ? (live > MAX_LIVE_LINES ? [{ k: 'note', t: `  ... ${live - MAX_LIVE_LINES} ${words().more}` }] : []) : printed(value); };
       try {
-        const result = await run(print);
+        const result = await run(print, processStarted);
         try { write([...rest(textOf(result)), ended(tool, stateOf(result), result?.exitCode)]); } catch { /* display only */ }
         return result;
       } catch (error) {
