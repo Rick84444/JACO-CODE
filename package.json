@@ -112,5 +112,10 @@
     "runtime/*.cmd",
     ".mcp.json",
     ".vscode/mcp.json"
-  ]
+  ],
+  "overrides": {
+    "pm2": {
+      "semver": "7.8.6"
+    }
+  }
 }
