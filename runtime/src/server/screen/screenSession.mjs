@@ -173,13 +173,15 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     return picture ? { observed, open, image: { data: picture.png.toString('base64'), mimeType: 'image/png', width: picture.width, height: picture.height, scale: picture.scale, at: live.at, frame: live.seq } } : { observed, open, reason: 'WINDOW_NOT_IN_FRAME' };
   }
 
-  async function look({ holder, hwnd, image = true }) {
+  async function look({ holder, hwnd, image = true, authorize = () => {} }) {
+    authorize();
     if (!taskEnabled('desktop-observe')) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
     const off = !image ? null : !imagesAllowed() ? 'SCREEN_IMAGES_NOT_ALLOWED' : !taskEnabled('screenshot') ? 'SCREEN_IMAGES_TURNED_OFF' : null;
     const { observed, open, ...picture } = image && !off ? await lookWithImage(hwnd)
       : await Promise.all([observeNow(hwnd), windowsNow()]).then(([observed, open]) => ({ observed, open, reason: off }));
     // The user may turn observation or images off while we await a fresh frame.
     // Consent is checked again after the last asynchronous boundary before delivery.
+    authorize();
     if (!taskEnabled('desktop-observe')) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
     if (picture.image && (!imagesAllowed() || !taskEnabled('screenshot'))) {
       delete picture.image;
@@ -213,11 +215,12 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
   }
 
   return {
-    async see({ holder = 'local', hwnd, image = true } = {}) {
+    async see({ holder = 'local', hwnd, image = true, authorize = () => {} } = {}) {
       if (hwnd !== undefined && (!Number.isSafeInteger(hwnd) || hwnd <= 0)) throw refuse('SCREEN_WINDOW_INVALID', 400);
-      return look({ holder, hwnd, image });
+      return look({ holder, hwnd, image, authorize });
     },
-    async act({ holder = 'local', label = 'An assistant', viewId, element, action, text: typed, image = true, done = false } = {}) {
+    async act({ holder = 'local', label = 'An assistant', viewId, element, action, text: typed, image = true, done = false, authorize = () => {} } = {}) {
+      authorize();
       const type = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : null;
       if (!type) throw refuse('SCREEN_ACTION_NOT_SUPPORTED', 400);
       if (action === 'type' && (typeof typed !== 'string' || !typed || typed.length > 2000)) throw refuse('SCREEN_TEXT_REQUIRED', 400);
@@ -239,6 +242,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       let receipt;
       try {
         const { expected, node } = await recheck(view, target, type);
+        authorize();
         // Observation is asynchronous; an expired, revoked or reduced grant cannot authorize a later action.
         const freshGrant = activeGrant();
         if (!freshGrant) throw refuse('SCREEN_CONTROL_NOT_GRANTED', 403);
@@ -256,7 +260,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       // Without a reading afterwards nobody knows what happened; "no change" needs one.
       const outcome = receipt?.success !== true || !receipt.after_hash || receipt.result?.readBack === false ? 'UNKNOWN' : receipt.verified === true ? 'CHANGED' : 'NO_CHANGE_SEEN';
       let next = null;
-      try { next = await look({ holder, hwnd: view.hwnd, image }); } catch (error) { next = { unavailable: error.message }; }
+      try { next = await look({ holder, hwnd: view.hwnd, image, authorize }); } catch (error) { next = { unavailable: error.message }; }
       if (done) turn.release(holder);
       return { outcome, action, element, receiptId: receipt?.action_id ?? null, view: { ...next, turn: turn.status(holder) } };
     },
