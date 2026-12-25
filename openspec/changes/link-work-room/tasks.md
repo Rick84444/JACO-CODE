@@ -1,0 +1,4 @@
+- [x] Overview read, Link allow list, Work view
+- [x] Unit tests, parity with desktop tree and progress
+- [ ] CI green
+- [ ] Verify on a paired computer: overview, tree, pause and resume

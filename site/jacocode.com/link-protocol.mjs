@@ -122,6 +122,7 @@ const READS = new Set([
   '/api/aura/workbench/link/connections', // MCP connections the operator shares on this computer
   '/api/aura/workbench/health', // read-only Computer Health report
   '/api/aura/work/screen', // the work window's latest rows; the computer then sends new ones for a short while
+  '/api/aura/workbench/link/overview', // bounded: live missions, what the team does, money in the last 30 days
 ]);
 const WRITES = new Set([
   '/api/aura/chat',
@@ -157,7 +158,7 @@ const WRITES = new Set([
   '/api/aura/workbench/link/develop/next', // take the Gameboard's next open workshop role (tests, code or debug) with a lease
   '/api/aura/workbench/link/develop/submit', // hand in the work for a held role, or give the role back
 ]);
-const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer)$/;
+const MISSION = /^\/api\/aura\/workbench\/missions\/([A-Za-z0-9_.:-]{1,120})\/(cancel|steer|pause|resume)$/;
 const APPROVAL = /^\/api\/aura\/workbench\/approvals\/([A-Za-z0-9_.:-]{1,120})\/decision$/;
 
 export function permittedRemoteCall(method, path) {

@@ -169,6 +169,7 @@ import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
 import { createPlanComments, createBoardStart, createGoalIntake, canonicalPlanRows, planView, withObservedBoardExecutors } from "./src/server/connected/auraPlan.mjs";
 import { createLiveView } from './src/server/connected/liveView.mjs';
 import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
+import { linkOverview } from './src/server/connected/linkOverview.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { createToolWorkshop, reportToMemory, workshopConsent } from './src/server/connected/toolWorkshop.mjs';
@@ -3186,6 +3187,21 @@ const notifyPhone = async (action) => {
     res.setHeader('Cache-Control', 'no-store');
     try { res.json({ success: true, ...readTeamBoard(teamFile) }); }
     catch { res.status(503).json({ success: false, error: 'TEAM_BOARD_UNAVAILABLE' }); }
+  });
+  app.get('/api/aura/workbench/link/overview', requireLocalUi, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    let missions: any[] | null = null, team: any = null, money: any = null;
+    try {
+      missions = connectedRuntime.bus.listMissions(30).map((base: any) => {
+        try {
+          const current = connectedRuntime.novaMissions.get(base.id);
+          return { ...base, status: current.status, paused: current.paused, cancelRequested: current.cancelRequested };
+        } catch { return { ...base, status: 'UNOBSERVED' }; }
+      });
+    } catch { /* stays null: the page says it cannot be read */ }
+    try { team = readTeamBoard(teamFile); } catch { /* stays null */ }
+    try { money = await readStripeRevenue(false); } catch { /* stays null */ }
+    res.json(linkOverview({ missions, team, money }));
   });
   // Only the operator starts the board over, from JACO's own page. A chat or an agent has no origin and is refused.
   app.post('/api/aura/gameboard/start-over', requireLocalUiSameOrigin, (req, res) => {
