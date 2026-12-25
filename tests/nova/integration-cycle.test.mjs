@@ -41,6 +41,11 @@ test('real hidden service survives a workspace executor reconstruction without d
   const stale=await w.execute({type:'repo-service',data:{id:'web',action:'status'}},c);assert.equal(stale.state,'STALE');
   await assert.rejects(w.execute({type:'repo-service',data:{id:'web',action:'start'}},c),/SERVICE_SOURCE_CHANGED/);
   const stopped=await w.execute({type:'repo-service',data:{id:'web',action:'stop'}},c);assert.equal(stopped.state,'STOPPED');
+  // A stopped service may retain its ownership record. Starting a new process
+  // must use the exact prior record digest, rather than assuming it is absent.
+  const next=await w.execute({type:'repo-service',data:{id:'web',action:'start'}},c);
+  assert.equal(next.state,'READY');
+  assert.equal((await w.execute({type:'repo-service',data:{id:'web',action:'stop'}},c)).state,'STOPPED');
 });
 
 test('preflight is lease protected, selected fields are durable and graph keeps earlier receipts after restart',t=>{

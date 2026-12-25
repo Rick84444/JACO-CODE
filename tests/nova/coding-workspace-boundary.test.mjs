@@ -131,3 +131,18 @@ test('file changed while scratch file is being synced is not overwritten',async 
   assert.equal(fs.readFileSync(target,'utf8'),'concurrent change');
   assert.deepEqual(fs.readdirSync(path.dirname(target)),['shared.txt']);
 });
+
+test('exclusive scratch collision does not delete a file owned by another operation',async t=>{
+  const {root,contract,workspace}=fixture(t);
+  const {default:crypto}=await import('node:crypto');
+  const target=path.join(root,'src','shared.txt');
+  const id='00000000-0000-4000-8000-000000000001';
+  const foreign=target+'.'+id+'.tmp';
+  fs.writeFileSync(target,'original');fs.writeFileSync(foreign,'other operation');
+  const uuid=crypto.randomUUID;crypto.randomUUID=()=>id;
+  try {
+    await assert.rejects(workspace.execute({type:'repo-write',data:{path:'src/shared.txt',content:'planned change'}},contract),{code:'EEXIST'});
+  } finally { crypto.randomUUID=uuid; }
+  assert.equal(fs.readFileSync(foreign,'utf8'),'other operation');
+  assert.equal(fs.readFileSync(target,'utf8'),'original');
+});

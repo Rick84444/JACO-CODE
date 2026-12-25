@@ -82,9 +82,10 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
     // Preserve executable mode: a content-identical write must not silently
     // alter the Git tree and bypass post-write verification or the commit gate.
     const existingMode = fs.existsSync(absolute) ? fs.statSync(absolute).mode & 0o7777 : null;
-    let fd;
+    let fd, ownsScratch = false;
     try {
       fd = fs.openSync(temp, 'wx', 0o600);
+      ownsScratch = true;
       fs.writeFileSync(fd, content, 'utf8');
       if (existingMode !== null && process.platform !== 'win32') fs.fchmodSync(fd, existingMode);
       fs.fsyncSync(fd);
@@ -95,9 +96,10 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
       const current = fs.existsSync(absolute) ? sha(fs.readFileSync(absolute)) : null;
       if (current !== expectedBefore) throw new Error('CODING_FILE_CHANGED');
       fs.renameSync(temp, absolute);
+      ownsScratch = false;
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
-      if (fs.existsSync(temp)) fs.unlinkSync(temp);
+      if (ownsScratch && fs.existsSync(temp)) fs.unlinkSync(temp);
     }
   };
   const git = args => execFileSync('git', args, { cwd: workspaceRoot, encoding: 'utf8', windowsHide: true, timeout: 60_000 }).trim();
@@ -108,7 +110,16 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
 
   const serviceDir = path.join(workspaceRoot, '.jaco', 'services');
   const serviceFile = id => path.join(serviceDir, `${id}.json`);
-  const readService = id => { const file=resolvePath(path.relative(workspaceRoot,serviceFile(id)));return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file,'utf8')) : null; };
+  const readServiceSnapshot = id => {
+    const file=resolvePath(path.relative(workspaceRoot,serviceFile(id)));
+    let bytes;
+    try { bytes=fs.readFileSync(file); } catch(error) {
+      if(error.code==='ENOENT') return {record:null,sha256:null};
+      throw error;
+    }
+    return {record:JSON.parse(bytes.toString('utf8')),sha256:sha(bytes)};
+  };
+  const readService = id => readServiceSnapshot(id).record;
   const owns = record => {
     if (!record || !Number.isInteger(record.pid) || record.pid < 1) return false;
     try { process.kill(record.pid,0); } catch { return false; }
@@ -136,7 +147,7 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
     } catch { return {ok:false,verified:false,state:'STARTING',pid:record.pid,url:record.url,error:'SERVICE_NOT_READY'}; }
   };
   const service = async (data, contract) => {
-    const spec=contract.services.find(s=>s.id===data.id);const existing=readService(data.id);
+    const spec=contract.services.find(s=>s.id===data.id);const snapshot=readServiceSnapshot(data.id);const existing=snapshot.record;
     if(!['win32','linux'].includes(process.platform))throw new Error('SERVICE_PLATFORM_UNSUPPORTED');
     if (data.action==='status') {
       if(owns(existing)&&existing.entry!==spec.entry)return {ok:false,verified:false,state:'STALE',error:'SERVICE_ENTRY_CHANGED'};
@@ -163,7 +174,14 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
       await new Promise((resolve,reject)=>{child.once('error',reject);child.once('spawn',resolve);});child.unref();
       record={pid:child.pid,birth:birth(child.pid),url:`http://127.0.0.1:${port}`,entry:spec.entry,entrySha256,sourceSha256,serviceId:spec.id,createdAt:new Date().toISOString()};
       // Store ownership before readiness. Retry reuses this process after executor restart.
-      atomicWrite(path.relative(workspaceRoot,serviceFile(spec.id)),serviceFile(spec.id),JSON.stringify(record));
+      try {
+        atomicWrite(path.relative(workspaceRoot,serviceFile(spec.id)),serviceFile(spec.id),JSON.stringify(record),snapshot.sha256);
+      } catch(error) {
+        // Another owner may have changed the record. Never leave our newly
+        // spawned child running without a recorded owner, or stop their PID.
+        if(owns(record)) child.kill('SIGTERM');
+        throw error;
+      }
     }
     for(let i=0;i<30;i++){const status=await serviceStatus(record,spec);if(status.state==='READY')return {...status,entrySha256,sourceSha256};if(status.state==='STOPPED')return status;await new Promise(r=>setTimeout(r,100));}
     return {ok:false,verified:false,state:'UNHEALTHY',pid:record.pid,url:record.url,error:'SERVICE_START_TIMEOUT'};
