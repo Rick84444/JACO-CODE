@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {spawnSync} from 'node:child_process';
+const windows=process.platform==='win32';
+test('actual Store payload preflight rejects escaped and malformed fixture without making a package',{skip:!windows},t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-store-preflight-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:100}));
+ const script=path.join(root,'windows','product','store','Prepare-StorePackage.ps1');
+ fs.mkdirSync(path.dirname(script),{recursive:true});
+ fs.copyFileSync(new URL('../../windows/product/store/Prepare-StorePackage.ps1',import.meta.url),script);
+ const build=path.join(root,'build','windows'),payload=path.join(build,'fixture-payload'),outside=path.join(root,'outside');
+ fs.mkdirSync(payload,{recursive:true});fs.mkdirSync(outside);
+ const write=(relative,contents='synthetic fixture bytes')=>{
+  const file=path.join(payload,relative);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,contents);
+ };
+ for(const name of ['runtime/dist/server.cjs','runtime/dist/index.html','tools/node/node.exe','agents/lib/store-launch.mjs'])write(name);
+ const release=version=>write('runtime/release.json',JSON.stringify({schema:'jaco.full-release/v1',version,sourceCommit:'a'.repeat(40)}));
+ const invoke=input=>spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-File',script,'-ValidatePayloadOnly','-Payload',input],{encoding:'utf8',timeout:15000,windowsHide:true});
+ const reject=(input,code)=>{const r=invoke(input);assert.notEqual(r.status,0);assert.match(r.stderr,new RegExp(code));};
+ release('0.25.26');
+ const ok=invoke(payload);assert.equal(ok.status,0,ok.stderr);assert.match(ok.stdout,/JACO_STORE_PAYLOAD_PREFLIGHT 0\.25\.26 .* NO_PACKAGE_CREATED/);
+ assert.deepEqual(fs.readdirSync(build),['fixture-payload']);
+ reject(outside,'STORE_PAYLOAD_OUTSIDE_BUILD');
+ release('0.25.x');reject(payload,'STORE_PAYLOAD_IDENTITY_INVALID');
+ release('99999999999.0.0');reject(payload,'STORE_VERSION_INVALID');
+ release('0.25.26');
+ write('.env','SYNTHETIC_NOT_A_SECRET');reject(payload,'STORE_PAYLOAD_CONTAINS_PRIVATE_OR_MUTABLE_STATE');
+ fs.unlinkSync(path.join(payload,'.env'));
+ fs.symlinkSync(outside,path.join(payload,'fixture-junction'),'junction');
+ reject(payload,'STORE_PAYLOAD_REPARSE_POINT');
+ fs.rmdirSync(path.join(payload,'fixture-junction'));
+ fs.unlinkSync(path.join(payload,'runtime','dist','server.cjs'));reject(payload,'STORE_PAYLOAD_MISSING');
+ assert.deepEqual(fs.readdirSync(build),['fixture-payload']);
+ assert.deepEqual(fs.readdirSync(outside),[]);
+});

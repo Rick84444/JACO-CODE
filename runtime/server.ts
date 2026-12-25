@@ -8919,11 +8919,12 @@ const notifyPhone = async (action) => {
     const currentVersion = process.env.JACO_INSTALLED === '1' && fs.existsSync(versionFile)
       ? JSON.parse(fs.readFileSync(versionFile, 'utf8')).version
       : JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version;
+    res.setHeader('Cache-Control', 'private, no-store');
+    if(process.env.JACO_STORE_MANAGED==='1')return res.json({success:true,status:'store_managed',currentVersion,installed:true});
     const result = await githubWindowsReleaseStatus({
       currentVersion,
       installed: process.env.JACO_INSTALLED === '1'
     });
-    res.setHeader('Cache-Control', 'private, no-store');
     const updatesEnabled = process.platform === 'win32' && process.env.JACO_INSTALLED === '1' &&
       backgroundUpdateCheckEnabled(process.env) && Boolean(process.env.JACO_DATA_DIR);
     const observation = updatesEnabled ? await readWindowsUpdateObservation(process.env.JACO_DATA_DIR!, currentVersion) : null;
