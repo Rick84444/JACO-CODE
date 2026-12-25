@@ -36,6 +36,7 @@ export function JacoWindowsUpdates() {
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [refresh]);
   if (!update || update.status === 'unsupported') return null;
+  if (update.status === 'store_managed') return <span className="text-[10px] text-neutral-400">{tr('Microsoft Store hanterar uppdateringar', 'Microsoft Store manages updates')}</span>;
   if (update.status === 'available' && update.installer) {
     return <a aria-label={tr(`Ladda ned JACO CODE-uppdatering ${update.latestVersion}`, `Download JACO CODE update ${update.latestVersion}`)} title={tr('Officiellt installationsprogram från GitHub · Windows begär administratörsgodkännande', 'Official GitHub release installer · Windows administrator approval is required')} href={update.installer.url} target="_blank" rel="noopener noreferrer"
       className="inline-flex items-center gap-1 rounded border border-neutral-600/60 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-800/30">
