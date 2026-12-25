@@ -623,7 +623,8 @@ function renderBoard(plan, subs) {
   const h = holo('mission'), host = h.el.querySelector('.board-host');
   if (!plan) { host.replaceChildren(); boardKey = ''; h.none.hidden = false; h.none.textContent='No goal observed'; renderLiveWorkbench(); return; }
   const nodes = Array.isArray(plan.nodes) ? plan.nodes : [];
-  const key = JSON.stringify([plan.identity, plan.objective, plan.status, plan.pickup?.cause, nodes.map(n => [n.identity, n.title, n.status,n.dependencies,n.evidenceRefs]), subs]);
+  const ageMinutes = Number.isSafeInteger(plan.pickup?.ageSeconds) ? Math.floor(plan.pickup.ageSeconds / 60) : null;
+  const key = JSON.stringify([plan.identity, plan.objective, plan.status, plan.pickup?.cause, plan.pickup?.next, plan.pickup?.stale, ageMinutes, nodes.map(n => [n.identity, n.title, n.status,n.blocker,n.dependencies,n.evidenceRefs]), subs]);
   if (key === boardKey) return;
   boardKey = key;
   const { verified, total } = verifiedPlanProgress(nodes);
@@ -638,8 +639,13 @@ function renderBoard(plan, subs) {
     QUEUED_FOR_EXECUTOR: 'Waiting for an executor',
     WAITING_OPERATOR_APPROVAL: 'Waiting for your decision',
     NO_MISSION_GRAPH_YET: 'Goal received; no plan yet',
+    NO_READY_MOVE: 'No ready step; check blockers',
+    WAITING_MODEL: 'Reserved step: waiting for the selected model',
+    WAITING_EXECUTOR_OPERATOR: 'Reserved step: waiting for your decision',
+    EXECUTOR_BLOCKED: 'Reserved step: execution blocked',
   }[plan.pickup?.cause];
-  const source = node('p','gb-live-muted','Aura Strategy Runtime | '+(pickup || plan.status)+' | '+plan.identity);
+  const timing = pickup && ageMinutes !== null ? ' | '+(ageMinutes === 0 ? '<1 min' : ageMinutes+' min') : '';
+  const source = node('p','gb-live-muted','Aura Strategy Runtime | '+(pickup || plan.status)+timing+' | '+plan.identity);
   const objective = node('div', 'board-objective', plan.objective || 'Current mission');
   const summary = node('div', 'board-summary', verified + ' / ' + total + ' verified');
   const progress = document.createElement('progress'); progress.className = 'board-progress';
@@ -654,7 +660,7 @@ function renderBoard(plan, subs) {
     list.append(row);
     const deps=Array.isArray(n.dependencies)?n.dependencies:[];
     const refs=Array.isArray(n.evidenceRefs)?n.evidenceRefs:[];
-    if(deps.length||refs.length){const meta=node('div','gb-node-meta');if(deps.length)meta.append(node('span','','Requires: '+deps.map(k=>nodes.find(x=>x.identity===k)?.title||k).join(' / ')));if(refs.length)meta.append(node('span','','Evidence: '+refs.join(', ')));list.append(meta);}
+    if(deps.length||refs.length||n.blocker){const meta=node('div','gb-node-meta');if(n.blocker)meta.append(node('span','','Blocker: '+n.blocker));if(deps.length)meta.append(node('span','','Requires: '+deps.map(k=>nodes.find(x=>x.identity===k)?.title||k).join(' / ')));if(refs.length)meta.append(node('span','','Evidence: '+refs.join(', ')));list.append(meta);}
     if (i === seenRunning && subs.length) {
       const details = node('div', 'board-actions');
       for (const s of subs) details.append(node('div', 'board-action', s));

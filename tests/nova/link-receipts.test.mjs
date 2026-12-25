@@ -166,3 +166,18 @@ test('an early receipt is still found after a restart, however many receipts cam
   assert.ok(compactedLines <= 1501 * 3, 'superseded status lines do not grow the ledger without bound');
   assert.equal(createLinkReceiptStore(file).get(early.id)?.mandateId, 'mandate-early', 'compaction keeps every receipt');
 });
+
+test('a torn final ledger line cannot consume the next valid receipt after restart', t => {
+  const { make, ledger } = durableBuild(t);
+  const ws = make();
+  ws.setMandate({purpose:'synthetic restart proof',scope:['read','write']});
+  const first = ws.proposeWrite({path:'first.txt',content:'one'});
+  fs.appendFileSync(ledger,'{"id":"action-partial"');
+  const reopened = make();
+  const second = reopened.proposeWrite({path:'second.txt',content:'two'});
+  assert.equal(second.verified,true);
+  const again=make();
+  assert.equal(again.status(first.actionId).afterHash,first.sha256);
+  assert.equal(again.status(second.actionId).afterHash,second.sha256);
+  assert.throws(()=>again.status('action-partial'),/NOT_FOUND/);
+});

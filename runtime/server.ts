@@ -165,7 +165,7 @@ import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, v
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
-import { createPlanComments, createBoardStart, createGoalIntake, canonicalPlanRows, planView } from "./src/server/connected/auraPlan.mjs";
+import { createPlanComments, createBoardStart, createGoalIntake, canonicalPlanRows, planView, withObservedBoardExecutors } from "./src/server/connected/auraPlan.mjs";
 import { createLiveView } from './src/server/connected/liveView.mjs';
 import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
@@ -3217,7 +3217,7 @@ const notifyPhone = async (action) => {
       // The planner writes missions to the agent board; SEER holds older graphs. One plan, both
       // stores, board wins on the same goal — otherwise planned missions read NO_MISSION_GRAPH_YET.
       let boardMissions: any[] = [];
-      try { boardMissions = agentBoard.view().missions || []; } catch { /* SEER graphs still show */ }
+      try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* SEER graphs still show */ }
       const plans = canonicalPlanRows({ graphs, boardMissions, intake: goalIntake.list(), comments: planComments.list(),
         since: startedAt, skills, language, available });
       res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
@@ -3226,7 +3226,7 @@ const notifyPhone = async (action) => {
       // receipts live in the runtime, so answer 200 with the exact graph
       // error instead of a 503 that hides everything else.
       let boardMissions: any[] = [];
-      try { boardMissions = agentBoard.view().missions || []; } catch { /* intake still shows */ }
+      try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* intake still shows */ }
       const plans = canonicalPlanRows({ boardMissions, intake: goalIntake.list(), comments: planComments.list(), since: boardStart.read() });
       res.json({ success: true, plans, degraded: true, graphError: String(error?.message || error) });
     }
@@ -3435,7 +3435,7 @@ const notifyPhone = async (action) => {
         } catch { return { ...base, reviewAvailable: false, strategicStateObserved: false }; }
       });
       let boardMissions: any[] = [];
-      try { boardMissions = agentBoard.view().missions || []; } catch { /* legacy graphs and intake still show */ }
+      try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* legacy graphs and intake still show */ }
       const canonicalPlans = canonicalPlanRows({ graphs: graphs || [], boardMissions, intake: goalIntake.list(),
         comments: planComments.list(), since: boardStart.read() });
       const projection = gameboardProjection({

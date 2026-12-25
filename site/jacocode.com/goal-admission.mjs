@@ -50,11 +50,13 @@ export function createGoalAdmission(storage, { now = () => Date.now(), limits = 
         } else if (['ACCEPTED', 'REJECTED', 'TOOL_ERROR'].includes(outcome)) {
           if (outcome === 'ACCEPTED' && prior.target) {
             if (prior.outcome !== 'UNKNOWN' || !GOAL_ID.test(goalId ?? '')) return false;
-            const intakeKey = 'accepted-intake:v1:' + prior.target;
-            const recent = await tx.get(intakeKey) || [];
-            const at = now();
-            // Store only the ID and time, never goal content, credentials, or cross-device details.
-            await tx.put(intakeKey, [{ id: goalId, at }, ...recent.filter(row => row.id !== goalId && row.at > at - KEEP_MS)].slice(0, INTAKE_LIMIT));
+            if (prefix === GOALS.prefix) {
+              const intakeKey = 'accepted-intake:v1:' + prior.target;
+              const recent = await tx.get(intakeKey) || [];
+              const at = now();
+              // Store only actual goal IDs and times. A file receipt is not a goal.
+              await tx.put(intakeKey, [{ id: goalId, at }, ...recent.filter(row => row.id !== goalId && row.at > at - KEEP_MS)].slice(0, INTAKE_LIMIT));
+            }
           }
           await tx.put(key, { ...prior, outcome, goalId: goalId ? String(goalId).slice(0, 160) : null });
         }
