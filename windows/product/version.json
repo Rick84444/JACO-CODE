@@ -1,7 +1,7 @@
 {
-  "version": "0.25.25",
+  "version": "0.25.26",
   "channel": "stable",
   "holdLiteAutoPublish": true,
-  "allowUnsignedStable": true,
+  "allowUnsignedStable": false,
   "target": "win-x64"
 }
