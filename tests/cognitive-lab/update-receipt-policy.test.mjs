@@ -11,5 +11,5 @@ test('independent Lab: durable update receipt transition matrix',async()=>{
  const checked=await checkTests(fs.readFileSync(path.join(task.dir,'review.mjs'),'utf8'));
  assert.equal(checked.accepted,true,checked.reason);
  const report=await reviewCandidate(task,candidate);
- assert.equal(report.total,14);assert.equal(report.passed,14,JSON.stringify(report.cases));assert.equal(report.accepted,true);
+ assert.equal(report.total,15);assert.equal(report.passed,15,JSON.stringify(report.cases));assert.equal(report.accepted,true);
 });

@@ -83,6 +83,7 @@ export function sanitizeLinkReceipt(action) {
       truncated: r.truncated === true,
       error: codeOrNull(r.error) || codeOrNull(r.output),
       pid: intOrNull(r.pid),
+      birthId: typeof r.birthId==='string'&&/^\d{12,20}$/.test(r.birthId)?r.birthId:null,
       name: str(r.name, 120),
       ramMbBefore: typeof r.ramMbBefore === 'number' && Number.isFinite(r.ramMbBefore) ? r.ramMbBefore : null,
       result: str(r.result, 60),

@@ -19,7 +19,7 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
  * writes the final DONE/FAILED receipt. Without a pinned trusted key or a
  * signed manifest it throws UPDATE_SIGNATURE_MISSING and changes nothing.
  */
-/** @param {{root:string, currentVersion:string|(()=>string), env?:object, platform?:string, installed?:boolean, discover?:Function, installSigned?:Function|null, now?:()=>number}} options */
+/** @param {{root:string, currentVersion:string|(()=>string), env?:object, platform?:string, installed?:boolean, discover?:Function, installSigned?:Function|null, reviewSigned?:Function|null, now?:()=>number}} options */
 export function createWindowsUpdateAction({
   root,
   currentVersion,
@@ -28,6 +28,7 @@ export function createWindowsUpdateAction({
   installed = false,
   discover = githubWindowsReleaseStatus,
   installSigned = null,
+  reviewSigned = null,
   now = Date.now,
 } = {}) {
   const version = () => String(typeof currentVersion === 'function' ? currentVersion() : currentVersion || '');
@@ -63,6 +64,38 @@ export function createWindowsUpdateAction({
     return persist(receipt);
   }
 
+  async function review({expectedVersion}={}){
+    const before=version(),receipt={...base('review',before),payloadVerified:false,activation:'NOT_STARTED'};
+    try{
+      if(!/^\d+\.\d+\.\d+$/.test(expectedVersion||''))throw fail('UPDATE_EXPECTED_VERSION_REQUIRED','Choose the exact published version to review.');
+      receipt.expectedVersion=expectedVersion;
+      if(env.JACO_STORE_MANAGED==='1')throw fail('UPDATE_STORE_MANAGED','Microsoft Store manages this package.');
+      if(platform!=='win32'||!installed)throw fail('UPDATE_NOT_INSTALLED_WINDOWS','Review requires the installed Windows product.');
+      const result=await discover({currentVersion:before,platform,installed});
+      receipt.status=typeof result?.status==='string'?result.status:'unreachable';
+      if(releaseVersion(result?.latestVersion))receipt.latestVersion=result.latestVersion;
+      if(receipt.status!=='available')throw fail('UPDATE_NOT_AVAILABLE','No newer published installable release.');
+      if(receipt.latestVersion!==expectedVersion)throw fail('UPDATE_VERSION_CHANGED','The published version differs from the requested version; review was not continued.');
+      if(typeof reviewSigned!=='function')throw fail('UPDATE_SIGNATURE_MISSING','A publisher-pinned verifier is unavailable.');
+      const proof=await reviewSigned({currentVersion:before,latestVersion:expectedVersion,signedAssets:result.signedAssets});
+      if(proof?.version!==expectedVersion||!/^[a-f0-9]{64}$/.test(proof.sha256||'')||!/^[a-f0-9]{40}$/.test(proof.sourceCommit||''))
+        throw fail('UPDATE_MANIFEST_PROOF_INVALID','The manifest proof did not match the requested release.');
+      receipt.state='MANIFEST_VERIFIED';receipt.sha256=proof.sha256;receipt.sourceCommit=proof.sourceCommit;
+      receipt.message='Publisher-signed manifest verified. Payload bytes were not downloaded, and no activation or installation was started.';
+    }catch(error){
+      receipt.state='FAILED';receipt.error=typeof error?.code==='string'&&/^[A-Z0-9_]{3,60}$/.test(error.code)?error.code:'UPDATE_REVIEW_FAILED';
+      receipt.message=String(error?.message||error).slice(0,200);
+    }
+    return persist(receipt);
+  }
+  async function refuseRemoteInstall({expectedVersion}={}){
+    const before=version(),receipt={...base('install-request',before),state:'BLOCKED',payloadVerified:false,activation:'NOT_STARTED',
+      error:env.JACO_STORE_MANAGED==='1'?'UPDATE_STORE_MANAGED':'UPDATE_LOCAL_APPROVAL_REQUIRED',
+      message:env.JACO_STORE_MANAGED==='1'?'Microsoft Store manages updates. Nothing was started.':'An install restarts the running computer agent. Open the local update UI and choose the exact release. No remote installation was started.'};
+    if(/^\d+\.\d+\.\d+$/.test(expectedVersion||''))receipt.expectedVersion=expectedVersion;
+    return persist(receipt);
+  }
+
   async function status() {
     const store = await readStore();
     const last = store.receipts.find(isPending) || store.receipts.filter(r=>r.action==='install').at(-1) || store.receipts.at(-1) || null;
@@ -74,16 +107,17 @@ export function createWindowsUpdateAction({
     };
   }
 
-  async function install({ requestId = '', chat = '' } = {}) {
+  async function install({ requestId = '', chat = '', expectedVersion } = {}) {
+    if(expectedVersion!==undefined&&!/^\d+\.\d+\.\d+$/.test(expectedVersion))throw fail('UPDATE_EXPECTED_VERSION_REQUIRED','Choose an exact published version.');
     if(!/^[A-Za-z0-9_-]{8,100}$/.test(requestId))throw fail('UPDATE_REQUEST_ID_INVALID','A stable update request ID is required.');
     const admitted=await withUpdateReceiptLock(root,async()=>{
       const store=await readStore(),before=version();
       const prior=requestId&&store.receipts.find(r=>r.action==='install'&&r.requestId===requestId);
-      if(prior)return {receipt:{...prior,duplicate:true},run:false};
+      if(prior){if(prior.expectedVersion!==expectedVersion)throw fail('UPDATE_REQUEST_CONFLICT','The request belongs to a different version. Nothing was started.');return {receipt:{...prior,duplicate:true},run:false};}
       const active=store.receipts.find(isPending);
       if(active)return {receipt:{...base('install',before),state:'BLOCKED',error:'UPDATE_ALREADY_PENDING',
         pendingActionId:active.actionId,message:'Another update is awaiting a terminal receipt. No new install started.'},run:false};
-      const receipt={...base('install',before),state:'INSTALLING',...(requestId?{requestId}:{}),...(chat?{chat:String(chat).slice(0,60)}:{})};
+      const receipt={...base('install',before),state:'INSTALLING',...(expectedVersion?{expectedVersion}:{}),...(requestId?{requestId}:{}),...(chat?{chat:String(chat).slice(0,60)}:{})};
       await persistUnlocked(receipt);
       return {receipt,run:true};
     });
@@ -98,6 +132,7 @@ export function createWindowsUpdateAction({
       receipt.status = typeof result?.status === 'string' ? result.status : 'unreachable';
       if (releaseVersion(result?.latestVersion)) receipt.latestVersion = result.latestVersion;
       if (typeof result?.releaseUrl === 'string') receipt.releaseUrl = result.releaseUrl;
+      if(expectedVersion!==undefined&&receipt.latestVersion!==expectedVersion)throw fail('UPDATE_VERSION_CHANGED','The published version differs from the approved version. Nothing was started.');
       if (receipt.status === 'current') {
         receipt.state = 'ALREADY_CURRENT';
         receipt.message = 'JACO ' + before + ' is already the latest published release. Nothing was changed.';
@@ -149,5 +184,5 @@ export function createWindowsUpdateAction({
     return persist(receipt);
   }
 
-  return { check, status, install };
+  return { check, status, review, refuseRemoteInstall, install };
 }

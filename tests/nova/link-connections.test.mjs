@@ -18,7 +18,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     : m.params.name === 'big' ? { content: [{ type: 'text', text: 'x'.repeat(200000) }, { type: 'image', data: 'AAAA' }] } : { content: [{ type: 'text', text: m.params.name + ':' + JSON.stringify(m.params.arguments) }] };
   if (m.method === 'tools/call') { fs.appendFileSync(process.argv[2], m.params.name + '\\n'); if (m.params.name === 'die') process.exit(3);
     if (m.params.name === 'late') return process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'output does not match' } }) + '\\n');
-    if (m.params.name === 'fails') return setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { isError: true, content: [{ type: 'text', text: 'private reason' }] } }) + '\\n'), 500); }
+    if (m.params.name === 'fails') {
+      const respond=()=>process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { isError: true, content: [{ type: 'text', text: 'private reason' }] } }) + '\\n');
+      if(process.argv.includes('--response-fence')){const timer=setInterval(()=>{if(fs.existsSync(process.argv[2]+'.release')){clearInterval(timer);respond();}},10);return;}
+      return setTimeout(respond,500);
+    } }
   if (m.method === 'initialize' && process.argv.includes('--slow')) return setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n'), 700);
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
 });`;
@@ -221,11 +225,17 @@ test('revoking and re-sharing the same target does not revive an already waiting
 
 test('response from old share is not returned after a fresh same-target grant', async t => {
   const f=fixture(t);
-  f.configure([f.script,f.log],'write');
+  f.configure([f.script,f.log,'--response-fence'],'write');
   f.share('full');
+  await f.links.tools('docs');
   const pending=f.links.change('docs','fails',{});
-  await new Promise(resolve=>setTimeout(resolve,200));
+  // Wait for actual dispatch, not a guessed startup duration. The fixture
+  // withholds its response until the same-target share has been replaced.
+  const limit=Date.now()+10000;
+  while(!f.ran().includes('fails')&&Date.now()<limit)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.ok(f.ran().includes('fails'),'fixture was actually dispatched');
   f.share('off');f.share('full');
+  fs.writeFileSync(f.log+'.release','release');
   const result=await pending;
   assert.equal(result.isError,true);
   assert.doesNotMatch(result.text,/private reason/);
