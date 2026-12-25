@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {createWorkWindow} from '../../runtime/src/server/connected/workWindow.mjs';
 import { createLinkWorkspace, execCommandLine, touchesAccessSettings, movesMoney } from '../../runtime/src/server/connected/linkWorkspace.mjs';
 import { queryFor, render, summarize } from '../../site/jacocode.com/public/link/local-tools.mjs';
 import { permittedRemoteCall } from '../../site/jacocode.com/link-protocol.mjs';
@@ -160,4 +161,20 @@ test('glass console summary is human first, never raw JSON', () => {
   assert.equal(summarize({ language: 'shell', exitCode: 0, output: 'x' }), 'Done on your computer');
   assert.equal(summarize({ language: 'shell', exitCode: 2 }), 'Finished with exit 2');
   assert.doesNotMatch(summarize({ a: 1 }), /[{}]/);
+});
+
+
+test('the visible terminal prints one real Node child PID, its output and actual failed exit without starting a second job', async t=>{
+  const {ws,project,actions}=make(t,{standingAccess:true});ws.setAccess('act');
+  let opened=0,callerPid;
+  const dir=path.join(project,'display');
+  const window=createWorkWindow({bus:{},dir,enabled:true,spawnImpl:()=>{opened++;return {on(){},unref(){}};}});
+  const result=await window.during('ChatGPT','exec','node', (print,started)=>ws.exec({
+    language:'node', code:'console.log("real-child:"+process.pid);process.exit(3)'
+  },{onOutput:print,onProcess:info=>{callerPid=info.pid;started(info);}}));
+  assert.equal(result.exitCode,3);assert.equal(result.status,'FAILED');
+  assert.match(result.output,new RegExp('real-child:'+callerPid));assert.ok(callerPid>0);
+  const rows=window.screen().rows.map(r=>r.t).join('\n');
+  assert.match(rows,new RegExp('PID '+callerPid));assert.match(rows,new RegExp('real-child:'+callerPid));
+  assert.match(rows,/exit 3/);assert.equal(actions.length,1);assert.equal(opened,1);
 });

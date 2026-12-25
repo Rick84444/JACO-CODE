@@ -89,13 +89,14 @@ export function execCommandLine(language, code, platform = process.platform) {
   return null;
 }
 /** Run one program with a timeout, kill its whole tree on overrun, cap output. Resolves, never rejects. */
-function runProgram(file, args, { cwd, env, timeoutMs, maxOutput, onOutput }) {
+function runProgram(file, args, { cwd, env, timeoutMs, maxOutput, onOutput, onProcess }) {
   return new Promise(resolve => {
     let output = '', total = 0, timedOut = false, finished = false;
     const done = result => { if (!finished) { finished = true; clearTimeout(timer); resolve(result); } };
     let child;
     try { child = spawn(file, args, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: !isWindows() }); }
     catch (error) { return resolve({ exitCode: 127, output: String(error?.message || error), truncated: false, timedOut: false, missing: true }); }
+    child.once('spawn', () => { try { onProcess?.({pid:child.pid,program:path.basename(file)}); } catch { /* visual only */ } });
     const take = chunk => { total += chunk.length; if (output.length < maxOutput * 4) output += chunk.toString('utf8'); try { onOutput?.(chunk); } catch { /* showing it never disturbs the program */ } };
     child.stdout?.on('data', take); child.stderr?.on('data', take);
     // A stream or helper error must never become an unhandled 'error' event: that would take JACO itself down.
@@ -522,7 +523,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
         name: String(name), exitCode, output: text, truncated: action.result.truncated };
     },
     /** Free-text shell, Python or Node. Standing access or a mandate with scope "shell"; project folder as cwd. */
-    async exec({ language, code, timeoutSeconds, chat, via } = {}, { onOutput } = {}) {
+    async exec({ language, code, timeoutSeconds, chat, via } = {}, { onOutput, onProcess } = {}) {
       const { project, mandate } = need('act');
       // via "terminal": the signed-in operator typing in JACO Remote. Chats never send it (the cloud gateway builds the body itself).
       const operator = via === 'terminal';
@@ -538,7 +539,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       const preview = code.replace(/\s+/g, ' ').trim().slice(0, 160);
       const [file, args] = execCommandLine(lang, code);
       const run = runExec || runProgram;
-      const { exitCode, output, truncated, timedOut, missing } = await run(file, args, { cwd: project, env: process.env, timeoutMs: seconds * 1000, maxOutput: MAX_OUTPUT, onOutput });
+      const { exitCode, output, truncated, timedOut, missing } = await run(file, args, { cwd: project, env: process.env, timeoutMs: seconds * 1000, maxOutput: MAX_OUTPUT, onOutput, onProcess });
       const text = String(output || '').slice(-MAX_OUTPUT);
       const done = exitCode === 0;
       const action = { id: newId(), type: 'shell_exec', createdAt: new Date().toISOString(), status: done ? 'executed' : 'failed', source: 'link-assistant',

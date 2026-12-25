@@ -5,6 +5,7 @@ import { createWitnessPerception, witnessStreamDir, continuousPerceptionEnabled,
 import { virtualInputGrant } from './lib/aura-desktop-virtual-input.mjs';
 import { createInputBridgeDaemon } from './lib/input-bridge-daemon.mjs';
 import { createComputerStage } from './lib/computer-stage.mjs';
+import { startHarnessGlassWatcher } from './lib/harness-glass-activity.mjs';
 import { glassPlaceStore } from './lib/aura-glass-chat.mjs';
 import { createOperatorPresence } from './lib/operator-presence.mjs';
 import { compactPlannerStep, focusPlannerToolDescriptions } from './lib/context-packet.mjs';
@@ -2964,6 +2965,7 @@ function startGithubControlPolling(state) {
 
 export async function main() {
   ensureStateDir();
+  const stopHarnessGlass=computerStage.enabled?startHarnessGlassWatcher({show:computerStage.harnessActivity}):()=>{};
   console.log("╔═════════════════════════════════════════════════╗");
   console.log("║   JACO Hands-Off Agent v3.0                     ║");
   console.log("║   Autonomous daemon + Runtime integration        ║");
@@ -3094,6 +3096,7 @@ export async function main() {
   }
 
   if (witnessWatcher) await witnessWatcher.stop();
+  stopHarnessGlass();
   if (executorHeartbeat) clearInterval(executorHeartbeat);
   githubControlTimer?.stop?.();
   if (livingCorePromotionTimer) clearInterval(livingCorePromotionTimer);

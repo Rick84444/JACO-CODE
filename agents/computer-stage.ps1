@@ -108,7 +108,7 @@ public class Stage {
   Talk talk;
   Window board, pointer; IntPtr boardHandle, pointerHandle;
   public Border Panel; Border sheen; TextBlock caption, tail; Ellipse ring; Polygon arrow;
-  DispatcherTimer quiet, idle, glide; bool atTop; string typed = "";
+  DispatcherTimer quiet, idle, glide; bool atTop, manualDock; public bool KeyboardDismissed { get; private set; } string typed = "";
   int fromX, fromY, toX, toY; DateTime glideFrom;
 
   public static Brush Ink(byte a, byte r, byte g, byte b) { var x = new SolidColorBrush(Color.FromArgb(a, r, g, b)); x.Freeze(); return x; }
@@ -209,16 +209,45 @@ public class Stage {
   static string J(bool b) { return b ? "true" : "false"; }
   static DispatcherTimer Timer(double ms, Action tick) { var t = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += (s, e) => tick(); return t; }
   void Place(bool top) {
-    var area = SystemParameters.WorkArea; atTop = top;
+    if (manualDock) return; var area = SystemParameters.WorkArea; atTop = top;
     board.Left = area.Left + (area.Width - board.Width) / 2;
     // The glass hangs at the bottom of its window, so at the top of the screen the empty part goes outside.
     board.Top = top ? area.Top + 8 - (board.Height - Panel.ActualHeight * size.ScaleY - 12) : area.Bottom - board.Height;
   }
   public void Shrink(bool small) { size.ScaleX = size.ScaleY = small ? 0.6 : 1; board.UpdateLayout(); Place(atTop); }
+  // The trusted human drags the chat header; the click-through keyboard follows.
+  // Never make the keyboard itself receive clicks or intercept application input.
+  public void MoveNearChat(double left, double top, double width, double height) {
+    if (board == null) return;
+    manualDock = true;
+    var area = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+    double keyboardHeight = Math.Max(1, Panel.ActualHeight * size.ScaleY);
+    double visualTop = top + height + 10;
+    if (visualTop + keyboardHeight > area.Bottom - 8) visualTop = top - keyboardHeight - 10;
+    visualTop = Math.Max(area.Top + 8, Math.Min(area.Bottom - keyboardHeight - 8, visualTop));
+    board.Left = Math.Max(area.Left, Math.Min(area.Right - board.Width, left + (width - board.Width) / 2));
+    board.Top = visualTop - (board.Height - keyboardHeight - 12);
+  }
+  public double KeyboardLeft() { return board.Left; }
+  public bool KeyboardPassThrough() {
+    var p = Panel.PointToScreen(new Point(Panel.ActualWidth / 2, Panel.ActualHeight / 2));
+    var hit = Native.WindowFromPoint(new Native.POINT { X = (int)p.X, Y = (int)p.Y });
+    return hit != boardHandle && hit != pointerHandle;
+  }
+  public void DismissKeyboard() {
+    KeyboardDismissed = true;
+    if (quiet != null) quiet.Stop();
+    Panel.BeginAnimation(UIElement.OpacityProperty, null); Panel.Opacity = 0;
+  }
+  public void RestoreKeyboard() {
+    KeyboardDismissed = false;
+    Wake(true);
+  }
   // Where the chat sits until the person moves it: just above the keyboard.
   public double KeyboardTop() { return SystemParameters.WorkArea.Bottom - 12 - Panel.ActualHeight * size.ScaleY; }
   public void Rest() { idle.Stop(); idle.Start(); }
   void Wake(bool immediately = false) {
+    if (KeyboardDismissed) { Rest(); return; }
     // Another window can have been put on top since the last time.
     Native.SetWindowPos(boardHandle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
     if (immediately) {
@@ -317,7 +346,7 @@ public class Stage {
 public class Talk {
   readonly Stage stage; readonly IDictionary words;
   readonly Window window; IntPtr handle, before;
-  Border body; DockPanel content; StackPanel lines; ScrollViewer scroll; TextBox box; TextBlock state, hint; Button stop, fold, keys, mic;
+  Border body; DockPanel content; StackPanel lines; ScrollViewer scroll; TextBox box; TextBlock state, hint; Button stop, fold, keys, mic, closeKeys;
   DispatcherTimer back, sure, idleFocus, store; string task = ""; bool folded, small, moved; double openHeight = 210; int foldedAt, handAt; string written = ""; bool own;
   const double Least = 250;
 
@@ -392,8 +421,8 @@ public class Talk {
     // The keyboard goes back to the program the person came from, so Aura never waits for the chat.
     idleFocus = Once(8000, GiveBack);
     store = Once(400, Store);
-    window.LocationChanged += (s, e) => { if (moved) Again(store); };
-    window.SizeChanged += (s, e) => { if (!folded) openHeight = window.Height; if (window.IsActive && Environment.TickCount - foldedAt > 400) { moved = true; Again(store); } };
+    window.LocationChanged += (s, e) => { if (moved) { DockKeyboard(); Again(store); } };
+    window.SizeChanged += (s, e) => { if (!folded) openHeight = window.Height; if (window.IsActive && Environment.TickCount - foldedAt > 400) { moved = true; DockKeyboard(); Again(store); } };
     window.Activated += (s, e) => Again(idleFocus);
     return true;
   }
@@ -402,14 +431,20 @@ public class Talk {
     var head = new DockPanel { Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.SizeAll, Margin = new Thickness(11, 5, 6, 3) };
     var right = new StackPanel { Orientation = Orientation.Horizontal }; DockPanel.SetDock(right, Dock.Right);
     stop = Knob(W("stop"), W("stop"), Stop); stop.Visibility = Visibility.Collapsed;
-    keys = Knob("\u2328", W("keys"), () => { small = !small; stage.Shrink(small); if (!moved) Above(); Store(); });
+    keys = Knob("\u2328", W("keys"), () => {
+      if (stage.KeyboardDismissed) stage.RestoreKeyboard();
+      else { small = !small; stage.Shrink(small); }
+      if (!moved) Above(); else DockKeyboard();
+      Store();
+    });
+    closeKeys = Knob("\u2715", W("hideKeys"), () => { stage.DismissKeyboard(); Store(); });
     fold = Knob("\u2013", W("fold"), () => Fold(!folded, true));
     mic = Knob("\uE720", W("talk"), () => Out(new Dictionary<string, object> { { "t", "mic" } })); mic.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"); mic.FontSize = 13;
-    right.Children.Add(stop); right.Children.Add(mic); right.Children.Add(keys); right.Children.Add(fold); head.Children.Add(right);
+    right.Children.Add(stop); right.Children.Add(mic); right.Children.Add(keys); right.Children.Add(closeKeys); right.Children.Add(fold); head.Children.Add(right);
     head.Children.Add(new TextBlock { Text = "Aura", FontWeight = FontWeights.SemiBold, FontSize = 13, FontFamily = new FontFamily("Segoe UI"), Foreground = Ink(255, 255, 255, 255), VerticalAlignment = VerticalAlignment.Center });
     state = new TextBlock { FontSize = 12, FontFamily = new FontFamily("Segoe UI"), Foreground = Ink(235, 165, 220, 250), Margin = new Thickness(9, 1, 4, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     head.Children.Add(state);
-    head.MouseLeftButtonDown += (s, e) => { if (e.ClickCount == 2) { Fold(!folded, true); return; } moved = true; try { window.DragMove(); } catch (InvalidOperationException) { } };
+    head.MouseLeftButtonDown += (s, e) => { if (!ByHand()) return; if (e.ClickCount == 2) { Fold(!folded, true); return; } moved = true; try { window.DragMove(); } catch (InvalidOperationException) { } DockKeyboard(); };
     DockPanel.SetDock(head, Dock.Top); content.Children.Add(head);
 
     var entry = new DockPanel { Margin = new Thickness(11, 3, 14, 9) }; DockPanel.SetDock(entry, Dock.Bottom);
@@ -432,6 +467,7 @@ public class Talk {
     scroll = new ScrollViewer { Content = lines, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false }; content.Children.Add(scroll);
     body = new Border { CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1.2), Child = content, Background = Ink(205, 8, 20, 36), BorderBrush = Ink(150, 186, 230, 253) };
   }
+  void DockKeyboard() { if (moved) stage.MoveNearChat(window.Left, window.Top, window.Width, window.Height); }
   void Above() { var area = SystemParameters.WorkArea; window.Left = area.Left + (area.Width - window.Width) / 2; window.Top = Math.Max(area.Top, stage.KeyboardTop() - window.Height - 10); }
   static double N(IDictionary p, string key, double or) { if (p == null || !p.Contains(key) || p[key] == null) return or; try { return Convert.ToDouble(p[key]); } catch { return or; } }
   void Settle(IDictionary p) {
@@ -440,10 +476,11 @@ public class Talk {
     double x = N(p, "x", double.NaN), y = N(p, "y", double.NaN);
     double left = SystemParameters.VirtualScreenLeft, top = SystemParameters.VirtualScreenTop, wide = SystemParameters.VirtualScreenWidth, high = SystemParameters.VirtualScreenHeight;
     // A place on a screen that is no longer there is forgotten.
-    if (x >= left && y >= top && x <= left + wide - 80 && y <= top + high - 38) { moved = true; window.Left = x; window.Top = y; } else Above();
+    if (x >= left && y >= top && x <= left + wide - 80 && y <= top + high - 38) { moved = true; window.Left = x; window.Top = y; DockKeyboard(); } else Above();
     if (p != null && p.Contains("folded") && true.Equals(p["folded"])) Fold(true, false);
+    if (p != null && p.Contains("keyboardHidden") && true.Equals(p["keyboardHidden"])) stage.DismissKeyboard();
   }
-  void Store() { Out(new Dictionary<string, object> { { "t", "place" }, { "p", new Dictionary<string, object> { { "x", moved ? (object)Math.Round(window.Left) : null }, { "y", moved ? (object)Math.Round(window.Top) : null }, { "w", Math.Round(window.Width) }, { "h", Math.Round(openHeight) }, { "folded", folded }, { "small", small } } } }); }
+  void Store() { Out(new Dictionary<string, object> { { "t", "place" }, { "p", new Dictionary<string, object> { { "x", moved ? (object)Math.Round(window.Left) : null }, { "y", moved ? (object)Math.Round(window.Top) : null }, { "w", Math.Round(window.Width) }, { "h", Math.Round(openHeight) }, { "folded", folded }, { "small", small }, { "keyboardHidden", stage.KeyboardDismissed } } } }); }
   void Fold(bool on, bool save) {
     if (on == folded) return;
     foldedAt = Environment.TickCount;
@@ -495,7 +532,7 @@ public class Talk {
     bool takes = Native.WindowFromPoint(at) == handle; Aside(at.X, at.Y); bool lets = Native.WindowFromPoint(at) != handle; Native.Through(handle, false);
     double center = window.Left + window.Width / 2, area = SystemParameters.WorkArea.Left + SystemParameters.WorkArea.Width / 2;
     return new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "t", "proof" }, { "takesClicks", takes }, { "stepsAside", lets }, { "centered", Math.Abs(center - area) < 2 }, { "aboveKeyboard", window.Top + window.Height <= stage.KeyboardTop() },
-      { "keyboardVisible", stage.Panel.Opacity > 0.95 }, { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "hwnd", handle.ToInt64() }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id }, { "rect", Native.Bounds(handle) }, { "seen", seen }, { "typing", box.IsKeyboardFocused }, { "text", box.Text }, { "height", window.Height } });
+      { "keyboardVisible", stage.Panel.Opacity > 0.95 }, { "keyboardHidden", stage.KeyboardDismissed }, { "keyboardLeft", stage.KeyboardLeft() }, { "keyboardPassThrough", stage.KeyboardPassThrough() }, { "active", window.IsActive }, { "x", at.X }, { "y", at.Y }, { "hwnd", handle.ToInt64() }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id }, { "rect", Native.Bounds(handle) }, { "seen", seen }, { "typing", box.IsKeyboardFocused }, { "text", box.Text }, { "height", window.Height } });
   }
   public void Test(IDictionary row) {
     string what = Convert.ToString(row["s"]);
@@ -504,6 +541,9 @@ public class Talk {
     else if (what == "focus") { window.Activate(); box.Focus(); System.Windows.Input.Keyboard.Focus(box); }
     else if (what == "stop") Stop(); else if (what == "fold") Fold(!folded, true);
     else if (what == "small") { small = !small; stage.Shrink(small); Store(); }
+    else if (what == "moveKeyboard") { moved = true; window.Left = Math.Max(SystemParameters.WorkArea.Left + 8, window.Left - 160); DockKeyboard(); Store(); }
+    else if (what == "hideKeyboard") { stage.DismissKeyboard(); Store(); }
+    else if (what == "showKeyboard") { stage.RestoreKeyboard(); Store(); }
   }
 }
 '@

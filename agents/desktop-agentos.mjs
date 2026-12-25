@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { MissionClient, processMissionTurn } from './lib/mission-client.mjs';
 import { seerCompletion } from './lib/seer-client.mjs';
 import { loadState, executeTask as legacyExecuteTask, computerScreenshotPath, computerSessionStatus, computerStage } from './hands-off-agent.mjs';
+import { startHarnessGlassWatcher } from './lib/harness-glass-activity.mjs';
 import { desktopPlannerVision, virtualInputGrant, hostInputTargetAllowed } from './lib/aura-desktop-virtual-input.mjs';
 import { buildAgentCard, joinWorkplace } from './lib/workplace-session.mjs';
 import { windowsWmiRead } from './lib/windows-wmi-read.mjs';
@@ -515,6 +516,7 @@ export function desktopAgentCard(status = { desktop: { evidenceState: 'UNKNOWN' 
 
 export async function main() {
   acquireExecutorLock();
+  const stopHarnessGlass=computerStage.enabled?startHarnessGlassWatcher({show:computerStage.harnessActivity}):()=>{};
   try {
     const status = await preflight();
     console.log(`[AGENTOS] [REAL] executor=${OWNER}`);
@@ -549,6 +551,7 @@ export async function main() {
       if (!stopping) await sleep(POLL_MS);
     }
   } finally {
+    stopHarnessGlass();
     await perception?.stop();
     presence?.close();
     await workplace?.end?.();

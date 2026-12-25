@@ -47,6 +47,7 @@ import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/co
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
 import { readWork } from './src/server/connected/workFeed.mjs';
 import { createWorkWindow } from './src/server/connected/workWindow.mjs';
+import { createHarnessGlassPublisher } from '../agents/lib/harness-glass-activity.mjs';
 import { createChatProgress } from './src/server/connected/chatProgress.mjs';
 import { changePreview } from './src/lib/changePreview.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/connected/cognitiveQuestionToolbox.mjs';
@@ -1423,6 +1424,7 @@ const notifyPhone = async (action) => {
   // Actually runs an approved shell command safely using spawn with timeout and strict validation.
   // Everything that uses a tool is shown in one window on this computer while it runs (JACO_VISIBLE_WORK=0 turns it off).
   const workWindow = createWorkWindow({ bus: connectedRuntime.bus, dir: path.join(process.env.JACO_DATA_DIR || path.join(WORKSPACE_ROOT, '.jaco'), 'work-window'),
+    logoPath: path.join(RELEASE_ROOT, 'public','branding','jaco-logo.png'),
     language: () => readOperatorLanguage({ ...process.env, JACO_WORKSPACE_ROOT: WORKSPACE_ROOT }) || 'en',
     secrets: (() => Object.entries(process.env).filter(([key]) => /secret|token|password|api_?key/i.test(key)).map(([, value]) => value).filter(Boolean)) as any });
   workWindow.start();
@@ -3077,11 +3079,12 @@ const notifyPhone = async (action) => {
       });
     },
   });
-  const workspaceRoute = (name: string, run: (req: express.Request, print?: (chunk: Buffer) => void) => any) =>
+  const harnessGlass = createHarnessGlassPublisher();
+  const workspaceRoute = (name: string, run: (req: express.Request, print?: (chunk: Buffer) => void, processStarted?: (info: { pid: number; program: string }) => void) => any) =>
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {
       // "status" only reads a receipt that was already shown.
       const body = req.body || {}, target = body.code ? `${body.language}: ${body.code}` : body.path || body.query || body.name || body.expectedName || '';
-      return workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void) => run(req, print));
+      return harnessGlass.during(name, () => workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void, processStarted: (info: { pid: number; program: string }) => void) => run(req, print, processStarted)));
     }));
   const liveView = createLiveView({
     access: () => linkWorkspace.accessLevel(),
@@ -3125,7 +3128,7 @@ const notifyPhone = async (action) => {
   }));
   app.post('/api/aura/workbench/link/workspace/activate', requireLocalUi, workspaceRoute('activate', req => linkWorkspace.activate({ chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/command', requireLocalUi, workspaceRoute('command', req => linkWorkspace.command({ name: String(req.body?.name || ''), chat: String(req.body?.chat || '').slice(0, 60) })));
-  app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', (req, print) => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined }, { onOutput: print })));
+  app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', (req, print, processStarted) => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined }, { onOutput: print, onProcess: processStarted })));
   app.post('/api/aura/workbench/link/workspace/eyes-hands', requireLocalUi, workspaceRoute('eyes-hands', () => linkWorkspace.eyesHands()));
   // The holder comes from the signed-in connection at the gateway; an assistant cannot choose it.
   const screenHolder = (req: express.Request) => /^[a-f0-9]{16,64}$/.test(String(req.body?.holder || '')) ? String(req.body.holder) : 'local';
