@@ -17,6 +17,9 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   t.after(async () => { child.kill(); await wait(300); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
   const state = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')); } catch { return null; } };
   const until = async check => { for (let i = 0; i < 300; i++) { const s = state(); if (s && check(s)) return s; await wait(100); } throw new Error('the test window did not answer'); };
+  // Set-Content publishes the fixture snapshot in place. A reader can see partial JSON.
+  // Wait only for a parseable snapshot, never for the expected value: a changed field must still fail.
+  const freshState = () => until(() => true);
   const change = async (title, body) => { fs.writeFileSync(path.join(dir, 'command.tmp'), JSON.stringify({ title, body })); fs.renameSync(path.join(dir, 'command.tmp'), path.join(dir, 'command.json')); await until(s => s.title === title && s.body === body); };
   const pressed = () => { try { return fs.readFileSync(path.join(dir, 'pressed.log'), 'utf8').split(/\r?\n/).filter(Boolean); } catch { return []; } };
   const { hwnd } = await until(s => s.hwnd);
@@ -47,7 +50,7 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   await t.test('a password box without a telling name is redacted and never typed in', async () => {
     const field = find('Field two'); assert.equal(field.isPassword, true); assert.ok(!JSON.stringify(seen).includes('topsecret'));
     assert.match(String(ask({ command: 'set_value', selector: { name: 'Field two', controlType: 'Edit' }, text: 'x' }).refusal), /password/);
-    assert.equal(state().hidden, 'topsecret');
+    assert.equal((await freshState()).hidden, 'topsecret');
   });
   await t.test('control: the field is typed in when nothing changed', async () => {
     const answer = ask({ command: 'set_value', selector: { name: 'Body', controlType: 'Edit' }, text: 'mine', expected: { ...expected, value: 'old' } });
@@ -56,7 +59,7 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   await t.test('a field that someone else changed is left alone', async () => {
     await change('Doc A', 'theirs');
     assert.equal(ask({ command: 'set_value', selector: { name: 'Body', controlType: 'Edit' }, text: 'x', expected: { ...expected, value: 'mine' } }).refusal, 'DESKTOP_TRACTION_VALUE_CHANGED');
-    await wait(300); assert.equal(state().body, 'theirs');
+    await wait(300); assert.equal((await freshState()).body, 'theirs');
   });
   await t.test('another document in the same window stops the press', async () => {
     await change('Doc B', 'theirs');
