@@ -1071,7 +1071,7 @@ test('direct MCP tools share one workspace and one receipt per request without a
     queue: a => actions.push(a), find: id => actions.find(a => a.id === id),
   });
   let ws = openWorkspace();
-  const w = reviewerWorld('owner',['jaco_search_files','jaco_action_status'],{ MCP_RUNTIME_COMPAT_ENABLED: '1' });
+  const w = reviewerWorld('owner',['jaco_search_files','jaco_action_status','jaco_edit_file'],{ MCP_RUNTIME_COMPAT_ENABLED: '1' });
   const token = (await w.connect('owner')).tokens.access_token;
   const pc = await w.pc('owner', async rpc => {
     const ok = data => ({ status: 200, body: { success: true, ...data } });
@@ -1081,9 +1081,7 @@ test('direct MCP tools share one workspace and one receipt per request without a
     try { return ok(await ws[fn](fn === 'status' ? rpc.body.actionId : rpc.body)); }
     catch (e) { return { status: e.status || 500, body: { success: false, error: e.message } }; }
   });
-  const call = async (name, args) => (await (name==='jaco_edit_file'
-    ? w.runtimeCall(token,name,args)
-    : w.call(token,name,['jaco_search_files','jaco_action_status'].includes(name)?{computer:PC,...args}:args))).structuredContent;
+  const call = async (name, args) => (await w.call(token,name,['jaco_search_files','jaco_action_status','jaco_edit_file'].includes(name)?{computer:PC,...args}:args)).structuredContent;
   ws.setAccess('read');
   const result = await call('jaco_search_files', { query: 'needle' });
   assert.equal(result.matches[0].line, 2);
@@ -1091,17 +1089,21 @@ test('direct MCP tools share one workspace and one receipt per request without a
   assert.equal(file.sha256, createHash('sha256').update(fs.readFileSync(filename)).digest('hex'));
   ws.setAccess('act');
   const edit = { path: 'sample.txt', oldText: 'needle', newText: 'changed', requestId: 'fixture-edit-0001' };
-  const refusedEdit = await w.runtimeCall(token, 'jaco_edit_file', { ...edit, requestId: 'fixture-edit-0000' });
+  const refusedEdit = await w.call(token, 'jaco_edit_file', { ...edit, computer:PC, requestId: 'fixture-edit-0000' });
   assert.equal(refusedEdit.isError, true);
   assert.equal(refusedEdit.structuredContent.error, 'MANDATE_REQUIRED');
   const mandate = ws.setMandate({ purpose: 'Gateway mandate fixture', scope: ['read', 'write', 'edit'] });
-  const publicEdit = await w.call(token,'jaco_edit_file',{...edit,computer:PC});
+  const publicEdit = await w.call(token,'jaco_edit_file',{...edit,computer:PC2});
   assert.equal(publicEdit.structuredContent.error,'TOOL_NOT_VERIFIED');
   assert.equal(actions.length,0);
   const proposal = await call('jaco_edit_file', edit);
   assert.equal(proposal.state, 'DONE'); assert.equal(proposal.verified, true); assert.equal(proposal.mandateId, mandate.mandateId);
   assert.equal((await call('jaco_edit_file', edit)).actionId, proposal.actionId);
   assert.equal(actions.length, 1);
+  const stale = await w.call(token,'jaco_edit_file',{...edit,computer:PC,newText:'never',requestId:'fixture-edit-stale-0001'});
+  assert.equal(stale.structuredContent.error,'EDIT_TEXT_NOT_FOUND');
+  assert.equal(actions.length,1);
+  assert.equal(fs.readFileSync(filename,'utf8'),'one\nchanged\n');
   const receipt = await call('jaco_action_status', { actionId: proposal.actionId });
   assert.equal(receipt.status, 'DONE'); assert.equal(receipt.verified, true); assert.equal(receipt.mandateId, mandate.mandateId);
   const written = await call('jaco_write_file', { path: 'sample.txt', expectedHash: proposal.sha256, content: 'next', requestId: 'fixture-write-0001' });
@@ -1709,5 +1711,92 @@ test('expiry while a private view is in flight withholds late data but preserves
         assert.equal(result.structuredContent.resultViewWithheld,true);
       }
     } finally { Date.now=real; }
+  }
+});
+
+test('expanded private preview: seven fresh candidates use real gateway admission, exact scope and target', async () => {
+  const names=['jaco_processes','jaco_activate','jaco_command','jaco_suggest_health_action','jaco_connections','jaco_edit_file','jaco_update_status'];
+  const w=reviewerWorld('owner',names);
+  const target=await w.pc('owner',async rpc=>{
+    const ok=b=>({status:200,body:{success:true,...b}});
+    if(rpc.path==='/api/runtime/identity')return identityFixture();
+    if(rpc.path.endsWith('/workspace/processes'))return ok({processes:[{pid:123,name:'fixture',ramMb:1,protected:false}],total:1});
+    if(rpc.path.endsWith('/workspace/activate'))return ok({status:'DONE',actionId:'action-1798217500000-12345678',verified:true,receipt:{state:'AKTIVERAD',version:'0.25.25'}});
+    if(rpc.path.endsWith('/workspace/command'))return ok({status:'DONE',actionId:'action-1798217500001-12345678',verified:true,output:'v24.24.0',exitCode:0});
+    if(rpc.path.endsWith('/health/suggest'))return ok({id:'synthetic-suggestion'});
+    if(rpc.path.endsWith('/link/connections'))return ok({connections:[]});
+    if(rpc.path.endsWith('/workspace/edit'))return {status:403,body:{success:false,error:'MANDATE_REQUIRED'}};
+    if(rpc.path.endsWith('/link/update'))return ok({receipt:{state:'CHECKED',latestVersion:'0.25.26',versionBefore:'0.25.25',versionAfter:'0.25.25'}});
+    throw Error('unexpected fixture route '+rpc.path);
+  });
+  const other=await w.pc('owner',async()=>identityFixture(),PC2);
+  const token=(await w.connect('owner')).tokens.access_token;
+  const catalog=(await(await w.rpc(token,'tools/list',{})).json()).result.tools;
+  assert.deepEqual(catalog.map(t=>t.name).sort(),[...VERIFIED_TOOLS,...names].sort());
+  const cases=[
+    ['jaco_processes',{}, r=>r.processes[0].pid===123],
+    ['jaco_activate',{requestId:'private-act-001'},r=>r.verified && r.receipt.state==='AKTIVERAD'],
+    ['jaco_command',{name:'node_version',requestId:'private-cmd-001'},r=>r.exitCode===0 && r.output==='v24.24.0'],
+    ['jaco_suggest_health_action',{action:TOOLS.find(t=>t.name==='jaco_suggest_health_action').inputSchema.properties.action.enum[0],reason:'Synthetic health suggestion'},r=>r.queued===true],
+    ['jaco_connections',{},r=>Array.isArray(r.connections)&&r.connections.length===0],
+    ['jaco_edit_file',{path:'fixture.txt',oldText:'old',newText:'new',requestId:'private-edit-001'},r=>r.error==='MANDATE_REQUIRED'],
+    ['jaco_update_status',{mode:'status'},r=>r.receipt.state==='CHECKED'&&r.receipt.versionBefore===r.receipt.versionAfter]
+  ];
+  for (const [name,args,check] of cases){
+    const denied=await w.call(token,name,{computer:PC2,...args});
+    assert.equal(denied.structuredContent.error,'TOOL_NOT_VERIFIED',name);
+    const result=await w.call(token,name,{computer:PC,...args});
+    assert.ok(check(result.structuredContent),name+': '+JSON.stringify(result.structuredContent));
+  }
+  assert.equal(other.seen.length,0);
+  assert.equal(target.seen.length,7);
+  const repeat=await w.call(token,'jaco_command',{computer:PC,name:'node_version',requestId:'private-cmd-001'});
+  assert.equal(repeat.structuredContent.duplicate,true);
+  assert.equal(target.seen.length,7);
+  const stranger=(await w.connect('other')).tokens.access_token;
+  assert.equal((await w.call(stranger,'jaco_processes',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  const read=(await w.connect('owner',{ticked:['jaco.read']})).tokens.access_token;
+  assert.equal((await w.call(read,'jaco_command',{computer:PC,name:'node_version',requestId:'private-cmd-reader-001'})).structuredContent.error,'PERMISSION_MISSING');
+  assert.equal(target.seen.length,7);
+});
+
+test('expanded preview expiry preserves narrow mutation receipts without leaking output', async () => {
+  const {createMcpGateway}=await import('../../site/jacocode.com/mcp-gateway.mjs');
+  const real=Date.now, start=real();
+  const actionId='action-1798217500000-12345678';
+  const cases=[
+    ['jaco_edit_file',{path:'fixture.txt',oldText:'old',newText:'new',requestId:'expiry-edit-001'}],
+    ['jaco_activate',{requestId:'expiry-activate-001'}],
+    ['jaco_command',{name:'node_version',requestId:'expiry-command-001'}],
+    ['jaco_suggest_health_action',{action:TOOLS.find(t=>t.name==='jaco_suggest_health_action').inputSchema.properties.action.enum[0],reason:'Synthetic suggestion'}],
+  ];
+  for (const [name,args] of cases){
+    let calls=0;
+    const token={sub:'synthetic-owner',exempt:true,expiresAt:start+3600000,scopes:['jaco.read','jaco.tools','jaco.write','jaco.memory'],grant:'fixture-grant'};
+    const gateway=createMcpGateway({origin:ORIGIN,verify:async()=>token,
+      reviewerPreviewConfig:JSON.stringify({subject:token.sub,deviceId:PC,issuedAtMs:start-1,expiresAtMs:start+1000,tools:[name]}),
+      link:()=>({hosts:async()=>[{deviceId:PC,online:true}],call:async(method,path)=>{
+        if(path==='/api/runtime/identity')return identityFixture();
+        calls++;Date.now=()=>start+2000;
+        return {status:200,body:name==='jaco_suggest_health_action'
+          ?{success:true,id:'synthetic-suggestion'}
+          :{success:true,status:'DONE',actionId,verified:true,output:'do-not-return-private-fixture-output',exitCode:0}};
+      }}),changes:()=>({reserve:async()=>({state:'RESERVED'}),settle:async()=>({})})});
+    try{
+      const answer=(await(await gateway.handle(new Request(ORIGIN+'/mcp',{method:'POST',
+        headers:{'content-type':'application/json',authorization:'Bearer '+'fixture'.repeat(10)},
+        body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:{computer:PC,...args}}})}))).json()).result;
+      assert.equal(calls,1,name);
+      assert.equal(answer.structuredContent.resultWithheld,true,name);
+      assert.ok(!JSON.stringify(answer).includes('do-not-return-private-fixture-output'));
+      if(name==='jaco_suggest_health_action'){
+        assert.equal(answer.structuredContent.state,'QUEUED');
+        assert.equal(answer.structuredContent.id,'synthetic-suggestion');
+      }else{
+        assert.equal(answer.structuredContent.state,'DONE');
+        assert.equal(answer.structuredContent.actionId,actionId);
+        assert.equal(answer.structuredContent.verified,true);
+      }
+    }finally{Date.now=real;}
   }
 });

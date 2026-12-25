@@ -961,14 +961,21 @@ export function createMcpGateway(options) {
       const result = outcome.result;
       if (isExperimental && !reviewerCandidate(preview, token)) {
         // A read that finishes outside the private lease must not publish pixels or
-        // project data. An already dispatched act may have changed the window;
-        // preserve only its outcome receipt and do not encourage a retry.
-        if (definition.name === 'jaco_act') {
+        // project data. Preserve only narrow receipts for already dispatched mutations,
+        // never their output, file contents or result view, and do not encourage retries.
+        if (definition.name === 'jaco_suggest_health_action') {
+          const receipt = result?.structuredContent || {};
+          return { result: answer({ state: receipt.queued === true ? 'QUEUED' : 'UNKNOWN',
+            ...(receipt.queued === true && receipt.id ? { id: text(receipt.id, 40) } : {}),
+            resultWithheld: true, message: 'Reviewer preview expired while receiving the suggestion. Check the original suggestion in JACO before sending another. Nothing executes from a suggestion alone.' }) };
+        }
+        if (['jaco_act','jaco_edit_file','jaco_activate','jaco_command'].includes(definition.name)) {
           const receipt = result?.structuredContent || {};
           return { result: answer({ state: text(receipt.state, 30) || 'UNKNOWN',
             ...(receipt.actionId ? { actionId: text(receipt.actionId, 60) } : {}),
-            verified: receipt.verified === true, resultViewWithheld: true,
-            message: 'Reviewer preview expired while receiving the action result. No view is returned. Check the original receipt before any later action.' }) };
+            verified: receipt.verified === true,
+            ...(definition.name === 'jaco_act' ? { resultViewWithheld: true } : { resultWithheld: true }),
+            message: 'Reviewer preview expired while receiving the action result. Output is withheld. Check the original receipt before any later action.' }) };
         }
         return { result: { ...answer({ error: 'TOOL_NOT_VERIFIED',
           message: 'Reviewer preview expired before the read result could be returned.' }), isError: true } };

@@ -4,6 +4,13 @@
 const MAX_DURATION_MS = 60 * 60 * 1000;
 const SCOPES = Object.freeze({
   jaco_identity: 'jaco.read',
+  jaco_processes: 'jaco.tools',
+  jaco_activate: 'jaco.write',
+  jaco_command: 'jaco.write',
+  jaco_suggest_health_action: 'jaco.memory',
+  jaco_connections: 'jaco.tools',
+  jaco_edit_file: 'jaco.write',
+  jaco_update_status: 'jaco.read',
   jaco_context: 'jaco.read',
   jaco_search_files: 'jaco.tools',
   jaco_action_status: 'jaco.tools',
