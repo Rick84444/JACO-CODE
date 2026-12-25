@@ -168,7 +168,12 @@ try {
         function Assert-CompleteInstall([string]$Step) {
           $wrong = @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File | Where-Object { $_.Name -notmatch '^unins\d+\.' } | Where-Object {
             $installed = Get-Item -LiteralPath (Join-Path $perUser $_.FullName.Substring($InstallDir.TrimEnd('\').Length + 1)) -ErrorAction SilentlyContinue
-            !$installed -or $installed.Length -ne $_.Length
+            if (!$installed -or $installed.Length -ne $_.Length) { $true }
+            else {
+              # Equal-length stale JS/native payload is not an exact repaired install.
+              # Both sides are disposable copies of the same CI installer.
+              (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $installed.FullName -Algorithm SHA256).Hash
+            }
           })
           if ($wrong.Count) { throw "CI_SETUP_${Step}_LEFT_INCOMPLETE_INSTALL:$($wrong.Count)" }
         }
