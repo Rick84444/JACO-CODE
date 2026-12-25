@@ -67,7 +67,7 @@ test('review-only mode is explicit; unknown or paid-capable runtime cannot adver
 });
 
 test('external changes, broad shell, process stops, goals and installs are not eligible', () => {
-  for(const name of ['jaco_submit_goal','jaco_change_connection','jaco_use_connection','jaco_kill_process','jaco_update_install','jaco_exec','jaco_write_file']) {
+  for(const name of ['jaco_kill_process','jaco_update_install','jaco_exec','jaco_write_file']) {
     assert.equal(cfg({tools:['jaco_see',name]}),null,name);
     assert.equal(REVIEWER_PREVIEW_TOOLS.includes(name),false,name);
     assert.equal(allows(name),false,name);
@@ -80,4 +80,19 @@ test('parsed policy is frozen and a subset cannot be widened', () => {
   assert.throws(()=>c.tools.push('jaco_act'),TypeError);
   assert.deepEqual(list(c),['jaco_see']);
   assert.equal(allows('jaco_act',PC,c),false);
+});
+
+test('private connection tools demand a strictly scoped connection and tool names, plus new local fence',async()=>{
+  const {reviewerConnectionAllows}=await import('../../site/jacocode.com/mcp-reviewer-preview.mjs');
+  const names=['jaco_use_connection','jaco_change_connection'],scope={connection:'fixture-docs',readTools:['search'],changeTools:['append']};
+  assert.equal(cfg({tools:names}),null);
+  for (const connectionReview of [{...scope,connection:'*'},{...scope,readTools:['*']},{...scope,changeTools:['search']},{...scope,changeTools:[]},{...scope,readTools:['search','search']},{...scope,extra:true}])assert.equal(cfg({tools:names,connectionReview}),null);
+  const c=cfg({tools:names,connectionReview:scope});assert.ok(c);
+  assert.deepEqual(reviewerPreviewCatalog(c,token,hosts,workshop,NOW,false),[]);
+  assert.deepEqual(reviewerPreviewCatalog(c,token,hosts,workshop,NOW,true),names);
+  assert.deepEqual(reviewerPreviewCatalog(c,{...token,scopes:['jaco.tools']},hosts,workshop,NOW,true),['jaco_use_connection']);
+  assert.equal(reviewerConnectionAllows(c,names[0],{connection:scope.connection,tool:'search'}),true);
+  assert.equal(reviewerConnectionAllows(c,names[1],{connection:scope.connection,tool:'append'}),true);
+  for(const args of [{connection:'other',tool:'search'},{connection:scope.connection,tool:'append'},{connection:scope.connection,tool:'fixture-docs.search'}])assert.equal(reviewerConnectionAllows(c,names[0],args),false);
+  assert.ok(Object.isFrozen(c.connectionReview.changeTools));
 });

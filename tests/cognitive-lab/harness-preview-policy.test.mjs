@@ -13,7 +13,7 @@ test('private Harness preview passes the independent Cognitive Lab admission mat
   const checked=await checkTests(fs.readFileSync(path.join(task.dir,'review.mjs'),'utf8'));
   assert.equal(checked.accepted,true,checked.reason);
   const report=await reviewCandidate(task,candidate);
-  assert.equal(report.total,34);
-  assert.equal(report.passed,34,JSON.stringify(report.cases.filter(c=>!c.passed)));
+  assert.equal(report.total,38);
+  assert.equal(report.passed,38,JSON.stringify(report.cases.filter(c=>!c.passed)));
   assert.equal(report.accepted,true);
 });

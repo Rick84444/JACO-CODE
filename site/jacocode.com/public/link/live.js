@@ -1,5 +1,5 @@
 // The live page: one connection to the computer, one reading every few seconds, and nothing read while the page is hidden.
-import { conversation, goalOrder, goalTree, headline, newLines, noteFor, programs } from './live-view.mjs';
+import { conversation, goalOrder, goalTree, headline, newLines, noteFor, programs, canCloseProgram } from './live-view.mjs';
 const $ = id => document.getElementById(id);
 const sv = /^sv\b/i.test(navigator.language || '');
 const t = (swedish, english) => sv ? swedish : english;
@@ -199,7 +199,7 @@ async function send(event) {
   } finally { $('send').disabled = false; showTalk(true); }
 }
 function showPrograms(health, processes, complete) {
-  const list = programs(processes), top = Math.max(1, ...list.map(p => p.ramMb)), closable = list.filter(p => !p.protected);
+  const list = programs(processes), top = Math.max(1, ...list.map(p => p.ramMb)), closable = list.filter(canCloseProgram);
   if (!history.mem.length || !liveSupported) { $('mem').textContent = pct(health?.memory?.usedPct); $('cpu').textContent = pct(health?.cpu?.loadPct); }
   if (health?.disk) { $('disk').textContent = Math.round(health.disk.freeGb) + ' GB'; $('disk-note').textContent = health.disk.usedPct >= 90 ? t('Snart full', 'Almost full') : ''; }
   $('advice').textContent = health?.memory?.usedPct >= 80 && closable[0]
@@ -212,6 +212,7 @@ function showPrograms(health, processes, complete) {
     li.append(name, bar);
     if (!complete) { /* sizes only: what cannot be seen whole cannot be closed from here */ }
     else if (p.protected) li.append(el('small', t('Behövs', 'Needed')));
+    else if (!canCloseProgram(p)) li.append(el('small',t('Identitet saknas','Identity unavailable')));
     else { const b = el('button', t('Stäng', 'Close'), 'secondary'); b.type = 'button'; b.setAttribute('aria-label', t('Stäng ', 'Close ') + p.name); b.addEventListener('click', () => ask(p)); li.append(b); }
     return li;
   });
@@ -223,20 +224,23 @@ function ask(p) {
   $('ask').showModal();
 }
 async function closeProgram() {
-  const p = asked; asked = null; $('ask').close(); if (!p || p.on !== target) return;
+  const p = asked; asked = null; $('ask').close(); if (!p || p.on !== target || !canCloseProgram(p)) return;
   $('freed').textContent = t(`Stänger ${p.name}…`, `Closing ${p.name}…`);
-  let failed = null;
+  let failed = null, allVerified=true;
   // The largest first. Closing the main process often ends the others, so one that is already gone is not a fault.
   for (const one of p.processes) {
     if (p.on !== target) return;
-    try { await call('POST', '/api/aura/workbench/link/workspace/kill-process', { pid: one.pid, expectedName: one.name, chat: 'JACO Live' }, 30_000); }
-    catch (e) { if (e.message !== 'PROCESS_NOT_FOUND') { failed = e.message; break; } }
+    try {
+      const r=await call('POST','/api/aura/workbench/link/workspace/kill-process',{pid:one.pid,expectedName:one.name,expectedBirth:one.birthId,chat:'JACO Live'},30_000);
+      if(r?.status!=='DONE'||r.verified!==true||r.result!=='terminated'||r.pid!==one.pid||r.birthId!==one.birthId){failed='PROCESS_STOP_UNVERIFIED';break;}
+    }
+    catch(e){if(e.message==='PROCESS_NOT_FOUND'){allVerified=false;}else{failed=e.message;break;}}
   }
   // Closed only when the computer no longer lists it.
   const left = failed ? null : await inventory().then(list => programs(list, Infinity).find(x => x.name.toLowerCase() === p.name.toLowerCase()) || false, () => null);
   $('freed').textContent = failed || left === null ? t(`Det gick inte att bekräfta att ${p.name} stängdes${failed ? ` (${failed})` : ''}.`, `It could not be confirmed that ${p.name} closed${failed ? ` (${failed})` : ''}.`)
     : left ? t(`${p.name} är inte helt stängt. ${left.processes.length} delar är kvar eller har startat igen.`, `${p.name} is not completely closed. ${left.processes.length} parts remain or have started again.`)
-    : t(`${p.name} är stängt. Ungefär ${p.ramMb} MB frigjordes.`, `${p.name} is closed. About ${p.ramMb} MB was freed.`);
+    : allVerified?t(`${p.name} är stängt. Processkvitton verifierade.`,`${p.name} closed. Process receipts verified.`):t(`${p.name} syns inte längre. Alla avslut kunde inte knytas till ditt anrop.`,`${p.name} is no longer listed. Not every exit could be attributed to your request.`);
   void slow();
 }
 

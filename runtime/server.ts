@@ -9,7 +9,7 @@ import { witnessStreamDir, inspectPublishedFrame } from '../agents/lib/witness-p
 import { backgroundUpdateCheckEnabled, readWindowsUpdateObservation } from '../agents/lib/windows-update-observer.mjs';
 import { githubWindowsReleaseStatus } from './src/server/updates/githubRelease.mjs';
 import { createWindowsUpdateAction } from './src/server/updates/windowsUpdateAction.mjs';
-import { createSignedUpdateInstaller } from './src/server/updates/signedUpdateInstall.mjs';
+import { createSignedUpdateReviewer } from './src/server/updates/signedUpdateInstall.mjs';
 import { sharedObservation } from './src/server/connected/sharedObservation.mjs';
 import { readMissionReview } from './src/server/connected/missionReview.mjs';
 import { createMissionWorktrees } from '../agents/lib/mission-worktree.mjs';
@@ -1813,7 +1813,7 @@ const notifyPhone = async (action) => {
       relayProtocol: 'JACO-SEMANTIC-RELAY/1',
       // Capability truth for preflight: chats and the gateway read this instead of calling a tool
       // that can only refuse. Same consent the workshop routes enforce, one truth.
-      capabilities: { toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true } },
+      capabilities: { linkConnectionShareFenced: true, toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true, goalIntakeFenced:true } },
       seerLiveWorkstream: true,
       evidence: 'RUNTIME_SELF_REPORT',
     });
@@ -3019,8 +3019,11 @@ const notifyPhone = async (action) => {
   const runLinkTool = (mode: 'call' | 'change') => linkConnectionRoute(async req => {
     const connection = String(req.body?.connection || ''), tool = String(req.body?.tool || '').slice(0, 128);
     try {
-      const result = await workWindow.during('chat', `${connection}.${tool}`, '', () => linkConnections[mode](connection, tool, req.body?.arguments ?? {}));
-      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: !result.isError, receipt: { server: connection, tool, mode, isError: result.isError } });
+      const result = await workWindow.during('chat', `${connection}.${tool}`, '', () => linkConnections[mode](connection, tool, req.body?.arguments ?? {}, req.body?.reviewerExpiresAt));
+      // An external tool response proves that something answered, not that a mutation achieved its intended effect.
+      const withheld = 'resultWithheld' in result && result.resultWithheld === true;
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: mode === 'call' && !result.isError && !withheld,
+        receipt: { server: connection, tool, mode, isError: result.isError, responseReported: true, ...(mode === 'change' ? { effectVerified: false } : {}), ...(withheld ? { resultWithheld: true } : {}) } });
       return result;
     } catch (error: any) {
       seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.refused', message: `${connection.slice(0, 60)}.${tool}: ${error?.message}`, verified: false, receipt: { server: connection.slice(0, 60), tool, mode, error: error?.message } });
@@ -3115,10 +3118,7 @@ const notifyPhone = async (action) => {
     const action = createWindowsUpdateAction({
       root: dataRoot,
       installed: process.env.JACO_INSTALLED === '1',
-      installSigned: createSignedUpdateInstaller({
-        dataRoot,
-        installRoot: path.join(RELEASE_ROOT, '..'),
-      }),
+      reviewSigned:createSignedUpdateReviewer(),
       currentVersion: () => process.env.JACO_INSTALLED === '1' && fs.existsSync(versionFile)
         ? JSON.parse(fs.readFileSync(versionFile, 'utf8')).version
         : JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version,
@@ -3126,7 +3126,9 @@ const notifyPhone = async (action) => {
     const mode = String(req.body?.action || '');
     if (mode === 'check') return { receipt: await action.check() };
     if (mode === 'status') return { receipt: await action.status() };
-    if (mode === 'install') return { receipt: await action.install({ requestId: String(req.body?.requestId || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) }) };
+    if (mode === 'verify') return {receipt:await action.review({expectedVersion:req.body?.expectedVersion})};
+    // Never let remote Link RPC restart the machine without a separate local operator approval.
+    if (mode === 'install') return {receipt:await action.refuseRemoteInstall({expectedVersion:req.body?.expectedVersion})};
     throw Object.assign(new Error('UPDATE_ACTION_INVALID'), { status: 400 });
   }));
   app.post('/api/aura/workbench/link/workspace/activate', requireLocalUi, workspaceRoute('activate', req => linkWorkspace.activate({ chat: String(req.body?.chat || '').slice(0, 60) })));
@@ -3138,7 +3140,7 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/workspace/screen-see', requireLocalUi, workspaceRoute('screen-see', req => linkWorkspace.screenSee({ holder: screenHolder(req), hwnd: req.body?.window == null ? undefined : Number(req.body.window), image: req.body?.image !== false })));
   app.post('/api/aura/workbench/link/workspace/screen-act', requireLocalUi, workspaceRoute('screen-act', req => linkWorkspace.screenAct({ holder: screenHolder(req), viewId: String(req.body?.viewId || '').slice(0, 40), element: Number(req.body?.element), action: String(req.body?.action || '').slice(0, 20), text: typeof req.body?.text === 'string' ? req.body.text : undefined, image: req.body?.image !== false, done: req.body?.done === true, release: req.body?.release === true, chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/processes', requireLocalUi, workspaceRoute('processes', req => linkWorkspace.processes({ limit: Number(req.body?.limit) || 60 })));
-  app.post('/api/aura/workbench/link/workspace/kill-process', requireLocalUi, workspaceRoute('kill-process', req => linkWorkspace.killProcess({ pid: Number(req.body?.pid), expectedName: String(req.body?.expectedName || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) })));
+  app.post('/api/aura/workbench/link/workspace/kill-process', requireLocalUi, workspaceRoute('kill-process', req => linkWorkspace.killProcess({ pid: Number(req.body?.pid), expectedName: String(req.body?.expectedName || '').slice(0, 80), expectedBirth:typeof req.body?.expectedBirth==='string'?req.body.expectedBirth:undefined, requireIdentity:true, chat: String(req.body?.chat || '').slice(0, 60) })));
   // One approval per mission, given by the operator in JACO's own page on this computer.
   const missionOperatorOnly = (req: express.Request) => {
     const site = req.get('sec-fetch-site');
@@ -3183,7 +3185,16 @@ const notifyPhone = async (action) => {
   // The plan as the operator sees it (SEER's mission graphs, read only) and the operator's comments on it.
   const planComments = createPlanComments({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'plan-comments.json') });
   const boardStart = createBoardStart({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'board-start.json') });
-  const goalIntake = createGoalIntake({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'goal-intake.json') });
+  const goalIntake = createGoalIntake({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'goal-intake.json'),
+    canReview:()=>{const p=workshopConsent();return p.remoteEnabled===true&&p.modelEnabled===false;} });
+  // This route only records review intake on the existing Gameboard. It cannot
+  // invoke the planner, mission executor, provider selection, or a model.
+  app.post('/api/aura/workbench/link/review-goal', requireLocalUi, linkConnectionRoute(req=>{
+    const body=req.body;
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['goal','requestId','reviewerExpiresAt'].includes(k)))
+      throw Object.assign(Error('GOAL_REVIEW_INVALID'),{status:400});
+    return goalIntake.review(body);
+  }));
   const teamFile = path.join(os.homedir(), 'JACO Workspace', 'handoff', 'team.db');
   app.get('/api/aura/gameboard/team', requireLocalUi, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

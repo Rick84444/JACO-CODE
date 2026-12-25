@@ -18,7 +18,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     : m.params.name === 'big' ? { content: [{ type: 'text', text: 'x'.repeat(200000) }, { type: 'image', data: 'AAAA' }] } : { content: [{ type: 'text', text: m.params.name + ':' + JSON.stringify(m.params.arguments) }] };
   if (m.method === 'tools/call') { fs.appendFileSync(process.argv[2], m.params.name + '\\n'); if (m.params.name === 'die') process.exit(3);
     if (m.params.name === 'late') return process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'output does not match' } }) + '\\n');
-    if (m.params.name === 'fails') return setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { isError: true, content: [{ type: 'text', text: 'private reason' }] } }) + '\\n'), 500); }
+    if (m.params.name === 'fails') {
+      const respond=()=>process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { isError: true, content: [{ type: 'text', text: 'private reason' }] } }) + '\\n');
+      if(process.argv.includes('--response-fence')){const timer=setInterval(()=>{if(fs.existsSync(process.argv[2]+'.release')){clearInterval(timer);respond();}},10);return;}
+      return setTimeout(respond,500);
+    } }
   if (m.method === 'initialize' && process.argv.includes('--slow')) return setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n'), 700);
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
 });`;
@@ -221,11 +225,17 @@ test('revoking and re-sharing the same target does not revive an already waiting
 
 test('response from old share is not returned after a fresh same-target grant', async t => {
   const f=fixture(t);
-  f.configure([f.script,f.log],'write');
+  f.configure([f.script,f.log,'--response-fence'],'write');
   f.share('full');
+  await f.links.tools('docs');
   const pending=f.links.change('docs','fails',{});
-  await new Promise(resolve=>setTimeout(resolve,200));
+  // Wait for actual dispatch, not a guessed startup duration. The fixture
+  // withholds its response until the same-target share has been replaced.
+  const limit=Date.now()+10000;
+  while(!f.ran().includes('fails')&&Date.now()<limit)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.ok(f.ran().includes('fails'),'fixture was actually dispatched');
   f.share('off');f.share('full');
+  fs.writeFileSync(f.log+'.release','release');
   const result=await pending;
   assert.equal(result.isError,true);
   assert.doesNotMatch(result.text,/private reason/);
@@ -259,4 +269,36 @@ test('HTTP tool transport rechecks the grant after an asynchronous OAuth refresh
   enabled=false;finish('synthetic-credential');
   await assert.rejects(pending,error=>error.message==='CONNECTION_NOT_SHARED'&&error.preDispatch===true&&error.notHandedToServer===true);
   assert.equal(calls,0);
+});
+
+test('malformed provider success response is unknown, not a successful mutation receipt',async t=>{
+ const f=fixture(t);
+ f.configure([f.script,f.log],'write');f.share('full');
+ const original=f.host.call.bind(f.host);
+ f.host.call=async (...args)=>{await original(...args);return {};};
+ await assert.rejects(f.links.change('docs','remove',{}),error=>error.message==='OUTCOME_UNKNOWN'&&error.status===503);
+ assert.deepEqual(f.ran(),['start','remove']);
+});
+
+test('private lease expiring during real stdio startup or before dispatch cannot start the tool',async t=>{
+ const f=fixture(t);
+ f.configure([f.script,f.log,'--slow'],'write');f.share('full');
+ await refused(f.links.change('docs','remove',{},Date.now()+100),/^CONNECTION_REVIEW_EXPIRED$/);
+ assert.deepEqual(f.ran(),['start']);
+ const original=f.host.call.bind(f.host);
+ f.host.call=async (...args)=>{await new Promise(r=>setTimeout(r,150));return original(...args);};
+ await refused(f.links.call('docs','search',{},Date.now()+100),/^CONNECTION_REVIEW_EXPIRED$/);
+ for(const deadline of [null,'bad',Date.now()-1,Date.now()+3660000])
+  await refused(f.links.change('docs','remove',{},deadline),/^CONNECTION_REVIEW_EXPIRED$/);
+ assert.deepEqual(f.ran(),['start']);
+});
+
+test('already dispatched private change with late result returns only an honest narrow status',async t=>{
+ const f=fixture(t);
+ f.configure([f.script,f.log],'write');f.share('full');
+ await f.links.tools('docs');
+ const result=await f.links.change('docs','fails',{},Date.now()+200);
+ assert.equal(result.isError,true);assert.equal(result.resultWithheld,true);
+ assert.doesNotMatch(result.text,/private reason/);
+ assert.deepEqual(f.ran(),['start','fails']);
 });

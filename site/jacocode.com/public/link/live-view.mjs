@@ -58,12 +58,13 @@ export function programs(processes, limit = 8) {
   for (const p of processes || []) {
     const name = clean(p.name).replace(/\.exe$/i, ''); if (!name) continue;
     const g = groups.get(name.toLowerCase()) || { name, ramMb: 0, protected: false, processes: [] };
-    g.ramMb += Number(p.ramMb) || 0; g.protected ||= Boolean(p.protected); g.processes.push({ pid: p.pid, name: p.name, ramMb: Number(p.ramMb) || 0 });
+    g.ramMb += Number(p.ramMb) || 0; g.protected ||= Boolean(p.protected); g.processes.push({ pid:p.pid,name:p.name,ramMb:Number(p.ramMb)||0,...(p.stopIdentityAvailable===true&&typeof p.birthId==='string'&&/^\d{12,20}$/.test(p.birthId)?{birthId:p.birthId}:{}) });
     groups.set(name.toLowerCase(), g);
   }
   return [...groups.values()].sort((a, b) => b.ramMb - a.ramMb).slice(0, limit).map(g => ({ ...g, ramMb: Math.round(g.ramMb), processes: g.processes.sort((a, b) => b.ramMb - a.ramMb) }));
 }
 /** What is new since the last reading, oldest first, for the running text. */
+export const canCloseProgram = group => Boolean(group&&!group.protected&&group.processes?.length&&group.processes.every(p=>Number.isSafeInteger(p.pid)&&p.pid>4&&typeof p.birthId==='string'&&/^\d{12,20}$/.test(p.birthId)));
 export function newLines(seen, done) {
   const fresh = (done || []).filter(d => seen.get(d.id) !== d.status).reverse();
   for (const d of fresh) seen.set(d.id, d.status);

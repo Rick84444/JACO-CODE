@@ -4,6 +4,7 @@
 // process plus its parent can never be stopped through here, mandate or not.
 import { execFile } from 'node:child_process';
 import { processObservation } from './processObservation.mjs';
+import { stopOwnedWindowsProcess } from '../updates/ownedWindowsProcess.mjs';
 
 const MB = 1024 * 1024;
 // Above what a normal computer runs. A list that is cut short makes a small process look closed when it is not.
@@ -19,6 +20,8 @@ const PROTECTED_NAMES = new Set([
   'init', 'systemd', 'launchd', 'kernel_task', 'windowserver', 'loginwindow',
 ]);
 const JACO_NAME = /jaco|aura/i;
+const JACO_IMAGE = /(?:^|[\\/])(?:JACO CODE|JACO-CODE|JACO)(?:[\\/]|$)/i;
+const windowsBirth = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/.test(value) ? value : null;
 const birthId = value => typeof value === 'string' && /^\d{12,20}$/.test(value) ? value : null;
 const baseName = name => String(name || '').trim().toLowerCase().replace(/\.exe$/, '');
 
@@ -36,9 +39,9 @@ export function protectedReason(proc, { selfPid = process.pid, parentPid = proce
 const clean = (proc, opts) => {
   const pid = Number(proc?.pid), ramMb = Math.round((Number(proc?.ramBytes) || 0) / MB * 10) / 10;
   const name = String(proc?.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80);
-  if (!Number.isInteger(pid) || pid <= 0 || !name) return null;
-  const reason = protectedReason({ pid, name }, opts);
-  return { pid, name, ramMb, protected: reason !== null, ...(birthId(proc.birthId) ? { birthId: proc.birthId } : {}), ...(reason ? { protectedReason: reason } : {}) };
+  if (!Number.isSafeInteger(pid) || pid < 0 || !name || (pid===0 && (opts.platform!=='win32'||baseName(name)!=='idle'))) return null;
+  const reason = JACO_IMAGE.test(proc?.image||'') ? 'PROCESS_PROTECTED_JACO' : protectedReason({ pid, name }, opts);
+  return { pid, name, ramMb, protected: reason !== null, stopIdentityAvailable: opts.platform==='win32' && reason===null && Boolean(birthId(proc.birthId)&&windowsBirth(proc.birthUtc)&&proc.image), ...(birthId(proc.birthId) ? { birthId: proc.birthId } : {}), ...(reason ? { protectedReason: reason } : {}) };
 };
 
 /** Parse `ps -axo pid=,rss=,comm=` output (rss in KiB). comm is a name only, never arguments. */
@@ -56,7 +59,9 @@ export function parseWindowsProcesses(text) {
   let parsed;
   try { parsed = JSON.parse(String(text || '')); } catch { return []; }
   return (Array.isArray(parsed) ? parsed : [parsed])
-    .map(p => ({ pid: Number(p?.Id), ramBytes: Number(p?.WorkingSet64) || 0, name: String(p?.ProcessName || ''), ...(birthId(p?.Birth) ? { birthId: p.Birth } : {}) }))
+    .map(p => ({ pid: typeof p?.Id==='number'?p.Id:NaN, ramBytes: Number(p?.WorkingSet64) || 0, name: String(p?.ProcessName || ''), ...(birthId(p?.Birth) ? { birthId: p.Birth } : {}),
+      ...(windowsBirth(p?.BirthUtc)?{birthUtc:p.BirthUtc}:{}),
+      ...(typeof p?.Image==='string'&&p.Image&&!p.Image.includes('\0')?{image:p.Image}:{}) }))
     .filter(p => Number.isInteger(p.pid) && p.name);
 }
 
@@ -65,7 +70,7 @@ function defaultListRaw(platform) {
     const done = (error, stdout) => error ? reject(Object.assign(Error('PROCESS_LIST_FAILED'), { detail: String(error.message || error).slice(0, 200) })) : resolve(stdout);
     if (platform === 'win32') {
       execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        "Get-Process | Select-Object Id,ProcessName,WorkingSet64,@{Name='Birth';Expression={try {$_.StartTime.ToUniversalTime().Ticks.ToString()} catch {$null}}} | ConvertTo-Json -Compress"],
+        "Get-Process | Select-Object Id,ProcessName,WorkingSet64,@{Name='Birth';Expression={try {$_.StartTime.ToUniversalTime().Ticks.ToString()} catch {$null}}},@{Name='BirthUtc';Expression={try {$_.StartTime.ToUniversalTime().ToString('o')} catch {$null}}},@{Name='Image';Expression={try {$_.Path} catch {$null}}} | ConvertTo-Json -Compress"],
         { timeout: 20_000, maxBuffer: 4 * MB, windowsHide: true }, done);
     } else {
       execFile('ps', ['-axo', 'pid=,rss=,comm='], { timeout: 20_000, maxBuffer: 4 * MB }, done);
@@ -77,7 +82,7 @@ function defaultListRaw(platform) {
  * @param {{platform?:string, listRaw?:()=>Promise<string>, killImpl?:(pid:number,signal:string)=>void,
  *   selfPid?:number, parentPid?:number, sleep?:(ms:number)=>Promise<void>, cacheMs?:number}} [options]
  */
-export function createProcessTools({ platform = process.platform, listRaw, killImpl = (pid, signal) => process.kill(pid, signal),
+export function createProcessTools({ platform = process.platform, listRaw, killImpl, ownedStopImpl=stopOwnedWindowsProcess,
   selfPid = process.pid, parentPid = process.ppid, sleep = ms => new Promise(r => setTimeout(r, ms)), cacheMs = 5_000 } = {}) {
   const raw = listRaw || (() => defaultListRaw(platform));
   let cache = null;
@@ -90,9 +95,9 @@ export function createProcessTools({ platform = process.platform, listRaw, killI
       try { const json = JSON.parse(String(text || '')); sourceCount = Array.isArray(json) ? json.length : json && typeof json === 'object' ? 1 : 0; } catch {}
     } else sourceCount = String(text || '').split('\n').filter(line => line.trim()).length;
     const rows = parsed
-      .map(p => clean(p, { selfPid, parentPid })).filter(Boolean)
+      .map(p => clean(p, { selfPid, parentPid,platform })).filter(Boolean)
       .sort((a, b) => b.ramMb - a.ramMb);
-    cache = { at: Date.now(), rows, complete: sourceCount > 0 && rows.length === sourceCount && new Set(rows.map(p=>p.pid)).size === rows.length };
+    cache = { at: Date.now(), rows, identities:new Map(parsed.map(p=>[p.pid,p])), complete: sourceCount > 0 && rows.length === sourceCount && new Set(rows.map(p=>p.pid)).size === rows.length };
     return slice(rows, limit);
   }
   const slice = (rows, limit) => {
@@ -108,10 +113,11 @@ export function createProcessTools({ platform = process.platform, listRaw, killI
    * OS handle guarantee, so remote preview remains gated until stronger identity proof. Returns a receipt either way;
    * throws only for protected / mismatched / unknown pids, with the exact code.
    */
-  async function kill({ pid, expectedName = '', expectedBirth } = {}) {
+  async function kill({ pid, expectedName = '', expectedBirth, requireIdentity = false, authorize = () => {} } = {}) {
     const target = Number(pid);
     if (!Number.isInteger(target) || target <= 0) throw Object.assign(Error('PROCESS_PID_INVALID'), { status: 400 });
-    if (!baseName(expectedName)) throw Object.assign(Error('PROCESS_IDENTITY_REQUIRED'), { status: 400, pid: target });
+    if (!baseName(expectedName) || (requireIdentity && !birthId(expectedBirth))) throw Object.assign(Error('PROCESS_IDENTITY_REQUIRED'), { status: 400, pid: target });
+    if(requireIdentity && (platform!=='win32'||killImpl))throw Object.assign(Error('PROCESS_ATOMIC_STOP_UNAVAILABLE'),{status:409,pid:target});
     const snapshot = await list({ limit: MAX_PROCESSES, fresh: true });
     if (!snapshot.complete) throw Object.assign(Error('PROCESS_LIST_INCOMPLETE'), { status: 409, pid: target });
     const before = snapshot.processes.find(p => p.pid === target);
@@ -121,11 +127,31 @@ export function createProcessTools({ platform = process.platform, listRaw, killI
     }
     if (expectedBirth !== undefined && (!birthId(expectedBirth) || before.birthId !== expectedBirth))
       throw Object.assign(Error('PROCESS_CHANGED'), { status: 409, pid: target, name: before.name, ramMbBefore: before.ramMb });
-    const reason = protectedReason(before, { selfPid, parentPid });
+    const reason = before.protectedReason || protectedReason(before, { selfPid, parentPid });
     if (reason) throw Object.assign(Error(reason), { status: 403, pid: target, name: before.name, ramMbBefore: before.ramMb });
-    const receipt = { pid: target, name: before.name, ramMbBefore: before.ramMb, at: new Date().toISOString() };
+    const receipt = { pid: target, name: before.name, ...(before.birthId?{birthId:before.birthId}:{}), ramMbBefore: before.ramMb, at: new Date().toISOString() };
+    // Listing is asynchronous; revoke/replacement must stop dispatch, not just admission.
+    authorize();
+    // Default Windows execution uses a single native handle, never a PID-only
+    // signal. Image paths are local-only; only PID/name/birth token leave list().
+    if(platform==='win32'&&!killImpl){
+      const identity=cache?.identities?.get(target);
+      if(!identity?.birthUtc||!identity?.image||!before.birthId||identity.birthId!==before.birthId)
+        throw Object.assign(Error('PROCESS_OWNER_UNVERIFIED'),{status:409,pid:target});
+      try{
+        const result=await ownedStopImpl({pid:target,birth:identity.birthUtc},identity.image);
+        cache=null;
+        if(result==='STOPPED')return {...receipt,result:'terminated',verified:true,error:null};
+        return {...receipt,result:'unknown',verified:false,error:'PROCESS_ALREADY_EXITED'};
+      }catch(error){
+        cache=null;const code=String(error?.code||'');
+        if(code==='UPDATE_PROCESS_OWNER_CHANGED'||code==='UPDATE_PROCESS_OWNER_UNVERIFIED')
+          throw Object.assign(Error(code==='UPDATE_PROCESS_OWNER_CHANGED'?'PROCESS_CHANGED':'PROCESS_OWNER_UNVERIFIED'),{status:409,pid:target});
+        return {...receipt,result:'unknown',verified:false,error:'PROCESS_STOP_UNVERIFIED'};
+      }
+    }
     let error = null;
-    try { killImpl(target, 'SIGTERM'); } catch (e) { error = e; }
+    try { (killImpl||((pid,signal)=>process.kill(pid,signal)))(target,'SIGTERM'); } catch (e) { error = e; }
     // Never force-kill on a delayed retry: the numeric pid may now be a different process.
     // Only a complete, successful observation can establish that the original target is gone.
     let stillRunning = false;

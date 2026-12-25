@@ -22,9 +22,14 @@ const MAX_MANIFEST_BYTES = 8192;
 async function fetchBounded(fetchImpl, url, maxBytes) {
   const response = await fetchImpl(url, { signal: AbortSignal.timeout(30_000), redirect: 'follow' });
   if (!response.ok) throw fail('UPDATE_DOWNLOAD_FAILED', 'Download failed with HTTP ' + response.status + ' for ' + path.basename(new URL(url).pathname) + '. Nothing was installed.');
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > maxBytes) throw fail('UPDATE_DOWNLOAD_TOO_LARGE', 'Download exceeded its bound. Nothing was installed.');
-  return bytes;
+  if(!response.body)throw fail('UPDATE_DOWNLOAD_FAILED','No response body. Nothing was installed.');
+  const parts=[];let total=0;
+  for await(const chunk of response.body){
+    const bytes=Buffer.from(chunk);total+=bytes.length;
+    if(total>maxBytes)throw fail('UPDATE_DOWNLOAD_TOO_LARGE','Download exceeded its bound. Nothing was installed.');
+    parts.push(bytes);
+  }
+  return Buffer.concat(parts,total);
 }
 
 /** Default extractor: Windows ships tar.exe (bsdtar). Entry names are listed
@@ -69,24 +74,9 @@ export async function readUpdatePointer(dataRoot) {
   return null;
 }
 
-/**
- * Build the installSigned callback for createWindowsUpdateAction.
- * Returns { pendingRestart: true, versionAfter: currentVersion, sha256 }
- * after the verified payload is staged side-by-side and the detached
- * activation helper is spawned; the helper writes the final DONE/FAILED
- * receipt (with rollback) into the same receipt store.
- */
-/** @param {{dataRoot:string, installRoot:string, fetchImpl?:Function, keys?:Map<string,any>, extract?:Function, spawnHelper?:Function, now?:()=>number}} options */
-export function createSignedUpdateInstaller({
-  dataRoot,
-  installRoot,
-  fetchImpl = fetch,
-  keys = trustedUpdateKeys(),
-  extract = extractPayloadZip,
-  spawnHelper = defaultSpawnHelper,
-  now = Date.now,
-} = {}) {
-  return async function installSigned({ currentVersion, latestVersion, signedAssets }) {
+/** Verify publisher metadata only. Never fetch the payload or stage/activate anything. */
+export function createSignedUpdateReviewer({fetchImpl=fetch,keys=trustedUpdateKeys(),now=Date.now}={}){
+ return async function review({currentVersion,latestVersion,signedAssets}){
     if (!keys.size) {
       throw fail('UPDATE_SIGNATURE_MISSING',
         'JACO ' + latestVersion + ' is published, but this build pins no trusted update key, ' +
@@ -113,6 +103,41 @@ export function createSignedUpdateInstaller({
     if (candidate.version !== latestVersion) {
       throw fail('UPDATE_VERSION_MISMATCH', 'Signed manifest is for ' + candidate.version + ', discovery reported ' + latestVersion + '. Nothing was installed.');
     }
+    return candidate;
+ };
+}
+
+/**
+ * Build the installSigned callback for createWindowsUpdateAction.
+ * Returns { pendingRestart: true, versionAfter: currentVersion, sha256 }
+ * after the verified payload is staged side-by-side and the detached
+ * activation helper is spawned; the helper writes the final DONE/FAILED
+ * receipt (with rollback) into the same receipt store.
+ */
+/** @param {{dataRoot:string, installRoot:string, fetchImpl?:Function, keys?:Map<string,any>, extract?:Function, spawnHelper?:Function, now?:()=>number}} options */
+export function createSignedUpdateInstaller({
+  dataRoot,
+  installRoot,
+  fetchImpl = fetch,
+  keys = trustedUpdateKeys(),
+  extract = extractPayloadZip,
+  spawnHelper = defaultSpawnHelper,
+  now = Date.now,
+} = {}) {
+  return async function installSigned({ currentVersion, latestVersion, signedAssets, actionId, requestId, beforeActivation }) {
+    if (!keys.size) {
+      throw fail('UPDATE_SIGNATURE_MISSING',
+        'JACO ' + latestVersion + ' is published, but this build pins no trusted update key, ' +
+        'so nothing was downloaded or installed. Use the manual installer from the release page.');
+    }
+    if (!signedAssets?.manifest?.url || !signedAssets?.signature?.url || !signedAssets?.payload?.url) {
+      throw fail('UPDATE_SIGNATURE_MISSING',
+        'JACO ' + latestVersion + ' is published without a publisher-signed update manifest, ' +
+        'so nothing was downloaded or installed. Use the manual installer from the release page.');
+    }
+    if(!/^update-[0-9]{13}-[a-f0-9]{8}$/.test(actionId||'')||!/^[A-Za-z0-9_-]{8,100}$/.test(requestId||'')||typeof beforeActivation!=='function')
+      throw fail('UPDATE_ADMISSION_REQUIRED','A durable update admission and staging callback are required. No download was started.');
+    const candidate=await createSignedUpdateReviewer({fetchImpl,keys,now})({currentVersion,latestVersion,signedAssets});
     const updatesDir = path.join(dataRoot, 'updates');
     const stagingDir = path.join(updatesDir, 'staging');
     const response = await fetchImpl(signedAssets.payload.url, { signal: AbortSignal.timeout(10 * 60_000), redirect: 'follow' });
@@ -122,7 +147,12 @@ export function createSignedUpdateInstaller({
     const staged = await stageVerifiedWindowsUpdate({ candidate, chunks: response.body, updateDir: stagingDir, now });
     const zipFile = path.join(stagingDir, candidate.version + '-' + candidate.sha256 + '.zip');
     const versionRoot = path.join(updatesDir, 'versions', candidate.version);
-    await fs.rm(versionRoot, { recursive: true, force: true });
+    // Never delete an existing side-by-side installation, even after a failed attempt.
+    await fs.mkdir(path.dirname(versionRoot),{recursive:true,mode:0o700});
+    try{await fs.mkdir(versionRoot,{mode:0o700});}catch(error){
+      if(error.code==='EEXIST')throw fail('UPDATE_VERSION_ROOT_EXISTS','The target version directory already exists. It was left untouched; reconcile it before installing.');
+      throw error;
+    }
     await extract(zipFile, versionRoot);
     // The extracted payload must identify itself as exactly this release.
     let release;
@@ -132,8 +162,14 @@ export function createSignedUpdateInstaller({
       throw fail('UPDATE_PAYLOAD_IDENTITY_MISMATCH', 'Extracted payload identity does not match the signed manifest. Nothing was activated.');
     }
     const previous = await readUpdatePointer(dataRoot);
+    if(previous){
+      const versionDir=path.resolve(updatesDir,'versions',previous.version);
+      if(previous.version!==currentVersion||![path.resolve(installRoot),versionDir].includes(path.resolve(previous.root)))
+        throw fail('UPDATE_PREVIOUS_POINTER_INVALID','Previous installation pointer is not consistent with the admitted version. Nothing was activated.');
+    }
     const plan = {
       schema: 'jaco.windows-update-activation/v1',
+      ...(actionId?{actionId}:{}), ...(requestId?{requestId}:{}),
       at: new Date(now()).toISOString(),
       versionBefore: currentVersion,
       versionAfter: candidate.version,
@@ -144,8 +180,11 @@ export function createSignedUpdateInstaller({
       previousRoot: previous?.root || installRoot,
       previousVersion: previous?.version || currentVersion,
     };
-    const planFile = path.join(updatesDir, 'activation-plan.json');
+    const planFile = path.join(updatesDir, 'activation-plan-'+actionId+'.json');
     await writeJsonAtomic(planFile, plan);
+    const activation={newRoot:plan.newRoot,previousRoot:plan.previousRoot,previousVersion:plan.previousVersion};
+    const admitted=await beforeActivation({sha256:staged.sha256,sourceCommit:candidate.sourceCommit,activation});
+    if(admitted?.state!=='RESTARTING'||admitted?.actionId!==actionId||admitted?.requestId!==requestId||admitted?.sha256!==staged.sha256)throw fail('UPDATE_ADMISSION_CHANGED','The original update no longer has a matching restart receipt. Nothing was activated.');
     await spawnHelper({ planFile, newRoot: versionRoot });
     return { pendingRestart: true, versionAfter: currentVersion, sha256: staged.sha256 };
   };
@@ -155,5 +194,8 @@ function defaultSpawnHelper({ planFile, newRoot }) {
   const node = path.join(newRoot, 'tools', 'node', 'node.exe');
   const helper = path.join(newRoot, 'runtime', 'src', 'server', 'updates', 'activateSignedUpdate.mjs');
   const child = spawn(node, [helper, planFile], { detached: true, stdio: 'ignore', windowsHide: true });
-  child.unref();
+  return new Promise((resolve,reject)=>{
+    child.once('error',reject);
+    child.once('spawn',()=>{child.unref();resolve();});
+  });
 }

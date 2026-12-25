@@ -9,6 +9,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {claimUpdateActivation,persistUpdateReceipt} from './updateReceiptStore.mjs';
+import {stopOwnedWindowsProcess} from './ownedWindowsProcess.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -26,39 +28,28 @@ export async function writeUpdatePointer(dataRoot, pointer) {
 
 /** Append/replace the final receipt in the update-action store the chats read. */
 export async function persistFinalReceipt(dataRoot, receipt) {
-  const file = path.join(dataRoot, 'logs', 'startup', 'windows-update-action.json');
-  let store = { schema: 'jaco.windows-update-action/v1', receipts: [] };
-  try {
-    const parsed = JSON.parse(await fs.readFile(file, 'utf8'));
-    if (parsed?.schema === store.schema && Array.isArray(parsed.receipts)) store = parsed;
-  } catch { /* first receipt */ }
-  store.receipts = [...store.receipts.filter(r => r.actionId !== receipt.actionId), receipt].slice(-20);
-  await writeJsonAtomic(file, store);
+  return persistUpdateReceipt(dataRoot,receipt,{fromHelper:true});
 }
 
-async function pidFromReceipt(file) {
+async function startupRecord(file) {
   try {
-    const record = JSON.parse(await fs.readFile(file, 'utf8'));
-    return Number.isInteger(record.pid) && record.pid > 0 ? record.pid : null;
-  } catch { return null; }
+    const record=JSON.parse(await fs.readFile(file,'utf8'));
+    if(!Number.isSafeInteger(record?.pid)||!record.birth)throw Error('UPDATE_PROCESS_OWNER_UNVERIFIED');
+    return record;
+  }catch(error){if(error.code==='ENOENT')return null;throw Object.assign(Error('UPDATE_PROCESS_OWNER_UNVERIFIED'),{code:'UPDATE_PROCESS_OWNER_UNVERIFIED'});}
 }
-
-export async function stopPreviousRuntime(dataRoot, { kill = pid => process.kill(pid), waitMs = 15_000 } = {}) {
-  // Guardian first, otherwise it restarts the old runtime mid-switch.
-  const pids = [];
-  for (const name of ['health-guardian.json', 'runtime.process.json']) {
-    const pid = await pidFromReceipt(path.join(dataRoot, 'logs', 'startup', name));
-    if (pid && pid !== process.pid) pids.push(pid);
+export async function stopPreviousRuntime(dataRoot,expectedRoot,{stopOwned=stopOwnedWindowsProcess}={}) {
+  if(typeof expectedRoot!=='string'||!expectedRoot)throw Object.assign(Error('UPDATE_PROCESS_OWNER_UNVERIFIED'),{code:'UPDATE_PROCESS_OWNER_UNVERIFIED'});
+  const expectedImage=path.join(expectedRoot,'tools','node','node.exe'),records=[];
+  // Guardian first, otherwise it may restart the old runtime during the transition.
+  for(const name of ['health-guardian.json','runtime.process.json']){
+    const record=await startupRecord(path.join(dataRoot,'logs','startup',name));
+    if(record)records.push(record);
   }
-  for (const pid of pids) { try { kill(pid); } catch { /* already gone */ } }
-  const deadline = Date.now() + waitMs;
-  for (const pid of pids) {
-    while (Date.now() < deadline) {
-      try { process.kill(pid, 0); } catch { break; }
-      await sleep(250);
-    }
-  }
-  return pids;
+  if(!records.length)throw Object.assign(Error('UPDATE_PROCESS_OWNER_UNVERIFIED'),{code:'UPDATE_PROCESS_OWNER_UNVERIFIED'});
+  const stopped=[];
+  for(const record of records){const state=await stopOwned(record,expectedImage);stopped.push({pid:record.pid,state});}
+  return stopped;
 }
 
 export function startLauncher(root, { spawnImpl = spawn } = {}) {
@@ -66,7 +57,7 @@ export function startLauncher(root, { spawnImpl = spawn } = {}) {
   const child = spawnImpl('powershell.exe',
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-NoBrowser'],
     { detached: true, stdio: 'ignore', windowsHide: true, cwd: root });
-  child.unref();
+  return new Promise((resolve,reject)=>{child.once('error',reject);child.once('spawn',()=>{child.unref();resolve();});});
 }
 
 export async function waitForIdentity({ version, sourceCommit, fetchImpl = fetch, timeoutMs = 120_000, port = 3000 }) {
@@ -99,27 +90,21 @@ export async function runActivationPlan(plan, {
   verify = waitForIdentity,
   now = Date.now,
 } = {}) {
-  const receipt = {
-    schema: 'jaco.windows-update-action/v1',
-    actionId: 'update-activation-' + now(),
-    action: 'install',
-    at: new Date(now()).toISOString(),
-    versionBefore: plan.versionBefore,
-    versionAfter: plan.versionBefore,
-    latestVersion: plan.versionAfter,
-    sha256: plan.sha256,
-    installed: true,
-    platform: 'win32',
-  };
+  const claimed=await claimUpdateActivation(plan);
+  if(!claimed.run)return {...claimed.receipt,duplicate:true};
+  const receipt={...claimed.receipt,at:new Date(now()).toISOString()};
+  let switched=false;
   try {
-    await stop(plan.dataRoot);
+    await stop(plan.dataRoot,plan.previousRoot);
     await writeUpdatePointer(plan.dataRoot, {
       version: plan.versionAfter, root: plan.newRoot,
       previousVersion: plan.previousVersion, previousRoot: plan.previousRoot,
       activatedAt: new Date(now()).toISOString(),
     });
-    start(plan.newRoot);
-    await verify({ version: plan.versionAfter, sourceCommit: plan.sourceCommit });
+    switched=true;
+    await start(plan.newRoot);
+    const identity=await verify({version:plan.versionAfter,sourceCommit:plan.sourceCommit});
+    if(identity?.success!==true||identity.version!==plan.versionAfter||identity.sourceCommit!==plan.sourceCommit)throw Object.assign(Error('UPDATE_RUNTIME_NOT_VERIFIED'),{code:'UPDATE_RUNTIME_NOT_VERIFIED'});
     receipt.state = 'DONE';
     receipt.versionAfter = plan.versionAfter;
     receipt.message = 'Updated JACO from ' + plan.versionBefore + ' to ' + plan.versionAfter +
@@ -127,15 +112,18 @@ export async function runActivationPlan(plan, {
   } catch (error) {
     receipt.state = 'FAILED';
     receipt.error = typeof error?.code === 'string' ? error.code : 'UPDATE_ACTIVATION_FAILED';
+    // If the pointer was never changed, do not stop anything again or rewrite the installation pointer.
+    if(!switched){receipt.rollback='NOT_REQUIRED';receipt.message='Activation stopped before switching the update pointer ('+receipt.error+'). Check JACO locally.';return persistFinalReceipt(plan.dataRoot,receipt);}
     // Rollback: restore the previous pointer and relaunch the previous root.
     try {
-      await stop(plan.dataRoot);
+      await stop(plan.dataRoot,plan.newRoot);
       await writeUpdatePointer(plan.dataRoot, {
         version: plan.previousVersion, root: plan.previousRoot,
         rolledBackFrom: plan.versionAfter, activatedAt: new Date(now()).toISOString(),
       });
-      start(plan.previousRoot);
-      await verify({ version: plan.previousVersion, sourceCommit: null });
+      await start(plan.previousRoot);
+      const identity=await verify({version:plan.previousVersion,sourceCommit:null});
+      if(identity?.success!==true||identity.version!==plan.previousVersion)throw Object.assign(Error('UPDATE_ROLLBACK_NOT_VERIFIED'),{code:'UPDATE_ROLLBACK_NOT_VERIFIED'});
       receipt.rollback = 'VERIFIED';
       receipt.message = 'Update to ' + plan.versionAfter + ' did not verify (' + receipt.error +
         '); rolled back to ' + plan.previousVersion + ' and verified it answers.';
@@ -147,8 +135,7 @@ export async function runActivationPlan(plan, {
         '. Start JACO manually; user data was not touched.';
     }
   }
-  await persistFinalReceipt(plan.dataRoot, receipt);
-  return receipt;
+  return persistFinalReceipt(plan.dataRoot, receipt);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
