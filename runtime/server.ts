@@ -1813,7 +1813,7 @@ const notifyPhone = async (action) => {
       relayProtocol: 'JACO-SEMANTIC-RELAY/1',
       // Capability truth for preflight: chats and the gateway read this instead of calling a tool
       // that can only refuse. Same consent the workshop routes enforce, one truth.
-      capabilities: { toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true } },
+      capabilities: { linkConnectionShareFenced: true, toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true } },
       seerLiveWorkstream: true,
       evidence: 'RUNTIME_SELF_REPORT',
     });
@@ -3019,8 +3019,11 @@ const notifyPhone = async (action) => {
   const runLinkTool = (mode: 'call' | 'change') => linkConnectionRoute(async req => {
     const connection = String(req.body?.connection || ''), tool = String(req.body?.tool || '').slice(0, 128);
     try {
-      const result = await workWindow.during('chat', `${connection}.${tool}`, '', () => linkConnections[mode](connection, tool, req.body?.arguments ?? {}));
-      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: !result.isError, receipt: { server: connection, tool, mode, isError: result.isError } });
+      const result = await workWindow.during('chat', `${connection}.${tool}`, '', () => linkConnections[mode](connection, tool, req.body?.arguments ?? {}, req.body?.reviewerExpiresAt));
+      // An external tool response proves that something answered, not that a mutation achieved its intended effect.
+      const withheld = 'resultWithheld' in result && result.resultWithheld === true;
+      seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.called', message: `${connection}.${tool}`, verified: mode === 'call' && !result.isError && !withheld,
+        receipt: { server: connection, tool, mode, isError: result.isError, responseReported: true, ...(mode === 'change' ? { effectVerified: false } : {}), ...(withheld ? { resultWithheld: true } : {}) } });
       return result;
     } catch (error: any) {
       seerLiveWorkstream.record({ actor: 'JACO Link assistant', type: 'mcp.tool.refused', message: `${connection.slice(0, 60)}.${tool}: ${error?.message}`, verified: false, receipt: { server: connection.slice(0, 60), tool, mode, error: error?.message } });
