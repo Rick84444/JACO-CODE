@@ -105,6 +105,7 @@ export function chooseDesktopPlan(plans,id) {
   if(id===null)return null;
   if(id==='@active')return list.find(p=>p?.status==='ACTIVE'&&p.pickup?.cause==='MOVE_RESERVED')
     ||list.find(p=>p?.status==='ACTIVE'&&Array.isArray(p.nodes)&&p.nodes.some(n=>n.status==='RUNNING')&&!p.pickup)
+    ||list.find(p=>p?.status==='ACTIVE'&&['WAITING_MODEL','EXECUTOR_BLOCKED','WAITING_EXECUTOR_OPERATOR'].includes(p.pickup?.cause))
     ||list.find(p=>p?.status==='ACTIVE')
     ||list.find(p=>p?.status==='RECEIVED_NOT_VERIFIED')||list[0]||null;
   return list.find(p=>p?.identity===id)||null;
