@@ -47,6 +47,7 @@ import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/co
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
 import { readWork } from './src/server/connected/workFeed.mjs';
 import { createWorkWindow } from './src/server/connected/workWindow.mjs';
+import { createHarnessGlassPublisher } from '../agents/lib/harness-glass-activity.mjs';
 import { createChatProgress } from './src/server/connected/chatProgress.mjs';
 import { changePreview } from './src/lib/changePreview.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/connected/cognitiveQuestionToolbox.mjs';
@@ -3077,11 +3078,12 @@ const notifyPhone = async (action) => {
       });
     },
   });
+  const harnessGlass = createHarnessGlassPublisher();
   const workspaceRoute = (name: string, run: (req: express.Request, print?: (chunk: Buffer) => void) => any) =>
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {
       // "status" only reads a receipt that was already shown.
       const body = req.body || {}, target = body.code ? `${body.language}: ${body.code}` : body.path || body.query || body.name || body.expectedName || '';
-      return workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void) => run(req, print));
+      return harnessGlass.during(name, () => workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void) => run(req, print)));
     }));
   const liveView = createLiveView({
     access: () => linkWorkspace.accessLevel(),
