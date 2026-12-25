@@ -146,3 +146,26 @@ test('exclusive scratch collision does not delete a file owned by another operat
   assert.equal(fs.readFileSync(foreign,'utf8'),'other operation');
   assert.equal(fs.readFileSync(target,'utf8'),'original');
 });
+
+
+test('write and edit refuse verified completion if another writer replaces the installed bytes before readback',async t=>{
+  const {root,contract,workspace}=fixture(t);
+  const target=path.join(root,'src','shared.txt');
+  const rename=fs.renameSync;
+  for(const task of [
+    {type:'repo-write',data:{path:'src/shared.txt',content:'planned change'}},
+    {type:'repo-edit',data:{path:'src/shared.txt',old:'original',new:'planned change'}}
+  ]){
+    fs.writeFileSync(target,'original');
+    fs.renameSync=function(from,to){
+      const result=rename(from,to);
+      if(to===target)fs.writeFileSync(target,'concurrent change');
+      return result;
+    };
+    try {
+      await assert.rejects(workspace.execute(task,contract),/CODING_WRITE_READBACK_MISMATCH/);
+    } finally { fs.renameSync=rename; }
+    assert.equal(fs.readFileSync(target,'utf8'),'concurrent change');
+    assert.deepEqual(fs.readdirSync(path.dirname(target)),['shared.txt']);
+  }
+});

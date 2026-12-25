@@ -248,7 +248,8 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
           const beforeHash = before ? sha(before) : null;
           if (data.expectedSha256 !== undefined && beforeHash !== data.expectedSha256) throw new Error('CODING_FILE_CHANGED');
           atomicWrite(data.path, absolute, data.content, beforeHash);
-          const after = fs.readFileSync(absolute);
+          const after = fs.readFileSync(resolvePath(data.path));
+          if (sha(after) !== sha(data.content)) throw new Error('CODING_WRITE_READBACK_MISMATCH');
           return { ok: true, verified: true, path: data.path, bytes: after.length, beforeSha256: before ? sha(before) : null, afterSha256: sha(after), implementationActor: actor };
         }
         // Exact text replacement (operator 2026-10-03, as Claude's Edit tool): the planner names the text
@@ -274,7 +275,8 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
           if (count > 1 && !data.replaceAll) throw new Error(`CODING_EDIT_OLD_NOT_UNIQUE:${count}`);
           const content = data.replaceAll ? before.split(old).join(replacement) : before.replace(old, () => replacement);
           atomicWrite(data.path, absolute, content, beforeHash);
-          const after = fs.readFileSync(absolute);
+          const after = fs.readFileSync(resolvePath(data.path));
+          if (sha(after) !== sha(content)) throw new Error('CODING_WRITE_READBACK_MISMATCH');
           return { ok: true, verified: true, path: data.path, replacements: data.replaceAll ? count : 1, bytes: after.length, beforeSha256: sha(originalBytes), afterSha256: sha(after), implementationActor: actor };
         }
         case 'repo-test': {
