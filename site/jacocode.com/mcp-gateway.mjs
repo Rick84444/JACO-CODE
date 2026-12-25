@@ -3,7 +3,7 @@
 import { sanitizeHealth, HEALTH_ACTIONS } from './computer-health.mjs';
 import { SCOPES, sha } from './oauth-issuer.mjs';
 import { REQUEST_ID } from './goal-admission.mjs';
-import { parseReviewerPreview, reviewerCandidate, reviewerPreviewCatalog, reviewerPreviewAllows, REVIEWER_ASSIGNMENT_TOOLS } from './mcp-reviewer-preview.mjs';
+import { parseReviewerPreview, reviewerCandidate, reviewerPreviewCatalog, reviewerPreviewAllows, REVIEWER_ASSIGNMENT_TOOLS, REVIEWER_CONNECTION_TOOLS, reviewerConnectionAllows } from './mcp-reviewer-preview.mjs';
 import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE, projectPickupTiming } from './link-protocol.mjs';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -449,8 +449,9 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       const result = await account.call('GET', '/api/runtime/identity', { target: preview.deviceId, timeoutMs: 1_500 });
       const version = result?.status === 200 && typeof result.body?.version === 'string' ? result.body.version : null;
       const workshop = result?.status === 200 ? result.body?.capabilities?.toolWorkshop : null;
-      const names = parts(version) ? reviewerPreviewCatalog(preview, token, hosts, workshop).filter(n => !unsupported(n, version)) : [];
-      return { names, hosts, workshop, version };
+      const connectionFence = result?.status === 200 && result.body?.capabilities?.linkConnectionShareFenced === true;
+      const names = parts(version) ? reviewerPreviewCatalog(preview, token, hosts, workshop, Date.now(), connectionFence).filter(n => !unsupported(n, version)) : [];
+      return { names, hosts, workshop, version, connectionFence };
     } catch { return { names: [], hosts: [], workshop: null, version: null }; }
   }
   async function previewNames(token) {
@@ -467,7 +468,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     const account = link({ ...token, expiresAt: expiry });
     const first = await previewState(token, account);
     if (!first.names.includes(name) ||
-        !reviewerPreviewAllows(preview, token, first.hosts, first.workshop, name, computerId)) throw previewRefusal();
+        !reviewerPreviewAllows(preview, token, first.hosts, first.workshop, name, computerId, Date.now(), first.connectionFence)) throw previewRefusal();
     const guarded = {
       hosts: async () => {
         if (!reviewerCandidate(preview, token)) throw previewRefusal();
@@ -480,11 +481,15 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
         if (options.target !== preview.deviceId || !reviewerCandidate(preview, token)) throw previewRefusal();
         // Recheck local review-only mode before dispatching its sandbox. No model job
         // is exposed. For every other call, recheck pairing/expiry without stale metadata.
-        const current = name === 'jaco_develop_test' || REVIEWER_ASSIGNMENT_TOOLS.includes(name)
+        const current = name === 'jaco_develop_test' || REVIEWER_ASSIGNMENT_TOOLS.includes(name) || REVIEWER_CONNECTION_TOOLS.includes(name)
           ? await previewState(token, account)
           : { ...first, hosts: await account.hosts() };
         if (!current.names.includes(name) ||
-            !reviewerPreviewAllows(preview, token, current.hosts, current.workshop, name, options.target)) throw previewRefusal();
+            !reviewerPreviewAllows(preview, token, current.hosts, current.workshop, name, options.target, Date.now(), current.connectionFence)) throw previewRefusal();
+        if (REVIEWER_CONNECTION_TOOLS.includes(name) && (method !== 'POST' ||
+            path !== '/api/aura/workbench/link/connections/' + (name==='jaco_use_connection'?'call':'change') ||
+            !reviewerConnectionAllows(preview,name,options.body))) throw previewRefusal();
+        if (REVIEWER_CONNECTION_TOOLS.includes(name)) options={...options,body:{...options.body,reviewerExpiresAt:expiry}};
         return account.call(method, path, options);
       },
     };
@@ -492,6 +497,12 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     return guarded;
   }
   const LINK_PATH = '/api/aura/workbench/link/connections';
+  const connectionReplyMatches = (reply, args) => reply?.success === true && reply.connection === args.connection && reply.tool === args.tool &&
+    typeof reply.isError === 'boolean' && typeof reply.text === 'string';
+  const CONNECTION_NO_DISPATCH = new Set(['CONNECTION_NOT_SHARED','CONNECTION_IS_READ_ONLY','CONNECTION_SHARE_CHANGED','CONNECTION_NOT_READY','CONNECTION_REVIEW_EXPIRED',
+    'TOOL_INVALID','ARGUMENTS_INVALID','PRIVATE_PATH','PAYMENT_NEEDS_OPERATOR','MCP_TOOL_DENIED','MCP_TOOL_NOT_READ_ONLY','MCP_TOOL_UNKNOWN',
+    'MCP_AGENT_ACCESS_OFF','MCP_PROTECTED_PATH','MCP_STANDING_MANDATE_DENY','MCP_STANDING_MANDATE_REVIEW','MCP_REMOTE_WRITE_REQUIRES_AUTHORITY',
+    'TASK_TURNED_OFF_BY_OPERATOR','TASK_TURNED_OFF_BY_OPERATOR:mcp-call','TASK_TURNED_OFF_BY_OPERATOR:mcp-write','PC_OFFLINE','SELECT_A_PC','TOO_MANY_PENDING_REQUESTS','TOOL_NOT_VERIFIED']);
   const WORKSPACE_PATH = '/api/aura/workbench/link/workspace';
   async function writeProofMatches(content, digest, bytes) {
     const desired = new TextEncoder().encode(content);
@@ -763,28 +774,32 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     },
     async jaco_use_connection(account, args) {
       const body = await ask(account, args.computer, 'POST', LINK_PATH + '/call', { body: { connection: args.connection, tool: args.tool, arguments: args.arguments || {} }, timeoutMs: 50_000 });
-      return { content: [{ type: 'text', text: String(body?.text ?? '') }], isError: body?.isError === true };
+      if (!connectionReplyMatches(body,args) || body.resultWithheld===true) throw new Refusal('CONNECTION_RESPONSE_INVALID','The selected computer did not return a matching connection result.');
+      return { content: [{ type: 'text', text: body.text }], isError: body.isError };
     },
     async jaco_change_connection(account, args, token) {
       const body = { connection: args.connection, tool: args.tool, arguments: args.arguments || {} };
       const target = await computer(account, args.computer), admission = changes(token), requestId = args.requestId;
-      const reserved = await admission.reserve({ requestId, goalHash: await sha(canonical([args.computer || '', body])) });
-      if (reserved.state === 'DUPLICATE' && reserved.outcome === 'TOOL_ERROR') return { ...answer({ state: 'ALREADY_RUN_WITH_ERROR', duplicate: true, message: 'This change was already sent and the tool reported an error. Nothing was run again. Check with a reading tool before sending a new one.' }), isError: true };
-      if (reserved.state === 'DUPLICATE') return answer({ state: reserved.outcome === 'ACCEPTED' ? 'ALREADY_RUN' : 'UNKNOWN', duplicate: true, message: reserved.outcome === 'ACCEPTED' ? 'This change was already run. Nothing was run again.' : 'This change was already sent and its outcome is unknown. Nothing was sent again. Check with a reading tool.' });
+      const reserved = await admission.reserve({ requestId, target, goalHash: await sha(canonical(['connection-change',target,body])) });
+      if (reserved.state === 'DUPLICATE' && reserved.outcome === 'TOOL_ERROR') return { ...answer({ state: 'ALREADY_RUN_WITH_ERROR', verified:false, duplicate: true, message: 'This change was already sent and the tool reported an error. Nothing was run again. Check with a reading tool before sending a new one.' }), isError: true };
+      if (reserved.state === 'DUPLICATE') return answer({ state: reserved.outcome === 'ACCEPTED' ? 'ALREADY_RUN' : 'UNKNOWN', verified:false, duplicate: true, message: reserved.outcome === 'ACCEPTED' ? 'This change was already run. Nothing was run again.' : 'This change was already sent and its outcome is unknown. Nothing was sent again. Check with a reading tool.' });
       if (reserved.state !== 'RESERVED') throw new Refusal('CHANGE_' + reserved.state, reserved.state === 'CONFLICT' ? conflict(reserved, 'change', 'a reading tool') : reserved.state === 'RATE_LIMITED' ? 'Too many changes were sent in the last hour.' : 'The requestId is not valid.');
       const notSent = async code => { await settled(admission, { requestId, outcome: 'NOT_SENT' }); throw new Refusal(code, explain(code) + ' Nothing was changed.'); };
       let result;
       try { result = await account.call('POST', LINK_PATH + '/change', { body, target, timeoutMs: 100_000 }); }
-      catch (error) { if (error.message !== 'OUTCOME_UNKNOWN') await notSent(error.message); }
+      catch (error) { if (CONNECTION_NO_DISPATCH.has(error?.value?.error || error.message)) await notSent(error?.value?.error || error.message); }
       const code = text(result?.body?.error, 160);
       // A bare 404 does not prove a version mismatch or prove that a downstream change did not run.
-      if (result?.status === 404 && (!code || code === 'NOT_FOUND')) return answer({ state: 'UNKNOWN', reason: 'REMOTE_RESOURCE_NOT_FOUND', message: 'The selected computer did not find this route or resource. Do not send the change again. Check with a reading tool.' });
-      if (result && ((result.status >= 400 && result.status < 500) || ['PC_OFFLINE', 'SELECT_A_PC', 'TOO_MANY_PENDING_REQUESTS'].includes(code))) await notSent(code || 'JACO_ERROR');
-      if (result?.status !== 200 || result.body?.success !== true) return answer({ state: 'UNKNOWN', message: code === 'SERVER_REFUSED'
+      if (result?.status === 404 && (!code || code === 'NOT_FOUND')) return answer({ state: 'UNKNOWN', verified:false, reason: 'REMOTE_RESOURCE_NOT_FOUND', message: 'The selected computer did not find this route or resource. Do not send the change again. Check with a reading tool.' });
+      if (result && result.body?.success !== true && CONNECTION_NO_DISPATCH.has(code) && result.status >= 400 && result.status < 500) await notSent(code);
+      if (result?.status !== 200 || !connectionReplyMatches(result.body,body)) return answer({ state: 'UNKNOWN', verified:false, message: code === 'SERVER_REFUSED'
         ? 'The connected service refused the request, most likely because of its arguments. Check with a reading tool that nothing was changed, and the input schema with jaco_connections, before sending a corrected change with a new requestId.'
         : 'It is not known whether the change was made. Do not send it again. Check with a reading tool.' });
-      await settled(admission, { requestId, outcome: result.body.isError === true ? 'TOOL_ERROR' : 'ACCEPTED' });
-      return { content: [{ type: 'text', text: String(result.body.text ?? '') }], isError: result.body.isError === true };
+      await settled(admission, { requestId, outcome: result.body.isError ? 'TOOL_ERROR' : 'ACCEPTED', goalId:'connection-'+requestId });
+      return { content: [{ type: 'text', text: result.body.resultWithheld===true?'The connection result is withheld because the share changed. Check with an authorized read.':result.body.text }], isError: result.body.isError,
+        structuredContent:{state:result.body.isError?'TOOL_ERROR':'REPORTED_SUCCESS',verified:false,requestId,
+          ...(result.body.resultWithheld===true?{resultWithheld:true}:{}),
+          message:'The outside service reported a result. Verify the effect with a fresh read; this is not a verified completion.'} };
     },
     async jaco_read_file(account, args) {
       const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/read', { body: { path: args.path, offset: Number(args.offset) || 0 } });
@@ -973,6 +988,8 @@ export function createMcpGateway(options) {
       // Only this gateway admits a request from an external client. A hidden tool
       // must pass the explicit private preview gate before dispatcher invocation.
       const isExperimental = !VERIFIED_TOOLS.includes(definition.name);
+      if (isExperimental && !reviewerConnectionAllows(preview,definition.name,args))
+        return failure(new Refusal('TOOL_NOT_VERIFIED','This connection or tool is outside the private reviewer allowlist. Nothing was sent.'));
       const account = isExperimental ? await previewAccount(token, definition.name, args.computer) : link(token);
       const outcome = await dispatch(prepared, token, account);
       const result = outcome.result;
@@ -980,6 +997,10 @@ export function createMcpGateway(options) {
         // A read that finishes outside the private lease must not publish pixels or
         // project data. Preserve only narrow receipts for already dispatched mutations,
         // never their output, file contents or result view, and do not encourage retries.
+        if (definition.name==='jaco_change_connection') {
+          return {result:answer({state:result?.structuredContent?.state || 'UNKNOWN', verified:false, resultWithheld:true,
+            message:'Reviewer preview expired while receiving the connection response. No outside service output is returned. Check the original operation before doing any further work; do not repeat it.'})};
+        }
         if (REVIEWER_ASSIGNMENT_TOOLS.includes(definition.name)) {
           const detail = result?.structuredContent || {};
           const assignment = detail.assignment || {};
@@ -1053,7 +1074,11 @@ export function createMcpGateway(options) {
             if (experimental.includes(t.name)) {
               t.description = 'Private reviewer preview; not yet live verified. Explicitly select the authorized device. ' + t.description;
               t.inputSchema = { ...t.inputSchema, required: [...new Set([...t.inputSchema.required, 'computer'])] };
-              if (t.name === 'jaco_develop_start') {
+              if (REVIEWER_CONNECTION_TOOLS.includes(t.name)) {
+                const scope=preview.connectionReview, p=t.inputSchema.properties;
+                t.inputSchema={...t.inputSchema,properties:{...p,connection:{...p.connection,enum:[scope.connection]},
+                  tool:{...p.tool,enum:t.name==='jaco_use_connection'?scope.readTools:scope.changeTools}}};
+              } else if (t.name === 'jaco_develop_start') {
                 t.description = 'Private reviewer preview; not yet live verified. Create a review-only assignment for chats on the explicitly authorized computer. No paid model job or automatic computer role can start.';
                 const p = t.inputSchema.properties;
                 t.inputSchema = { ...t.inputSchema,

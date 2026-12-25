@@ -104,13 +104,22 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
   };
 
   function answerOf(id, tool, result) {
+    if (!result || typeof result !== 'object' || (!Array.isArray(result.content) && result.structuredContent === undefined) || (result.isError !== undefined && typeof result.isError !== 'boolean'))
+      throw refuse('OUTCOME_UNKNOWN',503);
     const blocks = Array.isArray(result?.content) ? result.content : [];
     const parts = blocks.map(b => b?.type === 'text' ? String(b.text ?? '') : typeof b?.resource?.text === 'string' ? b.resource.text : b?.type === 'resource_link' ? String(b.uri || '') : `[${String(b?.type || 'content').slice(0, 40)} not shown]`);
     let text = parts.join('\n');
     if (!text && result?.structuredContent !== undefined) text = JSON.stringify(result.structuredContent);
     return { connection: id, tool, isError: result?.isError === true, text: text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) + '\n[cut: the answer was longer]' : text };
   }
-  async function prepare(id, tool, args, change) {
+  function checkDeadline(deadline) {
+    if (deadline === undefined) return; // Local and ordinary Link calls do not acquire a reviewer lease.
+    const now=Date.now();
+    if (!Number.isSafeInteger(deadline) || deadline <= now || deadline > now + 60 * 60 * 1000)
+      throw refuse('CONNECTION_REVIEW_EXPIRED',409);
+  }
+  async function prepare(id, tool, args, change, deadline) {
+    checkDeadline(deadline);
     const snapshot = open(id, change);
     if (typeof tool !== 'string' || !tool || tool.length > 128) throw refuse('TOOL_INVALID', 400);
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw refuse('ARGUMENTS_INVALID', 400);
@@ -118,10 +127,12 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
     if (pays(tool, !change, args)) throw refuse('PAYMENT_NEEDS_OPERATOR', 403);
     // A start can take minutes; the operator may have turned the share off meanwhile.
     try { await start(id); } catch (error) { throw change ? refuse(error.message, 409) : error; } // 409: nothing was sent
+    checkDeadline(deadline);
     sameShare(id, change, snapshot);
     return snapshot;
   }
-  const dispatchGuard = (id, requested, args, change, snapshot) => ({name, readOnly}) => {
+  const dispatchGuard = (id, requested, args, change, snapshot, deadline) => ({name, readOnly}) => {
+    checkDeadline(deadline);
     const row = sameShare(id, change, snapshot);
     // Compare the actual resolved tool, not a caller-controlled alias or stale catalog.
     if (pays(name, readOnly, args)) throw refuse('PAYMENT_NEEDS_OPERATOR',403);
@@ -161,27 +172,28 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
       return { connection: id, access: row.access, tools: listed, ...(left.length ? { toolsNotShown: left.length, otherToolNames: left.slice(0, MAX_NAMES) } : {}) };
     },
     /** Read-only tools. */
-    async call(id, tool, args = {}) {
-      const snapshot = await prepare(id, tool, args, false);
+    async call(id, tool, args = {}, deadline = undefined) {
+      const snapshot = await prepare(id, tool, args, false, deadline);
       let result;
-      try { result = await host.call(id, tool, args, { actor: 'agent', readOnly: true, timeoutMs: CALL_MS, beforeDispatch: dispatchGuard(id,tool,args,false,snapshot) }); }
+      try { result = await host.call(id, tool, args, { actor: 'agent', readOnly: true, timeoutMs: CALL_MS, beforeDispatch: dispatchGuard(id,tool,args,false,snapshot,deadline) }); }
       catch (error) { throw refuse(codeOf(error) || 'CONNECTION_CALL_FAILED', 409); }
+      checkDeadline(deadline);
       sameShare(id, false, snapshot); // revoked or replaced: the answer stays here
       return answerOf(id, tool, result);
     },
     /** Any tool of a connection with full access. A 4xx refusal means nothing was sent; 503 means nobody knows. */
-    async change(id, tool, args = {}) {
-      const snapshot = await prepare(id, tool, args, true);
+    async change(id, tool, args = {}, deadline = undefined) {
+      const snapshot = await prepare(id, tool, args, true, deadline);
       let result;
-      try { result = await host.call(id, tool, args, { actor: 'agent', readOnly: false, timeoutMs: CALL_MS, beforeDispatch: dispatchGuard(id,tool,args,true,snapshot) }); }
+      try { result = await host.call(id, tool, args, { actor: 'agent', readOnly: false, timeoutMs: CALL_MS, beforeDispatch: dispatchGuard(id,tool,args,true,snapshot,deadline) }); }
       catch (error) {
         if (error?.dispatchState === 'NOT_DISPATCHED' && error.handedToServer !== true) throw refuse(codeOf(error) || 'CONNECTION_CALL_REFUSED', 409);
         // "Invalid params" usually means wrong arguments, but some servers also answer it after the tool has run.
         throw refuse(error?.dispatchState === 'NOT_DISPATCHED' ? 'SERVER_REFUSED' : 'OUTCOME_UNKNOWN', 503);
       }
-      const isError = result?.isError === true;
-      try { sameShare(id, true, snapshot); } catch { return { connection: id, tool, isError, text: `[The tool ${isError ? 'reported an error' : 'ran'}. Sharing was turned off meanwhile, so its answer is not shown.]` }; }
-      return answerOf(id, tool, result);
+      const answer = answerOf(id,tool,result), isError = answer.isError;
+      try { checkDeadline(deadline); sameShare(id, true, snapshot); } catch { return { connection: id, tool, isError, resultWithheld:true, text: `[The tool ${isError ? 'reported an error' : 'ran'}. Sharing or the reviewer lease changed meanwhile, so its answer is not shown.]` }; }
+      return answer;
     },
   };
 }

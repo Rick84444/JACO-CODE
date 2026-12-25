@@ -260,3 +260,35 @@ test('HTTP tool transport rechecks the grant after an asynchronous OAuth refresh
   await assert.rejects(pending,error=>error.message==='CONNECTION_NOT_SHARED'&&error.preDispatch===true&&error.notHandedToServer===true);
   assert.equal(calls,0);
 });
+
+test('malformed provider success response is unknown, not a successful mutation receipt',async t=>{
+ const f=fixture(t);
+ f.configure([f.script,f.log],'write');f.share('full');
+ const original=f.host.call.bind(f.host);
+ f.host.call=async (...args)=>{await original(...args);return {};};
+ await assert.rejects(f.links.change('docs','remove',{}),error=>error.message==='OUTCOME_UNKNOWN'&&error.status===503);
+ assert.deepEqual(f.ran(),['start','remove']);
+});
+
+test('private lease expiring during real stdio startup or before dispatch cannot start the tool',async t=>{
+ const f=fixture(t);
+ f.configure([f.script,f.log,'--slow'],'write');f.share('full');
+ await refused(f.links.change('docs','remove',{},Date.now()+100),/^CONNECTION_REVIEW_EXPIRED$/);
+ assert.deepEqual(f.ran(),['start']);
+ const original=f.host.call.bind(f.host);
+ f.host.call=async (...args)=>{await new Promise(r=>setTimeout(r,150));return original(...args);};
+ await refused(f.links.call('docs','search',{},Date.now()+100),/^CONNECTION_REVIEW_EXPIRED$/);
+ for(const deadline of [null,'bad',Date.now()-1,Date.now()+3600001])
+  await refused(f.links.change('docs','remove',{},deadline),/^CONNECTION_REVIEW_EXPIRED$/);
+ assert.deepEqual(f.ran(),['start']);
+});
+
+test('already dispatched private change with late result returns only an honest narrow status',async t=>{
+ const f=fixture(t);
+ f.configure([f.script,f.log],'write');f.share('full');
+ await f.links.tools('docs');
+ const result=await f.links.change('docs','fails',{},Date.now()+200);
+ assert.equal(result.isError,true);assert.equal(result.resultWithheld,true);
+ assert.doesNotMatch(result.text,/private reason/);
+ assert.deepEqual(f.ran(),['start','fails']);
+});
