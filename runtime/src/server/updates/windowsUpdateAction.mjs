@@ -4,15 +4,11 @@
 // never an unsigned install: without a publisher-signed manifest verified by
 // signedWindowsUpdate.mjs the install fails closed.
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { githubWindowsReleaseStatus, releaseVersion } from './githubRelease.mjs';
 import { backgroundUpdateCheckEnabled } from '../../../../agents/lib/windows-update-observer.mjs';
+import {UPDATE_RECEIPT_SCHEMA as schema,updatePending as isPending,readUpdateReceiptStore,withUpdateReceiptLock,writeUpdateReceiptLocked,persistUpdateReceipt} from './updateReceiptStore.mjs';
 
-const schema = 'jaco.windows-update-action/v1';
-const receiptFile = root => path.join(root, 'logs', 'startup', 'windows-update-action.json');
 const fail = (code, message) => Object.assign(new Error(message), { code });
-
 /**
  * installSigned({ currentVersion, latestVersion, installer, signedAssets })
  * is the only way an install can succeed. It must verify the publisher-signed
@@ -37,25 +33,9 @@ export function createWindowsUpdateAction({
   const version = () => String(typeof currentVersion === 'function' ? currentVersion() : currentVersion || '');
   const discovery = () => (backgroundUpdateCheckEnabled(env) ? 'on' : 'off');
 
-  async function readStore() {
-    try {
-      const parsed = JSON.parse(await fs.readFile(receiptFile(root), 'utf8'));
-      if (parsed?.schema === schema && Array.isArray(parsed.receipts)) return parsed;
-    } catch { /* no receipt yet is a state, not an error */ }
-    return { schema, receipts: [] };
-  }
-  async function persist(receipt) {
-    const store = await readStore();
-    store.receipts = [...store.receipts.filter(r => r.actionId !== receipt.actionId), receipt].slice(-20);
-    const target = receiptFile(root);
-    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    const temp = target + '.' + randomUUID() + '.tmp';
-    try {
-      await fs.writeFile(temp, JSON.stringify(store) + '\n', { mode: 0o600, flag: 'wx' });
-      await fs.rename(temp, target);
-    } finally { await fs.unlink(temp).catch(() => {}); }
-    return receipt;
-  }
+  const readStore=()=>readUpdateReceiptStore(root);
+  const persistUnlocked=receipt=>writeUpdateReceiptLocked(root,receipt);
+  const persist=receipt=>persistUpdateReceipt(root,receipt);
   const base = (action, before) => ({
     schema, actionId: 'update-' + now() + '-' + randomUUID().slice(0, 8), action,
     at: new Date(now()).toISOString(), versionBefore: before, versionAfter: before,
@@ -85,7 +65,7 @@ export function createWindowsUpdateAction({
 
   async function status() {
     const store = await readStore();
-    const last = store.receipts.at(-1) || null;
+    const last = store.receipts.find(isPending) || store.receipts.filter(r=>r.action==='install').at(-1) || store.receipts.at(-1) || null;
     return {
       schema, state: last ? last.state : 'NO_RECEIPT_YET',
       versionBefore: version(), versionAfter: version(), backgroundDiscovery: discovery(),
@@ -95,13 +75,22 @@ export function createWindowsUpdateAction({
   }
 
   async function install({ requestId = '', chat = '' } = {}) {
-    const store = await readStore();
-    // Idempotent per requestId: a repeat returns the original receipt, never a second install.
-    const prior = requestId && store.receipts.find(r => r.action === 'install' && r.requestId === requestId);
-    if (prior) return { ...prior, duplicate: true };
-    const before = version();
-    const receipt = { ...base('install', before), ...(requestId ? { requestId } : {}), ...(chat ? { chat: String(chat).slice(0, 60) } : {}) };
+    if(!/^[A-Za-z0-9_-]{8,100}$/.test(requestId))throw fail('UPDATE_REQUEST_ID_INVALID','A stable update request ID is required.');
+    const admitted=await withUpdateReceiptLock(root,async()=>{
+      const store=await readStore(),before=version();
+      const prior=requestId&&store.receipts.find(r=>r.action==='install'&&r.requestId===requestId);
+      if(prior)return {receipt:{...prior,duplicate:true},run:false};
+      const active=store.receipts.find(isPending);
+      if(active)return {receipt:{...base('install',before),state:'BLOCKED',error:'UPDATE_ALREADY_PENDING',
+        pendingActionId:active.actionId,message:'Another update is awaiting a terminal receipt. No new install started.'},run:false};
+      const receipt={...base('install',before),state:'INSTALLING',...(requestId?{requestId}:{}),...(chat?{chat:String(chat).slice(0,60)}:{})};
+      await persistUnlocked(receipt);
+      return {receipt,run:true};
+    });
+    const receipt=admitted.receipt,before=receipt.versionBefore;
+    if(!admitted.run)return receipt;
     try {
+      if(env.JACO_STORE_MANAGED==='1')throw fail('UPDATE_STORE_MANAGED','Microsoft Store manages this package. No standalone download or install was started.');
       if (platform !== 'win32' || !installed) {
         throw fail('UPDATE_NOT_INSTALLED_WINDOWS', 'Automatic update needs the installed Windows product. Nothing was changed.');
       }
@@ -122,8 +111,17 @@ export function createWindowsUpdateAction({
           'JACO ' + receipt.latestVersion + ' is published, but no publisher-signed update manifest is available to verify, ' +
           'so nothing was downloaded or installed. Use the manual installer from the release page, or wait for signed updates.');
       }
+      const stage = async ({sha256,sourceCommit,activation}) => {
+        if(!/^[a-f0-9]{64}$/.test(sha256||'')||!/^[a-f0-9]{40}$/.test(sourceCommit||''))
+          throw fail('UPDATE_STAGE_PROOF_INVALID','The signed release proof is invalid; no activation was started.');
+        receipt.state='RESTARTING';receipt.sha256=sha256;receipt.sourceCommit=sourceCommit;
+        if(activation)receipt.activation=activation;
+        receipt.message='Verified signed payload staged. Waiting for the new runtime to prove its identity.';
+        return persist(receipt);
+      };
       const done = await installSigned({ currentVersion: before, latestVersion: receipt.latestVersion,
-        installer: result.installer || null, signedAssets: result.signedAssets || null });
+        installer: result.installer || null, signedAssets: result.signedAssets || null, actionId:receipt.actionId,
+        requestId:receipt.requestId, beforeActivation:stage });
       if (done?.pendingRestart === true) {
         receipt.state = 'RESTARTING';
         receipt.versionAfter = before;

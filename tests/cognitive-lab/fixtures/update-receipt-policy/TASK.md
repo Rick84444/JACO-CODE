@@ -1,0 +1,1 @@
+Implement an update receipt transition policy. A helper may only finish its durably claimed operation; no late runtime response may replace a final or activating receipt. Reject foreign identity. The policy must be pure and independent of IO.

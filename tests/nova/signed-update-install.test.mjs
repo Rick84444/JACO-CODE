@@ -35,7 +35,7 @@ const fetchImpl = async url => {
     : url.endsWith('.manifest.sig') ? Buffer.from(signature + '\n')
     : url.endsWith('.manifest.keyid') ? Buffer.from('fixture-key\n')
     : payload;
-  return { ok: true, status: 200, arrayBuffer: async () => body, body: [payload] };
+  return { ok: true, status: 200, arrayBuffer: async () => body, body: [body] };
 };
 
 test('sign script produces a manifest the verifier accepts, key only from env', async t => {
@@ -106,8 +106,11 @@ test('installer fails closed without pin or signed assets, stages verified paylo
   });
   await assert.rejects(pinned({ currentVersion: '0.25.3', latestVersion: '0.25.4', signedAssets: null }),
     { code: 'UPDATE_SIGNATURE_MISSING' });
-  const done = await pinned({ currentVersion: '0.25.3', latestVersion: '0.25.4', signedAssets: assets });
-  assert.equal(done.pendingRestart, true);
+  await assert.rejects(pinned({currentVersion:'0.25.3',latestVersion:'0.25.4',signedAssets:assets}),{code:'UPDATE_ADMISSION_REQUIRED'});
+  const action=createWindowsUpdateAction({root:dataRoot,currentVersion:'0.25.3',platform:'win32',installed:true,env:{},now:()=>now,
+    discover:async()=>({status:'available',latestVersion:'0.25.4',signedAssets:assets}),installSigned:pinned});
+  const done = await action.install({requestId:'fixture-signed-admission'});
+  assert.equal(done.state, 'RESTARTING');
   assert.equal(done.sha256, manifest.sha256);
 });
 
@@ -136,22 +139,37 @@ test('activation verifies identity, and rolls back with receipt when it does not
     sourceCommit: 'b'.repeat(40), sha256: manifest.sha256, dataRoot,
     newRoot: '/versions/0.25.4', previousRoot: '/base', previousVersion: '0.25.3',
   };
+  const stage=(requestId)=>createWindowsUpdateAction({root:dataRoot,currentVersion:'0.25.3',platform:'win32',installed:true,env:{},now:()=>now,
+    discover:async()=>({status:'available',latestVersion:'0.25.4'}),
+    installSigned:async({beforeActivation,actionId,requestId})=>{
+      plan.actionId=actionId;plan.requestId=requestId;
+      await beforeActivation({sha256:manifest.sha256,sourceCommit:plan.sourceCommit,activation:{newRoot:plan.newRoot,previousRoot:plan.previousRoot,previousVersion:plan.previousVersion}});
+      return {pendingRestart:true,sha256:manifest.sha256};
+    }}).install({requestId});
+  const admitted=await stage('activation-fixture-1');
+  let invalidStops=0;
+  await assert.rejects(runActivationPlan({...plan,newRoot:'/foreign'},{stop:async()=>{invalidStops++;}}),{code:'UPDATE_ACTIVATION_RECEIPT_MISMATCH'});
+  assert.equal(invalidStops,0);
   const started = [];
   const ok = await runActivationPlan(plan, {
     stop: async () => [], start: r => started.push(r),
-    verify: async ({ version }) => ({ success: true, version }), now: () => now,
+    verify: async ({ version,sourceCommit }) => ({ success: true, version,sourceCommit }), now: () => now,
   });
   assert.equal(ok.state, 'DONE'); assert.equal(ok.versionAfter, '0.25.4');
+  assert.equal(ok.actionId,admitted.actionId);assert.equal(ok.requestId,admitted.requestId);
   assert.deepEqual(started, ['/versions/0.25.4']);
+  const duplicate=await runActivationPlan(plan,{stop:async()=>{throw Error('must not stop twice');}});
+  assert.equal(duplicate.duplicate,true);
   const pointer = JSON.parse(await fs.readFile(path.join(dataRoot, 'updates', 'current.json'), 'utf8'));
   assert.equal(pointer.version, '0.25.4'); assert.equal(pointer.root, '/versions/0.25.4');
+  await stage('activation-fixture-2');
 
   const started2 = [];
   const bad = await runActivationPlan(plan, {
     stop: async () => [], start: r => started2.push(r), now: () => now + 1,
     verify: async ({ version }) => {
       if (version === '0.25.4') throw Object.assign(new Error('no answer'), { code: 'UPDATE_RUNTIME_NOT_VERIFIED' });
-      return { success: true, version };
+      return { success: true, version,sourceCommit:null };
     },
   });
   assert.equal(bad.state, 'FAILED'); assert.equal(bad.rollback, 'VERIFIED');
@@ -161,5 +179,25 @@ test('activation verifies identity, and rolls back with receipt when it does not
   assert.equal(pointer2.version, '0.25.3'); assert.equal(pointer2.root, '/base');
   const store = JSON.parse(await fs.readFile(
     path.join(dataRoot, 'logs', 'startup', 'windows-update-action.json'), 'utf8'));
-  assert.equal(store.receipts.at(-1).state, 'FAILED');
+  assert.equal(store.receipts.find(r=>r.requestId==='activation-fixture-2').state, 'FAILED');
+});
+
+test('real signed fixture: helper may finish before old runtime returns, same receipt survives, no replay',async t=>{
+ const dataRoot=await fs.mkdtemp(path.join(os.tmpdir(),'jaco-signed-helper-race-'));t.after(()=>fs.rm(dataRoot,{recursive:true,force:true}));
+ let stops=0,starts=0;
+ const signed=createSignedUpdateInstaller({dataRoot,installRoot:path.join(dataRoot,'base'),fetchImpl,keys:new Map([['fixture-key',publicKey]]),now:()=>now,
+  extract:async(zip,dest)=>{await fs.mkdir(path.join(dest,'runtime'),{recursive:true});await fs.writeFile(path.join(dest,'runtime','release.json'),JSON.stringify({version:manifest.version,sourceCommit:manifest.sourceCommit}));},
+  spawnHelper:async({planFile})=>{
+   const plan=JSON.parse(await fs.readFile(planFile,'utf8'));
+   const result=await runActivationPlan(plan,{stop:async()=>{stops++;},start:()=>{starts++;},verify:async({version,sourceCommit})=>({success:true,version,sourceCommit}),now:()=>now+1});
+   assert.equal(result.state,'DONE');assert.equal(result.actionId,plan.actionId);
+  }});
+ const action=createWindowsUpdateAction({root:dataRoot,currentVersion:'0.25.3',platform:'win32',installed:true,env:{},now:()=>now,discover:async()=>({status:'available',latestVersion:manifest.version,signedAssets:assets}),installSigned:signed});
+ const result=await action.install({requestId:'signed-helper-fast-01'});
+ assert.equal(result.state,'DONE');assert.equal(result.versionAfter,manifest.version);
+ const repeat=await action.install({requestId:'signed-helper-fast-01'});
+ assert.equal(repeat.actionId,result.actionId);assert.equal(repeat.state,'DONE');assert.equal(repeat.duplicate,true);
+ assert.equal(stops,1);assert.equal(starts,1);
+ const store=JSON.parse(await fs.readFile(path.join(dataRoot,'logs','startup','windows-update-action.json'),'utf8'));
+ assert.equal(store.receipts.filter(r=>r.requestId==='signed-helper-fast-01').length,1);
 });
