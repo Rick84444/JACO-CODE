@@ -92,14 +92,16 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
     if (typeof ref !== 'string') throw refuse('TASK_REF_REQUIRED');
     if (JOB.test(ref)) {
       const job = read(ref); if (!job) throw refuse('TASK_NOT_FOUND', 404);
-      return loadTask(job.task.id, path.join(tasksDir, job.id));
+      const task = loadTask(job.task.id, path.join(tasksDir, job.id));
+      if (!job.task.reviewHash || task.reviewHash !== job.task.reviewHash) throw refuse('WORKSHOP_REVIEW_CHANGED', 409);
+      return task;
     }
     if (!TASK_ID.test(ref) || !listTasks(DEFAULT_TASKS_DIR).includes(ref)) throw refuse('TASK_NOT_FOUND', 404);
     return loadTask(ref, DEFAULT_TASKS_DIR);
   }
 
   function finish(id, patch) {
-    const job = read(id); if (!job) return;
+    const job = read(id); if (!job || !['RUNNING','STARTING'].includes(job.state)) return;
     const done = { ...job, ...patch, finishedAt: now().toISOString() };
     writeJson(jobFile(id), done);
     if (running === id) running = null;
@@ -117,7 +119,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
       const file = path.join(dir, 'candidate.mjs');
       fs.writeFileSync(file, source, { mode: 0o600 });
       const report = await reviewCandidate(task, file, { paths: lab });
-      return { task: task.id, accepted: report.accepted, passed: report.passed, total: report.total, codeHash: report.codeHash,
+      return { task: task.id, accepted: report.accepted, passed: report.passed, total: report.total, codeHash: report.codeHash, reviewHash: report.reviewHash,
         failed: report.cases.filter(c => !c.passed).map(c => ({ name: c.name, error: c.error })) };
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
@@ -317,11 +319,17 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
       child.stderr?.on('data', d => { log = (log + d).slice(-8_000); });
       child.on('error', error => finish(id, { state: 'FAILED', error: `PROCESS_ERROR:${String(error?.message).slice(0, 160)}` }));
       child.on('close', code => {
+        // The error event may already have finalized this job. A late close
+        // must never publish a tool or change its terminal receipt.
+        if (!['RUNNING','STARTING'].includes(read(id)?.state)) return;
         let out = null;
         try { out = JSON.parse(stdout); } catch { /* reported below */ }
         const result = out?.results?.[0];
         if (!result) return finish(id, { state: 'FAILED', error: `LOOP_FAILED:${code}:${log.split('\n').filter(Boolean).at(-1)?.slice(0, 200) ?? ''}` });
         if (result.accepted) {
+          if (code !== 0) return finish(id, { state: 'FAILED', error: 'WORKSHOP_LOOP_EXIT_CONFLICT' });
+          if (result.task !== taskInfo.id || result.reviewHash !== taskInfo.reviewHash)
+            return finish(id, { state: 'FAILED', error: 'WORKSHOP_REVIEW_PROOF_MISMATCH' });
           try {
             const toolFile = path.join(loopState, 'skills', taskInfo.id, 'tool.mjs');
             const stat = fs.lstatSync(toolFile);
@@ -332,7 +340,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
           } catch { return finish(id, { state: 'FAILED', error: 'WORKSHOP_TOOL_PROOF_UNAVAILABLE' }); }
         }
         finish(id, { state: result.accepted ? 'ACCEPTED' : 'NOT_ACCEPTED',
-          result: { codeHash: result.accepted ? result.codeHash : null, stopReason: result.stopReason, iterations: result.iterations, firstPass: result.firstPass, total: result.total,
+          result: { codeHash: result.accepted ? result.codeHash : null, reviewHash: result.accepted ? result.reviewHash : null, stopReason: result.stopReason, iterations: result.iterations, firstPass: result.firstPass, total: result.total,
             lessonsRecorded: result.lessonsRecorded, lessons: Array.isArray(result.lessons) ? result.lessons.slice(0, 3).map(l => String(l).slice(0, 300)) : [],
             hintsOffered: Number(result.hintsOffered) || 0, spentUsd: result.spentUsd, costComplete: result.costComplete === true, durationMs: result.durationMs,
             progress: log.split('\n').filter(l => l.startsWith('[tool-loop]')).slice(-12) } });
