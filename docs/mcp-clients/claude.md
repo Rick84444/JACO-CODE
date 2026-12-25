@@ -1,6 +1,6 @@
 # Connecting JACO to Claude
 
-Status (source inspection of `site/jacocode.com/` on `main`, plus Claude's published connector authentication docs; **not** tested against a live Claude account): **should work as the code stands.** `/mcp` is already pinned to Claude's client metadata.
+Status (source inspection of `site/jacocode.com/` on `main`, plus Claude's published connector authentication docs; **not** tested against a live Claude account): **protocol metadata verified; authenticated Claude use is not yet verified.** `/mcp` is already pinned to Claude's client metadata.
 
 ## What Claude requires, and what JACO has
 
@@ -10,7 +10,7 @@ Status (source inspection of `site/jacocode.com/` on `main`, plus Claude's publi
 | `401` with `WWW-Authenticate: Bearer resource_metadata=...` | Yes (`mcp-gateway.mjs`, `challenge`). |
 | Protected resource metadata whose `resource` equals the MCP URL | Yes: `https://jacocode.com/mcp`. |
 | RFC 8414 authorization server metadata | Yes: `/.well-known/oauth-authorization-server`. |
-| Client registration by CIMD **or** DCR | CIMD only: `client_id_metadata_document_supported: true`, `token_endpoint_auth_methods_supported: ["none"]`. No `/register`. |
+| Client registration by CIMD or DCR | The public authorization-server metadata advertises CIMD and the dynamic registration endpoint. Standard Claude metadata/callbacks are pinned; registration and token requests remain subject to issuer validation. |
 | PKCE S256 | Required and enforced. |
 | Callback `https://claude.ai/api/mcp/auth_callback` (web, Desktop, mobile) | Pinned for client id `https://claude.ai/oauth/mcp-oauth-client-metadata`. |
 | Claude Code: loopback `http://localhost:<port>/callback` | Pinned for `https://claude.ai/oauth/claude-code-client-metadata`. |
@@ -21,7 +21,15 @@ Status (source inspection of `site/jacocode.com/` on `main`, plus Claude's publi
 
 1. Settings, Connectors, add a custom connector. URL: `https://jacocode.com/mcp`.
 2. Claude discovers the metadata and opens `jacocode.com/oauth/authorize`. Sign in with Google and tick the scopes.
-3. Check with the `jaco_account` tool.
+3. Check paired computers and online status. Test with a separate reviewer account and a synthetic project; a successful OAuth discovery is not proof of device execution.
+
+### Sample prompts
+
+- Which of my JACO computers are online?
+- Read the synthetic orders.csv file in my test workspace and report its SHA-256.
+- Write a summary in the approved test folder, then verify its content and checksum by reading it back.
+
+Review every advertised tool using the dedicated test account; keep private files, credentials and chat-provider history out of the samples.
 
 ## Claude Code
 

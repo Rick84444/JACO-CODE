@@ -33,4 +33,10 @@
 <p id="lead" data-sv="JACO Desktop på din dator är huvudsystemet. Den här sidan visar bara läget och startar det.">JACO Desktop on your computer is the main system. This page only shows its status and starts it.</p>
 <p id="account"></p><p id="done-text" data-sv="Sidan visar datorer som är kopplade till kontot, inte om JACO är installerat på just den här enheten.">This checks computers paired with your account, not whether JACO is installed on this device.</p>
 <p><a href="/link/health.html" data-sv="Dina datorer">Your computers</a></p></details></div>
+<section aria-labelledby="sample-prompts"><h2 id="sample-prompts" data-sv="Tre exempel med testdata">Three example prompts using test data</h2>
+<p>Use a separate test account and a paired Windows computer with a sample project. Do not use personal files, passwords or chat history in a review demonstration.</p>
+<ol><li><q>Which of my JACO computers are online?</q> The result lists actual paired devices and connection state.</li>
+<li><q>Read the sample file orders.csv and report its checksum.</q> The result contains the file content and SHA-256 if authorized; a missing file is reported honestly.</li>
+<li><q>Write a short summary to my approved sample folder and verify it by reading it back.</q> A successful write returns a receipt; the readback verifies the content and checksum. A stale expected checksum refuses the write.</li></ol>
+<p>JACO runs on the operator's own computer. It does not provide or resell hosted model access. The available operations depend on the displayed tool catalog and local access settings; image and screen control must not be assumed from a status response.</p></section>
 </main><script type="module" src="/link/install.js"></script><script type="module" src="/link/guide.js"></script></body></html>

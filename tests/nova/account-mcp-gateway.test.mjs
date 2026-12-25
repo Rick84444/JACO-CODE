@@ -339,6 +339,9 @@ test('MCP handshake, tool list and protocol errors', async () => {
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
   assert.equal(tools.some(t => t.name === 'jaco_run'), false, 'retired command tool is not advertised');
   assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_exec', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_write_file']);
+  for(const t of tools){assert.ok(t.annotations.title);assert.equal(typeof t.annotations.readOnlyHint,'boolean');assert.equal(typeof t.annotations.destructiveHint,'boolean');assert.equal(typeof t.annotations.openWorldHint,'boolean');if(!t.annotations.readOnlyHint)assert.equal(t.annotations.destructiveHint,true,t.name);}
+  assert.doesNotMatch(init.result.instructions,/do not use other tools|before any other tool/i);
+  assert.doesNotMatch(tools.find(t=>t.name==='jaco_account').description,/ALWAYS call this first|before any other tool/i);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
   assert.equal((await raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }))).status, 202);
   assert.equal((await raw('{')).status, 400);
