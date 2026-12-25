@@ -108,7 +108,7 @@ public class Stage {
   readonly ScaleTransform size = new ScaleTransform(1, 1);
   Talk talk;
   Window board, pointer; IntPtr boardHandle, pointerHandle;
-  public Border Panel; Border sheen; TextBlock caption, tail; Ellipse ring; Polygon arrow;
+  public Border Panel; Border sheen, glow; DispatcherTimer glowOff; TextBlock caption, tail; Ellipse ring; Polygon arrow;
   DispatcherTimer replay; string replayText = ""; int replayAt;
   DispatcherTimer quiet, idle, glide; bool atTop, manualDock; public bool KeyboardDismissed { get; private set; } string typed = "";
   int fromX, fromY, toX, toY; DateTime glideFrom;
@@ -174,6 +174,11 @@ public class Stage {
       GradientStops = new GradientStopCollection { new GradientStop(C(95, 255, 255, 255), 0), new GradientStop(C(14, 255, 255, 255), 0.28), new GradientStop(C(0, 255, 255, 255), 0.5), new GradientStop(C(40, 186, 230, 253), 1) } } };
     glass.Children.Add(sheen);
     glass.Children.Add(new Border { Padding = new Thickness(12, 9, 12, 11), Child = rows });
+    // An ice blue light behind the keys that breathes while the Harness works. It says nothing about any key.
+    glow = new Border { CornerRadius = new CornerRadius(17), IsHitTestVisible = false, Opacity = 0, BorderThickness = new Thickness(2), BorderBrush = Ink(255, 186, 230, 253),
+      Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = C(255, 125, 211, 252), BlurRadius = 24, ShadowDepth = 0, Opacity = 1 },
+      Background = new RadialGradientBrush { RadiusX = 0.72, RadiusY = 0.85, GradientStops = new GradientStopCollection { new GradientStop(C(0, 186, 230, 253), 0.55), new GradientStop(C(110, 186, 230, 253), 1) } } };
+    glass.Children.Insert(0, glow);
     return new Border { CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1.3), Child = glass, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 12), LayoutTransform = size,
       Background = Ink(118, 9, 24, 42), BorderBrush = Fade(C(225, 255, 255, 255), 0, C(70, 186, 230, 253), 0.6, C(150, 255, 255, 255), 1) };
   }
@@ -294,7 +299,7 @@ public class Stage {
     if (string.IsNullOrEmpty(text)) return;
     replayText = text.Length > 120 ? text.Substring(0, 120) : text; replayAt = 0;
     if (replay == null) replay = Timer(55, ReplayStep);
-    replay.Start();
+    replay.Start(); Glow(replayText.Length * 55 + 1500);
   }
   public void ReplayStep() {
     if (replayAt >= replayText.Length) { replay.Stop(); return; }
@@ -308,6 +313,14 @@ public class Stage {
     Tail(c < 32 ? " " : c.ToString()); if (idle != null) Rest();
   }
   void StopReplay() { if (replay != null && replay.IsEnabled) { replay.Stop(); tail.Text = typed = ""; } }
+  // Keeps pulsing as long as new calls arrive, and goes out by itself if the work stops reporting.
+  public void Glow(double ms) {
+    if (glowOff == null) glowOff = Timer(ms, () => Glow(0));
+    var running = glowOff.IsEnabled; glowOff.Stop();
+    if (ms <= 0) { glow.BeginAnimation(UIElement.OpacityProperty, null); return; }
+    if (!running) glow.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.18, 0.6, TimeSpan.FromMilliseconds(1400)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
+    glowOff.Interval = TimeSpan.FromMilliseconds(ms); glowOff.Start();
+  }
   public void Say(string text) { caption.Text = text.Length > 60 ? text.Substring(0, 60) : text; }
   public void Row(IDictionary row) {
     string kind = row["t"] as string; var list = row.Contains("v") ? row["v"] as IList : null; var v = new List<int>();
@@ -326,6 +339,7 @@ public class Stage {
     if (kind == "line" || kind == "state" || kind == "task" || kind == "mic" || kind == "draft") { if (talk != null) { Rest(); talk.Row(kind, row); } return; }
     Wake();
     if (kind == "say") Say(Convert.ToString(row["s"]));
+    else if (kind == "work") Glow(v.Count == 0 || v[0] != 0 ? 3500 : 0);
     else if (kind == "replay") Replay(Convert.ToString(row["s"]));
     else if (kind == "aim" && v.Count == 4) { fromX = v[0]; fromY = v[1]; toX = v[2]; toY = v[3]; glideFrom = DateTime.UtcNow; Clear(toX, toY); At(fromX, fromY); Arrow(); glide.Start(); }
     else if ((kind == "click" || kind == "mark") && v.Count >= 2) { glide.Stop(); Clear(v[0], v[1]); At(v[0], v[1]); Arrow(); Ring(1.15); }

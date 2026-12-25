@@ -101,7 +101,9 @@ export function createComputerStage({ enabled = computerStageEnabled(), language
       if(!Object.hasOwn(labels[lang],tool)||!Object.hasOwn(statuses[lang],state)||!label||!status)return;
       if(state==='RUNNING')row({t:'warm'});
       say('JACO Harness: '+label+' - '+status+(active>1?' ('+active+')':'')+(text?(lang==='sv'?' \u00b7 spelar upp texten':' \u00b7 replaying the text'):''));
-      // A playback of text that is already in the file. No key press is reported.
+      // The glow only says that work is running. No key press is reported.
+      row({t:'work',v:[state==='RUNNING'||active>0?1:0]});
+      // A playback of text that is already in the file.
       if(text)row({t:'replay',s:text});
     },
     /** Get it ready while Aura is still looking, so the first key is seen. */

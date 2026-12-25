@@ -56,9 +56,11 @@ test('display-only watcher and existing glass stage show truthful Harness activi
   tick();assert.equal(calls.length,1);assert.ok(rows.some(x=>x.t==='say'&&x.s.includes('reading file')));
   assert.ok(!rows.some(x=>['keys','char','click','aim'].includes(x.t)));
   assert.ok(!rows.some(x=>x.t==='replay'));
+  assert.deepEqual(rows.filter(x=>x.t==='work').at(-1),{t:'work',v:[1]});
   time+=3000;beat();tick();assert.ok(rows.filter(x=>x.t==='warm').length>=2);
   release({verified:true});await p;tick();
   assert.ok(rows.some(x=>x.t==='say'&&x.s.includes('verified')));
+  assert.deepEqual(rows.filter(x=>x.t==='work').at(-1),{t:'work',v:[0]});
   assert.equal(calls.length,1);
   stop();
 });
