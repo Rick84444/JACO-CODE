@@ -10,11 +10,12 @@ try {
     const page=await browser.newPage({viewport:{width,height},serviceWorkers:'block'});
     page.setDefaultTimeout(7500);
     const errors=[];
+    let firstOnline=true;
     page.on('pageerror',err=>errors.push(err.message));
     await page.route('**/*',async route=>{
       const {pathname,origin}=new URL(route.request().url());
       if(origin!=='https://remote.test')return route.abort();
-      if(pathname.startsWith('/link/v1/'))return route.fulfill({json:{email:'fixture@example.invalid',hosts:[{label:'Test PC',deviceId:'abcdefghijklmnopqr',online:true},...(width<760?[{label:'Other PC',deviceId:'qrstuvwxyzabcdefgh',online:true}]:[])],assistants:[]}});
+      if(pathname.startsWith('/link/v1/'))return route.fulfill({json:{email:'fixture@example.invalid',hosts:[{label:'Test PC',deviceId:'abcdefghijklmnopqr',online:firstOnline},...(width<760?[{label:'Other PC',deviceId:'qrstuvwxyzabcdefgh',online:true}]:[])],assistants:[]}});
       const path=pathname.slice(1);
       const mime={mjs:'text/javascript',js:'text/javascript',html:'text/html',css:'text/css',webp:'image/webp',png:'image/png'};
       try {await route.fulfill({body:await readFile(new URL(path,root)),contentType:mime[path.split('.').pop()]||'application/octet-stream'});}
@@ -37,7 +38,7 @@ try {
           let status=200;
           let body={entries:[],items:[],plans:[],connections:[],messages:[]};
           if(path==='/api/aura/chat') body={reply:'Two files.\n```sh\nls\n```\n<b id="injected">x</b>',toolReceipts:[{name:'web_search',ok:true},{name:'health',ok:true},{name:'repo_read',ok:true}]};
-          if(path==='/api/runtime/identity') body={success:true,version:'0.25.24',executionProfile:'full'};
+          if(path==='/api/runtime/identity') body={success:true,version:'0.25.25',executionProfile:'full'};
           if(path==='/api/aura/work/screen') body={success:true,cursor:102,rows:[{n:101,k:'cmd',p:'aura > ',t:'shell dir'},{n:102,k:'out',t:'  <b id="injectedRow">x</b>'}]};
           if(path==='/api/aura/plan') body={plans:[{id:'p',title:'Preview',nodes:[
             {title:'Reported step',status:'DONE'},
@@ -197,6 +198,32 @@ try {
     await page.click('[aria-label="Close Terminal 2"]');
     assert.equal(await page.locator('#running button').count(),initialWindows+1);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    if(width<760){
+      await page.click('.tabs [data-view="core"]');
+      await page.fill('#question','Unsent Android message');
+      const sentBefore=await page.evaluate(()=>window.fixtureRequests.filter(p=>p==='/api/aura/chat').length);
+      firstOnline=false;
+      await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+      await page.locator('#pair:visible').waitFor();
+      assert.equal(await page.locator('#copyOfflineDraft').isVisible(),true,'offline draft has explicit local recovery');
+      firstOnline=true;
+      await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+      await page.locator('#workspace:visible').waitFor();
+      assert.equal(await page.inputValue('#question'),'Unsent Android message','reconnect to the same PC preserves the unsent draft');
+      assert.equal(await page.evaluate(()=>window.fixtureRequests.filter(p=>p==='/api/aura/chat').length),sentBefore,'no automatic send on reconnect');
+      await page.click('#focusChat');
+      await page.locator('#backFromChat:visible').waitFor();
+      assert.equal(await page.locator('#core .side').isHidden(),true);
+      assert.equal(await page.locator('.tabs').isHidden(),true);
+      assert.equal(await page.locator('textarea').count(),1);
+      await page.setViewportSize({width:390,height:430});
+      await page.locator('#question').focus();
+      assert.ok(await page.locator('#question').evaluate(el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}),'composer remains above resized phone viewport');
+      await page.click('#backFromChat');
+      assert.equal(await page.locator('.tabs').isVisible(),true);
+      assert.equal(await page.inputValue('#question'),'Unsent Android message');
+      await page.setViewportSize({width,height});
+    }
     assert.deepEqual(errors,[]);
     await page.close();
   }

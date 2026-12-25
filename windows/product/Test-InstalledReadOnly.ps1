@@ -166,11 +166,41 @@ try {
       if ($result.ExitCode -eq 0) {
         # The installed copy in $InstallDir came from the same Setup, so it is the reference for a complete install.
         function Assert-CompleteInstall([string]$Step) {
-          $wrong = @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File | Where-Object { $_.Name -notmatch '^unins\d+\.' } | Where-Object {
-            $installed = Get-Item -LiteralPath (Join-Path $perUser $_.FullName.Substring($InstallDir.TrimEnd('\').Length + 1)) -ErrorAction SilentlyContinue
-            !$installed -or $installed.Length -ne $_.Length
-          })
-          if ($wrong.Count) { throw "CI_SETUP_${Step}_LEFT_INCOMPLETE_INSTALL:$($wrong.Count)" }
+          # Windows PowerShell may inherit a module path from pwsh that excludes
+          # Get-FileHash. The .NET streaming hash is available in both hosts.
+          function Get-PayloadSha256([string]$File) {
+            $algorithm = [Security.Cryptography.SHA256]::Create()
+            try {
+              $stream = [IO.File]::OpenRead($File)
+              try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)) }
+              finally { $stream.Dispose() }
+            } finally { $algorithm.Dispose() }
+          }
+          # Build relative paths from directory entries, not offsets of a possible
+          # short-name, case or alternate-spelling root returned by Windows.
+          function Compare-PayloadDirectory([string]$Reference, [string]$Target, [string]$Relative) {
+            foreach ($entry in Get-ChildItem -LiteralPath $Reference -Force) {
+              $name = if ($Relative) { Join-Path $Relative $entry.Name } else { $entry.Name }
+              if (!$Relative -and !$entry.PSIsContainer -and $entry.Name -match '^unins\d+\.') { continue }
+              $installedPath = Join-Path $Target $entry.Name
+              $installed = Get-Item -LiteralPath $installedPath -Force -ErrorAction SilentlyContinue
+              if (!$installed -or $installed.PSIsContainer -ne $entry.PSIsContainer -or
+                  ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                  ($installed.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Write-Output $name
+                continue
+              }
+              if ($entry.PSIsContainer) {
+                Compare-PayloadDirectory $entry.FullName $installedPath $name
+              } elseif ($installed.Length -ne $entry.Length -or
+                  (Get-PayloadSha256 $entry.FullName) -ne (Get-PayloadSha256 $installed.FullName)) {
+                # Equal-length stale JS/native payload is not an exact repaired install.
+                Write-Output $name
+              }
+            }
+          }
+          $wrong = @(Compare-PayloadDirectory $InstallDir $perUser '')
+          if ($wrong.Count) { throw "CI_SETUP_${Step}_LEFT_INCOMPLETE_INSTALL:$($wrong.Count):$(($wrong | Select-Object -First 5) -join ',')" }
         }
         # Something (guardian, sign-in autostart, a connected chat) keeps starting JACO's own Node while Setup copies.
         $stopFlag = Join-Path $ProofDir 'stop-restarter.txt'

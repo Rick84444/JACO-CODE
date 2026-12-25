@@ -230,3 +230,23 @@
 .glass-console form button{padding:10px 18px;border:0;border-radius:999px;background:#1d4ed8;color:#fff;cursor:pointer}
 .work-overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:12px}.work-overview .card{margin:0}
 .plan-tree{list-style:none;margin:0;padding:0}.plan-tree .plan-tree{margin-left:6px;padding-left:12px;border-left:1px solid var(--jd-edge)}.plan-tree li{margin-top:10px}
+
+/* A narrow phone can focus the very same conversation and compose above its
+   resized keyboard. Back restores navigation and computer controls. */
+#app .mobile-chat-focus{display:none}
+@media(max-width:520px){
+  #app #focusChat{display:block;align-self:flex-end;margin:4px 12px 0;min-height:44px}
+  #app.mobile-chat-expanded:has(#workspace:not([hidden])) #backFromChat{display:block}
+  #app.mobile-chat-expanded:has(#workspace:not([hidden])) .top .logo-link,
+  #app.mobile-chat-expanded:has(#workspace:not([hidden])) .top #host,
+  #app.mobile-chat-expanded:has(#workspace:not([hidden])) .top #retry,
+  #app.mobile-chat-expanded:has(#workspace:not([hidden])) .top #signout{display:none}
+  #app.mobile-chat-expanded #workspace:not([hidden]){grid-template:"surface" minmax(0,1fr) / minmax(0,1fr)}
+  #app.mobile-chat-expanded #workspace .tabs,#app.mobile-chat-expanded #workspace .taskline{display:none}
+  #app.mobile-chat-expanded #surface #core{display:flex;flex-direction:column;overflow:hidden;height:100%;min-height:0}
+  #app.mobile-chat-expanded #core .side{display:none}
+  #app.mobile-chat-expanded #focusChat{display:none}
+  #app.mobile-chat-expanded .talk{flex:1;min-height:0;height:100%}
+  #app.mobile-chat-expanded .talk-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+  #app.mobile-chat-expanded .composer{position:static;flex:none;margin-bottom:max(8px,env(safe-area-inset-bottom));box-shadow:none}
+}

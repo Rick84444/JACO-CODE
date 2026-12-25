@@ -6,10 +6,10 @@ import path from 'node:path';
 import { createGlassMicrophone } from './aura-glass-voice.mjs';
 
 const WORDS = {
-  sv: { hint: 'Skriv till Aura', talk: 'Prata med Aura', quiet: 'Stäng av mikrofonen', stop: 'Stoppa', sure: 'Säker?', keys: 'Mindre eller större tangentbord', fold: 'Fäll ihop', unfold: 'Fäll ut', thinking: 'tänker', working: 'arbetar', using: 'använder',
+  sv: { hint: 'Skriv till Aura', talk: 'Prata med Aura', quiet: 'Stäng av mikrofonen', stop: 'Stoppa', sure: 'Säker?', keys: 'Visa eller ändra tangentbordets storlek', hideKeys: 'Dölj tangentbordet', fold: 'Fäll ihop', unfold: 'Fäll ut', thinking: 'tänker', working: 'arbetar', using: 'använder',
     queued: 'Aura tar med det i nästa steg.', steerFailed: 'Uppdraget kunde inte ta emot det.', failed: 'Aura svarar inte just nu. Försök igen om en stund.',
     stopped: 'Uppdraget är stoppat.', stopping: 'Stopp begärt. Aura avslutar steget hon är i.', stopFailed: 'Stoppet kunde inte bekräftas. Kontrollera uppdraget i JACO.' },
-  en: { hint: 'Write to Aura', talk: 'Talk to Aura', quiet: 'Turn the microphone off', stop: 'Stop', sure: 'Sure?', keys: 'Smaller or larger keyboard', fold: 'Fold', unfold: 'Unfold', thinking: 'thinking', working: 'working', using: 'using',
+  en: { hint: 'Write to Aura', talk: 'Talk to Aura', quiet: 'Turn the microphone off', stop: 'Stop', sure: 'Sure?', keys: 'Show or resize keyboard', hideKeys: 'Hide keyboard', fold: 'Fold', unfold: 'Unfold', thinking: 'thinking', working: 'working', using: 'using',
     queued: 'Aura includes it in her next step.', steerFailed: 'The mission could not take it.', failed: 'Aura is not answering right now. Try again in a moment.',
     stopped: 'The mission is stopped.', stopping: 'Stop requested. Aura finishes the step she is in.', stopFailed: 'The stop could not be confirmed. Check the mission in JACO.' },
 };
@@ -17,7 +17,7 @@ export const glassChatWords = language => WORDS[language === 'sv' ? 'sv' : 'en']
 
 const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
 /** Where the person left the chat. Only plain numbers and switches are kept. */
-export const glassPlace = p => ({ x: number(p?.x), y: number(p?.y), w: number(p?.w) ?? 400, h: number(p?.h) ?? 210, folded: p?.folded === true, small: p?.small === true });
+export const glassPlace = p => ({ x: number(p?.x), y: number(p?.y), w: number(p?.w) ?? 400, h: number(p?.h) ?? 210, folded: p?.folded === true, small: p?.small === true, keyboardHidden: p?.keyboardHidden === true });
 export function glassPlaceStore(file) {
   return {
     read() { try { return glassPlace(JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { return null; } },

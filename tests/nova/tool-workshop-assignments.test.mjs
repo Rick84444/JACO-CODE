@@ -155,7 +155,7 @@ test('roles assigned to the computer: one model writes the tests, another develo
   fs.mkdirSync(path.join(state, 'skills', 'clamp'), { recursive: true });
   fs.writeFileSync(path.join(state, 'skills', 'clamp', 'tool.mjs'), GOOD);
   const { createHash } = await import('node:crypto');
-  calls[1].child.stdout.emit('data', JSON.stringify({ results: [{ accepted: true, codeHash: createHash('sha256').update(GOOD).digest('hex'), stopReason: 'accepted', iterations: 1, total: 4 }] }));
+  calls[1].child.stdout.emit('data', JSON.stringify({ results: [{ accepted: true, task:'clamp', reviewHash:createHash('sha256').update(fs.readFileSync(path.join(job[job.indexOf('--tasks-dir')+1],'clamp','review.mjs'))).digest('hex'), codeHash: createHash('sha256').update(GOOD).digest('hex'), stopReason: 'accepted', iterations: 1, total: 4 }] }));
   calls[1].child.emit('close', 0);
   await until(() => w.assignments.get(a.id).stage === 'DONE');
   const done = w.assignments.get(a.id);

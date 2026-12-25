@@ -113,7 +113,9 @@ test('the viewer only reads, and opens without taking the keyboard', () => {
   assert.doesNotMatch(VIEWER, /RawUI|Clear-Host|Write-Host|ForegroundColor/, 'no raw console colours');
   assert.match(VIEWER, /RichTextBox/); assert.match(VIEWER, /ReadOnly = \$true/);
   assert.match(VIEWER, /ShowWindow\(\$form\.Handle, 4\)/, 'shows without taking focus');
-  assert.match(VIEWER, /#0B0F14/, 'anthracite glass');
+  assert.match(VIEWER, /#000000/, 'black terminal');
+  assert.match(VIEWER, /jaco-logo\.png/);
+  assert.match(VIEWER, /PictureBox/);
 });
 
 test('the glass window reads the feed and closes by itself', { skip: !windows }, t => {
@@ -137,4 +139,15 @@ test('the real window opens on Windows, reads everything and closes', { skip: !w
   assert.ok(await until(() => files('.closed'), 30_000), 'the window did not close');
   // It says that it is closed first, so that no row is written to it any more, and removes its feed right after.
   assert.ok(await until(() => !files('.jsonl'), 10_000), 'the window left its feed behind');
+});
+
+
+test('real process output and command targets are displayed with known credentials masked', async t=>{
+  const {window,rows}=setup(t,{secrets:()=>['private-fixture-token-39']});
+  const result={output:'private-fixture-token-39',exitCode:0};
+  assert.equal(await window.during('chat','exec','print private-fixture-token-39',async print=>{
+    print('private-fixture-');print('token-39\n');return result;
+  }),result,'the display never changes the receipt');
+  assert.doesNotMatch(JSON.stringify(rows()),/private-fixture-token-39/);
+  assert.match(JSON.stringify(rows()),/\[secret\]/);
 });

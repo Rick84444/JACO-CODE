@@ -25,7 +25,7 @@ function uniqueIds(items) {
 }
 
 export function gameboardProjection({
-  graphs = null, providers = [], workers = [], missions = [], events = [], primaryGoal = null,
+  graphs = null, canonicalPlans = null, providers = [], workers = [], missions = [], events = [], primaryGoal = null,
   observedAt = new Date().toISOString(), graphError = null,
 } = {}) {
   const tools = [];
@@ -61,7 +61,7 @@ export function gameboardProjection({
       capabilities: list(worker.capabilities).map(c => clipped(c, 100)),
     };
   }).filter(Boolean);
-  const plans = list(graphs).slice(0, 30).map(graph => {
+  const legacyPlans = list(graphs).slice(0, 30).map(graph => {
     const identity = clipped(graph.id, 160);
     const board = graph.strategic_board || graph.policy?.strategic_board || null;
     const nodes = list(graph.nodes).map(node => ({
@@ -87,6 +87,27 @@ export function gameboardProjection({
       })),
     };
   }).filter(graph => graph.identity);
+  // Canonical plans are the same bounded read as /api/aura/plan (Harness).
+  // Preserve technical simulation only for the matching legacy graph, never a board mission.
+  const legacyById = new Map(legacyPlans.map(p => [p.identity, p]));
+  const plans = Array.isArray(canonicalPlans) ? canonicalPlans.filter(p => p?.id).map(p => {
+    const identity = clipped(p.id, 160);
+    const legacy = p.source === 'SEER_GRAPH' ? legacyById.get(identity) : null;
+    return {
+      identity, numericId: gameboardNumericId('mission', identity),
+      objective: clipped(p.intuition || p.objective || p.title, 500), status: clipped(p.status, 32),
+      source: p.source || 'CANONICAL_PLAN', pickup: p.pickup || null,
+      nodes: list(p.nodes).map(n => ({
+        identity: clipped(n.key, 160), numericId: gameboardNumericId('move', identity + ':' + clipped(n.key, 160)),
+        title: clipped(n.title, 220), status: clipped(n.status, 32),
+        ...(n.blocker ? { blocker: clipped(n.blocker, 160) } : {}),
+        priority: legacy?.nodes.find(x => x.identity === n.key)?.priority ?? null,
+        dependencies: list(n.dependencies).map(String), evidenceRefs: list(n.evidenceRefs).map(ref => clipped(ref, 300)),
+      })),
+      simulation: legacy?.simulation || { status: 'UNAVAILABLE', reason: 'NO_STRATEGIC_FORECAST_OBSERVED' },
+      moves: legacy?.moves || [],
+    };
+  }) : legacyPlans;
   // The SEER graph, the durable Mission Bus and the operator goal are different
   // sources. A registered goal must remain visible even before SEER produces a graph.
   // Never fabricate graph nodes, verification receipts or model performance.

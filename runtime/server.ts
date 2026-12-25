@@ -47,6 +47,7 @@ import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/co
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
 import { readWork } from './src/server/connected/workFeed.mjs';
 import { createWorkWindow } from './src/server/connected/workWindow.mjs';
+import { createHarnessGlassPublisher } from '../agents/lib/harness-glass-activity.mjs';
 import { createChatProgress } from './src/server/connected/chatProgress.mjs';
 import { changePreview } from './src/lib/changePreview.mjs';
 import { cognitiveQuestionToolbox, withPerceptionTools } from './src/server/connected/cognitiveQuestionToolbox.mjs';
@@ -165,7 +166,7 @@ import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, v
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
-import { createPlanComments, createBoardStart, createGoalIntake, awaitingPlans, goalsToShow, planView, boardMissionPlan } from "./src/server/connected/auraPlan.mjs";
+import { createPlanComments, createBoardStart, createGoalIntake, canonicalPlanRows, planView, withObservedBoardExecutors } from "./src/server/connected/auraPlan.mjs";
 import { createLiveView } from './src/server/connected/liveView.mjs';
 import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
 import { linkOverview } from './src/server/connected/linkOverview.mjs';
@@ -1424,6 +1425,7 @@ const notifyPhone = async (action) => {
   // Actually runs an approved shell command safely using spawn with timeout and strict validation.
   // Everything that uses a tool is shown in one window on this computer while it runs (JACO_VISIBLE_WORK=0 turns it off).
   const workWindow = createWorkWindow({ bus: connectedRuntime.bus, dir: path.join(process.env.JACO_DATA_DIR || path.join(WORKSPACE_ROOT, '.jaco'), 'work-window'),
+    logoPath: path.join(RELEASE_ROOT, 'public','branding','jaco-logo.png'),
     language: () => readOperatorLanguage({ ...process.env, JACO_WORKSPACE_ROOT: WORKSPACE_ROOT }) || 'en',
     secrets: (() => Object.entries(process.env).filter(([key]) => /secret|token|password|api_?key/i.test(key)).map(([, value]) => value).filter(Boolean)) as any });
   workWindow.start();
@@ -1719,7 +1721,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.24',
+    version: '0.25.25',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -3078,11 +3080,12 @@ const notifyPhone = async (action) => {
       });
     },
   });
-  const workspaceRoute = (name: string, run: (req: express.Request, print?: (chunk: Buffer) => void) => any) =>
+  const harnessGlass = createHarnessGlassPublisher();
+  const workspaceRoute = (name: string, run: (req: express.Request, print?: (chunk: Buffer) => void, processStarted?: (info: { pid: number; program: string }) => void) => any) =>
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {
       // "status" only reads a receipt that was already shown.
       const body = req.body || {}, target = body.code ? `${body.language}: ${body.code}` : body.path || body.query || body.name || body.expectedName || '';
-      return workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void) => run(req, print));
+      return harnessGlass.during(name, () => workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void, processStarted: (info: { pid: number; program: string }) => void) => run(req, print, processStarted)));
     }));
   const liveView = createLiveView({
     access: () => linkWorkspace.accessLevel(),
@@ -3126,7 +3129,7 @@ const notifyPhone = async (action) => {
   }));
   app.post('/api/aura/workbench/link/workspace/activate', requireLocalUi, workspaceRoute('activate', req => linkWorkspace.activate({ chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/command', requireLocalUi, workspaceRoute('command', req => linkWorkspace.command({ name: String(req.body?.name || ''), chat: String(req.body?.chat || '').slice(0, 60) })));
-  app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', (req, print) => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined }, { onOutput: print })));
+  app.post('/api/aura/workbench/link/workspace/exec', requireLocalUi, workspaceRoute('exec', (req, print, processStarted) => linkWorkspace.exec({ language: String(req.body?.language || ''), code: typeof req.body?.code === 'string' ? req.body.code : '', timeoutSeconds: Number(req.body?.timeoutSeconds) || undefined, chat: String(req.body?.chat || '').slice(0, 60), via: req.body?.via === 'terminal' ? 'terminal' : undefined }, { onOutput: print, onProcess: processStarted })));
   app.post('/api/aura/workbench/link/workspace/eyes-hands', requireLocalUi, workspaceRoute('eyes-hands', () => linkWorkspace.eyesHands()));
   // The holder comes from the signed-in connection at the gateway; an assistant cannot choose it.
   const screenHolder = (req: express.Request) => /^[a-f0-9]{16,64}$/.test(String(req.body?.holder || '')) ? String(req.body.holder) : 'local';
@@ -3233,26 +3236,17 @@ const notifyPhone = async (action) => {
       // The planner writes missions to the agent board; SEER holds older graphs. One plan, both
       // stores, board wins on the same goal — otherwise planned missions read NO_MISSION_GRAPH_YET.
       let boardMissions: any[] = [];
-      try { boardMissions = agentBoard.view().missions || []; } catch { /* SEER graphs still show */ }
-      const boardIds = new Set(boardMissions.map((m: any) => String(m.id).replace(/^goal:/, '')));
-      const merged = [...boardMissions, ...graphs.filter((g: any) => !boardIds.has(String(g.id).replace(/^goal:/, '')) && !boardIds.has(g.policy?.strategic_goal_id))];
-      // Awaiting is judged against the goals actually shown: a graph beyond the window must not
-      // suppress the admitted mission's row, or it is invisible on every surface again.
-      const shown = goalsToShow(merged, planComments.list(), 10, startedAt);
-      const awaiting = awaitingPlans(shown, goalIntake.list(), planComments.list(), { since: startedAt });
-      const plans = [...awaiting, ...shown.slice(0, Math.max(0, 10 - awaiting.length)).map((g: any) => Array.isArray(g.moves)
-        ? boardMissionPlan(g, { comments: planComments.list(String(g.id).replace(/^goal:/, '')), skills, language, available })
-        : planView(g, { comments: planComments.list(g.id), skills, language, available }))];
+      try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* SEER graphs still show */ }
+      const plans = canonicalPlanRows({ graphs, boardMissions, intake: goalIntake.list(), comments: planComments.list(),
+        since: startedAt, skills, language, available });
       res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and
       // receipts live in the runtime, so answer 200 with the exact graph
       // error instead of a 503 that hides everything else.
       let boardMissions: any[] = [];
-      try { boardMissions = agentBoard.view().missions || []; } catch { /* intake still shows */ }
-      const shownBoard = goalsToShow(boardMissions, planComments.list(), 10, boardStart.read());
-      const awaiting = awaitingPlans(shownBoard, goalIntake.list(), planComments.list(), { since: boardStart.read() });
-      const plans = [...awaiting, ...shownBoard.slice(0, Math.max(0, 10 - awaiting.length)).map((g: any) => boardMissionPlan(g, { comments: planComments.list(String(g.id).replace(/^goal:/, '')) }))];
+      try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* intake still shows */ }
+      const plans = canonicalPlanRows({ boardMissions, intake: goalIntake.list(), comments: planComments.list(), since: boardStart.read() });
       res.json({ success: true, plans, degraded: true, graphError: String(error?.message || error) });
     }
   });
@@ -3316,7 +3310,7 @@ const notifyPhone = async (action) => {
       seerLiveWorkstream.record({ actor: 'Tool workshop', type: 'tool_workshop.job.finished', message: summary, verified: job.state === 'ACCEPTED' && Boolean(job.result?.codeHash), receipt: { jobId: job.id, state: job.state, task: job.task.id, codeHash: job.result?.codeHash ?? null } });
     },
     // Development assignments: the computer's models take their roles only while the local workshop opt-in is on.
-    allowModels: () => workshopConsent().localEnabled,
+    allowModels: () => workshopConsent().modelEnabled,
     onAssignment: (assignment: any, event: any) => {
       const text = assignmentEventText(assignment, event);
       if (!text) return;
@@ -3358,8 +3352,12 @@ const notifyPhone = async (action) => {
     provider: req.body?.provider, model: req.body?.model, maxIterations: req.body?.maxIterations, budgetUsd: req.body?.budgetUsd, goalId: req.body?.goalId, origin });
   const workshopChat = (req: express.Request) => agentName(req.body?.chat || 'assistant');
   // A task with a spec but no tests (and no ref) becomes an assignment: separate agents write the tests and the code.
-  const workshopAssignment = (req: express.Request, origin: string) => toolWorkshop.assignments.create({ requestId: req.body?.requestId, goalId: req.body?.goalId,
-    taskId: req.body?.task?.id, spec: req.body?.task?.spec, auto: { tests: req.body?.roles?.tests || null, code: req.body?.roles?.code || null }, origin });
+  const workshopAssignment = (req: express.Request, origin: string) => {
+    const auto = { tests: req.body?.roles?.tests || null, code: req.body?.roles?.code || null };
+    if ((auto.tests || auto.code) && !workshopConsent().modelEnabled) throw Object.assign(new Error('WORKSHOP_MODEL_EXECUTION_DISABLED'), { status: 403 });
+    return toolWorkshop.assignments.create({ requestId: req.body?.requestId, goalId: req.body?.goalId,
+      taskId: req.body?.task?.id, spec: req.body?.task?.spec, auto, origin });
+  };
   const isAssignment = (req: express.Request) => Boolean(req.body?.task && !req.body.task.ref && req.body.task.review === undefined);
   app.post('/api/aura/workbench/link/develop/start', requireLocalUi, workshopRoute(req => { workshopAccess('act'); requireWorkshopOptIn(true);
     return isAssignment(req) ? { assignment: workshopAssignment(req, workshopChat(req)) } : { job: workshopJob(req, workshopChat(req)) }; }));
@@ -3374,9 +3372,9 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/develop/status', requireLocalUi, workshopRoute(req => { workshopAccess('read');
     if (req.body?.jobId) return { job: toolWorkshop.status(req.body.jobId) };
     if (req.body?.assignmentId) return { assignment: toolWorkshop.assignments.get(req.body.assignmentId) };
-    return { ...toolWorkshop.catalog(), assignments: toolWorkshop.assignments.list({ goalId: req.body?.goalId || undefined }), enabled: workshopConsent().remoteEnabled }; }));
-  app.get('/api/aura/workbench/develop', requireLocalUiSameOrigin, workshopRoute(() => ({ ...toolWorkshop.catalog(), enabled: workshopConsent().localEnabled })));
-  app.get('/api/aura/workbench/develop/assignments', requireLocalUiSameOrigin, workshopRoute(req => ({ assignments: toolWorkshop.assignments.list({ goalId: String(req.query.goalId || '') || undefined }), enabled: workshopConsent().localEnabled })));
+    return { ...toolWorkshop.catalog(), assignments: toolWorkshop.assignments.list({ goalId: req.body?.goalId || undefined }), enabled: workshopConsent().remoteEnabled, modelEnabled: workshopConsent().modelEnabled }; }));
+  app.get('/api/aura/workbench/develop', requireLocalUiSameOrigin, workshopRoute(() => ({ ...toolWorkshop.catalog(), enabled: workshopConsent().localEnabled, modelEnabled: workshopConsent().modelEnabled })));
+  app.get('/api/aura/workbench/develop/assignments', requireLocalUiSameOrigin, workshopRoute(req => ({ assignments: toolWorkshop.assignments.list({ goalId: String(req.query.goalId || '') || undefined }), enabled: workshopConsent().localEnabled, modelEnabled: workshopConsent().modelEnabled })));
   app.post('/api/aura/workbench/develop/assignments', requireLocalUiSameOrigin, workshopRoute(req => { requireWorkshopOptIn(false); return { assignment: workshopAssignment(req, 'gameboard') }; }));
   app.get('/api/aura/workbench/develop/:id', requireLocalUiSameOrigin, workshopRoute(req => ({ job: toolWorkshop.status(req.params.id) })));
   app.post('/api/aura/workbench/develop/start', requireLocalUiSameOrigin, workshopRoute(req => { requireWorkshopOptIn(false); return { job: workshopJob(req, 'gameboard') }; }));
@@ -3455,8 +3453,12 @@ const notifyPhone = async (action) => {
             spendApprovalPending: current.spendApprovalPending, replanRequest: Boolean(current.replanRequest) };
         } catch { return { ...base, reviewAvailable: false, strategicStateObserved: false }; }
       });
+      let boardMissions: any[] = [];
+      try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* legacy graphs and intake still show */ }
+      const canonicalPlans = canonicalPlanRows({ graphs: graphs || [], boardMissions, intake: goalIntake.list(),
+        comments: planComments.list(), since: boardStart.read() });
       const projection = gameboardProjection({
-        graphs, graphError, providers: mcpHost.status(),
+        graphs, graphError, canonicalPlans, providers: mcpHost.status(),
         workers: connectedRuntime.bus.listWorkers(), missions,
         events: connectedRuntime.bus.listEvents(100),
         primaryGoal: (await seerOperatorGoal()) || live.primaryGoal || connectedRuntime.novaMissions.current()?.goal || null,
