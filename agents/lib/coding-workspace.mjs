@@ -207,8 +207,16 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
           const absolute = resolvePath(data.path);
           const stat = fs.statSync(absolute);
           if (!stat.isFile() || stat.size > 512_000) throw new Error('CODING_READ_FILE_INVALID');
-          const content = fs.readFileSync(absolute, 'utf8');
-          return { ok: true, verified: true, path: data.path, bytes: Buffer.byteLength(content), sha256: sha(content), content };
+          // Hash the actual bytes, even when UTF-8 cannot represent them. A replacement character is
+          // not evidence that the original file still matches the receipt.
+          const raw = fs.readFileSync(absolute);
+          if (raw.length > 512_000) throw new Error('CODING_READ_FILE_INVALID');
+          const proof = { ok: true, verified: true, path: data.path, bytes: raw.length, sha256: sha(raw) };
+          try {
+            return { ...proof, content: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw) };
+          } catch {
+            return { ...proof, binary: true, message: 'File is not valid UTF-8; raw byte checksum only.' };
+          }
         }
         case 'repo-write': {
           const absolute = resolvePath(data.path);

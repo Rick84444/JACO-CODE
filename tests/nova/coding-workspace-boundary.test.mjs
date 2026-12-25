@@ -30,14 +30,15 @@ test('packaged Node directory is visible to contracted npm tests without forward
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-npm-bin-'));
   t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
   const nodePath = path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node');
+  const basePath = process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin';
   const env = codingWorkspaceExecutionEnv({
-    env:{ PATH:'/usr/bin', GEMINI_API_KEY:'private-test-value', NODE_TEST_CONTEXT:'child' },
-    execPath:nodePath, platform:'linux',
+    env:{ PATH:basePath, GEMINI_API_KEY:'private-test-value', NODE_TEST_CONTEXT:'child' },
+    execPath:nodePath, platform:process.platform,
   });
-  assert.equal(env.PATH, dir + ':/usr/bin');
+  assert.equal(env.PATH, dir + path.delimiter + basePath);
   assert.equal('GEMINI_API_KEY' in env, false);
   assert.equal('NODE_TEST_CONTEXT' in env, false);
-  assert.equal(codingWorkspaceExecutionEnv({env,execPath:nodePath,platform:'linux'}).PATH,env.PATH);
+  assert.equal(codingWorkspaceExecutionEnv({env,execPath:nodePath,platform:process.platform}).PATH,env.PATH);
   if (process.platform !== 'win32') {
     const npm = path.join(dir, 'npm');
     fs.writeFileSync(npm, ['#!/bin/sh', 'echo verified-npm-sibling', ''].join(String.fromCharCode(10)), { mode: 0o755 });
@@ -85,4 +86,22 @@ test('repo-edit replaces exactly the named text, keeps CRLF line endings, and re
   await assert.rejects(workspace.execute({type:'repo-edit',data:{path:'outside.js',old:'x',new:'y'}},contract),/SCOPE_DENIED/);
   await assert.rejects(workspace.execute({type:'repo-edit',data:{path:'src/a.js',old:'let',new:'let'}},contract),/CODING_EDIT_NO_CHANGE/);
   await assert.rejects(workspace.execute({type:'repo-edit',data:{path:'src/a.js',old:'let'}},contract),/CODING_EDIT_NEW_INVALID/);
+});
+
+test('repo-read reports raw bytes, not a lossy UTF-8 reconstruction of a changed file',async t=>{
+  const {root,contract,workspace}=fixture(t);
+  const {createHash}=await import('node:crypto');
+  const file=path.join(root,'src','read.txt');
+  const initial=await workspace.execute({type:'repo-write',data:{path:'src/read.txt',content:'\uFFFD'}},contract);
+  const bad=Buffer.from([0xff]);fs.writeFileSync(file,bad);
+  const result=await workspace.execute({type:'repo-read',data:{path:'src/read.txt'}},contract);
+  assert.equal(result.verified,true,'raw digest is real even when text is not decodable');
+  assert.equal(result.bytes,1);
+  assert.equal(result.sha256,createHash('sha256').update(bad).digest('hex'));
+  assert.notEqual(result.sha256,initial.afterSha256,'invalid byte is not the previous replacement character');
+  assert.equal(result.binary,true);assert.equal(result.content,undefined);
+  const good=Buffer.from('\uFEFFåäö\r\n','utf8');fs.writeFileSync(file,good);
+  const text=await workspace.execute({type:'repo-read',data:{path:'src/read.txt'}},contract);
+  assert.equal(text.bytes,good.length);assert.equal(text.content,good.toString('utf8'));
+  assert.equal(text.sha256,createHash('sha256').update(good).digest('hex'));
 });
