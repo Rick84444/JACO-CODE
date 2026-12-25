@@ -52,7 +52,7 @@ export class HttpMcpClient {
   assertCurrent(generation) {
     if (generation !== this.generation) throw Error('MCP_REQUEST_SUPERSEDED');
   }
-  async request(method, params, timeoutMs = 20000, notification = false) {
+  async request(method, params, timeoutMs = 20000, notification = false, beforeSend = undefined) {
     const generation = this.generation;
     if(this.id==='stripe-sandbox'){
       if(this.def.url!=='https://mcp.stripe.com/'||!['JACO_MCP_GUIDED_STRIPE_SANDBOX','STRIPE_SANDBOX_PROBE_KEY'].includes(this.def.tokenEnv))throw Object.assign(Error('MCP_STRIPE_SANDBOX_SCOPE_INVALID'),{preDispatch:true});
@@ -79,6 +79,10 @@ export class HttpMcpClient {
       const token = mcpCredential(this.id, this.def, this.env);
       if (!token) throw Error('MCP_CREDENTIAL_REQUIRED');
       headers.authorization = `Bearer ${token}`;
+    }
+    if (beforeSend) {
+      try { this.assertCurrent(generation); beforeSend(); }
+      catch (error) { throw Object.assign(Error(String(error?.message || 'MCP_CALL_REFUSED')), {preDispatch:true,notHandedToServer:true}); }
     }
     let response;
     try {

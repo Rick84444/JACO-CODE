@@ -1,0 +1,1 @@
+Classify the observation of a single attempted process stop as unknown, terminated, or still-running. Terminated requires an accepted signal and a complete process list showing absence or a distinct identity. Never treat missing/malformed observations as proof. Do not execute anything.

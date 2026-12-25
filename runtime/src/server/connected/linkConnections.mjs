@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { outgoingSpendCheck } from './spendGuard.mjs';
+import { normalizeConnectionShare, connectionShareMatches } from './connectionShare.mjs';
 
 // START_MS + CALL_MS stays below the 90 s JACO Link waits, so a call never runs after it was given up.
 const MAX_TEXT = 120_000, MAX_TOOLS = 60, MAX_NAMES = 200, CALL_MS = 40_000, START_MS = 45_000;
@@ -22,7 +23,7 @@ const PAYMENT_WORD = /^(?:pay|buy|charge|purchase|checkout|refund|withdraw|trans
 const PAYMENT_PART = /payment|payout|withdrawal/, MONEY = /^(?:money|funds?|cash|eth|btc|usdc?|crypto|tokens?)$/;
 const ACTS = /^(?:send|create|make|capture|submit|execute|confirm|initiate|pay|buy|donate|withdraw)$/;
 const refuse = (code, status = 409) => Object.assign(new Error(code), { status });
-const fingerprintOf = def => crypto.createHash('sha256').update(JSON.stringify([def.transport || 'stdio', def.command, def.args, def.env, def.cwd, def.url, def.tokenEnv])).digest('hex');
+const fingerprintOf = def => crypto.createHash('sha256').update(JSON.stringify([def.transport || 'stdio', def.command, def.args, def.env, def.cwd, def.url, def.tokenEnv, ...(def.probe ? [def.probe] : [])])).digest('hex');
 const worksHere = (id, def) => RESERVED.has(id) || def.localBridge === true || [def.command, ...(def.args || [])].some(part => OWN_SCRIPT.test(String(part ?? '')));
 const wordsOf = tool => tool.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/);
 const namesPayment = words => words.some(w => PAYMENT_WORD.test(w) || PAYMENT_PART.test(w)) || (words.includes('send') && words.some(w => MONEY.test(w)));
@@ -61,8 +62,7 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
     for (const [id, share] of Object.entries(shared)) {
       const def = Object.hasOwn(definitions, id) ? definitions[id] : null;
       if (!def || def.validationError) continue;
-      if (share?.fingerprint !== fingerprintOf(def)) next[id] = { access: 'off', fingerprint: 'changed' };
-      else next[id] = { access: share.access === 'full' && def.agentAccess === 'write' ? 'full' : share.access === 'off' ? 'off' : 'read', fingerprint: share.fingerprint };
+      next[id] = normalizeConnectionShare(share, fingerprintOf(def), def.agentAccess, crypto.randomUUID());
     }
     if (JSON.stringify(next) !== JSON.stringify(shared)) { try { write(next); } catch { /* still applied below; stored at the next read */ } }
     return next;
@@ -77,7 +77,7 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
         const chosen = share?.fingerprint === fingerprint && ['read', 'full'].includes(share.access) ? share.access : 'off';
         const changeable = s.agentAccess === 'write';
         return { id: s.id, name: String(s.name || s.id).slice(0, 80), role: String(s.role || '').slice(0, 300), status: s.status, command: s.command, fingerprint,
-          available: s.agentAccess !== 'off', changeable, access: chosen === 'full' && !changeable ? 'read' : chosen, changed: Boolean(share) && share.fingerprint !== fingerprint, tools: s.tools };
+          available: s.agentAccess !== 'off', changeable, access: chosen === 'full' && !changeable ? 'read' : chosen, changed: Boolean(share) && share.fingerprint !== fingerprint, revision: share?.revision ?? null, tools: s.tools };
       });
   };
   const open = (id, change = false) => {
@@ -86,6 +86,12 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
     const row = rows().find(r => r.id === id);
     if (!row || row.access === 'off' || !row.available) throw refuse('CONNECTION_NOT_SHARED', 403);
     if (change && row.access !== 'full') throw refuse('CONNECTION_IS_READ_ONLY', 403);
+    return row;
+  };
+  const sameShare = (id, change, snapshot) => {
+    const row = open(id, change);
+    if (!connectionShareMatches(snapshot,row))
+      throw refuse('CONNECTION_SHARE_CHANGED', 409);
     return row;
   };
   const offered = row => row.tools.filter(t => t.agentAllowed && (t.readOnly || (row.access === 'full' && canChange())) && !pays(t.name, t.readOnly));
@@ -105,18 +111,26 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
     return { connection: id, tool, isError: result?.isError === true, text: text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) + '\n[cut: the answer was longer]' : text };
   }
   async function prepare(id, tool, args, change) {
-    open(id, change);
+    const snapshot = open(id, change);
     if (typeof tool !== 'string' || !tool || tool.length > 128) throw refuse('TOOL_INVALID', 400);
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw refuse('ARGUMENTS_INVALID', 400);
     if (namesPrivatePath(args)) throw refuse('PRIVATE_PATH', 403);
     if (pays(tool, !change, args)) throw refuse('PAYMENT_NEEDS_OPERATOR', 403);
     // A start can take minutes; the operator may have turned the share off meanwhile.
     try { await start(id); } catch (error) { throw change ? refuse(error.message, 409) : error; } // 409: nothing was sent
-    open(id, change);
+    sameShare(id, change, snapshot);
+    return snapshot;
   }
+  const dispatchGuard = (id, requested, args, change, snapshot) => ({name, readOnly}) => {
+    const row = sameShare(id, change, snapshot);
+    // Compare the actual resolved tool, not a caller-controlled alias or stale catalog.
+    if (pays(name, readOnly, args)) throw refuse('PAYMENT_NEEDS_OPERATOR',403);
+    if (name !== requested) throw refuse('MCP_TOOL_UNKNOWN',409);
+    if (!row.tools.some(t => t.name === name && t.agentAllowed && t.readOnly === readOnly)) throw refuse('MCP_TOOL_DENIED',403);
+  };
   return {
     /** For the operator's own screen on this computer. */
-    choices: () => rows().map(({ tools, ...row }) => row),
+    choices: () => rows().map(({ tools, revision, ...row }) => row),
     /** fingerprint: the server the operator saw. Turning a share off never needs it. */
     setShared(id, access, fingerprint) {
       if (!SHARE_ACCESS.includes(access)) throw refuse('SHARE_ACCESS_INVALID', 400);
@@ -126,7 +140,7 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
         if (!row) throw refuse('CONNECTION_NOT_SHAREABLE', 404);
         if (row.fingerprint !== fingerprint) throw refuse('CONNECTION_CHANGED', 409);
         if (access === 'full' && !row.changeable) throw refuse('AGENT_ACCESS_IS_READ_ONLY', 409);
-        next[id] = { access, fingerprint };
+        next[id] = { access, fingerprint, revision: crypto.randomUUID() };
       }
       write(next);
       return { id, access };
@@ -134,9 +148,9 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
     /** For assistants: only what is shared. */
     shared: () => (canRead() ? rows() : []).filter(r => r.access !== 'off' && r.available).map(({ id, name, role, status, access }) => ({ connection: id, name, role, status, access })),
     async tools(id) {
-      open(id);
+      const snapshot = open(id);
       await start(id);
-      const row = open(id), listed = [], left = [];
+      const row = sameShare(id, false, snapshot), listed = [], left = [];
       let size = 0;
       for (const t of offered(row)) {
         const item = { name: t.name, description: String(t.description || '').slice(0, 600), inputSchema: t.inputSchema || { type: 'object' }, changes: !t.readOnly };
@@ -148,25 +162,25 @@ export function createLinkConnections({ host, file, canRead = () => true, canCha
     },
     /** Read-only tools. */
     async call(id, tool, args = {}) {
-      await prepare(id, tool, args, false);
+      const snapshot = await prepare(id, tool, args, false);
       let result;
-      try { result = await host.call(id, tool, args, { actor: 'agent', readOnly: true, timeoutMs: CALL_MS }); }
+      try { result = await host.call(id, tool, args, { actor: 'agent', readOnly: true, timeoutMs: CALL_MS, beforeDispatch: dispatchGuard(id,tool,args,false,snapshot) }); }
       catch (error) { throw refuse(codeOf(error) || 'CONNECTION_CALL_FAILED', 409); }
-      open(id); // turned off while it ran: the answer stays here
+      sameShare(id, false, snapshot); // revoked or replaced: the answer stays here
       return answerOf(id, tool, result);
     },
     /** Any tool of a connection with full access. A 4xx refusal means nothing was sent; 503 means nobody knows. */
     async change(id, tool, args = {}) {
-      await prepare(id, tool, args, true);
+      const snapshot = await prepare(id, tool, args, true);
       let result;
-      try { result = await host.call(id, tool, args, { actor: 'agent', readOnly: false, timeoutMs: CALL_MS }); }
+      try { result = await host.call(id, tool, args, { actor: 'agent', readOnly: false, timeoutMs: CALL_MS, beforeDispatch: dispatchGuard(id,tool,args,true,snapshot) }); }
       catch (error) {
         if (error?.dispatchState === 'NOT_DISPATCHED' && error.handedToServer !== true) throw refuse(codeOf(error) || 'CONNECTION_CALL_REFUSED', 409);
         // "Invalid params" usually means wrong arguments, but some servers also answer it after the tool has run.
         throw refuse(error?.dispatchState === 'NOT_DISPATCHED' ? 'SERVER_REFUSED' : 'OUTCOME_UNKNOWN', 503);
       }
       const isError = result?.isError === true;
-      try { open(id, true); } catch { return { connection: id, tool, isError, text: `[The tool ${isError ? 'reported an error' : 'ran'}. Sharing was turned off meanwhile, so its answer is not shown.]` }; }
+      try { sameShare(id, true, snapshot); } catch { return { connection: id, tool, isError, text: `[The tool ${isError ? 'reported an error' : 'ran'}. Sharing was turned off meanwhile, so its answer is not shown.]` }; }
       return answerOf(id, tool, result);
     },
   };

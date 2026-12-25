@@ -3,6 +3,7 @@
 // receipt. Protected processes fail closed: system-critical names, JACO's own names, and this
 // process plus its parent can never be stopped through here, mandate or not.
 import { execFile } from 'node:child_process';
+import { processObservation } from './processObservation.mjs';
 
 const MB = 1024 * 1024;
 // Above what a normal computer runs. A list that is cut short makes a small process look closed when it is not.
@@ -18,6 +19,7 @@ const PROTECTED_NAMES = new Set([
   'init', 'systemd', 'launchd', 'kernel_task', 'windowserver', 'loginwindow',
 ]);
 const JACO_NAME = /jaco|aura/i;
+const birthId = value => typeof value === 'string' && /^\d{12,20}$/.test(value) ? value : null;
 const baseName = name => String(name || '').trim().toLowerCase().replace(/\.exe$/, '');
 
 /** Why a process may not be stopped, or null when it may. Fail closed on anything unreadable. */
@@ -36,7 +38,7 @@ const clean = (proc, opts) => {
   const name = String(proc?.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80);
   if (!Number.isInteger(pid) || pid <= 0 || !name) return null;
   const reason = protectedReason({ pid, name }, opts);
-  return { pid, name, ramMb, protected: reason !== null, ...(reason ? { protectedReason: reason } : {}) };
+  return { pid, name, ramMb, protected: reason !== null, ...(birthId(proc.birthId) ? { birthId: proc.birthId } : {}), ...(reason ? { protectedReason: reason } : {}) };
 };
 
 /** Parse `ps -axo pid=,rss=,comm=` output (rss in KiB). comm is a name only, never arguments. */
@@ -54,7 +56,7 @@ export function parseWindowsProcesses(text) {
   let parsed;
   try { parsed = JSON.parse(String(text || '')); } catch { return []; }
   return (Array.isArray(parsed) ? parsed : [parsed])
-    .map(p => ({ pid: Number(p?.Id), ramBytes: Number(p?.WorkingSet64) || 0, name: String(p?.ProcessName || '') }))
+    .map(p => ({ pid: Number(p?.Id), ramBytes: Number(p?.WorkingSet64) || 0, name: String(p?.ProcessName || ''), ...(birthId(p?.Birth) ? { birthId: p.Birth } : {}) }))
     .filter(p => Number.isInteger(p.pid) && p.name);
 }
 
@@ -63,7 +65,7 @@ function defaultListRaw(platform) {
     const done = (error, stdout) => error ? reject(Object.assign(Error('PROCESS_LIST_FAILED'), { detail: String(error.message || error).slice(0, 200) })) : resolve(stdout);
     if (platform === 'win32') {
       execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        'Get-Process | Select-Object Id,ProcessName,WorkingSet64 | ConvertTo-Json -Compress'],
+        "Get-Process | Select-Object Id,ProcessName,WorkingSet64,@{Name='Birth';Expression={try {$_.StartTime.ToUniversalTime().Ticks.ToString()} catch {$null}}} | ConvertTo-Json -Compress"],
         { timeout: 20_000, maxBuffer: 4 * MB, windowsHide: true }, done);
     } else {
       execFile('ps', ['-axo', 'pid=,rss=,comm='], { timeout: 20_000, maxBuffer: 4 * MB }, done);
@@ -82,49 +84,63 @@ export function createProcessTools({ platform = process.platform, listRaw, killI
   async function list({ limit = 60, fresh = false } = {}) {
     if (!fresh && cache && Date.now() - cache.at < cacheMs) return slice(cache.rows, limit);
     const text = await raw();
-    const rows = (platform === 'win32' ? parseWindowsProcesses(text) : parsePs(text))
+    const parsed = platform === 'win32' ? parseWindowsProcesses(text) : parsePs(text);
+    let sourceCount = 0;
+    if (platform === 'win32') {
+      try { const json = JSON.parse(String(text || '')); sourceCount = Array.isArray(json) ? json.length : json && typeof json === 'object' ? 1 : 0; } catch {}
+    } else sourceCount = String(text || '').split('\n').filter(line => line.trim()).length;
+    const rows = parsed
       .map(p => clean(p, { selfPid, parentPid })).filter(Boolean)
       .sort((a, b) => b.ramMb - a.ramMb);
-    cache = { at: Date.now(), rows };
+    cache = { at: Date.now(), rows, complete: sourceCount > 0 && rows.length === sourceCount && new Set(rows.map(p=>p.pid)).size === rows.length };
     return slice(rows, limit);
   }
   const slice = (rows, limit) => {
     const n = Math.min(MAX_PROCESSES, Math.max(1, Number(limit) || 60));
     return { processes: rows.slice(0, n), total: rows.length,
       totalRamMb: Math.round(rows.reduce((s, p) => s + p.ramMb, 0) * 10) / 10,
-      truncated: rows.length > n, collectedAt: new Date(cache?.at || Date.now()).toISOString() };
+      truncated: rows.length > n || cache?.complete !== true, complete: cache?.complete === true && rows.length <= n, collectedAt: new Date(cache?.at || Date.now()).toISOString() };
   };
 
   /**
-   * Stop one process by pid. expectedName (from the list the caller saw) guards against pid reuse:
-   * if the pid now belongs to another name, nothing is stopped. Returns a receipt either way;
+   * Stop one process by pid and expected name. A supplied birth identity guards against same-name
+   * PID reuse before an initial signal; no blind force retry is attempted. This is not an atomic
+   * OS handle guarantee, so remote preview remains gated until stronger identity proof. Returns a receipt either way;
    * throws only for protected / mismatched / unknown pids, with the exact code.
    */
-  async function kill({ pid, expectedName = '' } = {}) {
+  async function kill({ pid, expectedName = '', expectedBirth } = {}) {
     const target = Number(pid);
     if (!Number.isInteger(target) || target <= 0) throw Object.assign(Error('PROCESS_PID_INVALID'), { status: 400 });
-    const before = (await list({ limit: MAX_PROCESSES, fresh: true })).processes.find(p => p.pid === target);
+    if (!baseName(expectedName)) throw Object.assign(Error('PROCESS_IDENTITY_REQUIRED'), { status: 400, pid: target });
+    const snapshot = await list({ limit: MAX_PROCESSES, fresh: true });
+    if (!snapshot.complete) throw Object.assign(Error('PROCESS_LIST_INCOMPLETE'), { status: 409, pid: target });
+    const before = snapshot.processes.find(p => p.pid === target);
     if (!before) throw Object.assign(Error('PROCESS_NOT_FOUND'), { status: 404, pid: target });
     if (expectedName && baseName(expectedName) !== baseName(before.name)) {
       throw Object.assign(Error('PROCESS_CHANGED'), { status: 409, pid: target, name: before.name, ramMbBefore: before.ramMb });
     }
+    if (expectedBirth !== undefined && (!birthId(expectedBirth) || before.birthId !== expectedBirth))
+      throw Object.assign(Error('PROCESS_CHANGED'), { status: 409, pid: target, name: before.name, ramMbBefore: before.ramMb });
     const reason = protectedReason(before, { selfPid, parentPid });
     if (reason) throw Object.assign(Error(reason), { status: 403, pid: target, name: before.name, ramMbBefore: before.ramMb });
     const receipt = { pid: target, name: before.name, ramMbBefore: before.ramMb, at: new Date().toISOString() };
     let error = null;
     try { killImpl(target, 'SIGTERM'); } catch (e) { error = e; }
-    // Verify, do not assume: re-list until the pid is gone (or clearly still there).
-    let gone = false;
-    for (let i = 0; i < 10 && !gone; i++) {
+    // Never force-kill on a delayed retry: the numeric pid may now be a different process.
+    // Only a complete, successful observation can establish that the original target is gone.
+    let stillRunning = false;
+    for (let i = 0; i < 10; i++) {
       await sleep(200);
       cache = null;
-      const now = (await list({ limit: MAX_PROCESSES, fresh: true })).processes.find(p => p.pid === target);
-      gone = !now || baseName(now.name) !== baseName(before.name);
-      if (!gone && i === 4 && !error) { try { killImpl(target, 'SIGKILL'); } catch (e) { error = e; } }
+      let observed;
+      try { observed = await list({ limit: MAX_PROCESSES, fresh: true }); } catch { observed = null; }
+      const state = processObservation(before, observed, error === null);
+      if (state === 'terminated') return { ...receipt, result: state, verified: true, error: null };
+      stillRunning = state === 'still-running';
     }
-    if (gone) return { ...receipt, result: 'terminated', verified: true, error: null };
+    if (!stillRunning) return { ...receipt, result: 'unknown', verified: false, error: 'PROCESS_STATE_UNKNOWN' };
     return { ...receipt, result: 'still-running', verified: false,
-      error: error ? `${error.code || 'KILL_FAILED'}: ${String(error.message || error).slice(0, 200)}` : 'PROCESS_STILL_RUNNING after SIGTERM and SIGKILL' };
+      error: error ? `${error.code || 'KILL_FAILED'}: ${String(error.message || error).slice(0, 200)}` : 'PROCESS_STILL_RUNNING after SIGTERM; no force retry' };
   }
   return { list, kill };
 }
