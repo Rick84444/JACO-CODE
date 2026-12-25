@@ -3,7 +3,7 @@
 import { sanitizeHealth, HEALTH_ACTIONS } from './computer-health.mjs';
 import { SCOPES, sha } from './oauth-issuer.mjs';
 import { REQUEST_ID } from './goal-admission.mjs';
-import { parseReviewerPreview, reviewerCandidate, reviewerPreviewCatalog, reviewerPreviewAllows } from './mcp-reviewer-preview.mjs';
+import { parseReviewerPreview, reviewerCandidate, reviewerPreviewCatalog, reviewerPreviewAllows, REVIEWER_ASSIGNMENT_TOOLS } from './mcp-reviewer-preview.mjs';
 import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE, projectPickupTiming } from './link-protocol.mjs';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -352,6 +352,10 @@ function checkArguments(definition, args) {
     const p = properties[key];
     if (p.type === 'boolean') {
       if (typeof value !== 'boolean') return `"${key}" must be a boolean`;
+    } else if (p.type === 'number' || p.type === 'integer') {
+      if (typeof value !== 'number' || !Number.isFinite(value) || (p.type === 'integer' && !Number.isSafeInteger(value))) return `"${key}" must be a ${p.type}`;
+      if ((p.minimum !== undefined && value < p.minimum) || (p.maximum !== undefined && value > p.maximum) ||
+          (p.exclusiveMinimum !== undefined && value <= p.exclusiveMinimum)) return `"${key}" is not valid`;
     } else if (p.type === 'object' ? !value || typeof value !== 'object' || Array.isArray(value) : typeof value !== 'string') return `"${key}" must be ${p.type === 'object' ? 'an object' : 'a string'}`;
     if (p.type === 'string' && (value.length < (p.minLength || 0) || value.length > (p.maxLength || 200) || (p.pattern && !new RegExp(p.pattern).test(value)))) return `"${key}" is not valid`;
   }
@@ -476,7 +480,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
         if (options.target !== preview.deviceId || !reviewerCandidate(preview, token)) throw previewRefusal();
         // Recheck local review-only mode before dispatching its sandbox. No model job
         // is exposed. For every other call, recheck pairing/expiry without stale metadata.
-        const current = name === 'jaco_develop_test'
+        const current = name === 'jaco_develop_test' || REVIEWER_ASSIGNMENT_TOOLS.includes(name)
           ? await previewState(token, account)
           : { ...first, hosts: await account.hosts() };
         if (!current.names.includes(name) ||
@@ -571,6 +575,10 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`screen:${token.sub}:${token.grant}`));
     return [...new Uint8Array(digest)].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('');
   };
+  // Role identity is tied to the verified OAuth connection, not a caller's label.
+  // Two chats sharing one grant are one actor for test/code separation.
+  const assignmentActor = async token => 'mcp-' + (await sha(canonical(['reviewer-assignment',token.sub,token.grant]))).slice(0,32);
+  const assignmentRequest = async (token, requestId) => 'mcp-' + await sha(canonical(['reviewer-assignment-request',token.sub,token.grant,requestId]));
   const run = {
     async jaco_account(account, _args, token) {
       const hosts = await account.hosts();
@@ -699,27 +707,36 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       const body = args.jobId ? { jobId: args.jobId } : args.assignmentId ? { assignmentId: args.assignmentId } : args.goalId ? { goalId: args.goalId } : {};
       return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/status', { body }));
     },
-    async jaco_develop_next(account, args) {
-      return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/next', { body: { chat: args.chat } }));
+    async jaco_develop_next(account, args, token) {
+      const privateReview = previewAccounts.has(account);
+      const chat = privateReview ? await assignmentActor(token) : args.chat;
+      return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/next', { body: { chat, ...(privateReview ? { reviewOnly: true } : {}) } }));
     },
-    async jaco_develop_submit(account, args) {
+    async jaco_develop_submit(account, args, token) {
       const work = [args.review, args.code, args.reason].filter(v => typeof v === 'string').join('\n');
       if (SECRET.test(work)) throw new Refusal('SECRET_IN_WORK', 'The work looks like it contains a key or password. Remove it.');
       if (args.release !== true && ![args.review, args.code, args.verdict].some(v => typeof v === 'string' && v)) throw new Refusal('WORK_MISSING', 'Give review (TESTS), code (CODE) or verdict and reason (DEBUG), or release:true.');
-      return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/submit', { body: { claimId: args.claimId, chat: args.chat,
+      const privateReview = previewAccounts.has(account);
+      const chat = privateReview ? await assignmentActor(token) : args.chat;
+      return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/submit', { body: { claimId: args.claimId, chat, ...(privateReview ? { reviewOnly: true } : {}),
         review: args.review, code: args.code, verdict: args.verdict, reason: args.reason, release: args.release === true }, timeoutMs: 120_000 }));
     },
     async jaco_develop_test(account, args) {
       if (SECRET.test(args.code)) throw new Refusal('SECRET_IN_CODE', 'The module looks like it contains a key or password. Remove it.');
       return answer(await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/test', { body: { taskRef: args.taskRef, code: args.code }, timeoutMs: 90_000 }));
     },
-    async jaco_develop_start(account, args) {
+    async jaco_develop_start(account, args, token) {
       const task = args.task || {};
+      const privateReview = previewAccounts.has(account);
+      if (privateReview && (Object.keys(task).some(k=>!['id','spec'].includes(k)) || typeof task.id !== 'string' || typeof task.spec !== 'string' || !task.id || !task.spec ||
+          args.provider !== undefined || args.model !== undefined || args.maxIterations !== undefined || args.budgetUsd !== undefined ||
+          Object.keys(args.roles || {}).length)) throw new Refusal('REVIEW_ONLY_ASSIGNMENT_REQUIRED','Private review allows a chat-held assignment (task id and spec) only. No model job or automatic computer role was sent.');
       if (!task.ref && !(task.id && task.spec)) throw new Refusal('TASK_INCOMPLETE', 'Give task.ref, or task.id and task.spec (with task.review for a job, without it for an assignment).');
       if (args.roles?.tests && args.roles.tests === args.roles?.code) throw new Refusal('ROLES_MUST_DIFFER', 'Tests and code must come from different models, or the tests are not independent.');
       if (SECRET.test(String(task.spec || '') + String(task.review || ''))) throw new Refusal('SECRET_IN_TASK', 'The task looks like it contains a key or password. Remove it.');
-      const body = await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/start', { body: { requestId: args.requestId, task,
-        roles: args.roles, provider: args.provider, model: args.model, maxIterations: args.maxIterations, budgetUsd: args.budgetUsd, goalId: args.goalId, chat: args.chat || '' } });
+      const payload = privateReview ? { requestId: await assignmentRequest(token,args.requestId), task, goalId: args.goalId, chat: await assignmentActor(token), reviewOnly: true }
+        : { requestId: args.requestId, task, roles: args.roles, provider: args.provider, model: args.model, maxIterations: args.maxIterations, budgetUsd: args.budgetUsd, goalId: args.goalId, chat: args.chat || '' };
+      const body = await ask(account, args.computer, 'POST', '/api/aura/workbench/link/develop/start', { body: payload });
       if (body?.assignment) {
         const a = body.assignment;
         return answer({ assignmentId: text(a.id, 60), stage: text(a.stage, 20), duplicate: a.duplicate === true, roles: a.auto ?? null,
@@ -963,6 +980,16 @@ export function createMcpGateway(options) {
         // A read that finishes outside the private lease must not publish pixels or
         // project data. Preserve only narrow receipts for already dispatched mutations,
         // never their output, file contents or result view, and do not encourage retries.
+        if (REVIEWER_ASSIGNMENT_TOOLS.includes(definition.name)) {
+          const detail = result?.structuredContent || {};
+          const assignment = detail.assignment || {};
+          const role = detail.role || {};
+          const stage = detail.stage || assignment.stage || detail.outcome?.stage || role.stage;
+          const assignmentId = detail.assignmentId || assignment.id || role.assignmentId;
+          return { result: answer({ state: text(stage, 20) || (detail.role === null ? 'NO_ROLE' : 'UNKNOWN'),
+            ...(assignmentId ? { assignmentId: text(assignmentId,60) } : {}), resultWithheld: true,
+            message: 'Reviewer preview expired while receiving an assignment result. No task details or code are returned. Check the original assignment when authorized again; do not repeat an uncertain submission.' }) };
+        }
         if (definition.name === 'jaco_suggest_health_action') {
           const receipt = result?.structuredContent || {};
           return { result: answer({ state: receipt.queued === true ? 'QUEUED' : 'UNKNOWN',
@@ -1026,6 +1053,15 @@ export function createMcpGateway(options) {
             if (experimental.includes(t.name)) {
               t.description = 'Private reviewer preview; not yet live verified. Explicitly select the authorized device. ' + t.description;
               t.inputSchema = { ...t.inputSchema, required: [...new Set([...t.inputSchema.required, 'computer'])] };
+              if (t.name === 'jaco_develop_start') {
+                t.description = 'Private reviewer preview; not yet live verified. Create a review-only assignment for chats on the explicitly authorized computer. No paid model job or automatic computer role can start.';
+                const p = t.inputSchema.properties;
+                t.inputSchema = { ...t.inputSchema,
+                  properties: { computer:p.computer, requestId:p.requestId, goalId:p.goalId, chat:p.chat,
+                    task: { type:'object', additionalProperties:false, required:['id','spec'], properties:{ id:p.task.properties.id,spec:p.task.properties.spec } } } };
+              } else if (t.name === 'jaco_develop_next' || t.name === 'jaco_develop_submit') {
+                t.description = 'Private reviewer preview; not yet live verified. Work only on review-only assignments. Your role is tied to this authenticated connection, not the supplied chat label. Separate connections are required for separate roles. ' + (t.name === 'jaco_develop_next' ? 'Take or resume the next role; role:null means none.' : 'Submit the review, code or verdict for the role you own, or release it.');
+              }
             }
             return { ...t, securitySchemes, _meta: { securitySchemes } };
           }) });
