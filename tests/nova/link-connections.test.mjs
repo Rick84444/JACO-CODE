@@ -178,9 +178,85 @@ test('a server that works on this computer cannot be shared in Lite or under ano
 
 test('one huge tool does not hide the others', async () => {
   const tools = [{ name: 'huge', inputSchema: { x: 'x'.repeat(130_000) } }, ...Array.from({ length: 80 }, (_, i) => ({ name: 't' + i }))].map(x => ({ ...x, readOnly: true, agentAllowed: true }));
-  const def = { command: 'x', args: [] }, host = { servers: () => ({ docs: def }), status: () => [{ id: 'docs', agentAccess: 'read', tools }], start: async () => {} };
+  const def = { command: 'x', args: [], agentAccess: 'read' }, host = { servers: () => ({ docs: def }), status: () => [{ id: 'docs', agentAccess: 'read', tools }], start: async () => {} };
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-share-')), 's.json'), links = createLinkConnections({ host, file });
   links.setShared('docs', 'read', links.choices()[0].fingerprint);
   const listed = await links.tools('docs');
   assert.equal(listed.tools.length, 60); assert.equal(listed.toolsNotShown, 21); assert.ok(listed.otherToolNames.includes('huge') && listed.otherToolNames.includes('t79'));
+});
+
+test('malformed persisted access does not silently become read permission', async t => {
+  const f = fixture(t);
+  for (const access of [null, true, 'unknown', '', 'write', undefined]) {
+    fs.writeFileSync(f.file, JSON.stringify({shared:{docs:{access,fingerprint:f.choice().fingerprint}}}));
+    assert.equal(f.choice().access,'off');
+    await refused(f.links.call('docs','search',{}), /^CONNECTION_NOT_SHARED$/);
+  }
+  assert.deepEqual(f.ran(),[]);
+});
+
+test('revocation after discovery but before real host dispatch blocks both reads and changes', async t => {
+  const f=fixture(t);
+  f.configure([f.script,f.log],'write');
+  f.share('full');
+  const original=f.host.call.bind(f.host);
+  f.host.call=async (...args)=>{f.share('off');return original(...args);};
+  await refused(f.links.call('docs','search',{}), /^CONNECTION_NOT_SHARED$/);
+  f.share('full');
+  await refused(f.links.change('docs','remove',{}), /^CONNECTION_NOT_SHARED$/);
+  assert.deepEqual(f.ran(),['start']);
+});
+
+test('revoking and re-sharing the same target does not revive an already waiting call', async t => {
+  const f=fixture(t);
+  f.configure([f.script,f.log,'--slow'],'write');
+  f.share('full');
+  const pending=f.links.change('docs','remove',{id:8});
+  const rejection=refused(pending,/^CONNECTION_SHARE_CHANGED$/);
+  await new Promise(resolve=>setTimeout(resolve,200));
+  f.share('off');f.share('full');
+  await rejection;
+  assert.deepEqual(f.ran(),['start']);
+});
+
+test('response from old share is not returned after a fresh same-target grant', async t => {
+  const f=fixture(t);
+  f.configure([f.script,f.log],'write');
+  f.share('full');
+  const pending=f.links.change('docs','fails',{});
+  await new Promise(resolve=>setTimeout(resolve,200));
+  f.share('off');f.share('full');
+  const result=await pending;
+  assert.equal(result.isError,true);
+  assert.doesNotMatch(result.text,/private reason/);
+  assert.match(result.text,/Sharing/);
+});
+
+test('legacy valid share migrates once, then exact names and read/write enforcement remain', async t => {
+  const f=fixture(t);
+  f.configure([f.script,f.log],'write');
+  fs.writeFileSync(f.file,JSON.stringify({shared:{docs:{access:'full',fingerprint:f.choice().fingerprint}}}));
+  const listed=await f.links.tools('docs');
+  assert.equal(listed.access,'full');
+  const first=JSON.parse(fs.readFileSync(f.file)).shared.docs.revision;
+  assert.match(first,/^[a-f0-9-]{36}$/);
+  assert.equal((await f.links.call('docs','search',{q:'fixture'})).text,'search:{"q":"fixture"}');
+  await refused(f.links.change('docs','docs.remove',{}),/^MCP_TOOL_UNKNOWN$/);
+  await refused(f.links.call('docs','docs.search',{}),/^MCP_TOOL_UNKNOWN$/);
+  assert.equal(JSON.parse(fs.readFileSync(f.file)).shared.docs.revision,first);
+  assert.equal((await f.links.change('docs','remove',{id:3})).text,'remove:{"id":3}');
+  assert.deepEqual(f.ran(),['start','search','remove']);
+});
+
+test('HTTP tool transport rechecks the grant after an asynchronous OAuth refresh, before fetch', async () => {
+  const {HttpMcpClient}=await import('../../runtime/src/server/mcp/httpMcpClient.mjs');
+  const {LINEAR_OAUTH}=await import('../../runtime/src/server/mcp/oauthReadonly.mjs');
+  const {LINEAR_OAUTH_REF}=await import('../../runtime/src/server/mcp/oauthReadonlyCredentials.mjs');
+  let finish,enabled=true,calls=0;
+  const client=new HttpMcpClient('linear',{transport:'http',url:LINEAR_OAUTH.resource,tokenEnv:LINEAR_OAUTH_REF},{env:{},oauthCredentials:{access:()=>new Promise(resolve=>{finish=resolve;})},fetchImpl:async()=>{calls++;return Response.json({jsonrpc:'2.0',id:1,result:{content:[]}});}});
+  client.initialized=true;client.tools=[{name:'read_fixture',readOnly:true}];
+  const pending=client.request('tools/call',{name:'read_fixture',arguments:{}},1000,false,()=>{if(!enabled)throw Error('CONNECTION_NOT_SHARED');});
+  enabled=false;finish('synthetic-credential');
+  await assert.rejects(pending,error=>error.message==='CONNECTION_NOT_SHARED'&&error.preDispatch===true&&error.notHandedToServer===true);
+  assert.equal(calls,0);
 });

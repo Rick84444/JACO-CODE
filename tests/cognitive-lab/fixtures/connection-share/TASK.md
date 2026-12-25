@@ -1,0 +1,1 @@
+Implement an authorization-share normalizer and an exact snapshot match. Malformed access and unknown runtime agent authorization must fail closed; revocations/re-grants must invalidate previous snapshots. Downgrade full access without retaining its revision. No IO, network or process APIs.
