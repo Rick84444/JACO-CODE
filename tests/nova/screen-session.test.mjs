@@ -180,3 +180,65 @@ test('link workspace: permission, turn, receipts without the typed text, unknown
   const v = await silent.screenSee({ holder: 'a' }), lost = await silent.screenAct({ holder: 'a', viewId: v.viewId, element: numberOf(v, 'Save'), action: 'click' });
   assert.equal(lost.status, 'UNKNOWN'); assert.equal(silent.status(lost.actionId).status, 'UNKNOWN');
 });
+
+test('revoking image consent while a fresh frame is pending withholds the late pixels',async()=>{
+  const d=desktop();
+  const original=d.frame;
+  d.frame=()=>{ const frame=original(); d.images=false; return frame; };
+  const view=await d.session.see({holder:'a'});
+  assert.ok(!view.image,'no pixels after consent revocation');
+  assert.equal(view.imageUnavailable,'SCREEN_IMAGES_NOT_ALLOWED');
+  assert.equal(d.log.length,0);
+});
+
+test('a late revocation of the local control grant prevents the actuator from executing',async()=>{
+  for(const changedGrant of [null,{...GRANT,allowed_processes:['code']},{...GRANT,allow_invoke:false}]){
+    const d=desktop({images:false});
+    let revoke=false;
+    const session=createScreenSession({taskEnabled:()=>true,observe:async hwnd=>{
+      const observed=await d.observe(hwnd);
+      if(revoke)d.grant=changedGrant;
+      return observed;
+    },execute:d.execute,listWindows:async()=>({ok:false}),grant:()=>d.grant,imagesAllowed:()=>false});
+    const v=await session.see({holder:'a',image:false});revoke=true;
+    await assert.rejects(session.act({holder:'a',viewId:v.viewId,element:numberOf(v,'Save'),action:'click',image:false}),/SCREEN_(CONTROL_NOT_GRANTED|PROGRAM_NOT_GRANTED|ACTION_NOT_AVAILABLE)/);
+    assert.equal(d.log.length,0,'revoked or reduced grant must not actuate');
+  }
+});
+test('workspace mandate is rechecked while awaiting a view or final target',async t=>{
+  for(const phase of ['see','act']){
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-screen-revoke-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const project=path.join(dir,'project');fs.mkdirSync(project);
+    const d=desktop({images:false});let revoke=false,ws;
+    const session=createScreenSession({taskEnabled:()=>true,observe:async hwnd=>{
+      const observed=await d.observe(hwnd);
+      if(revoke)ws.revokeMandate();
+      return observed;
+    },execute:d.execute,listWindows:async()=>({ok:false}),grant:()=>d.grant,imagesAllowed:()=>false});
+    ws=createLinkWorkspace({file:path.join(dir,'state','access.json'),root:()=>project,protectedRoots:[path.join(dir,'state')],queue:()=>{},screen:session});
+    ws.setAccess('act');ws.setMandate({purpose:'synthetic screen fixture',scope:['read','screen'],folder:project});
+    if(phase==='see'){
+      revoke=true;await assert.rejects(ws.screenSee({holder:'a',image:false}),/SCREEN_WORKSPACE_ACCESS_CHANGED/);
+    }else{
+      const v=await ws.screenSee({holder:'a',image:false});revoke=true;
+      await assert.rejects(ws.screenAct({holder:'a',viewId:v.viewId,element:numberOf(v,'Save'),action:'click',image:false}),/SCREEN_WORKSPACE_ACCESS_CHANGED/);
+    }
+    assert.equal(d.log.length,0);
+  }
+});
+
+test('workspace revocation after dispatch retains the action receipt but never sends a new view',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-screen-post-revoke-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const project=path.join(dir,'project');fs.mkdirSync(project);
+  const d=desktop({images:false});let ws;const actions=[];
+  const session=createScreenSession({taskEnabled:()=>true,observe:d.observe,execute:async args=>{
+    const receipt=await d.execute(args);ws.revokeMandate();return receipt;
+  },listWindows:async()=>({ok:false}),grant:()=>d.grant,imagesAllowed:()=>false});
+  ws=createLinkWorkspace({file:path.join(dir,'state','access.json'),root:()=>project,protectedRoots:[path.join(dir,'state')],queue:a=>actions.push(a),screen:session});
+  ws.setAccess('act');ws.setMandate({purpose:'synthetic screen fixture',scope:['read','screen'],folder:project});
+  const v=await ws.screenSee({holder:'a',image:false});
+  const result=await ws.screenAct({holder:'a',viewId:v.viewId,element:numberOf(v,'Body'),action:'type',text:'fixture',image:false});
+  assert.equal(d.log.length,1);assert.equal(result.status,'DONE');assert.equal(result.verified,true);
+  assert.equal(actions.length,1);assert.equal(result.screen.view.unavailable,'SCREEN_WORKSPACE_ACCESS_CHANGED');
+  assert.equal(result.screen.view.elements,undefined);assert.equal(result.screen.view.image,undefined);
+});
