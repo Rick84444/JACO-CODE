@@ -164,6 +164,11 @@ export function screenToImage(rect, frame) {
   const sx = frame.width / frame.capture.width, sy = frame.height / frame.capture.height;
   return { x: Math.floor((rect.x - frame.capture.x) * sx), y: Math.floor((rect.y - frame.capture.y) * sy), width: Math.ceil(rect.width * sx), height: Math.ceil(rect.height * sy) };
 }
+function sameCaptureGeometry(a, b) {
+  return a.width === b.width && a.height === b.height &&
+    ['x', 'y', 'width', 'height'].every(key => a.capture[key] === b.capture[key]);
+}
+
 function intersects(a, b) {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
@@ -249,9 +254,7 @@ export function createWitnessPerception({
       const base = waiter.base;
       if (frame.seq <= waiter.sinceSeq) continue;
       if (frame.sessionId !== base.sessionId) { waiter.finish({ observed: false, reason: 'SCREEN_SESSION_CHANGED', frame }); continue; }
-      if (['x','y','width','height'].some(k => base.capture[k] !== frame.capture[k])) {
-        waiter.finish({ observed: false, reason: 'CAPTURE_GEOMETRY_CHANGED', frame }); continue;
-      }
+      if (!sameCaptureGeometry(base, frame)) { waiter.finish({ observed: false, reason: 'CAPTURE_GEOMETRY_CHANGED', frame }); continue; }
       const target = waiter.region ? screenToImage(waiter.region, frame) : null;
       const diff = diffSignatures(base.signature, frame.signature, { threshold, target });
       if (!diff.comparable) { waiter.finish({ observed: false, reason: 'CAPTURE_GEOMETRY_CHANGED', frame }); continue; }
@@ -275,15 +278,17 @@ export function createWitnessPerception({
       // Stopped or restarted while capturing: discard, never publish/settle.
       if (!running || gen !== generation) return;
       if (!validCapture(result) || !Buffer.isBuffer(result.png)) throw new Error(result?.error || 'WITNESS_CAPTURE_INVALID');
-      const signature = frameSignature(decodePng(result.png));
+      const image = decodePng(result.png);
+      if (image.width !== result.width || image.height !== result.height) throw new Error('WITNESS_CAPTURE_DIMENSIONS_MISMATCH');
+      const signature = frameSignature(image);
       const previous = ring.at(-1);
       const sameSession = previous && previous.sessionId === result.sessionId;
-      const diff = sameSession ? diffSignatures(previous.signature, signature, { threshold }) : { comparable: false, changedFraction: 1, regions: [] };
+      const diff = sameSession && sameCaptureGeometry(previous, result) ? diffSignatures(previous.signature, signature, { threshold }) : { comparable: false, changedFraction: 1, regions: [] };
       const frame = {
         schema: PERCEPTION_SCHEMA, seq: ++seq, at: new Date(now()).toISOString(),
         sha256: createHash('sha256').update(result.png).digest('hex'),
         sessionId: result.sessionId, width: result.width, height: result.height, capture: { ...result.capture },
-        changed: !previous || !sameSession || diff.regions.length > 0,
+        changed: !previous || !sameSession || !diff.comparable || diff.regions.length > 0,
         sessionChanged: Boolean(previous && !sameSession),
         changedFraction: diff.changedFraction, regions: diff.regions.map(r => imageToScreen(r, { ...result, capture: result.capture })),
         png: result.png, signature,
@@ -297,6 +302,11 @@ export function createWitnessPerception({
     } catch (error) {
       if (!running || gen !== generation) return;
       failures++; lastError = error instanceof Error ? error.message : String(error);
+      // An interrupted capture makes what was seen before it stale: forget it, end
+      // anyone waiting on it and withdraw the published frame.
+      ring.length = 0;
+      for (const waiter of [...waiters]) waiter.finish({ observed: false, reason: 'SCREEN_CAPTURE_INTERRUPTED' });
+      if (publishDir) clearPublishedFrame(publishDir);
       onError(error);
     } finally { if (inFlight === flight) inFlight = null; }
     // Back off on repeated failures (locked screen, session switch) instead of spinning.
