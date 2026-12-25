@@ -119,3 +119,27 @@ test('review exception releases only in-flight guard, allowing same valid claim 
  const role=api.next({agent:'chat:A'});const input={claimId:role.claimId,agent:'chat:A',review:REVIEW_A};
  await assert.rejects(api.submit(input),/REVIEW_FAILED/);assert.equal((await api.submit(input)).stage,'CODE');assert.equal(attempts,2);
 });
+
+test('review-only assignments share storage but cannot consume ordinary roles or launch a paid model',async t=>{
+ const {createToolWorkshop}=await import('../../runtime/src/server/connected/toolWorkshop.mjs');
+ const {fileURLToPath}=await import('node:url');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-review-only-isolated-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ let allowed=false, starts=0;
+ const api=createToolWorkshop({stateDir:dir,agentsRoot:fileURLToPath(new URL('../../agents',import.meta.url)),allowModels:()=>allowed,spawnImpl:()=>{starts++;throw Error('MODEL_START_NOT_ALLOWED');}}).assignments;
+ const actor='chat:mcp-'+'A'.repeat(32), other='chat:mcp-'+'B'.repeat(32);
+ const old=api.create({requestId:'old-workshop-001',taskId:'legacy',spec:SPEC});
+ const input={requestId:'review-only-001',taskId:'fixture',spec:SPEC,origin:actor,reviewOnly:true};
+ assert.throws(()=>api.create({...input,auto:{tests:'claude-cli'}}),/REVIEW_ONLY_ASSIGNMENT_REQUIRED/);
+ assert.equal(api.next({agent:actor,reviewOnly:true}),null);
+ const a=api.create(input);assert.equal(a.reviewOnly,true);
+ assert.throws(()=>api.create({...input,origin:other}),/REQUEST_CONFLICT/);
+ const role=api.next({agent:actor,reviewOnly:true});assert.equal(role.assignmentId,a.id);
+ assert.throws(()=>api.release({claimId:role.claimId,agent:actor}),/CLAIM_NOT_HELD/);
+ await assert.rejects(api.submit({claimId:role.claimId,agent:other,reviewOnly:true,review:REVIEW_A}),/CLAIM_NOT_HELD/);
+ allowed=true;
+ assert.throws(()=>api.next({agent:actor,reviewOnly:true}),/WORKSHOP_REVIEW_ONLY_REQUIRED/);
+ assert.throws(()=>api.create({...input,requestId:'review-only-002'}),/WORKSHOP_REVIEW_ONLY_REQUIRED/);
+ await assert.rejects(api.submit({claimId:role.claimId,agent:actor,reviewOnly:true,review:REVIEW_A}),/WORKSHOP_REVIEW_ONLY_REQUIRED/);
+ allowed=false;api.release({claimId:role.claimId,agent:actor,reviewOnly:true});
+ assert.equal(api.next({agent:'chat:ordinary'}).assignmentId,old.id);assert.equal(starts,0);
+});
