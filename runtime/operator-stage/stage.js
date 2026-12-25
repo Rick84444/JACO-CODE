@@ -1482,7 +1482,7 @@ async function header({ init = false } = {}) {
     // Account connection and model selection are distinct. One canonical choice
     // is displayed here; each answer's receipt shows the model that actually ran.
     currentModel = p?.choice || null;
-    modelChoices = (p?.choices || []).filter(c => c.usable && Array.isArray(c.models) && c.models.length);
+    modelChoices = (p?.choices || []).filter(c => Array.isArray(c.models) && c.models.length);
     $('auraModel').textContent = modelLabel(currentModel);
     $('modelBtn').textContent = 'Model: ' + (currentModel ? String(currentModel.model).replace(/^models\//, '').slice(0, 28) : 'none');
   },{language:document.documentElement.lang});
@@ -1497,9 +1497,11 @@ window.__jacoDesktopRetry = () => { void header({ init: true }); };
 if (!window.__jacoDesktopInitGuard) $('initRetry')?.addEventListener('click', () => window.__jacoDesktopRetry());
 function fillModels(provider, model) {
   const sel = $('modelProvider'), names = $('modelName');
-  sel.replaceChildren(...modelChoices.map(c => new Option(c.label || c.provider, c.provider, false, c.provider === provider)));
+  sel.replaceChildren(...modelChoices.map(c => new Option((c.label || c.provider) + (c.usable ? '' : ' (' + (c.unavailableReason || 'Unavailable') + ')'), c.provider, false, c.provider === provider)));
   const chosen = modelChoices.find(c => c.provider === sel.value) || modelChoices[0];
   names.replaceChildren(...(chosen?.models || []).map(m => new Option(String(m).replace(/^models\//, ''), m, false, m === model)));
+  $('modelUse').disabled = !chosen?.usable || !names.value;
+  if(chosen && !chosen.usable) $('modelState').textContent = chosen.unavailableReason || 'Unavailable';
 }
 $('modelBtn').addEventListener('click', async () => {
   const pop = $('modelPop'), open = pop.hidden;
@@ -1509,7 +1511,7 @@ $('modelBtn').addEventListener('click', async () => {
 $('modelProvider').addEventListener('change', () => fillModels($('modelProvider').value, null));
 $('modelUse').addEventListener('click', async () => {
   const provider = $('modelProvider').value, model = $('modelName').value;
-  if (!provider || !model) return;
+  if (!provider || !model || !modelChoices.find(c=>c.provider===provider)?.usable) return;
   $('modelUse').disabled = true; $('modelState').textContent = 'Checking that it answers…';
   try {
     const choice=await selectDesktopModel(provider,model);
@@ -1519,7 +1521,7 @@ $('modelUse').addEventListener('click', async () => {
     $('modelState').textContent = 'Active: ' + modelLabel(choice);
     message('system', `Aura now thinks with ${modelLabel(choice)}.`);
   } catch (error) { $('modelState').textContent = 'Selection not confirmed: ' + (error?.message || error); }
-  finally { $('modelUse').disabled = false; }
+  finally { $('modelUse').disabled = !modelChoices.find(c=>c.provider===$('modelProvider').value)?.usable || !$('modelName').value; }
 });
 addEventListener('click', e => { if (!$('modelPop').hidden && !e.target.closest('.model-box')) { $('modelPop').hidden = true; $('modelBtn').setAttribute('aria-expanded', 'false'); } });
 
