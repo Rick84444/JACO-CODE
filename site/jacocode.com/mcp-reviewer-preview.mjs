@@ -4,6 +4,7 @@
 const MAX_DURATION_MS = 60 * 60 * 1000;
 const SCOPES = Object.freeze({
   jaco_identity: 'jaco.read',
+  jaco_submit_goal: 'jaco.goal',
   jaco_processes: 'jaco.tools',
   jaco_activate: 'jaco.write',
   jaco_command: 'jaco.write',
@@ -83,6 +84,7 @@ function available(config, token, hosts, workshop, nowMs, connectionFence) {
   // The explicit paired device must be present and online, not inferred from online count.
   if (!hosts.some(h => h?.deviceId === config.deviceId && h.online === true)) return [];
   return config.tools.filter(name => token.scopes.includes(SCOPES[name]) &&
+    (name !== 'jaco_submit_goal' || (workshop?.remoteEnabled===true&&workshop?.modelEnabled===false&&workshop?.goalIntakeFenced===true&&typeof token.grant==='string'&&token.grant.length>0&&token.grant.length<=160)) &&
     (!REVIEWER_CONNECTION_TOOLS.includes(name) || (connectionFence === true && config.connectionReview)) &&
     // Test only when fresh runtime identity proves remote review-only mode;
     // status is intentionally available when the workshop is off.

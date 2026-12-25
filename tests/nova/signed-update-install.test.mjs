@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runActivationPlan } from '../../runtime/src/server/updates/activateSignedUpdate.mjs';
 import { signedWindowsAssets } from '../../runtime/src/server/updates/githubRelease.mjs';
-import { createSignedUpdateInstaller } from '../../runtime/src/server/updates/signedUpdateInstall.mjs';
+import { createSignedUpdateInstaller,createSignedUpdateReviewer } from '../../runtime/src/server/updates/signedUpdateInstall.mjs';
 import { verifyUpdateManifest } from '../../runtime/src/server/updates/signedWindowsUpdate.mjs';
 import { createWindowsUpdateAction } from '../../runtime/src/server/updates/windowsUpdateAction.mjs';
 
@@ -200,4 +200,34 @@ test('real signed fixture: helper may finish before old runtime returns, same re
  assert.equal(stops,1);assert.equal(starts,1);
  const store=JSON.parse(await fs.readFile(path.join(dataRoot,'logs','startup','windows-update-action.json'),'utf8'));
  assert.equal(store.receipts.filter(r=>r.requestId==='signed-helper-fast-01').length,1);
+});
+
+test('read-only exact release verification authenticates manifest, never downloads payload or restarts',async t=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'jaco-update-review-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const requests=[];let discoverCount=0,installCount=0;
+ const reviewer=createSignedUpdateReviewer({fetchImpl:async url=>{requests.push(url);assert.notEqual(url,assets.payload.url);return fetchImpl(url);},keys:new Map([['fixture-key',publicKey]]),now:()=>now});
+ const action=createWindowsUpdateAction({root:dir,currentVersion:'0.25.3',platform:'win32',installed:true,env:{},now:()=>now,
+  discover:async()=>{discoverCount++;return {status:'available',latestVersion:'0.25.4',signedAssets:assets};},reviewSigned:reviewer,installSigned:async()=>{installCount++;throw Error('must never enter');}});
+ const refused=await action.refuseRemoteInstall({expectedVersion:'0.25.4'});assert.equal(refused.state,'BLOCKED');assert.equal(refused.error,'UPDATE_LOCAL_APPROVAL_REQUIRED');assert.equal(discoverCount,0);
+ const wrong=await action.review({expectedVersion:'0.25.5'});assert.equal(wrong.error,'UPDATE_VERSION_CHANGED');assert.equal(requests.length,0);
+ const proof=await action.review({expectedVersion:'0.25.4'});assert.equal(proof.state,'MANIFEST_VERIFIED');assert.equal(proof.versionAfter,'0.25.3');assert.equal(proof.sha256,manifest.sha256);assert.equal(proof.sourceCommit,manifest.sourceCommit);assert.equal(proof.payloadVerified,false);assert.equal(proof.activation,'NOT_STARTED');assert.equal(installCount,0);assert.equal(requests.length,3);
+ assert.deepEqual((await fs.readdir(dir)).sort(),['logs']);
+ const status=await action.status();assert.equal(status.lastReceipt.state,'MANIFEST_VERIFIED');
+ assert.equal(status.lastReceipt.activation,'NOT_STARTED');
+ const tampered=createSignedUpdateReviewer({fetchImpl:async url=>url.endsWith('manifest.sig')?{ok:true,body:[Buffer.from('bad')]}:fetchImpl(url),keys:new Map([['fixture-key',publicKey]]),now:()=>now});
+ await assert.rejects(tampered({currentVersion:'0.25.3',latestVersion:'0.25.4',signedAssets:assets}));
+});
+test('approved install request cannot silently drift to a newly published version or reuse ID for another version',async t=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'jaco-update-exact-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ let calls=0;
+ const action=createWindowsUpdateAction({root:dir,currentVersion:'0.25.3',platform:'win32',installed:true,env:{},now:()=>now,
+  discover:async()=>({status:'available',latestVersion:'0.25.5'}),installSigned:async()=>{calls++;throw Error('unexpected');}});
+ const first=await action.install({requestId:'fixture-version-001',expectedVersion:'0.25.4'});assert.equal(first.error,'UPDATE_VERSION_CHANGED');assert.equal(calls,0);
+ await assert.rejects(action.install({requestId:'fixture-version-001',expectedVersion:'0.25.5'}),{code:'UPDATE_REQUEST_CONFLICT'});
+ assert.equal((await action.install({requestId:'fixture-version-001',expectedVersion:'0.25.4'})).duplicate,true);assert.equal(calls,0);
+});
+test('remote Link route can verify a release but never enter signed activation by itself',()=>{
+ const source=execFileSync(process.execPath,['-e',"process.stdout.write(require('fs').readFileSync('runtime/server.ts','utf8'))"],{cwd:root,encoding:'utf8'});
+ const route=source.slice(source.indexOf("app.post('/api/aura/workbench/link/update'"),source.indexOf("app.post('/api/aura/workbench/link/workspace/activate'"));
+ assert.match(route,/action.review/);assert.match(route,/action.refuseRemoteInstall/);assert.doesNotMatch(route,/action.install\(/);
 });

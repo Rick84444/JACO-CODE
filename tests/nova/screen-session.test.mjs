@@ -242,3 +242,38 @@ test('workspace revocation after dispatch retains the action receipt but never s
   assert.equal(actions.length,1);assert.equal(result.screen.view.unavailable,'SCREEN_WORKSPACE_ACCESS_CHANGED');
   assert.equal(result.screen.view.elements,undefined);assert.equal(result.screen.view.image,undefined);
 });
+
+test('actual witness interruption withholds old pixels from the scoped screen session and recovery shows new colors',async t=>{
+  const {createWitnessPerception,inspectPublishedFrame}=await import('../../agents/lib/witness-perception.mjs');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-witness-screen-fixture-'));
+  const d=desktop();d.windows[0].rect={x:0,y:0,width:160,height:90};
+  const W=160,H=90;
+  const shape=rgb=>{
+    const data=Buffer.alloc(W*H*3);
+    for(let i=0;i<data.length;i+=3){data[i]=rgb[0];data[i+1]=rgb[1];data[i+2]=rgb[2];}
+    return {ok:true,sessionId:1,width:W,height:H,capture:{x:0,y:0,width:W,height:H},png:encodePng({width:W,height:H,data})};
+  };
+  let current=shape([220,0,0]);
+  const witness=createWitnessPerception({capture:async()=>current,publishDir:dir,intervalMs:150});
+  t.after(async()=>{await witness.stop();fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
+  d.frame=()=>inspectPublishedFrame(dir);
+  const wait=async predicate=>{
+    const deadline=Date.now()+5000;
+    while(!predicate()&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));
+    assert.ok(predicate(),'fixture did not reach expected stream state');
+  };
+  witness.start();await wait(()=>d.frame().state==='OK');
+  const before=await d.session.see({holder:'a'});assert.ok(before.image,before.imageUnavailable);
+  const first=decodePng(Buffer.from(before.image.data,'base64'));
+  assert.ok(first.data.every((v,i)=>v===(i%3===0?220:0)));
+  const beforeSeq=before.image.frame;
+  current={ok:false,error:'SCREEN_LOCKED'};await wait(()=>d.frame().state==='MISSING');
+  const interrupted=await d.session.see({holder:'a'});
+  assert.equal(interrupted.image,undefined);assert.equal(interrupted.imageUnavailable,'WITNESS_STREAM_MISSING');
+  current=shape([0,200,0]);await wait(()=>d.frame().state==='OK');
+  const after=await d.session.see({holder:'a'});assert.ok(after.image,after.imageUnavailable);
+  const second=decodePng(Buffer.from(after.image.data,'base64'));
+  assert.ok(second.data.every((v,i)=>v===(i%3===1?200:0)));
+  assert.ok(after.image.frame>beforeSeq);
+  const noImage=await d.session.see({holder:'a',image:false});assert.equal(noImage.image,undefined);
+});

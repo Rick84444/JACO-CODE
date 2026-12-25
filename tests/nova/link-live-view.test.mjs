@@ -104,3 +104,14 @@ test('what the owner writes reaches the agents in their form and comes back as h
   assert.equal(row.mine, true); assert.deepEqual(row.to, ['Claude', 'ChatGPT', 'Muse']);
   assert.equal(conversation({ notes: [{ id: '2', at: at(1), chat: 'Claude', text: 'Hej' }] })[0].mine, false);
 });
+
+test('a grouped program is closable only with exact birth tokens for every member',async()=>{
+ const {canCloseProgram}=await import('../../site/jacocode.com/public/link/live-view.mjs');
+ const row={pid:101,name:'fixture',ramMb:1,birthId:'638000000000000000',stopIdentityAvailable:true};
+ assert.equal(canCloseProgram(programs([row])[0]),true);
+ assert.equal(canCloseProgram(programs([row,{...row,pid:102,birthId:undefined}])[0]),false);
+ assert.equal(canCloseProgram(programs([{...row,stopIdentityAvailable:false}])[0]),false);
+ assert.equal(canCloseProgram(programs([{...row,protected:true}])[0]),false);
+ const js=readFileSync('site/jacocode.com/public/link/live.js','utf8');
+ assert.match(js,/expectedBirth:one.birthId/);assert.match(js,/r.birthId!==one.birthId/);assert.doesNotMatch(js,/MB was freed/);
+});

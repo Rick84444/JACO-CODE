@@ -74,6 +74,39 @@ export async function readUpdatePointer(dataRoot) {
   return null;
 }
 
+/** Verify publisher metadata only. Never fetch the payload or stage/activate anything. */
+export function createSignedUpdateReviewer({fetchImpl=fetch,keys=trustedUpdateKeys(),now=Date.now}={}){
+ return async function review({currentVersion,latestVersion,signedAssets}){
+    if (!keys.size) {
+      throw fail('UPDATE_SIGNATURE_MISSING',
+        'JACO ' + latestVersion + ' is published, but this build pins no trusted update key, ' +
+        'so nothing was downloaded or installed. Use the manual installer from the release page.');
+    }
+    if (!signedAssets?.manifest?.url || !signedAssets?.signature?.url || !signedAssets?.payload?.url) {
+      throw fail('UPDATE_SIGNATURE_MISSING',
+        'JACO ' + latestVersion + ' is published without a publisher-signed update manifest, ' +
+        'so nothing was downloaded or installed. Use the manual installer from the release page.');
+    }
+    const [manifestBytes, signatureBytes, keyIdBytes] = await Promise.all([
+      fetchBounded(fetchImpl, signedAssets.manifest.url, MAX_MANIFEST_BYTES),
+      fetchBounded(fetchImpl, signedAssets.signature.url, 512),
+      signedAssets.keyId?.url ? fetchBounded(fetchImpl, signedAssets.keyId.url, 128) : Promise.resolve(Buffer.from('')),
+    ]);
+    const candidate = verifyUpdateManifest({
+      bytes: manifestBytes,
+      signature: signatureBytes.toString('utf8').trim(),
+      keyId: keyIdBytes.toString('utf8').trim(),
+      trustedKeys: keys,
+      currentVersion,
+      now: now(),
+    });
+    if (candidate.version !== latestVersion) {
+      throw fail('UPDATE_VERSION_MISMATCH', 'Signed manifest is for ' + candidate.version + ', discovery reported ' + latestVersion + '. Nothing was installed.');
+    }
+    return candidate;
+ };
+}
+
 /**
  * Build the installSigned callback for createWindowsUpdateAction.
  * Returns { pendingRestart: true, versionAfter: currentVersion, sha256 }
@@ -104,22 +137,7 @@ export function createSignedUpdateInstaller({
     }
     if(!/^update-[0-9]{13}-[a-f0-9]{8}$/.test(actionId||'')||!/^[A-Za-z0-9_-]{8,100}$/.test(requestId||'')||typeof beforeActivation!=='function')
       throw fail('UPDATE_ADMISSION_REQUIRED','A durable update admission and staging callback are required. No download was started.');
-    const [manifestBytes, signatureBytes, keyIdBytes] = await Promise.all([
-      fetchBounded(fetchImpl, signedAssets.manifest.url, MAX_MANIFEST_BYTES),
-      fetchBounded(fetchImpl, signedAssets.signature.url, 512),
-      signedAssets.keyId?.url ? fetchBounded(fetchImpl, signedAssets.keyId.url, 128) : Promise.resolve(Buffer.from('')),
-    ]);
-    const candidate = verifyUpdateManifest({
-      bytes: manifestBytes,
-      signature: signatureBytes.toString('utf8').trim(),
-      keyId: keyIdBytes.toString('utf8').trim(),
-      trustedKeys: keys,
-      currentVersion,
-      now: now(),
-    });
-    if (candidate.version !== latestVersion) {
-      throw fail('UPDATE_VERSION_MISMATCH', 'Signed manifest is for ' + candidate.version + ', discovery reported ' + latestVersion + '. Nothing was installed.');
-    }
+    const candidate=await createSignedUpdateReviewer({fetchImpl,keys,now})({currentVersion,latestVersion,signedAssets});
     const updatesDir = path.join(dataRoot, 'updates');
     const stagingDir = path.join(updatesDir, 'staging');
     const response = await fetchImpl(signedAssets.payload.url, { signal: AbortSignal.timeout(10 * 60_000), redirect: 'follow' });

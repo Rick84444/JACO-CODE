@@ -15,5 +15,6 @@ export const cases=[
  {name:'wrong prior version not allowed',run:m=>m.receiptTransition(r('ACTIVATING'),{...r('DONE'),versionBefore:'0.24.0'},true)==='reject'},
  {name:'final immutable even helper replay',run:m=>m.receiptTransition(r('FAILED'),r('DONE'),true)==='preserve'},
  {name:'pending states remain fenced',run:m=>['INSTALLING','RESTARTING','ACTIVATING'].every(s=>m.updatePending(r(s)))&&!m.updatePending(r('DONE'))},
+ {name:'approved target version cannot be replaced',run:m=>m.receiptTransition({...r('INSTALLING'),expectedVersion:'0.25.27'},{...r('RESTARTING'),expectedVersion:'0.25.28'})==='reject'},
  {name:'checks are not install',run:m=>!m.updatePending({action:'check',state:'INSTALLING'})&&!m.updateTerminal({action:'check',state:'DONE'})},
 ];

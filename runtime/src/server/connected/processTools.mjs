@@ -41,7 +41,7 @@ const clean = (proc, opts) => {
   const name = String(proc?.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80);
   if (!Number.isSafeInteger(pid) || pid < 0 || !name || (pid===0 && (opts.platform!=='win32'||baseName(name)!=='idle'))) return null;
   const reason = JACO_IMAGE.test(proc?.image||'') ? 'PROCESS_PROTECTED_JACO' : protectedReason({ pid, name }, opts);
-  return { pid, name, ramMb, protected: reason !== null, ...(birthId(proc.birthId) ? { birthId: proc.birthId } : {}), ...(reason ? { protectedReason: reason } : {}) };
+  return { pid, name, ramMb, protected: reason !== null, stopIdentityAvailable: opts.platform==='win32' && reason===null && Boolean(birthId(proc.birthId)&&windowsBirth(proc.birthUtc)&&proc.image), ...(birthId(proc.birthId) ? { birthId: proc.birthId } : {}), ...(reason ? { protectedReason: reason } : {}) };
 };
 
 /** Parse `ps -axo pid=,rss=,comm=` output (rss in KiB). comm is a name only, never arguments. */
@@ -113,10 +113,11 @@ export function createProcessTools({ platform = process.platform, listRaw, killI
    * OS handle guarantee, so remote preview remains gated until stronger identity proof. Returns a receipt either way;
    * throws only for protected / mismatched / unknown pids, with the exact code.
    */
-  async function kill({ pid, expectedName = '', expectedBirth } = {}) {
+  async function kill({ pid, expectedName = '', expectedBirth, requireIdentity = false, authorize = () => {} } = {}) {
     const target = Number(pid);
     if (!Number.isInteger(target) || target <= 0) throw Object.assign(Error('PROCESS_PID_INVALID'), { status: 400 });
-    if (!baseName(expectedName)) throw Object.assign(Error('PROCESS_IDENTITY_REQUIRED'), { status: 400, pid: target });
+    if (!baseName(expectedName) || (requireIdentity && !birthId(expectedBirth))) throw Object.assign(Error('PROCESS_IDENTITY_REQUIRED'), { status: 400, pid: target });
+    if(requireIdentity && (platform!=='win32'||killImpl))throw Object.assign(Error('PROCESS_ATOMIC_STOP_UNAVAILABLE'),{status:409,pid:target});
     const snapshot = await list({ limit: MAX_PROCESSES, fresh: true });
     if (!snapshot.complete) throw Object.assign(Error('PROCESS_LIST_INCOMPLETE'), { status: 409, pid: target });
     const before = snapshot.processes.find(p => p.pid === target);
@@ -128,7 +129,9 @@ export function createProcessTools({ platform = process.platform, listRaw, killI
       throw Object.assign(Error('PROCESS_CHANGED'), { status: 409, pid: target, name: before.name, ramMbBefore: before.ramMb });
     const reason = before.protectedReason || protectedReason(before, { selfPid, parentPid });
     if (reason) throw Object.assign(Error(reason), { status: 403, pid: target, name: before.name, ramMbBefore: before.ramMb });
-    const receipt = { pid: target, name: before.name, ramMbBefore: before.ramMb, at: new Date().toISOString() };
+    const receipt = { pid: target, name: before.name, ...(before.birthId?{birthId:before.birthId}:{}), ramMbBefore: before.ramMb, at: new Date().toISOString() };
+    // Listing is asynchronous; revoke/replacement must stop dispatch, not just admission.
+    authorize();
     // Default Windows execution uses a single native handle, never a PID-only
     // signal. Image paths are local-only; only PID/name/birth token leave list().
     if(platform==='win32'&&!killImpl){

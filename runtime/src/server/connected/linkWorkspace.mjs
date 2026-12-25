@@ -462,26 +462,37 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     },
     /** Stop one process, only inside a mandate whose scope includes "processes". Outside: stop, nothing killed.
      *  Protected system/JACO processes are refused by processTools whatever the mandate says. Receipt is queued.
-     * @param {{pid?:number, expectedName?:string, chat?:string}} [input] */
-    async killProcess({ pid, expectedName = '', chat } = {}) {
-      const { mandate } = need('act');
-      if (!standingNow() && !(mandate && mandate.scope.includes('processes'))) throw refuse('MANDATE_REQUIRED', 403);
+     * @param {{pid?:number, expectedName?:string, expectedBirth?:string, requireIdentity?:boolean, chat?:string}} [input] */
+    async killProcess({ pid, expectedName = '', expectedBirth, requireIdentity=false, chat } = {}) {
+      const admitted = need('act'), {mandate}=admitted;
+      const permitted = entry => standingNow() || entry.mandate?.scope.includes('processes');
+      if(!permitted(admitted))throw refuse('MANDATE_REQUIRED',403);
+      const authorize=()=>{
+        let current;try{current=need('act');}catch{throw refuse('PROCESS_ACCESS_CHANGED',403);}
+        if(!permitted(current)||(current.mandate?.id||null)!==(mandate?.id||null)||path.relative(admitted.project,current.project))throw refuse('PROCESS_ACCESS_CHANGED',403);
+      };
+      const id=newId(),createdAt=new Date().toISOString();
+      // Persist admission before observing or signalling the process. A lost
+      // reply after dispatch leaves an auditable RUNNING receipt, not a retry.
+      if(requireIdentity)recordReceipt({id,createdAt,type:'process_kill',status:'approved',source:'link-assistant',
+        label:'Process stop admitted; outcome not verified',mandateId:mandate?.id||null,
+        result:{success:false,verified:false,pid:Number(pid),name:expectedName,birthId:expectedBirth}});
       let receipt;
-      try { receipt = await processTools.kill({ pid, expectedName }); }
+      try { receipt = await processTools.kill({ pid, expectedName, expectedBirth, requireIdentity, authorize }); }
       catch (e) {
-        const action = { id: newId(), type: 'process_kill', createdAt: new Date().toISOString(), status: 'failed', source: 'link-assistant',
+        const action = { id, type: 'process_kill', createdAt, status: 'failed', source: 'link-assistant',
           label: `${chat || 'An assistant'} could not stop process ${Number(pid) || '?'} (${e.message}) under local access`, mandateId: (mandate?.id || null),
           result: { success: false, error: e.message, pid: e.pid ?? Number(pid) ?? null, name: e.name || null, ramMbBefore: e.ramMbBefore ?? null, mandateId: (mandate?.id || null) } };
         queue(action);
         throw Object.assign(refuse(e.message, e.status || 409), { actionId: action.id, pid: action.result.pid, name: action.result.name, ramMbBefore: action.result.ramMbBefore });
       }
       const done = receipt.result === 'terminated' && receipt.verified === true;
-      const action = { id: newId(), type: 'process_kill', createdAt: new Date().toISOString(), status: done ? 'executed' : 'failed', source: 'link-assistant',
+      const action = { id, type: 'process_kill', createdAt, status: done ? 'executed' : 'failed', source: 'link-assistant',
         label: `${chat || 'An assistant'} ${done ? 'stopped' : 'tried to stop'} ${receipt.name} (pid ${receipt.pid}, ${receipt.ramMbBefore} MB) under local access`, mandateId: (mandate?.id || null),
         result: { success: done, ...receipt, mandateId: (mandate?.id || null) } };
       queue(action);
       return { actionId: action.id, status: done ? 'DONE' : 'FAILED', verified: done, mandateId: (mandate?.id || null),
-        pid: receipt.pid, name: receipt.name, ramMbBefore: receipt.ramMbBefore, result: receipt.result, error: receipt.error };
+        pid: receipt.pid, name: receipt.name, birthId:receipt.birthId, ramMbBefore: receipt.ramMbBefore, result: receipt.result, error: receipt.error };
     },
     /** Activate local JACO (port 3000): inside a mandate with scope "activate", verify the runtime
      *  heartbeat and receipt AKTIVERAD with time and version. The host answering at all proves the
@@ -605,7 +616,7 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       if (action.type === 'process_kill') {
         const verified = state === 'DONE' && result?.success === true && result.verified === true;
         return { status: state === 'DONE' && !verified ? 'UNKNOWN' : state, verified, mandateId: action.mandateId || result?.mandateId || undefined,
-          type: 'process_kill', pid: result?.pid ?? undefined, name: result?.name ?? undefined,
+          type: 'process_kill', pid: result?.pid ?? undefined, name: result?.name ?? undefined, birthId:result?.birthId??undefined,
           ramMbBefore: result?.ramMbBefore ?? undefined, result: result?.result ?? undefined, error: result?.error ?? undefined };
       }
       const verified = state === 'DONE' && action.type === 'file_write' && result?.success === true && result.independentlyReadBack === true && /^[a-f0-9]{64}$/.test(result.afterHash || '') && Number.isInteger(result.bytes) && result.bytes >= 0 && result.bytes <= MAX_WRITE;
