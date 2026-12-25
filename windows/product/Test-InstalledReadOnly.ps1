@@ -166,6 +166,16 @@ try {
       if ($result.ExitCode -eq 0) {
         # The installed copy in $InstallDir came from the same Setup, so it is the reference for a complete install.
         function Assert-CompleteInstall([string]$Step) {
+          # Windows PowerShell may inherit a module path from pwsh that excludes
+          # Get-FileHash. The .NET streaming hash is available in both hosts.
+          function Get-PayloadSha256([string]$File) {
+            $algorithm = [Security.Cryptography.SHA256]::Create()
+            try {
+              $stream = [IO.File]::OpenRead($File)
+              try { return [BitConverter]::ToString($algorithm.ComputeHash($stream)) }
+              finally { $stream.Dispose() }
+            } finally { $algorithm.Dispose() }
+          }
           # Build relative paths from directory entries, not offsets of a possible
           # short-name, case or alternate-spelling root returned by Windows.
           function Compare-PayloadDirectory([string]$Reference, [string]$Target, [string]$Relative) {
@@ -183,7 +193,7 @@ try {
               if ($entry.PSIsContainer) {
                 Compare-PayloadDirectory $entry.FullName $installedPath $name
               } elseif ($installed.Length -ne $entry.Length -or
-                  (Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $installed.FullName -Algorithm SHA256).Hash) {
+                  (Get-PayloadSha256 $entry.FullName) -ne (Get-PayloadSha256 $installed.FullName)) {
                 # Equal-length stale JS/native payload is not an exact repaired install.
                 Write-Output $name
               }

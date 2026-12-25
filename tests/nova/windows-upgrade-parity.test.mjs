@@ -17,7 +17,7 @@ test('Windows setup parity rejects different bytes even when file sizes match',{
   const end=source.indexOf('# Something (guardian, sign-in autostart',begin);
   assert.ok(begin>=0&&end>begin);
   const script=path.join(dir,'probe.ps1');
-  fs.writeFileSync(script,"$ErrorActionPreference='Stop'\n$InstallDir=$env:JACO_FIXTURE_REFERENCE\n$perUser=$env:JACO_FIXTURE_INSTALLED\n"+source.slice(begin,end)+"\nAssert-CompleteInstall 'TEST'\n");
+  fs.writeFileSync(script,"$ErrorActionPreference='Stop'\nfunction Get-FileHash { throw 'HASH_CMDLET_UNAVAILABLE' }\n$InstallDir=$env:JACO_FIXTURE_REFERENCE\n$perUser=$env:JACO_FIXTURE_INSTALLED\n"+source.slice(begin,end)+"\nAssert-CompleteInstall 'TEST'\n");
   const run=(referencePath=reference)=>spawnSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',script],{
     env:{...process.env,JACO_FIXTURE_REFERENCE:referencePath,JACO_FIXTURE_INSTALLED:installed},encoding:'utf8',timeout:15000
   });
