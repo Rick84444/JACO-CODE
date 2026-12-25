@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,4 +27,14 @@ test('Windows setup parity rejects different bytes even when file sizes match',{
   fs.writeFileSync(path.join(installed,'server.cjs'),'abc');
   const good=run();
   assert.equal(good.status,0,good.stderr);
+  // Only Setup's own top-level generated uninstaller differs between two installs.
+  fs.writeFileSync(path.join(reference,'unins000.exe'),'generated A');
+  fs.writeFileSync(path.join(installed,'unins000.exe'),'generated B');
+  assert.equal(run().status,0,'generated root uninstaller may differ');
+  fs.mkdirSync(path.join(reference,'tools'));fs.mkdirSync(path.join(installed,'tools'));
+  fs.writeFileSync(path.join(reference,'tools','unins000.exe'),'abc');
+  fs.writeFileSync(path.join(installed,'tools','unins000.exe'),'xyz');
+  const nested=run();
+  assert.notEqual(nested.status,0,'nested packaged executables must not inherit the root uninstaller exemption');
+  assert.match(nested.stderr+nested.stdout,/CI_SETUP_TEST_LEFT_INCOMPLETE_INSTALL/);
 });

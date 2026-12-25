@@ -166,7 +166,7 @@ try {
       if ($result.ExitCode -eq 0) {
         # The installed copy in $InstallDir came from the same Setup, so it is the reference for a complete install.
         function Assert-CompleteInstall([string]$Step) {
-          $wrong = @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File | Where-Object { $_.Name -notmatch '^unins\d+\.' } | Where-Object {
+          $wrong = @(Get-ChildItem -LiteralPath $InstallDir -Recurse -File | Where-Object { $_.DirectoryName -ne $InstallDir.TrimEnd('\') -or $_.Name -notmatch '^unins\d+\.' } | Where-Object {
             $installed = Get-Item -LiteralPath (Join-Path $perUser $_.FullName.Substring($InstallDir.TrimEnd('\').Length + 1)) -ErrorAction SilentlyContinue
             if (!$installed -or $installed.Length -ne $_.Length) { $true }
             else {
