@@ -62,9 +62,10 @@
     "node": ">=24.0.0"
   },
   "dependencies": {
-    "@coinbase/x402": "^2.1.0",
+    "@coinbase/cdp-sdk": "1.65.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
+    "@x402/core": "2.35.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "qrcode-terminal": "^0.12.0",
