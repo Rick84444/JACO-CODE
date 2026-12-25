@@ -208,7 +208,7 @@ export class ProviderRegistry {
     this.ensureDefaults();
     return Promise.all(this.list().map(async p => {
       const local = /^(localhost|127\.|\[?::1)/.test(new URL(p.baseUrl).hostname);
-      if (p.apiKeyEnv && !p.credentialConfigured && !local) return { id: p.id, active: false, state: 'NO_KEY', baseUrl: p.baseUrl, defaultModel: p.defaultModel, models: 0 };
+      if (p.apiKeyEnv && !p.credentialConfigured && !local) return { id: p.id, active: false, state: 'NO_KEY', baseUrl: p.baseUrl, defaultModel: p.defaultModel, models: 0, modelIds: [], observedAt: null, ms: null, error: null };
       const r = await this.probe(p.id, { maxAgeMs });
       const state = r.ok ? 'ACTIVE' : p.kind === 'cli-login' ? 'NO_KEY' : r.keyRefused || keyRefused(r.status) ? 'KEY_REJECTED' : 'UNREACHABLE';
       return { id: p.id, active: r.ok, state, baseUrl: p.baseUrl, defaultModel: p.defaultModel, models: r.models?.length || 0, modelIds: r.models || [], observedAt: r.observedAt || new Date().toISOString(), ms: r.latencyMs, ...(r.error ? { error:r.error } : {}) };
