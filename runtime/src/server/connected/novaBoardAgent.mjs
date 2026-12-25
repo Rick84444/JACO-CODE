@@ -51,6 +51,7 @@ export function classifyNovaMission(mission) {
     return { action: 'submit', evidence_refs: refs };
   }
   if (status==='ACTIVE' && mission.phase==='READY') {
+    if(mission.paused) return {action:'wait',summary:'Nova is paused by the operator'};
     const d=mission.planningDeferral;
     if(d?.waiting) return { action:'wait',summary:'Nova waits for planning recovery: '+d.code };
     return {action:'wait',summary:'Nova is queued; no execution observed'};
@@ -152,7 +153,14 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
       }
       const d=mission.planningDeferral;
       if(d?.waiting && d.boardOwned && mission.status==='ACTIVE' && mission.phase==='READY' &&
-         !mission.executionLeaseActive && !mission.activeTask && !mission.hasUncertainOutcome && !mission.paused && !mission.cancelRequested) {
+         !mission.executionLeaseActive && !mission.activeTask && !mission.hasUncertainOutcome && !mission.cancelRequested) {
+        if(mission.paused) {
+          // A paused, already-deferred mission retains the controller fence.
+          // Never resume it for the operator; leave other independent moves eligible.
+          const retryAt=Math.max(d.retryAt,now()+120000);
+          board.deferNovaAssignment(id,{token,retryAt,code:'OPERATOR_PAUSED'});
+          return {deferred:missionId,retryAt};
+        }
         if(d.retryAt>now()) {
           board.deferNovaAssignment(id,{token,retryAt:d.retryAt,code:d.code});
           report({type:'nova_agent.planning_deferred',assignmentId:id,novaMissionId:missionId,reason:d.code});

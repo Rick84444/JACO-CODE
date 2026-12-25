@@ -22,6 +22,10 @@ Kopiera texten, byt ut fälten och välj **Ge uppdrag**.
 >
 > Klart när [mätbara kriterier]. Redovisa ändringar, testresultat, revision och kvarstående osäkerhet. Skilj registrerat mål, genomförd körning och verifierad leverans.
 
+## Waiting for planning recovery
+
+A transient planner/preflight refusal is not an executed step or a failed tool call. The runtime keeps a bounded reason code and a durable retry deadline (2–15 minutes); it never changes the selected model, grants authority or resets a mission budget. A board-owned move is parked with the same assignment and remains reserved. Nova may take another independent ready move, up to three outstanding planning deferrals during an outage. When the original deadline arrives, the board must resume that exact binding before the mission controller can grant a new lease. Operator pauses and uncertain tool outcomes are not auto-resumed. The Desktop and Link show waiting, not working, for a known READY mission or a deferred plan. This source behavior still needs verification on the installed target.
+
 ## Verification
 
 Run the tests in tests/nova/intelligence-handoff.test.mjs and the cognitive workspace browser gate. The latter uses controlled admission and plan endpoints with the real SQLite bus and chat store. It closes the tab, completes a worker ticket and checks the restored link and single submission. It does not prove model inference or OS restart recovery.

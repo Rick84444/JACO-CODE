@@ -343,6 +343,7 @@ async function refreshPlan(){
   for(const p of plans){
     const nodes=Array.isArray(p.nodes)?p.nodes:[];
     const group=card(p.mainGoal||p.goal||p.title||'Plan',p.objective||'',String(p.id||p.graphId||''));
+    if(p.pickup?.cause==='WAITING_PLANNING_RECOVERY')group.append(el('p','proof-detail',t('Planning recovery')+' · '+String(p.pickup.next||'')));
     const latest=latestPlanEvidence(nodes);
     if(latest)group.append(el('p','proof-detail',t('Latest verification in this snapshot: ')+(latest.node.title||latest.node.key||t('Step'))+' · '+latest.refs.join(', ')));
     const omitted=Math.max(0,nodes.length-STEP_LIMIT)+(Number(p.nodesNotShown)||0);

@@ -55,7 +55,7 @@ const MISSION_STATE_WORD: Record<MissionControlState['state'], [string, string]>
   working: ['arbetar', 'working'], waiting: ['väntar', 'waiting'], paused: ['pausat', 'paused'], blocked: ['blockerat', 'blocked'],
   verifying: ['väntar på verifiering', 'awaiting verification'], ending: ['avslutas', 'ending'], closed: ['avslutat', 'closed'],
 };
-type Plan = { id: string; strategicGoalId?: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
+type Plan = { id: string; pickup?: { cause?: string; next?: string }; strategicGoalId?: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
 
 // Aura's text never uses emoji: the state of a need is a word and a colour.
 const STATE_WORD: Record<string, [string, string]> = { have: ['påslagen', 'enabled'], missing: ['saknas', 'missing'], approval: ['ditt ja', 'your yes'] };
@@ -659,6 +659,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       {observed?.next?.text&&<p className="text-xs text-neutral-300">{observed.next.text}</p>}
     </article>:planCurrent && positionCurrent && <p className="text-sm text-neutral-300">{tr('Inget aktivt mål eller plan observerat. Ge Aura ett mål i chatten.', 'No active goal or plan observed. Give Aura a goal in the chat.')}</p>)}
 
+    {plan?.pickup?.cause==='WAITING_PLANNING_RECOVERY'&&<p role="status" className="text-xs text-amber-200">{tr('Väntar på planeringsåterhämtning. Andra behöriga agenter kan ta redo steg.','Waiting for planning recovery. Other authorized agents can take ready moves.')}</p>}
     {plan && <div data-testid="plan-tree"><ReverseGoalCanvas plan={plan} executionFresh={planCurrent && liveConnection==='live'} waitingOn={waitingOn} onGoal={()=>setOpen('goal')} onSelect={setOpen}/></div>}
     </div>
     <div tabIndex={-1} data-board-stop="" className="scroll-mt-16 space-y-3">
