@@ -92,6 +92,8 @@ test('staging writes only exact verified bytes, refuses overwrite and leaves no 
   await fs.symlink(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
   try {
     await assert.rejects(stageVerifiedWindowsUpdate({ candidate, chunks: [data], updateDir: alias, now: clock }), /STAGE_PATH_INVALID/);
+    // No directory may be created through an alias even when the child is absent.
+    await assert.rejects(stageVerifiedWindowsUpdate({ candidate, chunks: [data], updateDir: path.join(alias,'missing-child'), now: clock }), /STAGE_PATH_INVALID/);
     assert.deepEqual(await fs.readdir(target), []);
   } finally { await fs.unlink(alias); }
   const name = candidate.version + '-' + candidate.sha256 + '.zip';
