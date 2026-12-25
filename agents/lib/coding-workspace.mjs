@@ -270,10 +270,20 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
           const crlf = before.includes('\r\n');
           const old = crlf && !before.includes(data.old) ? data.old.replace(/\r?\n/g, '\r\n') : data.old;
           const replacement = crlf && old !== data.old ? data.new.replace(/\r?\n/g, '\r\n') : data.new;
-          const count = before.split(old).length - 1;
+          const parts = before.split(old);
+          const count = parts.length - 1;
           if (count === 0) throw new Error('CODING_EDIT_OLD_NOT_FOUND');
           if (count > 1 && !data.replaceAll) throw new Error(`CODING_EDIT_OLD_NOT_UNIQUE:${count}`);
-          const content = data.replaceAll ? before.split(old).join(replacement) : before.replace(old, () => replacement);
+          // Bound the resulting UTF-8 bytes before joining. Even a small file
+          // and a valid replacement can otherwise expand to gigabytes.
+          const replacements = data.replaceAll ? count : 1;
+          const outputBytes = originalBytes.length + replacements * (Buffer.byteLength(replacement) - Buffer.byteLength(old));
+          // UTF-16 surrogate boundaries can change encoding after replacement.
+          // Also bound the string length before materializing the result.
+          const outputUnits = before.length + replacements * (replacement.length - old.length);
+          if (outputBytes > 1_000_000 || outputUnits > 1_000_000) throw new Error('CODING_EDIT_OUTPUT_TOO_LARGE');
+          const content = data.replaceAll ? parts.join(replacement) : before.replace(old, () => replacement);
+          if (Buffer.byteLength(content) > 1_000_000) throw new Error('CODING_EDIT_OUTPUT_TOO_LARGE');
           atomicWrite(data.path, absolute, content, beforeHash);
           const after = fs.readFileSync(resolvePath(data.path));
           if (sha(after) !== sha(content)) throw new Error('CODING_WRITE_READBACK_MISMATCH');

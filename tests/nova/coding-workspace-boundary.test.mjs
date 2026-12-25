@@ -169,3 +169,23 @@ test('write and edit refuse verified completion if another writer replaces the i
     assert.deepEqual(fs.readdirSync(path.dirname(target)),['shared.txt']);
   }
 });
+
+
+test('replaceAll rejects oversized expanded output before modifying the source',async t=>{
+  const {root,contract,workspace}=fixture(t);
+  const target=path.join(root,'src','shared.txt');
+  const original='a'.repeat(1000);
+  fs.writeFileSync(target,original);
+  // A small search term and individually valid replacement can multiply the
+  // result enormously. Use a modest fixture, not an actual memory stress test.
+  await assert.rejects(workspace.execute({
+    type:'repo-edit',data:{path:'src/shared.txt',old:'a',new:'x'.repeat(1500),replaceAll:true}
+  },contract),/CODING_EDIT_OUTPUT_TOO_LARGE/);
+  assert.equal(fs.readFileSync(target,'utf8'),original);
+  assert.deepEqual(fs.readdirSync(path.dirname(target)),['shared.txt']);
+  const ok=await workspace.execute({
+    type:'repo-edit',data:{path:'src/shared.txt',old:'a',new:'bb',replaceAll:true}
+  },contract);
+  assert.equal(ok.replacements,1000);
+  assert.equal(fs.readFileSync(target,'utf8'),'bb'.repeat(1000));
+});
