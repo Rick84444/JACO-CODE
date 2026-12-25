@@ -636,7 +636,7 @@ export class StdioMcpHost {
   // actor 'agent' (Nova, other agents): the server's agent access decides, and readOnly: true (Nova's
   // mcp-call task) also refuses a tool that changes something; those run as mcp-write. actor 'operator'
   // (a click in the IDE) may run any tool of a local server.
-  async call(id, name, args = {}, { timeoutMs = 120_000, readOnly = false, actor = readOnly ? 'agent' : 'operator' } = {}) {
+  async call(id, name, args = {}, { timeoutMs = 120_000, readOnly = false, actor = readOnly ? 'agent' : 'operator', beforeDispatch = undefined } = {}) {
     const started = this.now();
     const done = (outcome, error = null) => this.record(id, { tool: name, actor, outcome, error, ms: this.now() - started, at: new Date(started).toISOString() });
     let c;
@@ -674,16 +674,24 @@ export class StdioMcpHost {
             || (readOnly && !reads ? 'MCP_TOOL_NOT_READ_ONLY' : null))
       : c.def.transport === 'http' && !tool.readOnly && !localBridge(c.def) ? 'MCP_REMOTE_WRITE_REQUIRES_AUTHORITY' : null;
     if (refusal) { done('refused', `${refusal}:${id}.${name}`); throw Object.assign(new Error(`${refusal}:${id}.${name}`), { dispatchState: 'NOT_DISPATCHED' }); }
+    // Caller-side grants can change while the shared host waits for start. The
+    // synchronous check sees the actual tool name and runs before transport.
+    if (beforeDispatch) {
+      try { beforeDispatch({name,readOnly:reads}); }
+      catch (error) { const message=String(error?.message || 'MCP_CALL_REFUSED').slice(0,300); done('refused',message); throw Object.assign(new Error(message), {dispatchState:'NOT_DISPATCHED'}); }
+    }
     try {
       // Never retry a call after entering the transport. A remote error string
       // is not evidence that dispatch did not occur.
-      const result = await c.request('tools/call', { name, arguments: args }, timeoutMs);
+      const result = c instanceof HttpMcpClient && beforeDispatch
+        ? await c.request('tools/call', { name, arguments: args }, timeoutMs, false, () => beforeDispatch({name,readOnly:reads}))
+        : await c.request('tools/call', { name, arguments: args }, timeoutMs);
       done(result?.isError === true ? 'tool_error' : 'ok', result?.isError === true ? (isOAuthReference(c.def.tokenEnv)?'MCP_REMOTE_TOOL_ERROR':String((result.content || []).map(x => x?.text || '').join(' ')).slice(0, 300)) : null);
       return result;
     } catch (e) {
       const message = String(e.message || e).slice(0,300); done('failed',message);
       // A JSON-RPC protocol rejection (invalid params, unknown method) means the server ran nothing.
-      throw Object.assign(new Error(message),{dispatchState: e?.preDispatch === true ? 'NOT_DISPATCHED' : 'UNKNOWN', handedToServer: true});
+      throw Object.assign(new Error(message),{dispatchState: e?.preDispatch === true ? 'NOT_DISPATCHED' : 'UNKNOWN', handedToServer: e?.notHandedToServer !== true});
     }
   }
 
