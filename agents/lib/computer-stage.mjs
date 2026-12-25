@@ -94,13 +94,17 @@ export function createComputerStage({ enabled = computerStageEnabled(), language
   return {
     enabled,
     /** Authenticated Harness work is visible, but never invents keyboard input. */
-    harnessActivity({tool,state,active}) {
+    harnessActivity({tool,state,active,text}) {
       const labels={sv:{read:'l\u00e4ser fil',write:'skriver fil',edit:'redigerar fil',search:'s\u00f6ker',command:'k\u00f6r kommando',exec:'k\u00f6r kod',activate:'aktiverar',processes:'l\u00e4ser processer','kill-process':'stoppar process','screen-see':'observerar sk\u00e4rm','screen-act':'sk\u00e4rmsteg'},en:{read:'reading file',write:'writing file',edit:'editing file',search:'searching',command:'running command',exec:'executing code',activate:'activating',processes:'reading processes','kill-process':'stopping process','screen-see':'observing screen','screen-act':'screen step'}};
       const statuses={sv:{RUNNING:'arbetar',VERIFIED:'verifierat',DONE:'klart',FAILED:'misslyckat',UNKNOWN:'ok\u00e4nt resultat',WAITING:'v\u00e4ntar',REFUSED:'stoppat'},en:{RUNNING:'working',VERIFIED:'verified',DONE:'done',FAILED:'failed',UNKNOWN:'unknown outcome',WAITING:'waiting',REFUSED:'refused'}};
       const lang=language()==='sv'?'sv':'en',label=labels[lang][tool],status=statuses[lang][state];
       if(!Object.hasOwn(labels[lang],tool)||!Object.hasOwn(statuses[lang],state)||!label||!status)return;
       if(state==='RUNNING')row({t:'warm'});
-      say('JACO Harness: '+label+' - '+status+(active>1?' ('+active+')':''));
+      say('JACO Harness: '+label+' - '+status+(active>1?' ('+active+')':'')+(text?(lang==='sv'?' \u00b7 spelar upp texten':' \u00b7 replaying the text'):''));
+      // The glow only says that work is running. No key press is reported.
+      row({t:'work',v:[state==='RUNNING'||active>0?1:0]});
+      // A playback of text that is already in the file.
+      if(text)row({t:'replay',s:text});
     },
     /** Get it ready while Aura is still looking, so the first key is seen. */
     warm() { row({ t: 'warm' }); },
