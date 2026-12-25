@@ -169,7 +169,7 @@ test('Windows draws the glass keyboard', { skip: !windows }, () => {
 });
 
 test('on Windows clicks pass through the glass and it is left out of screenshots', { skip: !windows }, () => {
-  const shown = run([file('computer-stage.ps1'), '-IdleSeconds', '2'], { input: '{"t":"say","s":"Aura skriver"}\n{"t":"char","v":[97]}\n{"t":"keys","v":[17,83]}\n{"t":"aim","v":[10,10,300,300]}\n{"t":"click","v":[300,300,0]}\n' });
+  const shown = run([file('computer-stage.ps1'), '-IdleSeconds', '2'], { input: '{"t":"say","s":"Aura skriver"}\n{"t":"work","v":[1]}\n{"t":"work","v":[0]}\n{"t":"replay","s":"Hej @{\\n"}\n{"t":"char","v":[97]}\n{"t":"keys","v":[17,83]}\n{"t":"aim","v":[10,10,300,300]}\n{"t":"click","v":[300,300,0]}\n' });
   assert.equal(shown.status, 0, shown.stderr + shown.stdout);
   assert.deepEqual(JSON.parse(shown.stdout.trim()), { ready: true, leftOutOfScreenshots: true, clicksPassThrough: true, visible: true });
 });

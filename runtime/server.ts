@@ -3088,7 +3088,9 @@ const notifyPhone = async (action) => {
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {
       // "status" only reads a receipt that was already shown.
       const body = req.body || {}, target = body.code ? `${body.language}: ${body.code}` : body.path || body.query || body.name || body.expectedName || '';
-      return harnessGlass.during(name, () => workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void, processStarted: (info: { pid: number; program: string }) => void) => run(req, print, processStarted)));
+      // Only what a write or edit puts in a file is played back on the glass, never commands or output.
+      const written = name === 'write' ? { path: String(body.path || ''), text: body.content } : name === 'edit' ? { path: String(body.path || ''), text: body.newText } : undefined;
+      return harnessGlass.during(name, () => workWindow.during(String(body.chat || 'chat'), name, String(target), async (print: (chunk: Buffer) => void, processStarted: (info: { pid: number; program: string }) => void) => run(req, print, processStarted)), written);
     }));
   const liveView = createLiveView({
     access: () => linkWorkspace.accessLevel(),
