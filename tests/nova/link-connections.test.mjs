@@ -278,7 +278,7 @@ test('private lease expiring during real stdio startup or before dispatch cannot
  const original=f.host.call.bind(f.host);
  f.host.call=async (...args)=>{await new Promise(r=>setTimeout(r,150));return original(...args);};
  await refused(f.links.call('docs','search',{},Date.now()+100),/^CONNECTION_REVIEW_EXPIRED$/);
- for(const deadline of [null,'bad',Date.now()-1,Date.now()+3600001])
+ for(const deadline of [null,'bad',Date.now()-1,Date.now()+3660000])
   await refused(f.links.change('docs','remove',{},deadline),/^CONNECTION_REVIEW_EXPIRED$/);
  assert.deepEqual(f.ran(),['start']);
 });

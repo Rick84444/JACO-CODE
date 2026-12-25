@@ -3127,7 +3127,7 @@ const notifyPhone = async (action) => {
     const mode = String(req.body?.action || '');
     if (mode === 'check') return { receipt: await action.check() };
     if (mode === 'status') return { receipt: await action.status() };
-    if (mode === 'install') return { receipt: await action.install({ requestId: String(req.body?.requestId || '').slice(0, 80), chat: String(req.body?.chat || '').slice(0, 60) }) };
+    if (mode === 'install') return { receipt: await action.install({ requestId: String(req.body?.requestId || ''), chat: String(req.body?.chat || '').slice(0, 60) }) };
     throw Object.assign(new Error('UPDATE_ACTION_INVALID'), { status: 400 });
   }));
   app.post('/api/aura/workbench/link/workspace/activate', requireLocalUi, workspaceRoute('activate', req => linkWorkspace.activate({ chat: String(req.body?.chat || '').slice(0, 60) })));
