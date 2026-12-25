@@ -16,7 +16,6 @@ const PS = [
   '  103  102400 lsass',
   '  104   10240 JACO',
   '    1    8192 systemd',
-  'garbage line',
 ].join('\n');
 const noSleep = async () => {};
 
@@ -28,7 +27,7 @@ function tools({ rows = PS, killImpl } = {}) {
 }
 
 test('parsers: ps and Windows Get-Process JSON, RAM converted to MB, largest first', async () => {
-  assert.deepEqual(parsePs('  7  1024 /usr/bin/node\n'), [{ pid: 7, ramBytes: 1024 * 1024, name: 'node' }]);
+  assert.deepEqual(parsePs('  7  1024 /usr/bin/node\ngarbage line\n'), [{ pid: 7, ramBytes: 1024 * 1024, name: 'node' }]);
   assert.deepEqual(parseWindowsProcesses('{"Id":7,"ProcessName":"chrome","WorkingSet64":209715200}'),
     [{ pid: 7, ramBytes: 209715200, name: 'chrome' }]);
   assert.deepEqual(parseWindowsProcesses('not json'), []);
