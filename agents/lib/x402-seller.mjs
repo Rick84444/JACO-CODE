@@ -1,5 +1,5 @@
 // x402 seller side: agents pay for the repo scan in USDC on Base (operator 2026-10-02). The payment is
-// verified and settled by Coinbase's facilitator (CDP keys in .env, @coinbase/x402); funds go straight to
+// verified and settled by Coinbase's facilitator (CDP keys in .env, @coinbase/cdp-sdk/auth); funds go straight to
 // X402_PAY_TO. Settlement happens before the scan starts, because the buyer's signed authorization is
 // only valid for maxTimeoutSeconds; a paid scan that then fails is left for the operator to refund.
 import crypto from 'node:crypto';
@@ -66,8 +66,27 @@ export function paymentRequired(resourceUrl, env = process.env, { priceUsd = rep
 }
 export const encodeHeader = obj => Buffer.from(JSON.stringify(obj)).toString('base64');
 
+// Bound buyer-controlled metadata before the payment SDK sees it.
+const MAX_PAYMENT_HEADER_BYTES=16*1024,MAX_PAYMENT_ARRAY_ITEMS=256,MAX_PAYMENT_NODES=2048,MAX_PAYMENT_DEPTH=16;
 export function decodePayment(header) {
-  try { return JSON.parse(Buffer.from(String(header || ''), 'base64').toString('utf8')); } catch { return null; }
+  if(typeof header!=='string'||header.length===0||Buffer.byteLength(header,'utf8')>MAX_PAYMENT_HEADER_BYTES||
+     !/^[A-Za-z0-9+/_-]+={0,2}$/.test(header))return null;
+  try {
+    const payload=JSON.parse(Buffer.from(header,'base64').toString('utf8'));
+    if(!payload||typeof payload!=='object'||Array.isArray(payload))return null;
+    const pending=[{value:payload,depth:0}];let visited=0;
+    while(pending.length){
+      const {value,depth}=pending.pop();
+      if(++visited>MAX_PAYMENT_NODES||depth>MAX_PAYMENT_DEPTH)return null;
+      if(value&&typeof value==='object'){
+        if(Array.isArray(value)&&value.length>MAX_PAYMENT_ARRAY_ITEMS)return null;
+        const values=Object.values(value);
+        if(visited+pending.length+values.length>MAX_PAYMENT_NODES)return null;
+        for(const child of values)pending.push({value:child,depth:depth+1});
+      }
+    }
+    return payload;
+  }catch{return null;}
 }
 
 // The payment must be for exactly our requirements: a client cannot pick a cheaper asset, amount or
@@ -84,9 +103,18 @@ export const orderIdFor = header => `x4_${crypto.createHash('sha256').update(Str
 // The payment SDKs load only when a payment is actually verified. Listing orders, the offer and the
 // terms never need them, and not every JACO package ships them (Lite runs without them).
 export async function facilitatorClient(env = process.env) {
-  const { HTTPFacilitatorClient } = await import('@x402/core/http');
-  const { createFacilitatorConfig } = await import('@coinbase/x402');
-  return new HTTPFacilitatorClient(createFacilitatorConfig(env.CDP_API_KEY_ID, env.CDP_API_KEY_SECRET));
+  if (!env.CDP_API_KEY_ID || !env.CDP_API_KEY_SECRET) throw Error('X402_NOT_CONFIGURED');
+  // Use the supported CDP JWT and x402 HTTP interfaces directly. The SDK's
+  // x402 barrel also loads optional wallet/client peers unnecessary for a seller.
+  const { generateJwt } = await import('@coinbase/cdp-sdk/auth');
+  const { HTTPFacilitatorClient } = await import('@x402/core/server');
+  const apiKeyId=env.CDP_API_KEY_ID,apiKeySecret=env.CDP_API_KEY_SECRET;
+  const host='api.cdp.coinbase.com',base='/platform/v2/x402';
+  const headers=async(operation,method)=>({Authorization:`Bearer ${await generateJwt({apiKeyId,apiKeySecret,requestHost:host,requestPath:`${base}/${operation}`,requestMethod:method})}`});
+  return new HTTPFacilitatorClient({url:`https://${host}${base}`,createAuthHeaders:async()=>{
+    const [verify,settle,supported]=await Promise.all([headers('verify','POST'),headers('settle','POST'),headers('supported','GET')]);
+    return {verify,settle,supported};
+  }});
 }
 
 // Verify, then settle. Returns { ok, order, settlement } or { ok: false, error }.
