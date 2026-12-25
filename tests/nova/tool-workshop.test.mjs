@@ -26,7 +26,8 @@ function accept(calls, at, task, fields, code = 'export const fixture = true;\n'
   const dir = path.join(state, 'skills', task);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'tool.mjs'), code);
-  end(child, { ...fields, accepted: true, codeHash: codeDigest(code) });
+  const reviewHash = codeDigest(fs.readFileSync(path.join(args[args.indexOf('--tasks-dir')+1],task,'review.mjs')));
+  end(child, { ...fields, task, accepted: true, codeHash: codeDigest(code), reviewHash });
 }
 const review = "export const entry = 'double';\nexport const cases = [{ name: 'doubles', run: m => m.double(2) === 4 }];\n";
 
@@ -174,4 +175,52 @@ test('no model permission also blocks direct start before any process or job exi
   assert.throws(()=>w.start({requestId:'review-only-02',task:{ref:'csv-parse'}}), /WORKSHOP_MODEL_EXECUTION_DISABLED/);
   assert.equal(calls.length,0);
   assert.equal(w.catalog().jobs.length,0);
+});
+
+
+test('a prior job cannot silently substitute changed hidden tests for its pinned review', async () => {
+  const stateDir=tmp(), {calls,spawnImpl}=fakeSpawn();
+  let w=createToolWorkshop({agentsRoot:AGENTS,stateDir,spawnImpl});
+  const a=w.start({requestId:'review-pin-01',task:{id:'double',spec:'Export double(n).',review}});
+  const args=calls[0].args, dir=args[args.indexOf('--tasks-dir')+1];
+  end(calls[0].child,null,1);
+  // Same durable job, reconstructed with no model permission.
+  w=createToolWorkshop({agentsRoot:AGENTS,stateDir,spawnImpl,allowModels:()=>false});
+  assert.equal((await w.test({taskRef:a.id,code:'export function double(n){return n*2;}'})).accepted,true);
+  fs.writeFileSync(path.join(dir,'double','review.mjs'),review.replace('=== 4','=== 5'));
+  await assert.rejects(w.test({taskRef:a.id,code:'export function double(){return 5;}'}),/WORKSHOP_REVIEW_CHANGED/);
+  assert.equal(calls.length,1,'no additional model process');
+});
+
+test('acceptance output from an unsuccessful loop cannot become a verified job', () => {
+  const stateDir=tmp(), {calls,spawnImpl}=fakeSpawn(), finished=[];
+  const w=createToolWorkshop({agentsRoot:AGENTS,stateDir,spawnImpl,onFinish:job=>finished.push(job)});
+  const a=w.start({requestId:'loop-exit-01',task:{ref:'csv-parse'}});
+  const {args,child}=calls[0], code='export const fixture=1;';
+  const dir=path.join(args[args.indexOf('--state')+1],'skills','csv-parse');
+  fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'tool.mjs'),code);
+  end(child,{accepted:true,codeHash:codeDigest(code)},1);
+  assert.equal(w.status(a.id).state,'FAILED');
+  assert.equal(w.status(a.id).tool,undefined);
+  assert.equal(finished.length,1);
+  const b=w.start({requestId:'loop-exit-02',task:{ref:'csv-parse'}});
+  calls[1].child.emit('error',new Error('fixture process failure'));
+  end(calls[1].child,{accepted:true,codeHash:codeDigest(code)},0);
+  assert.equal(w.status(b.id).state,'FAILED');
+  assert.equal(w.status(b.id).tool,undefined);
+  assert.equal(finished.length,2,'one terminal event per job');
+});
+
+
+test('accepted loop evidence must carry the exact pinned review digest and task identity', () => {
+  const stateDir=tmp(), {calls,spawnImpl}=fakeSpawn();
+  const w=createToolWorkshop({agentsRoot:AGENTS,stateDir,spawnImpl});
+  const a=w.start({requestId:'review-result-01',task:{ref:'csv-parse'}});
+  const {args,child}=calls[0], code='export const fixture=1;';
+  const dir=path.join(args[args.indexOf('--state')+1],'skills','csv-parse');
+  fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'tool.mjs'),code);
+  end(child,{task:'csv-parse',accepted:true,codeHash:codeDigest(code),reviewHash:'0'.repeat(64)},0);
+  assert.equal(w.status(a.id).state,'FAILED');
+  assert.equal(w.status(a.id).error,'WORKSHOP_REVIEW_PROOF_MISMATCH');
+  assert.equal(w.status(a.id).tool,undefined);
 });

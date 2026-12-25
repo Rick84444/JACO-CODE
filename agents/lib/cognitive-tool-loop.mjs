@@ -338,7 +338,7 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
       }
     }
     const report = { schema: 'jaco.tool-loop-report/v1', runId, task: task.id, provider: client.provider, model: client.model,
-      accepted: Boolean(accepted), verifiedCodeHash: accepted?.report?.codeHash ?? null, stopReason, iterationsUsed: attempts.filter(a => a.iteration > 0).length, modelCalls,
+      accepted: Boolean(accepted), verifiedCodeHash: accepted?.report?.codeHash ?? null, verifiedReviewHash: accepted?.report?.reviewHash ?? null, stopReason, iterationsUsed: attempts.filter(a => a.iteration > 0).length, modelCalls,
       spentUsd: Number(spentUsd.toFixed(6)), costComplete: !unknownCost, useMemory, lessonPolicy, selection, lessonsOffered: lessons.length,
       promoted: Boolean(promotion), lessonsRecorded, lessons: lessonTexts, hintsOffered: notes.length,
       attempts, durationMs: Date.now() - started, ledgerTip: journal.events.at(-1).hash };
