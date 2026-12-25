@@ -1,4 +1,5 @@
 // Aura chat is a client of the canonical Aura cost engine; it does not own token prices.
+import { validPlannerModelId } from '../../../../agents/lib/planner-choice.mjs';
 import {
   auraProviderPrices, ollamaCloudPrices, ollamaCloudCostUsd, modelPrice, novaProviderCostUsd,
   auraCostQuote, auraCostSettlement, NOT_BILLED_FAILURE,
@@ -44,7 +45,7 @@ export function auraChatProviderCatalog(providers, env = process.env) {
 }
 
 export async function manualAuraProviderCompletion({ providerId, model, system, user, temperature = 0.2 }, { providers, economic, env = process.env, plan = null, background = false }) {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(model || '')) throw new Error('AURA_MODEL_INVALID');
+  if (!validPlannerModelId(model)) throw new Error('AURA_MODEL_INVALID');
   // The operator's own ChatGPT plan (chatgptPlanSession.mjs): included in their subscription, so no API spend is
   // reserved. It is offered only where the caller hands in the signed-in session.
   if (providerId === 'chatgpt-plan' && plan) {

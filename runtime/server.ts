@@ -4630,6 +4630,7 @@ const notifyPhone = async (action) => {
   // every open, and an unreachable provider must not make the list slow or empty.
   let connectedChoiceCache: { at: number; sig: string; value: Record<string, any> } = { at: 0, sig: '', value: {} };
   const connectedPlannerChoices = async (force = false) => {
+    connectedRuntime.providers.ensureDefaults();
     // A provider connected, or a key saved, since the last read changes the signature: the list is rebuilt at once.
     const sig = connectedRuntime.providers.list().map((p: any) => `${p.id}|${p.defaultModel}|${p.baseUrl}|${p.credentialConfigured}`).join(';');
     if (!force && sig === connectedChoiceCache.sig && Date.now() - connectedChoiceCache.at < 60_000) return connectedChoiceCache.value;
@@ -6428,7 +6429,9 @@ const notifyPhone = async (action) => {
     const canonical = await plannerState().catch(() => null);
     const scan = await connectedRuntime.providers.scan();
     const providers = auraChatProviderCatalog(connectedRuntime.providers).map((p: any) => ({
-      ...p, availability: scan.find((row: any)=>row.id===p.id)?.state || 'UNOBSERVED', observedAt: new Date().toISOString(),
+      ...p, availability: scan.find((row: any)=>row.id===p.id)?.state || 'UNOBSERVED',
+      observedAt: scan.find((row: any)=>row.id===p.id)?.observedAt || null,
+      catalogError: scan.find((row: any)=>row.id===p.id)?.error || null,
       models: scan.find((row: any)=>row.id===p.id)?.modelIds || [], configuredModels: p.models,
     }));
     res.json({ success: true, default: cloud.includes(preferred) ? `ollama:${preferred}` : 'seer', cloud,

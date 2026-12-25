@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { credential } from '../../../../agents/lib/secret-store.mjs';
 import { withLocalOllamaContext } from '../../../../agents/lib/ollama-native.mjs';
 import { CATALOG, catalogProvider, modelListHeaders, keyRefused } from './providerCatalog.mjs';
+import { readProviderModels } from './providerModelList.mjs';
 import { BRAINS, brainStatus, complete as cliComplete } from './cliBrains.mjs';
 
 const sha = value => crypto.createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
@@ -171,25 +172,13 @@ export class ProviderRegistry {
       const started = Date.now();
       let result;
       try {
-        const res = await fetch(`${trimSlash(p.baseUrl)}/models`, {
-          headers: { accept: 'application/json', ...modelListHeaders(p.baseUrl, this.key(p)) }, redirect: 'error', signal: AbortSignal.timeout(5000),
+        const listed = await readProviderModels(`${trimSlash(p.baseUrl)}/models`, {
+          headers: { accept: 'application/json', ...modelListHeaders(p.baseUrl, this.key(p)) }, timeoutMs: 20000,
         });
-        const body = await res.text();
-        const observation = {
-          providerId: p.id, status: res.status, latencyMs: Date.now() - started,
-          responseHash: sha(body), observedAt: new Date(started).toISOString(),
-        };
-        if (!res.ok) {
-          result = { ...observation, ok: false, models: [], keyRefused: keyRefused(res.status, body) };
-        } else {
-          let data;
-          try { data = JSON.parse(body)?.data; } catch {}
-          if (!Array.isArray(data) || data.some(x => typeof x?.id !== 'string' || !x.id.trim())) {
-            result = { ...observation, ok: false, models: [], error: 'PROVIDER_MODELS_INVALID' };
-          } else {
-            result = { ...observation, ok: true, models: [...new Set(data.map(x => x.id))].slice(0, 100) };
-          }
-        }
+        result = { providerId:p.id, status:listed.status, latencyMs:Date.now()-started,
+          responseHash:listed.responseHash, observedAt:new Date(started).toISOString(),
+          ok:listed.complete === true, models:listed.models, keyRefused:listed.refused,
+          ...(listed.error ? {error:listed.error} : {}) };
       } catch (error) {
         result = {
           providerId: p.id, ok: false, status: null, latencyMs: Date.now() - started,
@@ -222,7 +211,7 @@ export class ProviderRegistry {
       if (p.apiKeyEnv && !p.credentialConfigured && !local) return { id: p.id, active: false, state: 'NO_KEY', baseUrl: p.baseUrl, defaultModel: p.defaultModel, models: 0 };
       const r = await this.probe(p.id, { maxAgeMs });
       const state = r.ok ? 'ACTIVE' : p.kind === 'cli-login' ? 'NO_KEY' : r.keyRefused || keyRefused(r.status) ? 'KEY_REJECTED' : 'UNREACHABLE';
-      return { id: p.id, active: r.ok, state, baseUrl: p.baseUrl, defaultModel: p.defaultModel, models: r.models?.length || 0, modelIds: r.models || [], observedAt: r.observedAt || new Date().toISOString(), ms: r.latencyMs };
+      return { id: p.id, active: r.ok, state, baseUrl: p.baseUrl, defaultModel: p.defaultModel, models: r.models?.length || 0, modelIds: r.models || [], observedAt: r.observedAt || new Date().toISOString(), ms: r.latencyMs, ...(r.error ? { error:r.error } : {}) };
     }));
   }
 

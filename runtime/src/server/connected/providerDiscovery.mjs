@@ -3,8 +3,9 @@
 // host, anything else is probed for an OpenAI-compatible or Ollama API. Every request is recorded as
 // evidence, the key is only ever read from the environment, and no key value leaves this module.
 
-import { CATALOG as KNOWN, keyCandidates, catalogById, modelListHeaders, keyRefused } from './providerCatalog.mjs';
+import { CATALOG as KNOWN, keyCandidates, catalogById, modelListHeaders } from './providerCatalog.mjs';
 import { createHash } from 'node:crypto';
+import { readProviderModels } from './providerModelList.mjs';
 
 const NON_CHAT = /embed|whisper|tts|dall-e|image|moderation|rerank|audio|transcribe|vision-preview|guard/i;
 const trimSlash = value => String(value || '').replace(/\/+$/, '');
@@ -49,23 +50,6 @@ const candidatesFor = url => {
   return [...new Set(list.map(trimSlash))];
 };
 
-async function get(fetchImpl, href, headers, timeoutMs) {
-  const started = Date.now();
-  try {
-    const res = await fetchImpl(href, { headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
-    const text = await res.text();
-    let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
-    return { href, status: res.status, ms: Date.now() - started, json, refused: keyRefused(res.status, text) };
-  } catch (error) {
-    return { href, status: null, ms: Date.now() - started, error: error?.name === 'TimeoutError' ? 'TIMEOUT' : String(error?.message || error) };
-  }
-}
-
-const modelIds = json => {
-  const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : null;
-  return list ? list.map(m => (typeof m === 'string' ? m : m?.id || m?.name || m?.model)).filter(Boolean).map(String).slice(0, 200) : null;
-};
-
 /**
  * Find out what is behind a URL and how to talk to it.
  * Result `state`: READY (models listed), NEEDS_KEY (API answers 401/403 and no key in the
@@ -96,17 +80,18 @@ export async function discoverProvider(rawUrl, { env = process.env, fetchImpl = 
   })) throw new Error('PROVIDER_KEY_REQUIRES_HTTPS');
   let authWall = null;
   for (const base of bases) {
-    const r = await get(fetchImpl, `${base}/models`, headersFor(base), timeoutMs);
-    evidence.push({ url: r.href, status: r.status, ms: r.ms, ...(r.error ? { error: r.error } : {}) });
-    const models = r.status === 200 ? modelIds(r.json) : null;
+    const r = await readProviderModels(`${base}/models`, { fetchImpl, headers: headersFor(base), timeoutMs });
+    evidence.push(...r.evidence);
+    const models = r.complete ? r.models : null;
     if (models?.length) return result('READY', { baseUrl: base, models, defaultModel: pickDefaultModel(models, preferredModel) });
+    if (r.error && r.error !== 'PROVIDER_MODELS_INVALID' && r.status === 200) return result('UNREACHABLE', { baseUrl: base, models: [], defaultModel: preferredModel, error:r.error });
     if (r.refused && !authWall) authWall = base;
   }
   // Ollama's native listing, when the OpenAI-compatible path is closed or the URL was the bare host.
   if (!known) {
-    const r = await get(fetchImpl, `${url.origin}/api/tags`, headersFor(url.origin), timeoutMs);
-    evidence.push({ url: r.href, status: r.status, ms: r.ms, ...(r.error ? { error: r.error } : {}) });
-    const models = r.status === 200 ? modelIds(r.json) : null;
+    const r = await readProviderModels(`${url.origin}/api/tags`, { fetchImpl, headers: headersFor(url.origin), timeoutMs });
+    evidence.push(...r.evidence);
+    const models = r.complete ? r.models : null;
     if (models?.length) return result('READY', { baseUrl: `${url.origin}/v1`, models, defaultModel: pickDefaultModel(models, preferredModel), kind: 'ollama' });
   }
   // Without a model list (no key yet, or rejected) a known service still gets its usual model, so the
@@ -133,11 +118,11 @@ export async function identifyKey(key, { provider = '', fetchImpl = fetch, timeo
   if (!candidates.length) return { state: 'UNKNOWN_KEY', candidates: [], evidence: [] };
   if (candidates.length > 1) return { state: 'AMBIGUOUS', candidates: candidates.map(c => c.id), evidence: [] };
   const [entry] = candidates;
-  const r = await get(fetchImpl, `${entry.baseUrl}/models`, { accept: 'application/json', ...modelListHeaders(entry.baseUrl, value) }, timeoutMs);
-  const evidence = [{ url: r.href, status: r.status, ms: r.ms, ...(r.error ? { error: r.error } : {}) }];
+  const r = await readProviderModels(`${entry.baseUrl}/models`, { fetchImpl, headers: { accept: 'application/json', ...modelListHeaders(entry.baseUrl, value) }, timeoutMs });
+  const evidence = r.evidence;
   const base = { id: entry.id, apiKeyEnv: entry.apiKeyEnv, baseUrl: entry.baseUrl, evidence };
-  const models = r.status === 200 ? modelIds(r.json) : null;
+  const models = r.complete ? r.models : null;
   if (models) return { ...base, state: 'READY', models, defaultModel: pickDefaultModel(models, entry.defaultModel || '') };
   if (r.refused) return { ...base, state: 'KEY_REJECTED', models: [], defaultModel: entry.defaultModel || '' };
-  return { ...base, state: 'UNREACHABLE', models: [], defaultModel: entry.defaultModel || '' };
+  return { ...base, state: 'UNREACHABLE', models: [], defaultModel: entry.defaultModel || '', ...(r.error ? {error:r.error} : {}) };
 }

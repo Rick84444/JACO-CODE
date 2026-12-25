@@ -67,3 +67,14 @@ test('provider-aware context limits enlarge remote prompts without exceeding loc
   assert.equal(auraPromptByteLimit({local:false}),200000);
   assert.equal(auraPromptByteLimit({local:true,cloudRelay:true}),200000);
 });
+
+test('manual Aura and canonical planner accept the same connected model ID syntax',async()=>{
+ const f=fixture({local:true});
+ const model='vendor/model@revision+variant-'+ 'a'.repeat(120);
+ assert.ok(model.length>128 && model.length<=160);
+ const r=await manualAuraProviderCompletion({...prompt,model},{...f,env:PRICED_ENV});
+ assert.equal(r.model,model);assert.equal(f.calls[0].model,model);
+ assert.equal(f.calls.length,1);assert.equal(f.costs.length,0);
+ await assert.rejects(()=>manualAuraProviderCompletion({...prompt,model:'model\nother'},{...f,env:PRICED_ENV}),/AURA_MODEL_INVALID/);
+ assert.equal(f.calls.length,1);
+});
