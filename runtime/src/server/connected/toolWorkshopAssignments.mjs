@@ -49,6 +49,9 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
   const all = () => fs.readdirSync(dir).filter(f => /^asg-[a-f0-9-]{36}\.json$/.test(f)).map(f => read(f.slice(0, -5))).filter(Boolean)
     .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   const at = () => now().toISOString();
+  // One review per claim in this runtime. A replacement claim can proceed; the
+  // previous review must revalidate its durable lease before committing anything.
+  const inFlight = new Set();
 
   function project(a) {
     return { id: a.id, requestId: a.requestId, goalId: a.goalId, task: { id: a.task.id, spec: a.task.spec }, stage: a.stage, round: a.round,
@@ -122,7 +125,12 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
 
   async function submitTests(a, agent, review) {
     if (typeof review !== 'string' || !review.trim() || review.length > MAX_REVIEW) throw refuse('REVIEW_INVALID');
+    const claimId = a.lease.claimId;
     const check = await checkTests(review);
+    // The sandbox is asynchronous: the claim could have expired, been released,
+    // or been superseded. Reload the current assignment to fence the old result
+    // and retain events recorded while the reviewer was working.
+    a = held(claimId, agent);
     if (!check.accepted) { record(a, 'tests.refused', { agent, reason: String(check.reason).slice(0, 300) }); return { accepted: false, stage: 'TESTS', reason: check.reason }; }
     fs.writeFileSync(reviewFile(a.id), review, { mode: 0o600 });
     Object.assign(a, { reviewHash: sha(review), testsBy: agent, cases: check.total, codeSubmits: 0, lastFailure: null, lastCode: null });
@@ -131,7 +139,13 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
   }
   async function submitCode(a, agent, code) {
     if (typeof code !== 'string' || !code.trim() || code.length > MAX_CODE) throw refuse('CODE_INVALID');
+    const claimId = a.lease.claimId;
     const report = await testCode({ review: reviewFile(a.id), reviewHash: a.reviewHash, taskId: a.task.id }, code);
+    a = held(claimId, agent);
+    // Do not promote a candidate merely because a reviewer returned accepted.
+    if (typeof report?.accepted !== 'boolean' || (report.accepted === true && (report.codeHash !== sha(code) || report.reviewHash !== a.reviewHash ||
+        !Number.isSafeInteger(a.cases) || a.cases < 1 || report.passed !== a.cases || report.total !== a.cases)))
+      throw refuse('ASSIGNMENT_REVIEW_PROOF_MISMATCH', 409);
     a.codeSubmits = (a.codeSubmits || 0) + 1; a.lastCode = code; a.codeBy = agent;
     if (report.accepted) {
       fs.writeFileSync(toolFile(a.id), code, { mode: 0o600 });
@@ -166,7 +180,19 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
     list({ goalId } = {}) { return current().filter(a => !goalId || a.goalId === goalId).map(project); },
     get(id) {
       const a = load(id), out = project(a);
-      if (a.stage === 'DONE' && fs.existsSync(toolFile(a.id))) out.tool = fs.readFileSync(toolFile(a.id), 'utf8');
+      if (a.stage === 'DONE') {
+        try {
+          const tool = toolFile(a.id), review = reviewFile(a.id);
+          const codeStat = fs.lstatSync(tool), reviewStat = fs.lstatSync(review);
+          if (!codeStat.isFile() || !reviewStat.isFile() || codeStat.size > MAX_CODE * 4 || reviewStat.size > MAX_REVIEW * 4) throw Error();
+          const bytes = fs.readFileSync(tool), tests = fs.readFileSync(review);
+          if (bytes.length > MAX_CODE * 4 || tests.length > MAX_REVIEW * 4 || !a.codeHash || !a.reviewHash ||
+              sha(bytes) !== a.codeHash || sha(tests) !== a.reviewHash) throw Error();
+          out.tool = bytes.toString('utf8');
+          out.codeHash = a.codeHash;
+          out.reviewHash = a.reviewHash;
+        } catch { out.verificationError = 'ASSIGNMENT_TOOL_PROOF_UNAVAILABLE'; }
+      }
       return out;
     },
     /** Hand the agent its current role, or the oldest open one it may take; null when there is nothing for it. */
@@ -190,8 +216,13 @@ export function createAssignments({ dir, now = () => new Date(), providers = [],
      */
     async submit({ claimId, agent, review, code, verdict, reason } = {}) {
       const a = held(claimId, agent);
-      if (a.stage === 'TESTS') return submitTests(a, agent, review);
-      if (a.stage === 'CODE') return submitCode(a, agent, code);
+      if (a.stage === 'TESTS' || a.stage === 'CODE') {
+        if (inFlight.has(claimId)) throw refuse('ASSIGNMENT_SUBMIT_IN_PROGRESS', 409);
+        inFlight.add(claimId);
+        try {
+          return await (a.stage === 'TESTS' ? submitTests(a, agent, review) : submitCode(a, agent, code));
+        } finally { inFlight.delete(claimId); }
+      }
       if (!['code', 'tests'].includes(verdict)) throw refuse('VERDICT_INVALID');
       const why = String(reason || '').trim().slice(0, MAX_REASON);
       if (why.length < 5) throw refuse('REASON_REQUIRED');
