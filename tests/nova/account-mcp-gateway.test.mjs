@@ -1546,7 +1546,7 @@ test('public cached special tools fail closed without identity probe or device d
   const cases = [
     ['jaco_identity',{computer:PC}],
     ['jaco_processes',{computer:PC}],
-    ['jaco_kill_process',{computer:PC,pid:'123',expectedName:'fixture',requestId:'preview-stop001'}],
+    ['jaco_kill_process',{computer:PC,pid:'123',expectedName:'fixture',expectedBirth:'638000000000000000',requestId:'preview-stop001'}],
     ['jaco_activate',{computer:PC,requestId:'preview-activate001'}],
     ['jaco_command',{computer:PC,name:'git_status',requestId:'preview-command001'}],
     ['jaco_see',{computer:PC}],
@@ -2024,4 +2024,12 @@ test('private review-only goal uses durable local intake via authenticated gatew
  assert.equal((await call(b,{requestId:'review-goal-fixture-002'})).structuredContent.state,'UNKNOWN');assert.equal(dispatches,2);assert.equal(open().list().length,2);
  on=false;assert.equal((await call(a,{requestId:'review-goal-fixture-003'})).structuredContent.error,'GOAL_REVIEW_ONLY_DISABLED');assert.equal(open().list().length,2);
  assert.equal(pc.seen.filter(r=>r.path.includes('/start-goal')).length,0);
+});
+
+test('process stop receipts require exact PID, name, birth and verified termination before green status',async()=>{
+ const {processStopReceiptMatches}=await import('../../site/jacocode.com/mcp-gateway.mjs');
+ const request={pid:101,expectedName:'fixture.exe',expectedBirth:'638000000000000000'};
+ const receipt={status:'DONE',verified:true,result:'terminated',pid:101,name:'Fixture',birthId:request.expectedBirth};
+ assert.equal(processStopReceiptMatches(request,receipt),true);
+ for(const change of [{birthId:undefined},{birthId:'638000000000000001'},{pid:102},{name:123},{name:'other'},{verified:false},{status:'FAILED'},{result:'unknown'}])assert.equal(processStopReceiptMatches(request,{...receipt,...change}),false);
 });

@@ -119,3 +119,25 @@ test('Link protocol allows exactly the two process routes; health carries bounde
   assert.equal(health.topProcesses.length, 15);
   assert.deepEqual(health.topProcesses[0], { pid: 101, name: 'chrome', ramMb: 200, protected: false }, 'no arguments pass through');
 });
+
+test('remote stop requires exact birth, rechecks revoked mandate at native dispatch, and retains birth receipt', async t=>{
+ const identity={Id:101,ProcessName:'fixture',WorkingSet64:1048576,Birth:'638000000000000000',BirthUtc:'2026-12-25T10:00:00.0000000Z',Image:'C:\\fixture\\node.exe'};
+ let ws,actions,called=0,revoke=false;
+ const pt=createProcessTools({platform:'win32',selfPid:999,parentPid:998,
+  listRaw:async()=>{if(revoke)ws.revokeMandate();return JSON.stringify([identity]);},
+  ownedStopImpl:async()=>{called++;assert.ok(ws.receiptActions().some(a=>a.type==='process_kill'&&a.status==='approved'));return 'STOPPED';}});
+ ({ws,actions}=workspace(t,pt));
+ const set=()=>ws.setMandate({purpose:'Disposable fixture only',scope:['read','processes'],chat:'Aura'});
+ set();const args={pid:101,expectedName:'fixture',expectedBirth:identity.Birth,requireIdentity:true};
+ await assert.rejects(ws.killProcess({...args,expectedBirth:undefined}),/PROCESS_IDENTITY_REQUIRED/);
+ await assert.rejects(ws.killProcess({...args,expectedBirth:'638000000000000001'}),/PROCESS_CHANGED/);
+ revoke=true;await assert.rejects(ws.killProcess(args),/PROCESS_ACCESS_CHANGED/);assert.equal(called,0);
+ revoke=false;set();const done=await ws.killProcess(args);assert.equal(done.verified,true);assert.equal(done.birthId,identity.Birth);assert.equal(called,1);
+ assert.equal(ws.status(done.actionId).birthId,identity.Birth);
+ const durable=ws.receiptActions().find(a=>a.id===done.actionId);
+ assert.equal(durable.result.birthId,identity.Birth);
+ assert.equal(JSON.stringify(durable).includes(identity.Image),false);
+});
+test('remote stop does not fall back to non-atomic signal',async()=>{
+ const {t,killed}=tools();await assert.rejects(t.kill({pid:101,expectedName:'chrome',expectedBirth:'638000000000000000',requireIdentity:true}),/PROCESS_ATOMIC_STOP_UNAVAILABLE/);assert.deepEqual(killed,[]);
+});

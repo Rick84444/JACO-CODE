@@ -55,6 +55,8 @@ const tool = (name, title, scope, description, properties, required, annotations
   annotations: { title, ...annotations }, scope,
 });
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+import {processStopReceiptMatches} from './process-stop-receipt.mjs';
+export {processStopReceiptMatches};
 export const TOOLS = [
   tool('jaco_start', 'Get started with JACO', null, 'Public onboarding: return the JACO installer and account connection links before signing in. Use when the user is new or asks how to install or connect JACO. Does not access an account, device or private data.', {}, [], READ),
   tool('jaco_account', 'Account and computers', 'jaco.read', 'List computers paired with the authorized JACO account, online status, connected chats and the available JACO tools. An offline account returns JACO Link connection and installation guidance.', {}, [], READ),
@@ -62,8 +64,8 @@ export const TOOLS = [
   tool('jaco_computer_health', 'Computer health', 'jaco.read', 'Read the paired computer health: network, memory, disk, processor, installed AI clients and maintenance recommendations. Read-only; this tool does not change the computer.', { computer: COMPUTER }, [], READ),
   tool('jaco_processes', 'Processes and memory per process', 'jaco.tools', 'List the processes running on the user’s computer with RAM per process, largest first, and which ones are protected (system and JACO itself can never be stopped). Use it when memory is critical or the user asks what is eating RAM. Report pid, name and ramMb as given. To stop one, use jaco_kill_process if the local access setting permits it.',
     { limit: { type: 'string', pattern: '^[0-9]{1,3}$', description: 'How many processes, largest first. Up to 200, default 60.' }, computer: COMPUTER }, [], { ...READ, idempotentHint: false }),
-  tool('jaco_kill_process', 'Stop a process', 'jaco.write', 'Stop one named process when local action access permits it. The runtime may require a mandate on older installations. Pass expectedName from jaco_processes. Protected system and JACO processes are refused. A verified receipt reports the outcome.',
-    { pid: { type: 'string', pattern: '^[0-9]{1,10}$', description: 'Process id from jaco_processes.' }, expectedName: { type: 'string', minLength: 1, maxLength: 80, description: 'Process name from jaco_processes, checked again before stopping.' }, requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new request. Reuse it only to ask again about the same request: it is never sent twice.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, shown to the user.' }, computer: COMPUTER }, ['pid', 'expectedName', 'requestId'],
+  tool('jaco_kill_process', 'Stop a process', 'jaco.write', 'Stop one named process when local action access permits it. The runtime may require a mandate on older installations. Pass expectedName and expectedBirth from a fresh jaco_processes result with stopIdentityAvailable=true. Protected system and JACO processes are refused. A verified receipt reports the outcome.',
+    { pid: { type: 'string', pattern: '^[0-9]{1,10}$', description: 'Process id from jaco_processes.' }, expectedName: { type: 'string', minLength: 1, maxLength: 80, description: 'Process name from jaco_processes, checked again before stopping.' }, expectedBirth: { type:'string', pattern:'^[0-9]{12,20}$', description:'Exact opaque birthId from a fresh complete Windows process inventory.' }, requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new request. Reuse it only to ask again about the same request: it is never sent twice.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, shown to the user.' }, computer: COMPUTER }, ['pid', 'expectedName', 'expectedBirth', 'requestId'],
     { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }),
   tool('jaco_activate', 'Activate local JACO', 'jaco.write', 'Verify local JACO activation when local action access permits it. The runtime may require a mandate on older installations. Report AKTIVERAD only with a verified receipt. This cannot cold-start an offline computer.',
     { requestId: { type: 'string', pattern: REQUEST_ID.source, description: 'A new unique id for each new request. Reuse it only to ask again about the same request: it is never sent twice.' }, chat: { type: 'string', maxLength: 60, description: 'Which chat or assistant you are, shown to the user.' }, computer: COMPUTER }, ['requestId'],
@@ -522,7 +524,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     // different assistant label or explicitly naming the same computer is not a new edit.
     const requestIdentity = route === '/write'
       ? [route, target, { path: body.path, content: body.content, expectedHash: body.expectedHash }]
-      : [route, args.computer || '', body];
+      : route==='/kill-process'?[route,target,{pid:body.pid,expectedName:body.expectedName,expectedBirth:body.expectedBirth}]:[route, args.computer || '', body];
     const reserved = await admission.reserve({ requestId, target, goalHash: await sha(canonical(requestIdentity)) });
     if (reserved.state === 'DUPLICATE') {
       // Only an exact replay of this account's own write, bound to the same resolved
@@ -548,8 +550,9 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     if (reserved.state !== 'RESERVED') throw new Refusal('REQUEST_' + reserved.state, reserved.state === 'CONFLICT' ? conflict(reserved, 'request', 'the original JACO receipt') : reserved.state === 'RATE_LIMITED' ? 'Too many requests were sent in the last hour.' : 'The requestId is not valid.');
     let result;
     try { result = await account.call('POST', WORKSPACE_PATH + route, { body, target, timeoutMs: 50_000 }); }
-    catch (error) { if (error.message !== 'OUTCOME_UNKNOWN') { await settled(admission, { requestId, outcome: 'NOT_SENT' }); throw new Refusal(error.message, explain(error.message) + ' Nothing was written.'); } }
+    catch (error) { if(route==='/kill-process')return answer({state:'UNKNOWN',verified:false,message:'The stop outcome is unknown. Do not retry.'}); if (error.message !== 'OUTCOME_UNKNOWN') { await settled(admission, { requestId, outcome: 'NOT_SENT' }); throw new Refusal(error.message, explain(error.message) + ' Nothing was written.'); } }
     const code = text(result?.body?.error, 160);
+    if(route==='/kill-process'&&result&&result.status!==200)return answer({state:'UNKNOWN',verified:false,message:'The stop outcome was not verified. Do not retry.'});
     if (result && ((result.status >= 400 && result.status < 500) || ['PC_OFFLINE', 'SELECT_A_PC', 'TOO_MANY_PENDING_REQUESTS'].includes(code))) {
       await settled(admission, { requestId, outcome: 'NOT_SENT' });
       throw new Refusal(code || 'JACO_ERROR', explain(result.status === 404 && (!code || code === 'NOT_FOUND') ? 'REMOTE_RESOURCE_NOT_FOUND' : code) + (route === '/exec' ? (typeof result.body?.reason === 'string' ? ' Reason: ' + text(result.body.reason, 200) + '.' : '') : ' Nothing was written.'));
@@ -575,10 +578,13 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
         return answer({ state: 'UNKNOWN', actionId, verified: false,
           message: 'The received write receipt does not verify the requested bytes. The write may have happened. Do not send a new request; the same requestId can recover the original receipt.' });
       }
+      if(route==='/kill-process'&&!processStopReceiptMatches(body,result.body)) {
+        return answer({state:'UNKNOWN',actionId,verified:false,message:'The exact process termination receipt was not verified. Nothing will be retried automatically.'});
+      }
       if (route === '/screen-act') return screenAnswer({ state, actionId, outcome: text(result.body.screen?.outcome, 30), verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80) }, result.body.screen?.view, body.image !== false);
       return answer({ state, actionId,
         verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80), missionId: text(result.body.mission?.id, 80), sha256: text(result.body.sha256, 64), bytes: Number.isInteger(result.body.bytes) ? result.body.bytes : undefined,
-        ...(Number.isInteger(result.body.pid) ? { pid: result.body.pid, name: text(result.body.name, 80), ramMbBefore: Number(result.body.ramMbBefore) || 0, result: text(result.body.result, 40), error: text(result.body.error, 300) } : {}),
+        ...(Number.isInteger(result.body.pid) ? { pid: result.body.pid, name: text(result.body.name, 80), ...(route==='/kill-process'?{birthId:result.body.birthId}:{}), ramMbBefore: Number(result.body.ramMbBefore) || 0, result: text(result.body.result, 40), error: text(result.body.error, 300) } : {}),
          ...(result.body.receipt && typeof result.body.receipt === 'object' ? { receipt: { state: text(result.body.receipt.state, 30), at: text(result.body.receipt.at, 40), port: Number(result.body.receipt.port) || undefined, version: text(result.body.receipt.version, 30), heartbeat: text(result.body.receipt.heartbeat, 30), mandateId: text(result.body.receipt.mandateId, 80) } } : {}),
         ...(state === 'PENDING_APPROVAL' ? { next: 'Historical proposal from an older computer. Nothing has happened yet; the user still has to approve it there.' } : { output: text(result.body.output, 12000), exitCode: Number.isInteger(result.body.exitCode) ? result.body.exitCode : undefined, language: text(result.body.language, 10) || undefined, timedOut: result.body.timedOut === true || undefined, truncated: result.body.truncated === true || undefined, ranWithoutApproval: result.body.ranWithoutApproval === true }) });
     }
@@ -653,11 +659,11 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     },
     async jaco_processes(account, args) {
       const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/processes', { body: { limit: Number(args.limit) || 60 } });
-      return answer({ processes: (Array.isArray(body?.processes) ? body.processes : []).slice(0, 200).map(p => ({ pid: Number(p?.pid) || 0, name: text(p?.name, 80), ramMb: Number(p?.ramMb) || 0, protected: p?.protected === true, ...(p?.protectedReason ? { protectedReason: text(p.protectedReason, 40) } : {}) })),
+      return answer({ processes: (Array.isArray(body?.processes) ? body.processes : []).slice(0, 200).map(p => ({ pid: Number(p?.pid) || 0, name: text(p?.name, 80), ramMb: Number(p?.ramMb) || 0, protected: p?.protected === true, stopIdentityAvailable:p?.stopIdentityAvailable===true&&typeof p?.birthId==='string'&&/^\d{12,20}$/.test(p.birthId), ...(p?.stopIdentityAvailable===true&&typeof p?.birthId==='string'&&/^\d{12,20}$/.test(p.birthId)?{birthId:p.birthId}:{}), ...(p?.protectedReason ? { protectedReason: text(p.protectedReason, 40) } : {}) })),
         total: Number(body?.total) || 0, totalRamMb: Number(body?.totalRamMb) || 0, truncated: body?.truncated === true, collectedAt: text(body?.collectedAt, 40) });
     },
     jaco_kill_process(account, args, token) {
-      return propose(account, args, token, '/kill-process', { pid: Number(args.pid), expectedName: args.expectedName, chat: args.chat || '' });
+      return propose(account, args, token, '/kill-process', { pid: Number(args.pid), expectedName: args.expectedName, expectedBirth:args.expectedBirth, chat: args.chat || '' });
     },
     jaco_activate(account, args, token) {
       return propose(account, args, token, '/activate', { chat: args.chat || '' });
