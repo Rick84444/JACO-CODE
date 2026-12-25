@@ -77,23 +77,29 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
     return absolute;
   };
   // Write to a temp file, fsync, re-check the path, then rename over the target.
-  const atomicWrite = (relative, absolute, content) => {
+  const atomicWrite = (relative, absolute, content, expectedBefore) => {
     const temp = `${absolute}.${crypto.randomUUID()}.tmp`;
     // Preserve executable mode: a content-identical write must not silently
     // alter the Git tree and bypass post-write verification or the commit gate.
     const existingMode = fs.existsSync(absolute) ? fs.statSync(absolute).mode & 0o7777 : null;
-    let fd;
+    let fd, ownsScratch = false;
     try {
       fd = fs.openSync(temp, 'wx', 0o600);
+      ownsScratch = true;
       fs.writeFileSync(fd, content, 'utf8');
       if (existingMode !== null && process.platform !== 'win32') fs.fchmodSync(fd, existingMode);
       fs.fsyncSync(fd);
       fs.closeSync(fd); fd = undefined;
       resolvePath(relative);
+      // The target may have changed while the scratch file was prepared. Check
+      // again immediately before replacement; this is not a cross-process lock.
+      const current = fs.existsSync(absolute) ? sha(fs.readFileSync(absolute)) : null;
+      if (current !== expectedBefore) throw new Error('CODING_FILE_CHANGED');
       fs.renameSync(temp, absolute);
+      ownsScratch = false;
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
-      if (fs.existsSync(temp)) fs.unlinkSync(temp);
+      if (ownsScratch && fs.existsSync(temp)) fs.unlinkSync(temp);
     }
   };
   const git = args => execFileSync('git', args, { cwd: workspaceRoot, encoding: 'utf8', windowsHide: true, timeout: 60_000 }).trim();
@@ -104,7 +110,16 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
 
   const serviceDir = path.join(workspaceRoot, '.jaco', 'services');
   const serviceFile = id => path.join(serviceDir, `${id}.json`);
-  const readService = id => { const file=resolvePath(path.relative(workspaceRoot,serviceFile(id)));return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file,'utf8')) : null; };
+  const readServiceSnapshot = id => {
+    const file=resolvePath(path.relative(workspaceRoot,serviceFile(id)));
+    let bytes;
+    try { bytes=fs.readFileSync(file); } catch(error) {
+      if(error.code==='ENOENT') return {record:null,sha256:null};
+      throw error;
+    }
+    return {record:JSON.parse(bytes.toString('utf8')),sha256:sha(bytes)};
+  };
+  const readService = id => readServiceSnapshot(id).record;
   const owns = record => {
     if (!record || !Number.isInteger(record.pid) || record.pid < 1) return false;
     try { process.kill(record.pid,0); } catch { return false; }
@@ -132,7 +147,7 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
     } catch { return {ok:false,verified:false,state:'STARTING',pid:record.pid,url:record.url,error:'SERVICE_NOT_READY'}; }
   };
   const service = async (data, contract) => {
-    const spec=contract.services.find(s=>s.id===data.id);const existing=readService(data.id);
+    const spec=contract.services.find(s=>s.id===data.id);const snapshot=readServiceSnapshot(data.id);const existing=snapshot.record;
     if(!['win32','linux'].includes(process.platform))throw new Error('SERVICE_PLATFORM_UNSUPPORTED');
     if (data.action==='status') {
       if(owns(existing)&&existing.entry!==spec.entry)return {ok:false,verified:false,state:'STALE',error:'SERVICE_ENTRY_CHANGED'};
@@ -159,7 +174,14 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
       await new Promise((resolve,reject)=>{child.once('error',reject);child.once('spawn',resolve);});child.unref();
       record={pid:child.pid,birth:birth(child.pid),url:`http://127.0.0.1:${port}`,entry:spec.entry,entrySha256,sourceSha256,serviceId:spec.id,createdAt:new Date().toISOString()};
       // Store ownership before readiness. Retry reuses this process after executor restart.
-      atomicWrite(path.relative(workspaceRoot,serviceFile(spec.id)),serviceFile(spec.id),JSON.stringify(record));
+      try {
+        atomicWrite(path.relative(workspaceRoot,serviceFile(spec.id)),serviceFile(spec.id),JSON.stringify(record),snapshot.sha256);
+      } catch(error) {
+        // Another owner may have changed the record. Never leave our newly
+        // spawned child running without a recorded owner, or stop their PID.
+        if(owns(record)) child.kill('SIGTERM');
+        throw error;
+      }
     }
     for(let i=0;i<30;i++){const status=await serviceStatus(record,spec);if(status.state==='READY')return {...status,entrySha256,sourceSha256};if(status.state==='STOPPED')return status;await new Promise(r=>setTimeout(r,100));}
     return {ok:false,verified:false,state:'UNHEALTHY',pid:record.pid,url:record.url,error:'SERVICE_START_TIMEOUT'};
@@ -207,16 +229,27 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
           const absolute = resolvePath(data.path);
           const stat = fs.statSync(absolute);
           if (!stat.isFile() || stat.size > 512_000) throw new Error('CODING_READ_FILE_INVALID');
-          const content = fs.readFileSync(absolute, 'utf8');
-          return { ok: true, verified: true, path: data.path, bytes: Buffer.byteLength(content), sha256: sha(content), content };
+          // Hash the actual bytes, even when UTF-8 cannot represent them. A replacement character is
+          // not evidence that the original file still matches the receipt.
+          const raw = fs.readFileSync(absolute);
+          if (raw.length > 512_000) throw new Error('CODING_READ_FILE_INVALID');
+          const proof = { ok: true, verified: true, path: data.path, bytes: raw.length, sha256: sha(raw) };
+          try {
+            return { ...proof, content: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw) };
+          } catch {
+            return { ...proof, binary: true, message: 'File is not valid UTF-8; raw byte checksum only.' };
+          }
         }
         case 'repo-write': {
           const absolute = resolvePath(data.path);
           fs.mkdirSync(path.dirname(absolute), { recursive: true });
           resolvePath(data.path);
           const before = fs.existsSync(absolute) ? fs.readFileSync(absolute) : null;
-          atomicWrite(data.path, absolute, data.content);
-          const after = fs.readFileSync(absolute);
+          const beforeHash = before ? sha(before) : null;
+          if (data.expectedSha256 !== undefined && beforeHash !== data.expectedSha256) throw new Error('CODING_FILE_CHANGED');
+          atomicWrite(data.path, absolute, data.content, beforeHash);
+          const after = fs.readFileSync(resolvePath(data.path));
+          if (sha(after) !== sha(data.content)) throw new Error('CODING_WRITE_READBACK_MISMATCH');
           return { ok: true, verified: true, path: data.path, bytes: after.length, beforeSha256: before ? sha(before) : null, afterSha256: sha(after), implementationActor: actor };
         }
         // Exact text replacement (operator 2026-10-03, as Claude's Edit tool): the planner names the text
@@ -226,6 +259,8 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
           const stat = fs.statSync(absolute);
           if (!stat.isFile() || stat.size > 512_000) throw new Error('CODING_EDIT_FILE_INVALID');
           const originalBytes = fs.readFileSync(absolute);
+          const beforeHash = sha(originalBytes);
+          if (data.expectedSha256 !== undefined && beforeHash !== data.expectedSha256) throw new Error('CODING_FILE_CHANGED');
           // A lossy UTF-8 decode could make an edit appear byte-identical while
           // silently corrupting the file. Require valid text before editing.
           let before;
@@ -235,12 +270,23 @@ export function createCodingWorkspace({ root = process.cwd(), directoryMode = fa
           const crlf = before.includes('\r\n');
           const old = crlf && !before.includes(data.old) ? data.old.replace(/\r?\n/g, '\r\n') : data.old;
           const replacement = crlf && old !== data.old ? data.new.replace(/\r?\n/g, '\r\n') : data.new;
-          const count = before.split(old).length - 1;
+          const parts = before.split(old);
+          const count = parts.length - 1;
           if (count === 0) throw new Error('CODING_EDIT_OLD_NOT_FOUND');
           if (count > 1 && !data.replaceAll) throw new Error(`CODING_EDIT_OLD_NOT_UNIQUE:${count}`);
-          const content = data.replaceAll ? before.split(old).join(replacement) : before.replace(old, () => replacement);
-          atomicWrite(data.path, absolute, content);
-          const after = fs.readFileSync(absolute);
+          // Bound the resulting UTF-8 bytes before joining. Even a small file
+          // and a valid replacement can otherwise expand to gigabytes.
+          const replacements = data.replaceAll ? count : 1;
+          const outputBytes = originalBytes.length + replacements * (Buffer.byteLength(replacement) - Buffer.byteLength(old));
+          // UTF-16 surrogate boundaries can change encoding after replacement.
+          // Also bound the string length before materializing the result.
+          const outputUnits = before.length + replacements * (replacement.length - old.length);
+          if (outputBytes > 1_000_000 || outputUnits > 1_000_000) throw new Error('CODING_EDIT_OUTPUT_TOO_LARGE');
+          const content = data.replaceAll ? parts.join(replacement) : before.replace(old, () => replacement);
+          if (Buffer.byteLength(content) > 1_000_000) throw new Error('CODING_EDIT_OUTPUT_TOO_LARGE');
+          atomicWrite(data.path, absolute, content, beforeHash);
+          const after = fs.readFileSync(resolvePath(data.path));
+          if (sha(after) !== sha(content)) throw new Error('CODING_WRITE_READBACK_MISMATCH');
           return { ok: true, verified: true, path: data.path, replacements: data.replaceAll ? count : 1, bytes: after.length, beforeSha256: sha(originalBytes), afterSha256: sha(after), implementationActor: actor };
         }
         case 'repo-test': {
