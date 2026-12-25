@@ -1,6 +1,7 @@
 // Swedish for JACO Link. The English text is the key, so a missing word shows English instead of nothing.
 // Technical words are kept and explained where they are first met.
 export const SV = {
+  'Signing out': 'Loggar ut', 'Sign-out could not be confirmed. Retry Sign out.': 'Utloggningen kunde inte bekräftas. Försök logga ut igen.',
   'Full screen chat': 'Chatt i helskärm', 'Back': 'Tillbaka',
   'Terminal': 'Terminal',
   'New lines below': 'Nya rader nedanför',

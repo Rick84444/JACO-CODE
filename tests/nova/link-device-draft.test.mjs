@@ -44,3 +44,24 @@ test('revoking PC A while switching to PC B removes only the revoked device draf
   assert.equal(ctx.selected,'pc-b');assert.equal(ctx.preferred,'pc-b');
   assert.deepEqual(changes,[]);
 });
+test('logout failure is visible and does not reload into a still-authenticated session',async()=>{
+  let result={status:403,ok:false},reloads=0,closes=0,connectionAttempts=0,hostReads=0;
+  const drafts=new Map([['pc-a',{value:'private draft'}]]),notices=[],visibility=new Map();
+  const btn={disabled:false,addEventListener(type,fn){ctx.logout=fn;}};
+  const ctx=vm.createContext({signingOut:false,hostRequest:0,online:true,preferred:'pc-a',selected:'pc-a',deviceDrafts:drafts,
+    socket:{readyState:3,close(){closes++;}},reconnectTimer:1,clearTimeout(){},clearPending(){},changeDevice:next=>ctx.selected=next,
+    $:()=>btn,fetch:async()=>result,api:async()=>{hostReads++;return {hosts:[]};},
+    WebSocket:function(){connectionAttempts++;this.addEventListener=()=>{};},wsUrl:'wss://example.test',location:{reload(){reloads++;}},
+    state(){},show:(name,value)=>visibility.set(name,value),error:message=>notices.push(message),t:s=>s,setMobileChatFocus(){}});
+  const getHosts=source.slice(source.indexOf('async function getHosts()'),source.indexOf('async function refreshIdentity()'));
+  const connect=source.slice(source.indexOf('function connect()'),source.indexOf('function card('));
+  const logout=source.slice(source.indexOf("$('signout').addEventListener"),source.indexOf("$('retry').addEventListener"));
+  vm.runInContext(getHosts+connect+logout,ctx);
+  await ctx.logout();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reloads,0);assert.equal(drafts.size,0);assert.equal(btn.disabled,false);
+  assert.ok(notices.some(message=>message.includes('403')));assert.equal(visibility.get('workspace'),false);
+  ctx.connect();await ctx.getHosts();
+  assert.equal(connectionAttempts,0);assert.equal(hostReads,0);
+  result={status:204,ok:true};await ctx.logout();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reloads,1);assert.equal(closes,1,'closing the original socket is enough');
+});

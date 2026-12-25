@@ -19,7 +19,7 @@ const wsUrl=new URL('/link/ws?role=phone',location.href);
 wsUrl.protocol=location.protocol==='https:'?'wss:':'ws:';
 let preferred=null;
 let socket=null,hosts=[],selected=null,online=false,chatBusy=false,goalBusy=false,chatRefreshGen=0,reconnectTimer=null,activeView='core';
-let verifiedHost=null;
+let verifiedHost=null,signingOut=false;
 // Unsent text stays only in this tab, keyed to its intended computer.
 const deviceDrafts=new Map();
 const platform=(navigator.userAgentData?.platform||navigator.platform||'')+' '+navigator.userAgent;
@@ -56,7 +56,7 @@ async function api(route,options={}){
   return result;
 }
 function wsSend(method,path,body=undefined,{timeout=95000,onProgress=null}={}){
-  if(!socket||socket.readyState!==WebSocket.OPEN||!selected)
+  if(signingOut||!socket||socket.readyState!==WebSocket.OPEN||!selected)
     return Promise.reject(Error('PC_OFFLINE'));
   if(pending.size>LIMIT)return Promise.reject(Error('REMOTE_BUSY'));
   const id=crypto.randomUUID(),started=performance.now();
@@ -74,10 +74,11 @@ function clearPending(){
 const screenTerminal=createScreenTerminal(document,{t,into:$('screenTerm'),ask:()=>wsSend('GET','/api/aura/work/screen',undefined,{timeout:15000})});
 let hostRequest=0;
 async function getHosts(){
+  if(signingOut)return;
   const request=++hostRequest;
   try{
     const response=await api('/hosts');
-    if(request!==hostRequest)return;
+    if(signingOut||request!==hostRequest)return;
     hosts=(response.hosts||[]).filter(h=>h?.deviceId).slice(0,30);
     hostsReadable=true;
     const active=hosts.filter(h=>h.online);
@@ -100,7 +101,7 @@ async function getHosts(){
     if(!selected || socket?.readyState!==WebSocket.OPEN)text($('runtimeIdentity'),'Runtime not connected');
     else if($('runtimeIdentity').textContent==='Runtime not connected')text($('runtimeIdentity'),'Runtime not read yet');
     drawCore();
-  }catch(e){hostsReadable=false;verifiedHost=null;show('pair',true);show('workspace',false);state('Computer not responding','');renderLinkStart();text($('linkStartStatus'),'Could not read computers: '+e.message+'. Retry connection.');error('Could not read computers: '+e.message);}
+  }catch(e){if(signingOut||request!==hostRequest)return;hostsReadable=false;verifiedHost=null;show('pair',true);show('workspace',false);state('Computer not responding','');renderLinkStart();text($('linkStartStatus'),'Could not read computers: '+e.message+'. Retry connection.');error('Could not read computers: '+e.message);}
 }
 async function refreshIdentity(){
   const hostAtStart=selected;
@@ -126,11 +127,13 @@ async function refreshIdentity(){
   } finally {if(identityInFlight===hostAtStart)identityInFlight=null;}
 }
 function connect(){
+  if(signingOut)return;
   if(socket && [0,1].includes(socket.readyState))return;
   clearTimeout(reconnectTimer);
   socket=new WebSocket(wsUrl);
-  socket.addEventListener('open',()=>{online=true;error('');void getHosts().then(()=>{if(selected&&verifiedHost!==selected)void refreshIdentity();});});
+  socket.addEventListener('open',()=>{if(signingOut)return;online=true;error('');void getHosts().then(()=>{if(selected&&verifiedHost!==selected)void refreshIdentity();});});
   socket.addEventListener('message',event=>{
+    if(signingOut)return;
     let msg;try{msg=JSON.parse(event.data);}catch{return;}
     if(msg.type==='rpc_result'&&pending.has(msg.id)){
       const item=pending.get(msg.id);pending.delete(msg.id);clearTimeout(item.timer);
@@ -145,6 +148,7 @@ function connect(){
     else if(msg.type==='error')error('JACO Link: '+msg.error);
   });
   socket.addEventListener('close',()=>{
+    if(signingOut)return;
     desktopPreview?.clear();online=false;verifiedHost=null;identityError='';text($('buildInfo'),'Disconnected');state('Computer not responding','');
     show('pair',true);show('workspace',false);
     renderLinkStart();
@@ -153,7 +157,7 @@ function connect(){
     text($('runtimeIdentity'),'Runtime status out of date – the computer is not connected');
     clearPending();resetReadViews();reconnectTimer=setTimeout(connect,5000);
   });
-  socket.addEventListener('error',()=>{error('The connection dropped. JACO is trying to reconnect.');});
+  socket.addEventListener('error',()=>{if(signingOut)return;error('The connection dropped. JACO is trying to reconnect.');});
 }
 function card(title,body='',meta=''){
   const container=el('article','card');
@@ -703,10 +707,22 @@ $('revoke').addEventListener('click',async()=>{
     deviceDrafts.delete(revoked);error('');await getHosts();
   }catch(e){error('The revocation could not be confirmed: '+e.message);}
 });
-$('signout').addEventListener('click',()=>{
-  // Ends only this browser's site session. Paired computers stay paired; use Remove to revoke one.
-  changeDevice(null);deviceDrafts.clear();$('signout').disabled=true;socket?.close();
-  fetch('/auth/logout',{method:'POST',credentials:'same-origin'}).finally(()=>location.reload());
+$('signout').addEventListener('click',async()=>{
+  if($('signout').disabled)return;
+  // Ends only this browser's session. Paired computers stay paired.
+  $('signout').disabled=true;signingOut=true;online=false;hostRequest++;clearTimeout(reconnectTimer);
+  const old=socket;socket=null;changeDevice(null);deviceDrafts.clear();preferred=null;clearPending();old?.close();
+  setMobileChatFocus(false);show('workspace',false);show('pair',false);
+  state('Signing out','');error('');
+  try{
+    const response=await fetch('/auth/logout',{method:'POST',credentials:'same-origin'});
+    if(response.status!==204)throw Error('HTTP_'+response.status);
+    location.reload();
+  }catch(e){
+    // Stay locally disconnected; a failed network response is not a confirmed logout.
+    error(t('Sign-out could not be confirmed. Retry Sign out.')+' ('+String(e.message||e)+')');
+    $('signout').disabled=false;
+  }
 });
 $('retry').addEventListener('click',()=>{identityError='';if(socket?.readyState!==1)connect();void getHosts().then(()=>{if(selected)void refreshIdentity();});});
 $('host').addEventListener('change',event=>{preferred=event.target.value;
