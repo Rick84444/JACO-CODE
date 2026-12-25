@@ -3206,7 +3206,7 @@ const notifyPhone = async (action) => {
       missions = connectedRuntime.bus.listMissions(30).map((base: any) => {
         try {
           const current = connectedRuntime.novaMissions.get(base.id);
-          return { ...base, status: current.status, paused: current.paused, cancelRequested: current.cancelRequested };
+          return { ...base, status: current.status, phase: current.phase, planningDeferral: current.planningDeferral, paused: current.paused, cancelRequested: current.cancelRequested };
         } catch { return { ...base, status: 'UNOBSERVED' }; }
       });
     } catch { /* stays null: the page says it cannot be read */ }
@@ -3466,7 +3466,7 @@ const notifyPhone = async (action) => {
       const missions = missionRows.map((base: any) => {
         try {
           const current = connectedRuntime.novaMissions.get(base.id);
-          return { ...base, status: current.status, phase: current.phase, receipts: current.receipts, reviewAvailable: true,
+          return { ...base, status: current.status, phase: current.phase, receipts: current.receipts, reviewAvailable: true, planningDeferral: current.planningDeferral,
             paused: current.paused, cancelRequested: current.cancelRequested, steering: current.steering,
             hasUncertainOutcome: current.hasUncertainOutcome, pendingOperatorAction: Boolean(current.pendingOperatorAction),
             spendApprovalPending: current.spendApprovalPending, replanRequest: Boolean(current.replanRequest) };

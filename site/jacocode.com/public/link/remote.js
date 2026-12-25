@@ -359,6 +359,7 @@ async function refreshPlan(){
           const proof=planEvidence(node);
           const item=card(node.title||node.objective||'Step',node.objective||'',t(proof.label));
           if(proof.refs.length)item.append(el('p','proof-detail',t(proof.verified?'Verification references: ':'Reported references: ')+proof.refs.join(', ')));
+          if(node.blocker)item.append(el('p','proof-detail',String(node.blocker)));
           // A computer without the overview cannot say which state a mission is in: keep the two actions it always had.
           if(node.missionId&&!overview)controls(item,[steerAction(node.missionId),stopAction(node.missionId)]);
           li.append(item);
@@ -387,6 +388,7 @@ function stopAction(id){return {label:t('Stop'),danger:true,run:async()=>{if(!co
 function missionCard(mission){
   const can=missionControls(mission);
   const item=card(mission.goal||t('Mission'),'',t('Mission')+' · '+t(can.state));
+  if(can.state==='waiting'&&mission.planningDeferral?.code)item.append(el('p','proof-detail',t('Planning recovery')+' · '+mission.planningDeferral.code));
   const actions=[
     ...(can.pause?[{label:t('Pause'),run:()=>missionCall(mission.id,'pause',{},'The pause could not be confirmed: ')}]:[]),
     ...(can.resume?[{label:t('Resume'),run:()=>missionCall(mission.id,'resume',{},'The mission could not be confirmed resumed: ')}]:[]),

@@ -33,8 +33,8 @@ type TacticalStrategy = { status: 'HOLD' | 'RECOMMENDATION_ONLY'; reason: string
 // A chat receipt as the runtime projects it: the identical actionId/status/SHA-256/mandateId
 // the chat harness reports. Null hash or mandateId is shown as missing, never filled in.
 export type LinkReceipt = { actionId: string; createdAt: string | null; type: string | null; label: string; status: string; verified: boolean; sha256: string | null; mandateId: string | null; path: string | null; bytes: number | null };
-export type ObservedMission = { tacticalStrategy?: TacticalStrategy; identity: string; goal: string; status: string; verifiedActions: number; paused?: { at: string | null } | null; cancelRequested?: boolean; steeringRevision?: number | null; graphId?: string | null };
-export type MissionControlState = { live: boolean; pause: boolean; resume: boolean; steer: boolean; end: boolean; endGoal: boolean; state: 'working' | 'paused' | 'blocked' | 'verifying' | 'ending' | 'closed' };
+export type ObservedMission = { tacticalStrategy?: TacticalStrategy; identity: string; goal: string; status: string; phase?: string | null; planningDeferral?: { code: string; retryAt: number | null } | null; verifiedActions: number; paused?: { at: string | null } | null; cancelRequested?: boolean; steeringRevision?: number | null; graphId?: string | null };
+export type MissionControlState = { live: boolean; pause: boolean; resume: boolean; steer: boolean; end: boolean; endGoal: boolean; state: 'working' | 'waiting' | 'paused' | 'blocked' | 'verifying' | 'ending' | 'closed' };
 // Pure, so the rules are testable: pause only while Aura may act, resume only while paused, a change only while the
 // mission plans, end while it is not already ending, and end the goal only when the mission belongs to one.
 export function missionControlState(m: ObservedMission): MissionControlState {
@@ -47,12 +47,12 @@ export function missionControlState(m: ObservedMission): MissionControlState {
     steer: live && m.status === 'ACTIVE',
     end: live,
     endGoal: live && Boolean(m.graphId),
-    state: !live ? (m.cancelRequested ? 'ending' : 'closed') : paused ? 'paused' : m.status === 'ACTIVE' ? 'working' : m.status === 'BLOCKED' ? 'blocked' : 'verifying',
+    state: !live ? (m.cancelRequested ? 'ending' : 'closed') : paused ? 'paused' : m.status === 'ACTIVE' ? (m.planningDeferral?.code || m.phase === 'READY' ? 'waiting' : 'working') : m.status === 'BLOCKED' ? 'blocked' : 'verifying',
   };
 }
 export const UNDO_SECONDS = 8;
 const MISSION_STATE_WORD: Record<MissionControlState['state'], [string, string]> = {
-  working: ['arbetar', 'working'], paused: ['pausat', 'paused'], blocked: ['blockerat', 'blocked'],
+  working: ['arbetar', 'working'], waiting: ['väntar', 'waiting'], paused: ['pausat', 'paused'], blocked: ['blockerat', 'blocked'],
   verifying: ['väntar på verifiering', 'awaiting verification'], ending: ['avslutas', 'ending'], closed: ['avslutat', 'closed'],
 };
 type Plan = { id: string; strategicGoalId?: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
@@ -336,6 +336,7 @@ function MissionControls({ mission, onDone, compact = false }: { mission: Observ
       <span className={`text-xs uppercase tracking-widest ${stateColour}`}>{tr(...MISSION_STATE_WORD[can.state])}{mission.paused?.at ? ` · ${new Date(mission.paused.at).toLocaleTimeString()}` : ''}</span>
     </div>}
     {compact && <div className={`text-xs uppercase tracking-widest ${stateColour}`}>{tr('Uppdraget', 'The mission')} · {tr(...MISSION_STATE_WORD[can.state])}</div>}
+    {can.state==='waiting'&&mission.planningDeferral?.code&&<p className="text-xs text-amber-200">{tr('Väntar på planeringsåterhämtning','Waiting for planning recovery')}: {mission.planningDeferral.code}</p>}
     <div className="mt-2 flex flex-wrap gap-1.5">
       {can.pause && <button type="button" disabled={busy !== null} onClick={() => void pause()} className={`${button} border-amber-300/60 text-amber-100 hover:bg-amber-950/40`}>{busy === 'pause' ? '…' : tr('Pausa', 'Pause')}</button>}
       {can.resume && <button type="button" disabled={busy !== null} onClick={() => void resume()} className={`${button} border-sky-300/60 bg-sky-300 text-black hover:bg-sky-200`}>{busy === 'resume' ? '…' : tr('Återuppta', 'Resume')}</button>}

@@ -1,3 +1,4 @@
+import { planningDeferralCode } from './planning-deferral.mjs';
 // Nova's agent loop (operator 2026-10-09: "even with a brain it gets stuck at once"). The planner used
 // to make one isolated call per step and expect one exact JSON task back; a slightly different answer
 // was INVALID_PLAN, a tool outside the mission was TASK_NOT_ALLOWED, and either one cost the mission a
@@ -253,7 +254,7 @@ export async function runAgentMission({
     }
   };
   const end = async (outcome, release) => {
-    try { await withLease(lease => client.release(mission.id, { ...lease, ...(modelSteerVersion ? { steerVersion: modelSteerVersion } : {}), ...release })); }
+    try { await withLease(lease => client.release(mission.id, { ...lease, ...(modelSteerVersion ? { steerVersion: modelSteerVersion } : {}), ...release, ...(outcome.recovery === 'WAIT_PROVIDER' ? { deferredCode: planningDeferralCode(outcome.reason) } : outcome.recovery === 'WAIT_TOOL' ? { deferredCode: 'TOOL_TEMPORARILY_UNAVAILABLE' } : {}) })); }
     catch (error) {
       if (errorText(error).includes('NOVA_STEER_STALE')) {
         // A later operator instruction supersedes this model proposal.
@@ -296,7 +297,7 @@ export async function runAgentMission({
         const claimed = await client.claim(mission.id, owner);
         lease = { owner, token: claimed.token };
         const review = await preflight({ mission, lease });
-        await client.release(mission.id, lease);
+        await client.release(mission.id, review?.deferred ? { ...lease, ...(modelSteerVersion ? { steerVersion: modelSteerVersion } : {}), deferredCode: planningDeferralCode(review.reason) } : lease);
         lease = null;
         if (review?.deferred) return { executed: false, deferred: true, reason: String(review.reason || 'PREFLIGHT_DEFERRED').slice(0, 200) };
         if (review?.blocked) {

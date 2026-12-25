@@ -21,6 +21,7 @@ import { validateMcpCall } from '../../../../agents/lib/mcp-tools.mjs';
 import { mayAutoReplayTask } from '../../../../agents/lib/replay-semantics.mjs';
 import { isRecoverableToolHealthError } from '../../../../agents/lib/mission-health-policy.mjs';
 import { explicitModelPin, assertMissionModelPin } from '../../../../agents/lib/plan-model-authority.mjs';
+import { PLANNING_DEFERRAL_CODES, planningRetryDelay } from '../../../../agents/lib/planning-deferral.mjs';
 
 // Marks a result whose state changes must commit even though the call itself fails.
 class CommittedFailure { constructor(error) { this.error = error; } }
@@ -353,7 +354,7 @@ export class NovaMissionControl {
     if (!sessionColumns.has('budget_turn_base')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_turn_base INTEGER NOT NULL DEFAULT 0');
     if (!sessionColumns.has('budget_started_at')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_started_at INTEGER');
     this.transactionDepth = 0;
-    for (const name of ['create','claim','preflight','begin','finish','release','resolve','requestCancel','steer','recoverBlockedHealth','recoverModelSelection']) {
+    for (const name of ['create','claim','preflight','begin','finish','release','resolve','requestCancel','steer','recoverBlockedHealth','recoverModelSelection','resumePlanningDeferral']) {
       const operation=this[name].bind(this);
       this[name]=(...args)=> {
         if (this.transactionDepth) return operation(...args);
@@ -518,7 +519,7 @@ export class NovaMissionControl {
     // and one file read per task blocked the event loop for seconds.
     const permitted = (Array.isArray(base.metadata?.allowedTasks) ? base.metadata.allowedTasks : []).filter(t => this.allowedTasks.includes(t));
     return { ...base, phase: row.phase, turn: row.turn,
-      remainingBudget, planningBlocker,
+      remainingBudget, planningBlocker, planningDeferral: this.planningDeferral(id, base),
       pendingOperatorAction: this.pendingOperatorAction(id),
       spendApprovalPending: base.status === 'BLOCKED' && Boolean(spend && spend.seq > (lastResolution?.seq || 0) && spend.seq > (lastResult?.seq || 0)),
       hasUncertainOutcome: row.phase === 'INTERRUPTED' || proof.some(r => r.outcomeUnknown === true || (r.ok === true && r.verified !== true)),
@@ -660,6 +661,27 @@ export class NovaMissionControl {
   // executor's mission at the queue head never starves the other executor's work.
   commercialAllowed(mission, task = null) { return mission.source !== COMMERCIAL_SOURCE || this.commercialAuthorization(mission, task); }
 
+  // The event and lease release commit together. Board-owned work stays parked
+  // until its original board assignment is resumed, even after the timer expires.
+  planningDeferral(id, base = this.bus.getMission(id)) {
+    const event=this.bus.lastMissionEvent(id,'NOVA_PLANNING_DEFERRED');
+    if (!event || !PLANNING_DEFERRAL_CODES.has(event.payload?.code) || !Number.isSafeInteger(event.payload?.retryAt)) return null;
+    const later=Math.max(...['NOVA_ACTION_STARTED','NOVA_ACTION_RESULT','NOVA_PLANNING_DEFERRAL_RESUMED','NOVA_OPERATOR_RESOLUTION','NOVA_MODEL_SELECTION_REQUEUED'].map(t=>this.bus.lastMissionEvent(id,t)?.seq||0));
+    if (event.seq<=later || base?.status!=='ACTIVE') return null;
+    const boardOwned=base.source==='gameboard' && Boolean(base.metadata?.parent?.graphId && base.metadata?.parent?.nodeKey);
+    return { code:event.payload.code, retryAt:event.payload.retryAt, sequence:event.seq,
+      attempt:event.payload.attempt, waiting:boardOwned||event.payload.retryAt>this.now(), boardOwned };
+  }
+
+  resumePlanningDeferral(id, { sequence, assignmentId, graphId, moveKey } = {}) {
+    const m=this.get(id), d=m.planningDeferral;
+    if (!d || d.sequence!==sequence || !d.boardOwned || d.retryAt>this.now() ||
+        m.metadata?.parent?.graphId!==graphId || m.metadata?.parent?.nodeKey!==moveKey || this.findBoardAssignment(assignmentId,graphId,moveKey)!==id ||
+        m.status!=='ACTIVE'||m.phase!=='READY'||m.executionLeaseActive||m.hasUncertainOutcome||m.activeTask||m.paused||m.cancelRequested) return false;
+    this.bus.event('NOVA_PLANNING_DEFERRAL_RESUMED',{missionId:id,payload:{sequence}});
+    return true;
+  }
+
   current(executor = null) {
     this.recoverExpired();
     this.recoverBlockedHealth();
@@ -668,7 +690,7 @@ export class NovaMissionControl {
       const ids = this.db.prepare("SELECT s.mission_id FROM nova_sessions s JOIN missions m ON m.id=s.mission_id WHERE m.status='ACTIVE' ORDER BY " + QUEUE_ORDER).all();
       for (const { mission_id } of ids) {
         const mission = this.get(mission_id);
-        if (!mission.paused && this.commercialAllowed(mission) && (mission.metadata?.executor || 'nova') === executor) return mission;
+        if (!mission.paused && !mission.planningDeferral?.waiting && this.commercialAllowed(mission) && (mission.metadata?.executor || 'nova') === executor) return mission;
       }
       return null;
     }
@@ -677,7 +699,7 @@ export class NovaMissionControl {
     // not silently starve unrelated later work.
     for (const row of this.db.prepare("SELECT s.mission_id FROM nova_sessions s JOIN missions m ON m.id=s.mission_id WHERE m.status='ACTIVE' ORDER BY " + QUEUE_ORDER).all()) {
       const mission = this.get(row.mission_id);
-      if (!mission.paused && this.commercialAllowed(mission)) return mission;
+      if (!mission.paused && !mission.planningDeferral?.waiting && this.commercialAllowed(mission)) return mission;
     }
     return null;
   }
@@ -917,18 +939,30 @@ export class NovaMissionControl {
     return this.get(id);
   }
 
-  release(id, { owner, token, error = null, completionProposed = false, completionReason = null, replanRequest = null, steerVersion }) {
+  release(id, { owner, token, error = null, completionProposed = false, completionReason = null, replanRequest = null, deferredCode = null, steerVersion }) {
     const row = this.assertLease(id, owner, token);
     if (row.phase !== 'PLANNING') throw new Error('EXECUTION_REQUIRES_RECEIPT');
     // A stale model may always give back its lease, but may not complete, replan or
     // block a mission based on instructions that have already been superseded.
-    if (completionProposed || replanRequest || /^PLANNER_BLOCKED/.test(String(error || ''))) {
+    if (completionProposed || replanRequest || deferredCode || /^PLANNER_BLOCKED/.test(String(error || ''))) {
       const currentVersion = this.latestSteering(id)?.revision || 0;
       if ((currentVersion || steerVersion !== undefined) && steerVersion !== currentVersion) throw new Error('NOVA_STEER_STALE');
     }
     if (this.bus.lastMissionEvent(id,'NOVA_CANCEL_REQUEST')) {
       this.db.prepare("UPDATE nova_sessions SET owner=NULL,token=NULL,lease_until=NULL WHERE mission_id=?").run(id);
       this.finishRequestedCancel(id);
+      return this.get(id);
+    }
+    if (deferredCode !== null) {
+      if (!PLANNING_DEFERRAL_CODES.has(deferredCode) || completionProposed || replanRequest || error) throw new Error('PLANNING_DEFERRAL_INVALID');
+      // A PLANNING lease proves that no tool dispatch is outstanding. Do not
+      // mark this as a failed action, clear receipts, or reset the budget.
+      const previous=this.bus.lastMissionEvent(id,'NOVA_PLANNING_DEFERRED');
+      const latestAction=Math.max(this.bus.lastMissionEvent(id,'NOVA_ACTION_STARTED')?.seq||0,this.bus.lastMissionEvent(id,'NOVA_OPERATOR_RESOLUTION')?.seq||0);
+      const attempt=previous?.seq>latestAction && previous.payload?.code===deferredCode ? Math.min(4,Number(previous.payload.attempt||1)+1) : 1;
+      const retryAt=this.now()+planningRetryDelay(attempt);
+      this.db.prepare("UPDATE nova_sessions SET phase='READY',owner=NULL,token=NULL,lease_until=NULL WHERE mission_id=?").run(id);
+      this.bus.event('NOVA_PLANNING_DEFERRED',{missionId:id,payload:{code:deferredCode,attempt,retryAt}});
       return this.get(id);
     }
     if (completionProposed || replanRequest) assertMissionModelPin(this.get(id),this.modelChoice());

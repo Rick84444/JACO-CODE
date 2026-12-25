@@ -12,6 +12,8 @@ export function linkOverview({ missions = null, team = null, money = null } = {}
     missions: missions && missions.filter(m => LIVE.has(m?.status)).slice(0, 20).map(m => ({
       id: text(m.id, 160), goal: text(m.goal || m.title, 260), status: m.status,
       paused: Boolean(m.paused), cancelRequested: m.cancelRequested === true,
+      ...(typeof m.phase==='string'?{phase:text(m.phase,40)}:{}),
+      ...(m.planningDeferral?.waiting && /^[A-Z_]{1,80}$/.test(String(m.planningDeferral.code)) ? {planningDeferral:{code:m.planningDeferral.code,retryAt:Number.isSafeInteger(m.planningDeferral.retryAt)?m.planningDeferral.retryAt:null}}:{}),
     })),
     team: team && { paused: team.paused === true, tasks: (team.tasks || [])
       .filter(t => ['TAKEN', 'BLOCKED', 'OPEN'].includes(t?.status)).slice(0, 20).map(t => ({

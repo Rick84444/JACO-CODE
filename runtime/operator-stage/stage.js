@@ -641,6 +641,8 @@ function renderBoard(plan, subs) {
     NO_MISSION_GRAPH_YET: 'Goal received; no plan yet',
     NO_READY_MOVE: 'No ready step; check blockers',
     WAITING_MODEL: 'Reserved step: waiting for the selected model',
+    WAITING_PLANNING_RECOVERY: 'Reserved step: waiting for planning recovery',
+    WAITING_EXECUTOR: 'Step reserved; waiting for executor to act',
     WAITING_EXECUTOR_OPERATOR: 'Reserved step: waiting for your decision',
     EXECUTOR_BLOCKED: 'Reserved step: execution blocked',
   }[plan.pickup?.cause];

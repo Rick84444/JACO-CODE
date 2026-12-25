@@ -69,3 +69,12 @@ test('Link allows the new read and pause/resume, nothing wider', () => {
   assert.equal(permittedRemoteCall('GET', '/api/revenue/stripe'), false);
   assert.equal(permittedRemoteCall('POST', '/api/aura/workbench/missions/mission:1/review'), false);
 });
+
+
+test('a deferred or known READY mission is not counted as executing or waiting for operator approval',()=>{
+ const planned=linkOverview({missions:[{id:'one',goal:'Wait',status:'ACTIVE',phase:'READY',planningDeferral:{waiting:true,code:'NO_PLANNER_AVAILABLE',retryAt:123456,secret:'fixture'}},{id:'two',goal:'Queue',status:'ACTIVE',phase:'READY'}],team:{tasks:[]}});
+ assert.deepEqual(planned.missions[0].planningDeferral,{code:'NO_PLANNER_AVAILABLE',retryAt:123456});
+ assert.equal(missionControls(planned.missions[0]).state,'waiting');assert.equal(missionControls(planned.missions[1]).state,'waiting');
+ assert.equal(missionControls(planned.missions[0]).pause,true);
+ const overview=workOverview({plans:[],approvals:[],overview:planned});assert.equal(overview.team.rows.length,0);assert.equal(overview.waiting.items.length,0);
+});

@@ -314,12 +314,20 @@ export function withObservedBoardExecutors(view, getNovaMission) {
   return (view?.missions || []).map(mission=>({ ...mission, moves:(mission.moves || []).map(move=>{
     if (move.status!=='RESERVED') return move;
     const a=assignments.get(JSON.stringify([mission.id,move.key]));
-    if (a?.state==='INTERRUPTED') return {...move,executorObservation:{kind:'BLOCKED',code:'NOVA_LEASE_RECONCILIATION_REQUIRED'}};
+    if (a?.state==='INTERRUPTED' && a.outcome!=='PLANNING_DEFERRED') return {...move,executorObservation:{kind:'BLOCKED',code:'NOVA_LEASE_RECONCILIATION_REQUIRED'}};
     const ref=/^nova:(mission-[A-Za-z0-9_.:-]+)$/.exec(String(a?.handoff?.executor_ref || ''))?.[1];
-    if (!ref) return move;
-    let execution; try { execution=getNovaMission(ref); } catch { return move; }
+    const unobserved=()=>a?.state==='INTERRUPTED'?{...move,executorObservation:{kind:'BLOCKED',code:'NOVA_LEASE_RECONCILIATION_REQUIRED'}}:move;
+    if (!ref) return unobserved();
+    let execution; try { execution=getNovaMission(ref); } catch { return unobserved(); }
     const parent=execution?.metadata?.parent;
-    if (execution?.id!==ref || parent?.graphId!==mission.id || parent?.nodeKey!==move.key || execution.status!=='BLOCKED') return move;
+    if (execution?.id!==ref || parent?.graphId!==mission.id || parent?.nodeKey!==move.key) return unobserved();
+    if(execution.status==='ACTIVE' && execution.phase==='READY') {
+      const d=execution.planningDeferral;
+      if(d?.waiting && /^[A-Z_]{1,80}$/.test(String(d.code))) return {...move,executorObservation:{kind:'DEFERRED',code:d.code}};
+      if(a?.state==='INTERRUPTED') return unobserved();
+      if(!execution.executionLeaseActive) return {...move,executorObservation:{kind:'QUEUED',code:'NOVA_EXECUTOR_QUEUED'}};
+    }
+    if(execution.status!=='BLOCKED') return move;
     const modelCode=String(execution.planningBlocker?.code || '');
     const executorObservation=execution.hasUncertainOutcome ? {kind:'BLOCKED',code:'NOVA_OUTCOME_UNKNOWN'}
       : execution.paused || execution.pendingOperatorAction || execution.spendApprovalPending ? {kind:'OPERATOR',code:'NOVA_OPERATOR_DECISION_REQUIRED'}
@@ -361,8 +369,8 @@ export function boardMissionPlan(mission, { comments = [], skills = [], language
   const ageSeconds = running || executorBlock ? ageFor('RESERVED') : held ? ageFor('HELD') : ready ? ageFor('READY') : null;
   const pickup = mission.status !== 'ACTIVE' ? null
     : running ? { state: 'AURA_PICKED_UP', cause: 'MOVE_RESERVED', ageSeconds, stale: null, next: 'Aura has the mission graph and an executor holds a move.' }
-    : executorBlock ? { state:'AURA_PICKED_UP', cause:executorBlock.kind==='MODEL' ? 'WAITING_MODEL' : executorBlock.kind==='OPERATOR' ? 'WAITING_EXECUTOR_OPERATOR' : 'EXECUTOR_BLOCKED',
-      ageSeconds, stale:null, next:'Reserved executor is blocked: '+executorBlock.code+'. Preserve the assignment; do not retry an uncertain action.' }
+    : executorBlock ? { state:'AURA_PICKED_UP', cause:executorBlock.kind==='MODEL' ? 'WAITING_MODEL' : executorBlock.kind==='OPERATOR' ? 'WAITING_EXECUTOR_OPERATOR' : executorBlock.kind==='DEFERRED' ? 'WAITING_PLANNING_RECOVERY' : executorBlock.kind==='QUEUED' ? 'WAITING_EXECUTOR' : 'EXECUTOR_BLOCKED',
+      ageSeconds, stale:null, next:(executorBlock.kind==='DEFERRED' ? 'Reserved executor deferred planning: ' : executorBlock.kind==='QUEUED' ? 'Reserved move has no execution observed: ' : 'Reserved executor is blocked: ')+executorBlock.code+'. Preserve the assignment; do not retry an uncertain action.' }
     : held ? { state: 'AURA_PICKUP_PENDING', cause: 'WAITING_OPERATOR_APPROVAL', ageSeconds, stale: null, next: 'Mission graph exists; a move waits for the operator.' }
     : ready ? { state: 'AURA_PICKUP_PENDING', cause: 'QUEUED_FOR_EXECUTOR', ageSeconds, stale: ageSeconds === null ? null : ageSeconds > 600, next: 'Mission graph exists; waiting for an executor to take the next move.' }
     : { state: 'AURA_PICKUP_PENDING', cause: 'NO_READY_MOVE', ageSeconds: null, stale: null, next: 'No ready move observed; inspect blockers and dependencies before retrying.' };
