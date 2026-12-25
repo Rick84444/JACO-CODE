@@ -178,6 +178,13 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     const off = !image ? null : !imagesAllowed() ? 'SCREEN_IMAGES_NOT_ALLOWED' : !taskEnabled('screenshot') ? 'SCREEN_IMAGES_TURNED_OFF' : null;
     const { observed, open, ...picture } = image && !off ? await lookWithImage(hwnd)
       : await Promise.all([observeNow(hwnd), windowsNow()]).then(([observed, open]) => ({ observed, open, reason: off }));
+    // The user may turn observation or images off while we await a fresh frame.
+    // Consent is checked again after the last asynchronous boundary before delivery.
+    if (!taskEnabled('desktop-observe')) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
+    if (picture.image && (!imagesAllowed() || !taskEnabled('screenshot'))) {
+      delete picture.image;
+      picture.reason = !imagesAllowed() ? 'SCREEN_IMAGES_NOT_ALLOWED' : 'SCREEN_IMAGES_TURNED_OFF';
+    }
     const g = activeGrant(), can = allowed(g, observed.window.processName);
     const { elements, targets, omitted } = describeElements(observed.root, can ? capabilities(g) : { allow_expand: false }, { windowRect: observed.window.rect, title: observed.window.name });
     const viewId = `view-${crypto.randomUUID().slice(0, 12)}`;

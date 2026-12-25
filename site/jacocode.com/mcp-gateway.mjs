@@ -169,10 +169,40 @@ const settled = (admission, record) => admission.settle(record).catch(() => {});
 const conflict = (prior, what, where) => `This requestId was used for another ${what}${prior.outcome === 'UNKNOWN' ? `, and the outcome of that one is unknown. Check it with ${where} first. Only if this is a different ${what}, use a new requestId.` : '. Use a new one.'}`;
 const answer = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value });
 /** A view for any model: the facts as text, and the picture as a separate image block that a text-only client can ignore. */
-function screenAnswer(value, view) {
+// Keep the Worker independent of Node image decoders: validate bounded PNG
+// container structure and the declared dimensions before delivering pixels.
+const MAX_SCREEN_PNG = 130 * 1024;
+function validScreenPng(image) {
+  if (image?.mimeType !== 'image/png' || typeof image.data !== 'string' ||
+      image.data.length > Math.ceil(MAX_SCREEN_PNG / 3) * 4 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) return false;
+  try {
+    const data = Uint8Array.from(atob(image.data), c => c.charCodeAt(0));
+    if (data.length < 45 || data.length > MAX_SCREEN_PNG ||
+        ![137,80,78,71,13,10,26,10].every((v,i)=>data[i]===v)) return false;
+    const h = new DataView(data.buffer);
+    const typeAt = pos => String.fromCharCode(...data.slice(pos,pos+4));
+    const width=h.getUint32(16), height=h.getUint32(20);
+    if (h.getUint32(8)!==13 || typeAt(12)!=='IHDR' || width!==image.width || height!==image.height ||
+        !width || !height || width>8192 || height>8192 || width*height>16_777_216) return false;
+    let pos=8, idat=false;
+    while (pos+12<=data.length) {
+      const n=h.getUint32(pos), type=typeAt(pos+4), next=pos+12+n;
+      if (next>data.length) return false;
+      if (type==='IDAT' && n>0) idat=true;
+      if (type==='IEND') return n===0 && idat && next===data.length;
+      pos=next;
+    }
+  } catch { /* malformed base64 / PNG */ }
+  return false;
+}
+function screenAnswer(value, view, requested = true) {
   const { image, ...facts } = view && typeof view === 'object' ? view : {};
-  const pictured = image?.mimeType === 'image/png' && typeof image.data === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(image.data);
-  const result = answer({ ...value, ...facts, ...(pictured ? { image: { width: Number(image.width) || null, height: Number(image.height) || null, scale: Number(image.scale) || null, at: text(image.at, 40) } } : {}) });
+  const reason = !requested ? 'SCREEN_IMAGE_NOT_REQUESTED' : facts.imageUnavailable
+    || (value.state==='UNKNOWN' || value.outcome==='UNKNOWN' ? 'SCREEN_OUTCOME_UNKNOWN' : null);
+  const pictured = !reason && validScreenPng(image);
+  const result = answer({ ...value, ...facts, ...(pictured ? { image: { width: image.width, height: image.height, scale: Number(image.scale) || null, at: text(image.at, 40), frame: Number.isSafeInteger(image.frame) && image.frame >= 0 ? image.frame : null } }
+    : (reason || image ? { imageUnavailable: reason || 'SCREEN_IMAGE_INVALID' } : {})) });
   if (pictured) result.content.push({ type: 'image', data: image.data, mimeType: 'image/png' });
   return result;
 }
@@ -424,7 +454,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
       const actionId = text(result.body.actionId, 60);
       await settled(admission, { requestId, outcome: 'ACCEPTED', goalId: actionId });
       const state = text(result.body.status, 30) || 'PENDING_APPROVAL';
-      if (route === '/screen-act') return screenAnswer({ state, actionId, outcome: text(result.body.screen?.outcome, 30), verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80) }, result.body.screen?.view);
+      if (route === '/screen-act') return screenAnswer({ state, actionId, outcome: text(result.body.screen?.outcome, 30), verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80) }, result.body.screen?.view, body.image !== false);
       return answer({ state, actionId,
         verified: result.body.verified === true, mandateId: text(result.body.mandateId, 80), missionId: text(result.body.mission?.id, 80), sha256: text(result.body.sha256, 64), bytes: Number.isInteger(result.body.bytes) ? result.body.bytes : undefined,
         ...(Number.isInteger(result.body.pid) ? { pid: result.body.pid, name: text(result.body.name, 80), ramMbBefore: Number(result.body.ramMbBefore) || 0, result: text(result.body.result, 40), error: text(result.body.error, 300) } : {}),
@@ -501,7 +531,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     async jaco_see(account, args, token) {
       const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/screen-see', { body: { holder: await screenHolder(token), ...(args.window ? { window: Number(args.window) } : {}), image: args.image !== 'no' }, timeoutMs: 45_000 });
       const { success: _success, ...view } = body || {};
-      return screenAnswer({ state: 'OBSERVED' }, view);
+      return screenAnswer({ state: 'OBSERVED' }, view, args.image !== 'no');
     },
     async jaco_act(account, args, token) {
       return propose(account, args, token, '/screen-act', { holder: await screenHolder(token), viewId: args.viewId, element: Number(args.element), action: args.action,

@@ -1313,7 +1313,8 @@ test('workshop is not sent to an installed 0.25.5 computer', async () => {
 });
 
 test('jaco_see and jaco_act: any client, picture as its own block, the turn follows the sign-in, nothing is sent twice', async () => {
-  const w = world(), png = Buffer.from([137, 80, 78, 71]).toString('base64');
+  const {encodePng}=await import('../../runtime/src/server/connected/liveImage.mjs');
+  const w = world(), png = encodePng({width:10,height:5,data:Buffer.alloc(10*5*3,40)}).toString('base64');
   const view = { viewId: 'view-0123456789ab', window: { hwnd: 7, title: 'Notes', process: 'notepad' }, elements: [{ n: 1, type: 'Button', label: 'Save', can: ['click'] }], turn: { state: 'FREE' }, image: { data: png, mimeType: 'image/png', width: 10, height: 5, scale: 1, at: 'now' } };
   let reply = () => ({ success: true, ...view });
   const { seen } = await w.pc('alice', rpc => ({ status: 200, body: reply(rpc) }));
@@ -1340,4 +1341,26 @@ test('jaco_see and jaco_act: any client, picture as its own block, the turn foll
   const refused = await (await w.rpc(first, 'tools/call', { name: 'jaco_act', arguments: { ...args, holder: 'x' } })).json(); assert.match(refused.error.message, /unknown argument/);
   const reader = (await w.connect('alice', { ticked: ['jaco.read', 'jaco.tools'] })).tokens.access_token;
   assert.equal((await w.call(reader, 'jaco_act', args)).structuredContent.error, 'PERMISSION_MISSING');
+});
+
+test('gateway image blocks contain real fresh PNG bytes and never honor a conflicting image opt-out',async()=>{
+  const {encodePng}=await import('../../runtime/src/server/connected/liveImage.mjs');
+  const {decodePng}=await import('../../agents/lib/witness-perception.mjs');
+  const w=world(),token=(await w.connect('owner')).tokens.access_token;
+  let frame=1, mode='valid';
+  await w.pc('owner',async()=>{
+    const pixels=Buffer.alloc(24*20*3,frame===1?40:190);
+    const png=encodePng({width:24,height:20,data:pixels}).toString('base64');
+    return {status:200,body:{success:true,viewId:'view-fixture-'+frame,window:{hwnd:7,title:'Synthetic'},elements:[],
+      image:{mimeType:'image/png',data:mode==='bad'?'aGVsbG8=':png,width:mode==='wrongDimensions'?25:24,height:20,scale:1,at:new Date().toISOString(),frame}}};
+  });
+  const a=await w.call(token,'jaco_see',{window:'7'}); frame++;
+  const b=await w.call(token,'jaco_see',{window:'7'});
+  assert.equal(decodePng(Buffer.from(a.content[1].data,'base64')).data[0],40);
+  assert.equal(decodePng(Buffer.from(b.content[1].data,'base64')).data[0],190);
+  assert.equal(a.structuredContent.image.frame,1);
+  assert.equal(b.structuredContent.image.frame,2);
+  assert.equal((await w.call(token,'jaco_see',{window:'7',image:'no'})).content.length,1);
+  mode='bad'; assert.equal((await w.call(token,'jaco_see',{window:'7'})).content.length,1);
+  mode='wrongDimensions'; assert.equal((await w.call(token,'jaco_see',{window:'7'})).content.length,1);
 });

@@ -180,3 +180,13 @@ test('link workspace: permission, turn, receipts without the typed text, unknown
   const v = await silent.screenSee({ holder: 'a' }), lost = await silent.screenAct({ holder: 'a', viewId: v.viewId, element: numberOf(v, 'Save'), action: 'click' });
   assert.equal(lost.status, 'UNKNOWN'); assert.equal(silent.status(lost.actionId).status, 'UNKNOWN');
 });
+
+test('revoking image consent while a fresh frame is pending withholds the late pixels',async()=>{
+  const d=desktop();
+  const original=d.frame;
+  d.frame=()=>{ const frame=original(); d.images=false; return frame; };
+  const view=await d.session.see({holder:'a'});
+  assert.ok(!view.image,'no pixels after consent revocation');
+  assert.equal(view.imageUnavailable,'SCREEN_IMAGES_NOT_ALLOWED');
+  assert.equal(d.log.length,0);
+});
