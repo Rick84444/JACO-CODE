@@ -14,7 +14,7 @@ const SCOPES = Object.freeze({
 });
 export const REVIEWER_PREVIEW_TOOLS = Object.freeze(Object.keys(SCOPES));
 const KEYS = ['subject', 'deviceId', 'issuedAtMs', 'expiresAtMs', 'tools'];
-const subjectPattern = /^[A-Za-z0-9._:-]{1,160}$/;
+const subjectPattern = /^[A-Za-z0-9_-]{1,160}$/;
 const devicePattern = /^[A-Za-z0-9_-]{18,28}$/;
 
 /** Parse trusted server configuration. Any malformed/unknown setting closes the entire preview. */
@@ -39,7 +39,8 @@ export function parseReviewerPreview(raw) {
 /** Cheap preflight before even looking up an account's devices. Token must be verified by OAuth issuer. */
 export function reviewerCandidate(config, token, nowMs = Date.now()) {
   return Boolean(config && token && token.exempt === true && token.sub === config.subject &&
-    Number.isSafeInteger(nowMs) && nowMs >= config.issuedAtMs && nowMs < config.expiresAtMs);
+    Number.isSafeInteger(nowMs) && Number.isSafeInteger(token.expiresAt) && nowMs < token.expiresAt &&
+    nowMs >= config.issuedAtMs && nowMs < config.expiresAtMs);
 }
 function available(config, token, hosts, workshop, nowMs) {
   if (!reviewerCandidate(config, token, nowMs) || !Array.isArray(hosts) || !Array.isArray(token.scopes)) return [];

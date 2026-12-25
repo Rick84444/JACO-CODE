@@ -100,6 +100,15 @@ function world(overrides = {}) {
   const call = async (token, name, args = {}) => (await (await rpc(token, 'tools/call', { name, arguments: args })).json()).result;
   return { env, fetch, post, cookieFor, pc, consent, connect, refresh, rpc, call, acceptTerms };
 }
+// Explicit synthetic reviewer account/device, never a global test switch.
+const reviewerWorld = (sub, tools, overrides = {}) => world({
+  LINK_OWNER_EMAIL: sub + '@example.invalid',
+  MCP_REVIEWER_PREVIEW: JSON.stringify({ subject: sub, deviceId: PC, issuedAtMs: Date.now() - 1,
+    expiresAtMs: Date.now() + 60_000, tools }),
+  ...overrides,
+});
+const identityFixture = (workshop = { remoteEnabled: true, modelEnabled: false }) =>
+  ({ status: 200, body: { success: true, version: '0.25.25', capabilities: { toolWorkshop: workshop } } });
 const atLater = async (ms, run) => { const real = Date.now; try { Date.now = () => real() + ms; return await run(); } finally { Date.now = real; } };
 
 test('the gateway is off by default and never changes Link', async () => {
@@ -292,13 +301,13 @@ test('tokens stop after an hour and forged tokens never reach a room', async () 
 });
 
 test('each account reaches only its own computer', async () => {
-  const w = world(), a = await w.pc('anna', async () => ({ status: 200, body: { owner: 'anna' } })), b = await w.pc('bo', async () => ({ status: 200, body: { owner: 'bo' } }), PC2);
+  const w = world(), a = await w.pc('anna', async () => ({ status: 200, body: { type:'file',content:'anna' } })), b = await w.pc('bo', async () => ({ status: 200, body: { type:'file',content:'bo' } }), PC2);
   const anna = (await w.connect('anna')).tokens.access_token, bo = (await w.connect('bo')).tokens.access_token;
-  assert.equal((await w.call(anna, 'jaco_identity')).structuredContent.identity.owner, 'anna');
-  assert.equal((await w.call(bo, 'jaco_identity')).structuredContent.identity.owner, 'bo');
-  const cross = await w.call(anna, 'jaco_identity', { computer: PC2 });
+  assert.equal((await w.call(anna, 'jaco_read_file',{path:'fixture.txt'})).structuredContent.content, 'anna');
+  assert.equal((await w.call(bo, 'jaco_read_file',{path:'fixture.txt'})).structuredContent.content, 'bo');
+  const cross = await w.call(anna, 'jaco_read_file', { computer: PC2,path:'fixture.txt' });
   assert.equal(cross.isError, true); assert.equal(cross.structuredContent.error, 'COMPUTER_UNKNOWN');
-  assert.equal(a.probes.length, 1); assert.equal(b.probes.length, 1);
+  assert.equal(a.seen.length, 1); assert.equal(b.seen.length, 1);
   assert.deepEqual((await w.call(anna, 'jaco_account')).structuredContent.computers.map(c => c.computer), [PC]);
 });
 
@@ -394,16 +403,16 @@ test('no computer, offline, several computers and an old JACO each say what to d
   const refused = (await w.call(token, 'jaco_plan')).structuredContent;
   assert.equal(refused.error, 'NO_COMPUTER'); assert.equal(refused.installUrl, none.structuredContent.installUrl);
   const pc = await w.pc('owner', async () => ({ status: 403, body: { error: 'REMOTE_CALL_NOT_PERMITTED' } }));
-  const old = await w.call(token, 'jaco_connections');
+  const old = await w.call(token, 'jaco_read_file',{path:'fixture.txt'});
   assert.equal(old.isError, true, 'a refusal without version evidence must remain a refusal');
   assert.equal(old.structuredContent.error, 'REMOTE_CALL_NOT_PERMITTED');
   assert.equal(old.structuredContent.updateAvailable, undefined);
   assert.doesNotMatch(JSON.stringify(old.structuredContent), /too old/i);
-  const other = await w.pc('owner', async () => ({ status: 200, body: { second: true } }), PC2);
-  assert.equal((await w.call(token, 'jaco_identity')).structuredContent.error, 'SELECT_A_PC');
-  assert.equal((await w.call(token, 'jaco_identity', { computer: PC2 })).structuredContent.identity.second, true);
+  const other = await w.pc('owner', async () => ({ status: 200, body: { type:'file',content:'second' } }), PC2);
+  assert.equal((await w.call(token, 'jaco_read_file',{path:'fixture.txt'})).structuredContent.error, 'SELECT_A_PC');
+  assert.equal((await w.call(token, 'jaco_read_file', { computer: PC2,path:'fixture.txt' })).structuredContent.content, 'second');
   pc.host.close(); other.host.close();
-  const offline = (await w.call(token, 'jaco_identity')).structuredContent;
+  const offline = (await w.call(token, 'jaco_read_file',{path:'fixture.txt'})).structuredContent;
   assert.equal(offline.error, 'PC_OFFLINE'); assert.match(offline.installUrl, /\/link\/install\.html$/);
   const listed = (await w.call(token, 'jaco_account')).structuredContent;
   assert.equal(listed.computers.every(c => !c.online), true); assert.match(listed.installUrl, /\/link\/install\.html$/, 'paired computers that are all offline still get the link');
@@ -947,9 +956,9 @@ test('a stopped process is reported verified with its full type; an unverified s
 
 test('context reports permission gaps without dispatching ungranted reads', async () => {
   for (const ticked of [['jaco.read'], ['jaco.tools'], ['jaco.memory']]) {
-    const w = world(), token = (await w.connect('owner', { ticked })).tokens.access_token;
+    const w = reviewerWorld('owner',['jaco_context']), token = (await w.connect('owner', { ticked })).tokens.access_token;
     const pc = await w.pc('owner', async () => ({ status: 200, body: { success: true, entries: [], version: '0.25.0' } }));
-    const result = (await w.call(token, 'jaco_context')).structuredContent;
+    const result = (await w.call(token, 'jaco_context',{computer:PC})).structuredContent;
     assert.equal(result.computer, PC);
     assert.ok(Number.isFinite(Date.parse(result.observedAt)));
     assert.equal(result.parts.plan.reason, 'NO_DATA');
@@ -963,23 +972,23 @@ test('context reports permission gaps without dispatching ungranted reads', asyn
 });
 
 test('context does not interpret a degraded plan as an empty plan', async () => {
-  const w = world();
+  const w = reviewerWorld('owner',['jaco_context']);
   await w.pc('owner', async rpc => ({
-    status: 200, body: rpc.path === '/api/aura/plan' ? { plans: [], degraded: true } : {},
+    status: 200, body: rpc.path === '/api/aura/plan' ? { plans: [], degraded: true } : { version: '0.25.25' },
   }));
   const token = (await w.connect('owner', { ticked: [] })).tokens.access_token;
-  const context = (await w.call(token, 'jaco_context')).structuredContent;
+  const context = (await w.call(token, 'jaco_context',{computer:PC})).structuredContent;
   assert.equal(context.goals, null);
   assert.equal(context.parts.plan.reason, 'SEER_PLAN_UNAVAILABLE');
 });
 
 test('jaco_context gives one briefing and names what is missing instead of failing', async () => {
-  const w = world(), token = (await w.connect('owner')).tokens.access_token;
+  const w = reviewerWorld('owner',['jaco_context']), token = (await w.connect('owner')).tokens.access_token;
   await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.0' } }
     : rpc.path.endsWith('/workspace/read') ? { status: 403, body: { success: false, error: 'WORKSPACE_TOOLS_OFF' } }
     : rpc.path.endsWith('/memory/read') ? { status: 200, body: { success: true, entries: [{ id: 'm', at: 't', kind: 'note', chat: 'c', text: 'hi' }] } }
     : { status: 200, body: { success: true, plans: [] } });
-  const c = (await w.call(token, 'jaco_context')).structuredContent;
+  const c = (await w.call(token, 'jaco_context',{computer:PC})).structuredContent;
   assert.equal(c.identity.version, '0.25.0'); assert.equal(c.memory[0].text, 'hi'); assert.deepEqual(c.goals, []);
   const ws = c.missing.find(m => m.part === 'workspace');
   assert.equal(ws.reason, 'WORKSPACE_TOOLS_OFF'); assert.match(ws.hint, /Computer tools for assistants/);
@@ -987,14 +996,14 @@ test('jaco_context gives one briefing and names what is missing instead of faili
 
 test('jaco_context explains a default folder that could not be made, and an old runtime without one, as different things', async () => {
   for (const [error, pattern] of [['WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE', /could not create its default folder/], ['WORKSPACE_PROJECT_NOT_SELECTED', /Update JACO/]]) {
-    const w = world(), token = (await w.connect('owner')).tokens.access_token;
+    const w = reviewerWorld('owner',['jaco_context','jaco_search_files']), token = (await w.connect('owner')).tokens.access_token;
     await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? { status: 200, body: { version: '0.25.3' } }
       : rpc.path.includes('/workspace/') ? { status: error === 'WORKSPACE_DEFAULT_FOLDER_UNAVAILABLE' ? 503 : 403, body: { success: false, error } }
       : rpc.path.endsWith('/memory/read') ? { status: 200, body: { success: true, entries: [] } }
       : { status: 200, body: { success: true, plans: [] } });
-    const ws = (await w.call(token, 'jaco_context')).structuredContent.missing.find(m => m.part === 'workspace');
+    const ws = (await w.call(token, 'jaco_context',{computer:PC})).structuredContent.missing.find(m => m.part === 'workspace');
     assert.equal(ws.reason, error); assert.match(ws.hint, pattern);
-    const direct = await w.call(token, 'jaco_search_files', { query: 'jaco' });
+    const direct = await w.call(token, 'jaco_search_files', { computer:PC, query: 'jaco' });
     assert.equal(direct.isError, true); assert.equal(direct.structuredContent.error, error); assert.match(direct.structuredContent.message, pattern);
   }
 });
@@ -1248,25 +1257,24 @@ test('Nova admission retains its mission ID and degraded plan visibility through
   assert.equal(plan.goals[0].evidenceCount, 0);
 });
 
-test('tool workshop: a chat develops against hidden tests or hands the job to the computer, once per requestId', async () => {
-  const w = world();
-  const pc = await w.pc('owner', async rpc => rpc.path.endsWith('/develop/start')
+test('tool workshop: private review runs hidden tests, paid jobs and secrets are refused', async () => {
+  const w = reviewerWorld('owner',['jaco_develop_status','jaco_develop_test']);
+  const pc = await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? identityFixture() : rpc.path.endsWith('/develop/start')
     ? { status: 200, body: { success: true, job: { id: 'job-' + '0'.repeat(8) + '-0000-0000-0000-' + '0'.repeat(12), state: 'RUNNING', duplicate: rpc.body.requestId === 'request-again1' } } }
     : rpc.path.endsWith('/develop/test') ? { status: 200, body: { success: true, review: { accepted: false, passed: 3, total: 4, failed: [{ name: 'edge', error: 'expected 2' }] } } }
       : { status: 200, body: { success: true, tasks: [{ id: 'csv-parse', spec: 'Parse CSV' }], jobs: [] } });
   const token = (await w.connect('owner')).tokens.access_token;
-  assert.equal((await w.call(token, 'jaco_develop_status')).structuredContent.tasks[0].id, 'csv-parse');
+  assert.equal((await w.call(token, 'jaco_develop_status',{ computer:PC })).structuredContent.tasks[0].id, 'csv-parse');
   assert.deepEqual(pc.seen[0].body, {});
-  const tested = (await w.call(token, 'jaco_develop_test', { taskRef: 'csv-parse', code: 'export function parse() {}' })).structuredContent;
+  const tested = (await w.call(token, 'jaco_develop_test', { computer:PC, taskRef: 'csv-parse', code: 'export function parse() {}' })).structuredContent;
   assert.equal(tested.review.accepted, false); assert.equal(tested.review.failed[0].name, 'edge');
   assert.equal(pc.seen[1].path, '/api/aura/workbench/link/develop/test');
-  const started = (await w.call(token, 'jaco_develop_start', { requestId: 'request-first1', task: { ref: 'csv-parse' }, goalId: 'graph-1' })).structuredContent;
-  assert.equal(started.state, 'RUNNING'); assert.equal(started.duplicate, false); assert.match(started.message, /not done yet/);
-  assert.equal(pc.seen[2].body.goalId, 'graph-1'); assert.equal(pc.seen[2].body.requestId, 'request-first1');
-  assert.equal((await w.call(token, 'jaco_develop_start', { requestId: 'request-again1', task: { ref: 'csv-parse' } })).structuredContent.duplicate, true);
   const before = pc.seen.length;
-  assert.equal((await w.call(token, 'jaco_develop_start', { requestId: 'request-third1', task: { id: 'x' } })).structuredContent.error, 'TASK_INCOMPLETE');
-  assert.equal((await w.call(token, 'jaco_develop_test', { taskRef: 'csv-parse', code: 'const k = "ghp_' + 'a1'.repeat(18) + '"' })).structuredContent.error, 'SECRET_IN_CODE');
+  for (const requestId of ['request-first1','request-again1','request-third1']) {
+    const started = await w.call(token, 'jaco_develop_start', { computer:PC, requestId, task: { ref: 'csv-parse' } });
+    assert.equal(started.structuredContent.error,'TOOL_NOT_VERIFIED');
+  }
+  assert.equal((await w.call(token, 'jaco_develop_test', { computer:PC, taskRef: 'csv-parse', code: 'const k = "ghp_' + 'a1'.repeat(18) + '"' })).structuredContent.error, 'SECRET_IN_CODE');
   assert.equal(pc.seen.length, before, 'refused requests never reach the computer');
   const readOnly = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
   assert.equal((await w.call(readOnly, 'jaco_develop_start', { requestId: 'request-four1', task: { ref: 'csv-parse' } })).structuredContent.error, 'PERMISSION_MISSING');
@@ -1322,20 +1330,20 @@ test('workshop is not sent to an installed 0.25.5 computer', async () => {
 
 test('jaco_see and jaco_act: any client, picture as its own block, the turn follows the sign-in, nothing is sent twice', async () => {
   const {encodePng}=await import('../../runtime/src/server/connected/liveImage.mjs');
-  const w = world(), png = encodePng({width:10,height:5,data:Buffer.alloc(10*5*3,40)}).toString('base64');
+  const w = reviewerWorld('alice', ['jaco_see','jaco_act']), png = encodePng({width:10,height:5,data:Buffer.alloc(10*5*3,40)}).toString('base64');
   const view = { viewId: 'view-0123456789ab', window: { hwnd: 7, title: 'Notes', process: 'notepad' }, elements: [{ n: 1, type: 'Button', label: 'Save', can: ['click'] }], turn: { state: 'FREE' }, image: { data: png, mimeType: 'image/png', width: 10, height: 5, scale: 1, at: 'now' } };
   let reply = () => ({ success: true, ...view });
-  const { seen } = await w.pc('alice', rpc => ({ status: 200, body: reply(rpc) }));
+  const { seen } = await w.pc('alice', rpc => rpc.path === '/api/runtime/identity' ? identityFixture() : ({ status: 200, body: reply(rpc) }));
   const first = (await w.connect('alice')).tokens.access_token, second = (await w.connect('alice')).tokens.access_token;
-  const looked = await w.call(first, 'jaco_see', { window: '7' });
+  const looked = await w.call(first, 'jaco_see', { computer: PC, window: '7' });
   assert.deepEqual(looked.content.map(c => c.type), ['text', 'image']); assert.equal(looked.content[1].data, png);
   assert.ok(!looked.content[0].text.includes(png), 'the picture is not repeated as text'); assert.equal(looked.structuredContent.elements[0].label, 'Save');
   assert.equal(seen.at(-1).body.window, 7);
   reply = () => { const { image, ...plain } = view; return { success: true, ...plain, imageUnavailable: 'SCREEN_IMAGES_NOT_ALLOWED' }; };
-  const plain = await w.call(second, 'jaco_see', { image: 'no' });
+  const plain = await w.call(second, 'jaco_see', { computer: PC, image: 'no' });
   assert.equal(plain.content.length, 1); assert.equal(seen.at(-1).body.image, false);
   const holders = seen.map(r => r.body.holder); assert.match(holders[0], /^[a-f0-9]{32}$/); assert.notEqual(holders[0], holders[1], 'two sign-ins take turns');
-  const args = { viewId: view.viewId, element: '1', action: 'click', requestId: 'screen-click-0001', chat: 'Any model' };
+  const args = { computer: PC, viewId: view.viewId, element: '1', action: 'click', requestId: 'screen-click-0001', chat: 'Any model' };
   reply = () => ({ success: true, status: 'WAITING_FOR_TURN', turn: { heldBy: 'Claude', position: 1, retryAfterMs: 5000 } });
   const wait = await w.call(first, 'jaco_act', args); assert.equal(wait.structuredContent.state, 'WAITING_FOR_TURN'); assert.equal(wait.structuredContent.heldBy, 'Claude');
   reply = () => ({ success: true, actionId: 'action-1797890814531-71fec6b5', status: 'DONE', verified: true, screen: { outcome: 'CHANGED', view: { ...view, viewId: 'view-ba9876543210' } } });
@@ -1354,23 +1362,24 @@ test('jaco_see and jaco_act: any client, picture as its own block, the turn foll
 test('gateway image blocks contain real fresh PNG bytes and never honor a conflicting image opt-out',async()=>{
   const {encodePng}=await import('../../runtime/src/server/connected/liveImage.mjs');
   const {decodePng}=await import('../../agents/lib/witness-perception.mjs');
-  const w=world(),token=(await w.connect('owner')).tokens.access_token;
+  const w=reviewerWorld('owner',['jaco_see']),token=(await w.connect('owner')).tokens.access_token;
   let frame=1, mode='valid';
-  await w.pc('owner',async()=>{
+  await w.pc('owner',async rpc=>{
+    if(rpc.path==='/api/runtime/identity')return identityFixture();
     const pixels=Buffer.alloc(24*20*3,frame===1?40:190);
     const png=encodePng({width:24,height:20,data:pixels}).toString('base64');
     return {status:200,body:{success:true,viewId:'view-fixture-'+frame,window:{hwnd:7,title:'Synthetic'},elements:[],
       image:{mimeType:'image/png',data:mode==='bad'?'aGVsbG8=':png,width:mode==='wrongDimensions'?25:24,height:20,scale:1,at:new Date().toISOString(),frame}}};
   });
-  const a=await w.call(token,'jaco_see',{window:'7'}); frame++;
-  const b=await w.call(token,'jaco_see',{window:'7'});
+  const a=await w.call(token,'jaco_see',{computer:PC,window:'7'}); frame++;
+  const b=await w.call(token,'jaco_see',{computer:PC,window:'7'});
   assert.equal(decodePng(Buffer.from(a.content[1].data,'base64')).data[0],40);
   assert.equal(decodePng(Buffer.from(b.content[1].data,'base64')).data[0],190);
   assert.equal(a.structuredContent.image.frame,1);
   assert.equal(b.structuredContent.image.frame,2);
-  assert.equal((await w.call(token,'jaco_see',{window:'7',image:'no'})).content.length,1);
-  mode='bad'; assert.equal((await w.call(token,'jaco_see',{window:'7'})).content.length,1);
-  mode='wrongDimensions'; assert.equal((await w.call(token,'jaco_see',{window:'7'})).content.length,1);
+  assert.equal((await w.call(token,'jaco_see',{computer:PC,window:'7',image:'no'})).content.length,1);
+  mode='bad'; assert.equal((await w.call(token,'jaco_see',{computer:PC,window:'7'})).content.length,1);
+  mode='wrongDimensions'; assert.equal((await w.call(token,'jaco_see',{computer:PC,window:'7'})).content.length,1);
 });
 
 test('a repeated write recovers its own durable receipt without exposing another tool or repeating the write', async () => {
@@ -1462,4 +1471,159 @@ test('the same write can recover from another chat with a different label and ex
   assert.equal(second.structuredContent.state,'DONE'); assert.equal(second.structuredContent.actionId,actionId);
   assert.equal(pc.seen.filter(x=>x.path.endsWith('/workspace/write')).length,1);
   assert.equal((await w.call(b,'jaco_write_file',{...args,chat:'Aura',computer:PC,content:'changed'})).structuredContent.error,'REQUEST_CONFLICT');
+});
+
+test('public cached special tools fail closed without identity probe or device dispatch', async () => {
+  const w = world();
+  const pc=await w.pc('owner',async()=>identityFixture());
+  const token=(await w.connect('owner')).tokens.access_token;
+  const list=(await(await w.rpc(token,'tools/list',{})).json()).result.tools;
+  assert.deepEqual(list.map(t=>t.name).sort(),[...VERIFIED_TOOLS].sort());
+  for(const [name,args] of [
+    ['jaco_see',{computer:PC}],
+    ['jaco_act',{computer:PC,viewId:'view-0123456789ab',element:'1',action:'click',requestId:'preview-click001'}],
+    ['jaco_develop_test',{computer:PC,taskRef:'csv-parse',code:'export function parse() {}'}],
+    ['jaco_submit_goal',{computer:PC,goal:'Synthetic fixture',requestId:'preview-goal001'}],
+    ['jaco_kill_process',{computer:PC,pid:'123',expectedName:'fixture',requestId:'preview-stop001'}],
+    ['jaco_update_install',{computer:PC,requestId:'preview-install001'}],
+  ]) {
+    const result=await w.call(token,name,args);
+    assert.equal(result.isError,true,name);
+    assert.equal(result.structuredContent.error,'TOOL_NOT_VERIFIED',name);
+  }
+  assert.equal(pc.probes.length,0);
+  assert.equal(pc.seen.length,0);
+});
+
+test('private reviewer catalog isolates exact owner/device, expires, and never claims live verification', async () => {
+  const names=['jaco_see','jaco_act','jaco_identity'];
+  const w=reviewerWorld('owner',names);
+  const target=await w.pc('owner',async rpc=>rpc.path==='/api/runtime/identity'?identityFixture():({status:200,body:{success:true,viewId:'view-0123456789ab',elements:[]}}));
+  const other=await w.pc('owner',async()=>identityFixture(),PC2);
+  const strangerPc=await w.pc('other',async()=>identityFixture());
+  const owner=(await w.connect('owner')).tokens.access_token, stranger=(await w.connect('other')).tokens.access_token;
+  const catalog=async token=>(await(await w.rpc(token,'tools/list',{})).json()).result.tools;
+  assert.deepEqual((await catalog(stranger)).map(t=>t.name).sort(),[...VERIFIED_TOOLS].sort());
+  assert.equal(strangerPc.probes.length,0);
+  assert.equal((await w.call(stranger,'jaco_see',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  const found=await catalog(owner);
+  assert.deepEqual(found.map(t=>t.name).sort(),[...VERIFIED_TOOLS,...names].sort());
+  for(const name of names) {
+    const t=found.find(t=>t.name===name);
+    assert.ok(t.inputSchema.required.includes('computer'));
+    assert.match(t.description,/not yet live verified/);
+  }
+  const account=(await w.call(owner,'jaco_account')).structuredContent;
+  assert.deepEqual(account.toolAccess.verifiedTools,[...VERIFIED_TOOLS]);
+  assert.deepEqual(account.toolAccess.previewTools,names);
+  assert.equal(account.toolAccess.catalogTotal,13);
+  assert.equal(account.toolAccess.reviewerPreview.state,'PRIVATE_NOT_LIVE_VERIFIED');
+  assert.deepEqual(account.computers.find(c=>c.computer===PC).reviewerPreviewCandidates,names);
+  assert.equal(account.computers.find(c=>c.computer===PC2).reviewerPreviewCandidates,undefined);
+  assert.deepEqual(account.toolAccess.hiddenTools.filter(t=>names.includes(t.name)),[]);
+  const before=target.probes.length;
+  assert.equal((await w.call(owner,'jaco_see',{computer:PC2})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal((await w.call(owner,'jaco_see',{})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal((await w.call(owner,'jaco_context',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal(other.probes.length,0);
+  assert.equal(other.seen.length,0);
+  assert.equal(target.probes.length,before,'nonmatching preview does not touch the runtime');
+  assert.equal((await w.call(owner,'jaco_see',{computer:PC})).structuredContent.state,'OBSERVED');
+  assert.equal(target.seen.length,1);
+  assert.match(target.seen[0].path,/screen-see$/);
+  assert.equal(other.seen.length,0,'only the configured host received the request');
+  await atLater(120_000,async()=>{
+    assert.deepEqual((await catalog(owner)).map(t=>t.name).sort(),[...VERIFIED_TOOLS].sort());
+    assert.equal((await w.call(owner,'jaco_see',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  });
+  assert.equal(target.seen.length,1);
+});
+
+test('private reviewer catalog requires fresh runtime identity and scope; local model mode must be review-only', async () => {
+  const w=reviewerWorld('owner',['jaco_see','jaco_act','jaco_develop_status','jaco_develop_test']);
+  let mode='unknown', probeCount=0, flip=false;
+  const pc=await w.pc('owner',async rpc=>{
+    if(rpc.path==='/api/runtime/identity') {
+      probeCount++;
+      if(mode==='missing')return {status:200,body:{}};
+      if(mode==='old')return {status:200,body:{version:'0.25.0'}};
+      if(mode==='unknown')return identityFixture({remoteEnabled:true});
+      const modelEnabled=mode==='paid'||(flip&&probeCount%2===0);
+      return identityFixture({remoteEnabled:true,modelEnabled});
+    }
+    return {status:200,body:{success:true,review:{accepted:true,passed:4,total:4}}};
+  });
+  const token=(await w.connect('owner')).tokens.access_token;
+  const reader=(await w.connect('owner',{ticked:['jaco.read','jaco.tools']})).tokens.access_token;
+  const names=async t=>(await(await w.rpc(t,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  const testArgs={computer:PC,taskRef:'csv-parse',code:'export function parse() {}'};
+  assert.equal((await w.call(reader,'jaco_act',{computer:PC,viewId:'view-0123456789ab',element:'1',action:'click',requestId:'reader-click001'})).structuredContent.error,'PERMISSION_MISSING');
+  assert.equal((await names(reader)).includes('jaco_act'),false);
+  assert.equal((await names(token)).includes('jaco_develop_test'),false);
+  assert.equal((await w.call(token,'jaco_develop_test',testArgs)).structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal(pc.seen.length,0);
+  mode='paid';
+  assert.equal((await names(token)).includes('jaco_develop_test'),false);
+  assert.equal((await w.call(token,'jaco_develop_test',testArgs)).structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal(pc.seen.length,0);
+  mode='missing';
+  assert.equal((await names(token)).includes('jaco_see'),false);
+  assert.equal((await w.call(token,'jaco_see',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  mode='old';
+  assert.equal((await names(token)).includes('jaco_see'),false);
+  assert.equal((await w.call(token,'jaco_see',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  mode='review';
+  assert.equal((await names(token)).includes('jaco_develop_test'),true);
+  const verified=await w.call(token,'jaco_develop_test',testArgs);
+  assert.equal(verified.structuredContent.review.passed,4);
+  assert.equal(pc.seen.length,1);
+  assert.match(pc.seen[0].path,/develop\/test$/);
+  probeCount=0; flip=true;
+  const refused=await w.call(token,'jaco_develop_test',testArgs);
+  assert.equal(refused.structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal(pc.seen.length,1,'fresh mode switch withheld the test before dispatch');
+  assert.equal((await w.call(token,'jaco_develop_start',{computer:PC,requestId:'paid-preview001',task:{ref:'csv-parse'}})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal(pc.seen.length,1);
+});
+
+
+test('expiry while a private view is in flight withholds late data but preserves action receipt', async () => {
+  const {createMcpGateway}=await import('../../site/jacocode.com/mcp-gateway.mjs');
+  const {encodePng}=await import('../../runtime/src/server/connected/liveImage.mjs');
+  const real=Date.now, start=real();
+  const paint=encodePng({width:8,height:8,data:Buffer.alloc(8*8*3,40)}).toString('base64');
+  const view={viewId:'view-0123456789ab',window:{hwnd:7,title:'Synthetic'},elements:[],
+    image:{mimeType:'image/png',data:paint,width:8,height:8,scale:1,at:new Date().toISOString(),frame:1}};
+  for(const name of ['jaco_see','jaco_act']) {
+    let calls=0;
+    const token={sub:'synthetic-owner',exempt:true,expiresAt:start+3600000,scopes:['jaco.read','jaco.tools','jaco.write'],grant:'fixture-grant'};
+    const gateway=createMcpGateway({origin:ORIGIN,verify:async()=>token,
+      reviewerPreviewConfig:JSON.stringify({subject:token.sub,deviceId:PC,issuedAtMs:start-1,expiresAtMs:start+1000,tools:[name]}),
+      link:()=>({hosts:async()=>[{deviceId:PC,online:true}],call:async(method,path)=>{
+        if(path==='/api/runtime/identity')return identityFixture();
+        calls++;
+        Date.now=()=>start+2000;
+        return {status:200,body:name==='jaco_act'
+          ?{success:true,status:'DONE',actionId:'action-1797890814531-71fec6b5',verified:true,screen:{outcome:'CHANGED',view}}
+          :{success:true,...view}};
+      }}),
+      changes:()=>({reserve:async()=>({state:'RESERVED'}),settle:async()=>({})})});
+    const args=name==='jaco_see'?{computer:PC,window:'7'}
+      :{computer:PC,viewId:'view-0123456789ab',element:'1',action:'click',requestId:'late-preview-action001'};
+    try {
+      const result=(await(await gateway.handle(new Request(ORIGIN+'/mcp',{method:'POST',
+        headers:{'content-type':'application/json',authorization:'Bearer '+'fixture'.repeat(10)},
+        body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}))).json()).result;
+      assert.equal(calls,1);
+      assert.equal(result.content.some(c=>c.type==='image'),false);
+      assert.ok(!JSON.stringify(result).includes(paint));
+      if(name==='jaco_see')assert.equal(result.structuredContent.error,'TOOL_NOT_VERIFIED');
+      else {
+        assert.equal(result.structuredContent.state,'DONE');
+        assert.equal(result.structuredContent.actionId,'action-1797890814531-71fec6b5');
+        assert.equal(result.structuredContent.verified,true);
+        assert.equal(result.structuredContent.resultViewWithheld,true);
+      }
+    } finally { Date.now=real; }
+  }
 });

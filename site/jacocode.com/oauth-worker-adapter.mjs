@@ -91,7 +91,7 @@ export async function handleGateway(request, env, url) {
   }
   const issuer = issuerFor();
   const gateway = createMcpGateway({
-    origin, verify: issuer.verify, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
+    origin, verify: issuer.verify, reviewerPreviewConfig: env.MCP_REVIEWER_PREVIEW, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt, exempt: token.exempt === true }),
     assistants: token => grants(token.sub).list({}),
     goals: token => admissionOps(env, token, GOAL_INTAKE_OPS, '/goals'),

@@ -4,7 +4,7 @@ import { parseReviewerPreview, reviewerCandidate, reviewerPreviewCatalog, review
 
 const NOW = 1798196400000;
 const PC = 'abcdefghijklmnopqrst', OTHER = 'bbcdefghijklmnopqrst';
-const token = { sub: 'synthetic-owner', exempt: true, scopes: ['jaco.read','jaco.tools','jaco.write'] };
+const token = { sub: 'synthetic-owner', exempt: true, expiresAt: NOW + 3600000, scopes: ['jaco.read','jaco.tools','jaco.write'] };
 const data = { subject: token.sub, deviceId: PC, issuedAtMs: NOW - 1, expiresAtMs: NOW + 60000,
   tools: ['jaco_see','jaco_act','jaco_develop_status','jaco_develop_test'] };
 const cfg = (v = {}) => parseReviewerPreview(JSON.stringify({...data, ...v}));
@@ -35,7 +35,7 @@ test('one verified owner, one explicitly paired online device, explicit allowlis
   assert.equal(allows('jaco_identity'),false);
   assert.equal(allows('jaco_see',OTHER),false);
   assert.equal(reviewerPreviewAllows(cfg(),token,hosts,workshop,'jaco_see',undefined,NOW),false);
-  for (const t of [{...token,sub:'other'}, {...token,exempt:false}, {...token,exempt:'true'}, null]) {
+  for (const t of [{...token,sub:'other'}, {...token,exempt:false}, {...token,exempt:'true'}, {...token,expiresAt:NOW}, {...token,expiresAt:undefined}, null]) {
     assert.equal(reviewerCandidate(cfg(),t,NOW),false);
     assert.deepEqual(reviewerPreviewCatalog(cfg(),t,hosts,workshop,NOW),[]);
   }
