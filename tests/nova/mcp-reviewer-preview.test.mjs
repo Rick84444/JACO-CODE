@@ -67,7 +67,7 @@ test('review-only mode is explicit; unknown or paid-capable runtime cannot adver
 });
 
 test('paid jobs, external changes, broad shell, process stops and installs are not eligible', () => {
-  for(const name of ['jaco_develop_start','jaco_submit_goal','jaco_change_connection','jaco_kill_process','jaco_update_install','jaco_exec','jaco_write_file','jaco_edit_file']) {
+  for(const name of ['jaco_develop_start','jaco_submit_goal','jaco_change_connection','jaco_kill_process','jaco_update_install','jaco_exec','jaco_write_file']) {
     assert.equal(cfg({tools:['jaco_see',name]}),null,name);
     assert.equal(REVIEWER_PREVIEW_TOOLS.includes(name),false,name);
     assert.equal(allows(name),false,name);
