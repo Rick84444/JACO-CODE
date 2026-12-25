@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {downloadPinnedRig} from './aura-rig-download.mjs';
 
 export const SOURCE='https://raw.githubusercontent.com/met4citizen/TalkingHead/1563de184c19b310de4b636664d5835e2c74dbba/avatars/mpfb.glb';
 export const BLOB='cd2ebbe1fe8bcbf3d5b2dfbf1262a7f76814e68f';
@@ -52,7 +53,7 @@ const output=resolve(process.argv[2]||fileURLToPath(new URL('../public/branding/
 const expected='ac10ed2361d02634524cf3e0d1c8b5e6ec10bc67d9a589c5567c6b873bd8307d';
 let existing;try{existing=await readFile(output)}catch(e){if(e.code!=='ENOENT')throw e;}
 if(existing&&sha256(existing)===expected){console.log('Aura rig ready: '+expected);process.exit(0);}
-let source;if(process.env.JACO_AURA_RIG_SOURCE)source=await readFile(process.env.JACO_AURA_RIG_SOURCE);else{const response=await fetch(SOURCE,{signal:AbortSignal.timeout(120000)});if(!response.ok)throw Error('AURA_RIG_DOWNLOAD_'+response.status);source=Buffer.from(await response.arrayBuffer());}
+let source;if(process.env.JACO_AURA_RIG_SOURCE)source=await readFile(process.env.JACO_AURA_RIG_SOURCE);else source=await downloadPinnedRig(SOURCE,SIZE);
 const compact=compactRig(source),digest=sha256(compact);
 if(digest!==expected)throw Error('AURA_RIG_COMPACT_HASH');
 await mkdir(dirname(output),{recursive:true});const tmp=output+'.tmp-'+process.pid;await writeFile(tmp,compact);await rename(tmp,output);console.log(JSON.stringify({bytes:compact.length,sha256:digest,source:BLOB}));
