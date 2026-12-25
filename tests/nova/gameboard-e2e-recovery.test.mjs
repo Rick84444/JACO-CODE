@@ -115,3 +115,36 @@ test('actual file changed but no receipt committed: board never retries or unloc
   assert.equal(writes,1);
   assert.equal(bus.listMissions(500).length,1);
 });
+
+test('fresh conflicting file read prevents completion despite green syntax and the original write receipt',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-e2e-diverged-'));
+  const root=path.join(dir,'project');fs.mkdirSync(root);
+  const bus=new DurableMissionBus(path.join(dir,'bus'));
+  t.after(()=>{bus.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const control=new NovaMissionControl(bus,{allowedTasks:['repo-write','repo-read','repo-test']});
+  const mission=control.create({goal:'Write the expected module',idempotencyKey:'diverged-proof',contract:{
+    schema:'jaco.coding-contract/v1',objective:'Write the expected module',scope:{allowed:['src/**']},acceptance:['syntax test passes'],
+    allowed_tasks:['repo-write','repo-read','repo-test'],verification:{tests_required:true,receipt_required:true,commands:['node --check src/value.mjs']}
+  }});
+  const workspace=createCodingWorkspace({root});
+  const run=async(type,data)=>{
+    const lease=control.claim(mission.id,'nova'),task={type,data};
+    const action=control.begin(mission.id,{owner:'nova',token:lease.token,task});
+    const result=await workspace.execute(task,control.get(mission.id).contract,{actor:'fixture'});
+    assert.equal(result.verified,true);
+    control.finish(mission.id,{owner:'nova',token:lease.token,actionId:action.id,receipt:{ok:true,verified:true,result}});
+    return result;
+  };
+  const expected='export const value = 42;\n';
+  const write=await run('repo-write',{path:'src/value.mjs',content:expected});
+  fs.writeFileSync(path.join(root,'src/value.mjs'),'export const value = 13;\n');
+  const read=await run('repo-read',{path:'src/value.mjs'});
+  assert.notEqual(read.sha256,write.afterSha256);
+  await run('repo-test',{command:'node --check src/value.mjs',kind:'test'});
+  assert.equal(control.get(mission.id).contractStatus.machineVerified,false,'green syntax must not hide a known conflicting file read');
+  assert.ok(control.get(mission.id).contractStatus.missing.includes('file_changed_since_write'));
+  const lease=control.claim(mission.id,'nova');
+  assert.throws(()=>control.release(mission.id,{owner:'nova',token:lease.token,completionProposed:true}),/CONTRACT_VERIFICATION_INCOMPLETE:file_changed_since_write/);
+  control.release(mission.id,{owner:'nova',token:lease.token,error:'fixture stops for replan'});
+  assert.equal(fs.readFileSync(path.join(root,'src/value.mjs'),'utf8'),'export const value = 13;\n','no blind overwrite');
+});

@@ -169,7 +169,30 @@ export function contractVerificationStatus(contract, receipts = []) {
   // to commit, and a test mission ran 88 steps without ever being able to complete, 2026-11-05.)
   const changedFile = r => !(r.result?.beforeSha256 && r.result.beforeSha256 === r.result.afterSha256);
   const lastWriteTurn = verified.filter(r => (r.type === 'repo-write' || r.type === 'repo-edit') && changedFile(r)).reduce((max, r) => Math.max(max, receiptTurn(r)), -1);
-  const afterLastWrite = r => receiptTurn(r) < 0 || receiptTurn(r) > lastWriteTurn;
+  // A fresh, verified read that contradicts a prior write is negative evidence,
+  // even when a syntax test passes. Never silently replace the intended file.
+  const pathProof = new Map();
+  let reconciliationTurn = -1;
+  for (const r of verified.filter(r => receiptTurn(r) >= 0).sort((a,b) => receiptTurn(a)-receiptTurn(b))) {
+    const digest = r.type === 'repo-read' ? r.result?.sha256
+      : r.type === 'repo-write' || r.type === 'repo-edit' ? r.result?.afterSha256 : null;
+    if (!/^[a-f0-9]{64}$/i.test(digest || '')) continue;
+    let key;
+    try { key = normalizePath(r.result?.path); } catch { continue; }
+    if (process.platform === 'win32') key = key.toLowerCase();
+    const previous = pathProof.get(key), turn = receiptTurn(r);
+    if (r.type !== 'repo-read') {
+      if (previous?.diverged) reconciliationTurn = Math.max(reconciliationTurn, turn);
+      pathProof.set(key, { digest: digest.toLowerCase(), diverged: false });
+    } else if (previous) {
+      const differs = previous.digest !== digest.toLowerCase();
+      if (differs || previous.diverged) reconciliationTurn = Math.max(reconciliationTurn, turn);
+      pathProof.set(key, { ...previous, diverged: differs });
+    }
+  }
+  const differentFile = [...pathProof.values()].some(p => p.diverged);
+  const proofFloor = Math.max(lastWriteTurn, reconciliationTurn);
+  const afterLastWrite = r => (receiptTurn(r) < 0 && reconciliationTurn < 0) || receiptTurn(r) > proofFloor;
   const passedTest = r => r.type === 'repo-test' && r.result?.kind !== 'falsifier' && afterLastWrite(r);
   // Minted workspace tests supplement the original suite; they never replace it.
   // For this new contract mode every pre-contracted command still needs its own
@@ -190,6 +213,7 @@ export function contractVerificationStatus(contract, receipts = []) {
   if (changedSomething && contract.verification.tests_required && !hasTest) missing.push('tests');
   if (changedSomething && contract.verification.falsifier_required && !hasFalsifier) missing.push('falsifier');
   if (changedSomething && contract.verification.independent_verification && !hasIndependent) missing.push('independent_verification');
+  if (differentFile) missing.push('file_changed_since_write');
   if (contract.verification.receipt_required && !verified.length) missing.push('verified_receipt');
   // Without this a build mission completed after five directory listings, claiming files it never wrote (2026-11-06).
   if (contract.verification.change_required && lastWriteTurn < 0) missing.push('change');
