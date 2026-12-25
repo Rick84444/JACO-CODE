@@ -350,7 +350,9 @@ function checkArguments(definition, args) {
   for (const key of required) if (args[key] === undefined) return `"${key}" is required`;
   for (const [key, value] of Object.entries(args)) {
     const p = properties[key];
-    if (p.type === 'object' ? !value || typeof value !== 'object' || Array.isArray(value) : typeof value !== 'string') return `"${key}" must be ${p.type === 'object' ? 'an object' : 'a string'}`;
+    if (p.type === 'boolean') {
+      if (typeof value !== 'boolean') return `"${key}" must be a boolean`;
+    } else if (p.type === 'object' ? !value || typeof value !== 'object' || Array.isArray(value) : typeof value !== 'string') return `"${key}" must be ${p.type === 'object' ? 'an object' : 'a string'}`;
     if (p.type === 'string' && (value.length < (p.minLength || 0) || value.length > (p.maxLength || 200) || (p.pattern && !new RegExp(p.pattern).test(value)))) return `"${key}" is not valid`;
   }
   return null;
@@ -361,8 +363,13 @@ function checkArguments(definition, args) {
  *   link:(token:any)=>{hosts:()=>Promise<any[]>, call:Function}, goals:(token:any)=>{reserve:Function, settle:Function},
  *   changes:(token:any)=>{reserve:Function, settle:Function}}} options
  */
-export function createMcpGateway({ origin, verify, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null }) {
+// Server-internal device-operation layer. It is not a request handler, has no
+// HTTP route, and accepts only a caller-supplied, already authorized account.
+// The public gateway below is the sole live caller and must admit the tool
+// before invoking dispatch. Keep legacy behavior testable without a catalog bypass.
+export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null }) {
   const preview = parseReviewerPreview(reviewerPreviewConfig);
+  const previewAccounts = new WeakSet();
   const metadataUrl = origin + '/.well-known/oauth-protected-resource/mcp';
   const http = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
   const challenge = (error, scopes) => `Bearer resource_metadata="${metadataUrl}", scope="${scopes}"${error ? `, error="${error}"` : ''}`;
@@ -457,7 +464,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     const first = await previewState(token, account);
     if (!first.names.includes(name) ||
         !reviewerPreviewAllows(preview, token, first.hosts, first.workshop, name, computerId)) throw previewRefusal();
-    return {
+    const guarded = {
       hosts: async () => {
         if (!reviewerCandidate(preview, token)) throw previewRefusal();
         const hosts = await account.hosts();
@@ -477,6 +484,8 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         return account.call(method, path, options);
       },
     };
+    previewAccounts.add(guarded);
+    return guarded;
   }
   const LINK_PATH = '/api/aura/workbench/link/connections';
   const WORKSPACE_PATH = '/api/aura/workbench/link/workspace';
@@ -898,7 +907,7 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     },
   };
 
-  async function callTool(params, token) {
+  function prepare(params, token) {
     // Legacy clients may still have the old schema cached. Refuse before any PC lookup or admission record.
     if (params?.name === 'jaco_run') return { result: {
       ...answer({ error: REMOTE_COMMAND_RETIRED, message: REMOTE_COMMAND_RETIRED_MESSAGE }), isError: true,
@@ -911,22 +920,45 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
     if (!token.scopes.includes(definition.scope)) return { result: {
       ...answer({ error: 'PERMISSION_MISSING', message: `The user did not allow this when connecting: ${SCOPES[definition.scope].en}. Connect JACO again to allow it.` }), isError: true,
       _meta: { 'mcp/www_authenticate': [challenge('insufficient_scope', [...token.scopes, definition.scope].join(' ')) + ', error_description="Connect JACO again to allow this"'] } } };
+    return { definition, args };
+  }
+  async function dispatch(prepared, token, account) {
+    const { definition, args } = prepared;
+    // The dispatcher enforces the operation prerequisites even when called by a
+    // trusted server-side collaborator. Preview has its own fresh capability gate.
+    if (!definition || !TOOLS.includes(definition) || !token.scopes.includes(definition.scope))
+      throw new Refusal('PERMISSION_MISSING','An authorized operation context is required.');
+    if (checkArguments(definition,args)) throw new Refusal('INVALID_ARGUMENTS','Operation arguments are invalid.');
+    if (!previewAccounts.has(account) && runtimeCompat && TOOL_MIN_VERSION[definition.name]) {
+      // Known to be too old: say so as a plain answer before anything is sent, so nothing is reserved or run.
+      const target = args.computer || await soleComputer(account);
+      if (target && unsupported(definition.name, await runtimeVersion(account, target))) return { result: notYet(definition.name) };
+      // Preflight: a workshop tool the computer reports as off is answered here with cause and one
+      // action, before anything is sent, instead of failing on the computer as a felanrop.
+      if (target && WORKSHOP_TOOLS.includes(definition.name) && (await runtimeInfo(account, target)).workshopRemote === false)
+        return { result: answer({ available: false, tool: definition.name, reason: 'WORKSHOP_PREVIEW_DISABLED',
+          message: 'The tool workshop is off on this computer. Nothing was sent. Ask the user to enable it on the computer, or continue without it; jaco_develop_status still reports its state.' }) };
+    }
+    return { result: await run[definition.name](account, args, token) };
+  }
+  const failure = error => ({ result: { ...answer(error instanceof Refusal ? error.value : { error: 'JACO_CLOUD_ERROR', message: 'JACO Cloud could not handle the request.' }), isError: true } });
+  return { prepare, dispatch, failure, previewAccount, previewNames, preview, installUrl, http, challenge };
+}
+
+export function createMcpGateway(options) {
+  const { origin, verify, link } = options;
+  const { prepare, dispatch, failure, previewAccount, previewNames, preview, installUrl, http, challenge } = createMcpOperationDispatcher(options);
+  async function callTool(params, token) {
+    const prepared = prepare(params, token);
+    if (prepared.result || prepared.error) return prepared;
+    const { definition, args } = prepared;
     try {
+      // Only this gateway admits a request from an external client. A hidden tool
+      // must pass the explicit private preview gate before dispatcher invocation.
       const isExperimental = !VERIFIED_TOOLS.includes(definition.name);
       const account = isExperimental ? await previewAccount(token, definition.name, args.computer) : link(token);
-      // Preview has its own freshly evaluated capability gate. Public/core tools
-      // retain the established compatibility behavior.
-      if (!isExperimental && runtimeCompat && TOOL_MIN_VERSION[definition.name]) {
-        // Known to be too old: say so as a plain answer before anything is sent, so nothing is reserved or run.
-        const target = args.computer || await soleComputer(account);
-        if (target && unsupported(definition.name, await runtimeVersion(account, target))) return { result: notYet(definition.name) };
-        // Preflight: a workshop tool the computer reports as off is answered here with cause and one
-        // action, before anything is sent, instead of failing on the computer as a felanrop.
-        if (target && WORKSHOP_TOOLS.includes(definition.name) && (await runtimeInfo(account, target)).workshopRemote === false)
-          return { result: answer({ available: false, tool: definition.name, reason: 'WORKSHOP_PREVIEW_DISABLED',
-            message: 'The tool workshop is off on this computer. Nothing was sent. Ask the user to enable it on the computer, or continue without it; jaco_develop_status still reports its state.' }) };
-      }
-      const result = await run[definition.name](account, args, token);
+      const outcome = await dispatch(prepared, token, account);
+      const result = outcome.result;
       if (isExperimental && !reviewerCandidate(preview, token)) {
         // A read that finishes outside the private lease must not publish pixels or
         // project data. An already dispatched act may have changed the window;
@@ -941,10 +973,8 @@ export function createMcpGateway({ origin, verify, link, goals, changes, assista
         return { result: { ...answer({ error: 'TOOL_NOT_VERIFIED',
           message: 'Reviewer preview expired before the read result could be returned.' }), isError: true } };
       }
-      return { result };
-    } catch (error) {
-      return { result: { ...answer(error instanceof Refusal ? error.value : { error: 'JACO_CLOUD_ERROR', message: 'JACO Cloud could not handle the request.' }), isError: true } };
-    }
+      return outcome;
+    } catch (error) { return failure(error); }
   }
   return {
     metadata: request => request.method !== 'GET' ? http({ error: 'METHOD_NOT_ALLOWED' }, 405, { allow: 'GET' }) : http({
