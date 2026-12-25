@@ -100,6 +100,7 @@ export function gameboardProjection({
       nodes: list(p.nodes).map(n => ({
         identity: clipped(n.key, 160), numericId: gameboardNumericId('move', identity + ':' + clipped(n.key, 160)),
         title: clipped(n.title, 220), status: clipped(n.status, 32),
+        ...(n.blocker ? { blocker: clipped(n.blocker, 160) } : {}),
         priority: legacy?.nodes.find(x => x.identity === n.key)?.priority ?? null,
         dependencies: list(n.dependencies).map(String), evidenceRefs: list(n.evidenceRefs).map(ref => clipped(ref, 300)),
       })),

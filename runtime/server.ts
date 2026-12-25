@@ -165,7 +165,7 @@ import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, v
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
-import { createPlanComments, createBoardStart, createGoalIntake, canonicalPlanRows, planView } from "./src/server/connected/auraPlan.mjs";
+import { createPlanComments, createBoardStart, createGoalIntake, canonicalPlanRows, planView, withObservedBoardExecutors } from "./src/server/connected/auraPlan.mjs";
 import { createLiveView } from './src/server/connected/liveView.mjs';
 import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
@@ -1718,7 +1718,7 @@ const notifyPhone = async (action) => {
   app.use(createA2ARouter({
     workspaceRoot: WORKSPACE_ROOT,
     host: HOST,
-    version: '0.25.24',
+    version: '0.25.25',
     requireMutationAuth: requireOperator,
     onEvent: event => seerLiveWorkstream.record(event),
   }));
@@ -3217,7 +3217,7 @@ const notifyPhone = async (action) => {
       // The planner writes missions to the agent board; SEER holds older graphs. One plan, both
       // stores, board wins on the same goal — otherwise planned missions read NO_MISSION_GRAPH_YET.
       let boardMissions: any[] = [];
-      try { boardMissions = agentBoard.view().missions || []; } catch { /* SEER graphs still show */ }
+      try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* SEER graphs still show */ }
       const plans = canonicalPlanRows({ graphs, boardMissions, intake: goalIntake.list(), comments: planComments.list(),
         since: startedAt, skills, language, available });
       res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
@@ -3226,7 +3226,7 @@ const notifyPhone = async (action) => {
       // receipts live in the runtime, so answer 200 with the exact graph
       // error instead of a 503 that hides everything else.
       let boardMissions: any[] = [];
-      try { boardMissions = agentBoard.view().missions || []; } catch { /* intake still shows */ }
+      try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* intake still shows */ }
       const plans = canonicalPlanRows({ boardMissions, intake: goalIntake.list(), comments: planComments.list(), since: boardStart.read() });
       res.json({ success: true, plans, degraded: true, graphError: String(error?.message || error) });
     }
@@ -3291,7 +3291,7 @@ const notifyPhone = async (action) => {
       seerLiveWorkstream.record({ actor: 'Tool workshop', type: 'tool_workshop.job.finished', message: summary, verified: job.state === 'ACCEPTED' && Boolean(job.result?.codeHash), receipt: { jobId: job.id, state: job.state, task: job.task.id, codeHash: job.result?.codeHash ?? null } });
     },
     // Development assignments: the computer's models take their roles only while the local workshop opt-in is on.
-    allowModels: () => workshopConsent().localEnabled,
+    allowModels: () => workshopConsent().modelEnabled,
     onAssignment: (assignment: any, event: any) => {
       const text = assignmentEventText(assignment, event);
       if (!text) return;
@@ -3333,8 +3333,12 @@ const notifyPhone = async (action) => {
     provider: req.body?.provider, model: req.body?.model, maxIterations: req.body?.maxIterations, budgetUsd: req.body?.budgetUsd, goalId: req.body?.goalId, origin });
   const workshopChat = (req: express.Request) => agentName(req.body?.chat || 'assistant');
   // A task with a spec but no tests (and no ref) becomes an assignment: separate agents write the tests and the code.
-  const workshopAssignment = (req: express.Request, origin: string) => toolWorkshop.assignments.create({ requestId: req.body?.requestId, goalId: req.body?.goalId,
-    taskId: req.body?.task?.id, spec: req.body?.task?.spec, auto: { tests: req.body?.roles?.tests || null, code: req.body?.roles?.code || null }, origin });
+  const workshopAssignment = (req: express.Request, origin: string) => {
+    const auto = { tests: req.body?.roles?.tests || null, code: req.body?.roles?.code || null };
+    if ((auto.tests || auto.code) && !workshopConsent().modelEnabled) throw Object.assign(new Error('WORKSHOP_MODEL_EXECUTION_DISABLED'), { status: 403 });
+    return toolWorkshop.assignments.create({ requestId: req.body?.requestId, goalId: req.body?.goalId,
+      taskId: req.body?.task?.id, spec: req.body?.task?.spec, auto, origin });
+  };
   const isAssignment = (req: express.Request) => Boolean(req.body?.task && !req.body.task.ref && req.body.task.review === undefined);
   app.post('/api/aura/workbench/link/develop/start', requireLocalUi, workshopRoute(req => { workshopAccess('act'); requireWorkshopOptIn(true);
     return isAssignment(req) ? { assignment: workshopAssignment(req, workshopChat(req)) } : { job: workshopJob(req, workshopChat(req)) }; }));
@@ -3349,9 +3353,9 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/develop/status', requireLocalUi, workshopRoute(req => { workshopAccess('read');
     if (req.body?.jobId) return { job: toolWorkshop.status(req.body.jobId) };
     if (req.body?.assignmentId) return { assignment: toolWorkshop.assignments.get(req.body.assignmentId) };
-    return { ...toolWorkshop.catalog(), assignments: toolWorkshop.assignments.list({ goalId: req.body?.goalId || undefined }), enabled: workshopConsent().remoteEnabled }; }));
-  app.get('/api/aura/workbench/develop', requireLocalUiSameOrigin, workshopRoute(() => ({ ...toolWorkshop.catalog(), enabled: workshopConsent().localEnabled })));
-  app.get('/api/aura/workbench/develop/assignments', requireLocalUiSameOrigin, workshopRoute(req => ({ assignments: toolWorkshop.assignments.list({ goalId: String(req.query.goalId || '') || undefined }), enabled: workshopConsent().localEnabled })));
+    return { ...toolWorkshop.catalog(), assignments: toolWorkshop.assignments.list({ goalId: req.body?.goalId || undefined }), enabled: workshopConsent().remoteEnabled, modelEnabled: workshopConsent().modelEnabled }; }));
+  app.get('/api/aura/workbench/develop', requireLocalUiSameOrigin, workshopRoute(() => ({ ...toolWorkshop.catalog(), enabled: workshopConsent().localEnabled, modelEnabled: workshopConsent().modelEnabled })));
+  app.get('/api/aura/workbench/develop/assignments', requireLocalUiSameOrigin, workshopRoute(req => ({ assignments: toolWorkshop.assignments.list({ goalId: String(req.query.goalId || '') || undefined }), enabled: workshopConsent().localEnabled, modelEnabled: workshopConsent().modelEnabled })));
   app.post('/api/aura/workbench/develop/assignments', requireLocalUiSameOrigin, workshopRoute(req => { requireWorkshopOptIn(false); return { assignment: workshopAssignment(req, 'gameboard') }; }));
   app.get('/api/aura/workbench/develop/:id', requireLocalUiSameOrigin, workshopRoute(req => ({ job: toolWorkshop.status(req.params.id) })));
   app.post('/api/aura/workbench/develop/start', requireLocalUiSameOrigin, workshopRoute(req => { requireWorkshopOptIn(false); return { job: workshopJob(req, 'gameboard') }; }));
@@ -3431,7 +3435,7 @@ const notifyPhone = async (action) => {
         } catch { return { ...base, reviewAvailable: false, strategicStateObserved: false }; }
       });
       let boardMissions: any[] = [];
-      try { boardMissions = agentBoard.view().missions || []; } catch { /* legacy graphs and intake still show */ }
+      try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* legacy graphs and intake still show */ }
       const canonicalPlans = canonicalPlanRows({ graphs: graphs || [], boardMissions, intake: goalIntake.list(),
         comments: planComments.list(), since: boardStart.read() });
       const projection = gameboardProjection({
