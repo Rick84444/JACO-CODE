@@ -224,3 +224,31 @@ test('accepted loop evidence must carry the exact pinned review digest and task 
   assert.equal(w.status(a.id).error,'WORKSHOP_REVIEW_PROOF_MISMATCH');
   assert.equal(w.status(a.id).tool,undefined);
 });
+
+test('Lab receives a chat goal receipt and writes hash-bound accepted results back to exact same board goal',async()=>{
+  const {createSharedMemory}=await import('../../runtime/src/server/connected/sharedMemory.mjs');
+  const memory=createSharedMemory({file:path.join(tmp(),'memory.json')});
+  const goal='chat-'+'a'.repeat(64);const previous=memory.add({goalId:goal,kind:'result',text:'previous verified fixture receipt'});
+  memory.add({goalId:'chat-'+'b'.repeat(64),kind:'result',text:'unrelated result'});
+  const {spawnImpl,calls}=fakeSpawn(),done=[];
+  const w=createToolWorkshop({agentsRoot:AGENTS,stateDir:tmp(),spawnImpl,memoryFor:id=>memory.forAgent({goalId:id}),onFinish:job=>{done.push(job);reportToMemory(job,memory);}});
+  const job=w.start({requestId:'ic-memory-alias-1',task:{ref:'csv-parse'},goalId:'goal:'+goal});
+  const at=calls[0].args.indexOf('--hints-file');assert.ok(at>0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(calls[0].args[at+1],'utf8')),[{kind:'result',text:previous.text}]);
+  accept(calls,0,'csv-parse',{stopReason:'accepted',iterations:1,total:1,lessons:['fixture verified'],spentUsd:0,durationMs:1});
+  const stored=w.status(job.id);assert.equal(stored.state,'ACCEPTED');
+  const seen=memory.forAgent({goalId:'goal:'+goal}).filter(e=>e.thisGoal);
+  const outcome=seen.find(e=>e.source==='tool-workshop'&&e.kind==='result');assert.ok(outcome);
+  for(const proof of [job.id,stored.result.codeHash,stored.result.reviewHash])assert.ok(outcome.text.includes(proof));
+  assert.ok(seen.some(e=>e.kind==='fact'&&e.text.includes('fixture verified')));
+  assert.ok(!seen.some(e=>e.text==='unrelated result'));
+  const unverified=reportToMemory({id:'job-ambiguous',goalId:goal,state:'ACCEPTED',task:{id:'x'},result:{iterations:1,lessons:['unsafe lesson']}},memory);
+  assert.equal(unverified.length,1);assert.equal(unverified[0].kind,'result');assert.match(unverified[0].text,/proof unavailable/i);
+});
+
+
+test('Lab records memory unavailability separately from an actual empty hint set',()=>{
+ const {spawnImpl,calls}=fakeSpawn();const w=createToolWorkshop({agentsRoot:AGENTS,stateDir:tmp(),spawnImpl,memoryFor:()=>{throw Error('MEMORY_STORE_INVALID')}});
+ const job=w.start({requestId:'ic-memory-unavailable-1',task:{ref:'csv-parse'}});
+ assert.equal(w.status(job.id).memoryStatus,'UNAVAILABLE');assert.equal(calls[0].args.includes('--hints-file'),false);
+});

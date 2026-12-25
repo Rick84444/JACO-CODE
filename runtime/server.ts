@@ -3315,19 +3315,23 @@ const notifyPhone = async (action) => {
   const toolWorkshop = createToolWorkshop({ stateDir: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'tool-workshop'), agentsRoot: path.join(path.dirname(RELEASE_ROOT), 'agents'),
     memoryFor: (goalId: string | null) => sharedMemory.forAgent({ goalId: goalId || '' }),
     onFinish: (job: any) => {
-      reportToMemory(job, sharedMemory);
-      const summary = `Tool workshop ${job.task.id}: ${job.state}` + (job.result ? ` after ${job.result.iterations} attempt(s), ${job.result.stopReason}` : '') + (job.error ? `: ${job.error}` : '');
+      const memoryEntries=reportToMemory(job, sharedMemory);
+      const expected=1+(job.state==='ACCEPTED' && /^[a-f0-9]{64}$/.test(String(job.result?.codeHash||'')) && /^[a-f0-9]{64}$/.test(String(job.result?.reviewHash||'')) ? Math.min(3,Array.isArray(job.result?.lessons)?job.result.lessons.length:0) : 0);
+      const memoryState=memoryEntries.length===expected?'RECORDED':memoryEntries.length?'PARTIAL':'NOT_RECORDED';
+      const summary = `Tool workshop ${job.task.id}: ${job.state}` + (job.result ? ` after ${job.result.iterations} attempt(s), ${job.result.stopReason}` : '') + (job.error ? `: ${job.error}` : '') + (memoryState==='RECORDED'?'':` · Shared memory: ${memoryState}`);
       if (job.goalId) { try { planComments.addAssistant({ graphId: job.goalId, nodeKey: undefined, text: summary, chat: 'Tool workshop' }); } catch { /* the job outcome stays recorded */ } }
-      seerLiveWorkstream.record({ actor: 'Tool workshop', type: 'tool_workshop.job.finished', message: summary, verified: job.state === 'ACCEPTED' && Boolean(job.result?.codeHash), receipt: { jobId: job.id, state: job.state, task: job.task.id, codeHash: job.result?.codeHash ?? null } });
+      seerLiveWorkstream.record({ actor: 'Tool workshop', type: 'tool_workshop.job.finished', message: summary, verified: job.state === 'ACCEPTED' && Boolean(job.result?.codeHash), receipt: { jobId: job.id, state: job.state, task: job.task.id, codeHash: job.result?.codeHash ?? null, reviewHash: job.result?.reviewHash ?? null,memoryState,memoryEntriesWritten:memoryEntries.length } });
     },
     // Development assignments: the computer's models take their roles only while the local workshop opt-in is on.
     allowModels: () => workshopConsent().modelEnabled,
     onAssignment: (assignment: any, event: any) => {
       const text = assignmentEventText(assignment, event);
       if (!text) return;
-      try { sharedMemory.add({ kind: ['DONE', 'BLOCKED'].includes(assignment.stage) ? 'result' : 'note', text, chat: 'Tool workshop', source: 'tool-workshop', goalId: assignment.goalId || '' }); } catch { /* memory full: the assignment keeps its own history */ }
-      if (assignment.goalId) { try { planComments.addAssistant({ graphId: assignment.goalId, nodeKey: undefined, text, chat: 'Tool workshop' }); } catch { /* the assignment keeps its own history */ } }
-      seerLiveWorkstream.record({ actor: 'Tool workshop', type: `tool_workshop.assignment.${event.type}`, message: text, verified: event.type === 'code.accepted', receipt: { assignmentId: assignment.id, stage: assignment.stage, round: assignment.round } });
+      let memoryState='NOT_RECORDED';
+      try { sharedMemory.add({ kind: ['DONE', 'BLOCKED'].includes(assignment.stage) ? 'result' : 'note', text, chat: 'Tool workshop', source: 'tool-workshop', goalId: assignment.goalId || '' }); memoryState='RECORDED'; } catch { /* assignment receipt remains durable even when memory is unavailable */ }
+      const summary=text+(memoryState==='RECORDED'?'':` · Shared memory: ${memoryState}`);
+      if (assignment.goalId) { try { planComments.addAssistant({ graphId: assignment.goalId, nodeKey: undefined, text:summary, chat: 'Tool workshop' }); } catch { /* the assignment keeps its own history */ } }
+      seerLiveWorkstream.record({ actor: 'Tool workshop', type: `tool_workshop.assignment.${event.type}`, message: summary, verified: event.type === 'code.accepted', receipt: { assignmentId: assignment.id, stage: assignment.stage, round: assignment.round,memoryState,...(event.type==='code.accepted'?{codeHash:assignment.codeHash,reviewHash:assignment.reviewHash}:{}) } });
     } });
   function assignmentEventText(a: any, e: any): string | null {
     const who = e.agent ? ` by ${e.agent}` : '';
@@ -3335,7 +3339,7 @@ const notifyPhone = async (action) => {
     switch (e.type) {
       case 'created': return `${name} created: it waits for someone to write the tests.`;
       case 'tests.accepted': return `${name}: tests accepted${who} (${e.cases} cases). Next: someone else writes the code.`;
-      case 'code.accepted': return `${name}: DONE. The code${who} passed ${e.passed}/${e.total} hidden tests.`;
+      case 'code.accepted': return `${name}: DONE. The code${who} passed ${e.passed}/${e.total} hidden tests. Assignment ${a.id}. Code SHA-256 ${a.codeHash}; review SHA-256 ${a.reviewHash}.`;
       case 'code.exhausted': return `${name}: the code${who} did not pass. Next: a debugger who wrote neither decides whether the code or the tests are wrong.`;
       case 'debug.code': return `${name}: the debugger${who} blamed the code (round ${a.round}): ${e.reason}`;
       case 'debug.tests': return `${name}: the debugger${who} blamed the tests (round ${a.round}): ${e.reason}`;
@@ -4518,6 +4522,11 @@ const notifyPhone = async (action) => {
   app.get('/api/connected/nova/missions/:id/preflight-context', requireAuth, (req,res) => {
     try {
       const mission:any=connectedRuntime.novaMissions.get(req.params.id);
+      const memoryContext = () => {
+        try { return { sharedMemory: sharedMemory.forAgent({ goalId: mission?.metadata?.parent?.graphId }), sharedMemoryStatus:'READ' }; }
+        catch { return { sharedMemory: [], sharedMemoryStatus:'UNAVAILABLE' }; }
+      };
+      if(req.query.memoryOnly==='1'){res.setHeader('Cache-Control','no-store');res.json({success:true,context:memoryContext()});return;}
       const routineMission={...mission,receipts:connectedRuntime.novaMissions.evidenceReceipts(mission.id)};
       const routineExperience={schema:'jaco.routine-context/v1',authority:'advisory_only',current:currentRoutineHints(routineMission),historical:skillLearning.recallRoutine(routineMission)};
       if(req.query.routineOnly==='1'){res.setHeader('Cache-Control','no-store');res.json({success:true,context:routineExperience});return;}
@@ -4530,9 +4539,7 @@ const notifyPhone = async (action) => {
       let capabilities: any = null;
       try { capabilities = capabilityView(); } catch { capabilities = null; }
       // What chats and agents wrote to the shared memory for this goal, plus the newest decisions and facts: advice, never authority.
-      let sharedNotes: any[] = [];
-      try { sharedNotes = sharedMemory.forAgent({ goalId: mission?.metadata?.parent?.graphId }); } catch { sharedNotes = []; }
-      res.json({success:true,context:{budget:{policy:economic.policy,headroom:economic.headroom},outcomes,approvedToolNotes:skillLearning.notes(),decisionLessons,capabilities,routineExperience,sharedMemory:sharedNotes}});
+      res.json({success:true,context:{budget:{policy:economic.policy,headroom:economic.headroom},outcomes,approvedToolNotes:skillLearning.notes(),decisionLessons,capabilities,routineExperience,...memoryContext()}});
     } catch(error:any) {res.status(400).json({success:false,error:error?.message||'MISSION_CONTEXT_FAILED'});}
   });
   // Run a skill as a Nova mission: the goal names the skill and carries the operator's input; the

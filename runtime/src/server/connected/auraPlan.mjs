@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { needsFor } from '../../../../agents/lib/capability-needs.mjs';
 
 import { planCommentAuthor } from '../../../../agents/lib/live-plan-context.mjs';
+import { canonicalBoardGoalId } from './sharedMemory.mjs';
 
 export function createPlanComments({ file, now = () => new Date() }) {
   const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { comments: [] }; } };
@@ -172,7 +173,7 @@ export function canonicalPlanRows({ graphs = [], boardMissions = [], intake = []
   const actual=[...pending.map(p => ({ ...p, source: 'INTAKE' })), ...shown.slice(0, Math.max(0, 10 - pending.length)).map(g => {
     const isBoard = Array.isArray(g.moves);
     const id = isBoard ? String(g.id).replace(/^goal:/, '') : g.id;
-    const options = { comments: comments.filter(c => c.graphId === id), skills, language, available };
+    const options = { comments: comments.filter(c => isBoard ? canonicalBoardGoalId(c.graphId) === canonicalBoardGoalId(g.id) : c.graphId === id), skills, language, available };
     return { ...(isBoard ? boardMissionPlan(g, options) : planView(g, options)), source: isBoard ? 'AGENT_BOARD' : 'SEER_GRAPH' };
   })];
   return [...actual,...reviews.slice(0,Math.max(0,10-actual.length)).map(p=>({...p,source:'INTAKE'}))];
