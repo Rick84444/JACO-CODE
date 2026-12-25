@@ -33,19 +33,88 @@ export function createPlanComments({ file, now = () => new Date() }) {
 // Admission is not a mission graph: Aura can accept a goal whose graph the planner has not created yet (or SEER is
 // down). Without a runtime record that goal is invisible on every surface while work may already be running.
 // The intake is that record: written at start-goal success, merged into the plan until the graph itself appears.
-export function createGoalIntake({ file, now = () => Date.now() }) {
-  const read = () => { try { const rows = JSON.parse(fs.readFileSync(file, 'utf8')).goals; return Array.isArray(rows) ? rows : []; } catch { return []; } };
-  const write = goals => { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify({ goals }, null, 2) + '\n'); fs.renameSync(tmp, file); };
+export function createGoalIntake({ file, now = () => Date.now(), canReview = () => false }) {
+  const err=(code,status=409)=>Object.assign(Error(code),{status,preDispatch:true});
+  const digest=value=>crypto.createHash('sha256').update(value).digest('hex');
+  const validReview=row=>row.mode==='review-only'&&typeof row.objective==='string'&&
+    typeof row.requestId==='string'&&/^mcp-review-[a-f0-9]{64}$/.test(row.requestId)&&
+    row.id==='review-'+digest(row.requestId)&&row.goalHash===digest(row.objective)&&
+    row.engine==='none'&&Number.isFinite(Date.parse(row.admittedAt));
+  const read = () => {
+    try {
+      const state=JSON.parse(fs.readFileSync(file,'utf8'));
+      if(!Array.isArray(state?.goals)||state.goals.some(r=>!r||typeof r.id!=='string')||
+        new Set(state.goals.map(r=>r.id)).size!==state.goals.length||
+        state.goals.some(r=>(r.mode==='review-only'||/^review-[a-f0-9]{64}$/.test(r.id))&&!validReview(r)))throw Error('invalid');
+      return state;
+    } catch(error){if(error.code==='ENOENT')return {goals:[]};throw err('GOAL_INTAKE_STORE_INVALID');}
+  };
+  const write = state => {
+    const tmp=file+'.'+crypto.randomUUID()+'.tmp';
+    const fd=fs.openSync(tmp,'wx',0o600);
+    try{
+      try {fs.writeFileSync(fd,JSON.stringify(state,null,2)+'\n');fs.fsyncSync(fd);} finally{fs.closeSync(fd);}
+      fs.renameSync(tmp,file);
+    }finally{try{fs.unlinkSync(tmp);}catch{}}
+  };
+  const lock=run=>{
+    fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+    const lockFile=file+'.lock';let fd;
+    try{fd=fs.openSync(lockFile,'wx',0o600);}catch(error){
+      if(['EEXIST','EPERM','EACCES','EBUSY'].includes(error.code))throw err('GOAL_INTAKE_BUSY');throw error;
+    }
+    try{return run();}finally{fs.closeSync(fd);fs.unlinkSync(lockFile);}
+  };
+  const retained=(goals,at)=>{
+    const still=goals.filter(r=>Date.parse(r.admittedAt)>at-90*86400_000);
+    // Keep at-most-once review receipts for the same period as cloud admission.
+    // The operator's ordinary 40-row intake remains bounded and unchanged.
+    return [...still.filter(r=>r.mode==='review-only'),...still.filter(r=>r.mode!=='review-only').slice(0,40)]
+      .sort((a,b)=>Date.parse(b.admittedAt)-Date.parse(a.admittedAt));
+  };
+  const checkReview=deadline=>{
+    const at=now();
+    if(canReview()!==true)throw err('GOAL_REVIEW_ONLY_DISABLED',403);
+    if(!Number.isSafeInteger(deadline)||deadline<=at||deadline>at+3600000)throw err('GOAL_REVIEW_EXPIRED',403);
+  };
   return {
     record(row = {}) { const { id, title = '', objective = '', requestId = '', engine = '' } = row;
-      if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(String(id || ''))) return null;
-      const at = now();
-      const entry = { id: String(id), title: String(title || '').slice(0, 200), objective: String(objective || '').slice(0, 800),
-        requestId: String(requestId || '').slice(0, 100), engine: String(engine || '').slice(0, 20), admittedAt: new Date(at).toISOString() };
-      write([entry, ...read().filter(r => r.id !== entry.id && Date.parse(r.admittedAt) > at - 90 * 86400_000)].slice(0, 40));
-      return entry;
+      if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(String(id || '')) || /^review-[a-f0-9]{64}$/.test(String(id))) return null;
+      return lock(()=>{
+        const at=now(),state=read();
+        const entry={id:String(id),title:String(title||'').slice(0,200),objective:String(objective||'').slice(0,800),
+          requestId:String(requestId||'').slice(0,100),engine:String(engine||'').slice(0,20),admittedAt:new Date(at).toISOString()};
+        write({...state,goals:retained([entry,...state.goals.filter(r=>r.id!==entry.id)],at)});
+        return entry;
+      });
     },
-    list() { const at = now(); return read().filter(r => Date.parse(r.admittedAt) > at - 90 * 86400_000); },
+    review({goal,requestId,reviewerExpiresAt} = {}){
+      checkReview(reviewerExpiresAt);
+      if(typeof goal!=='string'||goal.trim().length<3||goal.length>8000||typeof requestId!=='string'||!/^mcp-review-[a-f0-9]{64}$/.test(requestId))
+        throw err('GOAL_REVIEW_INVALID',400);
+      const objective=goal.trim(),goalHash=crypto.createHash('sha256').update(objective).digest('hex'),
+        goalId='review-'+crypto.createHash('sha256').update(requestId).digest('hex');
+      return lock(()=>{
+        checkReview(reviewerExpiresAt);
+        const state=read(),at=now(),rows=retained(state.goals,at),prior=rows.find(r=>r.requestId===requestId);
+        if(prior&&(prior.mode!=='review-only'||prior.goalHash!==goalHash||prior.id!==goalId))throw err('GOAL_REVIEW_CONFLICT');
+        if(!prior){
+          if(rows.filter(r=>r.mode==='review-only').length>=2000)throw err('GOAL_REVIEW_CAPACITY');
+          checkReview(reviewerExpiresAt);
+          const entry={id:goalId,title:objective.slice(0,200),objective,requestId,goalHash,engine:'none',mode:'review-only',admittedAt:new Date(at).toISOString()};
+          write({...state,goals:[entry,...rows]});
+        }
+        // The exact receipt must survive a fresh read of the durable local state before acknowledgement.
+        let observed=null;
+        try{observed=read().goals.find(r=>r.id===goalId&&r.requestId===requestId&&r.mode==='review-only'&&r.goalHash===goalHash&&r.objective===objective);}catch{}
+        if(!observed)throw Object.assign(Error('GOAL_REVIEW_RECEIPT_UNKNOWN'),{status:503});
+        // Consent can expire after the write; that is an unknown delivery, not
+        // a pre-dispatch refusal. Keep the durable row and withhold the receipt.
+        try{checkReview(reviewerExpiresAt);}catch{throw Object.assign(Error('GOAL_REVIEW_RECEIPT_UNKNOWN'),{status:503});}
+        return {goalId,requestId,goalHash,mode:'review-only',execution:'NOT_STARTED',admissionVerified:true,duplicate:Boolean(prior)};
+      });
+    },
+    list() { try{const at=now();return retained(read().goals,at);}catch{return [];} },
   };
 }
 
@@ -58,22 +127,22 @@ export function awaitingPlans(graphs = [], intake = [], comments = [], { now = D
   for (const r of Array.isArray(intake) ? intake : []) {
     if (!r?.id || have.has(r.id) || have.has(keyOf(r.id)) || rows.has(keyOf(r.id))) continue;
     const at = Date.parse(r.admittedAt); if (!Number.isFinite(at) || (since && at < since)) continue;
-    rows.set(keyOf(r.id), { id: keyOf(r.id), title: r.title || 'Goal received', objective: r.objective || null, at, source: 'intake' });
+    rows.set(keyOf(r.id), { id: keyOf(r.id), title: r.title || 'Goal received', objective: r.objective || null, at, source: 'intake',reviewOnly:r.mode==='review-only' });
   }
   for (const c of Array.isArray(comments) ? comments : []) {
     const at = Date.parse(c?.at);
     if (!c?.graphId || have.has(c.graphId) || have.has(keyOf(c.graphId)) || rows.has(keyOf(c.graphId)) || !Number.isFinite(at)) continue;
     if (at < now - 7 * 86400_000 || (since && at < since)) continue;
-    rows.set(keyOf(c.graphId), { id: keyOf(c.graphId), title: 'Goal received', objective: null, at, source: 'comment' });
+    rows.set(keyOf(c.graphId), { id: keyOf(c.graphId), title: 'Goal received', objective: null, at, source: 'comment',reviewOnly:/^review-[a-f0-9]{64}$/.test(keyOf(c.graphId)) });
   }
-  return [...rows.values()].sort((a, b) => b.at - a.at).slice(0, limit).map(r => {
+  return [...rows.values()].sort((a,b)=>Number(Boolean(a.reviewOnly))-Number(Boolean(b.reviewOnly))||b.at-a.at).slice(0,limit).map(r => {
     const ageSeconds = Math.max(0, Math.floor((now - r.at) / 1000));
     return { id: r.id, title: r.title, objective: r.objective, intuition: r.objective, intuitionId: null,
-      status: 'RECEIVED_NOT_VERIFIED', progress: { done: 0, total: 0 }, needsApproval: [], nodes: [], changes: [],
+      status: r.reviewOnly?'REVIEW_ONLY_NOT_DISPATCHED':'RECEIVED_NOT_VERIFIED', progress: { done: 0, total: 0 }, needsApproval: [], nodes: [], changes: [],
       comments: (Array.isArray(comments) ? comments : []).filter(c => c.graphId === r.id && !c.nodeKey),
       abilities: null, admittedAt: new Date(r.at).toISOString(),
-      pickup: { state: 'AURA_PICKUP_PENDING', cause: 'NO_MISSION_GRAPH_YET', source: r.source, ageSeconds,
-        stale: ageSeconds > 600, next: 'Aura has the goal; no mission graph exists yet. Nothing is verified.' } };
+      pickup: { state: r.reviewOnly?'REVIEW_ONLY_NOT_DISPATCHED':'AURA_PICKUP_PENDING', cause: r.reviewOnly?'REVIEW_ONLY_NO_EXECUTION':'NO_MISSION_GRAPH_YET', source: r.source, ageSeconds,
+        stale: !r.reviewOnly&&ageSeconds > 600, next: r.reviewOnly?'Review-only intake; no mission or model was started.':'Aura has the goal; no mission graph exists yet. Nothing is verified.' } };
   });
 }
 
@@ -99,12 +168,14 @@ export function canonicalPlanRows({ graphs = [], boardMissions = [], intake = []
   const merged = [...boardMissions, ...graphs.filter(g => !boardIds.has(String(g.id).replace(/^goal:/, '')) && !boardIds.has(g.policy?.strategic_goal_id))];
   const shown = goalsToShow(merged, comments, 10, since);
   const awaiting = awaitingPlans(shown, intake, comments, { since });
-  return [...awaiting.map(p => ({ ...p, source: 'INTAKE' })), ...shown.slice(0, Math.max(0, 10 - awaiting.length)).map(g => {
+  const pending=awaiting.filter(p=>p.status!=='REVIEW_ONLY_NOT_DISPATCHED'),reviews=awaiting.filter(p=>p.status==='REVIEW_ONLY_NOT_DISPATCHED');
+  const actual=[...pending.map(p => ({ ...p, source: 'INTAKE' })), ...shown.slice(0, Math.max(0, 10 - pending.length)).map(g => {
     const isBoard = Array.isArray(g.moves);
     const id = isBoard ? String(g.id).replace(/^goal:/, '') : g.id;
     const options = { comments: comments.filter(c => c.graphId === id), skills, language, available };
     return { ...(isBoard ? boardMissionPlan(g, options) : planView(g, options)), source: isBoard ? 'AGENT_BOARD' : 'SEER_GRAPH' };
   })];
+  return [...actual,...reviews.slice(0,Math.max(0,10-actual.length)).map(p=>({...p,source:'INTAKE'}))];
 }
 
 // Starting over is a mark in time, never a deletion, so the operator can take it back.

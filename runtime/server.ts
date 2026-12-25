@@ -1813,7 +1813,7 @@ const notifyPhone = async (action) => {
       relayProtocol: 'JACO-SEMANTIC-RELAY/1',
       // Capability truth for preflight: chats and the gateway read this instead of calling a tool
       // that can only refuse. Same consent the workshop routes enforce, one truth.
-      capabilities: { linkConnectionShareFenced: true, toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true } },
+      capabilities: { linkConnectionShareFenced: true, toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true, goalIntakeFenced:true } },
       seerLiveWorkstream: true,
       evidence: 'RUNTIME_SELF_REPORT',
     });
@@ -3184,7 +3184,16 @@ const notifyPhone = async (action) => {
   // The plan as the operator sees it (SEER's mission graphs, read only) and the operator's comments on it.
   const planComments = createPlanComments({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'plan-comments.json') });
   const boardStart = createBoardStart({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'board-start.json') });
-  const goalIntake = createGoalIntake({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'goal-intake.json') });
+  const goalIntake = createGoalIntake({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'goal-intake.json'),
+    canReview:()=>{const p=workshopConsent();return p.remoteEnabled===true&&p.modelEnabled===false;} });
+  // This route only records review intake on the existing Gameboard. It cannot
+  // invoke the planner, mission executor, provider selection, or a model.
+  app.post('/api/aura/workbench/link/review-goal', requireLocalUi, linkConnectionRoute(req=>{
+    const body=req.body;
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['goal','requestId','reviewerExpiresAt'].includes(k)))
+      throw Object.assign(Error('GOAL_REVIEW_INVALID'),{status:400});
+    return goalIntake.review(body);
+  }));
   const teamFile = path.join(os.homedir(), 'JACO Workspace', 'handoff', 'team.db');
   app.get('/api/aura/gameboard/team', requireLocalUi, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

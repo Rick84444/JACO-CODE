@@ -7,7 +7,7 @@ const mode={remoteEnabled:true,modelEnabled:false,assignmentLeaseFenced:true};
 const eligible={
 jaco_identity:'jaco.read',jaco_context:'jaco.read',jaco_search_files:'jaco.tools',jaco_action_status:'jaco.tools',jaco_see:'jaco.tools',jaco_act:'jaco.write',jaco_develop_status:'jaco.read',jaco_develop_test:'jaco.write',
 jaco_processes:'jaco.tools',jaco_activate:'jaco.write',jaco_command:'jaco.write',jaco_suggest_health_action:'jaco.memory',jaco_connections:'jaco.tools',jaco_edit_file:'jaco.write',jaco_update_status:'jaco.read',jaco_develop_start:'jaco.goal',jaco_develop_next:'jaco.write',jaco_develop_submit:'jaco.write'};
-const held=['jaco_kill_process','jaco_update_install','jaco_submit_goal'];
+const held=['jaco_kill_process','jaco_update_install'];
 const connectionScope={connection:'fixture-docs',readTools:['search'],changeTools:['append']};
 const connectionNames=['jaco_use_connection','jaco_change_connection'];
 const config=(m,tools,more={})=>m.parseReviewerPreview(JSON.stringify({...base,tools,...more}));
@@ -33,6 +33,16 @@ export const cases=[
  !m.reviewerConnectionAllows(c,connectionNames[0],{connection:'other',tool:'search'}) &&
  !m.reviewerConnectionAllows(c,connectionNames[0],{connection:'fixture-docs',tool:'append'}) &&
  !m.reviewerConnectionAllows(c,connectionNames[0],{connection:'fixture-docs',tool:'fixture-docs.search'});
+}},
+{name:'goal intake only needs local review-only fence and grant',run:m=>{
+ const c=config(m,['jaco_submit_goal']),w={...mode,goalIntakeFenced:true};
+ return !!c&&permit(m,c,'jaco_submit_goal',token,hosts,w)&&!permit(m,c,'jaco_submit_goal',token,hosts,mode)&&
+ !permit(m,c,'jaco_submit_goal',token,hosts,{...w,modelEnabled:true})&&!permit(m,c,'jaco_submit_goal',token,hosts,{...w,remoteEnabled:false})&&
+ !permit(m,c,'jaco_submit_goal',{...token,grant:undefined},hosts,w)&&!permit(m,c,'jaco_submit_goal',{...token,scopes:['jaco.read']},hosts,w);
+}},
+{name:'review goal unavailable after expiry, wrong paired device or non-owner',run:m=>{
+ const c=config(m,['jaco_submit_goal']),w={...mode,goalIntakeFenced:true};
+ return !!c&&!permit(m,c,'jaco_submit_goal',token,hosts,w,OTHER)&&!permit(m,c,'jaco_submit_goal',token,hosts,w,PC,base.expiresAtMs)&&!permit(m,c,'jaco_submit_goal',{...token,exempt:false},hosts,w);
 }},
 ...held.map(name=>({name:'held pending stronger test/approval: '+name,run:m=>config(m,[name])===null && !m.REVIEWER_PREVIEW_TOOLS.includes(name)})),
 {name:'no config means no admission',run:m=>m.parseReviewerPreview('')===null && m.reviewerPreviewCatalog(null,token,hosts,mode,NOW).length===0},

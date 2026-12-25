@@ -1988,3 +1988,40 @@ test('late scoped connection response loses its private output; mutation is rese
   assert.doesNotMatch(JSON.stringify(lateRead),/private synthetic late response/);assert.equal(calls,2);
  }finally{Date.now=real;}
 });
+
+test('private review-only goal uses durable local intake via authenticated gateway, never start-goal',async t=>{
+ const {createGoalIntake,awaitingPlans}=await import('../../runtime/src/server/connected/auraPlan.mjs');
+ const os=await import('node:os'),path=await import('node:path');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-private-goal-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const file=path.join(root,'intake.json');let on=true,fence=true,mode=true,wrong=false,probes=0,flip=false,dispatches=0;
+ const open=()=>createGoalIntake({file,canReview:()=>on});
+ const w=reviewerWorld('owner',['jaco_submit_goal']);
+ const pc=await w.pc('owner',async rpc=>{
+  if(rpc.path==='/api/runtime/identity'){probes++;return identityFixture({remoteEnabled:mode,modelEnabled:false,goalIntakeFenced:fence&&!(flip&&probes%2===0)});}
+  if(rpc.path==='/api/aura/plan')return {status:200,body:{success:true,plans:awaitingPlans([],open().list())}};
+  assert.equal(rpc.path,'/api/aura/workbench/link/review-goal','no normal mission dispatch');
+  dispatches++;
+  try{const receipt=open().review(rpc.body);return {status:200,body:{success:true,...receipt,...(wrong?{goalHash:'wrong'}:{})}};}
+  catch(e){return {status:e.status||503,body:{success:false,error:e.message}};}
+ });
+ const a=(await w.connect('owner')).tokens.access_token,b=(await w.connect('owner')).tokens.access_token;
+ const other=(await w.connect('other')).tokens.access_token,reader=(await w.connect('owner',{ticked:['jaco.read']})).tokens.access_token;
+ const args={computer:PC,goal:'Synthetic review-only Gameboard fixture',requestId:'review-goal-fixture-001'};
+ const call=(token,change={})=>w.call(token,'jaco_submit_goal',{...args,...change});
+ assert.equal((await call(other)).structuredContent.error,'TOOL_NOT_VERIFIED');
+ assert.equal((await call(a,{computer:PC2})).structuredContent.error,'TOOL_NOT_VERIFIED');
+ assert.equal((await call(reader)).structuredContent.error,'PERMISSION_MISSING');
+ fence=false;assert.equal((await call(a)).structuredContent.error,'TOOL_NOT_VERIFIED');fence=true;
+ probes=0;flip=true;assert.equal((await call(a)).structuredContent.error,'TOOL_NOT_VERIFIED');flip=false;
+ assert.equal(dispatches,0);
+ const first=(await call(a)).structuredContent;assert.equal(first.state,'REVIEW_ONLY_RECEIVED',JSON.stringify(first));assert.equal(first.execution,'NOT_STARTED');
+ const replay=(await call(b)).structuredContent;assert.equal(replay.goalId,first.goalId);assert.equal(replay.duplicate,true);assert.equal(dispatches,1);
+ assert.equal(open().list().length,1);
+ const plan=(await w.call(b,'jaco_plan',{computer:PC,goalId:first.goalId})).structuredContent.goals[0];
+ assert.equal(plan.status,'REVIEW_ONLY_NOT_DISPATCHED');assert.equal(plan.pickup.cause,'REVIEW_ONLY_NO_EXECUTION');
+ assert.equal((await call(b,{goal:'A different goal'})).structuredContent.error,'GOAL_CONFLICT');
+ wrong=true;const uncertain=(await call(a,{requestId:'review-goal-fixture-002'})).structuredContent;assert.equal(uncertain.state,'UNKNOWN');wrong=false;
+ assert.equal((await call(b,{requestId:'review-goal-fixture-002'})).structuredContent.state,'UNKNOWN');assert.equal(dispatches,2);assert.equal(open().list().length,2);
+ on=false;assert.equal((await call(a,{requestId:'review-goal-fixture-003'})).structuredContent.error,'GOAL_REVIEW_ONLY_DISABLED');assert.equal(open().list().length,2);
+ assert.equal(pc.seen.filter(r=>r.path.includes('/start-goal')).length,0);
+});

@@ -307,7 +307,7 @@ function planView(body, args) {
   const selected = args.goalId && !exact.length ? plans.filter(p => p?.strategicGoalId === args.goalId) : exact;
   // An active mission is never the one cut: unsettled goals first, history after, stable within each group.
   const settled = new Set(['VERIFIED', 'COMPLETED', 'CANCELLED', 'SUPERSEDED']);
-  const ordered = args.goalId ? selected : [...selected].sort((a, b) => Number(settled.has(a?.status)) - Number(settled.has(b?.status)));
+  const ordered = args.goalId ? selected : [...selected].sort((a, b) => Number(a?.status==='REVIEW_ONLY_NOT_DISPATCHED')-Number(b?.status==='REVIEW_ONLY_NOT_DISPATCHED')||Number(settled.has(a?.status)) - Number(settled.has(b?.status)));
   const goals = ordered.slice(0, 10).map(plan => {
     if (args.view !== 'brief') return projectPlan(plan);
     const nodes = Array.isArray(plan?.nodes) ? plan.nodes : [];
@@ -481,7 +481,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
         if (options.target !== preview.deviceId || !reviewerCandidate(preview, token)) throw previewRefusal();
         // Recheck local review-only mode before dispatching its sandbox. No model job
         // is exposed. For every other call, recheck pairing/expiry without stale metadata.
-        const current = name === 'jaco_develop_test' || REVIEWER_ASSIGNMENT_TOOLS.includes(name) || REVIEWER_CONNECTION_TOOLS.includes(name)
+        const current = name === 'jaco_develop_test' || name==='jaco_submit_goal' || REVIEWER_ASSIGNMENT_TOOLS.includes(name) || REVIEWER_CONNECTION_TOOLS.includes(name)
           ? await previewState(token, account)
           : { ...first, hosts: await account.hosts() };
         if (!current.names.includes(name) ||
@@ -489,6 +489,10 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
         if (REVIEWER_CONNECTION_TOOLS.includes(name) && (method !== 'POST' ||
             path !== '/api/aura/workbench/link/connections/' + (name==='jaco_use_connection'?'call':'change') ||
             !reviewerConnectionAllows(preview,name,options.body))) throw previewRefusal();
+        if(name==='jaco_submit_goal'){
+          if(method!=='POST'||path!=='/api/aura/workbench/link/review-goal')throw previewRefusal();
+          options={...options,body:{...options.body,reviewerExpiresAt:expiry}};
+        }
         if (REVIEWER_CONNECTION_TOOLS.includes(name)) options={...options,body:{...options.body,reviewerExpiresAt:expiry}};
         return account.call(method, path, options);
       },
@@ -689,7 +693,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       const [body, intake] = await Promise.all([ask(account, target, 'GET', '/api/aura/plan'), goals(token).intake({ target })]);
       const plans = Array.isArray(body?.plans) ? body.plans : [];
       const awaitingGraph = intake.filter(row => !plans.some(plan => plan?.id === row.id || plan?.strategicGoalId === row.id))
-        .map(row => ({ id: row.id, title: 'Goal received', status: 'RECEIVED_NOT_VERIFIED', nodes: [] }));
+        .map(row => /^review-[a-f0-9]{64}$/.test(row.id)?{id:row.id,title:'Review-only goal received',status:'REVIEW_ONLY_NOT_DISPATCHED',nodes:[],pickup:{state:'REVIEW_ONLY_NOT_DISPATCHED',cause:'REVIEW_ONLY_NO_EXECUTION',next:'No mission or model was started.'}}:({ id: row.id, title: 'Goal received', status: 'RECEIVED_NOT_VERIFIED', nodes: [] }));
       return answer(planView({ ...body, plans: [...awaitingGraph, ...plans] }, args));
     },
     async jaco_memory_read(account, args) {
@@ -899,6 +903,27 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       if (SECRET.test(args.goal)) throw new Refusal('SECRET_IN_GOAL', 'The goal looks like it contains a key or password. Remove it; the user can store it in JACO on the computer instead.');
       const target = await computer(account, args.computer);
       const admission = goals(token), requestId = args.requestId;
+      if(previewAccounts.has(account)){
+        const hexDigest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),b=>b.toString(16).padStart(2,'0')).join('');
+        const goal=args.goal.trim(),goalHash=await hexDigest(goal),localRequest='mcp-review-'+await hexDigest(canonical([target,requestId,goal]));
+        const expectedId='review-'+await hexDigest(localRequest);
+        const reserved=await admission.reserve({requestId,target,goalHash:await sha(canonical(['review-only',target,goal]))});
+        const receipt=(duplicate=false)=>answer({state:'REVIEW_ONLY_RECEIVED',goalId:expectedId,admissionVerified:true,verified:false,execution:'NOT_STARTED',duplicate,message:'Review-only intake recorded. No mission or model was started.'});
+        const unknown=()=>answer({state:'UNKNOWN',verified:false,message:'The review intake could not be verified. No mission was authorized. Do not retry an uncertain request; check Gameboard.'});
+        if(reserved.state==='DUPLICATE')return reserved.outcome==='ACCEPTED'&&reserved.goalId===expectedId?receipt(true):unknown();
+        if(reserved.state!=='RESERVED')throw new Refusal('GOAL_'+reserved.state,'Goal review request could not be reserved.');
+        const refusals=new Set(['TOOL_NOT_VERIFIED','GOAL_REVIEW_ONLY_DISABLED','GOAL_REVIEW_EXPIRED','GOAL_REVIEW_INVALID','GOAL_INTAKE_BUSY','GOAL_REVIEW_CAPACITY','GOAL_INTAKE_STORE_INVALID','GOAL_REVIEW_CONFLICT']);
+        let result;
+        try{result=await account.call('POST','/api/aura/workbench/link/review-goal',{target,body:{goal,requestId:localRequest},timeoutMs:10000});}
+        catch(error){if(refusals.has(error?.value?.error||error?.message)){await settled(admission,{requestId,outcome:'NOT_SENT'});throw new Refusal(error?.value?.error||error.message,'Nothing was sent to a mission or model.');}return unknown();}
+        const b=result?.body;
+        if(result?.status>=400&&result.status<500&&b?.success===false&&refusals.has(b.error)){
+          await settled(admission,{requestId,outcome:'NOT_SENT'});throw new Refusal(b.error,'Review-only intake was refused. No mission started.');
+        }
+        if(result?.status!==200||b?.success!==true||b.goalId!==expectedId||b.requestId!==localRequest||b.goalHash!==goalHash||b.mode!=='review-only'||b.execution!=='NOT_STARTED'||b.admissionVerified!==true)return unknown();
+        let stored=false;try{stored=await admission.settle({requestId,outcome:'ACCEPTED',goalId:expectedId});}catch{}
+        return stored===true?receipt(b.duplicate===true):unknown();
+      }
       const reserved = await admission.reserve({ requestId, goalHash: await sha(args.goal.trim()), ...(goalIntake ? { target } : {}) });
       if (reserved.state === 'DUPLICATE') return answer({ state: reserved.outcome, goalId: reserved.goalId || null, duplicate: true,
         message: reserved.outcome === 'ACCEPTED' ? 'This goal was already sent. Nothing was sent again.' : reserved.outcome === 'REJECTED' ? 'JACO refused this request earlier. Use a new requestId for a changed goal.' : 'This request was already sent and its outcome is unknown. Nothing was sent again. Check jaco_plan.' });
@@ -997,6 +1022,7 @@ export function createMcpGateway(options) {
         // A read that finishes outside the private lease must not publish pixels or
         // project data. Preserve only narrow receipts for already dispatched mutations,
         // never their output, file contents or result view, and do not encourage retries.
+        if(definition.name==='jaco_submit_goal')return {result:answer({state:result?.structuredContent?.state||'UNKNOWN',goalId:result?.structuredContent?.goalId||null,verified:false,resultWithheld:true,execution:'NOT_STARTED',message:'Reviewer preview expired. No mission or model was started; reconcile the original review intake.'})};
         if (definition.name==='jaco_change_connection') {
           return {result:answer({state:result?.structuredContent?.state || 'UNKNOWN', verified:false, resultWithheld:true,
             message:'Reviewer preview expired while receiving the connection response. No outside service output is returned. Check the original operation before doing any further work; do not repeat it.'})};
@@ -1074,7 +1100,9 @@ export function createMcpGateway(options) {
             if (experimental.includes(t.name)) {
               t.description = 'Private reviewer preview; not yet live verified. Explicitly select the authorized device. ' + t.description;
               t.inputSchema = { ...t.inputSchema, required: [...new Set([...t.inputSchema.required, 'computer'])] };
-              if (REVIEWER_CONNECTION_TOOLS.includes(t.name)) {
+              if(t.name==='jaco_submit_goal'){
+                t.description='Private reviewer preview: record only a review-only goal on Gameboard. No mission, planner or model runs. Use only a goal the user requested; receipt proves intake, not execution.';
+              } else if (REVIEWER_CONNECTION_TOOLS.includes(t.name)) {
                 const scope=preview.connectionReview, p=t.inputSchema.properties;
                 t.inputSchema={...t.inputSchema,properties:{...p,connection:{...p.connection,enum:[scope.connection]},
                   tool:{...p.tool,enum:t.name==='jaco_use_connection'?scope.readTools:scope.changeTools}}};
