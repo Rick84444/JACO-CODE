@@ -61,13 +61,33 @@ export async function stageVerifiedWindowsUpdate({ candidate, chunks, updateDir,
   // Caller must supply the fixed updater state directory; reject links at that boundary.
   if (!path.isAbsolute(updateDir)) refuse('UPDATE_STAGE_PATH_INVALID');
   const root = path.resolve(updateDir);
+  // On Windows mkdir of an existing junction may throw UNKNOWN before the
+  // intended link check. Also refuse a missing child of a linked ancestor
+  // before creating anything outside the physical updater directory.
+  const assertPhysical = async (target, allowMissing = false) => {
+    let current = path.parse(target).root;
+    for (const component of path.relative(current, target).split(path.sep).filter(Boolean)) {
+      current = path.join(current, component);
+      let stat;
+      try { stat = await fs.lstat(current); }
+      catch (error) {
+        if (error.code === 'ENOENT' && allowMissing) {
+          const parent = path.dirname(current), actualParent = await fs.realpath(parent);
+          if (process.platform === 'win32' ? actualParent.toLowerCase() !== parent.toLowerCase() : actualParent !== parent) refuse('UPDATE_STAGE_PATH_INVALID');
+          return;
+        }
+        throw error;
+      }
+      if (!stat.isDirectory() || stat.isSymbolicLink()) refuse('UPDATE_STAGE_PATH_INVALID');
+    }
+    const actual = await fs.realpath(target);
+    if (process.platform === 'win32' ? actual.toLowerCase() !== target.toLowerCase() : actual !== target) {
+      refuse('UPDATE_STAGE_PATH_INVALID');
+    }
+  };
+  await assertPhysical(root, true);
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
-  const stat = await fs.lstat(root);
-  const actual = await fs.realpath(root);
-  if (!stat.isDirectory() || stat.isSymbolicLink() ||
-      (process.platform === 'win32' ? actual.toLowerCase() !== root.toLowerCase() : actual !== root)) {
-    refuse('UPDATE_STAGE_PATH_INVALID');
-  }
+  await assertPhysical(root);
   const temp = path.join(root, '.incoming-' + randomUUID());
   const dest = path.join(root, candidate.version + '-' + candidate.sha256 + '.zip');
   const handle = await fs.open(temp, 'wx', 0o600);
@@ -88,6 +108,7 @@ export async function stageVerifiedWindowsUpdate({ candidate, chunks, updateDir,
     } finally { await handle.close(); }
     if (now() >= candidate.expiresAt) refuse('UPDATE_MANIFEST_EXPIRED');
     // Atomic no-overwrite publication; the temporary inode is removed on success or failure.
+    await assertPhysical(root);
     await fs.link(temp, dest);
     return { version: candidate.version, sourceCommit: candidate.sourceCommit, bytes: candidate.bytes,
       sha256: candidate.sha256, status: 'STAGED_NOT_ACTIVATED' };
