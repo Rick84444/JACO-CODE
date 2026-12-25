@@ -40,7 +40,7 @@ async function runTasks(tasks, stateDir, useMemory, model) {
   return { reports, spentUsd: Number(spent.toFixed(6)), costComplete };
 }
 const summary = r => r.skipped ? { task: r.task, skipped: r.skipped } : { task: r.task, accepted: r.accepted, stopReason: r.stopReason,
-  codeHash: r.verifiedCodeHash, iterations: r.iterationsUsed, firstPass: r.attempts.find(a => a.iteration === 1)?.passed ?? null, total: r.attempts.find(a => a.total)?.total ?? null,
+  codeHash: r.verifiedCodeHash, reviewHash: r.verifiedReviewHash, iterations: r.iterationsUsed, firstPass: r.attempts.find(a => a.iteration === 1)?.passed ?? null, total: r.attempts.find(a => a.total)?.total ?? null,
   lessonPolicy: r.lessonPolicy, selection: r.selection, lessonsOffered: r.lessonsOffered, lessonsRecorded: r.lessonsRecorded, lessons: r.lessons ?? [], hintsOffered: r.hintsOffered ?? 0, spentUsd: r.spentUsd, costComplete: r.costComplete === true, durationMs: r.durationMs };
 
 try {

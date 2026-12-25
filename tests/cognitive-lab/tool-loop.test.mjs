@@ -191,6 +191,7 @@ test('passing a tool with unreported cost does not send a lesson call or claim f
   assert.equal(out.costComplete, false);
   assert.equal(out.modelCalls, 1);
   assert.match(out.verifiedCodeHash, /^[a-f0-9]{64}$/);
+  assert.match(out.verifiedReviewHash, /^[a-f0-9]{64}$/);
 });
 
 test('adaptive selection replays first reviews and drops tampered sources', async () => {
