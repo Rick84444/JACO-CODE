@@ -25,7 +25,23 @@ const deviceDrafts=new Map();
 const platform=(navigator.userAgentData?.platform||navigator.platform||'')+' '+navigator.userAgent;
 const localWindows=/Win/i.test(platform)&&!/Phone|Android/i.test(platform);
 let startPressedAt=null,startTimer=null,hostsReadable=false,identityError='';
+function offlineDraft(){
+  if(signingOut)return '';
+  return selected ? $('question').value : (preferred ? deviceDrafts.get(preferred)?.value || '' : '');
+}
+async function copyOfflineDraft(){
+  const value=offlineDraft();
+  if(!value)return;
+  const button=$('copyOfflineDraft');button.disabled=true;
+  try{
+    await navigator.clipboard.writeText(value);
+    text($('draftCopyStatus'),t('Unsent text copied.'));
+  }catch{
+    text($('draftCopyStatus'),t('Could not copy. The unsent text is still in this tab.'));
+  }finally{button.disabled=false;}
+}
 function renderLinkStart(){
+  show('offlineDraft',Boolean(offlineDraft()));
   const projection=projectDesktopStart({hosts:hostsReadable?hosts:null,windows:localWindows,startPressedAt});
   const button=$('linkStartButton');
   button.textContent=t(localWindows?'Connect / start JACO':'Retry connection');
@@ -696,6 +712,7 @@ $('billingBuy').addEventListener('click',async()=>{
   try{const {url}=await api('/billing/checkout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});location.assign(url);}
   catch(e){error(e.message==='BILLING_NOT_CONFIGURED'?'Payment is not available yet.':'Could not open the payment page: '+e.message);$('billingBuy').disabled=false;}
 });
+$('copyOfflineDraft').addEventListener('click',()=>void copyOfflineDraft());
 $('revoke').addEventListener('click',async()=>{
   const revoked=selected;
   if(!revoked)return;

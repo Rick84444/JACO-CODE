@@ -1,6 +1,8 @@
 // Swedish for JACO Link. The English text is the key, so a missing word shows English instead of nothing.
 // Technical words are kept and explained where they are first met.
 export const SV = {
+  'Unsent text is kept in this tab.': 'Oskickad text finns kvar i den här fliken.', 'Copy unsent text': 'Kopiera oskickad text',
+  'Unsent text copied.': 'Oskickad text kopierad.', 'Could not copy. The unsent text is still in this tab.': 'Kunde inte kopiera. Den oskickade texten finns kvar i fliken.',
   'Signing out': 'Loggar ut', 'Sign-out could not be confirmed. Retry Sign out.': 'Utloggningen kunde inte bekräftas. Försök logga ut igen.',
   'Full screen chat': 'Chatt i helskärm', 'Back': 'Tillbaka',
   'Terminal': 'Terminal',

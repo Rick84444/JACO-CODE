@@ -65,3 +65,22 @@ test('logout failure is visible and does not reload into a still-authenticated s
   result={status:204,ok:true};await ctx.logout();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(reloads,1);assert.equal(closes,1,'closing the original socket is enough');
 });
+test('offline draft can be copied explicitly, for the intended device only, without sending or storing it',async()=>{
+  const copied=[],notices=[];
+  const btn={disabled:false};
+  const ctx=vm.createContext({signingOut:false,selected:null,preferred:'pc-a',
+    deviceDrafts:new Map([['pc-a',{value:'A draft'}],['pc-b',{value:'B draft'}]]),
+    $:id=>id==='question'?{value:'Current B draft'}:btn,
+    text:(el,value)=>notices.push(value),t:s=>s,
+    navigator:{clipboard:{writeText:async value=>copied.push(value)}}});
+  const begin=source.indexOf('function offlineDraft()'),end=source.indexOf('function renderLinkStart()',begin);
+  assert.ok(begin>=0&&end>begin,'offline draft recovery is missing');
+  vm.runInContext(source.slice(begin,end),ctx);
+  assert.equal(ctx.offlineDraft(),'A draft');assert.deepEqual(copied,[]);
+  await ctx.copyOfflineDraft();assert.deepEqual(copied,['A draft']);
+  ctx.selected='pc-b';ctx.preferred='pc-a';
+  assert.equal(ctx.offlineDraft(),'Current B draft');
+  await ctx.copyOfflineDraft();assert.deepEqual(copied,['A draft','Current B draft']);
+  ctx.signingOut=true;assert.equal(ctx.offlineDraft(),'');await ctx.copyOfflineDraft();
+  assert.equal(copied.length,2);
+});

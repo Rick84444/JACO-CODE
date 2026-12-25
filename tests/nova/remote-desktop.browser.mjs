@@ -205,6 +205,7 @@ try {
       firstOnline=false;
       await page.evaluate(()=>window.dispatchEvent(new Event('online')));
       await page.locator('#pair:visible').waitFor();
+      assert.equal(await page.locator('#copyOfflineDraft').isVisible(),true,'offline draft has explicit local recovery');
       firstOnline=true;
       await page.evaluate(()=>window.dispatchEvent(new Event('online')));
       await page.locator('#workspace:visible').waitFor();
