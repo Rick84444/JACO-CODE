@@ -2155,3 +2155,65 @@ test('the verified health tool transports fresh Windows commit evidence and stri
     assert.equal(r.structuredContent.health.virtualMemory,undefined);
   }
 });
+
+
+test('owner diagnostic UI differentiates same-named grants, selects only an online device, and does not replay uncertain operations',async()=>{
+  const script=fs.readFileSync(new URL('../../site/jacocode.com/public/link/assistants.js',import.meta.url),'utf8');
+  const grants=[
+    {id:'aaaaaaaaaaaaaaaaaaaaaa11111111',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000000,lastUsedAt:1700000100},
+    {id:'bbbbbbbbbbbbbbbbbbbbbb22222222',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000200,lastUsedAt:1700000300},
+  ];
+  const hosts=[{deviceId:PC,label:'Online device',online:true},{deviceId:PC2,label:'Offline device',online:false}];
+  async function open({owner=true,networkFailure=false,refreshFailure=false}={}){
+    const element=tag=>({tag,hidden:false,textContent:'',children:[],handlers:{},setAttribute(){},append(...x){for(const c of x){this.children.push(c);if(typeof c==='object')c.parent=this;}},replaceChildren(...x){this.children=[];this.append(...x);},remove(){this.parent.children=this.parent.children.filter(c=>c!==this);},addEventListener(kind,f){this.handlers[kind]=f;}});
+    const ids={},$=id=>ids[id]||=(element(id));$('granted').hidden=true;
+    const posts=[],pending=structuredClone(grants);let failedRefresh=false;
+    const fetch=async(route,options={})=>{
+      const response=(status,body)=>({ok:status===200,status,json:async()=>body});
+      if(route==='/link/v1/assistants')return failedRefresh?response(500,{}):response(200,{assistants:pending,ownerDiagnosticPreview:owner});
+      if(route==='/link/v1/hosts')return response(200,{hosts});
+      posts.push({route,body:JSON.parse(options.body)});
+      if(networkFailure)throw Error('uncertain fixture');
+      if(route==='/link/v1/assistants/diagnostics'){
+        pending.find(a=>a.id===posts.at(-1).body.id).diagnosticPreview={deviceId:posts.at(-1).body.deviceId,expiresAtMs:Date.now()+900000};
+      }
+      if(route==='/link/v1/assistants/diagnostics/revoke'){
+        delete pending.find(a=>a.id===posts.at(-1).body.id).diagnosticPreview;
+        if(refreshFailure)failedRefresh=true;
+      }
+      return response(200,{});
+    };
+    const run=new Function('document','navigator','location','fetch','getSelection','return (async()=>{'+script+'})()');
+    await run({getElementById:$,createElement:element,querySelectorAll:()=>[],documentElement:{}},{language:'en'},{origin:ORIGIN},fetch,()=>({}));
+    await new Promise(resolve=>setTimeout(resolve,10));
+    return {$,posts};
+  }
+  const ordinary=await open({owner:false});
+  assert.equal(ordinary.$('list').children[0].children.length,2);
+  assert.equal(ordinary.posts.length,0);
+  const x=await open({refreshFailure:true});
+  const rows=x.$('list').children;
+  assert.match(rows[0].children[0].children[1].textContent,/11111111/);
+  assert.match(rows[1].children[0].children[1].textContent,/22222222/);
+  const controls=rows[1].children[2],select=controls.children[0].children[0],start=controls.children[1];
+  assert.equal(start.disabled,true);
+  assert.deepEqual(select.children.map(o=>o.value),['',PC]);
+  await start.handlers.click();assert.equal(x.posts.length,0,'no automatic or empty grant');
+  select.value=PC;select.handlers.change();
+  await start.handlers.click();
+  assert.deepEqual(x.posts,[{route:'/link/v1/assistants/diagnostics',body:{id:grants[1].id,deviceId:PC}}]);
+  const active=x.$('list').children[1].children[2],stop=active.children[2];
+  assert.equal(stop.hidden,false);
+  assert.match(active.children[3].textContent,/Online device/);
+  assert.match(active.children[3].textContent,/Refresh the tool list/);
+  await stop.handlers.click();
+  assert.equal(x.posts.length,2);
+  assert.deepEqual(x.posts[1],{route:'/link/v1/assistants/diagnostics/revoke',body:{id:grants[1].id}});
+  assert.match(x.$('account').textContent,/Change acknowledged.*Reload/);
+  assert.equal(stop.disabled,true,'must refresh rather than repeat a mutation');
+  const y=await open({networkFailure:true});
+  const c=y.$('list').children[0].children[2],sel=c.children[0].children[0],go=c.children[1];
+  sel.value=PC;sel.handlers.change();await go.handlers.click();
+  assert.equal(y.posts.length,1);assert.equal(go.disabled,true);
+  assert.match(y.$('account').textContent,/Outcome could not be confirmed.*Reload/);
+});
