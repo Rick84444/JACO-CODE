@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { archiveGuardianLog, restoreGuardianLog, researchOptimizations, createHealthMaintenance, maintenanceEnabled, verifyOwnedProcessExit } from '../../agents/lib/health-maintenance.mjs';
-import { createComputerHealth } from '../../runtime/src/server/connected/computerHealth.mjs';
+import { createComputerHealth, readWindowsVirtualMemory, recommend } from '../../runtime/src/server/connected/computerHealth.mjs';
+import {sanitizeVirtualMemory,sanitizeHealth,HEALTH_SCHEMA} from '../../site/jacocode.com/computer-health.mjs';
 
 function fixture(t) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-maint-'));
@@ -149,4 +150,65 @@ test('Windows cache compression and rollback preserve content in a temporary pro
   assert.deepEqual(fs.readFileSync(file),bytes);
   assert.equal(await maintainCache(f.root,hash,local),'RESTORED');
   assert.deepEqual(fs.readFileSync(file),bytes);
+});
+
+const MB=1024**2,GB=1024*MB;
+const at=Date.parse('2026-12-26T16:00:00Z');
+const iso=n=>new Date(n).toISOString();
+const raw={committedMb:29100,limitMb:32768,pageAllocatedMb:17000,pageUsedMb:2200};
+const sample={...raw,sampledAt:iso(at)};
+function health(t,over={}){
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-health-vm-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const fakeOs={totalmem:()=>16*GB,freemem:()=>4*GB,cpus:()=>new Array(8).fill({}),loadavg:()=>[2,0,0],hostname:()=> 'fixture',arch:()=> 'x64',uptime:()=>3600,homedir:()=>home};
+ const fakeFs={...fs,statfsSync:()=>({blocks:1000,bsize:GB,bavail:10})};
+ return createComputerHealth({platform:'win32',home,env:{},osImpl:fakeOs,fsImpl:fakeFs,fetchImpl:async()=>({status:200}),
+  processTools:{list:async()=>({processes:[{pid:4242,name:'fixture-browser',protected:false,ramMb:800}]})},linkState:()=> 'CONNECTED',now:()=>at,
+  virtualMemoryProbe:async()=>raw,...over});
+}
+test('virtual memory is optional measured numeric evidence, never guessed or path-bearing',()=>{
+ const v=sanitizeVirtualMemory({...sample,path:'C:/secret',usedPct:1},iso(at));
+ assert.deepEqual(v,{sampledAt:iso(at),committedMb:29100,limitMb:32768,usedPct:88.8,pageAllocatedMb:17000,pageUsedMb:2200});
+ for(const bad of [{...sample,limitMb:0},{...sample,committedMb:32769},{...sample,pageUsedMb:18000},{...sample,pageAllocatedMb:'17000'},
+    {...sample,sampledAt:iso(at-120001)},{...sample,sampledAt:iso(at+1)},{...sample,pageUsedMb:null}])
+  assert.equal(sanitizeVirtualMemory(bad,iso(at)),null);
+ const report={schema:HEALTH_SCHEMA,collectedAt:iso(at),computer:{platform:'win32'},virtualMemory:{...sample,token:'never-return'}};
+ assert.equal(JSON.stringify(sanitizeHealth(report)).includes('never-return'),false);
+ assert.ok(sanitizeHealth(report).virtualMemory);
+ assert.equal(sanitizeHealth({...report,computer:{platform:'linux'}}).virtualMemory,undefined);
+ assert.equal(sanitizeHealth({...report,virtualMemory:null}).virtualMemory,undefined);
+});
+test('read-only fixed Windows probe bounds process, output and missing data',async()=>{
+ let calls=0;
+ const r=await readWindowsVirtualMemory({execImpl:(file,args,opts,done)=>{
+  calls++;assert.equal(file,'powershell.exe');assert.ok(args.includes('-NonInteractive'));assert.equal(opts.timeout,6500);assert.equal(opts.maxBuffer,4096);
+  assert.match(args.at(-1),/Win32_PageFileUsage/);assert.doesNotMatch(args.at(-1),/Set-CimInstance|Stop-Process|Remove-Item|powercfg/);
+  done(null,JSON.stringify(raw));
+ }});
+ assert.equal(calls,1);assert.deepEqual(r,raw);
+ assert.equal(await readWindowsVirtualMemory({execImpl:(a,b,c,done)=>done(Error('timeout'))}),null);
+ assert.equal(await readWindowsVirtualMemory({execImpl:(a,b,c,done)=>done(null,'bad json')}),null);
+});
+test('health reports high commit separately from available physical RAM and disk pressure',async t=>{
+ const h=await health(t).snapshot();
+ assert.equal(h.memory.usedPct,75);assert.equal(h.virtualMemory.usedPct,88.8);
+ assert.ok(h.recommendations.some(r=>r.id==='commit-high'));
+ assert.ok(h.recommendations.some(r=>r.id==='disk-critical'));
+ assert.ok(!h.recommendations.some(r=>r.id==='memory-high'));
+ assert.match(h.recommendations.find(r=>r.id==='commit-high').detail,/does not prove/);
+ const rec=recommend({...h,memory:{usedPct:96},disk:{usedPct:20,freeGb:3}});
+ assert.ok(rec.some(r=>r.id==='disk-critical'),'absolute low space matters even on small drive');
+ assert.ok(rec.some(r=>r.id==='memory-critical'));
+ assert.doesNotMatch(rec.find(r=>r.id==='memory-critical').detail,/chat can stop/i);
+ assert.ok(recommend({...h,disk:{usedPct:96,freeGb:null}}).some(r=>r.id==='disk-critical'));
+});
+test('concurrent health snapshots reuse one sample, and a later failure never serves stale commit data',async t=>{
+ let time=at,calls=0;
+ const h=health(t,{now:()=>time,virtualMemoryProbe:async()=>{calls++;return calls===1?raw:null;}});
+ const [a,b]=await Promise.all([h.snapshot(),h.snapshot()]);
+ assert.equal(calls,1);assert.deepEqual(a.virtualMemory,b.virtualMemory);
+ time+=59000;assert.equal((await h.snapshot()).virtualMemory.sampledAt,iso(at));assert.equal(calls,1);
+ time+=2000;assert.equal((await h.snapshot()).virtualMemory,undefined);assert.equal(calls,2);
+ assert.equal((await h.snapshot()).virtualMemory,undefined);assert.equal(calls,2);
+ const linux=health(t,{platform:'linux',virtualMemoryProbe:async()=>assert.fail('never run probe on Linux')});
+ assert.equal((await linux.snapshot()).virtualMemory,undefined);
 });

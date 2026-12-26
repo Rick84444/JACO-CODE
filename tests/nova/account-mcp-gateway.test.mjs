@@ -2131,3 +2131,27 @@ test('owner diagnostic revocation during an actual read withholds the late resul
   assert.equal(denied.structuredContent.error,'TOOL_NOT_VERIFIED');
   assert.equal(dispatched,1);
 });
+
+
+test('the verified health tool transports fresh Windows commit evidence and strips untrusted extras',async()=>{
+  const w=world(), conn=await w.connect('health-commit');
+  let sample='valid';
+  await w.pc('health-commit',async rpc=>{
+    if(rpc.path==='/api/runtime/identity')return identityFixture();
+    if(rpc.path==='/api/aura/workbench/health'){
+      const at=new Date().toISOString();
+      const virtualMemory={sampledAt:sample==='stale'?new Date(Date.now()-121000).toISOString():at,committedMb:29100,limitMb:32768,pageAllocatedMb:17000,pageUsedMb:2200,rawPath:'private-marker'};
+      return {status:200,body:{health:{schema:'jaco.computer-health/v1',collectedAt:at,computer:{platform:'win32'},...(sample==='old'?{}:{virtualMemory})}}};
+    }
+    return {status:500,body:{error:'UNEXPECTED_CALL'}};
+  });
+  const a=await w.call(conn.tokens.access_token,'jaco_computer_health',{computer:PC});
+  assert.equal(a.structuredContent.health.virtualMemory.usedPct,88.8);
+  assert.equal(a.structuredContent.health.virtualMemory.pageAllocatedMb,17000);
+  assert.equal(JSON.stringify(a).includes('private-marker'),false);
+  for(const mode of ['stale','old']){
+    sample=mode;
+    const r=await w.call(conn.tokens.access_token,'jaco_computer_health',{computer:PC});
+    assert.equal(r.structuredContent.health.virtualMemory,undefined);
+  }
+});
