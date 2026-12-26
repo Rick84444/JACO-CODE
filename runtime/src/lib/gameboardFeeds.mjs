@@ -1,3 +1,9 @@
+// A received goal can precede its mission graph: both goal labels may be null.
+export function boardPlanChoiceLabel(plan, fallback) {
+  return [plan?.intuition, plan?.objective, plan?.title]
+    .find(value => typeof value === 'string' && value.trim().length > 0) ?? fallback;
+}
+
 // Current observations are independent: a slow plan is not a slow receipt or approval.
 export function updateBoardFeed(previous, result) {
   if (result.ok) return { status: 'fresh', data: result.data, error: '' };

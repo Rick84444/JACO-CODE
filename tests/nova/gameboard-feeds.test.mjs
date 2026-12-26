@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createBoardFeedReader, updateBoardFeed } from '../../runtime/src/lib/gameboardFeeds.mjs';
+import { boardPlanChoiceLabel, createBoardFeedReader, updateBoardFeed } from '../../runtime/src/lib/gameboardFeeds.mjs';
 
 const idle = () => ({ status: 'loading', data: null, error: '' });
 const turn = () => new Promise(resolve => setImmediate(resolve));
@@ -85,4 +85,19 @@ test('disposing a reader aborts in-flight reads and publishes nothing from a lat
   await turn();
   assert.equal(seen.aborted, true);
   assert.deepEqual(feed.events, []);
+});
+
+test('received goals with null source labels remain selectable without inventing an objective', () => {
+  const unknown = 'Goal received (description unavailable)';
+  const received = { status: 'RECEIVED_NOT_VERIFIED', intuition: null, objective: null, title: 'Goal received', nodes: [] };
+  assert.equal(boardPlanChoiceLabel(received, unknown), 'Goal received');
+  assert.equal(boardPlanChoiceLabel({ ...received, title: null }, unknown), unknown);
+  assert.equal(boardPlanChoiceLabel({ ...received, intuition: ' ', objective: 'Publish', title: 'old title' }, unknown), 'Publish');
+  assert.equal(boardPlanChoiceLabel({ ...received, intuition: 'Revenue', objective: 'Publish' }, unknown), 'Revenue');
+  assert.equal(received.objective, null);
+  assert.equal(received.status, 'RECEIVED_NOT_VERIFIED');
+  // The actual dropdown shortening dereferences .length on the selected label.
+  const short = text => text.length > 70 ? text.slice(0, 69) + '.' : text;
+  assert.throws(() => short(received.intuition || received.objective), TypeError);
+  assert.doesNotThrow(() => short(boardPlanChoiceLabel(received, unknown)));
 });
