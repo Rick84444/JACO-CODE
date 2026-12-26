@@ -45,6 +45,13 @@ public static class Native {
   [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+  public static bool Above(IntPtr front, IntPtr rear) {
+    if (front == IntPtr.Zero || rear == IntPtr.Zero || front == rear) return false;
+    IntPtr next = GetWindow(front, 2);
+    for (int n = 0; n < 4096 && next != IntPtr.Zero; n++, next = GetWindow(next, 2)) if (next == rear) return true;
+    return false;
+  }
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -254,9 +261,10 @@ public class Stage {
   public double KeyboardTop() { return SystemParameters.WorkArea.Bottom - 12 - Panel.ActualHeight * size.ScaleY; }
   public void Rest() { idle.Stop(); idle.Start(); }
   void Wake(bool immediately = false) {
-    if (KeyboardDismissed) { Rest(); return; }
+    if (KeyboardDismissed) { if (talk != null) talk.KeepAboveWork(); Rest(); return; }
     // Another window can have been put on top since the last time.
     Native.SetWindowPos(boardHandle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+    if (talk != null) talk.KeepAboveWork();
     if (immediately) {
       // A prepared keyboard is visible in this dispatcher turn; cancel any prior hide/fade animation.
       Panel.BeginAnimation(UIElement.OpacityProperty, null);
@@ -264,7 +272,21 @@ public class Stage {
     } else if (Panel.Opacity < 1 || quiet.IsEnabled == false) Panel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)));
     quiet.Stop(); quiet.Start(); idle.Stop(); idle.Start();
   }
-  void Put(int x, int y) { Native.SetWindowPos(pointerHandle, new IntPtr(-1), x, y, 0, 0, 0x1 | 0x10); }
+  void Put(int x, int y) {
+    Native.SetWindowPos(pointerHandle, new IntPtr(-1), x, y, 0, 0, 0x1 | 0x10);
+    if (talk != null) talk.KeepAboveWork();
+  }
+  // Test-owned competing work window. Native z-order is checked, not inferred from coordinates.
+  public string ProvePriority(IntPtr chatHandle) {
+    var work = Bare(120, 80);
+    try {
+      var before = Native.GetForegroundWindow(); work.Show();
+      var other = new WindowInteropHelper(work).Handle;
+      Native.SetWindowPos(other, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x40);
+      Wake(true); Put(-4000, -4000);
+      return new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "t", "priority" }, { "aboveKeyboard", Native.Above(chatHandle, boardHandle) }, { "abovePointer", Native.Above(chatHandle, pointerHandle) }, { "aboveWork", Native.Above(chatHandle, other) }, { "focusUnchanged", Native.GetForegroundWindow() == before } });
+    } finally { work.Close(); }
+  }
   // The arrow tip sits in the middle of the pointer window, whatever scale that screen uses.
   void At(int x, int y) { var m = PresentationSource.FromVisual(pointer).CompositionTarget.TransformToDevice; Put(x - (int)(48 * m.M11), y - (int)(48 * m.M22)); }
   void Step() {
@@ -452,8 +474,8 @@ public class Talk {
       ComponentDispatcher.ThreadFilterMessage -= Hand; return false;
     }
     Native.SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x40);
-    Settle(place);
-    back = Once(1600, () => { Native.Through(handle, false); body.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220))); });
+    Settle(place); KeepAboveWork();
+    back = Once(1600, () => { Native.Through(handle, false); KeepAboveWork(); body.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220))); });
     sure = Once(5000, Calm);
     // The keyboard goes back to the program the person came from, so Aura never waits for the chat.
     idleFocus = Once(8000, GiveBack);
@@ -529,6 +551,10 @@ public class Talk {
     fold.Content = on ? "\u25A1" : "\u2013"; fold.ToolTip = W(on ? "unfold" : "fold"); System.Windows.Automation.AutomationProperties.SetName(fold, W(on ? "unfold" : "fold"));
     if (save) Store();
   }
+  // Keep the conversation above agent-owned work without activating it or changing input guards.
+  public void KeepAboveWork() {
+    if (handle != IntPtr.Zero && window.IsVisible) Native.SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+  }
   public void GiveBack() { idleFocus.Stop(); if (window.IsActive && before != IntPtr.Zero) Native.SetForegroundWindow(before); }
   public void Send() {
     string text = box.Text.Trim(); if (text.Length == 0) return;
@@ -574,6 +600,7 @@ public class Talk {
   public void Test(IDictionary row) {
     string what = Convert.ToString(row["s"]);
     if (what == "prove") { Console.Out.WriteLine(Prove()); Console.Out.Flush(); }
+    else if (what == "priority") { Console.Out.WriteLine(stage.ProvePriority(handle)); Console.Out.Flush(); }
     else if (what == "write") { Write(Convert.ToString(row["text"])); Send(); }
     else if (what == "focus") { window.Activate(); box.Focus(); System.Windows.Input.Keyboard.Focus(box); }
     else if (what == "stop") Stop(); else if (what == "fold") Fold(!folded, true);

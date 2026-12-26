@@ -137,7 +137,7 @@ function presenceTick(){
   const now=Date.now(),quiet=now-Math.max(lastConversationAt,lastOperatorAt);
   if(pendingWorkAt&&now-pendingWorkAt<30000&&now-lastAutoWorkAt>60000&&quiet>7000){
     lastAutoWorkAt=now;pendingWorkAt=0;
-    if(gallery){if(!gallery.isOpen('tools'))gallery.open('tools');}
+    if(gallery){if(!gallery.isOpen('tools'))gallery.open('tools',{background:true});}
     else {showWork();expand('tools');}
     const panel=holo('tools')?.el;if(panel){aura.lookAt(panel,2400,true);aura.present(panel);}
     if(presenceStep===0&&now-lastPresenceAt>60000){presenceStep=1;presenceSay('Jag visar senaste arbetet i terminalen.');}
@@ -1096,7 +1096,7 @@ async function runChatTurn(text) {
   $('auraLine').textContent = desktopText('Looking into it…','Jag tittar på det…');
   let answer='',plan=null;
   const perform=cue=>{
-    if(cue.type==='focus'){if(gallery&&cue.explicitWindow===true)gallery.open(cue.value==='terminal'?presentedTerminal:cue.value);else if(cue.value==='mission'&&cue.explicitBoard===true)openBoardWindow();focus([cue.value],{speech:true});if(!plan?.parts.some(p=>p.cues.some(c=>c.type==='motion')))aura.present(holos.get(cue.value)?.el);}
+    if(cue.type==='focus'){if(gallery&&cue.explicitWindow===true)gallery.open(cue.value==='terminal'?presentedTerminal:cue.value,{background:true});else if(cue.value==='mission'&&cue.explicitBoard===true)openBoardWindow();focus([cue.value],{speech:true});if(!plan?.parts.some(p=>p.cues.some(c=>c.type==='motion')))aura.present(holos.get(cue.value)?.el);}
     else if(cue.type==='motion')aura.motion(cue.value);
     else if(cue.type==='expression')aura.expression(cue.value);
   };
@@ -1607,10 +1607,17 @@ function createGalleryDesktop(){
   function elem(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;}
   function action(label,fn,cls=''){const b=elem('button',cls,label);b.type='button';b.addEventListener('click',fn);return b;}
   async function get(url){const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();if(data.success===false)throw Error(data.error||'Unavailable');return data;}
-  function focusWindow(w){
+  function focusWindow(w,{background=false}={}){
     if(w.state!=='open')return;
-    activeId=w.id;w.el.style.zIndex=String(++z);
-    for(const entry of wins.values())entry.el.dataset.active=String(entry===w);
+    const chat=wins.get('chat');
+    // Working windows remain visible behind an open chat. An explicit approval
+    // can still take priority, and minimizing chat is always respected.
+    if(!background||chat?.state!=='open')activeId=w.id;
+    w.el.style.zIndex=String(++z);
+    if(chat?.state==='open'&&w!==chat&&w.id!=='approvals')chat.el.style.zIndex=String(++z);
+    const approval=wins.get('approvals');
+    if(background&&activeId==='approvals'&&approval?.state==='open')approval.el.style.zIndex=String(++z);
+    for(const entry of wins.values())entry.el.dataset.active=String(entry.id===activeId);
     running();
   }
   function nextFocus(){
@@ -1688,7 +1695,7 @@ function createGalleryDesktop(){
       if(id==='browser'){const controls=elem('div','gallery-toolbar');controls.append(action('Open separate browser window',()=>openWorkWindow('cdp')));host.append(controls);void refreshTabs();void refreshBrowserView();}
     }
   }
-  function open(id){
+  function open(id,{background=false}={}){
     if(id!=='approvals'&&!Object.hasOwn(specs,id)&&!Object.hasOwn(PANELS,id))return false;
     let w=wins.get(id);
     if(!w){
@@ -1731,7 +1738,7 @@ function createGalleryDesktop(){
       }
       mount(id,body);
     }
-    visibility(id,'open');focusWindow(w);return true;
+    visibility(id,'open');focusWindow(w,{background});return true;
   }
   function maximize(w){
     if(w.max){Object.assign(w.el.style,w.restore);w.max=false;w.el.classList.remove('maximized');return;}

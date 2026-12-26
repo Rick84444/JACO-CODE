@@ -104,6 +104,10 @@ test('on Windows the chat opens above the keyboard, steps aside for Aura, and re
   const first = await next(0, r => r.t === 'proof');
   t.diagnostic(JSON.stringify(first));
   assert.deepEqual([first.takesClicks, first.stepsAside, first.centered, first.aboveKeyboard, first.active, first.text, first.keyboardVisible], [true, true, true, true, false, '', true]);
+  // An agent-owned topmost work window, keyboard wake and pointer movement cannot cover chat.
+  send({t:'test',s:'priority'});
+  const priority=await next(0,r=>r.t==='priority');
+  assert.deepEqual([priority.aboveKeyboard,priority.abovePointer,priority.aboveWork,priority.focusUnchanged],[true,true,true,true]);
   // A program's click and keys, sent by the real bridge to the text box.
   const at = { ExpectedHwnd: first.hwnd, ExpectedPid: first.pid, ExpectedLeft: first.rect[0], ExpectedTop: first.rect[1], ExpectedWidth: first.rect[2], ExpectedHeight: first.rect[3], Activate: true };
   const click = await bridge.send({ op: 'mouse_click', X: first.x, Y: first.y, Button: 'left', ...at }, 30_000);
