@@ -169,3 +169,20 @@ test('manual Desktop review preserves the workspace and sends only the selected 
  assert.deepEqual(calls[0].body.confirmation,buildOperatorConfirmation(id,'approve',true,'I reviewed the scope and risk for: Fixture tool'));
  assert.ok(f.g.isOpen('ide'));
 });
+
+test('open chat remains above manually focused and background work windows',()=>{
+ const f=fixture({reduceMotion:true,AbortSignal,buildOperatorConfirmation,assertDecisionReceipt,fetch:async()=>({ok:true,json:async()=>({schema:'jaco.operator-approval-center/v1',items:[]})})}),desktop=f.$('galleryDesktop'),win=id=>desktop.children.find(e=>e.dataset.app===id);
+ f.g.open('chat');f.g.open('tools',{background:true});
+ assert.equal(win('chat').dataset.active,'true','background work must not take the chat focus');
+ assert.ok(Number(win('chat').style.zIndex)>Number(win('tools').style.zIndex));
+ f.g.open('term:node');
+ assert.equal(win('term:node').dataset.active,'true','operator can deliberately select terminal');
+ assert.ok(Number(win('chat').style.zIndex)>Number(win('term:node').style.zIndex));
+ f.g.visibility('chat','minimized');f.g.open('tools',{background:true});
+ assert.equal(win('chat').hidden,true,'work must not reopen minimized chat');
+ f.g.open('chat');f.g.open('approvals');
+ assert.ok(Number(win('approvals').style.zIndex)>Number(win('chat').style.zIndex),'explicit decisions must remain accessible');
+ f.g.open('tools',{background:true});
+ assert.equal(win('approvals').dataset.active,'true');
+ assert.ok(Number(win('approvals').style.zIndex)>Number(win('chat').style.zIndex),'background work must not obscure an active approval');
+});
