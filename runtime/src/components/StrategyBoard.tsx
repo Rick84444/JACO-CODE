@@ -3,7 +3,7 @@ import { FinancialOptionsPanel, type FinancialOptions } from './FinancialOptions
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, ShieldAlert, MessageSquare, GitBranch, X } from 'lucide-react';
 import { readAuraResponse } from '../lib/auraApi.mjs';
-import { createBoardFeedReader, updateBoardFeed } from '../lib/gameboardFeeds.mjs';
+import { boardPlanChoiceLabel, createBoardFeedReader, updateBoardFeed } from '../lib/gameboardFeeds.mjs';
 import { assertDecisionReceipt, approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import { LocalMemoryPanel } from './LocalMemoryPanel';
@@ -607,7 +607,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       <div className="flex flex-wrap items-center justify-end gap-2">
         {plans && plans.length > 1 && <select aria-label={tr('Välj plan', 'Choose plan')} value={plan?.id || ''} onChange={e => { setChosen(e.target.value); setPinned(true); setOpen(null); }}
           className="max-w-full md:max-w-[22rem] rounded border border-neutral-700 bg-black px-2 py-1 text-xs">
-          {plans.map(p => <option key={p.id} value={p.id}>{short(p.intuition || p.objective)}</option>)}
+          {plans.map(p => <option key={p.id} value={p.id}>{short(boardPlanChoiceLabel(p, tr('Mål mottaget (beskrivning saknas)', 'Goal received (description unavailable)')))}</option>)}
         </select>}
         {pinned && <button type="button" onClick={()=>{setPinned(false);setChosen(null);setOpen(null);}} className="rounded border border-sky-900 px-2 py-1 text-xs text-sky-200">{tr('Följ Auras aktuella mål','Follow Aura’s current goal')}</button>}
         <BoardStartOver startedAt={startedAt} onDone={() => { setPinned(false); setChosen(null); setOpen(null); load(); }} />
