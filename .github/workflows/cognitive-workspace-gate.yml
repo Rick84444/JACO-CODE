@@ -5,6 +5,8 @@ on:
     paths:
       - 'runtime/src/server/gate/approvalGate.ts'
       - 'tests/browser/approval-gate-dedup.test.mjs'
+      - 'tests/nova/view-crash-fuzz.browser.mjs'
+      - 'runtime/src/components/**'
       - 'runtime/src/server/agents/marketWatchService.ts'
       - 'tests/browser/market-watch-integrity.test.mjs'
       - 'runtime/src/server/mcp/auraAgentMcpCall.mjs'
@@ -53,6 +55,8 @@ on:
     paths:
       - 'runtime/src/server/gate/approvalGate.ts'
       - 'tests/browser/approval-gate-dedup.test.mjs'
+      - 'tests/nova/view-crash-fuzz.browser.mjs'
+      - 'runtime/src/components/**'
       - 'runtime/src/server/agents/marketWatchService.ts'
       - 'tests/browser/market-watch-integrity.test.mjs'
       - 'runtime/src/server/mcp/auraAgentMcpCall.mjs'
