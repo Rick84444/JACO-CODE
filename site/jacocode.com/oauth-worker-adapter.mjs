@@ -11,8 +11,8 @@ import { createMcpGateway } from './mcp-gateway.mjs';
 const ORIGIN = 'https://jacocode.com';
 const RESOURCE_METADATA = new Set(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']);
 const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-server', '/oauth/authorize', '/oauth/token', '/oauth/revoke', '/oauth/register',
-  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token']);
-const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list'];
+  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token', '/link/v1/assistants/diagnostics', '/link/v1/assistants/diagnostics/revoke']);
+const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list', 'startDiagnosticPreview', 'readDiagnosticPreview', 'revokeDiagnosticPreview'];
 const GOAL_OPS = ['reserve', 'settle'];
 const GOAL_INTAKE_OPS = [...GOAL_OPS, 'intake'];
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
@@ -57,6 +57,9 @@ export async function handleGateway(request, env, url) {
   const owner = env.LINK_ENABLED === 'private' ? privateOwner(env) : '';
   const admits = session => !owner || String(session.email).trim().toLowerCase() === owner;
   const grants = sub => roomOperations(env.LINK_ROOMS, sub, GRANT_OPS, '/oauth/grants');
+  // Never silently fall back from explicitly set (even malformed) reviewer configuration.
+  const ownerDiagnostics = env.MCP_REVIEWER_PREVIEW === undefined && Boolean(privateOwner(env));
+  const ownerBinding = () => sha('owner:'+privateOwner(env));
 
   const termsAccepted = async sub => {
     try {
@@ -75,6 +78,27 @@ export async function handleGateway(request, env, url) {
     if (!session) return json({ error: 'ACCOUNT_LOGIN_REQUIRED' }, 401);
     if (!admits(session)) return json({ error: 'LINK_ACCOUNT_NOT_ALLOWED' }, 403);
     const list = url.pathname === '/link/v1/assistants';
+    if (url.pathname === '/link/v1/assistants/diagnostics' || url.pathname === '/link/v1/assistants/diagnostics/revoke') {
+      if(request.method!=='POST')return json({error:'METHOD_NOT_ALLOWED'},405);
+      if(request.headers.get('origin')!==origin)return json({error:'ORIGIN_DENIED'},403);
+      if(!isOwnerSession(env,session))return json({error:'OWNER_REQUIRED'},403);
+      const body=await request.json().catch(()=>null);
+      const revoke=url.pathname.endsWith('/revoke');
+      const keys=revoke?['id']:['id','deviceId'];
+      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==keys.length||
+        !keys.every(key=>Object.hasOwn(body,key))||typeof body.id!=='string'||!/^[A-Za-z0-9_-]{22,43}$/.test(body.id))
+        return json({error:'DIAGNOSTIC_PREVIEW_INVALID'},400);
+      if(revoke)return json({revoked:await grants(session.sub).revokeDiagnosticPreview({id:body.id})});
+      if(!ownerDiagnostics)return json({error:'DIAGNOSTIC_PREVIEW_DISABLED'},403);
+      if(!await termsAccepted(session.sub))return json({error:'TERMS_REQUIRED'},403);
+      if(typeof body.deviceId!=='string'||!/^[A-Za-z0-9_-]{18,28}$/.test(body.deviceId))return json({error:'DIAGNOSTIC_PREVIEW_INVALID'},400);
+      let hosts;
+      try { hosts=await createAccountLink({namespace:env.LINK_ROOMS,sub:session.sub,expiresAt:Date.now()+15000,exempt:true}).hosts(); }
+      catch { return json({error:'COMPUTER_STATUS_UNAVAILABLE'},503); }
+      if(!Array.isArray(hosts)||!hosts.some(h=>h?.deviceId===body.deviceId&&h.online===true))return json({error:'COMPUTER_NOT_ONLINE'},409);
+      const preview=await grants(session.sub).startDiagnosticPreview({id:body.id,deviceId:body.deviceId,ownerBinding:await ownerBinding()});
+      return preview?json({preview}):json({error:'ASSISTANT_GRANT_NOT_AVAILABLE'},409);
+    }
     if (url.pathname === '/link/v1/assistants/token') {
       if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
       if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
@@ -84,14 +108,41 @@ export async function handleGateway(request, env, url) {
       return made ? json(made) : json({ error: 'TOKEN_NOT_CREATED', message: 'Name 1-60 characters, at least one allowed scope, and room for another assistant (remove one first).' }, 400);
     }
     if (request.method !== (list ? 'GET' : 'POST')) return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
-    if (list) return json({ assistants: await grants(session.sub).list({}) });
+    if (list) return json({ assistants: await grants(session.sub).list({}), ...(ownerDiagnostics&&isOwnerSession(env,session)?{ownerDiagnosticPreview:true}:{}) });
     if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
     const body = await request.json().catch(() => null);
     return json({ revoked: await grants(session.sub).revoke({ id: String(body?.id || '').slice(0, 64) }) });
   }
   const issuer = issuerFor();
+  let verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null;
+  // Resolve only the bearer that this request actually verified. The dynamic
+  // lease belongs to one existing assistant grant, not every chat on the account.
+  if(url.pathname==='/mcp'&&ownerDiagnostics){
+    const bearer=/^Bearer ([A-Za-z0-9._-]{40,1000})$/i.exec(request.headers.get('authorization')||'')?.[1];
+    if(bearer){
+      const verified=issuer.verify(bearer);
+      verify=async candidate=>candidate===bearer?await verified:null;
+      try {
+        const token=await verified;
+        if(token?.exempt===true&&token.scopes.includes('jaco.read')&&await termsAccepted(token.sub)){
+          const binding=await ownerBinding();
+          const read=()=>grants(token.sub).readDiagnosticPreview({id:token.grant,ownerBinding:binding});
+          const active=await read();
+          if(active){
+            reviewerPreviewConfig=JSON.stringify({subject:token.sub,deviceId:active.deviceId,issuedAtMs:active.issuedAtMs,expiresAtMs:active.expiresAtMs,
+              tools:['jaco_identity','jaco_develop_status']});
+            reviewerPreviewActive=async current=>{
+              if(current?.grant!==token.grant||current?.sub!==token.sub||current?.exempt!==true||!await termsAccepted(token.sub))return false;
+              const latest=await read();
+              return latest?.revision===active.revision && latest.deviceId===active.deviceId;
+            };
+          }
+        }
+      } catch { /* No private preview if the verified grant or room is unavailable. The gateway still handles auth errors. */ }
+    }
+  }
   const gateway = createMcpGateway({
-    origin, verify: issuer.verify, reviewerPreviewConfig: env.MCP_REVIEWER_PREVIEW, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
+    origin, verify, reviewerPreviewConfig, reviewerPreviewActive, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt, exempt: token.exempt === true }),
     assistants: token => grants(token.sub).list({}),
     goals: token => admissionOps(env, token, GOAL_INTAKE_OPS, '/goals'),

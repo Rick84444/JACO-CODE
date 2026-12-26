@@ -14,7 +14,7 @@ function say(text, href, label) {
   $('account').textContent = text;
   if (href) { const a = document.createElement('a'); a.href = href; a.textContent = label; $('account').append(' ', a); }
 }
-function show(assistants) {
+function show(assistants, diagnostics = false, hosts = []) {
   $('granted').hidden = false;
   $('none').hidden = assistants.length > 0;
   $('list').replaceChildren(...assistants.map(a => {
@@ -33,6 +33,33 @@ function show(assistants) {
       await load().catch(() => say(t('Åtkomsten är borttagen, men listan kunde inte uppdateras.', 'Access was removed, but the list could not be refreshed.')));
     });
     about.append(name, detail); row.append(about, remove);
+    if(diagnostics && a.scopes.includes('jaco.read')){
+      const field=document.createElement('div'), label=document.createElement('label'), select=document.createElement('select'), start=document.createElement('button'), stop=document.createElement('button'), status=document.createElement('small');
+      label.textContent=t('Dator för privat diagnostik: ', 'Computer for private diagnostics: ');
+      const choose=document.createElement('option');choose.value='';choose.textContent=t('Välj ansluten dator','Choose online computer');select.append(choose);
+      for(const h of hosts.filter(h=>h.online)){
+        const option=document.createElement('option');option.value=h.deviceId;option.textContent=h.label||h.name||h.deviceId;select.append(option);
+      }
+      label.append(select);
+      start.type='button';start.className='secondary';start.textContent=t('Tillåt diagnostik i 15 min','Allow diagnostics for 15 min');start.disabled=true;
+      select.addEventListener('change',()=>start.disabled=!select.value);
+      stop.type='button';stop.className='secondary';stop.textContent=t('Avsluta diagnostik','End diagnostics');
+      stop.hidden=!a.diagnosticPreview;
+      status.textContent=a.diagnosticPreview?t('Privat diagnostik aktiv till ', 'Private diagnostics active until ')+new Date(a.diagnosticPreview.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):
+        t('Tillåter endast läsning av runtime-identitet och verkstadens översikt i denna chatt. Inga modelljobb, bilder eller ändringar.', 'Allows only runtime identity and workshop summary reads in this chat. No model jobs, images or changes.');
+      const send=async(path,body)=>{
+        start.disabled=true;stop.disabled=true;select.disabled=true;
+        try{
+          const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+          const result=await r.json();if(!r.ok)throw Error(result.error||'DIAGNOSTIC_PREVIEW_FAILED');
+          await load();
+        }catch(e){status.textContent=t('Diagnostiken kunde inte uppdateras: ','Diagnostics could not be updated: ')+e.message;
+          start.disabled=!select.value;stop.disabled=false;select.disabled=false;}
+      };
+      start.addEventListener('click',()=>send('/link/v1/assistants/diagnostics',{id:a.id,deviceId:select.value}));
+      stop.addEventListener('click',()=>send('/link/v1/assistants/diagnostics/revoke',{id:a.id}));
+      field.append(label,start,stop,status);row.append(field);
+    }
     return row;
   }));
 }
@@ -42,14 +69,14 @@ async function load() {
   if (r.status === 403) return say(t('JACO Cloud är i privat förhandsversion och ditt konto har inte tillgång än.', 'JACO Cloud is in private preview and your account does not have access yet.'), login, t('Byt konto', 'Switch account'));
   if (r.status === 503) return say(t('Anslutning av assistenter är inte påslagen ännu.', 'Connecting assistants is not turned on yet.'));
   if (!r.ok) throw Error();
-  const { assistants } = await r.json();
+  const { assistants, ownerDiagnosticPreview } = await r.json();
   const hosts = await fetch('/link/v1/hosts', { cache: 'no-store' }).then(x => x.ok ? x.json() : null).catch(() => null);
   const online = (hosts?.hosts || []).filter(h => h.online).length;
   if (!hosts) say(t('Datorns status kunde inte läsas.', 'The computer’s status could not be read.'));
   else if (online) say(t(`Din dator är ansluten${online > 1 ? ` (${online} datorer)` : ''}.`, `Your computer is connected${online > 1 ? ` (${online} computers)` : ''}.`));
   else if (hosts.hosts?.length) say(t('Din dator är inte ansluten just nu. Starta JACO på den.', 'Your computer is not connected right now. Start JACO on it.'));
   else say(t('Ingen dator är ansluten till kontot. Öppna JACO på datorn, sedan Enheter och JACO Link.', 'No computer is connected to the account. Open JACO on the computer, then Devices and JACO Link.'));
-  show(assistants);
+  show(assistants,ownerDiagnosticPreview===true,hosts?.hosts||[]);
 }
 $('address').textContent = location.origin + '/mcp';
 $('copy').addEventListener('click', async () => {
