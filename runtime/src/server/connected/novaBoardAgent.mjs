@@ -170,6 +170,11 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
         // eligible. A crash between databases repeats this idempotent check.
         novaMissions.resumePlanningDeferral(missionId,{sequence:d.sequence,assignmentId:id,graphId:blueprint.assignment.mission.id,moveKey:blueprint.assignment.move.key});
         mission=novaMissions.get(missionId);
+        if(d.code==='AURA_MISSION_MODEL_CHANGED' && mission.planningDeferral?.waiting) {
+          const retryAt=now()+120000;
+          board.deferNovaAssignment(id,{token,retryAt,code:d.code});
+          return {deferred:missionId,retryAt};
+        }
       }
       const next = classifyNovaMission(mission);
       if (next.action === 'submit') {
@@ -181,6 +186,14 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
         board.fail(id, { token, reason: next.reason, evidence_refs: next.evidence_refs || [] });
         report({ type: 'nova_agent.failed', assignmentId: id, novaMissionId: missionId, reason: next.reason });
         return { failed: next.reason };
+      }
+      if (next.action==='wait' && mission.planningBlocker?.code==='AURA_MISSION_MODEL_CHANGED') {
+        const retryAt=novaMissions.parkBoardModelMismatch?.(missionId,{assignmentId:id,graphId:blueprint.assignment.mission.id,moveKey:blueprint.assignment.move.key});
+        if (Number.isSafeInteger(retryAt) && retryAt>now()) {
+          board.deferNovaAssignment(id,{token,retryAt,code:'AURA_MISSION_MODEL_CHANGED'});
+          report({type:'nova_agent.planning_deferred',assignmentId:id,novaMissionId:missionId,reason:'AURA_MISSION_MODEL_CHANGED'});
+          return {deferred:missionId,retryAt};
+        }
       }
       board.heartbeat(id, { token, handoff: { summary: next.summary } });
       return { waiting: missionId };

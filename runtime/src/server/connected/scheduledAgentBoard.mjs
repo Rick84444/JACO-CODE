@@ -310,7 +310,7 @@ export function createScheduledAgentBoard({
 
     // Bound a provider outage's fan-out. A parked Nova binding is not lost;
     // when a timer expires it is reconciled before taking another move.
-    if (agent===DURABLE_NOVA_AGENT && db.prepare("SELECT COUNT(*) AS n FROM board_assignments WHERE state='INTERRUPTED' AND agent=? AND outcome='PLANNING_DEFERRED' AND COALESCE(json_extract(handoff,'$.planning_deferred_code'),'')!='OPERATOR_PAUSED'").get(agent).n>=3) {
+    if (agent===DURABLE_NOVA_AGENT && db.prepare("SELECT COUNT(*) AS n FROM board_assignments WHERE state='INTERRUPTED' AND agent=? AND outcome='PLANNING_DEFERRED' AND COALESCE(json_extract(handoff,'$.planning_deferred_code'),'') NOT IN ('OPERATOR_PAUSED','AURA_MISSION_MODEL_CHANGED')").get(agent).n>=3) {
       return {schema:'jaco.agent-blueprint/v1',agent,trigger,blueprint_version:version(),assignment:{mode:'idle',reason:'WAITING_PLANNING_RECOVERY'},other_agents:others(null)};
     }
 
@@ -390,7 +390,7 @@ export function createScheduledAgentBoard({
     const row=tx(()=>{
       const current=leaseFor(id,presented);
       if(current.agent!==DURABLE_NOVA_AGENT||!/^nova:mission-[A-Za-z0-9_.:-]+$/.test(String(current.handoff?.executor_ref||''))||
-         !Number.isSafeInteger(retry)||retry<=now()||retry>now()+901||!(PLANNING_DEFERRAL_CODES.has(code)||code==='OPERATOR_PAUSED')) throw refuse('NOVA_PLANNING_DEFERRAL_INVALID',409);
+         !Number.isSafeInteger(retry)||retry<=now()||retry>now()+901||!(PLANNING_DEFERRAL_CODES.has(code)||code==='OPERATOR_PAUSED'||code==='AURA_MISSION_MODEL_CHANGED')) throw refuse('NOVA_PLANNING_DEFERRAL_INVALID',409);
       const handoff=handoffOf({summary:'Nova waits for planning recovery: '+code},current.handoff);
       handoff.planning_retry_at=retry;handoff.planning_deferred_code=code;
       db.prepare("UPDATE board_assignments SET state='INTERRUPTED',outcome='PLANNING_DEFERRED',handoff=?,updated_at=? WHERE id=?").run(JSON.stringify(handoff),now(),current.id);bump();

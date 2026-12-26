@@ -312,7 +312,7 @@ const BOARD_STEP = { RESERVED: 'RUNNING', HELD: 'BLOCKED' };
 export function withObservedBoardExecutors(view, getNovaMission, {now=Date.now()}={}) {
   const assignments = new Map((view?.assignments || []).filter(a=>['ACTIVE','INTERRUPTED'].includes(a.state) && a.agent==='computer:nova')
     .map(a=>[JSON.stringify([a.mission_id,a.move_key]),a]));
-  const parked=[...assignments.values()].filter(a=>a.state==='INTERRUPTED'&&a.outcome==='PLANNING_DEFERRED'&&a.handoff?.planning_deferred_code!=='OPERATOR_PAUSED');
+  const parked=[...assignments.values()].filter(a=>a.state==='INTERRUPTED'&&a.outcome==='PLANNING_DEFERRED'&&!['OPERATOR_PAUSED','AURA_MISSION_MODEL_CHANGED'].includes(a.handoff?.planning_deferred_code));
   const saturated=parked.length>=3&&parked.every(a=>Number.isSafeInteger(a.handoff?.planning_retry_at)&&a.handoff.planning_retry_at*1000>now);
   return (view?.missions || []).map(mission=>({ ...mission, moves:(mission.moves || []).map(move=>{
     if(move.status==='READY'&&saturated)return {...move,queueObservation:{code:'NOVA_PLANNING_RECOVERY_CAPACITY'}};
