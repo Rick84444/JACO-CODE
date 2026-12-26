@@ -347,7 +347,7 @@ function MissionControls({ mission, onDone, compact = false }: { mission: Observ
       <div className="font-semibold text-sky-200">{tr('Strategiskt nästa drag', 'Strategic next move')} · {mission.tacticalStrategy.receiptCount} {tr('kvitton', 'receipts')}</div>
       <p className="text-neutral-400">{tr('Rekommendation från uppdragsloggen, inte ett utfört steg.', 'Recommendation from the mission ledger, not an executed step.')}</p>
       {mission.tacticalStrategy.status === 'HOLD' ? <p className="text-amber-200">{tr('Avvaktar befintlig kontroll', 'Waiting for existing control')} · {mission.tacticalStrategy.reason}</p>
-        : <div className="flex flex-wrap gap-1.5">{mission.tacticalStrategy.moves.map(move => {
+        : <div className="flex flex-wrap gap-1.5">{(Array.isArray(mission.tacticalStrategy.moves) ? mission.tacticalStrategy.moves : []).map(move => {
           const labels: Record<string, [string, string]> = { inspect: ['Undersök orsaken', 'Inspect evidence'], 'change-approach': ['Byt strategi', 'Change approach'], verify: ['Verifiera', 'Verify'], advance: ['Fortsätt mot målet', 'Advance toward goal'] };
           const label = labels[move.id] ? tr(...labels[move.id]) : move.title;
           return <button key={move.id} type="button" disabled={!can.steer || busy !== null} title={move.title}
@@ -572,7 +572,8 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
   const approvalsCurrent = approvalFeed.status === 'fresh';
   const positionCurrent = positionFeed.status === 'fresh';
   const planCurrent = planFeed.status === 'fresh';
-  const toolMissions = positionCurrent ? observed?.missions || [] : [];
+  const observedMissions = Array.isArray(observed?.missions) ? observed.missions : [];
+  const toolMissions = positionCurrent ? observedMissions : [];
   // Follow the live working graph as Aura evolves it; only an explicit
   // operator selection pins a historical graph. Never silently replace a
   // manually selected intuition while the person is reading it.
@@ -647,13 +648,13 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       <button type="button" onClick={()=>setPinned(false)}>{tr('Visa alla mål','Show all goals')}</button>
     </div>}
     {!receiptFocus && !plan && startedAt && planCurrent ? <p data-testid="gameboard-fresh" className="text-sm text-neutral-300">{tr('Tavlan är ny. Nästa mål visas här.', 'The board is new. The next goal shows here.')}</p>
-      : !receiptFocus && !plan && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
+      : !receiptFocus && !plan && (observed?.operatorGoal || observedMissions.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
       <div className="flex flex-col items-center gap-3"><div>
         <div className="text-xs uppercase tracking-widest text-sky-300">INTUITION · {tr('registrerat mål','recorded goal')}</div>
         <div className="text-sm font-semibold text-white">{observed?.operatorGoal?.statement || observed?.missions?.[0]?.goal}</div>
       </div></div>
       <p className="text-xs text-amber-200">{planCurrent ? tr('Målet finns, men Aura har ännu inte rapporterat en plan med verifierbara delsteg.', 'The goal exists, but Aura has not yet reported a plan with verifiable steps.') : tr('Målet finns, men planen är inte bekräftad för tillfället.', 'The recorded goal is available, but its plan is not currently confirmed.')}</p>
-      {observed?.missions?.filter(m=>!missionControlState(m).live).slice(0,4).map(m=><div key={m.identity} className="rounded border border-neutral-700 p-2 text-xs">
+      {observedMissions.filter(m=>!missionControlState(m).live).slice(0,4).map(m=><div key={m.identity} className="rounded border border-neutral-700 p-2 text-xs">
         <div className="text-neutral-100">{m.goal}</div><div className="text-neutral-400">{m.status} · {m.verifiedActions} {tr('verifierade verktygssteg', 'verified tool actions')}</div>
       </div>)}
       {observed?.next?.text&&<p className="text-xs text-neutral-300">{observed.next.text}</p>}
@@ -682,7 +683,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       <details data-open-on-jump="" className="rounded border border-neutral-800 p-3">
       <summary className="cursor-pointer text-sm text-neutral-200">{tr('Senaste kvitton från chattar', 'Latest receipts from chats')}{observed?.linkReceipts?.length ? ` · ${Math.min(10, observed.linkReceipts.length)}` : ''}</summary>
       <div className="mt-3 space-y-2">
-      {observed?.linkReceipts?.length ? observed.linkReceipts.slice(0, 10).map(receipt => <article key={receipt.actionId} className="rounded border border-neutral-700 bg-[#0b192b] p-2 text-xs space-y-1">
+      {Array.isArray(observed?.linkReceipts) && observed.linkReceipts.length ? observed.linkReceipts.slice(0, 10).map(receipt => <article key={receipt.actionId} className="rounded border border-neutral-700 bg-[#0b192b] p-2 text-xs space-y-1">
         <div className="flex flex-wrap justify-between gap-2">
           <span className="break-words text-sm text-neutral-100">{receipt.label}</span>
           <span className={receipt.status === 'DONE' && receipt.verified ? 'text-emerald-300' : receipt.status === 'FAILED' || receipt.status === 'REJECTED' ? 'text-rose-300' : 'text-amber-300'}>{receipt.status} · {tr('Verifierad', 'Verified')}: {receipt.verified ? tr('ja', 'yes') : tr('nej', 'no')}</span>
