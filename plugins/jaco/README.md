@@ -13,13 +13,13 @@ Then:
 
 1. Install JACO from https://jacocode.com, start it, and pair the computer under Devices → JACO Link.
 2. In Claude Code, run `/mcp`, choose `jaco` and authenticate with the same Google account.
-3. Ask: "Check my JACO computer and show Gameboard status."
+3. Ask: "Check my JACO computer and show Intelligens Connect status."
 
 You sign in with your own Google account and reach only the computers paired to that account. Requests go through JACO on Cloudflare.
 
 ## What it can do
 
-The currently verified remote tools include account and computer health, running shell, Python or Node code, reading and writing files, reading and commenting on the Gameboard, reading and writing memory, and status for LaserVision and HandsOff. Direct screen image and control tools are not advertised unless verified on the live Harness.
+The currently verified remote tools include account and computer health, running shell, Python or Node code, reading and writing files, reading and commenting on Intelligens Connect (formerly Gameboard), reading and writing memory, and `jaco_eyes_hands` for JACO Witness screen status. Tools that are not yet verified on the live Harness stay hidden, with the exact reason listed by `jaco_account`.
 
 **This gives an assistant real access to your computer.** Running code is powerful: grant only the scopes you need, and revoke access from the JACO Link page. Requests pass through jacocode.com over TLS and are not end-to-end encrypted. See https://jacocode.com/privacy.html.
 

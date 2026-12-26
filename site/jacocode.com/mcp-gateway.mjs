@@ -373,8 +373,13 @@ function checkArguments(definition, args) {
 // HTTP route, and accepts only a caller-supplied, already authorized account.
 // The public gateway below is the sole live caller and must admit the tool
 // before invoking dispatch. Keep legacy behavior testable without a catalog bypass.
-export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null }) {
+export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null, reviewerPreviewActive = null }) {
   const preview = parseReviewerPreview(reviewerPreviewConfig);
+  const previewCurrent=async token=>{
+    if(!reviewerCandidate(preview,token))return false;
+    try{return (!reviewerPreviewActive || await reviewerPreviewActive(token)===true) && reviewerCandidate(preview,token);}
+    catch{return false;}
+  };
   const previewAccounts = new WeakSet();
   const metadataUrl = origin + '/.well-known/oauth-protected-resource/mcp';
   const http = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { 'content-type': 'application/json' }), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
@@ -442,27 +447,28 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
   // freshly observed; a cache entry cannot authorize experimental execution.
   const previewRefusal = () => new Refusal('TOOL_NOT_VERIFIED', 'This tool is not in the verified catalog or an active authorized reviewer preview. Nothing was sent.');
   async function previewState(token, account, hosts = null) {
-    if (!reviewerCandidate(preview, token)) return { names: [], hosts: [], workshop: null, version: null };
+    if (!await previewCurrent(token)) return { names: [], hosts: [], workshop: null, version: null };
     try {
       hosts = hosts ?? await account.hosts();
-      if (!reviewerCandidate(preview, token) ||
+      if (!await previewCurrent(token) ||
           !Array.isArray(hosts) || !hosts.some(h => h?.deviceId === preview.deviceId && h.online === true))
         return { names: [], hosts: [], workshop: null, version: null };
       const result = await account.call('GET', '/api/runtime/identity', { target: preview.deviceId, timeoutMs: 1_500 });
       const version = result?.status === 200 && typeof result.body?.version === 'string' ? result.body.version : null;
       const workshop = result?.status === 200 ? result.body?.capabilities?.toolWorkshop : null;
       const connectionFence = result?.status === 200 && result.body?.capabilities?.linkConnectionShareFenced === true;
+      if(!await previewCurrent(token))return {names:[],hosts:[],workshop:null,version:null};
       const names = parts(version) ? reviewerPreviewCatalog(preview, token, hosts, workshop, Date.now(), connectionFence).filter(n => !unsupported(n, version)) : [];
       return { names, hosts, workshop, version, connectionFence };
     } catch { return { names: [], hosts: [], workshop: null, version: null }; }
   }
   async function previewNames(token) {
-    if (!reviewerCandidate(preview, token)) return [];
+    if (!await previewCurrent(token)) return [];
     try { return (await previewState(token, link(token))).names; } catch { return []; }
   }
   async function previewAccount(token, name, computerId) {
     // All cached or unlisted requests fail before constructing the account link.
-    if (!reviewerCandidate(preview, token) || !preview.tools.includes(name) || computerId !== preview.deviceId) throw previewRefusal();
+    if (!await previewCurrent(token) || !preview.tools.includes(name) || computerId !== preview.deviceId) throw previewRefusal();
     // Bound the credential used for this experimental call to the preview's expiry
     // as well as OAuth expiry; the transport checks this before opening its socket.
     const expiry = Math.min(token.expiresAt, preview.expiresAtMs);
@@ -473,14 +479,14 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
         !reviewerPreviewAllows(preview, token, first.hosts, first.workshop, name, computerId, Date.now(), first.connectionFence)) throw previewRefusal();
     const guarded = {
       hosts: async () => {
-        if (!reviewerCandidate(preview, token)) throw previewRefusal();
+        if (!await previewCurrent(token)) throw previewRefusal();
         const hosts = await account.hosts();
-        if (!reviewerCandidate(preview, token) ||
+        if (!await previewCurrent(token) ||
             !hosts.some(h => h?.deviceId === preview.deviceId && h.online === true)) throw previewRefusal();
         return hosts;
       },
       async call(method, path, options = {}) {
-        if (options.target !== preview.deviceId || !reviewerCandidate(preview, token)) throw previewRefusal();
+        if (options.target !== preview.deviceId || !await previewCurrent(token)) throw previewRefusal();
         // Recheck local review-only mode before dispatching its sandbox. No model job
         // is exposed. For every other call, recheck pairing/expiry without stale metadata.
         const current = name === 'jaco_develop_test' || name==='jaco_submit_goal' || REVIEWER_ASSIGNMENT_TOOLS.includes(name) || REVIEWER_CONNECTION_TOOLS.includes(name)
@@ -496,6 +502,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
           options={...options,body:{...options.body,reviewerExpiresAt:expiry}};
         }
         if (REVIEWER_CONNECTION_TOOLS.includes(name)) options={...options,body:{...options.body,reviewerExpiresAt:expiry}};
+        if(!await previewCurrent(token))throw previewRefusal();
         return account.call(method, path, options);
       },
     };
@@ -1007,12 +1014,12 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     return { result: await run[definition.name](account, args, token) };
   }
   const failure = error => ({ result: { ...answer(error instanceof Refusal ? error.value : { error: 'JACO_CLOUD_ERROR', message: 'JACO Cloud could not handle the request.' }), isError: true } });
-  return { prepare, dispatch, failure, previewAccount, previewNames, preview, installUrl, http, challenge };
+  return { prepare, dispatch, failure, previewAccount, previewNames, preview, previewCurrent, installUrl, http, challenge };
 }
 
 export function createMcpGateway(options) {
   const { origin, verify, link } = options;
-  const { prepare, dispatch, failure, previewAccount, previewNames, preview, installUrl, http, challenge } = createMcpOperationDispatcher(options);
+  const { prepare, dispatch, failure, previewAccount, previewNames, preview, previewCurrent, installUrl, http, challenge } = createMcpOperationDispatcher(options);
   async function callTool(params, token) {
     const prepared = prepare(params, token);
     if (prepared.result || prepared.error) return prepared;
@@ -1021,12 +1028,14 @@ export function createMcpGateway(options) {
       // Only this gateway admits a request from an external client. A hidden tool
       // must pass the explicit private preview gate before dispatcher invocation.
       const isExperimental = !VERIFIED_TOOLS.includes(definition.name);
+      if (isExperimental && options.reviewerPreviewActive && definition.name==='jaco_develop_status' && (args.jobId||args.assignmentId||args.goalId))
+        return failure(new Refusal('TOOL_NOT_VERIFIED','Owner diagnostic preview exposes summary status only. Nothing was sent.'));
       if (isExperimental && !reviewerConnectionAllows(preview,definition.name,args))
         return failure(new Refusal('TOOL_NOT_VERIFIED','This connection or tool is outside the private reviewer allowlist. Nothing was sent.'));
       const account = isExperimental ? await previewAccount(token, definition.name, args.computer) : link(token);
       const outcome = await dispatch(prepared, token, account);
       const result = outcome.result;
-      if (isExperimental && !reviewerCandidate(preview, token)) {
+      if (isExperimental && !await previewCurrent(token)) {
         // A read that finishes outside the private lease must not publish pixels or
         // project data. Preserve only narrow receipts for already dispatched mutations,
         // never their output, file contents or result view, and do not encourage retries.
@@ -1108,7 +1117,10 @@ export function createMcpGateway(options) {
             if (experimental.includes(t.name)) {
               t.description = 'Private reviewer preview; not yet live verified. Explicitly select the authorized device. ' + t.description;
               t.inputSchema = { ...t.inputSchema, required: [...new Set([...t.inputSchema.required, 'computer'])] };
-              if(t.name==='jaco_submit_goal'){
+              if(options.reviewerPreviewActive && t.name==='jaco_develop_status'){
+                t.description='Private owner diagnostic: read workshop summary status only; no job, assignment or goal detail.';
+                t.inputSchema={...t.inputSchema,properties:{computer:t.inputSchema.properties.computer},required:['computer']};
+              } else if(t.name==='jaco_submit_goal'){
                 t.description='Private reviewer preview: record only a review-only goal on Gameboard. No mission, planner or model runs. Use only a goal the user requested; receipt proves intake, not execution.';
               } else if (REVIEWER_CONNECTION_TOOLS.includes(t.name)) {
                 const scope=preview.connectionReview, p=t.inputSchema.properties;

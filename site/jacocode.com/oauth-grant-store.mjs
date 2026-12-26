@@ -10,8 +10,11 @@ const ID = /^[A-Za-z0-9_-]{22,43}$/, HASH = /^[A-Za-z0-9_-]{43}$/;
 // In private mode a grant is bound to the owner it was given to. Without a required member every account is admitted.
 const admitted = (g, member) => !member || g.member === member;
 const live = (g, now) => Boolean(g) && g.expiresAt > now && g.idleUntil > now && (g.refresh.length > 0 || g.codeUntil > now);
+const DIAGNOSTIC_DEVICE = /^[A-Za-z0-9_-]{18,28}$/;
+const DIAGNOSTIC_TTL_MS = 15 * 60 * 1000;
 const summary = g => ({ id: g.id, clientId: g.clientId, clientName: g.clientName, scopes: g.scopes,
-  createdAt: g.createdAt, lastUsedAt: g.lastUsedAt, expiresAt: g.expiresAt, ...identifyAssistant(g) });
+  createdAt: g.createdAt, lastUsedAt: g.lastUsedAt, expiresAt: g.expiresAt, ...identifyAssistant(g),
+  ...(g.diagnosticPreview && g.diagnosticPreview.expiresAtMs > Date.now() ? { diagnosticPreview: { deviceId:g.diagnosticPreview.deviceId, expiresAtMs:g.diagnosticPreview.expiresAtMs } } : {}) });
 
 /** @param {{transaction:(fn:(tx:any)=>Promise<any>)=>Promise<any>}} storage */
 export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 1000) } = {}) {
@@ -100,6 +103,41 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         if (!token || !admitted(g, member)) return null;
         if (t - g.lastUsedAt > 3600) await tx.put(PREFIX + id, { ...g, lastUsedAt: t, idleUntil: g.clientId === 'personal-token' ? g.expiresAt : t + IDLE_SECONDS });
         return { scopes: g.scopes, expiresAt: token.until, exempt: g.exempt === true };
+      });
+    },
+    // Only the authenticated owner-facing adapter may request this. Keep the
+    // short-lived diagnostic lease inside the existing assistant grant: revoking
+    // the assistant also revokes its preview. No bearer or subject is returned.
+    async startDiagnosticPreview({id,deviceId,ownerBinding}) {
+      if (!DIAGNOSTIC_DEVICE.test(String(deviceId||'')) || !HASH.test(String(ownerBinding||''))) return null;
+      const t=now();
+      return storage.transaction(async tx=>{
+        const g=await read(tx,id);
+        if (!live(g,t) || !g.codeUsed || g.exempt!==true || !g.scopes.includes('jaco.read')) return null;
+        const issuedAtMs=t*1000;
+        const diagnosticPreview={deviceId,ownerBinding,issuedAtMs,expiresAtMs:issuedAtMs+DIAGNOSTIC_TTL_MS,revision:crypto.randomUUID()};
+        await tx.put(PREFIX+id,{...g,diagnosticPreview});
+        return {deviceId,expiresAtMs:diagnosticPreview.expiresAtMs};
+      });
+    },
+    async readDiagnosticPreview({id,ownerBinding}) {
+      const t=now();
+      return storage.transaction(async tx=>{
+        const g=await read(tx,id), p=g?.diagnosticPreview;
+        if(!live(g,t)||!g.codeUsed||g.exempt!==true||!g.scopes.includes('jaco.read')||!p||
+          p.ownerBinding!==ownerBinding||!DIAGNOSTIC_DEVICE.test(p.deviceId)||!Number.isSafeInteger(p.issuedAtMs)||
+          !Number.isSafeInteger(p.expiresAtMs)||p.issuedAtMs>t*1000||p.expiresAtMs<=t*1000||
+          p.expiresAtMs-p.issuedAtMs!==DIAGNOSTIC_TTL_MS||typeof p.revision!=='string') return null;
+        return {deviceId:p.deviceId,issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs,revision:p.revision};
+      });
+    },
+    async revokeDiagnosticPreview({id}) {
+      return storage.transaction(async tx=>{
+        const g=await read(tx,id);
+        if(!g||!g.diagnosticPreview)return false;
+        const {diagnosticPreview,...rest}=g;
+        await tx.put(PREFIX+id,rest);
+        return true;
       });
     },
     async revokeToken({ id, hash, clientId }) {

@@ -1,6 +1,6 @@
 ---
 name: jaco-harness
-description: Work through JACO on the user's own computer. Use when the user wants work executed there, files read or written, Gameboard status, JACO memory, or verified receipts.
+description: Work through JACO on the user's own computer. Use when the user wants work executed there, files read or written, Intelligens Connect status, JACO memory, or verified receipts.
 ---
 
 # JACO harness
