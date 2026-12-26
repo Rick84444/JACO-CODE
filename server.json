@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Rick84444/jaco-agentic-chat-harness",
+  "title": "JACO Agentic Chat Harness",
+  "description": "Connect AI chats to your own computer, shared goals, memory and verified local tools.",
+  "repository": {
+    "url": "https://github.com/Rick84444/JACO-CODE",
+    "source": "github"
+  },
+  "websiteUrl": "https://jacocode.com/",
+  "version": "1.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://jacocode.com/mcp"
+    }
+  ]
+}

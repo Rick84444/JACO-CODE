@@ -1,0 +1,113 @@
+name: JACO public MCP Registry
+
+on:
+  pull_request:
+    paths:
+      - 'server.json'
+      - '.github/workflows/jaco-mcp-registry.yml'
+      - 'plugins/jaco/**'
+      - 'tests/nova/mcp-registry-publication.test.mjs'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish verified Harness metadata to the official public MCP Registry
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jaco-public-mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify local listing contracts
+        run: node --test tests/nova/mcp-registry-publication.test.mjs tests/nova/claude-code-plugin.test.mjs
+      - name: Validate manifest against official registry
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 30 -H 'Content-Type: application/json' --data-binary @server.json https://registry.modelcontextprotocol.io/v0.1/validate | jq -e '.valid == true and (.issues | length == 0)'
+      - name: Check public handshake and anonymous access boundary
+        run: |
+          set -euo pipefail
+          endpoint="$(jq -er '.remotes[0].url' server.json)"
+          version="$(jq -er '.version' server.json)"
+          test "$endpoint" = https://jacocode.com/mcp
+          mcp() {
+            curl -fsS --max-time 20 -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-11-25' --data-binary "$1" "$endpoint"
+          }
+          mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"jaco-registry-check","version":"1.0"}}}' | jq -e --arg v "$version" '.result.serverInfo.name == "jaco" and .result.serverInfo.version == $v'
+          mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | jq -e '[.result.tools[].name] == ["jaco_start"]'
+          mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"jaco_account","arguments":{}}}' | jq -e '.result.isError == true and (([.result.content[].text | fromjson | .error // .code // .state] | index("AUTHENTICATION_REQUIRED")) != null)'
+          curl -fsS --max-time 20 https://jacocode.com/.well-known/oauth-protected-resource/mcp | jq -e '.resource == "https://jacocode.com/mcp" and (.authorization_servers | index("https://jacocode.com") != null)'
+
+  publish:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true && github.ref == 'refs/heads/main' && github.repository == 'Rick84444/JACO-CODE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check current public record
+        id: existing
+        run: |
+          set -euo pipefail
+          name="$(jq -er '.name' server.json)"
+          version="$(jq -er '.version' server.json)"
+          curl -fsS --max-time 30 --get --data-urlencode "search=$name" --data-urlencode "version=$version" https://registry.modelcontextprotocol.io/v0.1/servers > "$RUNNER_TEMP/registry-before.json"
+          if jq -e --arg n "$name" --arg v "$version" '.servers | any(.server.name == $n and .server.version == $v)' "$RUNNER_TEMP/registry-before.json" >/dev/null; then
+            jq -e --slurpfile expected server.json '.servers | any(.server.name == $expected[0].name and .server.version == $expected[0].version and .server.description == $expected[0].description and .server.remotes == $expected[0].remotes)' "$RUNNER_TEMP/registry-before.json"
+            echo 'publish_needed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish_needed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install signature verifier
+        if: steps.existing.outputs.publish_needed == 'true'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+      - name: Download pinned registry publisher and verify provenance
+        if: steps.existing.outputs.publish_needed == 'true'
+        run: |
+          set -euo pipefail
+          file=mcp-publisher_linux_amd64.tar.gz
+          url="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          curl -fsSL --max-time 90 "$url/$file" -o "$RUNNER_TEMP/$file"
+          curl -fsSL --max-time 30 "$url/$file.sigstore.json" -o "$RUNNER_TEMP/$file.sigstore.json"
+          cosign verify-blob --bundle "$RUNNER_TEMP/$file.sigstore.json" --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$RUNNER_TEMP/$file"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP" mcp-publisher
+      - name: Publish using short-lived GitHub OIDC
+        if: steps.existing.outputs.publish_needed == 'true'
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish
+      - name: Verify published record by exact name and version
+        run: |
+          set -euo pipefail
+          name="$(jq -er '.name' server.json)"
+          version="$(jq -er '.version' server.json)"
+          for attempt in 1 2 3 4 5; do
+            if curl -fsS --max-time 20 --get --data-urlencode "search=$name" --data-urlencode "version=$version" https://registry.modelcontextprotocol.io/v0.1/servers | jq -e --slurpfile expected server.json '.servers | any(.server.name == $expected[0].name and .server.version == $expected[0].version and .server.description == $expected[0].description and .server.remotes == $expected[0].remotes)'; then
+              echo "Verified registry record: $name $version"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1

@@ -19,7 +19,7 @@ You sign in with your own Google account and reach only the computers paired to 
 
 ## What it can do
 
-Ten tools: account and computer health, running shell, Python or Node code, reading and writing files, reading and commenting on the Gameboard, reading and writing memory, and seeing and controlling the desktop.
+The currently verified remote tools include account and computer health, running shell, Python or Node code, reading and writing files, reading and commenting on the Gameboard, reading and writing memory, and status for LaserVision and HandsOff. Direct screen image and control tools are not advertised unless verified on the live Harness.
 
 **This gives an assistant real access to your computer.** Running code is powerful: grant only the scopes you need, and revoke access from the JACO Link page. Requests pass through jacocode.com over TLS and are not end-to-end encrypted. See https://jacocode.com/privacy.html.
 
