@@ -135,6 +135,8 @@ jobs:
           echo "JACO_PLAYWRIGHT_MODULE=$RUNNER_TEMP/jaco-browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
       - name: Production UI integration on desktop and mobile viewport
         run: node tests/nova/cognitive-workspace.browser.mjs
+      - name: Every Desktop view survives empty, null and partial API data
+        run: node tests/nova/view-crash-fuzz.browser.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

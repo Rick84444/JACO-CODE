@@ -110,7 +110,7 @@ export function useAuraChatSession() {
       try {
         const data = await fetch('/api/aura/chat/session', {cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])}).then(apiJson);
         if (!active) return;
-        setMessages(current => { const existing = new Set(current.map(m=>m.id)); return [...(data.messages || []).filter((m:ChatMessage)=>!existing.has(m.id)), ...current]; });
+        setMessages(current => { const existing = new Set(current.map(m=>m.id)); return [...(Array.isArray(data.messages) ? data.messages : []).filter((m:ChatMessage)=>!existing.has(m.id)), ...current]; });
         setStorageReady(true); setStorageError(null);
       } catch(error:any) {
         if (!active) return;
