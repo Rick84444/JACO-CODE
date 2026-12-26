@@ -11,6 +11,7 @@ interface Health {
   collectedAt: string | null;
   computer: { name: string; platform: string; arch: string; node: string; uptimeHours: number | null };
   memory: { totalMb: number | null; freeMb: number | null; usedPct: number | null };
+  virtualMemory?: { sampledAt:string; committedMb:number; limitMb:number; usedPct:number; pageAllocatedMb:number; pageUsedMb:number };
   cpu: { cores: number | null; loadPct: number | null };
   disk: { totalGb: number | null; freeGb: number | null; usedPct: number | null };
   internet: { ok: boolean; latencyMs: number | null };
@@ -91,7 +92,8 @@ export const ComputerHealthView: React.FC = () => {
           <div className="space-y-2">
             <div className="flex justify-between"><span>{tr('Internet', 'Internet')}</span>
               <span className={health.internet.ok ? 'text-emerald-300' : 'text-red-300'}>{health.internet.ok ? tr(`Uppe, ${Math.round(health.internet.latencyMs ?? 0)} ms`, `Reachable, ${Math.round(health.internet.latencyMs ?? 0)} ms`) : tr('Ingen anslutning', 'Not reachable')}</span></div>
-            <Meter label={tr('Minne', 'Memory')} pct={health.memory.usedPct} detail={`${Math.round(health.memory.usedPct ?? 0)}% · ${Math.round(health.memory.freeMb ?? 0)} MB ${tr('lediga', 'free')}`} warn={80} crit={90} unavailable={na} />
+            <Meter label={tr('RAM-minne', 'Physical RAM')} pct={health.memory.usedPct} detail={`${Math.round(health.memory.usedPct ?? 0)}% · ${Math.round(health.memory.freeMb ?? 0)} MB ${tr('lediga', 'free')}`} warn={80} crit={90} unavailable={na} />
+            {health.virtualMemory && <><Meter label={tr('Reserverat minne', 'Committed memory')} pct={health.virtualMemory.usedPct} detail={`${Math.round(health.virtualMemory.committedMb)} / ${Math.round(health.virtualMemory.limitMb)} MB`} warn={85} crit={95} unavailable={na}/><div className="text-neutral-400">{tr('Växlingsfiler (reserverat/använt)', 'Page files (allocated/used)')}: {Math.round(health.virtualMemory.pageAllocatedMb)} / {Math.round(health.virtualMemory.pageUsedMb)} MB · {new Date(health.virtualMemory.sampledAt).toLocaleTimeString()}</div></>}
             <Meter label={tr('Disk', 'Disk')} pct={health.disk.usedPct} detail={`${Math.round(health.disk.usedPct ?? 0)}% · ${(health.disk.freeGb ?? 0).toFixed(1)} GB ${tr('lediga', 'free')}`} warn={85} crit={95} unavailable={na} />
             <Meter label={tr('Processor', 'Processor')} pct={health.cpu.loadPct} detail={`${Math.round(health.cpu.loadPct ?? 0)}% · ${health.cpu.cores} ${tr('kärnor', 'cores')}`} warn={80} crit={90} unavailable={na} />
             <div className="flex justify-between"><span>JACO Link</span><span className="text-neutral-300">{health.link.state || tr('Inte ihopkopplad', 'Not paired')}</span></div>

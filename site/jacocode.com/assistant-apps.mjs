@@ -36,3 +36,12 @@ export function identifyAssistant({ clientId, clientName, redirectUri } = {}) {
   if (byName) return { app: byName[0], label: byName[1], kind: 'oauth', host };
   return { app: 'other', label: name || host || 'Other assistant', kind: 'oauth', host };
 }
+
+
+// Display-only reference shared by Link and the authenticated account response.
+// It is derived from the grant id, not a credential and never used for authority.
+export async function assistantReference(id) {
+  if(typeof id!=='string'||!/^[A-Za-z0-9_-]{22,43}$/.test(id))return null;
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('jaco-assistant-reference:'+id));
+  return [...new Uint8Array(digest)].slice(0,6).map(b=>b.toString(16).padStart(2,'0')).join('');
+}

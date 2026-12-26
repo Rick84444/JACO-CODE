@@ -21,6 +21,20 @@ const num = (value, min, max) => (Number.isFinite(value) ? Math.min(max, Math.ma
 const pct = value => num(value, 0, 100);
 const bool = value => value === true;
 
+// Optional Windows commit/pagefile evidence is numeric only, from a bounded
+// sample. Do not silently clamp bad values or invent zero for a missing counter.
+export function sanitizeVirtualMemory(value, collectedAt) {
+  const sample=Date.parse(value?.sampledAt), collected=Date.parse(collectedAt);
+  const fields=['committedMb','limitMb','pageAllocatedMb','pageUsedMb'];
+  if(!Number.isFinite(sample)||!Number.isFinite(collected)||sample>collected||collected-sample>120000||
+     !fields.every(k=>Number.isFinite(value?.[k])&&value[k]>=0&&value[k]<=1e7)||
+     value.limitMb<1||value.committedMb>value.limitMb||value.pageUsedMb>value.pageAllocatedMb)return null;
+  return {sampledAt:new Date(sample).toISOString(),
+    committedMb:num(value.committedMb,0,1e7),limitMb:num(value.limitMb,0,1e7),
+    usedPct:pct(value.committedMb/value.limitMb*100),
+    pageAllocatedMb:num(value.pageAllocatedMb,0,1e7),pageUsedMb:num(value.pageUsedMb,0,1e7)};
+}
+
 /** Rebuilds a health report from untrusted input. Returns null when it is not a report at all. */
 export function sanitizeHealth(value) {
   if (!value || typeof value !== 'object' || value.schema !== HEALTH_SCHEMA) return null;
@@ -54,6 +68,8 @@ export function sanitizeHealth(value) {
       from: text(p?.from, 60), at: Number.isFinite(Date.parse(p?.at)) ? new Date(Date.parse(p.at)).toISOString() : null,
     })).filter(p => p.id && p.action),
   };
+  const virtualMemory=sanitizeVirtualMemory(value.virtualMemory,out.collectedAt);
+  if(virtualMemory&&out.computer.platform==='win32')out.virtualMemory=virtualMemory;
   if (value.maintenance && typeof value.maintenance === 'object') {
     const m = value.maintenance;
     out.maintenance = {

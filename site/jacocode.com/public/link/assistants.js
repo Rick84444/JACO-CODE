@@ -9,7 +9,7 @@ if (sv) {
 }
 const SCOPES = { 'jaco.read': t('se status och plan', 'see status and plan'), 'jaco.tools': t('läsa genom delade kopplingar', 'read through shared connections'), 'jaco.write': t('ändra genom kopplingar med full access', 'change through connections with full access'), 'jaco.goal': t('ge Aura mål', 'give Aura goals') };
 const login = '/auth/google?next=' + encodeURIComponent('/link/assistants.html');
-const date = seconds => new Date(seconds * 1000).toLocaleDateString(sv ? 'sv-SE' : undefined);
+const date = seconds => Number.isFinite(seconds) && seconds>0 ? new Date(seconds * 1000).toLocaleString(sv ? 'sv-SE' : undefined) : t('okänt','unknown');
 function say(text, href, label) {
   $('account').textContent = text;
   if (href) { const a = document.createElement('a'); a.href = href; a.textContent = label; $('account').append(' ', a); }
@@ -19,8 +19,11 @@ function show(assistants, diagnostics = false, hosts = []) {
   $('none').hidden = assistants.length > 0;
   $('list').replaceChildren(...assistants.map(a => {
     const row = document.createElement('li'), about = document.createElement('div'), name = document.createElement('strong'), detail = document.createElement('small'), remove = document.createElement('button');
-    name.textContent = a.clientName;
-    detail.textContent = `${a.scopes.map(s => SCOPES[s] || s).join(', ')} · ${t('använd', 'used')} ${date(a.lastUsedAt)}`;
+    name.textContent = a.label && a.label!==a.clientName ? a.label+' · '+a.clientName : a.clientName;
+    detail.textContent = `${a.scopes.map(s => SCOPES[s] || s).join(', ')} · ${t('ansluten', 'connected')} ${date(a.createdAt)} · ${t('använd', 'used')} ${date(a.lastUsedAt)}`;
+    // Match the exact connection by a display-only reference, never by a
+    // provider name shared by two sign-ins or by a token value.
+    if(a.connectionRef)detail.textContent += ` · ${a.kind==='token'?t('personlig token','personal token'):t('inloggning','sign-in')} · ${t('koppling','connection')} ${a.connectionRef}`;
     remove.type = 'button'; remove.className = 'secondary'; remove.textContent = t('Ta bort åtkomst', 'Remove access');
     remove.setAttribute('aria-label', `${remove.textContent}: ${a.clientName}`);
     remove.addEventListener('click', async () => {
@@ -35,6 +38,7 @@ function show(assistants, diagnostics = false, hosts = []) {
     about.append(name, detail); row.append(about, remove);
     if(diagnostics && a.scopes.includes('jaco.read')){
       const field=document.createElement('div'), label=document.createElement('label'), select=document.createElement('select'), start=document.createElement('button'), stop=document.createElement('button'), status=document.createElement('small');
+      field.className='diagnostic-controls';status.setAttribute('role','status');status.setAttribute('aria-live','polite');
       label.textContent=t('Dator för privat diagnostik: ', 'Computer for private diagnostics: ');
       const choose=document.createElement('option');choose.value='';choose.textContent=t('Välj ansluten dator','Choose online computer');select.append(choose);
       for(const h of hosts.filter(h=>h.online)){
@@ -44,19 +48,37 @@ function show(assistants, diagnostics = false, hosts = []) {
       start.type='button';start.className='secondary';start.textContent=t('Tillåt diagnostik i 15 min','Allow diagnostics for 15 min');start.disabled=true;
       select.addEventListener('change',()=>start.disabled=!select.value);
       stop.type='button';stop.className='secondary';stop.textContent=t('Avsluta diagnostik','End diagnostics');
-      stop.hidden=!a.diagnosticPreview;
-      status.textContent=a.diagnosticPreview?t('Privat diagnostik aktiv till ', 'Private diagnostics active until ')+new Date(a.diagnosticPreview.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):
-        t('Tillåter endast läsning av runtime-identitet och verkstadens översikt i denna chatt. Inga modelljobb, bilder eller ändringar.', 'Allows only runtime identity and workshop summary reads in this chat. No model jobs, images or changes.');
+      const active=a.diagnosticPreview&&a.diagnosticPreview.expiresAtMs>Date.now();
+      stop.hidden=!active;
+      const activeHost=active?hosts.find(h=>h.deviceId===a.diagnosticPreview.deviceId):null;
+      status.textContent=active?
+        t('Privat diagnostik på ', 'Private diagnostics on ')+(activeHost?.label||activeHost?.name||t('vald dator','selected computer'))+
+        t(' aktiv till ',' active until ')+new Date(a.diagnosticPreview.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined)+
+        t('. Läs om verktygslistan i denna chatt.','. Refresh the tool list in this chat.'):
+        t('Kör jaco_account i chatten och matcha dess kopplingsreferens. Tillåter endast runtime-identitet och verkstadens översikt. Inga modelljobb, bilder eller ändringar.', 'Run jaco_account in the chat and match its connection reference. Allows only runtime identity and workshop summary. No model jobs, images or changes.');
       const send=async(path,body)=>{
         start.disabled=true;stop.disabled=true;select.disabled=true;
+        let acknowledged=false;
         try{
           const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
-          const result=await r.json();if(!r.ok)throw Error(result.error||'DIAGNOSTIC_PREVIEW_FAILED');
-          await load();
-        }catch(e){status.textContent=t('Diagnostiken kunde inte uppdateras: ','Diagnostics could not be updated: ')+e.message;
-          start.disabled=!select.value;stop.disabled=false;select.disabled=false;}
+          if(!r.ok){
+            const result=await r.json().catch(()=>({}));
+            status.textContent=t('Diagnostiken nekades: ','Diagnostics refused: ')+(result.error||'DIAGNOSTIC_PREVIEW_FAILED');
+            start.disabled=!select.value;stop.disabled=false;select.disabled=false;
+            return;
+          }
+          acknowledged=true;
+          // A successful POST is not a failed change if the refresh fails.
+          // An ambiguous POST must not invite another lease creation.
+          if(await load()!==true)throw Error('REFRESH_REQUIRED');
+        }catch{
+          const message=acknowledged?
+            t('Ändringen mottogs men status kunde inte läsas. Ladda om sidan innan nästa ändring.','Change acknowledged but status could not be refreshed. Reload the page before changing it again.'):
+            t('Utfallet kunde inte bekräftas. Ladda om sidan innan du försöker igen.','Outcome could not be confirmed. Reload the page before trying again.');
+          status.textContent=message;say(message);
+        }
       };
-      start.addEventListener('click',()=>send('/link/v1/assistants/diagnostics',{id:a.id,deviceId:select.value}));
+      start.addEventListener('click',()=>{if(select.value)return send('/link/v1/assistants/diagnostics',{id:a.id,deviceId:select.value});});
       stop.addEventListener('click',()=>send('/link/v1/assistants/diagnostics/revoke',{id:a.id}));
       field.append(label,start,stop,status);row.append(field);
     }
@@ -77,6 +99,7 @@ async function load() {
   else if (hosts.hosts?.length) say(t('Din dator är inte ansluten just nu. Starta JACO på den.', 'Your computer is not connected right now. Start JACO on it.'));
   else say(t('Ingen dator är ansluten till kontot. Öppna JACO på datorn, sedan Enheter och JACO Link.', 'No computer is connected to the account. Open JACO on the computer, then Devices and JACO Link.'));
   show(assistants,ownerDiagnosticPreview===true,hosts?.hosts||[]);
+  return true;
 }
 $('address').textContent = location.origin + '/mcp';
 $('copy').addEventListener('click', async () => {

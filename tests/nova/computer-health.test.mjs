@@ -14,7 +14,7 @@ const GB = 1024 ** 3, MB = 1024 ** 2;
 const fakeOs = (over = {}) => ({ totalmem: () => 16 * GB, freemem: () => 8 * GB, cpus: () => new Array(8).fill({}), loadavg: () => [2, 0, 0], hostname: () => 'pc', arch: () => 'x64', uptime: () => 3600, homedir: () => os.tmpdir(), ...over });
 const fakeFs = (over = {}) => ({ ...fs, statfsSync: () => ({ blocks: 1000, bsize: GB / 10, bavail: 500 }), ...over });
 const okFetch = async () => ({ status: 200 });
-const build = (opts = {}) => createComputerHealth({ osImpl: fakeOs(), fsImpl: fakeFs(), fetchImpl: okFetch, home: fs.mkdtempSync(path.join(os.tmpdir(), 'ch-')), platform: 'linux', ...opts });
+const build = (opts = {}) => createComputerHealth({ osImpl: fakeOs(), fsImpl: fakeFs(), fetchImpl: okFetch, home: fs.mkdtempSync(path.join(os.tmpdir(), 'ch-')), platform: 'linux', virtualMemoryProbe: async()=>null, ...opts });
 
 test('a healthy computer reports its numbers and says everything looks healthy', async () => {
   const h = await build({ linkState: () => 'CONNECTED' }).snapshot();
