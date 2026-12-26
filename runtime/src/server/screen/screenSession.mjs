@@ -15,6 +15,8 @@ const processKey = value => text(value, 120).toLowerCase().replace(/\.exe$/, '')
 // An unsaved marker in the title is not another document.
 const titleKey = value => text(value, 300).replace(/^[*●•\s]+|[*●•\s]+$/gu, '');
 const list = value => Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : [];
+// The private reviewer proof is restricted to this deliberately named disposable window.
+const proofWindow = w => processKey(w?.processName) === 'notepad' && /^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar))?$/i.test(titleKey(w?.name));
 
 function nodesOf(root) {
   const found = [], pending = root && typeof root === 'object' ? [root] : [];
@@ -158,14 +160,16 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
 
   // The picture is taken between two looks at the desktop. Both must be free from password managers, sign-in prompts and
   // secret fields, and show the same window in the same place. Otherwise the elements are given without a picture.
-  async function lookWithImage(hwnd) {
+  async function lookWithImage(hwnd, check = () => {}) {
     const [before, openBefore] = await Promise.all([observeNow(hwnd), windowsNow()]);
+    check(before.window);
     const without = reason => ({ observed: before, open: openBefore, reason });
     const first = whyNoPicture(before, openBefore);
     if (first) return without(first);
     const { live, reason } = await newFrame();
     if (!live) return without(reason);
     const [observed, open] = await Promise.all([observeNow(before.window.hwnd), windowsNow()]);
+    check(observed.window);
     const why = whyNoPicture(observed, open) || (!sameView(before.window, observed.window) ? 'WINDOW_CHANGED_DURING_PICTURE' : null);
     if (why) return { observed, open, reason: why };
     let picture = null;
@@ -173,31 +177,37 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     return picture ? { observed, open, image: { data: picture.png.toString('base64'), mimeType: 'image/png', width: picture.width, height: picture.height, scale: picture.scale, at: live.at, frame: live.seq } } : { observed, open, reason: 'WINDOW_NOT_IN_FRAME' };
   }
 
-  async function look({ holder, hwnd, image = true, authorize = () => {} }) {
+  async function look({ holder, hwnd, image = true, authorize = () => {}, proof = false }) {
     authorize();
     if (!taskEnabled('desktop-observe')) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
     const off = !image ? null : !imagesAllowed() ? 'SCREEN_IMAGES_NOT_ALLOWED' : !taskEnabled('screenshot') ? 'SCREEN_IMAGES_TURNED_OFF' : null;
-    const { observed, open, ...picture } = image && !off ? await lookWithImage(hwnd)
+    const check = proof ? w => {
+      authorize();
+      if (!proofWindow(w) || w.hwnd !== hwnd || !allowed(activeGrant(), w.processName)) throw refuse('SCREEN_PROOF_WINDOW_NOT_GRANTED', 403);
+    } : () => {};
+    const { observed, open, ...picture } = image && !off ? await lookWithImage(hwnd, check)
       : await Promise.all([observeNow(hwnd), windowsNow()]).then(([observed, open]) => ({ observed, open, reason: off }));
     // The user may turn observation or images off while we await a fresh frame.
     // Consent is checked again after the last asynchronous boundary before delivery.
     authorize();
+    check(observed.window);
     if (!taskEnabled('desktop-observe')) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
     if (picture.image && (!imagesAllowed() || !taskEnabled('screenshot'))) {
       delete picture.image;
       picture.reason = !imagesAllowed() ? 'SCREEN_IMAGES_NOT_ALLOWED' : 'SCREEN_IMAGES_TURNED_OFF';
     }
     const g = activeGrant(), can = allowed(g, observed.window.processName);
-    const { elements, targets, omitted } = describeElements(observed.root, can ? capabilities(g) : { allow_expand: false }, { windowRect: observed.window.rect, title: observed.window.name });
+    const { elements, targets, omitted } = describeElements(observed.root, can && !proof ? capabilities(g) : { allow_expand: false }, { windowRect: observed.window.rect, title: observed.window.name });
     const viewId = `view-${crypto.randomUUID().slice(0, 12)}`;
-    views.set(viewId, { holder, at: now(), hwnd: observed.window.hwnd, processId: observed.window.processId, process: processKey(observed.window.processName), title: titleKey(observed.window.name), targets });
+    views.set(viewId, { holder, at: now(), hwnd: observed.window.hwnd, processId: observed.window.processId, process: processKey(observed.window.processName), title: titleKey(observed.window.name), targets, proof });
     while (views.size > MAX_VIEWS) views.delete(views.keys().next().value);
     return {
       viewId, at: new Date(now()).toISOString(),
       window: { hwnd: observed.window.hwnd, title: text(observed.window.name, 200), process: text(observed.window.processName, 80) },
-      control: !g ? 'NOT_GRANTED' : can ? 'GRANTED' : 'PROGRAM_NOT_GRANTED',
+      control: proof ? 'TEST_READ_ONLY' : !g ? 'NOT_GRANTED' : can ? 'GRANTED' : 'PROGRAM_NOT_GRANTED',
+      ...(proof ? { scope: 'SYNTHETIC_SCREEN_TEST' } : {}),
       elements, omitted,
-      windows: (open?.windows || []).filter(w => !closed(w)).slice(0, 25).map(w => ({ hwnd: w.hwnd, title: text(w.name, 120), process: text(w.processName, 60) })),
+      windows: (open?.windows || []).filter(w => !closed(w) && (!proof || (w.hwnd === hwnd && proofWindow(w)))).slice(0, 25).map(w => ({ hwnd: w.hwnd, title: text(w.name, 120), process: text(w.processName, 60) })),
       turn: turn.status(holder), ...(picture.reason ? { imageUnavailable: picture.reason } : {}), ...(picture.image ? { image: picture.image } : {}),
     };
   }
@@ -215,7 +225,15 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
   }
 
   return {
-    async see({ holder = 'local', hwnd, image = true, authorize = () => {} } = {}) {
+    async see({ holder = 'local', hwnd, image = true, authorize = () => {}, proof = false } = {}) {
+      if (proof === true) {
+        authorize();
+        if (hwnd !== undefined || image !== true || !taskEnabled('desktop-observe') || !taskEnabled('screenshot') || !imagesAllowed() || !allowed(activeGrant(), 'notepad')) throw refuse('SCREEN_PROOF_NOT_GRANTED', 403);
+        const open = await windowsNow();
+        const matches = (open?.windows || []).filter(w => !closed(w) && proofWindow(w) && Number.isSafeInteger(w.hwnd) && w.hwnd > 0);
+        if (matches.length !== 1) throw refuse('SCREEN_PROOF_WINDOW_REQUIRED', 409);
+        return look({ holder, hwnd: matches[0].hwnd, image: true, authorize, proof: true });
+      }
       if (hwnd !== undefined && (!Number.isSafeInteger(hwnd) || hwnd <= 0)) throw refuse('SCREEN_WINDOW_INVALID', 400);
       return look({ holder, hwnd, image, authorize });
     },
@@ -228,6 +246,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       if (!taskEnabled(taskOf(type))) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
       const view = views.get(viewId);
       if (!view || view.holder !== holder) throw refuse('SCREEN_VIEW_UNKNOWN');
+      if (view.proof) throw refuse('SCREEN_PROOF_READ_ONLY', 403);
       if (now() - view.at > VIEW_MS) throw refuse('SCREEN_VIEW_EXPIRED');
       const target = Number.isSafeInteger(element) ? view.targets[element - 1] : null;
       if (!target) throw refuse('SCREEN_ELEMENT_UNKNOWN', 400);

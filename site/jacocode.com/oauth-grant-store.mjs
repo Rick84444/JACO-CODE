@@ -14,7 +14,7 @@ const DIAGNOSTIC_DEVICE = /^[A-Za-z0-9_-]{18,28}$/;
 const DIAGNOSTIC_TTL_MS = 15 * 60 * 1000;
 const summary = g => ({ id: g.id, clientId: g.clientId, clientName: g.clientName, scopes: g.scopes,
   createdAt: g.createdAt, lastUsedAt: g.lastUsedAt, expiresAt: g.expiresAt, ...identifyAssistant(g),
-  ...(g.diagnosticPreview && g.diagnosticPreview.expiresAtMs > Date.now() ? { diagnosticPreview: { deviceId:g.diagnosticPreview.deviceId, expiresAtMs:g.diagnosticPreview.expiresAtMs } } : {}) });
+  ...(g.diagnosticPreview && g.diagnosticPreview.expiresAtMs > Date.now() ? { diagnosticPreview: { deviceId:g.diagnosticPreview.deviceId, expiresAtMs:g.diagnosticPreview.expiresAtMs, ...(g.diagnosticPreview.mode==='screen-proof'?{mode:'screen-proof'}:{}) } } : {}) });
 
 /** @param {{transaction:(fn:(tx:any)=>Promise<any>)=>Promise<any>}} storage */
 export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 1000) } = {}) {
@@ -108,16 +108,17 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
     // Only the authenticated owner-facing adapter may request this. Keep the
     // short-lived diagnostic lease inside the existing assistant grant: revoking
     // the assistant also revokes its preview. No bearer or subject is returned.
-    async startDiagnosticPreview({id,deviceId,ownerBinding}) {
+    async startDiagnosticPreview({id,deviceId,ownerBinding,mode}) {
+      if(mode!==undefined && mode!=='screen-proof')return null;
       if (!DIAGNOSTIC_DEVICE.test(String(deviceId||'')) || !HASH.test(String(ownerBinding||''))) return null;
       const t=now();
       return storage.transaction(async tx=>{
         const g=await read(tx,id);
-        if (!live(g,t) || !g.codeUsed || g.exempt!==true || !g.scopes.includes('jaco.read')) return null;
+        if (!live(g,t) || !g.codeUsed || g.exempt!==true || !g.scopes.includes('jaco.read') || (mode==='screen-proof' && !g.scopes.includes('jaco.tools'))) return null;
         const issuedAtMs=t*1000;
-        const diagnosticPreview={deviceId,ownerBinding,issuedAtMs,expiresAtMs:issuedAtMs+DIAGNOSTIC_TTL_MS,revision:crypto.randomUUID()};
+        const diagnosticPreview={deviceId,ownerBinding,issuedAtMs,expiresAtMs:issuedAtMs+DIAGNOSTIC_TTL_MS,revision:crypto.randomUUID(),...(mode==='screen-proof'?{mode}:{})};
         await tx.put(PREFIX+id,{...g,diagnosticPreview});
-        return {deviceId,expiresAtMs:diagnosticPreview.expiresAtMs};
+        return {deviceId,expiresAtMs:diagnosticPreview.expiresAtMs,...(mode==='screen-proof'?{mode}:{})};
       });
     },
     async readDiagnosticPreview({id,ownerBinding}) {
@@ -125,10 +126,10 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
       return storage.transaction(async tx=>{
         const g=await read(tx,id), p=g?.diagnosticPreview;
         if(!live(g,t)||!g.codeUsed||g.exempt!==true||!g.scopes.includes('jaco.read')||!p||
-          p.ownerBinding!==ownerBinding||!DIAGNOSTIC_DEVICE.test(p.deviceId)||!Number.isSafeInteger(p.issuedAtMs)||
+          (p.mode!==undefined&&p.mode!=='screen-proof')||(p.mode==='screen-proof'&&!g.scopes.includes('jaco.tools'))||p.ownerBinding!==ownerBinding||!DIAGNOSTIC_DEVICE.test(p.deviceId)||!Number.isSafeInteger(p.issuedAtMs)||
           !Number.isSafeInteger(p.expiresAtMs)||p.issuedAtMs>t*1000||p.expiresAtMs<=t*1000||
           p.expiresAtMs-p.issuedAtMs!==DIAGNOSTIC_TTL_MS||typeof p.revision!=='string') return null;
-        return {deviceId:p.deviceId,issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs,revision:p.revision};
+        return {deviceId:p.deviceId,issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs,revision:p.revision,...(p.mode==='screen-proof'?{mode:p.mode}:{})};
       });
     },
     async revokeDiagnosticPreview({id}) {

@@ -1813,7 +1813,7 @@ const notifyPhone = async (action) => {
       relayProtocol: 'JACO-SEMANTIC-RELAY/1',
       // Capability truth for preflight: chats and the gateway read this instead of calling a tool
       // that can only refuse. Same consent the workshop routes enforce, one truth.
-      capabilities: { linkConnectionShareFenced: true, toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true, goalIntakeFenced:true } },
+      capabilities: { linkConnectionShareFenced: true, screenProofFenced: true, toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true, goalIntakeFenced:true } },
       seerLiveWorkstream: true,
       evidence: 'RUNTIME_SELF_REPORT',
     });
@@ -3137,7 +3137,7 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/workbench/link/workspace/eyes-hands', requireLocalUi, workspaceRoute('eyes-hands', () => linkWorkspace.eyesHands()));
   // The holder comes from the signed-in connection at the gateway; an assistant cannot choose it.
   const screenHolder = (req: express.Request) => /^[a-f0-9]{16,64}$/.test(String(req.body?.holder || '')) ? String(req.body.holder) : 'local';
-  app.post('/api/aura/workbench/link/workspace/screen-see', requireLocalUi, workspaceRoute('screen-see', req => linkWorkspace.screenSee({ holder: screenHolder(req), hwnd: req.body?.window == null ? undefined : Number(req.body.window), image: req.body?.image !== false })));
+  app.post('/api/aura/workbench/link/workspace/screen-see', requireLocalUi, workspaceRoute('screen-see', req => linkWorkspace.screenSee({ holder: screenHolder(req), hwnd: req.body?.window == null ? undefined : Number(req.body.window), image: req.body?.image !== false, proof: req.body?.proof === true })));
   app.post('/api/aura/workbench/link/workspace/screen-act', requireLocalUi, workspaceRoute('screen-act', req => linkWorkspace.screenAct({ holder: screenHolder(req), viewId: String(req.body?.viewId || '').slice(0, 40), element: Number(req.body?.element), action: String(req.body?.action || '').slice(0, 20), text: typeof req.body?.text === 'string' ? req.body.text : undefined, image: req.body?.image !== false, done: req.body?.done === true, release: req.body?.release === true, chat: String(req.body?.chat || '').slice(0, 60) })));
   app.post('/api/aura/workbench/link/workspace/processes', requireLocalUi, workspaceRoute('processes', req => linkWorkspace.processes({ limit: Number(req.body?.limit) || 60 })));
   app.post('/api/aura/workbench/link/workspace/kill-process', requireLocalUi, workspaceRoute('kill-process', req => linkWorkspace.killProcess({ pid: Number(req.body?.pid), expectedName: String(req.body?.expectedName || '').slice(0, 80), expectedBirth:typeof req.body?.expectedBirth==='string'?req.body.expectedBirth:undefined, requireIdentity:true, chat: String(req.body?.chat || '').slice(0, 60) })));

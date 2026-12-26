@@ -277,3 +277,45 @@ test('actual witness interruption withholds old pixels from the scoped screen se
   assert.ok(after.image.frame>beforeSeq);
   const noImage=await d.session.see({holder:'a',image:false});assert.equal(noImage.image,undefined);
 });
+
+
+test('scoped reviewer proof only returns the disposable Notepad window and cannot act', async () => {
+  const d=desktop();
+  d.windows[0].name='JACO-HARNESS-SCREEN-TEST.txt - Notepad';
+  d.windows.push({hwnd:9,processId:90,processName:'chrome',name:'PRIVATE_OTHER_WINDOW',rect:{x:1200,y:100,width:300,height:200},children:[field('PRIVATE_OTHER_CONTENT')]});
+  const v=await d.session.see({holder:'reviewer',proof:true});
+  assert.equal(v.scope,'SYNTHETIC_SCREEN_TEST');
+  assert.equal(v.control,'TEST_READ_ONLY');
+  assert.equal(v.window.hwnd,7);
+  assert.deepEqual(v.windows.map(x=>x.hwnd),[7]);
+  assert.ok(!JSON.stringify(v).includes('PRIVATE_OTHER'));
+  assert.ok(v.image && v.image.mimeType==='image/png');
+  assert.equal(decodePng(Buffer.from(v.image.data,'base64')).width,v.image.width);
+  assert.ok(v.elements.every(e=>e.can.length===0));
+  await assert.rejects(d.session.act({holder:'reviewer',viewId:v.viewId,element:numberOf(v,'Body'),action:'type',text:'not allowed'}),/SCREEN_PROOF_READ_ONLY/);
+  assert.equal(d.log.length,0);
+});
+test('scoped reviewer proof refuses foreground fallback, duplicates and missing explicit local grant', async()=>{
+  const d=desktop();
+  await assert.rejects(d.session.see({proof:true}),/SCREEN_PROOF_WINDOW_REQUIRED/);
+  d.windows[0].name='JACO-HARNESS-SCREEN-TEST.txt - Anteckningar';
+  d.windows.push({...d.windows[0],hwnd:9,processId:90});
+  await assert.rejects(d.session.see({proof:true}),/SCREEN_PROOF_WINDOW_REQUIRED/);
+  d.windows.pop();
+  await assert.rejects(d.session.see({proof:true,hwnd:7}),/SCREEN_PROOF_NOT_GRANTED/);
+  await assert.rejects(d.session.see({proof:true,image:false}),/SCREEN_PROOF_NOT_GRANTED/);
+  d.grant={...GRANT,enabled:false};
+  await assert.rejects(d.session.see({proof:true}),/SCREEN_PROOF_NOT_GRANTED/);
+  d.grant=GRANT;d.images=false;
+  await assert.rejects(d.session.see({proof:true}),/SCREEN_PROOF_NOT_GRANTED/);
+});
+test('scoped reviewer proof withholds all results after target or grant changes during capture', async()=>{
+  const d=desktop();
+  d.windows[0].name='JACO-HARNESS-SCREEN-TEST.txt - Notepad';
+  const frame=d.frame;
+  d.frame=()=>{d.windows[0].name='PRIVATE_NEW_TITLE';return frame()};
+  await assert.rejects(d.session.see({proof:true}),/SCREEN_PROOF_WINDOW_NOT_GRANTED/);
+  d.windows[0].name='JACO-HARNESS-SCREEN-TEST.txt - Notepad';
+  d.frame=()=>{d.grant={...GRANT,enabled:false};return frame()};
+  await assert.rejects(d.session.see({proof:true}),/SCREEN_PROOF_WINDOW_NOT_GRANTED/);
+});
