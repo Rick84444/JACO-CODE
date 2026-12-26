@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractWorkspaceActions, stageIdeIntent, workspaceReplyText, STAGE_PANELS, STAGE_CONTROL_INSTRUCTION } from './workspaceActions.mjs';
+import { extractWorkspaceActions, stageIdeIntent, workspaceReplyText, STAGE_PANELS, STAGE_CONTROL_INSTRUCTION, parseDesktopDirectives, WORKSPACE_CONTROL_INSTRUCTION } from './workspaceActions.mjs';
 
 test('the stage opens the IDE for direct commands, leaving general conversation in the studio', () => {
   assert.equal(stageIdeIntent('Kan du öppna IDE:n?'), 'open');
@@ -41,4 +41,23 @@ test('existing workspace directives are unchanged', () => {
 test('motion directives are a closed presentation-only contract with one motion per reply',()=>{
   const a=extractWorkspaceActions('Show it.\n[[jaco:focus browser]]\n[[jaco:motion advance]]\n[[jaco:motion return]]\n[[jaco:motion shell]]');
   assert.deepEqual(a.actions,[{type:'focus',panel:'browser'},{type:'motion',motion:'advance'}]);assert.equal(a.text,'Show it.');
+});
+
+test('Aura GUI can open the browser and tools desktop windows', () => {
+  assert.deepEqual(parseDesktopDirectives('I will show the browser.\n[[jaco:desktop open browser]]\n[[jaco:desktop focus tools]]'), [
+    { app:'browser', action:'open' },
+    { app:'tools', action:'focus' }
+  ]);
+  assert.match(WORKSPACE_CONTROL_INSTRUCTION, /\[\[jaco:desktop open APP\]\]/);
+  assert.match(WORKSPACE_CONTROL_INSTRUCTION, /nova_tab_open/);
+});
+
+test('desktop directives inside code fences are ignored', () => {
+  assert.deepEqual(parseDesktopDirectives('Example:\n```\n[[jaco:desktop open browser]]\n```\n[[jaco:desktop open tools]]'), [
+    { app:'tools', action:'open' }
+  ]);
+});
+
+test('unknown desktop apps and operations are rejected', () => {
+  assert.deepEqual(parseDesktopDirectives('[[jaco:desktop open shell]]\n[[jaco:desktop execute browser]]'), []);
 });
