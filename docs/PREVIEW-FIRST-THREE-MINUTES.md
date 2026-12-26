@@ -4,13 +4,13 @@ JACO connects your AI chat to your own Windows computer through the JACO Harness
 
 ## Get started
 
-1. Open [JACO Link installation](https://jacocode.com/link/install.html). Download the official Windows installer and run it yourself if you trust the publisher and artifact. The current 0.25.27 Setup is not Authenticode-signed; Windows may warn. Do not disable security protection. See the [release and SHA-256 information](https://github.com/Rick84444/JACO-CODE/releases/tag/v0.25.27).
-2. Start JACO CODE and pair your computer using the installation instructions. Sign in to JACO Link with your own Google account.
+1. This test is for full JACO Desktop on Windows, not JACO Lite. Download [JACO-Setup-0.25.27-win-x64.exe](https://github.com/Rick84444/JACO-CODE/releases/download/v0.25.27/JACO-Setup-0.25.27-win-x64.exe) (about 183 MiB) from the [exact release](https://github.com/Rick84444/JACO-CODE/releases/tag/v0.25.27). Compare SHA-256 with the [published checksum](https://github.com/Rick84444/JACO-CODE/releases/download/v0.25.27/JACO-Setup-0.25.27-win-x64.exe.sha256). Setup is not Authenticode-signed; Windows may warn. Run it yourself only if you trust the publisher and artifact. Do not disable security protection. The general [Link installation page](https://jacocode.com/link/install.html) currently offers a Lite PowerShell installer; do not use that package for this Desktop acceptance test.
+2. Start JACO CODE from the Windows Start menu. Open Devices > JACO Link, sign in with your own Google account and approve the computer once in [JACO Link](https://jacocode.com/login). If you already have exactly 0.25.27 Desktop installed, do not reinstall; use that version.
 3. [Connect the same account](https://jacocode.com/connect) in a supported MCP client. The remote URL is `https://jacocode.com/mcp`. Enable only the access needed for the following test. A Claude Code user can also install from JACO's existing GitHub marketplace with `/plugin marketplace add Rick84444/JACO-CODE` and `/plugin install jaco@jaco`. Official directory availability is a separate matter.
 
 ## First verified task
 
-Start the timer when beginning installation. This is a target, not a guaranteed installation time.
+Record download time separately from setup, Google sign-in/device pairing, MCP client connection and the first verified task. Start the total timer before downloading. Three minutes is a target, not a guarantee; record actual time even if it is longer. Use an existing supported client/account; do not buy a subscription just for the pilot.
 
 Ask your assistant: **"Use JACO Harness to list my connected computer and its version. Do not make any changes."**
 
@@ -23,7 +23,7 @@ A successful test has the exact file content, a verified action receipt and matc
 Record only what you are comfortable sharing:
 
 - Computer running JACO: version, Windows version, client (ChatGPT, Claude Code or other)
-- Time to correct online computer, and time to the first verified task
+- Download time, installation time, Google sign-in/pairing time, client connection time, and time to the first verified task
 - Outcome: verified, blocked, or failed; exact non-sensitive error code and action ID
 - Number of approvals; where you got stuck; what felt confusing
 - Would you continue using it? What single change would make the biggest difference?
