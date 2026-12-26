@@ -223,3 +223,13 @@ test('the three Lite archives redirect to the versioned GitHub release when they
   const bad = await worker.fetch(new Request(ORIGIN + '/download/jaco-lite.zip'), { ASSETS: { fetch: async () => new Response('x', { status: 404 }) } });
   assert.equal(bad.status, 503);
 });
+
+test('preview homepage makes the first verified task discoverable and distinguishes public catalog from developer reviews', () => {
+  const hero = html.match(/<section class="hero">([\s\S]*?)<\/section>/)[1];
+  assert.ok(hero.includes('First three-minute test'));
+  assert.ok(hero.includes('docs/PREVIEW-FIRST-THREE-MINUTES.md'));
+  assert.ok(html.includes('https://registry.modelcontextprotocol.io/?q=io.github.Rick84444%2Fjaco-agentic-chat-harness'));
+  assert.ok(html.includes('releases/tag/extension-0.1.9'));
+  assert.ok(html.includes('Direct remote screen images, control and goal submission are not part of the verified public tool set'));
+  assert.doesNotMatch(hero, /approve full access once|give a long job to Aura/i);
+});
