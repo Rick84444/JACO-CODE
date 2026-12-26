@@ -811,6 +811,45 @@ export class NovaMissionControl {
     return row;
   }
 
+  // Internal, read-only reservation check for an eventual explicitly approved
+  // task-scoped inference turn. This does not grant model use or expose a new
+  // endpoint. The binding must come from Core's consumed operator approval,
+  // never from the worker payload alone.
+  assertDirectPlanInferenceReservation(binding, {owner,token,steerVersion} = {}) {
+    if (!binding || typeof binding.goalId !== 'string' || binding.goalId !== binding.missionId ||
+        typeof binding.workspace !== 'string' || !path.isAbsolute(binding.workspace) ||
+        typeof owner !== 'string' || !owner || typeof token !== 'string' || !token)
+      throw Error('TASK_PLAN_RESERVATION_BINDING_INVALID');
+    const id = binding.missionId;
+    const row = this.assertLease(id,owner,token);
+    const mission = this.get(id);
+    // Initial bounded integration covers direct local Lite tasks only. A SEER
+    // child needs its separately verified parent/graph assignment identity.
+    if (mission.source !== 'lite-goal' || mission.metadata?.parent ||
+        mission.metadata?.executor !== 'nova' || mission.metadata?.projectRoot !== path.resolve(binding.workspace))
+      throw Error('TASK_PLAN_RESERVATION_BINDING_INVALID');
+    if (row.phase !== 'PLANNING' || mission.status !== 'ACTIVE' || mission.paused || mission.cancelRequested ||
+        mission.pendingOperatorAction || mission.spendApprovalPending || mission.hasUncertainOutcome || mission.replanRequest)
+      throw Error('TASK_PLAN_RESERVATION_INACTIVE');
+    // A changed task requires a new explicit operator decision, even if its
+    // durable ID stays the same. Do not extend an existing direct-task lease.
+    if ((mission.steering?.revision || 0) !== 0 || steerVersion !== 0)
+      throw Error('TASK_PLAN_RESERVATION_STEERED');
+    const pin = mission.metadata?.modelPin;
+    if (pin?.provider !== 'chatgpt-plan' || pin.model !== binding.model)
+      throw Error('TASK_PLAN_RESERVATION_MODEL_MISMATCH');
+    assertMissionModelPin(mission,this.modelChoice());
+    if (!mission.contract) throw Error('TASK_PLAN_RESERVATION_CONTRACT_REQUIRED');
+    assertCodingBudget(mission.contract, {
+      toolCallsUsed: row.turn - (row.budget_turn_base || 0), stepsUsed: row.turn - (row.budget_turn_base || 0),
+      failures: row.failures, startedAt: row.budget_started_at, now: this.now(),
+    });
+    // The fingerprint is not the bearer token; checking it is never sufficient
+    // without revalidating the actual owner/token against the database.
+    const reservationId = crypto.createHash('sha256').update(JSON.stringify([id,owner,token])).digest('hex');
+    return {missionId:id,reservationId,phase:'execution',expiresAt:row.lease_until};
+  }
+
   preflight(id, {owner,token,report}) {
     const row=this.assertLease(id,owner,token);
     if(row.phase!=='PLANNING')throw new Error('NOVA_PREFLIGHT_PHASE_INVALID');

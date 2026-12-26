@@ -178,6 +178,7 @@ import { createScheduledAgentBoard } from './src/server/connected/scheduledAgent
 import { createNovaBoardAgent } from './src/server/connected/novaBoardAgent.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
 import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest, resolveAuraChatChoice } from "../agents/lib/plan-model-authority.mjs";
+import { parseSelectedPlanInferenceInput, verifyDirectNovaPlanReservation, runReservationBoundSelectedPlan } from "./src/server/connected/selectedPlanInference.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
 import { OllamaModel, CodeFile } from "./src/types.js";
 import {
@@ -4978,21 +4979,19 @@ const notifyPhone = async (action) => {
     // Even an authenticated remote IDE must not reach this local worker route.
     if (!isInternalPlanRequest(req) || !GATEWAY_TOKEN || req.headers['x-gateway-token'] !== GATEWAY_TOKEN)
       return res.status(403).json({ok:false,error:'AURA_PLAN_LOCAL_CORE_REQUIRED'});
-    const {model,system,user} = req.body || {};
-    if (Object.keys(req.body || {}).some(k=>!['model','system','user'].includes(k)) ||
-        !validPlannerModelId(model)||typeof system!=='string'||typeof user!=='string')
-      return res.status(400).json({ok:false,error:'AURA_PLAN_INPUT_INVALID'});
-    if (Buffer.byteLength(system+user,'utf8')>200000)
-      return res.status(413).json({ok:false,error:'AURA_CHAT_PROMPT_TOO_LARGE'});
+    let input;
+    try { input=parseSelectedPlanInferenceInput(req.body); }
+    catch (error:any) {return res.status(error?.message==='AURA_CHAT_PROMPT_TOO_LARGE'?413:400).json({ok:false,error:error?.message==='AURA_CHAT_PROMPT_TOO_LARGE'?'AURA_CHAT_PROMPT_TOO_LARGE':error?.message==='AURA_PLAN_RESERVATION_INVALID'?'AURA_PLAN_RESERVATION_INVALID':'AURA_PLAN_INPUT_INVALID'});}
+    const {model}=input;
     if (selectedPlanInferenceBusy) return res.status(409).json({ok:false,error:'AURA_PLAN_INFERENCE_BUSY'});
-    try {
-      assertPlanAuthority({status:chatGPTPlan.status(),choice:readPlannerChoice(plannerChoicePath),model,background:true});
-    } catch (error:any) {return res.status(409).json({ok:false,error:error.message});}
     selectedPlanInferenceBusy = true;
     try {
-      const result = await chatGPTPlan.complete({model,system,user,background:true});
-      // Do not attribute a turn to a different selection if the operator changed it while running.
-      assertPlanAuthority({status:chatGPTPlan.status(),choice:readPlannerChoice(plannerChoicePath),model,background:true});
+      const result = await runReservationBoundSelectedPlan(input,{
+        // A live Nova reservation is only an additional fence, never consent.
+        authorize:()=>assertPlanAuthority({status:chatGPTPlan.status(),choice:readPlannerChoice(plannerChoicePath),model,background:true}),
+        verifyReservation:(model,claim)=>verifyDirectNovaPlanReservation(connectedRuntime.novaMissions,model,claim),
+        complete:({model,system,user})=>chatGPTPlan.complete({model,system,user,background:true}),
+      });
       if (result.model !== model || typeof result.content !== 'string' || !result.content.trim())
         throw new Error('AURA_PLAN_MODEL_RESULT_MISMATCH');
       seerLiveWorkstream.record({actor:'Aura Model Router',type:'aura.model.inference',message:'Selected ChatGPT plan completed a reasoning turn',verified:true,receipt:{provider:CHATGPT_PLAN,model,transport:'local-core',protocol:'structured-text'}});

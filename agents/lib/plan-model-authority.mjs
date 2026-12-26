@@ -28,8 +28,25 @@ export function isInternalPlanRequest(req) {
     typeof h['x-gateway-token']==='string' && h['x-gateway-token'].length>0;
 }
 
+// The reservation is a local worker claim, not model input or new authority.
+export function normalizeSelectedPlanReservation(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(key=>!['missionId','owner','token','steerVersion'].includes(key)) ||
+      typeof value.missionId !== 'string' || !/^[A-Za-z0-9:_-]{1,240}$/.test(value.missionId) ||
+      typeof value.owner !== 'string' || !value.owner || value.owner.length>200 ||
+      typeof value.token !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value.token) ||
+      value.steerVersion!==0) throw Error('AURA_PLAN_RESERVATION_INVALID');
+  return {missionId:value.missionId,owner:value.owner,token:value.token,steerVersion:0};
+}
+
+export function selectedPlanReservationForMission(mission,lease) {
+  if (!lease || mission?.source!=='lite-goal' || mission.metadata?.parent ||
+      mission.metadata?.executor!=='nova' || (mission.steering?.revision || 0)!==0) return null;
+  return normalizeSelectedPlanReservation({missionId:mission.id,owner:lease.owner,token:lease.token,steerVersion:0});
+}
+
 export async function completeSelectedPlan({ model, system, user, image }, {
-  runtimeUrl='http://127.0.0.1:3000',token='',fetchImpl=fetch,
+  runtimeUrl='http://127.0.0.1:3000',token='',fetchImpl=fetch,reservation=null,
 }={}) {
   if (!validPlannerModelId(model)||typeof system!=='string'||typeof user!=='string') throw Error('AURA_PLAN_INPUT_INVALID');
   if (image) throw Error('AURA_PLAN_VISION_UNSUPPORTED');
@@ -39,7 +56,7 @@ export async function completeSelectedPlan({ model, system, user, image }, {
     throw Error('AURA_PLAN_LOCAL_CORE_REQUIRED');
   const response=await fetchImpl(url.origin+'/api/connected/nova/selected-plan-inference',{
     method:'POST',headers:{'content-type':'application/json','x-gateway-token':token},
-    body:JSON.stringify({model,system,user}),redirect:'error',signal:AbortSignal.timeout(130000),
+    body:JSON.stringify({model,system,user,...(reservation!==null?{reservation:normalizeSelectedPlanReservation(reservation)}:{})}),redirect:'error',signal:AbortSignal.timeout(130000),
   });
   const result=await response.json().catch(()=>({}));
   if(!response.ok||result.ok!==true)throw Error(/^(?:AURA_|SIWC_)[A-Z0-9_]+$/.test(result.error||'')?result.error:'AURA_PLAN_INFERENCE_FAILED');
