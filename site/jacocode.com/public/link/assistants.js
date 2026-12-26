@@ -21,9 +21,9 @@ function show(assistants, diagnostics = false, hosts = []) {
     const row = document.createElement('li'), about = document.createElement('div'), name = document.createElement('strong'), detail = document.createElement('small'), remove = document.createElement('button');
     name.textContent = a.label && a.label!==a.clientName ? a.label+' · '+a.clientName : a.clientName;
     detail.textContent = `${a.scopes.map(s => SCOPES[s] || s).join(', ')} · ${t('ansluten', 'connected')} ${date(a.createdAt)} · ${t('använd', 'used')} ${date(a.lastUsedAt)}`;
-    // Several grants may have the same provider name and scopes. A short
-    // suffix of the grant identifier distinguishes them without showing a token.
-    if(diagnostics)detail.textContent += ` · ${a.kind==='token'?t('personlig token','personal token'):t('inloggning','sign-in')} · ${t('koppling','connection')} …${String(a.id).slice(-8)}`;
+    // Match the exact connection by a display-only reference, never by a
+    // provider name shared by two sign-ins or by a token value.
+    if(a.connectionRef)detail.textContent += ` · ${a.kind==='token'?t('personlig token','personal token'):t('inloggning','sign-in')} · ${t('koppling','connection')} ${a.connectionRef}`;
     remove.type = 'button'; remove.className = 'secondary'; remove.textContent = t('Ta bort åtkomst', 'Remove access');
     remove.setAttribute('aria-label', `${remove.textContent}: ${a.clientName}`);
     remove.addEventListener('click', async () => {
@@ -55,7 +55,7 @@ function show(assistants, diagnostics = false, hosts = []) {
         t('Privat diagnostik på ', 'Private diagnostics on ')+(activeHost?.label||activeHost?.name||t('vald dator','selected computer'))+
         t(' aktiv till ',' active until ')+new Date(a.diagnosticPreview.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined)+
         t('. Läs om verktygslistan i denna chatt.','. Refresh the tool list in this chat.'):
-        t('Tillåter endast läsning av runtime-identitet och verkstadens översikt i denna koppling. Inga modelljobb, bilder eller ändringar.', 'Allows only runtime identity and workshop summary reads in this connection. No model jobs, images or changes.');
+        t('Kör jaco_account i chatten och matcha dess kopplingsreferens. Tillåter endast runtime-identitet och verkstadens översikt. Inga modelljobb, bilder eller ändringar.', 'Run jaco_account in the chat and match its connection reference. Allows only runtime identity and workshop summary. No model jobs, images or changes.');
       const send=async(path,body)=>{
         start.disabled=true;stop.disabled=true;select.disabled=true;
         let acknowledged=false;

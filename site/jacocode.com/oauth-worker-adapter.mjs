@@ -7,6 +7,7 @@ import { createGoalAdmission, CHANGES } from './goal-admission.mjs';
 import { createIssuer, sha } from './oauth-issuer.mjs';
 import { createAccountLink, roomOperations } from './oauth-link-transport.mjs';
 import { createMcpGateway } from './mcp-gateway.mjs';
+import {assistantReference} from './assistant-apps.mjs';
 
 const ORIGIN = 'https://jacocode.com';
 const RESOURCE_METADATA = new Set(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']);
@@ -108,7 +109,11 @@ export async function handleGateway(request, env, url) {
       return made ? json(made) : json({ error: 'TOKEN_NOT_CREATED', message: 'Name 1-60 characters, at least one allowed scope, and room for another assistant (remove one first).' }, 400);
     }
     if (request.method !== (list ? 'GET' : 'POST')) return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
-    if (list) return json({ assistants: await grants(session.sub).list({}), ...(ownerDiagnostics&&isOwnerSession(env,session)?{ownerDiagnosticPreview:true}:{}) });
+    if (list) {
+      const assistants=await grants(session.sub).list({});
+      return json({assistants:await Promise.all(assistants.map(async a=>({...a,connectionRef:await assistantReference(a.id)}))),
+        ...(ownerDiagnostics&&isOwnerSession(env,session)?{ownerDiagnosticPreview:true}:{})});
+    }
     if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
     const body = await request.json().catch(() => null);
     return json({ revoked: await grants(session.sub).revoke({ id: String(body?.id || '').slice(0, 64) }) });

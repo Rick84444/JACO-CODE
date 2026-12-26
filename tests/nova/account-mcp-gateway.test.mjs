@@ -2063,6 +2063,14 @@ test('owner diagnostic self-service is exact-grant, paired device, expiring, and
   const assistants=await listOwner();
   assert.equal(assistants.ownerDiagnosticPreview,true);
   assert.equal(assistants.assistants.length,2);
+  const accountA=(await w.call(first.tokens.access_token,'jaco_account')).structuredContent;
+  const accountB=(await w.call(second.tokens.access_token,'jaco_account')).structuredContent;
+  assert.notEqual(accountA.currentConnectionRef,accountB.currentConnectionRef);
+  assert.match(accountA.currentConnectionRef,/^[a-f0-9]{12}$/);
+  assert.deepEqual(new Set(assistants.assistants.map(a=>a.connectionRef)),new Set([accountA.currentConnectionRef,accountB.currentConnectionRef]));
+  assert.equal(accountA.connectedChats.filter(c=>c.current).length,1);
+  assert.equal(accountB.connectedChats.filter(c=>c.current).length,1);
+  for(const a of assistants.assistants)assert.equal(JSON.stringify(accountA).includes(a.id),false);
   const id=assistants.assistants[0].id;
   const grant=(path,body,cookie=first.cookie,origin=ORIGIN)=>w.fetch(path,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)});
   const start='/link/v1/assistants/diagnostics', revoke=start+'/revoke';
@@ -2160,8 +2168,8 @@ test('the verified health tool transports fresh Windows commit evidence and stri
 test('owner diagnostic UI differentiates same-named grants, selects only an online device, and does not replay uncertain operations',async()=>{
   const script=fs.readFileSync(new URL('../../site/jacocode.com/public/link/assistants.js',import.meta.url),'utf8');
   const grants=[
-    {id:'aaaaaaaaaaaaaaaaaaaaaa11111111',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000000,lastUsedAt:1700000100},
-    {id:'bbbbbbbbbbbbbbbbbbbbbb22222222',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000200,lastUsedAt:1700000300},
+    {id:'aaaaaaaaaaaaaaaaaaaaaa11111111',connectionRef:'111111111111',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000000,lastUsedAt:1700000100},
+    {id:'bbbbbbbbbbbbbbbbbbbbbb22222222',connectionRef:'222222222222',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000200,lastUsedAt:1700000300},
   ];
   const hosts=[{deviceId:PC,label:'Online device',online:true},{deviceId:PC2,label:'Offline device',online:false}];
   async function open({owner=true,networkFailure=false,refreshFailure=false}={}){
@@ -2193,8 +2201,8 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
   assert.equal(ordinary.posts.length,0);
   const x=await open({refreshFailure:true});
   const rows=x.$('list').children;
-  assert.match(rows[0].children[0].children[1].textContent,/11111111/);
-  assert.match(rows[1].children[0].children[1].textContent,/22222222/);
+  assert.match(rows[0].children[0].children[1].textContent,/111111111111/);
+  assert.match(rows[1].children[0].children[1].textContent,/222222222222/);
   const controls=rows[1].children[2],select=controls.children[0].children[0],start=controls.children[1];
   assert.equal(start.disabled,true);
   assert.deepEqual(select.children.map(o=>o.value),['',PC]);
