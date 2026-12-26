@@ -1,7 +1,7 @@
 {
   "name": "jaco-autonomus-ide",
   "private": true,
-  "version": "0.25.27",
+  "version": "0.25.28",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
