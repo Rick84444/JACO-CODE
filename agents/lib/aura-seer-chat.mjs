@@ -301,6 +301,24 @@ function parseToolCalls(text=''){
 
 
 // Work that outgrows one chat answer is handed to the durable Mission Bus instead of stopping (operator
+
+// A refused mission handoff is explained in plain words with the one thing to do, never as a bare error code.
+// Consent for background use of the ChatGPT plan is a one-time approval the operator gives; it is not bypassed here.
+export function describeMissionBlocker(code, language = 'en') {
+  const sv = language === 'sv';
+  const tail = sv ? ' Inget nytt uppdrag startades. Tidigare verktygskvitton intygar inte leverans.' : ' No new mission was started. Earlier tool receipts do not certify delivery.';
+  if (/SIWC_BACKGROUND_CONSENT_REQUIRED/.test(code)) return sv
+    ? 'Uppdraget kunde inte starta än: långa uppdrag i bakgrunden kräver att du godkänner att ditt ChatGPT-abonnemang används utan att du skriver varje gång. Det är ett engångsgodkännande: öppna Anslutningar, ChatGPT-inloggningen, kryssa i "Tillåt även anrop som inte kommer direkt från mig" och skicka beställningen igen.' + tail
+    : 'The mission could not start yet: long background missions need your one-time approval to use your ChatGPT plan without you typing each request. Open Providers, ChatGPT sign-in, tick "Also allow requests that do not come directly from me", and send the order again.' + tail;
+  if (/SIWC_(RECONNECT_REQUIRED|SESSION_REQUIRED)/.test(code)) return sv
+    ? 'Uppdraget kunde inte starta: ChatGPT-inloggningen gäller inte längre. Logga in igen med "Fortsätt med ChatGPT" under Setup och skicka beställningen igen.' + tail
+    : 'The mission could not start: the ChatGPT sign-in is no longer valid. Sign in again with "Continue with ChatGPT" under Setup and send the order again.' + tail;
+  if (/AURA_PLAN_SELECTION_CHANGED/.test(code)) return sv
+    ? 'Uppdraget kunde inte starta: den valda modellen ändrades. Välj modell igen under Anslutningar och skicka beställningen igen.' + tail
+    : 'The mission could not start: the selected model changed. Choose the model again under Providers and send the order again.' + tail;
+  return (sv ? `Uppdraget kunde inte registreras (${code}).` : `The mission could not be registered (${code}).`) + tail;
+}
+
 // 2026-11-25: "she does not have enough tools to do real work"). Only in action mode, only through the
 // start_goal tool the chat already offers, and with what was done so far, so the mission does not repeat it.
 // Returns the goal id, or null when no handoff happened.
@@ -414,7 +432,7 @@ async function runToolLoop(input, fetchImpl){
       return {
         completion:{...completion,text: mission
           ? `This needs more steps than one chat answer allows, so I continue it as a mission (${mission}). You can follow it under current work. ${receipts.length - 1} tool calls from this answer are in the receipts.`
-          : blocker ? `Mission admission failed: ${blocker}. No new mission was confirmed. Previous tool receipts do not certify delivery.`
+          : blocker ? describeMissionBlocker(blocker, input.language)
           : `The tool limit was reached. I did not carry out the last proposed call. ${receipts.length} earlier tool calls are in the receipts.`},
         receipts,modelCosts,
       };
