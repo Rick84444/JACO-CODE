@@ -764,7 +764,7 @@ const voice = (() => {
   let readAloud = stored('jaco.stage.voice',true), current = null, recentPlayback = '', recentUntil = 0;
   const rememberPlayback = handle => { if(handle?.text){recentPlayback=handle.text;recentUntil=Date.now()+1800;} };
   const show = () => { $('voice').checked=readAloud; $('voice').setAttribute('aria-pressed',String(readAloud)); };
-  let engine='gemini';try{const e=localStorage.getItem('jaco.stage.voiceEngine');if(['neural','gemini','piper','browser'].includes(e))engine=e;}catch{}
+  let engine='auto';try{const e=localStorage.getItem('jaco.stage.voiceEngine');if(['auto','heart','neural','gemini','piper','browser'].includes(e))engine=e;}catch{}
   $('voiceEngine').value=engine;$('voiceEngine').addEventListener('change',()=>{engine=$('voiceEngine').value;try{localStorage.setItem('jaco.stage.voiceEngine',engine);}catch{}});
   const showText=()=>{log.dataset.textReplies=String($('textReplies').checked);store('jaco.stage.textReplies',$('textReplies').checked);};
   $('textReplies').checked=stored('jaco.stage.textReplies',true);
@@ -835,7 +835,7 @@ const voice = (() => {
     // Keep recognition available during playback. Its transcript echo guard and
     // the serialized chat queue prevent replay from becoming another chat turn.
     listen();
-    const synth = part => fetch('/api/aura/voice/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ text: part, lang, engine }) })
+    const synth = part => fetch('/api/aura/voice/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal, body: JSON.stringify({ text: part, lang, ...(engine==='auto'?{}:{engine}) }) })
       .then(async r=>{if(!r.ok)throw Error('VOICE_UNAVAILABLE');const blob=await r.blob();if(controller.signal.aborted)throw Error('VOICE_CANCELLED');const url=URL.createObjectURL(blob);urls.push(url);return {url,analysis:analyzeAuraSpeech(blob,controller.signal)};});
     audio.onplay=()=>{if(current!==handle)return;let stream=null;try{stream=audio.captureStream?.()??null;}catch{}aura.voice(stream,true);cue();};
     const play=part=>new Promise((resolve,reject)=>{
@@ -873,10 +873,10 @@ const voice = (() => {
         return;
       }
       // A local/offline selection must never silently use the old server's cloud default.
-      if(engine!=='gemini'){
+      if(engine!=='gemini'&&engine!=='auto'){
         const capabilities=await fetch('/api/aura/voice/engines',{cache:'no-store',signal:controller.signal}).then(r=>r.ok?r.json():null).catch(()=>null);
         if(!capabilities?.explicitSelection)throw Error('VOICE_ENGINE_REQUIRES_RUNTIME_RESTART');
-        if(capabilities.engines?.[engine]===false)throw Error('VOICE_ENGINE_NOT_CONFIGURED');
+        if(capabilities.engines?.[engine]===false||(engine==='heart'&&capabilities.engines?.heart!==true))throw Error('VOICE_ENGINE_NOT_CONFIGURED');
       }
       // Keep streamed voice on the legacy view; V31 and explicit cues use measured PCM and actual audio-clock timing.
       const from = engine==='gemini'&&!parts.some(p=>p.cues?.length)?await speakStreamed(parts.map(p=>p.text),lang,handle,controller):0;
