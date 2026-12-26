@@ -8,6 +8,19 @@ The model is replaceable. JACO owns the execution state around it: goals, tools,
 
 **Preview testers:** follow the [first-three-minute setup and verified task](docs/PREVIEW-FIRST-THREE-MINUTES.md). Report friction and exact non-sensitive errors; direct screen control is not an assumed preview capability.
 
+## Proof, not promises
+
+**Din chatt kan prata. JACO gör färdigt det.** Your chat can talk. JACO finishes it — on your own computer, with a receipt for what actually happened.
+
+Recent verified proof, stated at its exact level:
+
+- **Live local computation:** a Mandelbrot fractal computed on a real Windows PC through JACO — 302,400 pixels, 9.7 million iterations, 7.72 seconds, with a SHA-256 receipt on the resulting PNG. No download of the result, no stock image: the work ran where the files are.
+- **10 verified tools** in the public catalog (account, computer health, exec, file read/write, plan, plan comment, memory read/write, eyes/hands). Tools that are not verified yet stay hidden instead of failing silently.
+- **Lab tests 153/153 green** (2026-12-26) for the next release candidate. Lab green is not installed proof, and we do not present it as such.
+- **MCP Registry listing active**, so MCP-capable chats can discover JACO.
+
+This is an invited preview with edges, not a finished service. We are looking for 5-10 Windows preview testers who will install, connect a chat and complete a first verified local task — and tell us exactly where it breaks: [join the pilot discussion](https://github.com/Rick84444/JACO-CODE/discussions/845). No purchase required.
+
 ## Agent service discovery
 
 External agents can evaluate JACOcode's scoped responsive website development service using the [machine-readable service catalog](https://jacocode.com/agent-services.json), also described for humans at [jacocode.com/agents](https://jacocode.com/agents). The catalog is a discovery document, not an execution endpoint.

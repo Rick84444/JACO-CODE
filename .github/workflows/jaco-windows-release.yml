@@ -258,6 +258,9 @@ jobs:
             $gui = Invoke-WebRequest -Uri 'http://127.0.0.1:3000/' -UseBasicParsing -TimeoutSec 10
             if ($gui.StatusCode -ne 200 -or $gui.Content -notmatch '<html') { throw 'INSTALLED_GUI_NOT_SERVED' }
             Write-Host 'JACO_INSTALLED_CORE_AND_GUI_VERIFIED'
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:GITHUB_HEAD_REF -like 'aura/store-*') {
+              & windows/product/store/Capture-StoreListingCi.ps1 -ExpectedCommit $env:GITHUB_SHA
+            }
             $env:JACO_TEST_LOCAL_MCP_ENTRY = Join-Path $installDir 'runtime/gateway/src/mcp-windows-local.mjs'
             $env:JACO_TEST_WINDOWS_INSTALL_REGISTRY = '1'
             $env:JACO_TEST_EXPECTED_SOURCE_COMMIT = $env:GITHUB_SHA
@@ -340,6 +343,15 @@ jobs:
           $receipt = @{ schema='jaco.windows-release-receipt/v1'; sourceCommit=$env:GITHUB_SHA; version=$env:JACO_VERSION; sha256=$hash; file=(Split-Path $exe -Leaf); codesigned=($env:JACO_CODESIGNED -eq 'true'); signatureStatus=$signatureStatus } | ConvertTo-Json
           $receipt | Out-File "$exe.receipt.json" -Encoding ascii
           Write-Host "WINDOWS_INSTALLER_SHA256=$hash sourceCommit=$env:GITHUB_SHA"
+      - name: Upload Store listing screenshot evidence (review only)
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'aura/store-')
+        uses: actions/upload-artifact@v4
+        with:
+          name: jaco-store-review-capture
+          path: |
+            build/windows/store-review-capture/JACO-Desktop-CI.png
+            build/windows/store-review-capture/capture-receipt.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: jaco-full-windows-setup
