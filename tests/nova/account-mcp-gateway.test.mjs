@@ -2131,3 +2131,11 @@ test('owner diagnostic revocation during an actual read withholds the late resul
   assert.equal(denied.structuredContent.error,'TOOL_NOT_VERIFIED');
   assert.equal(dispatched,1);
 });
+
+test('NOT_FOUND guidance never sends the user to a hidden tool', () => {
+  const source = fs.readFileSync(new URL('../../site/jacocode.com/mcp-gateway.mjs', import.meta.url), 'utf8');
+  const message = source.match(/REMOTE_RESOURCE_NOT_FOUND: '([^']+)'/)?.[1] ?? '';
+  assert.ok(message.length > 0, 'explanation exists');
+  assert.doesNotMatch(message, /jaco_connections/, 'jaco_connections is hidden from the public catalog');
+  assert.match(message, /jaco_account/, 'guidance names a verified tool');
+});
