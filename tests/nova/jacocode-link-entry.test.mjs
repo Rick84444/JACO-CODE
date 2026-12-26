@@ -82,7 +82,11 @@ test('Render is retired as a Link path: no live entry point or host trust points
 test('Windows setup is available by explicit click, never on a page visit', () => {
   const html = readFileSync('site/jacocode.com/public/link/install.html', 'utf8');
   const js = readFileSync('site/jacocode.com/public/link/install.js', 'utf8');
-  assert.match(html, /href="\/install\.ps1"/); // light starter, not the heavy Setup
+  assert.match(html, /id="download"[^>]*href="\/download\/JACO-Setup\.exe"/);
+  assert.match(html, /id="download-lite"[^>]*href="\/install\.ps1"/);
+  assert.ok(html.indexOf('id="download"') < html.indexOf('id="download-lite"'));
+  assert.match(html, /not the full Desktop installation/);
+  assert.match(html, /releases\/latest/);
   assert.match(html, /src="\/link\/install\.js"/);
   assert.doesNotMatch(html + js, /\.click\(\)|download starts by itself|startDownload/);
   assert.match(html, /Start menu/);
