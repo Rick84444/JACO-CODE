@@ -354,7 +354,7 @@ export class NovaMissionControl {
     if (!sessionColumns.has('budget_turn_base')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_turn_base INTEGER NOT NULL DEFAULT 0');
     if (!sessionColumns.has('budget_started_at')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_started_at INTEGER');
     this.transactionDepth = 0;
-    for (const name of ['create','claim','preflight','begin','finish','release','resolve','requestCancel','steer','recoverBlockedHealth','recoverModelSelection','resumePlanningDeferral']) {
+    for (const name of ['create','claim','preflight','begin','finish','release','resolve','requestCancel','steer','recoverBlockedHealth','recoverModelSelection','parkBoardModelMismatch','resumePlanningDeferral']) {
       const operation=this[name].bind(this);
       this[name]=(...args)=> {
         if (this.transactionDepth) return operation(...args);
@@ -661,14 +661,37 @@ export class NovaMissionControl {
   // executor's mission at the queue head never starves the other executor's work.
   commercialAllowed(mission, task = null) { return mission.source !== COMMERCIAL_SOURCE || this.commercialAuthorization(mission, task); }
 
+  // A stale model pin is a durable planning blocker, not a failed tool action.
+  // Park only the original board binding, after its planning lease was released.
+  // Restoring the model must still wait for the board to resume that assignment.
+  parkBoardModelMismatch(id, { assignmentId, graphId, moveKey } = {}) {
+    const m=this.get(id);
+    if (m.source!=='gameboard' || m.status!=='BLOCKED' || m.phase!=='BLOCKED' ||
+        m.planningBlocker?.code!=='AURA_MISSION_MODEL_CHANGED' || !m.metadata?.modelPin ||
+        m.metadata?.parent?.graphId!==graphId || m.metadata?.parent?.nodeKey!==moveKey ||
+        this.findBoardAssignment(assignmentId,graphId,moveKey)!==id ||
+        m.executionLeaseActive || m.activeTask || m.hasUncertainOutcome || m.paused ||
+        m.cancelRequested || m.pendingOperatorAction || m.spendApprovalPending || m.replanRequest) return null;
+    const previous=this.bus.lastMissionEvent(id,'NOVA_PLANNING_DEFERRED');
+    const failure=this.bus.lastMissionEvent(id,'NOVA_PLANNING_RESULT');
+    if (previous?.seq>failure?.seq && previous?.payload?.code==='AURA_MISSION_MODEL_CHANGED' &&
+        Number.isSafeInteger(previous.payload.retryAt) && previous.payload.retryAt>this.now()) return previous.payload.retryAt;
+    const retryAt=this.now()+120000;
+    this.bus.event('NOVA_PLANNING_DEFERRED',{missionId:id,payload:{code:'AURA_MISSION_MODEL_CHANGED',attempt:1,retryAt}});
+    return retryAt;
+  }
+
   // The event and lease release commit together. Board-owned work stays parked
   // until its original board assignment is resumed, even after the timer expires.
   planningDeferral(id, base = this.bus.getMission(id)) {
     const event=this.bus.lastMissionEvent(id,'NOVA_PLANNING_DEFERRED');
-    if (!event || !PLANNING_DEFERRAL_CODES.has(event.payload?.code) || !Number.isSafeInteger(event.payload?.retryAt)) return null;
-    const later=Math.max(...['NOVA_ACTION_STARTED','NOVA_ACTION_RESULT','NOVA_PLANNING_DEFERRAL_RESUMED','NOVA_OPERATOR_RESOLUTION','NOVA_MODEL_SELECTION_REQUEUED'].map(t=>this.bus.lastMissionEvent(id,t)?.seq||0));
+    const boardOwned=base?.source==='gameboard' && Boolean(base.metadata?.parent?.graphId && base.metadata?.parent?.nodeKey);
+    const pinWait=boardOwned && event?.payload?.code==='AURA_MISSION_MODEL_CHANGED';
+    if (!event || (!PLANNING_DEFERRAL_CODES.has(event.payload?.code) && !pinWait) || !Number.isSafeInteger(event.payload?.retryAt)) return null;
+    const invalidators=['NOVA_ACTION_STARTED','NOVA_ACTION_RESULT','NOVA_PLANNING_DEFERRAL_RESUMED','NOVA_OPERATOR_RESOLUTION'];
+    if (!pinWait) invalidators.push('NOVA_MODEL_SELECTION_REQUEUED');
+    const later=Math.max(...invalidators.map(t=>this.bus.lastMissionEvent(id,t)?.seq||0));
     if (event.seq<=later || base?.status!=='ACTIVE') return null;
-    const boardOwned=base.source==='gameboard' && Boolean(base.metadata?.parent?.graphId && base.metadata?.parent?.nodeKey);
     return { code:event.payload.code, retryAt:event.payload.retryAt, sequence:event.seq,
       attempt:event.payload.attempt, waiting:boardOwned||event.payload.retryAt>this.now(), boardOwned };
   }
@@ -678,6 +701,9 @@ export class NovaMissionControl {
     if (!d || d.sequence!==sequence || !d.boardOwned || d.retryAt>this.now() ||
         m.metadata?.parent?.graphId!==graphId || m.metadata?.parent?.nodeKey!==moveKey || this.findBoardAssignment(assignmentId,graphId,moveKey)!==id ||
         m.status!=='ACTIVE'||m.phase!=='READY'||m.executionLeaseActive||m.hasUncertainOutcome||m.activeTask||m.paused||m.cancelRequested) return false;
+    if (d.code==='AURA_MISSION_MODEL_CHANGED') {
+      try { assertMissionModelPin(m,this.modelChoice()); } catch { return false; }
+    }
     this.bus.event('NOVA_PLANNING_DEFERRAL_RESUMED',{missionId:id,payload:{sequence}});
     return true;
   }

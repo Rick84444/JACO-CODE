@@ -13,9 +13,9 @@ import { NovaMissionControl } from '../../runtime/src/server/connected/novaMissi
 import { projectNodeContract } from '../../gateway/src/seer-project.mjs';
 import { withObservedBoardExecutors, boardMissionPlan } from '../../runtime/src/server/connected/auraPlan.mjs';
 
-function boardWith(moves) {
+function boardWith(moves, now) {
   let seq = 0;
-  const board = createScheduledAgentBoard({ db: new DatabaseSync(':memory:'), uid: () => `00000000-0000-0000-0000-${String(++seq).padStart(12, '0')}` });
+  const board = createScheduledAgentBoard({ db: new DatabaseSync(':memory:'), ...(now ? {now} : {}), uid: () => `00000000-0000-0000-0000-${String(++seq).padStart(12, '0')}` });
   const mission = board.createMission({ id: 'goal:g1', title: 'Goal', objective: 'Reach the goal', intuition: 'The operator intuition', moves });
   return { board, mission };
 }
@@ -112,16 +112,17 @@ test('cancelling a board mission cancels the Nova mission bound to it', async ()
   assert.equal(nova.missions.get('nova-1').status, 'CANCELLED');
 });
 
-test('a live planning blocker is surfaced without releasing the original reserved mission',async t=>{
+test('a stale model pin parks the original reserved mission without starving independent work',async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-blocked-planner-'));
   const bus=new DurableMissionBus(path.join(root,'bus'));
   t.after(()=>{bus.close();fs.rmSync(root,{recursive:true,force:true});});
   const original={provider:'gemini',model:'gemini-test',by:'operator'};
-  let selected=original;
-  const control=new NovaMissionControl(bus,{modelChoice:()=>selected});
-  const {board}=boardWith([{key:'a',title:'A',objective:'Inspect runtime'}]);
-  const agent=createNovaBoardAgent({board,novaMissions:control});
+  let selected=original, now=Date.now();
+  const control=new NovaMissionControl(bus,{modelChoice:()=>selected,now:()=>now});
+  const {board}=boardWith([{key:'a',title:'A',objective:'Inspect runtime'}],()=>Math.floor(now/1000));
+  const agent=createNovaBoardAgent({board,novaMissions:control,now:()=>now});
   const {started}=await agent.tick();
+  const assignment=board.view().assignments[0].id;
   const {token}=control.claim(started,'nova');
   selected={provider:'gemini',model:'different-test',by:'operator'};
   control.release(started,{owner:'nova',token,error:'PLANNER_BLOCKED:AURA_MISSION_MODEL_CHANGED'});
@@ -129,21 +130,46 @@ test('a live planning blocker is surfaced without releasing the original reserve
   assert.equal(blocked.status,'BLOCKED');
   assert.equal(blocked.planningBlocker?.code,'AURA_MISSION_MODEL_CHANGED');
   assert.match(classifyNovaMission(blocked).summary,/AURA_MISSION_MODEL_CHANGED/);
-  assert.deepEqual(await agent.tick(),{waiting:started});
+  assert.equal(control.parkBoardModelMismatch(started,{assignmentId:'wrong',graphId:'goal:g1',moveKey:'a'}),null);
+  assert.equal((await agent.tick()).deferred,started);
+  assert.equal(board.assignment(assignment).state,'INTERRUPTED');
   assert.equal(board.mission('goal:g1').moves[0].status,'RESERVED');
-  const observed=withObservedBoardExecutors(board.view(),id=>control.get(id));
-  assert.equal(boardMissionPlan(observed[0]).pickup.cause,'WAITING_MODEL');
-  assert.equal(boardMissionPlan(observed[0]).nodes[0].blocker,'AURA_MISSION_MODEL_CHANGED');
-  assert.equal(board.mission('goal:g1').moves[0].status,'RESERVED','projection never mutates the durable move');
-  const wrong=withObservedBoardExecutors(board.view(),id=>({...control.get(id),metadata:{parent:{graphId:'different',nodeKey:'a'}}}));
-  assert.equal(wrong[0].moves[0].executorObservation,undefined,'never join merely by a handoff ref');
+  const observed=withObservedBoardExecutors(board.view(),id=>control.get(id),{now});
+  assert.equal(boardMissionPlan(observed[0],{now}).pickup.cause,'WAITING_MODEL');
+  assert.equal(boardMissionPlan(observed[0],{now}).nodes[0].blocker,'AURA_MISSION_MODEL_CHANGED');
+  const wrong=withObservedBoardExecutors(board.view(),id=>({...control.get(id),metadata:{parent:{graphId:'different',nodeKey:'a'}}}),{now});
+  assert.notEqual(wrong[0].moves[0].executorObservation?.code,'AURA_MISSION_MODEL_CHANGED','never join merely by a handoff ref');
   assert.deepEqual(control.recoverModelSelection(selected),[],'a different model may not rebind the reserved mission');
+  board.createMission({id:'goal:g2',title:'Independent',objective:'Inspect second runtime',moves:[{key:'b',title:'B',objective:'Inspect second runtime'}]});
+  const second=(await agent.tick()).started;
+  assert.ok(second&&second!==started);
+  assert.equal(control.current('nova').id,second);
+  assert.equal(control.get(started).turn,0);
+  assert.equal(control.get(started).receipts.length,0);
+  // Restore the original pin while the original board assignment is still parked.
+  // Recovery must not leak eligibility through the controller before board resume.
   selected=original;
-  assert.deepEqual(control.recoverModelSelection(original),[started],'the same explicit pin can recover the same mission');
+  assert.deepEqual(control.recoverModelSelection(original),[started]);
   assert.equal(control.get(started).planningBlocker,null);
-  assert.equal(boardMissionPlan(withObservedBoardExecutors(board.view(),id=>control.get(id))[0]).pickup.cause,'WAITING_EXECUTOR');
-  assert.deepEqual(await agent.tick(),{waiting:started});
-  assert.equal(bus.listMissions(10).length,1);
+  assert.equal(control.get(started).planningDeferral?.waiting,true);
+  assert.throws(()=>control.claim(started,'nova','nova'),/MISSION_NOT_CURRENT/);
+  board.cancelMission('goal:g2',{reason:'fixture closes independent test'});
+  await agent.tick();
+  assert.equal(control.current('nova'),null);
+  // The model can change again before the board resumes; never dispatch under it.
+  selected={provider:'gemini',model:'third-test',by:'operator'};
+  now+=121000;
+  assert.equal((await agent.tick()).deferred,started);
+  assert.equal(board.assignment(assignment).state,'INTERRUPTED');
+  assert.equal(control.current('nova'),null);
+  assert.equal(control.get(started).turn,0);
+  selected=original;
+  now+=121000;
+  assert.equal((await agent.tick()).waiting,started);
+  assert.equal(board.assignment(assignment).state,'ACTIVE');
+  assert.equal(control.current('nova').id,started);
+  assert.equal(control.get(started).planningDeferral,null);
+  assert.equal(bus.listMissions(10).length,2);
 });
 
 test('identical text in distinct Gameboard moves cannot bind the same Nova mission', t => {
