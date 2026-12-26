@@ -2047,3 +2047,87 @@ test('update metadata review cannot credit a different release or claim payload 
  const r=(await w.runtimeCall(token,'jaco_update_status',{mode:'verify',expectedVersion:'0.25.4'})).structuredContent;
  assert.equal(r.state,'UNKNOWN');assert.equal(r.verified,false);
 });
+
+
+test('owner diagnostic self-service is exact-grant, paired device, expiring, and revocable without exposing other tools',async()=>{
+  const sub='owner-diagnostic';
+  const w=world({LINK_OWNER_EMAIL:sub+'@example.invalid'});
+  const first=await w.connect(sub), second=await w.connect(sub), outsider=await w.connect('outsider-diagnostic');
+  const pc=await w.pc(sub,async rpc=>{
+    if(rpc.path==='/api/runtime/identity')return identityFixture();
+    if(rpc.path==='/api/aura/workbench/link/develop/status')return {status:200,body:{enabled:true,synthetic:true}};
+    return {status:500,body:{error:'UNEXPECTED_CALL'}};
+  });
+  const list=async token=>(await (await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  const listOwner=async()=>await (await w.fetch('/link/v1/assistants',{headers:{cookie:first.cookie}})).json();
+  const assistants=await listOwner();
+  assert.equal(assistants.ownerDiagnosticPreview,true);
+  assert.equal(assistants.assistants.length,2);
+  const id=assistants.assistants[0].id;
+  const grant=(path,body,cookie=first.cookie,origin=ORIGIN)=>w.fetch(path,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)});
+  const start='/link/v1/assistants/diagnostics', revoke=start+'/revoke';
+  assert.equal((await grant(start,{id,deviceId:PC},outsider.cookie)).status,403);
+  assert.equal((await grant(start,{id,deviceId:PC},first.cookie,'https://evil.invalid')).status,403);
+  assert.equal((await grant(start,{id,deviceId:PC,tools:['jaco_act']})).status,400);
+  assert.equal((await grant(start,{id,deviceId:PC2})).status,409);
+  assert.equal((await grant(start,{id,deviceId:PC})).status,200);
+  const a=first.tokens.access_token,b=second.tokens.access_token;
+  const namesA=await list(a),namesB=await list(b);
+  assert.notEqual(namesA.includes('jaco_identity'),namesB.includes('jaco_identity'),'exact assistant grant only');
+  const admitted=namesA.includes('jaco_identity')?a:b, other=admitted===a?b:a;
+  const allowed=await list(admitted);
+  assert.ok(allowed.includes('jaco_develop_status'));
+  for(const name of ['jaco_see','jaco_act','jaco_develop_test','jaco_develop_start'])assert.ok(!allowed.includes(name));
+  assert.ok(!(await list(other)).includes('jaco_identity'));
+  assert.ok(!(await list(outsider.tokens.access_token)).includes('jaco_identity'));
+  assert.ok(!(await list(null)).includes('jaco_identity'));
+  const refused=await w.call(admitted,'jaco_develop_status',{computer:PC,jobId:'job-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'});
+  assert.equal(refused.structuredContent.error,'TOOL_NOT_VERIFIED');
+  const wrong=await w.call(admitted,'jaco_identity',{computer:PC2});
+  assert.equal(wrong.structuredContent.error,'TOOL_NOT_VERIFIED');
+  const status=await w.call(admitted,'jaco_develop_status',{computer:PC});
+  assert.equal(status.structuredContent.synthetic,true);
+  const idRead=await w.call(admitted,'jaco_identity',{computer:PC});
+  assert.equal(idRead.structuredContent.identity.version,'0.25.25');
+  assert.equal((await grant(revoke,{id})).status,200);
+  assert.ok(!(await list(admitted)).includes('jaco_identity'));
+  const stale=await w.call(admitted,'jaco_identity',{computer:PC});
+  assert.equal(stale.structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal((await grant(start,{id,deviceId:PC})).status,200);
+  await atLater(16*60000,async()=>assert.ok(!(await list(admitted)).includes('jaco_identity')));
+  assert.equal((await grant(revoke,{id})).status,200);
+  assert.equal((await grant(start,{id:'aaaaaaaaaaaaaaaaaaaaaaaa',deviceId:PC})).status,409);
+  // A malformed explicitly configured static preview must not enable an alternate path.
+  w.env.MCP_REVIEWER_PREVIEW='{';
+  assert.equal((await grant(start,{id,deviceId:PC})).status,403);
+  assert.ok(!(await list(admitted)).includes('jaco_identity'));
+});
+
+test('owner diagnostic revocation during an actual read withholds the late result',async()=>{
+  const sub='owner-diagnostic-race';
+  const w=world({LINK_OWNER_EMAIL:sub+'@example.invalid'});
+  const conn=await w.connect(sub);
+  const assistants=await (await w.fetch('/link/v1/assistants',{headers:{cookie:conn.cookie}})).json();
+  const id=assistants.assistants[0].id;
+  const post=async(path,body)=>w.fetch(path,{method:'POST',headers:{cookie:conn.cookie,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify(body)});
+  const route='/link/v1/assistants/diagnostics';
+  let dispatched=0;
+  await w.pc(sub,async rpc=>{
+    if(rpc.path==='/api/runtime/identity')return identityFixture();
+    if(rpc.path==='/api/aura/workbench/link/develop/status'){
+      dispatched++;
+      // The exact authorized owner revokes the existing lease after dispatch.
+      assert.equal((await post(route+'/revoke',{id})).status,200);
+      return {status:200,body:{enabled:true,synthetic:'WITHHOLD_THIS_RESULT'}};
+    }
+    return {status:500,body:{error:'UNEXPECTED_CALL'}};
+  });
+  assert.equal((await post(route,{id,deviceId:PC})).status,200);
+  const late=await w.call(conn.tokens.access_token,'jaco_develop_status',{computer:PC});
+  assert.equal(dispatched,1);
+  assert.equal(late.structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal(JSON.stringify(late).includes('WITHHOLD_THIS_RESULT'),false);
+  const denied=await w.call(conn.tokens.access_token,'jaco_develop_status',{computer:PC});
+  assert.equal(denied.structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal(dispatched,1);
+});
