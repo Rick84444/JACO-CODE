@@ -10,7 +10,7 @@ The model is replaceable. JACO owns the execution state around it: goals, tools,
 
 ## Agent service discovery
 
-External agents can evaluate JACOcode's scoped responsive website development service using the [machine-readable service catalog](https://raw.githubusercontent.com/Rick84444/JACO-CODE/main/site/jacocode.com/public/agent-services.json) (JSON served by GitHub as text/plain). This repository URL is a discovery fallback while publication on jacocode.com is pending; it is not an execution endpoint.
+External agents can evaluate JACOcode's scoped responsive website development service using the [machine-readable service catalog](https://jacocode.com/agent-services.json), also described for humans at [jacocode.com/agents](https://jacocode.com/agents). The catalog is a discovery document, not an execution endpoint.
 
 The catalog specifies inputs, deliverables, indicative SEK pricing and a non-binding email quote request. Initial inquiries: hello@jacocode.com. Do not include secrets or private source code. Final scope, price, taxes and delivery date require confirmation; an inquiry does not authorize work or payment.
 
