@@ -1,7 +1,7 @@
 {
   "name": "jaco",
   "version": "1.0.1",
-  "description": "Make your chat agent a local agentic team. Connect Claude to your computer, Gameboard, memory and verified local tools. Preview.",
+  "description": "Make your chat agent a local agentic team. Connect Claude to your computer, Intelligens Connect, memory and verified local tools. Preview.",
   "author": {
     "name": "JACO",
     "url": "https://jacocode.com"
@@ -12,7 +12,7 @@
   "keywords": [
     "jaco",
     "aura",
-    "gameboard",
+    "intelligens-connect",
     "harness",
     "receipts",
     "local-first"
