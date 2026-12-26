@@ -10,6 +10,7 @@ import { readAuraResponse as json, acknowledgeSavedDraft } from '../lib/auraApi.
 import { assertDecisionReceipt, approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
 import { InlineAuraApproval } from './InlineAuraApproval';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ViewGuard } from './CrashGuard';
 import {
   Activity,
   Bot,
@@ -1911,11 +1912,11 @@ export const JacoAuraComputeIDE: React.FC = () => {
     presence={presence}/>
   </div>;
   const canvasDetail = <>
-    {workspaceView==='economy'&&<React.Suspense fallback={<div className="cognitive-empty-detail">{tr("Öppnar ekonomin…", "Opening economy…")}</div>}><EconomyView/></React.Suspense>}
+    {workspaceView==='economy'&&<React.Suspense fallback={<div className="cognitive-empty-detail">{tr("Öppnar ekonomin…", "Opening economy…")}</div>}><ViewGuard label="Economy"><EconomyView/></ViewGuard></React.Suspense>}
     {workspaceView==='connections'&&<ConnectionsWorkspace initialTab={connectionsTab} onTabChange={setConnectionsTab} onSelectTool={(provider:any,tool:any)=>{selectMcpTool(provider,tool);setWorkspaceView('conversation');}}/>}
     {(codeOpened||workspaceView==='code')&&<div className="cognitive-cached-code" hidden={workspaceView!=='code'}>{codeWorkspace}</div>}
     {workspaceView==='agents'&&<React.Suspense fallback={<div className="cognitive-empty-detail">{tr("Öppnar driftinformation för Aura…", "Opening Aura runtime details…")}</div>}><AuraAgentWorkspace onOpenConversation={openChat} onReview={()=>setWorkspaceView('evidence')} onCancelMission={cancelMission}/></React.Suspense>}
-    {workspaceView==='voice'&&<React.Suspense fallback={<div className="cognitive-empty-detail">{tr("Öppnar röstkanalen…", "Opening voice channel…")}</div>}><VoiceChannel/></React.Suspense>}
+    {workspaceView==='voice'&&<React.Suspense fallback={<div className="cognitive-empty-detail">{tr("Öppnar röstkanalen…", "Opening voice channel…")}</div>}><ViewGuard label="Voice channel"><VoiceChannel/></ViewGuard></React.Suspense>}
     {workspaceView==='preview'&&<CognitivePreview path={selectedFile} content={fileView ? (drafts[fileView.path] ?? fileView.content) : null} files={files} events={cognitiveEvents} onOpenFile={path => { openFile(path); setWorkspaceView('preview'); }}/>}
     {workspaceView==='evidence'&&<div className="cognitive-evidence-scroll"><MissionReview missions={missions} preferredMissionId={reviewMissionId} onDecisions={()=>setShowApprovals(true)}/><CognitiveEvidence events={cognitiveEvents} selected={selectedEvidence} onSelect={setSelectedEvidence} onOpenFile={openFile}/>
       <details className="cognitive-mission-details"><summary>{tr("Uppdrag och kontroller", "Missions & checks")}</summary>{renderMissionList()}</details></div>}
@@ -1959,7 +1960,7 @@ export const JacoAuraComputeIDE: React.FC = () => {
       onCommands={() => setCommandPaletteOpen(true)} onSignOut={() => void signOut()}
       lastObservedAt={cognitiveLive.lastObservedAt || snapshot?.observedAt || null} error={connectionError}/>
     {/* The Gameboard fills the whole work area so it can be read; Aura's face, the chat or any tool in the rail closes it. */}
-    {workspaceView==='gameboard'&&<><TitaniumField className="titanium-field-board"/><div className="jaco-gameboard-full" role="region" aria-label="Gameboard"><React.Suspense fallback={<div className="cognitive-empty-detail">{tr('Öppnar Gameboard…','Opening the Gameboard…')}</div>}><StrategyBoard focusPlanId={focusPlanId} focusNodeKey={focusNodeKey} eventRevision={cognitiveEvents.at(-1)?.id || null} liveConnection={cognitiveLive.connection} onClose={()=>setWorkspaceView('conversation')}/><TechnicalGameboardDetails/></React.Suspense></div></>}
+    {workspaceView==='gameboard'&&<><TitaniumField className="titanium-field-board"/><div className="jaco-gameboard-full" role="region" aria-label="Gameboard"><React.Suspense fallback={<div className="cognitive-empty-detail">{tr('Öppnar Gameboard…','Opening the Gameboard…')}</div>}><ViewGuard label="Gameboard"><StrategyBoard focusPlanId={focusPlanId} focusNodeKey={focusNodeKey} eventRevision={cognitiveEvents.at(-1)?.id || null} liveConnection={cognitiveLive.connection} onClose={()=>setWorkspaceView('conversation')}/></ViewGuard><ViewGuard label="Gameboard details"><TechnicalGameboardDetails/></ViewGuard></React.Suspense></div></>}
     <AuraCommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} onOpenTool={openTool}/>
     {renderApprovals()}
     {recovery.notice}
