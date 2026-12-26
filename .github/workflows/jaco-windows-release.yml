@@ -157,6 +157,11 @@ jobs:
           }
           & "$payload/tools/node/node.exe" --check "$payload/agents/lib/local-stack.mjs"
           if ($LASTEXITCODE -ne 0) { throw 'PACKAGED_LAUNCHER_INVALID' }
+      - name: Smoke-test real MSIX packaging (test-only identity, never publish)
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          & windows/product/store/Test-StorePackageSmoke.ps1 -Payload 'build/windows/payload'
       - name: Install Inno Setup compiler
         shell: pwsh
         run: |
