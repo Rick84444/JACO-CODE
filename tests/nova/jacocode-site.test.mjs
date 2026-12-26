@@ -227,6 +227,7 @@ test('the three Lite archives redirect to the versioned GitHub release when they
 test('preview homepage makes the first verified task discoverable and distinguishes public catalog from developer reviews', () => {
   const hero = html.match(/<section class="hero">([\s\S]*?)<\/section>/)[1];
   assert.ok(hero.includes('First three-minute test'));
+  assert.match(hero, /href="\/link\/install\.html">Install JACO Desktop \(Windows\)/);
   assert.ok(hero.includes('docs/PREVIEW-FIRST-THREE-MINUTES.md'));
   assert.ok(html.includes('https://registry.modelcontextprotocol.io/?q=io.github.Rick84444%2Fjaco-agentic-chat-harness'));
   assert.ok(html.includes('releases/tag/extension-0.1.9'));

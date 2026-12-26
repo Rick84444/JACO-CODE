@@ -55,7 +55,7 @@ test('light download names the real payload size, missing size is not observed',
   assert.match(downloadPlan(null).label, /size not observed/);
 });
 
-test('Link wires gauges, Desktop status and the light starter download', () => {
+test('Link wires gauges, Desktop status and the explicit Desktop and Lite downloads', () => {
   const remote = read('site/jacocode.com/public/link/remote.html');
   assert.match(remote, /id="computerGauges"/);
   assert.match(remote, /\/link\/gauges\.css/);
@@ -64,8 +64,8 @@ test('Link wires gauges, Desktop status and the light starter download', () => {
   assert.doesNotMatch(remote, /install\.ps1/);
   assert.doesNotMatch(remote, /JACO-Setup\.exe/);
   const install = read('site/jacocode.com/public/link/install.html');
-  assert.match(install, /id="download"[^>]*href="\/install\.ps1"/);
-  assert.doesNotMatch(install, /JACO-Setup\.exe/);
+  assert.match(install, /id="download"[^>]*href="\/download\/JACO-Setup\.exe"/);
+  assert.match(install, /id="download-lite"[^>]*href="\/install\.ps1"/);
   const remoteJs = read('site/jacocode.com/public/link/remote.js');
   assert.match(remoteJs, /mountGauges\(\{document,t\}\)/);
 });
