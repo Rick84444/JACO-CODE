@@ -2140,6 +2140,13 @@ test('owner diagnostic revocation during an actual read withholds the late resul
   assert.equal(dispatched,1);
 });
 
+test('NOT_FOUND guidance never sends the user to a hidden tool', () => {
+  const source = fs.readFileSync(new URL('../../site/jacocode.com/mcp-gateway.mjs', import.meta.url), 'utf8');
+  const message = source.match(/REMOTE_RESOURCE_NOT_FOUND: '([^']+)'/)?.[1] ?? '';
+  assert.ok(message.length > 0, 'explanation exists');
+  assert.doesNotMatch(message, /jaco_connections/, 'jaco_connections is hidden from the public catalog');
+  assert.match(message, /jaco_account/, 'guidance names a verified tool');
+});
 
 test('the verified health tool transports fresh Windows commit evidence and strips untrusted extras',async()=>{
   const w=world(), conn=await w.connect('health-commit');
@@ -2224,4 +2231,26 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
   sel.value=PC;sel.handlers.change();await go.handlers.click();
   assert.equal(y.posts.length,1);assert.equal(go.disabled,true);
   assert.match(y.$('account').textContent,/Outcome could not be confirmed.*Reload/);
+});
+
+
+test('missing workspace file has actionable public tool guidance', async () => {
+  const w=world(), token=(await w.connect('owner')).tokens.access_token;
+  let reads=0;
+  await w.pc('owner',async rpc=>{
+    if(rpc.path==='/api/runtime/identity')return identityFixture();
+    if(rpc.path.endsWith('/workspace/read')){
+      reads++;
+      return {status:404,body:{error:'NOT_FOUND'}};
+    }
+    return {status:500,body:{error:'UNEXPECTED_CALL'}};
+  });
+  const result=await w.call(token,'jaco_read_file',{computer:PC,path:'missing-synthetic.txt'});
+  assert.equal(result.structuredContent.error,'NOT_FOUND');
+  assert.match(result.structuredContent.message,/jaco_account/);
+  assert.doesNotMatch(result.structuredContent.message,/jaco_connections/);
+  assert.equal(reads,1);
+  const account=await w.call(token,'jaco_account',{});
+  assert.ok(account.structuredContent.toolAccess.verifiedTools.includes('jaco_account'));
+  assert.ok(!account.structuredContent.toolAccess.verifiedTools.includes('jaco_connections'));
 });

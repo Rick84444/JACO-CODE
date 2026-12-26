@@ -224,7 +224,7 @@ const EXPLAIN = {
   MANDATE_REQUIRED: 'Standing local access is off on the computer and no local mandate covers this. Nothing ran or was written. The user can turn standing local access back on in JACO on the computer (Devices, JACO Link, "Computer tools for assistants"); a chat cannot turn it on.',
  WORKSPACE_PROJECT_NOT_ALLOWED: 'Select a separate project folder, not JACO data or a system folder.',
  WORKSPACE_PROJECT_CHANGED: 'The current project is not the shared project. Re-enable computer tools locally if you want to share it.',
- REMOTE_RESOURCE_NOT_FOUND: 'The selected computer did not find this route or resource. Check the connection and tool name in jaco_connections.',
+ REMOTE_RESOURCE_NOT_FOUND: 'The selected computer did not find this route or resource. Check the path or tool name, and call jaco_account to confirm the computer is online.',
   REMOTE_CALL_NOT_PERMITTED: 'This operation is not permitted by the connected computer. Check the selected computer and its shared capabilities.',
   SCREEN_NOT_AVAILABLE: 'This JACO version cannot show the screen to assistants.',
   SCREEN_WINDOW_NOT_FOUND: 'That window is not open or cannot be read. Call jaco_see without "window" to list the open ones.',
