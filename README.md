@@ -6,6 +6,8 @@ JACO is a proprietary AI coding agent and IDE that runs on your own computer and
 
 The model is replaceable. JACO owns the execution state around it: goals, tools, policy, durable mission state, verification, receipts and restart continuity.
 
+**Preview testers:** follow the [first-three-minute setup and verified task](docs/PREVIEW-FIRST-THREE-MINUTES.md). Report friction and exact non-sensitive errors; direct screen control is not an assumed preview capability.
+
 ## Agent service discovery
 
 External agents can evaluate JACOcode's scoped responsive website development service using the [machine-readable service catalog](https://raw.githubusercontent.com/Rick84444/JACO-CODE/main/site/jacocode.com/public/agent-services.json) (JSON served by GitHub as text/plain). This repository URL is a discovery fallback while publication on jacocode.com is pending; it is not an execution endpoint.
