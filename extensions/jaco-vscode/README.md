@@ -6,7 +6,7 @@
 
 ## Get started in three steps
 
-1. Install **JACO Lite** from [jacocode.com](https://jacocode.com/#lite-download) (Node.js 22.5+), unzip it and run START.
+1. Install **JACO Desktop** from [jacocode.com](https://jacocode.com/link/install) and sign in. JACO Lite is the secondary option on the same page.
 2. Install this extension and click **JACO** in the activity bar.
 3. Choose your model provider in JACO and give Aura a goal.
 
@@ -84,3 +84,14 @@ Create the matching policy on the existing Visual Studio Marketplace publisher *
 - Environment: empty (this workflow does not use a deployment environment)
 
 A successful VSIX build does **not** prove Marketplace publication. Publishing will fail if this policy or publisher ownership is missing. The extension embeds the currently installed local JACO Core; shipping a new VSIX alone does not upgrade Core on Windows or Android.
+
+## Marketplace publishing (maintainers)
+
+Publication uses Marketplace Trusted Publishing (GitHub Actions OIDC, no stored PAT). The workflow side is already configured (`id-token: write` plus `vsce publish --oidc` in `.github/workflows/jaco-vscode-extension.yml`). The one-time policy must exist on the `jacocode` publisher at the Visual Studio Marketplace publisher management page, under **Trusted Publishing > Create**, with exactly these values:
+
+- Repository owner: `Rick84444`
+- Repository: `JACO-CODE`
+- Workflow: `jaco-vscode-extension.yml`
+- Environment: leave empty (the publish job uses no GitHub environment)
+
+Without that policy the publish job fails with `Marketplace OIDC token exchange failed with 401 Unauthorized: The token could not be exchanged for the specified publisher` (first seen in run 51882371408, 2026-12-26, which left Marketplace on 0.1.8 while the repository carried 0.1.9). After creating the policy, dispatch the workflow on `main` with `publish=true`, then verify the new version on the Marketplace listing before calling it published.
