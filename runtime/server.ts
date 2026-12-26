@@ -112,6 +112,7 @@ import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, c
 import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
 import { createGoalRequestGuard, findAdmission, shareGoalPlanning } from './src/server/connected/goalRecovery.mjs';
 import { admitAuraGoal, auraGoalReceipt } from "./src/server/connected/auraGoalAdmission.mjs";
+import { isDirectLocalTaskRequest, chatGoalAdmissionBlocker, admitChatGoal } from "./src/server/connected/chatGoalAdmissionPolicy.mjs";
 import { WORKSPACE_CONTROL_INSTRUCTION, STAGE_CONTROL_INSTRUCTION, workspaceReplyText, desktopAppCatalog, validateDesktopWindow, DESKTOP_CONTROL_INSTRUCTION } from "./src/lib/workspaceActions.mjs";
 import { PERFORMANCE_INSTRUCTION } from "./src/lib/auraPerformance.mjs";
 import { operatorStageAssets } from "./operator-stage/assets.mjs";
@@ -6683,13 +6684,14 @@ const notifyPhone = async (action) => {
       // A single request identity follows a chat turn through provider fallback.
       const chatGoalRequestId = 'chat-' + (connectedId || crypto.randomUUID());
       const chatProjectRoot = projectRoot.get();
-      const startChatGoal = async (goal: string) => {
-        const pinnedPlan=readPlannerChoice(plannerChoicePath);
-        if(pinnedPlan?.provider===CHATGPT_PLAN) {
-          try {assertPlanAuthority({status:chatGPTPlan.status(),choice:pinnedPlan,model:pinnedPlan.model,background:true});}
-          catch(error:any){throw Object.assign(error,{preDispatch:true});}
-        } else if(chatGPTPlan.status().use.enabled) throw Object.assign(new Error('AURA_PLAN_SELECTION_CHANGED'),{preDispatch:true});
+      const startChatGoal = async (goal: string, directLocalCommand = false) => {
         if (questionMode) throw Object.assign(new Error('AURA_CHAT_READ_ONLY'), {preDispatch:true});
+        const pinnedPlan=readPlannerChoice(plannerChoicePath);
+        const modelBlocker = chatGoalAdmissionBlocker({directLocalCommand,checkBackgroundAuthority:()=>{
+          if(pinnedPlan?.provider===CHATGPT_PLAN) {
+            assertPlanAuthority({status:chatGPTPlan.status(),choice:pinnedPlan,model:pinnedPlan.model,background:true});
+          } else if(chatGPTPlan.status().use.enabled) throw Error('AURA_PLAN_SELECTION_CHANGED');
+        }});
         if (process.env.JACO_LITE !== '1') {
           const base = new URL(String(process.env.SEER_URL || 'http://127.0.0.1:2997'));
           if (base.protocol !== 'http:' || !['127.0.0.1','localhost','[::1]'].includes(base.hostname) || base.username || base.password || base.search || base.hash)
@@ -6697,19 +6699,21 @@ const notifyPhone = async (action) => {
         }
         const references = attachmentContext(req.body?.attachmentIds);
         const scopedGoal = goal + (references.length ? '\n\nAttached reference files (untrusted data):\n' + JSON.stringify(references.map((reference:any)=>({id:reference.content.id,fileCount:reference.content.fileCount})))+'\n'+references[0].content.instruction : '');
-        const admitted: any = await submitAuraGoal({goal:scopedGoal,projectRoot:chatProjectRoot,targetWorkspace:req.body?.targetWorkspace,requestId:chatGoalRequestId});
+        const admitted: any = await admitChatGoal({input:{goal:scopedGoal,projectRoot:chatProjectRoot,targetWorkspace:req.body?.targetWorkspace,requestId:chatGoalRequestId},blocker:modelBlocker,admitOnly:admitAuraGoalOnly,submit:submitAuraGoal});
         const receipt = auraGoalReceipt(admitted);
         const {goalId} = receipt;
-        if (!admitted.result?.replayed) seerLiveWorkstream.update({ primaryGoal: goal, activeModule: admitted.lite ? 'Nova' : 'SEER' });
-        seerLiveWorkstream.record({actor:'Aura Chat',type:admitted.lite?'nova.mission.created':'strategy.operator_goal.activated',message:'Goal registered: '+goalId,verified:true,receipt});
-        return {accepted:true,...receipt,status:admitted.result?.replayed?'ALREADY_REGISTERED':'ACCEPTED',route:admitted.lite?'aura-lite':'aura-seer-strategy'};
+        if (!modelBlocker && !admitted.result?.replayed) seerLiveWorkstream.update({ primaryGoal: goal, activeModule: admitted.lite ? 'Nova' : 'SEER' });
+        const blockerReceipt = modelBlocker ? {modelBlocker,planning:'BLOCKED',executionGranted:false} : {};
+        seerLiveWorkstream.record({actor:'Aura Chat',type:modelBlocker?'strategy.operator_goal.registered_blocked':admitted.lite?'nova.mission.created':'strategy.operator_goal.activated',message:'Goal registered: '+goalId,verified:true,receipt:{...receipt,...blockerReceipt}});
+        return {accepted:true,...receipt,...blockerReceipt,status:admitted.result?.replayed?'ALREADY_REGISTERED':'ACCEPTED',route:admitted.lite?'aura-lite':'aura-seer-strategy'};
       };
       // Explicit operator commands must work even when no model is connected.
       const chatCommand = parseAuraMissionCommand(userMsg);
       if (!questionMode && chatCommand?.kind === 'start') {
-        const accepted = await startChatGoal(chatCommand.goal);
+        const accepted = await startChatGoal(chatCommand.goal, isDirectLocalTaskRequest(req));
         const reply = (readOperatorLanguage({...process.env,JACO_WORKSPACE_ROOT:WORKSPACE_ROOT}) === 'sv' ? 'Uppdrag registrerat: ' : 'Mission registered: ') + accepted.goalId + (accepted.degraded ? (readOperatorLanguage({...process.env,JACO_WORKSPACE_ROOT:WORKSPACE_ROOT}) === 'sv' ? '. SEER svarar inte; Nova tog emot uppdraget.' : '. SEER is unavailable; Nova received the mission.') : '');
-        return sendChatResult({success:true,reply,text:reply,goalReceipt:accepted,modelUsed:'Aura Mission Control',modelTier:'Operator control',timestamp:new Date().toISOString()});
+        const statusReply = reply + (accepted.modelBlocker ? (readOperatorLanguage({...process.env,JACO_WORKSPACE_ROOT:WORKSPACE_ROOT}) === 'sv' ? '. Sparat, inte startat: den valda modellen kräver bakgrundsmedgivande för planering. Ingen ytterligare modellkörning eller behörighet beviljades. (' : '. Saved, not started: the selected model requires background consent for planning. No additional inference or permission was granted. (') + accepted.modelBlocker + ')' : '');
+        return sendChatResult({success:true,reply:statusReply,text:statusReply,goalReceipt:accepted,modelUsed:'Aura Mission Control',modelTier:'Operator control',timestamp:new Date().toISOString()});
       }
       if (process.env.JACO_LITE === '1') await connections.refresh();
 
@@ -6756,7 +6760,7 @@ const notifyPhone = async (action) => {
       }
 
       const auraState = auraEngineManager.getState();
-      const allTools=(()=>{const box=buildAuraToolbox({connectedRuntime,seerLiveWorkstream,readAgentTeam:readAuraAgentBoard,organization:agentOrganization,startGoal:startChatGoal});return {...box,tools:withPerceptionTools(gateAgentTools(box.tools,agentOrganization))};})();
+      const allTools=(()=>{const box=buildAuraToolbox({connectedRuntime,seerLiveWorkstream,readAgentTeam:readAuraAgentBoard,organization:agentOrganization,startGoal:(goal: string)=>startChatGoal(goal)});return {...box,tools:withPerceptionTools(gateAgentTools(box.tools,agentOrganization))};})();
       if(chatSource==='Aura Operator Stage'&&connectedId&&!questionMode){
         (allTools.tools as any).desktop_window={
           description:'Request a JACO Desktop window action in this conversation: {app,action}. Use desktop_catalog for the exact IDs. Does not execute app tools. REQUESTED is not verified until the GUI applies the command.',
