@@ -72,7 +72,8 @@ export function createMissionWorktrees({ stateDir, git = defaultGit } = {}) {
   const stateRoot = path.resolve(stateDir);
 
   const pathFor = missionId => {
-    if (typeof missionId !== 'string' || !MISSION_ID_PATTERN.test(missionId)) throw new Error('MISSION_ID_INVALID');
+    if (typeof missionId !== 'string' || !MISSION_ID_PATTERN.test(missionId) || missionId.endsWith('.') ||
+        /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(missionId)) throw new Error('MISSION_ID_INVALID');
     return path.join(stateRoot, 'worktrees', missionId);
   };
 
@@ -142,7 +143,13 @@ export function createMissionWorktrees({ stateDir, git = defaultGit } = {}) {
     ensure({ projectRoot, missionId } = {}) {
       const { target, project } = guard(projectRoot, missionId);
       const branchName = `jaco/${missionId}`;
-      if (fs.existsSync(target) && currentBranch(target) === branchName) {
+      if (fs.existsSync(target)) {
+        const expected=path.join(realpathLoose(stateRoot),'worktrees',missionId);
+        if(fs.lstatSync(target).isSymbolicLink()||normalize(fs.realpathSync(target))!==normalize(expected))
+          throw Error('MISSION_WORKTREE_LINK_DENIED');
+        const common=cwd=>fs.realpathSync(path.resolve(cwd,git(['rev-parse','--git-common-dir'],cwd)));
+        if(currentBranch(target)!==branchName||normalize(common(target))!==normalize(common(project)))
+          throw Error('MISSION_WORKTREE_MISMATCH');
         linkDependencies(project, target);
         return { path: target, branch: branchName, created: false };
       }
@@ -160,10 +167,68 @@ export function createMissionWorktrees({ stateDir, git = defaultGit } = {}) {
     remove({ projectRoot, missionId } = {}) {
       const { target, project } = guard(projectRoot, missionId);
       if (!fs.existsSync(target)) return { removed: false };
-      // Branch is deliberately kept so a later ensure() re-attaches it with its commits.
-      unlinkDependencies(target);
-      git(['worktree', 'remove', '--force', target], project);
-      return { removed: true };
+      // Never recursively remove a path merely because its name matches a mission.
+      const expected=path.join(realpathLoose(stateRoot),'worktrees',missionId);
+      if(fs.lstatSync(target).isSymbolicLink()||normalize(fs.realpathSync(target))!==normalize(expected))
+        throw Error('MISSION_WORKTREE_LINK_DENIED');
+      const read=(args,cwd=target)=>git(['-c','core.fsmonitor=false',...args],cwd);
+      const common=cwd=>fs.realpathSync(path.resolve(cwd,read(['rev-parse','--git-common-dir'],cwd)));
+      const branch='jaco/'+missionId;
+      if(normalize(common(target))!==normalize(common(project))||read(['branch','--show-current'])!==branch)
+        throw Error('MISSION_WORKTREE_MISMATCH');
+      // Only exact borrowed dependency junctions, which point back to this same
+      // project's dependency directory, are exceptions to the clean-tree rule.
+      const borrowed=new Map();
+      const exactBorrowedLink=(link,source)=>{
+        try{
+          // Compare the link's own stored target rather than following it.
+          // Some Windows policies cannot traverse junctions from this process.
+          return fs.lstatSync(link).isSymbolicLink() && fs.lstatSync(source).isDirectory() &&
+            !fs.lstatSync(source).isSymbolicLink() && normalize(fs.realpathSync(source))===normalize(source) &&
+            normalize(path.resolve(path.dirname(link),fs.readlinkSync(link)))===normalize(source);
+        }catch{return false;}
+      };
+      for(const rel of LINKED_DEPENDENCY_DIRS){
+        const link=path.join(target,rel), source=path.join(project,rel);
+        let stat;
+        try{stat=fs.lstatSync(link);}catch(error){if(error?.code==='ENOENT')continue;throw error;}
+        if(!stat.isSymbolicLink())continue;
+        if(!exactBorrowedLink(link,source)||
+          normalize(fs.realpathSync(path.dirname(link)))!==normalize(path.join(expected,path.dirname(rel))))
+          throw Error('MISSION_WORKTREE_LINK_UNPROVEN');
+        borrowed.set(rel.split(path.sep).join('/'),{link,source});
+      }
+      const status=()=>read(['status','--porcelain=v1','-z','--untracked-files=all','--ignored=matching']).split('\0').filter(Boolean);
+      const allowed=new Set();
+      for(const entry of status()){
+        const name=entry.slice(3).replace(/\/$/,'');
+        if(!/^(?:\?\?|!!) /.test(entry)||!borrowed.has(name))throw Error('MISSION_WORKTREE_DIRTY');
+        allowed.add(name);
+      }
+      if(allowed.size!==borrowed.size)throw Error('MISSION_WORKTREE_LINK_UNPROVEN');
+      const unlinked=[];
+      try{
+        for(const {link,source} of borrowed.values()){
+          // Revalidate immediately before unlinking, never recurse into a junction.
+          if(!exactBorrowedLink(link,source))
+            throw Error('MISSION_WORKTREE_LINK_UNPROVEN');
+          fs.unlinkSync(link);unlinked.push({link,source});
+        }
+        if(status().length)throw Error('MISSION_WORKTREE_DIRTY');
+        // Git's non-forced removal rechecks the worktree and retains its branch.
+        // Never allow loss of uncommitted (including ignored) mission data.
+        git(['worktree','remove',target],project);
+        if(fs.existsSync(target)||!branchExists(project,branch))throw Error('MISSION_WORKTREE_REMOVE_UNVERIFIED');
+        return {removed:true};
+      }catch(error){
+        // A failed cleanup should leave an existing worktree usable. Recreate
+        // only the exact borrowed links just removed, never overwrite a path.
+        for(const {link,source} of unlinked){
+          if(!fs.existsSync(path.dirname(link)))continue;
+          try{fs.lstatSync(link);}catch(e){if(e?.code==='ENOENT')fs.symlinkSync(source,link,'junction');}
+        }
+        throw error;
+      }
     },
   };
 }

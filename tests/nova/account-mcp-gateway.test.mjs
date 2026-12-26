@@ -2063,6 +2063,14 @@ test('owner diagnostic self-service is exact-grant, paired device, expiring, and
   const assistants=await listOwner();
   assert.equal(assistants.ownerDiagnosticPreview,true);
   assert.equal(assistants.assistants.length,2);
+  const accountA=(await w.call(first.tokens.access_token,'jaco_account')).structuredContent;
+  const accountB=(await w.call(second.tokens.access_token,'jaco_account')).structuredContent;
+  assert.notEqual(accountA.currentConnectionRef,accountB.currentConnectionRef);
+  assert.match(accountA.currentConnectionRef,/^[a-f0-9]{12}$/);
+  assert.deepEqual(new Set(assistants.assistants.map(a=>a.connectionRef)),new Set([accountA.currentConnectionRef,accountB.currentConnectionRef]));
+  assert.equal(accountA.connectedChats.filter(c=>c.current).length,1);
+  assert.equal(accountB.connectedChats.filter(c=>c.current).length,1);
+  for(const a of assistants.assistants)assert.equal(JSON.stringify(accountA).includes(a.id),false);
   const id=assistants.assistants[0].id;
   const grant=(path,body,cookie=first.cookie,origin=ORIGIN)=>w.fetch(path,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)});
   const start='/link/v1/assistants/diagnostics', revoke=start+'/revoke';
@@ -2138,4 +2146,111 @@ test('NOT_FOUND guidance never sends the user to a hidden tool', () => {
   assert.ok(message.length > 0, 'explanation exists');
   assert.doesNotMatch(message, /jaco_connections/, 'jaco_connections is hidden from the public catalog');
   assert.match(message, /jaco_account/, 'guidance names a verified tool');
+});
+
+test('the verified health tool transports fresh Windows commit evidence and strips untrusted extras',async()=>{
+  const w=world(), conn=await w.connect('health-commit');
+  let sample='valid';
+  await w.pc('health-commit',async rpc=>{
+    if(rpc.path==='/api/runtime/identity')return identityFixture();
+    if(rpc.path==='/api/aura/workbench/health'){
+      const at=new Date().toISOString();
+      const virtualMemory={sampledAt:sample==='stale'?new Date(Date.now()-121000).toISOString():at,committedMb:29100,limitMb:32768,pageAllocatedMb:17000,pageUsedMb:2200,rawPath:'private-marker'};
+      return {status:200,body:{health:{schema:'jaco.computer-health/v1',collectedAt:at,computer:{platform:'win32'},...(sample==='old'?{}:{virtualMemory})}}};
+    }
+    return {status:500,body:{error:'UNEXPECTED_CALL'}};
+  });
+  const a=await w.call(conn.tokens.access_token,'jaco_computer_health',{computer:PC});
+  assert.equal(a.structuredContent.health.virtualMemory.usedPct,88.8);
+  assert.equal(a.structuredContent.health.virtualMemory.pageAllocatedMb,17000);
+  assert.equal(JSON.stringify(a).includes('private-marker'),false);
+  for(const mode of ['stale','old']){
+    sample=mode;
+    const r=await w.call(conn.tokens.access_token,'jaco_computer_health',{computer:PC});
+    assert.equal(r.structuredContent.health.virtualMemory,undefined);
+  }
+});
+
+
+test('owner diagnostic UI differentiates same-named grants, selects only an online device, and does not replay uncertain operations',async()=>{
+  const script=fs.readFileSync(new URL('../../site/jacocode.com/public/link/assistants.js',import.meta.url),'utf8');
+  const grants=[
+    {id:'aaaaaaaaaaaaaaaaaaaaaa11111111',connectionRef:'111111111111',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000000,lastUsedAt:1700000100},
+    {id:'bbbbbbbbbbbbbbbbbbbbbb22222222',connectionRef:'222222222222',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000200,lastUsedAt:1700000300},
+  ];
+  const hosts=[{deviceId:PC,label:'Online device',online:true},{deviceId:PC2,label:'Offline device',online:false}];
+  async function open({owner=true,networkFailure=false,refreshFailure=false}={}){
+    const element=tag=>({tag,hidden:false,textContent:'',children:[],handlers:{},setAttribute(){},append(...x){for(const c of x){this.children.push(c);if(typeof c==='object')c.parent=this;}},replaceChildren(...x){this.children=[];this.append(...x);},remove(){this.parent.children=this.parent.children.filter(c=>c!==this);},addEventListener(kind,f){this.handlers[kind]=f;}});
+    const ids={},$=id=>ids[id]||=(element(id));$('granted').hidden=true;
+    const posts=[],pending=structuredClone(grants);let failedRefresh=false;
+    const fetch=async(route,options={})=>{
+      const response=(status,body)=>({ok:status===200,status,json:async()=>body});
+      if(route==='/link/v1/assistants')return failedRefresh?response(500,{}):response(200,{assistants:pending,ownerDiagnosticPreview:owner});
+      if(route==='/link/v1/hosts')return response(200,{hosts});
+      posts.push({route,body:JSON.parse(options.body)});
+      if(networkFailure)throw Error('uncertain fixture');
+      if(route==='/link/v1/assistants/diagnostics'){
+        pending.find(a=>a.id===posts.at(-1).body.id).diagnosticPreview={deviceId:posts.at(-1).body.deviceId,expiresAtMs:Date.now()+900000};
+      }
+      if(route==='/link/v1/assistants/diagnostics/revoke'){
+        delete pending.find(a=>a.id===posts.at(-1).body.id).diagnosticPreview;
+        if(refreshFailure)failedRefresh=true;
+      }
+      return response(200,{});
+    };
+    const run=new Function('document','navigator','location','fetch','getSelection','return (async()=>{'+script+'})()');
+    await run({getElementById:$,createElement:element,querySelectorAll:()=>[],documentElement:{}},{language:'en'},{origin:ORIGIN},fetch,()=>({}));
+    await new Promise(resolve=>setTimeout(resolve,10));
+    return {$,posts};
+  }
+  const ordinary=await open({owner:false});
+  assert.equal(ordinary.$('list').children[0].children.length,2);
+  assert.equal(ordinary.posts.length,0);
+  const x=await open({refreshFailure:true});
+  const rows=x.$('list').children;
+  assert.match(rows[0].children[0].children[1].textContent,/111111111111/);
+  assert.match(rows[1].children[0].children[1].textContent,/222222222222/);
+  const controls=rows[1].children[2],select=controls.children[0].children[0],start=controls.children[1];
+  assert.equal(start.disabled,true);
+  assert.deepEqual(select.children.map(o=>o.value),['',PC]);
+  await start.handlers.click();assert.equal(x.posts.length,0,'no automatic or empty grant');
+  select.value=PC;select.handlers.change();
+  await start.handlers.click();
+  assert.deepEqual(x.posts,[{route:'/link/v1/assistants/diagnostics',body:{id:grants[1].id,deviceId:PC}}]);
+  const active=x.$('list').children[1].children[2],stop=active.children[2];
+  assert.equal(stop.hidden,false);
+  assert.match(active.children[3].textContent,/Online device/);
+  assert.match(active.children[3].textContent,/Refresh the tool list/);
+  await stop.handlers.click();
+  assert.equal(x.posts.length,2);
+  assert.deepEqual(x.posts[1],{route:'/link/v1/assistants/diagnostics/revoke',body:{id:grants[1].id}});
+  assert.match(x.$('account').textContent,/Change acknowledged.*Reload/);
+  assert.equal(stop.disabled,true,'must refresh rather than repeat a mutation');
+  const y=await open({networkFailure:true});
+  const c=y.$('list').children[0].children[2],sel=c.children[0].children[0],go=c.children[1];
+  sel.value=PC;sel.handlers.change();await go.handlers.click();
+  assert.equal(y.posts.length,1);assert.equal(go.disabled,true);
+  assert.match(y.$('account').textContent,/Outcome could not be confirmed.*Reload/);
+});
+
+
+test('missing workspace file has actionable public tool guidance', async () => {
+  const w=world(), token=(await w.connect('owner')).tokens.access_token;
+  let reads=0;
+  await w.pc('owner',async rpc=>{
+    if(rpc.path==='/api/runtime/identity')return identityFixture();
+    if(rpc.path.endsWith('/workspace/read')){
+      reads++;
+      return {status:404,body:{error:'NOT_FOUND'}};
+    }
+    return {status:500,body:{error:'UNEXPECTED_CALL'}};
+  });
+  const result=await w.call(token,'jaco_read_file',{computer:PC,path:'missing-synthetic.txt'});
+  assert.equal(result.structuredContent.error,'NOT_FOUND');
+  assert.match(result.structuredContent.message,/jaco_account/);
+  assert.doesNotMatch(result.structuredContent.message,/jaco_connections/);
+  assert.equal(reads,1);
+  const account=await w.call(token,'jaco_account',{});
+  assert.ok(account.structuredContent.toolAccess.verifiedTools.includes('jaco_account'));
+  assert.ok(!account.structuredContent.toolAccess.verifiedTools.includes('jaco_connections'));
 });

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,7 +11,17 @@ import { createToolWorkshop, reportToMemory, workshopConsent } from '../../runti
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, '..', 'cognitive-lab', 'fixtures', 'tool-loop');
 const AGENTS = path.join(here, '..', '..', 'agents');
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-workshop-'));
+const fixtureDirs = new Set();
+const tmp = () => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-workshop-'));
+  fixtureDirs.add(dir);
+  return dir;
+};
+// Only the directories created by this suite are removed, after all tests.
+after(()=>{
+  for(const dir of fixtureDirs)fs.rmSync(dir,{recursive:true,force:true});
+  fixtureDirs.clear();
+});
 /** Stand-in for the loop process: records the arguments and lets the test decide how it ends. */
 function fakeSpawn() {
   const calls = [];

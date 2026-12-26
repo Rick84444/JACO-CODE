@@ -30,7 +30,7 @@ code{font:400 .9375rem/1.5 ui-monospace,"Cascadia Mono",Consolas,monospace;overf
 .assistants section p{color:var(--soft)}
 .assistants ul{list-style:none;padding:0}
 .assistants ul li{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid var(--rule)}
-.assistants ul small{display:block}
+.assistants ul small{display:block}\n.assistants .diagnostic-controls{flex:1 1 100%;min-width:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.assistants .diagnostic-controls label{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%;min-width:0}.assistants .diagnostic-controls select{max-width:100%;min-width:0;color:inherit;background:var(--bar);border:1px solid var(--rule);padding:6px;border-radius:4px}.assistants .diagnostic-controls small{flex:1 1 100%;overflow-wrap:anywhere}
 
 .btn,.send,.primary-link,.assistants button.main,.approval button{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 24px;border-radius:9px;background:#1f4a68;border:1px solid #9fb0be;color:#fff;font:700 1.0625rem/1.2 "Helvetica Neue",Helvetica,Arial,sans-serif;text-decoration:none;cursor:pointer}
 .btn:hover,.send:hover,.primary-link:hover,.approval button:hover{background:#285f85}

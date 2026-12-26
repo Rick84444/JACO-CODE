@@ -55,9 +55,14 @@ function card(c, assistantsOnly) {
   else box.append(el('small', `${h.computer.name} · ${h.computer.platform} ${h.computer.arch} · Node.js ${h.computer.node} · reported ${ago(h.collectedAt)}`));
   const meters = el('div', undefined, 'meters');
   meters.append(
-    meter('Memory', h.memory.usedPct, `${Math.round(h.memory.usedPct)}% used, ${Math.round(h.memory.freeMb)} MB free`, 80, 90),
+    meter('Physical RAM', h.memory.usedPct, `${Math.round(h.memory.usedPct)}% used, ${Math.round(h.memory.freeMb)} MB free`, 80, 90),
     meter('Disk', h.disk.usedPct, `${Math.round(h.disk.usedPct)}% used, ${h.disk.freeGb?.toFixed(1)} GB free`, 85, 95),
     meter('Processor', h.cpu.loadPct, `${Math.round(h.cpu.loadPct)}% busy, ${h.cpu.cores} cores`, 80, 90));
+  if(h.virtualMemory){
+    const v=h.virtualMemory;
+    meters.append(meter('Committed memory',v.usedPct,`${Math.round(v.committedMb)} / ${Math.round(v.limitMb)} MB`,85,95),
+      el('small',`Page files (allocated/used): ${Math.round(v.pageAllocatedMb)} / ${Math.round(v.pageUsedMb)} MB · sampled ${ago(v.sampledAt)}`));
+  }
   const net = el('div', undefined, 'meter');
   net.append(el('strong', 'Internet'), el('span', h.internet.ok ? 'Reachable' : 'Not reachable', 'badge ' + (h.internet.ok ? 'ok' : 'critical')), el('small', h.internet.latencyMs === null ? '' : `${Math.round(h.internet.latencyMs)} ms to jacocode.com`));
   meters.append(net); box.append(meters);

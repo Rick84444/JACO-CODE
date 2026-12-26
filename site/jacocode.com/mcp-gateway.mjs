@@ -2,6 +2,7 @@
 // state: each tool is one bounded call to the account's own computer. Streamable HTTP, JSON answers, stateless.
 import { sanitizeHealth, HEALTH_ACTIONS } from './computer-health.mjs';
 import { SCOPES, sha } from './oauth-issuer.mjs';
+import {assistantReference} from './assistant-apps.mjs';
 import { REQUEST_ID } from './goal-admission.mjs';
 import { parseReviewerPreview, reviewerCandidate, reviewerPreviewCatalog, reviewerPreviewAllows, REVIEWER_ASSIGNMENT_TOOLS, REVIEWER_CONNECTION_TOOLS, reviewerConnectionAllows } from './mcp-reviewer-preview.mjs';
 import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE, projectPickupTiming } from './link-protocol.mjs';
@@ -59,7 +60,7 @@ import {processStopReceiptMatches} from './process-stop-receipt.mjs';
 export {processStopReceiptMatches};
 export const TOOLS = [
   tool('jaco_start', 'Get started with JACO', null, 'Public onboarding: return the JACO installer and account connection links before signing in. Use when the user is new or asks how to install or connect JACO. Does not access an account, device or private data.', {}, [], READ),
-  tool('jaco_account', 'Account and computers', 'jaco.read', 'List computers paired with the authorized JACO account, online status, connected chats and the available JACO tools. An offline account returns JACO Link connection and installation guidance.', {}, [], READ),
+  tool('jaco_account', 'Account and computers', 'jaco.read', 'List computers paired with the authorized JACO account, online status, connected chats and the available JACO tools. The current connection reference matches the display reference in JACO Link (not a credential). An offline account returns JACO Link connection and installation guidance.', {}, [], READ),
   tool('jaco_identity', 'Aura status', 'jaco.read', 'Read what the JACO runtime on the computer reports about itself: version, capabilities and health.', { computer: COMPUTER }, [], READ),
   tool('jaco_computer_health', 'Computer health', 'jaco.read', 'Read the paired computer health: network, memory, disk, processor, installed AI clients and maintenance recommendations. Read-only; this tool does not change the computer.', { computer: COMPUTER }, [], READ),
   tool('jaco_processes', 'Processes and memory per process', 'jaco.tools', 'List the processes running on the user’s computer with RAM per process, largest first, and which ones are protected (system and JACO itself can never be stopped). Use it when memory is critical or the user asks what is eating RAM. Report pid, name and ramMb as given. To stop one, use jaco_kill_process if the local access setting permits it.',
@@ -627,14 +628,14 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       }
       const grantedScopes = Object.keys(SCOPES).filter(scope => token.scopes.includes(scope));
       const scopeCandidates = TOOLS.filter(tool => tool.scope !== null && grantedScopes.includes(tool.scope));
-      return answer({ toolAccess: {
+      return answer({ currentConnectionRef:await assistantReference(token.grant), toolAccess: {
         catalogTotal: VERIFIED_TOOLS.length + experimental.length, verifiedTools: [...VERIFIED_TOOLS],
         previewTools: [...experimental],
         ...(experimental.length ? { reviewerPreview: { deviceId: preview.deviceId, expiresAt: new Date(preview.expiresAtMs).toISOString(), state: 'PRIVATE_NOT_LIVE_VERIFIED' } } : {}),
         hiddenTools: TOOLS.filter(t=>t.scope!==null&&!VERIFIED_TOOLS.includes(t.name)&&!experimental.includes(t.name)).map(t=>({name:t.name,...HIDDEN_TOOL_REASON})), grantedScopes, scopeCandidates: scopeCandidates.filter(t=>VERIFIED_TOOLS.includes(t.name)).map(tool => tool.name),
         gameboard: { read: 'jaco_plan', comment: 'jaco_plan_comment', note: 'There is no separate gameboard tool: these verified tools ARE the Gameboard in every chat. Sharing enabled in Link needs no per-chat activation; hidden tools and exact causes are in hiddenTools.' },
         note: 'OAuth scope is not a local grant or a readiness check. The selected computer, mandate and connection permissions still apply.',
-      }, ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in' })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
+      }, ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in', current: c.id===token.grant })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
           ...(h.linkCapabilities?{linkCapabilities:h.linkCapabilities}:{}),
           ...(experimental.length && h.deviceId === preview.deviceId ? { reviewerPreviewCandidates: [...experimental] } : {}),
           ...(versions[i] ? { version: versions[i],
