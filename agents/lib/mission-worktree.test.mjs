@@ -172,6 +172,11 @@ it('invalid inputs: missionId ../x throws MISSION_ID_INVALID', () => {
   assert.throws(() => api.pathFor('../x'), { message: 'MISSION_ID_INVALID' });
   assert.throws(() => api.ensure({ projectRoot, missionId: '../x' }), { message: 'MISSION_ID_INVALID' });
   assert.throws(() => api.remove({ projectRoot, missionId: '../x' }), { message: 'MISSION_ID_INVALID' });
+  for(const id of ['.','..','trailing.','CON','nul.txt','LPT1','COM7.extra']){
+    assert.throws(()=>api.pathFor(id),/MISSION_ID_INVALID/);
+    assert.throws(()=>api.ensure({projectRoot,missionId:id}),/MISSION_ID_INVALID/);
+    assert.throws(()=>api.remove({projectRoot,missionId:id}),/MISSION_ID_INVALID/);
+  }
   assert.equal(fs.existsSync(path.join(projectRoot, 'worktrees')), false);
 });
 
@@ -200,4 +205,61 @@ it('invalid inputs: a stateDir inside the project throws STATE_INSIDE_PROJECT', 
   assert.throws(() => api.ensure({ projectRoot, missionId: 'm1' }), { message: 'STATE_INSIDE_PROJECT' });
   assert.throws(() => api.remove({ projectRoot, missionId: 'm1' }), { message: 'STATE_INSIDE_PROJECT' });
   assert.equal(fs.existsSync(stateDir), false);
+});
+
+
+it('remove refuses modified, untracked and ignored mission files and leaves them intact',()=>{
+  const {projectRoot,api}=fixture();
+  fs.writeFileSync(path.join(projectRoot,'.gitignore'),'private.tmp\n');
+  git(['add','.gitignore'],projectRoot);git(['commit','-m','ignore fixture'],projectRoot);
+  const created=api.ensure({projectRoot,missionId:'dirty'});
+  const readme=path.join(created.path,'README.md');
+  fs.writeFileSync(readme,'uncommitted edit');
+  assert.throws(()=>api.remove({projectRoot,missionId:'dirty'}),/MISSION_WORKTREE_DIRTY/);
+  assert.equal(fs.readFileSync(readme,'utf8'),'uncommitted edit');
+  git(['restore','README.md'],created.path);
+  for(const name of ['untracked.txt','private.tmp']){
+    const file=path.join(created.path,name);fs.writeFileSync(file,'keep me');
+    assert.throws(()=>api.remove({projectRoot,missionId:'dirty'}),/MISSION_WORKTREE_DIRTY/);
+    assert.equal(fs.readFileSync(file,'utf8'),'keep me');fs.unlinkSync(file);
+  }
+  assert.equal(api.remove({projectRoot,missionId:'dirty'}).removed,true);
+});
+
+it('remove refuses a foreign repository or a different mission branch at the expected path',()=>{
+  const {projectRoot,api,stateDir}=fixture();
+  const foreign=makeProject();
+  const target=api.pathFor('foreign');fs.mkdirSync(path.dirname(target),{recursive:true});
+  // A real worktree from another repository must not be deleted even if its branch
+  // is deliberately named as if it were the intended mission.
+  git(['worktree','add','-b','jaco/foreign',target,'HEAD'],foreign);
+  assert.throws(()=>api.ensure({projectRoot,missionId:'foreign'}),/MISSION_WORKTREE_MISMATCH/);
+  assert.throws(()=>api.remove({projectRoot,missionId:'foreign'}),/MISSION_WORKTREE_MISMATCH/);
+  assert.ok(fs.existsSync(path.join(target,'README.md')));
+  const other=api.ensure({projectRoot,missionId:'wrongbranch'});
+  git(['switch','-c','different'],other.path);
+  assert.throws(()=>api.remove({projectRoot,missionId:'wrongbranch'}),/MISSION_WORKTREE_MISMATCH/);
+  assert.ok(fs.existsSync(other.path));
+});
+
+it('remove only unlinks proved borrowed dependencies and never follows an unrelated junction',()=>{
+  const {projectRoot,api}=fixture();
+  fs.writeFileSync(path.join(projectRoot,'.gitignore'),'node_modules/\n');
+  git(['add','.gitignore'],projectRoot);git(['commit','-m','ignore dependency fixture'],projectRoot);
+  const dependency=path.join(projectRoot,'node_modules');fs.mkdirSync(dependency);
+  fs.writeFileSync(path.join(dependency,'marker.txt'),'keep source');
+  const created=api.ensure({projectRoot,missionId:'borrowed'});
+  const linked=path.join(created.path,'node_modules');
+  assert.ok(fs.lstatSync(linked).isSymbolicLink());
+  const dirty=path.join(created.path,'work.txt');fs.writeFileSync(dirty,'keep edit');
+  assert.throws(()=>api.remove({projectRoot,missionId:'borrowed'}),/MISSION_WORKTREE_DIRTY/);
+  assert.ok(fs.lstatSync(linked).isSymbolicLink());fs.unlinkSync(dirty);
+  const foreign=makeTempDir('jaco-unrelated-');
+  fs.writeFileSync(path.join(foreign,'marker.txt'),'keep other');
+  fs.unlinkSync(linked);fs.symlinkSync(foreign,linked,'junction');
+  assert.throws(()=>api.remove({projectRoot,missionId:'borrowed'}),/MISSION_WORKTREE_LINK_UNPROVEN/);
+  assert.equal(fs.readFileSync(path.join(foreign,'marker.txt'),'utf8'),'keep other');
+  fs.unlinkSync(linked);fs.symlinkSync(dependency,linked,'junction');
+  assert.equal(api.remove({projectRoot,missionId:'borrowed'}).removed,true);
+  assert.equal(fs.readFileSync(path.join(dependency,'marker.txt'),'utf8'),'keep source');
 });
