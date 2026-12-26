@@ -71,7 +71,7 @@ import { localContextTokens } from './lib/context-budget.mjs';
 import { hostInputTargetAllowed } from './lib/aura-desktop-virtual-input.mjs';
 import { nonTextModelKind, openAiChatCompletionsUrl, plannerChoiceFile, readPlannerChoice } from './lib/planner-choice.mjs';
 import { auraHarnessPlannerProtocol } from './lib/aura-harness-model-choice.mjs';
-import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan, assertMissionModelPin } from './lib/plan-model-authority.mjs';
+import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan, assertMissionModelPin, selectedPlanReservationForMission } from './lib/plan-model-authority.mjs';
 import { assertTaskMandate } from './lib/org-permission.mjs';
 import { standingToolAuthority, operatorTaskEnabled, standingOperatorRules } from './lib/standing-tool-authority.mjs';
 import { withLocalOllamaContext } from './lib/ollama-native.mjs';
@@ -1870,7 +1870,7 @@ export async function callBrain(state, input, fetchImpl = fetch) {
     state.plannerMetrics=[...(Array.isArray(state.plannerMetrics)?state.plannerMetrics:[]).slice(-19),metric];
   }
 }
-async function callBrainStep(state, { mission, observation, continuity = null, planningCorrection = '' }, rawFetch = fetch) {
+async function callBrainStep(state, { mission, observation, continuity = null, planningCorrection = '', lease = null }, rawFetch = fetch) {
   const fetchImpl = withLocalOllamaContext(rawFetch);
   assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile()));
   const planModel=selectedPlanModel();
@@ -1974,6 +1974,7 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
         text = planModel
           ? (await completeSelectedPlan({...prompts,model:planModel},{
               runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',fetchImpl:rawFetch,
+              reservation:selectedPlanReservationForMission(mission,lease),
             })).text
           : await seerCompletion(prompts, fetchImpl);
       } catch (error) {
