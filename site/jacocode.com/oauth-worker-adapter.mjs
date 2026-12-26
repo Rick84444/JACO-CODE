@@ -85,7 +85,8 @@ export async function handleGateway(request, env, url) {
       if(!isOwnerSession(env,session))return json({error:'OWNER_REQUIRED'},403);
       const body=await request.json().catch(()=>null);
       const revoke=url.pathname.endsWith('/revoke');
-      const keys=revoke?['id']:['id','deviceId'];
+      const proof=!revoke&&body?.mode==='screen-proof';
+      const keys=revoke?['id']:proof?['id','deviceId','mode']:['id','deviceId'];
       if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==keys.length||
         !keys.every(key=>Object.hasOwn(body,key))||typeof body.id!=='string'||!/^[A-Za-z0-9_-]{22,43}$/.test(body.id))
         return json({error:'DIAGNOSTIC_PREVIEW_INVALID'},400);
@@ -97,7 +98,7 @@ export async function handleGateway(request, env, url) {
       try { hosts=await createAccountLink({namespace:env.LINK_ROOMS,sub:session.sub,expiresAt:Date.now()+15000,exempt:true}).hosts(); }
       catch { return json({error:'COMPUTER_STATUS_UNAVAILABLE'},503); }
       if(!Array.isArray(hosts)||!hosts.some(h=>h?.deviceId===body.deviceId&&h.online===true))return json({error:'COMPUTER_NOT_ONLINE'},409);
-      const preview=await grants(session.sub).startDiagnosticPreview({id:body.id,deviceId:body.deviceId,ownerBinding:await ownerBinding()});
+      const preview=await grants(session.sub).startDiagnosticPreview({id:body.id,deviceId:body.deviceId,ownerBinding:await ownerBinding(),...(proof?{mode:'screen-proof'}:{})});
       return preview?json({preview}):json({error:'ASSISTANT_GRANT_NOT_AVAILABLE'},409);
     }
     if (url.pathname === '/link/v1/assistants/token') {
@@ -135,11 +136,11 @@ export async function handleGateway(request, env, url) {
           const active=await read();
           if(active){
             reviewerPreviewConfig=JSON.stringify({subject:token.sub,deviceId:active.deviceId,issuedAtMs:active.issuedAtMs,expiresAtMs:active.expiresAtMs,
-              tools:['jaco_identity','jaco_develop_status']});
+              tools:active.mode==='screen-proof'?['jaco_see']:['jaco_identity','jaco_develop_status']});
             reviewerPreviewActive=async current=>{
               if(current?.grant!==token.grant||current?.sub!==token.sub||current?.exempt!==true||!await termsAccepted(token.sub))return false;
               const latest=await read();
-              return latest?.revision===active.revision && latest.deviceId===active.deviceId;
+              return latest?.revision===active.revision && latest.deviceId===active.deviceId && latest.mode===active.mode;
             };
           }
         }

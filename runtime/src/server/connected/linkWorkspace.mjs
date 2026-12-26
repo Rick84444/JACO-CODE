@@ -580,10 +580,10 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       return { state: 'OK', ...status };
     },
     /** What is on screen: numbered elements, and an image when the operator allows it. Standing access or scope "screen". */
-    async screenSee({ holder, hwnd, image } = {}) {
+    async screenSee({ holder, hwnd, image, proof = false } = {}) {
       const { authorize } = screenAccess('read');
       if (!screen) throw refuse('SCREEN_NOT_AVAILABLE', 503);
-      const result = await screen.see({ holder, hwnd, image, authorize });
+      const result = await screen.see({ holder, hwnd, image, authorize, proof: proof === true });
       authorize();
       return result;
     },

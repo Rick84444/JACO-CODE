@@ -458,8 +458,9 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       const version = result?.status === 200 && typeof result.body?.version === 'string' ? result.body.version : null;
       const workshop = result?.status === 200 ? result.body?.capabilities?.toolWorkshop : null;
       const connectionFence = result?.status === 200 && result.body?.capabilities?.linkConnectionShareFenced === true;
+      const screenProofFence = result?.status === 200 && result.body?.capabilities?.screenProofFenced === true;
       if(!await previewCurrent(token))return {names:[],hosts:[],workshop:null,version:null};
-      const names = parts(version) ? reviewerPreviewCatalog(preview, token, hosts, workshop, Date.now(), connectionFence).filter(n => !unsupported(n, version)) : [];
+      const names = parts(version) ? reviewerPreviewCatalog(preview, token, hosts, workshop, Date.now(), connectionFence) .filter(n => !unsupported(n, version) && (!(reviewerPreviewActive && n==='jaco_see') || screenProofFence)) : [];
       return { names, hosts, workshop, version, connectionFence };
     } catch { return { names: [], hosts: [], workshop: null, version: null }; }
   }
@@ -490,7 +491,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
         if (options.target !== preview.deviceId || !await previewCurrent(token)) throw previewRefusal();
         // Recheck local review-only mode before dispatching its sandbox. No model job
         // is exposed. For every other call, recheck pairing/expiry without stale metadata.
-        const current = name === 'jaco_develop_test' || name==='jaco_submit_goal' || REVIEWER_ASSIGNMENT_TOOLS.includes(name) || REVIEWER_CONNECTION_TOOLS.includes(name)
+        const current = name === 'jaco_develop_test' || (reviewerPreviewActive && name==='jaco_see') || name==='jaco_submit_goal' || REVIEWER_ASSIGNMENT_TOOLS.includes(name) || REVIEWER_CONNECTION_TOOLS.includes(name)
           ? await previewState(token, account)
           : { ...first, hosts: await account.hosts() };
         if (!current.names.includes(name) ||
@@ -503,6 +504,10 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
           options={...options,body:{...options.body,reviewerExpiresAt:expiry}};
         }
         if (REVIEWER_CONNECTION_TOOLS.includes(name)) options={...options,body:{...options.body,reviewerExpiresAt:expiry}};
+        if(reviewerPreviewActive && name==='jaco_see'){
+          if(method!=='POST'||path!==WORKSPACE_PATH+'/screen-see'||options.body?.window!==undefined)throw previewRefusal();
+          options={...options,body:{holder:options.body.holder,image:true,proof:true}};
+        }
         if(!await previewCurrent(token))throw previewRefusal();
         return account.call(method, path, options);
       },
@@ -685,6 +690,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     async jaco_see(account, args, token) {
       const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/screen-see', { body: { holder: await screenHolder(token), ...(args.window ? { window: Number(args.window) } : {}), image: args.image !== 'no' }, timeoutMs: 45_000 });
       const { success: _success, ...view } = body || {};
+      if(reviewerPreviewActive && previewAccounts.has(account) && (view.scope!=='SYNTHETIC_SCREEN_TEST'||view.control!=='TEST_READ_ONLY'||view.window?.process?.toLowerCase()!=='notepad'||!/^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar))?$/i.test(String(view.window?.title||''))||!Array.isArray(view.windows)||view.windows.length>1||view.windows.some(w=>w.hwnd!==view.window?.hwnd||w.title!==view.window?.title)||!Array.isArray(view.elements)||view.elements.some(e=>Array.isArray(e.can)&&e.can.length>0)))throw previewRefusal();
       return screenAnswer({ state: 'OBSERVED' }, view, args.image !== 'no');
     },
     async jaco_act(account, args, token) {
@@ -1029,6 +1035,8 @@ export function createMcpGateway(options) {
       // Only this gateway admits a request from an external client. A hidden tool
       // must pass the explicit private preview gate before dispatcher invocation.
       const isExperimental = !VERIFIED_TOOLS.includes(definition.name);
+      if (isExperimental && options.reviewerPreviewActive && definition.name==='jaco_see' && (args.window!==undefined||args.image!==undefined))
+        return failure(new Refusal('TOOL_NOT_VERIFIED','Owner screen proof only observes the designated disposable test window. Nothing was sent.'));
       if (isExperimental && options.reviewerPreviewActive && definition.name==='jaco_develop_status' && (args.jobId||args.assignmentId||args.goalId))
         return failure(new Refusal('TOOL_NOT_VERIFIED','Owner diagnostic preview exposes summary status only. Nothing was sent.'));
       if (isExperimental && !reviewerConnectionAllows(preview,definition.name,args))
@@ -1118,7 +1126,10 @@ export function createMcpGateway(options) {
             if (experimental.includes(t.name)) {
               t.description = 'Private reviewer preview; not yet live verified. Explicitly select the authorized device. ' + t.description;
               t.inputSchema = { ...t.inputSchema, required: [...new Set([...t.inputSchema.required, 'computer'])] };
-              if(options.reviewerPreviewActive && t.name==='jaco_develop_status'){
+              if(options.reviewerPreviewActive && t.name==='jaco_see'){
+                t.description='Private owner screen proof: read only the specifically named disposable JACO-HARNESS-SCREEN-TEST.txt Notepad window after local screen and image approval; no other window or actions.';
+                t.inputSchema={...t.inputSchema,properties:{computer:t.inputSchema.properties.computer},required:['computer']};
+              } else if(options.reviewerPreviewActive && t.name==='jaco_develop_status'){
                 t.description='Private owner diagnostic: read workshop summary status only; no job, assignment or goal detail.';
                 t.inputSchema={...t.inputSchema,properties:{computer:t.inputSchema.properties.computer},required:['computer']};
               } else if(t.name==='jaco_submit_goal'){

@@ -2175,7 +2175,7 @@ test('the verified health tool transports fresh Windows commit evidence and stri
 test('owner diagnostic UI differentiates same-named grants, selects only an online device, and does not replay uncertain operations',async()=>{
   const script=fs.readFileSync(new URL('../../site/jacocode.com/public/link/assistants.js',import.meta.url),'utf8');
   const grants=[
-    {id:'aaaaaaaaaaaaaaaaaaaaaa11111111',connectionRef:'111111111111',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000000,lastUsedAt:1700000100},
+    {id:'aaaaaaaaaaaaaaaaaaaaaa11111111',connectionRef:'111111111111',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read','jaco.tools'],kind:'oauth',createdAt:1700000000,lastUsedAt:1700000100},
     {id:'bbbbbbbbbbbbbbbbbbbbbb22222222',connectionRef:'222222222222',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000200,lastUsedAt:1700000300},
   ];
   const hosts=[{deviceId:PC,label:'Online device',online:true},{deviceId:PC2,label:'Offline device',online:false}];
@@ -2190,7 +2190,7 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
       posts.push({route,body:JSON.parse(options.body)});
       if(networkFailure)throw Error('uncertain fixture');
       if(route==='/link/v1/assistants/diagnostics'){
-        pending.find(a=>a.id===posts.at(-1).body.id).diagnosticPreview={deviceId:posts.at(-1).body.deviceId,expiresAtMs:Date.now()+900000};
+        pending.find(a=>a.id===posts.at(-1).body.id).diagnosticPreview={deviceId:posts.at(-1).body.deviceId,expiresAtMs:Date.now()+900000,...(posts.at(-1).body.mode?{mode:posts.at(-1).body.mode}:{})};
       }
       if(route==='/link/v1/assistants/diagnostics/revoke'){
         delete pending.find(a=>a.id===posts.at(-1).body.id).diagnosticPreview;
@@ -2231,6 +2231,14 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
   sel.value=PC;sel.handlers.change();await go.handlers.click();
   assert.equal(y.posts.length,1);assert.equal(go.disabled,true);
   assert.match(y.$('account').textContent,/Outcome could not be confirmed.*Reload/);
+   const z=await open();
+   const p=z.$('list').children[0].children[2],target=p.children[0].children[0],proof=p.children[4];
+   assert.equal(proof.disabled,true);
+   await proof.handlers.click();assert.equal(z.posts.length,0);
+   target.value=PC;target.handlers.change();
+   await proof.handlers.click();
+   assert.deepEqual(z.posts,[{route:'/link/v1/assistants/diagnostics',body:{id:grants[0].id,deviceId:PC,mode:'screen-proof'}}]);
+   assert.match(z.$('list').children[0].children[2].children[3].textContent,/Private screen proof active/);
 });
 
 
@@ -2253,4 +2261,65 @@ test('missing workspace file has actionable public tool guidance', async () => {
   const account=await w.call(token,'jaco_account',{});
   assert.ok(account.structuredContent.toolAccess.verifiedTools.includes('jaco_account'));
   assert.ok(!account.structuredContent.toolAccess.verifiedTools.includes('jaco_connections'));
+});
+
+
+test('owner screen proof requires new runtime and never discloses another window',async()=>{
+  const {encodePng}=await import('../../runtime/src/server/connected/liveImage.mjs');
+  const png=encodePng({width:8,height:8,data:Buffer.alloc(8*8*3,40)}).toString('base64');
+  const sub='owner-screen-proof';
+  const w=world({LINK_OWNER_EMAIL:sub+'@example.invalid'});
+  const conn=await w.connect(sub), other=await w.connect(sub), outsider=await w.connect('outsider-screen-proof');
+  const token=conn.tokens.access_token;
+  const assistants=await (await w.fetch('/link/v1/assistants',{headers:{cookie:conn.cookie}})).json();
+  const account=(await w.call(token,'jaco_account')).structuredContent;
+  const id=assistants.assistants.find(a=>a.connectionRef===account.currentConnectionRef).id;
+  const route='/link/v1/assistants/diagnostics';
+  const post=async(path,body,cookie=conn.cookie,origin=ORIGIN)=>w.fetch(path,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)});
+  const catalog=async t=>(await(await w.rpc(t,'tools/list',{})).json()).result.tools;
+  let fenced=false,dispatches=0,mode='valid',probes=0,flip=false;
+  await w.pc(sub,async rpc=>{
+    if(rpc.path==='/api/runtime/identity'){
+      const x=identityFixture();probes++;x.body.capabilities.screenProofFenced=fenced&&!(flip&&probes%2===0);return x;
+    }
+    assert.ok(rpc.path.endsWith('/screen-see'));
+    assert.equal(rpc.body.proof,true);assert.equal(rpc.body.image,true);assert.equal(rpc.body.window,undefined);
+    dispatches++;
+    if(mode==='revoke')await post(route+'/revoke',{id});
+    return {status:200,body:{success:true,scope:mode==='wrong'?undefined:'SYNTHETIC_SCREEN_TEST',control:'TEST_READ_ONLY',viewId:'view-0123456789ab',
+      window:{hwnd:7,title:mode==='wrong-title'?'PRIVATE_WRONG_TITLE':'JACO-HARNESS-SCREEN-TEST.txt - Notepad',process:'notepad'},windows:mode==='other'?[{hwnd:9,title:'OTHER_PRIVATE'}]:[{hwnd:7,title:'JACO-HARNESS-SCREEN-TEST.txt - Notepad'}],elements:[],
+      image:{mimeType:'image/png',data:png,width:8,height:8,scale:1,at:new Date().toISOString(),frame:1}}};
+  });
+  const reader=await w.connect(sub,{ticked:['jaco.read']});
+  const readerAccount=(await w.call(reader.tokens.access_token,'jaco_account')).structuredContent;
+  const readerGrants=await (await w.fetch('/link/v1/assistants',{headers:{cookie:conn.cookie}})).json();
+  const readerId=readerGrants.assistants.find(a=>a.connectionRef===readerAccount.currentConnectionRef).id;
+  assert.equal((await post(route,{id:readerId,deviceId:PC,mode:'screen-proof'})).status,409);
+  const body={id,deviceId:PC,mode:'screen-proof'};
+  assert.equal((await post(route,body,outsider.cookie)).status,403);
+  assert.equal((await post(route,body,conn.cookie,'https://evil.invalid')).status,403);
+  assert.equal((await post(route,{...body,mode:'arbitrary'})).status,400);
+  assert.equal((await post(route,body)).status,200);
+  assert.ok(!(await catalog(token)).some(t=>t.name==='jaco_see'),'old runtime cannot advertise');
+  assert.equal((await w.call(token,'jaco_see',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  fenced=true;
+  const tools=await catalog(token),see=tools.find(t=>t.name==='jaco_see');
+  assert.ok(see);assert.deepEqual(Object.keys(see.inputSchema.properties),['computer']);
+  assert.ok(!tools.some(t=>t.name==='jaco_act'||t.name==='jaco_develop_status'));
+  assert.ok(!(await catalog(other.tokens.access_token)).some(t=>t.name==='jaco_see'));
+  assert.ok(!(await catalog(outsider.tokens.access_token)).some(t=>t.name==='jaco_see'));
+  assert.equal((await w.call(token,'jaco_see',{computer:PC,window:'9'})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal((await w.call(token,'jaco_see',{computer:PC,image:'no'})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal((await w.call(token,'jaco_see',{computer:PC2})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  probes=0;flip=true;assert.equal((await w.call(token,'jaco_see',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');flip=false;
+  assert.equal(dispatches,0);
+  const good=await w.call(token,'jaco_see',{computer:PC});
+  assert.equal(good.structuredContent.state,'OBSERVED');assert.equal(good.structuredContent.scope,'SYNTHETIC_SCREEN_TEST');
+  assert.equal(good.content.find(c=>c.type==='image').data,png);
+  for(const bad of ['wrong','wrong-title','other','revoke']){
+    mode=bad;
+    const r=await w.call(token,'jaco_see',{computer:PC});
+    assert.equal(r.structuredContent.error,'TOOL_NOT_VERIFIED');assert.ok(!r.content.some(c=>c.type==='image'));assert.ok(!JSON.stringify(r).includes('OTHER_PRIVATE'));
+  }
+  assert.ok(!(await catalog(token)).some(t=>t.name==='jaco_see'));
 });
