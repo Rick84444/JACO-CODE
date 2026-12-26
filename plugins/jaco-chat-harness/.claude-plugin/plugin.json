@@ -1,0 +1,9 @@
+{
+  "name": "jaco-chat-harness",
+  "displayName": "Jaco Chat Harness",
+  "version": "0.1.0",
+  "description": "Lets Claude work on your own computer through JACO: read and edit files in your workspace, see computer health, and share plans and memory between chats. You approve changes on your machine.",
+  "author": { "name": "JACO", "url": "https://jacocode.com" },
+  "homepage": "https://jacocode.com",
+  "license": "MIT"
+}
