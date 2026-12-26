@@ -3,7 +3,7 @@ import { FinancialOptionsPanel, type FinancialOptions } from './FinancialOptions
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, ShieldAlert, MessageSquare, GitBranch, X } from 'lucide-react';
 import { readAuraResponse } from '../lib/auraApi.mjs';
-import { boardPlanChoiceLabel, createBoardFeedReader, updateBoardFeed } from '../lib/gameboardFeeds.mjs';
+import { boardPlanChoiceLabel, createBoardFeedReader, normalizeBoardDecisions, normalizeBoardPlans, updateBoardFeed } from '../lib/gameboardFeeds.mjs';
 import { assertDecisionReceipt, approvalDecisions, buildOperatorConfirmation, requiresOperatorConfirmation } from '../lib/operatorApproval.mjs';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import { LocalMemoryPanel } from './LocalMemoryPanel';
@@ -517,7 +517,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
           const value = await readBoardSource(`/api/aura/plan?language=${encodeURIComponent(language)}`, signal);
           if (!Array.isArray(value.plans)) throw new Error('PLAN_FEED_INVALID');
           setStartedAt(typeof value.startedAt === 'string' ? value.startedAt : null);
-          return value.plans;
+          return normalizeBoardPlans(value.plans);
         },
         publish: result => setPlanFeed(previous => updateBoardFeed(previous, result)),
       }),
@@ -535,7 +535,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
         read: async (signal: AbortSignal) => {
           const value = await readBoardSource('/api/aura/workbench/approvals', signal);
           if (!Array.isArray(value.decisions) && !Array.isArray(value.items)) throw new Error('APPROVAL_FEED_INVALID');
-          return approvalDecisions(value);
+          return normalizeBoardDecisions(approvalDecisions(value));
         },
         publish: result => setApprovalFeed(previous => updateBoardFeed(previous, result)),
       }),

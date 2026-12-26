@@ -15,10 +15,10 @@ if(Test-Path -LiteralPath $out){throw 'STORE_CAPTURE_OUTPUT_EXISTS'}
 New-Item -ItemType Directory -Path $out|Out-Null
 $profile=Join-Path $env:RUNNER_TEMP ('store-capture-'+[guid]::NewGuid().ToString('N'))
 $png=Join-Path $out 'JACO-Desktop-CI.png'
-$args=@('--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-extensions','--hide-scrollbars','--window-size=1600,900','--virtual-time-budget=10000',('--user-data-dir="{0}"' -f $profile),('--screenshot="{0}"' -f $png),'http://127.0.0.1:3000/')
-$p=Start-Process -FilePath $edge -ArgumentList $args -PassThru -WindowStyle Hidden
-if(!$p.WaitForExit(45000)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;throw 'STORE_CAPTURE_TIMEOUT'}
-if($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $png -PathType Leaf)){throw 'STORE_CAPTURE_IMAGE_MISSING'}
+# Use an isolated browser session with explicit CDP capture, not Edge's
+# --screenshot/virtual-time CLI exit (which can hang on asynchronous GUI work).
+& node (Join-Path $PSScriptRoot 'capture-store-listing-ci.mjs') $edge $profile $png
+if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $png -PathType Leaf)){throw 'STORE_CAPTURE_IMAGE_MISSING'}
 Add-Type -AssemblyName System.Drawing
 $i=[System.Drawing.Image]::FromFile($png)
 try{
