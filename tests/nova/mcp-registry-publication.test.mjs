@@ -25,5 +25,8 @@ test('Claude directory icon and privacy are explicit, with no claim of unverifie
  const m=json('plugins/jaco/.claude-plugin/plugin.json'), icon=read('plugins/jaco/'+m.icon);
  assert.equal(m.privacyPolicyUrl,'https://jacocode.com/privacy.html');
  assert.deepEqual([icon.readUInt32BE(16),icon.readUInt32BE(20)],[512,512]);assert.ok(icon.length<2_000_000);
- assert.match(read('plugins/jaco/README.md').toString(),/Direct screen image and control tools are not advertised unless verified/);
+ const readme=read('plugins/jaco/README.md').toString();
+ assert.match(readme,/Intelligens Connect \(formerly Gameboard\)/);
+ assert.match(readme,/not yet verified on the live Harness stay hidden/);
+ assert.doesNotMatch(readme,/LaserVision|HandsOff/);
 });
