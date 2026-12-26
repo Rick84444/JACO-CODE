@@ -53,8 +53,10 @@ export function reportToMemory(job, memory) {
   const written = [];
   const put = (kind, text) => { try { written.push(memory.add({ kind, text, chat: 'Tool workshop', source: 'tool-workshop', goalId: job.goalId || '' })); } catch { /* skipped */ } };
   const r = job.result;
-  put('result', `Tool workshop ${job.task?.id}: ${job.state}` + (r ? ` after ${r.iterations} model attempt(s) (${r.stopReason})` : '') + (job.error ? `: ${String(job.error).slice(0, 200)}` : '') + '.');
-  if (job.state === 'ACCEPTED' && Array.isArray(r?.lessons)) for (const lesson of r.lessons.slice(0, 3)) put('fact', `Lesson from a verified tool (${job.task?.id}): ${String(lesson).slice(0, 300)}`);
+  const proof=job.state==='ACCEPTED' && /^[a-f0-9]{64}$/.test(String(r?.codeHash||'')) && /^[a-f0-9]{64}$/.test(String(r?.reviewHash||''));
+  const jobRef=JOB.test(String(job.id||'')) ? ` job ${job.id}.` : '';
+  put('result', `Tool workshop ${job.task?.id}: ${job.state}` + (r ? ` after ${r.iterations} model attempt(s) (${r.stopReason})` : '') + (job.error ? `: ${String(job.error).slice(0, 200)}` : '') + '.' + jobRef + (proof ? ` Code SHA-256 ${r.codeHash}; review SHA-256 ${r.reviewHash}.` : job.state==='ACCEPTED' ? ' Verification proof unavailable; no lessons promoted.' : '') + (job.memoryStatus==='UNAVAILABLE' ? ' Shared memory hints were unavailable at job start.' : ''));
+  if (proof && Array.isArray(r?.lessons)) for (const lesson of r.lessons.slice(0, 3)) put('fact', `Lesson from a verified tool (${job.task?.id}): ${String(lesson).slice(0, 300)}.${jobRef}`);
   return written;
 }
 
@@ -86,7 +88,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
 
   const project = job => ({ id: job.id, requestId: job.requestId, state: job.state, origin: job.origin, goalId: job.goalId ?? null,
     task: job.task, provider: job.provider, model: job.model, limits: job.limits, createdAt: job.createdAt, finishedAt: job.finishedAt ?? null,
-    result: job.result ?? null, error: job.error ?? null });
+    result: job.result ?? null, error: job.error ?? null, memoryStatus: job.memoryStatus ?? 'UNOBSERVED' });
 
   function resolveTask(ref) {
     if (typeof ref !== 'string') throw refuse('TASK_REF_REQUIRED');
@@ -303,11 +305,13 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
       const job = { schema: 'jaco.tool-workshop-job/v1', id, requestId, state: 'RUNNING', origin: String(origin).slice(0, 120),
         goalId: goalId ?? null, task: taskInfo, provider, model: model ?? null, limits: { maxIterations, budgetUsd },
         createdAt: now().toISOString(), ...(assignmentRef ? { assignment: assignmentRef } : {}) };
+      // The job's goal memory goes to the loop as untrusted hints; distinguish a failed read from an empty memory.
+      let hints = [];
+      let memoryStatus='READ';
+      try { hints = (memoryFor(goalId ?? null) || []).slice(-20).map(h => ({ kind: String(h?.kind || 'note'), text: String(h?.text || '').slice(0, 500) })); } catch { hints = []; memoryStatus='UNAVAILABLE'; }
+      Object.assign(job,{memoryStatus});
       writeJson(jobFile(id), job);
       running = id;
-      // The job's goal memory (the Gameboard's shared memory) goes to the loop as untrusted hints; a failed read gives none.
-      let hints = [];
-      try { hints = (memoryFor(goalId ?? null) || []).slice(-20).map(h => ({ kind: String(h?.kind || 'note'), text: String(h?.text || '').slice(0, 500) })); } catch { hints = []; }
       const hintsFile = path.join(jobsDir, `${id}.hints.json`);
       if (hints.length) writeJson(hintsFile, hints);
       const args = [lab.cli, 'run', '--task', taskInfo.id, '--tasks-dir', dir, '--state', loopState, '--provider', provider, ...(hints.length ? ['--hints-file', hintsFile] : []),

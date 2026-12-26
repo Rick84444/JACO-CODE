@@ -5,6 +5,8 @@ export const SV = {
   'Mission': 'Uppdrag',
   'Pause': 'Pausa',
   'working': 'arbetar',
+  'waiting': 'väntar',
+  'Planning recovery': 'Väntar på planeringsåterhämtning',
   'paused': 'pausat',
   'blocked': 'blockerat',
   'awaiting verification': 'väntar på kontroll',

@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { needsFor } from '../../../../agents/lib/capability-needs.mjs';
 
 import { planCommentAuthor } from '../../../../agents/lib/live-plan-context.mjs';
+import { canonicalBoardGoalId } from './sharedMemory.mjs';
 
 export function createPlanComments({ file, now = () => new Date() }) {
   const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { comments: [] }; } };
@@ -172,7 +173,7 @@ export function canonicalPlanRows({ graphs = [], boardMissions = [], intake = []
   const actual=[...pending.map(p => ({ ...p, source: 'INTAKE' })), ...shown.slice(0, Math.max(0, 10 - pending.length)).map(g => {
     const isBoard = Array.isArray(g.moves);
     const id = isBoard ? String(g.id).replace(/^goal:/, '') : g.id;
-    const options = { comments: comments.filter(c => c.graphId === id), skills, language, available };
+    const options = { comments: comments.filter(c => isBoard ? canonicalBoardGoalId(c.graphId) === canonicalBoardGoalId(g.id) : c.graphId === id), skills, language, available };
     return { ...(isBoard ? boardMissionPlan(g, options) : planView(g, options)), source: isBoard ? 'AGENT_BOARD' : 'SEER_GRAPH' };
   })];
   return [...actual,...reviews.slice(0,Math.max(0,10-actual.length)).map(p=>({...p,source:'INTAKE'}))];
@@ -308,18 +309,30 @@ const BOARD_STEP = { RESERVED: 'RUNNING', HELD: 'BLOCKED' };
 // Join the actual Nova controller's state by the board's exact active assignment
 // and mission-parent identifiers. This is read-only: it does not change a lease,
 // transfer a pin, authorize retry, or infer execution from an agent's handoff.
-export function withObservedBoardExecutors(view, getNovaMission) {
+export function withObservedBoardExecutors(view, getNovaMission, {now=Date.now()}={}) {
   const assignments = new Map((view?.assignments || []).filter(a=>['ACTIVE','INTERRUPTED'].includes(a.state) && a.agent==='computer:nova')
     .map(a=>[JSON.stringify([a.mission_id,a.move_key]),a]));
+  const parked=[...assignments.values()].filter(a=>a.state==='INTERRUPTED'&&a.outcome==='PLANNING_DEFERRED'&&a.handoff?.planning_deferred_code!=='OPERATOR_PAUSED');
+  const saturated=parked.length>=3&&parked.every(a=>Number.isSafeInteger(a.handoff?.planning_retry_at)&&a.handoff.planning_retry_at*1000>now);
   return (view?.missions || []).map(mission=>({ ...mission, moves:(mission.moves || []).map(move=>{
+    if(move.status==='READY'&&saturated)return {...move,queueObservation:{code:'NOVA_PLANNING_RECOVERY_CAPACITY'}};
     if (move.status!=='RESERVED') return move;
     const a=assignments.get(JSON.stringify([mission.id,move.key]));
-    if (a?.state==='INTERRUPTED') return {...move,executorObservation:{kind:'BLOCKED',code:'NOVA_LEASE_RECONCILIATION_REQUIRED'}};
+    if (a?.state==='INTERRUPTED' && a.outcome!=='PLANNING_DEFERRED') return {...move,executorObservation:{kind:'BLOCKED',code:'NOVA_LEASE_RECONCILIATION_REQUIRED'}};
     const ref=/^nova:(mission-[A-Za-z0-9_.:-]+)$/.exec(String(a?.handoff?.executor_ref || ''))?.[1];
-    if (!ref) return move;
-    let execution; try { execution=getNovaMission(ref); } catch { return move; }
+    const unobserved=()=>a?.state==='INTERRUPTED'?{...move,executorObservation:{kind:'BLOCKED',code:'NOVA_LEASE_RECONCILIATION_REQUIRED'}}:move;
+    if (!ref) return unobserved();
+    let execution; try { execution=getNovaMission(ref); } catch { return unobserved(); }
     const parent=execution?.metadata?.parent;
-    if (execution?.id!==ref || parent?.graphId!==mission.id || parent?.nodeKey!==move.key || execution.status!=='BLOCKED') return move;
+    if (execution?.id!==ref || parent?.graphId!==mission.id || parent?.nodeKey!==move.key) return unobserved();
+    if(execution.status==='ACTIVE' && execution.phase==='READY') {
+      if(execution.paused) return {...move,executorObservation:{kind:'OPERATOR',code:'NOVA_OPERATOR_PAUSED'}};
+      const d=execution.planningDeferral;
+      if(d?.waiting && /^[A-Z_]{1,80}$/.test(String(d.code))) return {...move,executorObservation:{kind:'DEFERRED',code:d.code}};
+      if(a?.state==='INTERRUPTED') return unobserved();
+      if(!execution.executionLeaseActive) return {...move,executorObservation:{kind:'QUEUED',code:'NOVA_EXECUTOR_QUEUED'}};
+    }
+    if(execution.status!=='BLOCKED') return move;
     const modelCode=String(execution.planningBlocker?.code || '');
     const executorObservation=execution.hasUncertainOutcome ? {kind:'BLOCKED',code:'NOVA_OUTCOME_UNKNOWN'}
       : execution.paused || execution.pendingOperatorAction || execution.spendApprovalPending ? {kind:'OPERATOR',code:'NOVA_OPERATOR_DECISION_REQUIRED'}
@@ -351,6 +364,7 @@ export function boardMissionPlan(mission, { comments = [], skills = [], language
   const running = nodes.some(n => n.status === 'RUNNING');
   const executorBlock = moves.find(m=>m.status==='RESERVED' && m.executorObservation)?.executorObservation || null;
   const ready = moves.some(m => m.status === 'READY');
+  const waitingCapacity=moves.some(m=>m.status==='READY'&&m.queueObservation?.code==='NOVA_PLANNING_RECOVERY_CAPACITY');
   // Age is time since the oldest observed move in this state, not the age of
   // the current poll or proof that a reserved executor's lease is stale.
   const ageFor = status => {
@@ -361,9 +375,10 @@ export function boardMissionPlan(mission, { comments = [], skills = [], language
   const ageSeconds = running || executorBlock ? ageFor('RESERVED') : held ? ageFor('HELD') : ready ? ageFor('READY') : null;
   const pickup = mission.status !== 'ACTIVE' ? null
     : running ? { state: 'AURA_PICKED_UP', cause: 'MOVE_RESERVED', ageSeconds, stale: null, next: 'Aura has the mission graph and an executor holds a move.' }
-    : executorBlock ? { state:'AURA_PICKED_UP', cause:executorBlock.kind==='MODEL' ? 'WAITING_MODEL' : executorBlock.kind==='OPERATOR' ? 'WAITING_EXECUTOR_OPERATOR' : 'EXECUTOR_BLOCKED',
-      ageSeconds, stale:null, next:'Reserved executor is blocked: '+executorBlock.code+'. Preserve the assignment; do not retry an uncertain action.' }
+    : executorBlock ? { state:'AURA_PICKED_UP', cause:executorBlock.kind==='MODEL' ? 'WAITING_MODEL' : executorBlock.kind==='OPERATOR' ? 'WAITING_EXECUTOR_OPERATOR' : executorBlock.kind==='DEFERRED' ? 'WAITING_PLANNING_RECOVERY' : executorBlock.kind==='QUEUED' ? 'WAITING_EXECUTOR' : 'EXECUTOR_BLOCKED',
+      ageSeconds, stale:null, next:(executorBlock.kind==='DEFERRED' ? 'Reserved executor deferred planning: ' : executorBlock.kind==='QUEUED' ? 'Reserved move has no execution observed: ' : 'Reserved executor is blocked: ')+executorBlock.code+'. Preserve the assignment; do not retry an uncertain action.' }
     : held ? { state: 'AURA_PICKUP_PENDING', cause: 'WAITING_OPERATOR_APPROVAL', ageSeconds, stale: null, next: 'Mission graph exists; a move waits for the operator.' }
+    : waitingCapacity ? {state:'AURA_PICKUP_PENDING',cause:'WAITING_PLANNING_RECOVERY',ageSeconds,stale:null,next:'Nova has three parked planning bindings and is waiting for recovery. Other authorized agents may pick a ready move.'}
     : ready ? { state: 'AURA_PICKUP_PENDING', cause: 'QUEUED_FOR_EXECUTOR', ageSeconds, stale: ageSeconds === null ? null : ageSeconds > 600, next: 'Mission graph exists; waiting for an executor to take the next move.' }
     : { state: 'AURA_PICKUP_PENDING', cause: 'NO_READY_MOVE', ageSeconds: null, stale: null, next: 'No ready move observed; inspect blockers and dependencies before retrying.' };
   return { strategicGoalId: id, id, title: productNames(mission.title), objective: productNames(mission.objective),

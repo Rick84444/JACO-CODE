@@ -13,12 +13,29 @@ const KINDS = new Set(['note', 'decision', 'fact', 'todo', 'result']);
 // The same families of secrets the cloud refuses in a goal; a key must not end up in notes that other chats read.
 const SECRET = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:sk|pk|rk)[-_](?:live|test|proj|ant|or)[-_][A-Za-z0-9_-]{12,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}|\bAIza[A-Za-z0-9_-]{30,}|\bAKIA[A-Z0-9]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}/;
 
+// The scheduled board stores goal:<public id>, but MCP and Lab use the
+// public id returned by Gameboard. Match both without rewriting old records.
+// A nested or empty prefix is not an alias (and never becomes an unscoped read).
+export function canonicalBoardGoalId(id) {
+  const goal=id ? String(id) : '';
+  return /^goal:(?!goal:)[A-Za-z0-9_.-][A-Za-z0-9_.:-]{0,154}$/.test(goal) ? goal.slice(5) : goal;
+}
+
 export function createSharedMemory({ file, now = () => new Date() }) {
-  const read = () => { try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(v?.entries) ? v : { entries: [] }; } catch { return { entries: [] }; } };
+  const read = () => {
+    try {
+      const v=JSON.parse(fs.readFileSync(file,'utf8'));
+      if(!Array.isArray(v?.entries)||v.entries.some(e=>!e||typeof e!=='object'||Array.isArray(e)))throw Error('MEMORY_STORE_INVALID');
+      return v;
+    } catch(error) {
+      if(error?.code==='ENOENT')return {entries:[]};
+      throw Object.assign(new Error('MEMORY_STORE_INVALID'),{status:503});
+    }
+  };
   const write = state => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n');
+    const tmp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n',{mode:0o600,flag:'wx'});
     fs.renameSync(tmp, file);
   };
   const fail = code => Object.assign(new Error(code), { status: 400 });
@@ -29,8 +46,9 @@ export function createSharedMemory({ file, now = () => new Date() }) {
       if (t.length < 2 || t.length > MEMORY_MAX_TEXT) throw fail('MEMORY_TEXT_INVALID');
       if (SECRET.test(t)) throw fail('MEMORY_CONTAINS_SECRET');
       if (!KINDS.has(kind)) throw fail('MEMORY_KIND_INVALID');
-      const goal = goalId ? String(goalId) : '';
-      if (goal && !/^[A-Za-z0-9_.:-]{1,160}$/.test(goal)) throw fail('MEMORY_GOAL_INVALID');
+      const inputGoal = goalId ? String(goalId) : '';
+      if (inputGoal && !/^[A-Za-z0-9_.:-]{1,160}$/.test(inputGoal)) throw fail('MEMORY_GOAL_INVALID');
+      const goal=canonicalBoardGoalId(inputGoal);
       const state = read();
       if (state.entries.length >= MEMORY_MAX_ENTRIES) throw Object.assign(new Error('MEMORY_FULL'), { status: 409 });
       const entry = { id: 'm-' + crypto.randomBytes(5).toString('hex'), at: now().toISOString(), kind, text: t,
@@ -46,7 +64,7 @@ export function createSharedMemory({ file, now = () => new Date() }) {
       const needle = String(q || '').toLowerCase().slice(0, 200);
       const from = since ? Date.parse(since) : NaN;
       const rows = read().entries.filter(e => (!needle || `${e.text} ${e.kind} ${e.chat}`.toLowerCase().includes(needle)) &&
-        (!kind || e.kind === kind) && (!goalId || e.goalId === String(goalId)) && (Number.isNaN(from) || Date.parse(e.at) >= from));
+        (!kind || e.kind === kind) && (!goalId || canonicalBoardGoalId(e.goalId) === canonicalBoardGoalId(goalId)) && (Number.isNaN(from) || Date.parse(e.at) >= from));
       const n = Math.min(50, Math.max(1, Number(limit) || 20));
       return { entries: rows.slice(-n), total: rows.length };
     },
@@ -57,12 +75,12 @@ export function createSharedMemory({ file, now = () => new Date() }) {
      */
     forAgent({ goalId = '' } = {}) {
       const entries = read().entries;
-      const goal = goalId ? String(goalId) : '';
-      const mine = goal ? entries.filter(e => e.goalId === goal).slice(-12) : [];
+      const goal = canonicalBoardGoalId(goalId);
+      const mine = goal ? entries.filter(e => canonicalBoardGoalId(e.goalId) === goal).slice(-12) : [];
       const taken = new Set(mine.map(e => e.id));
       const general = entries.filter(e => !taken.has(e.id) && (e.kind === 'decision' || e.kind === 'fact')).slice(-(AGENT_MEMORY_MAX - mine.length));
       return [...general, ...mine].sort((a, b) => String(a.at).localeCompare(String(b.at)))
-        .map(e => ({ at: e.at, kind: e.kind, chat: e.chat, source: e.source, ...(e.goalId ? { goalId: e.goalId, thisGoal: e.goalId === goal } : {}), text: e.text.slice(0, AGENT_MEMORY_TEXT) }));
+        .map(e => ({ id: e.id, at: e.at, kind: e.kind, chat: e.chat, source: e.source, ...(e.goalId ? { goalId: e.goalId, thisGoal: canonicalBoardGoalId(e.goalId) === goal } : {}), text: e.text.slice(0, AGENT_MEMORY_TEXT) }));
     },
     count() { return read().entries.length; },
     remove(id) {

@@ -125,6 +125,7 @@ export function gameboardProjection({
       tacticalStrategy: adaptiveMissionStrategy(m),
       reviewAvailable: m.reviewAvailable === true,
       lastError: lastFailure ? clipped(lastFailure.error, 260) : null,
+      planningDeferral: m.planningDeferral?.waiting && /^[A-Z_]{1,80}$/.test(String(m.planningDeferral.code)) ? {code:m.planningDeferral.code,retryAt:Number.isSafeInteger(m.planningDeferral.retryAt)?m.planningDeferral.retryAt:null} : null,
       // Operator control state, read from the mission ledger: what the Gameboard's buttons may offer.
       paused: m.paused && typeof m.paused === 'object' ? { at: clipped(m.paused.at, 60) || null } : null,
       cancelRequested: m.cancelRequested === true,
@@ -143,12 +144,13 @@ export function gameboardProjection({
       const verified = type === 'NOVA_ACTION_RESULT' && result.ok === true && result.verified === true;
       const failed = type === 'NOVA_ACTION_RESULT' && result.ok === false;
       const refused = type === 'NOVA_PLANNING_RESULT' && Boolean(result.error);
+      const deferred = type === 'NOVA_PLANNING_DEFERRED' && /^[A-Z_]{1,80}$/.test(String(result.code));
       return {
         id: 'bus:' + e.seq, numericId: gameboardNumericId('event', 'bus:' + e.seq),
         type, at: clipped(e.ts, 60) || null, missionId: clipped(e.missionId, 160) || null,
         taskType: clipped(result.type, 80) || null,
-        outcome: verified ? 'VERIFIED' : failed ? 'FAILED' : refused ? 'BLOCKED' : 'OBSERVED',
-        error: (failed || refused) ? clipped(result.error, 220) || null : null,
+        outcome: verified ? 'VERIFIED' : failed ? 'FAILED' : refused ? 'BLOCKED' : deferred ? 'DEFERRED' : 'OBSERVED',
+        error: deferred ? result.code : (failed || refused) ? clipped(result.error, 220) || null : null,
         evidenceRef: 'bus:' + e.seq,
       };
     });

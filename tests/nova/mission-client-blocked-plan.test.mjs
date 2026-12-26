@@ -55,6 +55,7 @@ test('no available planner defers the turn: lease released without error, nothin
   assert.equal(client.calls.begin.length, 0);
   assert.equal(client.calls.release.length, 1);
   assert.equal(client.calls.release[0].error, undefined, 'a deferral must not count as a mission failure');
+  assert.equal(client.calls.release[0].deferredCode,'NO_PLANNER_AVAILABLE','the cause reaches durable intake');
 });
 
 test('a planner that omits blocked/complete/task still fails loudly (NO_NEXT_TASK), not silently', async () => {

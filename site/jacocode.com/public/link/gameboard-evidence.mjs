@@ -68,7 +68,7 @@ export function missionControls(mission) {
     steer: live && mission.status === 'ACTIVE',
     stop: live,
     state: !live ? (mission?.cancelRequested ? 'ending' : 'closed') : paused ? 'paused'
-      : mission.status === 'ACTIVE' ? 'working' : mission.status === 'BLOCKED' ? 'blocked' : 'awaiting verification',
+      : mission.status === 'ACTIVE' ? (mission.planningDeferral?.code||mission.phase==='READY'?'waiting':'working') : mission.status === 'BLOCKED' ? 'blocked' : 'awaiting verification',
   };
 }
 

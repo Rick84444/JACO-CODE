@@ -50,6 +50,12 @@ export function classifyNovaMission(mission) {
     if (!refs.length) return { action: 'fail', reason: 'NOVA_VERIFIED_EVIDENCE_MISSING' };
     return { action: 'submit', evidence_refs: refs };
   }
+  if (status==='ACTIVE' && mission.phase==='READY') {
+    if(mission.paused) return {action:'wait',summary:'Nova is paused by the operator'};
+    const d=mission.planningDeferral;
+    if(d?.waiting) return { action:'wait',summary:'Nova waits for planning recovery: '+d.code };
+    return {action:'wait',summary:'Nova is queued; no execution observed'};
+  }
   if (status === 'BLOCKED') {
     if (mission.paused || mission.pendingOperatorAction || mission.spendApprovalPending) return { action: 'wait', summary: 'Nova waits for an operator decision' };
     if (mission.replanRequest) return { action: 'fail', reason: `NOVA_REPLAN_REQUEST:${JSON.stringify(mission.replanRequest).slice(0, 1500)}` };
@@ -66,9 +72,9 @@ export function classifyNovaMission(mission) {
 }
 
 /**
- * @param {{ board: any, novaMissions: any, capabilities?: string[], onEvent?: (event: any) => void }} options
+ * @param {{ board: any, novaMissions: any, capabilities?: string[], onEvent?: (event: any) => void, now?: () => number }} options
  */
-export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nova'], onEvent = () => {} }) {
+export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nova'], onEvent = () => {}, now = Date.now }) {
   let running = false;
   const report = event => { try { onEvent(event); } catch { /* reporting never changes the board */ } };
 
@@ -144,6 +150,26 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
         board.fail(id, { token, reason: 'NOVA_BINDING_IDENTITY_MISMATCH' });
         report({ type: 'nova_agent.binding_mismatch', assignmentId: id, novaMissionId: missionId });
         return { failed: 'NOVA_BINDING_IDENTITY_MISMATCH' };
+      }
+      const d=mission.planningDeferral;
+      if(d?.waiting && d.boardOwned && mission.status==='ACTIVE' && mission.phase==='READY' &&
+         !mission.executionLeaseActive && !mission.activeTask && !mission.hasUncertainOutcome && !mission.cancelRequested) {
+        if(mission.paused) {
+          // A paused, already-deferred mission retains the controller fence.
+          // Never resume it for the operator; leave other independent moves eligible.
+          const retryAt=Math.max(d.retryAt,now()+120000);
+          board.deferNovaAssignment(id,{token,retryAt,code:'OPERATOR_PAUSED'});
+          return {deferred:missionId,retryAt};
+        }
+        if(d.retryAt>now()) {
+          board.deferNovaAssignment(id,{token,retryAt:d.retryAt,code:d.code});
+          report({type:'nova_agent.planning_deferred',assignmentId:id,novaMissionId:missionId,reason:d.code});
+          return {deferred:missionId,retryAt:d.retryAt};
+        }
+        // The original assignment is active again before the controller becomes
+        // eligible. A crash between databases repeats this idempotent check.
+        novaMissions.resumePlanningDeferral(missionId,{sequence:d.sequence,assignmentId:id,graphId:blueprint.assignment.mission.id,moveKey:blueprint.assignment.move.key});
+        mission=novaMissions.get(missionId);
       }
       const next = classifyNovaMission(mission);
       if (next.action === 'submit') {

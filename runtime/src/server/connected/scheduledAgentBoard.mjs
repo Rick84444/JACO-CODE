@@ -15,6 +15,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createStrategicBoard, rankStrategicMoves } from '../../../../agents/lib/aura-strategic-board.mjs';
+import { PLANNING_DEFERRAL_CODES } from '../../../../agents/lib/planning-deferral.mjs';
 
 const TRIGGERS = new Set(['scheduled', 'connected', 'event', 'manual']);
 const HELD_CONSEQUENCES = new Set(['FINANCIAL', 'EXTERNAL_COMMITMENT', 'IRREVERSIBLE']);
@@ -289,12 +290,14 @@ export function createScheduledAgentBoard({
     // Keep its original assignment ID (the durable Nova creation key), and fence the
     // old lease. Only Nova can reconcile this binding; other moves remain executable.
     if (agent === DURABLE_NOVA_AGENT) {
-      const interrupted = assignmentRow(db.prepare("SELECT * FROM board_assignments WHERE state='INTERRUPTED' AND agent=? ORDER BY created_at LIMIT 1").get(agent));
-      if (interrupted && capable(move(interrupted.mission_id, interrupted.move_key)?.contract, capabilities)) {
+      const interrupted = db.prepare("SELECT * FROM board_assignments WHERE state='INTERRUPTED' AND agent=? ORDER BY created_at").all(agent).map(assignmentRow)
+        .find(a => (a.outcome !== 'PLANNING_DEFERRED' || Number(a.handoff?.planning_retry_at || 0) <= now()) && capable(move(a.mission_id,a.move_key)?.contract,capabilities));
+      if (interrupted) {
         const lease = newLease();
         const restored = tx(() => {
-          const result = db.prepare("UPDATE board_assignments SET state='ACTIVE',token_hash=?,lease_expires_at=?,run_id=?,trigger=?,heartbeat_at=?,updated_at=?,outcome=NULL WHERE id=? AND state='INTERRUPTED'")
-            .run(lease.hash, lease.expires, runId, trigger, now(), now(), interrupted.id);
+          const handoff={...interrupted.handoff}; delete handoff.planning_retry_at; delete handoff.planning_deferred_code;
+          const result = db.prepare("UPDATE board_assignments SET state='ACTIVE',token_hash=?,lease_expires_at=?,run_id=?,trigger=?,heartbeat_at=?,updated_at=?,outcome=NULL,handoff=? WHERE id=? AND state='INTERRUPTED'")
+            .run(lease.hash, lease.expires, runId, trigger, now(), now(), JSON.stringify(handoff), interrupted.id);
           if (Number(result.changes) !== 1) return false;
           bump(); return true;
         });
@@ -303,6 +306,12 @@ export function createScheduledAgentBoard({
           return blueprint(assignment(interrupted.id), { mode: 'resume', agent, trigger, plain: lease.plain });
         }
       }
+    }
+
+    // Bound a provider outage's fan-out. A parked Nova binding is not lost;
+    // when a timer expires it is reconciled before taking another move.
+    if (agent===DURABLE_NOVA_AGENT && db.prepare("SELECT COUNT(*) AS n FROM board_assignments WHERE state='INTERRUPTED' AND agent=? AND outcome='PLANNING_DEFERRED' AND COALESCE(json_extract(handoff,'$.planning_deferred_code'),'')!='OPERATOR_PAUSED'").get(agent).n>=3) {
+      return {schema:'jaco.agent-blueprint/v1',agent,trigger,blueprint_version:version(),assignment:{mode:'idle',reason:'WAITING_PLANNING_RECOVERY'},other_agents:others(null)};
     }
 
     // 2. An interrupted lease from another agent, with its handoff.
@@ -373,6 +382,24 @@ export function createScheduledAgentBoard({
     return publicAssignment(assignment(row.id));
   }
 
+  // Internal Nova scheduler operation only. The mission controller must first
+  // durably release its planning lease; keep the exact assignment and move
+  // RESERVED. Unlike ordinary release, the binding is not immediately resumed.
+  function deferNovaAssignment(id,{token:presented,retryAt,code}={}) {
+    const retry=Math.ceil(Number(retryAt)/1000);
+    const row=tx(()=>{
+      const current=leaseFor(id,presented);
+      if(current.agent!==DURABLE_NOVA_AGENT||!/^nova:mission-[A-Za-z0-9_.:-]+$/.test(String(current.handoff?.executor_ref||''))||
+         !Number.isSafeInteger(retry)||retry<=now()||retry>now()+901||!(PLANNING_DEFERRAL_CODES.has(code)||code==='OPERATOR_PAUSED')) throw refuse('NOVA_PLANNING_DEFERRAL_INVALID',409);
+      const handoff=handoffOf({summary:'Nova waits for planning recovery: '+code},current.handoff);
+      handoff.planning_retry_at=retry;handoff.planning_deferred_code=code;
+      db.prepare("UPDATE board_assignments SET state='INTERRUPTED',outcome='PLANNING_DEFERRED',handoff=?,updated_at=? WHERE id=?").run(JSON.stringify(handoff),now(),current.id);bump();
+      return current;
+    });
+    report('assignment.planning_deferred',{assignmentId:row.id,agent:row.agent,missionId:row.mission_id,key:row.move_key,code,retry});
+    return publicAssignment(assignment(row.id));
+  }
+
   function submit(id, { token: presented, verified, evidence_refs, handoff } = {}) {
     const row = leaseFor(id, presented);
     if (verified !== true) throw refuse('VERIFIED_RECEIPT_REQUIRED');
@@ -425,6 +452,6 @@ export function createScheduledAgentBoard({
     };
   }
 
-  return { createMission, approveMove, cancelMission, retryMove, activate, heartbeat, release, submit, fail, sweep, view,
+  return { createMission, approveMove, cancelMission, retryMove, activate, heartbeat, release, deferNovaAssignment, submit, fail, sweep, view,
     mission: missionView, assignment: id => publicAssignment(assignment(id)), version, close: () => db.close() };
 }

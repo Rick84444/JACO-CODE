@@ -141,7 +141,7 @@ test('a live planning blocker is surfaced without releasing the original reserve
   selected=original;
   assert.deepEqual(control.recoverModelSelection(original),[started],'the same explicit pin can recover the same mission');
   assert.equal(control.get(started).planningBlocker,null);
-  assert.equal(boardMissionPlan(withObservedBoardExecutors(board.view(),id=>control.get(id))[0]).pickup.cause,'MOVE_RESERVED');
+  assert.equal(boardMissionPlan(withObservedBoardExecutors(board.view(),id=>control.get(id))[0]).pickup.cause,'WAITING_EXECUTOR');
   assert.deepEqual(await agent.tick(),{waiting:started});
   assert.equal(bus.listMissions(10).length,1);
 });

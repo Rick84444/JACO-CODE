@@ -15,9 +15,10 @@ import { createCodingWorkspace } from '../../agents/lib/coding-workspace.mjs';
 import { projectGoalGraph, projectNodeContract } from '../../gateway/src/seer-project.mjs';
 
 function setup(t, allowedTasks) {
+  let now=Date.now();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-'));
   const bus = new DurableMissionBus(dir);
-  const control = new NovaMissionControl(bus, { allowedTasks });
+  const control = new NovaMissionControl(bus, { allowedTasks,now:()=>now });
   t.after(() => { bus.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const routes = new Map();
   mountNovaMissionRoutes({ get: (p, ...f) => routes.set('GET ' + p, f), post: (p, ...f) => routes.set('POST ' + p, f) }, () => {}, control);
@@ -30,7 +31,7 @@ function setup(t, allowedTasks) {
       { status(n) { status = n; return this; }, json(v) { data = v; } });
     return { ok: status === 200, status, json: async () => data };
   });
-  return { client, control };
+  return { client, control,advance:ms=>{now+=ms;} };
 }
 
 const call = (name, args, id = name + Math.random()) => ({ id, type: 'function', function: { name, arguments: typeof args === 'string' ? args : JSON.stringify(args) } });
@@ -104,6 +105,9 @@ test('blocked ends the mission with the reason; no model at all defers without s
   assert.equal(deferred.deferred, true);
   assert.equal(s.control.get(m.id).status, 'ACTIVE');
   assert.equal(s.control.get(m.id).failures, 0);
+  assert.equal(s.control.get(m.id).planningDeferral.code,'NO_PLANNER_AVAILABLE');
+  assert.equal(s.control.current(),null,'do not call the planner again during cooldown');
+  s.advance(120001);
   const blocked = await run(s, scripted([{ tool_calls: [call('blocked', { reason: 'needs a browser' })] }]), async () => ({ ok: true }));
   assert.equal(blocked.blocked, true);
   assert.equal(s.control.get(m.id).status, 'BLOCKED');

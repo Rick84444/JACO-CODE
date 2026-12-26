@@ -82,7 +82,8 @@ import { createToolDiagnoser } from './lib/tool-failure-diagnosis.mjs';
 import { followResolvedRuntime, localServiceUrl } from './lib/resolved-endpoints.mjs';
 followResolvedRuntime(process.env);
 import { plannerTools, structuredPlannerTools, planFromToolCalls, planSchema } from './lib/native-tools.mjs';
-import { runAgentMission, introMessage, contextPacketIntro } from './lib/agent-loop.mjs';
+import { runAgentMission, introMessage, contextPacketIntro, sharedGoalMemoryText } from './lib/agent-loop.mjs';
+import { readGoalMemory } from './lib/goal-memory-context.mjs';
 import { readCognitiveGraphContext } from './lib/cognitive-graph-context.mjs';
 import { readRoutineContext, routineContextText } from './lib/routine-experience.mjs';
 import { isTransientPreflightBlockers } from './lib/mission-health-policy.mjs';
@@ -1887,6 +1888,7 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
     runtimeUrl: CONFIG.runtimeUrl,
     token: process.env.JACO_GATEWAY_TOKEN || process.env.GATEWAY_TOKEN || '',
   });
+  const preflightForBrain=state.preflight?.knowledge?{...state.preflight,knowledge:Object.fromEntries(Object.entries(state.preflight.knowledge).filter(([key])=>!['sharedMemory','sharedMemoryStatus'].includes(key)))}:state.preflight;
   let ctx = {
     // Models have no clock: without this a planner wrote an invented date into a file (2026-09-29).
     now: new Date().toISOString(),
@@ -1900,7 +1902,7 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
     ...(planningAllowedTasks.some(t=>['shell','repo-test','mcp-call','mcp-write'].includes(t)) ? { localCommands:localCommandHint() } : {}),
     recentErrors: state.errors.slice(-3).map(e => clipText(e.msg, 200)),
     ...(mission?.contract && state.repositoryContext ? { repository: state.repositoryContext } : {}),
-    ...(mission?.contract && state.preflight ? { preflight:state.preflight,execution:mission.execution } : {}),
+    ...(mission?.contract && preflightForBrain ? { preflight:preflightForBrain,execution:mission.execution } : {}),
   };
   // JACO's MCP tools (read-only), when the mission may use them: any connected server is usable, whichever
   // model plans. A catalog failure only leaves the list out.
@@ -1939,11 +1941,13 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
     runtimeUrl:process.env.NODE_TEST_CONTEXT?'':CONFIG.runtimeUrl,
     token:process.env.GATEWAY_TOKEN||process.env.JACO_GATEWAY_TOKEN||''
   }));
+  const goalMemory=sharedGoalMemoryText(process.env.NODE_TEST_CONTEXT ? {} : await readGoalMemory(mission,{runtimeUrl:DEVICE_MODE?'':CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN||process.env.JACO_GATEWAY_TOKEN||''}));
+  const memoryHint=goalMemory?'\n'+goalMemory:'';
   const correctionHint = planningCorrection ? "\n" + String(planningCorrection).slice(0, 1000) : "";
-  const userMsg = "Current state:\n" + JSON.stringify(ctx) + routineHint + correctionHint + "\nChoose the next task for mission.goal.";
+  const userMsg = "Current state:\n" + JSON.stringify(ctx) + routineHint + memoryHint + correctionHint + "\nChoose the next task for mission.goal.";
   // With native tools the MCP catalog is in the tool list itself, with full schemas.
   const { mcpTools: _catalog, learnedTaskNotes: _notes, ...nativeCtx } = ctx;
-  const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + correctionHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
+  const userMsgNative = "Current state:\n" + JSON.stringify(nativeCtx) + routineHint + memoryHint + correctionHint + "\nCall the tool(s) for the next step(s) of mission.goal, or complete/blocked.";
   const feedEnabled=modelVisionFeedEnabled(process.env,mission);
   const frame = feedEnabled ? null : freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
   const originalSystem = brainSystemFor(planningAllowedTasks, Boolean(mission?.metadata?.parent?.graphId)) + (mission?.contract ? "\n" + CODING_CYCLE + "\n" + codingCycleContext(mission) : "");
@@ -2526,10 +2530,12 @@ async function runAgentLoop(state) {
       const repoPreflight = mission.contract && state.repositoryContext
         ? `${state.repositoryContext.inPlace ? 'Directory project (in-place, no Git; metadata inventory only)' : 'Coding worktree'} preflight: revision=${String(state.repositoryContext.revision || '').slice(0, 160)}, indexedEntries=${state.repositoryContext.entries?.length || 0}. Inspect files with the authorized repository tools before editing.`
         : '';
+      const goalMemory = process.env.NODE_TEST_CONTEXT ? {} : await readGoalMemory(mission,{runtimeUrl:DEVICE_MODE?'':CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN||process.env.JACO_GATEWAY_TOKEN||''});
       if (process.env.JACO_CONTEXT_PACKET_OFF === '1') {
         const legacyIntro = introMessage(mission,
           repoPreflight ? { ...turnExtras, 'Repository preflight': repoPreflight } : turnExtras);
-        return (legacyIntro+routineHint)+(livePlanDirection?`\n\n${livePlanDirection}`:"");
+        const memoryHint=sharedGoalMemoryText(goalMemory);
+        return (legacyIntro+routineHint+(memoryHint?'\n'+memoryHint:''))+(livePlanDirection?`\n\n${livePlanDirection}`:"");
       }
       const strategicContext = await readStrategicContext(mission, {
         seerUrl: process.env.SEER_URL || 'http://127.0.0.1:2997',
@@ -2547,7 +2553,7 @@ async function runAgentLoop(state) {
         skillCandidates: extras['Available skill candidates'] || '',
         learnedOutcomes: mission.contract ? state.preflight?.knowledge?.outcomes || [] : [],
         decisionLessons: mission.contract ? state.preflight?.knowledge?.decisionLessons || [] : [],
-        sharedMemory: mission.contract ? state.preflight?.knowledge?.sharedMemory || [] : [],
+        ...goalMemory,
         capabilities: mission.contract ? state.preflight?.knowledge?.capabilities || null : null,
         inboxAddress: extras["JACO's own e-mail addresses (for sign-ups)"] || '',
       });

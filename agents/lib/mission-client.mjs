@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { executionExceptionResult } from './replay-semantics.mjs';
 import { classifyEffectEvidence } from './effect-evidence.mjs';
 import { isModelSelectionBlocker, isTransientModelFailure } from './mission-health-policy.mjs';
+import { planningDeferralCode } from './planning-deferral.mjs';
 
 export class MissionClient {
   // device: true for a Nova on a joined device; baseUrl is then the hub's public URL and token the
@@ -136,7 +137,7 @@ async function runMissionTurn({ client, owner, plan, execute, observe = async ()
     if (proposal?.deferred === true) {
       // No planner was available this tick. Hand the lease back without an error so neither a
       // step nor a failure is spent; the next tick plans again.
-      await client.release(mission.id, lease);
+      await client.release(mission.id, { ...lease, ...(steerVersion ? { steerVersion } : {}), deferredCode: planningDeferralCode(proposal.reason) });
       return { executed: false, deferred: true, reason: String(proposal.reason || '') };
     }
     planned = planTasks(proposal);
