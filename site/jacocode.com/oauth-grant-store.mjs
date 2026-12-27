@@ -196,6 +196,18 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         return {...screenIntentSummary(p,labelsFor(p.revision)),holder:p.holder,issuedAtMs:p.issuedAtMs,revision:p.revision};
       });
     },
+    /** Exact selected scope identity for internal read admission; never included in owner UI or model output. */
+    async readSelectedScreenView({id,ownerBinding}) {
+      const t=now();
+      return storage.transaction(async tx=>{
+        const g=await read(tx,id);
+        if(!liveScreenIntent(g,t,ownerBinding))return null;
+        const p=g.screenViewIntent;
+        if(p.delivery?.state!=='HOST_SCOPE_SELECTED'||!SCREEN_HOST_SESSION.test(p.delivery.hostSessionId))return null;
+        return {revision:p.revision,deviceId:p.deviceId,holder:p.holder,scope:p.scope,
+          issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs,hostSessionId:p.delivery.hostSessionId};
+      });
+    },
     /** Room-internal only: persist the delivery attempt before the socket send; no automatic replay. */
     async reserveScreenViewIntentDelivery({id,ownerBinding,deviceId,revision,hostSessionId}) {
       if(typeof hostSessionId!=='string'||!SCREEN_HOST_SESSION.test(hostSessionId))return null;

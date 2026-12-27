@@ -382,7 +382,7 @@ function checkArguments(definition, args) {
 // HTTP route, and accepts only a caller-supplied, already authorized account.
 // The public gateway below is the sole live caller and must admit the tool
 // before invoking dispatch. Keep legacy behavior testable without a catalog bypass.
-export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null, reviewerPreviewActive = null }) {
+export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null, reviewerPreviewActive = null, ownerSelectedView = null }) {
   const preview = parseReviewerPreview(reviewerPreviewConfig);
   const previewCurrent=async token=>{
     if(!reviewerCandidate(preview,token))return false;
@@ -471,7 +471,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       const version = result?.status === 200 && typeof result.body?.version === 'string' ? result.body.version : null;
       const workshop = result?.status === 200 ? result.body?.capabilities?.toolWorkshop : null;
       const connectionFence = result?.status === 200 && result.body?.capabilities?.linkConnectionShareFenced === true;
-      const screenProofFence = result?.status === 200 && result.body?.capabilities?.screenProofFenced === true;
+      const screenProofFence = result?.status === 200 && (ownerSelectedView?result.body?.capabilities?.screenActiveViewFenced===true:result.body?.capabilities?.screenProofFenced===true);
       if(!await previewCurrent(token))return {names:[],hosts:[],workshop:null,version:null};
       const names = parts(version) ? reviewerPreviewCatalog(preview, token, hosts, workshop, Date.now(), connectionFence) .filter(n => !unsupported(n, version) && (!(reviewerPreviewActive && n==='jaco_see') || screenProofFence)) : [];
       return { names, hosts, workshop, version, connectionFence };
@@ -519,7 +519,9 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
         if (REVIEWER_CONNECTION_TOOLS.includes(name)) options={...options,body:{...options.body,reviewerExpiresAt:expiry}};
         if(reviewerPreviewActive && name==='jaco_see'){
           if(method!=='POST'||path!==WORKSPACE_PATH+'/screen-see'||options.body?.window!==undefined)throw previewRefusal();
-          options={...options,body:{holder:options.body.holder,image:true,proof:true}};
+          options=ownerSelectedView
+            ? {...options,body:{},selectedRead:{grant:ownerSelectedView.grant,revision:ownerSelectedView.revision,image:ownerSelectedView.image}}
+            : {...options,body:{holder:options.body.holder,image:true,proof:true}};
         }
         if(!await previewCurrent(token))throw previewRefusal();
         return account.call(method, path, options);
@@ -701,7 +703,15 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     async jaco_see(account, args, token) {
       const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/screen-see', { body: { holder: await screenHolder(token), ...(args.window ? { window: Number(args.window) } : {}), image: args.image !== 'no' }, timeoutMs: 45_000 });
       const { success: _success, ...view } = body || {};
-      if(reviewerPreviewActive && previewAccounts.has(account) && (view.scope!=='SYNTHETIC_SCREEN_TEST'||view.control!=='TEST_READ_ONLY'||view.window?.process?.toLowerCase()!=='notepad'||!/^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar(?:\+\+)?))?$/i.test(String(view.window?.title||''))||!Array.isArray(view.windows)||view.windows.length>1||view.windows.some(w=>w.hwnd!==view.window?.hwnd||w.title!==view.window?.title)||!Array.isArray(view.elements)||view.elements.some(e=>Array.isArray(e.can)&&e.can.length>0)))throw previewRefusal();
+      if(reviewerPreviewActive && previewAccounts.has(account) && !ownerSelectedView && (view.scope!=='SYNTHETIC_SCREEN_TEST'||view.control!=='TEST_READ_ONLY'||view.window?.process?.toLowerCase()!=='notepad'||!/^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar(?:\+\+)?))?$/i.test(String(view.window?.title||''))||!Array.isArray(view.windows)||view.windows.length>1||view.windows.some(w=>w.hwnd!==view.window?.hwnd||w.title!==view.window?.title)||!Array.isArray(view.elements)||view.elements.some(e=>Array.isArray(e.can)&&e.can.length>0)))throw previewRefusal();
+      if(ownerSelectedView&&previewAccounts.has(account)){
+        if(view.scope!=='EXPLICIT_ACTIVE_VIEW'||view.control!=='ACTIVE_VIEW_READ_ONLY'||!Number.isSafeInteger(view.window?.hwnd)||
+          !Array.isArray(view.windows)||view.windows.length!==1||view.windows[0]?.hwnd!==view.window.hwnd||
+          !Array.isArray(view.elements)||view.elements.some(e=>Array.isArray(e.can)&&e.can.length>0))throw previewRefusal();
+        const {viewId,at,window,control,scope,elements,omitted,windows,image,imageUnavailable}=view;
+        return screenAnswer({state:'OBSERVED'},{viewId,at,window,control,scope,elements,omitted,windows,
+          ...(ownerSelectedView.image?{image,imageUnavailable}:{})},ownerSelectedView.image);
+      }
       return screenAnswer({ state: 'OBSERVED' }, view, args.image !== 'no');
     },
     async jaco_act(account, args, token) {
@@ -1047,7 +1057,7 @@ export function createMcpGateway(options) {
       // must pass the explicit private preview gate before dispatcher invocation.
       const isExperimental = !VERIFIED_TOOLS.includes(definition.name);
       if (isExperimental && options.reviewerPreviewActive && definition.name==='jaco_see' && (args.window!==undefined||args.image!==undefined))
-        return failure(new Refusal('TOOL_NOT_VERIFIED','Owner screen proof only observes the designated disposable test window. Nothing was sent.'));
+        return failure(new Refusal('TOOL_NOT_VERIFIED',options.ownerSelectedView?'Owner-selected view cannot accept a window or image override. Nothing was sent.':'Owner screen proof only observes the designated disposable test window. Nothing was sent.'));
       if (isExperimental && options.reviewerPreviewActive && definition.name==='jaco_develop_status' && (args.jobId||args.assignmentId||args.goalId))
         return failure(new Refusal('TOOL_NOT_VERIFIED','Owner diagnostic preview exposes summary status only. Nothing was sent.'));
       if (isExperimental && !reviewerConnectionAllows(preview,definition.name,args))
@@ -1138,7 +1148,7 @@ export function createMcpGateway(options) {
               t.description = 'Private reviewer preview; not yet live verified. Explicitly select the authorized device. ' + t.description;
               t.inputSchema = { ...t.inputSchema, required: [...new Set([...t.inputSchema.required, 'computer'])] };
               if(options.reviewerPreviewActive && t.name==='jaco_see'){
-                t.description='Private owner screen proof: read only the specifically named disposable JACO-HARNESS-SCREEN-TEST.txt Notepad window after local screen and image approval; no other window or actions.';
+                t.description=options.ownerSelectedView?'Private owner-selected window: read only the explicitly selected window under the current bounded local grant. No other windows or actions.':'Private owner screen proof: read only the specifically named disposable JACO-HARNESS-SCREEN-TEST.txt Notepad window after local screen and image approval; no other window or actions.';
                 t.inputSchema={...t.inputSchema,properties:{computer:t.inputSchema.properties.computer},required:['computer']};
               } else if(options.reviewerPreviewActive && t.name==='jaco_develop_status'){
                 t.description='Private owner diagnostic: read workshop summary status only; no job, assignment or goal detail.';

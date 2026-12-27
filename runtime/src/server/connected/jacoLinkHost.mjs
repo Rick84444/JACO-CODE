@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
-import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement, validateOwnerScreenIntent, validateOwnerScreenIntentRevoke, validateOwnerScreenCandidates, validateOwnerScreenSelection } from '../../../../site/jacocode.com/link-protocol.mjs';
+import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement, validateOwnerScreenIntent, validateOwnerScreenIntentRevoke, validateOwnerScreenCandidates, validateOwnerScreenSelection, validateOwnerScreenReadDispatch } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
 // Cloudflare (jacocode.com) is the only production Link control plane: it owns account rooms,
@@ -75,7 +75,7 @@ const isLocal = input => {
  *   heartbeatMs?: number,
  *   identityProvider?: (()=>Promise<{name:string, machineId:string}>)|null
  *   capabilityVersion?: (()=>string|Promise<string>)|null,
- *   ownerScreen?: {candidates:(args:any)=>Promise<any>,approve:(args:any)=>string,revoke:(id:string)=>any}|null
+ *   ownerScreen?: {candidates:(args:any)=>Promise<any>,approve:(args:any)=>string,revoke:(id:string)=>any,read?:(args:any)=>Promise<any>}|null
  * }} [options]
  */
 export function createJacoLinkHost({
@@ -150,6 +150,34 @@ export function createJacoLinkHost({
       state='HOST_SCOPE_SELECTED';
     }catch{revokeOwnerScreenRow(row);}
     if(ownerScreenRowCurrent(candidate,row))try{candidate.send(json({type:'owner_screen_selection_ack',revision:row.intent.revision,deviceId:row.intent.deviceId,state}));}catch{revokeOwnerScreenRow(row);}
+  }
+  async function readOwnerScreen(candidate,payload){
+    if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
+    pruneOwnerScreenInbox();
+    const req=validateOwnerScreenReadDispatch(payload);
+    if(!req)return;
+    const respond=(status,body)=>{
+      if(socket!==candidate||candidate.readyState!==1)return;
+      const result=json({type:'rpc_result',id:req.id,status,body});
+      if(result.length<=MAX_RESPONSE_BYTES)candidate.send(result);
+      else candidate.send(json({type:'rpc_result',id:req.id,status:413,body:{error:'SCREEN_RESPONSE_TOO_LARGE'}}));
+    };
+    const row=ownerScreenInbox.get(req.revision);
+    if(!row?.intent||!ownerScreenRowCurrent(candidate,row)||!row.scopeId||row.intent.deviceId!==req.deviceId||
+      row.intent.holder!==req.holder||req.image!==(row.intent.scope==='read-image')||typeof ownerScreen?.read!=='function'){
+      respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});return;
+    }
+    if(row.reading){respond(409,{error:'SCREEN_ACTIVE_VIEW_BUSY'});return;}
+    row.reading=true;pendingCalls++;
+    const scopeId=row.scopeId;
+    try{
+      const body=await ownerScreen.read({holder:req.holder,device:req.deviceId,grantId:scopeId,image:req.image});
+      if(!ownerScreenRowCurrent(candidate,row)||row.scopeId!==scopeId||body?.scope!=='EXPLICIT_ACTIVE_VIEW'||body.control!=='ACTIVE_VIEW_READ_ONLY'){
+        respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});return;
+      }
+      respond(200,{success:true,...body});
+    }catch{respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});}
+    finally{row.reading=false;pendingCalls--;}
   }
   function receiveOwnerScreenIntent(candidate,payload){
     if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
@@ -514,6 +542,7 @@ export function createJacoLinkHost({
         return;
       }
       if(payload?.type==='owner_screen_intent'){receiveOwnerScreenIntent(candidate,payload);return;}
+      if(payload?.type==='owner_screen_read_dispatch'){void readOwnerScreen(candidate,payload);return;}
       if(payload?.type==='owner_screen_select'){void selectOwnerScreen(candidate,payload);return;}
       if(payload?.type==='owner_screen_intent_revoke'){withdrawOwnerScreenIntent(candidate,payload);return;}
       if(payload?.type==='wake_request'){void helpWake(candidate,payload);return;}

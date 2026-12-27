@@ -587,7 +587,7 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
   const inbound=[],outbound=[],localCalls=[];let candidate,serverHost;
   const registry=createScreenViewGrants();
   const window={name:'Synthetic document',processName:'notepad',hwnd:7,processId:5,processBirth:'2026-12-27T18:00:00.0000000Z',windowRuntimeId:'42,7',className:'Notepad',rect:{x:1,y:2,width:800,height:500}};
-  let approvedIds=[],mode='ok',verifyStarted=false,releaseVerify;
+  let approvedIds=[],mode='ok',verifyStarted=false,releaseVerify,readCalls=0,readMode='ok',readStarted=false,releaseRead;
   const host=createJacoLinkHost({file,ownerScreen:{
     candidates:async()=>({candidates:[window],authorize:()=>{},verify:async target=>{
       assert.deepEqual(target,window);verifyStarted=true;
@@ -596,6 +596,12 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
     }}),
     approve:args=>{const id=registry.operator.approveLocalSelection(args);approvedIds.push(id);return id;},
     revoke:id=>registry.operator.revoke(id),
+    read:async args=>{
+      registry.reader.authorize({id:args.grantId,holder:args.holder,device:args.device,image:args.image});readCalls++;readStarted=true;
+      if(readMode==='blocked')await new Promise(r=>{releaseRead=r;});
+      // Fixture intentionally returns late data after revoke; host/room must independently withhold.
+      return {scope:'EXPLICIT_ACTIVE_VIEW',control:'ACTIVE_VIEW_READ_ONLY',window:{hwnd:7,title:'Synthetic field',process:'notepad'},windows:[{hwnd:7,title:'Synthetic field',process:'notepad'}],elements:[]};
+    },
   },fetchImpl:async url=>{
     localCalls.push(String(url));return new Response('{}',{status:200});
   },schedule:()=>null,cancel:()=>{},websocketFactory:(url,options)=>{
@@ -645,7 +651,23 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
   assert.equal(grant.target.hwnd,window.hwnd);
   assert.throws(()=>registry.reader.authorize({id:approvedIds[0],holder:'b'.repeat(32),device:did,image:true}));
   assert.ok(!JSON.stringify(outbound).includes(approvedIds[0]),'scope identifier never leaves runtime');
-  assert.equal((await revoke()).status,200);
+  const reply=[], phone=new Socket('phone');
+  phone.attachment={role:'phone',assistant:true,ownerExempt:true,expiresAt:Date.now()+10000,sessionId:'internal-owner-read',pending:[],screenRead:{grant:grantId,revision:delivered.revision}};
+  phone.send=text=>reply.push(JSON.parse(text));r.sockets.push(phone);
+  const readId='aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+  await r.instance.webSocketMessage(phone,JSON.stringify({type:'owner_screen_read',id:readId,deviceId:did,image:true}));
+  await waitFor(()=>reply.some(x=>x.id===readId));
+  assert.equal(reply.find(x=>x.id===readId).body.scope,'EXPLICIT_ACTIVE_VIEW');assert.equal(readCalls,1);
+  assert.ok(!JSON.stringify(outbound).includes(approvedIds[0]));
+  const secondReply=[],phone2=new Socket('phone');
+  phone2.attachment={...phone.attachment,pending:[],screenRead:{grant:grantId,revision:delivered.revision}};
+  phone2.send=text=>secondReply.push(JSON.parse(text));r.sockets.push(phone2);
+  readMode='blocked';readStarted=false;
+  await r.instance.webSocketMessage(phone2,JSON.stringify({type:'owner_screen_read',id:'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',deviceId:did,image:true}));
+  await waitFor(()=>readStarted);
+  assert.equal((await revoke()).status,200);releaseRead();
+  await waitFor(()=>secondReply.length>0);
+  assert.equal(secondReply[0].status,403);assert.ok(!JSON.stringify(secondReply).includes('Synthetic field'));
   assert.throws(()=>registry.reader.authorize({id:approvedIds[0],holder,device:did,image:true}));assert.equal(host.pendingScreenIntents().length,0);assert.equal(await read(),null);
   assert.equal(inbound.filter(v=>v.type==='owner_screen_intent_revoke').length,1);
   candidate.emit('message',Buffer.from(JSON.stringify(delivered)));

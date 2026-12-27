@@ -293,3 +293,16 @@ export function validateOwnerScreenSelectionAck(v){
   if(!ownerScreenKeys(v,['type','revision','deviceId','state'])||v.type!=='owner_screen_selection_ack'||!ownerScreenRef(v)||!['HOST_SCOPE_SELECTED','HOST_SELECTION_REFUSED'].includes(v.state))return null;
   return {revision:v.revision,deviceId:v.deviceId,state:v.state};
 }
+
+// Distinct, private owner-selected view requests. Not a generic phone RPC route.
+const ownerScreenCallId=v=>typeof v==='string'&&/^[a-f0-9-]{36}$/.test(v);
+export function validateOwnerScreenReadRequest(v){
+  if(!ownerScreenKeys(v,['type','id','deviceId','image'])||v.type!=='owner_screen_read'||!ownerScreenCallId(v.id)||
+    typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||typeof v.image!=='boolean')return null;
+  return {id:v.id,deviceId:v.deviceId,image:v.image};
+}
+export function validateOwnerScreenReadDispatch(v){
+  if(!ownerScreenKeys(v,['type','id','revision','deviceId','holder','image'])||v.type!=='owner_screen_read_dispatch'||!ownerScreenCallId(v.id)||!ownerScreenRef(v)||
+    typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||typeof v.image!=='boolean')return null;
+  return {id:v.id,revision:v.revision,deviceId:v.deviceId,holder:v.holder,image:v.image};
+}

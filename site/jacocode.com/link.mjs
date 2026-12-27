@@ -7,7 +7,7 @@ import { linkEnabled, privateOwner, privateLinkReady, desktopLinkPreviewEnabled,
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { createGrantStore } from './oauth-grant-store.mjs';
 import { TERMS_VERSION } from './terms.mjs';
-import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateHostProgress, validateHostWork, validateHostScreen, validateAuraCallRequest, negotiateLinkCapabilities, validateOwnerScreenIntentAck, validateOwnerScreenCandidates, validateOwnerScreenSelection, validateOwnerScreenSelectionAck } from './link-protocol.mjs';
+import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateHostProgress, validateHostWork, validateHostScreen, validateAuraCallRequest, negotiateLinkCapabilities, validateOwnerScreenIntentAck, validateOwnerScreenCandidates, validateOwnerScreenSelection, validateOwnerScreenSelectionAck, validateOwnerScreenReadRequest } from './link-protocol.mjs';
 import { MAX_DEVICES, DEVICE_LIMIT_MESSAGE, billingConfigured, verifyStripeSignature, paidPlanFromEvent, createCheckout, planState, extendPaid } from './billing.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
@@ -476,6 +476,19 @@ export class JacoLinkRoom {
         paidUntil:Math.max(paidUntil,saved?.paidUntil||0)});
     });
   }
+  async selectedScreenAuthority(grantId){
+    const owner=privateOwner(this.env),binding=owner?await sha('owner:'+owner):null;
+    if(!binding||typeof grantId!=='string'||!/^[A-Za-z0-9_-]{22,43}$/.test(grantId))return null;
+    const terms=await this.ctx.storage.get('terms');
+    if(terms?.version!==TERMS_VERSION||terms.fullAccess!==true)return null;
+    const selected=await createGrantStore(this.ctx.storage).readSelectedScreenView({id:grantId,ownerBinding:binding});
+    if(!selected||!await this.ctx.storage.get('device:'+selected.deviceId)||await this.ctx.storage.get('revoked:'+selected.deviceId))return null;
+    const hosts=this.sockets('host').filter(ws=>{
+      const h=ws.deserializeAttachment();return h.deviceId===selected.deviceId&&h.sessionId===selected.hostSessionId&&h.expiresAt>Date.now();
+    });
+    if(hosts.length!==1)return null;
+    return {selected,host:hosts[0]};
+  }
   async fetch(request) {
     const url=new URL(request.url);
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url,await this.ownerExempt(request));
@@ -717,7 +730,16 @@ export class JacoLinkRoom {
       return json({error:'TOO_MANY_PHONES'},429);
     const sessionExpiry=Number(request.headers.get('x-jaco-link-session-exp')||0);
     const ownerExempt=role==='phone'&&await this.ownerExempt(request);
-    const attachment={role,...(assistant?{assistant}:{}),...(ownerExempt?{ownerExempt:true}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
+    const screenGrant=request.headers.get('x-jaco-link-selected-grant'),screenRevision=request.headers.get('x-jaco-link-selected-revision');
+    let screenRead=null;
+    if(screenGrant||screenRevision){
+      if(!assistant||!ownerExempt||request.headers.get('x-jaco-link-owner-exempt')!=='1'||!Number.isSafeInteger(sessionExpiry)||sessionExpiry<=Date.now())
+        return json({error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'},403);
+      const authority=await this.selectedScreenAuthority(screenGrant);
+      if(!authority||authority.selected.revision!==screenRevision)return json({error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'},403);
+      screenRead={grant:screenGrant,revision:screenRevision};
+    }
+    const attachment={role,...(assistant?{assistant}:{}),...(ownerExempt?{ownerExempt:true}:{}),...(screenRead?{screenRead}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
       ...(role==='host'?{netId:(request.headers.get('x-jaco-link-net')||'').slice(0,64)}:{}),
       expiresAt:role==='host'?expiresAt:(sessionExpiry||null),pending:[]};
     // Render injects an HTTPS/WSS adapter; Cloudflare keeps its native upgrade.
@@ -871,6 +893,26 @@ export class JacoLinkRoom {
     const info=ws.deserializeAttachment();
     if(info?.role==='phone'){
       if(info.expiresAt&&info.expiresAt<=Date.now()){ws.close(4003,'Session expired');return;}
+      if(info.screenRead){
+        const valid=validateOwnerScreenReadRequest(value);
+        if(!valid||!info.assistant||!info.ownerExempt||info.pending?.length||info.screenRead.used)
+          return this.send(ws,{type:'rpc_result',id:String(value?.id||''),status:403,body:{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}});
+        // Reserve the one read on this exact internal socket before awaiting any authority lookup.
+        ws.serializeAttachment({...info,screenRead:{...info.screenRead,used:true}});
+        const auth=await this.selectedScreenAuthority(info.screenRead.grant);
+        if(!auth||auth.selected.revision!==info.screenRead.revision||auth.selected.deviceId!==valid.deviceId||
+          valid.image!==(auth.selected.scope==='read-image')||!this.sockets('phone').includes(ws)||!this.sockets('host').includes(auth.host))
+          return this.send(ws,{type:'rpc_result',id:valid.id,status:403,body:{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}});
+        const phones=this.sockets('phone');
+        if(phones.reduce((n,phone)=>n+(phone.deserializeAttachment()?.pending?.length||0),0)>=40)
+          return this.send(ws,{type:'rpc_result',id:valid.id,status:429,body:{error:'TOO_MANY_PENDING_REQUESTS'}});
+        if(phones.some(phone=>phone.deserializeAttachment()?.pending?.some(p=>p.id===valid.id)))
+          return this.send(ws,{type:'rpc_result',id:valid.id,status:409,body:{error:'DUPLICATE_REQUEST_ID'}});
+        const current=ws.deserializeAttachment();
+        ws.serializeAttachment({...current,pending:[{id:valid.id,hostSessionId:auth.selected.hostSessionId,at:Date.now(),screenRead:true}]});
+        this.send(auth.host,{type:'owner_screen_read_dispatch',id:valid.id,revision:auth.selected.revision,deviceId:valid.deviceId,holder:auth.selected.holder,image:valid.image});
+        return;
+      }
       if(value?.type==='wake'){
         const count=this.counters.get(ws)||{start:Date.now(),used:0};
         if(Date.now()-count.start>60_000){count.start=Date.now();count.used=0;}
@@ -1018,6 +1060,13 @@ export class JacoLinkRoom {
         const held=(a?.pending||[]).find(p=>p.id===value.id&&p.hostSessionId===info.sessionId);
         if(!held)continue;
         phone.serializeAttachment({...a,pending:a.pending.filter(p=>p!==held)});
+        if(held.screenRead){
+          const auth=a.screenRead&&await this.selectedScreenAuthority(a.screenRead.grant);
+          if(!auth||auth.selected.revision!==a.screenRead.revision||auth.selected.hostSessionId!==info.sessionId||
+            a.expiresAt<=Date.now()||!this.sockets('phone').includes(phone)){
+            this.send(phone,{type:'rpc_result',id:value.id,status:403,body:{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}});return;
+          }
+        }
         if(this.ctx.recordRpcResponse)await this.ctx.recordRpcResponse(info.deviceId,value.id,value.status).catch(()=>{});
         this.send(phone,value);
         return;

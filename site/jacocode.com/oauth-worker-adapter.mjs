@@ -13,7 +13,7 @@ const ORIGIN = 'https://jacocode.com';
 const RESOURCE_METADATA = new Set(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']);
 const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-server', '/oauth/authorize', '/oauth/token', '/oauth/revoke', '/oauth/register',
   '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token', '/link/v1/assistants/diagnostics', '/link/v1/assistants/diagnostics/revoke', '/link/v1/assistants/active-view', '/link/v1/assistants/active-view/revoke','/link/v1/assistants/active-view/select']);
-const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list', 'startDiagnosticPreview', 'readDiagnosticPreview', 'revokeDiagnosticPreview', 'requestScreenView', 'readScreenViewIntent', 'revokeScreenViewIntent'];
+const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list', 'startDiagnosticPreview', 'readDiagnosticPreview', 'revokeDiagnosticPreview', 'requestScreenView', 'readScreenViewIntent', 'readSelectedScreenView', 'revokeScreenViewIntent'];
 const GOAL_OPS = ['reserve', 'settle'];
 const GOAL_INTAKE_OPS = [...GOAL_OPS, 'intake'];
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
@@ -165,7 +165,7 @@ export async function handleGateway(request, env, url) {
     return json({ revoked: await grants(session.sub).revoke({ id }) });
   }
   const issuer = issuerFor();
-  let verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null;
+  let verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null, ownerSelectedView=null;
   // Resolve only the bearer that this request actually verified. The dynamic
   // lease belongs to one existing assistant grant, not every chat on the account.
   if(url.pathname==='/mcp'&&ownerDiagnostics){
@@ -177,9 +177,19 @@ export async function handleGateway(request, env, url) {
         const token=await verified;
         if(token?.exempt===true&&token.scopes.includes('jaco.read')&&await termsAccepted(token.sub)){
           const binding=await ownerBinding();
+          const selected=()=>grants(token.sub).readSelectedScreenView({id:token.grant,ownerBinding:binding});
+          const chosen=token.scopes.includes('jaco.tools')?await selected():null;
           const read=()=>grants(token.sub).readDiagnosticPreview({id:token.grant,ownerBinding:binding});
-          const active=await read();
-          if(active){
+          const active=chosen?null:await read();
+          if(chosen){
+            ownerSelectedView={grant:token.grant,revision:chosen.revision,image:chosen.scope==='read-image'};
+            reviewerPreviewConfig=JSON.stringify({subject:token.sub,deviceId:chosen.deviceId,issuedAtMs:chosen.issuedAtMs,expiresAtMs:chosen.expiresAtMs,tools:['jaco_see']});
+            reviewerPreviewActive=async current=>{
+              if(current?.grant!==token.grant||current?.sub!==token.sub||current?.exempt!==true||!await termsAccepted(token.sub))return false;
+              const latest=await selected();
+              return latest?.revision===chosen.revision&&latest.deviceId===chosen.deviceId&&latest.hostSessionId===chosen.hostSessionId&&latest.scope===chosen.scope;
+            };
+          }else if(active){
             reviewerPreviewConfig=JSON.stringify({subject:token.sub,deviceId:active.deviceId,issuedAtMs:active.issuedAtMs,expiresAtMs:active.expiresAtMs,
               tools:active.mode==='screen-proof'?['jaco_see']:['jaco_identity','jaco_develop_status']});
             reviewerPreviewActive=async current=>{
@@ -193,7 +203,7 @@ export async function handleGateway(request, env, url) {
     }
   }
   const gateway = createMcpGateway({
-    origin, verify, reviewerPreviewConfig, reviewerPreviewActive, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
+    origin, verify, reviewerPreviewConfig, reviewerPreviewActive, ownerSelectedView, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt, exempt: token.exempt === true }),
     assistants: token => grants(token.sub).list({}),
     goals: token => admissionOps(env, token, GOAL_INTAKE_OPS, '/goals'),

@@ -2417,12 +2417,22 @@ test('runtime identity diagnostic: actual Worker distinguishes disabled discover
   assert.equal(pc.probes.length,3);assert.equal(c.toolAccess.catalogTotal,VERIFIED_TOOLS.length);
 });
 
-test('owner active-view intent is exact-grant, typed read-only scope, device-bound, nonrenewable and never authorizes tools',async()=>{
+test('owner active-view selected scope is exact-grant, device-bound, read-only and gated by live runtime identity',async()=>{
   const sub='owner-active-view-intent',email=sub+'@example.invalid',w=world({LINK_OWNER_EMAIL:email},{roomEnvironment:true});
   const conn=await w.connect(sub), other=await w.connect(sub), readOnly=await w.connect(sub,{ticked:['jaco.read']}), outsider=await w.connect('outsider-active-view');
   const token=conn.tokens.access_token;
+  const {encodePng}=await import('../../runtime/src/server/connected/liveImage.mjs');
+  const png=encodePng({width:8,height:8,data:Buffer.alloc(8*8*3,40)}).toString('base64');
+  let fenced=false,late=false,lateRevoke;
   const pc=await w.pc(sub,async rpc=>{
-    assert.equal(rpc.path,'/api/runtime/identity');return identityFixture();
+    if(rpc.type==='owner_screen_read_dispatch'){
+      assert.equal(rpc.holder,await screenHolderFor(sub,id));assert.equal(rpc.deviceId,PC);assert.equal(rpc.image,true);
+      if(late)lateRevoke=await post(revoke,{id});
+      const window={hwnd:7,title:'Synthetic selected browser',process:'chrome'};
+      return {status:200,body:{success:true,scope:'EXPLICIT_ACTIVE_VIEW',control:'ACTIVE_VIEW_READ_ONLY',viewId:'view-0123456789ab',window,windows:[window],elements:[{n:1,label:'Synthetic field',can:[]}],
+        image:{mimeType:'image/png',data:png,width:8,height:8,scale:1,at:new Date().toISOString(),frame:1}}};
+    }
+    assert.equal(rpc.path,'/api/runtime/identity');const x=identityFixture();x.body.capabilities.screenActiveViewFenced=fenced;return x;
   });
   const listOwner=async()=>await (await w.fetch('/link/v1/assistants',{headers:{cookie:conn.cookie}})).json();
   const assistants=(await listOwner()).assistants;
@@ -2517,12 +2527,30 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
     const denied=await w.call(token,name,name==='jaco_act'?{computer:PC,viewId:'view-aaaaaaaaaaaa',element:'1',action:'click',requestId:'fixture-active-view-denied'}:{computer:PC});
     assert.equal(denied.structuredContent.error,'TOOL_NOT_VERIFIED');assert.ok(!denied.content.some(x=>x.type==='image'));
   }
-  assert.equal(pc.seen.length,0,'no local dispatch or capture');
-  // Existing diagnostics stay independent; pending intent does not add a preview.
-  assert.equal((await post('/link/v1/assistants/diagnostics',{id,deviceId:PC})).status,200);
+  assert.equal(pc.seen.length,0,'old runtime marker never dispatches');
+  fenced=true;
   const names=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
-  assert.ok(names.includes('jaco_identity')&&!names.includes('jaco_see')&&!names.includes('jaco_act'));
-  const r=await post(revoke,{id});assert.equal(r.status,200);assert.equal((await r.json()).revoked,true);
+  assert.ok(names.includes('jaco_see')&&!names.includes('jaco_act'));
+  for(const access of [other.tokens.access_token,outsider.tokens.access_token]){
+    const names=(await(await w.rpc(access,'tools/list',{})).json()).result.tools.map(t=>t.name);assert.ok(!names.includes('jaco_see'));
+  }
+  for(const invalid of [{computer:PC2},{computer:PC,window:'7'},{computer:PC,image:'no'}]){
+    const denied=await w.call(token,'jaco_see',invalid);assert.ok(!denied.content.some(x=>x.type==='image'));
+  }
+  const ordinaryPhone=room.socket({role:'phone',expiresAt:Date.now()+10000,pending:[]},()=>{});
+  await room.object.webSocketMessage(ordinaryPhone,JSON.stringify({type:'owner_screen_read',id:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',deviceId:PC,image:true}));ordinaryPhone.close();
+  assert.equal(pc.seen.length,0);
+  const good=await w.call(token,'jaco_see',{computer:PC});
+  assert.equal(good.structuredContent.scope,'EXPLICIT_ACTIVE_VIEW');assert.equal(good.content.find(x=>x.type==='image')?.data,png);
+  assert.equal(pc.seen.length,1);assert.equal(pc.seen[0].type,'owner_screen_read_dispatch');
+  late=true;
+  const denied=await w.call(token,'jaco_see',{computer:PC});
+  assert.ok(!denied.content.some(x=>x.type==='image'));assert.ok(!JSON.stringify(denied).includes('Synthetic field'));
+  assert.equal(lateRevoke.status,200);assert.equal((await lateRevoke.json()).revoked,true);
+  // Existing diagnostic behavior resumes after the independent active-view scope is withdrawn.
+  assert.equal((await post('/link/v1/assistants/diagnostics',{id,deviceId:PC})).status,200);
+  const diagNames=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  assert.ok(diagNames.includes('jaco_identity')&&!diagNames.includes('jaco_see')&&!diagNames.includes('jaco_act'));
   assert.equal(pc.screenIntents.length,3);
   assert.equal(pc.screenIntents[2].type,'owner_screen_intent_revoke');assert.equal(pc.screenIntents[2].revision,stored.revision);
   assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
