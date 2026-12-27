@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {makeDesktopTaskButton,desktopTaskButtonState} from '../../site/jacocode.com/public/link/desktop-taskbar.mjs';
-import {DESKTOP_APPS,desktopAppCatalog,parseDesktopCommand,parseDesktopDirectives,validateDesktopWindow} from '../../runtime/src/lib/workspaceActions.mjs';
+import {DESKTOP_APPS,focusedWorkspaceUrl,desktopAppCatalog,parseDesktopCommand,parseDesktopDirectives,validateDesktopWindow} from '../../runtime/src/lib/workspaceActions.mjs';
 const stage=fs.readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
 const code=stage.slice(stage.indexOf('function createGalleryDesktop(){'),stage.indexOf("\nif (detached) {",stage.indexOf("function createGalleryDesktop(){")));
 class Element {
@@ -20,7 +20,7 @@ class Element {
 function fixture(overrides={}){
  const ids=new Map(),$=id=>{if(!ids.has(id))ids.set(id,new Element());return ids.get(id);};
  let compact=false;
- const context={$,makeDesktopTaskButton,desktopTaskButtonState,gameboardMark:size=>{const el=new Element('span');el.className='gameboard-mark';el.dataset.size=String(size);return el;},DESKTOP_APPS,validateDesktopWindow,desktopAppCatalog,PANELS:{mission:{title:'Gameboard'},tools:{title:'Live activity'},browser:{title:'Browser'},'term:node':{title:'Node'}},holo:id=>({el:$(id)}),aura:{setCompact:v=>compact=v},document:{body:new Element(),createElement:tag=>new Element(tag),addEventListener(){}},setInterval(){return 1;},addEventListener(){},refreshBoard(){},refreshTabs(){},refreshBrowserView(){},saveWorkspaceLayout(){},gallery:null,boardWindow:'open'};
+ const context={$,activeDesktop:()=>({layout:{planId:"goal:fixture"}}),focusedWorkspaceUrl,makeDesktopTaskButton,desktopTaskButtonState,gameboardMark:size=>{const el=new Element('span');el.className='gameboard-mark';el.dataset.size=String(size);return el;},DESKTOP_APPS,validateDesktopWindow,desktopAppCatalog,PANELS:{mission:{title:'Gameboard'},tools:{title:'Live activity'},browser:{title:'Browser'},'term:node':{title:'Node'}},holo:id=>({el:$(id)}),aura:{setCompact:v=>compact=v},document:{body:new Element(),createElement:tag=>new Element(tag),addEventListener(){}},setInterval(){return 1;},addEventListener(){},refreshBoard(){},refreshTabs(){},refreshBrowserView(){},saveWorkspaceLayout(){},gallery:null,boardWindow:'open'};
  Object.assign(context,overrides);
  const g=vm.runInNewContext(code+'\ncreateGalleryDesktop()',context);
  context.gallery=g;
@@ -58,7 +58,7 @@ test('startup and file access use existing runtime routes; webcam and resize are
 
 test('taskbar focuses a background window, minimizes only foreground, and removes closed apps',()=>{
  const f=fixture();f.g.open('mission');f.g.open('term:node');
- const task=()=>f.$('galleryRunning').children.find(e=>e.textContent==='Gameboard');
+ const task=()=>f.$('galleryRunning').children.find(e=>e.textContent==='Intelligence Connect');
  assert.ok(task());task().events.click();assert.equal(f.g.isOpen('mission'),true);
  task().events.click();assert.equal(f.g.isOpen('mission'),false);assert.ok(task());
  task().events.click();assert.equal(f.g.isOpen('mission'),true);
@@ -185,4 +185,20 @@ test('open chat remains above manually focused and background work windows',()=>
  f.g.open('tools',{background:true});
  assert.equal(win('approvals').dataset.active,'true');
  assert.ok(Number(win('approvals').style.zIndex)>Number(win('chat').style.zIndex),'background work must not obscure an active approval');
+});
+
+test('Desktop mission and Cognitive Lab mount canonical focused UI and retain workspace goal routing',()=>{
+ let planId='goal:first';
+ const f=fixture({activeDesktop:()=>({layout:{planId}})});
+ f.g.open('mission');f.g.open('lab');
+ const win=id=>f.$('galleryDesktop').children.find(e=>e.dataset.app===id);
+ const frame=id=>win(id).children[1].children.find(e=>e.tag==='iframe');
+ assert.equal(frame('mission').getAttribute('src'),'/ide?surface=intelligence-connect&goalId=goal%3Afirst');
+ assert.equal(frame('lab').getAttribute('src'),'/ide?surface=cognitive-lab&goalId=goal%3Afirst');
+ planId=null;f.g.refreshSharedWorkspaces();
+ assert.equal(frame('mission').getAttribute('src'),'/ide?surface=intelligence-connect&unlinked=1');
+ assert.equal(frame('lab').getAttribute('src'),'/ide?surface=cognitive-lab&unlinked=1');
+ f.g.visibility('lab','minimized');assert.equal(frame('lab'),undefined);
+ f.g.open('lab');assert.equal(frame('lab').getAttribute('src'),'/ide?surface=cognitive-lab&unlinked=1');
+ assert.equal(f.g.isOpen('mission'),true);
 });
