@@ -1,3 +1,4 @@
+import { createScreenViewGrants } from '../../runtime/src/server/screen/screenViewGrants.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ const button = (name, extra = {}) => ({ name, automationId: '', controlType: 'Bu
 const field = (name, extra = {}) => ({ ...button(name), controlType: 'Edit', className: 'Edit', patterns: ['Value'], value: '', ...extra });
 
 // A desktop with the same contract as the Windows bridge. The executor below runs the real target lock.
-function desktop({ grant = GRANT, images = true } = {}) {
+function desktop({ grant = GRANT, images = true, activeViewGrants = null, frameWaitMs = 4000 } = {}) {
   const d = { clock: Date.now(), grant, images, log: [], typed: [], beforeExecute: null,
     windows: [{ hwnd: 7, processId: 70, processName: 'notepad', name: 'Notes', rect: { x: 100, y: 100, width: 640, height: 360 }, children: [button('Save'), field('Body')] }] };
   const find = hwnd => d.windows.find(w => hwnd === undefined ? true : w.hwnd === hwnd);
@@ -36,7 +37,7 @@ function desktop({ grant = GRANT, images = true } = {}) {
   d.png = encodePng({ width: 1280, height: 720, data: noise });
   let seq = 0;
   d.frame = () => ({ state: 'OK', sessionId: 1, png: d.png, width: 1280, height: 720, capture: { x: 0, y: 0, width: 1920, height: 1080 }, at: new Date().toISOString(), seq: ++seq });
-  d.session = createScreenSession({ taskEnabled: () => true, observe: d.observe, execute: d.execute, grant: () => d.grant, frame: () => d.frame(), imagesAllowed: () => d.images, blockedProcesses: ['keepass'], now: () => d.clock,
+  d.session = createScreenSession({ activeViewGrants, frameWaitMs, taskEnabled: () => true, observe: d.observe, execute: d.execute, grant: () => d.grant, frame: () => d.frame(), imagesAllowed: () => d.images, blockedProcesses: ['keepass'], now: () => d.clock,
     listWindows: async () => ({ ok: true, data: { windows: d.windows.map(({ children, ...w }) => w), stack: d.windows.map(({ hwnd, processId, rect }) => ({ hwnd, processId, rect })) } }) });
   return d;
 }
@@ -318,4 +319,90 @@ test('scoped reviewer proof withholds all results after target or grant changes 
   d.windows[0].name='JACO-HARNESS-SCREEN-TEST.txt - Notepad';
   d.frame=()=>{d.grant={...GRANT,enabled:false};return frame()};
   await assert.rejects(d.session.see({proof:true}),/SCREEN_PROOF_WINDOW_NOT_GRANTED/);
+});
+
+// This registry is private to the server. No endpoint or model can approve a selection.
+const ACTIVE_HOLDER='a'.repeat(32), ACTIVE_DEVICE='pc-fixture-one';
+function scopedDesktop({image=true}={}) {
+  let clock=1700000000000;
+  const registry=createScreenViewGrants({now:()=>clock});
+  const d=desktop({activeViewGrants:registry.reader,frameWaitMs:500});
+  d.windows.push({hwnd:9,processId:90,processName:'chrome',name:'PRIVATE_OTHER_WINDOW',rect:{x:1200,y:100,width:300,height:200},children:[field('PRIVATE_OTHER_CONTENT')]});
+  const id=registry.operator.approveLocalSelection({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],image,ttlMs:1000});
+  const args={holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,grantId:id,image,authorize:()=>{}};
+  return {d,registry,id,args,advance:()=>{clock+=1001;},rollback:()=>{clock-=1;}};
+}
+test('explicit active view: exact approved holder/device/window, read-only and no other window enumeration',async()=>{
+  const {d,registry,id,args}=scopedDesktop();
+  assert.equal(registry.reader.approveLocalSelection,undefined);
+  assert.throws(()=>registry.operator.approveLocalSelection({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],image:true,ttlMs:900001}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  const v=await d.session.seeActiveView(args);
+  assert.equal(v.scope,'EXPLICIT_ACTIVE_VIEW');assert.equal(v.control,'ACTIVE_VIEW_READ_ONLY');
+  assert.equal(v.window.hwnd,7);assert.deepEqual(v.windows.map(x=>x.hwnd),[7]);
+  assert.ok(v.image && v.elements.every(e=>e.can.length===0));
+  assert.ok(!JSON.stringify(v).includes('PRIVATE_OTHER'));assert.ok(!JSON.stringify(v).includes(id));
+  await assert.rejects(d.session.act({holder:ACTIVE_HOLDER,viewId:v.viewId,element:numberOf(v,'Body'),action:'type',text:'not allowed'}),/SCREEN_ACTIVE_VIEW_READ_ONLY/);
+  await assert.rejects(d.session.act({holder:ACTIVE_HOLDER,viewId:v.viewId,element:numberOf(v,'Body'),action:'type',text:'again'}),/SCREEN_ACTIVE_VIEW_READ_ONLY/);
+  assert.equal(d.log.length,0);
+});
+test('explicit active view: unissued, wrong holder/device, expired/revoked replay and image scope refuse before frame',async()=>{
+  const {d,registry,id,args,advance}=scopedDesktop({image:false});
+  let frames=0;d.frame=()=>{frames++;throw Error('must not capture')};
+  for(const bad of [{...args,authorize:undefined},{...args,grantId:'unissued'},{...args,holder:'b'.repeat(32)},{...args,device:'pc-fixture-two'},{...args,image:true}]) {
+    await assert.rejects(d.session.seeActiveView(bad),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  }
+  const read=await d.session.seeActiveView(args);assert.equal(read.image,undefined);
+  assert.equal(frames,0);
+  advance();await assert.rejects(d.session.seeActiveView(args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  const next=registry.operator.approveLocalSelection({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],image:false,ttlMs:1000});
+  assert.equal(registry.operator.revoke(next),true);
+  await assert.rejects(d.session.seeActiveView({...args,grantId:next}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  await assert.rejects(desktop().session.seeActiveView({...args,grantId:id}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  assert.equal(frames,0);assert.equal(d.log.length,0);
+  const rolled=scopedDesktop({image:false});rolled.rollback();
+  await assert.rejects(rolled.d.session.seeActiveView(rolled.args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+});
+test('explicit active view: target drift or grant revocation in flight withholds the entire result',async()=>{
+  for (const change of ['title','pid','rect','revoke','process','desktop-grant']) {
+    const {d,registry,id,args}=scopedDesktop();const frame=d.frame;
+    d.frame=()=>{
+      if(change==='title')d.windows[0].name='OTHER_PRIVATE_TITLE';
+      if(change==='pid')d.windows[0].processId=71;
+      if(change==='rect')d.windows[0].rect={...d.windows[0].rect,x:101};
+      if(change==='process')d.windows[0].processName='chrome';
+      if(change==='revoke')registry.operator.revoke(id);
+      if(change==='desktop-grant')d.grant={...GRANT,enabled:false};
+      return frame();
+    };
+    await assert.rejects(d.session.seeActiveView(args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+    assert.equal(d.log.length,0);
+  }
+});
+test('explicit active view: wrong target before capture and stale frame never leak pixels',async()=>{
+  const changed=scopedDesktop();changed.d.windows[0].name='PRIVATE_NEW_TITLE';
+  let captures=0;changed.d.frame=()=>{captures++;throw Error('must not capture')};
+  await assert.rejects(changed.d.session.seeActiveView(changed.args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  assert.equal(captures,0);
+  const stale=scopedDesktop();stale.d.frame=()=>({state:'STALE',error:'WITNESS_FRAME_NOT_NEW'});
+  const view=await stale.d.session.seeActiveView(stale.args);
+  assert.equal(view.image,undefined);assert.equal(view.imageUnavailable,'WITNESS_FRAME_NOT_NEW');
+  assert.deepEqual(view.windows.map(x=>x.hwnd),[7]);
+});
+test('explicit active view: missing target never falls back to another window',async()=>{
+  const {d,args}=scopedDesktop({image:false});d.windows.shift();
+  await assert.rejects(d.session.seeActiveView(args),/SCREEN_WINDOW_NOT_FOUND/);
+});
+test('explicit active view uses real workspace scope admission and rechecks mandate during frame',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-active-view-revoke-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const project=path.join(dir,'project');fs.mkdirSync(project);
+  const {d,args}=scopedDesktop();
+  const ws=createLinkWorkspace({file:path.join(dir,'state','access.json'),root:()=>project,protectedRoots:[path.join(dir,'state')],queue:()=>{},screen:d.session});
+  await assert.rejects(ws.screenSeeActiveView(args),/WORKSPACE_TOOLS_OFF/);
+  ws.setAccess('act');ws.setMandate({purpose:'synthetic read only',scope:['read'],folder:project});
+  await assert.rejects(ws.screenSeeActiveView(args),/MANDATE_REQUIRED/);
+  ws.setMandate({purpose:'synthetic scoped view',scope:['read','screen'],folder:project});
+  const view=await ws.screenSeeActiveView(args);assert.equal(view.scope,'EXPLICIT_ACTIVE_VIEW');
+  const frame=d.frame;d.frame=()=>{ws.revokeMandate();return frame();};
+  await assert.rejects(ws.screenSeeActiveView(args),/SCREEN_WORKSPACE_ACCESS_CHANGED/);
+  assert.equal(d.log.length,0);
 });
