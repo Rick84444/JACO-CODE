@@ -118,17 +118,42 @@ function Get-ProcessNameSafe {
   try { return (Get-Process -Id $ProcessId -ErrorAction Stop).ProcessName } catch { return $null }
 }
 
+# A PID by itself can be reused. Scoped active-view approval requires positive
+# process-incarnation evidence, not a guessed title or an unavailable timestamp.
+function Get-ProcessIdentitySafe {
+  param([int]$ProcessId)
+  $identity = [ordered]@{ processName = $null; processBirth = $null }
+  if ($ProcessId -le 0) { return $identity }
+  try {
+    $process = Get-Process -Id $ProcessId -ErrorAction Stop
+    $identity.processName = $process.ProcessName
+    try {
+      $birth = $process.StartTime.ToUniversalTime().ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
+      if (-not $process.HasExited) { $identity.processBirth = $birth }
+    } catch { }
+  } catch { }
+  return $identity
+}
+
 function Get-WindowDescriptor {
   param($Element)
   $current = $Element.Current
-  $processName = Get-ProcessNameSafe -ProcessId $current.ProcessId
+  $identity = Get-ProcessIdentitySafe -ProcessId $current.ProcessId
   $descriptor = [ordered]@{
     name        = $current.Name
-    processName = $processName
+    processName = $identity.processName
     processId   = [int]$current.ProcessId
+    processBirth = $identity.processBirth
     className   = $current.ClassName
     hwnd        = [int64]$current.NativeWindowHandle
   }
+
+  # UIA runtime identity is evidence for the currently observed window only.
+  # Some providers cannot give it; leave it absent and let scoped selection refuse.
+  try {
+    $runtimeId = @($Element.GetRuntimeId())
+    if ($runtimeId.Count -gt 0) { $descriptor.windowRuntimeId = ($runtimeId -join ',') }
+  } catch { }
 
   # Top-level geometry is observation evidence, not an actuation target. It lets
   # the perception layer derive a fresh visual ROI after a window has moved,
@@ -490,10 +515,35 @@ function Get-ExpectedMismatch {
   return $null
 }
 
+# Exact selected task window incarnation, checked in the native actuator immediately before use.
+function Test-ExpectedWindowIncarnation {
+  param($WindowElement, $Expected)
+  try {
+    if ($null -eq $Expected) { return $false }
+    $w = Get-WindowDescriptor -Element $WindowElement
+    if ([int64]$Expected.hwnd -le 0 -or [int64]$w.hwnd -ne [int64]$Expected.hwnd -or [int]$w.processId -ne [int]$Expected.processId) { return $false }
+    if ([string]::IsNullOrWhiteSpace([string]$Expected.processBirth) -or [string]::IsNullOrWhiteSpace([string]$Expected.windowRuntimeId) -or
+      [string]::IsNullOrWhiteSpace([string]$Expected.className) -or [string]::IsNullOrWhiteSpace([string]$Expected.process) -or
+      [string]::IsNullOrWhiteSpace([string]$Expected.title) -or $null -eq $Expected.rect -or $null -eq $w.rect) { return $false }
+    if (-not (Test-SameText -Left ([string]$Expected.process) -Right ([string]$w.processName).ToLowerInvariant()) -or
+      -not (Test-SameText -Left ([string]$Expected.title) -Right ([string]$w.name)) -or
+      -not (Test-SameText -Left ([string]$Expected.processBirth) -Right ([string]$w.processBirth)) -or
+      -not (Test-SameText -Left ([string]$Expected.windowRuntimeId) -Right ([string]$w.windowRuntimeId)) -or
+      -not (Test-SameText -Left ([string]$Expected.className) -Right ([string]$w.className))) { return $false }
+    foreach ($k in @('x','y','width','height')) {
+      if ($null -eq $Expected.rect.$k -or $null -eq $w.rect.$k -or [double]$Expected.rect.$k -ne [double]$w.rect.$k) { return $false }
+    }
+    return $true
+  } catch { return $false }
+}
+
 function Confirm-Expected {
   param($WindowElement, $Value = $null)
   if (-not $request.PSObject.Properties['expected']) { return }
   $current = $WindowElement.Current
+  if ($request.expected.PSObject.Properties['windowIncarnation'] -and -not (Test-ExpectedWindowIncarnation -WindowElement $WindowElement -Expected $request.expected.windowIncarnation)) {
+    Write-Response (New-Response -Ok $false -Refusal 'DESKTOP_TRACTION_WINDOW_CHANGED'); exit 0
+  }
   $mismatch = Get-ExpectedMismatch -Expected $request.expected -Title ([string]$current.Name) -ProcessId $current.ProcessId -Value $Value
   if ($mismatch) { Write-Response (New-Response -Ok $false -Refusal $mismatch); exit 0 }
 }

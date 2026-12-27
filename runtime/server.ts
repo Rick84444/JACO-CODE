@@ -42,6 +42,7 @@ import { createDesktopRouter } from './src/server/desktop/router.js';
 import { desktopTakeoverState } from './src/server/desktop/desktopTakeover.mjs';
 import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES, BLOCKED_TITLE_PATTERN } from './src/server/desktop/desktopHandsOff.js';
 import { createScreenSession } from './src/server/screen/screenSession.mjs';
+import { createScreenViewGrants } from './src/server/screen/screenViewGrants.mjs';
 import { createScreenControl } from './src/server/screen/screenControl.mjs';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
@@ -1089,6 +1090,11 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // only an optional outbound customer transport; no local port or tunnel exposed.
   let mailWaiting: () => string[] = () => []; // set when the shared memory exists
   let jacoLink: ReturnType<typeof createJacoLinkHost> | null = null;
+  const screenViewGrants = createScreenViewGrants();
+  // Only authenticated owner selection over the current paired host socket holds this operator facet.
+  let ownerScreenCandidates: ((args: {image:boolean}) => Promise<any>) | null = null;
+  let ownerScreenRead: ((args:any) => Promise<any>) | null = null;
+  let ownerScreenAction: ((args:any) => Promise<any>) | null = null;
   const computerHealth = createComputerHealth({
     linkState: () => String(jacoLink?.status?.()?.state || ''),
     reconnectLink: async () => { if (!jacoLink) throw new Error('LINK_HOST_UNAVAILABLE'); jacoLink.stop(); jacoLink.resume(); },
@@ -1106,6 +1112,17 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       healthProvider: () => computerHealth.snapshot(),
       mailProvider: () => mailWaiting(),
       identityProvider: () => readMachineIdentity(),
+      ownerScreen: {
+        candidates: async (args: {image:boolean}) => {
+          if (!ownerScreenCandidates) throw new Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');
+          return ownerScreenCandidates(args);
+        },
+        approve: screenViewGrants.operator.approveLocalSelection,
+        approveTask: screenViewGrants.operator.approveLocalTask,
+        revoke: screenViewGrants.operator.revoke,
+        read: async (args:any) => {if (!ownerScreenRead) throw new Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED'); return ownerScreenRead(args);},
+        action: async (args:any) => {if(!ownerScreenAction) throw new Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED'); return ownerScreenAction(args);},
+      },
       // Optional, additive metadata only. Read the same bundled release version used by runtime identity.
       capabilityVersion: process.env.JACO_LINK_CAPABILITIES !== '0'
         ? () => JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version
@@ -1816,7 +1833,7 @@ const notifyPhone = async (action) => {
       relayProtocol: 'JACO-SEMANTIC-RELAY/1',
       // Capability truth for preflight: chats and the gateway read this instead of calling a tool
       // that can only refuse. Same consent the workshop routes enforce, one truth.
-      capabilities: { linkConnectionShareFenced: true, screenProofFenced: true, toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true, goalIntakeFenced:true } },
+      capabilities: { linkConnectionShareFenced: true, screenProofFenced: true, screenActiveViewFenced: true, screenActiveTaskFenced: true, toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true, goalIntakeFenced:true } },
       seerLiveWorkstream: true,
       evidence: 'RUNTIME_SELF_REPORT',
     });
@@ -3049,6 +3066,7 @@ const notifyPhone = async (action) => {
     // Eyes and hands for any connected assistant, over the same perception stream, grant and verified executor.
     // Pixels leave the computer only with the operator's existing image opt-in.
     screen: createScreenSession({
+      activeViewGrants: screenViewGrants.reader,
       observe: hwnd => desktopHandsOff.observe(hwnd), listWindows: () => desktopHandsOff.listWindows(-1),
       execute: action => desktopHandsOff.executeVerified(action), grant: () => screenControl.grant(),
       frame: () => inspectPublishedFrame(witnessStreamDir()), imagesAllowed: () => process.env.NOVA_ALLOW_CLOUD_IMAGES === '1',
@@ -3087,6 +3105,11 @@ const notifyPhone = async (action) => {
     },
   });
   const harnessGlass = createHarnessGlassPublisher();
+  ownerScreenCandidates = args => linkWorkspace.activeViewCandidates(args);
+  // These callbacks run only after the actual paired host scope check. The existing glass publisher
+  // displays real execution state/receipt, never typed text, window titles, coordinates or simulated input.
+  ownerScreenRead = args => harnessGlass.during('screen-see', () => linkWorkspace.screenSeeActiveView(args), undefined);
+  ownerScreenAction = args => harnessGlass.during('screen-act', () => linkWorkspace.screenActActiveView(args), undefined);
   const workspaceRoute = (name: string, run: (req: express.Request, print?: (chunk: Buffer) => void, processStarted?: (info: { pid: number; program: string }) => void) => any) =>
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {
       // "status" only reads a receipt that was already shown.

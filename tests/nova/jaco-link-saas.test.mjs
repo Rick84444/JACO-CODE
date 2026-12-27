@@ -573,18 +573,43 @@ test('transient handshake retries without close and stale refusals cannot clear 
 // The dependency-free Worker suite separately verifies real owner OAuth/session/origin/terms
 // admission and the exact device/host receipt. This installed-runtime suite exercises the
 // actual room-to-host WSS path without imposing ws on the early Lite gate.
+import { createScreenViewGrants } from '../../runtime/src/server/screen/screenViewGrants.mjs';
 test('owner intent reaches the real paired host connector, ack is receipt only, withdrawal and disconnect clear pending metadata',async t=>{
-  const sub='owner-active-view-transport',email=sub+'@example.invalid',r=room({LINK_OWNER_EMAIL:email});
+  const sub='owner-active-view-transport',email=sub+'@example.invalid',r=room({LINK_OWNER_EMAIL:email,MCP_OWNER_SELECTED_TASKS:'1'});
   const ownerBinding=await sha('owner:'+email),grantId='a'.repeat(24),holder=await screenHolderFor(sub,grantId);
   const store=createGrantStore(r.storage);
   await r.storage.put('device:'+did,{label:'Synthetic paired host',createdAt:'2026-12-12T00:00:00.000Z'});
   await r.storage.put('terms',{version:TERMS_VERSION,fullAccess:true});
-  assert.equal(await store.issueToken({id:grantId,hash:'z'.repeat(43),clientName:'Synthetic owner',scopes:['jaco.read','jaco.tools'],member:ownerBinding,exempt:true}),true);
+  assert.equal(await store.issueToken({id:grantId,hash:'z'.repeat(43),clientName:'Synthetic owner',scopes:['jaco.read','jaco.tools','jaco.write'],member:ownerBinding,exempt:true}),true);
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-owner-view-host-'));
   const file=path.join(dir,'host.json'),fakeTicket='d'.repeat(90);
   fs.writeFileSync(file,JSON.stringify({hostToken:fakeTicket,deviceId:did,origin:'https://jacocode.com'}));
   const inbound=[],outbound=[],localCalls=[];let candidate,serverHost;
-  const host=createJacoLinkHost({file,fetchImpl:async url=>{
+  const registry=createScreenViewGrants();
+  const window={name:'Synthetic document',processName:'notepad',hwnd:7,processId:5,processBirth:'2026-12-27T18:00:00.0000000Z',windowRuntimeId:'42,7',className:'Notepad',rect:{x:1,y:2,width:800,height:500}};
+  let approvedIds=[],mode='ok',verifyStarted=false,releaseVerify,readCalls=0,readMode='ok',readStarted=false,releaseRead,actionCalls=0,actionMode='ok',actionStarted=false,releaseAction;
+  const host=createJacoLinkHost({file,ownerScreen:{
+    candidates:async()=>({candidates:[window],authorize:()=>{},verify:async target=>{
+      assert.deepEqual(target,window);verifyStarted=true;
+      if(mode==='blocked')await new Promise(r=>{releaseVerify=r;});
+      if(mode==='drift')throw Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');return window;
+    }}),
+    approve:args=>{const id=registry.operator.approveLocalSelection(args);approvedIds.push(id);return id;},
+    approveTask:args=>{const id=registry.operator.approveLocalTask(args);approvedIds.push(id);return id;},
+    action:async args=>{
+      registry.reader.reserveAction({id:args.grantId,holder:args.holder,device:args.device,image:args.image,action:args.action});
+      actionCalls++;actionStarted=true;
+      if(actionMode==='blocked')await new Promise(r=>{releaseAction=r;});
+      return {actionId:'action-host-fixture-'+actionCalls,status:'DONE',verified:true,screen:{outcome:'CHANGED',view:{scope:'EXPLICIT_ACTIVE_TASK',control:'ACTIVE_VIEW_TASK',elements:[{label:'Sensitive fixture result',value:args.text}]}}};
+    },
+    revoke:id=>registry.operator.revoke(id),
+    read:async args=>{
+      registry.reader.authorize({id:args.grantId,holder:args.holder,device:args.device,image:args.image});readCalls++;readStarted=true;
+      if(readMode==='blocked')await new Promise(r=>{releaseRead=r;});
+      // Fixture intentionally returns late data after revoke; host/room must independently withhold.
+      return {scope:'EXPLICIT_ACTIVE_VIEW',control:'ACTIVE_VIEW_READ_ONLY',window:{hwnd:7,title:'Synthetic field',process:'notepad'},windows:[{hwnd:7,title:'Synthetic field',process:'notepad'}],elements:[]};
+    },
+  },fetchImpl:async url=>{
     localCalls.push(String(url));return new Response('{}',{status:200});
   },schedule:()=>null,cancel:()=>{},websocketFactory:(url,options)=>{
     assert.equal(url,'wss://jacocode.com/link/ws?role=host');assert.equal(options.headers.authorization,'Bearer '+fakeTicket);
@@ -599,7 +624,7 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
   }});
   t.after(()=>{host.stop();fs.rmSync(dir,{recursive:true,force:true});});
   host.resume();candidate.readyState=1;candidate.emit('open');
-  const post=path=>r.instance.fetch(new Request('https://internal'+path,{method:'POST',body:JSON.stringify({id:grantId,ownerBinding})}));
+  const post=(path,body={})=>r.instance.fetch(new Request('https://internal'+path,{method:'POST',body:JSON.stringify({id:grantId,ownerBinding,...body})}));
   const request=async()=>store.requestScreenView({id:grantId,deviceId:did,ownerBinding,holder,scope:'read-image'});
   const read=()=>store.readScreenViewIntent({id:grantId,ownerBinding});
   const deliver=()=>post('/owner/active-view/deliver'),revoke=()=>post('/owner/active-view/revoke');
@@ -618,14 +643,74 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
   candidate.emit('message',Buffer.from(JSON.stringify({...delivered,revision:'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',issuedAtMs:Date.now()-901000,expiresAtMs:Date.now()-1000})));
   candidate.emit('message',Buffer.from(JSON.stringify({...delivered,revision:'cccccccc-cccc-4ccc-cccc-cccccccccccc',hwnd:7})));
   assert.equal(host.pendingScreenIntents().length,1);assert.equal(outbound.filter(v=>v.type==='owner_screen_intent_ack').length,1);
-  assert.equal((await revoke()).status,200);assert.equal(host.pendingScreenIntents().length,0);assert.equal(await read(),null);
+  await waitFor(async()=>((await read())?.candidates?.length===1));
+  assert.equal(approvedIds.length,0,'candidate delivery alone is not consent');
+  const choices=await read(), offered=choices.candidates[0];
+  assert.deepEqual(Object.keys(offered).sort(),['label','process','token']);
+  assert.ok(!JSON.stringify(offered).includes('hwnd'));
+  const selection={token:offered.token,expiresAtMs:choices.candidateExpiresAtMs};
+  const select=()=>post('/owner/active-view/select',selection);
+  assert.equal((await post('/owner/active-view/select',{...selection,token:'a'.repeat(32)})).status,409);
+  assert.equal((await select()).status,200);
+  await waitFor(async()=>((await read())?.delivery==='HOST_SCOPE_SELECTED'));
+  assert.equal(approvedIds.length,1);assert.equal((await select()).status,409);
+  const grant=registry.reader.authorize({id:approvedIds[0],holder,device:did,image:true});
+  assert.equal(grant.target.hwnd,window.hwnd);
+  assert.throws(()=>registry.reader.authorize({id:approvedIds[0],holder:'b'.repeat(32),device:did,image:true}));
+  assert.ok(!JSON.stringify(outbound).includes(approvedIds[0]),'scope identifier never leaves runtime');
+  const reply=[], phone=new Socket('phone');
+  phone.attachment={role:'phone',assistant:true,ownerExempt:true,expiresAt:Date.now()+10000,sessionId:'internal-owner-read',pending:[],screenRead:{grant:grantId,revision:delivered.revision}};
+  phone.send=text=>reply.push(JSON.parse(text));r.sockets.push(phone);
+  const readId='aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+  await r.instance.webSocketMessage(phone,JSON.stringify({type:'owner_screen_read',id:readId,deviceId:did,image:true}));
+  await waitFor(()=>reply.some(x=>x.id===readId));
+  assert.equal(reply.find(x=>x.id===readId).body.scope,'EXPLICIT_ACTIVE_VIEW');assert.equal(readCalls,1);
+  assert.ok(!JSON.stringify(outbound).includes(approvedIds[0]));
+  const secondReply=[],phone2=new Socket('phone');
+  phone2.attachment={...phone.attachment,pending:[],screenRead:{grant:grantId,revision:delivered.revision}};
+  phone2.send=text=>secondReply.push(JSON.parse(text));r.sockets.push(phone2);
+  readMode='blocked';readStarted=false;
+  await r.instance.webSocketMessage(phone2,JSON.stringify({type:'owner_screen_read',id:'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',deviceId:did,image:true}));
+  await waitFor(()=>readStarted);
+  assert.equal((await revoke()).status,200);releaseRead();
+  await waitFor(()=>secondReply.length>0);
+  assert.equal(secondReply[0].status,403);assert.ok(!JSON.stringify(secondReply).includes('Synthetic field'));
+  assert.throws(()=>registry.reader.authorize({id:approvedIds[0],holder,device:did,image:true}));assert.equal(host.pendingScreenIntents().length,0);assert.equal(await read(),null);
   assert.equal(inbound.filter(v=>v.type==='owner_screen_intent_revoke').length,1);
   candidate.emit('message',Buffer.from(JSON.stringify(delivered)));
   assert.equal(host.pendingScreenIntents().length,0,'withdrawn revision is tombstoned');
+  const task={actions:['type'],actionLimit:2,allowNavigation:false};
+  assert.ok(await store.requestScreenView({id:grantId,deviceId:did,ownerBinding,holder,scope:'task-image',task}));
+  assert.equal((await deliver()).status,200);await waitFor(async()=>((await read())?.candidates?.length===1));
+  const pendingTask=await read();
+  assert.equal((await post('/owner/active-view/select',{token:pendingTask.candidates[0].token,expiresAtMs:pendingTask.candidateExpiresAtMs})).status,200);
+  await waitFor(async()=>((await read())?.delivery==='HOST_SCOPE_SELECTED'));assert.equal(approvedIds.length,2);
+  assert.deepEqual(registry.reader.authorize({id:approvedIds[1],holder,device:did,image:true}).actions,['type']);
+  const makeTaskPhone=responses=>{
+    const f=new Socket('phone');f.attachment={role:'phone',assistant:true,ownerExempt:true,expiresAt:Date.now()+10000,sessionId:'internal-task-action',pending:[],screenRead:{grant:grantId,revision:pendingTask.revision}};
+    f.send=text=>responses.push(JSON.parse(text));r.sockets.push(f);return f;
+  };
+  const actionReply=[],taskPhone=makeTaskPhone(actionReply),action={type:'owner_screen_task_action',id:'cccccccc-cccc-4ccc-cccc-cccccccccccc',deviceId:did,image:true,viewId:'view-0123456789ab',element:1,action:'type',text:'synthetic input',done:false};
+  await r.instance.webSocketMessage(taskPhone,JSON.stringify(action));await waitFor(()=>actionReply.length>0);
+  assert.equal(actionReply[0].body.actionId,'action-host-fixture-1');assert.equal(actionCalls,1);
+  assert.equal(registry.reader.authorize({id:approvedIds[1],holder,device:did,image:true}).remaining,1);
+  const lateReply=[],latePhone=makeTaskPhone(lateReply);actionMode='blocked';actionStarted=false;
+  await r.instance.webSocketMessage(latePhone,JSON.stringify({...action,id:'dddddddd-dddd-4ddd-dddd-dddddddddddd'}));
+  await waitFor(()=>actionStarted);assert.equal((await revoke()).status,200);releaseAction();
+  await waitFor(()=>lateReply.length>0);
+  assert.equal(lateReply[0].body.actionId,'action-host-fixture-2');assert.equal(lateReply[0].body.verified,true);
+  assert.ok(!JSON.stringify(lateReply).includes('synthetic input')&&!JSON.stringify(lateReply).includes('Sensitive fixture result'));
+  assert.throws(()=>registry.reader.authorize({id:approvedIds[1],holder,device:did,image:true}));
   assert.ok(await request());assert.equal((await deliver()).status,200);
   await waitFor(()=>host.pendingScreenIntents().length===1);
   assert.notEqual(host.pendingScreenIntents()[0].revision,delivered.revision);
-  candidate.close(1006);assert.deepEqual(host.pendingScreenIntents(),[]);
+  await waitFor(async()=>((await read())?.candidates?.length===1));
+  const next=await read();mode='blocked';verifyStarted=false;
+  assert.equal((await post('/owner/active-view/select',{token:next.candidates[0].token,expiresAtMs:next.candidateExpiresAtMs})).status,200);
+  await waitFor(()=>verifyStarted);
+  candidate.close(1006);releaseVerify();
+  await new Promise(r=>setTimeout(r,20));assert.equal(approvedIds.length,2,'disconnect during re-observation cannot mint');
+  assert.deepEqual(host.pendingScreenIntents(),[]);
   await waitFor(async()=>((await read())?.delivery==='HOST_DISCONNECTED'));
   assert.equal((await deliver()).status,409,'offline request cannot repeat delivery');
   assert.ok(!localCalls.some(url=>url.includes('/screen-see')||url.includes('/screen-act')),'no local screen RPC');

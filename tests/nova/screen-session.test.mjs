@@ -327,6 +327,7 @@ function scopedDesktop({image=true}={}) {
   let clock=1700000000000;
   const registry=createScreenViewGrants({now:()=>clock});
   const d=desktop({activeViewGrants:registry.reader,frameWaitMs:500});
+  Object.assign(d.windows[0],{processBirth:'2026-12-27T18:00:00.1234567Z',windowRuntimeId:'42,7,70',className:'SyntheticNotepad'});
   d.windows.push({hwnd:9,processId:90,processName:'chrome',name:'PRIVATE_OTHER_WINDOW',rect:{x:1200,y:100,width:300,height:200},children:[field('PRIVATE_OTHER_CONTENT')]});
   const id=registry.operator.approveLocalSelection({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],image,ttlMs:1000});
   const args={holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,grantId:id,image,authorize:()=>{}};
@@ -363,11 +364,14 @@ test('explicit active view: unissued, wrong holder/device, expired/revoked repla
   await assert.rejects(rolled.d.session.seeActiveView(rolled.args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
 });
 test('explicit active view: target drift or grant revocation in flight withholds the entire result',async()=>{
-  for (const change of ['title','pid','rect','revoke','process','desktop-grant']) {
+  for (const change of ['title','pid','rect','process-birth','runtime-id','class','revoke','process','desktop-grant']) {
     const {d,registry,id,args}=scopedDesktop();const frame=d.frame;
     d.frame=()=>{
       if(change==='title')d.windows[0].name='OTHER_PRIVATE_TITLE';
       if(change==='pid')d.windows[0].processId=71;
+      if(change==='process-birth')d.windows[0].processBirth='2026-12-27T18:00:01.1234567Z';
+      if(change==='runtime-id')d.windows[0].windowRuntimeId='42,7,71';
+      if(change==='class')d.windows[0].className='OtherWindow';
       if(change==='rect')d.windows[0].rect={...d.windows[0].rect,x:101};
       if(change==='process')d.windows[0].processName='chrome';
       if(change==='revoke')registry.operator.revoke(id);
@@ -377,6 +381,18 @@ test('explicit active view: target drift or grant revocation in flight withholds
     await assert.rejects(d.session.seeActiveView(args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
     assert.equal(d.log.length,0);
   }
+});
+test('explicit active view: password or payment appearing after selection withholds all semantic facts and pixels',async()=>{
+  for(const image of [false,true]){
+    const {d,args}=scopedDesktop({image});let frames=0;d.frame=()=>{frames++;throw Error('must not capture')};
+    d.windows[0].children.push(field('Password',{isPassword:true}));
+    await assert.rejects(d.session.seeActiveView(args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);assert.equal(frames,0);
+    d.windows[0].children.pop();d.windows[0].children.push(button('Pay now'),field('Card number'));
+    await assert.rejects(d.session.seeActiveView(args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);assert.equal(frames,0);
+  }
+  const {d,args}=scopedDesktop();const frame=d.frame;
+  d.frame=()=>{d.windows[0].children.push(field('Password',{isPassword:true}));return frame();};
+  await assert.rejects(d.session.seeActiveView(args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
 });
 test('explicit active view: wrong target before capture and stale frame never leak pixels',async()=>{
   const changed=scopedDesktop();changed.d.windows[0].name='PRIVATE_NEW_TITLE';
@@ -425,4 +441,108 @@ test('scoped reviewer proof accepts the exact observed Swedish Notepad title, no
   d.windows[0].name=valid;d.windows[0].processName='notepad++';
   await assert.rejects(d.session.see({holder:'reviewer',proof:true}),/SCREEN_PROOF_WINDOW_REQUIRED/);
   assert.equal(d.log.length,0);
+});
+
+test('owner selection candidate metadata requires exact incarnation, local scope and known nonsecret target',async()=>{
+  const {d,registry}=scopedDesktop({image:false});
+  const candidates=await d.session.activeViewCandidates({authorize:()=>{},image:false});
+  assert.equal(candidates.length,1);const selected=candidates[0];
+  assert.deepEqual(Object.keys(selected).sort(),['hwnd','processId','processName','name','processBirth','windowRuntimeId','className','rect'].sort());
+  assert.equal(selected.hwnd,7);assert.equal(selected.processBirth,'2026-12-27T18:00:00.1234567Z');
+  assert.ok(!JSON.stringify(candidates).includes('PRIVATE_OTHER')&&!JSON.stringify(candidates).includes('Body'));
+  assert.deepEqual(await d.session.verifyActiveViewCandidate({selectedWindow:selected,authorize:()=>{},image:false}),selected);
+  await assert.rejects(d.session.activeViewCandidates({image:false}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  d.images=false;await assert.rejects(d.session.activeViewCandidates({authorize:()=>{},image:true}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  d.windows[0].children.push(field('Password',{isPassword:true}));
+  assert.deepEqual(await d.session.activeViewCandidates({authorize:()=>{},image:false}),[]);
+  d.windows[0].children.pop();
+  d.windows[0].processBirth=null;
+  assert.deepEqual(await d.session.activeViewCandidates({authorize:()=>{},image:false}),[]);
+  assert.throws(()=>registry.operator.approveLocalSelection({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],image:false,ttlMs:1000}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  await assert.rejects(d.session.verifyActiveViewCandidate({selectedWindow:selected,authorize:()=>{},image:false}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  assert.equal(d.log.length,0);
+});
+test('owner selection does not retain a replaced local mandate or same-PID new process incarnation',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-owner-selection-mandate-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const project=path.join(dir,'project');fs.mkdirSync(project);
+  const {d}=scopedDesktop({image:false});
+  const ws=createLinkWorkspace({file:path.join(dir,'state','access.json'),root:()=>project,protectedRoots:[path.join(dir,'state')],queue:()=>{},screen:d.session});
+  ws.setAccess('act');ws.setMandate({purpose:'synthetic selection',scope:['read','screen'],folder:project});
+  const selection=await ws.activeViewCandidates({image:false});assert.equal(selection.candidates.length,1);
+  const selected=selection.candidates[0];
+  const registry=createScreenViewGrants(), holder='a'.repeat(32),device='fixture-device';
+  const grantId=registry.operator.approveLocalSelection({holder,device,selectedWindow:selected,image:false,ttlMs:10000,admission:selection.authorize});
+  assert.equal(registry.reader.authorize({id:grantId,holder,device}).target.hwnd,selected.hwnd);
+  d.windows[0].processBirth='2026-12-27T18:00:05.1234567Z';
+  await assert.rejects(selection.verify(selected),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  d.windows[0].processBirth=selected.processBirth;
+  ws.setMandate({purpose:'different synthetic mandate',scope:['read','screen'],folder:project});
+  await assert.rejects(selection.verify(selected),/SCREEN_WORKSPACE_ACCESS_CHANGED/);
+  assert.throws(()=>registry.reader.authorize({id:grantId,holder,device}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  assert.equal(d.log.length,0);
+});
+
+test('selected task actions require an explicit bounded lease and exact fresh numbered target',async()=>{
+  const {d,registry,args}=scopedDesktop({image:false});
+  assert.throws(()=>registry.operator.approveLocalTask({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],actions:['type'],actionLimit:2,ttlMs:10000}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  const grantId=registry.operator.approveLocalTask({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],actions:['type','click'],actionLimit:2,ttlMs:10000,admission:()=>{}});
+  const readArgs={...args,grantId},activeTask={id:grantId,holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,image:false};
+  let view=await d.session.seeActiveView(readArgs);assert.equal(view.scope,'EXPLICIT_ACTIVE_TASK');assert.equal(view.control,'ACTIVE_VIEW_TASK');assert.equal(view.remainingActions,2);
+  assert.ok(view.elements.find(e=>e.label==='Body').can.includes('type'));
+  const action={holder:ACTIVE_HOLDER,viewId:view.viewId,element:numberOf(view,'Body'),action:'type',text:'synthetic',image:false};
+  await assert.rejects(d.session.act(action),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  await assert.rejects(d.session.act({...action,activeTask:{...activeTask,id:'not-selected'}}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  await assert.rejects(d.session.act({...action,activeTask,action:'toggle'}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  await assert.rejects(d.session.act({...action,activeTask,image:true}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  assert.equal(d.log.length,0);
+  let result=await d.session.act({...action,activeTask});assert.equal(result.outcome,'CHANGED');assert.equal(result.view.remainingActions,1);assert.equal(d.typed[0],'synthetic');
+  await assert.rejects(d.session.act({...action,activeTask}),/SCREEN_VIEW_UNKNOWN/);
+  view=result.view;result=await d.session.act({holder:ACTIVE_HOLDER,viewId:view.viewId,element:numberOf(view,'Save'),action:'click',image:false,activeTask});
+  assert.equal(result.view.remainingActions,0);assert.ok(result.view.elements.every(e=>e.can.length===0));assert.equal(d.log.length,2);
+  await assert.rejects(d.session.act({holder:ACTIVE_HOLDER,viewId:result.view.viewId,element:numberOf(result.view,'Save'),action:'click',image:false,activeTask}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+});
+test('selected task cannot act after credential appearance, changed native incarnation or revoked admission',async()=>{
+  for(const change of ['password','changed-birth','revoked']){
+    const {d,registry,args}=scopedDesktop({image:false});let admitted=true;
+    const grantId=registry.operator.approveLocalTask({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],actions:['type'],actionLimit:2,ttlMs:10000,admission:()=>{if(!admitted)throw Error('revoked');}});
+    const view=await d.session.seeActiveView({...args,grantId}),activeTask={id:grantId,holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,image:false};
+    if(change==='password')d.windows[0].children.push(field('Password',{isPassword:true}));
+    if(change==='revoked')admitted=false;
+    if(change==='changed-birth')d.beforeExecute=()=>{d.windows[0].processBirth='2026-12-27T18:00:02.1234567Z';};
+    await assert.rejects(d.session.act({holder:ACTIVE_HOLDER,viewId:view.viewId,element:numberOf(view,'Body'),action:'type',text:'synthetic',image:false,activeTask}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED|SCREEN_CHANGED/);
+    assert.equal(d.log.length,0);
+  }
+});
+test('explicit navigation permission stays in the same browser incarnation and requires a fresh view each action',async()=>{
+  const {d,registry,args}=scopedDesktop({image:false});
+  assert.throws(()=>registry.operator.approveLocalTask({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],actions:['click'],actionLimit:2,ttlMs:10000,admission:()=>{},allowNavigation:true}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  d.windows[0].processName='chrome';d.grant={...GRANT,allowed_processes:['chrome']};
+  const grantId=registry.operator.approveLocalTask({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],actions:['click'],actionLimit:2,ttlMs:10000,admission:()=>{},allowNavigation:true});
+  const activeTask={id:grantId,holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,image:false};
+  const view=await d.session.seeActiveView({...args,grantId});
+  d.windows[0].name='Different page';
+  await assert.rejects(d.session.act({holder:ACTIVE_HOLDER,viewId:view.viewId,element:numberOf(view,'Save'),action:'click',image:false,activeTask}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED|SCREEN_CHANGED/);
+  const fresh=await d.session.seeActiveView({...args,grantId});assert.equal(fresh.window.title,'Different page');
+  await d.session.act({holder:ACTIVE_HOLDER,viewId:fresh.viewId,element:numberOf(fresh,'Save'),action:'click',image:false,activeTask});
+  d.windows[0].windowRuntimeId='999,123';await assert.rejects(d.session.seeActiveView({...args,grantId}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  assert.equal(d.log.length,1);
+});
+
+test('selected task workspace issues only from act mandate and retains sanitized actual receipt',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-selected-task-workspace-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const project=path.join(dir,'project');fs.mkdirSync(project);
+  const {d,registry}=scopedDesktop({image:false}),queued=[];
+  const ws=createLinkWorkspace({file:path.join(dir,'state','access.json'),root:()=>project,protectedRoots:[path.join(dir,'state')],queue:a=>queued.push(a),screen:d.session});
+  ws.setAccess('read');
+  await assert.rejects(ws.activeViewCandidates({image:false,task:true}));
+  ws.setAccess('act');ws.setMandate({purpose:'synthetic selected task',scope:['read','screen'],folder:project});
+  const candidates=await ws.activeViewCandidates({image:false,task:true});const chosen=await candidates.verify(candidates.candidates[0]);
+  const grantId=registry.operator.approveLocalTask({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:chosen,image:false,actions:['type'],actionLimit:2,ttlMs:10000,admission:candidates.authorize});
+  const view=await ws.screenSeeActiveView({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,grantId,image:false});
+  const request={holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,grantId,viewId:view.viewId,element:numberOf(view,'Body'),action:'type',text:'synthetic typed value',image:false};
+  const receipt=await ws.screenActActiveView(request);assert.equal(receipt.verified,true);assert.equal(receipt.status,'DONE');
+  assert.equal(queued.length,1);assert.ok(!JSON.stringify(queued).includes('synthetic typed value'));assert.equal(receipt.screen.view.remainingActions,1);
+  ws.setMandate({purpose:'different synthetic task',scope:['read','screen'],folder:project});
+  await assert.rejects(ws.screenSeeActiveView({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,grantId,image:false}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  assert.equal(d.log.length,1);
 });
