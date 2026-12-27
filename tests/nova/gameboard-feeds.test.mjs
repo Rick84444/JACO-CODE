@@ -101,3 +101,14 @@ test('received goals with null source labels remain selectable without inventing
   assert.throws(() => short(received.intuition || received.objective), TypeError);
   assert.doesNotThrow(() => short(boardPlanChoiceLabel(received, unknown)));
 });
+
+test('null lists from the API never reach the board as null (regression: cannot read length of null)', async () => {
+  const { normalizeBoardPlans, normalizeBoardDecisions } = await import('../../runtime/src/lib/gameboardFeeds.mjs');
+  const [plan] = normalizeBoardPlans([null, { id: 'p', nodes: [null, { key: 'a', dependencies: null, needs: null, comments: null, evidenceRefs: null }], needsApproval: null, changes: null, comments: null, abilities: { text: 't', missing: null } }]);
+  assert.deepEqual([plan.needsApproval, plan.changes, plan.comments, plan.abilities.missing], [[], [], [], []]);
+  assert.equal(plan.nodes.length, 1);
+  assert.deepEqual([plan.nodes[0].dependencies, plan.nodes[0].needs, plan.nodes[0].comments, plan.nodes[0].evidenceRefs], [[], [], [], []]);
+  assert.deepEqual(normalizeBoardPlans(null), []);
+  assert.deepEqual(normalizeBoardPlans([{ id: 'x' }])[0].nodes, []);
+  assert.deepEqual(normalizeBoardDecisions([{ id: 'd', actions: null }, null])[0].actions, []);
+});

@@ -164,7 +164,8 @@ test('Devices defaults to local guidance and separates pairing, workspace access
 test('Link terms explain scoped consent and do not claim a billing deployment', () => {
   const page = readFileSync('site/jacocode.com/public/link/terms.html', 'utf8');
   assert.match(page, /does not create a file mandate or give an assistant general access/);
-  assert.match(page, /choose its permissions separately/i);
+  assert.match(page, /choose the permissions as described in section 2/i);
+  assert.match(page, /Owner is not liable for problems it may cause/);
   assert.match(page, /If payment is available/);
   assert.doesNotMatch(page, /I give full access|Payment is not switched on yet/);
 });

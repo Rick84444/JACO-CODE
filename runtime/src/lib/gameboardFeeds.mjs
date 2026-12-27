@@ -61,3 +61,30 @@ export function createBoardFeedReader({ read, publish, timeoutMs = 7000 }) {
     },
   };
 }
+
+// The board reads lists with .length / .map / .includes. A plan or decision from the API (or an older runtime) can
+// carry null for any of them, so every list is made an array once, here at the data boundary.
+const list = value => Array.isArray(value) ? value : [];
+const objects = value => list(value).filter(item => item && typeof item === 'object');
+
+export function normalizeBoardPlans(plans) {
+  return objects(plans).map(plan => ({
+    ...plan,
+    nodes: objects(plan.nodes).map(node => ({
+      ...node,
+      dependencies: list(node.dependencies).filter(key => typeof key === 'string'),
+      needs: objects(node.needs),
+      comments: objects(node.comments),
+      evidenceRefs: list(node.evidenceRefs).filter(ref => typeof ref === 'string'),
+    })),
+    needsApproval: objects(plan.needsApproval),
+    changes: objects(plan.changes),
+    comments: objects(plan.comments),
+    ...(plan.abilities && typeof plan.abilities === 'object'
+      ? { abilities: { ...plan.abilities, missing: list(plan.abilities.missing) } } : {}),
+  }));
+}
+
+export function normalizeBoardDecisions(decisions) {
+  return objects(decisions).map(decision => ({ ...decision, actions: list(decision.actions).filter(a => typeof a === 'string') }));
+}

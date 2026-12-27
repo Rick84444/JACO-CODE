@@ -143,8 +143,7 @@ function presenceTick(){
     if(presenceStep===0&&now-lastPresenceAt>60000){presenceStep=1;presenceSay('Jag visar senaste arbetet i terminalen.');}
     return;
   }
-  if(presenceStep===0&&quiet>=90000){presenceStep=1;presenceSay(desktopText('Anything else you would like to know?','Är det något mer du undrar över?'));}
-  else if(presenceStep===1&&now-lastPresenceAt>=300000&&quiet>=300000){presenceStep=2;presenceSay(desktopText('Are you still there?','Är du kvar?'));}
+  // No idle check-in questions: Aura speaks only when she has work to show.
 }
 function presenceSay(text){
   lastPresenceAt=Date.now();
