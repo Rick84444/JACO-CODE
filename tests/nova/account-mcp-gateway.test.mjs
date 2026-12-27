@@ -24,7 +24,7 @@ class Storage {
   async setAlarm() {}
   transaction(fn) { const run = this.queue.then(() => fn(this)); this.queue = run.catch(() => {}); return run; }
 }
-function namespace(Class) {
+function namespace(Class, getEnv=()=>undefined) {
   const objects = new Map();
   return {
     objects, idFromName: name => name,
@@ -46,7 +46,7 @@ function namespace(Class) {
             close: () => { if (sockets.includes(server)) sockets.splice(sockets.indexOf(server), 1); },
           } };
         } };
-        const object = new Class(ctx);
+        const object = new Class(ctx,getEnv());
         objects.set(name, { object, storage, socket });
       }
       const { object } = objects.get(name);
@@ -54,9 +54,9 @@ function namespace(Class) {
     },
   };
 }
-function world(overrides = {}) {
+function world(overrides = {}, {roomEnvironment=false} = {}) {
   const env = { LINK_ENABLED: '1', MCP_ENABLED: '1', SESSION_SECRET: 'fixture-session', LINK_SIGNING_KEY: 'fixture-signing-key-that-is-long-enough', GOOGLE_CLIENT_ID: 'x', GOOGLE_CLIENT_SECRET: 'x',
-    LINK_ROOMS: namespace(JacoLinkRoom), LINK_PAIRINGS: namespace(JacoLinkPairing), ASSETS: { fetch: async () => new Response('asset') }, ...overrides };
+    LINK_ROOMS: namespace(JacoLinkRoom,()=>roomEnvironment?env:undefined), LINK_PAIRINGS: namespace(JacoLinkPairing), ASSETS: { fetch: async () => new Response('asset') }, ...overrides };
   const fixtureGrants = new Map();
   const cookieFor = (sub, email = sub + '@example.invalid') => {
     const body = Buffer.from(JSON.stringify({ sub, email, name: sub, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
@@ -67,14 +67,16 @@ function world(overrides = {}) {
   /** A computer that is online for an account. respond(rpc) returns {status, body}, or null to never answer. */
   async function pc(sub, respond, deviceId = PC) {
     env.LINK_ROOMS.get('account:' + sub);
-    const room = env.LINK_ROOMS.objects.get('account:' + sub), seen = [], probes = [];
+    const room = env.LINK_ROOMS.objects.get('account:' + sub), seen = [], probes = [], screenIntents = [];
     await room.storage.put('device:' + deviceId, { label: 'Windows PC', createdAt: '2026-12-12T00:00:00.000Z' });
     const host = room.socket({ role: 'host', deviceId, sessionId: 'host-' + deviceId, expiresAt: Date.now() + 1e7, pending: [] }, async text => {
-      const rpc = JSON.parse(text); if (!(rpc.method === 'GET' && rpc.path === '/api/runtime/identity' && !rpc.explicit)) seen.push(rpc); else probes.push(rpc);
+      const rpc = JSON.parse(text);
+      if(['owner_screen_intent','owner_screen_intent_revoke'].includes(rpc.type)){screenIntents.push(rpc);return;}
+      if (!(rpc.method === 'GET' && rpc.path === '/api/runtime/identity' && !rpc.explicit)) seen.push(rpc); else probes.push(rpc);
       const answer = await respond(rpc);
       if (answer) await room.object.webSocketMessage(host, JSON.stringify({ type: 'rpc_result', id: rpc.id, ...answer }));
     });
-    return { seen, probes, host };
+    return { seen, probes, host, screenIntents };
   }
   const acceptTerms = (sub, email) => fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie: cookieFor(sub, email), 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
   async function consent(sub, { accept = true, client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal jaco.memory', email, query = {} } = {}) {
@@ -2416,7 +2418,7 @@ test('runtime identity diagnostic: actual Worker distinguishes disabled discover
 });
 
 test('owner active-view intent is exact-grant, typed read-only scope, device-bound, nonrenewable and never authorizes tools',async()=>{
-  const sub='owner-active-view-intent',email=sub+'@example.invalid',w=world({LINK_OWNER_EMAIL:email});
+  const sub='owner-active-view-intent',email=sub+'@example.invalid',w=world({LINK_OWNER_EMAIL:email},{roomEnvironment:true});
   const conn=await w.connect(sub), other=await w.connect(sub), readOnly=await w.connect(sub,{ticked:['jaco.read']}), outsider=await w.connect('outsider-active-view');
   const token=conn.tokens.access_token;
   const pc=await w.pc(sub,async rpc=>{
@@ -2447,7 +2449,8 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
   await w.fetch('/link/v1/terms',{method:'POST',headers:{cookie:conn.cookie,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify({version:TERMS_VERSION,read:true,fullAccess:true})});
   const accepted=await post(route,body);assert.equal(accepted.status,200);
   const intent=(await accepted.json()).intent;
-  assert.deepEqual(Object.keys(intent).sort(),['deviceId','expiresAtMs','scope','state'].sort());
+  assert.deepEqual(Object.keys(intent).sort(),['deviceId','expiresAtMs','scope','state','delivery'].sort());
+  assert.equal(intent.delivery,'DELIVERY_ATTEMPTED');
   assert.equal(intent.state,'PENDING_LOCAL_SELECTION');assert.equal(intent.scope,'read-image');assert.equal(intent.deviceId,PC);
   const binding=await sha('owner:'+email);
   const internal=roomOperations(w.env.LINK_ROOMS,sub,['readScreenViewIntent'],'/oauth/grants');
@@ -2466,7 +2469,20 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
     assert.deepEqual((await same.json()).intent,intent,'duplicate does not extend scope');
   });
   assert.equal((await post(route,{...body,scope:'read'})).status,409,'different scope needs revoke');
-  await w.pc(sub,async rpc=>{assert.equal(rpc.path,'/api/runtime/identity');return identityFixture();},PC2);
+  const otherPc=await w.pc(sub,async rpc=>{assert.equal(rpc.path,'/api/runtime/identity');return identityFixture();},PC2);
+  assert.equal(pc.screenIntents.length,1,'one delivery attempt only');
+  await room.object.webSocketMessage(otherPc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:stored.revision,deviceId:PC,state:'HOST_RECEIVED_PENDING_UI'}));
+  await room.object.webSocketMessage(otherPc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:stored.revision,deviceId:PC2,state:'HOST_RECEIVED_PENDING_UI'}));
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'DELIVERY_ATTEMPTED');
+  const forgedReplies=[],phone=room.socket({role:'phone',expiresAt:Date.now()+10000,pending:[]},text=>forgedReplies.push(JSON.parse(text)));
+  await room.object.webSocketMessage(phone,JSON.stringify(pc.screenIntents[0]));
+  assert.equal(forgedReplies.at(-1).error,'UNKNOWN_MESSAGE_TYPE');
+  await room.object.webSocketMessage(phone,JSON.stringify({type:'rpc',id:'fixture-forged-owner-path',method:'POST',path:'/owner/active-view/deliver',target:PC,body:{id,ownerBinding:binding}}));
+  assert.equal(forgedReplies.at(-1).body.error,'REMOTE_CALL_NOT_PERMITTED');
+  await w.fetch('/owner/active-view/deliver',{method:'POST',headers:{cookie:conn.cookie,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify({id,ownerBinding:binding})});
+  assert.equal(pc.screenIntents.length,1);phone.close();
+  await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:stored.revision,deviceId:PC,state:'HOST_RECEIVED_PENDING_UI'}));
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'HOST_RECEIVED_PENDING_UI');
   assert.equal((await post(route,{...body,deviceId:PC2})).status,409,'different device needs revoke');
   for(const access of [token,other.tokens.access_token,outsider.tokens.access_token]){
     const names=(await(await w.rpc(access,'tools/list',{})).json()).result.tools.map(t=>t.name);
@@ -2482,6 +2498,8 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
   const names=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
   assert.ok(names.includes('jaco_identity')&&!names.includes('jaco_see')&&!names.includes('jaco_act'));
   const r=await post(revoke,{id});assert.equal(r.status,200);assert.equal((await r.json()).revoked,true);
+  assert.equal(pc.screenIntents.length,2);
+  assert.equal(pc.screenIntents[1].type,'owner_screen_intent_revoke');assert.equal(pc.screenIntents[1].revision,stored.revision);
   assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
   assert.equal((await listOwner()).assistants.find(a=>a.id===id).screenViewIntent,undefined);
   assert.equal((await post(route,{...body,scope:'read'})).status,200);
