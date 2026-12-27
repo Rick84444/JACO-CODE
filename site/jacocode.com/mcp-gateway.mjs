@@ -339,7 +339,9 @@ function planView(body, args) {
       stepsNotShown: nodes.length - steps.length,
     };
   });
-  return { goals, ...(body?.degraded === true ? { degraded: true, graphError: 'SEER_PLAN_UNAVAILABLE' } : {}), ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
+  const queue = body?.teamQueue && Array.isArray(body.teamQueue.open) ? { open: body.teamQueue.open.slice(0, 8).map(t => ({ id: text(t?.id, 40), subject: text(t?.subject, 160), assignedTo: Array.isArray(t?.assignedTo) ? t.assignedTo.slice(0, 3).map(w => text(w, 40)) : [], since: text(t?.since, 40) })),
+    openTotal: Number(body.teamQueue.openTotal) || body.teamQueue.open.length, howToTake: text(body.teamQueue.howToTake, 300) } : null;
+  return { goals, ...(queue ? { teamQueue: queue } : {}), ...(body?.degraded === true ? { degraded: true, graphError: 'SEER_PLAN_UNAVAILABLE' } : {}), ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
     ...(body?.truncated === true ? { truncated: true,
       truncation: { reason: text(body?.truncation?.reason, 60), originalBytes: Number(body?.truncation?.originalBytes) || null,
         plansTotal: Number(body?.truncation?.plansTotal) || plans.length, plansShown: Number(body?.truncation?.plansShown) || plans.length } } : {}),

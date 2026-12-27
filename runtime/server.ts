@@ -168,7 +168,7 @@ import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/si
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
 import { createPlanComments, createBoardStart, createGoalIntake, canonicalPlanRows, planView, withObservedBoardExecutors } from "./src/server/connected/auraPlan.mjs";
 import { createLiveView } from './src/server/connected/liveView.mjs';
-import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
+import { readTeamBoard, teamQueueView } from './src/server/connected/teamBoard.mjs';
 import { linkOverview } from './src/server/connected/linkOverview.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
@@ -177,7 +177,7 @@ import { agentName } from './src/server/connected/toolWorkshopAssignments.mjs';
 import { createScheduledAgentBoard } from './src/server/connected/scheduledAgentBoard.mjs';
 import { createNovaBoardAgent } from './src/server/connected/novaBoardAgent.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
-import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest, resolveAuraChatChoice } from "../agents/lib/plan-model-authority.mjs";
+import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest, resolveAuraChatChoice, describeModelBlocker } from "../agents/lib/plan-model-authority.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
 import { OllamaModel, CodeFile } from "./src/types.js";
 import {
@@ -3252,7 +3252,9 @@ const notifyPhone = async (action) => {
       try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* SEER graphs still show */ }
       const plans = canonicalPlanRows({ graphs, boardMissions, intake: goalIntake.list(), comments: planComments.list(),
         since: startedAt, skills, language, available });
-      res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
+      let teamQueue: any = null;
+      try { teamQueue = teamQueueView(readTeamBoard(teamFile)); } catch { /* the plan read never depends on the team list */ }
+      res.json({ success: true, plans, ...(teamQueue ? { teamQueue } : {}), startedAt: startedAt ? new Date(startedAt).toISOString() : null });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and
       // receipts live in the runtime, so answer 200 with the exact graph
@@ -3920,7 +3922,7 @@ const notifyPhone = async (action) => {
           receipt: { ...auraGoalReceipt(admitted), requestId, blocked:Boolean(modelBlocker), missionId: created.mission.id, testsRequired: created.testsRequired, testCommand: created.testCommand } });
         try { goalIntake.record({ id: created.mission.id, title: goal, objective: goal, requestId, engine: 'nova' }); } catch { /* plan still reads graphs */ }
         return res.status(201).json({ success: true, lite: true, ...auraGoalReceipt(admitted), requestId, executionMode, mission: created.mission, testsRequired: created.testsRequired, testCommand: created.testCommand, initialized: created.initialized,
-          ...(modelBlocker ? { modelBlocker } : {}), ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
+          ...(modelBlocker ? { modelBlocker, modelBlockerHelp: describeModelBlocker(modelBlocker) } : {}), ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
       }
       // A task of the same kind finished in the last day is reported with the answer, so the work is not repeated without a reason.
       // (Near-identical open missions are already answered with the existing one by NovaMissionControl.create.)
@@ -3945,7 +3947,7 @@ const notifyPhone = async (action) => {
       res.status(201).json({ success: true, ...result, ...receipt, requestId, executionMode,
         ...(admitted.lite ? { lite: true, mission: admitted.created.mission, testsRequired: admitted.created.testsRequired, testCommand: admitted.created.testCommand } : {}),
         ...(similar.done.length ? { similarDone: similar.done.slice(0, 3) } : {}),
-        ...(modelBlocker ? { modelBlocker } : {}), ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
+        ...(modelBlocker ? { modelBlocker, modelBlockerHelp: describeModelBlocker(modelBlocker) } : {}), ...(harnessModel ? { harnessModel: { ...harnessModel, verifiedInference: false, appliesAt: 'next_model_turn' } } : {}) });
     } catch (error: any) {
       const code = String(error?.message || error);
       const badChoice = /^(AURA_HARNESS_|PLANNER_)/.test(code);

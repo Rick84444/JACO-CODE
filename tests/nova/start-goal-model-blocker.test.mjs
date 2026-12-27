@@ -16,5 +16,5 @@ test('start-goal saves the goal before the model gate can refuse it', () => {
   assert.doesNotMatch(segment, /catch \(error:any\) \{ return res\.status\(409\)/);
   // Admission still runs and the exact blocker rides on the receipt.
   assert.match(segment, /const admitted: any = await submitAuraGoal\(/);
-  assert.match(segment, /\.\.\.\(modelBlocker \? \{ modelBlocker \} : \{\}\)/);
+  assert.match(segment, /\.\.\.\(modelBlocker \? \{ modelBlocker, modelBlockerHelp: describeModelBlocker\(modelBlocker\) \} : \{\}\)/);
 });
