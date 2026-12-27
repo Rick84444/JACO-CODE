@@ -1,3 +1,4 @@
+import { sanitizePreflightEndpointDiagnostics } from '../../../../agents/lib/coding-preflight-endpoints.mjs';
 import { COMMERCIAL_SOURCE, commercialTaskAllowed } from '../autonomy/commercialClock.mjs';
 import {actionLeaseMs} from '../../../../agents/lib/web-fetch-policy.mjs';
 import { validateToolProposal } from '../../../../agents/lib/tool-proposals.mjs';
@@ -820,7 +821,7 @@ export class NovaMissionControl {
       runtime:report.runtime ? {product:String(report.runtime.product||'').slice(0,100),version:String(report.runtime.version||'').slice(0,100)} : null,
       tools:Array.isArray(report.tools)?report.tools.filter(t=>this.allowedTasks.includes(t)).slice(0,100):[],
       blockers:Array.isArray(report.blockers)?report.blockers.map(v=>String(v).slice(0,200)).slice(0,10):[],
-      knowledgeRecords:Number(report.knowledgeRecords)||0};
+      knowledgeRecords:Number(report.knowledgeRecords)||0,endpointDiagnostics:sanitizePreflightEndpointDiagnostics(report.endpointDiagnostics)};
     this.bus.event('NOVA_PREFLIGHT',{missionId:id,workerId:owner,payload});return {report:payload};
   }
 
