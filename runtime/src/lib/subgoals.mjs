@@ -23,10 +23,11 @@ export function readBreakdown(text) {
 /** Folds one goal's notes, oldest first. What the operator wrote is not rewritten by a chat; a chat may report state. */
 export function foldSubgoals(entries) {
   const nodes = new Map();
-  let intuition = null;
+  let intuition = null, changedAt = null;
   for (const entry of entries) {
     const note = readBreakdown(entry.text);
     if (!note) continue;
+    changedAt = entry.at;
     const operator = entry.source === 'operator';
     // The intuition is the operator's. Only the operator can put it in shorter words.
     if (operator && note.intuition) intuition = note.intuition;
@@ -57,7 +58,13 @@ export function foldSubgoals(entries) {
       seen.add(at);
     }
   }
-  return { intuition, subgoals: [...kept.values()].map(({ dropped, ...node }) => node) };
+  return { intuition, changedAt, subgoals: [...kept.values()].map(({ dropped, ...node }) => node) };
+}
+
+/** Goals that share an intuition show one tree: the one whose structured notes changed last. Ordinary messages do not count. */
+export function sharedBreakdown(breakdowns) {
+  const newest = [...breakdowns].sort((a, b) => (Date.parse(b.changedAt) || 0) - (Date.parse(a.changedAt) || 0));
+  return newest.find(b => b.subgoals.length) || newest[0] || null;
 }
 
 /** Rows from the intuition down: what it needs first, each followed by what that needs. */

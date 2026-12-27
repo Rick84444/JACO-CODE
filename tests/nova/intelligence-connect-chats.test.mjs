@@ -7,7 +7,7 @@ import path from 'node:path';
 import { chatApp, chatUrl } from '../../runtime/src/lib/chatLink.mjs';
 import { intuitionTree, readMessage, stepOutline, wroteRecently } from '../../runtime/src/lib/intelligenceTree.mjs';
 import { createSharedMemory } from '../../runtime/src/server/connected/sharedMemory.mjs';
-import { readBreakdown, subgoalOutline, subgoalPlan } from '../../runtime/src/lib/subgoals.mjs';
+import { readBreakdown, sharedBreakdown, subgoalOutline, subgoalPlan } from '../../runtime/src/lib/subgoals.mjs';
 import { reverseGoalLayout } from '../../runtime/src/lib/reverseGoalLayout.mjs';
 import { boardConversation } from '../../runtime/src/server/connected/boardConversation.mjs';
 import { permittedRemoteCall } from '../../site/jacocode.com/link-protocol.mjs';
@@ -110,6 +110,16 @@ test('subgoals grow from the intuition: notes fold into one tree, the operator\'
   assert.equal(subgoalOutline(read().subgoals).length, 2);
   assert.equal(readBreakdown('{"subgoals": broken'), null);
   assert.equal(readBreakdown('about "subgoals"'), null);
+});
+
+test('plans with one intuition show the subgoals changed last, whatever else is said on them', () => {
+  const note = (goalId, title, at) => ({ id: `${goalId}-${at}`, goalId, chat: 'Claude', source: 'assistant', kind: 'note', at, text: title.startsWith('{') ? title : JSON.stringify({ subgoals: [{ id: 'a', title }] }) });
+  const at = minute => `2026-01-01T10:0${minute}:00.000Z`;
+  const entries = [note('old', 'Older', at(1)), note('new', 'Newer', at(2)), { ...note('old', 'x', at(3)), text: 'just talking' }];
+  const show = list => sharedBreakdown(boardConversation({ memory: { conversation: () => ({ entries: list, chatLinks: [] }) }, readTeam: noTeam }).breakdowns);
+  assert.equal(show(entries).goalId, 'new');
+  assert.equal(show([...entries, note('old', 'Edited', at(4))]).goalId, 'old');
+  assert.equal(sharedBreakdown([]), null);
 });
 
 test('a task is handed to the addressed app, comes back until answered, and only that app can answer it', () => {

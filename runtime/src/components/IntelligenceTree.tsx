@@ -4,7 +4,7 @@ import { useUiLanguage } from '../i18n/UiLanguage';
 import { readAuraResponse } from '../lib/auraApi.mjs';
 import { chatApp, chatUrl } from '../lib/chatLink.mjs';
 import { intuitionTree, planIds, readMessage, wroteRecently } from '../lib/intelligenceTree.mjs';
-import { readBreakdown, subgoalOutline, subgoalPlan } from '../lib/subgoals.mjs';
+import { readBreakdown, sharedBreakdown, subgoalOutline, subgoalPlan } from '../lib/subgoals.mjs';
 import { ReverseGoalCanvas } from './ReverseGoalCanvas';
 
 // Intelligence Connect's first view: every goal as intuition, plans and subgoals, what the assistants write about
@@ -13,7 +13,7 @@ import { ReverseGoalCanvas } from './ReverseGoalCanvas';
 type Message = { delivery?: Delivery; replyTo?: string; id: string; at: string | null; kind: string; from: string; to: string[]; text: string; goalId: string | null; source: string; on?: string };
 type Chat = { name: string; lastAt: string | null; count: number; url: string | null; linkedBy: 'operator' | 'chat' | null; goalIds: string[] };
 type Subgoal = { id: string; title: string; under: string | null; doneWhen: string; state: string; proof: string; from: string; byOperator: boolean };
-type Breakdown = { goalId: string; intuition: string | null; subgoals: Subgoal[] };
+type Breakdown = { goalId: string; intuition: string | null; changedAt?: string | null; subgoals: Subgoal[] };
 type Delivery = { state: string; apps: { app: string; n?: number; state?: string; chat?: string }[] };
 type Conversation = { messages: Message[]; chats: Chat[]; breakdowns: Breakdown[]; teamError: string | null };
 export type ConversationFeed = { data: Conversation | null; error: string };
@@ -66,12 +66,11 @@ export function IntelligenceTree({ plans, selected, openStep, feed, reload, onPl
   const now = Date.now();
   const ids: Set<string> = selected ? planIds(selected) : new Set();
   const breakdowns = feed.data?.breakdowns || [];
-  const breakdownOf = (planId: string) => {
-    const plan = plans.find(p => p.id === planId), known: Set<string> = plan ? planIds(plan) : new Set();
-    return breakdowns.find(b => known.has(b.goalId)) || null;
+  // Plans that share an intuition share its subgoals.
+  const shared = (root: Root): Breakdown | null => {
+    const known = new Set(root.plans.flatMap(p => [...planIds(plans.find(x => x.id === p.id) || p as any)]));
+    return sharedBreakdown(breakdowns.filter(b => known.has(b.goalId))) as Breakdown | null;
   };
-  // Plans that share an intuition share its subgoals: the ones written most recently on any of them.
-  const shared = (root: Root) => root.plans.map(p => breakdownOf(p.id)).find(b => b?.subgoals.length) || root.plans.map(p => breakdownOf(p.id)).find(Boolean) || null;
   const chosenRoot = roots.find(r => r.plans.some(p => p.id === selected?.id)) || null;
   const needed = chosenRoot && shared(chosenRoot);
   const drawn = useMemo(() => needed?.subgoals.length ? subgoalPlan(needed.goalId, needed.intuition || chosenRoot?.text || '', needed.subgoals) : null, [needed, chosenRoot?.text]);
