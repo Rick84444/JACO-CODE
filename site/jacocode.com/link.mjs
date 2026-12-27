@@ -5,8 +5,9 @@ import { sanitizeHealth } from './computer-health.mjs';
 import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady, desktopLinkPreviewEnabled, isOwnerSession } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
+import { createGrantStore } from './oauth-grant-store.mjs';
 import { TERMS_VERSION } from './terms.mjs';
-import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateHostProgress, validateHostWork, validateHostScreen, validateAuraCallRequest, negotiateLinkCapabilities } from './link-protocol.mjs';
+import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateHostProgress, validateHostWork, validateHostScreen, validateAuraCallRequest, negotiateLinkCapabilities, validateOwnerScreenIntentAck } from './link-protocol.mjs';
 import { MAX_DEVICES, DEVICE_LIMIT_MESSAGE, billingConfigured, verifyStripeSignature, paidPlanFromEvent, createCheckout, planState, extendPaid } from './billing.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
@@ -479,6 +480,51 @@ export class JacoLinkRoom {
     const url=new URL(request.url);
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url,await this.ownerExempt(request));
     if(gateway)return gateway;
+    // Internal Worker owner-session path only. No public Link RPC can address this room path.
+    if(['/owner/active-view/deliver','/owner/active-view/revoke'].includes(url.pathname)){
+      if(request.method!=='POST')return json({error:'METHOD_NOT_ALLOWED'},405);
+      const body=await request.json().catch(()=>null),owner=privateOwner(this.env),binding=owner?await sha('owner:'+owner):null;
+      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==2||typeof body.id!=='string'||
+        !/^[A-Za-z0-9_-]{22,43}$/.test(body.id)||!binding||body.ownerBinding!==binding)return json({error:'OWNER_REQUIRED'},403);
+      const store=createGrantStore(this.ctx.storage);
+      if(url.pathname.endsWith('/revoke')){
+        const withdrawn=await store.withdrawScreenViewIntent({id:body.id,ownerBinding:binding});
+        if(withdrawn?.hostSessionId&&withdrawn.expiresAtMs>Date.now()){
+          const target=this.sockets('host').find(x=>{
+            const h=x.deserializeAttachment();
+            return h.deviceId===withdrawn.deviceId&&h.sessionId===withdrawn.hostSessionId&&h.expiresAt>Date.now();
+          });
+          if(target)this.send(target,{type:'owner_screen_intent_revoke',revision:withdrawn.revision,deviceId:withdrawn.deviceId,expiresAtMs:withdrawn.expiresAtMs});
+        }
+        return json({revoked:Boolean(withdrawn)});
+      }
+      const terms=await this.ctx.storage.get('terms');
+      if(terms?.version!==TERMS_VERSION||terms.fullAccess!==true)return json({error:'TERMS_REQUIRED'},403);
+      const intent=await store.readScreenViewIntent({id:body.id,ownerBinding:binding});
+      if(!intent)return json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
+      if(!await this.ctx.storage.get('device:'+intent.deviceId)||await this.ctx.storage.get('revoked:'+intent.deviceId))
+        return json({error:'COMPUTER_NOT_ONLINE'},409);
+      const hosts=this.sockets('host').filter(x=>{
+        const h=x.deserializeAttachment();return h.deviceId===intent.deviceId&&h.expiresAt>Date.now();
+      });
+      if(hosts.length!==1)return json({error:'COMPUTER_NOT_ONLINE'},409);
+      const target=hosts[0],hostSessionId=target.deserializeAttachment().sessionId;
+      const reserved=await store.reserveScreenViewIntentDelivery({id:body.id,ownerBinding:binding,deviceId:intent.deviceId,revision:intent.revision,hostSessionId});
+      if(!reserved)return json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
+      if(reserved.message){
+        // Recheck the still-live intent after the durable reservation, before the one socket send.
+        // A concurrent withdrawal sends a tombstone; neither order can mint any scope.
+        const currentTerms=await this.ctx.storage.get('terms'), latest=await store.readScreenViewIntent({id:body.id,ownerBinding:binding});
+        if(currentTerms?.version!==TERMS_VERSION||currentTerms.fullAccess!==true||latest?.revision!==intent.revision||
+          latest.delivery!=='DELIVERY_ATTEMPTED')return json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
+        if(this.sockets('host').includes(target)&&target.deserializeAttachment().sessionId===hostSessionId)this.send(target,reserved.message);
+        else {
+          await store.disconnectScreenViewIntentDeliveries({deviceId:intent.deviceId,hostSessionId});
+          return json({intent:{...reserved.intent,delivery:'HOST_DISCONNECTED'}});
+        }
+      }
+      return json({intent:reserved.intent});
+    }
     if(['/enrollment/upgrade-reserve','/enrollment/upgrade-source'].includes(url.pathname) && request.method==='POST'){
       const data=await request.json();
       return this.ctx.storage.transaction(async tx=>{
@@ -880,6 +926,15 @@ export class JacoLinkRoom {
     if(info?.role==='host'&&info.expiresAt&&info.expiresAt<=Date.now()){
       ws.close(4003,'Credential expired');this.webSocketClose(ws);return;
     }
+    if(info?.role==='host'&&value?.type==='owner_screen_intent_ack'){
+      const ack=validateOwnerScreenIntentAck(value),owner=privateOwner(this.env),binding=owner?await sha('owner:'+owner):null;
+      if(!ack||!binding||!this.sockets('host').includes(ws)||ack.deviceId!==info.deviceId||!info.expiresAt||info.expiresAt<=Date.now()||
+        !await this.ctx.storage.get('device:'+info.deviceId)||await this.ctx.storage.get('revoked:'+info.deviceId))return;
+      const terms=await this.ctx.storage.get('terms');
+      if(terms?.version!==TERMS_VERSION||terms.fullAccess!==true||!this.sockets('host').includes(ws))return;
+      await createGrantStore(this.ctx.storage).acknowledgeScreenViewIntent({ownerBinding:binding,deviceId:info.deviceId,revision:ack.revision,hostSessionId:info.sessionId});
+      return;
+    }
     if(info?.role==='host' && value?.type==='host_identity'){await this.saveIdentity(info,value);return;}
     if(info?.role==='host' && value?.type==='host_capabilities'){
       if(this.env?.LINK_CAPABILITIES==='1'&&!info.linkCapabilities)
@@ -956,6 +1011,8 @@ export class JacoLinkRoom {
       for(const item of lost)this.send(phone,{type:'rpc_result',id:item.id,status:503,
         body:{error:'PC_DISCONNECTED_OUTCOME_UNKNOWN'}});
     }
+    // Metadata receipt is no longer current once its exact host session has ended.
+    if(info.deviceId&&info.sessionId)return createGrantStore(this.ctx.storage).disconnectScreenViewIntentDeliveries({deviceId:info.deviceId,hostSessionId:info.sessionId}).catch(()=>{});
   }
-  webSocketError(ws){this.webSocketClose(ws);}
+  webSocketError(ws){return this.webSocketClose(ws);}
 }

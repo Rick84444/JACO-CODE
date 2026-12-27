@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
-import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement } from '../../../../site/jacocode.com/link-protocol.mjs';
+import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement, validateOwnerScreenIntent, validateOwnerScreenIntentRevoke } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
 // Cloudflare (jacocode.com) is the only production Link control plane: it owns account rooms,
@@ -90,6 +90,39 @@ export function createJacoLinkHost({
   let state='DISCONNECTED', error=null, socket=null, timer=null;
   let stopped=false, pendingCalls=0;
   const pendingAttention = new Map();
+  // Receipt-only, process-local inbox for the future native operator selection affordance.
+  // Never a screen grant; no HTTP route, model access, capture, or actuator call.
+  const ownerScreenInbox=new Map();
+  function pruneOwnerScreenInbox(){
+    const at=Date.now();
+    for(const [revision,row] of ownerScreenInbox)
+      if(row.expiresAtMs<=at||(row.intent&&row.intent.issuedAtMs>at))ownerScreenInbox.delete(revision);
+  }
+  function pendingScreenIntents(){
+    if(stopped||socket?.readyState!==1||!saved?.deviceId){clearOwnerScreenInbox();return [];}
+    pruneOwnerScreenInbox();
+    return [...ownerScreenInbox.values()].filter(row=>!row.revoked&&row.intent).map(row=>({...row.intent}));
+  }
+  function clearOwnerScreenInbox(){ownerScreenInbox.clear();}
+  function receiveOwnerScreenIntent(candidate,payload){
+    if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
+    pruneOwnerScreenInbox();
+    const intent=validateOwnerScreenIntent(payload);
+    if(!intent||intent.deviceId!==saved.deviceId||ownerScreenInbox.has(intent.revision)||ownerScreenInbox.size>=32)return;
+    ownerScreenInbox.set(intent.revision,{intent,expiresAtMs:intent.expiresAtMs,revoked:false});
+    // Acknowledge in-memory receipt only. No user approval or selected window exists.
+    try{candidate.send(json({type:'owner_screen_intent_ack',revision:intent.revision,deviceId:intent.deviceId,state:'HOST_RECEIVED_PENDING_UI'}));}catch{/* no replay */}
+  }
+  function withdrawOwnerScreenIntent(candidate,payload){
+    if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
+    pruneOwnerScreenInbox();
+    const r=validateOwnerScreenIntentRevoke(payload);
+    if(!r||r.deviceId!==saved.deviceId)return;
+    const prior=ownerScreenInbox.get(r.revision);
+    if(prior&&prior.expiresAtMs!==r.expiresAtMs)return;
+    if(!prior&&ownerScreenInbox.size>=32)return;
+    ownerScreenInbox.set(r.revision,{expiresAtMs:r.expiresAtMs,revoked:true});
+  }
   const persist=data=>{saved={...data,origin};writeState(file,saved);};
   const status=()=>({
     state,error,configured:Boolean(saved?.hostToken),
@@ -140,7 +173,7 @@ export function createJacoLinkHost({
     // Stop the reconnect loop so it cannot overwrite the pairing state.
     if(timer)cancel(timer);timer=null;
     stopWakeReports();stopApprovalWatch();
-    const stale=socket;socket=null;
+    const stale=socket;socket=null;clearOwnerScreenInbox();
     try{stale?.close(1000,'Pairing restarted locally');}catch{}
     report('AWAITING_ACCOUNT_APPROVAL');
     arm(()=>{void poll().catch(e=>{report('PAIRING_ERROR',String(e.message).slice(0,130));arm(()=>void poll().catch(()=>{}),RETRY_MS);});},2500);
@@ -410,6 +443,7 @@ export function createJacoLinkHost({
     if(socket && (socket.readyState===0 || socket.readyState===1)){
       report(socket.readyState===1?'CONNECTED':'CONNECTING');return;
     }
+    clearOwnerScreenInbox();
     report('CONNECTING');
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
@@ -429,6 +463,8 @@ export function createJacoLinkHost({
             ...(payload.duplicate===true?{duplicate:true}:{})});
         return;
       }
+      if(payload?.type==='owner_screen_intent'){receiveOwnerScreenIntent(candidate,payload);return;}
+      if(payload?.type==='owner_screen_intent_revoke'){withdrawOwnerScreenIntent(candidate,payload);return;}
       if(payload?.type==='wake_request'){void helpWake(candidate,payload);return;}
       const valid=validateRemoteCall(payload);
       if(!valid.ok){
@@ -469,7 +505,7 @@ export function createJacoLinkHost({
     });
     candidate.on('close',(code)=>{
       if(socket!==candidate)return;
-      stopWakeReports();stopApprovalWatch();stopWork();stopScreen();
+      stopWakeReports();stopApprovalWatch();stopWork();stopScreen();clearOwnerScreenInbox();
       socket=null;
       unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
       if(code===4003){stopped=true;persist({});report('REVOKED','Device revoked');return;}
@@ -513,9 +549,9 @@ export function createJacoLinkHost({
     if(saved?.hostToken){connect();return;}
     report('NOT_PAIRED');
   }
-  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();stopWork();stopScreen();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
+  function stop(){stopped=true;clearOwnerScreenInbox();stopWakeReports();stopApprovalWatch();stopWork();stopScreen();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
-  const api={startPairing,beginUpgradeFrom,issueUpgradeAttestation,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth};
+  const api={startPairing,beginUpgradeFrom,issueUpgradeAttestation,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth,pendingScreenIntents};
   localUpgradeFiles.set(api,process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file));
   return api;
 }

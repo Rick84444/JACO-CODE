@@ -241,3 +241,30 @@ export function validateAuraCallRequest(value) {
     !CALL_REASONS.has(value.reason)) return {ok:false,error:'AURA_CALL_INVALID'};
   return {ok:true,eventId:value.eventId,missionId:value.missionId,reason:value.reason};
 }
+
+// Distinct account-room -> authenticated host message; not part of the RPC allowlist.
+// Receipt acknowledges pending metadata only, never a screen authorization or local action.
+const OWNER_SCREEN_REVISION=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const OWNER_SCREEN_DEVICE=/^[A-Za-z0-9_-]{18,28}$/;
+const OWNER_SCREEN_HOLDER=/^[a-f0-9]{32}$/;
+const ownerScreenKeys=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+export function validateOwnerScreenIntent(v, now=Date.now()) {
+  if(!ownerScreenKeys(v,['type','revision','deviceId','holder','scope','issuedAtMs','expiresAtMs'])||v.type!=='owner_screen_intent'||
+    typeof v.revision!=='string'||!OWNER_SCREEN_REVISION.test(v.revision)||typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||
+    typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||!['read','read-image'].includes(v.scope)||
+    !Number.isSafeInteger(v.issuedAtMs)||!Number.isSafeInteger(v.expiresAtMs)||v.issuedAtMs>now||
+    v.expiresAtMs<=now||v.expiresAtMs-v.issuedAtMs!==900000)return null;
+  return {type:v.type,revision:v.revision,deviceId:v.deviceId,holder:v.holder,scope:v.scope,issuedAtMs:v.issuedAtMs,expiresAtMs:v.expiresAtMs};
+}
+export function validateOwnerScreenIntentAck(v) {
+  if(!ownerScreenKeys(v,['type','revision','deviceId','state'])||v.type!=='owner_screen_intent_ack'||
+    typeof v.revision!=='string'||!OWNER_SCREEN_REVISION.test(v.revision)||typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||
+    v.state!=='HOST_RECEIVED_PENDING_UI')return null;
+  return {revision:v.revision,deviceId:v.deviceId};
+}
+export function validateOwnerScreenIntentRevoke(v, now=Date.now()) {
+  if(!ownerScreenKeys(v,['type','revision','deviceId','expiresAtMs'])||v.type!=='owner_screen_intent_revoke'||
+    typeof v.revision!=='string'||!OWNER_SCREEN_REVISION.test(v.revision)||typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||
+    !Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs<=now||v.expiresAtMs>now+900000)return null;
+  return {revision:v.revision,deviceId:v.deviceId,expiresAtMs:v.expiresAtMs};
+}

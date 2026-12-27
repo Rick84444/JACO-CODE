@@ -8,6 +8,10 @@ import { safeAuthReturn } from '../../site/jacocode.com/auth.mjs';
 import { permittedRemoteCall, validateRemoteCall, validateAuraCallRequest } from '../../site/jacocode.com/link-protocol.mjs';
 import { JacoLinkPairing, JacoLinkRoom } from '../../site/jacocode.com/link.mjs';
 import { createJacoLinkHost } from '../../runtime/src/server/connected/jacoLinkHost.mjs';
+import { createGrantStore } from '../../site/jacocode.com/oauth-grant-store.mjs';
+import { sha } from '../../site/jacocode.com/oauth-issuer.mjs';
+import { screenHolderFor } from '../../site/jacocode.com/mcp-gateway.mjs';
+import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
 import { runtimeIdentityLabel } from '../../site/jacocode.com/public/link/runtime-identity.js';
 
 const did='abcdefghijklmnopqr';
@@ -29,10 +33,10 @@ class Socket {
   send(value){this.sent.push(JSON.parse(value));}
   close(code,reason){this.closed={code,reason};}
 }
-function room(){
+function room(env){
   const storage=new Store(),sockets=[];
   const ctx={storage,getWebSockets:()=>sockets};
-  return {ctx,sockets,storage,instance:new JacoLinkRoom(ctx)};
+  return {ctx,sockets,storage,instance:new JacoLinkRoom(ctx,env)};
 }
 function rpc(method,path,body=undefined) {
   return {type:'rpc',id,method,path,...(body===undefined?{}:{body})};
@@ -564,4 +568,65 @@ test('transient handshake retries without close and stale refusals cannot clear 
   host.stop();
   assert.equal(timers.size, 0);
   assert.equal(host.status().state, 'STOPPED');
+});
+
+// The dependency-free Worker suite separately verifies real owner OAuth/session/origin/terms
+// admission and the exact device/host receipt. This installed-runtime suite exercises the
+// actual room-to-host WSS path without imposing ws on the early Lite gate.
+test('owner intent reaches the real paired host connector, ack is receipt only, withdrawal and disconnect clear pending metadata',async t=>{
+  const sub='owner-active-view-transport',email=sub+'@example.invalid',r=room({LINK_OWNER_EMAIL:email});
+  const ownerBinding=await sha('owner:'+email),grantId='a'.repeat(24),holder=await screenHolderFor(sub,grantId);
+  const store=createGrantStore(r.storage);
+  await r.storage.put('device:'+did,{label:'Synthetic paired host',createdAt:'2026-12-12T00:00:00.000Z'});
+  await r.storage.put('terms',{version:TERMS_VERSION,fullAccess:true});
+  assert.equal(await store.issueToken({id:grantId,hash:'z'.repeat(43),clientName:'Synthetic owner',scopes:['jaco.read','jaco.tools'],member:ownerBinding,exempt:true}),true);
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-owner-view-host-'));
+  const file=path.join(dir,'host.json'),fakeTicket='d'.repeat(90);
+  fs.writeFileSync(file,JSON.stringify({hostToken:fakeTicket,deviceId:did,origin:'https://jacocode.com'}));
+  const inbound=[],outbound=[],localCalls=[];let candidate,serverHost;
+  const host=createJacoLinkHost({file,fetchImpl:async url=>{
+    localCalls.push(String(url));return new Response('{}',{status:200});
+  },schedule:()=>null,cancel:()=>{},websocketFactory:(url,options)=>{
+    assert.equal(url,'wss://jacocode.com/link/ws?role=host');assert.equal(options.headers.authorization,'Bearer '+fakeTicket);
+    const ws=new EventEmitter();ws.readyState=0;
+    serverHost=new Socket('host',did);
+    serverHost.attachment.sessionId='host-owner-view-session';serverHost.attachment.expiresAt=Date.now()+1e7;
+    serverHost.send=text=>{inbound.push(JSON.parse(text));ws.emit('message',Buffer.from(text));};
+    r.sockets.push(serverHost);
+    ws.send=text=>{outbound.push(JSON.parse(text));void r.instance.webSocketMessage(serverHost,text);};
+    ws.close=(code=1000)=>{if(ws.readyState===3)return;ws.readyState=3;r.sockets.splice(r.sockets.indexOf(serverHost),1);void r.instance.webSocketClose(serverHost);ws.emit('close',code);};
+    candidate=ws;return ws;
+  }});
+  t.after(()=>{host.stop();fs.rmSync(dir,{recursive:true,force:true});});
+  host.resume();candidate.readyState=1;candidate.emit('open');
+  const post=path=>r.instance.fetch(new Request('https://internal'+path,{method:'POST',body:JSON.stringify({id:grantId,ownerBinding})}));
+  const request=async()=>store.requestScreenView({id:grantId,deviceId:did,ownerBinding,holder,scope:'read-image'});
+  const read=()=>store.readScreenViewIntent({id:grantId,ownerBinding});
+  const deliver=()=>post('/owner/active-view/deliver'),revoke=()=>post('/owner/active-view/revoke');
+  const waitFor=async pred=>{for(let i=0;i<50;i++){if(await pred())return;await new Promise(r=>setTimeout(r,10));}assert.fail('expected authenticated host event');};
+  assert.ok(await request());assert.equal((await deliver()).status,200);
+  await waitFor(async()=>((await read())?.delivery==='HOST_RECEIVED_PENDING_UI'));
+  const pending=host.pendingScreenIntents();assert.equal(pending.length,1);
+  assert.equal(pending[0].holder,holder);assert.equal(pending[0].deviceId,did);assert.equal(pending[0].scope,'read-image');
+  assert.ok(!JSON.stringify(host.status()).includes(holder));
+  const delivered=inbound.find(v=>v.type==='owner_screen_intent');assert.deepEqual(pending[0],delivered);
+  assert.deepEqual(outbound.filter(v=>v.type==='owner_screen_intent_ack'),[{type:'owner_screen_intent_ack',revision:delivered.revision,deviceId:did,state:'HOST_RECEIVED_PENDING_UI'}]);
+  assert.ok(await request());assert.equal((await deliver()).status,200);
+  assert.equal(inbound.filter(v=>v.type==='owner_screen_intent').length,1,'no repeat transport');
+  candidate.emit('message',Buffer.from(JSON.stringify(delivered)));
+  candidate.emit('message',Buffer.from(JSON.stringify({...delivered,revision:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',deviceId:'b'.repeat(18)})));
+  candidate.emit('message',Buffer.from(JSON.stringify({...delivered,revision:'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',issuedAtMs:Date.now()-901000,expiresAtMs:Date.now()-1000})));
+  candidate.emit('message',Buffer.from(JSON.stringify({...delivered,revision:'cccccccc-cccc-4ccc-cccc-cccccccccccc',hwnd:7})));
+  assert.equal(host.pendingScreenIntents().length,1);assert.equal(outbound.filter(v=>v.type==='owner_screen_intent_ack').length,1);
+  assert.equal((await revoke()).status,200);assert.equal(host.pendingScreenIntents().length,0);assert.equal(await read(),null);
+  assert.equal(inbound.filter(v=>v.type==='owner_screen_intent_revoke').length,1);
+  candidate.emit('message',Buffer.from(JSON.stringify(delivered)));
+  assert.equal(host.pendingScreenIntents().length,0,'withdrawn revision is tombstoned');
+  assert.ok(await request());assert.equal((await deliver()).status,200);
+  await waitFor(()=>host.pendingScreenIntents().length===1);
+  assert.notEqual(host.pendingScreenIntents()[0].revision,delivered.revision);
+  candidate.close(1006);assert.deepEqual(host.pendingScreenIntents(),[]);
+  await waitFor(async()=>((await read())?.delivery==='HOST_DISCONNECTED'));
+  assert.equal((await deliver()).status,409,'offline request cannot repeat delivery');
+  assert.ok(!localCalls.some(url=>url.includes('/screen-see')||url.includes('/screen-act')),'no local screen RPC');
 });
