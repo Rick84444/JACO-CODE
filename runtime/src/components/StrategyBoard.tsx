@@ -14,6 +14,7 @@ import { GameboardMark } from './GameboardMark';
 import { ToolWorkshopPanel } from './ToolWorkshopPanel';
 import { BoardStartOver, TeamPanel, useTeamFeed } from './TeamPanel';
 import { BoardOverview, type Money } from './BoardOverview';
+import { IntelligenceTree, useConversationFeed } from './IntelligenceTree';
 
 // The Gameboard: one plan at a time, drawn like a family tree read backwards. The goal (what the operator wants) is
 // always first, at the top. Below it hang the subgoals that lead to it, and below each subgoal what it needs first;
@@ -495,13 +496,14 @@ async function readBoardSource(path: string, signal: AbortSignal) {
   return readAuraResponse(response);
 }
 
-export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose, eventRevision = null, liveConnection = 'unavailable' }: { focusPlanId?: string | null; focusNodeKey?: string | null; onClose?: () => void; eventRevision?: string | null; liveConnection?: string }) {
+export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose, onPlanSelectionChange, eventRevision = null, liveConnection = 'unavailable' }: { focusPlanId?: string | null; focusNodeKey?: string | null; onClose?: () => void; onPlanSelectionChange?: (goalId: string) => void; eventRevision?: string | null; liveConnection?: string }) {
   const { tr, language } = useUiLanguage();
   const [planFeed, setPlanFeed] = useState<BoardFeed<Plan[]>>(unreadBoardFeed);
   const [positionFeed, setPositionFeed] = useState<BoardFeed<BoardPosition>>(unreadBoardFeed);
   const [approvalFeed, setApprovalFeed] = useState<BoardFeed<Decision[]>>(unreadBoardFeed);
   const [moneyFeed, setMoneyFeed] = useState<BoardFeed<Money>>(unreadBoardFeed);
   const teamFeed = useTeamFeed();
+  const conversation = useConversationFeed();
   const [chosen, setChosen] = useState<string | null>(focusPlanId);
   const [pinned, setPinned] = useState(Boolean(focusPlanId));
   const [startedAt, setStartedAt] = useState<string | null>(null);
@@ -602,15 +604,15 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
     <header className="space-y-3">
       <div data-testid="gameboard-centered-logo" className="flex w-full items-center justify-center gap-3 text-center">
         <GoalMark size={34} />
-        <h2 className="text-lg tracking-[.08em] font-medium text-sky-50">Intelligence Connected</h2>
+        <h2 className="text-lg tracking-[.08em] font-medium text-sky-50">{tr('Intelligens Connect','Intelligence Connect')}</h2>
         <p className="hidden md:block text-xs uppercase tracking-widest text-sky-200/70">{tr('Aura · levande målmodell','Aura · living goal model')}</p>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {plans && plans.length > 1 && <select aria-label={tr('Välj plan', 'Choose plan')} value={plan?.id || ''} onChange={e => { setChosen(e.target.value); setPinned(true); setOpen(null); }}
+        {plans && plans.length > 1 && <select aria-label={tr('Välj plan', 'Choose plan')} value={plan?.id || ''} onChange={e => { setChosen(e.target.value); setPinned(true); setOpen(null); onPlanSelectionChange?.(e.target.value); }}
           className="max-w-full md:max-w-[22rem] rounded border border-neutral-700 bg-black px-2 py-1 text-xs">
           {plans.map(p => <option key={p.id} value={p.id}>{short(boardPlanChoiceLabel(p, tr('Mål mottaget (beskrivning saknas)', 'Goal received (description unavailable)')))}</option>)}
         </select>}
-        {pinned && <button type="button" onClick={()=>{setPinned(false);setChosen(null);setOpen(null);}} className="rounded border border-sky-900 px-2 py-1 text-xs text-sky-200">{tr('Följ Auras aktuella mål','Follow Aura’s current goal')}</button>}
+        {pinned && <button type="button" onClick={()=>{setPinned(false);setChosen(null);setOpen(null);onPlanSelectionChange?.("@active");}} className="rounded border border-sky-900 px-2 py-1 text-xs text-sky-200">{tr('Följ Auras aktuella mål','Follow Aura’s current goal')}</button>}
         <BoardStartOver startedAt={startedAt} onDone={() => { setPinned(false); setChosen(null); setOpen(null); load(); }} />
         <button type="button" onClick={() => void load()} aria-label={tr('Uppdatera', 'Refresh')}><RefreshCw size={14} /></button>
         {onClose && <button type="button" onClick={onClose} title={tr('Tillbaka till Aura', 'Back to Aura')} aria-label={tr('Tillbaka till Aura', 'Back to Aura')} className="flex items-center gap-2 rounded-full border border-white/30 py-0.5 pl-0.5 pr-3 text-xs text-white/80 hover:border-sky-400">Aura</button>}
@@ -620,8 +622,8 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       team={teamFeed} missions={toolMissions.map(m => ({ goal: m.goal, state: missionControlState(m).state }))} missionsCurrent={positionCurrent}
       decisions={approvalFeed} money={moneyFeed}
       onWaiting={() => { const at = document.querySelector<HTMLElement>('[data-testid=gameboard-approvals]'); at?.focus({ preventScroll: true }); at?.scrollIntoView({ block: 'start' }); }} />
-    <nav aria-label={tr('Gå till','Jump to')} className="sticky top-0 z-10 grid grid-cols-4 gap-1 rounded-xl border border-sky-900/50 bg-[#09131f] p-1 text-sm">
-      {['Mission','Live','Evolution',tr('Bevis','Evidence')].map((label,i)=>
+    <nav aria-label={tr('Gå till','Jump to')} className="sticky top-0 z-10 grid grid-cols-5 gap-1 rounded-xl border border-sky-900/50 bg-[#09131f] p-1 text-xs sm:text-sm">
+      {[tr('Mål','Goals'),'Mission','Live','Evolution',tr('Bevis','Evidence')].map((label,i)=>
         <button type="button" key={label} className="rounded-lg py-2 text-sky-100 hover:bg-sky-900/50 focus:bg-sky-900/60"
           onClick={event=>{
             const section=(event.currentTarget as HTMLElement).closest('section')?.querySelectorAll<HTMLElement>('[data-board-stop]')[i];
@@ -638,6 +640,10 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       {allDecisions.map(d => <React.Fragment key={d.id}>{approvalsCurrent ? <DecisionRow decision={d} onDone={load}/>
         : <p className="text-sm text-neutral-300">{d.title}</p>}</React.Fragment>)}
     </section>}
+    <div tabIndex={-1} data-board-stop="" className="scroll-mt-16">
+      <IntelligenceTree plans={plans || []} selected={plan} openStep={open} feed={conversation.feed} reload={conversation.reload}
+        onPlan={(id, step) => { setChosen(id); setPinned(true); setOpen(step); onPlanSelectionChange?.(id); }} />
+    </div>
     <div tabIndex={-1} data-board-stop="" className="scroll-mt-16 space-y-3">
     {planFeed.error && <p role="status" data-testid="gameboard-plan-error" className="text-sm text-amber-300">{planFeed.status === 'stale'
       ? tr('Senast kända plan visas. En ny läsning misslyckades.', 'Showing the last known plan. A new read failed.')

@@ -30,7 +30,7 @@ const modes = {
     missions: [{ identity: 'm1', goal: 'x', tacticalStrategy: { status: 'GO', moves: null } }] }) }),
   'server error': () => ({ status: 500, body: '{"success":false,"error":"TEST_DOWN"}' }),
 };
-const VIEWS = [['Gameboard', 'Spelplan'], ['Work', 'Arbete'], ['Runtime details', 'Driftstatus'], ['Code', 'Kod'], ['Preview', 'Förhandsvisa'],
+const VIEWS = [['Intelligence Connect', 'Intelligens Connect'], ['Work', 'Arbete'], ['Runtime details', 'Driftstatus'], ['Code', 'Kod'], ['Preview', 'Förhandsvisa'],
   ['Evidence', 'Belägg'], ['Connections', 'Anslutningar'], ['Economy', 'Ekonomi'], ['Show conversation', 'Visa samtal']];
 const RAW = /SIWC_[A-Z_]+|AURA_CLOUD_DENIED|TypeError|Cannot read properties|undefined is not|\[object Object\]/;
 
@@ -72,6 +72,12 @@ try {
       await page.waitForTimeout(900);
       await check(english);
     }
+    for (const [surface, marker] of [['intelligence-connect','strategy-board'], ['cognitive-lab','cognitive-lab-workspace']]) {
+      await page.goto(base + 'ide?surface=' + surface, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(1200);
+      if (!(await page.locator('[data-testid="' + marker + '"]').count())) failures.push(`[${name}] ${surface}: focused workspace missing`);
+      await check(surface);
+    }
     for (const error of errors) failures.push(`[${name}] ${error}`);
     await context.close();
   }
@@ -81,4 +87,4 @@ try {
 }
 fs.mkdirSync(path.join(os.tmpdir(), 'jaco-view-fuzz'), { recursive: true });
 if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
-console.log(`PASS: ${Object.keys(modes).length} hostile API modes x ${VIEWS.length} views, no crash`);
+console.log(`PASS: ${Object.keys(modes).length} hostile API modes x ${VIEWS.length+2} views, no crash`);

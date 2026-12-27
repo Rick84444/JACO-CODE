@@ -74,13 +74,14 @@ const isLocal = input => {
  *   healthEveryMs?: number,
  *   heartbeatMs?: number,
  *   identityProvider?: (()=>Promise<{name:string, machineId:string}>)|null
- *   capabilityVersion?: (()=>string|Promise<string>)|null
+ *   capabilityVersion?: (()=>string|Promise<string>)|null,
+ *   mailProvider?: (()=>string[])|null
  * }} [options]
  */
 export function createJacoLinkHost({
   file, localBaseUrl='http://127.0.0.1:3000', origin=DEFAULT_ORIGIN,
   fetchImpl=fetch, websocketFactory=(url,options)=>new WebSocket(url,options),
-  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, heartbeatMs=HEARTBEAT_MS, identityProvider=null, capabilityVersion=null,
+  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, heartbeatMs=HEARTBEAT_MS, identityProvider=null, capabilityVersion=null, mailProvider=null,
 }={}) {
   if(!file || !isLocal(localBaseUrl)) throw Error('LINK_REQUIRES_LOCAL_AURA');
   if(!TRUSTED_ORIGINS.has(origin))
@@ -279,7 +280,10 @@ export function createJacoLinkHost({
         if(!body){body={error:'LOCAL_RESPONSE_TOO_LARGE'};status=502;}
       }
       else try{body=JSON.parse(text);}catch{body={error:'LOCAL_RESPONSE_INVALID_JSON'};}
-      socket?.readyState===1 && socket.send(json({type:'rpc_result',id,status,body}));
+      // Which assistant apps have something waiting: names only, never the text. Handing it over is a separate call.
+      let mail=[];
+      try{mail=(mailProvider?.()||[]).filter(app=>typeof app==='string'&&app.length<=40).slice(0,8);}catch{/* the answer itself is what counts */}
+      socket?.readyState===1 && socket.send(json({type:'rpc_result',id,status,body,...(mail.length&&text.length<MAX_RESPONSE_BYTES-1000?{mail}:{})}));
       if(request.path==='/api/aura/work/screen'&&r.ok&&Number.isSafeInteger(body?.cursor))watchScreen(socket,body.cursor);
     }catch(e){
       socket?.readyState===1 && socket.send(json({

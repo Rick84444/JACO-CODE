@@ -23,14 +23,16 @@ const broken = 'export function parseCsv(text) { return text.split("\\n").filter
 test('every task review accepts its reference (or host-engine control) and rejects an empty module', async () => {
   const dir = tmp();
   const empty = path.join(dir, 'empty.mjs'); fs.writeFileSync(empty, 'export const nothing = 1;\n');
-  assert.deepEqual(listTasks(), ['cron-next', 'csv-parse', 'expr-eval', 'http-retry', 'js-interpreter', 'json-patch', 'line-diff', 'lru-ttl', 'regex-engine', 'token-bucket']);
+  assert.deepEqual(listTasks(), ['chat-inbox', 'cron-next', 'csv-parse', 'expr-eval', 'http-retry', 'js-interpreter', 'json-patch', 'line-diff', 'lru-ttl', 'regex-engine', 'token-bucket']);
   for (const id of listTasks()) {
     const task = loadTask(id);
     // Tasks that reimplement a host engine use the host engine as oracle; their control wraps it, so it must pass
     // every behavioural case and fail only the source rule.
     const native = fs.existsSync(path.join(fixtures, `${id}.native.mjs`));
     const file = path.join(dir, `${id}.mjs`);
-    fs.writeFileSync(file, fs.readFileSync(path.join(fixtures, native ? `${id}.native.mjs` : `${id}.mjs`), 'utf8'));
+    // chat-inbox is developed here and shipped: the module JACO runs is the one the hidden tests accept.
+    const shipped = id === 'chat-inbox' ? fileURLToPath(new URL('../../runtime/src/lib/chatInbox.mjs', import.meta.url)) : null;
+    fs.writeFileSync(file, fs.readFileSync(shipped || path.join(fixtures, native ? `${id}.native.mjs` : `${id}.mjs`), 'utf8'));
     const good = await reviewCandidate(task, file);
     const failed = good.cases.filter(c => !c.passed).map(c => c.name);
     assert.deepEqual(failed, native ? ['source rules'] : [], `${id}: ${JSON.stringify(good.cases.filter(c => !c.passed))}`);

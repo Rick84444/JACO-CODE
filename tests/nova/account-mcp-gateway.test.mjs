@@ -3,12 +3,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/worker.mjs';
 import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
 import { knownClient, sha } from '../../site/jacocode.com/oauth-issuer.mjs';
 import { TOOLS, VERIFIED_TOOLS, versionAtLeast, createMcpOperationDispatcher, screenHolderFor } from '../../site/jacocode.com/mcp-gateway.mjs';
 import { createAccountLink, roomOperations } from '../../site/jacocode.com/oauth-link-transport.mjs';
+import { createSharedMemory } from '../../runtime/src/server/connected/sharedMemory.mjs';
 import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
 
 const ORIGIN = 'https://jacocode.com', RESOURCE = ORIGIN + '/mcp';
@@ -709,6 +712,36 @@ test('terms are kept per account with version and time, need the full-access box
   assert.notEqual((await claim('terms-a')).status, 403, 'an accepted account passes the terms gate');
 });
 
+test('a task written on the board reaches the addressed chat with its next answer, and the reply comes back', async () => {
+  const memory = createSharedMemory({ file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-mail-')), 'm.json') });
+  const task = memory.add({ text: 'Check the invoice sample', kind: 'todo', chat: 'Operator', source: 'operator', goalId: 'g1', to: ['ChatGPT'] });
+  const w = world();
+  let failInbox = false;
+  const pc = await w.pc('owner', async rpc => {
+    const body = rpc.body?.inbox ? (failInbox ? {} : { inbox: memory.deliver(rpc.body.inbox) }) : rpc.path.endsWith('/memory/write') ? { entry: memory.add({ ...rpc.body, source: 'assistant' }) } : { plans: [] };
+    const mail = memory.waitingApps();
+    return { status: failInbox && rpc.body?.inbox ? 500 : 200, body: { success: true, ...body }, ...(mail.length ? { mail } : {}) };
+  });
+  const chatgpt = (await w.connect('owner')).tokens.access_token, claude = (await w.connect('owner', { client: 'https://claude.ai/oauth/mcp-oauth-client-metadata', redirect: 'https://claude.ai/api/mcp/auth_callback' })).tokens.access_token;
+  const other = await w.call(claude, 'jaco_plan');
+  assert.equal(other.structuredContent.inbox, undefined, 'another app is not shown the message');
+  assert.equal(pc.seen.length, 1, 'and nothing extra is asked of the computer');
+  failInbox = true;
+  assert.ok((await w.call(chatgpt, 'jaco_plan')).structuredContent.goals, 'a failed hand-over never costs the answer');
+  failInbox = false;
+  const got = await w.call(chatgpt, 'jaco_plan');
+  assert.ok(got.structuredContent.goals, 'the answer itself is unchanged');
+  assert.deepEqual(got.structuredContent.inbox.messages.map(m => [m.id, m.kind, m.fromOwner, m.text]), [[task.id, 'task', true, 'Check the invoice sample']]);
+  assert.match(got.content[1].text, /Check the invoice sample/, 'clients that only read text get it too');
+  assert.match(got.structuredContent.inbox.note, /grants no permission/);
+  assert.equal((await w.call(chatgpt, 'jaco_plan')).structuredContent.inbox, undefined, 'not repeated on every call');
+  const done = await w.call(chatgpt, 'jaco_memory_write', { text: `RE ${task.id} DONE: 7 of 7 passed`, chat: 'Work chat', to: 'Claude' });
+  assert.deepEqual([done.structuredContent.answered, done.structuredContent.handedTo], [task.id, ['claude']]);
+  assert.equal(memory.conversation().entries[0].mail.chatgpt.state, 'done');
+  const seen = await w.call(claude, 'jaco_plan');
+  assert.deepEqual(seen.structuredContent.inbox.messages.map(m => [m.kind, m.from, m.fromOwner]), [['message', 'Work chat', false]]);
+});
+
 test('shared memory and plan comments reach the computer through the memory scope only', async () => {
   const w = world();
   const pc = await w.pc('owner', async rpc => rpc.path.endsWith('/memory/read')
@@ -721,9 +754,14 @@ test('shared memory and plan comments reach the computer through the memory scop
   const wrote = await w.call(token, 'jaco_memory_write', { text: 'Decided: port 8080', kind: 'decision', chat: 'ChatGPT B' });
   assert.deepEqual(wrote.structuredContent, { saved: true, id: 'm-2', at: '2026-12-13T10:01:00.000Z' });
   assert.equal(pc.seen[1].path, '/api/aura/workbench/link/memory/write');
+  assert.equal('chatUrl' in pc.seen[1].body, false, 'without an address the request is the one older runtimes know');
   assert.equal((await w.call(token, 'jaco_memory_write', { text: 'key ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_MEMORY');
+  assert.equal((await w.call(token, 'jaco_memory_write', { text: 'a note', chatUrl: 'https://chatgpt.com/c/ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_MEMORY');
   assert.equal((await w.call(token, 'jaco_plan_comment', { goalId: 'graph-1', text: 'Needs the API key first' })).structuredContent.id, 'c-1');
   assert.equal(pc.seen.length, 3, 'the refused entry never reached the computer');
+  const linked = await w.call(token, 'jaco_memory_write', { text: 'a note', chatUrl: 'https://chatgpt.com/c/one' });
+  assert.equal(pc.seen[3].body.chatUrl, 'https://chatgpt.com/c/one');
+  assert.equal(linked.structuredContent.chatLinkSaved, false, 'an older runtime that ignores the address is not reported as linked');
   const noMemory = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
   assert.equal((await w.call(noMemory, 'jaco_memory_write', { text: 'hello there' })).structuredContent.error, 'PERMISSION_MISSING');
 });

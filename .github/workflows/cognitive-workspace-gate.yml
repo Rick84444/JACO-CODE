@@ -44,6 +44,7 @@ on:
       - 'runtime/src/server/connected/cognitive*.mjs'
       - 'runtime/server.ts'
       - 'tests/nova/cognitive*'
+      - 'tests/nova/intelligence-connect*'
       - 'tests/nova/aura-seer-chat.test.mjs'
       - 'tests/nova/aura-chat-session.test.mjs'
       - 'tests/nova/aura-gui-audit.test.mjs'
@@ -93,6 +94,7 @@ on:
       - 'runtime/src/lib/novaActivityText.ts'
       - 'runtime/src/server/connected/cognitive*.mjs'
       - 'tests/nova/cognitive*'
+      - 'tests/nova/intelligence-connect*'
       - '.github/workflows/cognitive-workspace-gate.yml'
 
 permissions:
@@ -139,6 +141,8 @@ jobs:
           echo "JACO_PLAYWRIGHT_MODULE=$RUNNER_TEMP/jaco-browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
       - name: Production UI integration on desktop and mobile viewport
         run: node tests/nova/cognitive-workspace.browser.mjs
+      - name: Intelligence Connect tree, conversation and chat links
+        run: node --test tests/nova/intelligence-connect-chats.test.mjs && node tests/nova/intelligence-connect.browser.mjs
       - name: Every Desktop view survives empty, null and partial API data
         run: node tests/nova/view-crash-fuzz.browser.mjs
       - uses: actions/upload-artifact@v4
