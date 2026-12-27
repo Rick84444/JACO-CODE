@@ -16,7 +16,7 @@ const processKey = value => text(value, 120).toLowerCase().replace(/\.exe$/, '')
 const titleKey = value => text(value, 300).replace(/^[*●•\s]+|[*●•\s]+$/gu, '');
 const list = value => Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : [];
 // The private reviewer proof is restricted to this deliberately named disposable window.
-const proofWindow = w => processKey(w?.processName) === 'notepad' && /^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar))?$/i.test(titleKey(w?.name));
+const proofWindow = w => processKey(w?.processName) === 'notepad' && /^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar(?:\+\+)?))?$/i.test(titleKey(w?.name));
 
 function nodesOf(root) {
   const found = [], pending = root && typeof root === 'object' ? [root] : [];
