@@ -2323,3 +2323,59 @@ test('owner screen proof requires new runtime and never discloses another window
   }
   assert.ok(!(await catalog(token)).some(t=>t.name==='jaco_see'));
 });
+
+test('runtime identity diagnostic: unreadable probes never poison a reused dispatcher, successful observations retain cache', async () => {
+  const token={grant:'synthetic-fixture-grant',scopes:['jaco.read'],sub:'owner'};
+  let probes=0;
+  const account={
+    hosts:async()=>[{deviceId:PC,label:'Windows PC',online:true,createdAt:'2026-12-12T00:00:00.000Z'}],
+    call:async(method,pathname,opts)=>{
+      assert.equal(method,'GET');assert.equal(pathname,'/api/runtime/identity');assert.equal(opts.timeoutMs,1500);
+      probes++;
+      if(probes===1)throw Error('private error token not for account output');
+      if(probes===2)return {status:503,body:{error:'private body not for account output'}};
+      if(probes===3)return {status:200,body:{version:'private invalid version'}};
+      return {status:200,body:{version:'0.25.28',capabilities:{toolWorkshop:{remoteEnabled:false}}}};
+    }
+  };
+  const dispatcher=createMcpOperationDispatcher({origin:ORIGIN,link:()=>account,runtimeCompat:true});
+  async function read(){const p=dispatcher.prepare({name:'jaco_account',arguments:{}},token);return (await dispatcher.dispatch(p,token,account)).result.structuredContent;}
+  const observations=[];
+  for(let i=0;i<4;i++)observations.push(await read());
+  assert.equal(probes,4,'failed identity must be probed again, not cached');
+  for(const [i,expected] of ['UNAVAILABLE','UNAVAILABLE','UNREADABLE'].entries()){
+    const value=observations[i],device=value.computers[0];
+    assert.equal(device.runtimeIdentityStatus,expected);assert.equal(device.version,undefined);assert.equal(device.routes,undefined);
+    assert.ok(!JSON.stringify(value).includes('private error'));assert.ok(!JSON.stringify(value).includes('private body'));assert.ok(!JSON.stringify(value).includes('private invalid version'));
+    assert.equal(value.toolAccess.catalogTotal,VERIFIED_TOOLS.length);assert.deepEqual(value.toolAccess.previewTools,[]);
+  }
+  const recovered=observations[3].computers[0];
+  assert.equal(recovered.version,'0.25.28');assert.ok(recovered.routes);
+  assert.equal(recovered.unavailableReasons.jaco_develop_test.reason,'WORKSHOP_PREVIEW_DISABLED');
+  const again=(await read()).computers[0];
+  assert.equal(again.version,recovered.version);assert.equal(probes,4,'valid identity is still cached across calls to reused dispatcher');
+});
+
+test('runtime identity diagnostic: actual Worker distinguishes disabled discovery and missing identity without exposing hidden tools', async ()=>{
+  const disabled=world(), td=(await disabled.connect('owner')).tokens.access_token;
+  const off=await disabled.pc('owner',async()=>assert.fail('version discovery disabled'));
+  const notProbed=(await disabled.call(td,'jaco_account')).structuredContent;
+  assert.equal(notProbed.computers[0].runtimeIdentityStatus,'NOT_PROBED');
+  assert.equal(notProbed.computers[0].routes,undefined);assert.equal(off.probes.length,0);
+  const w=world({MCP_RUNTIME_COMPAT_ENABLED:'1'}),token=(await w.connect('owner')).tokens.access_token;
+  let probe=0;
+  const pc=await w.pc('owner',async()=>{
+    probe++;
+    if(probe===1)return {status:503,body:{error:'private upstream payload'}};
+    if(probe===2)return {status:200,body:{version:42}};
+    return {status:200,body:{version:'0.25.28'}};
+  });
+  const a=(await w.call(token,'jaco_account')).structuredContent;
+  assert.equal(a.computers[0].runtimeIdentityStatus,'UNAVAILABLE');assert.equal(a.computers[0].version,undefined);
+  assert.ok(!JSON.stringify(a).includes('private upstream payload'));
+  const b=(await w.call(token,'jaco_account')).structuredContent;
+  assert.equal(b.computers[0].runtimeIdentityStatus,'UNREADABLE');
+  const c=(await w.call(token,'jaco_account')).structuredContent;
+  assert.equal(c.computers[0].version,'0.25.28');assert.ok(c.computers[0].routes);
+  assert.equal(pc.probes.length,3);assert.equal(c.toolAccess.catalogTotal,VERIFIED_TOOLS.length);
+});
