@@ -59,6 +59,6 @@ export function CognitiveLabWorkspace({ initialGoal, onGoalSelected }: { initial
       </select>
     </label>
     {error ? <p role="alert" className="text-amber-300">{error}</p> : !loaded ? <p role="status">{tr('Läser mål…', 'Loading goals…')}</p> : !goal && <p role="status">{tr('Välj ett befintligt mål för att se dess experiment och utvecklingsuppdrag.', 'Select an existing goal to view its experiments and development assignments.')}</p>}
-    <ToolWorkshopPanel key={goal?.id || 'no-goal'} goalId={goal?.id || null} standalone/>
+    <div key={goal?.id || 'no-goal'}><ToolWorkshopPanel goalId={goal?.id || null} standalone/></div>
   </section>;
 }
