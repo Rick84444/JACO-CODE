@@ -62,12 +62,13 @@ const steady = value => text(value, 300).replace(/\d{1,2}[:.]\d{2}([:.]\d{2})?(\
  * in a big window only what is close does. Kept as a hash, since a view can hold many.
  * @returns {(node:any)=>string}
  */
-function contextReader(root) {
-  const parents = new Map(), hashes = new Map();
-  for (const node of nodesOf(root)) for (const child of list(node.children)) if (child && typeof child === 'object') parents.set(child, node);
+function contextReader(root, allNodes = nodesOf(root)) {
+  const parents = new Map(), hashes = new Map(), subtreeCounts = new Map([[root, allNodes.length]]);
+  const countOf = scope => { if (!subtreeCounts.has(scope)) subtreeCounts.set(scope, nodesOf(scope).length); return subtreeCounts.get(scope); };
+  for (const node of allNodes) for (const child of list(node.children)) if (child && typeof child === 'object') parents.set(child, node);
   return node => {
     let scope = parents.get(node) || root;
-    while (parents.has(scope) && nodesOf(parents.get(scope)).length <= DIALOG_NODES) scope = parents.get(scope);
+    while (parents.has(scope) && countOf(parents.get(scope)) <= DIALOG_NODES) scope = parents.get(scope);
     if (!hashes.has(scope)) {
       const above = []; for (let at = scope; at && at !== root; at = parents.get(at)) above.push(steady(at.name));
       const around = nodesOf(scope).filter(item => item !== scope && !item.offscreen).map(item => CONTEXT.has(item.controlType) ? steady(item.name) : item.readOnly === true ? steady(`${item.name || ''} ${item.value || ''}`) : '');
@@ -77,8 +78,8 @@ function contextReader(root) {
   };
 }
 /** In a window that announces a secret, such as "Recovery codes", every text that looks like a code is hidden. */
-function shownSecrets(root) {
-  const nodes = nodesOf(root).slice(1);
+function shownSecrets(allNodes) {
+  const nodes = allNodes.slice(1);
   return new Set(nodes.some(node => !node.offscreen && isSecretField(node)) ? nodes.filter(node => !isClickable(node) && (looksLikeCode(node.name) || looksLikeCode(node.value))) : []);
 }
 // "API key: abc" keeps its name and loses its content.
@@ -86,8 +87,9 @@ const withoutSecret = (node, label) => isClickable(node) ? label : label.replace
 
 /** Numbered elements for a model, and the private selector behind each number. */
 export function describeElements(root, grant, { windowRect = null, title = '' } = {}) {
-  const paymentWindow = isPaymentWindow(title, nodesOf(root)), hidden = shownSecrets(root), contextOf = contextReader(root);
-  const visible = nodesOf(root).slice(1).filter(node => !node.offscreen);
+  const allNodes = nodesOf(root);
+  const paymentWindow = isPaymentWindow(title, allNodes), hidden = shownSecrets(allNodes), contextOf = contextReader(root, allNodes);
+  const visible = allNodes.slice(1).filter(node => !node.offscreen);
   // The executor refuses an ambiguous target, so an element that is not unique is listed without actions.
   const seen = new Map();
   for (const node of visible) if (node.enabled !== false) { const key = keyOf(selectorOf(node)); seen.set(key, (seen.get(key) || 0) + 1); }
