@@ -168,7 +168,7 @@ import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/si
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
 import { createPlanComments, createBoardStart, createGoalIntake, canonicalPlanRows, planView, withObservedBoardExecutors } from "./src/server/connected/auraPlan.mjs";
 import { createLiveView } from './src/server/connected/liveView.mjs';
-import { readTeamBoard } from './src/server/connected/teamBoard.mjs';
+import { readTeamBoard, teamQueueView } from './src/server/connected/teamBoard.mjs';
 import { linkOverview } from './src/server/connected/linkOverview.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
@@ -3252,7 +3252,9 @@ const notifyPhone = async (action) => {
       try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* SEER graphs still show */ }
       const plans = canonicalPlanRows({ graphs, boardMissions, intake: goalIntake.list(), comments: planComments.list(),
         since: startedAt, skills, language, available });
-      res.json({ success: true, plans, startedAt: startedAt ? new Date(startedAt).toISOString() : null });
+      let teamQueue: any = null;
+      try { teamQueue = teamQueueView(readTeamBoard(teamFile)); } catch { /* the plan read never depends on the team list */ }
+      res.json({ success: true, plans, ...(teamQueue ? { teamQueue } : {}), startedAt: startedAt ? new Date(startedAt).toISOString() : null });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and
       // receipts live in the runtime, so answer 200 with the exact graph
