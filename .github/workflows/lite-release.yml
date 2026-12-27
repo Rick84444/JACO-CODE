@@ -38,7 +38,7 @@ jobs:
       - name: Check OpenSpec and AVF launcher negative cases on real ARM64 Linux
         run: |
           test "$(uname -m)" = aarch64
-          node --test tests/nova/pixel-avf-contract.test.mjs
+          node --test tests/nova/pixel-avf-contract.test.mjs tests/nova/lite-release-freshness.test.mjs
       - name: Check the shared Android ZIP and execute its Pixel launcher
         shell: bash
         run: |
@@ -213,10 +213,24 @@ jobs:
             }'
           # A deploy that lost the logo or the favicon would strip them from the live site.
           test -f "$SITE/brand/jaco-logo.png" && test -f "$SITE/brand/jaco-icon-192.png"
+      - name: Check main freshness before any public release mutation
+        id: prepublish_freshness
+        shell: bash
+        run: |
+          set -euo pipefail
+          current="$(git ls-remote origin refs/heads/main | cut -f1)"
+          test -n "$current"
+          if [ "$current" = "$GITHUB_SHA" ]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping superseded main revision $GITHUB_SHA; current main is $current"
+          fi
       # A published release is immutable: its archives cannot be replaced, so a later main revision with the same
       # version must not try. The site is then deployed against the archives that release already carries (its own
       # latest.json and checksums), so the redirect and the checksums stay consistent. New archives need a new version.
       - name: Reuse the archives of an already published release
+        if: steps.prepublish_freshness.outputs.publish == 'true'
         id: reuse
         env:
           GH_TOKEN: ${{ github.token }}
@@ -240,7 +254,7 @@ jobs:
             echo 'reuse=false' >> "$GITHUB_OUTPUT"
           fi
       - name: Publish the archives as a GitHub release
-        if: steps.reuse.outputs.reuse != 'true'
+        if: steps.prepublish_freshness.outputs.publish == 'true' && steps.reuse.outputs.reuse != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -263,10 +277,20 @@ jobs:
               }'
           else
             # Never mark a Lite build as the repository's "latest" release: /download/JACO-Setup.exe redirects to releases/latest, which must stay the stable installer release.
+            # The revision can become stale while the archives are prepared or the existing release is checked.
+            # Fail closed immediately before the irreversible release create. The post-publish Worker gate remains below.
+            set -euo pipefail
+            current="$(git ls-remote origin refs/heads/main | cut -f1)"
+            test -n "$current"
+            if [ "$current" != "$GITHUB_SHA" ]; then
+              echo "::error::Refusing to create a Lite release from superseded main revision $GITHUB_SHA; current main is $current"
+              exit 1
+            fi
             gh release create "$TAG" release-assets/* --latest=false --title "JACO Lite $LITE_VERSION" --target "$GITHUB_SHA" \
               --notes "Verified JACO Lite build from $GITHUB_SHA. jacocode.com/download redirects to these files; installers verify the SHA-256 in latest.json."
           fi
       - name: Refuse to publish a superseded main revision
+        if: steps.prepublish_freshness.outputs.publish == 'true'
         id: freshness
         shell: bash
         run: |
