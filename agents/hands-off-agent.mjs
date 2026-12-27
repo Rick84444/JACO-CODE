@@ -87,6 +87,7 @@ import { readGoalMemory } from './lib/goal-memory-context.mjs';
 import { readCognitiveGraphContext } from './lib/cognitive-graph-context.mjs';
 import { readRoutineContext, routineContextText } from './lib/routine-experience.mjs';
 import { isTransientPreflightBlockers } from './lib/mission-health-policy.mjs';
+import { inspectCodingPreflightEndpoints } from './lib/coding-preflight-endpoints.mjs';
 import { agentHomeDir, loadHome, HOME_LIMITS } from './lib/agent-home.mjs';
 import { loadCognitiveCapsule, assertCognitiveCapsuleTask } from './lib/cognitive-capsule.mjs';
 import { digest } from './lib/claim-check.mjs';
@@ -2192,19 +2193,14 @@ async function runCodingPreflight(state, { mission, lease }) {
     if (workspace.missing) return { blocked: true, reason: 'CODING_ROOT_MISSING: configured repository must exist before planning' };
     state.repositoryContext = workspace.inspect(context.mission.contract);
     const base=CONFIG.runtimeUrl.replace(/\/$/,''),headers={'x-gateway-token':process.env.GATEWAY_TOKEN||process.env.JACO_GATEWAY_TOKEN||''};
-    const blockers=[];let identity=null,knowledge=null;
-    try {
-      const results=await Promise.all([
-        fetch(base+'/api/runtime/identity',{headers,signal:AbortSignal.timeout(10000)}).then(r=>r.json()),
-        !DEVICE_MODE ? fetch(base+`/api/connected/nova/missions/${encodeURIComponent(context.mission.id)}/preflight-context?revision=${encodeURIComponent(state.repositoryContext.revision||'')}`,{headers,signal:AbortSignal.timeout(10000)}).then(r=>r.json()) : Promise.resolve(null),
-      ]);identity=results[0];knowledge=results[1];
-      if(identity?.success!==true)blockers.push('RUNTIME_IDENTITY_UNVERIFIED');
-      if(!DEVICE_MODE&&knowledge?.success!==true)blockers.push('MISSION_CONTEXT_UNAVAILABLE');
-    } catch { blockers.push('RUNTIME_PREFLIGHT_UNAVAILABLE'); }
+    const {blockers,identity,knowledge,endpointDiagnostics}=await inspectCodingPreflightEndpoints({
+      identityRequest:()=>fetch(base+'/api/runtime/identity',{headers,signal:AbortSignal.timeout(10000)}),
+      contextRequest:!DEVICE_MODE ? ()=>fetch(base+`/api/connected/nova/missions/${encodeURIComponent(context.mission.id)}/preflight-context?revision=${encodeURIComponent(state.repositoryContext.revision||'')}`,{headers,signal:AbortSignal.timeout(10000)}) : null,
+    });
     if(context.mission.contract.verification.required_stages?.includes('browser')) {
       try { const r=await fetch(CONFIG.novaBridgeUrl+'/health',{headers:{authorization:'Bearer '+headers['x-gateway-token']},signal:AbortSignal.timeout(5000)});const health=await r.json().catch(()=>null);if(r.status===401||r.status===403)blockers.push('BROWSER_BRIDGE_AUTH_REQUIRED');else if(!r.ok||health?.ok!==true)blockers.push('BROWSER_BRIDGE_UNAVAILABLE'); } catch { blockers.push('BROWSER_BRIDGE_UNAVAILABLE'); }
     }
-    state.preflight={schema:'jaco.nova-preflight/v1',status:blockers.length?'BLOCKED':'READY',blockers,
+    state.preflight={schema:'jaco.nova-preflight/v1',status:blockers.length?'BLOCKED':'READY',blockers,endpointDiagnostics,
       repository:{revision:state.repositoryContext.revision,entries:state.repositoryContext.entries.length,...(state.repositoryContext.inPlace?{workspaceMode:'directory',inPlace:true,revisionIsMetadataOnly:true}:{})},runtime:identity,
       // Reflect the capability attenuation that the active Aura capsule actually applies.
       // Mission metadata alone is not proof a tool is exposed to this executor.
