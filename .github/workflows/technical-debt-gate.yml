@@ -9,9 +9,20 @@ permissions:
 jobs:
   check-new-debt:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      # Bounded checkout with one retry: a stalled git fetch must not
+      # consume the whole job budget (PR #887, run 52173549541).
+      - id: checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+      - name: Retry checkout after a stalled fetch
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@v4
+        timeout-minutes: 3
         with:
           fetch-depth: 0
       - uses: actions/setup-node@v4
