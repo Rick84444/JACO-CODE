@@ -50,6 +50,25 @@ test('a plan comment records which chat wrote it; the link may call exactly the 
     assert.equal(permittedRemoteCall('POST', p) || permittedRemoteCall('GET', p), false, 'operator-only: ' + p);
 });
 
+test('an exact receipt lookup survives window eviction and ignores newer mentions', () => {
+  const file = path.join(dir(), 'm.json');
+  const mem = createSharedMemory({ file, now: () => new Date('2026-12-01T10:00:00Z') });
+  const a = mem.add({ goalId: 'goal:pilot', kind: 'result', text: 'Original cart result' });
+  const q = 'id:' + a.id;
+  for (let i = 0; i < 21; i++) mem.add({ goalId: 'pilot', kind: 'result', text: 'Follow-up ' + i });
+  const mention = mem.add({ goalId: 'pilot', kind: 'result', text: 'See ' + q });
+  assert.equal(mem.list({ goalId: 'pilot' }).entries.some(e => e.id === a.id), false);
+  const reopened = createSharedMemory({ file });
+  assert.deepEqual(reopened.list({ goalId: 'goal:pilot', kind: 'result', q, limit: 1 }), { total: 1, entries: [a] });
+  assert.deepEqual(reopened.list({ goalId: 'pilot', q: a.id }).entries, [mention]);
+  assert.equal(reopened.list({ goalId: 'other', q }).total, 0);
+  assert.equal(reopened.list({ goalId: 'pilot', q, kind: 'decision' }).total, 0);
+  assert.equal(reopened.list({ goalId: 'pilot', q, since: '2026-12-01T10:00:01Z' }).total, 0);
+  const empty = createSharedMemory({ file: path.join(dir(), 'empty.json') });
+  assert.equal(empty.list({ goalId: 'pilot', q }).total, 0);
+  assert.equal(reopened.list({ goalId: 'pilot', q: 'CART' }).total, 1);
+});
+
 test('an entry can belong to a goal and be found by it', () => {
   const m = createSharedMemory({ file: path.join(dir(), 'm.json') });
   m.add({ text: 'Built the page', kind: 'result', goalId: 'graph-1', chat: 'A' });
