@@ -531,7 +531,7 @@ try {
   assert.equal(await input().inputValue(),'Behåll mitt utkast');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   passed('Desktop and mobile view changes retain the same draft and conversation session');
-  await canvas('Spelplan').click();
+  await canvas('Intelligens Connect').click();
   await page.getByTestId('strategy-board').waitFor();
   // Operator can open the actual local memory view from the Gameboard on a mobile viewport.
   await page.getByTestId('gameboard-memory-section').locator('summary').click();
@@ -547,7 +547,7 @@ try {
   assert.equal(await input().inputValue(),'Behåll mitt utkast','Gameboard cannot discard the mobile conversation draft');
   passed('Gameboard tab fits mobile viewport and preserves one conversation');
 
-  await canvas('Spelplan').click();
+  await canvas('Intelligens Connect').click();
   await page.getByTestId('strategy-board').waitFor();
   // The operator-facing blueprint is primary; the technical simulator opens on demand.
   await page.getByText(/^(Teknisk vy|Technical view)$/).click();
@@ -589,7 +589,7 @@ try {
   // current UI language and must never be mistaken for verified success.
   await page.locator('[data-event-id="mission:3"][data-outcome="unverified"]').waitFor();
   await page.locator('[data-event-id="mission:3"] .cognitive-proof[data-outcome="unverified"]').waitFor();
-  await canvas('Spelplan').click();
+  await canvas('Intelligens Connect').click();
   await page.getByText(/^(Teknisk vy|Technical view)$/).click();
   await page.getByTestId('gameboard-mission-list').waitFor();
   await page.getByTestId('gameboard-operational-position').getByText('Testuppdrag: verifiera HTTP-klienten').first().waitFor();
@@ -613,7 +613,7 @@ try {
       {key:'foundation',title:'Gateway foundation',objective:'Build',status:'READY',statusText:'Redo',dependencies:[],needs:[],comments:[],evidenceRefs:[]},
     ],
   };
-  await canvas('Spelplan').click();
+  await canvas('Intelligens Connect').click();
   const root=page.getByTestId('intuition-root');
   await root.waitFor();
   assert.match(await root.innerText(),/Create a trustworthy and autonomous coding product/);
@@ -737,7 +737,7 @@ try {
   operatorDecisionsFixture=[{id:'tool:fixture',kind:'TOOL',title:'Review fixture tool',risk:'LOW',reason:'Controlled approval',actions:['approve','deny']}];
   let releasePlanRead=null;
   holdPlanRead=reply=>{releasePlanRead=reply;};
-  await canvas('Spelplan').click();
+  await canvas('Intelligens Connect').click();
   const receipts=page.getByTestId('gameboard-link-receipts');
   const approvalPanel=page.getByTestId('gameboard-approvals');
   const refreshBoard=page.getByTestId('strategy-board').locator('button[aria-label="Uppdatera"]');

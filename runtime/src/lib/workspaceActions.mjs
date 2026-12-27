@@ -120,7 +120,8 @@ export const DESKTOP_APPS=Object.freeze({
   apps:{title:'Applications',icon:'grid',w:640,h:510,group:null,source:'local',checks:[],calls:[]},
   aura:{title:'Aura',icon:'person',w:480,h:400,group:'Workspace',source:'runtime',checks:['/api/runtime/identity','/api/aura/model'],calls:[nativeCall('aura_runtime'),readCall('jaco','jaco_identity')]},
   chat:{title:'Chat',icon:'chat',w:430,h:420,group:'Workspace',source:'runtime',checks:['/api/aura/chat/session'],calls:[nativeCall('mcp_catalog')],note:'Conversation uses the existing /api/aura/chat endpoint; opening chat does not call the model.'},
-  mission:{title:'Gameboard',icon:'plan',w:1040,h:700,group:'Workspace',source:'runtime',checks:['/api/aura/workbench/gameboard','/api/aura/workbench/agent-board','/api/aura/terminals','/api/aura/workbench/mcp/calls'],calls:[nativeCall('seer_goals'),nativeCall('mission_list',{limit:20})]},
+  mission:{title:'Intelligence Connect',icon:'plan',w:1040,h:700,group:'Workspace',source:'runtime',checks:['/api/aura/workbench/gameboard','/api/aura/workbench/agent-board','/api/aura/terminals','/api/aura/workbench/mcp/calls'],calls:[nativeCall('seer_goals'),nativeCall('mission_list',{limit:20})]},
+  lab:{title:'Cognitive Lab',icon:'plan',w:940,h:660,group:'Workspace',source:'runtime',checks:['/api/aura/workbench/develop','/api/aura/plan'],calls:[],note:'Uses the existing goal and workshop state; opening the page never starts a model job.'},
   files:{title:'Files',icon:'folder',w:560,h:430,group:'Workspace',source:'runtime',checks:['/api/aura/workbench/project','/api/aura/workbench/tree'],calls:[nativeCall('repo_list',{path:'.'}),nativeCall('repo_read',{path:'package.json'})]},
   tools:{title:'Terminal',icon:'terminal',w:540,h:360,group:'Workspace',source:'runtime',checks:['/api/aura/terminals','/api/aura/workbench/mcp/calls'],calls:[readCall('shell','shell_info'),readCall('shell','shell_read',{terminal:'desktop-verify',command:'git',args:['rev-parse','--is-inside-work-tree'],timeoutSeconds:10})],note:'The live terminal displays receipts. Actual commands run through the existing shell tool and its policy.'},
   browser:{title:'Browser',icon:'web',w:600,h:420,group:'Workspace',source:'runtime',checks:['/api/aura/browser/tabs'],calls:[readCall('browser','nova_tabs'),nativeCall('dom_track',{view:'observe'})],note:'Page actions remain on the existing browser policy path.'},
@@ -135,6 +136,22 @@ export const DESKTOP_APPS=Object.freeze({
   workspaces:{title:'Saved layouts',icon:'grid',w:420,h:460,group:'System',source:'local',checks:[],calls:[],note:'Browser-local presentation preferences only. No project, mission or chat isolation is implied.'},
   settings:{title:'Settings',icon:'settings',w:460,h:440,group:'System',source:'runtime',checks:['/api/aura/model'],calls:[readCall('jaco','jaco_providers'),nativeCall('policy_get')],note:'Changing provider, credentials or permissions requires the existing operator action.'}
 });
+// The exact same React workspaces are hosted by Desktop and IDE; the URL carries
+// presentation context only, never permission or an execution request.
+export const FOCUSED_WORKSPACE_SURFACES=Object.freeze(['intelligence-connect','cognitive-lab']);
+export function focusedWorkspaceUrl(surface,planId='@active'){
+  if(!FOCUSED_WORKSPACE_SURFACES.includes(surface))return null;
+  const query=new URLSearchParams({surface});
+  if(planId===null)query.set('unlinked','1');
+  else if(typeof planId==='string'&&planId!=='@active'&&planId.length&&planId.length<=180)query.set('goalId',planId);
+  return '/ide?'+query.toString();
+}
+export function readFocusedWorkspace(search){
+  const q=new URLSearchParams(search),surface=q.get('surface');
+  if(!FOCUSED_WORKSPACE_SURFACES.includes(surface))return null;
+  const raw=q.get('goalId');
+  return {surface,goalId:raw&&raw.length<=180?raw:null,unlinked:q.get('unlinked')==='1'};
+}
 export const DESKTOP_WINDOW_OPERATIONS=Object.freeze(['open','close','minimize','maximize','restore','focus']);
 export function validateDesktopWindow(args){
   if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>!['app','action'].includes(k)))return null;

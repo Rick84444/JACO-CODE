@@ -957,3 +957,7 @@ body.split #auraButton{display:none}
 body[data-init-state="connecting"] button:disabled, body[data-init-state="error"] button:disabled,
 body[data-init-state="connecting"] input:disabled, body[data-init-state="error"] input:disabled,
 body[data-init-state="connecting"] select:disabled, body[data-init-state="error"] select:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Focused views share the IDE components and runtime state. */
+.gallery-window[data-app="mission"] .gallery-content,.gallery-window[data-app="lab"] .gallery-content{padding:0;overflow:hidden;display:flex;flex-direction:column}
+.shared-workspace-frame{display:block;width:100%;height:100%;min-height:0;flex:1;border:0}

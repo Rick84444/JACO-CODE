@@ -495,7 +495,7 @@ async function readBoardSource(path: string, signal: AbortSignal) {
   return readAuraResponse(response);
 }
 
-export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose, eventRevision = null, liveConnection = 'unavailable' }: { focusPlanId?: string | null; focusNodeKey?: string | null; onClose?: () => void; eventRevision?: string | null; liveConnection?: string }) {
+export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose, onPlanSelectionChange, eventRevision = null, liveConnection = 'unavailable' }: { focusPlanId?: string | null; focusNodeKey?: string | null; onClose?: () => void; onPlanSelectionChange?: (goalId: string) => void; eventRevision?: string | null; liveConnection?: string }) {
   const { tr, language } = useUiLanguage();
   const [planFeed, setPlanFeed] = useState<BoardFeed<Plan[]>>(unreadBoardFeed);
   const [positionFeed, setPositionFeed] = useState<BoardFeed<BoardPosition>>(unreadBoardFeed);
@@ -602,15 +602,15 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
     <header className="space-y-3">
       <div data-testid="gameboard-centered-logo" className="flex w-full items-center justify-center gap-3 text-center">
         <GoalMark size={34} />
-        <h2 className="text-lg tracking-[.08em] font-medium text-sky-50">Intelligence Connected</h2>
+        <h2 className="text-lg tracking-[.08em] font-medium text-sky-50">{tr('Intelligens Connect','Intelligence Connect')}</h2>
         <p className="hidden md:block text-xs uppercase tracking-widest text-sky-200/70">{tr('Aura · levande målmodell','Aura · living goal model')}</p>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {plans && plans.length > 1 && <select aria-label={tr('Välj plan', 'Choose plan')} value={plan?.id || ''} onChange={e => { setChosen(e.target.value); setPinned(true); setOpen(null); }}
+        {plans && plans.length > 1 && <select aria-label={tr('Välj plan', 'Choose plan')} value={plan?.id || ''} onChange={e => { setChosen(e.target.value); setPinned(true); setOpen(null); onPlanSelectionChange?.(e.target.value); }}
           className="max-w-full md:max-w-[22rem] rounded border border-neutral-700 bg-black px-2 py-1 text-xs">
           {plans.map(p => <option key={p.id} value={p.id}>{short(boardPlanChoiceLabel(p, tr('Mål mottaget (beskrivning saknas)', 'Goal received (description unavailable)')))}</option>)}
         </select>}
-        {pinned && <button type="button" onClick={()=>{setPinned(false);setChosen(null);setOpen(null);}} className="rounded border border-sky-900 px-2 py-1 text-xs text-sky-200">{tr('Följ Auras aktuella mål','Follow Aura’s current goal')}</button>}
+        {pinned && <button type="button" onClick={()=>{setPinned(false);setChosen(null);setOpen(null);onPlanSelectionChange?.("@active");}} className="rounded border border-sky-900 px-2 py-1 text-xs text-sky-200">{tr('Följ Auras aktuella mål','Follow Aura’s current goal')}</button>}
         <BoardStartOver startedAt={startedAt} onDone={() => { setPinned(false); setChosen(null); setOpen(null); load(); }} />
         <button type="button" onClick={() => void load()} aria-label={tr('Uppdatera', 'Refresh')}><RefreshCw size={14} /></button>
         {onClose && <button type="button" onClick={onClose} title={tr('Tillbaka till Aura', 'Back to Aura')} aria-label={tr('Tillbaka till Aura', 'Back to Aura')} className="flex items-center gap-2 rounded-full border border-white/30 py-0.5 pl-0.5 pr-3 text-xs text-white/80 hover:border-sky-400">Aura</button>}
