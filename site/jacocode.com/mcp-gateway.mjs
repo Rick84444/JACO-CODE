@@ -7,6 +7,12 @@ import { REQUEST_ID } from './goal-admission.mjs';
 import { parseReviewerPreview, reviewerCandidate, reviewerPreviewCatalog, reviewerPreviewAllows, REVIEWER_ASSIGNMENT_TOOLS, REVIEWER_CONNECTION_TOOLS, reviewerConnectionAllows } from './mcp-reviewer-preview.mjs';
 import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE, projectPickupTiming } from './link-protocol.mjs';
 
+// Same authenticated holder derivation for existing screen calls and owner selection intents.
+export async function screenHolderFor(subject, grant) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`screen:${subject}:${grant}`));
+  return [...new Uint8Array(digest)].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const MAX_BODY = 48 * 1024;
 const COMPUTER = { type: 'string', minLength: 18, maxLength: 28, description: 'Computer id from jaco_account. Only needed when more than one computer is online.' };
@@ -620,10 +626,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
   }
 
   // Whose turn it is follows the signed-in connection, not the name an assistant gives itself.
-  const screenHolder = async token => {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`screen:${token.sub}:${token.grant}`));
-    return [...new Uint8Array(digest)].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('');
-  };
+  const screenHolder = token => screenHolderFor(token.sub, token.grant);
   // Role identity is tied to the verified OAuth connection, not a caller's label.
   // Two chats sharing one grant are one actor for test/code separation.
   const assignmentActor = async token => 'mcp-' + (await sha(canonical(['reviewer-assignment',token.sub,token.grant]))).slice(0,32);
@@ -706,7 +709,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     async jaco_see(account, args, token) {
       const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/screen-see', { body: { holder: await screenHolder(token), ...(args.window ? { window: Number(args.window) } : {}), image: args.image !== 'no' }, timeoutMs: 45_000 });
       const { success: _success, ...view } = body || {};
-      if(reviewerPreviewActive && previewAccounts.has(account) && (view.scope!=='SYNTHETIC_SCREEN_TEST'||view.control!=='TEST_READ_ONLY'||view.window?.process?.toLowerCase()!=='notepad'||!/^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar))?$/i.test(String(view.window?.title||''))||!Array.isArray(view.windows)||view.windows.length>1||view.windows.some(w=>w.hwnd!==view.window?.hwnd||w.title!==view.window?.title)||!Array.isArray(view.elements)||view.elements.some(e=>Array.isArray(e.can)&&e.can.length>0)))throw previewRefusal();
+      if(reviewerPreviewActive && previewAccounts.has(account) && (view.scope!=='SYNTHETIC_SCREEN_TEST'||view.control!=='TEST_READ_ONLY'||view.window?.process?.toLowerCase()!=='notepad'||!/^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar(?:\+\+)?))?$/i.test(String(view.window?.title||''))||!Array.isArray(view.windows)||view.windows.length>1||view.windows.some(w=>w.hwnd!==view.window?.hwnd||w.title!==view.window?.title)||!Array.isArray(view.elements)||view.elements.some(e=>Array.isArray(e.can)&&e.can.length>0)))throw previewRefusal();
       return screenAnswer({ state: 'OBSERVED' }, view, args.image !== 'no');
     },
     async jaco_act(account, args, token) {

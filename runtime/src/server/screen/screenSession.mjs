@@ -1,3 +1,4 @@
+import { screenViewTargetMatches } from './screenViewGrants.mjs';
 // Eyes and hands for any connected assistant. see() returns numbered elements of one window as text, and an image
 // when the operator allows it, so a model without vision works too. act() uses a number from that view.
 // Every action goes through the existing verified desktop executor: grant, two fresh observations, one writer, readback.
@@ -16,7 +17,7 @@ const processKey = value => text(value, 120).toLowerCase().replace(/\.exe$/, '')
 const titleKey = value => text(value, 300).replace(/^[*●•\s]+|[*●•\s]+$/gu, '');
 const list = value => Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : [];
 // The private reviewer proof is restricted to this deliberately named disposable window.
-const proofWindow = w => processKey(w?.processName) === 'notepad' && /^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar))?$/i.test(titleKey(w?.name));
+const proofWindow = w => processKey(w?.processName) === 'notepad' && /^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar(?:\+\+)?))?$/i.test(titleKey(w?.name));
 
 function nodesOf(root) {
   const found = [], pending = root && typeof root === 'object' ? [root] : [];
@@ -107,10 +108,10 @@ export function describeElements(root, grant, { windowRect = null, title = '' } 
 
 /**
  * @param {{observe:(hwnd?:number)=>Promise<any>, listWindows:()=>Promise<any>, execute:(action:any)=>Promise<any>, grant:()=>any,
- *   frame:()=>any, imagesAllowed:()=>boolean, taskEnabled:(task:string)=>boolean, askForControl?:((label:string)=>any)|null, blockedProcesses?:string[], blockedTitle?:RegExp|null, frameWaitMs?:number, now?:()=>number, turn?:any}} deps
+ *   frame:()=>any, imagesAllowed:()=>boolean, taskEnabled:(task:string)=>boolean, askForControl?:((label:string)=>any)|null, blockedProcesses?:string[], blockedTitle?:RegExp|null, frameWaitMs?:number, now?:()=>number, turn?:any, activeViewGrants?:any}} deps
  *   listWindows must read the windows now, never from a cache. taskEnabled: the operator's switches in Capabilities.
  */
-export function createScreenSession({ observe, listWindows, execute, grant, frame, imagesAllowed, taskEnabled, askForControl = null, blockedProcesses = [], blockedTitle = null, frameWaitMs = 4000, now = Date.now, turn = createScreenTurn({ now }) }) {
+export function createScreenSession({ observe, listWindows, execute, grant, frame, imagesAllowed, taskEnabled, askForControl = null, blockedProcesses = [], blockedTitle = null, frameWaitMs = 4000, now = Date.now, turn = createScreenTurn({ now }), activeViewGrants = null }) {
   if (typeof taskEnabled !== 'function') throw new TypeError('taskEnabled is required');
   const views = new Map();
   const activeGrant = () => { const g = grant(); return g?.enabled && Date.parse(g.expires_at) > now() ? g : null; };
@@ -177,13 +178,17 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     return picture ? { observed, open, image: { data: picture.png.toString('base64'), mimeType: 'image/png', width: picture.width, height: picture.height, scale: picture.scale, at: live.at, frame: live.seq } } : { observed, open, reason: 'WINDOW_NOT_IN_FRAME' };
   }
 
-  async function look({ holder, hwnd, image = true, authorize = () => {}, proof = false }) {
+  async function look({ holder, hwnd, image = true, authorize = () => {}, proof = false, activeView = null }) {
     authorize();
     if (!taskEnabled('desktop-observe')) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
     const off = !image ? null : !imagesAllowed() ? 'SCREEN_IMAGES_NOT_ALLOWED' : !taskEnabled('screenshot') ? 'SCREEN_IMAGES_TURNED_OFF' : null;
     const check = proof ? w => {
       authorize();
       if (!proofWindow(w) || w.hwnd !== hwnd || !allowed(activeGrant(), w.processName)) throw refuse('SCREEN_PROOF_WINDOW_NOT_GRANTED', 403);
+    } : activeView ? w => {
+      authorize();
+      const grant = activeViewGrants.authorize(activeView);
+      if (!screenViewTargetMatches(grant.target,w) || closed(w) || !allowed(activeGrant(),w.processName)) throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
     } : () => {};
     const { observed, open, ...picture } = image && !off ? await lookWithImage(hwnd, check)
       : await Promise.all([observeNow(hwnd), windowsNow()]).then(([observed, open]) => ({ observed, open, reason: off }));
@@ -197,17 +202,18 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       picture.reason = !imagesAllowed() ? 'SCREEN_IMAGES_NOT_ALLOWED' : 'SCREEN_IMAGES_TURNED_OFF';
     }
     const g = activeGrant(), can = allowed(g, observed.window.processName);
-    const { elements, targets, omitted } = describeElements(observed.root, can && !proof ? capabilities(g) : { allow_expand: false }, { windowRect: observed.window.rect, title: observed.window.name });
+    const scopedTarget = activeView ? activeViewGrants.authorize(activeView).target : null;
+    const { elements, targets, omitted } = describeElements(observed.root, can && !proof && !activeView ? capabilities(g) : { allow_expand: false }, { windowRect: observed.window.rect, title: observed.window.name });
     const viewId = `view-${crypto.randomUUID().slice(0, 12)}`;
-    views.set(viewId, { holder, at: now(), hwnd: observed.window.hwnd, processId: observed.window.processId, process: processKey(observed.window.processName), title: titleKey(observed.window.name), targets, proof });
+    views.set(viewId, { holder, at: now(), hwnd: observed.window.hwnd, processId: observed.window.processId, process: processKey(observed.window.processName), title: titleKey(observed.window.name), targets, proof, activeViewReadOnly: Boolean(activeView) });
     while (views.size > MAX_VIEWS) views.delete(views.keys().next().value);
     return {
       viewId, at: new Date(now()).toISOString(),
       window: { hwnd: observed.window.hwnd, title: text(observed.window.name, 200), process: text(observed.window.processName, 80) },
-      control: proof ? 'TEST_READ_ONLY' : !g ? 'NOT_GRANTED' : can ? 'GRANTED' : 'PROGRAM_NOT_GRANTED',
-      ...(proof ? { scope: 'SYNTHETIC_SCREEN_TEST' } : {}),
+      control: proof ? 'TEST_READ_ONLY' : activeView ? 'ACTIVE_VIEW_READ_ONLY' : !g ? 'NOT_GRANTED' : can ? 'GRANTED' : 'PROGRAM_NOT_GRANTED',
+      ...(proof ? { scope: 'SYNTHETIC_SCREEN_TEST' } : activeView ? { scope: 'EXPLICIT_ACTIVE_VIEW' } : {}),
       elements, omitted,
-      windows: (open?.windows || []).filter(w => !closed(w) && (!proof || (w.hwnd === hwnd && proofWindow(w)))).slice(0, 25).map(w => ({ hwnd: w.hwnd, title: text(w.name, 120), process: text(w.processName, 60) })),
+      windows: (open?.windows || []).filter(w => !closed(w) && (!proof || (w.hwnd === hwnd && proofWindow(w))) && (!scopedTarget || screenViewTargetMatches(scopedTarget,w))).slice(0, 25).map(w => ({ hwnd: w.hwnd, title: text(w.name, 120), process: text(w.processName, 60) })),
       turn: turn.status(holder), ...(picture.reason ? { imageUnavailable: picture.reason } : {}), ...(picture.image ? { image: picture.image } : {}),
     };
   }
@@ -225,6 +231,16 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
   }
 
   return {
+    /** Internal seam only: no endpoint or tool has this method. The approved target is not caller-selected. */
+    async seeActiveView({ holder, device, grantId, image = false, authorize } = {}) {
+      if (typeof authorize !== 'function') throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+      authorize();
+      if (!activeViewGrants) throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+      const activeView = {id:grantId,holder,device,image};
+      const grant = activeViewGrants.authorize(activeView);
+      if (!allowed(activeGrant(),grant.target.process)) throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+      return look({holder,hwnd:grant.target.hwnd,image,authorize,activeView});
+    },
     async see({ holder = 'local', hwnd, image = true, authorize = () => {}, proof = false } = {}) {
       if (proof === true) {
         authorize();
@@ -247,6 +263,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       const view = views.get(viewId);
       if (!view || view.holder !== holder) throw refuse('SCREEN_VIEW_UNKNOWN');
       if (view.proof) throw refuse('SCREEN_PROOF_READ_ONLY', 403);
+      if (view.activeViewReadOnly) throw refuse('SCREEN_ACTIVE_VIEW_READ_ONLY', 403);
       if (now() - view.at > VIEW_MS) throw refuse('SCREEN_VIEW_EXPIRED');
       const target = Number.isSafeInteger(element) ? view.targets[element - 1] : null;
       if (!target) throw refuse('SCREEN_ELEMENT_UNKNOWN', 400);
