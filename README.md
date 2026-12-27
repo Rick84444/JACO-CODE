@@ -2,7 +2,7 @@
 
 JACO is a local-first runtime for persistent, policy-bound and verifiable agent execution.
 
-JACO is a proprietary AI coding agent and IDE that runs on your own computer and model. Its agent, Aura, plans, edits code on a separate git branch, drives a browser and speaks, and every action leaves a receipt. Download and docs: [jacocode.com](https://jacocode.com/) · [Hugging Face Space](https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide).
+JACO is a proprietary AI coding agent and IDE that runs on your own computer and model. Its agent, Aura, supports planning, code changes on a separate Git branch, browser workflows and speech where configured; execution evidence and receipts distinguish observed results from attempts. Download and docs: [jacocode.com](https://jacocode.com/) · [Hugging Face Space](https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide).
 
 The model is replaceable. JACO owns the execution state around it: goals, tools, policy, durable mission state, verification, receipts and restart continuity.
 
@@ -10,18 +10,16 @@ The model is replaceable. JACO owns the execution state around it: goals, tools,
 
 ## Your chat, connected to your computer
 
-**Your ChatGPT is connected to your computer and can work as if you were controlling it — except now you don’t have to. The chat can create on its own. Your imagination is the limit.**
+Connect a compatible MCP-enabled chat to your Windows computer. JACO can run approved file operations, open programs and execute code, with results returned to your chat. Screen-based mouse and keyboard control is under verification. Try one small task with disposable sample files. No purchase required.
 
-How the flow runs:
+How the preview flow runs:
 
-1. Connect your usual ChatGPT subscription. No new chat.
-2. Write what the computer should do, right in the chat.
-3. A local agent on your Windows computer carries out the work live — files, programs, mouse, keyboard and browser.
-4. You get a confirmation and see the verified result in the chat.
+1. Connect a compatible MCP-enabled chat using the setup guide. Availability depends on the chat, account, workspace settings and permissions; an existing ChatGPT subscription alone does not guarantee access.
+2. Ask the chat to run a small task on disposable sample files within your approved workspace.
+3. JACO runs the supported local operation on your paired Windows computer.
+4. Review the returned result and execution receipt. A registered or attempted action alone is not proof of completion.
 
-What you can do with your chat: write and edit files and notes, open programs, control mouse and keyboard, clean up the desktop, run longer tasks while you do something else, and work across several computers.
-
-Requirements: a Windows computer and your usual ChatGPT subscription. Safety: the agent works within a mandate you approve once; money and deletion always ask first.
+Requirements: a Windows computer, JACO and a compatible MCP-enabled chat. Safety: operations remain subject to the configured scope and approval policy; financial commitments require explicit approval.
 
 Seen live: a chat asked for an image and a real Windows computer computed it locally — 302,400 pixels, 9.7 million iterations, 7.72 seconds. No download of the result, no stock image: the work ran where the files are, and you see the verified result when it is done.
 
