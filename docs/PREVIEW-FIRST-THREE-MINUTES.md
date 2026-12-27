@@ -14,6 +14,12 @@ Record download time separately from setup, Google sign-in/device pairing, MCP c
 
 Ask your assistant: **"Use JACO Harness to list my connected computer and its version. Do not make any changes."**
 
+Before the first file test, open **Devices > JACO Link** in JACO Desktop on the selected computer. Pairing alone does not create a file mandate.
+
+- In **Computer tools for assistants** (Datorverktyg för assistenter), start with **Read files** (Läsa filer) when no active write mandate is needed. Use a disposable sample file you created yourself in the approved workspace for a read-only check. If another active mandate prevents selecting read-only, do not revoke or broaden unrelated access just for this test.
+- For the disposable write test below, use existing explicitly approved local access only if it already covers the test workspace. Otherwise, when standing access is off, select **Show approvals for changes** (Visa godkännanden för ändringar), enter the purpose of this test, then review and, only if you accept the displayed workspace scope, choose **Approve mandate** (Godkänn mandat). The file mandate grants reading, writing and editing within the workspace; the purpose text is not a folder-only access boundary. Use an isolated disposable workspace before approving, not a private or production project. Do not enable standing local access or broader permissions for this test.
+- **Shared with assistants** (Delas med assistenter) controls separate MCP connections, potentially including change and delete permissions. It is not needed for this local file test; leave those connection permissions unchanged. If the required local approval is unavailable or the scope is not suitable, stop and record the blocker instead of granting extra access.
+
 When the correct computer is online, create a disposable test folder in your approved project/workspace. Ask: **"In my approved disposable JACO test folder, create preview-test.txt with the synthetic text JACO preview: 12345. Read it back and report the action ID, verified status and SHA-256. Do not access any other files."** If the assistant cannot get an approved local write mandate, stop and mark the first task blocked. Never ask it to grant itself access.
 
 A successful test has the exact file content, a verified action receipt and matching checksum. A read-only or accepted-but-unverified response is not a successful write. For an optional negative test, ask the assistant whether it would refuse an explicitly out-of-scope write; do not ask it to write to a real private file.
