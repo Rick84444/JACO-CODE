@@ -34,16 +34,35 @@ export function encodePng({ width, height, data }) {
 function resize(image, box, width) {
   const scale = box.width / width, height = Math.max(1, Math.round(box.height / scale));
   const { channels, data } = image, out = Buffer.alloc(width * height * 3);
+  if (width === box.width && height === box.height && channels === 3 && typeof data.subarray === 'function') {
+    const rowBytes = width * 3;
+    for (let y = 0; y < height; y++) {
+      const start = ((box.y + y) * image.width + box.x) * 3;
+      out.set(data.subarray(start, start + rowBytes), y * rowBytes);
+    }
+    return { width, height, data: out };
+  }
+  const starts = new Array(width), ends = new Array(width);
+  for (let x = 0; x < width; x++) {
+    starts[x] = box.x + Math.floor(x * scale);
+    ends[x] = Math.max(starts[x] + 1, box.x + Math.floor((x + 1) * scale));
+  }
   for (let y = 0; y < height; y++) {
     const y0 = box.y + Math.floor(y * box.height / height), y1 = Math.max(y0 + 1, box.y + Math.floor((y + 1) * box.height / height));
     for (let x = 0; x < width; x++) {
-      const x0 = box.x + Math.floor(x * scale), x1 = Math.max(x0 + 1, box.x + Math.floor((x + 1) * scale));
-      const sum = [0, 0, 0]; let n = 0;
-      for (let sy = y0; sy < y1; sy++) for (let sx = x0; sx < x1; sx++, n++) {
-        const at = (sy * image.width + sx) * channels;
-        for (let c = 0; c < 3; c++) sum[c] += data[at + (channels >= 3 ? c : 0)];
+      const x0 = starts[x], x1 = ends[x], n = (y1 - y0) * (x1 - x0);
+      let red = 0, green = 0, blue = 0;
+      if (channels >= 3) {
+        for (let sy = y0; sy < y1; sy++) for (let sx = x0; sx < x1; sx++) {
+          const at = (sy * image.width + sx) * channels;
+          red += data[at]; green += data[at + 1]; blue += data[at + 2];
+        }
+      } else {
+        for (let sy = y0; sy < y1; sy++) for (let sx = x0; sx < x1; sx++) red += data[(sy * image.width + sx) * channels];
+        green = blue = red;
       }
-      for (let c = 0; c < 3; c++) out[(y * width + x) * 3 + c] = Math.round(sum[c] / n);
+      const at = (y * width + x) * 3;
+      out[at] = Math.round(red / n); out[at + 1] = Math.round(green / n); out[at + 2] = Math.round(blue / n);
     }
   }
   return { width, height, data: out };
