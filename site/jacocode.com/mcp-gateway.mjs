@@ -7,6 +7,12 @@ import { REQUEST_ID } from './goal-admission.mjs';
 import { parseReviewerPreview, reviewerCandidate, reviewerPreviewCatalog, reviewerPreviewAllows, REVIEWER_ASSIGNMENT_TOOLS, REVIEWER_CONNECTION_TOOLS, reviewerConnectionAllows } from './mcp-reviewer-preview.mjs';
 import { REMOTE_COMMAND_RETIRED, REMOTE_COMMAND_RETIRED_MESSAGE, projectPickupTiming } from './link-protocol.mjs';
 
+// Same authenticated holder derivation for existing screen calls and owner selection intents.
+export async function screenHolderFor(subject, grant) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`screen:${subject}:${grant}`));
+  return [...new Uint8Array(digest)].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const MAX_BODY = 48 * 1024;
 const COMPUTER = { type: 'string', minLength: 18, maxLength: 28, description: 'Computer id from jaco_account. Only needed when more than one computer is online.' };
@@ -612,10 +618,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
   }
 
   // Whose turn it is follows the signed-in connection, not the name an assistant gives itself.
-  const screenHolder = async token => {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`screen:${token.sub}:${token.grant}`));
-    return [...new Uint8Array(digest)].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('');
-  };
+  const screenHolder = token => screenHolderFor(token.sub, token.grant);
   // Role identity is tied to the verified OAuth connection, not a caller's label.
   // Two chats sharing one grant are one actor for test/code separation.
   const assignmentActor = async token => 'mcp-' + (await sha(canonical(['reviewer-assignment',token.sub,token.grant]))).slice(0,32);
