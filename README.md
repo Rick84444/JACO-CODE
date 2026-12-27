@@ -1,10 +1,23 @@
 # JACO
 
+**Your ChatGPT — or another compatible AI chat — is in contact with your own
+Windows computer and can work there as if you steered it, except you no longer
+have to. The chat can create itself. Your imagination is the limit.**
+
+What that means in practice, from the chat you already use:
+
+- Read and write the files you approve, on your computer, where they already are.
+- Run commands and code locally and get the actual result back in the chat.
+- Start a job in one chat and pick it up in another: the plan and shared memory
+  live on your computer, not inside a single chat window.
+- See a verified result when the work is done — an attempt is never presented
+  as a finished job.
+
 JACO is a local-first runtime for persistent, policy-bound and verifiable agent execution.
 
-JACO is a proprietary AI coding agent and IDE that runs on your own computer and model. Its agent, Aura, supports planning, code changes on a separate Git branch, browser workflows and speech where configured; execution evidence and receipts distinguish observed results from attempts. Download and docs: [jacocode.com](https://jacocode.com/) · [Hugging Face Space](https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide).
+JACO is a proprietary AI coding agent and IDE that runs on your own computer and model. It supports planning, code changes on a separate Git branch, browser workflows and speech where configured; observed, verified results are kept separate from mere attempts. Download and docs: [jacocode.com](https://jacocode.com/) · [Hugging Face Space](https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide).
 
-The model is replaceable. JACO owns the execution state around it: goals, tools, policy, durable mission state, verification, receipts and restart continuity.
+The model is replaceable. JACO owns the execution state around it: goals, tools, policy, durable mission state, verification of the actual result and restart continuity.
 
 **Preview testers:** follow the [first-three-minute setup and verified task](docs/PREVIEW-FIRST-THREE-MINUTES.md). Report friction and exact non-sensitive errors; direct screen control is not an assumed preview capability.
 
@@ -17,7 +30,7 @@ How the preview flow runs:
 1. Connect a compatible MCP-enabled chat using the setup guide. Availability depends on the chat, account, workspace settings and permissions; an existing ChatGPT subscription alone does not guarantee access.
 2. Ask the chat to run a small task on disposable sample files within your approved workspace.
 3. JACO runs the supported local operation on your paired Windows computer.
-4. Review the returned result and execution receipt. A registered or attempted action alone is not proof of completion.
+4. Review the returned, verified result. A registered or attempted action alone is not proof of completion.
 
 Requirements: a Windows computer, JACO and a compatible MCP-enabled chat. Safety: operations remain subject to the configured scope and approval policy; financial commitments require explicit approval.
 
