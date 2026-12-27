@@ -7,7 +7,7 @@ import { linkEnabled, privateOwner, privateLinkReady, desktopLinkPreviewEnabled,
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
 import { createGrantStore } from './oauth-grant-store.mjs';
 import { TERMS_VERSION } from './terms.mjs';
-import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateHostProgress, validateHostWork, validateHostScreen, validateAuraCallRequest, negotiateLinkCapabilities, validateOwnerScreenIntentAck, validateOwnerScreenCandidates, validateOwnerScreenSelection, validateOwnerScreenSelectionAck, validateOwnerScreenReadRequest } from './link-protocol.mjs';
+import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateHostProgress, validateHostWork, validateHostScreen, validateAuraCallRequest, negotiateLinkCapabilities, validateOwnerScreenIntentAck, validateOwnerScreenCandidates, validateOwnerScreenSelection, validateOwnerScreenSelectionAck, validateOwnerScreenReadRequest,validateOwnerScreenActionRequest,ownerTaskScope,ownerImageScope } from './link-protocol.mjs';
 import { MAX_DEVICES, DEVICE_LIMIT_MESSAGE, billingConfigured, verifyStripeSignature, paidPlanFromEvent, createCheckout, planState, extendPaid } from './billing.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
@@ -482,7 +482,7 @@ export class JacoLinkRoom {
     const terms=await this.ctx.storage.get('terms');
     if(terms?.version!==TERMS_VERSION||terms.fullAccess!==true)return null;
     const selected=await createGrantStore(this.ctx.storage).readSelectedScreenView({id:grantId,ownerBinding:binding});
-    if(!selected||!await this.ctx.storage.get('device:'+selected.deviceId)||await this.ctx.storage.get('revoked:'+selected.deviceId))return null;
+    if(!selected||(ownerTaskScope(selected.scope)&&this.env?.MCP_OWNER_SELECTED_TASKS!=='1')||!await this.ctx.storage.get('device:'+selected.deviceId)||await this.ctx.storage.get('revoked:'+selected.deviceId))return null;
     const hosts=this.sockets('host').filter(ws=>{
       const h=ws.deserializeAttachment();return h.deviceId===selected.deviceId&&h.sessionId===selected.hostSessionId&&h.expiresAt>Date.now();
     });
@@ -516,6 +516,7 @@ export class JacoLinkRoom {
       if(terms?.version!==TERMS_VERSION||terms.fullAccess!==true)return json({error:'TERMS_REQUIRED'},403);
       const intent=await store.readScreenViewIntent({id:body.id,ownerBinding:binding});
       if(!intent)return json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
+      if(ownerTaskScope(intent.scope)&&this.env?.MCP_OWNER_SELECTED_TASKS!=='1')return json({error:'SCREEN_TASK_PREVIEW_DISABLED'},403);
       if(!await this.ctx.storage.get('device:'+intent.deviceId)||await this.ctx.storage.get('revoked:'+intent.deviceId))
         return json({error:'COMPUTER_NOT_ONLINE'},409);
       const hosts=this.sockets('host').filter(x=>{
@@ -894,14 +895,14 @@ export class JacoLinkRoom {
     if(info?.role==='phone'){
       if(info.expiresAt&&info.expiresAt<=Date.now()){ws.close(4003,'Session expired');return;}
       if(info.screenRead){
-        const valid=validateOwnerScreenReadRequest(value);
+        const acting=value?.type==='owner_screen_task_action',valid=acting?validateOwnerScreenActionRequest(value):validateOwnerScreenReadRequest(value);
         if(!valid||!info.assistant||!info.ownerExempt||info.pending?.length||info.screenRead.used)
           return this.send(ws,{type:'rpc_result',id:String(value?.id||''),status:403,body:{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}});
         // Reserve the one read on this exact internal socket before awaiting any authority lookup.
         ws.serializeAttachment({...info,screenRead:{...info.screenRead,used:true}});
         const auth=await this.selectedScreenAuthority(info.screenRead.grant);
         if(!auth||auth.selected.revision!==info.screenRead.revision||auth.selected.deviceId!==valid.deviceId||
-          valid.image!==(auth.selected.scope==='read-image')||!this.sockets('phone').includes(ws)||!this.sockets('host').includes(auth.host))
+          valid.image!==ownerImageScope(auth.selected.scope)||acting&&(!ownerTaskScope(auth.selected.scope)||this.env?.MCP_OWNER_SELECTED_TASKS!=='1'||!auth.selected.task?.actions.includes(valid.action))||!this.sockets('phone').includes(ws)||!this.sockets('host').includes(auth.host))
           return this.send(ws,{type:'rpc_result',id:valid.id,status:403,body:{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}});
         const phones=this.sockets('phone');
         if(phones.reduce((n,phone)=>n+(phone.deserializeAttachment()?.pending?.length||0),0)>=40)
@@ -909,8 +910,9 @@ export class JacoLinkRoom {
         if(phones.some(phone=>phone.deserializeAttachment()?.pending?.some(p=>p.id===valid.id)))
           return this.send(ws,{type:'rpc_result',id:valid.id,status:409,body:{error:'DUPLICATE_REQUEST_ID'}});
         const current=ws.deserializeAttachment();
-        ws.serializeAttachment({...current,pending:[{id:valid.id,hostSessionId:auth.selected.hostSessionId,at:Date.now(),screenRead:true}]});
-        this.send(auth.host,{type:'owner_screen_read_dispatch',id:valid.id,revision:auth.selected.revision,deviceId:valid.deviceId,holder:auth.selected.holder,image:valid.image});
+        ws.serializeAttachment({...current,pending:[{id:valid.id,hostSessionId:auth.selected.hostSessionId,at:Date.now(),screenRead:true,screenAction:acting}]});
+        this.send(auth.host,{type:acting?'owner_screen_task_dispatch':'owner_screen_read_dispatch',id:valid.id,revision:auth.selected.revision,deviceId:valid.deviceId,holder:auth.selected.holder,image:valid.image,
+          ...(acting?{viewId:valid.viewId,element:valid.element,action:valid.action,done:valid.done,...(valid.action==='type'?{text:valid.text}:{})}:{})});
         return;
       }
       if(value?.type==='wake'){
@@ -1064,7 +1066,15 @@ export class JacoLinkRoom {
           const auth=a.screenRead&&await this.selectedScreenAuthority(a.screenRead.grant);
           if(!auth||auth.selected.revision!==a.screenRead.revision||auth.selected.hostSessionId!==info.sessionId||
             a.expiresAt<=Date.now()||!this.sockets('phone').includes(phone)){
-            this.send(phone,{type:'rpc_result',id:value.id,status:403,body:{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}});return;
+            if(held.screenAction){
+              // A dispatched action may have happened. Preserve only actual receipt facts, never text/pixels, or report unknown.
+              const body=value.body;
+              if(value.status===200&&body?.success===true&&typeof body.actionId==='string'&&['DONE','UNKNOWN'].includes(body.status)){
+                this.send(phone,{type:'rpc_result',id:value.id,status:200,body:{success:true,actionId:body.actionId,status:body.status,verified:body.verified===true,mandateId:body.mandateId,
+                  screen:{outcome:body.screen?.outcome,view:{unavailable:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}}}});
+              }else this.send(phone,{type:'rpc_result',id:value.id,status:503,body:{error:'OUTCOME_UNKNOWN'}});
+            }else this.send(phone,{type:'rpc_result',id:value.id,status:403,body:{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}});
+            return;
           }
         }
         if(this.ctx.recordRpcResponse)await this.ctx.recordRpcResponse(info.deviceId,value.id,value.status).catch(()=>{});

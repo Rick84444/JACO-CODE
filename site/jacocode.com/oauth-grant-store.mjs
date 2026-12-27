@@ -12,23 +12,23 @@ const admitted = (g, member) => !member || g.member === member;
 const live = (g, now) => Boolean(g) && g.expiresAt > now && g.idleUntil > now && (g.refresh.length > 0 || g.codeUntil > now);
 const DIAGNOSTIC_DEVICE = /^[A-Za-z0-9_-]{18,28}$/;
 const DIAGNOSTIC_TTL_MS = 15 * 60 * 1000;
-import { validateOwnerScreenCandidates } from './link-protocol.mjs';
+import { validateOwnerScreenCandidates,validateOwnerScreenTask,ownerTaskScope } from './link-protocol.mjs';
 // A pending intent is not a diagnostic preview, screen scope, or execution authority.
 const SCREEN_HOLDER = /^[a-f0-9]{32}$/;
-const SCREEN_INTENT_SCOPES = new Set(['read','read-image']);
+const SCREEN_INTENT_SCOPES = new Set(['read','read-image','task','task-image']);
 const screenIntentEligible = (g,t,binding) => live(g,t) && g.codeUsed && g.exempt===true &&
   (!g.member || g.member===binding) && g.scopes.includes('jaco.read') && g.scopes.includes('jaco.tools');
 const liveScreenIntent = (g,t,binding) => {
   const p=g?.screenViewIntent;
   return Boolean(p && HASH.test(String(binding||'')) && screenIntentEligible(g,t,binding) && p.ownerBinding===binding &&
-    DIAGNOSTIC_DEVICE.test(p.deviceId) && SCREEN_HOLDER.test(p.holder) && SCREEN_INTENT_SCOPES.has(p.scope) &&
+    DIAGNOSTIC_DEVICE.test(p.deviceId) && SCREEN_HOLDER.test(p.holder) && SCREEN_INTENT_SCOPES.has(p.scope) && (ownerTaskScope(p.scope)?g.scopes.includes('jaco.write')&&Boolean(validateOwnerScreenTask(p.task)):!p.task) &&
     Number.isSafeInteger(p.issuedAtMs) && Number.isSafeInteger(p.expiresAtMs) &&
     p.issuedAtMs<=t*1000 && p.expiresAtMs>t*1000 && p.expiresAtMs-p.issuedAtMs===DIAGNOSTIC_TTL_MS &&
     typeof p.revision==='string' && /^[a-f0-9-]{36}$/.test(p.revision));
 };
 const SCREEN_HOST_SESSION = /^[A-Za-z0-9_-]{8,100}$/;
 const ephemeralOwnerLabels = new WeakMap();
-const screenIntentSummary = (p,labels) => ({state:'PENDING_LOCAL_SELECTION',deviceId:p.deviceId,scope:p.scope,expiresAtMs:p.expiresAtMs,
+const screenIntentSummary = (p,labels) => ({state:'PENDING_LOCAL_SELECTION',deviceId:p.deviceId,scope:p.scope,expiresAtMs:p.expiresAtMs,...(p.task?{task:p.task}:{}),
   ...(['DELIVERY_ATTEMPTED','HOST_RECEIVED_PENDING_UI','HOST_DISCONNECTED','HOST_SCOPE_SELECTED','HOST_SELECTION_REFUSED','SELECTION_ATTEMPTED'].includes(p.delivery?.state)?{delivery:p.delivery.state}:{}),
   ...(p.delivery?.state==='HOST_RECEIVED_PENDING_UI'&&p.selection?.expiresAtMs>Date.now()&&labels?.expiresAtMs===p.selection.expiresAtMs&&Array.isArray(labels.candidates)&&Array.isArray(p.selection.tokens)&&labels.candidates.length===p.selection.tokens.length&&labels.candidates.every((c,i)=>c.token===p.selection.tokens[i])?{candidates:labels.candidates.map(c=>({token:c.token,label:c.label,process:c.process})),candidateExpiresAtMs:p.selection.expiresAtMs}:{})});
 const summary = (g,t,ownerBinding,labels) => ({ id: g.id, clientId: g.clientId, clientName: g.clientName, scopes: g.scopes,
@@ -169,19 +169,21 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
       });
     },
     /** Authenticated owner adapter only. Records a request, never a screen grant. */
-    async requestScreenView({id,deviceId,ownerBinding,holder,scope}) {
+    async requestScreenView({id,deviceId,ownerBinding,holder,scope,task}) {
+      const taskScope=ownerTaskScope(scope), configured=taskScope?validateOwnerScreenTask(task):null;
+      if(taskScope?!configured:task!==undefined)return null;
       if(typeof deviceId!=='string' || !DIAGNOSTIC_DEVICE.test(deviceId) || typeof ownerBinding!=='string' || !HASH.test(ownerBinding) ||
         typeof holder!=='string' || !SCREEN_HOLDER.test(holder) || !SCREEN_INTENT_SCOPES.has(scope)) return null;
       const t=now();
       return storage.transaction(async tx=>{
         const g=await read(tx,id);
-        if(!screenIntentEligible(g,t,ownerBinding)) return null;
+        if(!screenIntentEligible(g,t,ownerBinding)||taskScope&&!g.scopes.includes('jaco.write')) return null;
         if(liveScreenIntent(g,t,ownerBinding)){
           const p=g.screenViewIntent;
           // An acknowledged/replayed identical request never renews its TTL.
-          return p.deviceId===deviceId && p.holder===holder && p.scope===scope ? screenIntentSummary(p) : null;
+          return p.deviceId===deviceId && p.holder===holder && p.scope===scope&&JSON.stringify(p.task||null)===JSON.stringify(configured) ? screenIntentSummary(p) : null;
         }
-        const screenViewIntent={deviceId,ownerBinding,holder,scope,issuedAtMs:t*1000,expiresAtMs:t*1000+DIAGNOSTIC_TTL_MS,revision:crypto.randomUUID()};
+        const screenViewIntent={deviceId,ownerBinding,holder,scope,...(configured?{task:configured}:{}),issuedAtMs:t*1000,expiresAtMs:t*1000+DIAGNOSTIC_TTL_MS,revision:crypto.randomUUID()};
         await tx.put(PREFIX+id,{...g,screenViewIntent});
         return screenIntentSummary(screenViewIntent);
       });
@@ -204,7 +206,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         if(!liveScreenIntent(g,t,ownerBinding))return null;
         const p=g.screenViewIntent;
         if(p.delivery?.state!=='HOST_SCOPE_SELECTED'||!SCREEN_HOST_SESSION.test(p.delivery.hostSessionId))return null;
-        return {revision:p.revision,deviceId:p.deviceId,holder:p.holder,scope:p.scope,
+        return {revision:p.revision,deviceId:p.deviceId,holder:p.holder,scope:p.scope,...(p.task?{task:p.task}:{}),
           issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs,hostSessionId:p.delivery.hostSessionId};
       });
     },
@@ -221,7 +223,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         const screenViewIntent={...p,delivery:{state:'DELIVERY_ATTEMPTED',hostSessionId,atMs:t*1000}};
         await tx.put(PREFIX+id,{...g,screenViewIntent});
         return {intent:screenIntentSummary(screenViewIntent),message:{type:'owner_screen_intent',revision:p.revision,deviceId:p.deviceId,
-          holder:p.holder,scope:p.scope,issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs}};
+          holder:p.holder,scope:p.scope,issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs,...(p.task?{task:p.task}:{})}};
       });
     },
     /** Ack belongs to the exact authenticated host connection, not a caller's device claim. */

@@ -14,7 +14,7 @@ function say(text, href, label) {
   $('account').textContent = text;
   if (href) { const a = document.createElement('a'); a.href = href; a.textContent = label; $('account').append(' ', a); }
 }
-function show(assistants, diagnostics = false, hosts = []) {
+function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
   $('granted').hidden = false;
   $('none').hidden = assistants.length > 0;
   $('list').replaceChildren(...assistants.map(a => {
@@ -97,11 +97,25 @@ function show(assistants, diagnostics = false, hosts = []) {
         field.append(screenProof,help);
         const viewLabel=document.createElement('label');
         viewLabel.textContent=t('Begärd läsbehörighet för aktiv vy: ','Requested read scope for active view: ');
-        for(const [value,title] of [['read',t('Endast läsning av valt fönster','Selected window, read only')],['read-image',t('Läsning och bild av valt fönster','Selected window reading and image')]]){
+        const taskAllowed=taskPreview&&a.scopes.includes('jaco.write'),taskMode=v=>v==='task'||v==='task-image';
+        const scopeOptions=[['read',t('Endast läsning av valt fönster','Selected window, read only')],['read-image',t('Läsning och bild av valt fönster','Selected window reading and image')]];
+        if(taskAllowed)scopeOptions.push(['task',t('Avgränsat uppdrag med åtgärder','Bounded task with actions')],['task-image',t('Avgränsat uppdrag med åtgärder och bild','Bounded task with actions and image')]);
+        for(const [value,title] of scopeOptions){
           const option=document.createElement('option');option.value=value;option.textContent=title;viewScope.append(option);
         }
         viewScope.value=intentActive?a.screenViewIntent.scope:'read';viewScope.disabled=Boolean(intentActive);
         viewLabel.append(viewScope);
+        const taskFields=document.createElement('div'),actionInputs=[],taskCount=document.createElement('input'),navigation=document.createElement('input');
+        taskFields.hidden=true;
+        if(taskAllowed){
+          for(const [value,label] of [['click',t('Klicka semantic knapp','Invoke button')],['type',t('Skriv i fält','Type into field')],['toggle',t('Växla','Toggle')],['select',t('Välj','Select')],['scroll_up',t('Rulla upp','Scroll up')],['scroll_down',t('Rulla ned','Scroll down')]]){
+            const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.value=value;l.append(c,document.createTextNode(label));taskFields.append(l);actionInputs.push(c);
+          }
+          taskCount.type='number';taskCount.min='1';taskCount.max='32';taskCount.value='16';
+          const limit=document.createElement('label');limit.textContent=t('Högsta antal åtgärder (1–32): ','Maximum actions (1–32): ');limit.append(taskCount);taskFields.append(limit);
+          navigation.type='checkbox';const nav=document.createElement('label');nav.append(navigation,document.createTextNode(t('Tillåt navigering till andra sidor i exakt samma webbläsarfönster','Allow navigation to other pages in exactly the same browser window')));taskFields.append(nav);
+          viewScope.addEventListener('change',()=>{taskFields.hidden=!taskMode(viewScope.value)||Boolean(intentActive);});
+        }
         viewRequest.type='button';viewRequest.className='secondary';viewRequest.textContent=t('Begär lokalt fönsterval i 15 min','Request local window selection for 15 min');viewRequest.disabled=true;
         viewCancel.type='button';viewCancel.className='secondary';viewCancel.textContent=t('Dra tillbaka begäran','Withdraw request');viewCancel.hidden=!intentActive;
         viewStatus.setAttribute('role','status');viewStatus.setAttribute('aria-live','polite');
@@ -117,9 +131,17 @@ function show(assistants, diagnostics = false, hosts = []) {
           t('Begäran sparad för ','Request recorded for ')+(intentHost?.label||intentHost?.name||t('vald dator','selected computer'))+
           deliveryText+t(' Ingen skärmåtkomst är aktiverad. Gäller till ',' No screen access is enabled. Expires at ')+new Date(a.screenViewIntent.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):
           t('Endast en begäran: skärmåtkomst kräver separat lokalt godkännande i en kommande runtime. Ingen bild eller styrning aktiveras här.','Request only: screen access requires separate local approval in a future runtime. No image or control is enabled here.');
-        viewRequest.addEventListener('click',()=>{if(select.value&&!intentActive&&['read','read-image'].includes(viewScope.value))return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:viewScope.value,confirm:'request-local-selection'},viewStatus);});
+        viewRequest.addEventListener('click',()=>{
+          if(!select.value||intentActive)return;
+          if(taskMode(viewScope.value)&&taskAllowed){
+            const actions=actionInputs.filter(c=>c.checked).map(c=>c.value),actionLimit=Number(taskCount.value);
+            if(!actions.length||!Number.isSafeInteger(actionLimit)||actionLimit<1||actionLimit>32){viewStatus.textContent=t('Välj tillåtna åtgärder och antal.','Choose allowed actions and count.');return;}
+            return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:viewScope.value,confirm:'request-local-task-selection',task:{actions,actionLimit,allowNavigation:navigation.checked}},viewStatus);
+          }
+          if(['read','read-image'].includes(viewScope.value))return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:viewScope.value,confirm:'request-local-selection'},viewStatus);
+        });
         viewCancel.addEventListener('click',()=>{if(intentActive)return send('/link/v1/assistants/active-view/revoke',{id:a.id},viewStatus);});
-        field.append(viewLabel,viewRequest,viewCancel,viewStatus);
+        field.append(viewLabel);if(taskAllowed)field.append(taskFields);field.append(viewRequest,viewCancel,viewStatus);
         const pending=a.screenViewIntent;
         if(intentActive&&pending.delivery==='HOST_RECEIVED_PENDING_UI'){
           const update=document.createElement('button');update.type='button';update.className='secondary';
@@ -132,17 +154,17 @@ function show(assistants, diagnostics = false, hosts = []) {
               const o=document.createElement('option');o.value=c.token;o.textContent=c.label+' ('+c.process+')';chooser.append(o);
             }
             approve.type='button';approve.className='secondary';approve.disabled=true;
-            approve.textContent=pending.scope==='read-image'?t('Godkänn läsning och bild av valt fönster','Approve reading and image of selected window'):t('Godkänn läsning av valt fönster','Approve reading of selected window');
+            approve.textContent=taskMode(pending.scope)?t('Godkänn exakt valt fönster och uppdrag: ','Approve selected window and task: ')+pending.task.actions.join(', ')+' · '+pending.task.actionLimit+(pending.task.allowNavigation?t(' · navigering i samma fönster',' · same-window navigation'):''):pending.scope==='read-image'?t('Godkänn läsning och bild av valt fönster','Approve reading and image of selected window'):t('Godkänn läsning av valt fönster','Approve reading of selected window');
             chooser.addEventListener('change',()=>{approve.disabled=!chooser.value||pending.candidateExpiresAtMs<=Date.now();});
             approve.addEventListener('click',()=>{
               if(!chooser.value||pending.candidateExpiresAtMs<=Date.now())return;
-              approve.disabled=true;return send('/link/v1/assistants/active-view/select',{id:a.id,token:chooser.value,expiresAtMs:pending.candidateExpiresAtMs,confirm:'approve-selected-view'},viewStatus);
+              approve.disabled=true;return send('/link/v1/assistants/active-view/select',{id:a.id,token:chooser.value,expiresAtMs:pending.candidateExpiresAtMs,confirm:taskMode(pending.scope)?'approve-selected-task':'approve-selected-view'},viewStatus);
             });
             chooseLabel.append(chooser);field.append(chooseLabel,approve);
           }
         }
         if(intentActive&&['SELECTION_ATTEMPTED','HOST_SCOPE_SELECTED','HOST_SELECTION_REFUSED'].includes(pending.delivery)){
-          viewStatus.textContent=pending.delivery==='HOST_SCOPE_SELECTED'?t('Datorn har bekräftat det avgränsade läsvalet. Ingen bild eller styrning har ännu verifierats.','Host confirmed the scoped read selection. No image or control has yet been verified.'):
+          viewStatus.textContent=pending.delivery==='HOST_SCOPE_SELECTED'?taskMode(pending.scope)?t('Datorn har bekräftat det avgränsade uppdraget. Läs om verktygslistan; faktiska åtgärder måste fortfarande verifieras.','Host confirmed the bounded task. Refresh the tool list; actual actions still need verification.'):t('Datorn har bekräftat det avgränsade läsvalet. Ingen bild eller styrning har ännu verifierats.','Host confirmed the scoped read selection. No image or control has yet been verified.'):
             pending.delivery==='HOST_SELECTION_REFUSED'?t('Datorn avvisade valet. Dra tillbaka och försök på nytt.','Host refused the selection. Withdraw and try again.'):
             t('Valet skickat. Inväntar datorns kvitto.','Selection sent. Awaiting host receipt.');
           const update=document.createElement('button');update.type='button';update.className='secondary';update.textContent=t('Uppdatera status','Refresh status');update.addEventListener('click',()=>load());field.append(update);
@@ -159,14 +181,14 @@ async function load() {
   if (r.status === 403) return say(t('JACO Cloud är i privat förhandsversion och ditt konto har inte tillgång än.', 'JACO Cloud is in private preview and your account does not have access yet.'), login, t('Byt konto', 'Switch account'));
   if (r.status === 503) return say(t('Anslutning av assistenter är inte påslagen ännu.', 'Connecting assistants is not turned on yet.'));
   if (!r.ok) throw Error();
-  const { assistants, ownerDiagnosticPreview } = await r.json();
+  const { assistants, ownerDiagnosticPreview, ownerSelectedTaskPreview } = await r.json();
   const hosts = await fetch('/link/v1/hosts', { cache: 'no-store' }).then(x => x.ok ? x.json() : null).catch(() => null);
   const online = (hosts?.hosts || []).filter(h => h.online).length;
   if (!hosts) say(t('Datorns status kunde inte läsas.', 'The computer’s status could not be read.'));
   else if (online) say(t(`Din dator är ansluten${online > 1 ? ` (${online} datorer)` : ''}.`, `Your computer is connected${online > 1 ? ` (${online} computers)` : ''}.`));
   else if (hosts.hosts?.length) say(t('Din dator är inte ansluten just nu. Starta JACO på den.', 'Your computer is not connected right now. Start JACO on it.'));
   else say(t('Ingen dator är ansluten till kontot. Öppna JACO på datorn, sedan Enheter och JACO Link.', 'No computer is connected to the account. Open JACO on the computer, then Devices and JACO Link.'));
-  show(assistants,ownerDiagnosticPreview===true,hosts?.hosts||[]);
+  show(assistants,ownerDiagnosticPreview===true,hosts?.hosts||[],ownerSelectedTaskPreview===true);
   return true;
 }
 $('address').textContent = location.origin + '/mcp';

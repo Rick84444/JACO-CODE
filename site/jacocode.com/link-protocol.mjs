@@ -248,13 +248,23 @@ const OWNER_SCREEN_REVISION=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a
 const OWNER_SCREEN_DEVICE=/^[A-Za-z0-9_-]{18,28}$/;
 const OWNER_SCREEN_HOLDER=/^[a-f0-9]{32}$/;
 const ownerScreenKeys=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const OWNER_TASK_ACTIONS=new Set(['click','type','toggle','select','scroll_up','scroll_down']);
+export const ownerTaskScope=scope=>scope==='task'||scope==='task-image';
+export const ownerImageScope=scope=>scope==='read-image'||scope==='task-image';
+export function validateOwnerScreenTask(v){
+  if(!ownerScreenKeys(v,['actions','actionLimit','allowNavigation'])||!Array.isArray(v.actions)||!v.actions.length||
+    v.actions.length>OWNER_TASK_ACTIONS.size||new Set(v.actions).size!==v.actions.length||v.actions.some(a=>!OWNER_TASK_ACTIONS.has(a))||
+    !Number.isSafeInteger(v.actionLimit)||v.actionLimit<1||v.actionLimit>32||typeof v.allowNavigation!=='boolean')return null;
+  return {actions:[...v.actions],actionLimit:v.actionLimit,allowNavigation:v.allowNavigation};
+}
 export function validateOwnerScreenIntent(v, now=Date.now()) {
-  if(!ownerScreenKeys(v,['type','revision','deviceId','holder','scope','issuedAtMs','expiresAtMs'])||v.type!=='owner_screen_intent'||
+  const task=ownerTaskScope(v?.scope)?validateOwnerScreenTask(v?.task):null;
+  if(!ownerScreenKeys(v,['type','revision','deviceId','holder','scope','issuedAtMs','expiresAtMs',...(ownerTaskScope(v?.scope)?['task']:[])])||v.type!=='owner_screen_intent'||
     typeof v.revision!=='string'||!OWNER_SCREEN_REVISION.test(v.revision)||typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||
-    typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||!['read','read-image'].includes(v.scope)||
+    typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||!['read','read-image','task','task-image'].includes(v.scope)||(ownerTaskScope(v.scope)&&!task)||
     !Number.isSafeInteger(v.issuedAtMs)||!Number.isSafeInteger(v.expiresAtMs)||v.issuedAtMs>now||
     v.expiresAtMs<=now||v.expiresAtMs-v.issuedAtMs!==900000)return null;
-  return {type:v.type,revision:v.revision,deviceId:v.deviceId,holder:v.holder,scope:v.scope,issuedAtMs:v.issuedAtMs,expiresAtMs:v.expiresAtMs};
+  return {type:v.type,revision:v.revision,deviceId:v.deviceId,holder:v.holder,scope:v.scope,issuedAtMs:v.issuedAtMs,expiresAtMs:v.expiresAtMs,...(task?{task}:{})};
 }
 export function validateOwnerScreenIntentAck(v) {
   if(!ownerScreenKeys(v,['type','revision','deviceId','state'])||v.type!=='owner_screen_intent_ack'||
@@ -305,4 +315,21 @@ export function validateOwnerScreenReadDispatch(v){
   if(!ownerScreenKeys(v,['type','id','revision','deviceId','holder','image'])||v.type!=='owner_screen_read_dispatch'||!ownerScreenCallId(v.id)||!ownerScreenRef(v)||
     typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||typeof v.image!=='boolean')return null;
   return {id:v.id,revision:v.revision,deviceId:v.deviceId,holder:v.holder,image:v.image};
+}
+
+function ownerScreenActionFields(v){
+  return typeof v.viewId==='string'&&/^view-[a-f0-9-]{12}$/.test(v.viewId)&&Number.isSafeInteger(v.element)&&v.element>=1&&v.element<=999&&
+    OWNER_TASK_ACTIONS.has(v.action)&&typeof v.done==='boolean'&&(v.action==='type'?typeof v.text==='string'&&v.text.length>0&&v.text.length<=2000:!Object.hasOwn(v,'text'));
+}
+export function validateOwnerScreenActionRequest(v){
+  if(!ownerScreenKeys(v,['type','id','deviceId','image','viewId','element','action','done',...(v?.action==='type'?['text']:[])])||
+    v.type!=='owner_screen_task_action'||!ownerScreenCallId(v.id)||typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||
+    typeof v.image!=='boolean'||!ownerScreenActionFields(v))return null;
+  return {id:v.id,deviceId:v.deviceId,image:v.image,viewId:v.viewId,element:v.element,action:v.action,done:v.done,...(v.action==='type'?{text:v.text}:{})};
+}
+export function validateOwnerScreenActionDispatch(v){
+  if(!ownerScreenKeys(v,['type','id','revision','deviceId','holder','image','viewId','element','action','done',...(v?.action==='type'?['text']:[])])||
+    v.type!=='owner_screen_task_dispatch'||!ownerScreenCallId(v.id)||!ownerScreenRef(v)||typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||
+    typeof v.image!=='boolean'||!ownerScreenActionFields(v))return null;
+  return {id:v.id,revision:v.revision,deviceId:v.deviceId,holder:v.holder,image:v.image,viewId:v.viewId,element:v.element,action:v.action,done:v.done,...(v.action==='type'?{text:v.text}:{})};
 }

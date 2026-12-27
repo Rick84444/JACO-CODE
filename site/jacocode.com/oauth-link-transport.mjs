@@ -1,6 +1,6 @@
 // One bounded RPC from an assistant to the account's own computer, over the existing Link room.
 // No second host connection, no generic surface: link-protocol.mjs still decides which calls exist.
-import { validateRemoteCall, validateHostResponse, MAX_MESSAGE_BYTES, validateOwnerScreenReadRequest } from './link-protocol.mjs';
+import { validateRemoteCall, validateHostResponse, MAX_MESSAGE_BYTES, validateOwnerScreenReadRequest,validateOwnerScreenActionRequest } from './link-protocol.mjs';
 
 const SUB = /^[A-Za-z0-9_-]{1,160}$/;
 export function accountRoom(namespace, sub) {
@@ -28,12 +28,14 @@ export function createAccountLink({ namespace, sub, expiresAt, exempt = false, n
      * reason; once it is handed over, a missing answer rejects with OUTCOME_UNKNOWN.
      */
     async call(method, path, { body, target, timeoutMs = 20_000, selectedRead } = {}) {
-      const rpc = selectedRead ? {type:'owner_screen_read',id:crypto.randomUUID(),deviceId:target,image:selectedRead.image}
+      const taskAction=selectedRead?.action===true;
+      const rpc = selectedRead ? {type:taskAction?'owner_screen_task_action':'owner_screen_read',id:crypto.randomUUID(),deviceId:target,image:selectedRead.image,
+        ...(taskAction?{viewId:body?.viewId,element:body?.element,action:body?.action,done:body?.done,...(body?.action==='type'?{text:body.text}:{})}:{})}
         : { type: 'rpc', id: crypto.randomUUID(), method, path, ...(target ? { target } : {}), ...(method === 'POST' ? { body } : {}) };
       if(selectedRead){
-        if(!exempt||method!=='POST'||path!=='/api/aura/workbench/link/workspace/screen-see'||
+        if(!exempt||method!=='POST'||path!==('/api/aura/workbench/link/workspace/'+(taskAction?'screen-act':'screen-see'))||
            typeof selectedRead.grant!=='string'||!/^[A-Za-z0-9_-]{22,43}$/.test(selectedRead.grant)||
-           typeof selectedRead.revision!=='string'||!/^[a-f0-9-]{36}$/.test(selectedRead.revision)||!validateOwnerScreenReadRequest(rpc))throw Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');
+           typeof selectedRead.revision!=='string'||!/^[a-f0-9-]{36}$/.test(selectedRead.revision)||!(taskAction?validateOwnerScreenActionRequest(rpc):validateOwnerScreenReadRequest(rpc)))throw Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');
       }else{
         const valid = validateRemoteCall(rpc);
         if (!valid.ok) throw Error(valid.error);

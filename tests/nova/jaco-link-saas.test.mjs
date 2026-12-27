@@ -575,19 +575,19 @@ test('transient handshake retries without close and stale refusals cannot clear 
 // actual room-to-host WSS path without imposing ws on the early Lite gate.
 import { createScreenViewGrants } from '../../runtime/src/server/screen/screenViewGrants.mjs';
 test('owner intent reaches the real paired host connector, ack is receipt only, withdrawal and disconnect clear pending metadata',async t=>{
-  const sub='owner-active-view-transport',email=sub+'@example.invalid',r=room({LINK_OWNER_EMAIL:email});
+  const sub='owner-active-view-transport',email=sub+'@example.invalid',r=room({LINK_OWNER_EMAIL:email,MCP_OWNER_SELECTED_TASKS:'1'});
   const ownerBinding=await sha('owner:'+email),grantId='a'.repeat(24),holder=await screenHolderFor(sub,grantId);
   const store=createGrantStore(r.storage);
   await r.storage.put('device:'+did,{label:'Synthetic paired host',createdAt:'2026-12-12T00:00:00.000Z'});
   await r.storage.put('terms',{version:TERMS_VERSION,fullAccess:true});
-  assert.equal(await store.issueToken({id:grantId,hash:'z'.repeat(43),clientName:'Synthetic owner',scopes:['jaco.read','jaco.tools'],member:ownerBinding,exempt:true}),true);
+  assert.equal(await store.issueToken({id:grantId,hash:'z'.repeat(43),clientName:'Synthetic owner',scopes:['jaco.read','jaco.tools','jaco.write'],member:ownerBinding,exempt:true}),true);
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-owner-view-host-'));
   const file=path.join(dir,'host.json'),fakeTicket='d'.repeat(90);
   fs.writeFileSync(file,JSON.stringify({hostToken:fakeTicket,deviceId:did,origin:'https://jacocode.com'}));
   const inbound=[],outbound=[],localCalls=[];let candidate,serverHost;
   const registry=createScreenViewGrants();
   const window={name:'Synthetic document',processName:'notepad',hwnd:7,processId:5,processBirth:'2026-12-27T18:00:00.0000000Z',windowRuntimeId:'42,7',className:'Notepad',rect:{x:1,y:2,width:800,height:500}};
-  let approvedIds=[],mode='ok',verifyStarted=false,releaseVerify,readCalls=0,readMode='ok',readStarted=false,releaseRead;
+  let approvedIds=[],mode='ok',verifyStarted=false,releaseVerify,readCalls=0,readMode='ok',readStarted=false,releaseRead,actionCalls=0,actionMode='ok',actionStarted=false,releaseAction;
   const host=createJacoLinkHost({file,ownerScreen:{
     candidates:async()=>({candidates:[window],authorize:()=>{},verify:async target=>{
       assert.deepEqual(target,window);verifyStarted=true;
@@ -595,6 +595,13 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
       if(mode==='drift')throw Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');return window;
     }}),
     approve:args=>{const id=registry.operator.approveLocalSelection(args);approvedIds.push(id);return id;},
+    approveTask:args=>{const id=registry.operator.approveLocalTask(args);approvedIds.push(id);return id;},
+    action:async args=>{
+      registry.reader.reserveAction({id:args.grantId,holder:args.holder,device:args.device,image:args.image,action:args.action});
+      actionCalls++;actionStarted=true;
+      if(actionMode==='blocked')await new Promise(r=>{releaseAction=r;});
+      return {actionId:'action-host-fixture-'+actionCalls,status:'DONE',verified:true,screen:{outcome:'CHANGED',view:{scope:'EXPLICIT_ACTIVE_TASK',control:'ACTIVE_VIEW_TASK',elements:[{label:'Sensitive fixture result',value:args.text}]}}};
+    },
     revoke:id=>registry.operator.revoke(id),
     read:async args=>{
       registry.reader.authorize({id:args.grantId,holder:args.holder,device:args.device,image:args.image});readCalls++;readStarted=true;
@@ -672,6 +679,28 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
   assert.equal(inbound.filter(v=>v.type==='owner_screen_intent_revoke').length,1);
   candidate.emit('message',Buffer.from(JSON.stringify(delivered)));
   assert.equal(host.pendingScreenIntents().length,0,'withdrawn revision is tombstoned');
+  const task={actions:['type'],actionLimit:2,allowNavigation:false};
+  assert.ok(await store.requestScreenView({id:grantId,deviceId:did,ownerBinding,holder,scope:'task-image',task}));
+  assert.equal((await deliver()).status,200);await waitFor(async()=>((await read())?.candidates?.length===1));
+  const pendingTask=await read();
+  assert.equal((await post('/owner/active-view/select',{token:pendingTask.candidates[0].token,expiresAtMs:pendingTask.candidateExpiresAtMs})).status,200);
+  await waitFor(async()=>((await read())?.delivery==='HOST_SCOPE_SELECTED'));assert.equal(approvedIds.length,2);
+  assert.deepEqual(registry.reader.authorize({id:approvedIds[1],holder,device:did,image:true}).actions,['type']);
+  const makeTaskPhone=responses=>{
+    const f=new Socket('phone');f.attachment={role:'phone',assistant:true,ownerExempt:true,expiresAt:Date.now()+10000,sessionId:'internal-task-action',pending:[],screenRead:{grant:grantId,revision:pendingTask.revision}};
+    f.send=text=>responses.push(JSON.parse(text));r.sockets.push(f);return f;
+  };
+  const actionReply=[],taskPhone=makeTaskPhone(actionReply),action={type:'owner_screen_task_action',id:'cccccccc-cccc-4ccc-cccc-cccccccccccc',deviceId:did,image:true,viewId:'view-0123456789ab',element:1,action:'type',text:'synthetic input',done:false};
+  await r.instance.webSocketMessage(taskPhone,JSON.stringify(action));await waitFor(()=>actionReply.length>0);
+  assert.equal(actionReply[0].body.actionId,'action-host-fixture-1');assert.equal(actionCalls,1);
+  assert.equal(registry.reader.authorize({id:approvedIds[1],holder,device:did,image:true}).remaining,1);
+  const lateReply=[],latePhone=makeTaskPhone(lateReply);actionMode='blocked';actionStarted=false;
+  await r.instance.webSocketMessage(latePhone,JSON.stringify({...action,id:'dddddddd-dddd-4ddd-dddd-dddddddddddd'}));
+  await waitFor(()=>actionStarted);assert.equal((await revoke()).status,200);releaseAction();
+  await waitFor(()=>lateReply.length>0);
+  assert.equal(lateReply[0].body.actionId,'action-host-fixture-2');assert.equal(lateReply[0].body.verified,true);
+  assert.ok(!JSON.stringify(lateReply).includes('synthetic input')&&!JSON.stringify(lateReply).includes('Sensitive fixture result'));
+  assert.throws(()=>registry.reader.authorize({id:approvedIds[1],holder,device:did,image:true}));
   assert.ok(await request());assert.equal((await deliver()).status,200);
   await waitFor(()=>host.pendingScreenIntents().length===1);
   assert.notEqual(host.pendingScreenIntents()[0].revision,delivered.revision);
@@ -680,7 +709,7 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
   assert.equal((await post('/owner/active-view/select',{token:next.candidates[0].token,expiresAtMs:next.candidateExpiresAtMs})).status,200);
   await waitFor(()=>verifyStarted);
   candidate.close(1006);releaseVerify();
-  await new Promise(r=>setTimeout(r,20));assert.equal(approvedIds.length,1,'disconnect during re-observation cannot mint');
+  await new Promise(r=>setTimeout(r,20));assert.equal(approvedIds.length,2,'disconnect during re-observation cannot mint');
   assert.deepEqual(host.pendingScreenIntents(),[]);
   await waitFor(async()=>((await read())?.delivery==='HOST_DISCONNECTED'));
   assert.equal((await deliver()).status,409,'offline request cannot repeat delivery');

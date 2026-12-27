@@ -2181,13 +2181,13 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
     {id:'bbbbbbbbbbbbbbbbbbbbbb22222222',connectionRef:'222222222222',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000200,lastUsedAt:1700000300},
   ];
   const hosts=[{deviceId:PC,label:'Online device',online:true},{deviceId:PC2,label:'Offline device',online:false}];
-  async function open({owner=true,networkFailure=false,refreshFailure=false}={}){
+  async function open({owner=true,networkFailure=false,refreshFailure=false,taskPreview=false}={}){
     const element=tag=>({tag,hidden:false,textContent:'',children:[],handlers:{},setAttribute(){},append(...x){for(const c of x){this.children.push(c);if(typeof c==='object')c.parent=this;}},replaceChildren(...x){this.children=[];this.append(...x);},remove(){this.parent.children=this.parent.children.filter(c=>c!==this);},addEventListener(kind,f){this.handlers[kind]=f;}});
     const ids={},$=id=>ids[id]||=(element(id));$('granted').hidden=true;
-    const posts=[],pending=structuredClone(grants);let failedRefresh=false;
+    const posts=[],pending=structuredClone(grants);if(taskPreview)pending[0].scopes.push('jaco.write');let failedRefresh=false;
     const fetch=async(route,options={})=>{
       const response=(status,body)=>({ok:status===200,status,json:async()=>body});
-      if(route==='/link/v1/assistants')return failedRefresh?response(500,{}):response(200,{assistants:pending,ownerDiagnosticPreview:owner});
+      if(route==='/link/v1/assistants')return failedRefresh?response(500,{}):response(200,{assistants:pending,ownerDiagnosticPreview:owner,ownerSelectedTaskPreview:taskPreview});
       if(route==='/link/v1/hosts')return response(200,{hosts});
       posts.push({route,body:JSON.parse(options.body)});
       if(networkFailure)throw Error('uncertain fixture');
@@ -2199,14 +2199,16 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
         if(refreshFailure)failedRefresh=true;
       }
       if(route==='/link/v1/assistants/active-view'){
-        const {id,deviceId,scope}=posts.at(-1).body;
-        pending.find(a=>a.id===id).screenViewIntent={state:'PENDING_LOCAL_SELECTION',deviceId,scope,expiresAtMs:Date.now()+900000};
+        const {id,deviceId,scope,task}=posts.at(-1).body;
+        pending.find(a=>a.id===id).screenViewIntent={state:'PENDING_LOCAL_SELECTION',deviceId,scope,expiresAtMs:Date.now()+900000,
+          ...(task?{task,delivery:'HOST_RECEIVED_PENDING_UI',candidateExpiresAtMs:Date.now()+50000,candidates:[{token:'a'.repeat(32),label:'Synthetic browser',process:'chrome'}]}:{})};
       }
       if(route==='/link/v1/assistants/active-view/revoke')delete pending.find(a=>a.id===posts.at(-1).body.id).screenViewIntent;
+      if(route==='/link/v1/assistants/active-view/select')pending.find(a=>a.id===posts.at(-1).body.id).screenViewIntent.delivery='HOST_SCOPE_SELECTED';
       return response(200,{});
     };
     const run=new Function('document','navigator','location','fetch','getSelection','return (async()=>{'+script+'})()');
-    await run({getElementById:$,createElement:element,querySelectorAll:()=>[],documentElement:{}},{language:'en'},{origin:ORIGIN},fetch,()=>({}));
+    await run({getElementById:$,createElement:element,createTextNode:text=>({textContent:text}),querySelectorAll:()=>[],documentElement:{}},{language:'en'},{origin:ORIGIN},fetch,()=>({}));
     await new Promise(resolve=>setTimeout(resolve,10));
     return {$,posts};
   }
@@ -2257,6 +2259,17 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
    assert.equal(pendingView.children[7].disabled,true);assert.equal(pendingView.children[8].hidden,false);
    await pendingView.children[8].handlers.click();
    assert.deepEqual(v.posts[1],{route:'/link/v1/assistants/active-view/revoke',body:{id:grants[0].id}});
+   const tv=await open({taskPreview:true});const taskGroup=tv.$('list').children[0].children[2],taskPc=taskGroup.children[0].children[0],taskScope=taskGroup.children[6].children[0],taskFields=taskGroup.children[7],taskRequest=taskGroup.children[8];
+   taskPc.value=PC;taskPc.handlers.change();taskScope.value='task-image';taskScope.handlers.change();
+   assert.equal(taskFields.hidden,false);await taskRequest.handlers.click();assert.equal(tv.posts.length,0,'no action rights inferred');
+   taskFields.children[1].children[0].checked=true;taskFields.children[6].children[0].value='2';taskFields.children[7].children[0].checked=true;
+   await taskRequest.handlers.click();assert.deepEqual(tv.posts[0].body,{id:grants[0].id,deviceId:PC,scope:'task-image',confirm:'request-local-task-selection',task:{actions:['type'],actionLimit:2,allowNavigation:true}});
+   const taskPending=tv.$('list').children[0].children[2],chooserLabel=taskPending.children.find(e=>e.tag==='label'&&e.textContent.startsWith('Choose exactly'));
+   const taskApprove=taskPending.children.find(e=>e.tag==='button'&&e.textContent.startsWith('Approve selected window and task'));
+   assert.ok(chooserLabel&&taskApprove);assert.equal(taskApprove.disabled,true);assert.match(taskApprove.textContent,/type.*2.*same-window navigation/);
+   await taskApprove.handlers.click();assert.equal(tv.posts.length,1);
+   const chooser=chooserLabel.children[0];chooser.value='a'.repeat(32);chooser.handlers.change();await taskApprove.handlers.click();
+   assert.equal(tv.posts[1].body.confirm,'approve-selected-task');assert.equal(tv.posts[1].body.token,'a'.repeat(32));
    const uncertain=await open({networkFailure:true});
    const ug=uncertain.$('list').children[0].children[2],ud=ug.children[0].children[0],ur=ug.children[7];ud.value=PC;ud.handlers.change();
    await ur.handlers.click();assert.equal(ur.disabled,true);assert.equal(uncertain.posts.length,1);
@@ -2423,16 +2436,22 @@ test('owner active-view selected scope is exact-grant, device-bound, read-only a
   const token=conn.tokens.access_token;
   const {encodePng}=await import('../../runtime/src/server/connected/liveImage.mjs');
   const png=encodePng({width:8,height:8,data:Buffer.alloc(8*8*3,40)}).toString('base64');
-  let fenced=false,late=false,lateRevoke;
+  let fenced=false,late=false,lateRevoke,taskActive=false,taskFenced=false,taskLate=false;
   const pc=await w.pc(sub,async rpc=>{
+    if(rpc.type==='owner_screen_task_dispatch'){
+      assert.equal(rpc.holder,await screenHolderFor(sub,id));assert.equal(rpc.deviceId,PC);assert.equal(rpc.action,'type');assert.equal(rpc.text,'sample synthetic input');
+      if(taskLate)lateRevoke=await post(revoke,{id});
+      const window={hwnd:7,title:'Synthetic selected browser',process:'chrome'};
+      return {status:200,body:{success:true,actionId:taskLate?'action-synthetic-two':'action-synthetic-one',status:'DONE',verified:true,screen:{outcome:'CHANGED',view:{scope:'EXPLICIT_ACTIVE_TASK',control:'ACTIVE_VIEW_TASK',remainingActions:1,viewId:'view-abcdefabcdef',window,windows:[window],elements:[{n:1,label:'Synthetic field',can:['type'],value:'sample synthetic input'}]}}}};
+    }
     if(rpc.type==='owner_screen_read_dispatch'){
       assert.equal(rpc.holder,await screenHolderFor(sub,id));assert.equal(rpc.deviceId,PC);assert.equal(rpc.image,true);
       if(late)lateRevoke=await post(revoke,{id});
       const window={hwnd:7,title:'Synthetic selected browser',process:'chrome'};
-      return {status:200,body:{success:true,scope:'EXPLICIT_ACTIVE_VIEW',control:'ACTIVE_VIEW_READ_ONLY',viewId:'view-0123456789ab',window,windows:[window],elements:[{n:1,label:'Synthetic field',can:[]}],
+      return {status:200,body:{success:true,scope:taskActive?'EXPLICIT_ACTIVE_TASK':'EXPLICIT_ACTIVE_VIEW',control:taskActive?'ACTIVE_VIEW_TASK':'ACTIVE_VIEW_READ_ONLY',...(taskActive?{remainingActions:2}:{}),viewId:'view-0123456789ab',window,windows:[window],elements:[{n:1,label:'Synthetic field',can:taskActive?['type']:[]}],
         image:{mimeType:'image/png',data:png,width:8,height:8,scale:1,at:new Date().toISOString(),frame:1}}};
     }
-    assert.equal(rpc.path,'/api/runtime/identity');const x=identityFixture();x.body.capabilities.screenActiveViewFenced=fenced;return x;
+    assert.equal(rpc.path,'/api/runtime/identity');const x=identityFixture();x.body.capabilities.screenActiveViewFenced=fenced;x.body.capabilities.screenActiveTaskFenced=taskFenced;return x;
   });
   const listOwner=async()=>await (await w.fetch('/link/v1/assistants',{headers:{cookie:conn.cookie}})).json();
   const assistants=(await listOwner()).assistants;
@@ -2555,6 +2574,38 @@ test('owner active-view selected scope is exact-grant, device-bound, read-only a
   assert.equal(pc.screenIntents[2].type,'owner_screen_intent_revoke');assert.equal(pc.screenIntents[2].revision,stored.revision);
   assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
   assert.equal((await listOwner()).assistants.find(a=>a.id===id).screenViewIntent,undefined);
+  const taskRequest={id,deviceId:PC,scope:'task-image',confirm:'request-local-task-selection',task:{actions:['type'],actionLimit:2,allowNavigation:false}};
+  assert.equal((await post(route,taskRequest)).status,403,'task preview disabled by default');
+  w.env.MCP_OWNER_SELECTED_TASKS='1';taskActive=true;late=false;
+  assert.equal((await post(route,{...taskRequest,id:readId})).status,409,'write scope required');
+  assert.equal((await post(route,{...taskRequest,task:{...taskRequest.task,actionLimit:33}})).status,400);
+  assert.equal((await post(route,taskRequest)).status,200);
+  const storedTask=await internal.readScreenViewIntent({id,ownerBinding:binding});
+  await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:storedTask.revision,deviceId:PC,state:'HOST_RECEIVED_PENDING_UI'}));
+  const taskToken='e'.repeat(32),taskExpiry=Date.now()+50000;
+  await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_candidates',revision:storedTask.revision,deviceId:PC,expiresAtMs:taskExpiry,candidates:[{token:taskToken,label:'Synthetic browser',process:'chrome'}]}));
+  const taskChoice={id,token:taskToken,expiresAtMs:taskExpiry,confirm:'approve-selected-task'};
+  assert.equal((await post(selectRoute,{...taskChoice,confirm:'approve-selected-view'})).status,400);
+  assert.equal((await post(selectRoute,taskChoice)).status,200);
+  await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_selection_ack',revision:storedTask.revision,deviceId:PC,state:'HOST_SCOPE_SELECTED'}));
+  let taskNames=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  assert.ok(!taskNames.includes('jaco_act')&&!taskNames.includes('jaco_see'),'new task runtime fence required');
+  taskFenced=true;
+  taskNames=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  assert.ok(taskNames.includes('jaco_act')&&taskNames.includes('jaco_see'));
+  assert.ok(!(await(await w.rpc(other.tokens.access_token,'tools/list',{})).json()).result.tools.some(t=>t.name==='jaco_act'));
+  const taskView=await w.call(token,'jaco_see',{computer:PC});assert.equal(taskView.structuredContent.scope,'EXPLICIT_ACTIVE_TASK');assert.equal(taskView.content.find(x=>x.type==='image').data,png);
+  const action={computer:PC,viewId:'view-0123456789ab',element:'1',action:'type',text:'sample synthetic input',requestId:'selected-task-fixture-one'};
+  const beforeActions=pc.seen.filter(x=>x.type==='owner_screen_task_dispatch').length;
+  const badAction=await w.call(token,'jaco_act',{...action,action:'click',text:undefined});assert.equal(badAction.structuredContent.error,'TOOL_NOT_VERIFIED');
+  const done=await w.call(token,'jaco_act',action);assert.equal(done.structuredContent.actionId,'action-synthetic-one');assert.equal(done.structuredContent.verified,true);
+  const replay=await w.call(token,'jaco_act',action);assert.equal(replay.structuredContent.duplicate,true);
+  assert.equal(pc.seen.filter(x=>x.type==='owner_screen_task_dispatch').length,beforeActions+1);
+  taskLate=true;
+  const lateAction=await w.call(token,'jaco_act',{...action,viewId:'view-abcdefabcdef',requestId:'selected-task-fixture-two'});
+  assert.equal(lateAction.structuredContent.actionId,'action-synthetic-two');assert.equal(lateAction.structuredContent.verified,true);
+  assert.ok(!JSON.stringify(lateAction).includes('sample synthetic input')&&!lateAction.content.some(x=>x.type==='image'));
+  taskActive=false;
   assert.equal((await post(route,{...body,scope:'read'})).status,200);
   await atLater(16*60000,async()=>{
     assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
-import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement, validateOwnerScreenIntent, validateOwnerScreenIntentRevoke, validateOwnerScreenCandidates, validateOwnerScreenSelection, validateOwnerScreenReadDispatch } from '../../../../site/jacocode.com/link-protocol.mjs';
+import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement, validateOwnerScreenIntent, validateOwnerScreenIntentRevoke, validateOwnerScreenCandidates, validateOwnerScreenSelection, validateOwnerScreenReadDispatch,validateOwnerScreenActionDispatch,ownerTaskScope,ownerImageScope } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
 // Cloudflare (jacocode.com) is the only production Link control plane: it owns account rooms,
@@ -75,7 +75,7 @@ const isLocal = input => {
  *   heartbeatMs?: number,
  *   identityProvider?: (()=>Promise<{name:string, machineId:string}>)|null
  *   capabilityVersion?: (()=>string|Promise<string>)|null,
- *   ownerScreen?: {candidates:(args:any)=>Promise<any>,approve:(args:any)=>string,revoke:(id:string)=>any,read?:(args:any)=>Promise<any>}|null
+ *   ownerScreen?: {candidates:(args:any)=>Promise<any>,approve:(args:any)=>string,revoke:(id:string)=>any,read?:(args:any)=>Promise<any>,approveTask?:(args:any)=>string,action?:(args:any)=>Promise<any>}|null
  * }} [options]
  */
 export function createJacoLinkHost({
@@ -114,10 +114,11 @@ export function createJacoLinkHost({
   async function sendOwnerScreenCandidates(candidate,row){
     if(!ownerScreenRowCurrent(candidate,row)||typeof ownerScreen?.candidates!=='function')return;
     try{
-      const answer=await ownerScreen.candidates({image:row.intent.scope==='read-image'});
+      const answer=await ownerScreen.candidates({image:ownerImageScope(row.intent.scope),task:ownerTaskScope(row.intent.scope)});
       if(!ownerScreenRowCurrent(candidate,row)||typeof answer?.verify!=='function'||typeof answer?.authorize!=='function'||!Array.isArray(answer.candidates)||answer.candidates.length>8)return;
       const map=new Map(),descriptors=[];
       for(const win of answer.candidates){
+        if(row.intent.task?.allowNavigation&&!['chrome','msedge','firefox'].includes(win.processName))continue;
         const token=randomBytes(16).toString('hex');map.set(token,win);
         descriptors.push({token,label:win.name,process:win.processName});
       }
@@ -143,7 +144,8 @@ export function createJacoLinkHost({
       const fresh=await verify(target);
       if(!ownerScreenRowCurrent(candidate,row)||Date.now()>=selected.expiresAtMs)return;
       const ttlMs=row.expiresAtMs-Date.now();
-      const scopeId=ownerScreen.approve({holder:row.intent.holder,device:row.intent.deviceId,selectedWindow:fresh,image:row.intent.scope==='read-image',ttlMs,admission});
+      const params={holder:row.intent.holder,device:row.intent.deviceId,selectedWindow:fresh,image:ownerImageScope(row.intent.scope),ttlMs,admission};
+      const scopeId=ownerTaskScope(row.intent.scope)?ownerScreen.approveTask?.({...params,...row.intent.task}):ownerScreen.approve(params);
       if(typeof scopeId!=='string')throw Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');
       row.scopeId=scopeId;
       if(!ownerScreenRowCurrent(candidate,row)){revokeOwnerScreenRow(row);return;}
@@ -164,7 +166,7 @@ export function createJacoLinkHost({
     };
     const row=ownerScreenInbox.get(req.revision);
     if(!row?.intent||!ownerScreenRowCurrent(candidate,row)||!row.scopeId||row.intent.deviceId!==req.deviceId||
-      row.intent.holder!==req.holder||req.image!==(row.intent.scope==='read-image')||typeof ownerScreen?.read!=='function'){
+      row.intent.holder!==req.holder||req.image!==ownerImageScope(row.intent.scope)||typeof ownerScreen?.read!=='function'){
       respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});return;
     }
     if(row.reading){respond(409,{error:'SCREEN_ACTIVE_VIEW_BUSY'});return;}
@@ -172,12 +174,45 @@ export function createJacoLinkHost({
     const scopeId=row.scopeId;
     try{
       const body=await ownerScreen.read({holder:req.holder,device:req.deviceId,grantId:scopeId,image:req.image});
-      if(!ownerScreenRowCurrent(candidate,row)||row.scopeId!==scopeId||body?.scope!=='EXPLICIT_ACTIVE_VIEW'||body.control!=='ACTIVE_VIEW_READ_ONLY'){
+      if(!ownerScreenRowCurrent(candidate,row)||row.scopeId!==scopeId||body?.scope!==(ownerTaskScope(row.intent.scope)?'EXPLICIT_ACTIVE_TASK':'EXPLICIT_ACTIVE_VIEW')||body.control!==(ownerTaskScope(row.intent.scope)?'ACTIVE_VIEW_TASK':'ACTIVE_VIEW_READ_ONLY')){
         respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});return;
       }
       respond(200,{success:true,...body});
     }catch{respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});}
     finally{row.reading=false;pendingCalls--;}
+  }
+  async function actOwnerScreen(candidate,payload){
+    if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
+    pruneOwnerScreenInbox();const req=validateOwnerScreenActionDispatch(payload);
+    if(!req)return;
+    const respond=(status,body)=>{
+      if(socket!==candidate||candidate.readyState!==1)return;
+      const result=json({type:'rpc_result',id:req.id,status,body});
+      if(result.length<=MAX_RESPONSE_BYTES)candidate.send(result);
+      else candidate.send(json({type:'rpc_result',id:req.id,status:503,body:{error:'OUTCOME_UNKNOWN'}}));
+    };
+    const row=ownerScreenInbox.get(req.revision);
+    if(!row?.intent||!ownerScreenRowCurrent(candidate,row)||!row.scopeId||!ownerTaskScope(row.intent.scope)||
+      row.intent.deviceId!==req.deviceId||row.intent.holder!==req.holder||req.image!==ownerImageScope(row.intent.scope)||
+      !row.intent.task.actions.includes(req.action)||typeof ownerScreen?.action!=='function'){
+      respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});return;
+    }
+    if(row.reading){respond(409,{error:'SCREEN_ACTIVE_VIEW_BUSY'});return;}
+    row.reading=true;pendingCalls++;const scopeId=row.scopeId;
+    try{
+      const body=await ownerScreen.action({holder:req.holder,device:req.deviceId,grantId:scopeId,viewId:req.viewId,element:req.element,action:req.action,
+        ...(req.action==='type'?{text:req.text}:{}),image:req.image,done:req.done});
+      if(body?.status==='WAITING_FOR_TURN'){respond(200,{status:'WAITING_FOR_TURN',turn:body.turn});return;}
+      if(!['DONE','UNKNOWN'].includes(body?.status)||typeof body.actionId!=='string'){respond(503,{error:'OUTCOME_UNKNOWN'});return;}
+      const safeReceipt={success:true,actionId:body.actionId,status:body.status,verified:body.verified===true,mandateId:body.mandateId,
+        screen:{outcome:body.screen?.outcome,view:{unavailable:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}}};
+      if(!ownerScreenRowCurrent(candidate,row)||row.scopeId!==scopeId){respond(200,safeReceipt);return;}
+      respond(200,{...safeReceipt,screen:{...safeReceipt.screen,view:body.screen?.view||safeReceipt.screen.view}});
+    }catch(error){
+      if(['SCREEN_ACTIVE_VIEW_NOT_GRANTED','SCREEN_CHANGED','SCREEN_VIEW_UNKNOWN','SCREEN_VIEW_EXPIRED','SCREEN_ELEMENT_UNKNOWN','SCREEN_ACTION_NOT_AVAILABLE','SCREEN_SECRET_FIELD','PAYMENT_NEEDS_OPERATOR','SCREEN_BUSY','SCREEN_WORKSPACE_ACCESS_CHANGED','SCREEN_TURNED_OFF_BY_OPERATOR'].includes(error?.message))
+        respond(403,{error:error.message});
+      else respond(503,{error:'OUTCOME_UNKNOWN'});
+    }finally{row.reading=false;pendingCalls--;}
   }
   function receiveOwnerScreenIntent(candidate,payload){
     if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
@@ -542,6 +577,7 @@ export function createJacoLinkHost({
         return;
       }
       if(payload?.type==='owner_screen_intent'){receiveOwnerScreenIntent(candidate,payload);return;}
+      if(payload?.type==='owner_screen_task_dispatch'){void actOwnerScreen(candidate,payload);return;}
       if(payload?.type==='owner_screen_read_dispatch'){void readOwnerScreen(candidate,payload);return;}
       if(payload?.type==='owner_screen_select'){void selectOwnerScreen(candidate,payload);return;}
       if(payload?.type==='owner_screen_intent_revoke'){withdrawOwnerScreenIntent(candidate,payload);return;}

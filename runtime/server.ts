@@ -1092,6 +1092,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // Only authenticated owner selection over the current paired host socket holds this operator facet.
   let ownerScreenCandidates: ((args: {image:boolean}) => Promise<any>) | null = null;
   let ownerScreenRead: ((args:any) => Promise<any>) | null = null;
+  let ownerScreenAction: ((args:any) => Promise<any>) | null = null;
   const computerHealth = createComputerHealth({
     linkState: () => String(jacoLink?.status?.()?.state || ''),
     reconnectLink: async () => { if (!jacoLink) throw new Error('LINK_HOST_UNAVAILABLE'); jacoLink.stop(); jacoLink.resume(); },
@@ -1114,8 +1115,10 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
           return ownerScreenCandidates(args);
         },
         approve: screenViewGrants.operator.approveLocalSelection,
+        approveTask: screenViewGrants.operator.approveLocalTask,
         revoke: screenViewGrants.operator.revoke,
         read: async (args:any) => {if (!ownerScreenRead) throw new Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED'); return ownerScreenRead(args);},
+        action: async (args:any) => {if(!ownerScreenAction) throw new Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED'); return ownerScreenAction(args);},
       },
       // Optional, additive metadata only. Read the same bundled release version used by runtime identity.
       capabilityVersion: process.env.JACO_LINK_CAPABILITIES !== '0'
@@ -1827,7 +1830,7 @@ const notifyPhone = async (action) => {
       relayProtocol: 'JACO-SEMANTIC-RELAY/1',
       // Capability truth for preflight: chats and the gateway read this instead of calling a tool
       // that can only refuse. Same consent the workshop routes enforce, one truth.
-      capabilities: { linkConnectionShareFenced: true, screenProofFenced: true, screenActiveViewFenced: true, toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true, goalIntakeFenced:true } },
+      capabilities: { linkConnectionShareFenced: true, screenProofFenced: true, screenActiveViewFenced: true, screenActiveTaskFenced: true, toolWorkshop: { ...workshopConsent(), assignmentLeaseFenced: true, goalIntakeFenced:true } },
       seerLiveWorkstream: true,
       evidence: 'RUNTIME_SELF_REPORT',
     });
@@ -3098,9 +3101,12 @@ const notifyPhone = async (action) => {
       });
     },
   });
-  ownerScreenCandidates = args => linkWorkspace.activeViewCandidates(args);
-  ownerScreenRead = args => linkWorkspace.screenSeeActiveView(args);
   const harnessGlass = createHarnessGlassPublisher();
+  ownerScreenCandidates = args => linkWorkspace.activeViewCandidates(args);
+  // These callbacks run only after the actual paired host scope check. The existing glass publisher
+  // displays real execution state/receipt, never typed text, window titles, coordinates or simulated input.
+  ownerScreenRead = args => harnessGlass.during('screen-see', () => linkWorkspace.screenSeeActiveView(args), undefined);
+  ownerScreenAction = args => harnessGlass.during('screen-act', () => linkWorkspace.screenActActiveView(args), undefined);
   const workspaceRoute = (name: string, run: (req: express.Request, print?: (chunk: Buffer) => void, processStarted?: (info: { pid: number; program: string }) => void) => any) =>
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {
       // "status" only reads a receipt that was already shown.
