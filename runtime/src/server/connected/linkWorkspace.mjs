@@ -589,6 +589,14 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       authorize();
       return result;
     },
+    /** Internal scoped reader seam; no route exposes it until trusted local issuance is wired. */
+    async screenSeeActiveView({ holder, device, grantId, image = false } = {}) {
+      const { authorize } = screenAccess('read');
+      if (!screen || typeof screen.seeActiveView !== 'function') throw refuse('SCREEN_NOT_AVAILABLE', 503);
+      const result = await screen.seeActiveView({ holder, device, grantId, image, authorize });
+      authorize();
+      return result;
+    },
     /** One action on one numbered element, in turn with other assistants. The receipt never holds the typed text. */
     async screenAct({ holder, viewId, element, action: kind, text: typed, image, done, release, chat } = {}) {
       const { mandate, authorize } = screenAccess('act');

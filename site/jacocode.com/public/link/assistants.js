@@ -39,6 +39,9 @@ function show(assistants, diagnostics = false, hosts = []) {
     if(diagnostics && a.scopes.includes('jaco.read')){
       const field=document.createElement('div'), label=document.createElement('label'), select=document.createElement('select'), start=document.createElement('button'), stop=document.createElement('button'), status=document.createElement('small');
       const screenProof=a.scopes.includes('jaco.tools')?document.createElement('button'):null;
+      const viewRequest=screenProof?document.createElement('button'):null, viewCancel=screenProof?document.createElement('button'):null;
+      const viewScope=screenProof?document.createElement('select'):null, viewStatus=screenProof?document.createElement('small'):null;
+      const intentActive=a.screenViewIntent?.state==='PENDING_LOCAL_SELECTION'&&a.screenViewIntent.expiresAtMs>Date.now();
       field.className='diagnostic-controls';status.setAttribute('role','status');status.setAttribute('aria-live','polite');
       label.textContent=t('Dator för privat diagnostik: ', 'Computer for private diagnostics: ');
       const choose=document.createElement('option');choose.value='';choose.textContent=t('Välj ansluten dator','Choose online computer');select.append(choose);
@@ -48,7 +51,7 @@ function show(assistants, diagnostics = false, hosts = []) {
       label.append(select);
       start.type='button';start.className='secondary';start.textContent=t('Tillåt diagnostik i 15 min','Allow diagnostics for 15 min');start.disabled=true;
       if(screenProof){screenProof.type='button';screenProof.className='secondary';screenProof.textContent=t('Tillåt privat bildprov i 15 min','Allow private screen proof for 15 min');screenProof.disabled=true;}
-      select.addEventListener('change',()=>{start.disabled=!select.value;if(screenProof)screenProof.disabled=!select.value;});
+      select.addEventListener('change',()=>{start.disabled=!select.value;if(screenProof)screenProof.disabled=!select.value;if(viewRequest)viewRequest.disabled=!select.value||intentActive;});
       stop.type='button';stop.className='secondary';stop.textContent=t('Avsluta diagnostik','End diagnostics');
       const active=a.diagnosticPreview&&a.diagnosticPreview.expiresAtMs>Date.now();
       stop.hidden=!active;
@@ -60,15 +63,17 @@ function show(assistants, diagnostics = false, hosts = []) {
         t('. Läs om verktygslistan i denna chatt.','. Refresh the tool list in this chat.'):
         t('Kör jaco_account i chatten och matcha dess kopplingsreferens. Tillåter endast runtime-identitet och verkstadens översikt. Inga modelljobb, bilder eller ändringar.', 'Run jaco_account in the chat and match its connection reference. Allows only runtime identity and workshop summary. No model jobs, images or changes.');
       if(activeProof)status.textContent=t('Privat bildprov aktivt. Endast JACO-HARNESS-SCREEN-TEST.txt i Anteckningar med lokalt skärm- och bildgodkännande. Inga klick.','Private screen proof active. Only JACO-HARNESS-SCREEN-TEST.txt in Notepad with local screen and image approval. No clicks.')+' '+new Date(a.diagnosticPreview.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined);
-      const send=async(path,body)=>{
+      const send=async(path,body,output=status)=>{
         start.disabled=true;stop.disabled=true;select.disabled=true;if(screenProof)screenProof.disabled=true;
+        if(viewRequest){viewRequest.disabled=true;viewCancel.disabled=true;viewScope.disabled=true;}
         let acknowledged=false;
         try{
           const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
           if(!r.ok){
             const result=await r.json().catch(()=>({}));
-            status.textContent=t('Diagnostiken nekades: ','Diagnostics refused: ')+(result.error||'DIAGNOSTIC_PREVIEW_FAILED');
+            output.textContent=t('Åtgärden nekades: ','Request refused: ')+(result.error||'REQUEST_FAILED');
             start.disabled=!select.value;stop.disabled=false;select.disabled=false;if(screenProof)screenProof.disabled=!select.value;
+            if(viewRequest){viewRequest.disabled=!select.value||intentActive;viewCancel.disabled=false;viewScope.disabled=intentActive;}
             return;
           }
           acknowledged=true;
@@ -79,7 +84,7 @@ function show(assistants, diagnostics = false, hosts = []) {
           const message=acknowledged?
             t('Ändringen mottogs men status kunde inte läsas. Ladda om sidan innan nästa ändring.','Change acknowledged but status could not be refreshed. Reload the page before changing it again.'):
             t('Utfallet kunde inte bekräftas. Ladda om sidan innan du försöker igen.','Outcome could not be confirmed. Reload the page before trying again.');
-          status.textContent=message;say(message);
+          output.textContent=message;say(message);
         }
       };
       start.addEventListener('click',()=>{if(select.value)return send('/link/v1/assistants/diagnostics',{id:a.id,deviceId:select.value});});
@@ -90,6 +95,24 @@ function show(assistants, diagnostics = false, hosts = []) {
         screenProof.addEventListener('click',()=>{if(select.value)return send('/link/v1/assistants/diagnostics',{id:a.id,deviceId:select.value,mode:'screen-proof'});});
         const help=document.createElement('small');help.textContent=t('Bildprov: skapa och öppna JACO-HARNESS-SCREEN-TEST.txt i Anteckningar med endast testdata. Tillåt Anteckningar och bilder lokalt. Inga andra fönster eller klick. Kräver ny runtime.','Screen proof: create and open JACO-HARNESS-SCREEN-TEST.txt in Notepad with test data only. Allow Notepad and images locally. No other windows or clicks. Requires the new runtime.');
         field.append(screenProof,help);
+        const viewLabel=document.createElement('label');
+        viewLabel.textContent=t('Begärd läsbehörighet för aktiv vy: ','Requested read scope for active view: ');
+        for(const [value,title] of [['read',t('Endast läsning av valt fönster','Selected window, read only')],['read-image',t('Läsning och bild av valt fönster','Selected window reading and image')]]){
+          const option=document.createElement('option');option.value=value;option.textContent=title;viewScope.append(option);
+        }
+        viewScope.value=intentActive?a.screenViewIntent.scope:'read';viewScope.disabled=Boolean(intentActive);
+        viewLabel.append(viewScope);
+        viewRequest.type='button';viewRequest.className='secondary';viewRequest.textContent=t('Begär lokalt fönsterval i 15 min','Request local window selection for 15 min');viewRequest.disabled=true;
+        viewCancel.type='button';viewCancel.className='secondary';viewCancel.textContent=t('Dra tillbaka begäran','Withdraw request');viewCancel.hidden=!intentActive;
+        viewStatus.setAttribute('role','status');viewStatus.setAttribute('aria-live','polite');
+        const intentHost=intentActive?hosts.find(h=>h.deviceId===a.screenViewIntent.deviceId):null;
+        viewStatus.textContent=intentActive?
+          t('Begäran sparad för ','Request recorded for ')+(intentHost?.label||intentHost?.name||t('vald dator','selected computer'))+
+          t('. Endast sparad, ännu inte levererad till datorn. Väntar på lokalt fönsterval och godkännande. Ingen skärmåtkomst är aktiverad. Gäller till ','. Stored only, not delivered to the computer yet. Waiting for local window selection and approval. No screen access is enabled. Expires at ')+new Date(a.screenViewIntent.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):
+          t('Endast en begäran: skärmåtkomst kräver separat lokalt godkännande i en kommande runtime. Ingen bild eller styrning aktiveras här.','Request only: screen access requires separate local approval in a future runtime. No image or control is enabled here.');
+        viewRequest.addEventListener('click',()=>{if(select.value&&!intentActive&&['read','read-image'].includes(viewScope.value))return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:viewScope.value,confirm:'request-local-selection'},viewStatus);});
+        viewCancel.addEventListener('click',()=>{if(intentActive)return send('/link/v1/assistants/active-view/revoke',{id:a.id},viewStatus);});
+        field.append(viewLabel,viewRequest,viewCancel,viewStatus);
       }
       row.append(field);
     }
