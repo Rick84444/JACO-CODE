@@ -387,6 +387,26 @@ export function createScheduledAgentBoard({
   // Internal Nova scheduler operation only. The mission controller must first
   // durably release its planning lease; keep the exact assignment and move
   // RESERVED. Unlike ordinary release, the binding is not immediately resumed.
+  // Read only the historical chain of the current leased Nova binding. Older
+  // releases could produce a same-agent takeover with a new lease ID while the
+  // durable Nova creation retained its original assignment ID. Every hop must
+  // prove the exact same mission, move, agent and persisted executor reference.
+  function novaBindingLineage(id,{token:presented,executorRef}={}) {
+    const current=leaseFor(id,presented);
+    const reserved=move(current.mission_id,current.move_key);
+    if(current.agent!==DURABLE_NOVA_AGENT||!/^nova:mission-[A-Za-z0-9_.:-]+$/.test(String(executorRef||''))||
+       current.handoff?.executor_ref!==executorRef||reserved?.assignment_id!==current.id||reserved?.status!=='RESERVED') return [];
+    const ids=[current.id];let child=current;
+    while(child.resumed_from) {
+      if(ids.length>=32||ids.includes(child.resumed_from)) return [];
+      const prior=assignment(child.resumed_from);
+      if(!prior||prior.agent!==DURABLE_NOVA_AGENT||prior.mission_id!==current.mission_id||prior.move_key!==current.move_key||
+         prior.state!=='TAKEN_OVER'||prior.outcome!=='TAKEN_OVER_BY:'+child.id||prior.handoff?.executor_ref!==executorRef) return [];
+      ids.push(prior.id);child=prior;
+    }
+    return ids;
+  }
+
   function deferNovaAssignment(id,{token:presented,retryAt,code}={}) {
     const retry=Math.ceil(Number(retryAt)/1000);
     const row=tx(()=>{
@@ -454,6 +474,6 @@ export function createScheduledAgentBoard({
     };
   }
 
-  return { createMission, approveMove, cancelMission, retryMove, activate, heartbeat, release, deferNovaAssignment, submit, fail, sweep, view,
+  return { createMission, approveMove, cancelMission, retryMove, activate, heartbeat, release, novaBindingLineage, deferNovaAssignment, submit, fail, sweep, view,
     mission: missionView, assignment: id => publicAssignment(assignment(id)), version, close: () => db.close() };
 }
