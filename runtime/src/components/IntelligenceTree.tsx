@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink, Link2, Plus, Send } from 'lucide-react';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import { readAuraResponse } from '../lib/auraApi.mjs';
@@ -142,6 +142,8 @@ function Needs({ goalId, text, needed, focus, reload }: { goalId: string; text: 
   const { tr } = useUiLanguage();
   const [adding, setAdding] = useState<string | null>(null); // '' is directly under the intuition
   const [naming, setNaming] = useState(false);
+  const chosen = useRef<HTMLLIElement>(null);
+  useEffect(() => { if (focus) chosen.current?.scrollIntoView({ block: 'center' }); }, [focus]);
   const [error, setError] = useState('');
   const rows = subgoalOutline(needed?.subgoals || []) as Array<Subgoal & { depth: number }>;
   const save = async (note: unknown) => {
@@ -154,7 +156,7 @@ function Needs({ goalId, text, needed, focus, reload }: { goalId: string; text: 
   const field = (label: string, start: string, done: (value: string) => void) => <Line label={label} start={start} onSave={done} />;
   return <div className="jaco-ic-needs" data-testid="intelligence-needs">
     <h4>{tr('Det här krävs för att nå intuitionen', 'What it takes to reach the intuition')}</h4>
-    {rows.length > 0 ? <ul role="group">{rows.map(row => <li key={row.id} role="treeitem" aria-selected={row.id === focus} data-state={row.state} data-focus={row.id === focus || undefined} style={{ marginLeft: Math.min(row.depth, 5) * 16 }}>
+    {rows.length > 0 ? <ul role="group">{rows.map(row => <li key={row.id} ref={row.id === focus ? chosen : undefined} role="treeitem" aria-selected={row.id === focus} data-state={row.state} data-focus={row.id === focus || undefined} style={{ marginLeft: Math.min(row.depth, 5) * 16 }}>
       <div><b>{row.title}</b>
         <small>{stateWord[row.state] || row.state}{row.state === 'done' && !row.proof ? ` · ${tr('bevis saknas', 'no evidence')}` : ''}{row.from ? ` · ${row.byOperator ? tr('ditt', 'yours') : `${tr('förslag från', 'proposed by')} ${row.from}`}` : ''}</small>
         {row.doneWhen && <small>{tr('Klart när', 'Done when')}: {row.doneWhen}</small>}

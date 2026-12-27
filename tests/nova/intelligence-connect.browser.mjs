@@ -85,6 +85,8 @@ try {
   assert.equal(await map.getByTestId('intuition-step').count(), 6);
   assert.match(await map.getByTestId('intuition-root').innerText(), /first independent customer/);
   assert.match(await needs.locator('li', { hasText: 'test payment environment' }).innerText(), /a chat is working on it|en chatt arbetar/);
+  await map.getByTestId('intuition-step').filter({ hasText: 'test payment environment' }).click();
+  assert.match(await needs.locator('li[data-focus]').innerText(), /test payment environment/, 'a box on the map finds its line');
   await needs.locator('li', { hasText: 'One outsider finishes' }).locator('button').click();
   await needs.locator('form input').fill('A guide a stranger can follow');
   await needs.locator('form button').click();
