@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { readAutonomousCycleBoard } from '../connected/autonomousCycleBoard.mjs';
@@ -76,6 +77,23 @@ export class AutonomousCycleLeaseBridge {
       allowedActions:[CYCLE_ACTION],forbiddenActions:[],durationMs,
       maxActions:1,maxCloudUsd:0,operatorApprovalForHighConsequence:false,
     },actor);
+  }
+  /**
+   * Keeps the lab active without an operator click: one server-issued lease runs
+   * the remaining cycles. Lease fencing, operator pause/emergency stop and the
+   * unknown-outcome block still apply. Never throws; server start must not fail.
+   */
+  autoStart(){
+    try{
+      if(this.active)return {started:false,reason:'CYCLE_RUN_ALREADY_ACTIVE'};
+      this.#trustedRunner();
+      this.operator.assertExecutionAllowed();
+      if(this.#unknown().length)return {started:false,reason:'CYCLE_RECONCILIATION_REQUIRED'};
+      if((readAutonomousCycleBoard(this.workspaceRoot).summary?.cycles||0)>=MAX_CYCLES)return {started:false,reason:'CYCLE_TARGET_ALREADY_COMPLETED'};
+      const lease=this.issueLease({},'autostart');
+      this.start({leaseId:lease.id,operationId:`autostart-${randomUUID()}`,until:MAX_CYCLES});
+      return {started:true,leaseId:lease.id};
+    }catch(e){return {started:false,reason:codeOf(e)}}
   }
   #unknown(){
     return this.leases.list().flatMap(l=>Object.values(l.operations||{}).filter(op=>op.action===CYCLE_ACTION&&op.status==='UNKNOWN_OUTCOME').map(op=>({leaseId:l.id,operationId:op.operationId,status:op.status})));
