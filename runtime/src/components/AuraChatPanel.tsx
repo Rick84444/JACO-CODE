@@ -1,5 +1,6 @@
 import { DesktopSettings } from './DesktopSettings';
 import { handoffIntent, receiptTarget } from '../lib/intelligenceHandoff.mjs';
+import { buildMissionFollowUp, isActiveMissionStatus, isMissionNoticeStatus, isTerminalMissionStatus } from '../lib/missionChatFollowUp.mjs';
 import { readAuraResponse as apiJson } from '../lib/auraApi.mjs';
 import { AttachmentPicker } from './AttachmentPicker';
 import { CopyMessageButton } from './CopyMessageButton';
@@ -19,7 +20,7 @@ import { BudgetCard } from './CostChip';
 import { StandingMandatePanel } from './StandingMandatePanel';
 import { AuraOverview } from './AuraOverview';
 import { boundChatHistory } from '../lib/chatHistory.mjs';
-import { extractWorkspaceActions, workspaceReplyText } from '../lib/workspaceActions.mjs';
+import { extractWorkspaceActions, workspaceReplyText, parseDesktopDirectives } from '../lib/workspaceActions.mjs';
 import { rememberPerformancePlan } from '../lib/auraPerformance.mjs';
 import { CHAT_FEED_PAGE, chatFeedWindow, isLongChatMessage } from '../lib/chatFeedWindow.mjs';
 
@@ -156,7 +157,7 @@ interface Props {
   onOpenEvidence?: (event:CognitiveEvent)=>void;
   onOpenFile?: (path:string)=>void;
   activity?: AuraChatActivity[];
-  missions?: Array<{id:string;goal:string;status:string;cancelRequested?:boolean}>;
+  missions?: Array<{id:string;goal:string;status:string;cancelRequested?:boolean;phase?:string;receipts?:any[];updatedAt?:string;createdAt?:string;reviewAvailable?:boolean;lastError?:string;blocker?:string}>;
 }
 
 
@@ -169,9 +170,98 @@ async function chatJson(response: Response) {
   return data;
 }
 
+async function requestDesktopWindow(action: { app:string; action:string }) {
+  const parent = window.parent;
+  if (!parent || parent === window) return { verified:false, error:'DESKTOP_PARENT_UNAVAILABLE' };
+  const requestId = `desktop-${crypto.randomUUID()}`;
+  return await new Promise<{verified:boolean;state?:string;error?:string}>(resolve => {
+    let settled = false;
+    const finish = (result:{verified?:boolean;state?:string;error?:string}|null) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('message', onMessage);
+      window.clearTimeout(timer);
+      resolve({ verified:result?.verified===true, state:result?.state, error:result?.error || (result?.verified ? undefined : 'DESKTOP_WINDOW_NOT_CONFIRMED') });
+    };
+    const onMessage = (event:MessageEvent) => {
+      if (event.origin !== window.location.origin || event.source !== parent || event.data?.type !== 'jaco:desktop-window-result' || event.data?.requestId !== requestId) return;
+      finish(event.data.result || null);
+    };
+    window.addEventListener('message', onMessage);
+    const timer = window.setTimeout(() => finish({verified:false,error:'DESKTOP_WINDOW_ACK_TIMEOUT'}), 5000);
+    parent.postMessage({ type:'jaco:desktop-window-action', requestId, action }, window.location.origin);
+  });
+}
+
 export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalPrompt, activeFilePath, activeFileContent, selectedTool, onClearSelectedTool, onStartGoal, onCancelMission, onSteerMission, onOpenProviders, activity = [], missions = [], liveEvents = [], liveConnection, historyTruncated = false, runtimeError, onOpenEvidence, onOpenFile }) => {
   const { messages, setMessages, appendMessage, storageReady, storageError, retryStorage, input, setInput, busy, setBusy, toolArguments, setToolArguments } = session;
   const { tr, language } = useUiLanguage();
+  const appendMessageRef = useRef(appendMessage);
+  const [missionTrackerRevision, setMissionTrackerRevision] = useState(0);
+  const trackedMissionIdsRef = useRef<Set<string>>(new Set());
+  const notifiedMissionStatusesRef = useRef<Set<string>>(new Set());
+  const trackedMissionStorageKey = 'jaco:aura:tracked-missions:v1';
+  useEffect(() => { appendMessageRef.current = appendMessage; }, [appendMessage]);
+  const rememberMission = (id:string) => {
+    if (!id || trackedMissionIdsRef.current.has(id)) return;
+    trackedMissionIdsRef.current.add(id);
+    setMissionTrackerRevision(value => value + 1);
+    try {
+      const saved = JSON.parse(localStorage.getItem(trackedMissionStorageKey) || '[]');
+      const next = [...new Set([...(Array.isArray(saved) ? saved.filter((value:any)=>typeof value==='string') : []), id])].slice(-60);
+      localStorage.setItem(trackedMissionStorageKey, JSON.stringify(next));
+    } catch {}
+  };
+  const forgetMission = (id:string) => {
+    trackedMissionIdsRef.current.delete(id);
+    try {
+      const saved = JSON.parse(localStorage.getItem(trackedMissionStorageKey) || '[]');
+      const next = (Array.isArray(saved) ? saved : []).filter((value:any)=>value!==id);
+      localStorage.setItem(trackedMissionStorageKey, JSON.stringify(next));
+    } catch {}
+  };
+  useEffect(() => {
+    if (!storageReady) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(trackedMissionStorageKey) || '[]');
+      if (Array.isArray(saved)) for (const id of saved.slice(-60)) if (typeof id === 'string' && id) trackedMissionIdsRef.current.add(id);
+    } catch {}
+  }, [storageReady]);
+  useEffect(() => {
+    if (!storageReady) return;
+
+    for (const mission of missions) {
+      const id = String(mission?.id || '');
+      const status = String(mission?.status || '').toUpperCase();
+      if (!id || !status) continue;
+      if (isActiveMissionStatus(status) && !trackedMissionIdsRef.current.has(id)) rememberMission(id);
+      const terminal = isTerminalMissionStatus(status);
+      if (!isMissionNoticeStatus(status) || !trackedMissionIdsRef.current.has(id)) continue;
+      const safeId = id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0,80);
+      const noticeId = `mission:${safeId}:${status.toLowerCase()}`;
+      if (notifiedMissionStatusesRef.current.has(noticeId)) continue;
+      if (messages.some(message => message.id === noticeId)) {
+        notifiedMissionStatusesRef.current.add(noticeId);
+        if (terminal) forgetMission(id);
+        continue;
+      }
+      notifiedMissionStatusesRef.current.add(noticeId);
+      void (async () => {
+        let review:any = null;
+        if (terminal) {
+          try {
+            const data = await fetch(`/api/aura/workbench/missions/${encodeURIComponent(id)}/review`, { cache:'no-store' }).then(chatJson);
+            review = data.review || null;
+          } catch {}
+        }
+        const followUp = buildMissionFollowUp(mission, review, language);
+        if (!followUp) return;
+        const saved = await appendMessageRef.current({ id:noticeId, role:'assistant', content:safeCognitiveText(followUp.content), meta:tr('Automatisk uppdragsåterkoppling · ', 'Automatic mission follow-up · ')+id });
+        if (terminal && saved !== null) forgetMission(id);
+        if (saved === null) notifiedMissionStatusesRef.current.delete(noticeId);
+      })();
+    }
+  }, [missions, messages, storageReady, language, missionTrackerRevision]);
   const reportBlockedModel = (id:string) => appendMessage({
     id:crypto.randomUUID(), role:'system', meta:'intelligence:'+id,
     content:tr('Uppdraget är sparat. Kontrollera modellvalet i Desktop. Skicka inte igen.',
@@ -483,6 +573,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       if(!rawAnswer) throw new Error(tr('Modellen returnerade ett tomt svar.', 'The model returned an empty response.'));
       // Aura may ask the workspace to show a view, the terminal or a file; the GUI performs it and hides the directive.
       const workspace=extractWorkspaceActions(rawAnswer);
+      const desktopActions = !data.degraded && !data.replayed ? parseDesktopDirectives(rawAnswer) : [];
       for(const action of workspace.actions) if(action.type!=='motion'&&action.type!=='focus'&&!data.degraded&&!data.replayed)window.dispatchEvent(new CustomEvent('jaco:workspace-action',{detail:action}));
       rememberPerformancePlan(`${user.id}:reply`,rawAnswer,!data.degraded&&!data.replayed);
       const answer=workspaceReplyText(rawAnswer);
@@ -506,6 +597,14 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
             : null,
         ].filter(Boolean).join(' · '),
       });
+      for (const action of desktopActions) {
+        const receipt = await requestDesktopWindow(action);
+        const actionState = receipt.state || action.action;
+        const resultText = receipt.verified
+          ? tr(`JACO Desktop bekräftade: ${action.app} · ${actionState}.`, `JACO Desktop confirmed: ${action.app} · ${actionState}.`)
+          : tr(`JACO Desktop kunde inte bekräfta ${action.app} · ${action.action}: `, `JACO Desktop could not confirm ${action.app} · ${action.action}: `) + safeCognitiveText(receipt.error || 'DESKTOP_WINDOW_NOT_CONFIRMED');
+        await appendMessage({ id:`${user.id}:desktop:${action.app}:${action.action}`, role:'system', content:resultText, meta:`Desktop UI receipt · ${action.app}.${action.action}` });
+      }
       // No model answered and Aura gave its status answer: offer the one thing that would fix it.
       if (data.degraded && data.hint?.action) {
         setMessages(current => [...current, {
@@ -662,6 +761,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       await appendMessage({id:crypto.randomUUID(),role:'user',content:text,attachments:goalAttachments.map(item=>({id:item.id,name:item.files[0]?.path.split('/')[0]||tr('Bilaga', 'Attachment'),fileCount:item.files.length}))});
       const accepted=await onStartGoal(text,selectedTool,goalAttachments.map(item=>item.id),'autonomous');
       if(!accepted?.goal?.id)throw new Error(tr('Runtime bekräftade inte uppdragets ID.', 'Runtime did not confirm the mission ID.'));
+      rememberMission(String(accepted.goal.id));
       if (accepted.modelBlocker || accepted.harnessModel?.blocked) return await reportBlockedModel(accepted.goal.id);
       if (automatic) {
         setChatOnly(false);

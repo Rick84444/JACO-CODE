@@ -199,13 +199,13 @@ export function formatReport(r) {
   out.push(`JACO ${r.ok ? 'is active' : 'is not fully active'}${r.runtime.version ? ` (runtime ${r.runtime.version})` : ''}`);
   if (!r.runtime.up) { out.push(...r.problems.map(p => `  ! ${p}`)); return out.join('\n'); }
   if (r.supervisor?.required) out.push('', `Supervisor: ${r.supervisor.up ? r.supervisor.state || 'UNKNOWN' : 'NOT ANSWERING'}`);
-  if (r.workplace?.required) out.push('', `Workplace/Nova: ${r.workplace.up ? `${r.workplace.state || 'UNKNOWN'} / ${r.workplace.novaState || 'UNKNOWN'}` : 'NOT ANSWERING'}`);
+  if (r.workplace?.required) out.push('', `Workplace/Aura: ${r.workplace.up ? `${r.workplace.state || 'UNKNOWN'} / execution ${r.workplace.novaState || 'UNKNOWN'}` : 'NOT ANSWERING'}`);
   if (r.executor?.owner === 'lite-launcher') out.push('', `Aura durable executor: ${r.executor.state} (Lite launcher)`);
   out.push('', `Tools: ${r.tools.toolCount} in ${r.tools.ready} of ${r.tools.servers.length} servers`);
   for (const s of r.tools.servers) out.push(`  ${s.status === 'READY' ? 'ok ' : '-- '} ${s.id.padEnd(12)} ${s.status === 'READY' ? `${s.tools} tools${s.started ? ' (started now)' : ''}` : s.error ? `error: ${s.error}` : 'stopped'}`);
   out.push('', 'Models:');
   for (const p of r.providers) out.push(`  ${p.active ? 'ok ' : '-- '} ${String(p.id).padEnd(14)} ${p.active ? `${p.models} models${p.ms != null ? `, ${p.ms} ms` : ''}` : PROVIDER_TEXT[p.state] || p.state}`);
-  if (r.planner) out.push('', `Nova plans with: ${r.planner.provider ? `${r.planner.provider} / ${r.planner.model || '?'}` : '(none)'} [${r.planner.source}] ${r.planner.reachable === true ? 'answering' : r.planner.reachable === false ? 'NOT ANSWERING' : 'key present, not probed'}`);
+  if (r.planner) out.push('', `Aura plans with: ${r.planner.provider ? `${r.planner.provider} / ${r.planner.model || '?'}` : '(none)'} [${r.planner.source}] ${r.planner.reachable === true ? 'answering' : r.planner.reachable === false ? 'NOT ANSWERING' : 'key present, not probed'}`);
   if (r.problems.length) out.push('', 'To fix:', ...r.problems.map(p => `  ! ${p}`));
   return out.join('\n');
 }
