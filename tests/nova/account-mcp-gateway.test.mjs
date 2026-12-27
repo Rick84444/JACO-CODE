@@ -2286,8 +2286,18 @@ test('owner screen proof requires new runtime and never discloses another window
     assert.equal(rpc.body.proof,true);assert.equal(rpc.body.image,true);assert.equal(rpc.body.window,undefined);
     dispatches++;
     if(mode==='revoke')await post(route+'/revoke',{id});
+    const title=({
+      'swedish-plus':'JACO-HARNESS-SCREEN-TEST.txt - Anteckningar++',
+      'single-plus':'JACO-HARNESS-SCREEN-TEST.txt - Anteckningar+',
+      'triple-plus':'JACO-HARNESS-SCREEN-TEST.txt - Anteckningar+++',
+      'english-plus':'JACO-HARNESS-SCREEN-TEST.txt - Notepad++',
+      'wrong-filename':'OTHER.txt - Anteckningar++',
+      'wrong-extension':'JACO-HARNESS-SCREEN-TEST.txt.bak - Anteckningar++',
+      'wrong-process':'JACO-HARNESS-SCREEN-TEST.txt - Anteckningar++',
+      'wrong-title':'PRIVATE_WRONG_TITLE',
+    })[mode]||'JACO-HARNESS-SCREEN-TEST.txt - Notepad';
     return {status:200,body:{success:true,scope:mode==='wrong'?undefined:'SYNTHETIC_SCREEN_TEST',control:'TEST_READ_ONLY',viewId:'view-0123456789ab',
-      window:{hwnd:7,title:mode==='wrong-title'?'PRIVATE_WRONG_TITLE':'JACO-HARNESS-SCREEN-TEST.txt - Notepad',process:'notepad'},windows:mode==='other'?[{hwnd:9,title:'OTHER_PRIVATE'}]:[{hwnd:7,title:'JACO-HARNESS-SCREEN-TEST.txt - Notepad'}],elements:[],
+      window:{hwnd:7,title,process:mode==='wrong-process'?'notepad++':'notepad'},windows:mode==='other'?[{hwnd:9,title:'OTHER_PRIVATE'}]:[{hwnd:7,title}],elements:[],
       image:{mimeType:'image/png',data:png,width:8,height:8,scale:1,at:new Date().toISOString(),frame:1}}};
   });
   const reader=await w.connect(sub,{ticked:['jaco.read']});
@@ -2316,7 +2326,12 @@ test('owner screen proof requires new runtime and never discloses another window
   const good=await w.call(token,'jaco_see',{computer:PC});
   assert.equal(good.structuredContent.state,'OBSERVED');assert.equal(good.structuredContent.scope,'SYNTHETIC_SCREEN_TEST');
   assert.equal(good.content.find(c=>c.type==='image').data,png);
-  for(const bad of ['wrong','wrong-title','other','revoke']){
+  mode='swedish-plus';
+  const swedish=await w.call(token,'jaco_see',{computer:PC});
+  assert.equal(swedish.structuredContent.state,'OBSERVED');
+  assert.equal(swedish.structuredContent.window.title,'JACO-HARNESS-SCREEN-TEST.txt - Anteckningar++');
+  assert.equal(swedish.content.find(c=>c.type==='image').data,png);
+  for(const bad of ['wrong','wrong-title','single-plus','triple-plus','english-plus','wrong-filename','wrong-extension','wrong-process','other','revoke']){
     mode=bad;
     const r=await w.call(token,'jaco_see',{computer:PC});
     assert.equal(r.structuredContent.error,'TOOL_NOT_VERIFIED');assert.ok(!r.content.some(c=>c.type==='image'));assert.ok(!JSON.stringify(r).includes('OTHER_PRIVATE'));
