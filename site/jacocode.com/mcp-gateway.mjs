@@ -420,18 +420,23 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
   async function runtimeInfo(account, deviceId) {
     const hit = seen.get(deviceId);
     if (hit && Date.now() - hit.at < 60_000) return hit;
-    let version = null, workshopRemote = null;
+    let version = null, workshopRemote = null, identityStatus = 'UNAVAILABLE';
     try {
       const result = await account.call('GET', '/api/runtime/identity', { target: deviceId, timeoutMs: 1_500 });
-      if (result.status === 200 && typeof result.body?.version === 'string') version = text(result.body.version, 40);
+      if (result.status === 200) {
+        const reported = text(result.body?.version, 40);
+        if (parts(reported)) { version = reported; identityStatus = 'OBSERVED'; }
+        else identityStatus = 'UNREADABLE';
+      }
       // Capability truth from the same identity read: only an explicit false hides a workshop tool.
       // An older runtime that reports nothing leaves workshopRemote null and hides nothing.
       const remote = result.body?.capabilities?.toolWorkshop?.remoteEnabled;
       if (result.status === 200 && typeof remote === 'boolean') workshopRemote = remote;
     } catch { /* an unreadable version never hides a tool: the call itself decides */ }
     if (seen.size > 500) seen.clear();
-    const info = { at: Date.now(), version, workshopRemote };
-    seen.set(deviceId, info);
+    const info = { at: Date.now(), version, workshopRemote, identityStatus };
+    // Never let an unreadable observation become a sixty-second negative cache.
+    if (version) seen.set(deviceId, info); else seen.delete(deviceId);
     return info;
   }
   const runtimeVersion = async (account, deviceId) => (await runtimeInfo(account, deviceId)).version;
@@ -643,6 +648,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       }, ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in', current: c.id===token.grant })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
           ...(h.linkCapabilities?{linkCapabilities:h.linkCapabilities}:{}),
           ...(experimental.length && h.deviceId === preview.deviceId ? { reviewerPreviewCandidates: [...experimental] } : {}),
+          ...(h.online === true && !versions[i] ? { runtimeIdentityStatus: runtimeCompat ? (infos[i]?.identityStatus || 'UNAVAILABLE') : 'NOT_PROBED' } : {}),
           ...(versions[i] ? { version: versions[i],
             // Discovery only. Local grants and approval checks still apply on every call.
             // A tool the computer reports as switched off is unavailable with its exact cause and one
