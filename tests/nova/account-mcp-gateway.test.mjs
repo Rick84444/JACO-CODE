@@ -6,8 +6,8 @@ import fs from 'node:fs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/worker.mjs';
 import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
-import { knownClient } from '../../site/jacocode.com/oauth-issuer.mjs';
-import { TOOLS, VERIFIED_TOOLS, versionAtLeast, createMcpOperationDispatcher } from '../../site/jacocode.com/mcp-gateway.mjs';
+import { knownClient, sha } from '../../site/jacocode.com/oauth-issuer.mjs';
+import { TOOLS, VERIFIED_TOOLS, versionAtLeast, createMcpOperationDispatcher, screenHolderFor } from '../../site/jacocode.com/mcp-gateway.mjs';
 import { createAccountLink, roomOperations } from '../../site/jacocode.com/oauth-link-transport.mjs';
 import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
 
@@ -2196,6 +2196,11 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
         delete pending.find(a=>a.id===posts.at(-1).body.id).diagnosticPreview;
         if(refreshFailure)failedRefresh=true;
       }
+      if(route==='/link/v1/assistants/active-view'){
+        const {id,deviceId,scope}=posts.at(-1).body;
+        pending.find(a=>a.id===id).screenViewIntent={state:'PENDING_LOCAL_SELECTION',deviceId,scope,expiresAtMs:Date.now()+900000};
+      }
+      if(route==='/link/v1/assistants/active-view/revoke')delete pending.find(a=>a.id===posts.at(-1).body.id).screenViewIntent;
       return response(200,{});
     };
     const run=new Function('document','navigator','location','fetch','getSelection','return (async()=>{'+script+'})()');
@@ -2239,6 +2244,21 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
    await proof.handlers.click();
    assert.deepEqual(z.posts,[{route:'/link/v1/assistants/diagnostics',body:{id:grants[0].id,deviceId:PC,mode:'screen-proof'}}]);
    assert.match(z.$('list').children[0].children[2].children[3].textContent,/Private screen proof active/);
+   const v=await open();
+   const group=v.$('list').children[0].children[2],pcSelect=group.children[0].children[0],scope=group.children[6].children[0],request=group.children[7];
+   assert.equal(request.disabled,true);assert.equal(scope.value,'read');
+   await request.handlers.click();assert.equal(v.posts.length,0);
+   pcSelect.value=PC;pcSelect.handlers.change();scope.value='read-image';await request.handlers.click();
+   assert.deepEqual(v.posts,[{route:'/link/v1/assistants/active-view',body:{id:grants[0].id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'}}]);
+   const pendingView=v.$('list').children[0].children[2];
+   assert.match(pendingView.children[9].textContent,/No screen access is enabled/);
+   assert.equal(pendingView.children[7].disabled,true);assert.equal(pendingView.children[8].hidden,false);
+   await pendingView.children[8].handlers.click();
+   assert.deepEqual(v.posts[1],{route:'/link/v1/assistants/active-view/revoke',body:{id:grants[0].id}});
+   const uncertain=await open({networkFailure:true});
+   const ug=uncertain.$('list').children[0].children[2],ud=ug.children[0].children[0],ur=ug.children[7];ud.value=PC;ud.handlers.change();
+   await ur.handlers.click();assert.equal(ur.disabled,true);assert.equal(uncertain.posts.length,1);
+   assert.match(uncertain.$('account').textContent,/Outcome could not be confirmed.*Reload/);
 });
 
 
@@ -2393,4 +2413,82 @@ test('runtime identity diagnostic: actual Worker distinguishes disabled discover
   const c=(await w.call(token,'jaco_account')).structuredContent;
   assert.equal(c.computers[0].version,'0.25.28');assert.ok(c.computers[0].routes);
   assert.equal(pc.probes.length,3);assert.equal(c.toolAccess.catalogTotal,VERIFIED_TOOLS.length);
+});
+
+test('owner active-view intent is exact-grant, typed read-only scope, device-bound, nonrenewable and never authorizes tools',async()=>{
+  const sub='owner-active-view-intent',email=sub+'@example.invalid',w=world({LINK_OWNER_EMAIL:email});
+  const conn=await w.connect(sub), other=await w.connect(sub), readOnly=await w.connect(sub,{ticked:['jaco.read']}), outsider=await w.connect('outsider-active-view');
+  const token=conn.tokens.access_token;
+  const pc=await w.pc(sub,async rpc=>{
+    assert.equal(rpc.path,'/api/runtime/identity');return identityFixture();
+  });
+  const listOwner=async()=>await (await w.fetch('/link/v1/assistants',{headers:{cookie:conn.cookie}})).json();
+  const assistants=(await listOwner()).assistants;
+  const ref=(await w.call(token,'jaco_account')).structuredContent.currentConnectionRef;
+  const id=assistants.find(a=>a.connectionRef===ref).id;
+  const readRef=(await w.call(readOnly.tokens.access_token,'jaco_account')).structuredContent.currentConnectionRef;
+  const readId=assistants.find(a=>a.connectionRef===readRef).id;
+  const route='/link/v1/assistants/active-view', revoke=route+'/revoke';
+  const post=async(path,body,cookie=conn.cookie,origin=ORIGIN)=>w.fetch(path,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)});
+  const body={id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'};
+  assert.equal((await post(route,body,'')).status,401);
+  assert.equal((await w.fetch(route,{method:'POST',headers:{authorization:'Bearer '+token,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify(body)})).status,401);
+  assert.equal((await post(route,body,outsider.cookie)).status,403);
+  assert.equal((await post(route,body,conn.cookie,'https://evil.invalid')).status,403);
+  assert.equal((await post(route,{...body,scope:'act'})).status,400);
+  assert.equal((await post(route,{...body,holder:'a'.repeat(32)})).status,400);
+  assert.equal((await post(route,{...body,hwnd:7})).status,400);
+  assert.equal((await post(route,{...body,confirm:true})).status,400);
+  assert.equal((await post(route,{...body,deviceId:PC2})).status,409);
+  assert.equal((await post(route,{...body,id:readId})).status,409);
+  assert.equal((await post(route,{...body,id:'a'.repeat(24)})).status,409);
+  const room=w.env.LINK_ROOMS.objects.get('account:'+sub);
+  await room.storage.delete('terms');assert.equal((await post(route,body)).status,403);
+  await w.fetch('/link/v1/terms',{method:'POST',headers:{cookie:conn.cookie,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify({version:TERMS_VERSION,read:true,fullAccess:true})});
+  const accepted=await post(route,body);assert.equal(accepted.status,200);
+  const intent=(await accepted.json()).intent;
+  assert.deepEqual(Object.keys(intent).sort(),['deviceId','expiresAtMs','scope','state'].sort());
+  assert.equal(intent.state,'PENDING_LOCAL_SELECTION');assert.equal(intent.scope,'read-image');assert.equal(intent.deviceId,PC);
+  const binding=await sha('owner:'+email);
+  const internal=roomOperations(w.env.LINK_ROOMS,sub,['readScreenViewIntent'],'/oauth/grants');
+  assert.equal(await internal.readScreenViewIntent({id}),null);
+  assert.equal(await internal.readScreenViewIntent({id,ownerBinding:await sha('owner:wrong')}),null);
+  const stored=await internal.readScreenViewIntent({id,ownerBinding:binding});
+  assert.equal(stored.holder,await screenHolderFor(sub,id));assert.equal(stored.expiresAtMs, intent.expiresAtMs);
+  assert.equal(stored.expiresAtMs-stored.issuedAtMs,900000);
+  const ownerList=(await listOwner()).assistants;
+  assert.deepEqual(ownerList.find(a=>a.id===id).screenViewIntent,intent);
+  assert.equal(ownerList.filter(a=>a.screenViewIntent).length,1);
+  assert.ok(!JSON.stringify(ownerList).includes(stored.holder));
+  assert.ok(!JSON.stringify(ownerList).includes(stored.revision));
+  await atLater(60000,async()=>{
+    const same=await post(route,body);assert.equal(same.status,200);
+    assert.deepEqual((await same.json()).intent,intent,'duplicate does not extend scope');
+  });
+  assert.equal((await post(route,{...body,scope:'read'})).status,409,'different scope needs revoke');
+  await w.pc(sub,async rpc=>{assert.equal(rpc.path,'/api/runtime/identity');return identityFixture();},PC2);
+  assert.equal((await post(route,{...body,deviceId:PC2})).status,409,'different device needs revoke');
+  for(const access of [token,other.tokens.access_token,outsider.tokens.access_token]){
+    const names=(await(await w.rpc(access,'tools/list',{})).json()).result.tools.map(t=>t.name);
+    assert.ok(!names.includes('jaco_see')&&!names.includes('jaco_act'));
+  }
+  for(const name of ['jaco_see','jaco_act']){
+    const denied=await w.call(token,name,name==='jaco_act'?{computer:PC,viewId:'view-aaaaaaaaaaaa',element:'1',action:'click',requestId:'fixture-active-view-denied'}:{computer:PC});
+    assert.equal(denied.structuredContent.error,'TOOL_NOT_VERIFIED');assert.ok(!denied.content.some(x=>x.type==='image'));
+  }
+  assert.equal(pc.seen.length,0,'no local dispatch or capture');
+  // Existing diagnostics stay independent; pending intent does not add a preview.
+  assert.equal((await post('/link/v1/assistants/diagnostics',{id,deviceId:PC})).status,200);
+  const names=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  assert.ok(names.includes('jaco_identity')&&!names.includes('jaco_see')&&!names.includes('jaco_act'));
+  const r=await post(revoke,{id});assert.equal(r.status,200);assert.equal((await r.json()).revoked,true);
+  assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
+  assert.equal((await listOwner()).assistants.find(a=>a.id===id).screenViewIntent,undefined);
+  assert.equal((await post(route,{...body,scope:'read'})).status,200);
+  await atLater(16*60000,async()=>{
+    assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
+    assert.equal((await listOwner()).assistants.find(a=>a.id===id).screenViewIntent,undefined);
+  });
+  assert.equal((await post('/link/v1/assistants/revoke',{id})).status,200);
+  assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
 });

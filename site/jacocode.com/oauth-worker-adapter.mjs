@@ -6,14 +6,14 @@ import { createGrantStore } from './oauth-grant-store.mjs';
 import { createGoalAdmission, CHANGES } from './goal-admission.mjs';
 import { createIssuer, sha } from './oauth-issuer.mjs';
 import { createAccountLink, roomOperations } from './oauth-link-transport.mjs';
-import { createMcpGateway } from './mcp-gateway.mjs';
+import { createMcpGateway, screenHolderFor } from './mcp-gateway.mjs';
 import {assistantReference} from './assistant-apps.mjs';
 
 const ORIGIN = 'https://jacocode.com';
 const RESOURCE_METADATA = new Set(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']);
 const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-server', '/oauth/authorize', '/oauth/token', '/oauth/revoke', '/oauth/register',
-  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token', '/link/v1/assistants/diagnostics', '/link/v1/assistants/diagnostics/revoke']);
-const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list', 'startDiagnosticPreview', 'readDiagnosticPreview', 'revokeDiagnosticPreview'];
+  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token', '/link/v1/assistants/diagnostics', '/link/v1/assistants/diagnostics/revoke', '/link/v1/assistants/active-view', '/link/v1/assistants/active-view/revoke']);
+const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list', 'startDiagnosticPreview', 'readDiagnosticPreview', 'revokeDiagnosticPreview', 'requestScreenView', 'readScreenViewIntent', 'revokeScreenViewIntent'];
 const GOAL_OPS = ['reserve', 'settle'];
 const GOAL_INTAKE_OPS = [...GOAL_OPS, 'intake'];
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
@@ -101,6 +101,30 @@ export async function handleGateway(request, env, url) {
       const preview=await grants(session.sub).startDiagnosticPreview({id:body.id,deviceId:body.deviceId,ownerBinding:await ownerBinding(),...(proof?{mode:'screen-proof'}:{})});
       return preview?json({preview}):json({error:'ASSISTANT_GRANT_NOT_AVAILABLE'},409);
     }
+    // Explicit owner selection intent only. No desktop dispatch, authority, preview, or pixels.
+    if (url.pathname === '/link/v1/assistants/active-view' || url.pathname === '/link/v1/assistants/active-view/revoke') {
+      if(request.method!=='POST')return json({error:'METHOD_NOT_ALLOWED'},405);
+      if(request.headers.get('origin')!==origin)return json({error:'ORIGIN_DENIED'},403);
+      if(!isOwnerSession(env,session))return json({error:'OWNER_REQUIRED'},403);
+      const body=await request.json().catch(()=>null), revoke=url.pathname.endsWith('/revoke');
+      const keys=revoke?['id']:['id','deviceId','scope','confirm'];
+      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==keys.length||
+        !keys.every(key=>Object.hasOwn(body,key))||typeof body.id!=='string'||!/^[A-Za-z0-9_-]{22,43}$/.test(body.id))
+        return json({error:'SCREEN_VIEW_INTENT_INVALID'},400);
+      const binding=await ownerBinding();
+      if(revoke)return json({revoked:await grants(session.sub).revokeScreenViewIntent({id:body.id,ownerBinding:binding})});
+      if(!ownerDiagnostics)return json({error:'SCREEN_VIEW_INTENT_DISABLED'},403);
+      if(!await termsAccepted(session.sub))return json({error:'TERMS_REQUIRED'},403);
+      if(typeof body.deviceId!=='string'||!/^[A-Za-z0-9_-]{18,28}$/.test(body.deviceId)||
+        !['read','read-image'].includes(body.scope)||body.confirm!=='request-local-selection')return json({error:'SCREEN_VIEW_INTENT_INVALID'},400);
+      let hosts;
+      try{hosts=await createAccountLink({namespace:env.LINK_ROOMS,sub:session.sub,expiresAt:Date.now()+15000,exempt:true}).hosts();}
+      catch{return json({error:'COMPUTER_STATUS_UNAVAILABLE'},503);}
+      if(!Array.isArray(hosts)||!hosts.some(h=>h?.deviceId===body.deviceId&&h.online===true))return json({error:'COMPUTER_NOT_ONLINE'},409);
+      const intent=await grants(session.sub).requestScreenView({id:body.id,deviceId:body.deviceId,ownerBinding:binding,
+        holder:await screenHolderFor(session.sub,body.id),scope:body.scope});
+      return intent?json({intent}):json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
+    }
     if (url.pathname === '/link/v1/assistants/token') {
       if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
       if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
@@ -111,7 +135,7 @@ export async function handleGateway(request, env, url) {
     }
     if (request.method !== (list ? 'GET' : 'POST')) return json({ error: 'METHOD_NOT_ALLOWED' }, 405);
     if (list) {
-      const assistants=await grants(session.sub).list({});
+      const assistants=await grants(session.sub).list(ownerDiagnostics&&isOwnerSession(env,session)?{ownerBinding:await ownerBinding()}:{});
       return json({assistants:await Promise.all(assistants.map(async a=>({...a,connectionRef:await assistantReference(a.id)}))),
         ...(ownerDiagnostics&&isOwnerSession(env,session)?{ownerDiagnosticPreview:true}:{})});
     }
