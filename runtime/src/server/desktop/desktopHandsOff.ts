@@ -37,7 +37,7 @@ export interface DesktopAction {
   amount?: 'SmallIncrement' | 'SmallDecrement' | 'LargeIncrement' | 'LargeDecrement';
   wait_after_ms?: number;
   /** What the caller saw. The action is refused, here and in the bridge, when any of it has changed. */
-  expected?: { title?: string; processId?: number; value?: string; valueLength?: number };
+  expected?: { title?: string; processId?: number; value?: string; valueLength?: number; windowIncarnation?: { hwnd:number; processId:number; process:string; title:string; processBirth:string; windowRuntimeId:string; className:string; rect:{x:number;y:number;width:number;height:number} } };
 }
 
 export interface DesktopGrant {

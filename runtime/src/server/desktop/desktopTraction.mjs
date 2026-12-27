@@ -48,8 +48,11 @@ function attestedWindow(observation, hwnd) {
 }
 
 /** What the caller saw when it chose the target: the same document, process and field content must still be there. */
+import { screenViewTargetMatches } from '../screen/screenViewGrants.mjs';
+
 function assertExpected(observation, node, expected) {
   if (!expected) return;
+  if(expected.windowIncarnation&&!screenViewTargetMatches(expected.windowIncarnation,observation.window))throw Error('DESKTOP_TRACTION_WINDOW_CHANGED');
   const w = observation.window;
   if ((expected.title !== undefined && String(w.name ?? '') !== expected.title) ||
       (expected.processId !== undefined && w.processId !== expected.processId)) throw Error('DESKTOP_TRACTION_WINDOW_CHANGED');

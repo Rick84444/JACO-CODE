@@ -590,8 +590,9 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       return result;
     },
     /** Internal candidate read and admission-bound verifier. The closure never leaves the server. */
-    async activeViewCandidates({image=false} = {}){
-      const { authorize }=screenAccess('read');
+    async activeViewCandidates({image=false,task=false} = {}){
+      if(typeof task!=='boolean')throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+      const { authorize }=screenAccess(task?'act':'read');
       if(!screen||typeof screen.bindActiveViewAdmission!=='function'||typeof screen.activeViewCandidates!=='function'||typeof screen.verifyActiveViewCandidate!=='function')throw refuse('SCREEN_NOT_AVAILABLE',503);
       const admission=screen.bindActiveViewAdmission({authorize,image});
       const candidates=await screen.activeViewCandidates({authorize:admission,image});
@@ -612,12 +613,16 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       return result;
     },
     /** One action on one numbered element, in turn with other assistants. The receipt never holds the typed text. */
-    async screenAct({ holder, viewId, element, action: kind, text: typed, image, done, release, chat } = {}) {
+    async screenActActiveView({holder,device,grantId,viewId,element,action,text,image=false,done=false,chat}={}){
+      // Only a future trusted owner-selected action adapter calls this; no ordinary runtime route accepts the scope ID.
+      return this.screenAct({holder,viewId,element,action,text,image,done,chat,activeTask:{id:grantId,holder,device,image}});
+    },
+    async screenAct({ holder, viewId, element, action: kind, text: typed, image, done, release, chat, activeTask=null } = {}) {
       const { mandate, authorize } = screenAccess('act');
       if (!screen) throw refuse('SCREEN_NOT_AVAILABLE', 503);
-      if (release === true) return { status: 'RELEASED', ...screen.release({ holder }) };
+      if (release === true) {if(activeTask)throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);return { status: 'RELEASED', ...screen.release({ holder }) };}
       let result;
-      try { result = await screen.act({ holder, label: chat || 'An assistant', viewId, element, action: kind, text: typed, image, done, authorize }); }
+      try { result = await screen.act({ holder, label: chat || 'An assistant', viewId, element, action: kind, text: typed, image, done, authorize,activeTask }); }
       catch (error) {
         if (error.message === 'SCREEN_TAKEN') return { status: 'WAITING_FOR_TURN', turn: error.turn };
         if (error.message === 'SCREEN_CONTROL_NOT_GRANTED' && error.request) return { status: 'NEEDS_APPROVAL', request: error.request };

@@ -180,6 +180,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
 
   async function look({ holder, hwnd, image = true, authorize = () => {}, proof = false, activeView = null }) {
     authorize();
+    if(activeView&&activeView.image!==image)throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
     if (!taskEnabled('desktop-observe')) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
     const off = !image ? null : !imagesAllowed() ? 'SCREEN_IMAGES_NOT_ALLOWED' : !taskEnabled('screenshot') ? 'SCREEN_IMAGES_TURNED_OFF' : null;
     const check = proof ? w => {
@@ -188,7 +189,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     } : activeView ? w => {
       authorize();
       const grant = activeViewGrants.authorize(activeView);
-      if (!screenViewTargetMatches(grant.target,w) || closed(w) || !allowed(activeGrant(),w.processName)) throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+      if (!screenViewTargetMatches(grant.target,w,{allowNavigation:grant.allowNavigation}) || closed(w) || !allowed(activeGrant(),w.processName)) throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
     } : () => {};
     const { observed, open, ...picture } = image && !off ? await lookWithImage(hwnd, check)
       : await Promise.all([observeNow(hwnd), windowsNow()]).then(([observed, open]) => ({ observed, open, reason: off }));
@@ -206,32 +207,36 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       picture.reason = !imagesAllowed() ? 'SCREEN_IMAGES_NOT_ALLOWED' : 'SCREEN_IMAGES_TURNED_OFF';
     }
     const g = activeGrant(), can = allowed(g, observed.window.processName);
-    const scopedTarget = activeView ? activeViewGrants.authorize(activeView).target : null;
-    const { elements, targets, omitted } = describeElements(observed.root, can && !proof && !activeView ? capabilities(g) : { allow_expand: false }, { windowRect: observed.window.rect, title: observed.window.name });
+    const scopedGrant = activeView ? activeViewGrants.authorize(activeView) : null, scopedTarget=scopedGrant?.target;
+    const taskScope=Boolean(scopedGrant?.actions.length);
+    const taskCan=taskScope&&scopedGrant.remaining>0;
+    const { elements, targets, omitted } = describeElements(observed.root, can && !proof && (!activeView||taskCan) ? capabilities(g) : { allow_expand: false }, { windowRect: observed.window.rect, title: observed.window.name });
+    if(taskScope)for(const e of [...elements,...targets])e.can=e.can.filter(a=>taskCan&&scopedGrant.actions.includes(a));
     const viewId = `view-${crypto.randomUUID().slice(0, 12)}`;
-    views.set(viewId, { holder, at: now(), hwnd: observed.window.hwnd, processId: observed.window.processId, process: processKey(observed.window.processName), title: titleKey(observed.window.name), targets, proof, activeViewReadOnly: Boolean(activeView) });
+    views.set(viewId, { holder, at: now(), hwnd: observed.window.hwnd, processId: observed.window.processId, process: processKey(observed.window.processName), title: titleKey(observed.window.name), targets, proof, activeViewReadOnly: Boolean(activeView)&&!taskScope, selectedScopeId:activeView?.id||null, selectedWindow:taskScope?screenViewTargetOf(observed.window):null });
     while (views.size > MAX_VIEWS) views.delete(views.keys().next().value);
     return {
       viewId, at: new Date(now()).toISOString(),
       window: { hwnd: observed.window.hwnd, title: text(observed.window.name, 200), process: text(observed.window.processName, 80) },
-      control: proof ? 'TEST_READ_ONLY' : activeView ? 'ACTIVE_VIEW_READ_ONLY' : !g ? 'NOT_GRANTED' : can ? 'GRANTED' : 'PROGRAM_NOT_GRANTED',
-      ...(proof ? { scope: 'SYNTHETIC_SCREEN_TEST' } : activeView ? { scope: 'EXPLICIT_ACTIVE_VIEW' } : {}),
+      control: proof ? 'TEST_READ_ONLY' : activeView ? taskScope?'ACTIVE_VIEW_TASK':'ACTIVE_VIEW_READ_ONLY' : !g ? 'NOT_GRANTED' : can ? 'GRANTED' : 'PROGRAM_NOT_GRANTED',
+      ...(proof ? { scope: 'SYNTHETIC_SCREEN_TEST' } : activeView ? { scope:taskScope?'EXPLICIT_ACTIVE_TASK':'EXPLICIT_ACTIVE_VIEW',...(taskScope?{remainingActions:scopedGrant.remaining}:{}) } : {}),
       elements, omitted,
-      windows: (scopedTarget ? [observed.window] : open?.windows || []).filter(w => !closed(w) && (!proof || (w.hwnd === hwnd && proofWindow(w))) && (!scopedTarget || screenViewTargetMatches(scopedTarget,w))).slice(0, 25).map(w => ({ hwnd: w.hwnd, title: text(w.name, 120), process: text(w.processName, 60) })),
+      windows: (scopedTarget ? [observed.window] : open?.windows || []).filter(w => !closed(w) && (!proof || (w.hwnd === hwnd && proofWindow(w))) && (!scopedTarget || screenViewTargetMatches(scopedTarget,w,{allowNavigation:scopedGrant.allowNavigation}))).slice(0, 25).map(w => ({ hwnd: w.hwnd, title: text(w.name, 120), process: text(w.processName, 60) })),
       turn: turn.status(holder), ...(picture.reason ? { imageUnavailable: picture.reason } : {}), ...(picture.image ? { image: picture.image } : {}),
     };
   }
 
   // The number was given to a model some time ago. The same element must still be there, in the same window.
-  async function recheck(view, target, type) {
+  async function recheck(view, target, type, scopedCheck=null) {
     const current = await observeNow(view.hwnd), w = current.window;
+    if(scopedCheck)await scopedCheck(current);
     if (w.hwnd !== view.hwnd || w.processId !== view.processId || processKey(w.processName) !== view.process || titleKey(w.name) !== view.title) throw refuse('SCREEN_CHANGED');
     const same = nodesOf(current.root).slice(1).filter(node => !node.offscreen && node.enabled !== false && keyOf(selectorOf(node)) === keyOf(target.selector));
     if (same.length !== 1 || leftToUser(same[0], isPaymentWindow(w.name, nodesOf(current.root)))) throw refuse('SCREEN_CHANGED');
     if (type !== 'scroll' && contextReader(current.root)(same[0]) !== target.context) throw refuse('SCREEN_CHANGED');
     if (type === 'set_value' && JSON.stringify(contentOf(same[0])) !== JSON.stringify(target.content)) throw refuse('SCREEN_CHANGED');
     // Exactly what was just seen: the executor and the bridge check it again, the bridge in the same moment as it acts.
-    return { expected: { title: String(w.name ?? ''), processId: w.processId, ...(type === 'set_value' ? target.content : {}) }, node: same[0] };
+    return { expected: { title: String(w.name ?? ''), processId: w.processId, ...(scopedCheck?{windowIncarnation:screenViewTargetOf(w)}:{}), ...(type === 'set_value' ? target.content : {}) }, node: same[0] };
   }
 
   // Internal owner-selection checks; never return contents, pixels, or an actionable view.
@@ -311,7 +316,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       if (hwnd !== undefined && (!Number.isSafeInteger(hwnd) || hwnd <= 0)) throw refuse('SCREEN_WINDOW_INVALID', 400);
       return look({ holder, hwnd, image, authorize });
     },
-    async act({ holder = 'local', label = 'An assistant', viewId, element, action, text: typed, image = true, done = false, authorize = () => {} } = {}) {
+    async act({ holder = 'local', label = 'An assistant', viewId, element, action, text: typed, image = true, done = false, authorize = () => {}, activeTask=null } = {}) {
       authorize();
       const type = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : null;
       if (!type) throw refuse('SCREEN_ACTION_NOT_SUPPORTED', 400);
@@ -322,6 +327,10 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       if (!view || view.holder !== holder) throw refuse('SCREEN_VIEW_UNKNOWN');
       if (view.proof) throw refuse('SCREEN_PROOF_READ_ONLY', 403);
       if (view.activeViewReadOnly) throw refuse('SCREEN_ACTIVE_VIEW_READ_ONLY', 403);
+      if(view.selectedScopeId!==null){
+        if(!activeTask||activeTask.id!==view.selectedScopeId||activeTask.holder!==holder||activeTask.image!==image||!activeViewGrants)throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+        activeViewGrants.authorize({...activeTask,action});
+      }else if(activeTask)throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
       if (now() - view.at > VIEW_MS) throw refuse('SCREEN_VIEW_EXPIRED');
       const target = Number.isSafeInteger(element) ? view.targets[element - 1] : null;
       if (!target) throw refuse('SCREEN_ELEMENT_UNKNOWN', 400);
@@ -335,7 +344,12 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       if (!claimed.ok) throw refuse('SCREEN_TAKEN', 409, { turn: claimed });
       let receipt;
       try {
-        const { expected, node } = await recheck(view, target, type);
+        const { expected, node } = await recheck(view, target, type, activeTask?async current=>{
+          const open=await windowsNow();
+          authorize();const selected=activeViewGrants.authorize({...activeTask,action});
+          if(!view.selectedWindow||!screenViewTargetMatches(view.selectedWindow,current.window)||!screenViewTargetMatches(selected.target,current.window,{allowNavigation:selected.allowNavigation})||
+            !open||open.credentials||current.passwordPresent===true||showsSecret(current)||current.truncated===true||isPaymentWindow(current.window.name,nodesOf(current.root)))throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+        }:null);
         authorize();
         // Observation is asynchronous; an expired, revoked or reduced grant cannot authorize a later action.
         const freshGrant = activeGrant();
@@ -344,6 +358,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
         if (!actionsOf(node, capabilities(freshGrant)).includes(action)) throw refuse('SCREEN_ACTION_NOT_AVAILABLE', 403);
         if (!taskEnabled(taskOf(type))) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
         // From here the action may have happened, so an error is an unknown outcome and not a refusal.
+        if(activeTask)activeViewGrants.reserveAction({...activeTask,action});
         receipt = await execute({ type, expected, hwnd: view.hwnd, selector: target.selector, ...(type === 'set_value' ? { text: typed } : {}),
           ...(type === 'scroll' ? { amount: action === 'scroll_up' ? 'LargeDecrement' : 'LargeIncrement' } : {}) }).catch(() => null);
       } finally { turn.finish(holder); }
@@ -354,7 +369,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       // Without a reading afterwards nobody knows what happened; "no change" needs one.
       const outcome = receipt?.success !== true || !receipt.after_hash || receipt.result?.readBack === false ? 'UNKNOWN' : receipt.verified === true ? 'CHANGED' : 'NO_CHANGE_SEEN';
       let next = null;
-      try { next = await look({ holder, hwnd: view.hwnd, image, authorize }); } catch (error) { next = { unavailable: error.message }; }
+      try { next = await look({ holder, hwnd: view.hwnd, image, authorize,activeView:activeTask }); } catch (error) { next = { unavailable: error.message }; }
       if (done) turn.release(holder);
       return { outcome, action, element, receiptId: receipt?.action_id ?? null, view: { ...next, turn: turn.status(holder) } };
     },
