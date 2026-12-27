@@ -48,8 +48,8 @@ export function workspaceBuild(dist) {
   const assets = fs.readdirSync(path.join(dist, 'assets')).filter(name => name.endsWith('.js'))
     .map(name => fs.readFileSync(path.join(dist, 'assets', name)));
   if (!server.includes(Buffer.from('/api/aura/workbench/gameboard'))
-    || !assets.some(content => content.includes(Buffer.from('/api/aura/workbench/gameboard')))
-    || !assets.some(content => content.includes(Buffer.from('Spelplan'))))
+    || !assets.some(content => content.includes(Buffer.from('/api/aura/workbench/gameboard')) && content.includes(Buffer.from('strategy-board')))
+    || !assets.some(content => content.includes(Buffer.from('Intelligence Connect')) && content.includes(Buffer.from('Intelligens Connect'))))
     throw new Error('LITE_GAMEBOARD_MISSING: rebuild the current Codex workspace and server');
   const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
   return { workspace: 'cognitive-live/v1', entry: asset, clientSha256: hash(client), serverSha256: hash(server), indexSha256: hash(html) };
