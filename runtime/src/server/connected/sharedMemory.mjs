@@ -77,12 +77,13 @@ export function createSharedMemory({ file, now = () => new Date() }) {
       write(state);
       return entry;
     },
-    /** Newest last. q matches text, kind and chat, case-insensitively; since is an ISO time. */
+    /** Newest last. id:m-<10 hex> selects one entry by ID. Other queries match text, kind and chat; since is an ISO time. */
     /** @param {{q?:any, limit?:any, since?:any, kind?:any, goalId?:any}} [input] */
     list({ q = '', limit = 20, since = '', kind = '', goalId = '' } = {}) {
       const needle = String(q || '').toLowerCase().slice(0, 200);
+      const exactId = /^id:m-[0-9a-f]{10}$/.test(needle) ? needle.slice(3) : '';
       const from = since ? Date.parse(since) : NaN;
-      const rows = read().entries.filter(e => (!needle || `${e.text} ${e.kind} ${e.chat}`.toLowerCase().includes(needle)) &&
+      const rows = read().entries.filter(e => (exactId ? e.id === exactId : !needle || `${e.text} ${e.kind} ${e.chat}`.toLowerCase().includes(needle)) &&
         (!kind || e.kind === kind) && (!goalId || canonicalBoardGoalId(e.goalId) === canonicalBoardGoalId(goalId)) && (Number.isNaN(from) || Date.parse(e.at) >= from));
       const n = Math.min(50, Math.max(1, Number(limit) || 20));
       return { entries: rows.slice(-n), total: rows.length };
