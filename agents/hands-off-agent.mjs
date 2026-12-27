@@ -572,6 +572,19 @@ const codingWorkspace = createCodingWorkspace({ root: process.env.JACO_NOVA_CODI
 // branch are never touched. The result is reviewed and merged by the operator.
 const missionWorktrees = createMissionWorktrees({ stateDir: process.env.JACO_WORKTREE_STATE_DIR || join(homedir(), '.jaco') });
 const projectWorkspaces = new Map();
+// Finished missions leave their worktree behind. Prune the ones that are old, clean and fully pushed (the branch is
+// kept); JACO_WORKTREE_PRUNE_DAYS=0 turns it off. Best effort: a failure here never affects a mission.
+const worktreePruneDays = Number(process.env.JACO_WORKTREE_PRUNE_DAYS ?? 14);
+if (Number.isFinite(worktreePruneDays) && worktreePruneDays > 0) {
+  const pruneWorktrees = () => {
+    try {
+      const result = missionWorktrees.prune({ olderThanMs: worktreePruneDays * 86400000, isActive: id => projectWorkspaces.has(id) });
+      if (result.removed.length) log("info", "project", `Pruned ${result.removed.length} old mission worktree(s); kept ${result.kept.length}`);
+    } catch (error) { log("warn", "project", `Worktree prune skipped: ${error?.message || error}`); }
+  };
+  setTimeout(pruneWorktrees, 120000).unref?.();
+  setInterval(pruneWorktrees, 86400000).unref?.();
+}
 export function workspaceFor(mission) {
   const projectRoot = mission?.metadata?.projectRoot;
   if (mission?.contract?.workspace_mode === 'directory') {
