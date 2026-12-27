@@ -25,7 +25,9 @@ const liveScreenIntent = (g,t,binding) => {
     p.issuedAtMs<=t*1000 && p.expiresAtMs>t*1000 && p.expiresAtMs-p.issuedAtMs===DIAGNOSTIC_TTL_MS &&
     typeof p.revision==='string' && /^[a-f0-9-]{36}$/.test(p.revision));
 };
-const screenIntentSummary = p => ({state:'PENDING_LOCAL_SELECTION',deviceId:p.deviceId,scope:p.scope,expiresAtMs:p.expiresAtMs});
+const SCREEN_HOST_SESSION = /^[A-Za-z0-9_-]{8,100}$/;
+const screenIntentSummary = p => ({state:'PENDING_LOCAL_SELECTION',deviceId:p.deviceId,scope:p.scope,expiresAtMs:p.expiresAtMs,
+  ...(['DELIVERY_ATTEMPTED','HOST_RECEIVED_PENDING_UI','HOST_DISCONNECTED'].includes(p.delivery?.state)?{delivery:p.delivery.state}:{})});
 const summary = (g,t,ownerBinding) => ({ id: g.id, clientId: g.clientId, clientName: g.clientName, scopes: g.scopes,
   createdAt: g.createdAt, lastUsedAt: g.lastUsedAt, expiresAt: g.expiresAt, ...identifyAssistant(g),
   ...(g.diagnosticPreview && g.diagnosticPreview.expiresAtMs > Date.now() ? { diagnosticPreview: { deviceId:g.diagnosticPreview.deviceId, expiresAtMs:g.diagnosticPreview.expiresAtMs, ...(g.diagnosticPreview.mode==='screen-proof'?{mode:'screen-proof'}:{}) } } : {}),
@@ -182,6 +184,61 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         if(!liveScreenIntent(g,t,ownerBinding))return null;
         const p=g.screenViewIntent;
         return {...screenIntentSummary(p),holder:p.holder,issuedAtMs:p.issuedAtMs,revision:p.revision};
+      });
+    },
+    /** Room-internal only: persist the delivery attempt before the socket send; no automatic replay. */
+    async reserveScreenViewIntentDelivery({id,ownerBinding,deviceId,revision,hostSessionId}) {
+      if(typeof hostSessionId!=='string'||!SCREEN_HOST_SESSION.test(hostSessionId))return null;
+      const t=now();
+      return storage.transaction(async tx=>{
+        const g=await read(tx,id);
+        if(!liveScreenIntent(g,t,ownerBinding))return null;
+        const p=g.screenViewIntent;
+        if(p.deviceId!==deviceId||p.revision!==revision)return null;
+        if(p.delivery)return {intent:screenIntentSummary(p),duplicate:true};
+        const screenViewIntent={...p,delivery:{state:'DELIVERY_ATTEMPTED',hostSessionId,atMs:t*1000}};
+        await tx.put(PREFIX+id,{...g,screenViewIntent});
+        return {intent:screenIntentSummary(screenViewIntent),message:{type:'owner_screen_intent',revision:p.revision,deviceId:p.deviceId,
+          holder:p.holder,scope:p.scope,issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs}};
+      });
+    },
+    /** Ack belongs to the exact authenticated host connection, not a caller's device claim. */
+    async acknowledgeScreenViewIntent({ownerBinding,deviceId,revision,hostSessionId}) {
+      if(typeof hostSessionId!=='string'||!SCREEN_HOST_SESSION.test(hostSessionId))return false;
+      const t=now();
+      return storage.transaction(async tx=>{
+        for(const [key,g] of (await tx.list({prefix:PREFIX})).entries()){
+          if(!liveScreenIntent(g,t,ownerBinding))continue;
+          const p=g.screenViewIntent;
+          if(p.revision!==revision||p.deviceId!==deviceId||p.delivery?.hostSessionId!==hostSessionId||p.delivery.state!=='DELIVERY_ATTEMPTED')continue;
+          await tx.put(key,{...g,screenViewIntent:{...p,delivery:{...p.delivery,state:'HOST_RECEIVED_PENDING_UI',receivedAtMs:t*1000}}});
+          return true;
+        }
+        return false;
+      });
+    },
+    /** Lost host session cannot retain an apparently current pending receipt or silently replay. */
+    async disconnectScreenViewIntentDeliveries({deviceId,hostSessionId}) {
+      if(typeof hostSessionId!=='string'||!SCREEN_HOST_SESSION.test(hostSessionId))return false;
+      return storage.transaction(async tx=>{
+        let changed=false;
+        for(const [key,g] of (await tx.list({prefix:PREFIX})).entries()){
+          const p=g?.screenViewIntent;
+          if(p?.deviceId!==deviceId||p.delivery?.hostSessionId!==hostSessionId||p.delivery.state==='HOST_DISCONNECTED')continue;
+          await tx.put(key,{...g,screenViewIntent:{...p,delivery:{...p.delivery,state:'HOST_DISCONNECTED'}}});
+          changed=true;
+        }
+        return changed;
+      });
+    },
+    /** Return the withdrawn revision only to the internal room for local cancellation. */
+    async withdrawScreenViewIntent({id,ownerBinding}) {
+      return storage.transaction(async tx=>{
+        const g=await read(tx,id),p=g?.screenViewIntent;
+        if(!p||p.ownerBinding!==ownerBinding)return null;
+        const {screenViewIntent,...rest}=g;
+        await tx.put(PREFIX+id,rest);
+        return {deviceId:p.deviceId,revision:p.revision,expiresAtMs:p.expiresAtMs,hostSessionId:p.delivery?.hostSessionId||null};
       });
     },
     async revokeScreenViewIntent({id,ownerBinding}) {

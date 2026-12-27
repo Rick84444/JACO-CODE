@@ -3,6 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { EventEmitter } from 'node:events';
+import { createJacoLinkHost } from '../../runtime/src/server/connected/jacoLinkHost.mjs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/worker.mjs';
 import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
@@ -24,7 +28,7 @@ class Storage {
   async setAlarm() {}
   transaction(fn) { const run = this.queue.then(() => fn(this)); this.queue = run.catch(() => {}); return run; }
 }
-function namespace(Class) {
+function namespace(Class, getEnv=()=>undefined) {
   const objects = new Map();
   return {
     objects, idFromName: name => name,
@@ -46,7 +50,7 @@ function namespace(Class) {
             close: () => { if (sockets.includes(server)) sockets.splice(sockets.indexOf(server), 1); },
           } };
         } };
-        const object = new Class(ctx);
+        const object = new Class(ctx,getEnv());
         objects.set(name, { object, storage, socket });
       }
       const { object } = objects.get(name);
@@ -54,9 +58,9 @@ function namespace(Class) {
     },
   };
 }
-function world(overrides = {}) {
+function world(overrides = {}, {roomEnvironment=false} = {}) {
   const env = { LINK_ENABLED: '1', MCP_ENABLED: '1', SESSION_SECRET: 'fixture-session', LINK_SIGNING_KEY: 'fixture-signing-key-that-is-long-enough', GOOGLE_CLIENT_ID: 'x', GOOGLE_CLIENT_SECRET: 'x',
-    LINK_ROOMS: namespace(JacoLinkRoom), LINK_PAIRINGS: namespace(JacoLinkPairing), ASSETS: { fetch: async () => new Response('asset') }, ...overrides };
+    LINK_ROOMS: namespace(JacoLinkRoom,()=>roomEnvironment?env:undefined), LINK_PAIRINGS: namespace(JacoLinkPairing), ASSETS: { fetch: async () => new Response('asset') }, ...overrides };
   const fixtureGrants = new Map();
   const cookieFor = (sub, email = sub + '@example.invalid') => {
     const body = Buffer.from(JSON.stringify({ sub, email, name: sub, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
@@ -67,14 +71,16 @@ function world(overrides = {}) {
   /** A computer that is online for an account. respond(rpc) returns {status, body}, or null to never answer. */
   async function pc(sub, respond, deviceId = PC) {
     env.LINK_ROOMS.get('account:' + sub);
-    const room = env.LINK_ROOMS.objects.get('account:' + sub), seen = [], probes = [];
+    const room = env.LINK_ROOMS.objects.get('account:' + sub), seen = [], probes = [], screenIntents = [];
     await room.storage.put('device:' + deviceId, { label: 'Windows PC', createdAt: '2026-12-12T00:00:00.000Z' });
     const host = room.socket({ role: 'host', deviceId, sessionId: 'host-' + deviceId, expiresAt: Date.now() + 1e7, pending: [] }, async text => {
-      const rpc = JSON.parse(text); if (!(rpc.method === 'GET' && rpc.path === '/api/runtime/identity' && !rpc.explicit)) seen.push(rpc); else probes.push(rpc);
+      const rpc = JSON.parse(text);
+      if(['owner_screen_intent','owner_screen_intent_revoke'].includes(rpc.type)){screenIntents.push(rpc);return;}
+      if (!(rpc.method === 'GET' && rpc.path === '/api/runtime/identity' && !rpc.explicit)) seen.push(rpc); else probes.push(rpc);
       const answer = await respond(rpc);
       if (answer) await room.object.webSocketMessage(host, JSON.stringify({ type: 'rpc_result', id: rpc.id, ...answer }));
     });
-    return { seen, probes, host };
+    return { seen, probes, host, screenIntents };
   }
   const acceptTerms = (sub, email) => fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie: cookieFor(sub, email), 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
   async function consent(sub, { accept = true, client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal jaco.memory', email, query = {} } = {}) {
@@ -2416,7 +2422,7 @@ test('runtime identity diagnostic: actual Worker distinguishes disabled discover
 });
 
 test('owner active-view intent is exact-grant, typed read-only scope, device-bound, nonrenewable and never authorizes tools',async()=>{
-  const sub='owner-active-view-intent',email=sub+'@example.invalid',w=world({LINK_OWNER_EMAIL:email});
+  const sub='owner-active-view-intent',email=sub+'@example.invalid',w=world({LINK_OWNER_EMAIL:email},{roomEnvironment:true});
   const conn=await w.connect(sub), other=await w.connect(sub), readOnly=await w.connect(sub,{ticked:['jaco.read']}), outsider=await w.connect('outsider-active-view');
   const token=conn.tokens.access_token;
   const pc=await w.pc(sub,async rpc=>{
@@ -2447,7 +2453,8 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
   await w.fetch('/link/v1/terms',{method:'POST',headers:{cookie:conn.cookie,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify({version:TERMS_VERSION,read:true,fullAccess:true})});
   const accepted=await post(route,body);assert.equal(accepted.status,200);
   const intent=(await accepted.json()).intent;
-  assert.deepEqual(Object.keys(intent).sort(),['deviceId','expiresAtMs','scope','state'].sort());
+  assert.deepEqual(Object.keys(intent).sort(),['deviceId','expiresAtMs','scope','state','delivery'].sort());
+  assert.equal(intent.delivery,'DELIVERY_ATTEMPTED');
   assert.equal(intent.state,'PENDING_LOCAL_SELECTION');assert.equal(intent.scope,'read-image');assert.equal(intent.deviceId,PC);
   const binding=await sha('owner:'+email);
   const internal=roomOperations(w.env.LINK_ROOMS,sub,['readScreenViewIntent'],'/oauth/grants');
@@ -2466,7 +2473,18 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
     assert.deepEqual((await same.json()).intent,intent,'duplicate does not extend scope');
   });
   assert.equal((await post(route,{...body,scope:'read'})).status,409,'different scope needs revoke');
-  await w.pc(sub,async rpc=>{assert.equal(rpc.path,'/api/runtime/identity');return identityFixture();},PC2);
+  const otherPc=await w.pc(sub,async rpc=>{assert.equal(rpc.path,'/api/runtime/identity');return identityFixture();},PC2);
+  assert.equal(pc.screenIntents.length,1,'one delivery attempt only');
+  await room.object.webSocketMessage(otherPc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:stored.revision,deviceId:PC,state:'HOST_RECEIVED_PENDING_UI'}));
+  await room.object.webSocketMessage(otherPc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:stored.revision,deviceId:PC2,state:'HOST_RECEIVED_PENDING_UI'}));
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'DELIVERY_ATTEMPTED');
+  const forgedReplies=[],phone=room.socket({role:'phone',expiresAt:Date.now()+10000,pending:[]},text=>forgedReplies.push(JSON.parse(text)));
+  await room.object.webSocketMessage(phone,JSON.stringify(pc.screenIntents[0]));
+  assert.equal(forgedReplies.at(-1).error,'UNKNOWN_MESSAGE_TYPE');
+  await room.object.webSocketMessage(phone,JSON.stringify({type:'rpc',id:'fixture-forged-owner-path',method:'POST',path:'/owner/active-view/deliver',target:PC,body:{id,ownerBinding:binding}}));
+  assert.equal(forgedReplies.at(-1).body.error,'REMOTE_CALL_NOT_PERMITTED');
+  await w.fetch('/owner/active-view/deliver',{method:'POST',headers:{cookie:conn.cookie,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify({id,ownerBinding:binding})});
+  assert.equal(pc.screenIntents.length,1);phone.close();
   assert.equal((await post(route,{...body,deviceId:PC2})).status,409,'different device needs revoke');
   for(const access of [token,other.tokens.access_token,outsider.tokens.access_token]){
     const names=(await(await w.rpc(access,'tools/list',{})).json()).result.tools.map(t=>t.name);
@@ -2482,6 +2500,8 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
   const names=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
   assert.ok(names.includes('jaco_identity')&&!names.includes('jaco_see')&&!names.includes('jaco_act'));
   const r=await post(revoke,{id});assert.equal(r.status,200);assert.equal((await r.json()).revoked,true);
+  assert.equal(pc.screenIntents.length,2);
+  assert.equal(pc.screenIntents[1].type,'owner_screen_intent_revoke');assert.equal(pc.screenIntents[1].revision,stored.revision);
   assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
   assert.equal((await listOwner()).assistants.find(a=>a.id===id).screenViewIntent,undefined);
   assert.equal((await post(route,{...body,scope:'read'})).status,200);
@@ -2491,4 +2511,67 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
   });
   assert.equal((await post('/link/v1/assistants/revoke',{id})).status,200);
   assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
+});
+
+test('owner intent reaches the real paired host connector, ack is receipt only, withdrawal and disconnect clear pending metadata',async t=>{
+  const sub='owner-active-view-transport',email=sub+'@example.invalid',w=world({LINK_OWNER_EMAIL:email},{roomEnvironment:true});
+  const conn=await w.connect(sub),token=conn.tokens.access_token;
+  const room=w.env.LINK_ROOMS.objects.get('account:'+sub);
+  await room.storage.put('device:'+PC,{label:'Synthetic paired host',createdAt:'2026-12-12T00:00:00.000Z'});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-owner-view-host-'));
+  const file=path.join(dir,'host.json'),fakeTicket='d'.repeat(90);
+  fs.writeFileSync(file,JSON.stringify({hostToken:fakeTicket,deviceId:PC,origin:ORIGIN}));
+  const inbound=[],outbound=[],localCalls=[];let candidate,serverHost;
+  const host=createJacoLinkHost({file,fetchImpl:async url=>{
+    localCalls.push(String(url));return new Response('{}',{status:200});
+  },schedule:()=>null,cancel:()=>{},websocketFactory:(url,options)=>{
+    assert.equal(url,'wss://jacocode.com/link/ws?role=host');assert.equal(options.headers.authorization,'Bearer '+fakeTicket);
+    const ws=new EventEmitter();ws.readyState=0;
+    serverHost=room.socket({role:'host',deviceId:PC,sessionId:'host-owner-view-session',expiresAt:Date.now()+1e7,pending:[]},text=>{
+      inbound.push(JSON.parse(text));ws.emit('message',Buffer.from(text));
+    });
+    ws.send=text=>{outbound.push(JSON.parse(text));void room.object.webSocketMessage(serverHost,text);};
+    ws.close=(code=1000)=>{if(ws.readyState===3)return;ws.readyState=3;serverHost.close();ws.emit('close',code);};
+    candidate=ws;return ws;
+  }});
+  t.after(()=>{host.stop();fs.rmSync(dir,{recursive:true,force:true});});
+  host.resume();candidate.readyState=1;candidate.emit('open');
+  const listOwner=async()=>await (await w.fetch('/link/v1/assistants',{headers:{cookie:conn.cookie}})).json();
+  const id=(await listOwner()).assistants[0].id;
+  const route='/link/v1/assistants/active-view';
+  const post=async(path,body)=>w.fetch(path,{method:'POST',headers:{cookie:conn.cookie,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify(body)});
+  const body={id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'};
+  const waitFor=async pred=>{for(let i=0;i<50;i++){if(await pred())return;await new Promise(r=>setTimeout(r,10));}assert.fail('expected authenticated host event');};
+  assert.equal((await post(route,body)).status,200);
+  await waitFor(async()=>((await listOwner()).assistants[0].screenViewIntent?.delivery==='HOST_RECEIVED_PENDING_UI'));
+  const pending=host.pendingScreenIntents();assert.equal(pending.length,1);
+  assert.equal(pending[0].holder,await screenHolderFor(sub,id));assert.equal(pending[0].deviceId,PC);
+  assert.equal(pending[0].scope,'read-image');
+  assert.ok(!JSON.stringify(host.status()).includes(pending[0].holder));
+  const delivered=inbound.find(v=>v.type==='owner_screen_intent');
+  assert.deepEqual(pending[0],delivered);
+  assert.deepEqual(outbound.filter(v=>v.type==='owner_screen_intent_ack'),[{type:'owner_screen_intent_ack',revision:delivered.revision,deviceId:PC,state:'HOST_RECEIVED_PENDING_UI'}]);
+  assert.equal((await post(route,body)).status,200);
+  assert.equal(inbound.filter(v=>v.type==='owner_screen_intent').length,1,'no repeat transport');
+  // Synthetic replay and forged target/expiry do not create or acknowledge pending entries.
+  candidate.emit('message',Buffer.from(JSON.stringify(delivered)));
+  candidate.emit('message',Buffer.from(JSON.stringify({...delivered,revision:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',deviceId:PC2})));
+  candidate.emit('message',Buffer.from(JSON.stringify({...delivered,revision:'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',issuedAtMs:Date.now()-901000,expiresAtMs:Date.now()-1000})));
+  candidate.emit('message',Buffer.from(JSON.stringify({...delivered,revision:'cccccccc-cccc-4ccc-cccc-cccccccccccc',hwnd:7})));
+  assert.equal(host.pendingScreenIntents().length,1);
+  assert.equal(outbound.filter(v=>v.type==='owner_screen_intent_ack').length,1);
+  assert.equal((await post(route+'/revoke',{id})).status,200);
+  assert.equal(host.pendingScreenIntents().length,0);
+  assert.equal(inbound.filter(v=>v.type==='owner_screen_intent_revoke').length,1);
+  candidate.emit('message',Buffer.from(JSON.stringify(delivered)));
+  assert.equal(host.pendingScreenIntents().length,0,'withdrawn revision is tombstoned');
+  assert.equal((await post(route,body)).status,200);
+  await waitFor(()=>host.pendingScreenIntents().length===1);
+  assert.notEqual(host.pendingScreenIntents()[0].revision,delivered.revision);
+  candidate.close(1006);assert.deepEqual(host.pendingScreenIntents(),[]);
+  await waitFor(async()=>((await listOwner()).assistants[0].screenViewIntent?.delivery==='HOST_DISCONNECTED'));
+  assert.equal((await post(route,body)).status,409,'offline request cannot repeat delivery');
+  assert.ok(!localCalls.some(url=>url.includes('/screen-see')||url.includes('/screen-act')),'no local screen RPC');
+  const names=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  assert.ok(!names.includes('jaco_see')&&!names.includes('jaco_act'));
 });
