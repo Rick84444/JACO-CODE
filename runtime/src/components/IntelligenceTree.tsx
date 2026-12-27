@@ -10,10 +10,11 @@ import { ReverseGoalCanvas } from './ReverseGoalCanvas';
 // Intelligence Connect's first view: every goal as intuition, plans and subgoals, what the assistants write about
 // them, and a way back into each chat. It reads what the runtime reports; choosing a plan or step here drives the
 // board's own canvas and cards.
-type Message = { id: string; at: string | null; kind: string; from: string; to: string[]; text: string; goalId: string | null; source: string; on?: string };
+type Message = { delivery?: Delivery; replyTo?: string; id: string; at: string | null; kind: string; from: string; to: string[]; text: string; goalId: string | null; source: string; on?: string };
 type Chat = { name: string; lastAt: string | null; count: number; url: string | null; linkedBy: 'operator' | 'chat' | null; goalIds: string[] };
 type Subgoal = { id: string; title: string; under: string | null; doneWhen: string; state: string; proof: string; from: string; byOperator: boolean };
 type Breakdown = { goalId: string; intuition: string | null; subgoals: Subgoal[] };
+type Delivery = { state: string; apps: { app: string; n?: number; state?: string; chat?: string }[] };
 type Conversation = { messages: Message[]; chats: Chat[]; breakdowns: Breakdown[]; teamError: string | null };
 export type ConversationFeed = { data: Conversation | null; error: string };
 type PlanRow = { id: string; title: string; status: string; progress: { verified: number; total: number }; messages: number; steps: Array<{ key: string; title: string; state: string; depth: number }> };
@@ -75,6 +76,7 @@ export function IntelligenceTree({ plans, selected, openStep, feed, reload, onPl
   const needed = chosenRoot && shared(chosenRoot);
   const drawn = useMemo(() => needed?.subgoals.length ? subgoalPlan(needed.goalId, needed.intuition || chosenRoot?.text || '', needed.subgoals) : null, [needed, chosenRoot?.text]);
   const [focus, setFocus] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{ text: string } | null>(null);
   const chats = (feed.data?.chats || []).filter(c => showAll || (c.goalIds || []).some(id => ids.has(id)));
 
   return <section data-testid="intelligence-tree" aria-label={tr('Mål och samtal', 'Goals and conversation')} className="jaco-ic">
@@ -86,7 +88,7 @@ export function IntelligenceTree({ plans, selected, openStep, feed, reload, onPl
       <h3>{tr('Intuitionsträd', 'Intuition tree')}</h3>
       {!roots.length && <p className="jaco-ic-quiet">{tr('Inga mål visas ännu.', 'No goals shown yet.')}</p>}
       <ul role="tree" aria-label={tr('Mål, planer och undermål', 'Goals, plans and subgoals')}>
-        {roots.map(root => <React.Fragment key={root.key}><RootRow root={root} needed={shared(root)} focus={focus} reload={reload} selected={selected?.id || null} openStep={openStep} onPlan={onPlan} /></React.Fragment>)}
+        {roots.map(root => <React.Fragment key={root.key}><RootRow root={root} needed={shared(root)} focus={focus} reload={reload} onTask={text => setDraft({ text })} selected={selected?.id || null} openStep={openStep} onPlan={onPlan} /></React.Fragment>)}
       </ul>
     </div>
     <div className="jaco-ic-talk">
@@ -100,13 +102,13 @@ export function IntelligenceTree({ plans, selected, openStep, feed, reload, onPl
       {feed.error && <p role="status" className="jaco-ic-warn">{feed.data ? tr('Senast kända samtal visas. En ny läsning misslyckades.', 'Showing the last known conversation. A new read failed.') : tr('Samtalen kan inte läsas just nu.', 'The conversation cannot be read right now.')} ({feed.error})</p>}
       {feed.data?.teamError && <p role="status" className="jaco-ic-warn">{tr('Teamets meddelanden kan inte läsas just nu.', 'The team’s messages cannot be read right now.')}</p>}
       <Chats chats={chats} now={now} reload={reload} />
-      <Write goalId={selected?.strategicGoalId || selected?.id || null} reload={reload} />
+      <Write goalId={selected?.strategicGoalId || selected?.id || null} draft={draft} reload={reload} />
       <React.Fragment key={showAll ? 'all' : selected?.id}><Messages messages={showAll ? messages : mine} chats={feed.data?.chats || []} loaded={Boolean(feed.data)} /></React.Fragment>
     </div>
   </section>;
 }
 
-function RootRow({ root, needed, focus, reload, selected, openStep, onPlan }: { root: Root; needed: Breakdown | null; focus: string | null; reload: () => Promise<void>; selected: string | null; openStep: string | null; onPlan: (planId: string, stepKey: string | null) => void }) {
+function RootRow({ root, needed, focus, reload, onTask, selected, openStep, onPlan }: { root: Root; needed: Breakdown | null; focus: string | null; reload: () => Promise<void>; onTask: (text: string) => void; selected: string | null; openStep: string | null; onPlan: (planId: string, stepKey: string | null) => void }) {
   const { tr } = useUiLanguage();
   const holds = root.plans.some(p => p.id === selected);
   const [open, setOpen] = useState(holds);
@@ -121,7 +123,7 @@ function RootRow({ root, needed, focus, reload, selected, openStep, onPlan }: { 
       {open ? <ChevronDown size={18} aria-hidden="true" /> : <ChevronRight size={18} aria-hidden="true" />}
       <span className="jaco-ic-clamp">{needed?.intuition || root.text || tr('Mål utan beskrivning', 'Goal without description')}</span>
     </button>
-    {open && <Needs goalId={needed?.goalId || root.plans[0].id.replace(/^goal:/, '')} text={root.text} needed={needed} focus={holds ? focus : null} reload={reload} />}
+    {open && <Needs goalId={needed?.goalId || root.plans[0].id.replace(/^goal:/, '')} text={root.text} needed={needed} focus={holds ? focus : null} reload={reload} onTask={text => { onPlan(selected && holds ? selected : root.plans[0].id, null); onTask(text); }} />}
     {open && <h4>{tr('Auras planer', 'Aura’s plans')}</h4>}
     {open && <ul role="group">{root.plans.map((plan, index) => <li key={plan.id} role="treeitem" aria-selected={plan.id === selected}>
       <button type="button" className="jaco-ic-plan" data-selected={plan.id === selected || undefined} onClick={() => onPlan(plan.id, null)}>
@@ -138,7 +140,7 @@ function RootRow({ root, needed, focus, reload, selected, openStep, onPlan }: { 
 }
 
 // What the intuition needs, top down. Chats propose it and the operator corrects it; nothing here starts work.
-function Needs({ goalId, text, needed, focus, reload }: { goalId: string; text: string; needed: Breakdown | null; focus: string | null; reload: () => Promise<void> }) {
+function Needs({ goalId, text, needed, focus, reload, onTask }: { onTask: (text: string) => void; goalId: string; text: string; needed: Breakdown | null; focus: string | null; reload: () => Promise<void> }) {
   const { tr } = useUiLanguage();
   const [adding, setAdding] = useState<string | null>(null); // '' is directly under the intuition
   const [naming, setNaming] = useState(false);
@@ -148,7 +150,7 @@ function Needs({ goalId, text, needed, focus, reload }: { goalId: string; text: 
   const rows = subgoalOutline(needed?.subgoals || []) as Array<Subgoal & { depth: number }>;
   const save = async (note: unknown) => {
     setError('');
-    try { await send('/api/aura/gameboard/conversation/message', { goalId, text: typeof note === 'string' ? note : JSON.stringify(note) }); setAdding(null); setNaming(false); await reload(); }
+    try { await send('/api/aura/gameboard/conversation/message', { goalId, text: typeof note === 'string' ? note : JSON.stringify(note), to: typeof note === 'string' ? APPS.map(a => a[0]) : [] }); setAdding(null); setNaming(false); await reload(); }
     catch (e: any) { setError(String(e?.message || e)); }
   };
   const add = (title: string, under: string | null) => save({ subgoals: [{ id: `o-${crypto.randomUUID().slice(0, 8)}`, title, under, state: 'open' }] });
@@ -161,6 +163,7 @@ function Needs({ goalId, text, needed, focus, reload }: { goalId: string; text: 
         <small>{stateWord[row.state] || row.state}{row.state === 'done' && !row.proof ? ` · ${tr('bevis saknas', 'no evidence')}` : ''}{row.from ? ` · ${row.byOperator ? tr('ditt', 'yours') : `${tr('förslag från', 'proposed by')} ${row.from}`}` : ''}</small>
         {row.doneWhen && <small>{tr('Klart när', 'Done when')}: {row.doneWhen}</small>}
         {row.proof && <small>{tr('Bevis', 'Evidence')}: {row.proof}</small>}</div>
+      <button type="button" aria-label={`${tr('Ge till en chatt', 'Give to a chat')}: ${row.title}`} onClick={() => onTask([`${tr('Delmål', 'Subgoal')} ${row.id}: ${row.title}.`, row.doneWhen && `${tr('Klart när', 'Done when')}: ${row.doneWhen}.`].filter(Boolean).join(' '))}><Send size={16} aria-hidden="true" /></button>
       <button type="button" aria-expanded={adding === row.id} aria-label={`${tr('Lägg till delmål under', 'Add a subgoal under')} ${row.title}`} onClick={() => setAdding(adding === row.id ? null : row.id)}><Plus size={16} aria-hidden="true" /></button>
       {adding === row.id && field(tr('Vad behövs först?', 'What does it need first?'), '', value => void add(value, row.id))}
     </li>)}</ul> : <p className="jaco-ic-quiet">{tr('Inga delmål än. Lägg till ett, eller be chattarna föreslå dem.', 'No subgoals yet. Add one, or ask the chats to propose them.')}</p>}
@@ -239,8 +242,16 @@ function ChatRow({ chat, reload }: { chat: Chat; reload: () => Promise<void> }) 
   </li>;
 }
 
-function Write({ goalId, reload }: { goalId: string | null; reload: () => Promise<void> }) {
+const APPS = [['chatgpt', 'ChatGPT', 'https://chatgpt.com/?q='], ['claude', 'Claude', 'https://claude.ai/new?q='], ['muse', 'Meta Muse', ''], ['gemini', 'Gemini', '']];
+const appName = (key: string) => APPS.find(a => a[0] === key)?.[1] || key;
+const PICK_UP = 'Use JACO: read the shared memory, pick up the task waiting for you there and tell me what it says before you start.';
+
+function Write({ goalId, draft, reload }: { goalId: string | null; draft: { text: string } | null; reload: () => Promise<void> }) {
   const { tr } = useUiLanguage();
+  const [to, setTo] = useState('all');
+  const [sentTo, setSentTo] = useState('');
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (draft) { setText(draft.text); setNote(''); field.current?.focus(); } }, [draft]);
   const [text, setText] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -249,17 +260,37 @@ function Write({ goalId, reload }: { goalId: string | null; reload: () => Promis
     if (text.trim().length < 2 || busy) return;
     setBusy(true);
     try {
-      await send('/api/aura/gameboard/conversation/message', { text: text.trim(), goalId });
-      setText(''); setNote(tr('Sparat. Chattarna ser det nästa gång de läser det delade minnet.', 'Saved. The chats see it the next time they read the shared memory.'));
+      await send('/api/aura/gameboard/conversation/message', { text: text.trim(), goalId, to: to === 'all' ? APPS.map(a => a[0]) : to ? [to] : [] });
+      setSentTo(to);
+      setText(''); setNote(to ? tr('Sparat. En chatt får det med svaret nästa gång den använder JACO.', 'Saved. A chat gets it with the answer the next time it uses JACO.') : tr('Sparat i minnet.', 'Saved in the memory.'));
       await reload();
     } catch (e: any) { setNote(String(e?.message || e)); }
     finally { setBusy(false); }
   };
   return <form className="jaco-ic-write" onSubmit={event => void submit(event)}>
-    <input value={text} maxLength={2000} onChange={e => setText(e.target.value)} aria-label={tr('Meddelande till chattarna', 'Message to the chats')} placeholder={goalId ? tr('Skriv till chattarna om målet…', 'Write to the chats about this goal…') : tr('Skriv till chattarna…', 'Write to the chats…')} />
+    <label className="jaco-ic-to">{tr('Till', 'To')}<select value={to} onChange={e => setTo(e.target.value)}>
+      <option value="all">{tr('Första chatten som svarar', 'The first chat that answers')}</option>
+      {APPS.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      <option value="">{tr('Bara anteckna', 'Note only')}</option>
+    </select></label>
+    <input ref={field} value={text} maxLength={2000} onChange={e => setText(e.target.value)} aria-label={tr('Meddelande till chattarna', 'Message to the chats')} placeholder={goalId ? tr('Skriv till chattarna om målet…', 'Write to the chats about this goal…') : tr('Skriv till chattarna…', 'Write to the chats…')} />
     <button type="submit" disabled={busy || text.trim().length < 2} aria-label={tr('Skicka', 'Send')}><Send size={16} aria-hidden="true" /></button>
     {note && <p role="status" className="jaco-ic-quiet">{note}</p>}
+    {note && sentTo && APPS.filter(([key, , url]) => url && (sentTo === 'all' || sentTo === key)).map(([key, name, url]) =>
+      <a key={key} className="jaco-ic-wake" href={url + encodeURIComponent(PICK_UP)} target="_blank" rel="noopener noreferrer"><ExternalLink size={15} aria-hidden="true" />{tr('Väck', 'Wake')} {name}</a>)}
   </form>;
+}
+
+function deliveryWord(delivery: Delivery, tr: (sv: string, en: string) => string) {
+  const who = delivery.apps.filter(a => delivery.state === 'delivered' ? a.n : a.state === delivery.state).map(a => a.chat && a.chat !== appName(a.app) ? `${appName(a.app)} (${a.chat})` : appName(a.app)).join(', ');
+  return ({
+    waiting: tr('Väntar på att chatten använder JACO', 'Waiting for the chat to use JACO'),
+    delivered: tr(`Lämnat till ${who}, inget svar än`, `Handed to ${who}, no answer yet`),
+    accepted: tr(`${who} har tagit uppgiften`, `${who} took the task`),
+    done: tr(`${who} rapporterar klart`, `${who} reports it done`),
+    declined: tr(`${who} tackade nej`, `${who} declined`),
+    unanswered: tr('Lämnat flera gånger utan svar', 'Handed over several times without an answer'),
+  } as Record<string, string>)[delivery.state] || delivery.state;
 }
 
 function Messages({ messages, chats, loaded }: { messages: Message[]; chats: Chat[]; loaded: boolean }) {
@@ -272,12 +303,13 @@ function Messages({ messages, chats, loaded }: { messages: Message[]; chats: Cha
     <ol className="jaco-ic-messages">{messages.slice(0, shown).map(m => {
       const proposal = readBreakdown(m.text);
       const { headline, body } = proposal ? { headline: proposal.subgoals.length ? tr(`Delmål i trädet: ${proposal.subgoals.length}`, `Subgoals in the tree: ${proposal.subgoals.length}`) : tr('Intuitionen i kortare ord', 'The intuition in shorter words'),
-        body: [proposal.intuition, ...proposal.subgoals.map((s: any) => `• ${s.title || s.id}`)].filter(Boolean).join('\n') } : readMessage(m.text);
+        body: [proposal.intuition, ...proposal.subgoals.map((s: any) => `• ${s.title || s.id}`)].filter(Boolean).join('\n') } : readMessage(m.replyTo ? m.text.replace(/^RE m-[a-f0-9]{10} \w+[:\s]*/i, '') || m.text : m.text);
       const href = m.source === 'memory' ? chatUrl(chats.find(c => c.name === m.from)?.url) : null;
       return <li key={`${m.source}:${m.id}`} data-kind={m.kind}>
         <div className="jaco-ic-by">{href ? <a href={href} target="_blank" rel="noopener noreferrer">{m.from}</a> : <b>{m.source === 'operator' ? tr('Du', 'You') : m.from}</b>}
-          {m.to?.length > 0 && <span>{tr('till', 'to')} {m.to.join(', ')}</span>}<span>{kinds[m.kind] || m.kind}</span><time dateTime={m.at || undefined}>{ago(m.at)}</time></div>
+          {m.to?.length > 0 && <span>{tr('till', 'to')} {m.source === 'team' ? m.to.join(', ') : m.to.length >= APPS.length ? tr('första chatten som svarar', 'the first chat that answers') : m.to.map(appName).join(', ')}</span>}<span>{m.replyTo ? tr('svar', 'answer') : kinds[m.kind] || m.kind}</span><time dateTime={m.at || undefined}>{ago(m.at)}</time></div>
         <p>{headline}</p>
+        {m.delivery && <p className="jaco-ic-delivery" data-state={m.delivery.state}>{deliveryWord(m.delivery, tr)}</p>}
         {body && <details><summary>{tr('Läs allt', 'Read all')}</summary><p className="jaco-ic-body">{body}</p></details>}
       </li>;
     })}</ol>

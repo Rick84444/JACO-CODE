@@ -630,3 +630,28 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
   assert.equal((await deliver()).status,409,'offline request cannot repeat delivery');
   assert.ok(!localCalls.some(url=>url.includes('/screen-see')||url.includes('/screen-act')),'no local screen RPC');
 });
+
+test('an answer from the computer names the apps with waiting mail, and never fails because of it',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-link-mail-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'host.json');
+  fs.writeFileSync(file,JSON.stringify({hostToken:'d'.repeat(90),deviceId:did,origin:'https://jacocode.com'}));
+  class Ws extends EventEmitter{
+    constructor(){super();this.readyState=1;this.sent=[];}
+    send(content){this.sent.push(JSON.parse(content));}
+    close(){this.readyState=3;this.emit('close',1000);}
+  }
+  let websocket=null,mail=()=>['chatgpt'];
+  const host=createJacoLinkHost({file,fetchImpl:async()=>Response.json({success:true,plans:[]}),schedule:()=>1,cancel:()=>{},
+    websocketFactory:()=>{websocket=new Ws();return websocket;},mailProvider:()=>mail()});
+  t.after(()=>host.stop());
+  host.resume();websocket.emit('open');
+  const ask=async id=>{
+    websocket.emit('message',Buffer.from(JSON.stringify({type:'rpc',id,method:'GET',path:'/api/aura/plan'})));
+    for(let i=0;i<100&&!websocket.sent.some(m=>m.id===id);i++)await new Promise(r=>setTimeout(r,5));
+    return websocket.sent.find(m=>m.id===id&&m.type==='rpc_result');
+  };
+  assert.deepEqual((await ask('mail-request-1')).mail,['chatgpt']);
+  mail=()=>[];assert.equal('mail' in await ask('mail-request-2'),false);
+  mail=()=>{throw Error('store');};assert.equal((await ask('mail-request-3')).status,200);
+});

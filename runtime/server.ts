@@ -1087,6 +1087,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   const HOST = process.env.HOST || "127.0.0.1";
   // One Aura runtime remains the owner of local state and execution. JACO Link is
   // only an optional outbound customer transport; no local port or tunnel exposed.
+  let mailWaiting: () => string[] = () => []; // set when the shared memory exists
   let jacoLink: ReturnType<typeof createJacoLinkHost> | null = null;
   const computerHealth = createComputerHealth({
     linkState: () => String(jacoLink?.status?.()?.state || ''),
@@ -1103,6 +1104,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       localBaseUrl: 'http://127.0.0.1:' + PORT,
       wake: createWakeSupport(),
       healthProvider: () => computerHealth.snapshot(),
+      mailProvider: () => mailWaiting(),
       identityProvider: () => readMachineIdentity(),
       // Optional, additive metadata only. Read the same bundled release version used by runtime identity.
       capabilityVersion: process.env.JACO_LINK_CAPABILITIES !== '0'
@@ -3305,8 +3307,9 @@ const notifyPhone = async (action) => {
     try { res.json({ success: true, ...await run(req) }); }
     catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'MEMORY_UNAVAILABLE' }); }
   };
-  app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind, goalId: req.body?.goalId })));
-  app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId, chatUrl: req.body?.chatUrl }) })));
+  mailWaiting = () => sharedMemory.waitingApps();
+  app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => req.body?.inbox ? { inbox: sharedMemory.deliver(req.body.inbox) } : sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind, goalId: req.body?.goalId })));
+  app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId, chatUrl: req.body?.chatUrl, to: req.body?.to, app: req.body?.app }) })));
   app.post('/api/aura/workbench/link/plan-comment', requireLocalUi, memoryRoute(req => ({ comment: planComments.addAssistant(req.body || {}) })));
   app.get('/api/aura/workbench/link/memory/entries', requireLocalUiSameOrigin, memoryRoute(() => sharedMemory.list({ limit: 50 })));
   app.post('/api/aura/workbench/link/memory/delete', requireLocalUiSameOrigin, memoryRoute(req => {
@@ -3326,7 +3329,7 @@ const notifyPhone = async (action) => {
   }));
   app.post('/api/aura/gameboard/conversation/message', requireLocalUiSameOrigin, memoryRoute(req => {
     fromBoard(req);
-    return { entry: sharedMemory.add({ text: req.body?.text, kind: 'todo', chat: 'Operator', source: 'operator', goalId: req.body?.goalId }) };
+    return { entry: sharedMemory.add({ text: req.body?.text, kind: 'todo', chat: 'Operator', source: 'operator', goalId: req.body?.goalId, to: req.body?.to }) };
   }));
   // Tool workshop (Cognitive Lab tool loop). Chats reach it over JACO Link under "Computer tools for assistants":
   // developing runs a model and sandboxed code on this computer, so starting or testing needs "act" and reading needs

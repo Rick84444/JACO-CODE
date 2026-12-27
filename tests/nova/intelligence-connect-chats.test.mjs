@@ -111,3 +111,28 @@ test('subgoals grow from the intuition: notes fold into one tree, the operator\'
   assert.equal(readBreakdown('{"subgoals": broken'), null);
   assert.equal(readBreakdown('about "subgoals"'), null);
 });
+
+test('a task is handed to the addressed app, comes back until answered, and only that app can answer it', () => {
+  let t = Date.parse('2026-12-27T10:00:00Z');
+  const m = createSharedMemory({ file: store(), now: () => new Date(t) });
+  const task = m.add({ text: 'Check the sample', kind: 'todo', chat: 'Operator', source: 'operator', goalId: 'g1', to: ['ChatGPT', 'chatgpt'] });
+  assert.deepEqual(task.to, ['chatgpt']);
+  const state = () => boardConversation({ memory: m, readTeam: noTeam }).messages.find(x => x.id === task.id).delivery.state;
+  assert.deepEqual([m.waitingApps(), m.deliver('claude'), state()], [['chatgpt'], [], 'waiting']);
+  assert.deepEqual(m.deliver('chatgpt').map(x => [x.id, x.kind, x.fromOwner, x.goalId]), [[task.id, 'task', true, 'g1']]);
+  assert.deepEqual([m.waitingApps(), state()], [[], 'delivered']);
+  t += 11 * 60000;
+  assert.equal(m.deliver('chatgpt').length, 1, 'not answered, so it comes back');
+  m.add({ text: `RE ${task.id} DONE: not mine`, chat: 'Claude', app: 'claude' });
+  m.add({ text: `RE ${task.id} DONE: no app known`, chat: 'ChatGPT' });
+  assert.equal(state(), 'delivered', 'a name in the text is not an identity');
+  const yes = m.add({ text: `RE ${task.id} ACCEPTED: starting`, chat: 'Work chat', app: 'chatgpt' });
+  assert.deepEqual([yes.replyTo, yes.goalId, state()], [task.id, 'g1', 'accepted']);
+  m.add({ text: `RE ${task.id} DONE: 7 of 7 passed`, chat: 'Work chat', app: 'chatgpt' });
+  m.add({ text: `RE ${task.id} DECLINED: late`, chat: 'Work chat', app: 'chatgpt' });
+  t += 60 * 60000;
+  assert.deepEqual([state(), m.waitingApps()], ['done', []]);
+  // Between chats: the sender is named and is never the owner.
+  m.add({ text: 'Your turn', chat: 'Work chat', app: 'chatgpt', to: ['Meta Muse'] });
+  assert.deepEqual(m.deliver('muse').map(x => [x.kind, x.from, x.fromOwner]), [['message', 'Work chat', false]]);
+});

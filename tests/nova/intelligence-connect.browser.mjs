@@ -49,7 +49,7 @@ app.get('/api/aura/gameboard/team', (_q, res) => ok(res, { connected: true, paus
 app.get('/api/aura/gameboard/conversation', (_q, res) => ok(res, boardConversation({ memory, readTeam: () => { if (teamDown) throw new Error('down'); return { talk: [] }; } })));
 const write = run => (req, res) => { try { clock = Date.now(); ok(res, run(req.body)); } catch (e) { res.status(e.status || 500).json({ success: false, error: e.message }); } };
 app.post('/api/aura/gameboard/conversation/link', write(b => ({ link: memory.linkChat(b) })));
-app.post('/api/aura/gameboard/conversation/message', write(b => ({ entry: memory.add({ text: b.text, goalId: b.goalId, kind: 'todo', chat: 'Operator', source: 'operator' }) })));
+app.post('/api/aura/gameboard/conversation/message', write(b => ({ entry: memory.add({ text: b.text, goalId: b.goalId, kind: 'todo', chat: 'Operator', source: 'operator', to: b.to }) })));
 app.use('/api', (_q, res) => res.status(503).json({ success: false, error: 'TEST_ENDPOINT_UNAVAILABLE' }));
 const dist = process.env.JACO_UI_DIST || path.join(release, 'dist');
 app.use(express.static(dist));
@@ -87,7 +87,7 @@ try {
   assert.match(await needs.locator('li', { hasText: 'test payment environment' }).innerText(), /a chat is working on it|en chatt arbetar/);
   await map.getByTestId('intuition-step').filter({ hasText: 'test payment environment' }).click();
   assert.match(await needs.locator('li[data-focus]').innerText(), /test payment environment/, 'a box on the map finds its line');
-  await needs.locator('li', { hasText: 'One outsider finishes' }).locator('button').click();
+  await needs.locator('li', { hasText: 'One outsider finishes' }).getByRole('button', { name: /Add a subgoal/ }).click();
   await needs.locator('form input').fill('A guide a stranger can follow');
   await needs.locator('form button').click();
   await map.getByText('A guide a stranger can follow').waitFor();
@@ -96,6 +96,10 @@ try {
   await needs.locator('form button').click();
   await map.getByTestId('intuition-root').getByText('A stranger pays because JACO helped').waitFor();
   assert.match(await view.locator('.jaco-ic-root').first().innerText(), /A stranger pays/);
+
+  await needs.locator('li', { hasText: 'test payment environment' }).getByRole('button', { name: /Give to a chat/ }).click();
+  await page.waitForFunction(() => document.querySelector('.jaco-ic-write input')?.value, null, { timeout: 5000 });
+  assert.match(await view.locator('.jaco-ic-write input').inputValue(), /Subgoal sandbox: A test payment environment exists/, 'a subgoal becomes a task to send');
 
   // A chat without a known address shows no link until the operator adds one; a wrong address is refused.
   const gpt = chats.locator('[data-chat="ChatGPT"]');
@@ -111,7 +115,18 @@ try {
   await view.locator('.jaco-ic-write input').fill('Start with the negative quantity.');
   await view.locator('.jaco-ic-write button').click();
   await messages.getByText('Start with the negative quantity.').waitFor();
-  assert.equal(memory.list({ goalId: 'g-pilot' }).entries.at(-1).source, 'operator');
+  // The task waits for a chat, is handed over, taken and reported done, and the board says each of them.
+  const task = messages.locator('li').filter({ hasText: 'Start with the negative quantity.' }).first(), stage = task.locator('.jaco-ic-delivery');
+  assert.match(await stage.innerText(), /Waiting for the chat/);
+  assert.match(await view.locator('.jaco-ic-wake').first().getAttribute('href'), /^https:\/\/chatgpt\.com\/\?q=/);
+  clock = Date.now();
+  const [handed] = memory.deliver('chatgpt');
+  assert.equal(handed.text, 'Start with the negative quantity.');
+  await stage.getByText('Handed to ChatGPT, no answer yet').waitFor({ timeout: 20_000 });
+  memory.add({ chat: 'ChatGPT', app: 'chatgpt', kind: 'result', text: `RE ${handed.id} DONE: the rule stops negative quantities, 9 of 9 checks pass` });
+  await stage.getByText('ChatGPT reports it done').waitFor({ timeout: 20_000 });
+  if (shots) await view.getByTestId('intelligence-messages').screenshot({ path: path.join(shots, 'intelligence-connect-task.png') });
+  assert.equal(memory.list({ goalId: 'g-pilot' }).entries.filter(e => e.text === 'Start with the negative quantity.').at(-1).source, 'operator');
 
   if (shots) await view.screenshot({ path: path.join(shots, 'intelligence-connect-desktop.png') });
   if (shots) await map.screenshot({ path: path.join(shots, 'intelligence-connect-map.png') });
