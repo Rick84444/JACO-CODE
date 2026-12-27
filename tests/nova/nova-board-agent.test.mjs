@@ -316,3 +316,29 @@ test('recovering the exact durable Nova mission never invokes create again', asy
   assert.equal(board.assignment(assignment.assignment.id).handoff.executor_ref, 'nova:'+original.id);
   assert.equal(bus.listMissions(500).length, 1);
 });
+
+test('ready move for another capability is observable without taking it or changing its mandate',async()=>{
+  const {board}=boardWith([{key:'a',title:'A',objective:'Do A',contract:{required_capabilities:['docs']}}]);
+  const nova=fakeNova();const agent=createNovaBoardAgent({board,novaMissions:nova,now:()=>1700000000000});
+  assert.deepEqual(agent.status(),{state:'NEVER_RUN',reason:null,observedAt:null});
+  assert.deepEqual(await agent.tick(),{idle:'WAITING_FOR_CAPABLE_EXECUTOR'});
+  assert.deepEqual(agent.status(),{state:'IDLE',reason:'WAITING_FOR_CAPABLE_EXECUTOR',observedAt:1700000000000});
+  assert.equal(nova.missions.size,0);
+  assert.equal(board.activate({agent:'chat:other',capabilities:[]}).assignment.reason,'NO_EXECUTABLE_MOVE');
+  assert.equal(board.mission('goal:g1').moves[0].status,'READY');
+  assert.equal(board.activate({agent:'chat:docs',capabilities:['docs']}).assignment.move.key,'a');
+  assert.deepEqual(await agent.tick(),{idle:'NO_EXECUTABLE_MOVE'});
+});
+test('Nova board clock distinguishes disabled, never-run, started, waiting and failures without publishing raw errors',async()=>{
+  const {board}=boardWith([{key:'a',title:'A',objective:'Do A'}]);const nova=fakeNova();
+  const disabled=createNovaBoardAgent({board,novaMissions:nova,enabled:false});
+  assert.deepEqual(disabled.status(),{state:'DISABLED',reason:null,observedAt:null});
+  let now=1700000000000;
+  const agent=createNovaBoardAgent({board,novaMissions:nova,now:()=>now});
+  assert.equal(agent.status().state,'NEVER_RUN');await agent.tick();
+  assert.deepEqual(agent.status(),{state:'STARTED',reason:null,observedAt:now});
+  now+=15000;await agent.tick();assert.deepEqual(agent.status(),{state:'WAITING',reason:null,observedAt:now});
+  const bad=createNovaBoardAgent({board:{view:()=>({assignments:[]}),activate:()=>{throw Error('private token and payload');}},novaMissions:nova,now:()=>now});
+  await assert.rejects(bad.tick(),/private token and payload/);
+  assert.deepEqual(bad.status(),{state:'FAILED',reason:'TICK_EXCEPTION',observedAt:now});
+});

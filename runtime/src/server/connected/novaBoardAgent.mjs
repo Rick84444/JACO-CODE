@@ -71,11 +71,24 @@ export function classifyNovaMission(mission) {
   return { action: 'wait', summary: status === 'AWAITING_VERIFICATION' ? 'Nova is verifying the result' : 'Nova is working' };
 }
 
+
+// An observation of the existing scheduler, not an execution or authority receipt.
+// Never copy a mission ID, lease, payload, or exception text into this status.
+const IDLE_REASONS = new Set(['NO_EXECUTABLE_MOVE','WAITING_ON_OPERATOR_APPROVAL','WAITING_PLANNING_RECOVERY','WAITING_FOR_CAPABLE_EXECUTOR']);
+function tickObservation(result, at) {
+  if (result?.idle) return {state:'IDLE',reason:IDLE_REASONS.has(result.idle)?result.idle:'IDLE_REASON_UNOBSERVED',observedAt:at};
+  if (result?.failed) return {state:'FAILED',reason:'BOARD_HANDOFF_FAILED',observedAt:at};
+  for (const [key,state] of [['started','STARTED'],['waiting','WAITING'],['deferred','DEFERRED'],['verified','VERIFIED']])
+    if (result?.[key]) return {state,reason:null,observedAt:at};
+  return {state:'FAILED',reason:'TICK_RESULT_UNOBSERVED',observedAt:at};
+}
+
 /**
- * @param {{ board: any, novaMissions: any, capabilities?: string[], onEvent?: (event: any) => void, now?: () => number }} options
+ * @param {{ board: any, novaMissions: any, capabilities?: string[], onEvent?: (event: any) => void, now?: () => number, enabled?: boolean }} options
  */
-export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nova'], onEvent = () => {}, now = Date.now }) {
+export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nova'], onEvent = () => {}, now = Date.now, enabled = true }) {
   let running = false;
+  let lastTick = {state:enabled?'NEVER_RUN':'DISABLED',reason:null,observedAt:null};
   const report = event => { try { onEvent(event); } catch { /* reporting never changes the board */ } };
 
   /** Cancel Nova missions whose board assignment ended (mission cancelled, move closed, lease abandoned). */
@@ -103,7 +116,7 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
     return cancelled;
   }
 
-  async function tick() {
+  async function runTick() {
     if (running) return { skipped: 'in_flight' };
     running = true;
     try {
@@ -202,5 +215,10 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
     }
   }
 
-  return { tick, agent: AGENT };
+  async function tick() {
+    if (running) return {skipped:'in_flight'};
+    try { const result=await runTick(); lastTick=tickObservation(result,now()); return result; }
+    catch (error) { lastTick={state:'FAILED',reason:'TICK_EXCEPTION',observedAt:now()}; throw error; }
+  }
+  return { tick, agent: AGENT, status:()=>({...lastTick}) };
 }

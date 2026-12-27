@@ -3254,7 +3254,7 @@ const notifyPhone = async (action) => {
         since: startedAt, skills, language, available });
       let teamQueue: any = null;
       try { teamQueue = teamQueueView(readTeamBoard(teamFile)); } catch { /* the plan read never depends on the team list */ }
-      res.json({ success: true, plans, ...(teamQueue ? { teamQueue } : {}), startedAt: startedAt ? new Date(startedAt).toISOString() : null });
+      res.json({ success: true, plans, novaBoardTick: novaBoardAgent.status(), ...(teamQueue ? { teamQueue } : {}), startedAt: startedAt ? new Date(startedAt).toISOString() : null });
     } catch (error: any) {
       // Dead SEER degrades the graph, never the whole plan read: intake and
       // receipts live in the runtime, so answer 200 with the exact graph
@@ -3262,7 +3262,7 @@ const notifyPhone = async (action) => {
       let boardMissions: any[] = [];
       try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* intake still shows */ }
       const plans = canonicalPlanRows({ boardMissions, intake: goalIntake.list(), comments: planComments.list(), since: boardStart.read() });
-      res.json({ success: true, plans, degraded: true, graphError: String(error?.message || error) });
+      res.json({ success: true, plans, novaBoardTick: novaBoardAgent.status(), degraded: true, graphError: String(error?.message || error) });
     }
   });
   // Aura's own notes on a step (what it found, why it stopped, which helpers it created). Token-protected: only the
@@ -3420,10 +3420,10 @@ const notifyPhone = async (action) => {
   setInterval(() => { try { agentBoard.sweep(); } catch { /* retried on the next tick and on every activation */ } }, 60_000).unref();
   // Nova is one agent on the board: on its own schedule it takes the next move and runs it as a Nova
   // mission. JACO_NOVA_BOARD_TICK_MS=0 turns it off; other agents still work the board.
-  const novaBoardAgent = createNovaBoardAgent({ board: agentBoard, novaMissions: connectedRuntime.novaMissions,
+  const NOVA_BOARD_TICK_MS = Number(process.env.JACO_NOVA_BOARD_TICK_MS ?? 15_000);
+  const novaBoardAgent = createNovaBoardAgent({ board: agentBoard, novaMissions: connectedRuntime.novaMissions, enabled: NOVA_BOARD_TICK_MS > 0,
     onEvent: (event: any) => { try { seerLiveWorkstream.record({ actor: 'Nova', type: event.type, message: `${event.type}${event.reason ? ': ' + event.reason : ''}`,
       verified: event.type === 'nova_agent.verified', receipt: { assignmentId: event.assignmentId ?? null, novaMissionId: event.novaMissionId ?? null } }); } catch { /* the board keeps its own state */ } } });
-  const NOVA_BOARD_TICK_MS = Number(process.env.JACO_NOVA_BOARD_TICK_MS ?? 15_000);
   if (NOVA_BOARD_TICK_MS > 0) setInterval(() => { novaBoardAgent.tick().catch((error: any) => {
     try { seerLiveWorkstream.record({ actor: 'Nova', type: 'nova_agent.error', message: String(error?.message || error).slice(0, 300), verified: false, receipt: {} }); } catch { /* retried next tick */ }
   }); }, Math.max(2_000, NOVA_BOARD_TICK_MS)).unref();

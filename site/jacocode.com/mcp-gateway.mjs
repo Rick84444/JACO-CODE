@@ -303,6 +303,13 @@ export function projectPlan(plan) {
 
 // Keep the default response stable. Focus searches the entire account-scoped
 // plan snapshot before limiting results. Project only selected nodes.
+function sanitizeNovaBoardTick(value) {
+  if (!value || !['DISABLED','NEVER_RUN','IDLE','FAILED','STARTED','WAITING','DEFERRED','VERIFIED'].includes(value.state)) return null;
+  const reasons = ['NO_EXECUTABLE_MOVE','WAITING_ON_OPERATOR_APPROVAL','WAITING_PLANNING_RECOVERY','WAITING_FOR_CAPABLE_EXECUTOR','IDLE_REASON_UNOBSERVED','BOARD_HANDOFF_FAILED','TICK_EXCEPTION','TICK_RESULT_UNOBSERVED'];
+  return {state:value.state,reason:reasons.includes(value.reason)?value.reason:null,
+    observedAt:Number.isSafeInteger(value.observedAt)&&value.observedAt>0?value.observedAt:null};
+}
+
 function planView(body, args) {
   const plans = Array.isArray(body?.plans) ? body.plans : [];
   // A submitted strategic goal can own several graphs. Preserve exact graph lookup.
@@ -341,7 +348,8 @@ function planView(body, args) {
   });
   const queue = body?.teamQueue && Array.isArray(body.teamQueue.open) ? { open: body.teamQueue.open.slice(0, 8).map(t => ({ id: text(t?.id, 40), subject: text(t?.subject, 160), assignedTo: Array.isArray(t?.assignedTo) ? t.assignedTo.slice(0, 3).map(w => text(w, 40)) : [], since: text(t?.since, 40) })),
     openTotal: Number(body.teamQueue.openTotal) || body.teamQueue.open.length, howToTake: text(body.teamQueue.howToTake, 300) } : null;
-  return { goals, ...(queue ? { teamQueue: queue } : {}), ...(body?.degraded === true ? { degraded: true, graphError: 'SEER_PLAN_UNAVAILABLE' } : {}), ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
+  const novaBoardTick=sanitizeNovaBoardTick(body?.novaBoardTick);
+  return { goals, ...(novaBoardTick ? {novaBoardTick} : {}), ...(queue ? { teamQueue: queue } : {}), ...(body?.degraded === true ? { degraded: true, graphError: 'SEER_PLAN_UNAVAILABLE' } : {}), ...(args.goalId ? { foundInSnapshot: selected.length > 0 } : {}),
     ...(body?.truncated === true ? { truncated: true,
       truncation: { reason: text(body?.truncation?.reason, 60), originalBytes: Number(body?.truncation?.originalBytes) || null,
         plansTotal: Number(body?.truncation?.plansTotal) || plans.length, plansShown: Number(body?.truncation?.plansShown) || plans.length } } : {}),
