@@ -34,3 +34,20 @@ saved by the operator. It SHALL show when the chat last wrote and SHALL NOT clai
 #### Scenario: no address is known
 - **WHEN** a chat has written but no address is known
 - **THEN** the board offers to add a link and shows no link
+
+### Requirement: The tree shows what the intuition needs
+
+The board SHALL draw the subgoals recorded for a goal from the intuition down, each under what it serves. Subgoals
+SHALL NOT start work or be shown as verified. The operator SHALL be able to add subgoals.
+
+#### Scenario: a chat changes the operator's subgoal
+- **WHEN** a chat writes another title for a subgoal the operator wrote
+- **THEN** the operator's title is kept
+
+#### Scenario: a subgoal is reported done
+- **WHEN** a chat reports a subgoal as done
+- **THEN** it is shown as reported, not as verified
+
+#### Scenario: a goal has no subgoals
+- **WHEN** no subgoal is recorded
+- **THEN** the board says so and offers to add one or to ask the chats

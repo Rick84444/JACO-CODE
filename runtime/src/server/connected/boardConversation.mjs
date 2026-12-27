@@ -1,6 +1,7 @@
 // What the assistants write to each other, as the board shows it: the shared memory plus the team list's messages.
 // Read only and descriptive. "Last wrote" is the only activity that is observed; nothing here says a chat is online.
 import { canonicalBoardGoalId } from './sharedMemory.mjs';
+import { foldSubgoals, readBreakdown } from '../../lib/subgoals.mjs';
 
 const MESSAGES = 200, CHATS = 60;
 const time = value => Date.parse(value || '') || 0;
@@ -15,6 +16,13 @@ export function boardConversation({ memory, readTeam }) {
     ...(team?.talk || []).map(t => ({ id: t.id, at: t.at, kind: 'message', from: t.from, to: t.to, text: t.text || t.subject || '',
       goalId: null, source: 'team', ...(t.on ? { on: t.on } : {}) })),
   ].filter(m => m.text).sort((a, b) => time(b.at) - time(a.at));
+
+  const notes = new Map();
+  for (const e of entries) {
+    const goal = canonicalBoardGoalId(e.goalId);
+    if (goal && readBreakdown(e.text)) notes.set(goal, [...(notes.get(goal) || []), e]);
+  }
+  const breakdowns = [...notes].map(([goalId, list]) => ({ goalId, ...foldSubgoals(list) }));
 
   const chats = new Map();
   for (const e of entries) {
@@ -31,6 +39,6 @@ export function boardConversation({ memory, readTeam }) {
     const chat = chats.get(name);
     if (chat) Object.assign(chat, { url, linkedBy: 'operator' });
   }
-  return { schema: 'jaco.board-conversation/v1', messages: messages.slice(0, MESSAGES), messagesTotal: messages.length,
+  return { schema: 'jaco.board-conversation/v1', messages: messages.slice(0, MESSAGES), messagesTotal: messages.length, breakdowns,
     chats: [...chats.values()].sort((a, b) => time(b.lastAt) - time(a.lastAt)).slice(0, CHATS), teamError };
 }

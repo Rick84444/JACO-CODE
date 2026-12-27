@@ -1,22 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink, Link2, Send } from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink, Link2, Plus, Send } from 'lucide-react';
 import { useUiLanguage } from '../i18n/UiLanguage';
 import { readAuraResponse } from '../lib/auraApi.mjs';
 import { chatApp, chatUrl } from '../lib/chatLink.mjs';
 import { intuitionTree, planIds, readMessage, wroteRecently } from '../lib/intelligenceTree.mjs';
+import { readBreakdown, subgoalOutline, subgoalPlan } from '../lib/subgoals.mjs';
+import { ReverseGoalCanvas } from './ReverseGoalCanvas';
 
 // Intelligence Connect's first view: every goal as intuition, plans and subgoals, what the assistants write about
 // them, and a way back into each chat. It reads what the runtime reports; choosing a plan or step here drives the
 // board's own canvas and cards.
 type Message = { id: string; at: string | null; kind: string; from: string; to: string[]; text: string; goalId: string | null; source: string; on?: string };
 type Chat = { name: string; lastAt: string | null; count: number; url: string | null; linkedBy: 'operator' | 'chat' | null; goalIds: string[] };
-type Conversation = { messages: Message[]; chats: Chat[]; teamError: string | null };
+type Subgoal = { id: string; title: string; under: string | null; doneWhen: string; state: string; proof: string; from: string; byOperator: boolean };
+type Breakdown = { goalId: string; intuition: string | null; subgoals: Subgoal[] };
+type Conversation = { messages: Message[]; chats: Chat[]; breakdowns: Breakdown[]; teamError: string | null };
 export type ConversationFeed = { data: Conversation | null; error: string };
 type PlanRow = { id: string; title: string; status: string; progress: { verified: number; total: number }; messages: number; steps: Array<{ key: string; title: string; state: string; depth: number }> };
 type Root = { key: string; text: string; plans: PlanRow[] };
 type PlanLike = { id: string; strategicGoalId?: string; nodes: unknown[] };
 
 const counted = (n: number, tr: (sv: string, en: string) => string) => `${n} ${n === 1 ? tr('meddelande', 'message') : tr('meddelanden', 'messages')}`;
+const NOTHING = new Set<string>();
 const records = <T,>(value: unknown): T[] => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') as T[] : [];
 
 export function useConversationFeed(): { feed: ConversationFeed; reload: () => Promise<void> } {
@@ -26,7 +31,8 @@ export function useConversationFeed(): { feed: ConversationFeed; reload: () => P
     try {
       const value = await readAuraResponse(await fetch('/api/aura/gameboard/conversation', { cache: 'no-store', signal: AbortSignal.timeout(7000) }));
       if (!Array.isArray(value?.messages) || !Array.isArray(value?.chats)) throw new Error('CONVERSATION_FEED_INVALID');
-      setFeed({ data: { messages: records<Message>(value.messages), chats: records<Chat>(value.chats), teamError: value.teamError || null }, error: '' });
+      setFeed({ data: { messages: records<Message>(value.messages), chats: records<Chat>(value.chats),
+        breakdowns: records<Breakdown>(value.breakdowns).map(b => ({ ...b, subgoals: records<Subgoal>(b.subgoals) })), teamError: value.teamError || null }, error: '' });
     } catch (e: any) { setFeed(old => ({ data: old.data, error: String(e?.message || e) })); }
   }, []);
   useEffect(() => {
@@ -58,14 +64,29 @@ export function IntelligenceTree({ plans, selected, openStep, feed, reload, onPl
   const showAll = everything || !selected;
   const now = Date.now();
   const ids: Set<string> = selected ? planIds(selected) : new Set();
+  const breakdowns = feed.data?.breakdowns || [];
+  const breakdownOf = (planId: string) => {
+    const plan = plans.find(p => p.id === planId), known: Set<string> = plan ? planIds(plan) : new Set();
+    return breakdowns.find(b => known.has(b.goalId)) || null;
+  };
+  // Plans that share an intuition share its subgoals: the ones written most recently on any of them.
+  const shared = (root: Root) => root.plans.map(p => breakdownOf(p.id)).find(b => b?.subgoals.length) || root.plans.map(p => breakdownOf(p.id)).find(Boolean) || null;
+  const chosenRoot = roots.find(r => r.plans.some(p => p.id === selected?.id)) || null;
+  const needed = chosenRoot && shared(chosenRoot);
+  const drawn = useMemo(() => needed?.subgoals.length ? subgoalPlan(needed.goalId, needed.intuition || chosenRoot?.text || '', needed.subgoals) : null, [needed, chosenRoot?.text]);
+  const [focus, setFocus] = useState<string | null>(null);
   const chats = (feed.data?.chats || []).filter(c => showAll || (c.goalIds || []).some(id => ids.has(id)));
 
   return <section data-testid="intelligence-tree" aria-label={tr('Mål och samtal', 'Goals and conversation')} className="jaco-ic">
+    {drawn && <div className="jaco-ic-map" data-testid="subgoal-map">
+      <h3>{tr('Från intuitionen till det som behövs', 'From the intuition to what it needs')}</h3>
+      <ReverseGoalCanvas plan={drawn as any} waitingOn={NOTHING} onGoal={() => setFocus(null)} onSelect={setFocus} />
+    </div>}
     <div className="jaco-ic-goals">
       <h3>{tr('Intuitionsträd', 'Intuition tree')}</h3>
       {!roots.length && <p className="jaco-ic-quiet">{tr('Inga mål visas ännu.', 'No goals shown yet.')}</p>}
       <ul role="tree" aria-label={tr('Mål, planer och undermål', 'Goals, plans and subgoals')}>
-        {roots.map(root => <React.Fragment key={root.key}><RootRow root={root} selected={selected?.id || null} openStep={openStep} onPlan={onPlan} /></React.Fragment>)}
+        {roots.map(root => <React.Fragment key={root.key}><RootRow root={root} needed={shared(root)} focus={focus} reload={reload} selected={selected?.id || null} openStep={openStep} onPlan={onPlan} /></React.Fragment>)}
       </ul>
     </div>
     <div className="jaco-ic-talk">
@@ -85,7 +106,7 @@ export function IntelligenceTree({ plans, selected, openStep, feed, reload, onPl
   </section>;
 }
 
-function RootRow({ root, selected, openStep, onPlan }: { root: Root; selected: string | null; openStep: string | null; onPlan: (planId: string, stepKey: string | null) => void }) {
+function RootRow({ root, needed, focus, reload, selected, openStep, onPlan }: { root: Root; needed: Breakdown | null; focus: string | null; reload: () => Promise<void>; selected: string | null; openStep: string | null; onPlan: (planId: string, stepKey: string | null) => void }) {
   const { tr } = useUiLanguage();
   const holds = root.plans.some(p => p.id === selected);
   const [open, setOpen] = useState(holds);
@@ -98,8 +119,10 @@ function RootRow({ root, selected, openStep, onPlan }: { root: Root; selected: s
   return <li role="treeitem" aria-expanded={open} aria-selected={holds}>
     <button type="button" className="jaco-ic-root" onClick={() => setOpen(v => !v)} aria-expanded={open}>
       {open ? <ChevronDown size={18} aria-hidden="true" /> : <ChevronRight size={18} aria-hidden="true" />}
-      <span className="jaco-ic-clamp">{root.text || tr('Mål utan beskrivning', 'Goal without description')}</span>
+      <span className="jaco-ic-clamp">{needed?.intuition || root.text || tr('Mål utan beskrivning', 'Goal without description')}</span>
     </button>
+    {open && <Needs goalId={needed?.goalId || root.plans[0].id.replace(/^goal:/, '')} text={root.text} needed={needed} focus={holds ? focus : null} reload={reload} />}
+    {open && <h4>{tr('Auras planer', 'Aura’s plans')}</h4>}
     {open && <ul role="group">{root.plans.map((plan, index) => <li key={plan.id} role="treeitem" aria-selected={plan.id === selected}>
       <button type="button" className="jaco-ic-plan" data-selected={plan.id === selected || undefined} onClick={() => onPlan(plan.id, null)}>
         <b className="jaco-ic-clamp">{plan.title || (root.plans.length > 1 ? `${tr('Plan', 'Plan')} ${index + 1}` : tr('Plan', 'Plan'))}</b>
@@ -112,6 +135,54 @@ function RootRow({ root, selected, openStep, onPlan }: { root: Root; selected: s
       </li>)}</ul>}
     </li>)}</ul>}
   </li>;
+}
+
+// What the intuition needs, top down. Chats propose it and the operator corrects it; nothing here starts work.
+function Needs({ goalId, text, needed, focus, reload }: { goalId: string; text: string; needed: Breakdown | null; focus: string | null; reload: () => Promise<void> }) {
+  const { tr } = useUiLanguage();
+  const [adding, setAdding] = useState<string | null>(null); // '' is directly under the intuition
+  const [naming, setNaming] = useState(false);
+  const [error, setError] = useState('');
+  const rows = subgoalOutline(needed?.subgoals || []) as Array<Subgoal & { depth: number }>;
+  const save = async (note: unknown) => {
+    setError('');
+    try { await send('/api/aura/gameboard/conversation/message', { goalId, text: typeof note === 'string' ? note : JSON.stringify(note) }); setAdding(null); setNaming(false); await reload(); }
+    catch (e: any) { setError(String(e?.message || e)); }
+  };
+  const add = (title: string, under: string | null) => save({ subgoals: [{ id: `o-${crypto.randomUUID().slice(0, 8)}`, title, under, state: 'open' }] });
+  const stateWord: Record<string, string> = { open: tr('återstår', 'remaining'), working: tr('en chatt arbetar med det', 'a chat is working on it'), done: tr('rapporterat klart', 'reported done') };
+  const field = (label: string, start: string, done: (value: string) => void) => <Line label={label} start={start} onSave={done} />;
+  return <div className="jaco-ic-needs" data-testid="intelligence-needs">
+    <h4>{tr('Det här krävs för att nå intuitionen', 'What it takes to reach the intuition')}</h4>
+    {rows.length > 0 ? <ul role="group">{rows.map(row => <li key={row.id} role="treeitem" aria-selected={row.id === focus} data-state={row.state} data-focus={row.id === focus || undefined} style={{ marginLeft: Math.min(row.depth, 5) * 16 }}>
+      <div><b>{row.title}</b>
+        <small>{stateWord[row.state] || row.state}{row.state === 'done' && !row.proof ? ` · ${tr('bevis saknas', 'no evidence')}` : ''}{row.from ? ` · ${row.byOperator ? tr('ditt', 'yours') : `${tr('förslag från', 'proposed by')} ${row.from}`}` : ''}</small>
+        {row.doneWhen && <small>{tr('Klart när', 'Done when')}: {row.doneWhen}</small>}
+        {row.proof && <small>{tr('Bevis', 'Evidence')}: {row.proof}</small>}</div>
+      <button type="button" aria-expanded={adding === row.id} aria-label={`${tr('Lägg till delmål under', 'Add a subgoal under')} ${row.title}`} onClick={() => setAdding(adding === row.id ? null : row.id)}><Plus size={16} aria-hidden="true" /></button>
+      {adding === row.id && field(tr('Vad behövs först?', 'What does it need first?'), '', value => void add(value, row.id))}
+    </li>)}</ul> : <p className="jaco-ic-quiet">{tr('Inga delmål än. Lägg till ett, eller be chattarna föreslå dem.', 'No subgoals yet. Add one, or ask the chats to propose them.')}</p>}
+    <div className="jaco-ic-actions">
+      <button type="button" aria-expanded={adding === ''} onClick={() => setAdding(adding === '' ? null : '')}>{tr('Lägg till delmål', 'Add subgoal')}</button>
+      <button type="button" onClick={() => void save(ASK)}>{tr('Be chattarna föreslå delmål', 'Ask the chats for subgoals')}</button>
+      <button type="button" aria-expanded={naming} onClick={() => setNaming(v => !v)}>{tr('Skriv intuitionen kortare', 'Shorten the intuition')}</button>
+    </div>
+    {adding === '' && field(tr('Vad måste vara sant för att nå målet?', 'What must be true to reach the goal?'), '', value => void add(value, null))}
+    {naming && field(tr('Intuitionen i en mening', 'The intuition in one sentence'), needed?.intuition || '', value => void save({ intuition: value }))}
+    {needed?.intuition && needed.intuition !== text && <details><summary>{tr('Ursprunglig text', 'Original text')}</summary><p className="jaco-ic-body">{text}</p></details>}
+    {error && <p role="alert" className="jaco-ic-warn">{error}</p>}
+  </div>;
+}
+
+const ASK = 'Reason backwards from this goal: what must be true to reach it, and what does each of those need first? Propose it as one or more notes on this goal with jaco_memory_write: {"subgoals":[{"id":"short-id","title":"...","under":null,"doneWhen":"how it is checked","state":"open"}]}. "under" is the id of the subgoal it serves, or null when it is directly under the goal. Reuse existing ids to change a subgoal. Do not start work on it.';
+
+function Line({ label, start, onSave }: { label: string; start: string; onSave: (value: string) => void }) {
+  const { tr } = useUiLanguage();
+  const [value, setValue] = useState(start);
+  return <form className="jaco-ic-line" onSubmit={event => { event.preventDefault(); if (value.trim().length > 1) onSave(value.trim()); }}>
+    <label>{label}<input autoFocus value={value} maxLength={200} onChange={e => setValue(e.target.value)} /></label>
+    <button type="submit" disabled={value.trim().length < 2}>{tr('Spara', 'Save')}</button>
+  </form>;
 }
 
 function useAgo() {
@@ -197,7 +268,9 @@ function Messages({ messages, chats, loaded }: { messages: Message[]; chats: Cha
   if (!messages.length) return loaded ? <p className="jaco-ic-quiet">{tr('Inga meddelanden här ännu.', 'No messages here yet.')}</p> : null;
   return <div data-testid="intelligence-messages">
     <ol className="jaco-ic-messages">{messages.slice(0, shown).map(m => {
-      const { headline, body } = readMessage(m.text);
+      const proposal = readBreakdown(m.text);
+      const { headline, body } = proposal ? { headline: proposal.subgoals.length ? tr(`Delmål i trädet: ${proposal.subgoals.length}`, `Subgoals in the tree: ${proposal.subgoals.length}`) : tr('Intuitionen i kortare ord', 'The intuition in shorter words'),
+        body: [proposal.intuition, ...proposal.subgoals.map((s: any) => `• ${s.title || s.id}`)].filter(Boolean).join('\n') } : readMessage(m.text);
       const href = m.source === 'memory' ? chatUrl(chats.find(c => c.name === m.from)?.url) : null;
       return <li key={`${m.source}:${m.id}`} data-kind={m.kind}>
         <div className="jaco-ic-by">{href ? <a href={href} target="_blank" rel="noopener noreferrer">{m.from}</a> : <b>{m.source === 'operator' ? tr('Du', 'You') : m.from}</b>}

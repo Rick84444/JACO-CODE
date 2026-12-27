@@ -23,6 +23,12 @@ say(240, { chat: 'Research chat', kind: 'fact', goalId: 'g-pilot', text: 'Three 
 say(35, { chat: 'Claude', kind: 'todo', goalId: 'g-pilot', chatUrl: 'https://claude.ai/chat/synthetic-1', text: JSON.stringify({ goalId: 'g-pilot', step: 'Check the invoice sample', state: 'WORKING', next: 'Add a negative quantity' }) });
 say(12, { chat: 'ChatGPT', kind: 'result', goalId: 'g-pilot', text: 'The sample passed its own seven checks. ' + 'Three added error cases were not stopped and need a rule each. '.repeat(5) });
 say(4, { chat: 'Muse', kind: 'note', goalId: 'g-site', text: 'Install page read back: the download link works.' });
+// What the goal needs, in two chats' notes: the tree grows from the intuition down.
+say(60, { chat: 'Research chat', goalId: 'g-pilot', text: JSON.stringify({ subgoals: [
+  { id: 'pay', title: 'A customer can pay and gets access', under: null, doneWhen: 'A test purchase opens access' },
+  { id: 'terms', title: 'Price, tax and refunds are decided', under: 'pay' }, { id: 'sandbox', title: 'A test payment environment exists', under: 'pay' },
+  { id: 'value', title: 'JACO solves a problem the customer owns', under: null }, { id: 'trial', title: 'One outsider finishes the first task alone', under: 'value' }] }) });
+say(50, { chat: 'Claude', goalId: 'g-pilot', text: JSON.stringify({ subgoals: [{ id: 'sandbox', state: 'working' }, { id: 'keep', title: 'Customers come back and renew', under: null }] }) });
 clock = Date.now();
 
 const step = (key, title, status, dependencies = [], evidenceRefs = []) => ({ key, title, objective: title, status, statusText: status, failure: null, dependencies, needs: [], comments: [], evidenceRefs });
@@ -70,9 +76,24 @@ try {
   const claude = chats.locator('[data-chat="Claude"] a');
   assert.equal(await claude.getAttribute('href'), 'https://claude.ai/chat/synthetic-1');
   assert.deepEqual([await claude.getAttribute('target'), await claude.getAttribute('rel')], ['_blank', 'noopener noreferrer']);
-  assert.equal(await messages.locator('li').count(), 3, 'only the chosen goal\'s messages');
+  assert.equal(await messages.locator('li').count(), 5, 'only the chosen goal\'s messages');
   assert.match(await messages.innerText(), /Check the invoice sample · WORKING/);
   assert.equal(await chats.locator('[data-chat="Muse"]').count(), 0);
+
+  // The tree grows from the intuition: every need, and what each need rests on.
+  const map = page.getByTestId('subgoal-map'), needs = view.getByTestId('intelligence-needs').first();
+  assert.equal(await map.getByTestId('intuition-step').count(), 6);
+  assert.match(await map.getByTestId('intuition-root').innerText(), /first independent customer/);
+  assert.match(await needs.locator('li', { hasText: 'test payment environment' }).innerText(), /a chat is working on it|en chatt arbetar/);
+  await needs.locator('li', { hasText: 'One outsider finishes' }).locator('button').click();
+  await needs.locator('form input').fill('A guide a stranger can follow');
+  await needs.locator('form button').click();
+  await map.getByText('A guide a stranger can follow').waitFor();
+  await needs.locator('.jaco-ic-actions button').nth(2).click();
+  await needs.locator('form input').fill('A stranger pays because JACO helped');
+  await needs.locator('form button').click();
+  await map.getByTestId('intuition-root').getByText('A stranger pays because JACO helped').waitFor();
+  assert.match(await view.locator('.jaco-ic-root').first().innerText(), /A stranger pays/);
 
   // A chat without a known address shows no link until the operator adds one; a wrong address is refused.
   const gpt = chats.locator('[data-chat="ChatGPT"]');
@@ -91,6 +112,7 @@ try {
   assert.equal(memory.list({ goalId: 'g-pilot' }).entries.at(-1).source, 'operator');
 
   if (shots) await view.screenshot({ path: path.join(shots, 'intelligence-connect-desktop.png') });
+  if (shots) await map.screenshot({ path: path.join(shots, 'intelligence-connect-map.png') });
   await view.locator('.jaco-ic-step', { hasText: 'Stop wrong rows' }).click();
   await page.getByRole('dialog').waitFor();
   await page.keyboard.press('Escape');

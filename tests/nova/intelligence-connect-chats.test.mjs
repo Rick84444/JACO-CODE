@@ -7,6 +7,8 @@ import path from 'node:path';
 import { chatApp, chatUrl } from '../../runtime/src/lib/chatLink.mjs';
 import { intuitionTree, readMessage, stepOutline, wroteRecently } from '../../runtime/src/lib/intelligenceTree.mjs';
 import { createSharedMemory } from '../../runtime/src/server/connected/sharedMemory.mjs';
+import { readBreakdown, subgoalOutline, subgoalPlan } from '../../runtime/src/lib/subgoals.mjs';
+import { reverseGoalLayout } from '../../runtime/src/lib/reverseGoalLayout.mjs';
 import { boardConversation } from '../../runtime/src/server/connected/boardConversation.mjs';
 import { permittedRemoteCall } from '../../site/jacocode.com/link-protocol.mjs';
 
@@ -84,4 +86,28 @@ test('a remote call can neither link a chat nor write as the operator', () => {
     const at = server.indexOf(`app.post('/api/aura/gameboard/conversation/${p}', requireLocalUiSameOrigin`);
     assert.ok(at > 0 && server.slice(at, at + 200).includes('fromBoard(req)'), p);
   }
+});
+
+test('subgoals grow from the intuition: notes fold into one tree, the operator\'s words win, and done is only a report', () => {
+  const m = createSharedMemory({ file: store() });
+  const say = (value, source = 'assistant', chat = 'Claude') => m.add({ text: JSON.stringify(value), goalId: 'g1', source, chat });
+  say({ subgoals: [{ id: 'pay', title: 'A customer can pay', under: null }, { id: 'terms', title: 'Terms decided', under: 'pay', doneWhen: 'Published' }, { id: 'lost', title: 'No parent', under: 'missing' }, { id: 'bad id', title: 'x' }, { id: 'untitled' }] });
+  say({ intuition: 'A chat may not rename it' });
+  say({ intuition: 'Profit every day', subgoals: [{ id: 'pay', title: 'Paying works' }] }, 'operator', 'Operator');
+  say({ subgoals: [{ id: 'pay', title: 'Rewritten by a chat', under: 'terms', state: 'done' }] });
+  const read = () => boardConversation({ memory: m, readTeam: noTeam }).breakdowns[0];
+  assert.equal(read().intuition, 'Profit every day');
+  assert.deepEqual(subgoalOutline(read().subgoals).map(s => [s.id, s.title, s.depth, s.state]),
+    [['pay', 'Paying works', 0, 'done'], ['terms', 'Terms decided', 1, 'open'], ['lost', 'No parent', 0, 'open']]);
+  const drawn = reverseGoalLayout(subgoalPlan('g1', 'Profit every day', read().subgoals));
+  assert.equal(drawn.nodes.find(n => n.id === 'pay').status, 'reported', 'a chat\'s done is never drawn as verified');
+  assert.equal(drawn.edges.length, 3);
+  // A loop ends under the intuition, and a removed subgoal hands its children to it.
+  say({ subgoals: [{ id: 'lost', under: 'terms' }, { id: 'terms', under: 'lost' }] });
+  assert.equal(subgoalOutline(read().subgoals).length, 3);
+  say({ subgoals: [{ id: 'pay', drop: true }] }, 'operator');
+  assert.deepEqual(read().subgoals.map(s => s.id).sort(), ['lost', 'terms']);
+  assert.equal(subgoalOutline(read().subgoals).length, 2);
+  assert.equal(readBreakdown('{"subgoals": broken'), null);
+  assert.equal(readBreakdown('about "subgoals"'), null);
 });

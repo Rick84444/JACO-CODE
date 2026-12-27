@@ -1191,8 +1191,8 @@
 .jaco-ic :is(button,a,input,summary):focus-visible { outline:3px solid #4fc0ff; outline-offset:2px; }
 .jaco-ic-goals [role=tree] > li + li { margin-top:4px; }
 .jaco-ic-goals [role=group] { margin-left:9px; padding-left:12px; border-left:1px solid #8fa3b552; }
-.jaco-ic-goals button { width:100%; padding:8px 10px; border-radius:8px; text-align:left; }
-.jaco-ic-goals button:hover { background:#ffffff0d; }
+.jaco-ic-goals [role=tree] :is(.jaco-ic-root,.jaco-ic-plan,.jaco-ic-step) { width:100%; padding:8px 10px; border-radius:8px; text-align:left; }
+.jaco-ic-goals :is(.jaco-ic-root,.jaco-ic-plan,.jaco-ic-step):hover { background:#ffffff0d; }
 .jaco-ic .jaco-ic-root { display:flex; align-items:center; gap:8px; font-weight:650; }
 .jaco-ic-root svg { flex:none; }
 .jaco-ic-plan span { color:#a9b7c2; font-size:.8125rem; }
@@ -1202,6 +1202,24 @@
 .jaco-ic-step[data-state=verified] small { color:#7fd6b4; }
 .jaco-ic-step:is([data-state=reported],[data-state=blocked]) small { color:#e0b478; }
 .jaco-ic-step[data-state=failed] small { color:#ff9c9c; }
+.jaco-ic > .jaco-ic-map { grid-column:1/-1; border-bottom:1px solid #8fa3b52e; }
+.jaco-ic > .jaco-ic-map + div { border-left:0; }
+.jaco-ic-goals h4 { margin:14px 0 6px 21px; }
+.jaco-ic-needs { margin-bottom:8px; }
+.jaco-ic-needs li { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:8px; padding:8px 0 8px 10px; border-left:2px solid #8fa3b552; }
+.jaco-ic-needs li + li { margin-top:4px; }
+.jaco-ic-needs li[data-state=working] { border-color:#4fa8e8; }
+.jaco-ic-needs li[data-state=done] { border-color:#e0b478; }
+.jaco-ic-needs li[data-focus] { background:#1f4a6880; }
+.jaco-ic-needs b { font-weight:600; overflow-wrap:anywhere; }
+.jaco-ic-needs li > button { display:grid; place-items:center; min-width:44px; border:1px solid #8fa3b552; border-radius:9px; }
+.jaco-ic-needs li > form { grid-column:1/-1; }
+.jaco-ic-needs > :is(p,details,.jaco-ic-line,.jaco-ic-actions) { margin:10px 0 0 21px; }
+.jaco-ic-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.jaco-ic-actions button { padding:0 12px; border:1px solid #8fa3b552; border-radius:9px; }
+.jaco-ic-line { display:flex; align-items:end; gap:8px; }
+.jaco-ic-line label { flex:1; min-width:0; color:#c3ced7; font-size:.875rem; }
+.jaco-ic-line button { padding:0 14px; border-radius:9px; background:#1f4a68; }
 .jaco-ic-talk { display:grid; align-content:start; gap:16px; }
 .jaco-ic-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 .jaco-ic-head h3 { margin:0; }
@@ -1233,4 +1251,6 @@
   .jaco-ic { grid-template-columns:minmax(0,1fr); }
   .jaco-ic > div { padding:14px 12px; }
   .jaco-ic > div + div { border-top:1px solid #8fa3b52e; border-left:0; }
+  .jaco-ic > .jaco-ic-map { display:none; } /* the outline below shows the same tree at a readable size */
+  .jaco-ic > .jaco-ic-map + div { border-top:0; }
 }
