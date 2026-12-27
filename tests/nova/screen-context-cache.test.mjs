@@ -1,0 +1,9 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {describeElements} from '../../runtime/src/server/screen/screenSession.mjs';
+const grant={allow_invoke:true,allow_value_set:true,allow_toggle:true,allow_select:true,allow_scroll:true};
+const btn=(name,automationId='')=>({name,automationId,controlType:'Button',patterns:['Invoke'],enabled:true});
+const tree=(groups,n)=>({name:'Window',controlType:'Window',children:Array.from({length:groups},(_,i)=>({name:'Group '+i,controlType:'Group',children:[{name:'Question '+i,controlType:'Text'},{name:'Progress 20%',controlType:'Text'},...Array.from({length:n},(_,j)=>btn('Control '+i+'-'+j,'id-'+i+'-'+j))]}))});
+test('fresh snapshots recompute contextual fingerprints, clocks do not move them',()=>{const t=tree(1,2),a=describeElements(t,grant);t.children[0].children[1].name='Progress 90%';assert.deepEqual(a.targets.map(x=>x.context),describeElements(t,grant).targets.map(x=>x.context));t.children[0].children[0].name='Changed real question';const b=describeElements(t,grant);assert.notDeepEqual(a.targets.filter(x=>x.can.length).map(x=>x.context),b.targets.filter(x=>x.can.length).map(x=>x.context));});
+test('duplicates remain blocked and disabled controls cannot be invoked',()=>{const t=tree(1,2);t.children[0].children.push(btn('Repeated'),btn('Repeated'),{...btn('Disabled'),enabled:false});const r=describeElements(t,grant);assert.equal(r.elements.filter(e=>e.label==='Repeated'&&e.blocked==='NOT_UNIQUE'&&e.can.length===0).length,2);assert.equal(r.elements.find(e=>e.label==='Disabled').blocked,'DISABLED');});
+test('large Windows tree remains bounded and action candidates keep stable order',()=>{const t=tree(30,50),a=describeElements(t,grant),b=describeElements(structuredClone(t),grant);assert.equal(a.elements.length,120);assert.ok(a.omitted>1000);assert.ok(a.elements.every(e=>e.can.includes('click')));assert.deepEqual(a,b);});
