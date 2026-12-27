@@ -698,7 +698,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     async jaco_see(account, args, token) {
       const body = await ask(account, args.computer, 'POST', WORKSPACE_PATH + '/screen-see', { body: { holder: await screenHolder(token), ...(args.window ? { window: Number(args.window) } : {}), image: args.image !== 'no' }, timeoutMs: 45_000 });
       const { success: _success, ...view } = body || {};
-      if(reviewerPreviewActive && previewAccounts.has(account) && (view.scope!=='SYNTHETIC_SCREEN_TEST'||view.control!=='TEST_READ_ONLY'||view.window?.process?.toLowerCase()!=='notepad'||!/^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar))?$/i.test(String(view.window?.title||''))||!Array.isArray(view.windows)||view.windows.length>1||view.windows.some(w=>w.hwnd!==view.window?.hwnd||w.title!==view.window?.title)||!Array.isArray(view.elements)||view.elements.some(e=>Array.isArray(e.can)&&e.can.length>0)))throw previewRefusal();
+      if(reviewerPreviewActive && previewAccounts.has(account) && (view.scope!=='SYNTHETIC_SCREEN_TEST'||view.control!=='TEST_READ_ONLY'||view.window?.process?.toLowerCase()!=='notepad'||!/^JACO-HARNESS-SCREEN-TEST\.txt(?: - (?:Notepad|Anteckningar(?:\+\+)?))?$/i.test(String(view.window?.title||''))||!Array.isArray(view.windows)||view.windows.length>1||view.windows.some(w=>w.hwnd!==view.window?.hwnd||w.title!==view.window?.title)||!Array.isArray(view.elements)||view.elements.some(e=>Array.isArray(e.can)&&e.can.length>0)))throw previewRefusal();
       return screenAnswer({ state: 'OBSERVED' }, view, args.image !== 'no');
     },
     async jaco_act(account, args, token) {
