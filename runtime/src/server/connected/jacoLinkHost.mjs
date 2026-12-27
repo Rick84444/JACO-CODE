@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
-import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement, validateOwnerScreenIntent, validateOwnerScreenIntentRevoke } from '../../../../site/jacocode.com/link-protocol.mjs';
+import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement, validateOwnerScreenIntent, validateOwnerScreenIntentRevoke, validateOwnerScreenCandidates, validateOwnerScreenSelection } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
 // Cloudflare (jacocode.com) is the only production Link control plane: it owns account rooms,
@@ -74,13 +74,14 @@ const isLocal = input => {
  *   healthEveryMs?: number,
  *   heartbeatMs?: number,
  *   identityProvider?: (()=>Promise<{name:string, machineId:string}>)|null
- *   capabilityVersion?: (()=>string|Promise<string>)|null
+ *   capabilityVersion?: (()=>string|Promise<string>)|null,
+ *   ownerScreen?: {candidates:(args:any)=>Promise<any>,approve:(args:any)=>string,revoke:(id:string)=>any}|null
  * }} [options]
  */
 export function createJacoLinkHost({
   file, localBaseUrl='http://127.0.0.1:3000', origin=DEFAULT_ORIGIN,
   fetchImpl=fetch, websocketFactory=(url,options)=>new WebSocket(url,options),
-  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, heartbeatMs=HEARTBEAT_MS, identityProvider=null, capabilityVersion=null,
+  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, heartbeatMs=HEARTBEAT_MS, identityProvider=null, capabilityVersion=null, ownerScreen=null,
 }={}) {
   if(!file || !isLocal(localBaseUrl)) throw Error('LINK_REQUIRES_LOCAL_AURA');
   if(!TRUSTED_ORIGINS.has(origin))
@@ -96,22 +97,70 @@ export function createJacoLinkHost({
   function pruneOwnerScreenInbox(){
     const at=Date.now();
     for(const [revision,row] of ownerScreenInbox)
-      if(row.expiresAtMs<=at||(row.intent&&row.intent.issuedAtMs>at))ownerScreenInbox.delete(revision);
+      if(row.expiresAtMs<=at||(row.intent&&row.intent.issuedAtMs>at)){revokeOwnerScreenRow(row);ownerScreenInbox.delete(revision);}
   }
   function pendingScreenIntents(){
     if(stopped||socket?.readyState!==1||!saved?.deviceId){clearOwnerScreenInbox();return [];}
     pruneOwnerScreenInbox();
     return [...ownerScreenInbox.values()].filter(row=>!row.revoked&&row.intent).map(row=>({...row.intent}));
   }
-  function clearOwnerScreenInbox(){ownerScreenInbox.clear();}
+  function revokeOwnerScreenRow(row){
+    if(row?.scopeId){try{ownerScreen?.revoke(row.scopeId);}catch{/* closed reader must also check live local scope */}row.scopeId=null;}
+    if(row){row.candidates=null;row.verify=null;row.admission=null;}
+  }
+  function clearOwnerScreenInbox(){for(const row of ownerScreenInbox.values())revokeOwnerScreenRow(row);ownerScreenInbox.clear();}
+  const ownerScreenRowCurrent=(candidate,row)=>socket===candidate&&candidate.readyState===1&&!stopped&&saved?.deviceId===row.intent.deviceId&&
+    ownerScreenInbox.get(row.intent.revision)===row&&!row.revoked&&Date.now()<row.expiresAtMs;
+  async function sendOwnerScreenCandidates(candidate,row){
+    if(!ownerScreenRowCurrent(candidate,row)||typeof ownerScreen?.candidates!=='function')return;
+    try{
+      const answer=await ownerScreen.candidates({image:row.intent.scope==='read-image'});
+      if(!ownerScreenRowCurrent(candidate,row)||typeof answer?.verify!=='function'||typeof answer?.authorize!=='function'||!Array.isArray(answer.candidates)||answer.candidates.length>8)return;
+      const map=new Map(),descriptors=[];
+      for(const win of answer.candidates){
+        const token=randomBytes(16).toString('hex');map.set(token,win);
+        descriptors.push({token,label:win.name,process:win.processName});
+      }
+      const expiresAtMs=Math.min(row.expiresAtMs,Date.now()+60000);
+      const message={type:'owner_screen_candidates',revision:row.intent.revision,deviceId:row.intent.deviceId,expiresAtMs,candidates:descriptors};
+      if(!validateOwnerScreenCandidates(message)||!ownerScreenRowCurrent(candidate,row))return;
+      row.candidates=map;row.verify=answer.verify;row.admission=answer.authorize;row.candidateExpiry=expiresAtMs;
+      candidate.send(json(message));
+    }catch{/* no raw observation errors or candidate data in logs */}
+  }
+  async function selectOwnerScreen(candidate,payload){
+    if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
+    pruneOwnerScreenInbox();
+    const selected=validateOwnerScreenSelection(payload),row=selected&&ownerScreenInbox.get(selected.revision);
+    if(!row?.intent||selected.deviceId!==saved.deviceId||!ownerScreenRowCurrent(candidate,row)||row.selectionAttempted||
+      row.candidateExpiry!==selected.expiresAtMs||!row.candidates?.has(selected.token)||typeof row.verify!=='function'||
+      typeof ownerScreen?.approve!=='function'||typeof ownerScreen?.revoke!=='function')return;
+    row.selectionAttempted=true;
+    const target=row.candidates.get(selected.token),verify=row.verify,admission=row.admission;
+    row.candidates=null;row.verify=null;row.admission=null;
+    let state='HOST_SELECTION_REFUSED';
+    try{
+      const fresh=await verify(target);
+      if(!ownerScreenRowCurrent(candidate,row)||Date.now()>=selected.expiresAtMs)return;
+      const ttlMs=row.expiresAtMs-Date.now();
+      const scopeId=ownerScreen.approve({holder:row.intent.holder,device:row.intent.deviceId,selectedWindow:fresh,image:row.intent.scope==='read-image',ttlMs,admission});
+      if(typeof scopeId!=='string')throw Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');
+      row.scopeId=scopeId;
+      if(!ownerScreenRowCurrent(candidate,row)){revokeOwnerScreenRow(row);return;}
+      state='HOST_SCOPE_SELECTED';
+    }catch{revokeOwnerScreenRow(row);}
+    if(ownerScreenRowCurrent(candidate,row))try{candidate.send(json({type:'owner_screen_selection_ack',revision:row.intent.revision,deviceId:row.intent.deviceId,state}));}catch{revokeOwnerScreenRow(row);}
+  }
   function receiveOwnerScreenIntent(candidate,payload){
     if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
     pruneOwnerScreenInbox();
     const intent=validateOwnerScreenIntent(payload);
     if(!intent||intent.deviceId!==saved.deviceId||ownerScreenInbox.has(intent.revision)||ownerScreenInbox.size>=32)return;
-    ownerScreenInbox.set(intent.revision,{intent,expiresAtMs:intent.expiresAtMs,revoked:false});
+    const row={intent,expiresAtMs:intent.expiresAtMs,revoked:false};
+    ownerScreenInbox.set(intent.revision,row);
     // Acknowledge in-memory receipt only. No user approval or selected window exists.
     try{candidate.send(json({type:'owner_screen_intent_ack',revision:intent.revision,deviceId:intent.deviceId,state:'HOST_RECEIVED_PENDING_UI'}));}catch{/* no replay */}
+    void sendOwnerScreenCandidates(candidate,row);
   }
   function withdrawOwnerScreenIntent(candidate,payload){
     if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
@@ -120,6 +169,7 @@ export function createJacoLinkHost({
     if(!r||r.deviceId!==saved.deviceId)return;
     const prior=ownerScreenInbox.get(r.revision);
     if(prior&&prior.expiresAtMs!==r.expiresAtMs)return;
+    revokeOwnerScreenRow(prior);
     if(!prior&&ownerScreenInbox.size>=32)return;
     ownerScreenInbox.set(r.revision,{expiresAtMs:r.expiresAtMs,revoked:true});
   }
@@ -464,6 +514,7 @@ export function createJacoLinkHost({
         return;
       }
       if(payload?.type==='owner_screen_intent'){receiveOwnerScreenIntent(candidate,payload);return;}
+      if(payload?.type==='owner_screen_select'){void selectOwnerScreen(candidate,payload);return;}
       if(payload?.type==='owner_screen_intent_revoke'){withdrawOwnerScreenIntent(candidate,payload);return;}
       if(payload?.type==='wake_request'){void helpWake(candidate,payload);return;}
       const valid=validateRemoteCall(payload);

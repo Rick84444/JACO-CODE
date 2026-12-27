@@ -268,3 +268,28 @@ export function validateOwnerScreenIntentRevoke(v, now=Date.now()) {
     !Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs<=now||v.expiresAtMs>now+900000)return null;
   return {revision:v.revision,deviceId:v.deviceId,expiresAtMs:v.expiresAtMs};
 }
+
+// Candidate tokens are one-time, short lived and never expose OS handles or UIA trees.
+const OWNER_SCREEN_TOKEN=/^[a-f0-9]{32}$/;
+const ownerScreenLabel=(v,max)=>typeof v==='string'&&v.length>0&&v.length<=max&&!/[\u0000-\u001f\u007f]/.test(v);
+const ownerScreenRef=v=>typeof v.revision==='string'&&OWNER_SCREEN_REVISION.test(v.revision)&&typeof v.deviceId==='string'&&OWNER_SCREEN_DEVICE.test(v.deviceId);
+export function validateOwnerScreenCandidates(v,now=Date.now()){
+  if(!ownerScreenKeys(v,['type','revision','deviceId','expiresAtMs','candidates'])||v.type!=='owner_screen_candidates'||!ownerScreenRef(v)||
+    !Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs<=now||v.expiresAtMs>now+60000||!Array.isArray(v.candidates)||v.candidates.length>8)return null;
+  const tokens=new Set();
+  for(const c of v.candidates){
+    if(!ownerScreenKeys(c,['token','label','process'])||typeof c.token!=='string'||!OWNER_SCREEN_TOKEN.test(c.token)||tokens.has(c.token)||
+      !ownerScreenLabel(c.label,300)||!ownerScreenLabel(c.process,120))return null;
+    tokens.add(c.token);
+  }
+  return {revision:v.revision,deviceId:v.deviceId,expiresAtMs:v.expiresAtMs,candidates:v.candidates.map(c=>({token:c.token,label:c.label,process:c.process}))};
+}
+export function validateOwnerScreenSelection(v,now=Date.now()){
+  if(!ownerScreenKeys(v,['type','revision','deviceId','token','expiresAtMs'])||v.type!=='owner_screen_select'||!ownerScreenRef(v)||
+    typeof v.token!=='string'||!OWNER_SCREEN_TOKEN.test(v.token)||!Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs<=now||v.expiresAtMs>now+60000)return null;
+  return {revision:v.revision,deviceId:v.deviceId,token:v.token,expiresAtMs:v.expiresAtMs};
+}
+export function validateOwnerScreenSelectionAck(v){
+  if(!ownerScreenKeys(v,['type','revision','deviceId','state'])||v.type!=='owner_screen_selection_ack'||!ownerScreenRef(v)||!['HOST_SCOPE_SELECTED','HOST_SELECTION_REFUSED'].includes(v.state))return null;
+  return {revision:v.revision,deviceId:v.deviceId,state:v.state};
+}

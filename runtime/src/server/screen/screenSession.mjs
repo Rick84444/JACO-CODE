@@ -252,6 +252,16 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       processBirth:current.processBirth,windowRuntimeId:current.windowRuntimeId,className:current.className,rect:current.rect});
   }
   return {
+    /** Keep the exact originating local admission for the lifetime of an owner-selected scope. */
+    bindActiveViewAdmission({authorize,image=false} = {}){
+      selectionAccess(authorize,image);
+      const fingerprint=g=>JSON.stringify([g?.expires_at,[...(g?.allowed_processes||[])].sort()]);
+      const initial=fingerprint(activeGrant());
+      return ()=>{
+        selectionAccess(authorize,image);
+        if(fingerprint(activeGrant())!==initial)throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+      };
+    },
     /** Server-only owner candidate metadata; no route exposes this to a model. */
     async activeViewCandidates({authorize,image=false} = {}){
       selectionAccess(authorize,image);

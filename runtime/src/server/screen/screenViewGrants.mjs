@@ -33,12 +33,14 @@ export function createScreenViewGrants({ now = Date.now } = {}) {
   const sweep = () => { const at = now(); if (!Number.isSafeInteger(at)) throw denied(); for (const [id,g] of grants) if (g.expiresAt <= at || at < g.issuedAt) grants.delete(id); return at; };
   const operator = Object.freeze({
     // Selection comes from a trusted local operator adapter, never a request body or a model.
-    approveLocalSelection({ holder, device, selectedWindow, image = false, ttlMs } = {}) {
+    approveLocalSelection({ holder, device, selectedWindow, image = false, ttlMs, admission=null } = {}) {
       const at = sweep();
       if (!holderOk(holder) || !deviceOk(device) || typeof image !== 'boolean' || !positiveInt(ttlMs) || ttlMs > MAX_MS || grants.size >= MAX_ACTIVE) throw denied();
+      if(admission!==null&&typeof admission!=='function')throw denied();
+      if(admission)admission();
       const target = screenViewTargetOf(selectedWindow), id = randomUUID();
       if (!Number.isSafeInteger(at) || !Number.isSafeInteger(at + ttlMs)) throw denied();
-      grants.set(id, Object.freeze({holder,device,target,image,issuedAt:at,expiresAt:at+ttlMs}));
+      grants.set(id, Object.freeze({holder,device,target,image,issuedAt:at,expiresAt:at+ttlMs,admission}));
       return id;
     },
     revoke(id) { return grants.delete(id); },
@@ -49,7 +51,8 @@ export function createScreenViewGrants({ now = Date.now } = {}) {
       sweep();
       const grant = grants.get(id);
       if (!grant || !holderOk(holder) || !deviceOk(device) || grant.holder !== holder || grant.device !== device || typeof image !== 'boolean' || (image && !grant.image)) throw denied();
-      return grant;
+      if(grant.admission)try{grant.admission();}catch{grants.delete(id);throw denied();}
+      const {admission,...safe}=grant;return Object.freeze(safe);
     },
   });
   return Object.freeze({operator,reader});

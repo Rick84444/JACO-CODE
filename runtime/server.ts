@@ -42,6 +42,7 @@ import { createDesktopRouter } from './src/server/desktop/router.js';
 import { desktopTakeoverState } from './src/server/desktop/desktopTakeover.mjs';
 import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES, BLOCKED_TITLE_PATTERN } from './src/server/desktop/desktopHandsOff.js';
 import { createScreenSession } from './src/server/screen/screenSession.mjs';
+import { createScreenViewGrants } from './src/server/screen/screenViewGrants.mjs';
 import { createScreenControl } from './src/server/screen/screenControl.mjs';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
@@ -1087,6 +1088,9 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
   // One Aura runtime remains the owner of local state and execution. JACO Link is
   // only an optional outbound customer transport; no local port or tunnel exposed.
   let jacoLink: ReturnType<typeof createJacoLinkHost> | null = null;
+  const screenViewGrants = createScreenViewGrants();
+  // Only authenticated owner selection over the current paired host socket holds this operator facet.
+  let ownerScreenCandidates: ((args: {image:boolean}) => Promise<any>) | null = null;
   const computerHealth = createComputerHealth({
     linkState: () => String(jacoLink?.status?.()?.state || ''),
     reconnectLink: async () => { if (!jacoLink) throw new Error('LINK_HOST_UNAVAILABLE'); jacoLink.stop(); jacoLink.resume(); },
@@ -1103,6 +1107,14 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       wake: createWakeSupport(),
       healthProvider: () => computerHealth.snapshot(),
       identityProvider: () => readMachineIdentity(),
+      ownerScreen: {
+        candidates: async (args: {image:boolean}) => {
+          if (!ownerScreenCandidates) throw new Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');
+          return ownerScreenCandidates(args);
+        },
+        approve: screenViewGrants.operator.approveLocalSelection,
+        revoke: screenViewGrants.operator.revoke,
+      },
       // Optional, additive metadata only. Read the same bundled release version used by runtime identity.
       capabilityVersion: process.env.JACO_LINK_CAPABILITIES !== '0'
         ? () => JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version
@@ -3046,6 +3058,7 @@ const notifyPhone = async (action) => {
     // Eyes and hands for any connected assistant, over the same perception stream, grant and verified executor.
     // Pixels leave the computer only with the operator's existing image opt-in.
     screen: createScreenSession({
+      activeViewGrants: screenViewGrants.reader,
       observe: hwnd => desktopHandsOff.observe(hwnd), listWindows: () => desktopHandsOff.listWindows(-1),
       execute: action => desktopHandsOff.executeVerified(action), grant: () => screenControl.grant(),
       frame: () => inspectPublishedFrame(witnessStreamDir()), imagesAllowed: () => process.env.NOVA_ALLOW_CLOUD_IMAGES === '1',
@@ -3083,6 +3096,7 @@ const notifyPhone = async (action) => {
       });
     },
   });
+  ownerScreenCandidates = args => linkWorkspace.activeViewCandidates(args);
   const harnessGlass = createHarnessGlassPublisher();
   const workspaceRoute = (name: string, run: (req: express.Request, print?: (chunk: Buffer) => void, processStarted?: (info: { pid: number; program: string }) => void) => any) =>
     linkConnectionRoute(withLinkWorkspaceAudit(name, event => seerLiveWorkstream.record(event), name === 'status' ? run : (req: express.Request) => {

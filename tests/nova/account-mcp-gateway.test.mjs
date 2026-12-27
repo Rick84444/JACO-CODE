@@ -71,7 +71,7 @@ function world(overrides = {}, {roomEnvironment=false} = {}) {
     await room.storage.put('device:' + deviceId, { label: 'Windows PC', createdAt: '2026-12-12T00:00:00.000Z' });
     const host = room.socket({ role: 'host', deviceId, sessionId: 'host-' + deviceId, expiresAt: Date.now() + 1e7, pending: [] }, async text => {
       const rpc = JSON.parse(text);
-      if(['owner_screen_intent','owner_screen_intent_revoke'].includes(rpc.type)){screenIntents.push(rpc);return;}
+      if(['owner_screen_intent','owner_screen_intent_revoke','owner_screen_select'].includes(rpc.type)){screenIntents.push(rpc);return;}
       if (!(rpc.method === 'GET' && rpc.path === '/api/runtime/identity' && !rpc.explicit)) seen.push(rpc); else probes.push(rpc);
       const answer = await respond(rpc);
       if (answer) await room.object.webSocketMessage(host, JSON.stringify({ type: 'rpc_result', id: rpc.id, ...answer }));
@@ -2483,6 +2483,31 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
   assert.equal(pc.screenIntents.length,1);phone.close();
   await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:stored.revision,deviceId:PC,state:'HOST_RECEIVED_PENDING_UI'}));
   assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'HOST_RECEIVED_PENDING_UI');
+  const selectRoute=route+'/select',tokenChoice='c'.repeat(32),candidateExpiry=Date.now()+50000;
+  const candidateMessage={type:'owner_screen_candidates',revision:stored.revision,deviceId:PC,expiresAtMs:candidateExpiry,candidates:[{token:tokenChoice,label:'Synthetic document',process:'notepad'}]};
+  const selection={id,token:tokenChoice,expiresAtMs:candidateExpiry,confirm:'approve-selected-view'};
+  await room.object.webSocketMessage(otherPc.host,JSON.stringify(candidateMessage));
+  assert.equal((await post(selectRoute,selection)).status,409);
+  await room.object.webSocketMessage(pc.host,JSON.stringify({...candidateMessage,candidates:[{...candidateMessage.candidates[0],hwnd:7}]}));
+  assert.equal((await post(selectRoute,selection)).status,409);
+  await room.object.webSocketMessage(pc.host,JSON.stringify(candidateMessage));
+  const ownerChoices=(await listOwner()).assistants.find(a=>a.id===id).screenViewIntent;
+  assert.deepEqual(ownerChoices.candidates,candidateMessage.candidates);
+  const persisted=await room.storage.list({prefix:'oauth:v2:grant:'});assert.ok(persisted.size>0);assert.ok(JSON.stringify([...persisted.values()]).includes(tokenChoice));assert.ok(!JSON.stringify([...persisted.values()]).includes('Synthetic document'),'window titles are never durable');
+  assert.equal((await post(selectRoute,selection,outsider.cookie)).status,403);
+  assert.equal((await post(selectRoute,selection,conn.cookie,'https://evil.invalid')).status,403);
+  assert.equal((await post(selectRoute,{...selection,confirm:true})).status,400);
+  assert.equal((await post(selectRoute,{...selection,token:'d'.repeat(32)})).status,409);
+  assert.equal((await post(selectRoute,{...selection,expiresAtMs:candidateExpiry-1})).status,409);
+  assert.equal((await post(selectRoute,selection)).status,200);
+  assert.equal((await post(selectRoute,selection)).status,409,'one selection attempt');
+  assert.equal(pc.screenIntents.filter(s=>s.type==='owner_screen_select').length,1);
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'SELECTION_ATTEMPTED');
+  assert.equal((await listOwner()).assistants.find(a=>a.id===id).screenViewIntent.candidates,undefined);
+  await room.object.webSocketMessage(otherPc.host,JSON.stringify({type:'owner_screen_selection_ack',revision:stored.revision,deviceId:PC,state:'HOST_SCOPE_SELECTED'}));
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'SELECTION_ATTEMPTED');
+  await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_selection_ack',revision:stored.revision,deviceId:PC,state:'HOST_SCOPE_SELECTED'}));
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'HOST_SCOPE_SELECTED');
   assert.equal((await post(route,{...body,deviceId:PC2})).status,409,'different device needs revoke');
   for(const access of [token,other.tokens.access_token,outsider.tokens.access_token]){
     const names=(await(await w.rpc(access,'tools/list',{})).json()).result.tools.map(t=>t.name);
@@ -2498,8 +2523,8 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
   const names=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
   assert.ok(names.includes('jaco_identity')&&!names.includes('jaco_see')&&!names.includes('jaco_act'));
   const r=await post(revoke,{id});assert.equal(r.status,200);assert.equal((await r.json()).revoked,true);
-  assert.equal(pc.screenIntents.length,2);
-  assert.equal(pc.screenIntents[1].type,'owner_screen_intent_revoke');assert.equal(pc.screenIntents[1].revision,stored.revision);
+  assert.equal(pc.screenIntents.length,3);
+  assert.equal(pc.screenIntents[2].type,'owner_screen_intent_revoke');assert.equal(pc.screenIntents[2].revision,stored.revision);
   assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
   assert.equal((await listOwner()).assistants.find(a=>a.id===id).screenViewIntent,undefined);
   assert.equal((await post(route,{...body,scope:'read'})).status,200);

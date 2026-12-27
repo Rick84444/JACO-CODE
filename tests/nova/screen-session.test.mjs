@@ -458,10 +458,14 @@ test('owner selection does not retain a replaced local mandate or same-PID new p
   ws.setAccess('act');ws.setMandate({purpose:'synthetic selection',scope:['read','screen'],folder:project});
   const selection=await ws.activeViewCandidates({image:false});assert.equal(selection.candidates.length,1);
   const selected=selection.candidates[0];
+  const registry=createScreenViewGrants(), holder='a'.repeat(32),device='fixture-device';
+  const grantId=registry.operator.approveLocalSelection({holder,device,selectedWindow:selected,image:false,ttlMs:10000,admission:selection.authorize});
+  assert.equal(registry.reader.authorize({id:grantId,holder,device}).target.hwnd,selected.hwnd);
   d.windows[0].processBirth='2026-12-27T18:00:05.1234567Z';
   await assert.rejects(selection.verify(selected),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
   d.windows[0].processBirth=selected.processBirth;
   ws.setMandate({purpose:'different synthetic mandate',scope:['read','screen'],folder:project});
   await assert.rejects(selection.verify(selected),/SCREEN_WORKSPACE_ACCESS_CHANGED/);
+  assert.throws(()=>registry.reader.authorize({id:grantId,holder,device}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
   assert.equal(d.log.length,0);
 });

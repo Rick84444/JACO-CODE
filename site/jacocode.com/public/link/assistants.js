@@ -120,6 +120,33 @@ function show(assistants, diagnostics = false, hosts = []) {
         viewRequest.addEventListener('click',()=>{if(select.value&&!intentActive&&['read','read-image'].includes(viewScope.value))return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:viewScope.value,confirm:'request-local-selection'},viewStatus);});
         viewCancel.addEventListener('click',()=>{if(intentActive)return send('/link/v1/assistants/active-view/revoke',{id:a.id},viewStatus);});
         field.append(viewLabel,viewRequest,viewCancel,viewStatus);
+        const pending=a.screenViewIntent;
+        if(intentActive&&pending.delivery==='HOST_RECEIVED_PENDING_UI'){
+          const update=document.createElement('button');update.type='button';update.className='secondary';
+          update.textContent=t('Hämta valbara fönster','Refresh eligible windows');update.addEventListener('click',()=>load());field.append(update);
+          if(pending.candidateExpiresAtMs>Date.now()&&Array.isArray(pending.candidates)&&pending.candidates.length){
+            const chooser=document.createElement('select'), approve=document.createElement('button'), chooseLabel=document.createElement('label');
+            chooseLabel.textContent=t('Välj exakt ett fönster: ','Choose exactly one window: ');
+            const empty=document.createElement('option');empty.value='';empty.textContent=t('Välj fönster','Choose a window');chooser.append(empty);
+            for(const c of pending.candidates){
+              const o=document.createElement('option');o.value=c.token;o.textContent=c.label+' ('+c.process+')';chooser.append(o);
+            }
+            approve.type='button';approve.className='secondary';approve.disabled=true;
+            approve.textContent=pending.scope==='read-image'?t('Godkänn läsning och bild av valt fönster','Approve reading and image of selected window'):t('Godkänn läsning av valt fönster','Approve reading of selected window');
+            chooser.addEventListener('change',()=>{approve.disabled=!chooser.value||pending.candidateExpiresAtMs<=Date.now();});
+            approve.addEventListener('click',()=>{
+              if(!chooser.value||pending.candidateExpiresAtMs<=Date.now())return;
+              approve.disabled=true;return send('/link/v1/assistants/active-view/select',{id:a.id,token:chooser.value,expiresAtMs:pending.candidateExpiresAtMs,confirm:'approve-selected-view'},viewStatus);
+            });
+            chooseLabel.append(chooser);field.append(chooseLabel,approve);
+          }
+        }
+        if(intentActive&&['SELECTION_ATTEMPTED','HOST_SCOPE_SELECTED','HOST_SELECTION_REFUSED'].includes(pending.delivery)){
+          viewStatus.textContent=pending.delivery==='HOST_SCOPE_SELECTED'?t('Datorn har bekräftat det avgränsade läsvalet. Ingen bild eller styrning har ännu verifierats.','Host confirmed the scoped read selection. No image or control has yet been verified.'):
+            pending.delivery==='HOST_SELECTION_REFUSED'?t('Datorn avvisade valet. Dra tillbaka och försök på nytt.','Host refused the selection. Withdraw and try again.'):
+            t('Valet skickat. Inväntar datorns kvitto.','Selection sent. Awaiting host receipt.');
+          const update=document.createElement('button');update.type='button';update.className='secondary';update.textContent=t('Uppdatera status','Refresh status');update.addEventListener('click',()=>load());field.append(update);
+        }
       }
       row.append(field);
     }

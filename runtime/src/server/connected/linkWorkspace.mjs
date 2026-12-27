@@ -592,13 +592,14 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
     /** Internal candidate read and admission-bound verifier. The closure never leaves the server. */
     async activeViewCandidates({image=false} = {}){
       const { authorize }=screenAccess('read');
-      if(!screen||typeof screen.activeViewCandidates!=='function'||typeof screen.verifyActiveViewCandidate!=='function')throw refuse('SCREEN_NOT_AVAILABLE',503);
-      const candidates=await screen.activeViewCandidates({authorize,image});
-      authorize();
-      return {candidates,verify:async selectedWindow=>{
-        authorize();
-        const result=await screen.verifyActiveViewCandidate({selectedWindow,authorize,image});
-        authorize();
+      if(!screen||typeof screen.bindActiveViewAdmission!=='function'||typeof screen.activeViewCandidates!=='function'||typeof screen.verifyActiveViewCandidate!=='function')throw refuse('SCREEN_NOT_AVAILABLE',503);
+      const admission=screen.bindActiveViewAdmission({authorize,image});
+      const candidates=await screen.activeViewCandidates({authorize:admission,image});
+      admission();
+      return {candidates,authorize:admission,verify:async selectedWindow=>{
+        admission();
+        const result=await screen.verifyActiveViewCandidate({selectedWindow,authorize:admission,image});
+        admission();
         return result;
       }};
     },

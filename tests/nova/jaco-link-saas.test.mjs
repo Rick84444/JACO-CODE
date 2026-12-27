@@ -573,6 +573,7 @@ test('transient handshake retries without close and stale refusals cannot clear 
 // The dependency-free Worker suite separately verifies real owner OAuth/session/origin/terms
 // admission and the exact device/host receipt. This installed-runtime suite exercises the
 // actual room-to-host WSS path without imposing ws on the early Lite gate.
+import { createScreenViewGrants } from '../../runtime/src/server/screen/screenViewGrants.mjs';
 test('owner intent reaches the real paired host connector, ack is receipt only, withdrawal and disconnect clear pending metadata',async t=>{
   const sub='owner-active-view-transport',email=sub+'@example.invalid',r=room({LINK_OWNER_EMAIL:email});
   const ownerBinding=await sha('owner:'+email),grantId='a'.repeat(24),holder=await screenHolderFor(sub,grantId);
@@ -584,7 +585,18 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
   const file=path.join(dir,'host.json'),fakeTicket='d'.repeat(90);
   fs.writeFileSync(file,JSON.stringify({hostToken:fakeTicket,deviceId:did,origin:'https://jacocode.com'}));
   const inbound=[],outbound=[],localCalls=[];let candidate,serverHost;
-  const host=createJacoLinkHost({file,fetchImpl:async url=>{
+  const registry=createScreenViewGrants();
+  const window={name:'Synthetic document',processName:'notepad',hwnd:7,processId:5,processBirth:'2026-12-27T18:00:00.0000000Z',windowRuntimeId:'42,7',className:'Notepad',rect:{x:1,y:2,width:800,height:500}};
+  let approvedIds=[],mode='ok',verifyStarted=false,releaseVerify;
+  const host=createJacoLinkHost({file,ownerScreen:{
+    candidates:async()=>({candidates:[window],authorize:()=>{},verify:async target=>{
+      assert.deepEqual(target,window);verifyStarted=true;
+      if(mode==='blocked')await new Promise(r=>{releaseVerify=r;});
+      if(mode==='drift')throw Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');return window;
+    }}),
+    approve:args=>{const id=registry.operator.approveLocalSelection(args);approvedIds.push(id);return id;},
+    revoke:id=>registry.operator.revoke(id),
+  },fetchImpl:async url=>{
     localCalls.push(String(url));return new Response('{}',{status:200});
   },schedule:()=>null,cancel:()=>{},websocketFactory:(url,options)=>{
     assert.equal(url,'wss://jacocode.com/link/ws?role=host');assert.equal(options.headers.authorization,'Bearer '+fakeTicket);
@@ -599,7 +611,7 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
   }});
   t.after(()=>{host.stop();fs.rmSync(dir,{recursive:true,force:true});});
   host.resume();candidate.readyState=1;candidate.emit('open');
-  const post=path=>r.instance.fetch(new Request('https://internal'+path,{method:'POST',body:JSON.stringify({id:grantId,ownerBinding})}));
+  const post=(path,body={})=>r.instance.fetch(new Request('https://internal'+path,{method:'POST',body:JSON.stringify({id:grantId,ownerBinding,...body})}));
   const request=async()=>store.requestScreenView({id:grantId,deviceId:did,ownerBinding,holder,scope:'read-image'});
   const read=()=>store.readScreenViewIntent({id:grantId,ownerBinding});
   const deliver=()=>post('/owner/active-view/deliver'),revoke=()=>post('/owner/active-view/revoke');
@@ -618,14 +630,36 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
   candidate.emit('message',Buffer.from(JSON.stringify({...delivered,revision:'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',issuedAtMs:Date.now()-901000,expiresAtMs:Date.now()-1000})));
   candidate.emit('message',Buffer.from(JSON.stringify({...delivered,revision:'cccccccc-cccc-4ccc-cccc-cccccccccccc',hwnd:7})));
   assert.equal(host.pendingScreenIntents().length,1);assert.equal(outbound.filter(v=>v.type==='owner_screen_intent_ack').length,1);
-  assert.equal((await revoke()).status,200);assert.equal(host.pendingScreenIntents().length,0);assert.equal(await read(),null);
+  await waitFor(async()=>((await read())?.candidates?.length===1));
+  assert.equal(approvedIds.length,0,'candidate delivery alone is not consent');
+  const choices=await read(), offered=choices.candidates[0];
+  assert.deepEqual(Object.keys(offered).sort(),['label','process','token']);
+  assert.ok(!JSON.stringify(offered).includes('hwnd'));
+  const selection={token:offered.token,expiresAtMs:choices.candidateExpiresAtMs};
+  const select=()=>post('/owner/active-view/select',selection);
+  assert.equal((await post('/owner/active-view/select',{...selection,token:'a'.repeat(32)})).status,409);
+  assert.equal((await select()).status,200);
+  await waitFor(async()=>((await read())?.delivery==='HOST_SCOPE_SELECTED'));
+  assert.equal(approvedIds.length,1);assert.equal((await select()).status,409);
+  const grant=registry.reader.authorize({id:approvedIds[0],holder,device:did,image:true});
+  assert.equal(grant.target.hwnd,window.hwnd);
+  assert.throws(()=>registry.reader.authorize({id:approvedIds[0],holder:'b'.repeat(32),device:did,image:true}));
+  assert.ok(!JSON.stringify(outbound).includes(approvedIds[0]),'scope identifier never leaves runtime');
+  assert.equal((await revoke()).status,200);
+  assert.throws(()=>registry.reader.authorize({id:approvedIds[0],holder,device:did,image:true}));assert.equal(host.pendingScreenIntents().length,0);assert.equal(await read(),null);
   assert.equal(inbound.filter(v=>v.type==='owner_screen_intent_revoke').length,1);
   candidate.emit('message',Buffer.from(JSON.stringify(delivered)));
   assert.equal(host.pendingScreenIntents().length,0,'withdrawn revision is tombstoned');
   assert.ok(await request());assert.equal((await deliver()).status,200);
   await waitFor(()=>host.pendingScreenIntents().length===1);
   assert.notEqual(host.pendingScreenIntents()[0].revision,delivered.revision);
-  candidate.close(1006);assert.deepEqual(host.pendingScreenIntents(),[]);
+  await waitFor(async()=>((await read())?.candidates?.length===1));
+  const next=await read();mode='blocked';verifyStarted=false;
+  assert.equal((await post('/owner/active-view/select',{token:next.candidates[0].token,expiresAtMs:next.candidateExpiresAtMs})).status,200);
+  await waitFor(()=>verifyStarted);
+  candidate.close(1006);releaseVerify();
+  await new Promise(r=>setTimeout(r,20));assert.equal(approvedIds.length,1,'disconnect during re-observation cannot mint');
+  assert.deepEqual(host.pendingScreenIntents(),[]);
   await waitFor(async()=>((await read())?.delivery==='HOST_DISCONNECTED'));
   assert.equal((await deliver()).status,409,'offline request cannot repeat delivery');
   assert.ok(!localCalls.some(url=>url.includes('/screen-see')||url.includes('/screen-act')),'no local screen RPC');
