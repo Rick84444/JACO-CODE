@@ -41,6 +41,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
       const screenProof=a.scopes.includes('jaco.tools')?document.createElement('button'):null;
       const viewRequest=screenProof?document.createElement('button'):null, viewCancel=screenProof?document.createElement('button'):null;
       const viewScope=screenProof?document.createElement('select'):null, viewStatus=screenProof?document.createElement('small'):null;
+      const viewImageRequest=screenProof?document.createElement('button'):null;
       const intentActive=a.screenViewIntent?.state==='PENDING_LOCAL_SELECTION'&&a.screenViewIntent.expiresAtMs>Date.now();
       field.className='diagnostic-controls';status.setAttribute('role','status');status.setAttribute('aria-live','polite');
       label.textContent=t('Dator för privat diagnostik: ', 'Computer for private diagnostics: ');
@@ -54,7 +55,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
       label.append(select);
       start.type='button';start.className='secondary';start.textContent=t('Tillåt diagnostik i 15 min','Allow diagnostics for 15 min');start.disabled=!select.value;
       if(screenProof){screenProof.type='button';screenProof.className='secondary';screenProof.textContent=t('Tillåt privat bildprov i 15 min','Allow private screen proof for 15 min');screenProof.disabled=!select.value;}
-      select.addEventListener('change',()=>{start.disabled=!select.value;if(screenProof)screenProof.disabled=!select.value;if(viewRequest)viewRequest.disabled=!select.value||intentActive;});
+      select.addEventListener('change',()=>{start.disabled=!select.value;if(screenProof)screenProof.disabled=!select.value;if(viewRequest)viewRequest.disabled=!select.value||intentActive;if(viewImageRequest)viewImageRequest.disabled=!select.value||intentActive;});
       stop.type='button';stop.className='secondary';stop.textContent=t('Avsluta diagnostik','End diagnostics');
       const active=a.diagnosticPreview&&a.diagnosticPreview.expiresAtMs>Date.now();
       stop.hidden=!active;
@@ -68,7 +69,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
       if(activeProof)status.textContent=t('Privat bildprov aktivt. Endast JACO-HARNESS-SCREEN-TEST.txt i Anteckningar med lokalt skärm- och bildgodkännande. Inga klick.','Private screen proof active. Only JACO-HARNESS-SCREEN-TEST.txt in Notepad with local screen and image approval. No clicks.')+' '+new Date(a.diagnosticPreview.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined);
       const send=async(path,body,output=status)=>{
         start.disabled=true;stop.disabled=true;select.disabled=true;if(screenProof)screenProof.disabled=true;
-        if(viewRequest){viewRequest.disabled=true;viewCancel.disabled=true;viewScope.disabled=true;}
+        if(viewRequest){viewRequest.disabled=true;viewImageRequest.disabled=true;viewCancel.disabled=true;viewScope.disabled=true;}
         let acknowledged=false;
         try{
           const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
@@ -76,7 +77,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
             const result=await r.json().catch(()=>({}));
             output.textContent=t('Åtgärden nekades: ','Request refused: ')+(result.error||'REQUEST_FAILED');
             start.disabled=!select.value;stop.disabled=false;select.disabled=false;if(screenProof)screenProof.disabled=!select.value;
-            if(viewRequest){viewRequest.disabled=!select.value||intentActive;viewCancel.disabled=false;viewScope.disabled=intentActive;}
+            if(viewRequest){viewRequest.disabled=!select.value||intentActive;viewImageRequest.disabled=!select.value||intentActive;viewCancel.disabled=false;viewScope.disabled=intentActive;}
             return;
           }
           acknowledged=true;
@@ -123,6 +124,13 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
           viewScope.addEventListener('change',()=>{taskFields.hidden=!taskMode(viewScope.value)||Boolean(intentActive);});
         }
         viewRequest.type='button';viewRequest.className='secondary';viewRequest.textContent=t('Begär lokalt fönsterval i 15 min','Request local window selection for 15 min');viewRequest.disabled=!select.value||intentActive;
+        // Explicit read-image shortcut: no default scope change or automatic grant.
+        viewImageRequest.type='button';viewImageRequest.className='secondary';
+        viewImageRequest.textContent=t('Begär bild av valt fönster i 15 min','Request selected-window image for 15 min');
+        viewImageRequest.disabled=!select.value||intentActive;
+        viewImageRequest.addEventListener('click',()=>{
+          if(select.value&&!intentActive)return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:'read-image',confirm:'request-local-selection'},viewStatus);
+        });
         viewCancel.type='button';viewCancel.className='secondary';viewCancel.textContent=t('Dra tillbaka begäran','Withdraw request');viewCancel.hidden=!intentActive;
         if(intentActive&&a.screenViewIntent.delivery==='HOST_SCOPE_SELECTED')viewCancel.textContent=t('Dra tillbaka skärmmandatet','Revoke screen mandate');
         viewStatus.setAttribute('role','status');viewStatus.setAttribute('aria-live','polite');
@@ -148,7 +156,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
           if(['read','read-image'].includes(viewScope.value))return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:viewScope.value,confirm:'request-local-selection'},viewStatus);
         });
         viewCancel.addEventListener('click',()=>{if(intentActive)return send('/link/v1/assistants/active-view/revoke',{id:a.id},viewStatus);});
-        field.append(viewLabel);if(taskAllowed)field.append(taskFields);field.append(viewRequest,viewCancel,viewStatus);
+        field.append(viewLabel);if(taskAllowed)field.append(taskFields);field.append(viewRequest,viewCancel,viewStatus,viewImageRequest);
         const pending=a.screenViewIntent;
         if(intentActive&&pending.delivery==='HOST_RECEIVED_PENDING_UI'){
           const update=document.createElement('button');update.type='button';update.className='secondary';

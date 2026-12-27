@@ -2219,7 +2219,7 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
     {id:'bbbbbbbbbbbbbbbbbbbbbb22222222',connectionRef:'222222222222',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000200,lastUsedAt:1700000300},
   ];
   const hosts=[{deviceId:PC,label:'Online device',online:true},{deviceId:PC2,label:'Offline device',online:false}];
-  async function open({owner=true,networkFailure=false,refreshFailure=false,taskPreview=false,delayedTask=false,multipleOnline=false}={}){
+  async function open({owner=true,networkFailure=false,refreshFailure=false,taskPreview=false,delayedTask=false,multipleOnline=false,imageChoice=false}={}){
     const element=tag=>({tag,hidden:false,textContent:'',children:[],handlers:{},setAttribute(){},append(...x){for(const c of x){this.children.push(c);if(typeof c==='object')c.parent=this;}},replaceChildren(...x){this.children=[];this.append(...x);},remove(){this.parent.children=this.parent.children.filter(c=>c!==this);},addEventListener(kind,f){this.handlers[kind]=f;}});
     const ids={},$=id=>ids[id]||=(element(id));$('granted').hidden=true;
     const posts=[],pending=structuredClone(grants);if(taskPreview)pending[0].scopes.push('jaco.write');let failedRefresh=false,waitReads=0,listReads=0;
@@ -2246,7 +2246,7 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
       if(route==='/link/v1/assistants/active-view'){
         const {id,deviceId,scope,task}=posts.at(-1).body;
         pending.find(a=>a.id===id).screenViewIntent={state:'PENDING_LOCAL_SELECTION',deviceId,scope,expiresAtMs:Date.now()+900000,
-          ...(task?{task,...(delayedTask?{delivery:'DELIVERY_ATTEMPTED'}:{delivery:'HOST_RECEIVED_PENDING_UI',candidateExpiresAtMs:Date.now()+50000,candidates:[{token:'a'.repeat(32),label:'Synthetic browser',process:'chrome'}]})}:{})};
+          ...(task||imageChoice&&scope==='read-image'?{...(task?{task}:{}),...(delayedTask?{delivery:'DELIVERY_ATTEMPTED'}:{delivery:'HOST_RECEIVED_PENDING_UI',candidateExpiresAtMs:Date.now()+50000,candidates:[{token:'a'.repeat(32),label:'Synthetic browser',process:'chrome'}]})}:{})};
         waitReads=0;
       }
       if(route==='/link/v1/assistants/active-view/revoke')delete pending.find(a=>a.id===posts.at(-1).body.id).screenViewIntent;
@@ -2322,6 +2322,18 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
    assert.ok(selectedTask.children.some(e=>/No new approval.*maximum 2.*expires at/.test(e.textContent)));
    assert.ok(selectedTask.children.some(e=>e.textContent==='Revoke screen mandate'&&!e.hidden));
    assert.ok(selectedTask.children.some(e=>e.textContent.startsWith('Request local window selection')&&e.disabled));
+   const image=await open({imageChoice:true,delayedTask:true});
+   const ic=image.$('list').children[0].children[2],imageButton=ic.children.find(e=>e.textContent.startsWith('Request selected-window image'));
+   assert.equal(ic.children[6].children[0].value,'read','least-privilege default unchanged');
+   assert.ok(imageButton&&!imageButton.disabled);assert.equal(image.posts.length,0,'opening page never auto-requested image');
+   await imageButton.handlers.click();assert.deepEqual(image.posts,[{route:'/link/v1/assistants/active-view',body:{id:grants[0].id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'}}]);
+   const ip=image.$('list').children[0].children[2],imageApprove=ip.children.find(e=>e.textContent.startsWith('Approve reading and image')),imageLabel=ip.children.find(e=>e.textContent.startsWith('Choose exactly'));
+   assert.ok(imageApprove&&imageLabel);assert.equal(imageApprove.disabled,true);
+   await imageApprove.handlers.click();assert.equal(image.posts.length,1,'no implicit window selection');
+   const imageChooser=imageLabel.children[0];imageChooser.value='a'.repeat(32);imageChooser.handlers.change();await imageApprove.handlers.click();
+   assert.equal(image.posts[1].body.confirm,'approve-selected-view');assert.equal(image.posts.length,2,'no repeated approval');
+   const approvedImage=image.$('list').children[0].children[2];assert.ok(approvedImage.children.some(e=>/Reuse this read mandate/.test(e.textContent)));
+   assert.ok(approvedImage.children.find(e=>e.textContent.startsWith('Request selected-window image')).disabled);
    const multi=await open({multipleOnline:true});const mc=multi.$('list').children[0].children[2];
    assert.equal(mc.children[1].disabled,true);assert.equal(multi.posts.length,0,'multiple devices still require an explicit choice');
    const uncertain=await open({networkFailure:true});
