@@ -613,10 +613,14 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       return result;
     },
     /** One action on one numbered element, in turn with other assistants. The receipt never holds the typed text. */
+    /** Internal selected task only.
+     * @param {{holder?:string,device?:string,grantId?:string,viewId?:string,element?:number,action?:string,text?:string,image?:boolean,done?:boolean,chat?:string}} [options]
+     */
     async screenActActiveView({holder,device,grantId,viewId,element,action,text,image=false,done=false,chat}={}){
       // Only a future trusted owner-selected action adapter calls this; no ordinary runtime route accepts the scope ID.
       return this.screenAct({holder,viewId,element,action,text,image,done,chat,activeTask:{id:grantId,holder,device,image}});
     },
+    /** @param {{holder?:string,viewId?:string,element?:number,action?:string,text?:string,image?:boolean,done?:boolean,release?:boolean,chat?:string,activeTask?:any}} [options] */
     async screenAct({ holder, viewId, element, action: kind, text: typed, image, done, release, chat, activeTask=null } = {}) {
       const { mandate, authorize } = screenAccess('act');
       if (!screen) throw refuse('SCREEN_NOT_AVAILABLE', 503);
