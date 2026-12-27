@@ -327,6 +327,7 @@ function scopedDesktop({image=true}={}) {
   let clock=1700000000000;
   const registry=createScreenViewGrants({now:()=>clock});
   const d=desktop({activeViewGrants:registry.reader,frameWaitMs:500});
+  Object.assign(d.windows[0],{processBirth:'2026-12-27T18:00:00.1234567Z',windowRuntimeId:'42,7,70',className:'SyntheticNotepad'});
   d.windows.push({hwnd:9,processId:90,processName:'chrome',name:'PRIVATE_OTHER_WINDOW',rect:{x:1200,y:100,width:300,height:200},children:[field('PRIVATE_OTHER_CONTENT')]});
   const id=registry.operator.approveLocalSelection({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],image,ttlMs:1000});
   const args={holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,grantId:id,image,authorize:()=>{}};
@@ -363,11 +364,14 @@ test('explicit active view: unissued, wrong holder/device, expired/revoked repla
   await assert.rejects(rolled.d.session.seeActiveView(rolled.args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
 });
 test('explicit active view: target drift or grant revocation in flight withholds the entire result',async()=>{
-  for (const change of ['title','pid','rect','revoke','process','desktop-grant']) {
+  for (const change of ['title','pid','rect','process-birth','runtime-id','class','revoke','process','desktop-grant']) {
     const {d,registry,id,args}=scopedDesktop();const frame=d.frame;
     d.frame=()=>{
       if(change==='title')d.windows[0].name='OTHER_PRIVATE_TITLE';
       if(change==='pid')d.windows[0].processId=71;
+      if(change==='process-birth')d.windows[0].processBirth='2026-12-27T18:00:01.1234567Z';
+      if(change==='runtime-id')d.windows[0].windowRuntimeId='42,7,71';
+      if(change==='class')d.windows[0].className='OtherWindow';
       if(change==='rect')d.windows[0].rect={...d.windows[0].rect,x:101};
       if(change==='process')d.windows[0].processName='chrome';
       if(change==='revoke')registry.operator.revoke(id);
@@ -424,5 +428,40 @@ test('scoped reviewer proof accepts the exact observed Swedish Notepad title, no
   }
   d.windows[0].name=valid;d.windows[0].processName='notepad++';
   await assert.rejects(d.session.see({holder:'reviewer',proof:true}),/SCREEN_PROOF_WINDOW_REQUIRED/);
+  assert.equal(d.log.length,0);
+});
+
+test('owner selection candidate metadata requires exact incarnation, local scope and known nonsecret target',async()=>{
+  const {d,registry}=scopedDesktop({image:false});
+  const candidates=await d.session.activeViewCandidates({authorize:()=>{},image:false});
+  assert.equal(candidates.length,1);const selected=candidates[0];
+  assert.deepEqual(Object.keys(selected).sort(),['hwnd','processId','processName','name','processBirth','windowRuntimeId','className','rect'].sort());
+  assert.equal(selected.hwnd,7);assert.equal(selected.processBirth,'2026-12-27T18:00:00.1234567Z');
+  assert.ok(!JSON.stringify(candidates).includes('PRIVATE_OTHER')&&!JSON.stringify(candidates).includes('Body'));
+  assert.deepEqual(await d.session.verifyActiveViewCandidate({selectedWindow:selected,authorize:()=>{},image:false}),selected);
+  await assert.rejects(d.session.activeViewCandidates({image:false}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  d.images=false;await assert.rejects(d.session.activeViewCandidates({authorize:()=>{},image:true}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  d.windows[0].children.push(field('Password',{isPassword:true}));
+  assert.deepEqual(await d.session.activeViewCandidates({authorize:()=>{},image:false}),[]);
+  d.windows[0].children.pop();
+  d.windows[0].processBirth=null;
+  assert.deepEqual(await d.session.activeViewCandidates({authorize:()=>{},image:false}),[]);
+  assert.throws(()=>registry.operator.approveLocalSelection({holder:ACTIVE_HOLDER,device:ACTIVE_DEVICE,selectedWindow:d.windows[0],image:false,ttlMs:1000}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  await assert.rejects(d.session.verifyActiveViewCandidate({selectedWindow:selected,authorize:()=>{},image:false}),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  assert.equal(d.log.length,0);
+});
+test('owner selection does not retain a replaced local mandate or same-PID new process incarnation',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jaco-owner-selection-mandate-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const project=path.join(dir,'project');fs.mkdirSync(project);
+  const {d}=scopedDesktop({image:false});
+  const ws=createLinkWorkspace({file:path.join(dir,'state','access.json'),root:()=>project,protectedRoots:[path.join(dir,'state')],queue:()=>{},screen:d.session});
+  ws.setAccess('act');ws.setMandate({purpose:'synthetic selection',scope:['read','screen'],folder:project});
+  const selection=await ws.activeViewCandidates({image:false});assert.equal(selection.candidates.length,1);
+  const selected=selection.candidates[0];
+  d.windows[0].processBirth='2026-12-27T18:00:05.1234567Z';
+  await assert.rejects(selection.verify(selected),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+  d.windows[0].processBirth=selected.processBirth;
+  ws.setMandate({purpose:'different synthetic mandate',scope:['read','screen'],folder:project});
+  await assert.rejects(selection.verify(selected),/SCREEN_WORKSPACE_ACCESS_CHANGED/);
   assert.equal(d.log.length,0);
 });

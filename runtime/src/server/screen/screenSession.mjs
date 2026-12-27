@@ -1,4 +1,4 @@
-import { screenViewTargetMatches } from './screenViewGrants.mjs';
+import { screenViewTargetMatches, screenViewTargetOf } from './screenViewGrants.mjs';
 // Eyes and hands for any connected assistant. see() returns numbered elements of one window as text, and an image
 // when the operator allows it, so a model without vision works too. act() uses a number from that view.
 // Every action goes through the existing verified desktop executor: grant, two fresh observations, one writer, readback.
@@ -213,7 +213,7 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
       control: proof ? 'TEST_READ_ONLY' : activeView ? 'ACTIVE_VIEW_READ_ONLY' : !g ? 'NOT_GRANTED' : can ? 'GRANTED' : 'PROGRAM_NOT_GRANTED',
       ...(proof ? { scope: 'SYNTHETIC_SCREEN_TEST' } : activeView ? { scope: 'EXPLICIT_ACTIVE_VIEW' } : {}),
       elements, omitted,
-      windows: (open?.windows || []).filter(w => !closed(w) && (!proof || (w.hwnd === hwnd && proofWindow(w))) && (!scopedTarget || screenViewTargetMatches(scopedTarget,w))).slice(0, 25).map(w => ({ hwnd: w.hwnd, title: text(w.name, 120), process: text(w.processName, 60) })),
+      windows: (scopedTarget ? [observed.window] : open?.windows || []).filter(w => !closed(w) && (!proof || (w.hwnd === hwnd && proofWindow(w))) && (!scopedTarget || screenViewTargetMatches(scopedTarget,w))).slice(0, 25).map(w => ({ hwnd: w.hwnd, title: text(w.name, 120), process: text(w.processName, 60) })),
       turn: turn.status(holder), ...(picture.reason ? { imageUnavailable: picture.reason } : {}), ...(picture.image ? { image: picture.image } : {}),
     };
   }
@@ -230,7 +230,51 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     return { expected: { title: String(w.name ?? ''), processId: w.processId, ...(type === 'set_value' ? target.content : {}) }, node: same[0] };
   }
 
+  // Internal owner-selection checks; never return contents, pixels, or an actionable view.
+  function selectionAccess(authorize,image){
+    if(typeof authorize!=='function'||typeof image!=='boolean')throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+    authorize();
+    if(!taskEnabled('desktop-observe')||!activeGrant()||(image&&(!taskEnabled('screenshot')||!imagesAllowed())))throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+  }
+  async function inspectSelection(hwnd,authorize,image,target=null){
+    selectionAccess(authorize,image);
+    const [observed,open]=await Promise.all([observeNow(hwnd),windowsNow()]);
+    selectionAccess(authorize,image);
+    const w=observed.window;
+    if(!open||open.credentials||closed(w)||!allowed(activeGrant(),w.processName)||observed.passwordPresent===true||showsSecret(observed)||
+      observed.truncated===true||isPaymentWindow(w.name,nodesOf(observed.root)))throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+    if(w.hwnd!==hwnd||open.windows.filter(item=>item.hwnd===w.hwnd&&item.processId===w.processId&&processKey(item.processName)===processKey(w.processName)&&titleKey(item.name)===titleKey(w.name)).length!==1)
+      throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+    const current=screenViewTargetOf(w);
+    if(target&&!screenViewTargetMatches(target,w))throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+    // Keep only incarnation identity. Never export the UIA tree or credentials.
+    return Object.freeze({hwnd:current.hwnd,processId:current.processId,processName:current.process,name:current.title,
+      processBirth:current.processBirth,windowRuntimeId:current.windowRuntimeId,className:current.className,rect:current.rect});
+  }
   return {
+    /** Server-only owner candidate metadata; no route exposes this to a model. */
+    async activeViewCandidates({authorize,image=false} = {}){
+      selectionAccess(authorize,image);
+      const open=await windowsNow();
+      selectionAccess(authorize,image);
+      if(!open||open.credentials)throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
+      const eligible=open.windows.filter(w=>!closed(w)&&allowed(activeGrant(),w.processName)&&Number.isSafeInteger(w.hwnd)&&w.hwnd>0);
+      const candidates=[], seen=new Set();
+      for(const w of eligible.slice(0,12)){
+        selectionAccess(authorize,image);
+        if(seen.has(w.hwnd))continue;seen.add(w.hwnd);
+        try{candidates.push(await inspectSelection(w.hwnd,authorize,image));}
+        catch(error){selectionAccess(authorize,image);if(!['SCREEN_ACTIVE_VIEW_NOT_GRANTED','SCREEN_WINDOW_NOT_FOUND','SCREEN_CREDENTIAL_WINDOW'].includes(error?.message))throw error;}
+        if(candidates.length>=8)break;
+      }
+      selectionAccess(authorize,image);
+      return candidates;
+    },
+    /** Fresh exact identity required after trusted owner selection; no scope is minted here. */
+    async verifyActiveViewCandidate({selectedWindow,authorize,image=false} = {}){
+      const target=screenViewTargetOf(selectedWindow);
+      return inspectSelection(target.hwnd,authorize,image,target);
+    },
     /** Internal seam only: no endpoint or tool has this method. The approved target is not caller-selected. */
     async seeActiveView({ holder, device, grantId, image = false, authorize } = {}) {
       if (typeof authorize !== 'function') throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);

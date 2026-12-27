@@ -118,17 +118,42 @@ function Get-ProcessNameSafe {
   try { return (Get-Process -Id $ProcessId -ErrorAction Stop).ProcessName } catch { return $null }
 }
 
+# A PID by itself can be reused. Scoped active-view approval requires positive
+# process-incarnation evidence, not a guessed title or an unavailable timestamp.
+function Get-ProcessIdentitySafe {
+  param([int]$ProcessId)
+  $identity = [ordered]@{ processName = $null; processBirth = $null }
+  if ($ProcessId -le 0) { return $identity }
+  try {
+    $process = Get-Process -Id $ProcessId -ErrorAction Stop
+    $identity.processName = $process.ProcessName
+    try {
+      $birth = $process.StartTime.ToUniversalTime().ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
+      if (-not $process.HasExited) { $identity.processBirth = $birth }
+    } catch { }
+  } catch { }
+  return $identity
+}
+
 function Get-WindowDescriptor {
   param($Element)
   $current = $Element.Current
-  $processName = Get-ProcessNameSafe -ProcessId $current.ProcessId
+  $identity = Get-ProcessIdentitySafe -ProcessId $current.ProcessId
   $descriptor = [ordered]@{
     name        = $current.Name
-    processName = $processName
+    processName = $identity.processName
     processId   = [int]$current.ProcessId
+    processBirth = $identity.processBirth
     className   = $current.ClassName
     hwnd        = [int64]$current.NativeWindowHandle
   }
+
+  # UIA runtime identity is evidence for the currently observed window only.
+  # Some providers cannot give it; leave it absent and let scoped selection refuse.
+  try {
+    $runtimeId = @($Element.GetRuntimeId())
+    if ($runtimeId.Count -gt 0) { $descriptor.windowRuntimeId = ($runtimeId -join ',') }
+  } catch { }
 
   # Top-level geometry is observation evidence, not an actuation target. It lets
   # the perception layer derive a fresh visual ROI after a window has moved,

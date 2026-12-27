@@ -589,6 +589,19 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
       authorize();
       return result;
     },
+    /** Internal candidate read and admission-bound verifier. The closure never leaves the server. */
+    async activeViewCandidates({image=false} = {}){
+      const { authorize }=screenAccess('read');
+      if(!screen||typeof screen.activeViewCandidates!=='function'||typeof screen.verifyActiveViewCandidate!=='function')throw refuse('SCREEN_NOT_AVAILABLE',503);
+      const candidates=await screen.activeViewCandidates({authorize,image});
+      authorize();
+      return {candidates,verify:async selectedWindow=>{
+        authorize();
+        const result=await screen.verifyActiveViewCandidate({selectedWindow,authorize,image});
+        authorize();
+        return result;
+      }};
+    },
     /** Internal scoped reader seam; no route exposes it until trusted local issuance is wired. */
     async screenSeeActiveView({ holder, device, grantId, image = false } = {}) {
       const { authorize } = screenAccess('read');

@@ -11,16 +11,19 @@ const deviceOk = s => typeof s === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(s);
 const processKey = s => typeof s === 'string' && s.length <= 120 ? s.toLowerCase().replace(/\.exe$/, '') : '';
 const rectOf = r => r && ['x','y','width','height'].every(k => Number.isFinite(r[k])) && r.width > 0 && r.height > 0
   ? {x:r.x,y:r.y,width:r.width,height:r.height} : null;
-function targetOf(w) {
+const processBirthOk = v => typeof v==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,7}Z$/.test(v) && Number.isFinite(Date.parse(v));
+const runtimeIdOk = v => typeof v==='string' && v.length<=160 && /^-?\d+(?:,-?\d+)*$/.test(v);
+export function screenViewTargetOf(w) {
   const process = processKey(w?.processName), rect = rectOf(w?.rect), title = w?.name;
-  if (!positiveInt(w?.hwnd) || !positiveInt(w?.processId) || !process || typeof title !== 'string' || !title || title.length > 300 || !rect) throw denied();
-  return Object.freeze({hwnd:w.hwnd,processId:w.processId,process,title,rect:Object.freeze(rect)});
+  const processBirth=w?.processBirth, windowRuntimeId=w?.windowRuntimeId, className=w?.className;
+  if (!positiveInt(w?.hwnd) || !positiveInt(w?.processId) || !process || typeof title !== 'string' || !title || title.length > 300 || !rect || !processBirthOk(processBirth) || !runtimeIdOk(windowRuntimeId) || typeof className!=='string' || !className || className.length>160) throw denied();
+  return Object.freeze({hwnd:w.hwnd,processId:w.processId,process,title,processBirth,windowRuntimeId,className,rect:Object.freeze(rect)});
 }
 export function screenViewTargetMatches(target, w) {
   try {
-    const current = targetOf(w);
+    const current = screenViewTargetOf(w);
     return current.hwnd === target.hwnd && current.processId === target.processId && current.process === target.process &&
-      current.title === target.title && ['x','y','width','height'].every(k => current.rect[k] === target.rect[k]);
+      current.title === target.title && current.processBirth===target.processBirth && current.windowRuntimeId===target.windowRuntimeId && current.className===target.className && ['x','y','width','height'].every(k => current.rect[k] === target.rect[k]);
   } catch { return false; }
 }
 
@@ -33,7 +36,7 @@ export function createScreenViewGrants({ now = Date.now } = {}) {
     approveLocalSelection({ holder, device, selectedWindow, image = false, ttlMs } = {}) {
       const at = sweep();
       if (!holderOk(holder) || !deviceOk(device) || typeof image !== 'boolean' || !positiveInt(ttlMs) || ttlMs > MAX_MS || grants.size >= MAX_ACTIVE) throw denied();
-      const target = targetOf(selectedWindow), id = randomUUID();
+      const target = screenViewTargetOf(selectedWindow), id = randomUUID();
       if (!Number.isSafeInteger(at) || !Number.isSafeInteger(at + ttlMs)) throw denied();
       grants.set(id, Object.freeze({holder,device,target,image,issuedAt:at,expiresAt:at+ttlMs}));
       return id;
