@@ -134,7 +134,7 @@ export default {
       return new Response(challenge, { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
     }
     if (url.pathname === '/robots.txt') return new Response(ROBOTS, { headers: { 'content-type': 'text/plain' } });
-    if (url.pathname === SETUP_EXE) return Response.redirect(SETUP_URL, 302);
+    if (url.pathname.toLowerCase() === SETUP_EXE.toLowerCase()) return Response.redirect(SETUP_URL, 302);
     // Resolve the release version from the deployed manifest; the installers still verify the SHA-256.
     if (RELEASE_ZIPS.has(url.pathname)) {
       const asset = await env.ASSETS.fetch(request);
