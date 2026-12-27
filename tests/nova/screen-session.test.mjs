@@ -406,3 +406,23 @@ test('explicit active view uses real workspace scope admission and rechecks mand
   await assert.rejects(ws.screenSeeActiveView(args),/SCREEN_WORKSPACE_ACCESS_CHANGED/);
   assert.equal(d.log.length,0);
 });
+
+test('scoped reviewer proof accepts the exact observed Swedish Notepad title, not lookalikes', async () => {
+  const d=desktop();
+  const valid='JACO-HARNESS-SCREEN-TEST.txt - Anteckningar++';
+  d.windows[0].name=valid;
+  const v=await d.session.see({holder:'reviewer',proof:true});
+  assert.equal(v.window.title,valid);
+  assert.equal(v.scope,'SYNTHETIC_SCREEN_TEST');
+  assert.equal(v.control,'TEST_READ_ONLY');
+  assert.deepEqual(v.windows.map(x=>x.hwnd),[7]);
+  assert.ok(v.image && v.elements.every(e=>e.can.length===0));
+  await assert.rejects(d.session.act({holder:'reviewer',viewId:v.viewId,element:numberOf(v,'Body'),action:'type',text:'not allowed'}),/SCREEN_PROOF_READ_ONLY/);
+  for (const bad of ['JACO-HARNESS-SCREEN-TEST.txt - Anteckningar+','JACO-HARNESS-SCREEN-TEST.txt - Anteckningar+++','JACO-HARNESS-SCREEN-TEST.txt - Notepad++','OTHER.txt - Anteckningar++','JACO-HARNESS-SCREEN-TEST.txt.bak - Anteckningar++']) {
+    d.windows[0].name=bad;
+    await assert.rejects(d.session.see({holder:'reviewer',proof:true}),/SCREEN_PROOF_WINDOW_REQUIRED/);
+  }
+  d.windows[0].name=valid;d.windows[0].processName='notepad++';
+  await assert.rejects(d.session.see({holder:'reviewer',proof:true}),/SCREEN_PROOF_WINDOW_REQUIRED/);
+  assert.equal(d.log.length,0);
+});
