@@ -2219,14 +2219,21 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
     {id:'bbbbbbbbbbbbbbbbbbbbbb22222222',connectionRef:'222222222222',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000200,lastUsedAt:1700000300},
   ];
   const hosts=[{deviceId:PC,label:'Online device',online:true},{deviceId:PC2,label:'Offline device',online:false}];
-  async function open({owner=true,networkFailure=false,refreshFailure=false,taskPreview=false}={}){
+  async function open({owner=true,networkFailure=false,refreshFailure=false,taskPreview=false,delayedTask=false,multipleOnline=false}={}){
     const element=tag=>({tag,hidden:false,textContent:'',children:[],handlers:{},setAttribute(){},append(...x){for(const c of x){this.children.push(c);if(typeof c==='object')c.parent=this;}},replaceChildren(...x){this.children=[];this.append(...x);},remove(){this.parent.children=this.parent.children.filter(c=>c!==this);},addEventListener(kind,f){this.handlers[kind]=f;}});
     const ids={},$=id=>ids[id]||=(element(id));$('granted').hidden=true;
-    const posts=[],pending=structuredClone(grants);if(taskPreview)pending[0].scopes.push('jaco.write');let failedRefresh=false;
+    const posts=[],pending=structuredClone(grants);if(taskPreview)pending[0].scopes.push('jaco.write');let failedRefresh=false,waitReads=0,listReads=0;
     const fetch=async(route,options={})=>{
       const response=(status,body)=>({ok:status===200,status,json:async()=>body});
-      if(route==='/link/v1/assistants')return failedRefresh?response(500,{}):response(200,{assistants:pending,ownerDiagnosticPreview:owner,ownerSelectedTaskPreview:taskPreview});
-      if(route==='/link/v1/hosts')return response(200,{hosts});
+      if(route==='/link/v1/assistants'){
+        listReads++;const intent=pending[0].screenViewIntent;
+        if(delayedTask&&intent&&['DELIVERY_ATTEMPTED','SELECTION_ATTEMPTED'].includes(intent.delivery)&&++waitReads===2){
+          if(intent.delivery==='DELIVERY_ATTEMPTED')Object.assign(intent,{delivery:'HOST_RECEIVED_PENDING_UI',candidateExpiresAtMs:Date.now()+50000,candidates:[{token:'a'.repeat(32),label:'Synthetic browser',process:'chrome'}]});
+          else intent.delivery='HOST_SCOPE_SELECTED';
+        }
+        return failedRefresh?response(500,{}):response(200,{assistants:pending,ownerDiagnosticPreview:owner,ownerSelectedTaskPreview:taskPreview});
+      }
+      if(route==='/link/v1/hosts')return response(200,{hosts:multipleOnline?hosts.map(h=>({...h,online:true})):hosts});
       posts.push({route,body:JSON.parse(options.body)});
       if(networkFailure)throw Error('uncertain fixture');
       if(route==='/link/v1/assistants/diagnostics'){
@@ -2239,16 +2246,17 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
       if(route==='/link/v1/assistants/active-view'){
         const {id,deviceId,scope,task}=posts.at(-1).body;
         pending.find(a=>a.id===id).screenViewIntent={state:'PENDING_LOCAL_SELECTION',deviceId,scope,expiresAtMs:Date.now()+900000,
-          ...(task?{task,delivery:'HOST_RECEIVED_PENDING_UI',candidateExpiresAtMs:Date.now()+50000,candidates:[{token:'a'.repeat(32),label:'Synthetic browser',process:'chrome'}]}:{})};
+          ...(task?{task,...(delayedTask?{delivery:'DELIVERY_ATTEMPTED'}:{delivery:'HOST_RECEIVED_PENDING_UI',candidateExpiresAtMs:Date.now()+50000,candidates:[{token:'a'.repeat(32),label:'Synthetic browser',process:'chrome'}]})}:{})};
+        waitReads=0;
       }
       if(route==='/link/v1/assistants/active-view/revoke')delete pending.find(a=>a.id===posts.at(-1).body.id).screenViewIntent;
-      if(route==='/link/v1/assistants/active-view/select')pending.find(a=>a.id===posts.at(-1).body.id).screenViewIntent.delivery='HOST_SCOPE_SELECTED';
+      if(route==='/link/v1/assistants/active-view/select'){pending.find(a=>a.id===posts.at(-1).body.id).screenViewIntent.delivery=delayedTask?'SELECTION_ATTEMPTED':'HOST_SCOPE_SELECTED';waitReads=0;}
       return response(200,{});
     };
-    const run=new Function('document','navigator','location','fetch','getSelection','return (async()=>{'+script+'})()');
-    await run({getElementById:$,createElement:element,createTextNode:text=>({textContent:text}),querySelectorAll:()=>[],documentElement:{}},{language:'en'},{origin:ORIGIN},fetch,()=>({}));
+    const run=new Function('document','navigator','location','fetch','getSelection','setTimeout','return (async()=>{'+script+'})()');
+    await run({getElementById:$,createElement:element,createTextNode:text=>({textContent:text}),querySelectorAll:()=>[],documentElement:{}},{language:'en'},{origin:ORIGIN},fetch,()=>({}),resolve=>queueMicrotask(resolve));
     await new Promise(resolve=>setTimeout(resolve,10));
-    return {$,posts};
+    return {$,posts,get listReads(){return listReads;}};
   }
   const ordinary=await open({owner:false});
   assert.equal(ordinary.$('list').children[0].children.length,2);
@@ -2258,8 +2266,9 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
   assert.match(rows[0].children[0].children[1].textContent,/111111111111/);
   assert.match(rows[1].children[0].children[1].textContent,/222222222222/);
   const controls=rows[1].children[2],select=controls.children[0].children[0],start=controls.children[1];
-  assert.equal(start.disabled,true);
+  assert.equal(start.disabled,false);assert.equal(select.value,PC);assert.equal(x.posts.length,0,'preselection is not a grant');
   assert.deepEqual(select.children.map(o=>o.value),['',PC]);
+  select.value='';select.handlers.change();assert.equal(start.disabled,true);
   await start.handlers.click();assert.equal(x.posts.length,0,'no automatic or empty grant');
   select.value=PC;select.handlers.change();
   await start.handlers.click();
@@ -2280,16 +2289,16 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
   assert.match(y.$('account').textContent,/Outcome could not be confirmed.*Reload/);
    const z=await open();
    const p=z.$('list').children[0].children[2],target=p.children[0].children[0],proof=p.children[4];
-   assert.equal(proof.disabled,true);
-   await proof.handlers.click();assert.equal(z.posts.length,0);
+   assert.equal(proof.disabled,false);assert.equal(target.value,PC);assert.equal(z.posts.length,0);
+   target.value='';target.handlers.change();await proof.handlers.click();assert.equal(z.posts.length,0);
    target.value=PC;target.handlers.change();
    await proof.handlers.click();
    assert.deepEqual(z.posts,[{route:'/link/v1/assistants/diagnostics',body:{id:grants[0].id,deviceId:PC,mode:'screen-proof'}}]);
    assert.match(z.$('list').children[0].children[2].children[3].textContent,/Private screen proof active/);
    const v=await open();
    const group=v.$('list').children[0].children[2],pcSelect=group.children[0].children[0],scope=group.children[6].children[0],request=group.children[7];
-   assert.equal(request.disabled,true);assert.equal(scope.value,'read');
-   await request.handlers.click();assert.equal(v.posts.length,0);
+   assert.equal(request.disabled,false);assert.equal(pcSelect.value,PC);assert.equal(scope.value,'read');assert.equal(v.posts.length,0);
+   pcSelect.value='';pcSelect.handlers.change();await request.handlers.click();assert.equal(v.posts.length,0);
    pcSelect.value=PC;pcSelect.handlers.change();scope.value='read-image';await request.handlers.click();
    assert.deepEqual(v.posts,[{route:'/link/v1/assistants/active-view',body:{id:grants[0].id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'}}]);
    const pendingView=v.$('list').children[0].children[2];
@@ -2297,7 +2306,7 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
    assert.equal(pendingView.children[7].disabled,true);assert.equal(pendingView.children[8].hidden,false);
    await pendingView.children[8].handlers.click();
    assert.deepEqual(v.posts[1],{route:'/link/v1/assistants/active-view/revoke',body:{id:grants[0].id}});
-   const tv=await open({taskPreview:true});const taskGroup=tv.$('list').children[0].children[2],taskPc=taskGroup.children[0].children[0],taskScope=taskGroup.children[6].children[0],taskFields=taskGroup.children[7],taskRequest=taskGroup.children[8];
+   const tv=await open({taskPreview:true,delayedTask:true});const taskGroup=tv.$('list').children[0].children[2],taskPc=taskGroup.children[0].children[0],taskScope=taskGroup.children[6].children[0],taskFields=taskGroup.children[7],taskRequest=taskGroup.children[8];
    taskPc.value=PC;taskPc.handlers.change();taskScope.value='task-image';taskScope.handlers.change();
    assert.equal(taskFields.hidden,false);await taskRequest.handlers.click();assert.equal(tv.posts.length,0,'no action rights inferred');
    taskFields.children[1].children[0].checked=true;taskFields.children[6].children[0].value='2';taskFields.children[7].children[0].checked=true;
@@ -2308,6 +2317,13 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
    await taskApprove.handlers.click();assert.equal(tv.posts.length,1);
    const chooser=chooserLabel.children[0];chooser.value='a'.repeat(32);chooser.handlers.change();await taskApprove.handlers.click();
    assert.equal(tv.posts[1].body.confirm,'approve-selected-task');assert.equal(tv.posts[1].body.token,'a'.repeat(32));
+   assert.equal(tv.posts.length,2,'bounded GET polling never repeats either owner POST');assert.equal(tv.listReads,5,'initial read and two delayed acknowledgements');
+   const selectedTask=tv.$('list').children[0].children[2];
+   assert.ok(selectedTask.children.some(e=>/No new approval.*maximum 2.*expires at/.test(e.textContent)));
+   assert.ok(selectedTask.children.some(e=>e.textContent==='Revoke screen mandate'&&!e.hidden));
+   assert.ok(selectedTask.children.some(e=>e.textContent.startsWith('Request local window selection')&&e.disabled));
+   const multi=await open({multipleOnline:true});const mc=multi.$('list').children[0].children[2];
+   assert.equal(mc.children[1].disabled,true);assert.equal(multi.posts.length,0,'multiple devices still require an explicit choice');
    const uncertain=await open({networkFailure:true});
    const ug=uncertain.$('list').children[0].children[2],ud=ug.children[0].children[0],ur=ug.children[7];ud.value=PC;ud.handlers.change();
    await ur.handlers.click();assert.equal(ur.disabled,true);assert.equal(uncertain.posts.length,1);
@@ -2600,6 +2616,10 @@ test('owner active-view selected scope is exact-grant, device-bound, read-only a
   const good=await w.call(token,'jaco_see',{computer:PC});
   assert.equal(good.structuredContent.scope,'EXPLICIT_ACTIVE_VIEW');assert.equal(good.content.find(x=>x.type==='image')?.data,png);
   assert.equal(pc.seen.length,1);assert.equal(pc.seen[0].type,'owner_screen_read_dispatch');
+  const reuse=await w.call(token,'jaco_see',{computer:PC});assert.equal(reuse.content.find(x=>x.type==='image')?.data,png);
+  assert.equal(pc.seen.length,2,'same owner selection permits another fresh read without approval');
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).expiresAtMs,stored.expiresAtMs,'read does not renew mandate');
+  assert.equal(pc.screenIntents.length,2,'no new intent or selection message');
   late=true;
   const denied=await w.call(token,'jaco_see',{computer:PC});
   assert.ok(!denied.content.some(x=>x.type==='image'));assert.ok(!JSON.stringify(denied).includes('Synthetic field'));

@@ -45,12 +45,15 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
       field.className='diagnostic-controls';status.setAttribute('role','status');status.setAttribute('aria-live','polite');
       label.textContent=t('Dator för privat diagnostik: ', 'Computer for private diagnostics: ');
       const choose=document.createElement('option');choose.value='';choose.textContent=t('Välj ansluten dator','Choose online computer');select.append(choose);
-      for(const h of hosts.filter(h=>h.online)){
+      const onlineHosts=hosts.filter(h=>h.online);
+      for(const h of onlineHosts){
         const option=document.createElement('option');option.value=h.deviceId;option.textContent=h.label||h.name||h.deviceId;select.append(option);
       }
+      // Preselecting an unambiguous device is display-only, never an authorization.
+      if(onlineHosts.length===1)select.value=onlineHosts[0].deviceId;
       label.append(select);
-      start.type='button';start.className='secondary';start.textContent=t('Tillåt diagnostik i 15 min','Allow diagnostics for 15 min');start.disabled=true;
-      if(screenProof){screenProof.type='button';screenProof.className='secondary';screenProof.textContent=t('Tillåt privat bildprov i 15 min','Allow private screen proof for 15 min');screenProof.disabled=true;}
+      start.type='button';start.className='secondary';start.textContent=t('Tillåt diagnostik i 15 min','Allow diagnostics for 15 min');start.disabled=!select.value;
+      if(screenProof){screenProof.type='button';screenProof.className='secondary';screenProof.textContent=t('Tillåt privat bildprov i 15 min','Allow private screen proof for 15 min');screenProof.disabled=!select.value;}
       select.addEventListener('change',()=>{start.disabled=!select.value;if(screenProof)screenProof.disabled=!select.value;if(viewRequest)viewRequest.disabled=!select.value||intentActive;});
       stop.type='button';stop.className='secondary';stop.textContent=t('Avsluta diagnostik','End diagnostics');
       const active=a.diagnosticPreview&&a.diagnosticPreview.expiresAtMs>Date.now();
@@ -79,7 +82,10 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
           acknowledged=true;
           // A successful POST is not a failed change if the refresh fails.
           // An ambiguous POST must not invite another lease creation.
-          if(await load()!==true)throw Error('REFRESH_REQUIRED');
+          const watch=path==='/link/v1/assistants/active-view'?{id:body.id,want:'candidates'}:
+            path==='/link/v1/assistants/active-view/select'?{id:body.id,want:'selection'}:null;
+          if(watch)output.textContent=t('Begäran mottagen. Hämtar datorns status...','Request acknowledged. Reading computer status...');
+          if(await load(watch)!==true)throw Error('REFRESH_REQUIRED');
         }catch{
           const message=acknowledged?
             t('Ändringen mottogs men status kunde inte läsas. Ladda om sidan innan nästa ändring.','Change acknowledged but status could not be refreshed. Reload the page before changing it again.'):
@@ -116,8 +122,9 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
           navigation.type='checkbox';const nav=document.createElement('label');nav.append(navigation,document.createTextNode(t('Tillåt navigering till andra sidor i exakt samma webbläsarfönster','Allow navigation to other pages in exactly the same browser window')));taskFields.append(nav);
           viewScope.addEventListener('change',()=>{taskFields.hidden=!taskMode(viewScope.value)||Boolean(intentActive);});
         }
-        viewRequest.type='button';viewRequest.className='secondary';viewRequest.textContent=t('Begär lokalt fönsterval i 15 min','Request local window selection for 15 min');viewRequest.disabled=true;
+        viewRequest.type='button';viewRequest.className='secondary';viewRequest.textContent=t('Begär lokalt fönsterval i 15 min','Request local window selection for 15 min');viewRequest.disabled=!select.value||intentActive;
         viewCancel.type='button';viewCancel.className='secondary';viewCancel.textContent=t('Dra tillbaka begäran','Withdraw request');viewCancel.hidden=!intentActive;
+        if(intentActive&&a.screenViewIntent.delivery==='HOST_SCOPE_SELECTED')viewCancel.textContent=t('Dra tillbaka skärmmandatet','Revoke screen mandate');
         viewStatus.setAttribute('role','status');viewStatus.setAttribute('aria-live','polite');
         const intentHost=intentActive?hosts.find(h=>h.deviceId===a.screenViewIntent.deviceId):null;
         const deliveryText=a.screenViewIntent?.delivery==='HOST_DISCONNECTED'?
@@ -130,7 +137,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
         viewStatus.textContent=intentActive?
           t('Begäran sparad för ','Request recorded for ')+(intentHost?.label||intentHost?.name||t('vald dator','selected computer'))+
           deliveryText+t(' Ingen skärmåtkomst är aktiverad. Gäller till ',' No screen access is enabled. Expires at ')+new Date(a.screenViewIntent.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):
-          t('Endast en begäran: skärmåtkomst kräver separat lokalt godkännande i en kommande runtime. Ingen bild eller styrning aktiveras här.','Request only: screen access requires separate local approval in a future runtime. No image or control is enabled here.');
+          t('Välj dator och omfattning. Ett uttryckligt fönsterval krävs en gång; samma godkända uppdrag kan sedan användas till förfallotiden utan nya godkännanden inom omfattningen.','Choose the computer and scope. One explicit window selection is required; the same approved task can then be reused until expiry without another approval within scope.');
         viewRequest.addEventListener('click',()=>{
           if(!select.value||intentActive)return;
           if(taskMode(viewScope.value)&&taskAllowed){
@@ -164,7 +171,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
           }
         }
         if(intentActive&&['SELECTION_ATTEMPTED','HOST_SCOPE_SELECTED','HOST_SELECTION_REFUSED'].includes(pending.delivery)){
-          viewStatus.textContent=pending.delivery==='HOST_SCOPE_SELECTED'?taskMode(pending.scope)?t('Datorn har bekräftat det avgränsade uppdraget. Läs om verktygslistan; faktiska åtgärder måste fortfarande verifieras.','Host confirmed the bounded task. Refresh the tool list; actual actions still need verification.'):t('Datorn har bekräftat det avgränsade läsvalet. Ingen bild eller styrning har ännu verifierats.','Host confirmed the scoped read selection. No image or control has yet been verified.'):
+          viewStatus.textContent=pending.delivery==='HOST_SCOPE_SELECTED'?taskMode(pending.scope)?t('Datorn har bekräftat samma avgränsade uppdrag. Inga nya godkännanden för tillåtna åtgärder inom mandatet. Läs om verktygslistan; faktiska åtgärder måste fortfarande verifieras.','Host confirmed the bounded task. No new approval for allowed actions within this mandate. Refresh the tool list; actual actions still need verification.')+' '+pending.task.actions.join(', ')+' · '+t('högst','maximum')+' '+pending.task.actionLimit+' · '+t('giltigt till','expires at')+' '+new Date(pending.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):t('Datorn har bekräftat det avgränsade läsvalet. Samma läsmandat kan användas igen. Läs om verktygslistan; ingen bild eller styrning har ännu verifierats.','Host confirmed the scoped read selection. Reuse this read mandate. Refresh the tool list; no image or control has yet been verified.')+' '+t('giltigt till','expires at')+' '+new Date(pending.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):
             pending.delivery==='HOST_SELECTION_REFUSED'?t('Datorn avvisade valet. Dra tillbaka och försök på nytt.','Host refused the selection. Withdraw and try again.'):
             t('Valet skickat. Inväntar datorns kvitto.','Selection sent. Awaiting host receipt.');
           const update=document.createElement('button');update.type='button';update.className='secondary';update.textContent=t('Uppdatera status','Refresh status');update.addEventListener('click',()=>load());field.append(update);
@@ -175,13 +182,25 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
     return row;
   }));
 }
-async function load() {
-  const r = await fetch('/link/v1/assistants', { cache: 'no-store' });
+async function load(watch=null) {
+  let r = await fetch('/link/v1/assistants', { cache: 'no-store' });
   if (r.status === 401) return say(t('Logga in för att se vilka assistenter som har åtkomst.', 'Sign in to see which assistants have access.'), login, t('Logga in med Google', 'Sign in with Google'));
   if (r.status === 403) return say(t('JACO Cloud är i privat förhandsversion och ditt konto har inte tillgång än.', 'JACO Cloud is in private preview and your account does not have access yet.'), login, t('Byt konto', 'Switch account'));
   if (r.status === 503) return say(t('Anslutning av assistenter är inte påslagen ännu.', 'Connecting assistants is not turned on yet.'));
   if (!r.ok) throw Error();
-  const { assistants, ownerDiagnosticPreview, ownerSelectedTaskPreview } = await r.json();
+  let data=await r.json();
+  // Only after an explicit acknowledged POST: a bounded read-only wait for the
+  // exact grant's host receipt/candidates. Never repeat or renew a mutation.
+  for(let i=0;watch&&data.ownerDiagnosticPreview===true&&i<5;i++){
+    const intent=data.assistants?.find(a=>a.id===watch.id)?.screenViewIntent;
+    if(!intent||intent.expiresAtMs<=Date.now()||['HOST_SCOPE_SELECTED','HOST_SELECTION_REFUSED','HOST_DISCONNECTED'].includes(intent.delivery)||
+      (watch.want==='candidates'&&intent.delivery==='HOST_RECEIVED_PENDING_UI'&&intent.candidates?.length&&intent.candidateExpiresAtMs>Date.now()))break;
+    await new Promise(resolve=>setTimeout(resolve,300));
+    r=await fetch('/link/v1/assistants',{cache:'no-store'});
+    if(!r.ok)throw Error('REFRESH_REQUIRED');
+    data=await r.json();
+  }
+  const { assistants, ownerDiagnosticPreview, ownerSelectedTaskPreview } = data;
   const hosts = await fetch('/link/v1/hosts', { cache: 'no-store' }).then(x => x.ok ? x.json() : null).catch(() => null);
   const online = (hosts?.hosts || []).filter(h => h.online).length;
   if (!hosts) say(t('Datorns status kunde inte läsas.', 'The computer’s status could not be read.'));
