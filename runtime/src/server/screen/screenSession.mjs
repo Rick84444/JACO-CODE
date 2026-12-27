@@ -196,6 +196,10 @@ export function createScreenSession({ observe, listWindows, execute, grant, fram
     // Consent is checked again after the last asynchronous boundary before delivery.
     authorize();
     check(observed.window);
+    // The chosen window can become a credential/payment page after approval.
+    // A selected scope then withholds the entire view, not only its picture.
+    if(activeView&&(!open||open.credentials||observed.passwordPresent===true||showsSecret(observed)||
+      observed.truncated===true||isPaymentWindow(observed.window.name,nodesOf(observed.root))))throw refuse('SCREEN_ACTIVE_VIEW_NOT_GRANTED',403);
     if (!taskEnabled('desktop-observe')) throw refuse('SCREEN_TURNED_OFF_BY_OPERATOR', 403);
     if (picture.image && (!imagesAllowed() || !taskEnabled('screenshot'))) {
       delete picture.image;

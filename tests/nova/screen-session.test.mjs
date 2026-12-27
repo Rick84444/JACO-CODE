@@ -382,6 +382,18 @@ test('explicit active view: target drift or grant revocation in flight withholds
     assert.equal(d.log.length,0);
   }
 });
+test('explicit active view: password or payment appearing after selection withholds all semantic facts and pixels',async()=>{
+  for(const image of [false,true]){
+    const {d,args}=scopedDesktop({image});let frames=0;d.frame=()=>{frames++;throw Error('must not capture')};
+    d.windows[0].children.push(field('Password',{isPassword:true}));
+    await assert.rejects(d.session.seeActiveView(args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);assert.equal(frames,0);
+    d.windows[0].children.pop();d.windows[0].children.push(button('Pay now'),field('Card number'));
+    await assert.rejects(d.session.seeActiveView(args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);assert.equal(frames,0);
+  }
+  const {d,args}=scopedDesktop();const frame=d.frame;
+  d.frame=()=>{d.windows[0].children.push(field('Password',{isPassword:true}));return frame();};
+  await assert.rejects(d.session.seeActiveView(args),/SCREEN_ACTIVE_VIEW_NOT_GRANTED/);
+});
 test('explicit active view: wrong target before capture and stale frame never leak pixels',async()=>{
   const changed=scopedDesktop();changed.d.windows[0].name='PRIVATE_NEW_TITLE';
   let captures=0;changed.d.frame=()=>{captures++;throw Error('must not capture')};
