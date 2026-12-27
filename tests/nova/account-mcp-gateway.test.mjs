@@ -2549,3 +2549,16 @@ test('owner active-view intent is exact-grant, typed read-only scope, device-bou
   assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
 });
 
+test('verified jaco_plan projects only fixed Nova board tick status and timestamp',async()=>{
+ const w=world(),token=(await w.connect('owner')).tokens.access_token;
+ let observation={state:'IDLE',reason:'WAITING_FOR_CAPABLE_EXECUTOR',observedAt:1700000000000,private:'private token'};
+ await w.pc('owner',async rpc=>{assert.equal(rpc.path,'/api/aura/plan');return {status:200,body:{success:true,plans:[],novaBoardTick:observation}};});
+ const result=(await w.call(token,'jaco_plan')).structuredContent;
+ assert.deepEqual(result.novaBoardTick,{state:'IDLE',reason:'WAITING_FOR_CAPABLE_EXECUTOR',observedAt:1700000000000});
+ assert.ok(!JSON.stringify(result).includes('private token'));
+ observation={state:'FAILED',reason:'raw private error',observedAt:1700000000000};
+ const failure=(await w.call(token,'jaco_plan')).structuredContent;
+ assert.deepEqual(failure.novaBoardTick,{state:'FAILED',reason:null,observedAt:1700000000000});
+ observation={state:'unknown private payload',observedAt:1700000000000};
+ assert.equal((await w.call(token,'jaco_plan')).structuredContent.novaBoardTick,undefined);
+});

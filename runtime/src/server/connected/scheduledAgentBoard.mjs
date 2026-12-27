@@ -333,11 +333,13 @@ export function createScheduledAgentBoard({
 
     // 3. The highest-ranked executable move across active missions, reserved atomically.
     const missions = db.prepare("SELECT id,created_at FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN') ORDER BY created_at").all();
+    let capabilityMismatch = false;
     const candidates = missions.flatMap(m => {
       const rows = refresh(m.id);
       const byKey = new Map(rows.map(row => [row.key, row]));
       return rankStrategicMoves(strategicBoard(m.id, rows))
-        .filter(r => r.executable && byKey.get(r.stepId)?.status === 'READY' && capable(byKey.get(r.stepId).contract, capabilities))
+        .filter(r => r.executable && byKey.get(r.stepId)?.status === 'READY')
+        .filter(r => { const eligible=capable(byKey.get(r.stepId).contract, capabilities); if (!eligible && agent === 'computer:nova') capabilityMismatch=true; return eligible; })
         .map(r => ({ missionId: m.id, key: r.stepId, score: r.score, created: m.created_at }));
     }).sort((a, b) => b.score - a.score || a.created - b.created);
     for (const c of candidates) {
@@ -358,7 +360,7 @@ export function createScheduledAgentBoard({
 
     const held = db.prepare("SELECT mission_id,key,title FROM board_moves WHERE status='HELD'").all();
     return { schema: 'jaco.agent-blueprint/v1', agent, trigger, blueprint_version: version(),
-      assignment: { mode: 'idle', reason: held.length ? 'WAITING_ON_OPERATOR_APPROVAL' : 'NO_EXECUTABLE_MOVE' },
+      assignment: { mode: 'idle', reason: held.length ? 'WAITING_ON_OPERATOR_APPROVAL' : capabilityMismatch ? 'WAITING_FOR_CAPABLE_EXECUTOR' : 'NO_EXECUTABLE_MOVE' },
       waiting_on_operator: held, other_agents: others(null) };
   }
 
