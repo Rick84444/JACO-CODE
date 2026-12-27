@@ -106,9 +106,16 @@ function show(assistants, diagnostics = false, hosts = []) {
         viewCancel.type='button';viewCancel.className='secondary';viewCancel.textContent=t('Dra tillbaka begäran','Withdraw request');viewCancel.hidden=!intentActive;
         viewStatus.setAttribute('role','status');viewStatus.setAttribute('aria-live','polite');
         const intentHost=intentActive?hosts.find(h=>h.deviceId===a.screenViewIntent.deviceId):null;
+        const deliveryText=a.screenViewIntent?.delivery==='HOST_DISCONNECTED'?
+          t('. Datorns anslutning har stängts. Dra tillbaka och begär på nytt.','. Host session ended. Withdraw and request again.'):
+          a.screenViewIntent?.delivery==='HOST_RECEIVED_PENDING_UI'?
+          t('. Datorns mottagningskvitto är registrerat. Inväntar lokalt val, inte godkänt.','. Host receipt recorded. Awaiting local selection, not approved.'):
+          a.screenViewIntent?.delivery==='DELIVERY_ATTEMPTED'?
+            t('. Leveransförsök registrerat, inget mottagningskvitto ännu.','. Delivery attempt recorded, no host receipt yet.'):
+            t('. Endast sparad, ännu inte levererad till datorn.','. Stored only, not delivered to the computer yet.');
         viewStatus.textContent=intentActive?
           t('Begäran sparad för ','Request recorded for ')+(intentHost?.label||intentHost?.name||t('vald dator','selected computer'))+
-          t('. Endast sparad, ännu inte levererad till datorn. Väntar på lokalt fönsterval och godkännande. Ingen skärmåtkomst är aktiverad. Gäller till ','. Stored only, not delivered to the computer yet. Waiting for local window selection and approval. No screen access is enabled. Expires at ')+new Date(a.screenViewIntent.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):
+          deliveryText+t(' Ingen skärmåtkomst är aktiverad. Gäller till ',' No screen access is enabled. Expires at ')+new Date(a.screenViewIntent.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):
           t('Endast en begäran: skärmåtkomst kräver separat lokalt godkännande i en kommande runtime. Ingen bild eller styrning aktiveras här.','Request only: screen access requires separate local approval in a future runtime. No image or control is enabled here.');
         viewRequest.addEventListener('click',()=>{if(select.value&&!intentActive&&['read','read-image'].includes(viewScope.value))return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:viewScope.value,confirm:'request-local-selection'},viewStatus);});
         viewCancel.addEventListener('click',()=>{if(intentActive)return send('/link/v1/assistants/active-view/revoke',{id:a.id},viewStatus);});

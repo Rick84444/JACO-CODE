@@ -51,7 +51,9 @@ export function createAccountLink({ namespace, sub, expiresAt, exempt = false, n
           catch { return finish('OUTCOME_UNKNOWN'); }
           if (result?.id !== rpc.id) return;
           if (!validateHostResponse(result)) return finish('OUTCOME_UNKNOWN');
-          finish(null, { status: result.status, body: result.body });
+          // The computer may name the apps that have a message waiting; an older one never does.
+          const mail = Array.isArray(result.mail) ? result.mail.filter(app => typeof app === 'string' && app.length <= 40).slice(0, 8) : [];
+          finish(null, { status: result.status, body: result.body, ...(mail.length ? { mail } : {}) });
         });
         ws.addEventListener('close', () => finish('OUTCOME_UNKNOWN'));
         ws.addEventListener('error', () => finish('OUTCOME_UNKNOWN'));
