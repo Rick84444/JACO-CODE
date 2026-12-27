@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { chatUrl as cleanChatUrl } from '../../lib/chatLink.mjs';
 
 export const MEMORY_MAX_ENTRIES = 1000;
 export const MEMORY_MAX_TEXT = 2000;
@@ -39,9 +40,11 @@ export function createSharedMemory({ file, now = () => new Date() }) {
     fs.renameSync(tmp, file);
   };
   const fail = code => Object.assign(new Error(code), { status: 400 });
+  const chatName = value => String(value || '').replace(/[^\p{L}\p{N} ._:#-]/gu, '').slice(0, 60);
+  const linksOf = state => state.chatLinks && typeof state.chatLinks === 'object' && !Array.isArray(state.chatLinks) ? state.chatLinks : {};
   return {
-    /** @param {{text?:any, kind?:string, chat?:any, source?:any, goalId?:any}} [input] */
-    add({ text, kind = 'note', chat = '', source = 'assistant', goalId = '' } = {}) {
+    /** @param {{text?:any, kind?:string, chat?:any, source?:any, goalId?:any, chatUrl?:any}} [input] */
+    add({ text, kind = 'note', chat = '', source = 'assistant', goalId = '', chatUrl = '' } = {}) {
       const t = typeof text === 'string' ? text.trim() : '';
       if (t.length < 2 || t.length > MEMORY_MAX_TEXT) throw fail('MEMORY_TEXT_INVALID');
       if (SECRET.test(t)) throw fail('MEMORY_CONTAINS_SECRET');
@@ -52,8 +55,11 @@ export function createSharedMemory({ file, now = () => new Date() }) {
       const state = read();
       if (state.entries.length >= MEMORY_MAX_ENTRIES) throw Object.assign(new Error('MEMORY_FULL'), { status: 409 });
       const entry = { id: 'm-' + crypto.randomBytes(5).toString('hex'), at: now().toISOString(), kind, text: t,
-        chat: String(chat || '').replace(/[^\p{L}\p{N} ._:#-]/gu, '').slice(0, 60) || 'unnamed chat',
+        chat: chatName(chat) || 'unnamed chat',
         source: String(source || 'assistant').replace(/[^\w .-]/g, '').slice(0, 40), ...(goal ? { goalId: goal } : {}) };
+      // An unusable address never loses the note: the entry is saved without it and the caller sees that it is missing.
+      const url = cleanChatUrl(chatUrl);
+      if (url && !SECRET.test(url)) entry.chatUrl = url;
       state.entries.push(entry);
       write(state);
       return entry;
@@ -81,6 +87,26 @@ export function createSharedMemory({ file, now = () => new Date() }) {
       const general = entries.filter(e => !taken.has(e.id) && (e.kind === 'decision' || e.kind === 'fact')).slice(-(AGENT_MEMORY_MAX - mine.length));
       return [...general, ...mine].sort((a, b) => String(a.at).localeCompare(String(b.at)))
         .map(e => ({ id: e.id, at: e.at, kind: e.kind, chat: e.chat, source: e.source, ...(e.goalId ? { goalId: e.goalId, thisGoal: canonicalBoardGoalId(e.goalId) === goal } : {}), text: e.text.slice(0, AGENT_MEMORY_TEXT) }));
+    },
+    /** Everything the board needs to show who wrote what, and where the operator said a chat can be opened. */
+    conversation() {
+      const state = read();
+      const chatLinks = Object.fromEntries(Object.entries(linksOf(state)).filter(([, url]) => cleanChatUrl(url)));
+      return { entries: state.entries, chatLinks };
+    },
+    /** The operator's own link to a chat. An empty address removes it. */
+    linkChat({ chat, url } = {}) {
+      const state = read(), name = chatName(chat);
+      if (!name || !state.entries.some(e => e.chat === name)) throw fail('CHAT_UNKNOWN');
+      const links = new Map(Object.entries(linksOf(state)));
+      if (url) {
+        const clean = cleanChatUrl(url);
+        if (!clean || SECRET.test(clean)) throw fail('CHAT_URL_INVALID');
+        links.set(name, clean);
+      } else links.delete(name);
+      state.chatLinks = Object.fromEntries(links);
+      write(state);
+      return { chat: name, url: links.get(name) || null };
     },
     count() { return read().entries.length; },
     remove(id) {

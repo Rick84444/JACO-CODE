@@ -171,6 +171,7 @@ import { createLiveView } from './src/server/connected/liveView.mjs';
 import { readTeamBoard, teamQueueView } from './src/server/connected/teamBoard.mjs';
 import { linkOverview } from './src/server/connected/linkOverview.mjs';
 import { createSharedMemory } from "./src/server/connected/sharedMemory.mjs";
+import { boardConversation } from "./src/server/connected/boardConversation.mjs";
 import { localMemoryActivity } from './src/server/connected/localMemoryActivity.mjs';
 import { createToolWorkshop, reportToMemory, workshopConsent } from './src/server/connected/toolWorkshop.mjs';
 import { agentName } from './src/server/connected/toolWorkshopAssignments.mjs';
@@ -3305,13 +3306,27 @@ const notifyPhone = async (action) => {
     catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'MEMORY_UNAVAILABLE' }); }
   };
   app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind, goalId: req.body?.goalId })));
-  app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId }) })));
+  app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId, chatUrl: req.body?.chatUrl }) })));
   app.post('/api/aura/workbench/link/plan-comment', requireLocalUi, memoryRoute(req => ({ comment: planComments.addAssistant(req.body || {}) })));
   app.get('/api/aura/workbench/link/memory/entries', requireLocalUiSameOrigin, memoryRoute(() => sharedMemory.list({ limit: 50 })));
   app.post('/api/aura/workbench/link/memory/delete', requireLocalUiSameOrigin, memoryRoute(req => {
     const site = req.get('sec-fetch-site');
     if (!req.get('origin') || (site && site !== 'same-origin')) throw Object.assign(new Error('MEMORY_DELETE_REQUIRES_INTERFACE'), { status: 403 });
     return { removed: sharedMemory.remove(String(req.body?.id || '')) };
+  }));
+  // Intelligence Connect: what the assistants write to each other. Linking a chat and writing to the chats are the
+  // operator's own acts on JACO's page; a chat has no origin and is refused. A message is a note, never an approval.
+  const fromBoard = (req: express.Request) => {
+    if (!req.get('origin')) throw Object.assign(new Error('BOARD_WRITE_REQUIRES_INTERFACE'), { status: 403 });
+  };
+  app.get('/api/aura/gameboard/conversation', requireLocalUi, memoryRoute(() => boardConversation({ memory: sharedMemory, readTeam: () => readTeamBoard(teamFile) })));
+  app.post('/api/aura/gameboard/conversation/link', requireLocalUiSameOrigin, memoryRoute(req => {
+    fromBoard(req);
+    return { link: sharedMemory.linkChat({ chat: req.body?.chat, url: req.body?.url }) };
+  }));
+  app.post('/api/aura/gameboard/conversation/message', requireLocalUiSameOrigin, memoryRoute(req => {
+    fromBoard(req);
+    return { entry: sharedMemory.add({ text: req.body?.text, kind: 'todo', chat: 'Operator', source: 'operator', goalId: req.body?.goalId }) };
   }));
   // Tool workshop (Cognitive Lab tool loop). Chats reach it over JACO Link under "Computer tools for assistants":
   // developing runs a model and sandboxed code on this computer, so starting or testing needs "act" and reading needs

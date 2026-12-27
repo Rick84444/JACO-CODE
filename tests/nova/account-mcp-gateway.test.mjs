@@ -719,9 +719,14 @@ test('shared memory and plan comments reach the computer through the memory scop
   const wrote = await w.call(token, 'jaco_memory_write', { text: 'Decided: port 8080', kind: 'decision', chat: 'ChatGPT B' });
   assert.deepEqual(wrote.structuredContent, { saved: true, id: 'm-2', at: '2026-12-13T10:01:00.000Z' });
   assert.equal(pc.seen[1].path, '/api/aura/workbench/link/memory/write');
+  assert.equal('chatUrl' in pc.seen[1].body, false, 'without an address the request is the one older runtimes know');
   assert.equal((await w.call(token, 'jaco_memory_write', { text: 'key ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_MEMORY');
+  assert.equal((await w.call(token, 'jaco_memory_write', { text: 'a note', chatUrl: 'https://chatgpt.com/c/ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_MEMORY');
   assert.equal((await w.call(token, 'jaco_plan_comment', { goalId: 'graph-1', text: 'Needs the API key first' })).structuredContent.id, 'c-1');
   assert.equal(pc.seen.length, 3, 'the refused entry never reached the computer');
+  const linked = await w.call(token, 'jaco_memory_write', { text: 'a note', chatUrl: 'https://chatgpt.com/c/one' });
+  assert.equal(pc.seen[3].body.chatUrl, 'https://chatgpt.com/c/one');
+  assert.equal(linked.structuredContent.chatLinkSaved, false, 'an older runtime that ignores the address is not reported as linked');
   const noMemory = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
   assert.equal((await w.call(noMemory, 'jaco_memory_write', { text: 'hello there' })).structuredContent.error, 'PERMISSION_MISSING');
 });
