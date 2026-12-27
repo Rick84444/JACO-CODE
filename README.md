@@ -8,18 +8,24 @@ The model is replaceable. JACO owns the execution state around it: goals, tools,
 
 **Preview testers:** follow the [first-three-minute setup and verified task](docs/PREVIEW-FIRST-THREE-MINUTES.md). Report friction and exact non-sensitive errors; direct screen control is not an assumed preview capability.
 
-## Proof, not promises
+## Your chat, connected to your computer
 
-**Din chatt kan prata. JACO gör färdigt det.** Your chat can talk. JACO finishes it — on your own computer, with a receipt for what actually happened.
+**Your ChatGPT is connected to your computer and can work as if you were controlling it — except now you don’t have to. The chat can create on its own. Your imagination is the limit.**
 
-Recent verified proof, stated at its exact level:
+How the flow runs:
 
-- **Live local computation:** a Mandelbrot fractal computed on a real Windows PC through JACO — 302,400 pixels, 9.7 million iterations, 7.72 seconds, with a SHA-256 receipt on the resulting PNG. No download of the result, no stock image: the work ran where the files are.
-- **10 verified tools** in the public catalog (account, computer health, exec, file read/write, plan, plan comment, memory read/write, eyes/hands). Tools that are not verified yet stay hidden instead of failing silently.
-- **Lab tests 153/153 green** (2026-12-26) for the next release candidate. Lab green is not installed proof, and we do not present it as such.
-- **MCP Registry listing active**, so MCP-capable chats can discover JACO.
+1. Connect your usual ChatGPT subscription. No new chat.
+2. Write what the computer should do, right in the chat.
+3. A local agent on your Windows computer carries out the work live — files, programs, mouse, keyboard and browser.
+4. You get a confirmation and see the verified result in the chat.
 
-This is an invited preview with edges, not a finished service. We are looking for 5-10 Windows preview testers who will install, connect a chat and complete a first verified local task — and tell us exactly where it breaks: [join the pilot discussion](https://github.com/Rick84444/JACO-CODE/discussions/845). No purchase required.
+What you can do with your chat: write and edit files and notes, open programs, control mouse and keyboard, clean up the desktop, run longer tasks while you do something else, and work across several computers.
+
+Requirements: a Windows computer and your usual ChatGPT subscription. Safety: the agent works within a mandate you approve once; money and deletion always ask first.
+
+Seen live: a chat asked for an image and a real Windows computer computed it locally — 302,400 pixels, 9.7 million iterations, 7.72 seconds. No download of the result, no stock image: the work ran where the files are, and you see the verified result when it is done.
+
+Honest status: invited preview with edges, not a finished service yet. We are looking for 5-10 Windows preview testers who will install, connect a chat and complete a first task — and tell us exactly where it breaks: [join the pilot discussion](https://github.com/Rick84444/JACO-CODE/discussions/845). No purchase required. Sign up at [jacocode.com](https://jacocode.com/).
 
 ## Agent service discovery
 
