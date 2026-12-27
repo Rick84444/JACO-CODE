@@ -8,12 +8,13 @@ import { createIssuer, sha } from './oauth-issuer.mjs';
 import { accountRoom, createAccountLink, roomOperations } from './oauth-link-transport.mjs';
 import { createMcpGateway, screenHolderFor } from './mcp-gateway.mjs';
 import {assistantReference} from './assistant-apps.mjs';
+import {ownerTaskScope,ownerImageScope,validateOwnerScreenTask} from './link-protocol.mjs';
 
 const ORIGIN = 'https://jacocode.com';
 const RESOURCE_METADATA = new Set(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp']);
 const ROUTES = new Set([...RESOURCE_METADATA, '/.well-known/oauth-authorization-server', '/oauth/authorize', '/oauth/token', '/oauth/revoke', '/oauth/register',
-  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token', '/link/v1/assistants/diagnostics', '/link/v1/assistants/diagnostics/revoke', '/link/v1/assistants/active-view', '/link/v1/assistants/active-view/revoke']);
-const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list', 'startDiagnosticPreview', 'readDiagnosticPreview', 'revokeDiagnosticPreview', 'requestScreenView', 'readScreenViewIntent', 'revokeScreenViewIntent'];
+  '/mcp', '/link/v1/assistants', '/link/v1/assistants/revoke', '/link/v1/assistants/token', '/link/v1/assistants/diagnostics', '/link/v1/assistants/diagnostics/revoke', '/link/v1/assistants/active-view', '/link/v1/assistants/active-view/revoke','/link/v1/assistants/active-view/select']);
+const GRANT_OPS = ['issue', 'issueToken', 'redeem', 'refresh', 'verify', 'revokeToken', 'revoke', 'list', 'startDiagnosticPreview', 'readDiagnosticPreview', 'revokeDiagnosticPreview', 'requestScreenView', 'readScreenViewIntent', 'readSelectedScreenView', 'revokeScreenViewIntent'];
 const GOAL_OPS = ['reserve', 'settle'];
 const GOAL_INTAKE_OPS = [...GOAL_OPS, 'intake'];
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
@@ -108,12 +109,13 @@ export async function handleGateway(request, env, url) {
       return preview?json({preview}):json({error:'ASSISTANT_GRANT_NOT_AVAILABLE'},409);
     }
     // Explicit owner selection intent only. No desktop dispatch, authority, preview, or pixels.
-    if (url.pathname === '/link/v1/assistants/active-view' || url.pathname === '/link/v1/assistants/active-view/revoke') {
+    if (['/link/v1/assistants/active-view','/link/v1/assistants/active-view/revoke','/link/v1/assistants/active-view/select'].includes(url.pathname)) {
       if(request.method!=='POST')return json({error:'METHOD_NOT_ALLOWED'},405);
       if(request.headers.get('origin')!==origin)return json({error:'ORIGIN_DENIED'},403);
       if(!isOwnerSession(env,session))return json({error:'OWNER_REQUIRED'},403);
-      const body=await request.json().catch(()=>null), revoke=url.pathname.endsWith('/revoke');
-      const keys=revoke?['id']:['id','deviceId','scope','confirm'];
+      const body=await request.json().catch(()=>null), revoke=url.pathname.endsWith('/revoke'),select=url.pathname.endsWith('/select');
+      const taskIntent=!revoke&&!select&&ownerTaskScope(body?.scope);
+      const keys=revoke?['id']:select?['id','token','expiresAtMs','confirm']:['id','deviceId','scope','confirm',...(taskIntent?['task']:[])];
       if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==keys.length||
         !keys.every(key=>Object.hasOwn(body,key))||typeof body.id!=='string'||!/^[A-Za-z0-9_-]{22,43}$/.test(body.id))
         return json({error:'SCREEN_VIEW_INTENT_INVALID'},400);
@@ -124,14 +126,25 @@ export async function handleGateway(request, env, url) {
       }
       if(!ownerDiagnostics)return json({error:'SCREEN_VIEW_INTENT_DISABLED'},403);
       if(!await termsAccepted(session.sub))return json({error:'TERMS_REQUIRED'},403);
+      if(select){
+        const pending=await grants(session.sub).readScreenViewIntent({id:body.id,ownerBinding:binding});
+        const task=ownerTaskScope(pending?.scope);
+        if(task&&env.MCP_OWNER_SELECTED_TASKS!=='1')return json({error:'SCREEN_TASK_PREVIEW_DISABLED'},403);
+        if(typeof body.token!=='string'||!/^[a-f0-9]{32}$/.test(body.token)||!Number.isSafeInteger(body.expiresAtMs)||
+          body.expiresAtMs<=Date.now()||body.expiresAtMs>Date.now()+60000||body.confirm!==(task?'approve-selected-task':'approve-selected-view'))return json({error:'SCREEN_VIEW_SELECTION_INVALID'},400);
+        const selected=await ownerScreenRoom(session.sub,'/owner/active-view/select',{id:body.id,ownerBinding:binding,token:body.token,expiresAtMs:body.expiresAtMs});
+        return selected?json(selected):json({error:'SCREEN_VIEW_SELECTION_UNAVAILABLE'},409);
+      }
+      if(taskIntent&&env.MCP_OWNER_SELECTED_TASKS!=='1')return json({error:'SCREEN_TASK_PREVIEW_DISABLED'},403);
+      const task=taskIntent?validateOwnerScreenTask(body.task):null;
       if(typeof body.deviceId!=='string'||!/^[A-Za-z0-9_-]{18,28}$/.test(body.deviceId)||
-        !['read','read-image'].includes(body.scope)||body.confirm!=='request-local-selection')return json({error:'SCREEN_VIEW_INTENT_INVALID'},400);
+        !['read','read-image','task','task-image'].includes(body.scope)||(taskIntent&&!task)||body.confirm!==(taskIntent?'request-local-task-selection':'request-local-selection'))return json({error:'SCREEN_VIEW_INTENT_INVALID'},400);
       let hosts;
       try{hosts=await createAccountLink({namespace:env.LINK_ROOMS,sub:session.sub,expiresAt:Date.now()+15000,exempt:true}).hosts();}
       catch{return json({error:'COMPUTER_STATUS_UNAVAILABLE'},503);}
       if(!Array.isArray(hosts)||!hosts.some(h=>h?.deviceId===body.deviceId&&h.online===true))return json({error:'COMPUTER_NOT_ONLINE'},409);
       const intent=await grants(session.sub).requestScreenView({id:body.id,deviceId:body.deviceId,ownerBinding:binding,
-        holder:await screenHolderFor(session.sub,body.id),scope:body.scope});
+        holder:await screenHolderFor(session.sub,body.id),scope:body.scope,...(task?{task}:{})});
       if(!intent)return json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
       const delivered=await ownerScreenRoom(session.sub,'/owner/active-view/deliver',{id:body.id,ownerBinding:binding});
       // Intent remains pending even if the host is old, disconnects, or delivery is unknown.
@@ -149,7 +162,7 @@ export async function handleGateway(request, env, url) {
     if (list) {
       const assistants=await grants(session.sub).list(ownerDiagnostics&&isOwnerSession(env,session)?{ownerBinding:await ownerBinding()}:{});
       return json({assistants:await Promise.all(assistants.map(async a=>({...a,connectionRef:await assistantReference(a.id)}))),
-        ...(ownerDiagnostics&&isOwnerSession(env,session)?{ownerDiagnosticPreview:true}:{})});
+        ...(ownerDiagnostics&&isOwnerSession(env,session)?{ownerDiagnosticPreview:true,...(env.MCP_OWNER_SELECTED_TASKS==='1'?{ownerSelectedTaskPreview:true}:{})}:{})});
     }
     if (request.headers.get('origin') !== origin) return json({ error: 'ORIGIN_DENIED' }, 403);
     const body = await request.json().catch(() => null);
@@ -159,7 +172,7 @@ export async function handleGateway(request, env, url) {
     return json({ revoked: await grants(session.sub).revoke({ id }) });
   }
   const issuer = issuerFor();
-  let verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null;
+  let verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null, ownerSelectedView=null;
   // Resolve only the bearer that this request actually verified. The dynamic
   // lease belongs to one existing assistant grant, not every chat on the account.
   if(url.pathname==='/mcp'&&ownerDiagnostics){
@@ -171,9 +184,20 @@ export async function handleGateway(request, env, url) {
         const token=await verified;
         if(token?.exempt===true&&token.scopes.includes('jaco.read')&&await termsAccepted(token.sub)){
           const binding=await ownerBinding();
+          const selected=()=>grants(token.sub).readSelectedScreenView({id:token.grant,ownerBinding:binding});
+          const candidate=token.scopes.includes('jaco.tools')?await selected():null;
+          const chosen=ownerTaskScope(candidate?.scope)?(env.MCP_OWNER_SELECTED_TASKS==='1'&&token.scopes.includes('jaco.write')?candidate:null):candidate;
           const read=()=>grants(token.sub).readDiagnosticPreview({id:token.grant,ownerBinding:binding});
-          const active=await read();
-          if(active){
+          const active=chosen?null:await read();
+          if(chosen){
+            ownerSelectedView={grant:token.grant,revision:chosen.revision,image:ownerImageScope(chosen.scope),...(chosen.task?{task:chosen.task}:{})};
+            reviewerPreviewConfig=JSON.stringify({subject:token.sub,deviceId:chosen.deviceId,issuedAtMs:chosen.issuedAtMs,expiresAtMs:chosen.expiresAtMs,tools:chosen.task?['jaco_see','jaco_act']:['jaco_see']});
+            reviewerPreviewActive=async current=>{
+              if(current?.grant!==token.grant||current?.sub!==token.sub||current?.exempt!==true||!await termsAccepted(token.sub))return false;
+              const latest=await selected();
+              return latest?.revision===chosen.revision&&latest.deviceId===chosen.deviceId&&latest.hostSessionId===chosen.hostSessionId&&latest.scope===chosen.scope&&(!chosen.task||env.MCP_OWNER_SELECTED_TASKS==='1'&&JSON.stringify(latest.task)===JSON.stringify(chosen.task));
+            };
+          }else if(active){
             reviewerPreviewConfig=JSON.stringify({subject:token.sub,deviceId:active.deviceId,issuedAtMs:active.issuedAtMs,expiresAtMs:active.expiresAtMs,
               tools:active.mode==='screen-proof'?['jaco_see']:['jaco_identity','jaco_develop_status']});
             reviewerPreviewActive=async current=>{
@@ -187,7 +211,7 @@ export async function handleGateway(request, env, url) {
     }
   }
   const gateway = createMcpGateway({
-    origin, verify, reviewerPreviewConfig, reviewerPreviewActive, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
+    origin, verify, reviewerPreviewConfig, reviewerPreviewActive, ownerSelectedView, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt, exempt: token.exempt === true }),
     assistants: token => grants(token.sub).list({}),
     goals: token => admissionOps(env, token, GOAL_INTAKE_OPS, '/goals'),

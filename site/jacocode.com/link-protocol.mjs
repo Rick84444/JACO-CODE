@@ -248,13 +248,23 @@ const OWNER_SCREEN_REVISION=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a
 const OWNER_SCREEN_DEVICE=/^[A-Za-z0-9_-]{18,28}$/;
 const OWNER_SCREEN_HOLDER=/^[a-f0-9]{32}$/;
 const ownerScreenKeys=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const OWNER_TASK_ACTIONS=new Set(['click','type','toggle','select','scroll_up','scroll_down']);
+export const ownerTaskScope=scope=>scope==='task'||scope==='task-image';
+export const ownerImageScope=scope=>scope==='read-image'||scope==='task-image';
+export function validateOwnerScreenTask(v){
+  if(!ownerScreenKeys(v,['actions','actionLimit','allowNavigation'])||!Array.isArray(v.actions)||!v.actions.length||
+    v.actions.length>OWNER_TASK_ACTIONS.size||new Set(v.actions).size!==v.actions.length||v.actions.some(a=>!OWNER_TASK_ACTIONS.has(a))||
+    !Number.isSafeInteger(v.actionLimit)||v.actionLimit<1||v.actionLimit>32||typeof v.allowNavigation!=='boolean')return null;
+  return {actions:[...v.actions],actionLimit:v.actionLimit,allowNavigation:v.allowNavigation};
+}
 export function validateOwnerScreenIntent(v, now=Date.now()) {
-  if(!ownerScreenKeys(v,['type','revision','deviceId','holder','scope','issuedAtMs','expiresAtMs'])||v.type!=='owner_screen_intent'||
+  const task=ownerTaskScope(v?.scope)?validateOwnerScreenTask(v?.task):null;
+  if(!ownerScreenKeys(v,['type','revision','deviceId','holder','scope','issuedAtMs','expiresAtMs',...(ownerTaskScope(v?.scope)?['task']:[])])||v.type!=='owner_screen_intent'||
     typeof v.revision!=='string'||!OWNER_SCREEN_REVISION.test(v.revision)||typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||
-    typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||!['read','read-image'].includes(v.scope)||
+    typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||!['read','read-image','task','task-image'].includes(v.scope)||(ownerTaskScope(v.scope)&&!task)||
     !Number.isSafeInteger(v.issuedAtMs)||!Number.isSafeInteger(v.expiresAtMs)||v.issuedAtMs>now||
     v.expiresAtMs<=now||v.expiresAtMs-v.issuedAtMs!==900000)return null;
-  return {type:v.type,revision:v.revision,deviceId:v.deviceId,holder:v.holder,scope:v.scope,issuedAtMs:v.issuedAtMs,expiresAtMs:v.expiresAtMs};
+  return {type:v.type,revision:v.revision,deviceId:v.deviceId,holder:v.holder,scope:v.scope,issuedAtMs:v.issuedAtMs,expiresAtMs:v.expiresAtMs,...(task?{task}:{})};
 }
 export function validateOwnerScreenIntentAck(v) {
   if(!ownerScreenKeys(v,['type','revision','deviceId','state'])||v.type!=='owner_screen_intent_ack'||
@@ -267,4 +277,59 @@ export function validateOwnerScreenIntentRevoke(v, now=Date.now()) {
     typeof v.revision!=='string'||!OWNER_SCREEN_REVISION.test(v.revision)||typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||
     !Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs<=now||v.expiresAtMs>now+900000)return null;
   return {revision:v.revision,deviceId:v.deviceId,expiresAtMs:v.expiresAtMs};
+}
+
+// Candidate tokens are one-time, short lived and never expose OS handles or UIA trees.
+const OWNER_SCREEN_TOKEN=/^[a-f0-9]{32}$/;
+const ownerScreenLabel=(v,max)=>typeof v==='string'&&v.length>0&&v.length<=max&&!/[\u0000-\u001f\u007f]/.test(v);
+const ownerScreenRef=v=>typeof v.revision==='string'&&OWNER_SCREEN_REVISION.test(v.revision)&&typeof v.deviceId==='string'&&OWNER_SCREEN_DEVICE.test(v.deviceId);
+export function validateOwnerScreenCandidates(v,now=Date.now()){
+  if(!ownerScreenKeys(v,['type','revision','deviceId','expiresAtMs','candidates'])||v.type!=='owner_screen_candidates'||!ownerScreenRef(v)||
+    !Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs<=now||v.expiresAtMs>now+60000||!Array.isArray(v.candidates)||v.candidates.length>8)return null;
+  const tokens=new Set();
+  for(const c of v.candidates){
+    if(!ownerScreenKeys(c,['token','label','process'])||typeof c.token!=='string'||!OWNER_SCREEN_TOKEN.test(c.token)||tokens.has(c.token)||
+      !ownerScreenLabel(c.label,300)||!ownerScreenLabel(c.process,120))return null;
+    tokens.add(c.token);
+  }
+  return {revision:v.revision,deviceId:v.deviceId,expiresAtMs:v.expiresAtMs,candidates:v.candidates.map(c=>({token:c.token,label:c.label,process:c.process}))};
+}
+export function validateOwnerScreenSelection(v,now=Date.now()){
+  if(!ownerScreenKeys(v,['type','revision','deviceId','token','expiresAtMs'])||v.type!=='owner_screen_select'||!ownerScreenRef(v)||
+    typeof v.token!=='string'||!OWNER_SCREEN_TOKEN.test(v.token)||!Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs<=now||v.expiresAtMs>now+60000)return null;
+  return {revision:v.revision,deviceId:v.deviceId,token:v.token,expiresAtMs:v.expiresAtMs};
+}
+export function validateOwnerScreenSelectionAck(v){
+  if(!ownerScreenKeys(v,['type','revision','deviceId','state'])||v.type!=='owner_screen_selection_ack'||!ownerScreenRef(v)||!['HOST_SCOPE_SELECTED','HOST_SELECTION_REFUSED'].includes(v.state))return null;
+  return {revision:v.revision,deviceId:v.deviceId,state:v.state};
+}
+
+// Distinct, private owner-selected view requests. Not a generic phone RPC route.
+const ownerScreenCallId=v=>typeof v==='string'&&/^[a-f0-9-]{36}$/.test(v);
+export function validateOwnerScreenReadRequest(v){
+  if(!ownerScreenKeys(v,['type','id','deviceId','image'])||v.type!=='owner_screen_read'||!ownerScreenCallId(v.id)||
+    typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||typeof v.image!=='boolean')return null;
+  return {id:v.id,deviceId:v.deviceId,image:v.image};
+}
+export function validateOwnerScreenReadDispatch(v){
+  if(!ownerScreenKeys(v,['type','id','revision','deviceId','holder','image'])||v.type!=='owner_screen_read_dispatch'||!ownerScreenCallId(v.id)||!ownerScreenRef(v)||
+    typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||typeof v.image!=='boolean')return null;
+  return {id:v.id,revision:v.revision,deviceId:v.deviceId,holder:v.holder,image:v.image};
+}
+
+function ownerScreenActionFields(v){
+  return typeof v.viewId==='string'&&/^view-[a-f0-9-]{12}$/.test(v.viewId)&&Number.isSafeInteger(v.element)&&v.element>=1&&v.element<=999&&
+    OWNER_TASK_ACTIONS.has(v.action)&&typeof v.done==='boolean'&&(v.action==='type'?typeof v.text==='string'&&v.text.length>0&&v.text.length<=2000:!Object.hasOwn(v,'text'));
+}
+export function validateOwnerScreenActionRequest(v){
+  if(!ownerScreenKeys(v,['type','id','deviceId','image','viewId','element','action','done',...(v?.action==='type'?['text']:[])])||
+    v.type!=='owner_screen_task_action'||!ownerScreenCallId(v.id)||typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||
+    typeof v.image!=='boolean'||!ownerScreenActionFields(v))return null;
+  return {id:v.id,deviceId:v.deviceId,image:v.image,viewId:v.viewId,element:v.element,action:v.action,done:v.done,...(v.action==='type'?{text:v.text}:{})};
+}
+export function validateOwnerScreenActionDispatch(v){
+  if(!ownerScreenKeys(v,['type','id','revision','deviceId','holder','image','viewId','element','action','done',...(v?.action==='type'?['text']:[])])||
+    v.type!=='owner_screen_task_dispatch'||!ownerScreenCallId(v.id)||!ownerScreenRef(v)||typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||
+    typeof v.image!=='boolean'||!ownerScreenActionFields(v))return null;
+  return {id:v.id,revision:v.revision,deviceId:v.deviceId,holder:v.holder,image:v.image,viewId:v.viewId,element:v.element,action:v.action,done:v.done,...(v.action==='type'?{text:v.text}:{})};
 }

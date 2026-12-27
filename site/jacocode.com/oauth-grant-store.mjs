@@ -12,29 +12,39 @@ const admitted = (g, member) => !member || g.member === member;
 const live = (g, now) => Boolean(g) && g.expiresAt > now && g.idleUntil > now && (g.refresh.length > 0 || g.codeUntil > now);
 const DIAGNOSTIC_DEVICE = /^[A-Za-z0-9_-]{18,28}$/;
 const DIAGNOSTIC_TTL_MS = 15 * 60 * 1000;
+import { validateOwnerScreenCandidates,validateOwnerScreenTask,ownerTaskScope } from './link-protocol.mjs';
 // A pending intent is not a diagnostic preview, screen scope, or execution authority.
 const SCREEN_HOLDER = /^[a-f0-9]{32}$/;
-const SCREEN_INTENT_SCOPES = new Set(['read','read-image']);
+const SCREEN_INTENT_SCOPES = new Set(['read','read-image','task','task-image']);
 const screenIntentEligible = (g,t,binding) => live(g,t) && g.codeUsed && g.exempt===true &&
   (!g.member || g.member===binding) && g.scopes.includes('jaco.read') && g.scopes.includes('jaco.tools');
 const liveScreenIntent = (g,t,binding) => {
   const p=g?.screenViewIntent;
   return Boolean(p && HASH.test(String(binding||'')) && screenIntentEligible(g,t,binding) && p.ownerBinding===binding &&
-    DIAGNOSTIC_DEVICE.test(p.deviceId) && SCREEN_HOLDER.test(p.holder) && SCREEN_INTENT_SCOPES.has(p.scope) &&
+    DIAGNOSTIC_DEVICE.test(p.deviceId) && SCREEN_HOLDER.test(p.holder) && SCREEN_INTENT_SCOPES.has(p.scope) && (ownerTaskScope(p.scope)?g.scopes.includes('jaco.write')&&Boolean(validateOwnerScreenTask(p.task)):!p.task) &&
     Number.isSafeInteger(p.issuedAtMs) && Number.isSafeInteger(p.expiresAtMs) &&
     p.issuedAtMs<=t*1000 && p.expiresAtMs>t*1000 && p.expiresAtMs-p.issuedAtMs===DIAGNOSTIC_TTL_MS &&
     typeof p.revision==='string' && /^[a-f0-9-]{36}$/.test(p.revision));
 };
 const SCREEN_HOST_SESSION = /^[A-Za-z0-9_-]{8,100}$/;
-const screenIntentSummary = p => ({state:'PENDING_LOCAL_SELECTION',deviceId:p.deviceId,scope:p.scope,expiresAtMs:p.expiresAtMs,
-  ...(['DELIVERY_ATTEMPTED','HOST_RECEIVED_PENDING_UI','HOST_DISCONNECTED'].includes(p.delivery?.state)?{delivery:p.delivery.state}:{})});
-const summary = (g,t,ownerBinding) => ({ id: g.id, clientId: g.clientId, clientName: g.clientName, scopes: g.scopes,
+const ephemeralOwnerLabels = new WeakMap();
+const screenIntentSummary = (p,labels) => ({state:'PENDING_LOCAL_SELECTION',deviceId:p.deviceId,scope:p.scope,expiresAtMs:p.expiresAtMs,...(p.task?{task:p.task}:{}),
+  ...(['DELIVERY_ATTEMPTED','HOST_RECEIVED_PENDING_UI','HOST_DISCONNECTED','HOST_SCOPE_SELECTED','HOST_SELECTION_REFUSED','SELECTION_ATTEMPTED'].includes(p.delivery?.state)?{delivery:p.delivery.state}:{}),
+  ...(p.delivery?.state==='HOST_RECEIVED_PENDING_UI'&&p.selection?.expiresAtMs>Date.now()&&labels?.expiresAtMs===p.selection.expiresAtMs&&Array.isArray(labels.candidates)&&Array.isArray(p.selection.tokens)&&labels.candidates.length===p.selection.tokens.length&&labels.candidates.every((c,i)=>c.token===p.selection.tokens[i])?{candidates:labels.candidates.map(c=>({token:c.token,label:c.label,process:c.process})),candidateExpiresAtMs:p.selection.expiresAtMs}:{})});
+const summary = (g,t,ownerBinding,labels) => ({ id: g.id, clientId: g.clientId, clientName: g.clientName, scopes: g.scopes,
   createdAt: g.createdAt, lastUsedAt: g.lastUsedAt, expiresAt: g.expiresAt, ...identifyAssistant(g),
   ...(g.diagnosticPreview && g.diagnosticPreview.expiresAtMs > Date.now() ? { diagnosticPreview: { deviceId:g.diagnosticPreview.deviceId, expiresAtMs:g.diagnosticPreview.expiresAtMs, ...(g.diagnosticPreview.mode==='screen-proof'?{mode:'screen-proof'}:{}) } } : {}),
-  ...(liveScreenIntent(g,t,ownerBinding) ? { screenViewIntent:screenIntentSummary(g.screenViewIntent) } : {}) });
+  ...(liveScreenIntent(g,t,ownerBinding) ? { screenViewIntent:screenIntentSummary(g.screenViewIntent,labels) } : {}) });
 
 /** @param {{transaction:(fn:(tx:any)=>Promise<any>)=>Promise<any>}} storage */
 export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 1000) } = {}) {
+  let ownerLabels=ephemeralOwnerLabels.get(storage);
+  if(!ownerLabels){ownerLabels=new Map();ephemeralOwnerLabels.set(storage,ownerLabels);}
+  const labelsFor=revision=>{
+    const now=Date.now();
+    for(const [key,value] of ownerLabels)if(value.expiresAtMs<=now)ownerLabels.delete(key);
+    return ownerLabels.get(revision);
+  };
   const read = (tx, id) => ID.test(String(id || '')) ? tx.get(PREFIX + id) : null;
   const withTokens = (g, { access, refresh }, t) => ({
     ...g,
@@ -159,19 +169,21 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
       });
     },
     /** Authenticated owner adapter only. Records a request, never a screen grant. */
-    async requestScreenView({id,deviceId,ownerBinding,holder,scope}) {
+    async requestScreenView({id,deviceId,ownerBinding,holder,scope,task}) {
+      const taskScope=ownerTaskScope(scope), configured=taskScope?validateOwnerScreenTask(task):null;
+      if(taskScope?!configured:task!==undefined)return null;
       if(typeof deviceId!=='string' || !DIAGNOSTIC_DEVICE.test(deviceId) || typeof ownerBinding!=='string' || !HASH.test(ownerBinding) ||
         typeof holder!=='string' || !SCREEN_HOLDER.test(holder) || !SCREEN_INTENT_SCOPES.has(scope)) return null;
       const t=now();
       return storage.transaction(async tx=>{
         const g=await read(tx,id);
-        if(!screenIntentEligible(g,t,ownerBinding)) return null;
+        if(!screenIntentEligible(g,t,ownerBinding)||taskScope&&!g.scopes.includes('jaco.write')) return null;
         if(liveScreenIntent(g,t,ownerBinding)){
           const p=g.screenViewIntent;
           // An acknowledged/replayed identical request never renews its TTL.
-          return p.deviceId===deviceId && p.holder===holder && p.scope===scope ? screenIntentSummary(p) : null;
+          return p.deviceId===deviceId && p.holder===holder && p.scope===scope&&JSON.stringify(p.task||null)===JSON.stringify(configured) ? screenIntentSummary(p) : null;
         }
-        const screenViewIntent={deviceId,ownerBinding,holder,scope,issuedAtMs:t*1000,expiresAtMs:t*1000+DIAGNOSTIC_TTL_MS,revision:crypto.randomUUID()};
+        const screenViewIntent={deviceId,ownerBinding,holder,scope,...(configured?{task:configured}:{}),issuedAtMs:t*1000,expiresAtMs:t*1000+DIAGNOSTIC_TTL_MS,revision:crypto.randomUUID()};
         await tx.put(PREFIX+id,{...g,screenViewIntent});
         return screenIntentSummary(screenViewIntent);
       });
@@ -183,7 +195,19 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         const g=await read(tx,id);
         if(!liveScreenIntent(g,t,ownerBinding))return null;
         const p=g.screenViewIntent;
-        return {...screenIntentSummary(p),holder:p.holder,issuedAtMs:p.issuedAtMs,revision:p.revision};
+        return {...screenIntentSummary(p,labelsFor(p.revision)),holder:p.holder,issuedAtMs:p.issuedAtMs,revision:p.revision};
+      });
+    },
+    /** Exact selected scope identity for internal read admission; never included in owner UI or model output. */
+    async readSelectedScreenView({id,ownerBinding}) {
+      const t=now();
+      return storage.transaction(async tx=>{
+        const g=await read(tx,id);
+        if(!liveScreenIntent(g,t,ownerBinding))return null;
+        const p=g.screenViewIntent;
+        if(p.delivery?.state!=='HOST_SCOPE_SELECTED'||!SCREEN_HOST_SESSION.test(p.delivery.hostSessionId))return null;
+        return {revision:p.revision,deviceId:p.deviceId,holder:p.holder,scope:p.scope,...(p.task?{task:p.task}:{}),
+          issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs,hostSessionId:p.delivery.hostSessionId};
       });
     },
     /** Room-internal only: persist the delivery attempt before the socket send; no automatic replay. */
@@ -199,7 +223,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         const screenViewIntent={...p,delivery:{state:'DELIVERY_ATTEMPTED',hostSessionId,atMs:t*1000}};
         await tx.put(PREFIX+id,{...g,screenViewIntent});
         return {intent:screenIntentSummary(screenViewIntent),message:{type:'owner_screen_intent',revision:p.revision,deviceId:p.deviceId,
-          holder:p.holder,scope:p.scope,issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs}};
+          holder:p.holder,scope:p.scope,issuedAtMs:p.issuedAtMs,expiresAtMs:p.expiresAtMs,...(p.task?{task:p.task}:{})}};
       });
     },
     /** Ack belongs to the exact authenticated host connection, not a caller's device claim. */
@@ -217,6 +241,46 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         return false;
       });
     },
+    /** Candidate contents are minimal metadata, owner-only, and never retained after selection/disconnect. */
+    async recordScreenViewCandidates({ownerBinding,deviceId,hostSessionId,message}) {
+      const t=now(),v=validateOwnerScreenCandidates(message,Date.now());
+      if(!v||v.deviceId!==deviceId||!SCREEN_HOST_SESSION.test(hostSessionId))return false;
+      return storage.transaction(async tx=>{
+        for(const [key,g] of (await tx.list({prefix:PREFIX})).entries()){
+          if(!liveScreenIntent(g,t,ownerBinding))continue;
+          const p=g.screenViewIntent;
+          if(p.revision!==v.revision||p.deviceId!==deviceId||p.delivery?.hostSessionId!==hostSessionId||p.delivery.state!=='HOST_RECEIVED_PENDING_UI'||p.selection||v.expiresAtMs>p.expiresAtMs)continue;
+          await tx.put(key,{...g,screenViewIntent:{...p,selection:{expiresAtMs:v.expiresAtMs,tokens:v.candidates.map(c=>c.token)}}});
+          labelsFor(p.revision);ownerLabels.set(p.revision,{expiresAtMs:v.expiresAtMs,candidates:v.candidates});return true;
+        }
+        return false;
+      });
+    },
+    async reserveScreenViewSelection({id,ownerBinding,deviceId,revision,hostSessionId,token,expiresAtMs}) {
+      const t=now();
+      return storage.transaction(async tx=>{
+        const g=await read(tx,id);
+        if(!liveScreenIntent(g,t,ownerBinding))return null;
+        const p=g.screenViewIntent;
+        if(p.deviceId!==deviceId||p.revision!==revision||p.delivery?.hostSessionId!==hostSessionId||p.delivery.state!=='HOST_RECEIVED_PENDING_UI'||
+          p.selection?.expiresAtMs!==expiresAtMs||expiresAtMs<=t*1000||!p.selection.tokens?.includes(token))return null;
+        const {selection,...rest}=p, screenViewIntent={...rest,delivery:{...p.delivery,state:'SELECTION_ATTEMPTED'}};
+        await tx.put(PREFIX+id,{...g,screenViewIntent});ownerLabels.delete(p.revision);
+        return {intent:screenIntentSummary(screenViewIntent),message:{type:'owner_screen_select',revision,deviceId,token,expiresAtMs}};
+      });
+    },
+    async acknowledgeScreenViewSelection({ownerBinding,deviceId,revision,hostSessionId,state}) {
+      const t=now();if(!['HOST_SCOPE_SELECTED','HOST_SELECTION_REFUSED'].includes(state))return false;
+      return storage.transaction(async tx=>{
+        for(const [key,g] of (await tx.list({prefix:PREFIX})).entries()){
+          if(!liveScreenIntent(g,t,ownerBinding))continue;
+          const p=g.screenViewIntent;
+          if(p.deviceId!==deviceId||p.revision!==revision||p.delivery?.hostSessionId!==hostSessionId||p.delivery.state!=='SELECTION_ATTEMPTED')continue;
+          await tx.put(key,{...g,screenViewIntent:{...p,delivery:{...p.delivery,state}}});return true;
+        }
+        return false;
+      });
+    },
     /** Lost host session cannot retain an apparently current pending receipt or silently replay. */
     async disconnectScreenViewIntentDeliveries({deviceId,hostSessionId}) {
       if(typeof hostSessionId!=='string'||!SCREEN_HOST_SESSION.test(hostSessionId))return false;
@@ -225,7 +289,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         for(const [key,g] of (await tx.list({prefix:PREFIX})).entries()){
           const p=g?.screenViewIntent;
           if(p?.deviceId!==deviceId||p.delivery?.hostSessionId!==hostSessionId||p.delivery.state==='HOST_DISCONNECTED')continue;
-          await tx.put(key,{...g,screenViewIntent:{...p,delivery:{...p.delivery,state:'HOST_DISCONNECTED'}}});
+          const {selection,...rest}=p;await tx.put(key,{...g,screenViewIntent:{...rest,delivery:{...p.delivery,state:'HOST_DISCONNECTED'}}});ownerLabels.delete(p.revision);
           changed=true;
         }
         return changed;
@@ -238,7 +302,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         if(!p||p.ownerBinding!==ownerBinding)return null;
         const {screenViewIntent,...rest}=g;
         await tx.put(PREFIX+id,rest);
-        return {deviceId:p.deviceId,revision:p.revision,expiresAtMs:p.expiresAtMs,hostSessionId:p.delivery?.hostSessionId||null};
+        ownerLabels.delete(p.revision);return {deviceId:p.deviceId,revision:p.revision,expiresAtMs:p.expiresAtMs,hostSessionId:p.delivery?.hostSessionId||null};
       });
     },
     async revokeScreenViewIntent({id,ownerBinding}) {
@@ -264,7 +328,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
     async list({ownerBinding} = {}) {
       const t = now();
       return storage.transaction(async tx => [...(await tx.list({ prefix: PREFIX })).values()]
-        .filter(g => live(g, t) && g.codeUsed).map(g=>summary(g,t,ownerBinding)).sort((a, b) => b.lastUsedAt - a.lastUsedAt));
+        .filter(g => live(g, t) && g.codeUsed).map(g=>summary(g,t,ownerBinding,labelsFor(g.screenViewIntent?.revision))).sort((a, b) => b.lastUsedAt - a.lastUsedAt));
     },
   };
 }
