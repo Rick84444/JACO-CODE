@@ -50,14 +50,14 @@ test('legacy recoverable deferral uses verified ancestry, not a new mission or a
  assert.equal(f.bus.listMissions(10).length,1);
 });
 
-test('legacy exhausted deferral parks original reservation and lets independent ready work proceed',async t=>{
+test('legacy exhausted deferral ends the step for replanning, never resets its budget, and lets independent work proceed',async t=>{
  const f=await fixture(t,{expired:true});
  assert.equal(f.control.get(f.started).remainingBudget.max_duration_ms,0);
  const result=await f.agent.tick();
- assert.equal(result.deferred,f.started);
- assert.equal(f.board.assignment(f.current).state,'INTERRUPTED');
- assert.equal(f.board.mission('goal:old').moves[0].status,'RESERVED');
- assert.equal(f.control.get(f.started).planningDeferral.code,'RUNTIME_PREFLIGHT_UNAVAILABLE');
+ assert.match(result.failed,/^NOVA_BUDGET_EXHAUSTED/);
+ assert.equal(f.board.assignment(f.current).state,'FAILED');
+ assert.equal(f.board.mission('goal:old').moves[0].status,'FAILED');
+ assert.equal(f.control.get(f.started).status,'CANCELLED');
  assert.equal(f.control.get(f.started).turn,0);
  assert.equal(f.control.get(f.started).receipts.length,0);
  assert.equal(f.control.current('nova'),null);

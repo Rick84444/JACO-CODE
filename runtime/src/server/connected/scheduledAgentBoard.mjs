@@ -22,6 +22,11 @@ const HELD_CONSEQUENCES = new Set(['FINANCIAL', 'EXTERNAL_COMMITMENT', 'IRREVERS
 const MAX_HANDOFF_BYTES = 16_000;
 const DURABLE_NOVA_AGENT = 'computer:nova';
 export const DEFAULT_LEASE_SECONDS = 1800;
+/** How many times one mission may be replanned before the operator has to look at it. */
+export const MAX_REPLANS = 8;
+// Why a Nova assignment is parked without its provider being at fault. These never count towards the
+// provider-outage limit: other work must keep running while one step waits.
+const PARKED_BY_CHOICE = ['OPERATOR_PAUSED', 'AURA_MISSION_MODEL_CHANGED', 'WAITING_OPERATOR', 'OPERATOR_GOAL_FIRST'];
 
 const refuse = (code, status = 400) => Object.assign(new Error(code), { status });
 const hashToken = value => createHash('sha256').update(String(value)).digest('hex');
@@ -42,6 +47,28 @@ function handoffOf(input, previous = {}) {
   for (const key of ['done', 'remaining', 'rejected_hypotheses', 'memory_refs']) if (input[key] != null) next[key] = strings(input[key]);
   if (Buffer.byteLength(JSON.stringify(next)) > MAX_HANDOFF_BYTES) throw refuse('HANDOFF_TOO_LARGE');
   return next;
+}
+
+/** The contract of a replacement step: the replaced step's own, with a new objective and only added restrictions. */
+function inheritContract(base, objective, item) {
+  const contract = structuredClone(base.contract || {});
+  if (typeof contract.objective === 'string') {
+    contract.objective = (contract.objective.startsWith(base.objective) ? objective + contract.objective.slice(base.objective.length) : objective).slice(0, 12000);
+  }
+  if (item.observeOnly === true) {
+    // Reading what happened needs neither an approval nor a change, and may do nothing but read.
+    const code = Boolean(contract.schema);
+    const tasks = strings(item.observationTasks).filter(task => code || !/^(repo|git)-/.test(task))
+      .filter(task => !Array.isArray(contract.allowed_tasks) || contract.allowed_tasks.includes(task));
+    if (!tasks.length) throw refuse('OBSERVATION_TASKS_REQUIRED');
+    delete contract.consequence; delete contract.external_spend;
+    contract.allowed_tasks = tasks;
+    if (contract.verification) contract.verification = { ...contract.verification, change_required: false, tests_required: false, falsifier_required: false, required_stages: [] };
+    return contract;
+  }
+  if (Number(item.external_spend || 0) > 0) { contract.external_spend = Math.max(Number(item.external_spend), Number(contract.external_spend || 0)); contract.consequence ||= 'FINANCIAL'; }
+  if (item.irreversible === true && !HELD_CONSEQUENCES.has(String(contract.consequence || '').toUpperCase())) contract.consequence = 'IRREVERSIBLE';
+  return contract;
 }
 
 /** Whether a move must wait for the operator before any agent is offered it. */
@@ -84,7 +111,21 @@ export function createScheduledAgentBoard({
       ON board_assignments(mission_id, move_key) WHERE state IN ('ACTIVE','INTERRUPTED');
     CREATE TABLE IF NOT EXISTS board_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
     INSERT OR IGNORE INTO board_meta(id, version) VALUES (1, 0);
+    CREATE TABLE IF NOT EXISTS board_replans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, mission_id TEXT NOT NULL, failed_key TEXT, reason TEXT NOT NULL,
+      new_keys TEXT NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS board_pursuit (
+      mission_id TEXT PRIMARY KEY, state TEXT NOT NULL, attempts INTEGER NOT NULL, next_at INTEGER NOT NULL,
+      error TEXT, updated_at INTEGER NOT NULL);
   `);
+  const addColumn = (table, column, type) => {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  };
+  addColumn('board_missions', 'requested_at', 'INTEGER');      // when the operator last asked for this goal
+  addColumn('board_missions', 'goal_check', 'TEXT');           // PENDING until the finished goal is checked, then MET
+  addColumn('board_missions', 'goal_check_reason', 'TEXT');
+  addColumn('board_moves', 'result', 'TEXT');                  // the verified answer of the step
+  addColumn('board_moves', 'proposed_steps', 'TEXT');          // the executor's own split of a step it could not finish
 
   const tx = fn => {
     db.exec('BEGIN IMMEDIATE');
@@ -95,7 +136,7 @@ export function createScheduledAgentBoard({
   const report = (type, detail) => { try { onChange({ type, at: now(), ...detail }); } catch { /* reporting never changes the board */ } };
 
   const moveRow = row => row && ({ ...row, dependencies: parse(row.dependencies, []), contract: parse(row.contract, {}),
-    strategy: parse(row.strategy, {}), evidence_refs: parse(row.evidence_refs, []) });
+    strategy: parse(row.strategy, {}), evidence_refs: parse(row.evidence_refs, []), proposed_steps: parse(row.proposed_steps, []) });
   const moves = missionId => db.prepare('SELECT * FROM board_moves WHERE mission_id=? ORDER BY ord').all(missionId).map(moveRow);
   const move = (missionId, key) => moveRow(db.prepare('SELECT * FROM board_moves WHERE mission_id=? AND key=?').get(missionId, key));
   const mission = id => db.prepare('SELECT * FROM board_missions WHERE id=?').get(String(id));
@@ -125,7 +166,9 @@ export function createScheduledAgentBoard({
     const current = moves(missionId);
     const m = mission(missionId);
     if (m && m.status !== 'CANCELLED') {
-      const status = current.every(row => row.status === 'VERIFIED') ? 'VERIFIED' : current.some(row => row.status === 'FAILED') ? 'NEEDS_REPLAN' : 'ACTIVE';
+      const live = current.filter(row => row.status !== 'SUPERSEDED');
+      const status = live.every(row => row.status === 'VERIFIED') ? (m.goal_check === 'PENDING' ? 'ACTIVE' : 'VERIFIED')
+        : live.some(row => row.status === 'FAILED') ? 'NEEDS_REPLAN' : 'ACTIVE';
       if (status !== m.status) db.prepare('UPDATE board_missions SET status=?,updated_at=? WHERE id=?').run(status, now(), missionId);
     }
     return current;
@@ -137,7 +180,110 @@ export function createScheduledAgentBoard({
     const rows = refresh(id);
     const ranked = rankStrategicMoves(strategicBoard(id, rows));
     return { ...mission(id), moves: rows.map(({ assignment_id, ...row }) => ({ ...row, reserved: Boolean(assignment_id) })),
-      ranking: ranked.map(r => ({ key: r.stepId, executable: r.executable, score: r.score })) };
+      ranking: ranked.map(r => ({ key: r.stepId, executable: r.executable, score: r.score })),
+      replans: replans(id), pursuit: pursuit(id) };
+  }
+
+  const replans = id => db.prepare('SELECT failed_key,reason,new_keys,created_at FROM board_replans WHERE mission_id=? ORDER BY id').all(String(id))
+    .map(row => ({ ...row, new_keys: parse(row.new_keys, []) }));
+  const pursuit = id => db.prepare('SELECT mission_id,state,attempts,next_at,error FROM board_pursuit WHERE mission_id=?').get(String(id)) || null;
+
+  /** Durable state of the planner calls for one goal: when the next one is due and why the last one failed. */
+  function setPursuit(id, next) {
+    if (!next) db.prepare('DELETE FROM board_pursuit WHERE mission_id=?').run(String(id));
+    else db.prepare(`INSERT INTO board_pursuit(mission_id,state,attempts,next_at,error,updated_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(mission_id) DO UPDATE SET state=excluded.state,attempts=excluded.attempts,next_at=excluded.next_at,error=excluded.error,updated_at=excluded.updated_at`)
+      .run(String(id), String(next.state), Number(next.attempts) || 0, Math.ceil(Number(next.next_at) || 0), next.error ? String(next.error).slice(0, 500) : null, now());
+    bump();
+  }
+
+  /** What still needs the planner, newest operator request first: goals without a plan, failed steps, finished goals. */
+  function pursuitQueue() {
+    const unplanned = db.prepare("SELECT mission_id FROM board_pursuit WHERE state='PLAN' AND mission_id NOT IN (SELECT id FROM board_missions) ORDER BY updated_at DESC").all()
+      .map(row => ({ kind: 'plan', missionId: row.mission_id, pursuit: pursuit(row.mission_id) }));
+    const open = db.prepare("SELECT id FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN') ORDER BY COALESCE(requested_at,0) DESC, created_at DESC").all();
+    return [...unplanned, ...open.flatMap(({ id }) => {
+      const view = missionView(id), live = view.moves.filter(row => row.status !== 'SUPERSEDED');
+      const failed = live.find(row => row.status === 'FAILED');
+      if (failed) return [{ kind: 'replan', missionId: id, mission: view, failed, pursuit: view.pursuit }];
+      return view.goal_check === 'PENDING' && live.every(row => row.status === 'VERIFIED') ? [{ kind: 'check', missionId: id, mission: view, failed: null, pursuit: view.pursuit }] : [];
+    })];
+  }
+
+  /**
+   * Replace a failed move by new subgoals, or (failedKey null) add the steps a finished plan still lacks.
+   * The operator's intuition and every verified move stay. New steps inherit the replaced move's contract,
+   * so a planner can add an operator hold but never widen scope or drop a hold; an old approval is not carried over.
+   */
+  function replanMove(missionId, { failedKey = null, steps, reason } = {}) {
+    if (!mission(missionId)) throw refuse('MISSION_NOT_FOUND', 404);
+    const list = Array.isArray(steps) ? steps : [];
+    if (!list.length || list.length > 8) throw refuse('REPLAN_STEPS_INVALID');
+    tx(() => {
+      const m = mission(missionId), rows = moves(missionId);
+      if (!['ACTIVE', 'NEEDS_REPLAN'].includes(m.status)) throw refuse(`MISSION_${m.status}`, 409);
+      const failed = failedKey == null ? null : rows.find(row => row.key === failedKey);
+      if (failedKey != null && failed?.status !== 'FAILED') throw refuse('MOVE_NOT_FAILED', 409);
+      const round = replans(missionId).length + 1;
+      if (round > MAX_REPLANS) throw refuse('REPLAN_LIMIT_REACHED', 409);
+      const verified = rows.filter(row => row.status === 'VERIFIED');
+      const base = failed || verified.at(-1);
+      if (!base) throw refuse('REPLAN_NOTHING_TO_EXTEND', 409);
+      const keyOf = new Map(list.map((item, i) => [String(item.key || `s${i + 1}`), `r${round}.${i + 1}`]));
+      if (keyOf.size !== list.length) throw refuse('DUPLICATE_MOVE_KEY');
+      const inserts = list.map((item, i) => {
+        const title = String(item.title || '').trim().slice(0, 300), objective = String(item.objective || '').trim().slice(0, 8000);
+        if (!title || !objective) throw refuse('MOVE_TITLE_AND_OBJECTIVE_REQUIRED');
+        const inside = strings(item.dependencies).filter(dep => keyOf.has(dep)).map(dep => keyOf.get(dep));
+        const outside = strings(item.dependencies).filter(dep => !keyOf.has(dep) && verified.some(row => row.key === dep));
+        return { key: keyOf.get(String(item.key || `s${i + 1}`)), title, objective, contract: inheritContract(base, objective, item),
+          dependencies: strings([...(inside.length ? [] : base === failed ? failed.dependencies : []), ...inside, ...outside]),
+          strategy: item.strategy && typeof item.strategy === 'object' ? item.strategy : {} };
+      });
+      const used = new Set(inserts.flatMap(item => item.dependencies));
+      const ends = inserts.filter(item => !used.has(item.key)).map(item => item.key);
+      const rewired = failed ? rows.map(row => ({ ...row, dependencies: strings(row.dependencies.flatMap(dep => dep === failed.key ? ends : [dep])) })) : rows;
+      try { createStrategicBoard({ goalId: 'check', missionId: 'check', steps: [...rewired, ...inserts].map(row => ({ id: row.key, title: row.title, dependencies: row.dependencies })) }); }
+      catch (error) { throw refuse(String(error.message).replace(/^AURA_BOARD_/, 'REPLAN_')); }
+      if (failed) {
+        db.prepare("UPDATE board_moves SET status='SUPERSEDED',updated_at=? WHERE mission_id=? AND key=?").run(now(), missionId, failed.key);
+        for (const row of rewired) db.prepare('UPDATE board_moves SET dependencies=? WHERE mission_id=? AND key=?').run(JSON.stringify(row.dependencies), missionId, row.key);
+      }
+      let ord = Math.max(...rows.map(row => row.ord));
+      for (const item of inserts) db.prepare(`INSERT INTO board_moves(mission_id,key,title,objective,dependencies,contract,strategy,status,ord,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?)`).run(missionId, item.key, item.title, item.objective, JSON.stringify(item.dependencies), JSON.stringify(item.contract), JSON.stringify(item.strategy), 'BLOCKED', ++ord, now());
+      db.prepare('INSERT INTO board_replans(mission_id,failed_key,reason,new_keys,created_at) VALUES(?,?,?,?,?)')
+        .run(missionId, failed?.key ?? null, String(reason || failed?.failure_reason || 'The goal was not met yet').slice(0, 1000), JSON.stringify(inserts.map(item => item.key)), now());
+      setPursuit(missionId, null);
+      refresh(missionId);
+    });
+    report('mission.replanned', { missionId, key: failedKey });
+    return missionView(missionId);
+  }
+
+  const openMissions = () => db.prepare("SELECT id FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN')").all().map(row => row.id);
+
+  /** The goal check (or the operator) found the finished goal met. */
+  function confirmGoal(missionId, { reason = '' } = {}) {
+    tx(() => {
+      const m = mission(missionId);
+      if (!m) throw refuse('MISSION_NOT_FOUND', 404);
+      if (m.goal_check !== 'PENDING') throw refuse('GOAL_CHECK_NOT_PENDING', 409);
+      if (!moves(missionId).every(row => ['VERIFIED', 'SUPERSEDED'].includes(row.status))) throw refuse('GOAL_HAS_OPEN_MOVES', 409);
+      db.prepare("UPDATE board_missions SET goal_check='MET',goal_check_reason=?,updated_at=? WHERE id=?").run(String(reason).slice(0, 1000), now(), missionId);
+      setPursuit(missionId, null);
+      refresh(missionId);
+    });
+    report('mission.goal_met', { missionId });
+    return missionView(missionId);
+  }
+
+  /** The operator asks for this goal now: its ready moves go before older work. */
+  function prioritizeMission(missionId) {
+    if (!mission(missionId)) throw refuse('MISSION_NOT_FOUND', 404);
+    tx(() => { db.prepare('UPDATE board_missions SET requested_at=(SELECT MAX(?,COALESCE(MAX(requested_at),0)+1) FROM board_missions) WHERE id=?').run(now(), missionId); bump(); });
+    report('mission.prioritized', { missionId });
+    return missionView(missionId);
   }
 
   function createMission(input = {}) {
@@ -160,8 +306,10 @@ export function createScheduledAgentBoard({
     const id = input.id ? name(input.id, 'INVALID_MISSION_ID') : `msn-${uid()}`;
     tx(() => {
       if (mission(id)) throw refuse('MISSION_EXISTS', 409);
-      db.prepare('INSERT INTO board_missions(id,title,objective,intuition,source,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
-        .run(id, title, objective, input.intuition ? String(input.intuition) : null, String(input.source || 'operator').slice(0, 80), 'ACTIVE', now(), now());
+      const latest = db.prepare('SELECT MAX(requested_at) AS at FROM board_missions').get().at || 0;
+      db.prepare('INSERT INTO board_missions(id,title,objective,intuition,source,status,created_at,updated_at,requested_at,goal_check) VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(id, title, objective, input.intuition ? String(input.intuition) : null, String(input.source || 'operator').slice(0, 80), 'ACTIVE', now(), now(),
+          input.operatorRequested === true ? Math.max(now(), latest + 1) : null, input.verifyGoal === true ? 'PENDING' : null);
       prepared.forEach((item, ord) => db.prepare(`INSERT INTO board_moves(mission_id,key,title,objective,dependencies,contract,strategy,status,ord,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id, item.key, item.title, item.objective, JSON.stringify(item.dependencies),
         JSON.stringify(item.contract), JSON.stringify(item.strategy), 'BLOCKED', ord, now()));
@@ -248,7 +396,7 @@ export function createScheduledAgentBoard({
     const rank = ranked.findIndex(r => r.stepId === mv.key);
     return {
       schema: 'jaco.agent-blueprint/v1', agent, trigger, blueprint_version: version(),
-      objective: m.objective, intuition: m.intuition,
+      objective: m.objective, intuition: m.intuition, requested_at: m.requested_at ?? null,
       assignment: {
         id: row.id, mode,
         mission: { id: m.id, title: m.title, status: m.status },
@@ -257,7 +405,7 @@ export function createScheduledAgentBoard({
         status: row.heartbeat_at > row.created_at || mode !== 'next_move' ? 'in_progress' : 'assigned',
         next_move: row.handoff.next_step || mv.objective,
         handoff: row.handoff,
-        dependencies: deps.map(d => ({ key: d.key, status: d.status, evidence_refs: d.evidence_refs })),
+        dependencies: deps.map(d => ({ key: d.key, title: d.title, status: d.status, evidence_refs: d.evidence_refs, ...(d.result ? { result: d.result } : {}) })),
         memory_refs: strings([...(row.handoff.memory_refs || []), ...deps.flatMap(d => d.evidence_refs)]),
         acceptance: mv.contract.acceptance || { verified_receipt: true, evidence_refs_required: true },
         contract: mv.contract,
@@ -266,6 +414,27 @@ export function createScheduledAgentBoard({
       other_agents: others(row.id),
       authority: 'context only; the move contract, verification and operator approvals remain authoritative',
     };
+  }
+
+  // Ready moves this agent can take: the operator's newest request first, then the board's own ranking.
+  function readyMoves(agent, capabilities) {
+    let capabilityMismatch = false;
+    const list = db.prepare("SELECT id,created_at,requested_at FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN') ORDER BY created_at").all().flatMap(m => {
+      const rows = refresh(m.id);
+      const byKey = new Map(rows.map(row => [row.key, row]));
+      return rankStrategicMoves(strategicBoard(m.id, rows))
+        .filter(r => r.executable && byKey.get(r.stepId)?.status === 'READY')
+        .filter(r => { const eligible = capable(byKey.get(r.stepId).contract, capabilities); if (!eligible && agent === DURABLE_NOVA_AGENT) capabilityMismatch = true; return eligible; })
+        .map(r => ({ missionId: m.id, key: r.stepId, score: r.score, created: m.created_at, requested: m.requested_at || 0 }));
+    }).sort((a, b) => b.requested - a.requested || b.score - a.score || a.created - b.created);
+    return { list, capabilityMismatch };
+  }
+
+  /** Whether the operator has asked for something newer than this assignment's goal that could start now. */
+  function newerRequestWaiting(id, capabilities = []) {
+    const row = assignment(id);
+    const requested = row && mission(row.mission_id)?.requested_at || 0;
+    return Boolean(row) && (readyMoves(row.agent, strings(capabilities)).list[0]?.requested || 0) > requested;
   }
 
   function activate(input = {}) {
@@ -290,8 +459,8 @@ export function createScheduledAgentBoard({
     // Keep its original assignment ID (the durable Nova creation key), and fence the
     // old lease. Only Nova can reconcile this binding; other moves remain executable.
     if (agent === DURABLE_NOVA_AGENT) {
-      const interrupted = db.prepare("SELECT * FROM board_assignments WHERE state='INTERRUPTED' AND agent=? ORDER BY created_at").all(agent).map(assignmentRow)
-        .find(a => (a.outcome !== 'PLANNING_DEFERRED' || Number(a.handoff?.planning_retry_at || 0) <= now()) && capable(move(a.mission_id,a.move_key)?.contract,capabilities));
+      const interrupted = db.prepare("SELECT a.* FROM board_assignments a JOIN board_missions m ON m.id=a.mission_id WHERE a.state='INTERRUPTED' AND a.agent=? ORDER BY COALESCE(m.requested_at,0) DESC, a.created_at").all(agent).map(assignmentRow)
+        .find(a => (a.outcome !== 'PLANNING_DEFERRED' || (Number(a.handoff?.planning_retry_at || 0) <= now() && !newerRequestWaiting(a.id, capabilities))) && capable(move(a.mission_id,a.move_key)?.contract,capabilities));
       if (interrupted) {
         const lease = newLease();
         const restored = tx(() => {
@@ -310,7 +479,7 @@ export function createScheduledAgentBoard({
 
     // Bound a provider outage's fan-out. A parked Nova binding is not lost;
     // when a timer expires it is reconciled before taking another move.
-    if (agent===DURABLE_NOVA_AGENT && db.prepare("SELECT COUNT(*) AS n FROM board_assignments WHERE state='INTERRUPTED' AND agent=? AND outcome='PLANNING_DEFERRED' AND COALESCE(json_extract(handoff,'$.planning_deferred_code'),'') NOT IN ('OPERATOR_PAUSED','AURA_MISSION_MODEL_CHANGED')").get(agent).n>=3) {
+    if (agent===DURABLE_NOVA_AGENT && db.prepare("SELECT COUNT(*) AS n FROM board_assignments WHERE state='INTERRUPTED' AND agent=? AND outcome='PLANNING_DEFERRED' AND COALESCE(json_extract(handoff,'$.planning_deferred_code'),'') NOT IN (" + PARKED_BY_CHOICE.map(() => '?').join(',') + ")").get(agent, ...PARKED_BY_CHOICE).n>=3) {
       return {schema:'jaco.agent-blueprint/v1',agent,trigger,blueprint_version:version(),assignment:{mode:'idle',reason:'WAITING_PLANNING_RECOVERY'},other_agents:others(null)};
     }
 
@@ -332,16 +501,7 @@ export function createScheduledAgentBoard({
     }
 
     // 3. The highest-ranked executable move across active missions, reserved atomically.
-    const missions = db.prepare("SELECT id,created_at FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN') ORDER BY created_at").all();
-    let capabilityMismatch = false;
-    const candidates = missions.flatMap(m => {
-      const rows = refresh(m.id);
-      const byKey = new Map(rows.map(row => [row.key, row]));
-      return rankStrategicMoves(strategicBoard(m.id, rows))
-        .filter(r => r.executable && byKey.get(r.stepId)?.status === 'READY')
-        .filter(r => { const eligible=capable(byKey.get(r.stepId).contract, capabilities); if (!eligible && agent === 'computer:nova') capabilityMismatch=true; return eligible; })
-        .map(r => ({ missionId: m.id, key: r.stepId, score: r.score, created: m.created_at }));
-    }).sort((a, b) => b.score - a.score || a.created - b.created);
+    const { list: candidates, capabilityMismatch } = readyMoves(agent, capabilities);
     for (const c of candidates) {
       const lease = newLease(), id = `agn-${uid()}`;
       const won = tx(() => {
@@ -412,7 +572,7 @@ export function createScheduledAgentBoard({
     const row=tx(()=>{
       const current=leaseFor(id,presented);
       if(current.agent!==DURABLE_NOVA_AGENT||!/^nova:mission-[A-Za-z0-9_.:-]+$/.test(String(current.handoff?.executor_ref||''))||
-         !Number.isSafeInteger(retry)||retry<=now()||retry>now()+901||!(PLANNING_DEFERRAL_CODES.has(code)||code==='OPERATOR_PAUSED'||code==='AURA_MISSION_MODEL_CHANGED')) throw refuse('NOVA_PLANNING_DEFERRAL_INVALID',409);
+         !Number.isSafeInteger(retry)||retry<=now()||retry>now()+901||!(PLANNING_DEFERRAL_CODES.has(code)||PARKED_BY_CHOICE.includes(code))) throw refuse('NOVA_PLANNING_DEFERRAL_INVALID',409);
       const handoff=handoffOf({summary:'Nova waits for planning recovery: '+code},current.handoff);
       handoff.planning_retry_at=retry;handoff.planning_deferred_code=code;
       db.prepare("UPDATE board_assignments SET state='INTERRUPTED',outcome='PLANNING_DEFERRED',handoff=?,updated_at=? WHERE id=?").run(JSON.stringify(handoff),now(),current.id);bump();
@@ -422,14 +582,15 @@ export function createScheduledAgentBoard({
     return publicAssignment(assignment(row.id));
   }
 
-  function submit(id, { token: presented, verified, evidence_refs, handoff } = {}) {
+  function submit(id, { token: presented, verified, evidence_refs, handoff, result } = {}) {
     const row = leaseFor(id, presented);
     if (verified !== true) throw refuse('VERIFIED_RECEIPT_REQUIRED');
     const refs = strings(evidence_refs);
     if (!refs.length) throw refuse('EVIDENCE_REFS_REQUIRED');
     tx(() => {
-      db.prepare("UPDATE board_moves SET status='VERIFIED',evidence_refs=?,failure_reason=NULL,assignment_id=NULL,updated_at=? WHERE mission_id=? AND key=? AND assignment_id=?")
-        .run(JSON.stringify(refs), now(), row.mission_id, row.move_key, row.id);
+      const answer = String(result || handoff?.summary || '').trim().slice(0, 4000) || null;
+      db.prepare("UPDATE board_moves SET status='VERIFIED',evidence_refs=?,result=?,failure_reason=NULL,assignment_id=NULL,updated_at=? WHERE mission_id=? AND key=? AND assignment_id=?")
+        .run(JSON.stringify(refs), answer, now(), row.mission_id, row.move_key, row.id);
       db.prepare("UPDATE board_assignments SET state='COMPLETED',outcome='VERIFIED',handoff=?,updated_at=? WHERE id=?")
         .run(JSON.stringify(handoffOf(handoff, row.handoff)), now(), row.id);
       refresh(row.mission_id); bump();
@@ -438,13 +599,14 @@ export function createScheduledAgentBoard({
     return { assignment: publicAssignment(assignment(row.id)), mission: missionView(row.mission_id) };
   }
 
-  function fail(id, { token: presented, reason, evidence_refs } = {}) {
+  function fail(id, { token: presented, reason, evidence_refs, proposed_steps } = {}) {
     const row = leaseFor(id, presented);
     const why = String(reason || '').trim();
     if (!why) throw refuse('FAILURE_REASON_REQUIRED');
     tx(() => {
-      db.prepare("UPDATE board_moves SET status='FAILED',failure_reason=?,evidence_refs=?,assignment_id=NULL,updated_at=? WHERE mission_id=? AND key=?")
-        .run(why.slice(0, 2000), JSON.stringify(strings(evidence_refs)), now(), row.mission_id, row.move_key);
+      const proposed = (Array.isArray(proposed_steps) ? proposed_steps : []).slice(0, 8).map(s => ({ title: String(s?.title || '').slice(0, 300), objective: String(s?.objective || '').slice(0, 2000) }));
+      db.prepare("UPDATE board_moves SET status='FAILED',failure_reason=?,evidence_refs=?,proposed_steps=?,assignment_id=NULL,updated_at=? WHERE mission_id=? AND key=?")
+        .run(why.slice(0, 2000), JSON.stringify(strings(evidence_refs)), JSON.stringify(proposed), now(), row.mission_id, row.move_key);
       setState(row.id, 'FAILED', why.slice(0, 500));
       refresh(row.mission_id);
     });
@@ -460,6 +622,7 @@ export function createScheduledAgentBoard({
     tx(() => {
       db.prepare("UPDATE board_moves SET status='BLOCKED',objective=COALESCE(?,objective),updated_at=? WHERE mission_id=? AND key=?")
         .run(objective ? String(objective) : null, now(), missionId, key);
+      setPursuit(missionId, null);
       refresh(missionId); bump();
     });
     return missionView(missionId);
@@ -474,6 +637,6 @@ export function createScheduledAgentBoard({
     };
   }
 
-  return { createMission, approveMove, cancelMission, retryMove, activate, heartbeat, release, novaBindingLineage, deferNovaAssignment, submit, fail, sweep, view,
+  return { createMission, approveMove, cancelMission, retryMove, replanMove, confirmGoal, openMissions, prioritizeMission, pursuitQueue, pursuit, setPursuit, newerRequestWaiting, activate, heartbeat, release, novaBindingLineage, deferNovaAssignment, submit, fail, sweep, view,
     mission: missionView, assignment: id => publicAssignment(assignment(id)), version, close: () => db.close() };
 }

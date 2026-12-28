@@ -154,7 +154,7 @@ import { auraToolIdentity } from "../gateway/src/workplace/aura-tool-identity.mj
 import { readAutonomousCycleBoard } from "./src/server/connected/autonomousCycleBoard.mjs";
 import { listSkills, loadSkill, skillMissionGoal, installSkill, skillMissionSpec, fetchSkillFromUrl } from "../agents/lib/skills.mjs";
 import { COMMERCIAL_CLOCK, commercialAuthorized, reconcileCommercialClock, archiveCommercialBatch } from "./src/server/autonomy/commercialClock.mjs";
-import { autoResolution, autoApproveGate, loadApprovalPolicy, updateApprovalPolicy, policyFilePath, CLAIM_RESUME_NOTE } from "../agents/lib/approval-policy.mjs";
+import { autoResolution, autoApproveGate, loadApprovalPolicy, updateApprovalPolicy, policyFilePath, CLAIM_RESUME_NOTE, READ_ONLY_TASKS } from "../agents/lib/approval-policy.mjs";
 import { checkClaims, judgeCandidates } from "../agents/lib/claim-check.mjs";
 import { taskCatalog, ALWAYS_ASK } from './src/server/capabilities/capabilityPolicy.mjs';
 import { observationsFromMissions, plannerView } from '../agents/lib/capability-observation.mjs';
@@ -178,6 +178,7 @@ import { createToolWorkshop, reportToMemory, workshopConsent } from './src/serve
 import { agentName } from './src/server/connected/toolWorkshopAssignments.mjs';
 import { createScheduledAgentBoard } from './src/server/connected/scheduledAgentBoard.mjs';
 import { createNovaBoardAgent } from './src/server/connected/novaBoardAgent.mjs';
+import { createGoalPursuit } from './src/server/connected/goalPursuit.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
 import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest, resolveAuraChatChoice, describeModelBlocker } from "../agents/lib/plan-model-authority.mjs";
 import { INITIAL_MODELS, INITIAL_CODE_FILES, INITIAL_DEVICES, INITIAL_TERMINAL_LOGS } from "./src/mockData.js";
@@ -2508,22 +2509,9 @@ const notifyPhone = async (action) => {
   // SEER is only a planning tool: an admitted goal is planned into one mission DAG, and the
   // runtime's Gameboard owns that mission and its execution. Planning runs after admission so a
   // slow model never holds the operator's request; its outcome is recorded either way.
-  const planAdmittedGoal = shareGoalPlanning(async (goalId: string) => {
-    const missionId = 'goal:' + goalId;
-    if (agentBoard.mission(missionId)) return agentBoard.mission(missionId);
-    const plan: any = await callCanonicalSeer('/cortex/plan', { goal_id: goalId }, 300_000);
-    const mission = agentBoard.createMission({ id: missionId, title: plan.title, objective: plan.objective, intuition: plan.intuition,
-      source: 'seer-planner', moves: plan.moves });
-    seerLiveWorkstream.record({ actor: 'Gameboard', type: 'agent_board.goal_planned', message: `Planned "${plan.title}" into ${plan.moves.length} move(s)`,
-      verified: false, receipt: { goalId, missionId } });
-    return mission;
-  });
-  const planInBackground = (goalId: string) => {
-    planAdmittedGoal(goalId).catch((error: any) => {
-      try { seerLiveWorkstream.record({ actor: 'Gameboard', type: 'agent_board.goal_plan_failed', message: `Planning goal ${goalId} failed: ${String(error?.message || error).slice(0, 300)}`,
-        verified: false, receipt: { goalId } }); } catch { /* the goal stays admitted; it can be planned again */ }
-    });
-  };
+  const planAdmittedGoal = shareGoalPlanning((goalId: string) => goalPursuit.planGoal(goalId));
+  // A failed first attempt is stored with the time of the next one and reported by the pursuit loop.
+  const planInBackground = (goalId: string) => { planAdmittedGoal(goalId).catch(() => { /* goalPursuit tries again */ }); };
   const submitAuraGoal = async (input: any) => {
     const admitted: any = await admitAuraGoalOnly(input);
     if (!admitted.lite && admitted.goalId) planInBackground(String(admitted.goalId));
@@ -3276,7 +3264,7 @@ const notifyPhone = async (action) => {
       // stores, board wins on the same goal — otherwise planned missions read NO_MISSION_GRAPH_YET.
       let boardMissions: any[] = [];
       try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* SEER graphs still show */ }
-      const plans = canonicalPlanRows({ graphs, boardMissions, intake: goalIntake.list(), comments: planComments.list(),
+      const plans = canonicalPlanRows({ planningState: (id: string) => agentBoard.pursuit('goal:' + id), graphs, boardMissions, intake: goalIntake.list(), comments: planComments.list(),
         since: startedAt, skills, language, available });
       let teamQueue: any = null;
       try { teamQueue = teamQueueView(readTeamBoard(teamFile)); } catch { /* the plan read never depends on the team list */ }
@@ -3287,7 +3275,7 @@ const notifyPhone = async (action) => {
       // error instead of a 503 that hides everything else.
       let boardMissions: any[] = [];
       try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* intake still shows */ }
-      const plans = canonicalPlanRows({ boardMissions, intake: goalIntake.list(), comments: planComments.list(), since: boardStart.read() });
+      const plans = canonicalPlanRows({ planningState: (id: string) => agentBoard.pursuit('goal:' + id), boardMissions, intake: goalIntake.list(), comments: planComments.list(), since: boardStart.read() });
       res.json({ success: true, plans, novaBoardTick: novaBoardAgent.status(), degraded: true, graphError: String(error?.message || error) });
     }
   });
@@ -3468,6 +3456,15 @@ const notifyPhone = async (action) => {
   if (NOVA_BOARD_TICK_MS > 0) setInterval(() => { novaBoardAgent.tick().catch((error: any) => {
     try { seerLiveWorkstream.record({ actor: 'Nova', type: 'nova_agent.error', message: String(error?.message || error).slice(0, 300), verified: false, receipt: {} }); } catch { /* retried next tick */ }
   }); }, Math.max(2_000, NOVA_BOARD_TICK_MS)).unref();
+  // A goal goes on until it is met: a failed plan is tried again, a failed step gets another approach, and a finished
+  // plan is compared with what the operator asked for. The planner is SEER in every case. JACO Lite has no planner.
+  const goalPursuit = createGoalPursuit({ board: agentBoard,
+    observationTasks: [...READ_ONLY_TASKS].filter(task => !['propose-tool', 'skill-load', 'windows-wmi-read'].includes(task) && connectedRuntime.novaMissions.allowedTasks.includes(task)),
+    plan: (goalId: string) => callCanonicalSeer('/cortex/plan', { goal_id: goalId }, 300_000),
+    revise: (input: any) => callCanonicalSeer('/cortex/replan', input, 300_000),
+    onEvent: (event: any) => { try { seerLiveWorkstream.record({ actor: 'Gameboard', type: `agent_board.${String(event.type).replace('.', '_')}`,
+      message: `${event.missionId}: ${event.type}${event.reason ? ': ' + String(event.reason).slice(0, 300) : ''}`, verified: false, receipt: { missionId: event.missionId, key: event.key ?? null } }); } catch { /* the board keeps its own state */ } } });
+  if (process.env.JACO_LITE !== '1') setInterval(() => { goalPursuit.tick().catch((error: any) => console.warn('[goal-pursuit]', error?.message || error)); }, 15_000).unref();
   const agentBoardAgent = (req: express.Request) => agentName(req.body?.agent || req.body?.chat || 'assistant');
   app.post('/api/aura/workbench/link/agents/activate', requireLocalUi, workshopRoute(req => { workshopAccess('act');
     return { blueprint: agentBoard.activate({ agent: agentBoardAgent(req), trigger: req.body?.trigger, run_id: req.body?.run_id, capabilities: req.body?.capabilities }) }; }));
@@ -3480,6 +3477,8 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/gameboard/missions', requireLocalUi, workshopRoute(req => ({ mission: agentBoard.createMission({ ...(req.body || {}), source: String(req.body?.source || 'planner') }) })));
   app.post('/api/aura/gameboard/missions/:id/cancel', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.cancelMission(String(req.params.id), { reason: req.body?.reason }) })));
   app.post('/api/aura/gameboard/missions/:id/moves/:key/retry', requireLocalUi, workshopRoute(req => ({ mission: agentBoard.retryMove(String(req.params.id), String(req.params.key), { objective: req.body?.objective }) })));
+  app.post('/api/aura/gameboard/missions/:id/prioritize', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.prioritizeMission(String(req.params.id)) })));
+  app.post('/api/aura/gameboard/missions/:id/confirm-goal', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.confirmGoal(String(req.params.id), { reason: 'Confirmed by the operator' }) })));
   // Operator approval of a held move comes only from the operator's own page, never from an agent.
   app.post('/api/aura/gameboard/missions/:id/moves/:key/approve', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.approveMove(String(req.params.id), String(req.params.key), { operator: 'operator' }) })));
   app.get('/api/aura/plan/comments', requireLocalUi, (req, res) => res.json({ success: true, comments: planComments.list(String(req.query.graphId || '') || undefined) }));
@@ -3523,7 +3522,7 @@ const notifyPhone = async (action) => {
       });
       let boardMissions: any[] = [];
       try { boardMissions = withObservedBoardExecutors(agentBoard.view(), (id: string) => connectedRuntime.novaMissions.get(id)); } catch { /* legacy graphs and intake still show */ }
-      const canonicalPlans = canonicalPlanRows({ graphs: graphs || [], boardMissions, intake: goalIntake.list(),
+      const canonicalPlans = canonicalPlanRows({ planningState: (id: string) => agentBoard.pursuit('goal:' + id), graphs: graphs || [], boardMissions, intake: goalIntake.list(),
         comments: planComments.list(), since: boardStart.read() });
       const projection = gameboardProjection({
         graphs, graphError, canonicalPlans, providers: mcpHost.status(),
@@ -5767,11 +5766,13 @@ const notifyPhone = async (action) => {
       }
     } catch (error: any) { goals.push({ error: `SEER_UNREACHABLE: ${String(error?.message || error)}` }); }
     const control = connectedRuntime.novaMissions;
+    // The board would otherwise start the next step of a goal the operator has just ended.
+    const boardMissions = agentBoard.openMissions().map((id: string) => { try { return { id, status: agentBoard.cancelMission(id, { reason: 'The operator ends all work from Aura.' })?.status }; } catch (error: any) { return { id, error: String(error?.message || error) }; } });
     const missions = (connectedRuntime.bus.listMissions(200) || [])
       .filter((m: any) => !['DONE','COMPLETED','FAILED','CANCELLED','BLOCKED'].includes(String(m.status)))
       .map((m: any) => { try { return { id: m.id, status: control.requestCancel(m.id, 'The operator ends all work from Aura.').status }; } catch (error: any) { return { id: m.id, error: String(error?.message || error) }; } });
-    seerLiveWorkstream.record({ actor: 'Operator', type: 'operator.work.ended', message: `Ended ${goals.length} goal(s) and ${missions.length} mission(s)`, verified: true, receipt: { goals, missions } });
-    res.json({ success: true, goals, missions });
+    seerLiveWorkstream.record({ actor: 'Operator', type: 'operator.work.ended', message: `Ended ${goals.length} goal(s) and ${missions.length} mission(s)`, verified: true, receipt: { goals, boardMissions, missions } });
+    res.json({ success: true, goals, boardMissions, missions });
   });
   app.post('/api/aura/autonomy/stop', requireLocalUiSameOrigin, (_req, res) => {
     const stopped = clockMandates().map((m: any) => modelRelay.mandates.revoke(m.id).id);
@@ -5810,7 +5811,9 @@ const notifyPhone = async (action) => {
     try { const choice: any = readPlannerChoice(plannerChoiceFile(process.env)); if (choice?.provider && choice?.model) planner = [`${choice.provider}/${choice.model}`]; } catch {}
     // 15 s cut off every judge on this host: a local judge answered in 15.4 s and a cloud one needs its
     // round trip too, so every check came back judged:0 and the mission waited for the operator forever.
-    checkClaims(planned.payload.reason, connectedRuntime.novaMissions.evidenceReceipts(mission.id), { exclude: planner, maxJudgeMs: Number(process.env.JACO_CLAIM_JUDGE_TIMEOUT_MS) || 60_000 })
+    checkClaims(planned.payload.reason, connectedRuntime.novaMissions.evidenceReceipts(mission.id), { exclude: planner,
+      // A step of a goal is also judged against its objective, not only claim by claim.
+      objective: mission.source === 'gameboard' ? mission.goal : null, maxJudgeMs: Number(process.env.JACO_CLAIM_JUDGE_TIMEOUT_MS) || 60_000 })
       .catch((error: any) => ({ ok: false, error: String(error?.message || error).slice(0, 200), claims: 0, unsupportedFacts: [], contradicted: [], partial: [] }))
       .then((result: any) => {
         connectedRuntime.bus.event('NOVA_CLAIM_CHECK', { missionId: mission.id, payload: { planSeq: planned.seq, ...result } });

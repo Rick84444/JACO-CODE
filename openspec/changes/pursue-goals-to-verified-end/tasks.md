@@ -1,0 +1,11 @@
+# Tasks
+- [x] Regression tests that fail on the old code for each cause
+- [x] Board: replacement subgoals, operator order, yield, goal check, durable pursuit state
+- [x] Nova board agent: end, park or yield instead of holding the lane
+- [x] Mission control: working-time budget, replan request from board missions
+- [x] Step completion needs cited evidence and a met objective
+- [x] SEER `/cortex/replan`; runtime goal pursuit loop with backoff
+- [x] Plan view shows replanning, goal check and what waits for the operator
+- [x] Affected suites and type check
+- [ ] CI on the branch
+- [ ] Observed on an installed build with a real model
