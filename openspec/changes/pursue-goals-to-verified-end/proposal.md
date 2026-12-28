@@ -16,7 +16,7 @@ Goals on the Gameboard stop before they are done. Observed on an installed 0.25.
 - The Nova board agent ends missions that cannot continue, and parks those that wait for the operator, instead of holding the lane.
 - A goal pursuit loop in the runtime calls the existing planner (SEER) to plan, replan and check goals, with durable backoff and hard bounds.
 - The duration budget counts working time.
-- A board step is confirmed only when its answer cites verified receipts and the independent judge, when one is reachable, finds the objective met.
+- A board step is confirmed only when its answer cites verified receipts and an independent judge finds the objective met. When no judge is reachable, the step waits for the operator.
 
 ## Boundaries that do not change
 Outgoing spend, external commitments and irreversible moves still wait for the operator, also in replacement steps. Replacement steps inherit the failed step's scope and task limits and can only add holds. An unknown outcome is never repeated: it is observed first with read-only tasks. The operator's intuition is never rewritten. A step the operator cancelled is not replanned.

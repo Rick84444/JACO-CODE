@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createScheduledAgentBoard, moveNeedsOperator } from '../../runtime/src/server/connected/scheduledAgentBoard.mjs';
-import { createNovaBoardAgent, novaSpecForMove } from '../../runtime/src/server/connected/novaBoardAgent.mjs';
+import { classifyNovaMission, createNovaBoardAgent, novaSpecForMove } from '../../runtime/src/server/connected/novaBoardAgent.mjs';
 import { DurableMissionBus } from '../../runtime/src/server/connected/durableMissionBus.mjs';
 import { NovaMissionControl } from '../../runtime/src/server/connected/novaMissionControl.mjs';
 import { boardMissionPlan, withObservedBoardExecutors } from '../../runtime/src/server/connected/auraPlan.mjs';
@@ -313,7 +313,7 @@ const cited = { cited: [1], ok: true }, okReceipt = { ok: true, verified: true, 
 const awaiting = { id: 'm', source: 'gameboard', status: 'AWAITING_VERIFICATION', goal: 'Read the page', receipts: [okReceipt] };
 
 test('RC7: a board step is not confirmed on an uncited or unmet answer', () => {
-  const run = (extra) => autoResolution(awaiting, { level: 5, evidence: cited, claimCheck: { ok: true }, ...extra });
+  const run = (extra) => autoResolution(awaiting, { level: 5, evidence: cited, claimCheck: { ok: true, objective: { verdict: 'met' } }, ...extra });
   assert.equal(run({}).decision, 'confirm');
   assert.equal(run({ evidence: { cited: [], ok: false }, claimCheck: { ok: false, uncited: true } }).decision, 'resume');
   assert.equal(run({ evidence: null, claimCheck: null }).decision, 'resume');
@@ -336,6 +336,35 @@ test('RC7: the judge is asked whether the objective is met, and its absence is r
   assert.equal(none.objective.verdict, 'unjudged');
   const uncited = await checkClaims('I did everything you asked for.', [okReceipt], { env, objective: 'Read', fetchImpl: fetchImpl({ verdict: 'met' }) });
   assert.equal(uncited.ok, false); assert.equal(uncited.uncited, true);
+});
+
+test('RC7: a board step nobody could judge waits for the operator instead of being confirmed', async () => {
+  const goal = 'Create report.pdf with the yearly totals', answer = 'I looked at the file. [#1]';
+  const env = { JACO_CLAIM_JUDGE_URL: 'http://judge', JACO_CLAIM_JUDGE_MODEL: 'j' };
+  const reply = verdict => async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ verdicts: [], objective: { verdict } }) } }] }) });
+  const decide = async (fetchImpl, level) => autoResolution({ ...awaiting, goal }, { level, evidence: cited,
+    claimCheck: await checkClaims(answer, [okReceipt], { env, objective: goal, fetchImpl }) })?.decision ?? null;
+  for (const level of [1, 3, 5]) {
+    assert.equal(await decide(async () => { throw new Error('down'); }, level), null, `level ${level}`);
+    assert.equal(await decide(reply('met'), level), 'confirm');
+    assert.equal(await decide(reply('not_met'), level), 'resume');
+  }
+});
+
+test('RC7: a check without an explicit verdict on the objective never confirms a board step', async () => {
+  const partial = await checkClaims('I looked at the file. [#1]', [okReceipt], { env: {}, fetchImpl: async () => { throw new Error('down'); } });
+  assert.equal(partial.ok, true); assert.equal(partial.objective, undefined);
+  for (const claimCheck of [partial, { ok: true }, { ok: true, objective: null }, { ok: true, objective: { verdict: 'MET?' } }])
+    for (const level of [1, 3, 5]) assert.equal(autoResolution(awaiting, { level, evidence: cited, claimCheck }), null);
+  // Only Gameboard steps carry an objective; other missions keep their rule.
+  assert.equal(autoResolution({ ...awaiting, source: 'operator' }, { level: 5, evidence: cited, claimCheck: { ok: true } }).decision, 'confirm');
+});
+
+test('RC7: the operator sees why an unjudged step waits', () => {
+  const now = Date.now(), at = new Date(now - 600_000).toISOString();
+  const next = classifyNovaMission({ id: 'm', status: 'AWAITING_VERIFICATION', receipts: [okReceipt],
+    completion: { at, answered: true, corrections: 0, check: { ok: true, objective: { verdict: 'unjudged' } } } }, { now });
+  assert.equal(next.action, 'wait'); assert.equal(next.park, 'WAITING_OPERATOR'); assert.match(next.summary, /No independent model/);
 });
 
 test('RC7: a result that stays unproven after two corrections is replanned', async t => {

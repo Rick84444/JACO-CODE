@@ -92,7 +92,7 @@ export function classifyNovaMission(mission, { now = Date.now() } = {}) {
       const why = done.check?.objective?.why || done.check?.contradicted?.[0]?.why || (done.check?.uncited ? 'the answer cites no verified step' : 'the evidence does not show the result');
       return { action: 'fail', reason: `NOVA_RESULT_NOT_PROVEN:${String(why).slice(0, 500)}` };
     }
-    if (older(done?.at, VERIFY_GRACE_MS)) return { action: 'wait', park: 'WAITING_OPERATOR', summary: 'The result waits for the operator to confirm it' };
+    if (older(done?.at, VERIFY_GRACE_MS)) return { action: 'wait', park: 'WAITING_OPERATOR', summary: done.check?.objective?.verdict !== 'met' ? 'No independent model could check the result; the operator confirms it' : 'The result waits for the operator to confirm it' };
     return { action: 'wait', summary: 'Nova is verifying the result' };
   }
   return { action: 'wait', summary: 'Nova is working' };
