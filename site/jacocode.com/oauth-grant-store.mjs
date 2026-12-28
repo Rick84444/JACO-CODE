@@ -249,7 +249,7 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         for(const [key,g] of (await tx.list({prefix:PREFIX})).entries()){
           if(!liveScreenIntent(g,t,ownerBinding))continue;
           const p=g.screenViewIntent;
-          if(p.revision!==v.revision||p.deviceId!==deviceId||p.delivery?.hostSessionId!==hostSessionId||p.delivery.state!=='HOST_RECEIVED_PENDING_UI'||p.selection||v.expiresAtMs>p.expiresAtMs)continue;
+          if(p.revision!==v.revision||p.deviceId!==deviceId||p.delivery?.hostSessionId!==hostSessionId||p.delivery.state!=='HOST_RECEIVED_PENDING_UI'||(p.selection&&p.selection.expiresAtMs>t*1000)||v.expiresAtMs>p.expiresAtMs)continue;
           await tx.put(key,{...g,screenViewIntent:{...p,selection:{expiresAtMs:v.expiresAtMs,tokens:v.candidates.map(c=>c.token)}}});
           labelsFor(p.revision);ownerLabels.set(p.revision,{expiresAtMs:v.expiresAtMs,candidates:v.candidates});return true;
         }
