@@ -3,7 +3,7 @@
 // The screen reader receives the read-only facet; neither scope IDs nor grant details leave in a view.
 import { randomUUID } from 'node:crypto';
 
-const MAX_MS = 15 * 60_000, MAX_ACTIVE = 32, MAX_TASK_ACTIONS=32;
+const MAX_TASK_MS = 60 * 60_000, MAX_MS = 15 * 60_000, MAX_ACTIVE = 32, MAX_TASK_ACTIONS=32;
 export const SELECTED_TASK_ACTIONS=Object.freeze(['click','type','toggle','select','scroll_up','scroll_down']);
 const NAVIGATION_PROCESSES=new Set(['chrome','msedge','firefox']);
 const denied = () => Object.assign(new Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED'), { status: 403 });
@@ -35,7 +35,7 @@ export function createScreenViewGrants({ now = Date.now } = {}) {
   const sweep = () => { const at = now(); if (!Number.isSafeInteger(at)) throw denied(); for (const [id,g] of grants) if (g.expiresAt <= at || at < g.issuedAt) grants.delete(id); return at; };
   function mint({holder,device,selectedWindow,image=false,ttlMs,admission=null},task=null){
     const at=sweep();
-    if(!holderOk(holder)||!deviceOk(device)||typeof image!=='boolean'||!positiveInt(ttlMs)||ttlMs>MAX_MS||grants.size>=MAX_ACTIVE)throw denied();
+    if(!holderOk(holder)||!deviceOk(device)||typeof image!=='boolean'||!positiveInt(ttlMs)||ttlMs>(task?MAX_TASK_MS:MAX_MS)||grants.size>=MAX_ACTIVE)throw denied();
     if(admission!==null&&typeof admission!=='function')throw denied();
     if(admission)admission();
     const target=screenViewTargetOf(selectedWindow),id=randomUUID();

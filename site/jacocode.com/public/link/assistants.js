@@ -113,6 +113,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
         viewScope.value=intentActive?a.screenViewIntent.scope:'read';viewScope.disabled=Boolean(intentActive);
         viewLabel.append(viewScope);
         const taskFields=document.createElement('div'),actionInputs=[],taskCount=document.createElement('input'),navigation=document.createElement('input');
+        const sessionTask=document.createElement('input');sessionTask.type='checkbox';
         taskFields.hidden=true;
         if(taskAllowed){
           for(const [value,label] of [['click',t('Klicka semantic knapp','Invoke button')],['type',t('Skriv i fält','Type into field')],['toggle',t('Växla','Toggle')],['select',t('Välj','Select')],['scroll_up',t('Rulla upp','Scroll up')],['scroll_down',t('Rulla ned','Scroll down')]]){
@@ -121,7 +122,12 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
           taskCount.type='number';taskCount.min='1';taskCount.max='32';taskCount.value='16';
           const limit=document.createElement('label');limit.textContent=t('Högsta antal åtgärder (1–32): ','Maximum actions (1–32): ');limit.append(taskCount);taskFields.append(limit);
           navigation.type='checkbox';const nav=document.createElement('label');nav.append(navigation,document.createTextNode(t('Tillåt navigering till andra sidor i exakt samma webbläsarfönster','Allow navigation to other pages in exactly the same browser window')));taskFields.append(nav);
-          viewScope.addEventListener('change',()=>{taskFields.hidden=!taskMode(viewScope.value)||Boolean(intentActive);});
+          const sessionLabel=document.createElement('label');
+          sessionLabel.append(sessionTask,document.createTextNode(t('Använd MCP-sessionen för valt fönster (högst 60 min från begäran)','Use the MCP session for this window (up to 60 minutes from request)')));
+          taskFields.append(sessionLabel);
+          const updateDuration=()=>{viewRequest.textContent=taskMode(viewScope.value)&&sessionTask.checked?t('Begär fönsterval i högst 60 min','Request window selection for up to 60 min'):t('Begär lokalt fönsterval i 15 min','Request local window selection for 15 min');};
+          sessionTask.addEventListener('change',updateDuration);
+          viewScope.addEventListener('change',()=>{updateDuration();taskFields.hidden=!taskMode(viewScope.value)||Boolean(intentActive);});
         }
         viewRequest.type='button';viewRequest.className='secondary';viewRequest.textContent=t('Begär lokalt fönsterval i 15 min','Request local window selection for 15 min');viewRequest.disabled=!select.value||intentActive;
         // Explicit read-image shortcut: no default scope change or automatic grant.
@@ -151,7 +157,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
           if(taskMode(viewScope.value)&&taskAllowed){
             const actions=actionInputs.filter(c=>c.checked).map(c=>c.value),actionLimit=Number(taskCount.value);
             if(!actions.length||!Number.isSafeInteger(actionLimit)||actionLimit<1||actionLimit>32){viewStatus.textContent=t('Välj tillåtna åtgärder och antal.','Choose allowed actions and count.');return;}
-            return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:viewScope.value,confirm:'request-local-task-selection',task:{actions,actionLimit,allowNavigation:navigation.checked}},viewStatus);
+            return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:viewScope.value,confirm:sessionTask.checked?'request-local-session-task':'request-local-task-selection',task:{actions,actionLimit,allowNavigation:navigation.checked}},viewStatus);
           }
           if(['read','read-image'].includes(viewScope.value))return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:viewScope.value,confirm:'request-local-selection'},viewStatus);
         });
