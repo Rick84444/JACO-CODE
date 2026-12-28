@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as recovery from '../../agents/lib/continuity-recover.mjs';
+// Frozen independent reviewer from the isolated Lab. Receipts in PR description.
+export const entry='recover';
+const cases=[];const add=(name,run)=>cases.push({name,run});const S=(step='a',attempt='t1',expiresAt=100)=>({type:'START',step,attempt,expiresAt});const R=(step='a',attempt='t1',resultHash='a'.repeat(64),verified=true)=>({type:'RECEIPT',step,attempt,verified,resultHash});
+const check=(m,steps,events,now,status,step,attempt)=>{try{const r=m.recover(steps,events,now);return r?.status===status&&r.step===step&&r.attempt===attempt;}catch{return false;}};const invalid=(m,steps,events,now=0)=>{try{return m.recover(steps,events,now)?.status==='INVALID';}catch{return false;}};
+add('crash before dispatch returns first READY with no attempt',m=>check(m,['a','b'],[],0,'READY','a',null));
+add('live existing START returns RUNNING and exact attempt',m=>check(m,['a','b'],[S()],99,'RUNNING','a','t1'));
+add('expiry equality and later time remain UNKNOWN not retry',m=>[100,101,1000000].every(now=>check(m,['a','b'],[S()],now,'UNKNOWN','a','t1')));
+add('zero expiry valid and immediately UNKNOWN',m=>check(m,['a'],[S('a','t1',0)],0,'UNKNOWN','a','t1'));
+add('matching verified receipt after START advances to READY next step',m=>check(m,['a','b'],[S(),R()],99,'READY','b',null));
+add('late matching verified receipt reconciles expired attempt',m=>check(m,['a','b'],[S(),R()],999,'READY','b',null));
+add('all steps complete returns null step and attempt',m=>check(m,['a','b'],[S(),R(),S('b','t2',200),R('b','t2')],1000,'COMPLETE',null,null));
+add('duplicate exact START before and after receipt idempotent',m=>check(m,['a','b'],[S(),S(),R(),S(),R(),S('b','t2',200),S()],150,'RUNNING','b','t2'));
+add('duplicate exact receipt after next step and completion idempotent',m=>check(m,['a','b'],[S(),R(),S('b','t2'),R(),R('b','t2'),R(),R('b','t2')],1000,'COMPLETE',null,null));
+add('conflicting duplicate expiry or receipt hash invalid',m=>invalid(m,['a'],[S(),S('a','t1',101)])&&invalid(m,['a'],[S(),R(),R('a','t1','b'.repeat(64))]));
+add('no redispatch before reconciliation even after expiry',m=>invalid(m,['a','b'],[S(),S('a','t2',200)],1000)&&invalid(m,['a','b'],[S(),S('b','t2',200)],1000));
+add('attempt IDs unique across steps and completed steps cannot restart',m=>invalid(m,['a','b'],[S(),R(),S('b','t1',200)])&&invalid(m,['a','b'],[S(),R(),S('a','t2',200)]));
+add('receipt without START wrong step or attempt invalid',m=>invalid(m,['a','b'],[R()])&&invalid(m,['a','b'],[S(),R('a','wrong')])&&invalid(m,['a','b'],[S(),R('b','t1')])&&invalid(m,['a','b'],[S('b','t2')]));
+add('unverified malformed hash or event types invalid',m=>{for(const r of [R('a','t1','a'.repeat(63)),R('a','t1','A'.repeat(64)),R('a','t1','g'.repeat(64)),R('a','t1','a'.repeat(64),false),R('a','t1','a'.repeat(64),'true'),{type:'TIMEOUT',step:'a',attempt:'t1'},null])if(!invalid(m,['a'],[S(),r]))return false;return true;});
+add('malformed steps events time and START fields invalid',m=>{for(const s of [[],null,['a','a'],['a',1]])if(!invalid(m,s,[]))return false;for(const e of [null,{},Array(1),[S('a','',100)],[S('a','t1',-1)],[S('a','t1',0.5)],[S('a','t1',Infinity)],[S('a','t1','100')]])if(!invalid(m,['a'],e))return false;for(const n of [-1,0.5,'100',Infinity,NaN])if(!invalid(m,['a'],[],n))return false;return true;});
+add('recovery deterministic and input immutable across time and duplicate replay',m=>{const steps=['a','b','c'],events=[S(),R(),S('b','t2',200),R(),S('b','t2',200)],before=JSON.stringify([steps,events]);return check(m,steps,events,199,'RUNNING','b','t2')&&check(m,steps,events,200,'UNKNOWN','b','t2')&&check(m,steps,events,199,'RUNNING','b','t2')&&JSON.stringify([steps,events])===before;});
+export{cases};
+for(const c of cases) test(c.name,()=>assert.equal(c.run(recovery),true));
