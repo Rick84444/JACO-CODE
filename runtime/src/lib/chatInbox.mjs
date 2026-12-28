@@ -3,6 +3,7 @@
 // Specified and checked by the Cognitive Lab task agents/cognitive-lab/tasks/chat-inbox.
 const OVER = new Set(['accepted', 'done', 'done_without_pickup']);
 // A pickup is the addressed agent saying, with its own identity, that it took the task before changing anything.
+// BLOCKED says it got stuck: it is not handed the task again, but another recipient may still take it.
 // ACCEPTED is the original word for it; PICKUP says the same and is what agents are now told to write.
 
 export function chatInbox({ max = 2, againMs = 600000, times = 3, ttlMs = 604800000, staleMs = 1800000 } = {}) {
@@ -15,7 +16,7 @@ export function chatInbox({ max = 2, againMs = 600000, times = 3, ttlMs = 604800
       return key === 'meta-muse' ? 'muse' : key;
     },
     reply(text) {
-      const found = /^RE (m-[a-f0-9]{10}) (ACCEPTED|PICKUP|PICKED_UP|DONE|DECLINED)(?=$|[\s:])[\s:]*([\s\S]*)$/i.exec(String(text ?? ''));
+      const found = /^RE (m-[a-f0-9]{10}) (ACCEPTED|PICKUP|PICKED_UP|BLOCKED|DONE|DECLINED)(?=$|[\s:])[\s:]*([\s\S]*)$/i.exec(String(text ?? ''));
       if (!found) return null;
       const word = found[2].toLowerCase();
       return { id: found[1].toLowerCase(), state: word.startsWith('pick') ? 'accepted' : word, text: found[3] };
@@ -34,7 +35,7 @@ export function chatInbox({ max = 2, againMs = 600000, times = 3, ttlMs = 604800
     status(entry, now = Date.now()) {
       if (!Array.isArray(entry?.to) || !entry.to.length) return null;
       const all = entry.to.map(app => handed(entry, app)), open = all.filter(m => m.state !== 'declined');
-      for (const state of ['done', 'accepted', 'done_without_pickup']) if (all.some(m => m.state === state)) return state;
+      for (const state of ['done', 'accepted', 'done_without_pickup', 'blocked']) if (all.some(m => m.state === state)) return state;
       if (!open.length) return 'declined';
       if (isTask(entry) && open.every(m => m.n >= times)) return 'unanswered';
       // No pickup long after the task was left is an escalation, not a quiet wait: the board names it

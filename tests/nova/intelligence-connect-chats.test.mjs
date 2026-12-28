@@ -165,5 +165,12 @@ test('pickup comes before done: PICKUP is recorded, DONE without it is flagged, 
   const late = m.add({ text: `RE ${skipped.id} DONE: looked fine`, chat: 'ChatGPT', app: 'chatgpt' });
   assert.equal(late.pickupMissing, true);
   assert.equal(stateOf(skipped.id), 'done_without_pickup');
+  // An app that got stuck says so; when it picks the task up again and finishes, that counts.
+  const hard = m.add({ text: 'Read the screen', kind: 'todo', chat: 'Muse', app: 'muse', goalId: 'g1', to: ['ChatGPT'] });
+  m.add({ text: `RE ${hard.id} BLOCKED: no window chosen`, chat: 'ChatGPT', app: 'chatgpt' });
+  assert.equal(stateOf(hard.id), 'blocked');
+  assert.deepEqual(m.deliver('chatgpt'), [], 'a blocked task is not handed over again');
+  const solved = m.add({ text: `RE ${hard.id} DONE: window chosen, read`, chat: 'ChatGPT', app: 'chatgpt' });
+  assert.deepEqual([solved.pickupMissing, stateOf(hard.id)], [undefined, 'done']);
   assert.deepEqual(m.waitingApps(), [], 'flagged done still stops redelivery');
 });

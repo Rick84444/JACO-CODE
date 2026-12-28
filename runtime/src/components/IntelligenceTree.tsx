@@ -287,6 +287,7 @@ function deliveryWord(delivery: Delivery, tr: (sv: string, en: string) => string
     delivered: tr(`Lämnat till ${who}, inget svar än`, `Handed to ${who}, no answer yet`),
     accepted: tr(`${who} har tagit uppgiften`, `${who} took the task`),
     done: tr(`${who} rapporterar klart`, `${who} reports it done`),
+    blocked: tr(`${who} har fastnat, läs svaret`, `${who} is blocked, read the answer`),
     declined: tr(`${who} tackade nej`, `${who} declined`),
     unanswered: tr('Lämnat flera gånger utan svar', 'Handed over several times without an answer'),
     pickup_stale: tr('Ingen pickup — eskalera eller ta biten själv', 'No pickup — escalate or take the bit yourself'),
