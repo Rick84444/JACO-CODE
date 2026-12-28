@@ -86,3 +86,10 @@ add('unknown English notice does not promise completion',async f=>{const h=await
 add('poll recovery and subsequent real signout request count remains bounded',async f=>{const h=await makeHarness(f);h.enqueue(A,response(null,503),ap(1));await h.event({signedIn:true,hosts:online});if(!unknown(h))return false;await h.event({signedIn:true,hosts:online});if(!current(h,null))return false;await h.event({signedIn:false,hosts:null});return current(h,'signin')&&h.requests.length===2&&h.requests.every(x=>x.method==='GET'&&x.credentials==='same-origin');});
 for(const [name,run] of cases)test("holdout: "+name,async()=>assert.equal(await run(guideFile),true));
 }
+
+test('continued polls with identical device snapshot do not starve successful slow replies',async()=>{
+ const h=await makeHarness(guideFile);h.enqueue(A,response({assistants:[{}]}));await h.event({signedIn:true,hosts:online});assert.equal(h.snapshot().ready,true);await h.event({signedIn:true,hosts:null});
+ const pending=Array.from({length:5},()=>deferred());h.enqueue(A,...pending.map(x=>x.promise));const running=[],observations=[];
+ for(let i=0;i<5;i++){running.push(h.event({signedIn:true,hosts:online}));await h.flush();if(i){pending[i-1].resolve(response({assistants:[{}]}));await running[i-1];observations.push(h.snapshot().ready)}}
+ pending[4].resolve(response({assistants:[{}]}));await running[4];assert.deepEqual(observations,[true,true,true,true]);assert.equal(h.snapshot().ready,true);assert.equal(h.requests.length,6);
+});

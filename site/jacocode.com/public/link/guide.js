@@ -9,7 +9,7 @@ if (sv) {
   document.title = 'Kom igång med JACO';
   for (const el of document.querySelectorAll('[data-sv]')) if (!['download-text', 'done-text'].includes(el.id)) el.textContent = el.dataset.sv;
 }
-let current, chats = 0, waiting = 0, installed = false, last = null, generation = 0;
+let current, chats = 0, waiting = 0, installed = false, last = null, generation = 0, applied = 0, epoch = 0, material = null;
 
 function show(state) {
   for (const step of STEPS) {
@@ -41,13 +41,19 @@ function show(state) {
 const read = path => fetch(path, { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(8000) }).then(r => r.ok ? r.json() : null).catch(() => null);
 document.addEventListener('jaco:account', async event => {
   const eventGeneration = ++generation, { signedIn, hosts } = event.detail;
+  const devices=[];
+  if(Array.isArray(hosts))for(const host of hosts)devices.push(JSON.stringify([host?.deviceId||null,host?.online===true]));
+  const key=JSON.stringify([signedIn,Array.isArray(hosts),devices.sort()]);
+  if(key!==material){material=key;epoch++;}
+  const eventEpoch=epoch;
   let pending = [], assistants = [];
   if (signedIn && Array.isArray(hosts)) {
     if (!hosts.some(h => h?.online === true)) pending = (await read('/link/v1/enrollment/pending'))?.pending;
-    if (eventGeneration !== generation) return;
+    if (eventEpoch !== epoch || eventGeneration < applied) return;
     if (Array.isArray(pending)) assistants = (await read('/link/v1/assistants'))?.assistants;
   }
-  if (eventGeneration !== generation) return;
+  if (eventEpoch !== epoch || eventGeneration < applied) return;
+  applied=eventGeneration;
   if (signedIn && (!Array.isArray(hosts) || !Array.isArray(pending) || !Array.isArray(assistants))) {
     last = null; chats = waiting = 0;
     show({...guideState({signedIn, hosts: []}), now: 'unknown'});
