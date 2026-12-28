@@ -137,14 +137,15 @@ export async function handleGateway(request, env, url) {
       }
       if(taskIntent&&env.MCP_OWNER_SELECTED_TASKS!=='1')return json({error:'SCREEN_TASK_PREVIEW_DISABLED'},403);
       const task=taskIntent?validateOwnerScreenTask(body.task):null;
+      const sessionTask=taskIntent&&body.confirm==='request-local-session-task';
       if(typeof body.deviceId!=='string'||!/^[A-Za-z0-9_-]{18,28}$/.test(body.deviceId)||
-        !['read','read-image','task','task-image'].includes(body.scope)||(taskIntent&&!task)||body.confirm!==(taskIntent?'request-local-task-selection':'request-local-selection'))return json({error:'SCREEN_VIEW_INTENT_INVALID'},400);
+        !['read','read-image','task','task-image'].includes(body.scope)||(taskIntent&&!task)||(!sessionTask&&body.confirm!==(taskIntent?'request-local-task-selection':'request-local-selection')))return json({error:'SCREEN_VIEW_INTENT_INVALID'},400);
       let hosts;
       try{hosts=await createAccountLink({namespace:env.LINK_ROOMS,sub:session.sub,expiresAt:Date.now()+15000,exempt:true}).hosts();}
       catch{return json({error:'COMPUTER_STATUS_UNAVAILABLE'},503);}
       if(!Array.isArray(hosts)||!hosts.some(h=>h?.deviceId===body.deviceId&&h.online===true))return json({error:'COMPUTER_NOT_ONLINE'},409);
       const intent=await grants(session.sub).requestScreenView({id:body.id,deviceId:body.deviceId,ownerBinding:binding,
-        holder:await screenHolderFor(session.sub,body.id),scope:body.scope,...(task?{task}:{})});
+        holder:await screenHolderFor(session.sub,body.id),scope:body.scope,...(task?{task,sessionTask}:{})});
       if(!intent)return json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
       const delivered=await ownerScreenRoom(session.sub,'/owner/active-view/deliver',{id:body.id,ownerBinding:binding});
       // Intent remains pending even if the host is old, disconnects, or delivery is unknown.
