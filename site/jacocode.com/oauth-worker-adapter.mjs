@@ -183,7 +183,10 @@ export async function handleGateway(request, env, url) {
       verify=async candidate=>candidate===bearer?await verified:null;
       try {
         const token=await verified;
-        if(token?.exempt===true&&token.scopes.includes('jaco.read')&&await termsAccepted(token.sub)){
+        const accepted=token?.exempt===true&&await termsAccepted(token.sub);
+        if(token?.exempt===true&&!accepted)ownerScreenStep=async()=>'TERMS_REQUIRED';
+        else if(token?.exempt===true&&token.scopes.includes('jaco.read')){
+          ownerScreenStep=async()=>'STATE_UNAVAILABLE'; // stands only if one of the reads below fails
           const binding=await ownerBinding();
           const selected=()=>grants(token.sub).readSelectedScreenView({id:token.grant,ownerBinding:binding});
           const candidate=token.scopes.includes('jaco.tools')?await selected():null;
@@ -191,7 +194,7 @@ export async function handleGateway(request, env, url) {
           const read=()=>grants(token.sub).readDiagnosticPreview({id:token.grant,ownerBinding:binding});
           const active=chosen?null:await read();
           // Read only when jaco_account reports that no preview is open.
-          if(!chosen&&!active)ownerScreenStep=async()=>{
+          ownerScreenStep=chosen||active?null:async()=>{
             const pending=await grants(token.sub).readScreenViewIntent({id:token.grant,ownerBinding:binding});
             return !pending?'NO_REQUEST':pending.candidates?.length?'WINDOW_CHOICE_WAITING':pending.delivery||'REQUEST_NOT_DELIVERED';
           };

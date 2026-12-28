@@ -500,6 +500,8 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
   // Diagnosis only, for the owner's own connection: which owner step is missing before a screen tool can be offered.
   // It names no window and grants nothing; an unknown value or a failed read is left out.
   const SCREEN_STEPS = {
+    TERMS_REQUIRED: 'The current terms are not confirmed as accepted for this account, so every screen request is closed. The owner reads https://jacocode.com/link/terms.html and decides whether to accept, then opens JACO Link and requests a window. Never accept terms for the owner.',
+    STATE_UNAVAILABLE: 'The state in JACO Link could not be read just now. Try jaco_account again in a minute.',
     NO_REQUEST: 'No current request for this connection; an earlier one may have expired. The owner opens JACO Link, finds the assistant with this connection reference and requests a window; choose a task scope if clicks or typing are needed.',
     REQUEST_NOT_DELIVERED: 'The request is saved but was not sent to the computer. When the computer is online, the owner withdraws the request in JACO Link and makes a new one.',
     DELIVERY_ATTEMPTED: 'The request was sent to the computer but not confirmed. The owner refreshes JACO Link; if this remains, withdraw the request and make a new one.',
