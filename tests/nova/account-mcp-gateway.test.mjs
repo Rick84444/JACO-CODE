@@ -2532,6 +2532,17 @@ test('owner active-view selected scope is exact-grant, device-bound, read-only a
   const route='/link/v1/assistants/active-view', revoke=route+'/revoke';
   const screenStep=async(bearer=token)=>(await w.call(bearer,'jaco_account')).structuredContent.toolAccess.screenPreviewDiagnostic?.step??null;
   assert.equal(await screenStep(),'NO_REQUEST');
+  // New terms close the owner's screen path. That must be said, and nothing may open while it lasts.
+  const room0=w.env.LINK_ROOMS.objects.get('account:'+sub),termsRoom=await room0.storage.get('terms');await room0.storage.put('terms',{...termsRoom,version:'2000-01-01-old'});
+  assert.equal(await screenStep(),'TERMS_REQUIRED');
+  await room0.storage.put('terms',termsRoom);assert.equal(await screenStep(),'NO_REQUEST');
+  // An unreadable terms state is not a refusal: never tell the owner to accept something on a failed read.
+  const roomFetch=room0.object.fetch.bind(room0.object),termsReply=reply=>{room0.object.fetch=async(input,init)=>new URL(input.url||input).pathname==='/terms'?reply():roomFetch(input,init);};
+  for(const reply of [()=>new Response('{}',{status:503}),()=>{throw Error('SIMULATED');},()=>new Response('not json'),()=>Response.json({}),()=>Response.json({accepted:'no'})]){
+    termsReply(reply);assert.equal(await screenStep(),'STATE_UNAVAILABLE');
+    assert.deepEqual((await w.call(token,'jaco_account')).structuredContent.toolAccess.previewTools,[]);
+  }
+  room0.object.fetch=roomFetch;assert.equal(await screenStep(),'NO_REQUEST');
   const post=async(path,body,cookie=conn.cookie,origin=ORIGIN)=>w.fetch(path,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)});
   const body={id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'};
   assert.equal((await post(route,body,'')).status,401);
