@@ -106,3 +106,31 @@ test('Lite-style installation without ESM lab files remains startable and report
   assert.equal(e.leases.list().length,0);
  }finally{e.dispose()}
 });
+
+test('auto start runs the lab without an operator lease and does not rerun a finished lab',async()=>{
+ const e=setup();try{
+  const first=e.bridge.autoStart();
+  assert.equal(first.started,true,first.reason);
+  assert.equal(e.bridge.autoStart().reason,'CYCLE_RUN_ALREADY_ACTIVE');
+  const ended=await wait(e.bridge,200000);
+  assert.equal(ended.state,'COMPLETED',JSON.stringify(ended.run));
+  assert.equal(ended.board.summary.cycles,33);
+  assert.equal(e.bridge.autoStart().reason,'CYCLE_TARGET_ALREADY_COMPLETED');
+  assert.equal(e.leases.list().length,1);
+ }finally{e.dispose()}
+});
+
+test('auto start stays off when paused, uninstalled or unreconciled',async()=>{
+ const e=setup();try{
+  e.operator.pause('test');
+  assert.match(e.bridge.autoStart().reason,/RUNTIME_PAUSED/);
+  assert.equal(e.leases.list().length,0);
+  e.operator.resume('test');
+  const lite=new AutonomousCycleLeaseBridge({workspaceRoot:e.workspaceRoot,leases:e.leases,operator:e.operator,events:{append(){}},runScript:path.join(e.workspaceRoot,'missing','run.mjs')});
+  assert.equal(lite.autoStart().reason,'CYCLE_RUNTIME_NOT_INSTALLED');
+  e.bridge.autoStart();
+  e.bridge.stopForOperator('operator emergency stop');
+  await wait(e.bridge);
+  assert.equal(e.bridge.autoStart().reason,'CYCLE_RECONCILIATION_REQUIRED');
+ }finally{e.dispose()}
+});

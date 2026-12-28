@@ -9110,6 +9110,8 @@ const notifyPhone = async (action) => {
   process.once('SIGTERM', () => shutdownRuntime('SIGTERM'));
 
   httpServer.listen(PORT, HOST, () => {
+    // The Cognitive Lab is active without a manual lease (operator 2026-12-27); opt out with =off.
+    if (process.env.JACO_COGNITIVE_LAB_AUTOSTART !== 'off') continuumSurface.runtime.autonomousCycles.autoStart();
     console.log(`JACO Agentic AI Studio running on http://${HOST}:${PORT} [Sync Fabric WS on /ws/sync]`);
     // The durable mission dispatcher owns execution in every runtime profile.
     const auraLean = process.env.JACO_AURA_LEAN === '1';
