@@ -1,6 +1,6 @@
 # Tool: chatInbox
 
-Write an ES module that exports `function chatInbox({ max = 2, againMs = 600000, times = 3, ttlMs = 604800000 } = {})`.
+Write an ES module that exports `function chatInbox({ max = 2, againMs = 600000, times = 3, ttlMs = 604800000, staleMs = 1800000 } = {})`.
 It decides which messages an assistant app is handed when it next uses JACO. It returns an object with:
 
 - `appKey(label)`: a stable key for an app name: `"ChatGPT"` -> `"chatgpt"`, `"Claude"` -> `"claude"`,
@@ -8,10 +8,10 @@ It decides which messages an assistant app is handed when it next uses JACO. It 
   lower-cased with every run of other characters than letters and digits as one `-`, no `-` at the ends, at most 40
   characters. Anything without letters or digits, or that is not a string, gives `""`.
 - `reply(text)`: `{ id, state, text }` when the text starts with `RE <id> <STATE>`, where the id is `m-` and ten hex
-  digits and STATE is `ACCEPTED`, `DONE` or `DECLINED` (any letter case), followed by the end, white space or `:`.
+  digits and STATE is `ACCEPTED`, `PICKUP`, `PICKED_UP`, `DONE` or `DECLINED` (any letter case); `PICKUP` and `PICKED_UP` read as `accepted`, followed by the end, white space or `:`.
   `state` is lower case, `text` is the rest without the leading `:` and white space. Otherwise `null`.
 - `due(entries, app, now)`: the entries to hand over now, oldest first, at most `max`. `now` is in milliseconds.
-- `status(entry)`: `null` without recipients, else `"done"`, `"accepted"`, `"declined"`, `"unanswered"`, `"delivered"` or
+- `status(entry, now)`: `null` without recipients, else `"done"`, `"accepted"`, `"done_without_pickup"`, `"declined"`, `"unanswered"`, `"pickup_stale"`, `"delivered"` or
   `"waiting"`.
 
 An entry is `{ id, at, kind, to: [appKey], app?, mail?: { [appKey]: { n, at, state? } } }`. `at` is an ISO time, `app` the
@@ -24,6 +24,8 @@ Rules for `due`:
 - Any other kind is a message. It is handed over once.
 - The input is never changed. Malformed entries are skipped.
 
-Rules for `status`: the furthest answer of any recipient counts, in the order done, accepted. `declined` only when every
-recipient declined. A task is `unanswered` when every recipient that has not declined was handed it `times` times.
-`delivered` when any recipient was handed it.
+Rules for `status`: the furthest answer of any recipient counts, in the order done, accepted, done_without_pickup
+(a DONE reported by an app that never picked the task up; recorded, never a clean completion). `declined` only when
+every recipient declined. A task is `unanswered` when every recipient that has not declined was handed it `times`
+times. A task with no answer `staleMs` after it was left is `pickup_stale`, so silence escalates instead of waiting
+quietly. `delivered` when any recipient was handed it, else `waiting`.

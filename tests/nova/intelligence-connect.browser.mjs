@@ -123,6 +123,8 @@ try {
   const [handed] = memory.deliver('chatgpt');
   assert.equal(handed.text, 'Start with the negative quantity.');
   await stage.getByText('Handed to ChatGPT, no answer yet').waitFor({ timeout: 20_000 });
+  memory.add({ chat: 'ChatGPT', app: 'chatgpt', kind: 'note', text: `RE ${handed.id} PICKUP: ChatGPT, checking the negative quantity first` });
+  await stage.getByText('ChatGPT took the task').waitFor({ timeout: 20_000 });
   memory.add({ chat: 'ChatGPT', app: 'chatgpt', kind: 'result', text: `RE ${handed.id} DONE: the rule stops negative quantities, 9 of 9 checks pass` });
   await stage.getByText('ChatGPT reports it done').waitFor({ timeout: 20_000 });
   if (shots) await view.getByTestId('intelligence-messages').screenshot({ path: path.join(shots, 'intelligence-connect-task.png') });
