@@ -8,13 +8,13 @@ const inbox = chatInbox();
 const MESSAGES = 200, CHATS = 60;
 const time = value => Date.parse(value || '') || 0;
 
-export function boardConversation({ memory, readTeam }) {
+export function boardConversation({ memory, readTeam, now = Date.now() }) {
   const { entries, chatLinks } = memory.conversation();
   let team = null, teamError = null;
   try { team = readTeam(); } catch { teamError = 'TEAM_BOARD_UNAVAILABLE'; }
   const messages = [
     ...entries.map(e => ({ id: e.id, at: e.at, kind: e.kind, from: e.chat, to: Array.isArray(e.to) ? e.to : [], text: e.text,
-      ...(e.app ? { app: e.app } : {}), ...(e.replyTo ? { replyTo: e.replyTo } : {}), ...(inbox.status(e) ? { delivery: { state: inbox.status(e), apps: e.to.map(app => ({ app, ...e.mail?.[app] })) } } : {}),
+      ...(e.app ? { app: e.app } : {}), ...(e.replyTo ? { replyTo: e.replyTo } : {}), ...(inbox.status(e, now) ? { delivery: { state: inbox.status(e, now), apps: e.to.map(app => ({ app, ...e.mail?.[app] })) } } : {}),
       goalId: canonicalBoardGoalId(e.goalId) || null, source: e.source === 'operator' ? 'operator' : 'memory' })),
     ...(team?.talk || []).map(t => ({ id: t.id, at: t.at, kind: 'message', from: t.from, to: t.to, text: t.text || t.subject || '',
       goalId: null, source: 'team', ...(t.on ? { on: t.on } : {}) })),

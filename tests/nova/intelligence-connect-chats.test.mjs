@@ -127,7 +127,7 @@ test('a task is handed to the addressed app, comes back until answered, and only
   const m = createSharedMemory({ file: store(), now: () => new Date(t) });
   const task = m.add({ text: 'Check the sample', kind: 'todo', chat: 'Operator', source: 'operator', goalId: 'g1', to: ['ChatGPT', 'chatgpt'] });
   assert.deepEqual(task.to, ['chatgpt']);
-  const state = () => boardConversation({ memory: m, readTeam: noTeam }).messages.find(x => x.id === task.id).delivery.state;
+  const state = () => boardConversation({ memory: m, readTeam: noTeam, now: t }).messages.find(x => x.id === task.id).delivery.state;
   assert.deepEqual([m.waitingApps(), m.deliver('claude'), state()], [['chatgpt'], [], 'waiting']);
   assert.deepEqual(m.deliver('chatgpt').map(x => [x.id, x.kind, x.fromOwner, x.goalId]), [[task.id, 'task', true, 'g1']]);
   assert.deepEqual([m.waitingApps(), state()], [[], 'delivered']);
@@ -145,4 +145,25 @@ test('a task is handed to the addressed app, comes back until answered, and only
   // Between chats: the sender is named and is never the owner.
   m.add({ text: 'Your turn', chat: 'Work chat', app: 'chatgpt', to: ['Meta Muse'] });
   assert.deepEqual(m.deliver('muse').map(x => [x.kind, x.from, x.fromOwner]), [['message', 'Work chat', false]]);
+});
+
+test('pickup comes before done: PICKUP is recorded, DONE without it is flagged, silence goes stale', () => {
+  let t = Date.parse('2026-12-28T00:42:00Z');
+  const m = createSharedMemory({ file: store(), now: () => new Date(t) });
+  const stateOf = id => boardConversation({ memory: m, readTeam: noTeam, now: t }).messages.find(x => x.id === id).delivery.state;
+  const task = m.add({ text: 'Fix the board', kind: 'todo', chat: 'Muse', app: 'muse', goalId: 'g1', to: ['Claude'] });
+  m.deliver('claude');
+  assert.equal(stateOf(task.id), 'delivered');
+  t += 31 * 60000;
+  assert.equal(stateOf(task.id), 'pickup_stale', 'no pickup after half an hour is an escalation, not a quiet wait');
+  const pickup = m.add({ text: `RE ${task.id} PICKUP: Claude, reproducing first`, chat: 'Claude work', app: 'claude' });
+  assert.deepEqual([pickup.replyTo, stateOf(task.id)], [task.id, 'accepted']);
+  m.add({ text: `RE ${task.id} DONE: fixed, tests green`, chat: 'Claude work', app: 'claude' });
+  assert.equal(stateOf(task.id), 'done');
+  // A DONE from an app that never picked the task up is evidence, never a clean completion.
+  const skipped = m.add({ text: 'Check the screen', kind: 'todo', chat: 'Muse', app: 'muse', goalId: 'g1', to: ['ChatGPT'] });
+  const late = m.add({ text: `RE ${skipped.id} DONE: looked fine`, chat: 'ChatGPT', app: 'chatgpt' });
+  assert.equal(late.pickupMissing, true);
+  assert.equal(stateOf(skipped.id), 'done_without_pickup');
+  assert.deepEqual(m.waitingApps(), [], 'flagged done still stops redelivery');
 });

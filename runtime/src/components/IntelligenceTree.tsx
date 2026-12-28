@@ -289,6 +289,8 @@ function deliveryWord(delivery: Delivery, tr: (sv: string, en: string) => string
     done: tr(`${who} rapporterar klart`, `${who} reports it done`),
     declined: tr(`${who} tackade nej`, `${who} declined`),
     unanswered: tr('Lämnat flera gånger utan svar', 'Handed over several times without an answer'),
+    pickup_stale: tr('Ingen pickup — eskalera eller ta biten själv', 'No pickup — escalate or take the bit yourself'),
+    done_without_pickup: tr(`${who} rapporterar klart utan pickup`, `${who} reports done without a pickup`),
   } as Record<string, string>)[delivery.state] || delivery.state;
 }
 

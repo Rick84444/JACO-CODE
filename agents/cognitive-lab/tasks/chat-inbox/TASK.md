@@ -11,7 +11,7 @@ It decides which messages an assistant app is handed when it next uses JACO. It 
   digits and STATE is `ACCEPTED`, `DONE` or `DECLINED` (any letter case), followed by the end, white space or `:`.
   `state` is lower case, `text` is the rest without the leading `:` and white space. Otherwise `null`.
 - `due(entries, app, now)`: the entries to hand over now, oldest first, at most `max`. `now` is in milliseconds.
-- `status(entry)`: `null` without recipients, else `"done"`, `"accepted"`, `"declined"`, `"unanswered"`, `"delivered"` or
+- `status(entry)`: `null` without recipients, else `"done"`, `"accepted"`, `"done_without_pickup"`, `"declined"`, `"unanswered"`, `"pickup_stale"`, `"delivered"` or
   `"waiting"`.
 
 An entry is `{ id, at, kind, to: [appKey], app?, mail?: { [appKey]: { n, at, state? } } }`. `at` is an ISO time, `app` the
