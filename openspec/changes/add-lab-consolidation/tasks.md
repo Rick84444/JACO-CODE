@@ -1,0 +1,3 @@
+- [x] Implement scoring, CLI and workshop reporting
+- [x] Verify negative controls and existing loop
+- [ ] Verify on paired Windows host
