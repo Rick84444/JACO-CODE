@@ -25,4 +25,4 @@ Duration: time inside a lease counts, and a gap of at most 10 minutes between le
 - A mission becomes VERIFIED with an uncited answer, a "not met" verdict or a failed goal check.
 
 ## Limits
-The goal check is made by the operator's planner model, so it is not independent of the plan. When no judge can be reached, a step is accepted on cited, verified receipts and is marked as not independently judged.
+The goal check is made by the operator's planner model, so it is not independent of the plan. When no judge can be reached, a step waits for the operator with that reason: a cited receipt shows that something was done, not that the objective was reached.

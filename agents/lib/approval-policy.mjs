@@ -161,6 +161,8 @@ export function autoResolution(mission = {}, { level = 0, autoResumes = 0, lastE
     if (mission.source === 'gameboard' && (!done.length || !evidence?.cited?.length || evidence.ok !== true || claimCheck?.ok !== true)) {
       return claimResumes < BOARD_CORRECTIONS ? { decision: 'resume', note: `${CLAIM_RESUME_NOTE}: the result of the step is not shown yet` } : null;
     }
+    // Citing a verified receipt does not show that the objective was reached. When no judge could say, the operator decides.
+    if (mission.source === 'gameboard' && claimCheck?.objective?.verdict === 'unjudged') return null;
     if (!done.length || done.some(r => r.verified !== true)) return null;
     // An answer that cites a step that does not exist or is unverified goes to the operator.
     if (evidence?.cited?.length && evidence.ok !== true) return null;

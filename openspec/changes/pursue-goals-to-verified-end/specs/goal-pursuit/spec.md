@@ -40,7 +40,7 @@ The runtime SHALL retry a failed planning call with bounded backoff that survive
 - **THEN** the goal is planned at a later attempt without a new request.
 
 ### Requirement: Done means shown
-A Gameboard step SHALL be confirmed automatically only when its answer cites verified receipts and is not judged unmet, and an operator goal SHALL be VERIFIED only after a goal check.
+A Gameboard step SHALL be confirmed automatically only when its answer cites verified receipts and an independent judge finds its objective met; without a reachable judge it SHALL wait for the operator, and an operator goal SHALL be VERIFIED only after a goal check.
 
 #### Scenario: The answer cites nothing
 - **WHEN** a step proposes completion without a cited verified receipt
