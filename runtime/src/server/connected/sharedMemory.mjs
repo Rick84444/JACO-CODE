@@ -71,7 +71,7 @@ export function createSharedMemory({ file, now = () => new Date() }) {
         const before = asked.mail?.[from] || { n: 1, at: entry.at };
         // Pickup before change: a DONE from an app that never picked the task up is kept as evidence
         // but flagged, so no board or verification can count it as a clean, owned completion.
-        const pickupMissing = answered.state === 'done' && before.state !== 'accepted' && before.state !== 'done';
+        const pickupMissing = answered.state === 'done' && !['accepted', 'blocked', 'done'].includes(before.state);
         if (pickupMissing) entry.pickupMissing = true;
         if (before.state !== 'done') asked.mail = { ...asked.mail, [from]: { ...before,
           state: pickupMissing ? 'done_without_pickup' : answered.state,
