@@ -69,3 +69,19 @@ test('store replaces only expired choices, never reserved selections',async t=>{
   assert.equal(await reserve(old),null);assert.ok(await reserve(fresh));
   t.mock.timers.tick(60000);assert.equal(await record(old),false);
 });
+test('a window list that arrives before the ack is kept, and only from the session the request was delivered to',async()=>{
+  const id='i'.repeat(22),ownerBinding='b'.repeat(43),hostSessionId='host_session',at=Math.floor(Date.now()/1000);
+  const fresh={...intent,issuedAtMs:at*1000,expiresAtMs:at*1000+intent.expiresAtMs-intent.issuedAtMs},key='oauth:v2:grant:'+id;
+  const db=new Map([[key,{expiresAt:at+3600,idleUntil:at+3600,refresh:['x'],codeUsed:true,exempt:true,
+    scopes:['jaco.read','jaco.tools'],screenViewIntent:{...fresh,ownerBinding,delivery:{hostSessionId,state:'DELIVERY_ATTEMPTED'}}}]]);
+  const store=createGrantStore({transaction:fn=>fn({list:()=>db,get:k=>db.get(k),put:(k,v)=>db.set(k,v)})});
+  const args={ownerBinding,deviceId,revision},message={type:'owner_screen_candidates',deviceId,revision,expiresAtMs:Date.now()+30000,candidates:[{token:'a'.repeat(32),label:'Test',process:'chrome'}]};
+  assert.equal(await store.recordScreenViewCandidates({...args,hostSessionId:'other_session',message}),false);
+  assert.equal(await store.recordScreenViewCandidates({...args,hostSessionId,message}),true);
+  assert.equal(db.get(key).screenViewIntent.delivery.state,'HOST_RECEIVED_PENDING_UI');
+  assert.equal(await store.acknowledgeScreenViewIntent({...args,hostSessionId}),false,'the late ack changes nothing');
+  assert.equal(db.get(key).screenViewIntent.selection.tokens.length,1);
+  // Never delivered to a host: a list proves nothing.
+  db.set(key,{...db.get(key),screenViewIntent:{...fresh,ownerBinding}});
+  assert.equal(await store.recordScreenViewCandidates({...args,hostSessionId,message}),false);
+});

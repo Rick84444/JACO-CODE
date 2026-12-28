@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { safeAuthReturn } from '../../site/jacocode.com/auth.mjs';
 import { permittedRemoteCall, validateRemoteCall, validateAuraCallRequest } from '../../site/jacocode.com/link-protocol.mjs';
 import { JacoLinkPairing, JacoLinkRoom } from '../../site/jacocode.com/link.mjs';
@@ -618,7 +619,23 @@ test('owner intent reaches the real paired host connector, ack is receipt only, 
     serverHost.attachment.sessionId='host-owner-view-session';serverHost.attachment.expiresAt=Date.now()+1e7;
     serverHost.send=text=>{inbound.push(JSON.parse(text));ws.emit('message',Buffer.from(text));};
     r.sockets.push(serverHost);
-    ws.send=text=>{outbound.push(JSON.parse(text));void r.instance.webSocketMessage(serverHost,text);};
+    // Force the second window list through the authenticated handler before its ACK can be stored.
+    // The WebSocket still delivers ACK then candidates; only the async storage read is delayed.
+    const receiptContext=new AsyncLocalStorage();
+    let ackNumber=0, secondAckGate=null, releaseSecondAck;
+    const originalGet=r.storage.get.bind(r.storage);
+    r.storage.get=async key=>{
+      if(key==='device:'+did&&receiptContext.getStore()===true)await secondAckGate;
+      return originalGet(key);
+    };
+    ws.send=text=>{
+      const message=JSON.parse(text);outbound.push(message);
+      const delayed=message.type==='owner_screen_intent_ack'&&++ackNumber===2;
+      if(delayed)secondAckGate=new Promise(resolve=>{releaseSecondAck=resolve;});
+      const handled=receiptContext.run(delayed,()=>r.instance.webSocketMessage(serverHost,text));
+      if(message.type==='owner_screen_candidates'&&ackNumber===2&&releaseSecondAck)
+        void handled.finally(()=>releaseSecondAck());
+    };
     ws.close=(code=1000)=>{if(ws.readyState===3)return;ws.readyState=3;r.sockets.splice(r.sockets.indexOf(serverHost),1);void r.instance.webSocketClose(serverHost);ws.emit('close',code);};
     candidate=ws;return ws;
   }});
