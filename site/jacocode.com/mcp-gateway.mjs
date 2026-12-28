@@ -393,7 +393,7 @@ function checkArguments(definition, args) {
 // HTTP route, and accepts only a caller-supplied, already authorized account.
 // The public gateway below is the sole live caller and must admit the tool
 // before invoking dispatch. Keep legacy behavior testable without a catalog bypass.
-export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null, reviewerPreviewActive = null, ownerSelectedView = null }) {
+export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null, reviewerPreviewActive = null, ownerSelectedView = null, ownerScreenStep = null }) {
   const preview = parseReviewerPreview(reviewerPreviewConfig);
   const previewCurrent=async token=>{
     if(!reviewerCandidate(preview,token))return false;
@@ -496,6 +496,23 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       }
       return { names, hosts, workshop, version, connectionFence,reason };
     } catch { return empty('RUNTIME_IDENTITY_UNAVAILABLE'); }
+  }
+  // Diagnosis only, for the owner's own connection: which owner step is missing before a screen tool can be offered.
+  // It names no window and grants nothing; an unknown value or a failed read is left out.
+  const SCREEN_STEPS = {
+    NO_REQUEST: 'Nothing has been requested for this connection. The owner opens JACO Link, finds the assistant with this connection reference and requests a window; choose a task scope if clicks or typing are needed.',
+    DELIVERY_ATTEMPTED: 'The request was sent to the computer but not confirmed. The owner refreshes JACO Link; if this remains, withdraw the request and make a new one.',
+    HOST_RECEIVED_PENDING_UI: 'The computer has the request but no window list is available now. The owner opens the window to share and refreshes JACO Link.',
+    WINDOW_CHOICE_WAITING: 'The window list is ready. The owner chooses one window and approves it in JACO Link; the list expires within a minute.',
+    SELECTION_ATTEMPTED: 'The window choice was sent and awaits the computer. The owner refreshes JACO Link.',
+    HOST_SCOPE_SELECTED: 'The window is approved but not usable by this connection. The owner checks that this assistant has the change permission, or withdraws in JACO Link and requests a new window.',
+    HOST_SELECTION_REFUSED: 'The computer refused the window. The owner withdraws the request in JACO Link and makes a new one.',
+    HOST_DISCONNECTED: 'The computer reconnected after the request, for example after a restart or update. The owner withdraws the request in JACO Link and makes a new one.',
+  };
+  async function screenDiagnostic(reason) {
+    if (reason !== 'NO_PRIVATE_PREVIEW' || !ownerScreenStep) return { reason };
+    const step = await Promise.resolve().then(() => ownerScreenStep()).catch(() => null);
+    return typeof step === 'string' && Object.hasOwn(SCREEN_STEPS, step) ? { reason, step, next: SCREEN_STEPS[step] } : { reason };
   }
   async function previewNames(token) {
     if (!await previewCurrent(token)) return [];
@@ -711,7 +728,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       return answer({ currentConnectionRef:await assistantReference(token.grant), toolAccess: {
         catalogTotal: VERIFIED_TOOLS.length + experimental.length, verifiedTools: [...VERIFIED_TOOLS],
         previewTools: [...experimental],
-        ...(token.exempt===true&&token.scopes.includes('jaco.tools')?{screenPreviewDiagnostic:{reason:previewStateNow.reason}}:{}),
+        ...(token.exempt===true&&token.scopes.includes('jaco.tools')?{screenPreviewDiagnostic:await screenDiagnostic(previewStateNow.reason)}:{}),
         ...(experimental.length ? { reviewerPreview: { deviceId: preview.deviceId, expiresAt: new Date(preview.expiresAtMs).toISOString(), state: 'PRIVATE_NOT_LIVE_VERIFIED' } } : {}),
         hiddenTools: TOOLS.filter(t=>t.scope!==null&&!VERIFIED_TOOLS.includes(t.name)&&!experimental.includes(t.name)).map(t=>({name:t.name,...HIDDEN_TOOL_REASON})), grantedScopes, scopeCandidates: scopeCandidates.filter(t=>VERIFIED_TOOLS.includes(t.name)).map(tool => tool.name),
         gameboard: { read: 'jaco_plan', comment: 'jaco_plan_comment', note: 'There is no separate gameboard tool: these verified tools ARE the Gameboard in every chat. Sharing enabled in Link needs no per-chat activation; hidden tools and exact causes are in hiddenTools.' },
