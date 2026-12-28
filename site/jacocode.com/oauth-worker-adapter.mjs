@@ -69,12 +69,15 @@ export async function handleGateway(request, env, url) {
     } catch { return null; }
   };
 
-  const termsAccepted = async sub => {
+  // null means the state could not be read. Only an explicit true admits; only an explicit false may be reported as not accepted.
+  const termsState = async sub => {
     try {
       const response = await env.LINK_ROOMS.get(env.LINK_ROOMS.idFromName('account:' + sub)).fetch('https://internal/terms');
-      return response.ok && (await response.json()).accepted === true;
-    } catch { return false; }
+      const accepted = response.ok ? (await response.json())?.accepted : null;
+      return typeof accepted === 'boolean' ? accepted : null;
+    } catch { return null; }
   };
+  const termsAccepted = async sub => await termsState(sub) === true;
   const issuerFor = () => createIssuer({
     origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants, termsAccepted, isOwner: session => isOwnerSession(env, session),
     member: async () => owner ? sha('owner:' + owner) : null,
@@ -183,8 +186,8 @@ export async function handleGateway(request, env, url) {
       verify=async candidate=>candidate===bearer?await verified:null;
       try {
         const token=await verified;
-        const accepted=token?.exempt===true&&await termsAccepted(token.sub);
-        if(token?.exempt===true&&!accepted)ownerScreenStep=async()=>'TERMS_REQUIRED';
+        const terms=token?.exempt===true?await termsState(token.sub):null;
+        if(token?.exempt===true&&terms!==true)ownerScreenStep=async()=>terms===false?'TERMS_REQUIRED':'STATE_UNAVAILABLE';
         else if(token?.exempt===true&&token.scopes.includes('jaco.read')){
           ownerScreenStep=async()=>'STATE_UNAVAILABLE'; // stands only if one of the reads below fails
           const binding=await ownerBinding();
