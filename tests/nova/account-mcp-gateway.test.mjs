@@ -2530,7 +2530,7 @@ test('owner active-view selected scope is exact-grant, device-bound, read-only a
   const readRef=(await w.call(readOnly.tokens.access_token,'jaco_account')).structuredContent.currentConnectionRef;
   const readId=assistants.find(a=>a.connectionRef===readRef).id;
   const route='/link/v1/assistants/active-view', revoke=route+'/revoke';
-  const screenStep=async()=>(await w.call(token,'jaco_account')).structuredContent.toolAccess.screenPreviewDiagnostic?.step??null;
+  const screenStep=async(bearer=token)=>(await w.call(bearer,'jaco_account')).structuredContent.toolAccess.screenPreviewDiagnostic?.step??null;
   assert.equal(await screenStep(),'NO_REQUEST');
   const post=async(path,body,cookie=conn.cookie,origin=ORIGIN)=>w.fetch(path,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)});
   const body={id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'};
@@ -2596,6 +2596,7 @@ test('owner active-view selected scope is exact-grant, device-bound, read-only a
   const ownerChoices=(await listOwner()).assistants.find(a=>a.id===id).screenViewIntent;
   assert.deepEqual(ownerChoices.candidates,candidateMessage.candidates);
   assert.equal(await screenStep(),'WINDOW_CHOICE_WAITING');
+  assert.equal(await screenStep(other.tokens.access_token),'NO_REQUEST','another assistant connection never sees this request');
   const persisted=await room.storage.list({prefix:'oauth:v2:grant:'});assert.ok(persisted.size>0);assert.ok(JSON.stringify([...persisted.values()]).includes(tokenChoice));assert.ok(!JSON.stringify([...persisted.values()]).includes('Synthetic document'),'window titles are never durable');
   assert.equal((await post(selectRoute,selection,outsider.cookie)).status,403);
   assert.equal((await post(selectRoute,selection,conn.cookie,'https://evil.invalid')).status,403);

@@ -193,7 +193,7 @@ export async function handleGateway(request, env, url) {
           // Read only when jaco_account reports that no preview is open.
           if(!chosen&&!active)ownerScreenStep=async()=>{
             const pending=await grants(token.sub).readScreenViewIntent({id:token.grant,ownerBinding:binding});
-            return !pending?'NO_REQUEST':pending.candidates?.length?'WINDOW_CHOICE_WAITING':pending.delivery||'DELIVERY_ATTEMPTED';
+            return !pending?'NO_REQUEST':pending.candidates?.length?'WINDOW_CHOICE_WAITING':pending.delivery||'REQUEST_NOT_DELIVERED';
           };
           if(chosen){
             ownerSelectedView={grant:token.grant,revision:chosen.revision,image:ownerImageScope(chosen.scope),...(chosen.task?{task:chosen.task}:{})};

@@ -500,14 +500,15 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
   // Diagnosis only, for the owner's own connection: which owner step is missing before a screen tool can be offered.
   // It names no window and grants nothing; an unknown value or a failed read is left out.
   const SCREEN_STEPS = {
-    NO_REQUEST: 'Nothing has been requested for this connection. The owner opens JACO Link, finds the assistant with this connection reference and requests a window; choose a task scope if clicks or typing are needed.',
+    NO_REQUEST: 'No current request for this connection; an earlier one may have expired. The owner opens JACO Link, finds the assistant with this connection reference and requests a window; choose a task scope if clicks or typing are needed.',
+    REQUEST_NOT_DELIVERED: 'The request is saved but was not sent to the computer. When the computer is online, the owner withdraws the request in JACO Link and makes a new one.',
     DELIVERY_ATTEMPTED: 'The request was sent to the computer but not confirmed. The owner refreshes JACO Link; if this remains, withdraw the request and make a new one.',
     HOST_RECEIVED_PENDING_UI: 'The computer has the request but no window list is available now. The owner opens the window to share and refreshes JACO Link.',
     WINDOW_CHOICE_WAITING: 'The window list is ready. The owner chooses one window and approves it in JACO Link; the list expires within a minute.',
     SELECTION_ATTEMPTED: 'The window choice was sent and awaits the computer. The owner refreshes JACO Link.',
-    HOST_SCOPE_SELECTED: 'The window is approved but not usable by this connection. The owner checks that this assistant has the change permission, or withdraws in JACO Link and requests a new window.',
+    HOST_SCOPE_SELECTED: 'The window is approved but not usable by this connection. The owner checks in JACO Link that this assistant has the change permission and that task scopes are offered, or withdraws and requests a read-only window.',
     HOST_SELECTION_REFUSED: 'The computer refused the window. The owner withdraws the request in JACO Link and makes a new one.',
-    HOST_DISCONNECTED: 'The computer reconnected after the request, for example after a restart or update. The owner withdraws the request in JACO Link and makes a new one.',
+    HOST_DISCONNECTED: 'The connection to the computer was lost after the request, for example by a restart or update. When the computer is online, the owner withdraws the request in JACO Link and makes a new one.',
   };
   async function screenDiagnostic(reason) {
     if (reason !== 'NO_PRIVATE_PREVIEW' || !ownerScreenStep) return { reason };
