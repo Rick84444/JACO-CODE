@@ -472,21 +472,30 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
   // freshly observed; a cache entry cannot authorize experimental execution.
   const previewRefusal = () => new Refusal('TOOL_NOT_VERIFIED', 'This tool is not in the verified catalog or an active authorized reviewer preview. Nothing was sent.');
   async function previewState(token, account, hosts = null) {
-    if (!await previewCurrent(token)) return { names: [], hosts: [], workshop: null, version: null };
+    const empty=(reason,extra={})=>({names:[],hosts:[],workshop:null,version:null,reason,...extra});
+    if (!preview) return empty('NO_PRIVATE_PREVIEW');
+    if (!await previewCurrent(token)) return empty('PREVIEW_NOT_CURRENT');
     try {
       hosts = hosts ?? await account.hosts();
-      if (!await previewCurrent(token) ||
-          !Array.isArray(hosts) || !hosts.some(h => h?.deviceId === preview.deviceId && h.online === true))
-        return { names: [], hosts: [], workshop: null, version: null };
+      if (!await previewCurrent(token)) return empty('PREVIEW_NOT_CURRENT');
+      if(!Array.isArray(hosts)||!hosts.some(h=>h?.deviceId===preview.deviceId&&h.online===true)) return empty('PREVIEW_DEVICE_OFFLINE');
       const result = await account.call('GET', '/api/runtime/identity', { target: preview.deviceId, timeoutMs: 1_500 });
       const version = result?.status === 200 && typeof result.body?.version === 'string' ? result.body.version : null;
       const workshop = result?.status === 200 ? result.body?.capabilities?.toolWorkshop : null;
       const connectionFence = result?.status === 200 && result.body?.capabilities?.linkConnectionShareFenced === true;
       const screenProofFence = result?.status === 200 && (ownerSelectedView?.task?result.body?.capabilities?.screenActiveViewFenced===true&&result.body?.capabilities?.screenActiveTaskFenced===true:ownerSelectedView?result.body?.capabilities?.screenActiveViewFenced===true:result.body?.capabilities?.screenProofFenced===true);
-      if(!await previewCurrent(token))return {names:[],hosts:[],workshop:null,version:null};
-      const names = parts(version) ? reviewerPreviewCatalog(preview, token, hosts, workshop, Date.now(), connectionFence) .filter(n => !unsupported(n, version) && (!(reviewerPreviewActive && (n==='jaco_see'||ownerSelectedView?.task&&n==='jaco_act')) || screenProofFence)) : [];
-      return { names, hosts, workshop, version, connectionFence };
-    } catch { return { names: [], hosts: [], workshop: null, version: null }; }
+      if(!await previewCurrent(token))return empty('PREVIEW_NOT_CURRENT');
+      const names = parts(version) ? reviewerPreviewCatalog(preview, token, hosts, workshop, Date.now(), connectionFence).filter(n => !unsupported(n, version) && (!(reviewerPreviewActive && (n==='jaco_see'||ownerSelectedView?.task&&n==='jaco_act')) || screenProofFence)) : [];
+      let reason='NO_SCREEN_PREVIEW_SELECTED';
+      if(preview.tools.some(n=>n==='jaco_see'||n==='jaco_act')){
+        if(result?.status!==200)reason='RUNTIME_IDENTITY_UNAVAILABLE';
+        else if(!parts(version))reason='RUNTIME_IDENTITY_UNREADABLE';
+        else if(reviewerPreviewActive&&!screenProofFence)reason='SCREEN_FENCE_UNVERIFIED';
+        else if(names.includes('jaco_see')||names.includes('jaco_act'))reason='SCREEN_PREVIEW_AVAILABLE';
+        else reason='SCREEN_SCOPE_OR_VERSION_UNAVAILABLE';
+      }
+      return { names, hosts, workshop, version, connectionFence,reason };
+    } catch { return empty('RUNTIME_IDENTITY_UNAVAILABLE'); }
   }
   async function previewNames(token) {
     if (!await previewCurrent(token)) return [];
@@ -702,6 +711,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
       return answer({ currentConnectionRef:await assistantReference(token.grant), toolAccess: {
         catalogTotal: VERIFIED_TOOLS.length + experimental.length, verifiedTools: [...VERIFIED_TOOLS],
         previewTools: [...experimental],
+        ...(token.exempt===true&&token.scopes.includes('jaco.tools')?{screenPreviewDiagnostic:{reason:previewStateNow.reason}}:{}),
         ...(experimental.length ? { reviewerPreview: { deviceId: preview.deviceId, expiresAt: new Date(preview.expiresAtMs).toISOString(), state: 'PRIVATE_NOT_LIVE_VERIFIED' } } : {}),
         hiddenTools: TOOLS.filter(t=>t.scope!==null&&!VERIFIED_TOOLS.includes(t.name)&&!experimental.includes(t.name)).map(t=>({name:t.name,...HIDDEN_TOOL_REASON})), grantedScopes, scopeCandidates: scopeCandidates.filter(t=>VERIFIED_TOOLS.includes(t.name)).map(tool => tool.name),
         gameboard: { read: 'jaco_plan', comment: 'jaco_plan_comment', note: 'There is no separate gameboard tool: these verified tools ARE the Gameboard in every chat. Sharing enabled in Link needs no per-chat activation; hidden tools and exact causes are in hiddenTools.' },
