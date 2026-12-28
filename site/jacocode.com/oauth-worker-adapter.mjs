@@ -137,14 +137,15 @@ export async function handleGateway(request, env, url) {
       }
       if(taskIntent&&env.MCP_OWNER_SELECTED_TASKS!=='1')return json({error:'SCREEN_TASK_PREVIEW_DISABLED'},403);
       const task=taskIntent?validateOwnerScreenTask(body.task):null;
+      const sessionTask=taskIntent&&body.confirm==='request-local-session-task';
       if(typeof body.deviceId!=='string'||!/^[A-Za-z0-9_-]{18,28}$/.test(body.deviceId)||
-        !['read','read-image','task','task-image'].includes(body.scope)||(taskIntent&&!task)||body.confirm!==(taskIntent?'request-local-task-selection':'request-local-selection'))return json({error:'SCREEN_VIEW_INTENT_INVALID'},400);
+        !['read','read-image','task','task-image'].includes(body.scope)||(taskIntent&&!task)||(!sessionTask&&body.confirm!==(taskIntent?'request-local-task-selection':'request-local-selection')))return json({error:'SCREEN_VIEW_INTENT_INVALID'},400);
       let hosts;
       try{hosts=await createAccountLink({namespace:env.LINK_ROOMS,sub:session.sub,expiresAt:Date.now()+15000,exempt:true}).hosts();}
       catch{return json({error:'COMPUTER_STATUS_UNAVAILABLE'},503);}
       if(!Array.isArray(hosts)||!hosts.some(h=>h?.deviceId===body.deviceId&&h.online===true))return json({error:'COMPUTER_NOT_ONLINE'},409);
       const intent=await grants(session.sub).requestScreenView({id:body.id,deviceId:body.deviceId,ownerBinding:binding,
-        holder:await screenHolderFor(session.sub,body.id),scope:body.scope,...(task?{task}:{})});
+        holder:await screenHolderFor(session.sub,body.id),scope:body.scope,...(task?{task,sessionTask}:{})});
       if(!intent)return json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
       const delivered=await ownerScreenRoom(session.sub,'/owner/active-view/deliver',{id:body.id,ownerBinding:binding});
       // Intent remains pending even if the host is old, disconnects, or delivery is unknown.
@@ -172,7 +173,7 @@ export async function handleGateway(request, env, url) {
     return json({ revoked: await grants(session.sub).revoke({ id }) });
   }
   const issuer = issuerFor();
-  let verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null, ownerSelectedView=null;
+  let verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null, ownerSelectedView=null, ownerScreenStep=null;
   // Resolve only the bearer that this request actually verified. The dynamic
   // lease belongs to one existing assistant grant, not every chat on the account.
   if(url.pathname==='/mcp'&&ownerDiagnostics){
@@ -189,6 +190,11 @@ export async function handleGateway(request, env, url) {
           const chosen=ownerTaskScope(candidate?.scope)?(env.MCP_OWNER_SELECTED_TASKS==='1'&&token.scopes.includes('jaco.write')?candidate:null):candidate;
           const read=()=>grants(token.sub).readDiagnosticPreview({id:token.grant,ownerBinding:binding});
           const active=chosen?null:await read();
+          // Read only when jaco_account reports that no preview is open.
+          if(!chosen&&!active)ownerScreenStep=async()=>{
+            const pending=await grants(token.sub).readScreenViewIntent({id:token.grant,ownerBinding:binding});
+            return !pending?'NO_REQUEST':pending.candidates?.length?'WINDOW_CHOICE_WAITING':pending.delivery||'REQUEST_NOT_DELIVERED';
+          };
           if(chosen){
             ownerSelectedView={grant:token.grant,revision:chosen.revision,image:ownerImageScope(chosen.scope),...(chosen.task?{task:chosen.task}:{})};
             reviewerPreviewConfig=JSON.stringify({subject:token.sub,deviceId:chosen.deviceId,issuedAtMs:chosen.issuedAtMs,expiresAtMs:chosen.expiresAtMs,tools:chosen.task?['jaco_see','jaco_act']:['jaco_see']});
@@ -211,7 +217,7 @@ export async function handleGateway(request, env, url) {
     }
   }
   const gateway = createMcpGateway({
-    origin, verify, reviewerPreviewConfig, reviewerPreviewActive, ownerSelectedView, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
+    origin, verify, reviewerPreviewConfig, reviewerPreviewActive, ownerSelectedView, ownerScreenStep, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt, exempt: token.exempt === true }),
     assistants: token => grants(token.sub).list({}),
     goals: token => admissionOps(env, token, GOAL_INTAKE_OPS, '/goals'),

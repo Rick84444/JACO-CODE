@@ -12,7 +12,7 @@ const admitted = (g, member) => !member || g.member === member;
 const live = (g, now) => Boolean(g) && g.expiresAt > now && g.idleUntil > now && (g.refresh.length > 0 || g.codeUntil > now);
 const DIAGNOSTIC_DEVICE = /^[A-Za-z0-9_-]{18,28}$/;
 const DIAGNOSTIC_TTL_MS = 15 * 60 * 1000;
-import { validateOwnerScreenCandidates,validateOwnerScreenTask,ownerTaskScope } from './link-protocol.mjs';
+import { OWNER_TASK_SESSION_MS,validOwnerDuration,validateOwnerScreenCandidates,validateOwnerScreenTask,ownerTaskScope } from './link-protocol.mjs';
 // A pending intent is not a diagnostic preview, screen scope, or execution authority.
 const SCREEN_HOLDER = /^[a-f0-9]{32}$/;
 const SCREEN_INTENT_SCOPES = new Set(['read','read-image','task','task-image']);
@@ -23,7 +23,7 @@ const liveScreenIntent = (g,t,binding) => {
   return Boolean(p && HASH.test(String(binding||'')) && screenIntentEligible(g,t,binding) && p.ownerBinding===binding &&
     DIAGNOSTIC_DEVICE.test(p.deviceId) && SCREEN_HOLDER.test(p.holder) && SCREEN_INTENT_SCOPES.has(p.scope) && (ownerTaskScope(p.scope)?g.scopes.includes('jaco.write')&&Boolean(validateOwnerScreenTask(p.task)):!p.task) &&
     Number.isSafeInteger(p.issuedAtMs) && Number.isSafeInteger(p.expiresAtMs) &&
-    p.issuedAtMs<=t*1000 && p.expiresAtMs>t*1000 && p.expiresAtMs-p.issuedAtMs===DIAGNOSTIC_TTL_MS &&
+    p.issuedAtMs<=t*1000 && p.expiresAtMs>t*1000 && validOwnerDuration(p.scope,p.expiresAtMs-p.issuedAtMs) &&
     typeof p.revision==='string' && /^[a-f0-9-]{36}$/.test(p.revision));
 };
 const SCREEN_HOST_SESSION = /^[A-Za-z0-9_-]{8,100}$/;
@@ -169,7 +169,9 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
       });
     },
     /** Authenticated owner adapter only. Records a request, never a screen grant. */
-    async requestScreenView({id,deviceId,ownerBinding,holder,scope,task}) {
+    async requestScreenView({id,deviceId,ownerBinding,holder,scope,task,sessionTask=false}) {
+      if(typeof sessionTask!=='boolean'||(sessionTask&&!ownerTaskScope(scope)))return null;
+      const duration=sessionTask?OWNER_TASK_SESSION_MS:DIAGNOSTIC_TTL_MS;
       const taskScope=ownerTaskScope(scope), configured=taskScope?validateOwnerScreenTask(task):null;
       if(taskScope?!configured:task!==undefined)return null;
       if(typeof deviceId!=='string' || !DIAGNOSTIC_DEVICE.test(deviceId) || typeof ownerBinding!=='string' || !HASH.test(ownerBinding) ||
@@ -181,9 +183,9 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         if(liveScreenIntent(g,t,ownerBinding)){
           const p=g.screenViewIntent;
           // An acknowledged/replayed identical request never renews its TTL.
-          return p.deviceId===deviceId && p.holder===holder && p.scope===scope&&JSON.stringify(p.task||null)===JSON.stringify(configured) ? screenIntentSummary(p) : null;
+          return p.deviceId===deviceId && p.holder===holder && p.scope===scope&&p.expiresAtMs-p.issuedAtMs===duration&&JSON.stringify(p.task||null)===JSON.stringify(configured) ? screenIntentSummary(p) : null;
         }
-        const screenViewIntent={deviceId,ownerBinding,holder,scope,...(configured?{task:configured}:{}),issuedAtMs:t*1000,expiresAtMs:t*1000+DIAGNOSTIC_TTL_MS,revision:crypto.randomUUID()};
+        const screenViewIntent={deviceId,ownerBinding,holder,scope,...(configured?{task:configured}:{}),issuedAtMs:t*1000,expiresAtMs:t*1000+duration,revision:crypto.randomUUID()};
         await tx.put(PREFIX+id,{...g,screenViewIntent});
         return screenIntentSummary(screenViewIntent);
       });
@@ -249,8 +251,12 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         for(const [key,g] of (await tx.list({prefix:PREFIX})).entries()){
           if(!liveScreenIntent(g,t,ownerBinding))continue;
           const p=g.screenViewIntent;
-          if(p.revision!==v.revision||p.deviceId!==deviceId||p.delivery?.hostSessionId!==hostSessionId||p.delivery.state!=='HOST_RECEIVED_PENDING_UI'||p.selection||v.expiresAtMs>p.expiresAtMs)continue;
-          await tx.put(key,{...g,screenViewIntent:{...p,selection:{expiresAtMs:v.expiresAtMs,tokens:v.candidates.map(c=>c.token)}}});
+          if(p.revision!==v.revision||p.deviceId!==deviceId||p.delivery?.hostSessionId!==hostSessionId||!['DELIVERY_ATTEMPTED','HOST_RECEIVED_PENDING_UI'].includes(p.delivery.state)||(p.selection&&p.selection.expiresAtMs>t*1000)||v.expiresAtMs>p.expiresAtMs)continue;
+          // The host sends its ack and then the window list, but both are handled asynchronously here and the list can
+          // get past the ack. The list comes from the same delivered session, so it proves receipt too. Dropping it
+          // would leave the owner without windows to choose until the host sends the list again a minute later.
+          const delivery=p.delivery.state==='DELIVERY_ATTEMPTED'?{...p.delivery,state:'HOST_RECEIVED_PENDING_UI',receivedAtMs:t*1000}:p.delivery;
+          await tx.put(key,{...g,screenViewIntent:{...p,delivery,selection:{expiresAtMs:v.expiresAtMs,tokens:v.candidates.map(c=>c.token)}}});
           labelsFor(p.revision);ownerLabels.set(p.revision,{expiresAtMs:v.expiresAtMs,candidates:v.candidates});return true;
         }
         return false;

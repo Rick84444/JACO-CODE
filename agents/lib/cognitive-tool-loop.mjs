@@ -16,6 +16,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CYCLE_ZERO_HASH, hashCycleEvent, parseCycleLedger } from './cognitive-cycle-ledger.mjs';
+import { sourceMetrics, scoreConsolidation } from './cognitive-consolidation.mjs';
 import { CognitiveProgressGovernor } from './cognitive-progress.mjs';
 
 // The lab's files live on disk next to this module. A bundled server (CJS, where esbuild empties import.meta) must
@@ -150,7 +151,7 @@ function selectLesson(eligible, events, client, target) {
   const runs = new Map();
   const outcomes = new Map(eligible.map(l => [l.eventHash, new Map()]));
   for (const { type, role, data } of events) {
-    if (type === 'run.started' && role === 'operator' && data.task !== target &&
+    if (type === 'run.started' && role === 'operator' && data.task !== target && !data.consolidate &&
         data.provider === client.provider && data.model === client.model &&
         data.hintsOffered === 0 && data.lessonsOffered?.length === 1) {
       const trials = outcomes.get(data.lessonsOffered[0]);
@@ -214,7 +215,8 @@ const LESSON_SYSTEM = 'You extract reusable engineering lessons. Reply with 1 to
  * One task, one loop. Returns a report; throws only on infrastructure failure (the journal keeps what happened).
  */
 export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TASKS_DIR, maxIterations = 5, maxStalls = 2,
-  budgetUsd = 1, useMemory = true, lessonPolicy = 'recent', recordLessons = true, hints = [], reviewTimeoutMs = REVIEW_TIMEOUT_MS, log = () => {} }) {
+  consolidate = false, measure = null, budgetUsd = 1, useMemory = true, lessonPolicy = 'recent', recordLessons = true, hints = [], reviewTimeoutMs = REVIEW_TIMEOUT_MS, log = () => {} }) {
+  if (typeof consolidate !== 'boolean' || (measure !== null && typeof measure !== 'function')) throw Error('CONSOLIDATION_OPTIONS_INVALID');
   if (!['recent', 'adaptive'].includes(lessonPolicy)) throw new Error('TOOL_LOOP_POLICY_INVALID');
   if (useMemory && lessonPolicy === 'adaptive' && !client?.model?.trim()) throw new Error('ADAPTIVE_EXPLICIT_MODEL_REQUIRED');
   if (!client?.complete) throw new Error('TOOL_LOOP_MODEL_REQUIRED');
@@ -240,7 +242,7 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
     const lessonTexts = [];
     const attempts = [];
     journal.append('run.started', 'operator', { runId, task: task.id, reviewHash: task.reviewHash, provider: client.provider,
-      model: client.model, maxIterations, budgetUsd, useMemory, lessonPolicy, selection, lessonsOffered: lessons.map(l => l.eventHash),
+      model: client.model, maxIterations, budgetUsd, consolidate, useMemory, lessonPolicy, selection, lessonsOffered: lessons.map(l => l.eventHash),
       hintsOffered: notes.length, hintsHash: notes.length ? sha(JSON.stringify(notes)) : null });
 
     const call = async (role, system, prompt) => {
@@ -273,9 +275,44 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
       } else previous = { code: fs.readFileSync(file, 'utf8'), report };
     }
 
+    // A verified incumbent is always an option. No input from the model supplies metrics.
+    let control = null, best = null;
+    const scores = [];
+    async function consider(entry) {
+      const { report, file, iteration } = entry;
+      const code = fs.readFileSync(file, 'utf8');
+      if (sha(code) !== report.codeHash) throw Error('CONSOLIDATION_SOURCE_CHANGED');
+      const metrics = sourceMetrics(code);
+      if (measure && report.accepted) {
+        const sample = await measure({ file, codeHash: report.codeHash, reviewHash: report.reviewHash });
+        for (const key of ['processes', 'userSteps']) {
+          if (Object.hasOwn(sample, key)) metrics[key] = sample[key];
+        }
+      }
+      const base = control ?? { metrics, report };
+      const score = scoreConsolidation(base.metrics, metrics, base.report, report);
+      const record = { iteration, codeHash: report.codeHash, metrics, ...score };
+      journal.append('consolidation.scored', 'runtime', { runId, ...record });
+      scores.push(record);
+      if (!score.eligible) return;
+      if (!control) control = { ...entry, code, metrics };
+      if (!best || score.points > best.points) best = { ...entry, points: score.points };
+    }
+    if (consolidate && accepted) {
+      await consider(accepted);
+      if (!control) throw Error('CONSOLIDATION_BASELINE_INVALID');
+      stopReason = 'iterations';
+    }
+    const strategies = ['remove redundant code', 'merge duplicated logic', 'reuse existing helpers', 'simplify the implementation'];
     const governor = new CognitiveProgressGovernor({ maxSteps: maxIterations, maxStalls });
-    for (let iteration = 1; !accepted && iteration <= maxIterations; iteration++) {
-      const out = await call('developer-model', DEVELOPER_SYSTEM, developerPrompt(task, { lessons, hints: notes, previous }));
+    for (let iteration = 1; (!accepted || (consolidate && control)) && iteration <= maxIterations; iteration++) {
+      let prompt = developerPrompt(task, { lessons, hints: notes, previous: control ? null : previous });
+      if (control) {
+        const strategy = strategies[(iteration - control.iteration - 1) % strategies.length];
+        prompt += '\nVerified baseline. Preserve its public interface and behavior. Keep readable code, avoid minification and extra layers. Try to ' +
+          strategy + '. Return a complete module.\n' + control.code;
+      }
+      const out = await call('developer-model', DEVELOPER_SYSTEM, prompt);
       if (!out) { stopReason = unknownCost ? 'cost-unavailable' : 'budget'; break; }
       const code = extractModule(out.text);
       if (!code || Buffer.byteLength(code) > MAX_CODE_BYTES) {
@@ -310,12 +347,43 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
       attempts.push({ iteration, codeHash, passed: report.passed, total: report.total, accepted: report.accepted,
         failed: report.cases.filter(c => !c.passed).map(c => c.name) });
       log(`${task.id} #${iteration} ${report.passed}/${report.total}${report.accepted ? ' accepted' : ''}`);
+      if (consolidate) {
+        await consider({ report, file, reviewEvent, iteration });
+        if (report.accepted) {
+          if (!control) throw Error('CONSOLIDATION_BASELINE_INVALID');
+          accepted = control;
+          try { governor.observe(codeHash, report); }
+          catch (error) {
+            if (error.message !== 'PROGRESS_NO_IMPROVEMENT') throw error;
+            stopReason = 'stalled';
+            break;
+          }
+          continue;
+        }
+      }
       if (report.accepted) { accepted = { report, file, reviewEvent, iteration }; stopReason = 'accepted'; break; }
       try { governor.observe(codeHash, report); }
       catch (error) { if (error.message === 'PROGRESS_NO_IMPROVEMENT') { previous = { code, report }; stopReason = 'stalled'; break; } throw error; }
       previous = { code, report };
     }
 
+    let consolidation;
+    if (consolidate && control) {
+      const limit = stopReason;
+      stopReason = 'baseline-retained';
+      if (best.iteration !== control.iteration) {
+        const replay = await reviewCandidate(task, best.file, { timeoutMs: reviewTimeoutMs });
+        const verified = replay.codeHash === best.report.codeHash &&
+          scoreConsolidation(control.metrics, control.metrics, control.report, replay).eligible;
+        journal.append('consolidation.replayed', 'reviewer', { runId, codeHash: replay.codeHash, verified });
+        if (verified) { accepted = best; stopReason = 'simplified'; }
+        else stopReason = 'replay-failed';
+      }
+      if (shaFile(accepted.file) !== accepted.report.codeHash || shaFile(path.join(task.dir, 'review.mjs')) !== task.reviewHash) throw Error('CONSOLIDATION_SOURCE_CHANGED');
+      consolidation = { baseline: control.iteration, winner: accepted.iteration, limit,
+        points: accepted === best ? best.points : 0, scores };
+      journal.append('consolidation.selected', 'runtime', { runId, ...consolidation });
+    }
     let promotion = null, lessonsRecorded = 0;
     if (accepted && accepted.iteration > 0) {
       const skillDir = safeDir(root, 'skills', task.id);
@@ -329,7 +397,14 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
         `Review: ${accepted.report.passed}/${accepted.report.total} cases, journal event ${accepted.reviewEvent.hash}\nRun: ${runId}, iteration ${accepted.iteration}\n\n` +
         'Passing the review is evidence for the tested cases only, not a general correctness proof. It grants no permissions.\n', { mode: 0o600 });
       const failures = attempts.filter(a => a.failed?.length || a.policy?.length);
-      if (recordLessons && (failures.length || previous)) {
+      if (recordLessons && consolidation?.points > 0) {
+        const text = 'Consolidation of ' + task.id + ' scored ' + consolidation.points +
+          ' after replay. Deltas by rule (points): ' + JSON.stringify(scores.find(s => s.iteration === accepted.iteration).breakdown);
+        journal.append('lesson.recorded', 'runtime', { runId, task: task.id, text, promotionEventHash: promotion.hash });
+        lessonsRecorded++;
+        lessonTexts.push(text);
+      }
+      if (recordLessons && !consolidate && (failures.length || previous)) {
         const history = attempts.map(a => a.policy ? `#${a.iteration}: rejected (${a.policy.join('; ')})`
           : a.failed ? `#${a.iteration}: ${a.passed}/${a.total}${a.failed.length ? `, failed: ${a.failed.join('; ')}` : ''}` : `#${a.iteration}: ${a.invalid || 'repeated'}`).join('\n');
         const out = await call('developer-model', LESSON_SYSTEM, `Task:\n${task.spec.trim()}\n\nAttempt history:\n${history}\n\nPassing module:\n\`\`\`js\n${fs.readFileSync(accepted.file, 'utf8')}\`\`\`\n\nWhat general lessons would have avoided the failed attempts?`);
@@ -341,6 +416,7 @@ export async function runToolLoop({ state, taskId, client, tasksDir = DEFAULT_TA
       accepted: Boolean(accepted), verifiedCodeHash: accepted?.report?.codeHash ?? null, verifiedReviewHash: accepted?.report?.reviewHash ?? null, stopReason, iterationsUsed: attempts.filter(a => a.iteration > 0).length, modelCalls,
       spentUsd: Number(spentUsd.toFixed(6)), costComplete: !unknownCost, useMemory, lessonPolicy, selection, lessonsOffered: lessons.length,
       promoted: Boolean(promotion), lessonsRecorded, lessons: lessonTexts, hintsOffered: notes.length,
+      ...(consolidate ? { consolidation: consolidation ?? { scores, winner: null, points: null } } : {}),
       attempts, durationMs: Date.now() - started, ledgerTip: journal.events.at(-1).hash };
     journal.append('run.finished', 'runtime', { runId, accepted: report.accepted, stopReason, modelCalls, spentUsd: report.spentUsd });
     report.ledgerTip = journal.events.at(-1).hash;

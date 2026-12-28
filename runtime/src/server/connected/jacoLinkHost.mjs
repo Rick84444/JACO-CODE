@@ -105,7 +105,11 @@ export function createJacoLinkHost({
     pruneOwnerScreenInbox();
     return [...ownerScreenInbox.values()].filter(row=>!row.revoked&&row.intent).map(row=>({...row.intent}));
   }
+  function cancelCandidateRefresh(row){
+    if(row?.refreshTimer!=null){cancel(row.refreshTimer);row.refreshTimer=null;}
+  }
   function revokeOwnerScreenRow(row){
+    cancelCandidateRefresh(row);
     if(row?.scopeId){try{ownerScreen?.revoke(row.scopeId);}catch{/* closed reader must also check live local scope */}row.scopeId=null;}
     if(row){row.candidates=null;row.verify=null;row.admission=null;}
   }
@@ -113,10 +117,12 @@ export function createJacoLinkHost({
   const ownerScreenRowCurrent=(candidate,row)=>socket===candidate&&candidate.readyState===1&&!stopped&&saved?.deviceId===row.intent.deviceId&&
     ownerScreenInbox.get(row.intent.revision)===row&&!row.revoked&&Date.now()<row.expiresAtMs;
   async function sendOwnerScreenCandidates(candidate,row){
-    if(!ownerScreenRowCurrent(candidate,row)||typeof ownerScreen?.candidates!=='function')return;
+    if(row.selectionAttempted||!ownerScreenRowCurrent(candidate,row)||typeof ownerScreen?.candidates!=='function')return;
+    // Only refresh unselected descriptors. Never renew the intent or a grant.
+    row.candidates=null;row.verify=null;row.admission=null;
     try{
       const answer=await ownerScreen.candidates({image:ownerImageScope(row.intent.scope),task:ownerTaskScope(row.intent.scope)});
-      if(!ownerScreenRowCurrent(candidate,row)||typeof answer?.verify!=='function'||typeof answer?.authorize!=='function'||!Array.isArray(answer.candidates)||answer.candidates.length>8)return;
+      if(row.selectionAttempted||!ownerScreenRowCurrent(candidate,row)||typeof answer?.verify!=='function'||typeof answer?.authorize!=='function'||!Array.isArray(answer.candidates)||answer.candidates.length>8)return;
       const map=new Map(),descriptors=[];
       for(const win of answer.candidates){
         if(row.intent.task?.allowNavigation&&!['chrome','msedge','firefox'].includes(win.processName))continue;
@@ -129,6 +135,18 @@ export function createJacoLinkHost({
       row.candidates=map;row.verify=answer.verify;row.admission=answer.authorize;row.candidateExpiry=expiresAtMs;
       candidate.send(json(message));
     }catch{/* no raw observation errors or candidate data in logs */}
+    finally{
+      if(!row.selectionAttempted&&ownerScreenRowCurrent(candidate,row)){
+        const now=Date.now(),next=row.candidates?row.candidateExpiry:now+60000;
+        if(next<row.expiresAtMs){
+          row.refreshTimer=schedule(()=>{
+            row.refreshTimer=null;
+            void sendOwnerScreenCandidates(candidate,row);
+          },Math.max(1,next-now));
+          row.refreshTimer?.unref?.();
+        }
+      }
+    }
   }
   async function selectOwnerScreen(candidate,payload){
     if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
@@ -137,7 +155,7 @@ export function createJacoLinkHost({
     if(!row?.intent||selected.deviceId!==saved.deviceId||!ownerScreenRowCurrent(candidate,row)||row.selectionAttempted||
       row.candidateExpiry!==selected.expiresAtMs||!row.candidates?.has(selected.token)||typeof row.verify!=='function'||
       typeof ownerScreen?.approve!=='function'||typeof ownerScreen?.revoke!=='function')return;
-    row.selectionAttempted=true;
+    row.selectionAttempted=true;cancelCandidateRefresh(row);
     const target=row.candidates.get(selected.token),verify=row.verify,admission=row.admission;
     row.candidates=null;row.verify=null;row.admission=null;
     let state='HOST_SELECTION_REFUSED';
