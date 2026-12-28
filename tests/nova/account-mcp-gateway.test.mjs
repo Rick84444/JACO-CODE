@@ -734,7 +734,11 @@ test('a task written on the board reaches the addressed chat with its next answe
   assert.deepEqual(got.structuredContent.inbox.messages.map(m => [m.id, m.kind, m.fromOwner, m.text]), [[task.id, 'task', true, 'Check the invoice sample']]);
   assert.match(got.content[1].text, /Check the invoice sample/, 'clients that only read text get it too');
   assert.match(got.structuredContent.inbox.note, /grants no permission/);
+  assert.match(got.structuredContent.inbox.note, /PICKUP/, 'the note tells the agent to pick up before changing anything');
   assert.equal((await w.call(chatgpt, 'jaco_plan')).structuredContent.inbox, undefined, 'not repeated on every call');
+  const pickup = await w.call(chatgpt, 'jaco_memory_write', { text: `RE ${task.id} PICKUP: Work chat, checking the sample first`, chat: 'Work chat' });
+  assert.equal(pickup.structuredContent.answered, task.id);
+  assert.equal(memory.conversation().entries[0].mail.chatgpt.state, 'accepted', 'pickup is recorded with the agent identity');
   const done = await w.call(chatgpt, 'jaco_memory_write', { text: `RE ${task.id} DONE: 7 of 7 passed`, chat: 'Work chat', to: 'Claude' });
   assert.deepEqual([done.structuredContent.answered, done.structuredContent.handedTo], [task.id, ['claude']]);
   assert.equal(memory.conversation().entries[0].mail.chatgpt.state, 'done');
