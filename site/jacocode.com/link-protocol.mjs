@@ -257,13 +257,16 @@ export function validateOwnerScreenTask(v){
     !Number.isSafeInteger(v.actionLimit)||v.actionLimit<1||v.actionLimit>32||typeof v.allowNavigation!=='boolean')return null;
   return {actions:[...v.actions],actionLimit:v.actionLimit,allowNavigation:v.allowNavigation};
 }
+// Explicit owner tasks may use the existing MCP session ceiling. Legacy requests keep their deadline.
+export const OWNER_TASK_SESSION_MS=60*60*1000;
+export const validOwnerDuration=(scope,ms)=>ms===900000||(ownerTaskScope(scope)&&ms===OWNER_TASK_SESSION_MS);
 export function validateOwnerScreenIntent(v, now=Date.now()) {
   const task=ownerTaskScope(v?.scope)?validateOwnerScreenTask(v?.task):null;
   if(!ownerScreenKeys(v,['type','revision','deviceId','holder','scope','issuedAtMs','expiresAtMs',...(ownerTaskScope(v?.scope)?['task']:[])])||v.type!=='owner_screen_intent'||
     typeof v.revision!=='string'||!OWNER_SCREEN_REVISION.test(v.revision)||typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||
     typeof v.holder!=='string'||!OWNER_SCREEN_HOLDER.test(v.holder)||!['read','read-image','task','task-image'].includes(v.scope)||(ownerTaskScope(v.scope)&&!task)||
     !Number.isSafeInteger(v.issuedAtMs)||!Number.isSafeInteger(v.expiresAtMs)||v.issuedAtMs>now||
-    v.expiresAtMs<=now||v.expiresAtMs-v.issuedAtMs!==900000)return null;
+    v.expiresAtMs<=now||!validOwnerDuration(v.scope,v.expiresAtMs-v.issuedAtMs))return null;
   return {type:v.type,revision:v.revision,deviceId:v.deviceId,holder:v.holder,scope:v.scope,issuedAtMs:v.issuedAtMs,expiresAtMs:v.expiresAtMs,...(task?{task}:{})};
 }
 export function validateOwnerScreenIntentAck(v) {
@@ -275,7 +278,7 @@ export function validateOwnerScreenIntentAck(v) {
 export function validateOwnerScreenIntentRevoke(v, now=Date.now()) {
   if(!ownerScreenKeys(v,['type','revision','deviceId','expiresAtMs'])||v.type!=='owner_screen_intent_revoke'||
     typeof v.revision!=='string'||!OWNER_SCREEN_REVISION.test(v.revision)||typeof v.deviceId!=='string'||!OWNER_SCREEN_DEVICE.test(v.deviceId)||
-    !Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs<=now||v.expiresAtMs>now+900000)return null;
+    !Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs<=now||v.expiresAtMs>now+OWNER_TASK_SESSION_MS)return null;
   return {revision:v.revision,deviceId:v.deviceId,expiresAtMs:v.expiresAtMs};
 }
 
