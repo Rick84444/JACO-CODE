@@ -313,7 +313,7 @@ const cited = { cited: [1], ok: true }, okReceipt = { ok: true, verified: true, 
 const awaiting = { id: 'm', source: 'gameboard', status: 'AWAITING_VERIFICATION', goal: 'Read the page', receipts: [okReceipt] };
 
 test('RC7: a board step is not confirmed on an uncited or unmet answer', () => {
-  const run = (extra) => autoResolution(awaiting, { level: 5, evidence: cited, claimCheck: { ok: true }, ...extra });
+  const run = (extra) => autoResolution(awaiting, { level: 5, evidence: cited, claimCheck: { ok: true, objective: { verdict: 'met' } }, ...extra });
   assert.equal(run({}).decision, 'confirm');
   assert.equal(run({ evidence: { cited: [], ok: false }, claimCheck: { ok: false, uncited: true } }).decision, 'resume');
   assert.equal(run({ evidence: null, claimCheck: null }).decision, 'resume');
@@ -349,6 +349,15 @@ test('RC7: a board step nobody could judge waits for the operator instead of bei
     assert.equal(await decide(reply('met'), level), 'confirm');
     assert.equal(await decide(reply('not_met'), level), 'resume');
   }
+});
+
+test('RC7: a check without an explicit verdict on the objective never confirms a board step', async () => {
+  const partial = await checkClaims('I looked at the file. [#1]', [okReceipt], { env: {}, fetchImpl: async () => { throw new Error('down'); } });
+  assert.equal(partial.ok, true); assert.equal(partial.objective, undefined);
+  for (const claimCheck of [partial, { ok: true }, { ok: true, objective: null }, { ok: true, objective: { verdict: 'MET?' } }])
+    for (const level of [1, 3, 5]) assert.equal(autoResolution(awaiting, { level, evidence: cited, claimCheck }), null);
+  // Only Gameboard steps carry an objective; other missions keep their rule.
+  assert.equal(autoResolution({ ...awaiting, source: 'operator' }, { level: 5, evidence: cited, claimCheck: { ok: true } }).decision, 'confirm');
 });
 
 test('RC7: the operator sees why an unjudged step waits', () => {
