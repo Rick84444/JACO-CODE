@@ -10,9 +10,9 @@ export const cases = [
     return same(['ChatGPT', 'Claude', 'Claude Code', 'Meta Muse', 'Muse', ' Gemini ', 'My  App!', '--', null, 5].map(b.appKey),
       ['chatgpt', 'claude', 'claude-code', 'muse', 'muse', 'gemini', 'my-app', '', '', '']); } },
   { name: 'a reply is read, anything else is not', run: m => { const b = m.chatInbox();
-    return same([b.reply('RE m-00000000ab DONE: proof 1'), b.reply('re m-00000000ab accepted'), b.reply('RE m-00000000ab DECLINED\nno access'),
+    return same([b.reply('RE m-00000000ab DONE: proof 1'), b.reply('re m-00000000ab accepted'), b.reply('RE m-00000000ab DECLINED\nno access'), b.reply('RE m-00000000ab PICKUP: Claude, first step'),
       b.reply('RE m-00000000ab DONEISH'), b.reply('x RE m-00000000ab DONE'), b.reply('RE m-1 DONE'), b.reply(undefined)],
-    [{ id: 'm-00000000ab', state: 'done', text: 'proof 1' }, { id: 'm-00000000ab', state: 'accepted', text: '' }, { id: 'm-00000000ab', state: 'declined', text: 'no access' }, null, null, null, null]); } },
+    [{ id: 'm-00000000ab', state: 'done', text: 'proof 1' }, { id: 'm-00000000ab', state: 'accepted', text: '' }, { id: 'm-00000000ab', state: 'declined', text: 'no access' }, { id: 'm-00000000ab', state: 'accepted', text: 'Claude, first step' }, null, null, null, null]); } },
   { name: 'only the addressed app, oldest first, at most max', run: m => { const b = m.chatInbox();
     const all = [make(3), make(1), make(2), make(0, { to: ['claude'] })];
     return same([ids(b.due(all, 'chatgpt', T0 + 5 * MIN)), ids(b.due(all, 'claude', T0 + 5 * MIN)), ids(b.due(all, 'muse', T0 + 5 * MIN))], [[id(1), id(2)], [id(0)], []]); } },
@@ -31,11 +31,11 @@ export const cases = [
   { name: 'the input is left as it was', run: m => { const b = m.chatInbox(), all = [make(3), make(1, { mail: { chatgpt: { n: 1, at: iso(T0) } } })], before = JSON.stringify(all);
     const got = ids(b.due(all, 'chatgpt', T0 + 60 * MIN)); return JSON.stringify(all) !== before ? 'input changed' : same(got, [id(1), id(3)]); } },
   { name: 'status follows the furthest answer', run: m => { const b = m.chatInbox(), two = ['chatgpt', 'claude'], at = iso(T0);
-    const s = (to, mail) => b.status(make(1, { to, mail }));
+    const s = (to, mail, now = T0 + 5 * MIN) => b.status(make(1, { to, mail }), now);
     return same([b.status(make(1, { to: undefined })), s(two), s(two, { claude: { n: 1, at } }), s(two, { claude: { n: 1, at, state: 'accepted' } }), s(two, { chatgpt: { n: 1, at, state: 'accepted' }, claude: { n: 1, at, state: 'done' } }),
       s(two, { claude: { n: 1, at, state: 'declined' } }), s(two, { chatgpt: { n: 1, at, state: 'declined' }, claude: { n: 2, at, state: 'declined' } }),
-      s(two, { chatgpt: { n: 3, at }, claude: { n: 1, at, state: 'declined' } }), s(two, { chatgpt: { n: 3, at } })],
-    [null, 'waiting', 'delivered', 'accepted', 'done', 'delivered', 'declined', 'unanswered', 'delivered']); } },
+      s(two, { chatgpt: { n: 3, at }, claude: { n: 1, at, state: 'declined' } }), s(two, { chatgpt: { n: 3, at } }), s(two, undefined, T0 + 32 * MIN), s(two, { claude: { n: 1, at, state: 'done_without_pickup' } })],
+    [null, 'waiting', 'delivered', 'accepted', 'done', 'delivered', 'declined', 'unanswered', 'delivered', 'pickup_stale', 'done_without_pickup']); } },
   { name: 'limits can be set', run: m => { const b = m.chatInbox({ max: 1, againMs: MIN, times: 1, ttlMs: 2 * MIN });
     return same([ids(b.due([make(1), make(2)], 'chatgpt', T0 + 3 * MIN)), b.due([make(1)], 'chatgpt', T0 + 4 * MIN).length, b.due([make(3, { mail: { chatgpt: { n: 1, at: iso(T0) } } })], 'chatgpt', T0 + 4 * MIN).length], [[id(1)], 0, 0]); } },
 ];

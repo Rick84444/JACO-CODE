@@ -18,7 +18,7 @@ export function chatInbox({ max = 2, againMs = 600000, times = 3, ttlMs = 604800
       const found = /^RE (m-[a-f0-9]{10}) (ACCEPTED|PICKUP|PICKED_UP|DONE|DECLINED)(?=$|[\s:])[\s:]*([\s\S]*)$/i.exec(String(text ?? ''));
       if (!found) return null;
       const word = found[2].toLowerCase();
-      return { id: found[1].toLowerCase(), state: word.startsWith('pick') ? 'accepted' : word, pickup: word !== 'done' && word !== 'declined', text: found[3] };
+      return { id: found[1].toLowerCase(), state: word.startsWith('pick') ? 'accepted' : word, text: found[3] };
     },
     due(entries, app, now) {
       return entries.filter(entry => {
