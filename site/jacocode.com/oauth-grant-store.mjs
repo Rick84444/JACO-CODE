@@ -251,8 +251,12 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
         for(const [key,g] of (await tx.list({prefix:PREFIX})).entries()){
           if(!liveScreenIntent(g,t,ownerBinding))continue;
           const p=g.screenViewIntent;
-          if(p.revision!==v.revision||p.deviceId!==deviceId||p.delivery?.hostSessionId!==hostSessionId||p.delivery.state!=='HOST_RECEIVED_PENDING_UI'||(p.selection&&p.selection.expiresAtMs>t*1000)||v.expiresAtMs>p.expiresAtMs)continue;
-          await tx.put(key,{...g,screenViewIntent:{...p,selection:{expiresAtMs:v.expiresAtMs,tokens:v.candidates.map(c=>c.token)}}});
+          if(p.revision!==v.revision||p.deviceId!==deviceId||p.delivery?.hostSessionId!==hostSessionId||!['DELIVERY_ATTEMPTED','HOST_RECEIVED_PENDING_UI'].includes(p.delivery.state)||(p.selection&&p.selection.expiresAtMs>t*1000)||v.expiresAtMs>p.expiresAtMs)continue;
+          // The host sends its ack and then the window list, but both are handled asynchronously here and the list can
+          // get past the ack. The list comes from the same delivered session, so it proves receipt too. Dropping it
+          // would leave the owner without windows to choose until the host sends the list again a minute later.
+          const delivery=p.delivery.state==='DELIVERY_ATTEMPTED'?{...p.delivery,state:'HOST_RECEIVED_PENDING_UI',receivedAtMs:t*1000}:p.delivery;
+          await tx.put(key,{...g,screenViewIntent:{...p,delivery,selection:{expiresAtMs:v.expiresAtMs,tokens:v.candidates.map(c=>c.token)}}});
           labelsFor(p.revision);ownerLabels.set(p.revision,{expiresAtMs:v.expiresAtMs,candidates:v.candidates});return true;
         }
         return false;
