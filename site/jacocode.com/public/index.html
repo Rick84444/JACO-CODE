@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>JACO Chat Harness – ChatGPT on your own PC</title>
+<title>JACO – Let your AI chat work on your Windows PC</title>
 <meta name="description" content="JACO Chat Harness lets ChatGPT, Claude and Gemini use your own computer through MCP, under your approval, with shared memory and a verified result each step.">
 <link rel="canonical" href="https://jacocode.com/">
 <meta name="robots" content="index, follow, max-image-preview:large, max-video-preview:-1">
@@ -115,355 +115,88 @@
 <script src="/intro.js" defer></script>
 <script src="/sky.js?v=points-1" defer></script>
 <script src="/auth.js?v=link-2" defer></script>
+<style>
+.home{max-width:1040px}
+.home .hero{padding:72px 0 0;text-align:left;display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center;margin-bottom:104px}
+.home .hero h1{font-size:clamp(30px,4.1vw,46px);line-height:1.2;margin:0 0 20px;text-wrap:balance}
+.home .lede{margin:0 0 28px;max-width:46ch}
+.home .cta{justify-content:flex-start;align-items:center;gap:20px}
+.home .cta .btn{font-size:17px;padding:16px 26px}
+.home .hint{color:var(--muted);font-size:14px;margin:16px 0 0}
+.run{border:1px solid rgba(151,212,255,.18);border-radius:18px;background:rgba(5,13,20,.88);overflow:hidden}
+.run div{padding:20px 22px}.run div+div{border-top:1px solid rgba(151,212,255,.14)}
+.run small{display:block;color:var(--muted);font-size:13px;margin-bottom:8px}
+.run p{margin:0;font-size:17px;line-height:1.5;color:#e8eff4}
+.run ul{margin:0;padding:0;list-style:none;font:14px/1.9 ui-monospace,Consolas,monospace;color:#c9d8e3}
+.run .pc{background:rgba(28,86,128,.16)}
+.home h2{margin:0 0 24px;text-wrap:balance}
+.home section{margin-bottom:88px}
+.go{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,1fr);gap:36px;counter-reset:g}
+.go li{counter-increment:g;border-top:1px solid rgba(151,212,255,.28);padding-top:18px;color:var(--muted)}
+.go b{display:block;color:var(--fg);font-size:18px;margin-bottom:6px}.go b::before{content:counter(g) ". "}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:56px}
+.two ul{margin:0;padding-left:18px;color:var(--muted)}.two li{margin:0 0 10px}.two li b{color:var(--fg);font-weight:600}
+.home .last{text-align:center}.home .last .cta{justify-content:center}
+@media(max-width:820px){.home .hero,.go,.two{grid-template-columns:1fr;gap:32px}.home .hero{padding-top:36px;margin-bottom:72px}.home .cta .btn{width:100%;text-align:center}}
+</style>
 </head>
 <body>
 <div class="sky" aria-hidden="true"></div>
-<canvas id="waves" class="waves" aria-hidden="true"></canvas>
-
 <header class="top">
-  <a class="mark" href="/" aria-label="JACO home"><img src="/brand/jaco-logo.png" alt="JACO IDE" width="150" height="50"></a>
-  <nav aria-label="Main">
-    <a class="nav-cta" href="/link/install.html">Get started</a>
-    <a href="#how">How it works</a>
-    <a href="#replay">See it work</a>
-    <a href="#faq">FAQ</a>
-  </nav>
+  <a class="mark" href="/" aria-label="JACO home"><img src="/brand/jaco-logo.png" alt="JACO" width="150" height="50"></a>
+  <nav aria-label="Main"><a href="#start">How to start</a> <a href="#before">Before you install</a></nav>
   <a class="signin" id="signin" href="/login">Sign in</a>
 </header>
-
-<main>
-  <section class="hero">
-    <p class="kicker">JACO CHAT HARNESS</p>
-    <h1>Let your chat work on your computer</h1>
-    <p class="lede">Your ChatGPT is in contact with your own Windows computer and can work there as if you steered it, except you no longer have to. The chat can create itself. Your imagination is the limit. Read and write approved files, run local tools, and share memory and the same plan across connected chats. Check every verified result yourself. You choose the access you grant and can disconnect at any time.</p>
-    <p class="cta">
-      <a class="btn" href="/link/install.html">Install JACO Desktop (Windows)</a>
-      <a class="ghost" href="https://github.com/Rick84444/JACO-CODE/blob/main/docs/PREVIEW-FIRST-THREE-MINUTES.md" rel="noopener">First three-minute test</a>
-    </p>
-    <p class="fine"><a href="https://github.com/Rick84444/JACO-CODE/discussions/845" rel="noopener">Join the Windows preview</a> &middot; No purchase required. Draft terms and unsigned Windows installer. Try a disposable sample file and share feedback, not private files or credentials.</p>
-  </section>
-
-  <section id="harness" class="how" aria-labelledby="harness-title">
-    <h2 id="harness-title">How JACO Chat Harness works</h2>
-    <p class="lead">One address, <code>https://jacocode.com/mcp</code>, and your own computer behind it. JACO runs on your computer; jacocode.com relays the calls. Your files and missions stay with you, and JACO Chat Harness holds no AI keys. <a href="https://registry.modelcontextprotocol.io/?q=io.github.Rick84444%2Fjaco-agentic-chat-harness" rel="noopener">Find JACO in the official MCP Registry</a>.</p>
-    <ol class="steps">
-      <li><b>Create your account.</b> Sign in with Google and pair your computer with a one-time code that lasts ten minutes. Each Google account is its own user.</li>
-      <li><b>Choose access.</b> Review the preview terms and grant the access you need. The published terms are a draft, not a finalized legal review. JACO is proprietary software. You can limit and revoke access.</li>
-      <li><b>Add the connector in your chat.</b> In ChatGPT, Claude or another MCP-capable chat, add <code>https://jacocode.com/mcp</code> and sign in. Chats that cannot sign in can use a personal access token from the <a href="/link/assistants.html">connect page</a>.</li>
-      <li><b>Run your first verified task.</b> Ask which paired computer is online. In an approved disposable test folder, ask the connected chat to write a small file and read back its hash. Follow the test guide and tell us how long it took.</li>
-    </ol>
-    <div class="cards">
-      <article class="card">
-        <h3>Direct tools for the chat</h3>
-        <p>Ten verified remote tools cover computer/account status, local shell, Python and Node, file reads and writes, the shared plan, memory and Eyes &amp; Hands status. Run only the tools your connected client lists, within the computer&rsquo;s local mandate.</p>
-      </article>
-      <article class="card">
-        <h3>Aura for long jobs</h3>
-        <p>Long jobs can run in local JACO. The connected chat can follow the existing shared plan. Direct remote screen images, control and goal submission are not part of the verified public tool set; availability in your client must be checked before use.</p>
-      </article>
-      <article class="card">
-        <h3>One memory for all your chats</h3>
-        <p>ChatGPT, Claude and the others read and write the same short notes, decisions and plan comments, so each chat knows what the others decided.</p>
-      </article>
-      <article class="card">
-        <h3>Your computer&rsquo;s health</h3>
-        <p>The chat can read your computer&rsquo;s health and report what the device actually returns. Suggesting or applying fixes is separate from this read-only status check.</p>
-      </article>
-    </div>
-    <figure id="harness-demo" class="screen" hidden>
-      <video src="" controls playsinline preload="none" aria-label="JACO Chat Harness demo: ChatGPT using a computer through JACO"></video>
-      <figcaption>A recorded demo of ChatGPT using a computer through JACO Chat Harness.</figcaption>
-    </figure>
-    <p class="fine">Check your current usage allowance and plan in JACO Link. Do not complete a purchase as part of the preview test. JACO Chat Harness is in preview: the relay is encrypted in transit with TLS but not end to end. <a href="/link/terms.html">Read the terms</a> &middot; <a href="/privacy.html">Privacy</a> &middot; <a href="/link/assistants.html">Connect a chat</a></p>
-  </section>
-
-  <section id="link" aria-labelledby="link-title">
-    <p class="kicker">JACO LINK &middot; CLOUD PREVIEW</p>
-    <h2 id="link-title">Your Aura. Your computers.</h2>
-    <p class="lead">JACO Link is the mobile interface for your local JACO runtime: Aura chat, the shared plan, memory and your pending decisions, from any browser. Sign in at <a href="/login">jacocode.com/login</a>, not in a local terminal.</p>
-    <ol class="install">
-      <li>Install JACO on Windows. In JACO, open Devices &rarr; JACO Link, sign in with Google and approve the computer once in JACO Link. The computer then connects outward on its own; no port, tunnel or router setting is needed.</li>
-      <li>On Android, open <a href="/login">jacocode.com/login</a> and sign in with the same Google account. Previously authorized JACO computers are discovered through your account when the service is available.</li>
-      <li>Choose an available computer to use Aura. Open the browser menu to install the web app if your browser offers that option.</li>
-    </ol>
-    <p class="dl-note">No Termux installation is needed for remote access. Google sign-in alone does not grant remote control of a new computer. Cloud and Link remain a preview; public availability and mobile voice calls are not yet verified.</p>
-    <p class="dl-note">jacocode.com relays requests between you and your own computer over TLS. The relay is not end-to-end encrypted.</p>
-    <p class="cta"><a class="btn" href="/login">Sign in to JACO Link</a> <a class="ghost" href="/cloud">Open JACO Cloud on Android (preview)</a> <a class="ghost" href="#lite-download">Set up a computer</a></p>
-    <h3 class="dl-h">Your JACO inside ChatGPT and Claude</h3>
-    <p>Add JACO as a plugin or connector, sign in with your JACO account, and the chat can read Aura’s status and your plan, and use the MCP connections you share from your own computer. You choose per connection whether it may only read or has full access, and whether it may give Aura goals. Private preview: see the current status on the connection page.</p>
-    <p class="cta"><a class="ghost" href="/link/assistants.html">Connect ChatGPT or Claude</a></p>
-    <div id="account" class="account" aria-live="polite">
-      <h3 class="dl-h">Your JACO account</h3>
-      <p id="account-status" class="dl-note">Log in with Google to see the computers you have approved and to open Aura from your phone. Missions and files stay on your own computer. What you ask through JACO Link or a connected assistant passes through jacocode.com. See <a href="/privacy.html">Privacy</a>.</p>
-      <p class="cta" id="account-actions">
-        <a class="btn" id="account-login" href="/auth/google?next=/link/remote.html">Sign in with Google</a>
-        <a class="ghost" id="account-remote" href="/link/remote.html" hidden>Open JACO Remote</a>
-        <a class="ghost" id="account-logout" href="#" hidden>Sign out</a>
-      </p>
-    </div>
-  </section>
-
-  <section id="today" class="how" aria-labelledby="today-title">
-    <p class="kicker">DECEMBER 2026</p>
-    <h2 id="today-title">JACO today</h2>
-    <p class="lead">What the current build does, taken from the changes merged to the project repository. These describe the code and its tests; they are not a promise about your machine, and Cloud and Link are still a preview.</p>
-    <div class="cards">
-      <article class="card">
-        <h3>Goals that do not wait for chat</h3>
-        <p>Aura queues your goals as missions on their own. Talking to her from the IDE or from your phone through Link no longer blocks a running mission, and a chat message cannot start work in the wrong project.</p>
-      </article>
-      <article class="card">
-        <h3>You come first on your computer</h3>
-        <p>When Aura needs your keyboard and screen she pauses while you are using them, and carries on when you stop. A mission stays pinned to the model you chose, in chat and in planning alike.</p>
-      </article>
-      <article class="card">
-        <h3>Safer edits, checked twice</h3>
-        <p>Files are written atomically, a conflicting change is refused instead of overwritten, and the verified result carries a hash read back from disk. Coding missions share one evidence-driven cycle and get one bounded correction when proof is missing.</p>
-      </article>
-      <article class="card">
-        <h3>Build your own integrations</h3>
-        <p>A new Integration Builder skill teaches Aura to design a scoped connection or plugin to an outside service, with credentials kept out of prompts and logs. Anything outgoing still waits for your approval.</p>
-      </article>
-      <article class="card">
-        <h3>A clearer Link and Cloud</h3>
-        <p>Link keeps one account identity from your Google sign-in to the approved computer. ChatGPT, Claude and VS Code can connect to your own JACO through jacocode.com with OAuth; this and the Cloud relay are a private preview.</p>
-      </article>
-      <article class="card">
-        <h3>More on Windows</h3>
-        <p>The Windows build bundles a small local MCP plugin that only tells other tools who JACO is, and an optional step can set up a separate computer for Aura to work in. The second is optional and has not been verified on every machine.</p>
-      </article>
-    </div>
-    <p class="fine">Every item is in the project repository with its tests. A passing test is not proof of how it behaves on your phone or your PC; that is why Android and Cloud are labelled preview.</p>
-  </section>
-
-  <section class="intro" aria-label="Aura">
-    <video id="intro-video" class="intro-video" muted loop playsinline autoplay preload="metadata" poster="/brand/aura-intro-poster.jpg" width="1280" height="720" aria-label="A short film: Aura, the black queen, plays a game on a chessboard and wins.">
-      <source src="/brand/aura-intro.mp4" type="video/mp4">
-    </video>
-    <p class="intro-caption">Aura plays to a plan. The goal is split into moves you can follow in the shared plan, and every move is checked.</p>
-  </section>
-
-  <section id="replay" class="replay" aria-labelledby="replay-title">
-    <div class="replay-head">
-      <h2 id="replay-title">Evidence replay</h2>
-      <p id="replay-meta" class="meta">A real recording of JACO Lite fixing a task in a project, with the verified results it produced.</p>
-    </div>
-    <div class="stage">
-      <figure class="screen">
-        <video id="replay-video" src="/replay/replay.mp4" poster="/replay/poster.jpg" muted playsinline loop preload="metadata" aria-describedby="replay-meta"></video>
-        <div class="scrub" id="scrub" role="slider" tabindex="0" aria-label="Replay position" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-          <div class="scrub-fill" id="scrub-fill"></div>
-          <div class="scrub-marks" id="scrub-marks"></div>
-        </div>
-        <div class="under"><figcaption id="replay-caption">Loading the recording…</figcaption><button type="button" id="replay-full" class="full">Full screen</button></div>
-      </figure>
-      <aside class="proof" aria-label="Verified results, in step with the recording">
-        <div class="proof-head"><span class="dot"></span>Proof stream <span id="proof-count" class="count"></span></div>
-        <ol id="proof-list" class="proof-list"></ol>
-        <div id="proof-verdict" class="verdict" hidden></div>
-      </aside>
-    </div>
-    <p class="fine">Click a result to jump to that moment. This is the JACO Lite download, unpacked into an empty folder and run on a small project with a real model; the verified results and the answer check come from the run's own mission log. The model key was connected off screen.</p>
-  </section>
-
-  <section id="how" class="how" aria-labelledby="how-title">
-    <h2 id="how-title">How it works</h2>
-    <ol class="steps">
-      <li><b>Plan with your model.</b> Ollama or LM Studio on your own machine, or a key for DeepSeek, Groq, OpenAI, Anthropic, Gemini, Mistral, xAI, Qwen, Together, OpenRouter or Hugging Face. JACO recognises the key, checks it, and keeps the model inside a contract: allowed tools, budgets, approvals.</li>
-      <li><b>Act with real tools.</b> Files, git, MCP servers and your own browser through CDP. Each step is a mission action with a lease, not a chat message.</li>
-      <li><b>Prove it.</b> Every action leaves a verified result. A separate model checks the final answer claim by claim against those results, and an answer that does not hold is sent back.</li>
-    </ol>
-  </section>
-
-  <section id="aura" class="how" aria-labelledby="aura-title">
-    <h2 id="aura-title">What the Aura coding agent can do</h2>
-    <p class="lead">Aura is the one agent you talk to. She uses the tools on your computer, under limits you set.</p>
-    <div class="cards">
-      <article class="card">
-        <h3>Work on your code</h3>
-        <p>Reads and edits files, runs your tests and commits on her own git branch. Merging to your main branch stays a pull request with passing checks.</p>
-      </article>
-      <article class="card">
-        <h3>Use a real browser</h3>
-        <p>Opens pages, reads them and takes screenshots in a Chrome of her own through the Chrome DevTools Protocol. Clicking and typing stay limited to the sites you allow.</p>
-      </article>
-      <article class="card">
-        <h3>Repair her own setup</h3>
-        <p>When a local service is down, such as the browser bridge, she restarts only what is down and checks it again. She does not touch missions, files or remotes to do it.</p>
-      </article>
-      <article class="card">
-        <h3>Speak and listen</h3>
-        <p>Talk to her hands-free and hear the answer in a local Swedish voice (Piper TTS, Alma). The text she speaks stays on your computer.</p>
-      </article>
-      <article class="card">
-        <h3>Ask before it matters</h3>
-        <p>Publishing, sending messages, payments, sign-ins and secrets wait for your approval. Each approval covers one action, once.</p>
-      </article>
-      <article class="card">
-        <h3>Show you the work</h3>
-        <p>The workspace beside the chat renders what she builds while she builds it, with the verified results behind each step.</p>
-      </article>
-    </div>
-  </section>
-
-  <section id="gameboard" class="how" aria-labelledby="gameboard-title">
-    <h2 id="gameboard-title">Aura and the shared plan</h2>
-    <p class="lead">Aura is the agent you talk to. Give her a goal, and the shared plan shows how she means to reach it.</p>
-    <div class="cards">
-      <article class="card">
-        <h3><img src="/brand/gameboard-goal.png" alt="" width="40" height="40" class="mark"> The goal comes first</h3>
-        <p>Each plan is drawn like a family tree read backwards: the goal at the top, below it what is needed to reach it, and below each subgoal what that needs in turn. The subgoal she is working on glows blue. Click a box for the whole description and why it is there.</p>
-      </article>
-      <article class="card">
-        <h3><img src="/brand/aura-avatar.png" alt="" width="40" height="40" class="mark"> Your yes, in one place</h3>
-        <p>What needs your approval is shown in the shared plan where you see the work, with a clear confirmation. When something carries a risk, Aura asks one plain question first: do you mean that I should do this and this? Payments always wait for you.</p>
-      </article>
-      <article class="card">
-        <h3><img src="/brand/aura-memory.png" alt="" width="40" height="40" class="mark"> Memory you can see</h3>
-        <p>When Aura saves what she found on a step, it shows in the chat and on its box in the shared plan, so you and her helpers can read it later.</p>
-      </article>
-    </div>
-  </section>
-
-  <section id="workspace" class="how" aria-labelledby="workspace-title">
-    <h2 id="workspace-title">One workspace, no tab hunting</h2>
-    <p class="lead">The chat is on the left and the work is on the right. There is one stage, and it decides for itself what deserves to be on it.</p>
-    <ol class="steps">
-      <li><b>The result, not the running commentary.</b> When the agent writes a page, the stage renders it. When it drives your browser, the stage shows the screenshot. When a step is blocked, the blocker takes the stage ahead of the last thing that worked. Thirty identical file reads collapse into one line with a count.</li>
-      <li><b>Only what is proven gets shown.</b> A file becomes visible material only once its own verified result says so and its path stays inside the project. An unverified or out-of-project path is never rendered, previews run in a sandboxed frame, and a screenshot older than thirty seconds is dropped rather than shown as current.</li>
-      <li><b>Work, Evidence, Code, Preview.</b> One click each, and the stage stays where you put it. On a phone the same views are a row of thumb-sized buttons instead of a tab bar.</li>
-    </ol>
-    <p class="fine">Pin the stage and it stops changing under you. Switch project and the captured page and screenshots are cleared, so you never see the previous project&rsquo;s work framed as this one&rsquo;s.</p>
-  </section>
-
-  <section id="lite" class="lite" aria-labelledby="lite-title">
-    <h2 id="lite-title">JACO Lite for developers</h2>
-    <p class="lead">Looking for the Windows app that connects your chat? Use <a href="/link/install.html">Install JACO Desktop</a>. JACO Lite below is the local IDE and the Aura agent as one folder on your computer. Free. One command starts it. JACO Cloud is an optional remote-access service; local execution stays on your computer.</p>
-    <div class="cards">
-      <article class="card">
-        <h3>Your model, any model</h3>
-        <p>Paste an API key, or point it at Ollama or LM Studio on your machine. JACO finds out what it is and checks it. No account with us.</p>
-      </article>
-      <article class="card">
-        <h3>An agent that has to prove it</h3>
-        <p>Give Aura a goal. It works on a separate git branch, never pushes or merges, and does not report done until your project&rsquo;s own tests pass.</p>
-      </article>
-      <article class="card">
-        <h3>Your code stays yours</h3>
-        <p>The server listens on your computer only, and keys are kept encrypted outside your project. Cloud models are on from the first start, inside a daily limit you can change in the budget panel; outgoing payments always stop and wait for you.</p>
-      </article>
-    </div>
-    <div class="dl" id="lite-download">
-      <p class="cta"><a class="btn" href="/download/JACO-Cloud.cmd" download>Install JACO on Windows</a> <a class="ghost" href="/cloud">Open JACO Cloud (preview)</a></p>
-      <p class="dl-note">Run the small CMD installer to install or update JACO Lite and open JACO Cloud. Start your existing Aura or JACO Lite from the Start menu, then sign in and pair your computer. The cloud relay is in validation; your runtime stays on your computer.</p>
-      <h3 class="dl-h">One line, and it handles the rest</h3>
-      <p class="dl-note">The installer reads the checksum manifest over HTTPS, refuses any download whose SHA-256 does not match it, and installs Node.js itself if yours is older than 22.5 &mdash; checking that against nodejs.org&rsquo;s own checksums. Nothing needs administrator rights, and nothing is placed outside the JACO folder and one command. There is no code-signing key yet, so the checksums protect against a corrupted or swapped file, not against this site itself.</p>
-      <p class="cmd"><span class="cmd-os">macOS, Linux, Android (optional local Termux runtime)</span><code>curl -fsSL https://jacocode.com/install.sh | sh</code></p>
-      <p class="cmd"><span class="cmd-os">Windows (PowerShell)</span><code>irm https://jacocode.com/install.ps1 | iex</code></p>
-      <p class="dl-note">Then <code>jaco-lite</code> in any project folder starts it. <code>jaco-lite update</code> fetches the newest build, <code>rollback</code> returns to the previous one, <code>doctor</code> says what is installed and whether it can start, and <code>uninstall</code> removes it without touching your projects.</p>
-
-      <h3 class="dl-h">Or take the folder yourself</h3>
-      <p class="cta"><a class="btn" href="/download/jaco-lite.zip">Download JACO Lite (zip, about 21 MB)</a> <a class="ghost" href="/download/jaco-lite.zip.sha256">SHA-256</a></p>
-      <p class="dl-note">Built for one platform instead: <a href="/download/jaco-lite-windows.zip">Windows</a> · <a href="/download/jaco-lite-android.zip">Android</a>. Every build and its checksum are listed in <a href="/download/latest.json">latest.json</a>.</p>
-      <ol class="install">
-        <li>Install Node.js 22.5 or newer if it is not already on your computer.</li>
-        <li>On Windows, right-click <code>jaco-lite.zip</code> and choose <strong>Extract All</strong>. Open the extracted folder.</li>
-        <li>Double-click <code>START.cmd</code> in that folder, or run <code>node start.mjs</code> from a terminal there.</li>
-        <li>The connection guide opens automatically. Connect your model, optionally configure Codex, Claude Code or VS Code, and test the JACO Editor tool.</li>
-      </ol>
-      <p class="status">Extract the whole ZIP before starting. Running START.cmd inside the ZIP only unpacks the launcher, leaving the application files behind.</p>
-
-      <p class="status">Every build is unpacked and started before it is published: the IDE answers, its live event stream runs, and the bundled tools load, on Linux and on Windows. The one-line installers are installed, updated and uninstalled in the same run. The Android build is made the same way from the same code and has not been run on a phone.</p>
-    </div>
-  </section>
-
-  <section id="vscode" class="lite" aria-labelledby="vscode-title">
-    <h2 id="vscode-title">JACO in VS Code</h2>
-    <p class="lead">If you already live in VS Code, the extension opens the same JACO IDE in an editor tab. It is the one you installed, not a copy of it.</p>
-    <div class="cards">
-      <article class="card">
-        <h3>The same runtime</h3>
-        <p>No second agent, no second mission store, no second credential store. Chat, missions, Git and MCP stay owned by the JACO Core already running on your machine.</p>
-      </article>
-      <article class="card">
-        <h3>Framing stays locked down</h3>
-        <p>JACO refuses to be framed by default. The extension does not strip that. JACO Lite turns on one narrow exception, for requests from your own computer and from VS Code&rsquo;s own windows only, and the extension checks the runtime&rsquo;s identity before it draws anything. From a Git checkout you switch it on with <code>JACO_VSCODE_EMBED=1</code>.</p>
-      </article>
-      <article class="card">
-        <h3>Four commands</h3>
-        <p><b>Open Full IDE</b>, <b>Start Runtime</b>, <b>Open Terminal IDE</b> and <b>Open in External Browser</b>, plus a JACO view in the activity bar.</p>
-      </article>
-    </div>
-    <div class="dl">
-      <p class="cta"><a class="btn" href="https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide" rel="noopener">Get it on the VS Code Marketplace</a> <a class="ghost" href="https://github.com/Rick84444/JACO-CODE/releases/tag/extension-0.1.9" rel="noopener">Direct VSIX 0.1.9 preview</a> <a class="ghost" href="https://github.com/Rick84444/JACO-CODE/tree/main/extensions/jaco-vscode" rel="noopener">Read the extension source</a></p>
-      <p class="dl-note">Or search <code>JACO Cognitive IDE</code> in the Extensions view. VS Code 1.96 or newer, desktop, with JACO Lite or a JACO checkout running locally. If JACO Lite had to pick another port than 3000, the extension finds it by itself; <b>Start Runtime</b> starts <code>jaco-lite</code> when no checkout is open. The extension itself needs no npm packages.</p>
-      <p class="status">Scope of this first release: desktop VS Code with a local Core. VS Code Remote, SSH, Codespaces, browser-based VS Code and remote JACO hosts are not claimed to work.</p>
-    </div>
-  </section>
-
-  <section id="agents" class="products" aria-labelledby="products-title">
-    <h2 id="products-title">For agents</h2><p><a href="/agents.html">Discover agent services and request a quote</a> | <a href="/agent-services.json">Machine-readable service catalog</a></p>
-    <div class="cards">
-      <article class="card">
-        <h3>JACO Verify API</h3>
-        <p>Send an answer and its evidence; get every claim checked. The service is built and runs on our own machine. Its public address and its payments are not switched on yet, so there is nothing to call today.</p>
-      </article>
-    </div>
-  </section>
-
-  <section id="faq" class="how" aria-labelledby="faq-title">
-    <h2 id="faq-title">Frequently asked questions</h2>
-    <div class="cards">
-      <article class="card">
-        <h3>What is JACO?</h3>
-        <p>JACO is an AI coding agent and IDE that runs on your own computer. Its agent, Aura, plans with the model you choose, works on a separate git branch with real tools, and leaves a verified result for every action.</p>
-      </article>
-      <article class="card">
-        <h3>Does JACO need a cloud account?</h3>
-        <p>No. JACO Lite is one folder on your computer. You connect a model yourself, either a local one such as Ollama or LM Studio, or an API key from a provider. Nothing runs in the JACO cloud, and your code stays on your machine.</p>
-      </article>
-      <article class="card">
-        <h3>Which AI models can JACO use?</h3>
-        <p>Ollama and LM Studio on your own machine, or an API key for DeepSeek, Groq, OpenAI, Anthropic, Gemini, Mistral, xAI, Qwen, Together, OpenRouter or Hugging Face. JACO checks the key and keeps the model inside a contract of allowed tools, budgets and approvals.</p>
-      </article>
-      <article class="card">
-        <h3>How does JACO prove what the agent did?</h3>
-        <p>Every action is a mission step that leaves a verified result. A separate model checks the final answer claim by claim against those results, and an answer that does not hold is sent back. The agent does not report done until your project&rsquo;s own tests pass.</p>
-      </article>
-      <article class="card">
-        <h3>Can I use JACO in VS Code?</h3>
-        <p>Yes. The JACO Cognitive IDE extension opens the JACO IDE that already runs on your machine in a VS Code editor tab, using the same runtime, missions, Git and MCP connections.</p>
-      </article>
-      <article class="card">
-        <h3>Does Aura speak?</h3>
-        <p>Yes. In the desktop IDE Aura can read her answers aloud with a local Swedish voice, Piper TTS with the Alma voice, so the spoken text stays on your computer.</p>
-      </article>
-    </div>
-  </section>
-
-  <section id="open" class="open" aria-labelledby="open-title">
-    <h2 id="open-title">JACO elsewhere</h2>
-    <p class="lead">Follow the work and try it where you already are.</p>
-    <div class="cards">
-      <article class="card link-card">
-        <h3><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</h3>
-        <p>Releases, changes and issues. JACO is proprietary software, all rights reserved.</p>
-        <p><a class="ghost" href="https://github.com/Rick84444/JACO-CODE" rel="noopener">JACO on GitHub</a></p>
-      </article>
-      <article class="card link-card">
-        <h3><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8.6" cy="10" r="1.3" fill="currentColor"/><circle cx="15.4" cy="10" r="1.3" fill="currentColor"/><path d="M7.8 14.2c1 1.6 2.5 2.4 4.2 2.4s3.2-.8 4.2-2.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>Hugging Face</h3>
-        <p>The JACO Space on the Hugging Face Hub: local coding with Aura, MCP tools and verifiable results.</p>
-        <p><a class="ghost" href="https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE" rel="noopener">JACO on Hugging Face Spaces</a></p>
-      </article>
-    </div>
-  </section>
+<main class="home">
+<section class="hero">
+  <div>
+    <h1>Let your AI chat work on your Windows PC</h1>
+    <p class="lede">Ask in ChatGPT, Claude or another chat that supports connectors. JACO does the work on your own computer and shows you the result.</p>
+    <p class="cta"><a class="btn" href="/link/install.html">Get the free preview</a></p>
+    <p class="hint">For Windows. No purchase needed.</p>
+  </div>
+  <div class="run" role="group" aria-label="Example with made-up data">
+    <div><small>You write in your chat</small><p>Add up the orders in orders.csv and save a short summary next to it.</p></div>
+    <div class="pc"><small>JACO works on your computer</small><ul><li>Reads orders.csv</li><li>Adds up 3 orders: 1,480 SEK</li><li>Saves summary.txt and reads it back</li></ul></div>
+    <div><small>Your chat answers</small><p>Done. The 3 orders come to 1,480 SEK. The summary is in the same folder.</p></div>
+    <div><small style="margin:0">Example with made-up data</small></div>
+  </div>
+</section>
+<section id="start">
+  <h2>Three steps to your first task</h2>
+  <ol class="go">
+    <li><b>Install JACO</b>Download it for Windows and sign in with Google.</li>
+    <li><b>Connect your chat</b>Add JACO as a connector and approve your computer once.</li>
+    <li><b>Ask for something small</b>Start with a test file. You will see what was done and where it was saved.</li>
+  </ol>
+</section>
+<section id="before" class="two">
+  <div>
+    <h2>You decide what it can do</h2>
+    <ul>
+      <li><b>You choose the access.</b> Start with reading files and add more only when you need it.</li>
+      <li><b>You can disconnect at any time,</b> from your computer or from the web.</li>
+      <li><b>Your files stay on your computer.</b> What a task needs is sent through jacocode.com to your chat. It is encrypted on the way, but not end to end.</li>
+    </ul>
+  </div>
+  <div>
+    <h2>Before you install</h2>
+    <ul>
+      <li><b>This is an early preview.</b> Expect rough edges, and use test files first.</li>
+      <li><b>Windows may warn you.</b> The installer does not have a publisher certificate yet.</li>
+      <li><b>Your chat must allow connectors.</b> That depends on your plan and settings.</li>
+      <li><b>Mouse and keyboard control is not open to everyone yet.</b> Files and code work today.</li>
+      <li><b>The <a href="/link/terms.html">terms</a> are a draft</b> and may change.</li>
+    </ul>
+  </div>
+</section>
+<section class="last">
+  <h2>Try one small task</h2>
+  <p class="cta"><a class="btn" href="/link/install.html">Get the free preview</a></p>
+  <p class="hint">Got stuck? <a href="https://github.com/Rick84444/JACO-CODE/discussions/845" rel="noopener">Tell us where</a> or write to <a href="mailto:hello@jacocode.com">hello@jacocode.com</a>.</p>
+</section>
 </main>
-
-<footer class="foot">
-  <p>Contact <a href="mailto:hello@jacocode.com">hello@jacocode.com</a> · <a href="/link/terms.html">Terms</a> · <a href="/privacy.html">Privacy</a> · <a href="https://github.com/Rick84444/JACO-CODE" rel="noopener">GitHub</a> · <a href="https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE" rel="noopener">Hugging Face</a> · <a href="https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide" rel="noopener">VS Code</a></p>
-  <p><a href="#today">JACO today</a> · <a href="/cloud">JACO Cloud</a> · <a href="#link">JACO Link</a> · <a href="#gameboard">Shared plan</a> · <a href="#workspace">Workspace</a> · <a href="#vscode">VS Code extension</a> · <a href="#agents">For agents</a> · <a href="#open">GitHub</a></p>
-  <p>&copy; 2026 JACO</p>
-</footer>
-<script src="/harness-demo.js" defer></script>
+<footer class="foot"><p><a href="/details.html">All features and downloads</a> &middot; <a href="https://github.com/Rick84444/JACO-CODE" rel="noopener">GitHub</a> &middot; <a href="/privacy.html">Privacy</a> &middot; <a href="/link/terms.html">Terms</a></p></footer>
+<script src="/auth.js?v=link-2" defer></script>
 </body>
 </html>
