@@ -160,7 +160,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
         const pending=a.screenViewIntent;
         if(intentActive&&pending.delivery==='HOST_RECEIVED_PENDING_UI'){
           const update=document.createElement('button');update.type='button';update.className='secondary';
-          update.textContent=t('Hämta valbara fönster','Refresh eligible windows');update.addEventListener('click',()=>load());field.append(update);
+          update.textContent=t('Hämta valbara fönster','Refresh eligible windows');update.addEventListener('click',()=>load({id:a.id,want:'candidates'}));field.append(update);
           if(pending.candidateExpiresAtMs>Date.now()&&Array.isArray(pending.candidates)&&pending.candidates.length){
             const chooser=document.createElement('select'), approve=document.createElement('button'), chooseLabel=document.createElement('label');
             chooseLabel.textContent=t('Välj exakt ett fönster: ','Choose exactly one window: ');
@@ -170,9 +170,15 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
             }
             approve.type='button';approve.className='secondary';approve.disabled=true;
             approve.textContent=taskMode(pending.scope)?t('Godkänn exakt valt fönster och uppdrag: ','Approve selected window and task: ')+pending.task.actions.join(', ')+' · '+pending.task.actionLimit+(pending.task.allowNavigation?t(' · navigering i samma fönster',' · same-window navigation'):''):pending.scope==='read-image'?t('Godkänn läsning och bild av valt fönster','Approve reading and image of selected window'):t('Godkänn läsning av valt fönster','Approve reading of selected window');
-            chooser.addEventListener('change',()=>{approve.disabled=!chooser.value||pending.candidateExpiresAtMs<=Date.now();});
+            const expired=()=>{
+              if(pending.candidateExpiresAtMs>Date.now())return false;
+              chooser.disabled=approve.disabled=true;
+              viewStatus.textContent=t('Listan har gått ut. Hämta valbara fönster igen och välj på nytt.','List expired. Refresh eligible windows and choose again.');
+              return true;
+            };
+            chooser.addEventListener('change',()=>{if(!expired())approve.disabled=!chooser.value;});
             approve.addEventListener('click',()=>{
-              if(!chooser.value||pending.candidateExpiresAtMs<=Date.now())return;
+              if(expired()||!chooser.value)return;
               approve.disabled=true;return send('/link/v1/assistants/active-view/select',{id:a.id,token:chooser.value,expiresAtMs:pending.candidateExpiresAtMs,confirm:taskMode(pending.scope)?'approve-selected-task':'approve-selected-view'},viewStatus);
             });
             chooseLabel.append(chooser);field.append(chooseLabel,approve);
