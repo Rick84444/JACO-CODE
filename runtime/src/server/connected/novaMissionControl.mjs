@@ -23,6 +23,7 @@ import { mayAutoReplayTask } from '../../../../agents/lib/replay-semantics.mjs';
 import { isRecoverableToolHealthError } from '../../../../agents/lib/mission-health-policy.mjs';
 import { explicitModelPin, assertMissionModelPin } from '../../../../agents/lib/plan-model-authority.mjs';
 import { PLANNING_DEFERRAL_CODES, planningRetryDelay } from '../../../../agents/lib/planning-deferral.mjs';
+import { CLAIM_RESUME_NOTE } from '../../../../agents/lib/approval-policy.mjs';
 
 // Marks a result whose state changes must commit even though the call itself fails.
 class CommittedFailure { constructor(error) { this.error = error; } }
@@ -38,7 +39,13 @@ const EXECUTOR = /^(nova|desktop-agentos)(@[a-z0-9][a-z0-9-]{1,39})?$/;
 const executorKind = executor => String(executor).split('@')[0];
 // Paid orders (sources 'skyfire-order', 'stripe-order', ...) go before other work, oldest first within each
 // group (2026-10-04: a Skyfire order waited six hours behind research missions).
-const QUEUE_ORDER = "CASE WHEN m.source LIKE '%-order' THEN 0 ELSE 1 END, m.created_at ASC, m.rowid ASC";
+// Orders first, then what the operator asked for most recently on the Gameboard, then oldest first.
+const QUEUE_ORDER = "CASE WHEN m.source LIKE '%-order' THEN 0 ELSE 1 END, COALESCE(json_extract(m.metadata_json,'$.parent.requestedAt'),0) DESC, m.created_at ASC, m.rowid ASC";
+// A pause between two leases of at most this long is the model thinking and counts as work. A longer one is a
+// computer that slept, a restart or a parked mission, and does not use the duration budget.
+const WORK_GAP_MS = 10 * 60_000;
+// Missions that belong to a graph of steps can ask its planner for a new approach.
+const isGraphMission = mission => ['seer-mission-graph', 'gameboard'].includes(mission?.source) && Boolean(mission.metadata?.parent?.graphId);
 // The arguments of an action, kept on its receipt so the planner sees what it already ran. Long
 // strings (file contents, typed text) are replaced by their length.
 export function compactTaskInput(data) {
@@ -354,8 +361,11 @@ export class NovaMissionControl {
     const sessionColumns = new Set(this.db.prepare('PRAGMA table_info(nova_sessions)').all().map(c => c.name));
     if (!sessionColumns.has('budget_turn_base')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_turn_base INTEGER NOT NULL DEFAULT 0');
     if (!sessionColumns.has('budget_started_at')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_started_at INTEGER');
+    // Working time so far, and when it was last measured. NULL: the window began under the old wall-clock rule and keeps it.
+    if (!sessionColumns.has('budget_active_ms')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_active_ms INTEGER');
+    if (!sessionColumns.has('budget_touched_at')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_touched_at INTEGER');
     this.transactionDepth = 0;
-    for (const name of ['create','claim','preflight','begin','finish','release','resolve','requestCancel','steer','recoverBlockedHealth','recoverModelSelection','parkBoardModelMismatch','resumePlanningDeferral']) {
+    for (const name of ['create','claim','preflight','begin','finish','release','resolve','requestCancel','steer','recoverBlockedHealth','recoverModelSelection','parkBoardModelMismatch','yieldToOperatorGoal','resumePlanningDeferral']) {
       const operation=this[name].bind(this);
       this[name]=(...args)=> {
         if (this.transactionDepth) return operation(...args);
@@ -376,6 +386,27 @@ export class NovaMissionControl {
     if (executor !== 'nova') throw new Error('LOCAL_EXECUTOR_REQUIRED');
     this.localExecutorObservedAt = this.now();
     return this.localExecutorHealth();
+  }
+
+  /** Working time used of the duration budget. */
+  workedMs(row, now = this.now()) {
+    if (row.budget_started_at == null) return 0;
+    if (row.budget_active_ms == null) return Math.max(0, now - row.budget_started_at);
+    // Time spent standing back for a newer operator goal is not work.
+    if (!row.token && this.planningDeferral(row.mission_id)?.code === 'OPERATOR_GOAL_FIRST') return row.budget_active_ms;
+    const until = row.token && row.lease_until ? Math.min(now, row.lease_until) : now;
+    const since = Math.max(0, until - (row.budget_touched_at ?? until));
+    return row.budget_active_ms + (row.token || since <= WORK_GAP_MS ? since : 0);
+  }
+
+  touchBudget(id) {
+    const row = this.db.prepare('SELECT * FROM nova_sessions WHERE mission_id=?').get(id);
+    if (row?.budget_active_ms != null) this.db.prepare('UPDATE nova_sessions SET budget_active_ms=?,budget_touched_at=? WHERE mission_id=?').run(this.workedMs(row), this.now(), id);
+  }
+
+  budgetUsage(row) {
+    const used = row.turn - (row.budget_turn_base || 0), now = this.now();
+    return { toolCallsUsed: used, stepsUsed: used, failures: row.failures, startedAt: now - this.workedMs(row, now), now };
   }
 
   localExecutorHealth() {
@@ -466,6 +497,8 @@ export class NovaMissionControl {
         ...(parent ? {parent:{graphId:String(parent.graphId).slice(0,200),nodeKey:String(parent.nodeKey).slice(0,120),mainGoal:parent.mainGoal,dependencies:Array.isArray(parent.dependencies)?parent.dependencies.map(String).slice(0,100):[],
           ...(typeof parent.intuitionId === 'string' ? {intuitionId:parent.intuitionId.slice(0,160)} : {}),
           ...(typeof parent.intuitionStatement === 'string' ? {intuitionStatement:parent.intuitionStatement.slice(0,1500)} : {}),
+          ...(Number.isSafeInteger(parent.requestedAt) ? {requestedAt:parent.requestedAt} : {}),
+          ...(Array.isArray(parent.dependencyResults) && parent.dependencyResults.length ? {dependencyResults:parent.dependencyResults.slice(0,8).map(d=>({key:String(d?.key||'').slice(0,120),title:String(d?.title||'').slice(0,200),result:String(d?.result||'').slice(0,1500)}))} : {}),
           ...(parent.agent ? {agent:{id:'task:'+JSON.stringify([String(parent.graphId).slice(0,200),String(parent.nodeKey).slice(0,120)]),name:String(parent.agent.name || goal).slice(0,300),parentKey:typeof parent.agent.parentKey === 'string' ? parent.agent.parentKey.slice(0,120) : null,kind:'task-agent'}} : {}),
           ...(parent.strategicBoard ? { strategicBoard: parent.strategicBoard, selectedMove: parent.selectedMove || null } : {}) }} : {}) },
     });
@@ -510,17 +543,30 @@ export class NovaMissionControl {
       const code = /^(?:PLANNER_BLOCKED:)?((?:AURA_(?:MISSION_MODEL|MODEL|SELECTED_MODEL)_[A-Z0-9_]+|SIWC_[A-Z0-9_]+|PROVIDER_[A-Z0-9_]+|MODEL_[A-Z0-9_]+))$/.exec(String(plan?.payload?.error || ''))?.[1];
       if (code && plan.seq > latestOther) planningBlocker = { code, at: plan.ts };
     }
+    // Why a stopped mission stopped, while nothing newer has happened to it.
+    let stopped = null, completion = null;
+    if (base.status === 'BLOCKED') {
+      const newest = ['NOVA_PREFLIGHT_BLOCKED','NOVA_PLANNING_RESULT','NOVA_ACTION_RESULT'].map(type => this.bus.lastMissionEvent(id, type))
+        .filter(e => e?.payload?.error).sort((a, b) => b.seq - a.seq)[0];
+      if (newest && newest.seq > (lastResolution?.seq || 0)) stopped = { error: String(newest.payload.error).slice(0, 1000), at: newest.ts };
+    }
+    if (base.status === 'AWAITING_VERIFICATION') {
+      const plan = this.bus.lastMissionEvent(id, 'NOVA_PLANNING_RESULT'), check = this.bus.lastMissionEvent(id, 'NOVA_CLAIM_CHECK');
+      completion = { at: plan?.ts || null, answered: Boolean(plan?.payload?.reason),
+        check: check && check.payload?.planSeq === plan?.seq ? check.payload : null,
+        corrections: this.db.prepare("SELECT COUNT(*) AS n FROM events WHERE mission_id=? AND type='NOVA_OPERATOR_RESOLUTION' AND json_extract(payload_json,'$.note') LIKE ?").get(id, CLAIM_RESUME_NOTE + '%').n };
+    }
     const used = row.turn - (row.budget_turn_base || 0);
     const remainingBudget = contract ? {
       max_steps: Math.max(0, contract.budget.max_steps - used),
       max_tool_calls: Math.max(0, contract.budget.max_tool_calls - used),
-      max_duration_ms: Math.max(0, contract.budget.max_duration_ms - Math.max(0, this.now() - (row.budget_started_at ?? this.now()))),
+      max_duration_ms: Math.max(0, contract.budget.max_duration_ms - this.workedMs(row)),
     } : null;
     // The operator's switches are read once for the whole mission: the Gameboard reads thirty missions at a time,
     // and one file read per task blocked the event loop for seconds.
     const permitted = (Array.isArray(base.metadata?.allowedTasks) ? base.metadata.allowedTasks : []).filter(t => this.allowedTasks.includes(t));
     return { ...base, phase: row.phase, turn: row.turn,
-      remainingBudget, planningBlocker, planningDeferral: this.planningDeferral(id, base),
+      remainingBudget, stopped, completion, planningBlocker, planningDeferral: this.planningDeferral(id, base),
       pendingOperatorAction: this.pendingOperatorAction(id),
       spendApprovalPending: base.status === 'BLOCKED' && Boolean(spend && spend.seq > (lastResolution?.seq || 0) && spend.seq > (lastResult?.seq || 0)),
       hasUncertainOutcome: row.phase === 'INTERRUPTED' || proof.some(r => r.outcomeUnknown === true || (r.ok === true && r.verified !== true)),
@@ -563,6 +609,8 @@ export class NovaMissionControl {
       rejected: [
         ...(check.contradicted || []).map(c => ({ claim: String(c.text || '').slice(0, 300), problem: `contradicted: ${String(c.why || '').slice(0, 200)}` })),
         ...(check.unsupportedFacts || []).map(u => ({ claim: String(u.text || '').slice(0, 300), problem: `not in any cited receipt: ${String(u.fact || '').slice(0, 120)}` })),
+        ...(check.uncited ? [{ claim: 'the whole answer', problem: 'it does not cite any verified step. Do the work that is missing and cite the step that shows each result as [#n]' }] : []),
+        ...(['not_met', 'unclear'].includes(check.objective?.verdict) ? [{ claim: 'the objective is met', problem: `not shown by the evidence: ${String(check.objective.why || '').slice(0, 300)}. Continue the work, or gather the evidence that shows it` }] : []),
       ].slice(0, 10),
       partialSteps: check.partial || [],
     } };
@@ -601,13 +649,7 @@ export class NovaMissionControl {
       if (!Number.isFinite(ageMs) || ageMs < 120_000) continue;
       if (mission.contract) {
         try {
-          assertCodingBudget(mission.contract, {
-            toolCallsUsed: row.turn - (row.budget_turn_base || 0),
-            stepsUsed: row.turn - (row.budget_turn_base || 0),
-            failures: row.failures,
-            startedAt: row.budget_started_at,
-            now: this.now(),
-          });
+          assertCodingBudget(mission.contract, this.budgetUsage(row));
         } catch { continue; }
       }
       const changed = this.db.prepare("UPDATE nova_sessions SET phase='READY' WHERE mission_id=? AND token IS NULL AND phase='BLOCKED' AND active_task_json IS NULL").run(id);
@@ -640,11 +682,7 @@ export class NovaMissionControl {
       const blockers = ['NOVA_OPERATOR_APPROVAL_REQUIRED','NOVA_SPEND_BLOCKED','NOVA_PREFLIGHT_BLOCKED','NOVA_ACTION_RESULT','NOVA_LEASE_EXPIRED','NOVA_CANCEL_REQUEST','NOVA_OPERATOR_RESOLUTION','NOVA_MODEL_SELECTION_REQUEUED','NOVA_REPLAN_REQUEST'];
       if (blockers.some(type => (this.bus.lastMissionEvent(id,type)?.seq || 0) > failure.seq)) continue;
       if (mission.contract) {
-        try { assertCodingBudget(mission.contract, {
-          toolCallsUsed: row.turn - (row.budget_turn_base || 0),
-          stepsUsed: row.turn - (row.budget_turn_base || 0),
-          failures: row.failures, startedAt: row.budget_started_at, now: this.now(),
-        }); } catch { continue; }
+        try { assertCodingBudget(mission.contract, this.budgetUsage(row)); } catch { continue; }
       }
       const changed = this.db.prepare("UPDATE nova_sessions SET phase='READY' WHERE mission_id=? AND token IS NULL AND phase='BLOCKED' AND active_task_json IS NULL").run(id);
       if (changed.changes !== 1) continue;
@@ -682,14 +720,36 @@ export class NovaMissionControl {
     return retryAt;
   }
 
+  /** When the operator's explicit model choice replaced this mission's pin: ms since it first stopped on that, else null. */
+  modelReplacedForMs(id) {
+    const pin = this.get(id).metadata?.modelPin, choice = explicitModelPin(this.modelChoice());
+    if (!pin || !choice || (pin.provider === choice.provider && pin.model === choice.model)) return null;
+    const first = this.db.prepare("SELECT MIN(ts) AS ts FROM events WHERE mission_id=? AND type='NOVA_PLANNING_RESULT' AND json_extract(payload_json,'$.error') LIKE '%AURA_MISSION_MODEL_CHANGED%'").get(id)?.ts;
+    return first ? this.now() - Date.parse(first) : null;
+  }
+
+  // The operator asked for something newer. A lease that is already held finishes and keeps its receipt; this
+  // mission gets no new lease until the board resumes this exact assignment.
+  yieldToOperatorGoal(id, { assignmentId, graphId, moveKey } = {}) {
+    const m = this.get(id);
+    if (m.source !== 'gameboard' || m.status !== 'ACTIVE' || m.paused || m.cancelRequested || m.hasUncertainOutcome || m.pendingOperatorAction || m.spendApprovalPending ||
+        m.metadata?.parent?.graphId !== graphId || m.metadata?.parent?.nodeKey !== moveKey || this.findBoardAssignment(assignmentId, graphId, moveKey) !== id) return null;
+    const retryAt = this.now() + 120_000;
+    this.touchBudget(id);
+    this.bus.event('NOVA_PLANNING_DEFERRED', { missionId: id, payload: { code: 'OPERATOR_GOAL_FIRST', attempt: 1, retryAt } });
+    return retryAt;
+  }
+
   // The event and lease release commit together. Board-owned work stays parked
   // until its original board assignment is resumed, even after the timer expires.
   planningDeferral(id, base = this.bus.getMission(id)) {
     const event=this.bus.lastMissionEvent(id,'NOVA_PLANNING_DEFERRED');
     const boardOwned=base?.source==='gameboard' && Boolean(base.metadata?.parent?.graphId && base.metadata?.parent?.nodeKey);
     const pinWait=boardOwned && event?.payload?.code==='AURA_MISSION_MODEL_CHANGED';
-    if (!event || (!PLANNING_DEFERRAL_CODES.has(event.payload?.code) && !pinWait) || !Number.isSafeInteger(event.payload?.retryAt)) return null;
-    const invalidators=['NOVA_ACTION_STARTED','NOVA_ACTION_RESULT','NOVA_PLANNING_DEFERRAL_RESUMED','NOVA_OPERATOR_RESOLUTION'];
+    const yielded=boardOwned && event?.payload?.code==='OPERATOR_GOAL_FIRST';
+    if (!event || (!PLANNING_DEFERRAL_CODES.has(event.payload?.code) && !pinWait && !yielded) || !Number.isSafeInteger(event.payload?.retryAt)) return null;
+    // A step that was running when the mission yielded may still report; that does not end the yield.
+    const invalidators=['NOVA_PLANNING_DEFERRAL_RESUMED','NOVA_OPERATOR_RESOLUTION',...(yielded ? [] : ['NOVA_ACTION_STARTED','NOVA_ACTION_RESULT'])];
     if (!pinWait) invalidators.push('NOVA_MODEL_SELECTION_REQUEUED');
     const later=Math.max(...invalidators.map(t=>this.bus.lastMissionEvent(id,t)?.seq||0));
     if (event.seq<=later || base?.status!=='ACTIVE') return null;
@@ -705,6 +765,7 @@ export class NovaMissionControl {
     if (d.code==='AURA_MISSION_MODEL_CHANGED') {
       try { assertMissionModelPin(m,this.modelChoice()); } catch { return false; }
     }
+    if (d.code==='OPERATOR_GOAL_FIRST') this.touchBudget(id);
     this.bus.event('NOVA_PLANNING_DEFERRAL_RESUMED',{missionId:id,payload:{sequence}});
     return true;
   }
@@ -758,6 +819,7 @@ export class NovaMissionControl {
       const steps = Array.isArray(active?.tasks) ? active.tasks : active ? [active] : [];
       const repeatable = executing && steps.length > 0 && steps.every(step => mayAutoReplayTask(String(step?.type || '')));
       const uncertain = executing && !repeatable;
+      this.touchBudget(row.mission_id);
       this.db.prepare('UPDATE nova_sessions SET phase=?,owner=NULL,token=NULL,lease_until=NULL' + (repeatable ? ',active_task_json=NULL' : '') + ' WHERE mission_id=?')
         .run(uncertain ? 'INTERRUPTED' : 'READY', row.mission_id);
       if (uncertain) this.setStatus(row.mission_id, 'BLOCKED');
@@ -788,8 +850,7 @@ export class NovaMissionControl {
       const row = this.db.prepare('SELECT * FROM nova_sessions WHERE mission_id=?').get(id);
       if (row.token) throw new Error('NOVA_LEASE_BUSY');
       try {
-        const used = row.turn - (row.budget_turn_base || 0);
-        assertCodingBudget(mission.contract, { toolCallsUsed: used, stepsUsed: used, failures: row.failures, startedAt: row.budget_started_at, now: this.now() });
+        assertCodingBudget(mission.contract, this.budgetUsage(row));
       } catch (error) {
         this.db.prepare("UPDATE nova_sessions SET phase='BLOCKED',owner=NULL,token=NULL,lease_until=NULL WHERE mission_id=?").run(id);
         this.setStatus(id, 'BLOCKED');
@@ -797,12 +858,13 @@ export class NovaMissionControl {
         return new CommittedFailure(error);
       }
     }
+    this.touchBudget(id);
     const token = crypto.randomUUID();
     const changed = this.db.prepare("UPDATE nova_sessions SET owner=?,token=?,lease_until=?,phase='PLANNING' WHERE mission_id=? AND token IS NULL AND phase='READY'")
       .run(owner, token, this.now() + novaTiming().planningLeaseMs, id);
     if (changed.changes !== 1) throw new Error('NOVA_LEASE_BUSY');
     // The duration budget counts from the first claim: time spent queued behind other missions is not work.
-    this.db.prepare('UPDATE nova_sessions SET budget_started_at=COALESCE(budget_started_at,?) WHERE mission_id=?').run(this.now(), id);
+    this.db.prepare('UPDATE nova_sessions SET budget_started_at=?,budget_active_ms=0,budget_touched_at=? WHERE mission_id=? AND budget_started_at IS NULL').run(this.now(), this.now(), id);
     return { mission: { ...this.get(id), planningDeadlineAt: this.now() + novaTiming().planningLeaseMs }, token };
   }
 
@@ -837,9 +899,7 @@ export class NovaMissionControl {
     if (!this.commercialAllowed(mission, task)) throw Error('COMMERCIAL_CLOCK_INACTIVE');
     if (mission.source === COMMERCIAL_SOURCE && !commercialTaskAllowed(task)) throw Error('COMMERCIAL_TASK_OUT_OF_SCOPE');
     if (mission.contract) {
-      const used = row.turn - (row.budget_turn_base || 0);
-      const startedAt = row.budget_started_at ?? Date.parse(mission.createdAt || mission.created_at || '');
-      assertCodingBudget(mission.contract, { toolCallsUsed: used, stepsUsed: used, failures: row.failures, startedAt, now: this.now() });
+      assertCodingBudget(mission.contract, this.budgetUsage(row));
     }
     if (this.capabilities && !this.capabilities.isTaskEnabled(String(task?.type))) throw new Error(`TASK_TURNED_OFF_BY_OPERATOR:${String(task?.type).slice(0, 60)}`);
     let checked = validateTask(task, mission.allowedTasks);
@@ -954,12 +1014,13 @@ export class NovaMissionControl {
     // The independent repeated-action stop is unchanged and prevents replay loops.
     const failureLimit = this.get(id).contract?.budget?.max_failures ?? (BATCHABLE.has(action.type) ? 5 : 3);
     const blocked = uncertain || stalled || failures >= failureLimit;
+    this.touchBudget(id);
     this.db.prepare('UPDATE nova_sessions SET phase=?,owner=NULL,token=NULL,lease_until=NULL,active_task_json=NULL,observation_json=?,receipts_json=?,failures=? WHERE mission_id=?')
       .run(blocked ? 'BLOCKED' : 'READY', JSON.stringify(record.after || record.observation || decode(row.observation_json)), JSON.stringify(receipts), failures, id);
     this.setStatus(id, blocked ? 'BLOCKED' : 'ACTIVE');
     this.bus.event('NOVA_ACTION_RESULT', { missionId: id, payload: record });
     if (this.finishRequestedCancel(id)) return this.get(id);
-    if (stalled && this.get(id).source === 'seer-mission-graph') this.bus.event('NOVA_REPLAN_REQUEST', { missionId: id, payload: {
+    if (stalled && isGraphMission(this.get(id))) this.bus.event('NOVA_REPLAN_REQUEST', { missionId: id, payload: {
       reason: `Repeated action failed ${repeatedFailures} times without a verified success: ${record.type}: ${record.error || 'known failure'}`,
       evidence_refs: receipts.filter(r => sameAction(r) && !r.ok).slice(-3).map(r => `nova:${id}:receipt:${r.actionId}`),
     } });
@@ -980,6 +1041,7 @@ export class NovaMissionControl {
       this.finishRequestedCancel(id);
       return this.get(id);
     }
+    this.touchBudget(id);
     if (deferredCode !== null) {
       if (!PLANNING_DEFERRAL_CODES.has(deferredCode) || completionProposed || replanRequest || error) throw new Error('PLANNING_DEFERRAL_INVALID');
       // A PLANNING lease proves that no tool dispatch is outstanding. Do not
@@ -995,7 +1057,7 @@ export class NovaMissionControl {
     if (completionProposed || replanRequest) assertMissionModelPin(this.get(id),this.modelChoice());
     if (replanRequest) {
       const mission = this.get(id);
-      if (mission.source !== 'seer-mission-graph' || !mission.metadata?.parent?.graphId) throw new Error('REPLAN_REQUIRES_GRAPH_MISSION');
+      if (!isGraphMission(mission)) throw new Error('REPLAN_REQUIRES_GRAPH_MISSION');
       if (completionProposed || error) throw new Error('REPLAN_RESULT_CONFLICT');
       if (Object.keys(replanRequest).some(key => !['reason','subgoals'].includes(key))) throw new Error('REPLAN_REQUEST_INVALID');
       if (typeof replanRequest.reason !== 'string' || !replanRequest.reason.trim() || replanRequest.reason.length > 1000 || !Array.isArray(replanRequest.subgoals) || (replanRequest.subgoals.length === 1 || replanRequest.subgoals.length > 8)) throw new Error('REPLAN_REQUEST_INVALID');
@@ -1005,7 +1067,7 @@ export class NovaMissionControl {
       const remainingBudget = mission.contract ? {
         max_steps: Math.max(0, mission.contract.budget.max_steps - (row.turn - (row.budget_turn_base || 0))),
         max_tool_calls: Math.max(0, mission.contract.budget.max_tool_calls - (row.turn - (row.budget_turn_base || 0))),
-        max_duration_ms: Math.max(0, mission.contract.budget.max_duration_ms - Math.max(0, this.now() - (row.budget_started_at ?? this.now()))),
+        max_duration_ms: Math.max(0, mission.contract.budget.max_duration_ms - this.workedMs(row)),
       } : null;
       this.bus.event('NOVA_REPLAN_REQUEST', { missionId: id, payload: { ...replanRequest, ...(remainingBudget ? { remaining_budget: remainingBudget } : {}) } });
     }
@@ -1192,7 +1254,7 @@ export class NovaMissionControl {
     this.db.prepare('UPDATE nova_sessions SET phase=?,failures=0 WHERE mission_id=?').run(decision === 'resume' ? 'READY' : 'CLOSED', id);
     // Automated resumes (auto-approval policy) never extend the budget; only the operator's own decision does.
     if (decision === 'resume' && normalizedAuthority === 'operator' && !/^auto-/i.test(note.trim())) {
-      this.db.prepare('UPDATE nova_sessions SET budget_turn_base=turn,budget_started_at=? WHERE mission_id=?').run(this.now(), id);
+      this.db.prepare('UPDATE nova_sessions SET budget_turn_base=turn,budget_started_at=?,budget_active_ms=0,budget_touched_at=? WHERE mission_id=?').run(this.now(), this.now(), id);
     }
     // Keep the existing event stream for recovery accounting; actor is now truthful.
     this.bus.event('NOVA_OPERATOR_RESOLUTION', {

@@ -1585,6 +1585,7 @@ export function compactMissionForBrain(mission = {}) {
   return {
     id: mission.id, goal: mission.goal, parent: parent ? { graphId: parent.graphId, nodeKey: parent.nodeKey,
       mainGoal: parent.mainGoal, dependencies: parent.dependencies,
+      ...(parent.dependencyResults ? { dependencyResults: parent.dependencyResults } : {}),
       ...(parent.agent ? {agent:parent.agent} : {}) } : null, turn: mission.turn, failures: mission.failures,
     allowedTasks: mission.allowedTasks, contract, contractStatus: mission.contractStatus,
     ...(mission.steering ? { steering: mission.steering } : {}),
@@ -2493,7 +2494,7 @@ async function runAgentLoop(state) {
       return choice?.provider === 'llamacpp' ? localContextTokens(process.env.JACO_LLAMACPP_URL || 'http://127.0.0.1:8081/v1') : null;
     },
     system: mission => agentSystemFor(capsuleAllowedTasks(mission), process.platform,
-      mission.source === 'seer-mission-graph' && Boolean(mission.metadata?.parent?.graphId)),
+      ['seer-mission-graph', 'gameboard'].includes(mission.source) && Boolean(mission.metadata?.parent?.graphId)),
     preflight: context => runCodingPreflight(state, context),
     // A failed tool is investigated and, where safe, repaired before the model decides what to do next.
     diagnose: createToolDiagnoser({ runtimeUrl: CONFIG.runtimeUrl, onServerStarted: () => resetMcpCatalog({runtimeUrl:CONFIG.runtimeUrl}) }),
@@ -2507,7 +2508,7 @@ async function runAgentLoop(state) {
       const catalog = mcpCatalogTools({ write, runtimeUrl:CONFIG.runtimeUrl });
       return plannerTools(permitted, process.env.NOVA_CONTEXT_PROFILE === 'standard'
         ? catalog : focusPlannerToolDescriptions(catalog, mission), learnedTaskNotes({runtimeUrl:CONFIG.runtimeUrl}),
-        mission.source === 'seer-mission-graph' && Boolean(mission.metadata?.parent?.graphId));
+        ['seer-mission-graph', 'gameboard'].includes(mission.source) && Boolean(mission.metadata?.parent?.graphId));
     },
     refreshIntro: true,
     intro: async mission => {
