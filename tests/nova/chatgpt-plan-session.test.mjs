@@ -105,7 +105,7 @@ test('a refused refresh asks for a new sign-in and sends nothing else', async ()
   assert.ok(!api.calls.some(c => c.url.endsWith('/responses')));
 });
 
-test('chat uses the plan only after the operator turned it on, and background work needs its own consent', async () => {
+test('the plan is used only after the operator turned it on, and that choice covers missions too', async () => {
   const store = memoryStore(record());
   const api = openai();
   const plan = session(store, api);
@@ -115,9 +115,7 @@ test('chat uses the plan only after the operator turned it on, and background wo
   plan.use({ enabled: true, model: 'plan-model' });
   assert.deepEqual(plan.chatChoice(), { providerId: 'chatgpt-plan', model: 'plan-model' });
   assert.deepEqual(session(store, api).chatChoice(), { providerId: 'chatgpt-plan', model: 'plan-model' }, 'remembered across a restart');
-  await assert.rejects(plan.complete({ model: 'plan-model', system: 's', user: 'u', background: true }), /SIWC_BACKGROUND_CONSENT_REQUIRED/);
-  plan.use({ enabled: true, model: 'plan-model', backgroundAllowed: true });
-  assert.equal((await plan.complete({ model: 'plan-model', system: 's', user: 'u', background: true })).content, 'hello');
+  assert.equal((await plan.complete({ model: 'plan-model', system: 's', user: 'u' })).content, 'hello');
 });
 
 test('status never carries a token or the full address, and disconnect revokes and forgets', async () => {
@@ -159,21 +157,20 @@ test('an answer from the plan is not billed to the cloud budget', async () => {
   assert.equal(summarizeAuraModelCosts([{ status: 'PLAN' }, { status: 'OUTCOME_UNKNOWN' }]).costStatus, 'OUTCOME_UNKNOWN');
 });
 
-test('the runtime uses the plan only for the operator\'s own interface and never falls back to a paid model', () => {
+test('the runtime never falls back from the plan to a paid model', () => {
   const server = fs.readFileSync(new URL('../../runtime/server.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(server, /JACO_LOCAL_SIWC !== '1'/);
-  assert.match(server, /background: !fromOperatorInterface/);
   assert.match(server, /const planOnly = chatChoice\?\.providerId === 'chatgpt-plan'/);
 });
 
-test('an expired plan can be deselected without reconnecting or granting consent', () => {
+test('an expired plan can be deselected without reconnecting; an account saved with the removed background flag still loads', () => {
   const store = memoryStore(record({ reconnect: true, models: [{ id: 'plan-model' }],
     use: { enabled: true, model: 'plan-model', backgroundAllowed: true } }));
   const api = openai();
   const plan = session(store, api);
   assert.throws(() => plan.use({ enabled: true }), /SIWC_SESSION_REQUIRED/);
-  const state = plan.use({ enabled: false, backgroundAllowed: true, model: 'other' });
-  assert.deepEqual(state.use, { enabled: false, model: 'plan-model', backgroundAllowed: false });
+  const state = plan.use({ enabled: false, model: 'other' });
+  assert.deepEqual(state.use, { enabled: false, model: 'plan-model' });
   const restarted = session(store, api);
   assert.equal(restarted.status().state, 'expired');
   assert.equal(restarted.status().connected, false);

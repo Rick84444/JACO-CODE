@@ -4,7 +4,7 @@ import {CHATGPT_PLAN, selectedPlanModel, assertPlanAuthority, isInternalPlanRequ
 
 const model='gpt-test';
 const choice={provider:CHATGPT_PLAN,model,by:'operator'};
-const status={state:'connected',connected:true,use:{enabled:true,model,backgroundAllowed:true}};
+const status={state:'connected',connected:true,use:{enabled:true,model}};
 const input={model,system:'Plan one action',user:'Read project'};
 const opts={runtimeUrl:'http://127.0.0.1:3000',token:'test-only'};
 const okResponse=()=>new Response(JSON.stringify({ok:true,provider:CHATGPT_PLAN,model,text:'{"complete":true}'}));
@@ -15,14 +15,13 @@ test('selected ChatGPT plan is the only selected plan model, not an automatic pr
   assert.equal(selectedPlanModel({},()=>({...choice,provider:'gemini'})),null);
   assert.throws(()=>selectedPlanModel({},()=>({...choice,model:'invalid model'})),/AURA_PLAN_MODEL_INVALID/);
 });
-test('disabled, disconnected, changed model and missing background consent all fail closed',()=>{
+test('disabled, disconnected and changed model all fail closed; an enabled plan needs no further approval',()=>{
   assert.equal(assertPlanAuthority({status,choice,model}),model);
   assert.throws(()=>assertPlanAuthority({status,choice,model:'different'}),/AURA_PLAN_SELECTION_CHANGED/);
   assert.throws(()=>assertPlanAuthority({status:{...status,connected:false},choice,model}),/SIWC_RECONNECT_REQUIRED/);
   assert.throws(()=>assertPlanAuthority({status:{...status,use:{...status.use,enabled:false}},choice,model}),/AURA_PLAN_SELECTION_CHANGED/);
-  const noConsent={...status,use:{...status.use,backgroundAllowed:false}};
-  assert.throws(()=>assertPlanAuthority({status:noConsent,choice,model}),/SIWC_BACKGROUND_CONSENT_REQUIRED/);
-  assert.equal(assertPlanAuthority({status:noConsent,choice,model,background:false}),model);
+  // Accounts saved by 0.25.31 and earlier carry this flag; it no longer blocks a mission.
+  assert.equal(assertPlanAuthority({status:{...status,use:{...status.use,backgroundAllowed:false}},choice,model}),model);
 });
 test('only authenticated-header direct loopback worker requests qualify for the route',()=>{
   const request={socket:{remoteAddress:'127.0.0.1'},headers:{host:'127.0.0.1:3000','x-gateway-token':'test-only'}};
@@ -46,7 +45,7 @@ test('selected-plan inference cannot forward tokens or prompts to remote URLs; n
     await assert.rejects(completeSelectedPlan(input,{...opts,runtimeUrl,fetchImpl}),/AURA_PLAN_LOCAL_CORE_REQUIRED/);
   await assert.rejects(completeSelectedPlan({...input,image:'data:image/png;base64,xxx'},{...opts,fetchImpl}),/AURA_PLAN_VISION_UNSUPPORTED/);
   assert.equal(calls,1);
-  await assert.rejects(completeSelectedPlan(input,{...opts,fetchImpl:async()=>new Response(JSON.stringify({ok:false,error:'SIWC_BACKGROUND_CONSENT_REQUIRED'}),{status:409})}),/SIWC_BACKGROUND_CONSENT_REQUIRED/);
+  await assert.rejects(completeSelectedPlan(input,{...opts,fetchImpl:async()=>new Response(JSON.stringify({ok:false,error:'SIWC_RECONNECT_REQUIRED'}),{status:409})}),/SIWC_RECONNECT_REQUIRED/);
   await assert.rejects(completeSelectedPlan(input,{...opts,fetchImpl:async()=>new Response(JSON.stringify({ok:true,provider:'gemini',model,text:'wrong'}))}),/AURA_PLAN_MODEL_RESULT_MISMATCH/);
 });
 

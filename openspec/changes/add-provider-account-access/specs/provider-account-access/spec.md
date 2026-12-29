@@ -9,8 +9,10 @@ The runtime SHALL use the official SIWC flow for eligible requests and keep auth
 - **WHEN** plan consent is absent or revoked
 - **THEN** the runtime SHALL stop plan inference and expose reconnect status without paid fallback.
 #### Scenario: Background execution
-- **WHEN** a background mission requests plan usage without explicit consent
-- **THEN** the runtime SHALL reject the request.
+- **WHEN** the operator has turned the plan on and a background mission requests plan usage
+- **THEN** the runtime SHALL use the plan without a second approval, and the sign-in panel SHALL say that missions use it.
+- **WHEN** the plan is off, disconnected or set to another model
+- **THEN** the runtime SHALL reject the request without paid fallback.
 
 ### Requirement: Gemini project access
 The runtime SHALL accept supported Google AI Studio credential types using the existing protected credential flow and verify real access before reporting ready.

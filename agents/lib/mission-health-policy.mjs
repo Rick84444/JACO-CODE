@@ -26,5 +26,5 @@ export function isTransientPreflightBlockers(blockers) {
 // The structured and native planning entry points stop on the same explicit
 // selection/quota boundary. Never convert an execution error to a model block.
 export function isModelSelectionBlocker(message) {
-  return /^(?:AURA_(?:MODEL_SELECTION_REQUIRED|SELECTED_MODEL_UNAVAILABLE|MISSION_MODEL_CHANGED|PLAN_SELECTION_CHANGED)|MODEL_VISION_FEED_|SIWC_(?:PLAN_LIMIT|RECONNECT_REQUIRED|SESSION_REQUIRED|BACKGROUND_CONSENT_REQUIRED|RESPONSE_FAILED))/.test(String(message || ''));
+  return /^(?:AURA_(?:MODEL_SELECTION_REQUIRED|SELECTED_MODEL_UNAVAILABLE|MISSION_MODEL_CHANGED|PLAN_SELECTION_CHANGED)|MODEL_VISION_FEED_|SIWC_(?:PLAN_LIMIT|RECONNECT_REQUIRED|SESSION_REQUIRED|RESPONSE_FAILED))/.test(String(message || ''));
 }

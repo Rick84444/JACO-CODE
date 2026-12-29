@@ -10,24 +10,22 @@ export function selectedPlanModel(env=process.env, read=readPlannerChoice) {
   return choice.model;
 }
 
-export function assertPlanAuthority({ status, choice, model, background=true }) {
+export function assertPlanAuthority({ status, choice, model }) {
   if (choice?.provider !== CHATGPT_PLAN || choice.by !== 'operator' || choice.model !== model)
     throw Error('AURA_PLAN_SELECTION_CHANGED');
   if (status?.use?.enabled !== true || status.use.model !== model)
     throw Error('AURA_PLAN_SELECTION_CHANGED');
   if (status.connected !== true || status.state !== 'connected') throw Error('SIWC_RECONNECT_REQUIRED');
-  if (background && status.use.backgroundAllowed !== true) throw Error('SIWC_BACKGROUND_CONSENT_REQUIRED');
   return model;
 }
 
 /** A refused model gate is answered with a reason and one next step, never a bare error code.
- * The text only names what the operator can press; it never selects a model or grants consent. */
+ * The text only names what the operator can press; it never selects a model. */
 const BLOCKER_HELP = {
   AURA_PLAN_SELECTION_CHANGED: ['The model you chose for Aura no longer matches the one this goal would use (the ChatGPT plan is switched off, or another model is selected).', 'In Aura, open Model and pick the model you want to use, then send the goal again.'],
   AURA_MODEL_SELECTION_CHANGED: ['Another model than the one you chose is selected for Aura.', 'In Aura, open Model, confirm the model you want, then send the goal again.'],
   AURA_MODEL_SELECTION_REQUIRED: ['No valid model is chosen for Aura yet.', 'In Aura, open Model and choose one, then send the goal again.'],
   AURA_PLAN_MODEL_INVALID: ['The saved ChatGPT plan model is not valid.', 'In Aura, open Model and choose the model again.'],
-  SIWC_BACKGROUND_CONSENT_REQUIRED: ['The ChatGPT plan is connected, but background work is not allowed.', 'In Aura, open Model and allow background use for the plan, or keep the window open and send the goal again.'],
   SIWC_RECONNECT_REQUIRED: ['The ChatGPT plan sign-in has expired.', 'In Aura, open Model and sign in to ChatGPT again.'],
 };
 export function describeModelBlocker(code) {
@@ -78,9 +76,9 @@ export function assertMissionModelPin(mission, choice) {
 
 /** Resolve the same operator selection as /api/aura/model, regardless of provider health.
  * A missing credential is a blocker for the selected route, not consent to another one.
- * @param {{ canonical?: any, requested?: { providerId: string, model: string } | null, planStatus?: any, background?: boolean }} [options]
+ * @param {{ canonical?: any, requested?: { providerId: string, model: string } | null, planStatus?: any }} [options]
  */
-export function resolveAuraChatChoice({ canonical, requested = null, planStatus, background = false } = {}) {
+export function resolveAuraChatChoice({ canonical, requested = null, planStatus } = {}) {
   const pin = explicitModelPin(canonical);
   if (canonical?.by === 'operator' && !pin) throw Error('AURA_MODEL_SELECTION_REQUIRED');
   if (pin && requested && (requested.providerId !== pin.provider || requested.model !== pin.model))
@@ -88,7 +86,7 @@ export function resolveAuraChatChoice({ canonical, requested = null, planStatus,
   const choice = pin ? { providerId: pin.provider, model: pin.model } : requested;
   if (pin?.provider === CHATGPT_PLAN || requested?.providerId === CHATGPT_PLAN) {
     if (!choice || choice.providerId !== CHATGPT_PLAN) throw Error('AURA_PLAN_SELECTION_CHANGED');
-    assertPlanAuthority({ status: planStatus, choice: canonical, model: choice.model, background });
+    assertPlanAuthority({ status: planStatus, choice: canonical, model: choice.model });
   }
   return choice;
 }

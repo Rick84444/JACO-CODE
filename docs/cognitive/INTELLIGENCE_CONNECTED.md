@@ -1,6 +1,6 @@
 # Intelligence Connected
 
-JACO Desktop routes a request through the existing Aura goal service. The chat is free to close once the receipt appears. Keep the computer awake and the runtime running. Planner availability, background consent, budget, approval and workers still govern progress. A missing plan does not establish failure. Never resubmit an uncertain request automatically.
+JACO Desktop routes a request through the existing Aura goal service. The chat is free to close once the receipt appears. Keep the computer awake and the runtime running. Planner availability, budget, approval and workers still govern progress. A missing plan does not establish failure. Never resubmit an uncertain request automatically.
 
 ## Using it
 

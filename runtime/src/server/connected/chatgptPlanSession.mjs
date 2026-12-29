@@ -1,7 +1,7 @@
 // The operator's own ChatGPT plan through OpenAI's "Sign in with ChatGPT" flow for locally run, open-source apps.
 // https://developers.openai.com/siwc/token-sharing-open-source/
 // The account is kept encrypted on this computer only, in its own folder (not the vault that tools list). Signing
-// in routes nothing by itself: the operator turns chat use on, and background work needs its own consent.
+// in routes nothing by itself: the operator turns the plan on, and that one choice covers chat and missions.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,14 +44,14 @@ export class ChatGPTPlanSession {
   #verifiedAt=null;
   #generation=0;
   #refreshing=null;
-  #use={enabled:false,model:'',backgroundAllowed:false};
+  #use={enabled:false,model:''};
   constructor({hostId=hostIdentifier,fetchImpl=fetch,store=chatGPTAccountStore()}={}) {
     this.hostId=hostId;this.fetchImpl=fetchImpl;this.store=store;
     try {
       const saved=store.load();
       if(saved){
         this.#session=restoreSession(saved);
-        this.#use={enabled:saved.use?.enabled===true,model:String(saved.use?.model||''),backgroundAllowed:saved.use?.backgroundAllowed===true};
+        this.#use={enabled:saved.use?.enabled===true,model:String(saved.use?.model||'')};
         this.#models=Array.isArray(saved.models)?saved.models:[];
         this.#state=saved.reconnect?'expired':'connected';
       }
@@ -68,19 +68,19 @@ export class ChatGPTPlanSession {
   chatChoice() {
     return this.#session&&this.#state==='connected'&&this.#use.enabled&&this.#use.model?{providerId:'chatgpt-plan',model:this.#use.model}:null;
   }
-  /** @param {{enabled?: boolean, model?: string, backgroundAllowed?: boolean}} [choice] */
-  use({enabled,model=this.#use.model,backgroundAllowed=this.#use.backgroundAllowed}={}) {
+  /** @param {{enabled?: boolean, model?: string}} [choice] */
+  use({enabled,model=this.#use.model}={}) {
     // Changing planners must still be possible after refresh was refused.
     // Persist the revocation first and keep the reconnect marker across restarts.
     if (enabled === false && this.#state === 'expired' && this.#session) {
-      const use = { enabled: false, model: this.#use.model, backgroundAllowed: false };
+      const use = { enabled: false, model: this.#use.model };
       this.#save({ use, reconnect: true });
       this.#use = use;
       return this.status();
     }
     if(!this.status().connected)throw new Error('SIWC_SESSION_REQUIRED');
     if(enabled&&!this.#models.some(m=>m.id===model))throw new Error('SIWC_MODEL_NOT_DISCOVERED');
-    this.#use={enabled:enabled===true,model:String(model||''),backgroundAllowed:backgroundAllowed===true};
+    this.#use={enabled:enabled===true,model:String(model||'')};
     this.#save();return this.status();
   }
   // One refresh at a time: the refresh token rotates, so a second concurrent use of the old one would be refused.
@@ -171,9 +171,8 @@ export class ChatGPTPlanSession {
       this.#models=models;this.#error=null;this.#save();return this.status();
     }catch(e){if(generation===this.#generation&&this.#state!=='expired')this.#error=safeError(e);throw new Error(safeError(e));}
   }
-  // One answer from the plan. Background work (anything the operator did not just ask for) needs its own consent.
-  async complete({model,system,user,background=false}) {
-    if(background&&!this.#use.backgroundAllowed)throw new Error('SIWC_BACKGROUND_CONSENT_REQUIRED');
+  // One answer from the plan, for the chat or a mission.
+  async complete({model,system,user}) {
     const session=await this.#fresh();
     try {
       const result=await completePlan(session,{model,messages:[{role:'system',content:String(system||'')},{role:'user',content:String(user||'')}],fetchImpl:this.fetchImpl});
@@ -197,7 +196,7 @@ export class ChatGPTPlanSession {
     if(this.#pending){clearTimeout(this.#pending.timeout);this.#pending.server.close();this.#pending=null;}
     const session=this.#session;
     this.#session=null;this.#models=[];this.#verifiedAt=null;this.#error=null;this.#state='disconnected';
-    this.#use={enabled:false,model:'',backgroundAllowed:false};
+    this.#use={enabled:false,model:''};
     this.store.clear();
     let revoked=null;
     if(session){try{await revokeSession(session,{fetchImpl:this.fetchImpl});revoked=true;}catch{revoked=false;}}
