@@ -71,6 +71,7 @@ import { localContextTokens } from './lib/context-budget.mjs';
 import { hostInputTargetAllowed } from './lib/aura-desktop-virtual-input.mjs';
 import { nonTextModelKind, openAiChatCompletionsUrl, plannerChoiceFile, readPlannerChoice } from './lib/planner-choice.mjs';
 import { auraHarnessPlannerProtocol } from './lib/aura-harness-model-choice.mjs';
+import { approvedProviders } from './lib/aura-reserves.mjs';
 import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan, assertMissionModelPin } from './lib/plan-model-authority.mjs';
 import { assertTaskMandate } from './lib/org-permission.mjs';
 import { standingToolAuthority, operatorTaskEnabled, standingOperatorRules } from './lib/standing-tool-authority.mjs';
@@ -1497,7 +1498,7 @@ export function orderedBrainProviders(env = process.env) {
   return [...first.map(entry), ...pool.filter(p => !first.includes(p.name))]
     // A speech, embedding or image model configured for a provider (e.g. GEMINI_MODEL) cannot plan.
     .filter(p => !disabled.has(p.name) && !nonTextModelKind(p.model) && !(p.name === 'ollama' && /(?:-cloud|:cloud)$/i.test(p.model))
-      && (!operator || p.name === operator.provider || !isPaidProvider(p)));
+      && (!operator || p.name === operator.provider || !isPaidProvider(p) || approvedProviders(env).includes(p.name)));
 }
 
 // Local models (e.g. gemma3:4b) sometimes prose-wrap the JSON object despite
@@ -1664,7 +1665,7 @@ const MODEL_FALLBACKS = {
   openrouter: () => process.env.OPENROUTER_FALLBACK_MODEL || "google/gemma-4-31b-it:free",
   deepseek: () => process.env.DEEPSEEK_FALLBACK_MODEL || "deepseek-v4-pro",
 };
-export function brainCandidates(env = process.env) {
+export function brainCandidates(env = process.env, { textTurn = false } = {}) {
   const planModel=selectedPlanModel(env);
   if(planModel) return [{name:CHATGPT_PLAN,model:planModel,chosen:true,plan:true}];
   const ordered = orderedBrainProviders(env);
@@ -1675,7 +1676,14 @@ export function brainCandidates(env = process.env) {
   // available only when no operator choice is pinned.
   if (saved?.by === 'operator') {
     const exact = ordered.find(p => p.name === saved.provider && p.model === saved.model);
-    return exact ? [{ ...exact, chosen: true }] : [];
+    const primary = exact ? [{ ...exact, chosen: true }] : [];
+    const ids = textTurn ? approvedProviders(env) : [];
+    if (!ids.includes(saved.provider)) return primary;
+    // Keep the mission pin. Only the inference engine for this turn can change.
+    const reserves = ids.filter(id => id !== saved.provider)
+      .map(id => ordered.find(p => p.name === id && p.model && !isJacoComputeModel(p.model)))
+      .filter(Boolean).map(p => ({ ...p, reserveFor: saved.provider, ...(p.name === 'openrouter' && !p.model.endsWith(':free') ? {free:false} : {}) }));
+    return [...primary, ...reserves];
   }
   // In the single-Aura profile an unset model is an explicit configuration blocker,
   // not permission to run a random local Ollama/Gemma inference behind the operator's back.
@@ -1978,7 +1986,9 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
     : originalSystem;
   state.plannerInputMetrics.systemChars=system.length;
   if (feedEnabled && planModel) return { blocked: true, reason: 'MODEL_VISION_FEED_UNSUPPORTED_TRANSPORT' };
-  if (planModel || (!feedEnabled && process.env.NOVA_BRAIN_MODE !== 'direct')) {
+  const pinned = readPlannerChoice(plannerChoiceFile());
+  const useDirect = pinned?.by === 'operator' && approvedProviders().includes(pinned.provider);
+  if (planModel || (!useDirect && !feedEnabled && process.env.NOVA_BRAIN_MODE !== 'direct')) {
     let correction = '';
     for (let attempt = 0; attempt < 2; attempt++) {
       // Retry only a rejected proposal, never an execution or an uncertain request.
@@ -2015,7 +2025,7 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
       }
     }
   }
-  const candidates = brainCandidates();
+  const candidates = brainCandidates(process.env,{textTurn:!feedEnabled && !frame});
   // Plans rejected by local validation this tick; later providers see why, so they do not repeat them.
   const rejectedPlans = [];
   const userText = (native = false) => {
@@ -2028,6 +2038,11 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
   const planDeadline = planningDeadline(mission, timing);
   for (let index = 0; index < candidates.length; index++) {
     const provider = candidates[index];
+    if (provider.reserveFor) {
+      const allowed = approvedProviders(process.env);
+      if (!allowed.includes(provider.name) || !allowed.includes(provider.reserveFor)) continue;
+      assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(process.env)));
+    }
     if (provider.envKey && !provider.free && !paidModelsAllowed()) continue;
     // Before paying: if a free provider is only parked for a short per-minute window, wait for it
     // once instead. Seconds of delay are cheaper than a paid call while there is no income.
@@ -2306,11 +2321,16 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
   // deciding whether that exact operator model is available.
   await refreshConnectedProviders(fetchImpl, env);
   const failures = [];
-  const candidates = brainCandidates(env);
+  const candidates = brainCandidates(env,{textTurn:!feedEnabled && !frame});
   if (env.JACO_AURA_UNIFIED_RUNTIME === '1' && candidates.length === 0) {
     throw new Error('AURA_MODEL_SELECTION_REQUIRED');
   }
   for (const provider of candidates) {
+    if (provider.reserveFor) {
+      const allowed = approvedProviders(env);
+      if (!allowed.includes(provider.name) || !allowed.includes(provider.reserveFor)) continue;
+      assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(env)));
+    }
     if (isPaidProvider(provider) && !paidModelsAllowed(env)) { failures.push(`${provider.name}:PAID_DISABLED`); continue; }
     if (!paidCallAllowed(provider)) { failures.push(`${provider.name}:PAID_CAP`); continue; }
     const key = provider.envKey ? credential(provider.envKey) : "ollama";

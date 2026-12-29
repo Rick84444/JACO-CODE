@@ -110,7 +110,8 @@ import { createHuggingFaceAccount } from "./src/server/huggingface/huggingFaceAc
 import { eyesTopic, desktopFacts } from "../agents/lib/aura-immediate-context.mjs";
 import { auraChatViaSeer, AURA_CANONICAL_OBJECTIVE } from "../agents/lib/aura-seer-chat.mjs";
 import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget } from "../agents/lib/aura-always-answers.mjs";
-import { createLiteGoal } from "./src/server/connected/liteGoal.mjs";
+import { inferWithReserves } from '../agents/lib/aura-reserves.mjs';
+import { createLiteGoal, ensureGitProject } from "./src/server/connected/liteGoal.mjs";
 import { createGoalRequestGuard, findAdmission, shareGoalPlanning } from './src/server/connected/goalRecovery.mjs';
 import { admitAuraGoal, auraGoalReceipt } from "./src/server/connected/auraGoalAdmission.mjs";
 import { WORKSPACE_CONTROL_INSTRUCTION, STAGE_CONTROL_INSTRUCTION, workspaceReplyText, desktopAppCatalog, validateDesktopWindow, DESKTOP_CONTROL_INSTRUCTION } from "./src/lib/workspaceActions.mjs";
@@ -2502,6 +2503,7 @@ const notifyPhone = async (action) => {
   // Shared admission, not a permission grant. Every dispatched task remains policy-gated.
   const admitAuraGoalOnly = (input: any) => admitAuraGoal({
     ...input, workspaceRoot: WORKSPACE_ROOT, approvedRoots: projectRoot.history(),
+    automaticProject: (folder:string) => ensureGitProject(folder,{initGit:true}),
     lite: process.env.JACO_LITE === '1',
     createLite: (args: any) => createLiteGoal({novaMissions: connectedRuntime.novaMissions, ...args}),
     callStrategy: (payload: any) => callCanonicalSeer('/cortex/strategy/start', payload),
@@ -6859,9 +6861,17 @@ const notifyPhone = async (action) => {
           : Number(process.env.JACO_AURA_LOCAL_CONTEXT_CHARS || 5200),
         // A model on this computer gets Aura's rules in short form, so they fit its small window with tools and history.
         compactRules: Boolean(choice && auraChatProviderCatalog(connectedRuntime.providers).find(p => p.id === choice.providerId)?.local),
-        ...(choice ? { complete: (args: any) => manualAuraProviderCompletion({ ...args, ...choice }, {
+        ...(choice ? { complete: (args: any) => inferWithReserves(choice,{
+          catalog: auraChatProviderCatalog(connectedRuntime.providers),
+          current: () => {
+            const saved=readPlannerChoice(plannerChoicePath);
+            return saved?.provider===canonicalPlan?.provider && saved?.model===canonicalPlan?.model && saved?.by===canonicalPlan?.by;
+          },
+          onSwitch: (receipt:any) => void seerLiveWorkstream.record({actor:'Aura GUI',type:'aura.provider.fallback',message:'Provider switched to '+receipt.to,verified:true,receipt}),
+          complete: (route:any) => manualAuraProviderCompletion({ ...args, ...route }, {
           providers: connectedRuntime.providers, economic: continuumSurface.runtime.economic,
           plan: chatGPTPlan, background: !fromOperatorInterface,
+          }),
         }) } : {}),
       });
       // The chat always ends in an answer (agents/lib/aura-always-answers.mjs): the chosen provider, then
