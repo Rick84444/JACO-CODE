@@ -11,10 +11,10 @@ import { ReverseGoalCanvas } from './ReverseGoalCanvas';
 // them, and a way back into each chat. It reads what the runtime reports; choosing a plan or step here drives the
 // board's own canvas and cards.
 type Message = { delivery?: Delivery; replyTo?: string; id: string; at: string | null; kind: string; from: string; to: string[]; text: string; goalId: string | null; source: string; on?: string };
-type Chat = { name: string; lastAt: string | null; count: number; url: string | null; linkedBy: 'operator' | 'chat' | null; goalIds: string[] };
+type Chat = { name: string; lastAt: string | null; count: number; url: string | null; linkedBy: 'operator' | 'chat' | null; goalIds: string[]; apps?: string[] };
 type Subgoal = { id: string; title: string; under: string | null; doneWhen: string; state: string; proof: string; from: string; byOperator: boolean };
 type Breakdown = { goalId: string; intuition: string | null; changedAt?: string | null; subgoals: Subgoal[] };
-type Delivery = { state: string; apps: { app: string; n?: number; state?: string; chat?: string }[] };
+type Delivery = { state: string; apps: { app: string; n?: number; state?: string; chat?: string }[]; toChat?: string; next?: { app: string; chat?: string }[]; tried?: { to: string[]; toChat?: string; outcome: string }[] };
 type Conversation = { messages: Message[]; chats: Chat[]; breakdowns: Breakdown[]; teamError: string | null };
 export type ConversationFeed = { data: Conversation | null; error: string };
 type PlanRow = { id: string; title: string; status: string; progress: { verified: number; total: number }; messages: number; steps: Array<{ key: string; title: string; state: string; depth: number }> };
@@ -101,7 +101,7 @@ export function IntelligenceTree({ plans, selected, openStep, feed, reload, onPl
       {feed.error && <p role="status" className="jaco-ic-warn">{feed.data ? tr('Senast kända samtal visas. En ny läsning misslyckades.', 'Showing the last known conversation. A new read failed.') : tr('Samtalen kan inte läsas just nu.', 'The conversation cannot be read right now.')} ({feed.error})</p>}
       {feed.data?.teamError && <p role="status" className="jaco-ic-warn">{tr('Teamets meddelanden kan inte läsas just nu.', 'The team’s messages cannot be read right now.')}</p>}
       <Chats chats={chats} now={now} reload={reload} />
-      <Write goalId={selected?.strategicGoalId || selected?.id || null} draft={draft} reload={reload} />
+      <Write chats={feed.data?.chats || []} goalId={selected?.strategicGoalId || selected?.id || null} draft={draft} reload={reload} />
       <React.Fragment key={showAll ? 'all' : selected?.id}><Messages messages={showAll ? messages : mine} chats={feed.data?.chats || []} loaded={Boolean(feed.data)} /></React.Fragment>
     </div>
   </section>;
@@ -245,10 +245,13 @@ const APPS = [['chatgpt', 'ChatGPT', 'https://chatgpt.com/?q='], ['claude', 'Cla
 const appName = (key: string) => APPS.find(a => a[0] === key)?.[1] || key;
 const PICK_UP = 'Use JACO: read the shared memory, pick up the task waiting for you there and tell me what it says before you start.';
 
-function Write({ goalId, draft, reload }: { goalId: string | null; draft: { text: string } | null; reload: () => Promise<void> }) {
+function Write({ goalId, draft, chats, reload }: { goalId: string | null; chats: Chat[]; draft: { text: string } | null; reload: () => Promise<void> }) {
   const { tr } = useUiLanguage();
   const [to, setTo] = useState('all');
+  const [next, setNext] = useState('');
   const [sentTo, setSentTo] = useState('');
+  // One exact chat is addressed by its app and the name it writes under.
+  const exact = chats.flatMap(c => (c.apps || []).filter(app => APPS.some(a => a[0] === app)).map(app => ({ value: `${app} / ${c.name}`, label: `${appName(app)}: ${c.name}` })));
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => { if (draft) { setText(draft.text); setNote(''); field.current?.focus(); } }, [draft]);
   const [text, setText] = useState('');
@@ -259,8 +262,8 @@ function Write({ goalId, draft, reload }: { goalId: string | null; draft: { text
     if (text.trim().length < 2 || busy) return;
     setBusy(true);
     try {
-      await send('/api/aura/gameboard/conversation/message', { text: text.trim(), goalId, to: to === 'all' ? APPS.map(a => a[0]) : to ? [to] : [] });
-      setSentTo(to);
+      await send('/api/aura/gameboard/conversation/message', { text: text.trim(), goalId, to: to === 'all' ? APPS.map(a => a[0]) : to ? [to] : [], ...(to && next && next !== to ? { fallback: [next] } : {}) });
+      setSentTo(to.split(' / ')[0]);
       setText(''); setNote(to ? tr('Sparat. En chatt får det med svaret nästa gång den använder JACO.', 'Saved. A chat gets it with the answer the next time it uses JACO.') : tr('Sparat i minnet.', 'Saved in the memory.'));
       await reload();
     } catch (e: any) { setNote(String(e?.message || e)); }
@@ -269,9 +272,15 @@ function Write({ goalId, draft, reload }: { goalId: string | null; draft: { text
   return <form className="jaco-ic-write" onSubmit={event => void submit(event)}>
     <label className="jaco-ic-to">{tr('Till', 'To')}<select value={to} onChange={e => setTo(e.target.value)}>
       <option value="all">{tr('Första chatten som svarar', 'The first chat that answers')}</option>
-      {APPS.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      {APPS.map(([key, name]) => <option key={key} value={key}>{name}: {tr('valfri chatt', 'any chat')}</option>)}
+      {exact.length > 0 && <optgroup label={tr('En bestämd chatt', 'One exact chat')}>{exact.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}</optgroup>}
       <option value="">{tr('Bara anteckna', 'Note only')}</option>
     </select></label>
+    {to && <label className="jaco-ic-to">{tr('Annars', 'Otherwise')}<select value={next} aria-label={tr('Nästa mottagare om ingen tar uppgiften inom 30 minuter', 'Next recipient if nobody takes the task within 30 minutes')} onChange={e => setNext(e.target.value)}>
+      <option value="">{tr('Fråga mig', 'Ask me')}</option>
+      {APPS.filter(([key]) => key !== to).map(([key, name]) => <option key={key} value={key}>{name}: {tr('valfri chatt', 'any chat')}</option>)}
+      {exact.filter(c => c.value !== to).map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+    </select></label>}
     <input ref={field} value={text} maxLength={2000} onChange={e => setText(e.target.value)} aria-label={tr('Meddelande till chattarna', 'Message to the chats')} placeholder={goalId ? tr('Skriv till chattarna om målet…', 'Write to the chats about this goal…') : tr('Skriv till chattarna…', 'Write to the chats…')} />
     <button type="submit" disabled={busy || text.trim().length < 2} aria-label={tr('Skicka', 'Send')}><Send size={16} aria-hidden="true" /></button>
     {note && <p role="status" className="jaco-ic-quiet">{note}</p>}
@@ -285,6 +294,9 @@ function deliveryWord(delivery: Delivery, tr: (sv: string, en: string) => string
   return ({
     waiting: tr('Väntar på att chatten använder JACO', 'Waiting for the chat to use JACO'),
     delivered: tr(`Lämnat till ${who}, inget svar än`, `Handed to ${who}, no answer yet`),
+    read: tr(`${who} har läst men inte tagit uppgiften`, `${who} read it but has not taken it`),
+    work_stale: tr('Tagen, men inget resultat på över två timmar. Kontrollera vad som är gjort.', 'Taken, but no result for over two hours. Check what has been done.'),
+    needs_check: tr('Arbete kan vara gjort. Kontrollera resultatet innan någon annan tar över.', 'Work may have been done. Check the result before anybody else takes over.'),
     accepted: tr(`${who} har tagit uppgiften`, `${who} took the task`),
     done: tr(`${who} rapporterar klart`, `${who} reports it done`),
     blocked: tr(`${who} har fastnat, läs svaret`, `${who} is blocked, read the answer`),
@@ -293,6 +305,13 @@ function deliveryWord(delivery: Delivery, tr: (sv: string, en: string) => string
     pickup_stale: tr('Ingen pickup — eskalera eller ta biten själv', 'No pickup — escalate or take the bit yourself'),
     done_without_pickup: tr(`${who} rapporterar klart utan pickup`, `${who} reports done without a pickup`),
   } as Record<string, string>)[delivery.state] || delivery.state;
+}
+
+function routeWord(delivery: Delivery, tr: (sv: string, en: string) => string) {
+  const name = (app: string, chat?: string) => chat ? `${appName(app)}: ${chat}` : appName(app);
+  const outcome: Record<string, string> = { no_pickup: tr('tog den inte i tid', 'did not take it in time'), declined: tr('tackade nej', 'declined'), blocked: tr('var blockerad', 'was blocked') };
+  return [...(delivery.tried || []).map(t => `${t.to.map(app => name(app, t.toChat)).join(', ')} ${outcome[t.outcome] || t.outcome}`),
+    ...(delivery.next?.length && ['waiting', 'delivered', 'read'].includes(delivery.state) ? [`${tr('Nästa', 'Next')}: ${delivery.next.map(n => name(n.app, n.chat)).join(', ')}`] : [])].join(' · ');
 }
 
 function Messages({ messages, chats, loaded }: { messages: Message[]; chats: Chat[]; loaded: boolean }) {
@@ -309,9 +328,10 @@ function Messages({ messages, chats, loaded }: { messages: Message[]; chats: Cha
       const href = m.source === 'memory' ? chatUrl(chats.find(c => c.name === m.from)?.url) : null;
       return <li key={`${m.source}:${m.id}`} data-kind={m.kind}>
         <div className="jaco-ic-by">{href ? <a href={href} target="_blank" rel="noopener noreferrer">{m.from}</a> : <b>{m.source === 'operator' ? tr('Du', 'You') : m.from}</b>}
-          {m.to?.length > 0 && <span>{tr('till', 'to')} {m.source === 'team' ? m.to.join(', ') : m.to.length >= APPS.length ? tr('första chatten som svarar', 'the first chat that answers') : m.to.map(appName).join(', ')}</span>}<span>{m.replyTo ? tr('svar', 'answer') : kinds[m.kind] || m.kind}</span><time dateTime={m.at || undefined}>{ago(m.at)}</time></div>
+          {m.to?.length > 0 && <span>{tr('till', 'to')} {m.source === 'team' ? m.to.join(', ') : m.to.length >= APPS.length ? tr('första chatten som svarar', 'the first chat that answers') : m.to.map(appName).join(', ')}{m.delivery?.toChat ? `: ${m.delivery.toChat}` : ''}</span>}<span>{m.replyTo ? tr('svar', 'answer') : kinds[m.kind] || m.kind}</span><time dateTime={m.at || undefined}>{ago(m.at)}</time></div>
         <p>{headline}</p>
         {m.delivery && <p className="jaco-ic-delivery" data-state={m.delivery.state}>{deliveryWord(m.delivery, tr)}</p>}
+        {m.delivery && routeWord(m.delivery, tr) && <p className="jaco-ic-quiet jaco-ic-route">{routeWord(m.delivery, tr)}</p>}
         {body && <details><summary>{tr('Läs allt', 'Read all')}</summary><p className="jaco-ic-body">{body}</p></details>}
       </li>;
     })}</ol>

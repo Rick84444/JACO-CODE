@@ -14,8 +14,10 @@ export function boardConversation({ memory, readTeam, now = Date.now() }) {
   try { team = readTeam(); } catch { teamError = 'TEAM_BOARD_UNAVAILABLE'; }
   const messages = [
     ...entries.map(e => ({ id: e.id, at: e.at, kind: e.kind, from: e.chat, to: Array.isArray(e.to) ? e.to : [], text: e.text,
-      ...(e.app ? { app: e.app } : {}), ...(e.replyTo ? { replyTo: e.replyTo } : {}), ...(inbox.status(e, now) ? { delivery: { state: inbox.status(e, now), apps: e.to.map(app => ({ app, ...e.mail?.[app] })) } } : {}),
-      goalId: canonicalBoardGoalId(e.goalId) || null, source: e.source === 'operator' ? 'operator' : 'memory' })),
+      ...(e.app ? { app: e.app } : {}), ...(e.replyTo ? { replyTo: e.replyTo } : {}), ...(inbox.status(e, now) ? { delivery: { state: inbox.status(e, now), apps: e.to.map(app => ({ app, ...e.mail?.[app] })),
+        ...(e.toChat ? { toChat: e.toChat } : {}), ...(e.route?.next?.length ? { next: e.route.next } : {}), ...(e.route?.tried?.length ? { tried: e.route.tried.map(t => ({ to: t.to, toChat: t.toChat || '', outcome: t.outcome, until: t.until })) } : {}) } } : {}),
+      ...(e.replyRefused ? { replyRefused: e.replyRefused } : {}),
+      goalId: canonicalBoardGoalId(e.goalId) || null, source: ['operator', 'jaco'].includes(e.source) ? e.source : 'memory' })),
     ...(team?.talk || []).map(t => ({ id: t.id, at: t.at, kind: 'message', from: t.from, to: t.to, text: t.text || t.subject || '',
       goalId: null, source: 'team', ...(t.on ? { on: t.on } : {}) })),
   ].filter(m => m.text).sort((a, b) => time(b.at) - time(a.at));
@@ -29,10 +31,12 @@ export function boardConversation({ memory, readTeam, now = Date.now() }) {
 
   const chats = new Map();
   for (const e of entries) {
-    if (e.source === 'operator' || e.source === 'tool-workshop') continue;
-    const chat = chats.get(e.chat) || { name: e.chat, lastAt: null, count: 0, url: null, linkedBy: null, goalIds: [] };
+    if (['operator', 'tool-workshop', 'jaco'].includes(e.source)) continue;
+    const chat = chats.get(e.chat) || { name: e.chat, lastAt: null, count: 0, url: null, linkedBy: null, goalIds: [], apps: [] };
     chat.count += 1;
     if (time(e.at) >= time(chat.lastAt)) chat.lastAt = e.at;
+    // Two apps may write under one name; each is its own address.
+    if (e.app && !chat.apps.includes(e.app)) chat.apps.push(e.app);
     if (e.chatUrl) { chat.url = e.chatUrl; chat.linkedBy = 'chat'; }
     const goal = canonicalBoardGoalId(e.goalId);
     if (goal && !chat.goalIds.includes(goal)) chat.goalIds.push(goal);
