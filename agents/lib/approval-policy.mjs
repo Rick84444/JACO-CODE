@@ -117,11 +117,24 @@ export function updateApprovalPolicy({ level, extraBlocked, reason, actor }, { e
 const LLM_API = /\b(deepseek|groq|openai|ollama|openrouter|anthropic|claude|gemini|qwen|mistral|hugging ?face|llm|språkmodell|language model|inference|tokens?|api[- ]?(keys?|nycklar|nyckel|kostnad(er)?|costs?|usage|credits?|saldo|balance))\b/i;
 const withoutLlmApi = text => String(text || '').split(/[.!?;,\n]+|\b(?:and|then|och|sedan|därefter)\b/i).filter(clause => clause && !LLM_API.test(clause)).join('. ');
 
+// What the operator asks for, not which words the goal contains: "help us get paying members" or "fix the buy button"
+// orders no payment. A clause that starts with the order itself ("pay the invoice", "please buy", "köp en domän") does.
+// The payment itself is stopped per action by spendGuard.mjs and operator-action-guard.mjs, whatever the goal says.
+const ASKING = /^(?:[\s\-*•\d.)]+|(?:please|kindly|go|vänligen|snälla|aura|jaco|now|nu|also|också)\s+|(?:can|could|would) you\s+|(?:kan|kunde|skulle) du\s+|(?:i|we) (?:want|need) (?:you )?to\s+|(?:jag|vi) vill att du\s+|(?:du ska|you should|you must|help me(?: to)?|hjälp mig(?: att)?|let's)\s+)+/i;
+const PAY_ORDER = /^(?:pay|purchase|buy|subscribe|top[- ]?up|send (?:money|funds)|refund|betala?|köpa?|inköp|prenumerera?|beställa?|utbetala?|återbetala?)(?![\p{L}\p{N}-])/iu;
+const MOVE_ORDER = /^(?:transfer|withdraw|charge|överföra?)(?![\p{L}\p{N}-])/iu;
+const ordersPayment = goal => String(goal || '').split(/[.!?;:,\n]+|\b(?:and|then|och|sedan|därefter)\b/i).some(part => {
+  const clause = part.replace(ASKING, '').trim();
+  return (PAY_ORDER.test(clause) && !LLM_API.test(clause)) || (MOVE_ORDER.test(clause) && FINANCIAL_CONTEXT.test(clause));
+});
+const spendWords = text => OUTGOING_SPEND.test(text) || (AMBIGUOUS_SPEND_TERM.test(text) && FINANCIAL_CONTEXT.test(text));
+const matchesExtra = (text, extraBlocked) => extraBlocked.some(pattern => { try { return new RegExp(pattern, 'i').test(text); } catch { return text.includes(pattern); } });
+
 function spendRelated(mission, extraBlocked = []) {
-  const text = withoutLlmApi([mission.goal, ...(mission.receipts || []).map(r => `${r?.type || ''} ${r?.expectedOutcome || ''}.`)].join(' '));
-  if (OUTGOING_SPEND.test(text)) return true;
-  if (AMBIGUOUS_SPEND_TERM.test(text) && FINANCIAL_CONTEXT.test(text)) return true;
-  return extraBlocked.some(pattern => { try { return new RegExp(pattern, 'i').test(text); } catch { return text.includes(pattern); } });
+  // Reading or editing code about payments moves no money; only steps that act on something outside are looked at.
+  const acts = (mission.receipts || []).filter(r => !READ_ONLY_TASKS.has(r?.type) && !VERIFIED_CODE_TASKS.has(r?.type))
+    .map(r => `${r?.type || ''} ${r?.expectedOutcome || ''}.`).join(' ');
+  return ordersPayment(mission.goal) || spendWords(withoutLlmApi(acts)) || matchesExtra(`${mission.goal || ''} ${acts}`, extraBlocked);
 }
 
 // Returns { decision, note } or null (leave it for the operator).
@@ -218,7 +231,8 @@ export function autoResolution(mission = {}, { level = 0, autoResumes = 0, lastE
 
 // Non-mission gates (typed jobs, staged MCP sources): approved from level 4 / 5, never when spend-related.
 export function autoApproveGate(kind, description = '', { level = 0, extraBlocked = [] } = {}) {
-  if (spendRelated({ goal: description, receipts: [] }, extraBlocked)) return false;
+  // A job or source describes the action itself, so every spend word in it counts.
+  if (spendWords(withoutLlmApi(description)) || matchesExtra(description, extraBlocked)) return false;
   if (kind === 'JOB') return level >= 4;
   if (kind === 'MCP_SOURCE') return level >= 5;
   return false;

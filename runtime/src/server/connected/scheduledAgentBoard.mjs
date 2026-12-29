@@ -482,12 +482,9 @@ export function createScheduledAgentBoard({
     // A Nova mission may already exist even if its first executor_ref write was lost.
     // Keep its original assignment ID (the durable Nova creation key), and fence the
     // old lease. Only Nova can reconcile this binding; other moves remain executable.
-    // A full lane starts nothing new, so there a newer request must not hold back the parked steps: they are what
-    // empties it. A step that recovers then yields to the newer request as usual.
-    const laneFull = agent===DURABLE_NOVA_AGENT && db.prepare("SELECT COUNT(*) AS n FROM board_assignments WHERE state='INTERRUPTED' AND mission_id NOT IN (SELECT id FROM board_missions WHERE paused_at IS NOT NULL) AND agent=? AND outcome='PLANNING_DEFERRED' AND COALESCE(json_extract(handoff,'$.planning_deferred_code'),'') NOT IN (" + PARKED_BY_CHOICE.map(() => '?').join(',') + ")").get(agent, ...PARKED_BY_CHOICE).n>=3;
     if (agent === DURABLE_NOVA_AGENT) {
       const interrupted = db.prepare("SELECT a.* FROM board_assignments a JOIN board_missions m ON m.id=a.mission_id WHERE a.state='INTERRUPTED' AND m.paused_at IS NULL AND a.agent=? ORDER BY COALESCE(m.requested_at,0) DESC, a.created_at").all(agent).map(assignmentRow)
-        .find(a => (a.outcome !== 'PLANNING_DEFERRED' || (Number(a.handoff?.planning_retry_at || 0) <= now() && (laneFull || !newerRequestWaiting(a.id, capabilities)))) && capable(move(a.mission_id,a.move_key)?.contract,capabilities));
+        .find(a => (a.outcome !== 'PLANNING_DEFERRED' || (Number(a.handoff?.planning_retry_at || 0) <= now() && !newerRequestWaiting(a.id, capabilities))) && capable(move(a.mission_id,a.move_key)?.contract,capabilities));
       if (interrupted) {
         const lease = newLease();
         const restored = tx(() => {
@@ -502,12 +499,6 @@ export function createScheduledAgentBoard({
           return blueprint(assignment(interrupted.id), { mode: 'resume', agent, trigger, plain: lease.plain });
         }
       }
-    }
-
-    // Bound a provider outage's fan-out. A parked Nova binding is not lost;
-    // when a timer expires it is reconciled before taking another move.
-    if (laneFull) {
-      return {schema:'jaco.agent-blueprint/v1',agent,trigger,blueprint_version:version(),assignment:{mode:'idle',reason:'WAITING_PLANNING_RECOVERY'},other_agents:others(null)};
     }
 
     // 2. An interrupted lease from another agent, with its handoff.

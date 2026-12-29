@@ -641,16 +641,10 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
 
   const goalRequest=useRef(false);
   const [goalSubmitting,setGoalSubmitting]=useState(false);
-  const [autoHandoff,rememberHandoff]=useState(()=>{
-    try { return localStorage.getItem('jaco:aura:auto-handoff:v1')==='on'; } catch { return false; }
-  });
-  const setAutoHandoff=(enabled:boolean)=>{
-    rememberHandoff(enabled);
-    try { localStorage.setItem('jaco:aura:auto-handoff:v1',enabled?'on':'off'); } catch {}
-  };
+  // One message only: the choice is over when that message is sent.
   const [chatOnly,setChatOnly]=useState(false);
   const intent = selectedTool || attachments.length || parseAuraMissionCommand(input) ? null : handoffIntent(input);
-  const handingOff = !!intent && !chatOnly && (autoHandoff || intent==='background');
+  const handingOff = !!intent && !chatOnly;
   const goal = async (automatic=false) => {
     const text=input.trim();
     if(!text || goalRequest.current || chatControlBusy || uploading || !storageReady)return;
@@ -678,7 +672,6 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           : tr('Uppdraget är registrerat. Planering och resultat visas här när runtime rapporterar dem.', 'Mission registered. Planning and results appear here when the runtime reports them.'),
         meta:tr('Uppdrag', 'Mission')+': '+accepted.goal.id});
     } catch(error:any) {
-      if (automatic) { setChatOnly(true); setAutoHandoff(false); }
       // A refused goal must not cost the operator what was typed or attached: put it back unless something new was typed.
       setInput(current=>current||text);setAttachments(current=>current.length?current:goalAttachments);
       await appendMessage({id:crypto.randomUUID(),role:'system',content:tr('Uppdragets registrering kunde inte bekräftas: ', 'Mission registration could not be confirmed: ')+safeCognitiveText(error?.message || String(error))});
@@ -692,7 +685,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
       setShowBuildAgent(true);setInput('');
       return;
     }
-    if (goalRequest.current) return;
+    // Registering a mission holds back only the next mission, never the conversation.
     if (handingOff) return goal(true);
     setChatOnly(false);
     return ask(); // Conversation remains available; direct mission start is explicit.
@@ -724,10 +717,6 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
 
       {showSettings && (
         <section id="aura-desktop-settings" aria-label={tr('Modell i Desktop','Desktop model')} className="shrink-0 p-2">
-          <label className="block p-2 text-sm">
-            <input type="checkbox" checked={autoHandoff} onChange={e=>{setAutoHandoff(e.target.checked);setChatOnly(false);}}/> {tr('Automatisk överlämning','Auto handoff')}
-            <small className="block">{tr('När du skickar en instruktion med flera steg kan Aura fortsätta i bakgrunden så länge JACO körs. Kontrollera valet ovanför meddelandet innan du skickar.','When you send a multi-step instruction, Aura can continue in the background while JACO is running. Check the choice above your message before sending.')}</small>
-          </label>
           <DesktopSettings />
         </section>
       )}
@@ -770,9 +759,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
           <div><strong>Intelligence Connected</strong>
             <span aria-live="polite">{handingOff ? tr('Skicka ger Aura ett bakgrundsuppdrag','Send assigns a background mission to Aura') : tr('Skicka som samtal','Send as chat')}</span>
           </div>
-          <button type="button" aria-pressed={handingOff} onClick={()=>{
-            setChatOnly(handingOff); if (!handingOff && intent==='multi') setAutoHandoff(true);
-          }}>{handingOff ? tr('Bara chatt','Chat only') : intent==='background' ? tr('I bakgrunden','In background') : tr('Aktivera auto för flerstegsjobb','Enable auto for multi-step work')}</button>
+          <button type="button" aria-pressed={!handingOff} onClick={()=>setChatOnly(handingOff)}>{handingOff ? tr('Bara chatt','Chat only') : tr('I bakgrunden','In background')}</button>
         </div>}
           {!following&&<button type="button" className="cognitive-follow-latest" onClick={followLatest}><ArrowDown size={13}/>{tr('Följ senaste arbetet','Follow latest work')}</button>}
           <div className="cognitive-mission-row">
@@ -878,7 +865,7 @@ export const AuraChatPanel: React.FC<Props> = ({ session, runControls, approvalP
                 className="rounded border border-neutral-600 px-2 py-1.5 text-xs text-neutral-200 disabled:opacity-40">
                 {goalSubmitting ? tr('Registrerar uppdrag...','Registering mission...') : tr('Ge uppdrag','Start mission')}
               </button>
-              <button data-testid="jaco-chat-send" type="submit" data-handoff={handingOff} aria-label={handingOff ? tr('Överlämna till Aura','Hand off to Aura') : tr('Skicka meddelande','Send message')} title={handingOff ? tr('Överlämna till Aura','Hand off to Aura') : tr('Skicka','Send')} disabled={goalSubmitting||!input.trim()||(Boolean(busy)&&!parseAuraMissionCommand(input))||chatControlBusy||uploading||!storageReady} className="cognitive-send-button">{busy?<Loader2 size={16} className="animate-spin"/>:<ArrowUp size={18}/>}</button>
+              <button data-testid="jaco-chat-send" type="submit" data-handoff={handingOff} aria-label={handingOff ? tr('Överlämna till Aura','Hand off to Aura') : tr('Skicka meddelande','Send message')} title={handingOff ? tr('Överlämna till Aura','Hand off to Aura') : tr('Skicka','Send')} disabled={(goalSubmitting&&handingOff)||!input.trim()||(Boolean(busy)&&!parseAuraMissionCommand(input))||chatControlBusy||uploading||!storageReady} className="cognitive-send-button">{busy?<Loader2 size={16} className="animate-spin"/>:<ArrowUp size={18}/>}</button>
             </div>
           </div>
           <AttachmentPicker items={attachments} onChange={setAttachments} onBusy={setUploading} disabled={Boolean(busy)}/>

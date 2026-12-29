@@ -1,0 +1,5 @@
+- [x] Tick setting cannot switch the board agent off (unit test)
+- [x] A fourth goal starts while three are parked (unit test)
+- [x] Goals that mention payment resume; goals that order one do not (unit test)
+- [x] Background by default, questions stay in chat (browser test with the production client)
+- [ ] Observed on an installed Windows build with a real model

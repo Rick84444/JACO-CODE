@@ -165,3 +165,20 @@ test('graph completion is authorized once by Aura using current parent binding a
  assert.equal(autoResolution({...mission,paused:true},options),null);
  assert.equal(autoResolution(mission,{...options,claimCheck:{ok:false,contradicted:[]}}),null);
 });
+
+test('words about payment in a goal do not stop a mission; an order to pay does', () => {
+  const m = goal => ({ id: 'm', status: 'BLOCKED', source: 'operator', goal, receipts: [{ type: 'shell', ok: false, error: 'Command failed' }] });
+  const verdict = goal => autoResolution(m(goal), { level: 5, lastError: 'Command failed' });
+  for (const goal of ['Hjälp verkliga människor så att de frivilligt blir betalande medlemmar', 'Fix the buy button on the pricing page',
+    'Dokumentera hur kunden betalar och får åtkomst', 'Test the checkout: a customer can pay', 'Granska koden för köpflödet och testa den'])
+    assert.equal(verdict(goal)?.decision, 'resume', goal);
+  for (const goal of ['Betala fakturan', 'Please buy a domain', 'Kan du köpa en domän', 'Granska avtalet och betala leverantören', 'Jag vill att du beställer inget. Köp licensen',
+    'Transfer 200 USD to the supplier', '1. Pay the hosting invoice', 'Prenumerera på tjänsten'])
+    assert.equal(verdict(goal), null, goal);
+});
+
+test('reading or editing payment code is not spending; acting on a payment is', () => {
+  const m = type => ({ id: 'm', status: 'BLOCKED', source: 'operator', goal: 'Check the site', receipts: [{ type, ok: true, verified: true, expectedOutcome: 'payment page is shown' }, { type: 'shell', ok: false, error: 'Command failed' }] });
+  assert.equal(autoResolution(m('repo-read'), { level: 5, lastError: 'Command failed' })?.decision, 'resume');
+  assert.equal(autoResolution(m('browser-click'), { level: 5, lastError: 'Command failed' }), null);
+});
