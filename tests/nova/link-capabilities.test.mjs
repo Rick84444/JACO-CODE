@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { JacoLinkRoom } from '../../site/jacocode.com/link.mjs';
-import { createMcpGateway, VERIFIED_TOOLS } from '../../site/jacocode.com/mcp-gateway.mjs';
+import { createMcpGateway, TOOLS } from '../../site/jacocode.com/mcp-gateway.mjs';
 import { LINK_PROTOCOL, makeLinkCapabilityAdvertisement, negotiateLinkCapabilities } from '../../site/jacocode.com/link-protocol.mjs';
 import { createJacoLinkHost } from '../../runtime/src/server/connected/jacoLinkHost.mjs';
 
@@ -31,7 +31,7 @@ class LinkSocket extends EventEmitter {
   send(raw){this.out.push(JSON.parse(raw));}
   close(){this.readyState=3;}
 }
-const TOOLS_ORDER=[...VERIFIED_TOOLS].sort();
+const TOOLS_ORDER=TOOLS.filter(t=>t.scope!==null).map(t=>t.name).sort();
 const list=async r=>(await(await r.fetch(new Request('https://internal/hosts'))).json()).hosts;
 
 test('one signed-in account sees N and N-1 side by side without granting any new RPC',async t=>{
