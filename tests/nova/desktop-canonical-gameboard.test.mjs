@@ -47,3 +47,12 @@ test('canonical view respects restart cutoff and preserves original evidence on 
   assert.deepEqual(gameboardProjection({graphs:[graph],canonicalPlans:rows}).plans[0].nodes[0].evidenceRefs,['receipt:1']);
   assert.deepEqual(canonicalPlanRows({graphs:[graph],since:now+1000}),[]);
 });
+
+test('a verified goal outside the shown window is not listed as waiting for a plan; an unfinished one still is',()=>{
+  const at=new Date().toISOString(),seconds=Math.floor(Date.now()/1000);
+  const board=(id,status,updated)=>({id:'goal:'+id,title:id,objective:id,status,created_at:seconds-900,updated_at:updated,moves:[{key:'a',title:id,objective:id,status:status==='VERIFIED'?'VERIFIED':'READY',dependencies:[],updated_at:updated}],replans:[]});
+  const boardMissions=[...Array.from({length:10},(_,i)=>board('new'+i,'ACTIVE',seconds-i)),board('finished','VERIFIED',seconds-800),board('older','ACTIVE',seconds-800)];
+  const rows=canonicalPlanRows({boardMissions,intake:['finished','older'].map(id=>({id,title:id,objective:id,admittedAt:at}))});
+  assert.equal(rows.some(r=>r.id==='finished'),false);
+  assert.equal(rows.find(r=>r.id==='older').status,'RECEIVED_NOT_VERIFIED');
+});

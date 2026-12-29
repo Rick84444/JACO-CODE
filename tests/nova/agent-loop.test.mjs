@@ -10,7 +10,7 @@ import { DurableMissionBus } from '../../runtime/src/server/connected/durableMis
 import { NovaMissionControl, mountNovaMissionRoutes } from '../../runtime/src/server/connected/novaMissionControl.mjs';
 import { MissionClient, checkedReceipt } from '../../agents/lib/mission-client.mjs';
 import { plannerTools, searchDeferredTools } from '../../agents/lib/native-tools.mjs';
-import { runAgentMission, receiptForModel, contextPacketIntro, hintFor as hintForCheck } from '../../agents/lib/agent-loop.mjs';
+import { runAgentMission, receiptForModel, introMessage, contextPacketIntro, hintFor as hintForCheck } from '../../agents/lib/agent-loop.mjs';
 import { createCodingWorkspace } from '../../agents/lib/coding-workspace.mjs';
 import { projectGoalGraph, projectNodeContract } from '../../gateway/src/seer-project.mjs';
 
@@ -1216,4 +1216,26 @@ test('plan quota blocks at the first planning failure with no tool execution',as
   assert.equal(attempts,1);
   assert.equal(s.control.get(mission.id).status,'BLOCKED');
   assert.equal(s.control.get(mission.id).receipts.length,0);
+});
+
+test('step numbers count across runs, so an answer after a restart cites its own evidence', async t => {
+  const s = setup(t, ['web-fetch']);
+  const m = s.control.create({ goal: 'Read the free space', idempotencyKey: 'steps-across-runs', allowedTasks: ['web-fetch'] });
+  let reading = 0;
+  const execute = async () => ({ ok: true, verified: true, output: `free=${++reading}00` });
+  const fetchOnce = () => ({ tool_calls: [call('web-fetch', { url: `https://fixture.test/${reading}` })] });
+  await run(s, scripted([fetchOnce()]), execute, { maxSteps: 1 });
+  assert.equal(s.control.get(m.id).status, 'ACTIVE');
+  s.advance(600_000);
+  const second = scripted([fetchOnce(), { tool_calls: [call('complete', { reason: 'Free space is 200 [#2]' })] }]);
+  assert.equal((await run(s, second, execute)).completed, true);
+  const shown = second.seen.at(-1);
+  const result = shown.find(x => x.role === 'tool').content;
+  assert.match(result, /"step":2/); assert.match(result, /free=200/);
+  const intro = shown.find(x => x.role === 'user' && x.content.includes('Steps already done')).content;
+  assert.match(intro, /"n":1/); assert.match(intro, /free=100/, 'the earlier result is shown, so the step need not be repeated');
+  const plan = s.control.bus.lastMissionEvent(m.id, 'NOVA_PLANNING_RESULT').payload;
+  assert.deepEqual(plan.evidence.verified, [2]);
+  // The correction run hears which claim was rejected and why.
+  assert.match(introMessage({ goal: 'g', id: 'm', answerReview: { rejected: [{ claim: 'Free space is 200', problem: 'contradicted: shows 100' }] } }), /not accepted.*contradicted: shows 100/s);
 });

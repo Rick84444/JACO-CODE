@@ -137,3 +137,48 @@ test('two independent board moves: one actually reads and verifies while first i
  assert.equal(reads,2);assert.equal(s.bus.listMissions(100).length,2);assert.equal(s.control.get(a).turn,1);assert.equal(s.control.get(b).turn,1);
  assert.equal(fs.readFileSync(path.join(project,'fixture.txt'),'utf8'),'synthetic-IC-verified-42');
 });
+
+test('three legacy bindings parked for days resume after an upgrade; a budget spent on real work stays spent',async t=>{
+ const s=fixture(t),project=fs.mkdtempSync(path.join(os.tmpdir(),'ic-legacy-budget-'));
+ t.after(()=>fs.rmSync(project,{recursive:true,force:true}));
+ const objective='Read fixture.txt and report its contents without modifying files';
+ const contract=projectNodeContract({title:'Read fixture',objective,mainGoal:objective,projectRoot:project});
+ const ids=[];
+ for(const key of ['one','two','three']){
+  s.board.createMission({id:'goal:'+key,title:key,objective,moves:[{key:'read',title:'Read',objective,contract:{...contract,project_root:project,allowed_tasks:['repo-read']}}]});
+  const id=(await s.agent.tick()).started;assert.ok(id);ids.push(id);
+  const lease=s.control.claim(id,'nova','nova');s.control.release(id,{owner:'nova',token:lease.token,deferredCode:'RUNTIME_PREFLIGHT_UNAVAILABLE'});
+  assert.equal((await s.agent.tick()).deferred,id);
+ }
+ // Rows as an older runtime left them: a wall-clock window without measured working time.
+ const limit=s.control.get(ids[0]).contract.budget.max_duration_ms;
+ const legacy=(id,startedAt)=>s.bus.db.prepare('UPDATE nova_sessions SET budget_started_at=?,budget_active_ms=NULL,budget_touched_at=NULL WHERE mission_id=?').run(startedAt,id);
+ legacy(ids[0],s.now()-60_000);legacy(ids[1],s.now()-60_000);legacy(ids[2],s.now()-limit-60_000);
+ s.advance(3*24*3600_000);s.reopen();
+ assert.ok(s.control.get(ids[0]).remainingBudget.max_duration_ms>limit-120_000,'three parked days are not work');
+ assert.equal(s.control.get(ids[2]).remainingBudget.max_duration_ms,0,'work before the wait still counts');
+ s.reopen();assert.equal(s.control.get(ids[2]).remainingBudget.max_duration_ms,0,'a second start does not hand out time');
+ assert.equal((await s.agent.tick()).waiting,ids[0]);
+ assert.equal(s.control.current('nova').id,ids[0]);
+ assert.equal(s.bus.lastMissionEvent(ids[0],'NOVA_PLANNING_DEFERRAL_RESUMED').payload.sequence>0,true);
+ assert.equal(s.bus.listMissions(100).length,3,'the original missions continue');
+});
+
+test('a paused goal is never picked up, not even when parked or failed; other goals go on and resume restores it',async t=>{
+ const s=fixture(t);s.add('risky');s.board.setMissionPaused('goal:risky',true);
+ assert.equal((await s.agent.tick()).idle,'NO_EXECUTABLE_MOVE');
+ s.add('safe');const safe=(await s.agent.tick()).started;assert.ok(safe);
+ assert.equal(s.control.get(safe).metadata.parent.graphId,'goal:safe');
+ const lease=s.control.claim(safe,'nova','nova');s.control.release(safe,{owner:'nova',token:lease.token,deferredCode:'NO_PLANNER_AVAILABLE'});
+ assert.equal((await s.agent.tick()).deferred,safe);
+ s.board.setMissionPaused('goal:safe',true);s.advance(121000);s.reopen();
+ assert.equal((await s.agent.tick()).idle,'NO_EXECUTABLE_MOVE','a parked step of a paused goal is not resumed, also after a restart');
+ const plan=boardMissionPlan(s.board.mission('goal:risky'));
+ assert.equal(plan.pickup.cause,'OPERATOR_PAUSED');assert.ok(plan.pausedAt);
+ s.board.setMissionPaused('goal:safe',false);assert.equal((await s.agent.tick()).waiting,safe);
+ s.board.fail(s.board.view().assignments[0].id,{token:s.board.activate({agent:'computer:nova',capabilities:['nova']}).lease.token,reason:'FIXTURE'});
+ assert.equal(s.board.pursuitQueue().length,1);
+ s.board.setMissionPaused('goal:safe',true);assert.equal(s.board.pursuitQueue().length,0,'no new plan for a paused goal');
+ s.board.setMissionPaused('goal:risky',false);assert.ok((await s.agent.tick()).started);
+ assert.throws(()=>s.board.setMissionPaused('goal:none',true),/MISSION_NOT_FOUND/);
+});
