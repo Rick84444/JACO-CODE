@@ -66,6 +66,15 @@ export function unlinkDependencies(target) {
   }
 }
 
+// Long-running callers cache one workspace per mission and nothing tells them when a mission ends, so "active"
+// means used within the retention window. A pruned worktree also leaves the cache; ensure() recreates it from the
+// retained branch if the mission ever returns.
+export function pruneIdleWorktrees(worktrees, { cache, lastUsed, olderThanMs, now = Date.now() }) {
+  const result = worktrees.prune({ olderThanMs, now, isActive: id => now - (lastUsed.get(id) ?? -Infinity) < olderThanMs });
+  for (const { missionId } of result.removed) { cache.delete(missionId); lastUsed.delete(missionId); }
+  return result;
+}
+
 /** @param {{stateDir?:string, git?:typeof defaultGit}} [options] */
 export function createMissionWorktrees({ stateDir, git = defaultGit } = {}) {
   if (typeof stateDir !== 'string' || !stateDir.trim()) throw new Error('STATE_DIR_INVALID');

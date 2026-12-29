@@ -8,7 +8,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as nodeTest from 'node:test';
-import { createMissionWorktrees } from './mission-worktree.mjs';
+import { createMissionWorktrees, pruneIdleWorktrees } from './mission-worktree.mjs';
 
 const note = message => {
   try { process.stderr.write(`[mission-worktree.test] ${message}\n`); } catch { /* stderr closed */ }
@@ -313,4 +313,16 @@ it('prune keeps every worktree of a project that has no remote, and ignores fold
 it('prune on a state directory without worktrees is a no-op', () => {
   const stateDir = makeTempDir('jaco-state-');
   assert.deepEqual(createMissionWorktrees({ stateDir }).prune(later), { removed: [], kept: [], bytesFreed: null });
+});
+
+it('a mission unused for the whole window is pruned and leaves the cache; a recently used one stays', () => {
+  const { projectRoot, api } = pushedFixture();
+  api.ensure({ projectRoot, missionId: 'finished' });
+  api.ensure({ projectRoot, missionId: 'busy' });
+  const cache = new Map([['finished', {}], ['busy', {}]]);
+  const lastUsed = new Map([['finished', Date.now()], ['busy', later.now - 1000]]);
+  const result = pruneIdleWorktrees(api, { cache, lastUsed, ...later });
+  assert.deepEqual(result.removed.map(i => i.missionId), ['finished']);
+  assert.deepEqual([...cache.keys()], ['busy']);
+  assert.equal(api.ensure({ projectRoot, missionId: 'finished' }).created, true);
 });

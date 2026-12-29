@@ -52,7 +52,7 @@ import { performLocalWrite } from './lib/local-write.mjs';
 import { buildAgentCard, hubDeviceLinked, joinWorkplace } from './lib/workplace-session.mjs';
 import { createRelayReceiptQueue } from './lib/workplace-relay-receipts.mjs';
 import { createCodingWorkspace, createDirectoryProjectWorkspace, assertDirectoryProject } from './lib/coding-workspace.mjs';
-import { createMissionWorktrees } from './lib/mission-worktree.mjs';
+import { createMissionWorktrees, pruneIdleWorktrees } from './lib/mission-worktree.mjs';
 import { homedir } from 'os';
 import { getVaultSecret, saveVaultSecret, listVaultSecrets } from './lib/vault-tools.mjs';
 import { credential, hydrateEnvFromStore } from './lib/secret-store.mjs';
@@ -572,13 +572,14 @@ const codingWorkspace = createCodingWorkspace({ root: process.env.JACO_NOVA_CODI
 // branch are never touched. The result is reviewed and merged by the operator.
 const missionWorktrees = createMissionWorktrees({ stateDir: process.env.JACO_WORKTREE_STATE_DIR || join(homedir(), '.jaco') });
 const projectWorkspaces = new Map();
+const projectLastUsed = new Map();
 // Finished missions leave their worktree behind. Prune the ones that are old, clean and fully pushed (the branch is
 // kept); JACO_WORKTREE_PRUNE_DAYS=0 turns it off. Best effort: a failure here never affects a mission.
 const worktreePruneDays = Number(process.env.JACO_WORKTREE_PRUNE_DAYS ?? 14);
 if (Number.isFinite(worktreePruneDays) && worktreePruneDays > 0) {
   const pruneWorktrees = () => {
     try {
-      const result = missionWorktrees.prune({ olderThanMs: worktreePruneDays * 86400000, isActive: id => projectWorkspaces.has(id) });
+      const result = pruneIdleWorktrees(missionWorktrees, { cache: projectWorkspaces, lastUsed: projectLastUsed, olderThanMs: worktreePruneDays * 86400000 });
       if (result.removed.length) log("info", "project", `Pruned ${result.removed.length} old mission worktree(s); kept ${result.kept.length}`);
     } catch (error) { log("warn", "project", `Worktree prune skipped: ${error?.message || error}`); }
   };
@@ -596,6 +597,7 @@ export function workspaceFor(mission) {
     return workspace;
   }
   if (!projectRoot) return codingWorkspace;
+  projectLastUsed.set(mission.id, Date.now());
   if (!projectWorkspaces.has(mission.id)) {
     const worktree = missionWorktrees.ensure({ projectRoot, missionId: mission.id });
     projectWorkspaces.set(mission.id, createCodingWorkspace({ root: worktree.path }));
