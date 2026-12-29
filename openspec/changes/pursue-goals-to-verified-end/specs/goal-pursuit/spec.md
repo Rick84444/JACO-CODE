@@ -18,6 +18,14 @@ The Nova board agent SHALL end a mission that cannot continue and SHALL park a m
 - **WHEN** Nova stops on an exhausted contract budget
 - **THEN** the move fails with that reason and the next ready move starts.
 
+#### Scenario: Parked steps and a newer request at the same time
+- **WHEN** the lane is full of parked steps and the operator has asked for something newer
+- **THEN** the parked steps are still looked at again, so they end or recover and the newer goal starts.
+
+#### Scenario: A parked step whose creation cannot be confirmed
+- **WHEN** a parked step cannot be tied to its original creation
+- **THEN** it stays untouched for the operator and does not count towards the limit on parked steps.
+
 ### Requirement: The operator's newest request goes first
 The board SHALL offer ready moves of the most recently requested operator goal before older work, and running older work SHALL yield between steps.
 
@@ -25,12 +33,20 @@ The board SHALL offer ready moves of the most recently requested operator goal b
 - **WHEN** a newer operator goal has a ready move
 - **THEN** the older mission is parked with its receipts and resumes when the newer goal has nothing ready.
 
+#### Scenario: The planner answers in another order than the operator asked
+- **WHEN** an older goal is planned after a newer one, also after a restart
+- **THEN** the newer goal still goes first until the operator asks for the older one again.
+
 ### Requirement: Budgets measure work
 The duration budget SHALL count working time, not time asleep, switched off or parked.
 
 #### Scenario: The computer sleeps overnight
 - **WHEN** a mission is claimed again after a long gap
 - **THEN** the gap does not use the budget.
+
+#### Scenario: A mission stands back for a newer goal
+- **WHEN** a mission is parked for a newer operator goal
+- **THEN** that time does not use the budget, and work after it resumes does.
 
 ### Requirement: Accepted goals are planned
 The runtime SHALL retry a failed planning call with bounded backoff that survives a restart.

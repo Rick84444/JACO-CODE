@@ -392,6 +392,8 @@ export class NovaMissionControl {
   workedMs(row, now = this.now()) {
     if (row.budget_started_at == null) return 0;
     if (row.budget_active_ms == null) return Math.max(0, now - row.budget_started_at);
+    // Time spent standing back for a newer operator goal is not work.
+    if (!row.token && this.planningDeferral(row.mission_id)?.code === 'OPERATOR_GOAL_FIRST') return row.budget_active_ms;
     const until = row.token && row.lease_until ? Math.min(now, row.lease_until) : now;
     const since = Math.max(0, until - (row.budget_touched_at ?? until));
     return row.budget_active_ms + (row.token || since <= WORK_GAP_MS ? since : 0);
@@ -733,6 +735,7 @@ export class NovaMissionControl {
     if (m.source !== 'gameboard' || m.status !== 'ACTIVE' || m.paused || m.cancelRequested || m.hasUncertainOutcome || m.pendingOperatorAction || m.spendApprovalPending ||
         m.metadata?.parent?.graphId !== graphId || m.metadata?.parent?.nodeKey !== moveKey || this.findBoardAssignment(assignmentId, graphId, moveKey) !== id) return null;
     const retryAt = this.now() + 120_000;
+    this.touchBudget(id);
     this.bus.event('NOVA_PLANNING_DEFERRED', { missionId: id, payload: { code: 'OPERATOR_GOAL_FIRST', attempt: 1, retryAt } });
     return retryAt;
   }
@@ -762,6 +765,7 @@ export class NovaMissionControl {
     if (d.code==='AURA_MISSION_MODEL_CHANGED') {
       try { assertMissionModelPin(m,this.modelChoice()); } catch { return false; }
     }
+    if (d.code==='OPERATOR_GOAL_FIRST') this.touchBudget(id);
     this.bus.event('NOVA_PLANNING_DEFERRAL_RESUMED',{missionId:id,payload:{sequence}});
     return true;
   }

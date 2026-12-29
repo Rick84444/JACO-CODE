@@ -93,6 +93,8 @@ test('unproven ancestry keeps original deferral and safely parks without another
  assert.equal(f.bus.listMissions(10).length,1);
  assert.equal(f.board.assignment(f.current).state,'INTERRUPTED');
  assert.equal(f.board.mission('goal:old').moves[0].status,'RESERVED');
+ assert.equal(f.board.assignment(f.current).handoff.planning_deferred_code,'WAITING_OPERATOR','it is not counted as a provider outage');
+ assert.ok((await f.agent.tick()).started,'independent work starts');
 });
 
 test('outstanding execution lease and unknown outcome cannot be parked as recoverable planning',async t=>{

@@ -7,5 +7,7 @@
 - [x] SEER `/cortex/replan`; runtime goal pursuit loop with backoff
 - [x] Plan view shows replanning, goal check and what waits for the operator
 - [x] Affected suites and type check
+- [x] Request order survives slow planning and restarts; yielded time is not work
+- [x] A full lane reconciles its parked steps even when a newer goal waits; unconfirmed bindings do not fill it
 - [ ] CI on the branch
 - [ ] Observed on an installed build with a real model

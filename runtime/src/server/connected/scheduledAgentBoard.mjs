@@ -121,6 +121,9 @@ export function createScheduledAgentBoard({
   const addColumn = (table, column, type) => {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   };
+  // When the operator asked for a goal that has no plan yet. Rows saved before this keep their last known time.
+  addColumn('board_pursuit', 'requested_at', 'INTEGER');
+  db.exec("UPDATE board_pursuit SET requested_at=updated_at WHERE state='PLAN' AND requested_at IS NULL AND mission_id NOT IN (SELECT id FROM board_missions)");
   addColumn('board_missions', 'requested_at', 'INTEGER');      // when the operator last asked for this goal
   addColumn('board_missions', 'goal_check', 'TEXT');           // PENDING until the finished goal is checked, then MET
   addColumn('board_missions', 'goal_check_reason', 'TEXT');
@@ -186,20 +189,27 @@ export function createScheduledAgentBoard({
 
   const replans = id => db.prepare('SELECT failed_key,reason,new_keys,created_at FROM board_replans WHERE mission_id=? ORDER BY id').all(String(id))
     .map(row => ({ ...row, new_keys: parse(row.new_keys, []) }));
-  const pursuit = id => db.prepare('SELECT mission_id,state,attempts,next_at,error FROM board_pursuit WHERE mission_id=?').get(String(id)) || null;
+  const pursuit = id => db.prepare('SELECT mission_id,state,attempts,next_at,error,requested_at FROM board_pursuit WHERE mission_id=?').get(String(id)) || null;
+  // One order for everything the operator asked for, planned or not: a later request always ranks higher.
+  const nextRequestRank = () => db.prepare('SELECT MAX(?,COALESCE(MAX(requested_at),0)+1) AS rank FROM (SELECT requested_at FROM board_missions UNION ALL SELECT requested_at FROM board_pursuit)').get(now()).rank;
 
   /** Durable state of the planner calls for one goal: when the next one is due and why the last one failed. */
   function setPursuit(id, next) {
     if (!next) db.prepare('DELETE FROM board_pursuit WHERE mission_id=?').run(String(id));
-    else db.prepare(`INSERT INTO board_pursuit(mission_id,state,attempts,next_at,error,updated_at) VALUES(?,?,?,?,?,?)
-      ON CONFLICT(mission_id) DO UPDATE SET state=excluded.state,attempts=excluded.attempts,next_at=excluded.next_at,error=excluded.error,updated_at=excluded.updated_at`)
-      .run(String(id), String(next.state), Number(next.attempts) || 0, Math.ceil(Number(next.next_at) || 0), next.error ? String(next.error).slice(0, 500) : null, now());
+    else {
+      // The place in the order is taken when the goal is asked for, not when a slow planner answers.
+      const before = pursuit(id), unplanned = next.state === 'PLAN' && !mission(id);
+      const requested = !unplanned ? null : before?.state === 'PLAN' && before.requested_at ? before.requested_at : nextRequestRank();
+      db.prepare(`INSERT INTO board_pursuit(mission_id,state,attempts,next_at,error,updated_at,requested_at) VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(mission_id) DO UPDATE SET state=excluded.state,attempts=excluded.attempts,next_at=excluded.next_at,error=excluded.error,updated_at=excluded.updated_at,requested_at=excluded.requested_at`)
+        .run(String(id), String(next.state), Number(next.attempts) || 0, Math.ceil(Number(next.next_at) || 0), next.error ? String(next.error).slice(0, 500) : null, now(), requested);
+    }
     bump();
   }
 
   /** What still needs the planner, newest operator request first: goals without a plan, failed steps, finished goals. */
   function pursuitQueue() {
-    const unplanned = db.prepare("SELECT mission_id FROM board_pursuit WHERE state='PLAN' AND mission_id NOT IN (SELECT id FROM board_missions) ORDER BY updated_at DESC").all()
+    const unplanned = db.prepare("SELECT mission_id FROM board_pursuit WHERE state='PLAN' AND mission_id NOT IN (SELECT id FROM board_missions) ORDER BY COALESCE(requested_at,updated_at) DESC, mission_id").all()
       .map(row => ({ kind: 'plan', missionId: row.mission_id, pursuit: pursuit(row.mission_id) }));
     const open = db.prepare("SELECT id FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN') ORDER BY COALESCE(requested_at,0) DESC, created_at DESC").all();
     return [...unplanned, ...open.flatMap(({ id }) => {
@@ -281,7 +291,7 @@ export function createScheduledAgentBoard({
   /** The operator asks for this goal now: its ready moves go before older work. */
   function prioritizeMission(missionId) {
     if (!mission(missionId)) throw refuse('MISSION_NOT_FOUND', 404);
-    tx(() => { db.prepare('UPDATE board_missions SET requested_at=(SELECT MAX(?,COALESCE(MAX(requested_at),0)+1) FROM board_missions) WHERE id=?').run(now(), missionId); bump(); });
+    tx(() => { db.prepare('UPDATE board_missions SET requested_at=? WHERE id=?').run(nextRequestRank(), missionId); bump(); });
     report('mission.prioritized', { missionId });
     return missionView(missionId);
   }
@@ -306,10 +316,11 @@ export function createScheduledAgentBoard({
     const id = input.id ? name(input.id, 'INVALID_MISSION_ID') : `msn-${uid()}`;
     tx(() => {
       if (mission(id)) throw refuse('MISSION_EXISTS', 409);
-      const latest = db.prepare('SELECT MAX(requested_at) AS at FROM board_missions').get().at || 0;
+      const pending = input.source === 'seer-planner' ? pursuit(id) : null;
+      const requested = input.operatorRequested !== true ? null : pending?.state === 'PLAN' && pending.requested_at ? pending.requested_at : nextRequestRank();
       db.prepare('INSERT INTO board_missions(id,title,objective,intuition,source,status,created_at,updated_at,requested_at,goal_check) VALUES(?,?,?,?,?,?,?,?,?,?)')
         .run(id, title, objective, input.intuition ? String(input.intuition) : null, String(input.source || 'operator').slice(0, 80), 'ACTIVE', now(), now(),
-          input.operatorRequested === true ? Math.max(now(), latest + 1) : null, input.verifyGoal === true ? 'PENDING' : null);
+          requested, input.verifyGoal === true ? 'PENDING' : null);
       prepared.forEach((item, ord) => db.prepare(`INSERT INTO board_moves(mission_id,key,title,objective,dependencies,contract,strategy,status,ord,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id, item.key, item.title, item.objective, JSON.stringify(item.dependencies),
         JSON.stringify(item.contract), JSON.stringify(item.strategy), 'BLOCKED', ord, now()));
@@ -458,9 +469,12 @@ export function createScheduledAgentBoard({
     // A Nova mission may already exist even if its first executor_ref write was lost.
     // Keep its original assignment ID (the durable Nova creation key), and fence the
     // old lease. Only Nova can reconcile this binding; other moves remain executable.
+    // A full lane starts nothing new, so there a newer request must not hold back the parked steps: they are what
+    // empties it. A step that recovers then yields to the newer request as usual.
+    const laneFull = agent===DURABLE_NOVA_AGENT && db.prepare("SELECT COUNT(*) AS n FROM board_assignments WHERE state='INTERRUPTED' AND agent=? AND outcome='PLANNING_DEFERRED' AND COALESCE(json_extract(handoff,'$.planning_deferred_code'),'') NOT IN (" + PARKED_BY_CHOICE.map(() => '?').join(',') + ")").get(agent, ...PARKED_BY_CHOICE).n>=3;
     if (agent === DURABLE_NOVA_AGENT) {
       const interrupted = db.prepare("SELECT a.* FROM board_assignments a JOIN board_missions m ON m.id=a.mission_id WHERE a.state='INTERRUPTED' AND a.agent=? ORDER BY COALESCE(m.requested_at,0) DESC, a.created_at").all(agent).map(assignmentRow)
-        .find(a => (a.outcome !== 'PLANNING_DEFERRED' || (Number(a.handoff?.planning_retry_at || 0) <= now() && !newerRequestWaiting(a.id, capabilities))) && capable(move(a.mission_id,a.move_key)?.contract,capabilities));
+        .find(a => (a.outcome !== 'PLANNING_DEFERRED' || (Number(a.handoff?.planning_retry_at || 0) <= now() && (laneFull || !newerRequestWaiting(a.id, capabilities)))) && capable(move(a.mission_id,a.move_key)?.contract,capabilities));
       if (interrupted) {
         const lease = newLease();
         const restored = tx(() => {
@@ -479,7 +493,7 @@ export function createScheduledAgentBoard({
 
     // Bound a provider outage's fan-out. A parked Nova binding is not lost;
     // when a timer expires it is reconciled before taking another move.
-    if (agent===DURABLE_NOVA_AGENT && db.prepare("SELECT COUNT(*) AS n FROM board_assignments WHERE state='INTERRUPTED' AND agent=? AND outcome='PLANNING_DEFERRED' AND COALESCE(json_extract(handoff,'$.planning_deferred_code'),'') NOT IN (" + PARKED_BY_CHOICE.map(() => '?').join(',') + ")").get(agent, ...PARKED_BY_CHOICE).n>=3) {
+    if (laneFull) {
       return {schema:'jaco.agent-blueprint/v1',agent,trigger,blueprint_version:version(),assignment:{mode:'idle',reason:'WAITING_PLANNING_RECOVERY'},other_agents:others(null)};
     }
 

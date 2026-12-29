@@ -251,7 +251,9 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
            !mission.pendingOperatorAction && !mission.spendApprovalPending && !mission.replanRequest) {
           if(d.code==='AURA_MISSION_MODEL_CHANGED'&&modelReplaced()) return restart();
           const retryAt=now()+120000;
-          board.deferNovaAssignment(id,{token,retryAt,code:d.code});
+          // An unconfirmed creation never recovers by itself: the operator decides, and it is no provider outage
+          // that may close the lane for other work.
+          board.deferNovaAssignment(id,{token,retryAt,code:creationId?d.code:'WAITING_OPERATOR'});
           report({type:'nova_agent.planning_deferred',assignmentId:id,novaMissionId:missionId,
             reason:exhausted?'CODING_CONTRACT_BUDGET_EXHAUSTED':!creationId?'NOVA_DEFERRAL_BINDING_UNCONFIRMED':d.code});
           return {deferred:missionId,retryAt};

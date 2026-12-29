@@ -150,6 +150,44 @@ test('RC3: yielding while a step executes keeps the receipt and never repeats th
   assert.ok((await f.agent.tick()).started);
 });
 
+test('RC4: standing back for a newer goal uses no working time, also after a restart; resumed work does', async t => {
+  const f = fixture(t);
+  f.goal('old', [step('a')]);
+  const old = (await f.agent.tick()).started, left = () => f.control.get(old).remainingBudget.max_duration_ms;
+  f.act(old);
+  f.now += 5000; f.goal('new', [step('b')]);
+  assert.equal((await f.agent.tick()).yielded, old);
+  const at = left();
+  f.now += 3 * MIN; assert.equal(left(), at);
+  f.restart(); f.now += 7 * MIN; assert.equal(left(), at);
+  await f.complete((await f.agent.tick()).started);
+  assert.equal((await f.agent.tick()).waiting, old);
+  assert.equal(left(), at, 'waiting in the queue was not charged on resuming either');
+  const { token } = f.control.claim(old, 'nova'); f.now += 2000;
+  assert.equal(left(), at - 2000, 'work is charged again');
+  f.control.release(old, { owner: 'nova', token });
+});
+
+test('RC2: three steps from before the working-time budget cannot close the lane', async t => {
+  const f = fixture(t), stuck = [];
+  // As found on an installed 0.25.30: parked before any step ran, wall-clock budget long gone, model replaced since.
+  for (const id of ['one', 'two', 'three']) {
+    f.goal(id, [step('a')]);
+    const { started } = await f.agent.tick(); stuck.push(started);
+    f.control.db.prepare('UPDATE nova_sessions SET budget_started_at=?,budget_active_ms=NULL,budget_touched_at=NULL WHERE mission_id=?').run(f.now, started);
+    f.bus.event('NOVA_PLANNING_DEFERRED', { missionId: started, payload: { code: 'RUNTIME_PREFLIGHT_UNAVAILABLE', attempt: 1, retryAt: f.now + 2 * MIN } });
+    assert.equal((await f.agent.tick()).deferred, started);
+  }
+  f.goal('fresh', [step('b')]);
+  assert.equal((await f.agent.tick()).idle, 'WAITING_PLANNING_RECOVERY', 'the reported state: nothing new starts');
+  f.model = { provider: 'chatgpt-plan', model: 'second', by: 'operator' };
+  f.now += 3 * 24 * 60 * MIN; f.restart();
+  let started = null;
+  for (let i = 0; i < 5 && !started; i++) started = (await f.agent.tick()).started;
+  assert.equal(f.control.get(started).metadata.parent.graphId, 'goal:fresh');
+  for (const id of stuck) assert.equal(f.control.get(id).receipts.length, 0, 'nothing was run on their behalf');
+});
+
 test('RC4: sleep and restarts do not use the duration budget; work does', t => {
   const f = fixture(t);
   const m = f.control.create({ goal: 'Work', idempotencyKey: 'dur', contract: artifact('Work') });
@@ -274,6 +312,23 @@ test('RC6: a goal whose planning failed is planned later, also after a restart',
   await f.pursuit.tick();
   assert.equal(f.board.mission('goal:g1').status, 'ACTIVE');
   assert.equal((await f.pursuit.tick()).idle, true, 'planned once');
+});
+
+test('RC3: a slow planner does not move an older request past a newer one, also after a restart', async t => {
+  const gate = {}; let up = false;
+  const f = fixture(t, { planner: { plan: id => up ? Promise.resolve({ title: id, objective: 'o', intuition: 'i', moves: [step('a')] })
+    : id === 'A' ? Promise.reject(new Error('PLANNER_PROVIDER_UNAVAILABLE')) : new Promise(r => { gate[id] = r; }) } });
+  await assert.rejects(f.pursuit.planGoal('A'));
+  f.now += 2000;
+  const b = f.pursuit.planGoal('B');
+  gate.B({ title: 'B', objective: 'o', intuition: 'i', moves: [step('a')] }); await b;
+  f.restart(); up = true; f.now += 5 * MIN;
+  await f.pursuit.tick();
+  const at = id => f.board.mission(`goal:${id}`).requested_at;
+  assert.ok(at('A') < at('B'), `${at('A')} < ${at('B')}`);
+  assert.equal(f.control.get((await f.agent.tick()).started).metadata.parent.graphId, 'goal:B');
+  f.board.prioritizeMission('goal:A');
+  assert.ok(at('A') > at('B'), 'asking for it again does');
 });
 
 test('RC6: a goal the operator ended is not planned again', async t => {
