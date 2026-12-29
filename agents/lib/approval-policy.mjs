@@ -120,12 +120,14 @@ const withoutLlmApi = text => String(text || '').split(/[.!?;,\n]+|\b(?:and|then
 // What the operator asks for, not which words the goal contains: "help us get paying members" or "fix the buy button"
 // orders no payment. A clause that starts with the order itself ("pay the invoice", "please buy", "köp en domän") does.
 // The payment itself is stopped per action by spendGuard.mjs and operator-action-guard.mjs, whatever the goal says.
-const ASKING = /^(?:[\s\-*•\d.)]+|(?:please|kindly|go|vänligen|snälla|aura|jaco|now|nu|also|också)\s+|(?:can|could|would) you\s+|(?:kan|kunde|skulle) du\s+|(?:i|we) (?:want|need) (?:you )?to\s+|(?:jag|vi) vill att du\s+|(?:du ska|you should|you must|help me(?: to)?|hjälp mig(?: att)?|let's)\s+)+/i;
+const ASKING = /^(?:[\s\-*•\d.)]+|(?:please|kindly|go|vänligen|snälla|aura|jaco|now|nu|also|också)\s+|(?:can|could|would) you\s+|(?:kan|kunde|skulle) du\s+|(?:i|we) (?:want|need|have) (?:you )?to\s+|(?:i|we)(?:'d| would) like (?:you )?to\s+|(?:jag|vi) vill att du\s+|(?:jag|vi) (?:vill|ska|behöver|måste)\s+|(?:du ska|you should|you must|help me(?: to)?|hjälp mig(?: att)?|let's)\s+)+/i;
 const PAY_ORDER = /^(?:pay|purchase|buy|subscribe|top[- ]?up|send (?:money|funds)|refund|betala?|köpa?|inköp|prenumerera?|beställa?|utbetala?|återbetala?)(?![\p{L}\p{N}-])/iu;
+// The same order said with a noun: "make a payment", "renew the subscription", "gör en betalning".
+const NOUN_ORDER = /^(?:(?:make|send|complete|arrange|place|authori[sz]e|gör|skicka|genomför|lägg)\s+(?:\S+\s+){0,3}?(?:payment|purchase|order|payout|refund|betalning|beställning|köp|utbetalning)|(?:renew|upgrade|start|extend|förnya|uppgradera|teckna|förläng)\s+(?:\S+\s+){0,3}?(?:subscription|licen[sc]e|membership|domain|paid plan|prenumeration\p{L}*|abonnemang\p{L}*|licens\p{L}*|domän\p{L}*))(?=\s*$|\s+(?:of|for|to|from|with|on|before|until|now|till|åt|för|på|av|hos|från|innan|nu|\d|[$€£]))/iu;
 const MOVE_ORDER = /^(?:transfer|withdraw|charge|överföra?)(?![\p{L}\p{N}-])/iu;
 const ordersPayment = goal => String(goal || '').split(/[.!?;:,\n]+|\b(?:and|then|och|sedan|därefter)\b/i).some(part => {
   const clause = part.replace(ASKING, '').trim();
-  return (PAY_ORDER.test(clause) && !LLM_API.test(clause)) || (MOVE_ORDER.test(clause) && FINANCIAL_CONTEXT.test(clause));
+  return ((PAY_ORDER.test(clause) || NOUN_ORDER.test(clause)) && !LLM_API.test(clause)) || (MOVE_ORDER.test(clause) && FINANCIAL_CONTEXT.test(clause));
 });
 const spendWords = text => OUTGOING_SPEND.test(text) || (AMBIGUOUS_SPEND_TERM.test(text) && FINANCIAL_CONTEXT.test(text));
 const matchesExtra = (text, extraBlocked) => extraBlocked.some(pattern => { try { return new RegExp(pattern, 'i').test(text); } catch { return text.includes(pattern); } });

@@ -170,10 +170,12 @@ test('words about payment in a goal do not stop a mission; an order to pay does'
   const m = goal => ({ id: 'm', status: 'BLOCKED', source: 'operator', goal, receipts: [{ type: 'shell', ok: false, error: 'Command failed' }] });
   const verdict = goal => autoResolution(m(goal), { level: 5, lastError: 'Command failed' });
   for (const goal of ['Hjälp verkliga människor så att de frivilligt blir betalande medlemmar', 'Fix the buy button on the pricing page',
-    'Dokumentera hur kunden betalar och får åtkomst', 'Test the checkout: a customer can pay', 'Granska koden för köpflödet och testa den'])
+    'Dokumentera hur kunden betalar och får åtkomst', 'Test the checkout: a customer can pay', 'Granska koden för köpflödet och testa den',
+    'Place the order summary next to the cart', 'Vi vill att kunder ska köpa mer', 'Start the subscription tests'])
     assert.equal(verdict(goal)?.decision, 'resume', goal);
   for (const goal of ['Betala fakturan', 'Please buy a domain', 'Kan du köpa en domän', 'Granska avtalet och betala leverantören', 'Jag vill att du beställer inget. Köp licensen',
-    'Transfer 200 USD to the supplier', '1. Pay the hosting invoice', 'Prenumerera på tjänsten'])
+    'Transfer 200 USD to the supplier', '1. Pay the hosting invoice', 'Prenumerera på tjänsten', 'Make a payment of 200 USD to the supplier', 'Renew the subscription for another year',
+    'Jag vill köpa en domän', 'Vi behöver betala hyran', 'Gör en betalning till leverantören', 'Förnya licensen', "I'd like to buy a domain"])
     assert.equal(verdict(goal), null, goal);
 });
 
