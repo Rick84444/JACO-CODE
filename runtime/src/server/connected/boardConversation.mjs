@@ -32,10 +32,11 @@ export function boardConversation({ memory, readTeam, now = Date.now() }) {
   const chats = new Map();
   for (const e of entries) {
     if (['operator', 'tool-workshop', 'jaco'].includes(e.source)) continue;
-    const chat = chats.get(e.chat) || { name: e.chat, lastAt: null, count: 0, url: null, linkedBy: null, goalIds: [], app: null };
+    const chat = chats.get(e.chat) || { name: e.chat, lastAt: null, count: 0, url: null, linkedBy: null, goalIds: [], apps: [] };
     chat.count += 1;
     if (time(e.at) >= time(chat.lastAt)) chat.lastAt = e.at;
-    if (e.app) chat.app = e.app;
+    // Two apps may write under one name; each is its own address.
+    if (e.app && !chat.apps.includes(e.app)) chat.apps.push(e.app);
     if (e.chatUrl) { chat.url = e.chatUrl; chat.linkedBy = 'chat'; }
     const goal = canonicalBoardGoalId(e.goalId);
     if (goal && !chat.goalIds.includes(goal)) chat.goalIds.push(goal);

@@ -144,6 +144,8 @@ try {
   await routed.getByText('Claude: Project thread did not take it in time').waitFor({ timeout: 20_000 });
   if (shots) await view.getByTestId('intelligence-messages').screenshot({ path: path.join(shots, 'intelligence-connect-route.png') });
   clock = Date.now();
+  memory.add({ chat: 'Project thread', app: 'chatgpt', kind: 'note', text: 'Same name, another app.' });
+  for (const app of ['chatgpt', 'claude']) await toWhom.locator(`option[value="${app} / Project thread"]`).waitFor({ state: 'attached', timeout: 20_000 });
   await toWhom.selectOption('all');
   assert.equal(memory.list({ goalId: 'g-pilot' }).entries.filter(e => e.text === 'Start with the negative quantity.').at(-1).source, 'operator');
 

@@ -106,6 +106,8 @@ export function createSharedMemory({ file, now = () => new Date() }) {
       if (exact && named.length !== 1) throw fail('MEMORY_ADDRESS_INVALID');
       const next = (Array.isArray(fallback) ? fallback : [fallback]).map(address).filter(a => a.app);
       if (next.length > MAX_NEXT || (next.length && (!recipients.length || kind !== 'todo'))) throw fail('MEMORY_ADDRESS_INVALID');
+      // An app-wide task never returns to the app that wrote it, so that route could never be delivered.
+      if (from && next.some(a => a.app === from && !a.chat)) throw fail('MEMORY_FALLBACK_NEEDS_CHAT');
       if (from) entry.app = from;
       if (recipients.length) entry.to = recipients;
       if (exact) entry.toChat = exact;

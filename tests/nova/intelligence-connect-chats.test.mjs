@@ -206,6 +206,12 @@ test('two chats of one app: only the named chat gets the task and can answer for
   assert.equal(delivery(shared.id).state, 'accepted');
   assert.throws(() => m.add({ text: 'mixed', kind: 'todo', to: ['Claude / A', 'ChatGPT'] }), /MEMORY_ADDRESS_INVALID/);
   assert.throws(() => m.add({ text: 'nobody first', kind: 'todo', fallback: ['ChatGPT'] }), /MEMORY_ADDRESS_INVALID/);
+  assert.throws(() => m.add({ text: 'back to me', kind: 'todo', chat: 'Lead', app: 'claude', to: ['ChatGPT'], fallback: ['Claude'] }), /MEMORY_FALLBACK_NEEDS_CHAT/, 'a route nobody can receive is refused, not used up');
+  const back = m.add({ text: 'to my other chat', kind: 'todo', chat: 'Lead', app: 'claude', to: ['ChatGPT / Same'], fallback: ['Claude / Backup'] });
+  m.add({ text: `RE ${back.id} DECLINED`, chat: 'Same', app: 'chatgpt' });
+  assert.ok(m.deliver('claude', { chat: 'Backup' }).some(x => x.id === back.id), 'an exact chat of the same app can take over');
+  m.add({ text: 'hello', chat: 'Same', app: 'claude' });
+  assert.deepEqual(boardConversation({ memory: m, readTeam: noTeam, now: t }).chats.find(c => c.name === 'Same').apps, ['chatgpt', 'claude'], 'one name in two apps is two addresses');
 });
 
 test('silence hands a task to the next named chat, started work never moves, and the sender is told', () => {

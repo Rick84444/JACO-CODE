@@ -11,6 +11,10 @@ JACO SHALL let a message name an app and a chat in it, and SHALL accept receipts
 - **WHEN** it writes `RE <id> PICKUP` or `RE <id> DONE`
 - **THEN** the state is unchanged and the answer says why
 
+#### Scenario: two apps use one chat name
+- **WHEN** chats in two apps write under the same name
+- **THEN** the board offers each of them as its own recipient
+
 ### Requirement: Reading and taking are separate receipts
 JACO SHALL show read and picked up as different states, and SHALL let one chat hold a task at a time.
 
@@ -24,6 +28,10 @@ A task without a pickup in time SHALL move to the next recipient its sender name
 #### Scenario: nobody is left
 - **WHEN** no further recipient is named
 - **THEN** the board shows it and the chat that sent the task is told once
+
+#### Scenario: a route that cannot be delivered
+- **WHEN** a chat names its own app, without a chat, as the next recipient
+- **THEN** the task is refused with a reason instead of being moved to nobody
 
 #### Scenario: work had started
 - **WHEN** the task was picked up and then went silent, blocked or was given up

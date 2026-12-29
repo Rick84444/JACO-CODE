@@ -11,7 +11,7 @@ import { ReverseGoalCanvas } from './ReverseGoalCanvas';
 // them, and a way back into each chat. It reads what the runtime reports; choosing a plan or step here drives the
 // board's own canvas and cards.
 type Message = { delivery?: Delivery; replyTo?: string; id: string; at: string | null; kind: string; from: string; to: string[]; text: string; goalId: string | null; source: string; on?: string };
-type Chat = { name: string; lastAt: string | null; count: number; url: string | null; linkedBy: 'operator' | 'chat' | null; goalIds: string[]; app?: string | null };
+type Chat = { name: string; lastAt: string | null; count: number; url: string | null; linkedBy: 'operator' | 'chat' | null; goalIds: string[]; apps?: string[] };
 type Subgoal = { id: string; title: string; under: string | null; doneWhen: string; state: string; proof: string; from: string; byOperator: boolean };
 type Breakdown = { goalId: string; intuition: string | null; changedAt?: string | null; subgoals: Subgoal[] };
 type Delivery = { state: string; apps: { app: string; n?: number; state?: string; chat?: string }[]; toChat?: string; next?: { app: string; chat?: string }[]; tried?: { to: string[]; toChat?: string; outcome: string }[] };
@@ -251,7 +251,7 @@ function Write({ goalId, draft, chats, reload }: { goalId: string | null; chats:
   const [next, setNext] = useState('');
   const [sentTo, setSentTo] = useState('');
   // One exact chat is addressed by its app and the name it writes under.
-  const exact = chats.filter(c => c.app && APPS.some(a => a[0] === c.app)).map(c => ({ value: `${c.app} / ${c.name}`, label: `${appName(c.app!)}: ${c.name}` }));
+  const exact = chats.flatMap(c => (c.apps || []).filter(app => APPS.some(a => a[0] === app)).map(app => ({ value: `${app} / ${c.name}`, label: `${appName(app)}: ${c.name}` })));
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => { if (draft) { setText(draft.text); setNote(''); field.current?.focus(); } }, [draft]);
   const [text, setText] = useState('');
