@@ -12,6 +12,8 @@ const AGENT = 'computer:nova';
 const PARK_MS = 120_000;            // how often a parked step is looked at again
 const RECOVERY_GRACE_MS = 600_000;  // time for automatic recovery (retries, the operator's own model change) before the step is replanned
 const VERIFY_GRACE_MS = 300_000;    // time for the claim check before the lane is given to other work
+/** How often the board agent runs. The setting changes the pace only; 0 or an unreadable value means the default. */
+export const novaBoardTickMs = value => { const ms = Number(value); return Number.isFinite(ms) && ms > 0 ? Math.max(2_000, ms) : 15_000; };
 const asArray = value => Array.isArray(value) ? value : [];
 // `acceptance` stays: a Nova coding contract requires its acceptance criteria.
 const BOARD_ONLY_KEYS = new Set(['required_capabilities', 'consequence', 'external_spend', 'project_root', 'allowed_tasks']);
@@ -101,7 +103,7 @@ export function classifyNovaMission(mission, { now = Date.now() } = {}) {
 
 // An observation of the existing scheduler, not an execution or authority receipt.
 // Never copy a mission ID, lease, payload, or exception text into this status.
-const IDLE_REASONS = new Set(['NO_EXECUTABLE_MOVE','WAITING_ON_OPERATOR_APPROVAL','WAITING_PLANNING_RECOVERY','WAITING_FOR_CAPABLE_EXECUTOR']);
+const IDLE_REASONS = new Set(['NO_EXECUTABLE_MOVE','WAITING_ON_OPERATOR_APPROVAL','WAITING_FOR_CAPABLE_EXECUTOR']);
 function tickObservation(result, at) {
   if (result?.idle) return {state:'IDLE',reason:IDLE_REASONS.has(result.idle)?result.idle:'IDLE_REASON_UNOBSERVED',observedAt:at};
   if (result?.failed) return {state:'FAILED',reason:'BOARD_HANDOFF_FAILED',observedAt:at};

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createScheduledAgentBoard } from '../../runtime/src/server/connected/scheduledAgentBoard.mjs';
-import { createNovaBoardAgent, classifyNovaMission, novaSpecForMove } from '../../runtime/src/server/connected/novaBoardAgent.mjs';
+import { createNovaBoardAgent, classifyNovaMission, novaSpecForMove, novaBoardTickMs } from '../../runtime/src/server/connected/novaBoardAgent.mjs';
 import { DurableMissionBus } from '../../runtime/src/server/connected/durableMissionBus.mjs';
 import { NovaMissionControl } from '../../runtime/src/server/connected/novaMissionControl.mjs';
 import { projectNodeContract } from '../../gateway/src/seer-project.mjs';
@@ -341,4 +341,10 @@ test('Nova board clock distinguishes disabled, never-run, started, waiting and f
   const bad=createNovaBoardAgent({board:{view:()=>({assignments:[]}),activate:()=>{throw Error('private token and payload');}},novaMissions:nova,now:()=>now});
   await assert.rejects(bad.tick(),/private token and payload/);
   assert.deepEqual(bad.status(),{state:'FAILED',reason:'TICK_EXCEPTION',observedAt:now});
+});
+
+test('the tick setting changes the pace and can never switch the board agent off', () => {
+  for (const value of [undefined, '', '0', '-5', 'off', 'NaN']) assert.equal(novaBoardTickMs(value), 15000, String(value));
+  assert.equal(novaBoardTickMs('30000'), 30000);
+  assert.equal(novaBoardTickMs('10'), 2000);
 });

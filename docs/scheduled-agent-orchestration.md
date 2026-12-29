@@ -68,4 +68,5 @@ control lease.
    evidence. An uncertain outcome fails the move and is never retried blindly.
 
 Configuration (runtime): `JACO_AGENT_LEASE_SECONDS` sets the lease length, and
-`JACO_NOVA_BOARD_TICK_MS` sets the Nova tick (default 15000; 0 turns it off).
+`JACO_NOVA_BOARD_TICK_MS` sets the Nova tick (default 15000). It cannot turn Nova off;
+pause a goal on the Gameboard to hold its work back.

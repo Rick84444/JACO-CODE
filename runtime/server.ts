@@ -178,7 +178,7 @@ import { localMemoryActivity } from './src/server/connected/localMemoryActivity.
 import { createToolWorkshop, reportToMemory, workshopConsent } from './src/server/connected/toolWorkshop.mjs';
 import { agentName } from './src/server/connected/toolWorkshopAssignments.mjs';
 import { createScheduledAgentBoard } from './src/server/connected/scheduledAgentBoard.mjs';
-import { createNovaBoardAgent } from './src/server/connected/novaBoardAgent.mjs';
+import { createNovaBoardAgent, novaBoardTickMs } from './src/server/connected/novaBoardAgent.mjs';
 import { createGoalPursuit } from './src/server/connected/goalPursuit.mjs';
 import { synchronizeAuraHarnessModel } from "../agents/lib/aura-harness-model-choice.mjs";
 import { CHATGPT_PLAN, assertPlanAuthority, isInternalPlanRequest, resolveAuraChatChoice, describeModelBlocker } from "../agents/lib/plan-model-authority.mjs";
@@ -3450,14 +3450,15 @@ const notifyPhone = async (action) => {
   // Lease expiry runs on the runtime's own clock, so a vanished agent cannot hold a move.
   setInterval(() => { try { agentBoard.sweep(); } catch { /* retried on the next tick and on every activation */ } }, 60_000).unref();
   // Nova is one agent on the board: on its own schedule it takes the next move and runs it as a Nova
-  // mission. JACO_NOVA_BOARD_TICK_MS=0 turns it off; other agents still work the board.
-  const NOVA_BOARD_TICK_MS = Number(process.env.JACO_NOVA_BOARD_TICK_MS ?? 15_000);
-  const novaBoardAgent = createNovaBoardAgent({ board: agentBoard, novaMissions: connectedRuntime.novaMissions, enabled: NOVA_BOARD_TICK_MS > 0,
+  // mission. JACO_NOVA_BOARD_TICK_MS only sets the pace: a forgotten 0 once left every goal waiting unseen.
+  // To hold work back, pause the goal on the Gameboard, where the pause is visible.
+  const NOVA_BOARD_TICK_MS = novaBoardTickMs(process.env.JACO_NOVA_BOARD_TICK_MS);
+  const novaBoardAgent = createNovaBoardAgent({ board: agentBoard, novaMissions: connectedRuntime.novaMissions,
     onEvent: (event: any) => { try { seerLiveWorkstream.record({ actor: 'Nova', type: event.type, message: `${event.type}${event.reason ? ': ' + event.reason : ''}`,
       verified: event.type === 'nova_agent.verified', receipt: { assignmentId: event.assignmentId ?? null, novaMissionId: event.novaMissionId ?? null } }); } catch { /* the board keeps its own state */ } } });
-  if (NOVA_BOARD_TICK_MS > 0) setInterval(() => { novaBoardAgent.tick().catch((error: any) => {
+  setInterval(() => { novaBoardAgent.tick().catch((error: any) => {
     try { seerLiveWorkstream.record({ actor: 'Nova', type: 'nova_agent.error', message: String(error?.message || error).slice(0, 300), verified: false, receipt: {} }); } catch { /* retried next tick */ }
-  }); }, Math.max(2_000, NOVA_BOARD_TICK_MS)).unref();
+  }); }, NOVA_BOARD_TICK_MS).unref();
   // A goal goes on until it is met: a failed plan is tried again, a failed step gets another approach, and a finished
   // plan is compared with what the operator asked for. The planner is SEER in every case. JACO Lite has no planner.
   const goalPursuit = createGoalPursuit({ board: agentBoard,

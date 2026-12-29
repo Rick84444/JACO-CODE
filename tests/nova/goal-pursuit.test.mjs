@@ -168,7 +168,7 @@ test('RC4: standing back for a newer goal uses no working time, also after a res
   f.control.release(old, { owner: 'nova', token });
 });
 
-test('RC2: three steps from before the working-time budget cannot close the lane', async t => {
+test('RC2: three parked steps cannot close the lane', async t => {
   const f = fixture(t), stuck = [];
   // As found on an installed 0.25.30: parked before any step ran, wall-clock budget long gone, model replaced since.
   for (const id of ['one', 'two', 'three']) {
@@ -179,12 +179,10 @@ test('RC2: three steps from before the working-time budget cannot close the lane
     assert.equal((await f.agent.tick()).deferred, started);
   }
   f.goal('fresh', [step('b')]);
-  assert.equal((await f.agent.tick()).idle, 'WAITING_PLANNING_RECOVERY', 'the reported state: nothing new starts');
+  const { started } = await f.agent.tick();
+  assert.equal(f.control.get(started).metadata.parent.graphId, 'goal:fresh', 'the reported state no longer stops new work');
   f.model = { provider: 'chatgpt-plan', model: 'second', by: 'operator' };
   f.now += 3 * 24 * 60 * MIN; f.restart();
-  let started = null;
-  for (let i = 0; i < 5 && !started; i++) started = (await f.agent.tick()).started;
-  assert.equal(f.control.get(started).metadata.parent.graphId, 'goal:fresh');
   for (const id of stuck) assert.equal(f.control.get(id).receipts.length, 0, 'nothing was run on their behalf');
 });
 

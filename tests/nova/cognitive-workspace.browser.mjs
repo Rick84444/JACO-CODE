@@ -302,7 +302,6 @@ try {
     assert.equal(await english.evaluate(() => document.documentElement.lang),'en','English must be the default on a fresh browser');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Work',exact:true}).waitFor();
     await english.getByRole('textbox',{name:'Message to JACO'}).fill('Debug the code and run tests');
-    await english.getByTestId('ic-route').getByRole('button').click();
     assert.equal(await english.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'true');
     await english.getByRole('textbox',{name:'Message to JACO'}).fill('Keep the same Aura draft');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Runtime details',exact:true}).click();
@@ -328,7 +327,7 @@ try {
     await composer.fill('Fixa koden och testa ändringen?');
     assert.equal(await english.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'false');
     assert.equal(languageWrites,2);
-    passed('Language retry and opt-in handoff survive reload while questions stay in chat');
+    passed('Language retry survives reload; missions go to the background and questions stay in chat');
     passed('New IDE sessions default to English; Swedish toggle persists across reload');
   } finally { await english.close(); }
   // The host can be paired while the workspace access endpoint is temporarily down.
@@ -1070,7 +1069,7 @@ try {
   await input().fill('Granska modulen och testa den?');
   assert.equal(await page.getByTestId('ic-route').count(),0);
   await input().fill('Granska modulen och testa den');
-  await page.getByTestId('ic-route').getByRole('button').click();
+  assert.equal(await page.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'true','no switch has to be turned on first');
   await screenshot('intelligence-connected');
   await input().press('Enter');
   const receipt=page.getByTestId('ic-receipt').filter({hasNotText:'blocked-model'}).last();

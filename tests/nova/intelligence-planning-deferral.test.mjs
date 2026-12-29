@@ -63,7 +63,7 @@ test('deferral cannot hide in-flight uncertain actions or serve as a completion'
 });
 
 
-test('provider outage is bounded to three parked board bindings; operator-held work stays held',async t=>{
+test('parked steps never close the lane for ready goals; operator-held work stays held',async t=>{
  const s=fixture(t);
  for(const name of ['one','two','three','four'])s.add(name);
  s.board.createMission({id:'goal:held',title:'Held',objective:'Operator decision',moves:[{key:'pay',title:'Pay',objective:'Pay invoice',contract:{consequence:'FINANCIAL',external_spend:5}}]});
@@ -73,15 +73,15 @@ test('provider outage is bounded to three parked board bindings; operator-held w
   const lease=s.control.claim(id,'nova','nova');s.control.release(id,{owner:'nova',token:lease.token,deferredCode:'MODEL_TEMPORARILY_LIMITED'});
   assert.equal((await s.agent.tick()).deferred,id);
  }
- assert.equal((await s.agent.tick()).idle,'WAITING_PLANNING_RECOVERY');
- assert.equal(s.bus.listMissions(100).length,3);assert.equal(s.board.mission('goal:held').moves[0].status,'HELD');
- const parked=s.board.view().assignments.filter(a=>a.outcome==='PLANNING_DEFERRED');assert.equal(parked.length,3);
- assert.equal(s.board.view().missions.flatMap(m=>m.moves).filter(m=>m.status==='READY').length,1);
  const waiting=withObservedBoardExecutors(s.board.view(),id=>s.control.get(id),{now:s.now()}).find(m=>m.moves[0].status==='READY');
- assert.equal(boardMissionPlan(waiting,{now:s.now()}).pickup.cause,'WAITING_PLANNING_RECOVERY');
- assert.equal(boardMissionPlan(waiting,{now:s.now()}).nodes[0].status,'READY','another agent can still take it');
- s.advance(121000);assert.equal((await s.agent.tick()).waiting,ids[0]);
- assert.equal(s.bus.listMissions(100).length,3);assert.equal(s.control.current('nova').id,ids[0]);
+ assert.equal(boardMissionPlan(waiting,{now:s.now()}).pickup.cause,'QUEUED_FOR_EXECUTOR','the board shows it as next in turn');
+ const fourth=(await s.agent.tick()).started;assert.ok(fourth,'a fourth goal starts while three are parked');
+ assert.equal(s.bus.listMissions(100).length,4);assert.equal(s.board.mission('goal:held').moves[0].status,'HELD');
+ const parked=s.board.view().assignments.filter(a=>a.outcome==='PLANNING_DEFERRED');assert.equal(parked.length,3);
+ const lease=s.control.claim(fourth,'nova','nova');s.control.release(fourth,{owner:'nova',token:lease.token,deferredCode:'MODEL_TEMPORARILY_LIMITED'});
+ assert.equal((await s.agent.tick()).deferred,fourth);
+ s.advance(121000);assert.equal((await s.agent.tick()).waiting,ids[0],'the parked steps are still resumed in order');
+ assert.equal(s.bus.listMissions(100).length,4);assert.equal(s.control.current('nova').id,ids[0]);
 });
 
 
