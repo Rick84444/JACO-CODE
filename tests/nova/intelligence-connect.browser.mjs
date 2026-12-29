@@ -22,6 +22,7 @@ const say = (minutesAgo, entry) => { clock = Date.now() - minutesAgo * 60_000; m
 say(240, { chat: 'Research chat', kind: 'fact', goalId: 'g-pilot', text: 'Three small firms still copy hours from paper into a spreadsheet.' });
 say(35, { chat: 'Claude', kind: 'todo', goalId: 'g-pilot', chatUrl: 'https://claude.ai/chat/synthetic-1', text: JSON.stringify({ goalId: 'g-pilot', step: 'Check the invoice sample', state: 'WORKING', next: 'Add a negative quantity' }) });
 say(12, { chat: 'ChatGPT', kind: 'result', goalId: 'g-pilot', text: 'The sample passed its own seven checks. ' + 'Three added error cases were not stopped and need a rule each. '.repeat(5) });
+say(5, { chat: 'Project thread', app: 'claude', kind: 'note', text: 'Ready for the next task.' });
 say(4, { chat: 'Muse', kind: 'note', goalId: 'g-site', text: 'Install page read back: the download link works.' });
 // What the goal needs, in two chats' notes: the tree grows from the intuition down.
 say(60, { chat: 'Research chat', goalId: 'g-pilot', text: JSON.stringify({ subgoals: [
@@ -49,7 +50,7 @@ app.get('/api/aura/gameboard/team', (_q, res) => ok(res, { connected: true, paus
 app.get('/api/aura/gameboard/conversation', (_q, res) => ok(res, boardConversation({ memory, readTeam: () => { if (teamDown) throw new Error('down'); return { talk: [] }; } })));
 const write = run => (req, res) => { try { clock = Date.now(); ok(res, run(req.body)); } catch (e) { res.status(e.status || 500).json({ success: false, error: e.message }); } };
 app.post('/api/aura/gameboard/conversation/link', write(b => ({ link: memory.linkChat(b) })));
-app.post('/api/aura/gameboard/conversation/message', write(b => ({ entry: memory.add({ text: b.text, goalId: b.goalId, kind: 'todo', chat: 'Operator', source: 'operator', to: b.to }) })));
+app.post('/api/aura/gameboard/conversation/message', write(b => ({ entry: memory.add({ text: b.text, goalId: b.goalId, kind: 'todo', chat: 'Operator', source: 'operator', to: b.to, fallback: b.fallback }) })));
 app.use('/api', (_q, res) => res.status(503).json({ success: false, error: 'TEST_ENDPOINT_UNAVAILABLE' }));
 const dist = process.env.JACO_UI_DIST || path.join(release, 'dist');
 app.use(express.static(dist));
@@ -128,6 +129,22 @@ try {
   memory.add({ chat: 'ChatGPT', app: 'chatgpt', kind: 'result', text: `RE ${handed.id} DONE: the rule stops negative quantities, 9 of 9 checks pass` });
   await stage.getByText('ChatGPT reports it done').waitFor({ timeout: 20_000 });
   if (shots) await view.getByTestId('intelligence-messages').screenshot({ path: path.join(shots, 'intelligence-connect-task.png') });
+  // One exact chat, and who gets it otherwise: silence moves the task, and the board says where it went.
+  const [toWhom, otherwise] = [view.locator('.jaco-ic-to select').nth(0), view.locator('.jaco-ic-to select').nth(1)];
+  await toWhom.selectOption('claude / Project thread');
+  await otherwise.selectOption('chatgpt');
+  await view.locator('.jaco-ic-write input').fill('Read the offer back.');
+  await view.locator('.jaco-ic-write button').click();
+  const routed = messages.locator('li').filter({ hasText: 'Read the offer back.' }).first();
+  await routed.getByText('Claude: Project thread').waitFor();
+  assert.match(await routed.locator('.jaco-ic-route').innerText(), /Next: ChatGPT/);
+  assert.deepEqual(memory.deliver('claude', { chat: 'Another chat' }), []);
+  clock = Date.now() + 31 * 60_000;
+  assert.equal(memory.deliver('chatgpt', { chat: 'ChatGPT' })[0].text, 'Read the offer back.');
+  await routed.getByText('Claude: Project thread did not take it in time').waitFor({ timeout: 20_000 });
+  if (shots) await view.getByTestId('intelligence-messages').screenshot({ path: path.join(shots, 'intelligence-connect-route.png') });
+  clock = Date.now();
+  await toWhom.selectOption('all');
   assert.equal(memory.list({ goalId: 'g-pilot' }).entries.filter(e => e.text === 'Start with the negative quantity.').at(-1).source, 'operator');
 
   if (shots) await view.screenshot({ path: path.join(shots, 'intelligence-connect-desktop.png') });

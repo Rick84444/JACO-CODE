@@ -746,6 +746,38 @@ test('a task written on the board reaches the addressed chat with its next answe
   assert.deepEqual(seen.structuredContent.inbox.messages.map(m => [m.kind, m.from, m.fromOwner]), [['message', 'Work chat', false]]);
 });
 
+test('a task for one exact chat passes another chat of the same app, and an incomplete address is reported', async () => {
+  const memory = createSharedMemory({ file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-exact-')), 'm.json') });
+  const w = world();
+  let old = false;
+  const pc = await w.pc('owner', async rpc => {
+    const { toChat, fallback, ...known } = rpc.body || {};
+    const body = rpc.body?.inbox ? { inbox: memory.deliver(rpc.body.inbox, { chat: rpc.body.chat }) } : rpc.path.endsWith('/memory/write') ? { entry: memory.add({ ...(old ? known : rpc.body), source: 'assistant' }) }
+      : { entries: [], total: 0, plans: [] };
+    const mail = memory.waitingApps();
+    return { status: 200, body: { success: true, ...body }, ...(mail.length ? { mail } : {}) };
+  });
+  const chatgpt = (await w.connect('owner')).tokens.access_token, claude = (await w.connect('owner', { client: 'https://claude.ai/oauth/mcp-oauth-client-metadata', redirect: 'https://claude.ai/api/mcp/auth_callback' })).tokens.access_token;
+  const sent = (await w.call(chatgpt, 'jaco_memory_write', { text: 'Finish the draft', kind: 'todo', chat: 'Screen Lab', goalId: 'g1', to: 'Claude / Project thread', fallback: 'ChatGPT / Backup; Meta Muse' })).structuredContent;
+  assert.deepEqual([sent.handedTo, sent.toChat, sent.warnings], [['claude'], 'Project thread', undefined]);
+  const nameless = (await w.call(claude, 'jaco_plan')).structuredContent.inbox;
+  assert.deepEqual(nameless.messages.map(m => [m.id, m.kind, m.forChat]), [[sent.id, 'notice', 'Project thread']]);
+  assert.doesNotMatch(JSON.stringify(nameless), /Finish the draft/);
+  assert.equal((await w.call(claude, 'jaco_memory_read', { chat: 'VS Code' })).structuredContent.inbox, undefined);
+  const wrong = (await w.call(claude, 'jaco_memory_write', { text: `RE ${sent.id} PICKUP: mine`, chat: 'VS Code' })).structuredContent;
+  assert.deepEqual([wrong.answerRefused, wrong.answered], ['WRONG_CHAT', undefined]);
+  assert.match(wrong.message, /does not count/);
+  const right = (await w.call(claude, 'jaco_memory_read', { chat: 'Project thread' })).structuredContent.inbox;
+  assert.deepEqual(right.messages.map(m => [m.kind, m.text]), [['task', 'Finish the draft']]);
+  assert.equal((await w.call(claude, 'jaco_memory_write', { text: `RE ${sent.id} PICKUP: starting`, chat: 'Project thread' })).structuredContent.answered, sent.id);
+  const lost = (await w.call(chatgpt, 'jaco_memory_write', { text: 'For nobody', kind: 'todo' })).structuredContent;
+  assert.deepEqual([lost.saved, lost.warnings.map(x => x.split(':')[0])], [true, ['NO_RECIPIENT', 'NO_GOAL']]);
+  old = true;
+  const older = (await w.call(chatgpt, 'jaco_memory_write', { text: 'Older computer', kind: 'todo', goalId: 'g1', to: 'Claude / Project thread', fallback: 'Meta Muse' })).structuredContent;
+  assert.deepEqual([older.handedTo, older.toChat, older.warnings.map(x => x.split(':')[0])], [['claude'], null, ['EXACT_CHAT_NOT_SUPPORTED', 'FALLBACK_NOT_SAVED']]);
+  assert.ok(pc.seen.length);
+});
+
 test('shared memory and plan comments reach the computer through the memory scope only', async () => {
   const w = world();
   const pc = await w.pc('owner', async rpc => rpc.path.endsWith('/memory/read')
