@@ -140,11 +140,13 @@ export function digest(text, max) {
   return `${head}\n[... key lines of the rest:]\n${keys.join('\n')}`;
 }
 
-export function judgeRequest(ruleResult, receipts, { maxClaims = 12, totalChars = 9000 } = {}) {
+const OBJECTIVE_PROMPT = ' You also get the OBJECTIVE of the step and the agent\'s ANSWER. Judge from the excerpts alone whether the objective was actually achieved, not whether the answer says so. Add to the JSON: "objective":{"verdict":"met|not_met|unclear","why":"short reason naming what the excerpts show or lack"}. A plan, an intention or a partial result is not_met. An objective that only asks to find something out is met when the excerpts show the finding.';
+
+export function judgeRequest(ruleResult, receipts, { maxClaims = 12, totalChars = 9000, objective = null, answer = '' } = {}) {
   const byStep = new Map(receipts.map(r => [stepOf(r), r]));
   const claims = ruleResult.claims.filter(c => c.cites.length && !c.unsupported.length).slice(0, maxClaims);
-  if (!claims.length) return null;
-  const steps = [...new Set(claims.flatMap(c => c.cites))].filter(n => byStep.has(n));
+  const steps = [...new Set([...claims.flatMap(c => c.cites), ...(objective ? citedSteps(answer) : [])])].filter(n => byStep.has(n));
+  if (!claims.length && !(objective && steps.length)) return null;
   // Each excerpt is sent once, and the claims refer to it: the prompt must fit a free tier.
   const budget = Math.max(600, Math.floor(totalChars / Math.max(1, steps.length)));
   const evidence = steps.map(n => {
@@ -153,7 +155,16 @@ export function judgeRequest(ruleResult, receipts, { maxClaims = 12, totalChars 
     return `[#${n}] ${r.type} ${JSON.stringify(r.input || {})}${r.result?.truncated ? ' (output was cut when recorded)' : ''}\n${digest(body, budget)}`;
   }).join('\n\n');
   const list = claims.map(c => `C${c.i}: ${c.text.replace(CITE_BRACKET, '').trim()} (evidence ${c.cites.map(n => `#${n}`).join(', ')})`).join('\n');
-  return { claims: claims.map(c => c.i), system: JUDGE_PROMPT, user: `Evidence excerpts:\n${evidence}\n\nClaims:\n${list}` };
+  return { claims: claims.map(c => c.i), objective: Boolean(objective), system: JUDGE_PROMPT + (objective ? OBJECTIVE_PROMPT : ''),
+    user: `Evidence excerpts:\n${evidence}\n\nClaims:\n${list || '(none)'}${objective ? `\n\nOBJECTIVE:\n${String(objective).slice(0, 1500)}\n\nANSWER:\n${String(answer).slice(0, 1500)}` : ''}` };
+}
+
+// The judge's answer to "was the objective achieved". Anything but a clear answer has not shown that it was.
+export function parseObjective(text) {
+  let given = null;
+  try { given = JSON.parse(/\{[\s\S]*\}/.exec(String(text || ''))[0]).objective; } catch { /* no usable answer */ }
+  return ['met', 'not_met', 'unclear'].includes(given?.verdict) ? { verdict: given.verdict, why: String(given.why || '').slice(0, 300) }
+    : { verdict: 'unclear', why: 'the judge gave no verdict on the objective' };
 }
 
 export function parseVerdicts(text, claimIds) {
@@ -220,21 +231,24 @@ async function askJudge(judge, request, fetchImpl, timeoutMs = Infinity) {
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`JUDGE_HTTP_${res.status}`);
-  return parseVerdicts(body?.choices?.[0]?.message?.content, request.claims);
+  const content = body?.choices?.[0]?.message?.content;
+  return { verdicts: parseVerdicts(content, request.claims), objective: request.objective ? parseObjective(content) : null };
 }
 
 // The full check. ok is false when a fact was found in no receipt or a claim was contradicted; a judge
 // that could not run leaves those claims unjudged (reported), never approved by default reasoning.
-export async function checkClaims(answer, receipts = [], { env = process.env, fetchImpl = fetch, exclude = [], maxJudgeMs = Infinity } = {}) {
+export async function checkClaims(answer, receipts = [], { env = process.env, fetchImpl = fetch, exclude = [], maxJudgeMs = Infinity, objective = null } = {}) {
   const rules = checkClaimsByRules(answer, receipts);
-  const request = judgeRequest(rules, receipts);
-  let judge = null, verdicts = [], judgeError = null;
+  // With an objective (a step of a goal) the answer must also rest on a verified step and achieve the objective.
+  const uncited = Boolean(objective) && !citedSteps(answer).some(n => receipts.some(r => stepOf(r) === n && r.ok === true && r.verified === true));
+  const request = uncited ? null : judgeRequest(rules, receipts, { objective, answer });
+  let judge = null, verdicts = [], judgeError = null, achieved = objective ? { verdict: 'unjudged', why: '' } : null;
   if (request) {
     const deadline = Date.now() + maxJudgeMs;
     for (const candidate of judgeCandidates(env, { exclude })) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) { judgeError = 'JUDGE_DEADLINE_EXCEEDED'; break; }
-      try { verdicts = await askJudge(candidate, request, fetchImpl, remaining); judge = `${candidate.name}/${candidate.model}`; judgeError = null; break; }
+      try { const reply = await askJudge(candidate, request, fetchImpl, remaining); verdicts = reply.verdicts; if (objective) achieved = reply.objective; judge = `${candidate.name}/${candidate.model}`; judgeError = null; break; }
       catch (error) { judgeError = String(error?.message || error).slice(0, 160); }
     }
   }
@@ -250,6 +264,7 @@ export async function checkClaims(answer, receipts = [], { env = process.env, fe
       ...rules.unsupportedActions.map(a => ({ claim: a.claim, why: `${a.tool} has no succeeded and verified receipt (${a.failed} of ${a.receipts} failed)`, text: a.text })),
     ],
     unclear: verdicts.filter(v => v.verdict === 'unclear').length,
-    ok: rules.unsupportedFacts.length === 0 && contradicted.length === 0 && rules.unsupportedActions.length === 0,
+    ...(objective ? { uncited, objective: achieved } : {}),
+    ok: !uncited && !['not_met', 'unclear'].includes(achieved?.verdict) && rules.unsupportedFacts.length === 0 && contradicted.length === 0 && rules.unsupportedActions.length === 0,
   };
 }

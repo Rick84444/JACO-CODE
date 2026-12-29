@@ -285,7 +285,7 @@ export async function runAgentMission({
   const recoverStalledStrategy = reason => {
     // Graph missions have a bounded, durable SEER repair path, preserving the
     // original contract, approval constraints, receipts and replan budget.
-    if (mission.source === 'seer-mission-graph' && mission.metadata?.parent?.graphId) {
+    if (['seer-mission-graph', 'gameboard'].includes(mission.source) && mission.metadata?.parent?.graphId) {
       return end({ replanRequested: true, recovery: 'REPLAN_GRAPH', reason },
         { replanRequest: { reason, subgoals: [] } });
     }
