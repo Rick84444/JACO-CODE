@@ -3481,17 +3481,23 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/gameboard/missions/:id/moves/:key/retry', requireLocalUi, workshopRoute(req => ({ mission: agentBoard.retryMove(String(req.params.id), String(req.params.key), { objective: req.body?.objective }) })));
   app.post('/api/aura/gameboard/missions/:id/prioritize', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.prioritizeMission(String(req.params.id)) })));
   // Holding a goal back is always allowed; letting it start again is the operator's own act in the interface.
-  // A Nova mission already running for the goal is paused with it and finishes only the action it is in.
+  // A Nova mission already running for the goal is paused with it and finishes only the action it is in. Resuming the
+  // goal lifts only the pause the goal set: a mission the operator paused by itself stays paused.
+  const GOAL_PAUSE_NOTE = 'The operator paused the goal on the Gameboard.';
   const setGoalPaused = (goal: string, paused: boolean) => {
     const mission = agentBoard.setMissionPaused(goal, paused);
     for (const a of agentBoard.view().assignments) {
       if (a.mission_id !== goal || !['ACTIVE', 'INTERRUPTED'].includes(a.state)) continue;
       const id = /^nova:(mission-[A-Za-z0-9_.:-]+)$/.exec(String(a.handoff?.executor_ref || ''))?.[1];
       if (!id) continue;
-      const nova = connectedRuntime.novaMissions.get(id);
+      let nova: any;
+      // A binding to a mission that no longer exists has nothing to pause; the goal's other missions still do.
+      try { nova = connectedRuntime.novaMissions.get(id); }
+      catch (error: any) { if (error?.message === 'NOVA_MISSION_NOT_FOUND') continue; throw error; }
       if (nova.cancelRequested || ['DONE', 'CANCELLED'].includes(nova.status)) continue;
-      if (paused) connectedRuntime.novaMissions.pause(id, 'The operator paused the goal on the Gameboard.');
-      else if (nova.paused) connectedRuntime.novaMissions.resumePaused(id, 'The operator resumed the goal on the Gameboard.');
+      if (paused) connectedRuntime.novaMissions.pause(id, GOAL_PAUSE_NOTE);
+      else if (nova.paused && connectedRuntime.bus.lastMissionEvent(id, 'NOVA_OPERATOR_PAUSE')?.payload?.note === GOAL_PAUSE_NOTE)
+        connectedRuntime.novaMissions.resumePaused(id, 'The operator resumed the goal on the Gameboard.');
     }
     return { mission };
   };
