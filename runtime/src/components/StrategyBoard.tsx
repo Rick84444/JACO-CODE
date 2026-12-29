@@ -400,7 +400,7 @@ function Card({ label, onClose, children }: { label: string; onClose: () => void
 }
 
 // Works for a goal that has not started too: there is no mission to pause yet.
-function GoalPause({ plan, onDone }: { plan: Plan; onDone: () => void }) {
+function GoalPause({ plan, onDone }: { key?: string; plan: Plan; onDone: () => void }) {
   const { tr } = useUiLanguage();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
