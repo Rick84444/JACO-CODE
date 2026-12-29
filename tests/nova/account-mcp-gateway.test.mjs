@@ -2771,3 +2771,35 @@ test('verified jaco_plan projects only fixed Nova board tick status and timestam
  observation={state:'unknown private payload',observedAt:1700000000000};
  assert.equal((await w.call(token,'jaco_plan')).structuredContent.novaBoardTick,undefined);
 });
+
+test('a window choice whose state cannot be read refuses the call and never opens the ordinary path', async () => {
+  const {createMcpGateway}=await import('../../site/jacocode.com/mcp-gateway.mjs');
+  const now=Date.now(), bearer='f'.repeat(60), sent=[];
+  const token={sub:'synthetic-owner',exempt:true,grant:'fixture-grant',expiresAt:now+3600000,scopes:['jaco.read','jaco.tools','jaco.write']};
+  const gateway=active=>createMcpGateway({origin:ORIGIN,verify:async()=>token,screenTerms:async()=>true,
+    reviewerPreviewConfig:JSON.stringify({subject:token.sub,deviceId:PC,issuedAtMs:now-1000,expiresAtMs:now+600000,tools:['jaco_see']}),
+    reviewerPreviewActive:active,ownerSelectedView:{grant:token.grant,revision:'r',image:false},
+    link:()=>({hosts:async()=>[{deviceId:PC,online:true}],call:async(method,path)=>{sent.push(path);return path==='/api/runtime/identity'?identityFixture():{status:200,body:{viewId:'view-0123456789ab',elements:[]}};}})});
+  const see=async(g,args)=>(await(await g.handle(new Request(ORIGIN+'/mcp',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bearer},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jaco_see',arguments:args}})}))).json()).result;
+  for(const active of [async()=>{throw Error('SIMULATED');},async()=>false])for(const args of [{computer:PC},{computer:PC,window:'99'}]){
+    const result=await see(gateway(active),args);
+    assert.equal(result.isError,true);assert.equal(result.structuredContent.error,'TOOL_NOT_VERIFIED');
+  }
+  assert.ok(!sent.some(path=>path.includes('screen-see')),'nothing was read from any window');
+});
+
+test('the owner sees no window while the stored choice cannot be read', async () => {
+  const sub='owner-choice-unread', w=world({LINK_OWNER_EMAIL:sub+'@example.invalid'}), token=(await w.connect(sub)).tokens.access_token;
+  const pc=await w.pc(sub,async rpc=>rpc.path==='/api/runtime/identity'?identityFixture():{status:200,body:{success:true,viewId:'view-0123456789ab',elements:[]}});
+  assert.equal((await w.call(token,'jaco_see')).structuredContent.state,'OBSERVED');
+  const room=w.env.LINK_ROOMS.objects.get('account:'+sub), real=room.object.fetch.bind(room.object), before=pc.seen.length;
+  room.object.fetch=async(input,init)=>{
+    const request=input instanceof Request?input:new Request(input,init);
+    if(new URL(request.url).pathname==='/oauth/grants'&&/readSelectedScreenView/.test(await request.clone().text()))throw Error('SIMULATED');
+    return real(request);
+  };
+  assert.equal((await w.call(token,'jaco_see')).structuredContent.error,'STATE_UNAVAILABLE');
+  room.object.fetch=real;
+  assert.equal(pc.seen.length,before);
+});
