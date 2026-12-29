@@ -20,7 +20,7 @@ export function retryableInference(error) {
 
 const parked=new Map();
 // Retry only inference. Never call the enclosing turn, submit a goal or run tools here.
-export async function inferWithReserves(primary, {catalog,complete,approved=approvedProviders,current,now=Date.now,onSwitch=()=>{}}) {
+export async function inferWithReserves(primary, {catalog,complete,approved=approvedProviders,current,now=Date.now,onSwitch=(_receipt)=>{}}) {
   const ids=approved();
   if (!ids.includes(primary.providerId)||ids.length<2) return complete(primary);
   const routes=[primary];
