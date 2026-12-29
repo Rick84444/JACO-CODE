@@ -168,7 +168,9 @@ export function canonicalPlanRows({ graphs = [], boardMissions = [], intake = []
   const boardIds = new Set(boardMissions.map(m => String(m.id).replace(/^goal:/, '')));
   const merged = [...boardMissions, ...graphs.filter(g => !boardIds.has(String(g.id).replace(/^goal:/, '')) && !boardIds.has(g.policy?.strategic_goal_id))];
   const shown = goalsToShow(merged, comments, 10, since);
-  const awaiting = awaitingPlans(shown, intake, comments, { since }).map(row => {
+  // A finished goal outside the shown window is not waiting for a plan (2026-12-29: verified goals read as never picked up).
+  const ended = merged.filter(m => ENDED_GOAL.has(m.status));
+  const awaiting = awaitingPlans([...shown, ...ended], intake, comments, { since }).map(row => {
     // Why an accepted goal has no plan yet, from the planner's own last answer.
     const p = row.status === 'REVIEW_ONLY_NOT_DISPATCHED' ? null : planningState(row.id);
     if (!p?.error) return row;
