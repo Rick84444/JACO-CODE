@@ -96,7 +96,7 @@ export function gameboardProjection({
     return {
       identity, numericId: gameboardNumericId('mission', identity),
       objective: clipped(p.intuition || p.objective || p.title, 500), status: clipped(p.status, 32),
-      source: p.source || 'CANONICAL_PLAN', pickup: p.pickup || null,
+      source: p.source || 'CANONICAL_PLAN', pickup: p.pickup || null, pausedAt: p.pausedAt || null,
       nodes: list(p.nodes).map(n => ({
         identity: clipped(n.key, 160), numericId: gameboardNumericId('move', identity + ':' + clipped(n.key, 160)),
         title: clipped(n.title, 220), status: clipped(n.status, 32),

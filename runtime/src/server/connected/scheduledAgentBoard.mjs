@@ -127,6 +127,7 @@ export function createScheduledAgentBoard({
   addColumn('board_missions', 'requested_at', 'INTEGER');      // when the operator last asked for this goal
   addColumn('board_missions', 'goal_check', 'TEXT');           // PENDING until the finished goal is checked, then MET
   addColumn('board_missions', 'goal_check_reason', 'TEXT');
+  addColumn('board_missions', 'paused_at', 'INTEGER');         // set while the operator holds this goal back
   addColumn('board_moves', 'result', 'TEXT');                  // the verified answer of the step
   addColumn('board_moves', 'proposed_steps', 'TEXT');          // the executor's own split of a step it could not finish
 
@@ -211,7 +212,7 @@ export function createScheduledAgentBoard({
   function pursuitQueue() {
     const unplanned = db.prepare("SELECT mission_id FROM board_pursuit WHERE state='PLAN' AND mission_id NOT IN (SELECT id FROM board_missions) ORDER BY COALESCE(requested_at,updated_at) DESC, mission_id").all()
       .map(row => ({ kind: 'plan', missionId: row.mission_id, pursuit: pursuit(row.mission_id) }));
-    const open = db.prepare("SELECT id FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN') ORDER BY COALESCE(requested_at,0) DESC, created_at DESC").all();
+    const open = db.prepare("SELECT id FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN') AND paused_at IS NULL ORDER BY COALESCE(requested_at,0) DESC, created_at DESC").all();
     return [...unplanned, ...open.flatMap(({ id }) => {
       const view = missionView(id), live = view.moves.filter(row => row.status !== 'SUPERSEDED');
       const failed = live.find(row => row.status === 'FAILED');
@@ -285,6 +286,18 @@ export function createScheduledAgentBoard({
       refresh(missionId);
     });
     report('mission.goal_met', { missionId });
+    return missionView(missionId);
+  }
+
+  /** Hold one goal back, or let it go on. Its plan, order and receipts stay; no agent takes or resumes its moves. */
+  function setMissionPaused(missionId, paused) {
+    const m = mission(missionId);
+    if (!m) throw refuse('MISSION_NOT_FOUND', 404);
+    if (!['ACTIVE', 'NEEDS_REPLAN'].includes(m.status)) throw refuse(`MISSION_${m.status}`, 409);
+    if (Boolean(m.paused_at) !== paused) {
+      tx(() => { db.prepare('UPDATE board_missions SET paused_at=? WHERE id=?').run(paused ? now() : null, missionId); bump(); });
+      report(paused ? 'mission.paused' : 'mission.resumed', { missionId });
+    }
     return missionView(missionId);
   }
 
@@ -430,7 +443,7 @@ export function createScheduledAgentBoard({
   // Ready moves this agent can take: the operator's newest request first, then the board's own ranking.
   function readyMoves(agent, capabilities) {
     let capabilityMismatch = false;
-    const list = db.prepare("SELECT id,created_at,requested_at FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN') ORDER BY created_at").all().flatMap(m => {
+    const list = db.prepare("SELECT id,created_at,requested_at FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN') AND paused_at IS NULL ORDER BY created_at").all().flatMap(m => {
       const rows = refresh(m.id);
       const byKey = new Map(rows.map(row => [row.key, row]));
       return rankStrategicMoves(strategicBoard(m.id, rows))
@@ -471,9 +484,9 @@ export function createScheduledAgentBoard({
     // old lease. Only Nova can reconcile this binding; other moves remain executable.
     // A full lane starts nothing new, so there a newer request must not hold back the parked steps: they are what
     // empties it. A step that recovers then yields to the newer request as usual.
-    const laneFull = agent===DURABLE_NOVA_AGENT && db.prepare("SELECT COUNT(*) AS n FROM board_assignments WHERE state='INTERRUPTED' AND agent=? AND outcome='PLANNING_DEFERRED' AND COALESCE(json_extract(handoff,'$.planning_deferred_code'),'') NOT IN (" + PARKED_BY_CHOICE.map(() => '?').join(',') + ")").get(agent, ...PARKED_BY_CHOICE).n>=3;
+    const laneFull = agent===DURABLE_NOVA_AGENT && db.prepare("SELECT COUNT(*) AS n FROM board_assignments WHERE state='INTERRUPTED' AND mission_id NOT IN (SELECT id FROM board_missions WHERE paused_at IS NOT NULL) AND agent=? AND outcome='PLANNING_DEFERRED' AND COALESCE(json_extract(handoff,'$.planning_deferred_code'),'') NOT IN (" + PARKED_BY_CHOICE.map(() => '?').join(',') + ")").get(agent, ...PARKED_BY_CHOICE).n>=3;
     if (agent === DURABLE_NOVA_AGENT) {
-      const interrupted = db.prepare("SELECT a.* FROM board_assignments a JOIN board_missions m ON m.id=a.mission_id WHERE a.state='INTERRUPTED' AND a.agent=? ORDER BY COALESCE(m.requested_at,0) DESC, a.created_at").all(agent).map(assignmentRow)
+      const interrupted = db.prepare("SELECT a.* FROM board_assignments a JOIN board_missions m ON m.id=a.mission_id WHERE a.state='INTERRUPTED' AND m.paused_at IS NULL AND a.agent=? ORDER BY COALESCE(m.requested_at,0) DESC, a.created_at").all(agent).map(assignmentRow)
         .find(a => (a.outcome !== 'PLANNING_DEFERRED' || (Number(a.handoff?.planning_retry_at || 0) <= now() && (laneFull || !newerRequestWaiting(a.id, capabilities)))) && capable(move(a.mission_id,a.move_key)?.contract,capabilities));
       if (interrupted) {
         const lease = newLease();
@@ -498,7 +511,7 @@ export function createScheduledAgentBoard({
     }
 
     // 2. An interrupted lease from another agent, with its handoff.
-    for (const prev of db.prepare("SELECT * FROM board_assignments WHERE state='INTERRUPTED' ORDER BY updated_at").all().map(assignmentRow)) {
+    for (const prev of db.prepare("SELECT * FROM board_assignments WHERE state='INTERRUPTED' AND mission_id NOT IN (SELECT id FROM board_missions WHERE paused_at IS NOT NULL) ORDER BY updated_at").all().map(assignmentRow)) {
       if (prev.agent === DURABLE_NOVA_AGENT || !capable(move(prev.mission_id, prev.move_key)?.contract, capabilities)) continue;
       const lease = newLease(), id = `agn-${uid()}`;
       const taken = tx(() => {
@@ -651,6 +664,6 @@ export function createScheduledAgentBoard({
     };
   }
 
-  return { createMission, approveMove, cancelMission, retryMove, replanMove, confirmGoal, openMissions, prioritizeMission, pursuitQueue, pursuit, setPursuit, newerRequestWaiting, activate, heartbeat, release, novaBindingLineage, deferNovaAssignment, submit, fail, sweep, view,
+  return { createMission, approveMove, cancelMission, retryMove, replanMove, confirmGoal, openMissions, prioritizeMission, setMissionPaused, pursuitQueue, pursuit, setPursuit, newerRequestWaiting, activate, heartbeat, release, novaBindingLineage, deferNovaAssignment, submit, fail, sweep, view,
     mission: missionView, assignment: id => publicAssignment(assignment(id)), version, close: () => db.close() };
 }

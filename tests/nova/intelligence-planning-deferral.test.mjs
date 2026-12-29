@@ -163,3 +163,22 @@ test('three legacy bindings parked for days resume after an upgrade; a budget sp
  assert.equal(s.bus.lastMissionEvent(ids[0],'NOVA_PLANNING_DEFERRAL_RESUMED').payload.sequence>0,true);
  assert.equal(s.bus.listMissions(100).length,3,'the original missions continue');
 });
+
+test('a paused goal is never picked up, not even when parked or failed; other goals go on and resume restores it',async t=>{
+ const s=fixture(t);s.add('risky');s.board.setMissionPaused('goal:risky',true);
+ assert.equal((await s.agent.tick()).idle,'NO_EXECUTABLE_MOVE');
+ s.add('safe');const safe=(await s.agent.tick()).started;assert.ok(safe);
+ assert.equal(s.control.get(safe).metadata.parent.graphId,'goal:safe');
+ const lease=s.control.claim(safe,'nova','nova');s.control.release(safe,{owner:'nova',token:lease.token,deferredCode:'NO_PLANNER_AVAILABLE'});
+ assert.equal((await s.agent.tick()).deferred,safe);
+ s.board.setMissionPaused('goal:safe',true);s.advance(121000);s.reopen();
+ assert.equal((await s.agent.tick()).idle,'NO_EXECUTABLE_MOVE','a parked step of a paused goal is not resumed, also after a restart');
+ const plan=boardMissionPlan(s.board.mission('goal:risky'));
+ assert.equal(plan.pickup.cause,'OPERATOR_PAUSED');assert.ok(plan.pausedAt);
+ s.board.setMissionPaused('goal:safe',false);assert.equal((await s.agent.tick()).waiting,safe);
+ s.board.fail(s.board.view().assignments[0].id,{token:s.board.activate({agent:'computer:nova',capabilities:['nova']}).lease.token,reason:'FIXTURE'});
+ assert.equal(s.board.pursuitQueue().length,1);
+ s.board.setMissionPaused('goal:safe',true);assert.equal(s.board.pursuitQueue().length,0,'no new plan for a paused goal');
+ s.board.setMissionPaused('goal:risky',false);assert.ok((await s.agent.tick()).started);
+ assert.throws(()=>s.board.setMissionPaused('goal:none',true),/MISSION_NOT_FOUND/);
+});

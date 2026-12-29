@@ -3478,6 +3478,23 @@ const notifyPhone = async (action) => {
   app.post('/api/aura/gameboard/missions/:id/cancel', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.cancelMission(String(req.params.id), { reason: req.body?.reason }) })));
   app.post('/api/aura/gameboard/missions/:id/moves/:key/retry', requireLocalUi, workshopRoute(req => ({ mission: agentBoard.retryMove(String(req.params.id), String(req.params.key), { objective: req.body?.objective }) })));
   app.post('/api/aura/gameboard/missions/:id/prioritize', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.prioritizeMission(String(req.params.id)) })));
+  // Holding a goal back is always allowed; letting it start again is the operator's own act in the interface.
+  // A Nova mission already running for the goal is paused with it and finishes only the action it is in.
+  const setGoalPaused = (goal: string, paused: boolean) => {
+    const mission = agentBoard.setMissionPaused(goal, paused);
+    for (const a of agentBoard.view().assignments) {
+      if (a.mission_id !== goal || !['ACTIVE', 'INTERRUPTED'].includes(a.state)) continue;
+      const id = /^nova:(mission-[A-Za-z0-9_.:-]+)$/.exec(String(a.handoff?.executor_ref || ''))?.[1];
+      if (!id) continue;
+      const nova = connectedRuntime.novaMissions.get(id);
+      if (nova.cancelRequested || ['DONE', 'CANCELLED'].includes(nova.status)) continue;
+      if (paused) connectedRuntime.novaMissions.pause(id, 'The operator paused the goal on the Gameboard.');
+      else if (nova.paused) connectedRuntime.novaMissions.resumePaused(id, 'The operator resumed the goal on the Gameboard.');
+    }
+    return { mission };
+  };
+  app.post('/api/aura/gameboard/missions/:id/pause', requireLocalUi, workshopRoute(req => setGoalPaused(String(req.params.id), true)));
+  app.post('/api/aura/gameboard/missions/:id/resume', requireLocalUiSameOrigin, workshopRoute(req => setGoalPaused(String(req.params.id), false)));
   app.post('/api/aura/gameboard/missions/:id/confirm-goal', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.confirmGoal(String(req.params.id), { reason: 'Confirmed by the operator' }) })));
   // Operator approval of a held move comes only from the operator's own page, never from an agent.
   app.post('/api/aura/gameboard/missions/:id/moves/:key/approve', requireLocalUiSameOrigin, workshopRoute(req => ({ mission: agentBoard.approveMove(String(req.params.id), String(req.params.key), { operator: 'operator' }) })));

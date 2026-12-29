@@ -56,7 +56,7 @@ const MISSION_STATE_WORD: Record<MissionControlState['state'], [string, string]>
   working: ['arbetar', 'working'], waiting: ['väntar', 'waiting'], paused: ['pausat', 'paused'], blocked: ['blockerat', 'blocked'],
   verifying: ['väntar på verifiering', 'awaiting verification'], ending: ['avslutas', 'ending'], closed: ['avslutat', 'closed'],
 };
-type Plan = { id: string; pickup?: { cause?: string; next?: string }; strategicGoalId?: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
+type Plan = { id: string; source?: string; pausedAt?: string | null; pickup?: { cause?: string; next?: string }; strategicGoalId?: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
 
 // Aura's text never uses emoji: the state of a need is a word and a colour.
 const STATE_WORD: Record<string, [string, string]> = { have: ['påslagen', 'enabled'], missing: ['saknas', 'missing'], approval: ['ditt ja', 'your yes'] };
@@ -399,6 +399,29 @@ function Card({ label, onClose, children }: { label: string; onClose: () => void
   </div>;
 }
 
+// Works for a goal that has not started too: there is no mission to pause yet.
+function GoalPause({ plan, onDone }: { plan: Plan; onDone: () => void }) {
+  const { tr } = useUiLanguage();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (plan.source !== 'AGENT_BOARD' || !['ACTIVE', 'NEEDS_REPLAN'].includes(plan.status)) return null;
+  const paused = Boolean(plan.pausedAt);
+  const send = async () => {
+    setBusy(true); setError('');
+    try {
+      const r = await fetch(`/api/aura/gameboard/missions/${encodeURIComponent('goal:' + plan.id)}/${paused ? 'resume' : 'pause'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then(readAuraResponse);
+      if (r.success === false) throw new Error(r.error);
+      onDone();
+    } catch (e: any) { setError(String(e?.message || e)); }
+    finally { setBusy(false); }
+  };
+  return <div data-testid="goal-pause" className="flex flex-wrap items-center gap-2 text-xs">
+    <button type="button" disabled={busy} onClick={() => void send()} className="rounded border border-amber-300/60 px-2.5 py-1 font-medium text-amber-100 disabled:opacity-50">{paused ? tr('Återuppta målet', 'Resume the goal') : tr('Pausa målet', 'Pause the goal')}</button>
+    {paused && <span role="status" className="text-amber-200">{tr('Pausat. Inget nytt startar för målet.', 'Paused. Nothing new starts for this goal.')}</span>}
+    {error && <span role="alert" className="text-rose-300">{error}</span>}
+  </div>;
+}
+
 function StepCard({ plan, node, planCurrent, decisions, missions, onPick, onClose, onSaved }: { plan: Plan; node: Node; planCurrent: boolean; decisions: Decision[]; missions: ObservedMission[]; onPick: (key: string | null) => void; onClose: () => void; onSaved: () => void }) {
   const { tr } = useUiLanguage();
   const waiting = decisions.filter(d => node.missionId && decisionMission(d) === node.missionId);
@@ -667,6 +690,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
     </article>:planCurrent && positionCurrent && <p className="text-sm text-neutral-300">{tr('Inget aktivt mål eller plan observerat. Ge Aura ett mål i chatten.', 'No active goal or plan observed. Give Aura a goal in the chat.')}</p>)}
 
     {plan?.pickup?.cause==='WAITING_PLANNING_RECOVERY'&&<p role="status" className="text-xs text-amber-200">{tr('Väntar på planeringsåterhämtning. Andra behöriga agenter kan ta redo steg.','Waiting for planning recovery. Other authorized agents can take ready moves.')}</p>}
+    {plan && <GoalPause key={plan.id} plan={plan} onDone={() => void load()} />}
     {plan && <div data-testid="plan-tree"><ReverseGoalCanvas plan={plan} executionFresh={planCurrent && liveConnection==='live'} waitingOn={waitingOn} onGoal={()=>setOpen('goal')} onSelect={setOpen}/></div>}
     </div>
     <div tabIndex={-1} data-board-stop="" className="scroll-mt-16 space-y-3">
