@@ -92,6 +92,12 @@ test('Windows setup is available by explicit click, never on a page visit', () =
   assert.match(html, /Start menu/);
 });
 
+test('install page shows the terms link before the download button', () => {
+  const html = readFileSync('site/jacocode.com/public/link/install.html', 'utf8');
+  assert.match(html, /id="terms-link" href="\/link\/terms\.html"/);
+  assert.ok(html.indexOf('id="terms-link"') < html.indexOf('id="download"'));
+});
+
 test('install page never confuses account presence with this device, including repeat visits', async () => {
   const rawJs = readFileSync('site/jacocode.com/public/link/install.js', 'utf8');
   // install.js imports the pure start-state projection; inline it for the VM.
