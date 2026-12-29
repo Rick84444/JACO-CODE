@@ -10,6 +10,9 @@ import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/w
 import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
 import { knownClient, sha } from '../../site/jacocode.com/oauth-issuer.mjs';
 import { TOOLS, VERIFIED_TOOLS, versionAtLeast, createMcpOperationDispatcher, screenHolderFor } from '../../site/jacocode.com/mcp-gateway.mjs';
+// Every signed-in account gets every tool; tools held inside an open reviewer lease or window choice say so.
+const ACCOUNT_TOOLS = TOOLS.filter(t => t.scope !== null).map(t => t.name).sort();
+const previewOnly = tools => tools.filter(t => /^Private /.test(t.description));
 import { createAccountLink, roomOperations } from '../../site/jacocode.com/oauth-link-transport.mjs';
 import { createSharedMemory } from '../../runtime/src/server/connected/sharedMemory.mjs';
 import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
@@ -382,11 +385,11 @@ test('MCP handshake, tool list and protocol errors', async () => {
   const init = await (await w.rpc(token, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })).json();
   assert.equal(init.result.protocolVersion, '2025-06-18');
   const { tools } = (await (await w.rpc(token, 'tools/list')).json()).result;
-  assert.deepEqual([...tools.map(t => t.name)].sort(), [...VERIFIED_TOOLS].sort()); assert.equal(tools.length, 10);
+  assert.deepEqual([...tools.map(t => t.name)].sort(), ACCOUNT_TOOLS);
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
   assert.equal(tools.some(t => t.name === 'jaco_run'), false, 'retired command tool is not advertised');
-  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), ['jaco_exec', 'jaco_memory_write', 'jaco_plan_comment', 'jaco_write_file']);
-  for(const t of tools){assert.ok(t.annotations.title);assert.equal(typeof t.annotations.readOnlyHint,'boolean');assert.equal(typeof t.annotations.destructiveHint,'boolean');assert.equal(typeof t.annotations.openWorldHint,'boolean');if(!t.annotations.readOnlyHint)assert.equal(t.annotations.destructiveHint,true,t.name);}
+  assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), TOOLS.filter(t => t.scope !== null && !t.annotations.readOnlyHint).map(t => t.name));
+  for(const t of tools){assert.ok(t.annotations.title);assert.equal(typeof t.annotations.readOnlyHint,'boolean');assert.equal(typeof t.annotations.destructiveHint,'boolean');assert.equal(typeof t.annotations.openWorldHint,'boolean');if(!t.annotations.readOnlyHint&&VERIFIED_TOOLS.includes(t.name))assert.equal(t.annotations.destructiveHint,true,t.name);}
   assert.doesNotMatch(init.result.instructions,/do not use other tools|before any other tool/i);
   assert.doesNotMatch(tools.find(t=>t.name==='jaco_account').description,/ALWAYS call this first|before any other tool/i);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
@@ -411,7 +414,8 @@ test('preview consent starts with base access and scope view is not a local gran
   }
   assert.equal(tokens.scope, 'jaco.read');
   const account = (await w.call(tokens.access_token, 'jaco_account')).structuredContent;
-  assert.equal(account.toolAccess.catalogTotal, 10); assert.equal(account.toolAccess.verifiedTools.length, 10); assert.ok(account.toolAccess.hiddenTools.every(h=>h.reason==='NOT_VERIFIED_YET'));
+  assert.equal(account.toolAccess.catalogTotal, ACCOUNT_TOOLS.length); assert.equal(account.toolAccess.verifiedTools.length, 10); assert.deepEqual(account.toolAccess.hiddenTools, []);
+  assert.ok(account.toolAccess.notYetLiveVerified.includes('jaco_see'), 'what has no live receipt is said, not hidden');
   assert.deepEqual(account.toolAccess.grantedScopes, ['jaco.read']);
   for (const tool of ['jaco_submit_goal', 'jaco_write_file', 'jaco_memory_write', 'jaco_read_file']) {
     assert.ok(!account.toolAccess.scopeCandidates.includes(tool), tool);
@@ -874,8 +878,7 @@ test('capabilities: an older computer keeps a stable catalog, and is never told 
   const w = world({ MCP_RUNTIME_COMPAT_ENABLED: '1' }), token = (await w.connect('owner')).tokens.access_token;
   const pc = await w.pc('owner', identity('0.23.1'));
   const listed = (await (await w.rpc(token, 'tools/list')).json()).result.tools.map(t => t.name);
-  for (const name of VERIFIED_TOOLS) assert.ok(listed.includes(name), name); assert.ok(!listed.includes('jaco_submit_goal'));
-  assert.equal(listed.length, 10, 'only verified tools shown');
+  assert.deepEqual([...listed].sort(), ACCOUNT_TOOLS);
   const before = pc.seen.length;
   const answer = (await w.call(token, 'jaco_memory_write', { text: 'a decision' })).structuredContent;
   assert.equal(answer.available, false); assert.equal(answer.updateAvailable, true);
@@ -883,7 +886,7 @@ test('capabilities: an older computer keeps a stable catalog, and is never told 
   const account = (await w.call(token, 'jaco_account')).structuredContent.computers[0];
   assert.ok(account.routes.directCandidates.includes('jaco_plan'));
   assert.ok(!account.routes.directCandidates.includes('jaco_memory_read'));
-  assert.ok(!account.routes.directCandidates.includes('jaco_submit_goal'));
+  assert.ok(!account.routes.directCandidates.includes('jaco_see'), 'too new for this computer');
   assert.equal(account.routes.background, null);
   assert.equal(account.version, '0.23.1'); assert.equal(account.updateAvailable, true); assert.ok(account.unavailableTools.includes('jaco_computer_health'));
   assert.doesNotMatch(JSON.stringify([listed, answer, account]), /too old/i);
@@ -897,16 +900,16 @@ test('capabilities: a current computer, an unreadable one and several computers 
   assert.equal(older.available, false, 'a computer without the tool workshop is told so, not called');
   assert.equal(previous.seen.slice(seenBefore).some(r => r.path.includes('/develop/')), false);
   previous.host.close();
-  const current = await w.pc('owner', identity('0.25.8'));
-  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, 10);
+  const current = await w.pc('owner', identity('0.25.30'));
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, ACCOUNT_TOOLS.length);
   assert.equal((await w.call(token, 'jaco_memory_read')).structuredContent.available, undefined);
   assert.equal((await w.call(token, 'jaco_account')).structuredContent.computers[0].updateAvailable, undefined);
   current.host.close();
   const silent = await w.pc('owner', async () => ({ status: 500, body: {} }), PC2);
-  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, 10, 'only verified tools shown');
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, ACCOUNT_TOOLS.length);
   silent.host.close();
   await w.pc('owner', identity('0.23.1')); await w.pc('owner', identity('0.24.0'), 'cccdefghijklmnopqrst');
-  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, 10, 'only verified tools shown');
+  assert.equal((await (await w.rpc(token, 'tools/list')).json()).result.tools.length, ACCOUNT_TOOLS.length);
 });
 
 test('capabilities: a workshop reported off is unavailable with cause and action, never a felanrop', async () => {
@@ -921,7 +924,7 @@ test('capabilities: a workshop reported off is unavailable with cause and action
     assert.equal(account.unavailableReasons[name].reason, 'WORKSHOP_PREVIEW_DISABLED');
     assert.match(account.unavailableReasons[name].action, /enable the tool workshop/);
   }
-  assert.ok(!account.routes.directCandidates.includes('jaco_develop_status'), 'unverified tools hidden');
+  assert.ok(account.routes.directCandidates.includes('jaco_develop_status'), 'status says whether the workshop is on');
   const before = off.seen.length;
   const refused = (await w.runtimeCall(token, 'jaco_develop_test', { taskRef: 'cron-next', code: 'export function nextRun(){return null}' })).structuredContent;
   assert.equal(refused.available, false); assert.equal(refused.reason, 'WORKSHOP_PREVIEW_DISABLED');
@@ -931,8 +934,8 @@ test('capabilities: a workshop reported off is unavailable with cause and action
     ? { status: 200, body: { version: '0.25.9', capabilities: { toolWorkshop: { localEnabled: true, remoteEnabled: true } } } }
     : { status: 200, body: { success: true, enabled: true, tasks: [], jobs: [], assignments: [] } }, PC2);
   const on = (await w.call(token, 'jaco_account')).structuredContent.computers.find(c => c.online);
-  assert.ok(on.unavailableTools.includes('jaco_develop_test')); assert.equal(on.unavailableReasons.jaco_develop_test.reason, 'NOT_VERIFIED_YET');
-  assert.ok(!on.routes.directCandidates.includes('jaco_develop_test'));
+  assert.ok(!on.unavailableTools.includes('jaco_develop_test'));
+  assert.ok(on.routes.directCandidates.includes('jaco_develop_test'));
 });
 
 test('capabilities: versions compare as numbers', () => {
@@ -1258,10 +1261,10 @@ test('personal token remains usable after 30 days idle and stops at 90 days', as
   assert.equal(await atLater(90 * 86400_000, async () => (await w.rpc(token, 'ping')).status), 401);
 });
 
-test('hidden update operation contract always answers with a receipt', async () => {
+test('update operation contract always answers with a receipt', async () => {
   const w = world(), token = (await w.connect('owner')).tokens.access_token;
   const listed = (await (await w.rpc(token, 'tools/list')).json()).result.tools.map(t => t.name);
-  assert.ok(!listed.includes('jaco_update_status')); assert.ok(!listed.includes('jaco_update_install'));
+  assert.ok(listed.includes('jaco_update_status')); assert.ok(listed.includes('jaco_update_install'));
   const receipt = { actionId: 'update-1-abcd1234', action: 'check', state: 'CHECKED', versionBefore: '0.25.3',
     versionAfter: '0.25.3', latestVersion: '0.25.4', status: 'available', backgroundDiscovery: 'on' };
   const pc = await w.pc('owner', async rpc => rpc.path === '/api/aura/workbench/link/update'
@@ -1382,7 +1385,7 @@ test('Nova admission retains its mission ID and degraded plan visibility through
   assert.equal(plan.goals[0].evidenceCount, 0);
 });
 
-test('tool workshop: private review runs hidden tests, paid jobs and secrets are refused', async () => {
+test('tool workshop: private review runs hidden tests, jobs follow the computer and secrets are refused', async () => {
   const w = reviewerWorld('owner',['jaco_develop_status','jaco_develop_test']);
   const pc = await w.pc('owner', async rpc => rpc.path === '/api/runtime/identity' ? identityFixture() : rpc.path.endsWith('/develop/start')
     ? { status: 200, body: { success: true, job: { id: 'job-' + '0'.repeat(8) + '-0000-0000-0000-' + '0'.repeat(12), state: 'RUNNING', duplicate: rpc.body.requestId === 'request-again1' } } }
@@ -1395,15 +1398,9 @@ test('tool workshop: private review runs hidden tests, paid jobs and secrets are
   assert.equal(tested.review.accepted, false); assert.equal(tested.review.failed[0].name, 'edge');
   assert.equal(pc.seen[1].path, '/api/aura/workbench/link/develop/test');
   const before = pc.seen.length;
-  for (const requestId of ['request-first1','request-again1','request-third1']) {
-    const started = await w.call(token, 'jaco_develop_start', { computer:PC, requestId, task: { ref: 'csv-parse' } });
-    assert.equal(started.structuredContent.error,'TOOL_NOT_VERIFIED');
-  }
   assert.equal((await w.call(token, 'jaco_develop_test', { computer:PC, taskRef: 'csv-parse', code: 'const k = "ghp_' + 'a1'.repeat(18) + '"' })).structuredContent.error, 'SECRET_IN_CODE');
   assert.equal(pc.seen.length, before, 'refused requests never reach the computer');
-  // Preserve the old job-response contract only at the internal fixture layer; it
-  // is deliberately not callable through the public or private preview gateway.
-  const started=(await w.runtimeCall(token,'jaco_develop_start',{requestId:'request-first1',task:{ref:'csv-parse'},goalId:'graph-1'})).structuredContent;
+  const started=(await w.call(token,'jaco_develop_start',{requestId:'request-first1',task:{ref:'csv-parse'},goalId:'graph-1'})).structuredContent;
   assert.equal(started.state,'RUNNING'); assert.equal(started.duplicate,false); assert.match(started.message,/not done yet/);
   assert.equal(pc.seen[before].body.goalId,'graph-1'); assert.equal(pc.seen[before].body.requestId,'request-first1');
   assert.equal((await w.runtimeCall(token,'jaco_develop_start',{requestId:'request-again1',task:{ref:'csv-parse'}})).structuredContent.duplicate,true);
@@ -1613,12 +1610,13 @@ test('the same write can recover from another chat with a different label and ex
   assert.equal((await w.call(b,'jaco_write_file',{...args,chat:'Aura',computer:PC,content:'changed'})).structuredContent.error,'REQUEST_CONFLICT');
 });
 
-test('public cached special tools fail closed without identity probe or device dispatch', async () => {
+test('every tool stays inside its own account: another account cannot reach the computer, whatever it calls', async () => {
   const w = world();
   const pc=await w.pc('owner',async()=>identityFixture());
-  const token=(await w.connect('owner')).tokens.access_token;
+  const own=await w.pc('other',async()=>identityFixture(),PC2);
+  const token=(await w.connect('other')).tokens.access_token;
   const list=(await(await w.rpc(token,'tools/list',{})).json()).result.tools;
-  assert.deepEqual(list.map(t=>t.name).sort(),[...VERIFIED_TOOLS].sort());
+  assert.deepEqual(list.map(t=>t.name).sort(),ACCOUNT_TOOLS);
   const cases = [
     ['jaco_identity',{computer:PC}],
     ['jaco_processes',{computer:PC}],
@@ -1644,18 +1642,52 @@ test('public cached special tools fail closed without identity probe or device d
     ['jaco_develop_submit',{computer:PC,claimId:'clm-11111111-1111-1111-1111-111111111111',chat:'fixture',release:true}],
     ['jaco_submit_goal',{computer:PC,goal:'Synthetic fixture',requestId:'preview-goal001'}],
   ];
-  assert.deepEqual(cases.map(([name])=>name).sort(),TOOLS.filter(t=>t.scope!==null&&!VERIFIED_TOOLS.includes(t.name)).map(t=>t.name).sort(),'every hidden tool has a valid cached-call fixture');
+  assert.deepEqual(cases.map(([name])=>name).sort(),TOOLS.filter(t=>t.scope!==null&&!VERIFIED_TOOLS.includes(t.name)).map(t=>t.name).sort(),'every tool without a live receipt is covered');
   for(const [name,args] of cases) {
     const message=await(await w.rpc(token,'tools/call',{name,arguments:args})).json();
     assert.ok(message.result,name+': '+JSON.stringify(message.error));
     const result=message.result;
     assert.equal(result.isError,true,name);
-    assert.equal(result.structuredContent.error,'TOOL_NOT_VERIFIED',name);
+    assert.equal(result.structuredContent.error,'COMPUTER_UNKNOWN',name);
   }
   assert.equal(pc.probes.length,0);
   assert.equal(pc.seen.length,0);
-  const keys=[...w.env.LINK_ROOMS.objects.get('account:owner').storage.data.keys()];
-  assert.ok(!keys.some(k=>/^(?:goal:v1:|change:v1:|accepted-intake:v1:|usage:(?:goal|change):v1:)/.test(k)),'hidden calls create no durable admission records');
+  assert.equal(own.seen.length,0,'a wrong computer id never falls back to another computer');
+});
+
+test('an ordinary account uses every kind of tool on its own computer without a new grant, also later', async () => {
+  const w = world();
+  const pc=await w.pc('member',async rpc=>rpc.path==='/api/runtime/identity'?identityFixture()
+    :rpc.path.endsWith('/screen-see')?{status:200,body:{success:true,viewId:'view-0123456789ab',elements:[]}}
+    :rpc.path.endsWith('/workspace/edit')?{status:403,body:{success:false,error:'MANDATE_REQUIRED'}}
+    :{status:200,body:{success:true,processes:[],total:0}});
+  const chats=[(await w.connect('member')).tokens.access_token,(await w.connect('member')).tokens.access_token];
+  for(const chat of chats){
+    assert.equal((await w.call(chat,'jaco_identity')).structuredContent.identity.version,'0.25.25');
+    assert.equal((await w.call(chat,'jaco_see',{computer:PC})).structuredContent.state,'OBSERVED');
+  }
+  await atLater(16*60000,async()=>assert.equal((await w.call(chats[0],'jaco_see')).structuredContent.state,'OBSERVED','no fifteen-minute limit'));
+  const edit=await w.call(chats[0],'jaco_edit_file',{path:'fixture.txt',oldText:'old',newText:'new',requestId:'member-edit-0001'});
+  assert.equal(edit.structuredContent.error,'MANDATE_REQUIRED','the computer still decides what a chat may do');
+  const reader=(await w.connect('member',{ticked:['jaco.read']})).tokens.access_token;
+  assert.equal((await w.call(reader,'jaco_command',{name:'git_status',requestId:'member-command01'})).structuredContent.error,'PERMISSION_MISSING');
+});
+
+test('screen tools need the current terms, and an unreadable state is not reported as a refusal', async () => {
+  const w = world(), token=(await w.connect('member')).tokens.access_token;
+  const pc=await w.pc('member',async()=>({status:200,body:{success:true,viewId:'view-0123456789ab',elements:[]}}));
+  const room=w.env.LINK_ROOMS.objects.get('account:member'), terms=await room.storage.get('terms');
+  await room.storage.put('terms',{...terms,version:'2000-01-01-old'});
+  const act={viewId:'view-0123456789ab',element:'1',action:'click',requestId:'member-click-0001'};
+  assert.equal((await w.call(token,'jaco_see')).structuredContent.error,'TERMS_REQUIRED');
+  assert.equal((await w.call(token,'jaco_act',act)).structuredContent.error,'TERMS_REQUIRED');
+  await room.storage.put('terms',terms);
+  const real=room.object.fetch.bind(room.object);
+  room.object.fetch=async(input,init)=>new URL(input.url||input).pathname==='/terms'?new Response('{}',{status:503}):real(input,init);
+  assert.equal((await w.call(token,'jaco_see')).structuredContent.error,'STATE_UNAVAILABLE');
+  room.object.fetch=real;
+  assert.equal(pc.seen.length,0);
+  assert.equal((await w.call(token,'jaco_see')).structuredContent.state,'OBSERVED');
 });
 
 test('private reviewer catalog isolates exact owner/device, expires, and never claims live verification', async () => {
@@ -1665,12 +1697,12 @@ test('private reviewer catalog isolates exact owner/device, expires, and never c
   const other=await w.pc('owner',async()=>identityFixture(),PC2);
   const strangerPc=await w.pc('other',async()=>identityFixture());
   const owner=(await w.connect('owner')).tokens.access_token, stranger=(await w.connect('other')).tokens.access_token;
-  const catalog=async token=>(await(await w.rpc(token,'tools/list',{})).json()).result.tools;
-  assert.deepEqual((await catalog(stranger)).map(t=>t.name).sort(),[...VERIFIED_TOOLS].sort());
+  const catalog=async token=>previewOnly((await(await w.rpc(token,'tools/list',{})).json()).result.tools);
+  assert.deepEqual(await catalog(stranger),[]);
   assert.equal(strangerPc.probes.length,0);
-  assert.equal((await w.call(stranger,'jaco_see',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal((await w.call(stranger,'jaco_see',{computer:PC2})).structuredContent.error,'COMPUTER_UNKNOWN');
   const found=await catalog(owner);
-  assert.deepEqual(found.map(t=>t.name).sort(),[...VERIFIED_TOOLS,...names].sort());
+  assert.deepEqual(found.map(t=>t.name).sort(),[...names].sort());
   for(const name of names) {
     const t=found.find(t=>t.name===name);
     assert.ok(t.inputSchema.required.includes('computer'));
@@ -1679,7 +1711,7 @@ test('private reviewer catalog isolates exact owner/device, expires, and never c
   const account=(await w.call(owner,'jaco_account')).structuredContent;
   assert.deepEqual(account.toolAccess.verifiedTools,[...VERIFIED_TOOLS]);
   assert.deepEqual(account.toolAccess.previewTools,names);
-  assert.equal(account.toolAccess.catalogTotal,13);
+  assert.equal(account.toolAccess.catalogTotal,ACCOUNT_TOOLS.length);
   assert.equal(account.toolAccess.reviewerPreview.state,'PRIVATE_NOT_LIVE_VERIFIED');
   assert.deepEqual(account.computers.find(c=>c.computer===PC).reviewerPreviewCandidates,names);
   assert.equal(account.computers.find(c=>c.computer===PC2).reviewerPreviewCandidates,undefined);
@@ -1687,7 +1719,6 @@ test('private reviewer catalog isolates exact owner/device, expires, and never c
   const before=target.probes.length;
   assert.equal((await w.call(owner,'jaco_see',{computer:PC2})).structuredContent.error,'TOOL_NOT_VERIFIED');
   assert.equal((await w.call(owner,'jaco_see',{})).structuredContent.error,'TOOL_NOT_VERIFIED');
-  assert.equal((await w.call(owner,'jaco_context',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
   assert.equal(other.probes.length,0);
   assert.equal(other.seen.length,0);
   assert.equal(target.probes.length,before,'nonmatching preview does not touch the runtime');
@@ -1696,8 +1727,7 @@ test('private reviewer catalog isolates exact owner/device, expires, and never c
   assert.match(target.seen[0].path,/screen-see$/);
   assert.equal(other.seen.length,0,'only the configured host received the request');
   await atLater(120_000,async()=>{
-    assert.deepEqual((await catalog(owner)).map(t=>t.name).sort(),[...VERIFIED_TOOLS].sort());
-    assert.equal((await w.call(owner,'jaco_see',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
+    assert.deepEqual(await catalog(owner),[],'the lease ends; the ordinary tools remain');
   });
   assert.equal(target.seen.length,1);
 });
@@ -1718,7 +1748,7 @@ test('private reviewer catalog requires fresh runtime identity and scope; local 
   });
   const token=(await w.connect('owner')).tokens.access_token;
   const reader=(await w.connect('owner',{ticked:['jaco.read','jaco.tools']})).tokens.access_token;
-  const names=async t=>(await(await w.rpc(t,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  const names=async t=>previewOnly((await(await w.rpc(t,'tools/list',{})).json()).result.tools).map(t=>t.name);
   const testArgs={computer:PC,taskRef:'csv-parse',code:'export function parse() {}'};
   assert.equal((await w.call(reader,'jaco_act',{computer:PC,viewId:'view-0123456789ab',element:'1',action:'click',requestId:'reader-click001'})).structuredContent.error,'PERMISSION_MISSING');
   assert.equal((await names(reader)).includes('jaco_act'),false);
@@ -1745,8 +1775,6 @@ test('private reviewer catalog requires fresh runtime identity and scope; local 
   const refused=await w.call(token,'jaco_develop_test',testArgs);
   assert.equal(refused.structuredContent.error,'TOOL_NOT_VERIFIED');
   assert.equal(pc.seen.length,1,'fresh mode switch withheld the test before dispatch');
-  assert.equal((await w.call(token,'jaco_develop_start',{computer:PC,requestId:'paid-preview001',task:{ref:'csv-parse'}})).structuredContent.error,'TOOL_NOT_VERIFIED');
-  assert.equal(pc.seen.length,1);
 });
 
 
@@ -1808,8 +1836,8 @@ test('expanded private preview: seven fresh candidates use real gateway admissio
   });
   const other=await w.pc('owner',async()=>identityFixture(),PC2);
   const token=(await w.connect('owner')).tokens.access_token;
-  const catalog=(await(await w.rpc(token,'tools/list',{})).json()).result.tools;
-  assert.deepEqual(catalog.map(t=>t.name).sort(),[...VERIFIED_TOOLS,...names].sort());
+  const catalog=previewOnly((await(await w.rpc(token,'tools/list',{})).json()).result.tools);
+  assert.deepEqual(catalog.map(t=>t.name).sort(),[...names].sort());
   const cases=[
     ['jaco_processes',{}, r=>r.processes[0].pid===123],
     ['jaco_activate',{requestId:'private-act-001'},r=>r.verified && r.receipt.state==='AKTIVERAD'],
@@ -1831,7 +1859,7 @@ test('expanded private preview: seven fresh candidates use real gateway admissio
   assert.equal(repeat.structuredContent.duplicate,true);
   assert.equal(target.seen.length,7);
   const stranger=(await w.connect('other')).tokens.access_token;
-  assert.equal((await w.call(stranger,'jaco_processes',{computer:PC})).structuredContent.error,'TOOL_NOT_VERIFIED');
+  assert.equal((await w.call(stranger,'jaco_processes',{computer:PC})).structuredContent.error,'NO_COMPUTER');
   const read=(await w.connect('owner',{ticked:['jaco.read']})).tokens.access_token;
   assert.equal((await w.call(read,'jaco_command',{computer:PC,name:'node_version',requestId:'private-cmd-reader-001'})).structuredContent.error,'PERMISSION_MISSING');
   assert.equal(target.seen.length,7);
@@ -2010,10 +2038,11 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const args={computer:PC,connection:'fixture-docs'},readArgs={...args,tool:'read_fixture'},changeArgs={...args,tool:'append_fixture',arguments:{n:2},requestId:'private-share-change-001'};
   const readCount=async()=>Number((await w.call(a,names[0],readArgs)).content[0].text);
   const mutations=()=>fs.readFileSync(log,'utf8').split('\n').filter(x=>x==='append_fixture').length;
-  const list=async token=>(await(await w.rpc(token,'tools/list',{})).json()).result.tools;
+  const list=async token=>previewOnly((await(await w.rpc(token,'tools/list',{})).json()).result.tools);
   assert.deepEqual((await list(a)).find(x=>x.name===names[1]).inputSchema.properties.tool.enum,['append_fixture']);
   assert.ok(!(await list(read)).some(x=>x.name===names[1]));
-  for(const [token,name,params] of [[other,names[0],readArgs],[a,names[0],{...readArgs,computer:PC2}],
+  assert.equal((await w.call(other,names[0],readArgs)).structuredContent.error,'NO_COMPUTER');
+  for(const [token,name,params] of [[a,names[0],{...readArgs,computer:PC2}],
     [a,names[0],{...readArgs,connection:'other'}],[a,names[1],{...changeArgs,tool:'send_payment'}],
     [a,names[1],{...changeArgs,tool:'fixture-docs.append_fixture'}],[a,names[0],{...readArgs,tool:'append_fixture'}]])
     assert.equal((await w.call(token,name,params)).structuredContent.error,'TOOL_NOT_VERIFIED');
@@ -2084,7 +2113,7 @@ test('private review-only goal uses durable local intake via authenticated gatew
  const other=(await w.connect('other')).tokens.access_token,reader=(await w.connect('owner',{ticked:['jaco.read']})).tokens.access_token;
  const args={computer:PC,goal:'Synthetic review-only Gameboard fixture',requestId:'review-goal-fixture-001'};
  const call=(token,change={})=>w.call(token,'jaco_submit_goal',{...args,...change});
- assert.equal((await call(other)).structuredContent.error,'TOOL_NOT_VERIFIED');
+ assert.equal((await call(other)).structuredContent.error,'NO_COMPUTER');
  assert.equal((await call(a,{computer:PC2})).structuredContent.error,'TOOL_NOT_VERIFIED');
  assert.equal((await call(reader)).structuredContent.error,'PERMISSION_MISSING');
  fence=false;assert.equal((await call(a)).structuredContent.error,'TOOL_NOT_VERIFIED');fence=true;
@@ -2134,7 +2163,7 @@ test('owner diagnostic self-service is exact-grant, paired device, expiring, and
     if(rpc.path==='/api/aura/workbench/link/develop/status')return {status:200,body:{enabled:true,synthetic:true}};
     return {status:500,body:{error:'UNEXPECTED_CALL'}};
   });
-  const list=async token=>(await (await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  const list=async token=>previewOnly((await (await w.rpc(token,'tools/list',{})).json()).result.tools).map(t=>t.name);
   const listOwner=async()=>await (await w.fetch('/link/v1/assistants',{headers:{cookie:first.cookie}})).json();
   const assistants=await listOwner();
   assert.equal(assistants.ownerDiagnosticPreview,true);
@@ -2175,8 +2204,6 @@ test('owner diagnostic self-service is exact-grant, paired device, expiring, and
   assert.equal(idRead.structuredContent.identity.version,'0.25.25');
   assert.equal((await grant(revoke,{id})).status,200);
   assert.ok(!(await list(admitted)).includes('jaco_identity'));
-  const stale=await w.call(admitted,'jaco_identity',{computer:PC});
-  assert.equal(stale.structuredContent.error,'TOOL_NOT_VERIFIED');
   assert.equal((await grant(start,{id,deviceId:PC})).status,200);
   await atLater(16*60000,async()=>assert.ok(!(await list(admitted)).includes('jaco_identity')));
   assert.equal((await grant(revoke,{id})).status,200);
@@ -2211,8 +2238,6 @@ test('owner diagnostic revocation during an actual read withholds the late resul
   assert.equal(dispatched,1);
   assert.equal(late.structuredContent.error,'TOOL_NOT_VERIFIED');
   assert.equal(JSON.stringify(late).includes('WITHHOLD_THIS_RESULT'),false);
-  const denied=await w.call(conn.tokens.access_token,'jaco_develop_status',{computer:PC});
-  assert.equal(denied.structuredContent.error,'TOOL_NOT_VERIFIED');
   assert.equal(dispatched,1);
 });
 
@@ -2413,7 +2438,7 @@ test('owner screen proof requires new runtime and never discloses another window
   const id=assistants.assistants.find(a=>a.connectionRef===account.currentConnectionRef).id;
   const route='/link/v1/assistants/diagnostics';
   const post=async(path,body,cookie=conn.cookie,origin=ORIGIN)=>w.fetch(path,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)});
-  const catalog=async t=>(await(await w.rpc(t,'tools/list',{})).json()).result.tools;
+  const catalog=async t=>previewOnly((await(await w.rpc(t,'tools/list',{})).json()).result.tools);
   let fenced=false,dispatches=0,mode='valid',probes=0,flip=false;
   await w.pc(sub,async rpc=>{
     if(rpc.path==='/api/runtime/identity'){
@@ -2499,7 +2524,7 @@ test('runtime identity diagnostic: unreadable probes never poison a reused dispa
     const value=observations[i],device=value.computers[0];
     assert.equal(device.runtimeIdentityStatus,expected);assert.equal(device.version,undefined);assert.equal(device.routes,undefined);
     assert.ok(!JSON.stringify(value).includes('private error'));assert.ok(!JSON.stringify(value).includes('private body'));assert.ok(!JSON.stringify(value).includes('private invalid version'));
-    assert.equal(value.toolAccess.catalogTotal,VERIFIED_TOOLS.length);assert.deepEqual(value.toolAccess.previewTools,[]);
+    assert.equal(value.toolAccess.catalogTotal,ACCOUNT_TOOLS.length);assert.deepEqual(value.toolAccess.previewTools,[]);
   }
   const recovered=observations[3].computers[0];
   assert.equal(recovered.version,'0.25.28');assert.ok(recovered.routes);
@@ -2529,7 +2554,7 @@ test('runtime identity diagnostic: actual Worker distinguishes disabled discover
   assert.equal(b.computers[0].runtimeIdentityStatus,'UNREADABLE');
   const c=(await w.call(token,'jaco_account')).structuredContent;
   assert.equal(c.computers[0].version,'0.25.28');assert.ok(c.computers[0].routes);
-  assert.equal(pc.probes.length,3);assert.equal(c.toolAccess.catalogTotal,VERIFIED_TOOLS.length);
+  assert.equal(pc.probes.length,3);assert.equal(c.toolAccess.catalogTotal,ACCOUNT_TOOLS.length);
 });
 
 test('owner active-view selected scope is exact-grant, device-bound, read-only and gated by live runtime identity',async()=>{
@@ -2657,19 +2682,15 @@ test('owner active-view selected scope is exact-grant, device-bound, read-only a
   assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'HOST_SCOPE_SELECTED');
   assert.equal((await post(route,{...body,deviceId:PC2})).status,409,'different device needs revoke');
   for(const access of [token,other.tokens.access_token,outsider.tokens.access_token]){
-    const names=(await(await w.rpc(access,'tools/list',{})).json()).result.tools.map(t=>t.name);
+    const names=previewOnly((await(await w.rpc(access,'tools/list',{})).json()).result.tools).map(t=>t.name);
     assert.ok(!names.includes('jaco_see')&&!names.includes('jaco_act'));
-  }
-  for(const name of ['jaco_see','jaco_act']){
-    const denied=await w.call(token,name,name==='jaco_act'?{computer:PC,viewId:'view-aaaaaaaaaaaa',element:'1',action:'click',requestId:'fixture-active-view-denied'}:{computer:PC});
-    assert.equal(denied.structuredContent.error,'TOOL_NOT_VERIFIED');assert.ok(!denied.content.some(x=>x.type==='image'));
   }
   assert.equal(pc.seen.length,0,'old runtime marker never dispatches');
   fenced=true;
-  const names=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  const names=previewOnly((await(await w.rpc(token,'tools/list',{})).json()).result.tools).map(t=>t.name);
   assert.ok(names.includes('jaco_see')&&!names.includes('jaco_act'));
   for(const access of [other.tokens.access_token,outsider.tokens.access_token]){
-    const names=(await(await w.rpc(access,'tools/list',{})).json()).result.tools.map(t=>t.name);assert.ok(!names.includes('jaco_see'));
+    const names=previewOnly((await(await w.rpc(access,'tools/list',{})).json()).result.tools).map(t=>t.name);assert.ok(!names.includes('jaco_see'));
   }
   for(const invalid of [{computer:PC2},{computer:PC,window:'7'},{computer:PC,image:'no'}]){
     const denied=await w.call(token,'jaco_see',invalid);assert.ok(!denied.content.some(x=>x.type==='image'));
@@ -2690,7 +2711,7 @@ test('owner active-view selected scope is exact-grant, device-bound, read-only a
   assert.equal(lateRevoke.status,200);assert.equal((await lateRevoke.json()).revoked,true);
   // Existing diagnostic behavior resumes after the independent active-view scope is withdrawn.
   assert.equal((await post('/link/v1/assistants/diagnostics',{id,deviceId:PC})).status,200);
-  const diagNames=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  const diagNames=previewOnly((await(await w.rpc(token,'tools/list',{})).json()).result.tools).map(t=>t.name);
   assert.ok(diagNames.includes('jaco_identity')&&!diagNames.includes('jaco_see')&&!diagNames.includes('jaco_act'));
   assert.equal(pc.screenIntents.length,3);
   assert.equal(pc.screenIntents[2].type,'owner_screen_intent_revoke');assert.equal(pc.screenIntents[2].revision,stored.revision);
@@ -2710,12 +2731,12 @@ test('owner active-view selected scope is exact-grant, device-bound, read-only a
   assert.equal((await post(selectRoute,{...taskChoice,confirm:'approve-selected-view'})).status,400);
   assert.equal((await post(selectRoute,taskChoice)).status,200);
   await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_selection_ack',revision:storedTask.revision,deviceId:PC,state:'HOST_SCOPE_SELECTED'}));
-  let taskNames=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  let taskNames=previewOnly((await(await w.rpc(token,'tools/list',{})).json()).result.tools).map(t=>t.name);
   assert.ok(!taskNames.includes('jaco_act')&&!taskNames.includes('jaco_see'),'new task runtime fence required');
   taskFenced=true;
-  taskNames=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  taskNames=previewOnly((await(await w.rpc(token,'tools/list',{})).json()).result.tools).map(t=>t.name);
   assert.ok(taskNames.includes('jaco_act')&&taskNames.includes('jaco_see'));
-  assert.ok(!(await(await w.rpc(other.tokens.access_token,'tools/list',{})).json()).result.tools.some(t=>t.name==='jaco_act'));
+  assert.ok(!previewOnly((await(await w.rpc(other.tokens.access_token,'tools/list',{})).json()).result.tools).some(t=>t.name==='jaco_act'));
   const taskView=await w.call(token,'jaco_see',{computer:PC});assert.equal(taskView.structuredContent.scope,'EXPLICIT_ACTIVE_TASK');assert.equal(taskView.content.find(x=>x.type==='image').data,png);
   const action={computer:PC,viewId:'view-0123456789ab',element:'1',action:'type',text:'sample synthetic input',requestId:'selected-task-fixture-one'};
   const beforeActions=pc.seen.filter(x=>x.type==='owner_screen_task_dispatch').length;

@@ -13,12 +13,10 @@ Observed 2026-12-26; treat every line as stale until rechecked live:
 - Release: JACO Desktop 0.25.27 for Windows x64, unsigned installer.
   Windows may show a SmartScreen warning. Never tell a reviewer to
   disable security protection.
-- Public MCP catalog: exactly ten verified tools — `jaco_account`,
-  `jaco_computer_health`, `jaco_exec`, `jaco_read_file`,
-  `jaco_write_file`, `jaco_plan`, `jaco_plan_comment`,
-  `jaco_memory_read`, `jaco_memory_write`, `jaco_eyes_hands`.
-  Hidden tools are not available to a reviewer and must not be named
-  in guidance, error text, or submission copy.
+- MCP catalog: every signed-in account sees every JACO tool, for its own
+  computers only. `jaco_account` lists the ten tools with a verified live
+  receipt (`verifiedTools`) and the rest (`notYetLiveVerified`). Do not
+  describe the rest as verified in guidance or submission copy.
 - Tester path: `docs/PREVIEW-FIRST-THREE-MINUTES.md` (install, Google
   sign-in, pairing, MCP OAuth at `https://jacocode.com/mcp`, one
   synthetic write/read/hash receipt, one negative out-of-scope refusal).
