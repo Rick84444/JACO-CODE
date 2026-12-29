@@ -66,6 +66,15 @@ export function unlinkDependencies(target) {
   }
 }
 
+// Long-running callers cache one workspace per mission and nothing tells them when a mission ends, so "active"
+// means used within the retention window. A pruned worktree also leaves the cache; ensure() recreates it from the
+// retained branch if the mission ever returns.
+export function pruneIdleWorktrees(worktrees, { cache, lastUsed, olderThanMs, now = Date.now() }) {
+  const result = worktrees.prune({ olderThanMs, now, isActive: id => now - (lastUsed.get(id) ?? -Infinity) < olderThanMs });
+  for (const { missionId } of result.removed) { cache.delete(missionId); lastUsed.delete(missionId); }
+  return result;
+}
+
 /** @param {{stateDir?:string, git?:typeof defaultGit}} [options] */
 export function createMissionWorktrees({ stateDir, git = defaultGit } = {}) {
   if (typeof stateDir !== 'string' || !stateDir.trim()) throw new Error('STATE_DIR_INVALID');
@@ -163,6 +172,51 @@ export function createMissionWorktrees({ stateDir, git = defaultGit } = {}) {
       }
       linkDependencies(project, target);
       return { path: target, branch: branchName, created: true, base };
+    },
+    // Housekeeping for worktrees that finished missions leave behind. It only ever removes through remove(), so
+    // every remove() guard still applies (clean tree, exact borrowed links, branch retained). On top of that a
+    // worktree is kept when it is young, active, or its branch has commits that no remote has. Anything uncertain
+    // is kept and reported; nothing here deletes a branch.
+    prune({ olderThanMs = 14 * 24 * 3600 * 1000, now = Date.now(), isActive = () => false, dryRun = false } = {}) {
+      const base = path.join(stateRoot, 'worktrees');
+      const result = { removed: [], kept: [], bytesFreed: null };
+      let names;
+      try { names = fs.readdirSync(base); } catch { return result; }
+      const keep = (missionId, reason) => result.kept.push({ missionId, reason });
+      for (const missionId of names.sort()) {
+        let target;
+        try { target = pathFor(missionId); } catch { keep(missionId, 'MISSION_ID_INVALID'); continue; }
+        let stat;
+        try { stat = fs.lstatSync(target); } catch { continue; }
+        if (stat.isSymbolicLink() || !stat.isDirectory()) { keep(missionId, 'NOT_A_WORKTREE'); continue; }
+        if (isActive(missionId)) { keep(missionId, 'ACTIVE'); continue; }
+        try {
+          const read = (args, cwd = target) => git(['-c', 'core.fsmonitor=false', ...args], cwd);
+          const branch = `jaco/${missionId}`;
+          const commonDir = fs.realpathSync(path.resolve(target, read(['rev-parse', '--git-common-dir'])));
+          if (path.basename(commonDir) !== '.git') { keep(missionId, 'PROJECT_UNKNOWN'); continue; }
+          const project = path.dirname(commonDir);
+          if (read(['branch', '--show-current']) !== branch) { keep(missionId, 'MISSION_WORKTREE_MISMATCH'); continue; }
+          const lastCommit = Number(read(['log', '-1', '--format=%ct'])) * 1000 || 0;
+          if (Math.max(stat.mtimeMs, stat.ctimeMs, lastCommit) > now - olderThanMs) { keep(missionId, 'RECENT'); continue; }
+          // Commits only this computer has. A project without remotes therefore never loses a worktree.
+          const unpushed = Number(read(['rev-list', '--count', 'HEAD', '--not', '--remotes']));
+          if (!Number.isInteger(unpushed)) { keep(missionId, 'UNPUSHED_UNKNOWN'); continue; }
+          if (unpushed > 0) { keep(missionId, `UNPUSHED_COMMITS:${unpushed}`); continue; }
+          if (dryRun) {
+            const borrowedNames = new Set(LINKED_DEPENDENCY_DIRS.map(rel => rel.split(path.sep).join('/')));
+            const dirty = read(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']).split('\0').filter(Boolean)
+              .some(entry => !/^(?:\?\?|!!) /.test(entry) || !borrowedNames.has(entry.slice(3).replace(/\/$/, '')));
+            if (dirty) keep(missionId, 'MISSION_WORKTREE_DIRTY'); else result.removed.push({ missionId, dryRun: true });
+            continue;
+          }
+          if (!this.remove({ projectRoot: project, missionId }).removed) { keep(missionId, 'NOT_REMOVED'); continue; }
+          result.removed.push({ missionId });
+        } catch (error) {
+          keep(missionId, String(error?.message || 'ERROR').split('\n')[0].slice(0, 80));
+        }
+      }
+      return result;
     },
     remove({ projectRoot, missionId } = {}) {
       const { target, project } = guard(projectRoot, missionId);
