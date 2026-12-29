@@ -1,0 +1,6 @@
+- [x] Full catalog for every signed-in account (gateway test)
+- [x] Another account cannot reach a computer through any of the 23 tools (gateway test)
+- [x] Works in two chats of an ordinary account, also after 16 minutes (gateway test)
+- [x] Screen tools closed without current terms (gateway test)
+- [ ] Published gateway, seen in a fresh chat
+- [ ] A live receipt for each tool in `notYetLiveVerified`

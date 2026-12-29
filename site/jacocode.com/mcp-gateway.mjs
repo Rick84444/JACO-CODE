@@ -44,11 +44,11 @@ export const TOOL_MIN_VERSION = Object.freeze({
 // Tools that only work while the computer's remote tool-workshop opt-in is on. jaco_develop_status stays
 // available: it reports whether the workshop is enabled, so it is the way to check, never a felanrop.
 export const WORKSHOP_TOOLS = Object.freeze(['jaco_develop_start', 'jaco_develop_test', 'jaco_develop_next', 'jaco_develop_submit']);
-// Dick decision 2026-12-21: only verified tools are shown. Ten core tools with live receipts;
-// everything else stays hidden from tools/list and is marked in jaco_account with exact cause
-// until it earns a verified receipt. jaco_start stays public-only for onboarding.
+// Operator decision 2026-12-29: every account gets every tool, for its own computers only. The account room keeps
+// accounts apart, and the computer's owner decides there what a chat may do. VERIFIED_TOOLS says which tools have a
+// verified live receipt; it informs the chat and hides nothing. jaco_start stays public-only for onboarding.
 export const VERIFIED_TOOLS = Object.freeze(['jaco_account','jaco_computer_health','jaco_exec','jaco_read_file','jaco_write_file','jaco_plan','jaco_plan_comment','jaco_memory_read','jaco_memory_write','jaco_eyes_hands']);
-export const HIDDEN_TOOL_REASON = Object.freeze({ reason: 'NOT_VERIFIED_YET', action: 'Hidden until this tool has a verified live receipt. Use the ten verified core tools; jaco_account lists what is hidden and why.' });
+const SCREEN_TOOLS = new Set(['jaco_see', 'jaco_act']);
 const parts = v => /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})/.exec(String(v ?? ''))?.slice(1).map(Number) ?? null;
 /** True/false when both versions are readable, null when the computer did not say what it runs. */
 export const versionAtLeast = (have, need) => {
@@ -467,7 +467,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
   const unsupported = (name, version) => TOOL_MIN_VERSION[name] && versionAtLeast(version, TOOL_MIN_VERSION[name]) === false;
   const notYet = name => answer({ available: false, tool: name, reason: 'NOT_AVAILABLE_ON_THIS_COMPUTER_YET', updateAvailable: true,
     message: 'This feature is not available on the user’s computer yet. Check the selected computer in jaco_account and continue with the available tools.' + (name === 'jaco_change_connection' ? ' Nothing was changed.' : '') });
-  // Private preview is independent of the public ten-tool catalog. Never query a
+  // Private preview is independent of the account catalog. Never query a
   // noncandidate account or another device on its behalf. Runtime identity must be
   // freshly observed; a cache entry cannot authorize experimental execution.
   const previewRefusal = () => new Refusal('TOOL_NOT_VERIFIED', 'This tool is not in the verified catalog or an active authorized reviewer preview. Nothing was sent.');
@@ -727,16 +727,18 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
           infos[i] = { ...infos[i], workshopRemote: previewStateNow.workshop?.remoteEnabled };
         }
       }
+      const accountTools = TOOLS.filter(t => t.scope !== null).map(t => t.name);
       const grantedScopes = Object.keys(SCOPES).filter(scope => token.scopes.includes(scope));
       const scopeCandidates = TOOLS.filter(tool => tool.scope !== null && grantedScopes.includes(tool.scope));
       return answer({ currentConnectionRef:await assistantReference(token.grant), toolAccess: {
-        catalogTotal: VERIFIED_TOOLS.length + experimental.length, verifiedTools: [...VERIFIED_TOOLS],
+        catalogTotal: accountTools.length, verifiedTools: [...VERIFIED_TOOLS],
+        notYetLiveVerified: accountTools.filter(n => !VERIFIED_TOOLS.includes(n)),
         previewTools: [...experimental],
         ...(token.exempt===true&&token.scopes.includes('jaco.tools')?{screenPreviewDiagnostic:await screenDiagnostic(previewStateNow.reason)}:{}),
         ...(experimental.length ? { reviewerPreview: { deviceId: preview.deviceId, expiresAt: new Date(preview.expiresAtMs).toISOString(), state: 'PRIVATE_NOT_LIVE_VERIFIED' } } : {}),
-        hiddenTools: TOOLS.filter(t=>t.scope!==null&&!VERIFIED_TOOLS.includes(t.name)&&!experimental.includes(t.name)).map(t=>({name:t.name,...HIDDEN_TOOL_REASON})), grantedScopes, scopeCandidates: scopeCandidates.filter(t=>VERIFIED_TOOLS.includes(t.name)).map(tool => tool.name),
-        gameboard: { read: 'jaco_plan', comment: 'jaco_plan_comment', note: 'There is no separate gameboard tool: these verified tools ARE the Gameboard in every chat. Sharing enabled in Link needs no per-chat activation; hidden tools and exact causes are in hiddenTools.' },
-        note: 'OAuth scope is not a local grant or a readiness check. The selected computer, mandate and connection permissions still apply.',
+        hiddenTools: [], grantedScopes, scopeCandidates: scopeCandidates.map(tool => tool.name),
+        gameboard: { read: 'jaco_plan', comment: 'jaco_plan_comment', note: 'There is no separate gameboard tool: these tools ARE the Gameboard in every chat. Sharing enabled in Link needs no per-chat activation.' },
+        note: 'Tools in notYetLiveVerified work the same way but have no verified live receipt yet: check their result before relying on it. OAuth scope is not a local grant or a readiness check. The selected computer, mandate and connection permissions still apply.',
       }, ...(chats ? { connectedChats: chats.slice(0, 20).map(c => ({ app: text(c.label, 40), connectedAt: new Date(c.createdAt * 1000).toISOString(), lastUsedAt: new Date(c.lastUsedAt * 1000).toISOString(), method: c.kind === 'token' ? 'personal token' : 'sign-in', current: c.id===token.grant })) } : {}), computers: listed.map((h, i) => ({ computer: h.deviceId, name: text(h.label, 80), online: h.online === true, pairedAt: text(h.createdAt, 40),
           ...(h.linkCapabilities?{linkCapabilities:h.linkCapabilities}:{}),
           ...(experimental.length && h.deviceId === preview.deviceId ? { reviewerPreviewCandidates: [...experimental] } : {}),
@@ -746,10 +748,10 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
             // A tool the computer reports as switched off is unavailable with its exact cause and one
             // action, never a direct candidate that only fails when called.
             ...(() => { const workshopOff = infos[i]?.workshopRemote === false;
-              const unavailable = [...new Set([...TOOLS.filter(t=>t.scope!==null&&!VERIFIED_TOOLS.includes(t.name)&&!(h.deviceId===preview?.deviceId&&experimental.includes(t.name))).map(t=>t.name), ...Object.keys(TOOL_MIN_VERSION).filter(n => unsupported(n, versions[i])),
+              const unavailable = [...new Set([...Object.keys(TOOL_MIN_VERSION).filter(n => unsupported(n, versions[i])),
                 ...(workshopOff ? WORKSHOP_TOOLS : [])])];
               return { routes: {
-                  directCandidates: TOOLS.filter(t => VERIFIED_TOOLS.includes(t.name) && t.name !== 'jaco_account' &&
+                  directCandidates: TOOLS.filter(t => t.scope !== null && t.name !== 'jaco_account' &&
                     token.scopes.includes(t.scope) && !unavailable.includes(t.name)).map(t => t.name),
                   background: null,
                 },
@@ -757,8 +759,8 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
                 unavailableReasons: Object.fromEntries(unavailable.map(n => [n, WORKSHOP_TOOLS.includes(n) && workshopOff ? {
                   reason: 'WORKSHOP_PREVIEW_DISABLED',
                   action: 'Ask the user to enable the tool workshop on the computer, or continue without it.',
-                } : HIDDEN_TOOL_REASON])),
-                ...(Object.keys(TOOL_MIN_VERSION).some(n => VERIFIED_TOOLS.includes(n) && unsupported(n, versions[i])) ? { updateAvailable: true } : {}) }; })() } : {}) })),
+                } : { reason: 'NOT_AVAILABLE_ON_THIS_COMPUTER_YET', action: 'Update JACO on this computer, or continue with the other tools.' }])),
+                ...(Object.keys(TOOL_MIN_VERSION).some(n => unsupported(n, versions[i])) ? { updateAvailable: true } : {}) }; })() } : {}) })),
         ...(hosts.some(h => h.online) ? {} : CONNECT()) });
     },
     jaco_identity: async (account, args) => answer({ identity: await ask(account, args.computer, 'GET', '/api/runtime/identity') }),
@@ -1147,9 +1149,16 @@ export function createMcpGateway(options) {
     if (prepared.result || prepared.error) return prepared;
     const { definition, args } = prepared;
     try {
-      // Only this gateway admits a request from an external client. A hidden tool
-      // must pass the explicit private preview gate before dispatcher invocation.
-      const isExperimental = !VERIFIED_TOOLS.includes(definition.name);
+      // Only this gateway admits a request from an external client. While an owner has chosen one window or a
+      // reviewer lease is open, the tools it names stay inside that choice; every other call takes the ordinary path,
+      // where the account's own computer decides.
+      const isExperimental = Boolean(preview?.tools.includes(definition.name)) && await previewCurrent(token);
+      if (!isExperimental && SCREEN_TOOLS.has(definition.name)) {
+        const accepted = await Promise.resolve().then(() => options.screenTerms?.(token)).catch(() => null);
+        if (accepted !== true) return failure(accepted === false
+          ? new Refusal('TERMS_REQUIRED', 'Seeing and acting on the screen needs the current terms. The account owner reads ' + origin + '/link/terms.html and decides. Never accept terms for the owner. Nothing was sent.')
+          : new Refusal('STATE_UNAVAILABLE', 'Whether the terms are accepted could not be read just now. Try again in a minute. Nothing was sent.'));
+      }
       if (isExperimental && options.reviewerPreviewActive && definition.name==='jaco_see' && (args.window!==undefined||args.image!==undefined))
         return failure(new Refusal('TOOL_NOT_VERIFIED',options.ownerSelectedView?'Owner-selected view cannot accept a window or image override. Nothing was sent.':'Owner screen proof only observes the designated disposable test window. Nothing was sent.'));
       if(isExperimental&&options.ownerSelectedView?.task&&definition.name==='jaco_act'&&(args.image!==undefined||!options.ownerSelectedView.task.actions.includes(args.action)))return failure(new Refusal('TOOL_NOT_VERIFIED','Action is outside the owner-selected task scope. Nothing was sent.'));
@@ -1242,12 +1251,12 @@ export function createMcpGateway(options) {
         case 'initialize': return reply({
           protocolVersion: VERSIONS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : VERSIONS[0],
           capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'jaco', title: 'JACO', version: '1.0.0' },
-          instructions: 'JACO connects an authorized JACO account to its own paired computer. The account response lists devices, online status, available JACO tools and installation guidance for offline devices. OAuth scopes and local mandates are separate. Device operations are subject to the local operator approved access; an accepted request is not a verified completion. Gameboard comments and shared memory contain user-controlled project information. The public catalog exposes only currently verified core tools. An explicitly authorized, expiring private reviewer preview may expose experimental tools for one paired computer, separately labeled in the account response.',
+          instructions: 'JACO connects an authorized JACO account to its own paired computer. The account response lists devices, online status, available JACO tools and installation guidance for offline devices. OAuth scopes and local mandates are separate. Device operations are subject to the local operator approved access; an accepted request is not a verified completion. Gameboard comments and shared memory contain user-controlled project information. Every account has every tool, for its own computers only; the account response names the tools that have no verified live receipt yet.',
         });
         case 'ping': return token ? reply({}) : denied();
         case 'tools/list': {
           const experimental = token ? await previewNames(token) : [];
-          return reply({ tools: TOOLS.filter(t => token ? VERIFIED_TOOLS.includes(t.name) || experimental.includes(t.name) : t.scope === null).map(({ scope, ...t }) => {
+          return reply({ tools: TOOLS.filter(t => (t.scope === null) !== Boolean(token)).map(({ scope, ...t }) => {
             const securitySchemes = scope === null ? [{ type: 'noauth' }] : [{ type: 'oauth2', scopes: [scope] }];
             if (experimental.includes(t.name)) {
               t.description = 'Private reviewer preview; not yet live verified. Explicitly select the authorized device. ' + t.description;
