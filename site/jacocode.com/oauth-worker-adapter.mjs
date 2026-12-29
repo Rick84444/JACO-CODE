@@ -69,12 +69,15 @@ export async function handleGateway(request, env, url) {
     } catch { return null; }
   };
 
-  const termsAccepted = async sub => {
+  // null means the state could not be read. Only an explicit true admits; only an explicit false may be reported as not accepted.
+  const termsState = async sub => {
     try {
       const response = await env.LINK_ROOMS.get(env.LINK_ROOMS.idFromName('account:' + sub)).fetch('https://internal/terms');
-      return response.ok && (await response.json()).accepted === true;
-    } catch { return false; }
+      const accepted = response.ok ? (await response.json())?.accepted : null;
+      return typeof accepted === 'boolean' ? accepted : null;
+    } catch { return null; }
   };
+  const termsAccepted = async sub => await termsState(sub) === true;
   const issuerFor = () => createIssuer({
     origin, secret: env.LINK_SIGNING_KEY, sessionSecret: env.SESSION_SECRET, admits, grants, termsAccepted, isOwner: session => isOwnerSession(env, session),
     member: async () => owner ? sha('owner:' + owner) : null,
@@ -183,7 +186,10 @@ export async function handleGateway(request, env, url) {
       verify=async candidate=>candidate===bearer?await verified:null;
       try {
         const token=await verified;
-        if(token?.exempt===true&&token.scopes.includes('jaco.read')&&await termsAccepted(token.sub)){
+        const terms=token?.exempt===true?await termsState(token.sub):null;
+        if(token?.exempt===true&&terms!==true)ownerScreenStep=async()=>terms===false?'TERMS_REQUIRED':'STATE_UNAVAILABLE';
+        else if(token?.exempt===true&&token.scopes.includes('jaco.read')){
+          ownerScreenStep=async()=>'STATE_UNAVAILABLE'; // stands only if one of the reads below fails
           const binding=await ownerBinding();
           const selected=()=>grants(token.sub).readSelectedScreenView({id:token.grant,ownerBinding:binding});
           const candidate=token.scopes.includes('jaco.tools')?await selected():null;
@@ -191,7 +197,7 @@ export async function handleGateway(request, env, url) {
           const read=()=>grants(token.sub).readDiagnosticPreview({id:token.grant,ownerBinding:binding});
           const active=chosen?null:await read();
           // Read only when jaco_account reports that no preview is open.
-          if(!chosen&&!active)ownerScreenStep=async()=>{
+          ownerScreenStep=chosen||active?null:async()=>{
             const pending=await grants(token.sub).readScreenViewIntent({id:token.grant,ownerBinding:binding});
             return !pending?'NO_REQUEST':pending.candidates?.length?'WINDOW_CHOICE_WAITING':pending.delivery||'REQUEST_NOT_DELIVERED';
           };

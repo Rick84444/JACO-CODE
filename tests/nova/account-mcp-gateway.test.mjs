@@ -746,6 +746,38 @@ test('a task written on the board reaches the addressed chat with its next answe
   assert.deepEqual(seen.structuredContent.inbox.messages.map(m => [m.kind, m.from, m.fromOwner]), [['message', 'Work chat', false]]);
 });
 
+test('a task for one exact chat passes another chat of the same app, and an incomplete address is reported', async () => {
+  const memory = createSharedMemory({ file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-exact-')), 'm.json') });
+  const w = world();
+  let old = false;
+  const pc = await w.pc('owner', async rpc => {
+    const { toChat, fallback, ...known } = rpc.body || {};
+    const body = rpc.body?.inbox ? { inbox: memory.deliver(rpc.body.inbox, { chat: rpc.body.chat }) } : rpc.path.endsWith('/memory/write') ? { entry: memory.add({ ...(old ? known : rpc.body), source: 'assistant' }) }
+      : { entries: [], total: 0, plans: [] };
+    const mail = memory.waitingApps();
+    return { status: 200, body: { success: true, ...body }, ...(mail.length ? { mail } : {}) };
+  });
+  const chatgpt = (await w.connect('owner')).tokens.access_token, claude = (await w.connect('owner', { client: 'https://claude.ai/oauth/mcp-oauth-client-metadata', redirect: 'https://claude.ai/api/mcp/auth_callback' })).tokens.access_token;
+  const sent = (await w.call(chatgpt, 'jaco_memory_write', { text: 'Finish the draft', kind: 'todo', chat: 'Screen Lab', goalId: 'g1', to: 'Claude / Project thread', fallback: 'ChatGPT / Backup; Meta Muse' })).structuredContent;
+  assert.deepEqual([sent.handedTo, sent.toChat, sent.warnings], [['claude'], 'Project thread', undefined]);
+  const nameless = (await w.call(claude, 'jaco_plan')).structuredContent.inbox;
+  assert.deepEqual(nameless.messages.map(m => [m.id, m.kind, m.forChat]), [[sent.id, 'notice', 'Project thread']]);
+  assert.doesNotMatch(JSON.stringify(nameless), /Finish the draft/);
+  assert.equal((await w.call(claude, 'jaco_memory_read', { chat: 'VS Code' })).structuredContent.inbox, undefined);
+  const wrong = (await w.call(claude, 'jaco_memory_write', { text: `RE ${sent.id} PICKUP: mine`, chat: 'VS Code' })).structuredContent;
+  assert.deepEqual([wrong.answerRefused, wrong.answered], ['WRONG_CHAT', undefined]);
+  assert.match(wrong.message, /does not count/);
+  const right = (await w.call(claude, 'jaco_memory_read', { chat: 'Project thread' })).structuredContent.inbox;
+  assert.deepEqual(right.messages.map(m => [m.kind, m.text]), [['task', 'Finish the draft']]);
+  assert.equal((await w.call(claude, 'jaco_memory_write', { text: `RE ${sent.id} PICKUP: starting`, chat: 'Project thread' })).structuredContent.answered, sent.id);
+  const lost = (await w.call(chatgpt, 'jaco_memory_write', { text: 'For nobody', kind: 'todo' })).structuredContent;
+  assert.deepEqual([lost.saved, lost.warnings.map(x => x.split(':')[0])], [true, ['NO_RECIPIENT', 'NO_GOAL']]);
+  old = true;
+  const older = (await w.call(chatgpt, 'jaco_memory_write', { text: 'Older computer', kind: 'todo', goalId: 'g1', to: 'Claude / Project thread', fallback: 'Meta Muse' })).structuredContent;
+  assert.deepEqual([older.handedTo, older.toChat, older.warnings.map(x => x.split(':')[0])], [['claude'], null, ['EXACT_CHAT_NOT_SUPPORTED', 'FALLBACK_NOT_SAVED']]);
+  assert.ok(pc.seen.length);
+});
+
 test('shared memory and plan comments reach the computer through the memory scope only', async () => {
   const w = world();
   const pc = await w.pc('owner', async rpc => rpc.path.endsWith('/memory/read')
@@ -2532,6 +2564,17 @@ test('owner active-view selected scope is exact-grant, device-bound, read-only a
   const route='/link/v1/assistants/active-view', revoke=route+'/revoke';
   const screenStep=async(bearer=token)=>(await w.call(bearer,'jaco_account')).structuredContent.toolAccess.screenPreviewDiagnostic?.step??null;
   assert.equal(await screenStep(),'NO_REQUEST');
+  // New terms close the owner's screen path. That must be said, and nothing may open while it lasts.
+  const room0=w.env.LINK_ROOMS.objects.get('account:'+sub),termsRoom=await room0.storage.get('terms');await room0.storage.put('terms',{...termsRoom,version:'2000-01-01-old'});
+  assert.equal(await screenStep(),'TERMS_REQUIRED');
+  await room0.storage.put('terms',termsRoom);assert.equal(await screenStep(),'NO_REQUEST');
+  // An unreadable terms state is not a refusal: never tell the owner to accept something on a failed read.
+  const roomFetch=room0.object.fetch.bind(room0.object),termsReply=reply=>{room0.object.fetch=async(input,init)=>new URL(input.url||input).pathname==='/terms'?reply():roomFetch(input,init);};
+  for(const reply of [()=>new Response('{}',{status:503}),()=>{throw Error('SIMULATED');},()=>new Response('not json'),()=>Response.json({}),()=>Response.json({accepted:'no'})]){
+    termsReply(reply);assert.equal(await screenStep(),'STATE_UNAVAILABLE');
+    assert.deepEqual((await w.call(token,'jaco_account')).structuredContent.toolAccess.previewTools,[]);
+  }
+  room0.object.fetch=roomFetch;assert.equal(await screenStep(),'NO_REQUEST');
   const post=async(path,body,cookie=conn.cookie,origin=ORIGIN)=>w.fetch(path,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)});
   const body={id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'};
   assert.equal((await post(route,body,'')).status,401);

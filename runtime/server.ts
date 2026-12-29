@@ -3319,8 +3319,8 @@ const notifyPhone = async (action) => {
     catch (error: any) { res.status(error?.status || 500).json({ success: false, error: error?.status ? error.message : 'MEMORY_UNAVAILABLE' }); }
   };
   mailWaiting = () => sharedMemory.waitingApps();
-  app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => req.body?.inbox ? { inbox: sharedMemory.deliver(req.body.inbox) } : sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind, goalId: req.body?.goalId })));
-  app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId, chatUrl: req.body?.chatUrl, to: req.body?.to, app: req.body?.app }) })));
+  app.post('/api/aura/workbench/link/memory/read', requireLocalUi, memoryRoute(req => req.body?.inbox ? { inbox: sharedMemory.deliver(req.body.inbox, { chat: req.body?.chat }) } : sharedMemory.list({ q: req.body?.query, limit: req.body?.limit, since: req.body?.since, kind: req.body?.kind, goalId: req.body?.goalId })));
+  app.post('/api/aura/workbench/link/memory/write', requireLocalUi, memoryRoute(req => ({ entry: sharedMemory.add({ text: req.body?.text, kind: req.body?.kind || 'note', chat: req.body?.chat, source: 'assistant', goalId: req.body?.goalId, chatUrl: req.body?.chatUrl, to: req.body?.to, toChat: req.body?.toChat, fallback: req.body?.fallback, app: req.body?.app }) })));
   app.post('/api/aura/workbench/link/plan-comment', requireLocalUi, memoryRoute(req => ({ comment: planComments.addAssistant(req.body || {}) })));
   app.get('/api/aura/workbench/link/memory/entries', requireLocalUiSameOrigin, memoryRoute(() => sharedMemory.list({ limit: 50 })));
   app.post('/api/aura/workbench/link/memory/delete', requireLocalUiSameOrigin, memoryRoute(req => {
@@ -3340,7 +3340,7 @@ const notifyPhone = async (action) => {
   }));
   app.post('/api/aura/gameboard/conversation/message', requireLocalUiSameOrigin, memoryRoute(req => {
     fromBoard(req);
-    return { entry: sharedMemory.add({ text: req.body?.text, kind: 'todo', chat: 'Operator', source: 'operator', goalId: req.body?.goalId, to: req.body?.to }) };
+    return { entry: sharedMemory.add({ text: req.body?.text, kind: 'todo', chat: 'Operator', source: 'operator', goalId: req.body?.goalId, to: req.body?.to, toChat: req.body?.toChat, fallback: req.body?.fallback }) };
   }));
   // Tool workshop (Cognitive Lab tool loop). Chats reach it over JACO Link under "Computer tools for assistants":
   // developing runs a model and sandboxed code on this computer, so starting or testing needs "act" and reading needs
