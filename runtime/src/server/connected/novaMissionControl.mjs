@@ -361,9 +361,19 @@ export class NovaMissionControl {
     const sessionColumns = new Set(this.db.prepare('PRAGMA table_info(nova_sessions)').all().map(c => c.name));
     if (!sessionColumns.has('budget_turn_base')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_turn_base INTEGER NOT NULL DEFAULT 0');
     if (!sessionColumns.has('budget_started_at')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_started_at INTEGER');
-    // Working time so far, and when it was last measured. NULL: the window began under the old wall-clock rule and keeps it.
+    // Working time so far, and when it was last measured. NULL only until the conversion below.
     if (!sessionColumns.has('budget_active_ms')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_active_ms INTEGER');
     if (!sessionColumns.has('budget_touched_at')) this.db.exec('ALTER TABLE nova_sessions ADD COLUMN budget_touched_at INTEGER');
+    // A window that began under the wall-clock rule counted every minute a mission stood parked as work, so a step that
+    // waited out a provider outage found its duration budget spent and could never resume (2026-12-29: three bindings
+    // parked since 26 Dec). Convert such windows once: work ends at the mission's last planning/action event.
+    for (const row of this.db.prepare('SELECT mission_id,budget_started_at FROM nova_sessions WHERE budget_started_at IS NOT NULL AND budget_active_ms IS NULL').all()) {
+      const last = this.db.prepare("SELECT MAX(ts) AS ts FROM events WHERE mission_id=? AND type IN ('NOVA_PLANNING_RESULT','NOVA_PLANNING_DEFERRED','NOVA_PREFLIGHT','NOVA_PREFLIGHT_BLOCKED','NOVA_ACTION_STARTED','NOVA_ACTION_RESULT')").get(row.mission_id)?.ts;
+      const lastMs = last ? Date.parse(last) : NaN;
+      if (!Number.isFinite(lastMs)) continue;
+      this.db.prepare('UPDATE nova_sessions SET budget_active_ms=?,budget_touched_at=? WHERE mission_id=? AND budget_active_ms IS NULL')
+        .run(Math.max(0, Math.min(lastMs, now()) - row.budget_started_at), lastMs, row.mission_id);
+    }
     this.transactionDepth = 0;
     for (const name of ['create','claim','preflight','begin','finish','release','resolve','requestCancel','steer','recoverBlockedHealth','recoverModelSelection','parkBoardModelMismatch','yieldToOperatorGoal','resumePlanningDeferral']) {
       const operation=this[name].bind(this);
