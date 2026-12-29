@@ -71,11 +71,24 @@ export function classifyNovaMission(mission) {
   return { action: 'wait', summary: status === 'AWAITING_VERIFICATION' ? 'Nova is verifying the result' : 'Nova is working' };
 }
 
+
+// An observation of the existing scheduler, not an execution or authority receipt.
+// Never copy a mission ID, lease, payload, or exception text into this status.
+const IDLE_REASONS = new Set(['NO_EXECUTABLE_MOVE','WAITING_ON_OPERATOR_APPROVAL','WAITING_PLANNING_RECOVERY','WAITING_FOR_CAPABLE_EXECUTOR']);
+function tickObservation(result, at) {
+  if (result?.idle) return {state:'IDLE',reason:IDLE_REASONS.has(result.idle)?result.idle:'IDLE_REASON_UNOBSERVED',observedAt:at};
+  if (result?.failed) return {state:'FAILED',reason:'BOARD_HANDOFF_FAILED',observedAt:at};
+  for (const [key,state] of [['started','STARTED'],['waiting','WAITING'],['deferred','DEFERRED'],['verified','VERIFIED']])
+    if (result?.[key]) return {state,reason:null,observedAt:at};
+  return {state:'FAILED',reason:'TICK_RESULT_UNOBSERVED',observedAt:at};
+}
+
 /**
- * @param {{ board: any, novaMissions: any, capabilities?: string[], onEvent?: (event: any) => void, now?: () => number }} options
+ * @param {{ board: any, novaMissions: any, capabilities?: string[], onEvent?: (event: any) => void, now?: () => number, enabled?: boolean }} options
  */
-export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nova'], onEvent = () => {}, now = Date.now }) {
+export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nova'], onEvent = () => {}, now = Date.now, enabled = true }) {
   let running = false;
+  let lastTick = {state:enabled?'NEVER_RUN':'DISABLED',reason:null,observedAt:null};
   const report = event => { try { onEvent(event); } catch { /* reporting never changes the board */ } };
 
   /** Cancel Nova missions whose board assignment ended (mission cancelled, move closed, lease abandoned). */
@@ -103,7 +116,7 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
     return cancelled;
   }
 
-  async function tick() {
+  async function runTick() {
     if (running) return { skipped: 'in_flight' };
     running = true;
     try {
@@ -153,7 +166,8 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
       }
       const d=mission.planningDeferral;
       if(d?.waiting && d.boardOwned && mission.status==='ACTIVE' && mission.phase==='READY' &&
-         !mission.executionLeaseActive && !mission.activeTask && !mission.hasUncertainOutcome && !mission.cancelRequested) {
+         !mission.executionLeaseActive && !mission.activeTask && !mission.hasUncertainOutcome && !mission.cancelRequested &&
+         !mission.pendingOperatorAction && !mission.spendApprovalPending && !mission.replanRequest) {
         if(mission.paused) {
           // A paused, already-deferred mission retains the controller fence.
           // Never resume it for the operator; leave other independent moves eligible.
@@ -166,13 +180,24 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
           report({type:'nova_agent.planning_deferred',assignmentId:id,novaMissionId:missionId,reason:d.code});
           return {deferred:missionId,retryAt:d.retryAt};
         }
-        // The original assignment is active again before the controller becomes
-        // eligible. A crash between databases repeats this idempotent check.
-        novaMissions.resumePlanningDeferral(missionId,{sequence:d.sequence,assignmentId:id,graphId:blueprint.assignment.mission.id,moveKey:blueprint.assignment.move.key});
+        // Verify the exact original durable creation before permitting recovery.
+        // Old same-agent takeovers may have a different lease ID; the current
+        // live lease and all ancestry hops must match the persisted binding.
+        const graphId=blueprint.assignment.mission.id,moveKey=blueprint.assignment.move.key;
+        const matchesCreation=assignmentId=>novaMissions.findBoardAssignment?.(assignmentId,graphId,moveKey)===missionId;
+        const creationId=matchesCreation(id)?id:(board.novaBindingLineage?.(id,{token,executorRef:'nova:'+missionId})||[]).find(matchesCreation);
+        const exhausted=['max_steps','max_tool_calls','max_duration_ms'].some(key=>Number.isFinite(mission.remainingBudget?.[key])&&mission.remainingBudget[key]<=0);
+        // Never implicitly reset the old contract's budget or resume an
+        // unconfirmed creation. The controller's durable deferral stays fenced.
+        if(creationId&&!exhausted)novaMissions.resumePlanningDeferral(missionId,{sequence:d.sequence,assignmentId:creationId,graphId,moveKey});
         mission=novaMissions.get(missionId);
-        if(d.code==='AURA_MISSION_MODEL_CHANGED' && mission.planningDeferral?.waiting) {
+        if(mission.planningDeferral?.waiting && mission.planningDeferral.sequence===d.sequence &&
+           !mission.executionLeaseActive && !mission.activeTask && !mission.hasUncertainOutcome && !mission.cancelRequested &&
+           !mission.pendingOperatorAction && !mission.spendApprovalPending && !mission.replanRequest) {
           const retryAt=now()+120000;
           board.deferNovaAssignment(id,{token,retryAt,code:d.code});
+          report({type:'nova_agent.planning_deferred',assignmentId:id,novaMissionId:missionId,
+            reason:exhausted?'CODING_CONTRACT_BUDGET_EXHAUSTED':!creationId?'NOVA_DEFERRAL_BINDING_UNCONFIRMED':d.code});
           return {deferred:missionId,retryAt};
         }
       }
@@ -202,5 +227,10 @@ export function createNovaBoardAgent({ board, novaMissions, capabilities = ['nov
     }
   }
 
-  return { tick, agent: AGENT };
+  async function tick() {
+    if (running) return {skipped:'in_flight'};
+    try { const result=await runTick(); lastTick=tickObservation(result,now()); return result; }
+    catch (error) { lastTick={state:'FAILED',reason:'TICK_EXCEPTION',observedAt:now()}; throw error; }
+  }
+  return { tick, agent: AGENT, status:()=>({...lastTick}) };
 }

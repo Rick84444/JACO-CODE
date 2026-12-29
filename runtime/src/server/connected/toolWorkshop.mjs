@@ -87,7 +87,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
   }
 
   const project = job => ({ id: job.id, requestId: job.requestId, state: job.state, origin: job.origin, goalId: job.goalId ?? null,
-    task: job.task, provider: job.provider, model: job.model, limits: job.limits, createdAt: job.createdAt, finishedAt: job.finishedAt ?? null,
+    task: job.task, consolidate: job.consolidate === true, provider: job.provider, model: job.model, limits: job.limits, createdAt: job.createdAt, finishedAt: job.finishedAt ?? null,
     result: job.result ?? null, error: job.error ?? null, memoryStatus: job.memoryStatus ?? 'UNOBSERVED' });
 
   function resolveTask(ref) {
@@ -240,7 +240,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
     /**
      * Start one development job. `task` is either a built-in task id / earlier job id (task.ref) or a new task with
      * `id`, `spec` (what to build) and `review` (an ES module exporting `entry` and `cases`; hidden from the model).
-     * @param {{ requestId?: any, task?: any, provider?: any, model?: any, maxIterations?: any, budgetUsd?: any, goalId?: any, origin?: string }} [options]
+     * @param {{ requestId?: any, task?: any, provider?: any, model?: any, consolidate?: boolean, maxIterations?: any, budgetUsd?: any, goalId?: any, origin?: string }} [options]
      */
     start(options = {}) { return launch(options, null); },
     /**
@@ -270,10 +270,10 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
   };
 
   /**
-   * @param {{ requestId?: any, task?: any, provider?: any, model?: any, maxIterations?: any, budgetUsd?: any, goalId?: any, origin?: string }} options
+   * @param {{ requestId?: any, task?: any, provider?: any, model?: any, consolidate?: boolean, maxIterations?: any, budgetUsd?: any, goalId?: any, origin?: string }} options
    * @param {{ id: string, claimId: string, agent: string } | null} assignmentRef
    */
-  function launch({ requestId, task, provider = 'claude-cli', model, maxIterations = 6, budgetUsd = 1, goalId, origin = 'local' } = {}, assignmentRef) {
+  function launch({ requestId, task, provider = 'claude-cli', model, consolidate = false, maxIterations = 6, budgetUsd = 1, goalId, origin = 'local' } = {}, assignmentRef) {
       if (!REQUEST.test(String(requestId || ''))) throw refuse('REQUEST_ID_INVALID');
       const existing = all().find(j => j.requestId === requestId);
       if (existing) return { ...project(existing), duplicate: true };
@@ -281,6 +281,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
       if (running) throw refuse('WORKSHOP_BUSY', 409);
       if (!PROVIDERS.includes(provider)) throw refuse('PROVIDER_UNKNOWN');
       if (model !== undefined && model !== null && !MODEL.test(String(model))) throw refuse('MODEL_INVALID');
+      if (typeof consolidate !== 'boolean') throw refuse('CONSOLIDATION_INVALID');
       if (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 12) throw refuse('ITERATIONS_INVALID');
       if (typeof budgetUsd !== 'number' || !(budgetUsd > 0) || budgetUsd > 10) throw refuse('BUDGET_INVALID');
       if (goalId !== undefined && goalId !== null && !GOAL.test(String(goalId))) throw refuse('GOAL_ID_INVALID');
@@ -303,7 +304,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
         taskInfo = { id: taskId, ref: null, reviewHash: sha(review) };
       }
       const job = { schema: 'jaco.tool-workshop-job/v1', id, requestId, state: 'RUNNING', origin: String(origin).slice(0, 120),
-        goalId: goalId ?? null, task: taskInfo, provider, model: model ?? null, limits: { maxIterations, budgetUsd },
+        goalId: goalId ?? null, task: taskInfo, provider, model: model ?? null, limits: { maxIterations, budgetUsd }, consolidate,
         createdAt: now().toISOString(), ...(assignmentRef ? { assignment: assignmentRef } : {}) };
       // The job's goal memory goes to the loop as untrusted hints; distinguish a failed read from an empty memory.
       let hints = [];
@@ -315,7 +316,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
       const hintsFile = path.join(jobsDir, `${id}.hints.json`);
       if (hints.length) writeJson(hintsFile, hints);
       const args = [lab.cli, 'run', '--task', taskInfo.id, '--tasks-dir', dir, '--state', loopState, '--provider', provider, ...(hints.length ? ['--hints-file', hintsFile] : []),
-        '--max-iterations', String(maxIterations), '--budget-usd', String(budgetUsd), ...(model ? ['--model', String(model)] : [])];
+        ...(consolidate ? ['--consolidate'] : []), '--max-iterations', String(maxIterations), '--budget-usd', String(budgetUsd), ...(model ? ['--model', String(model)] : [])];
       let child;
       try { child = spawnImpl(nodePath, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env }); }
       catch (error) { finish(id, { state: 'FAILED', error: `START_FAILED:${String(error?.message).slice(0, 160)}` }); throw refuse('WORKSHOP_START_FAILED', 503); }
@@ -331,6 +332,13 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
         try { out = JSON.parse(stdout); } catch { /* reported below */ }
         const result = out?.results?.[0];
         if (!result) return finish(id, { state: 'FAILED', error: `LOOP_FAILED:${code}:${log.split('\n').filter(Boolean).at(-1)?.slice(0, 200) ?? ''}` });
+        if (consolidate && result.accepted) {
+          const card = result.consolidation;
+          const winner = card?.scores?.find?.(s => s.iteration === card.winner);
+          if (!winner?.eligible || winner.codeHash !== result.codeHash ||
+              !Number.isSafeInteger(card.points) || card.points < 0 || card.points !== winner.points)
+            return finish(id, { state: 'FAILED', error: 'WORKSHOP_SCORE_PROOF_MISMATCH' });
+        }
         if (result.accepted) {
           if (code !== 0) return finish(id, { state: 'FAILED', error: 'WORKSHOP_LOOP_EXIT_CONFLICT' });
           if (result.task !== taskInfo.id || result.reviewHash !== taskInfo.reviewHash)
@@ -345,7 +353,7 @@ export function createToolWorkshop({ stateDir, agentsRoot, memoryFor = () => [],
           } catch { return finish(id, { state: 'FAILED', error: 'WORKSHOP_TOOL_PROOF_UNAVAILABLE' }); }
         }
         finish(id, { state: result.accepted ? 'ACCEPTED' : 'NOT_ACCEPTED',
-          result: { codeHash: result.accepted ? result.codeHash : null, reviewHash: result.accepted ? result.reviewHash : null, stopReason: result.stopReason, iterations: result.iterations, firstPass: result.firstPass, total: result.total,
+          result: { ...(consolidate ? { consolidation: result.consolidation } : {}), codeHash: result.accepted ? result.codeHash : null, reviewHash: result.accepted ? result.reviewHash : null, stopReason: result.stopReason, iterations: result.iterations, firstPass: result.firstPass, total: result.total,
             lessonsRecorded: result.lessonsRecorded, lessons: Array.isArray(result.lessons) ? result.lessons.slice(0, 3).map(l => String(l).slice(0, 300)) : [],
             hintsOffered: Number(result.hintsOffered) || 0, spentUsd: result.spentUsd, costComplete: result.costComplete === true, durationMs: result.durationMs,
             progress: log.split('\n').filter(l => l.startsWith('[tool-loop]')).slice(-12) } });

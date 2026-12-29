@@ -23,16 +23,17 @@ const STAGE_SV: Record<string, string> = { TESTS: 'Tester skrivs', CODE: 'Kod sk
 const STAGE_EN: Record<string, string> = { TESTS: 'Writing tests', CODE: 'Writing code', DEBUG: 'Debugging', DONE: 'Done', BLOCKED: 'Blocked' };
 const newRequestId = () => 'gameboard-' + (crypto.randomUUID?.() ?? String(Date.now()) + Math.random().toString(16).slice(2));
 
-export function ToolWorkshopPanel({ goalId }: { goalId: string }) {
+export function ToolWorkshopPanel({ goalId, standalone = false }: { goalId: string | null; standalone?: boolean }) {
   const { tr } = useUiLanguage();
   const [open, setOpen] = useState(false);
+  if (standalone) return <WorkshopDetails goalId={goalId}/>;
   return <details className="mt-4" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="cursor-pointer text-xs text-neutral-300">{tr('Verktygsverkstad (experiment)', 'Tool workshop (experimental)')}</summary>
     {open && <WorkshopDetails goalId={goalId}/>}
   </details>;
 }
 
-function WorkshopDetails({ goalId }: { goalId: string }) {
+function WorkshopDetails({ goalId }: { goalId: string | null }) {
   const { tr } = useUiLanguage();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [modelsEnabled, setModelsEnabled] = useState(false);
@@ -48,14 +49,14 @@ function WorkshopDetails({ goalId }: { goalId: string }) {
       const r = await fetch('/api/aura/workbench/develop', { cache: 'no-store', signal: AbortSignal.timeout(8000) }).then(readAuraResponse);
       if (r.success === false) throw new Error(r.error);
       setEnabled(r.enabled === true); setModelsEnabled(r.modelEnabled === true); setError('');
-      setTasks(r.tasks || []); setJobs((r.jobs || []).filter((j: WorkshopJob) => j.goalId === goalId)); setRunning(r.running || null);
+      setTasks(r.tasks || []); setJobs((r.jobs || []).filter((j: WorkshopJob) => Boolean(goalId) && j.goalId === goalId)); setRunning(r.running || null);
       setTaskId(current => current || r.tasks?.[0]?.id || '');
-    } catch (e: any) { setError(String(e?.message || e)); }
+    } catch (e: any) { setEnabled(null); setModelsEnabled(false); setTasks([]); setJobs([]); setRunning(null); setError(String(e?.message || e)); }
   }, [goalId]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { if (!running) return; const t = window.setInterval(() => void load(), 5000); return () => window.clearInterval(t); }, [running, load]);
   const start = async () => {
-    if (!enabled || !modelsEnabled || !taskId || !provider || busy || running) return;
+    if (!goalId || !enabled || !modelsEnabled || !taskId || !provider || busy || running) return;
     if (!window.confirm(tr('Starta ett experiment med vald modell? Det kan använda modellkvot eller medföra kostnad. Körningen stoppas före nästa anrop om kostnaden är okänd.', 'Start one experiment with the selected model? It can use model quota or cost money. The run stops before the next request if cost is unknown.'))) return;
     setBusy(true); setError('');
     try {
@@ -72,7 +73,7 @@ function WorkshopDetails({ goalId }: { goalId: string }) {
     {enabled === false && <p role="status" className="mt-2 text-xs text-neutral-300">{tr('Avstängd i förhandsversionen. Inga modelljobb startas här som standard.', 'Off in the preview. No model job starts here by default.')}</p>}
     {enabled === null && !error && <p role="status">{tr('Läser verkstadens status…', 'Checking workshop status…')}</p>}
     {enabled && !modelsEnabled && <p role="status" className="mt-2 text-xs text-neutral-300">{tr('Verifieringsläge: inga modelljobb eller modellkostnader i verkstaden.', 'Review-only: no workshop model jobs or model charges.')}</p>}
-    {enabled && modelsEnabled && <div className="mt-2 flex flex-wrap gap-1">
+    {goalId && enabled && modelsEnabled && <div className="mt-2 flex flex-wrap gap-1">
       <select aria-label={tr('Uppgift', 'Task')} value={taskId} onChange={e => setTaskId(e.target.value)} className="rounded border border-neutral-700 bg-black px-2 py-1 text-sm">
         {tasks.map(t => <option key={t.id} value={t.id}>{t.id}</option>)}
       </select>
@@ -86,7 +87,7 @@ function WorkshopDetails({ goalId }: { goalId: string }) {
     </div>}
     {enabled && spec && <details className="mt-1 text-xs text-neutral-400"><summary>{tr('Vad som ska byggas', 'What to build')}</summary><pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap">{spec.slice(0, 2000)}</pre></details>}
     {error && <p role="alert" className="mt-1 text-xs text-amber-300">{error}</p>}
-    {enabled && <WorkshopAssignments goalId={goalId} modelsEnabled={modelsEnabled}/>}
+    {enabled && goalId && <WorkshopAssignments goalId={goalId} modelsEnabled={modelsEnabled}/>}
     {jobs.length > 0 && <ul className="mt-2 space-y-1 text-sm">{jobs.map(j => <li key={j.id} className={j.state === 'ACCEPTED' ? 'text-emerald-300' : j.state === 'RUNNING' ? 'text-sky-300' : 'text-amber-200'}>
       {j.task.id} · {tr(STATE_SV[j.state] ?? j.state, j.state)}
       {j.result && <> · {tr('modellförsök', 'model attempts')} {j.result.iterations}{j.result.firstPass !== null && j.result.total !== null && <> · {tr('första försöket', 'first attempt')} {j.result.firstPass}/{j.result.total}</>} · {j.result.costComplete === true ? '$' + j.result.spentUsd.toFixed(4) : tr('Kostnad ej verifierad', 'Cost unverified')}</>}

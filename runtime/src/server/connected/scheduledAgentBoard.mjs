@@ -333,11 +333,13 @@ export function createScheduledAgentBoard({
 
     // 3. The highest-ranked executable move across active missions, reserved atomically.
     const missions = db.prepare("SELECT id,created_at FROM board_missions WHERE status IN ('ACTIVE','NEEDS_REPLAN') ORDER BY created_at").all();
+    let capabilityMismatch = false;
     const candidates = missions.flatMap(m => {
       const rows = refresh(m.id);
       const byKey = new Map(rows.map(row => [row.key, row]));
       return rankStrategicMoves(strategicBoard(m.id, rows))
-        .filter(r => r.executable && byKey.get(r.stepId)?.status === 'READY' && capable(byKey.get(r.stepId).contract, capabilities))
+        .filter(r => r.executable && byKey.get(r.stepId)?.status === 'READY')
+        .filter(r => { const eligible=capable(byKey.get(r.stepId).contract, capabilities); if (!eligible && agent === 'computer:nova') capabilityMismatch=true; return eligible; })
         .map(r => ({ missionId: m.id, key: r.stepId, score: r.score, created: m.created_at }));
     }).sort((a, b) => b.score - a.score || a.created - b.created);
     for (const c of candidates) {
@@ -358,7 +360,7 @@ export function createScheduledAgentBoard({
 
     const held = db.prepare("SELECT mission_id,key,title FROM board_moves WHERE status='HELD'").all();
     return { schema: 'jaco.agent-blueprint/v1', agent, trigger, blueprint_version: version(),
-      assignment: { mode: 'idle', reason: held.length ? 'WAITING_ON_OPERATOR_APPROVAL' : 'NO_EXECUTABLE_MOVE' },
+      assignment: { mode: 'idle', reason: held.length ? 'WAITING_ON_OPERATOR_APPROVAL' : capabilityMismatch ? 'WAITING_FOR_CAPABLE_EXECUTOR' : 'NO_EXECUTABLE_MOVE' },
       waiting_on_operator: held, other_agents: others(null) };
   }
 
@@ -385,6 +387,26 @@ export function createScheduledAgentBoard({
   // Internal Nova scheduler operation only. The mission controller must first
   // durably release its planning lease; keep the exact assignment and move
   // RESERVED. Unlike ordinary release, the binding is not immediately resumed.
+  // Read only the historical chain of the current leased Nova binding. Older
+  // releases could produce a same-agent takeover with a new lease ID while the
+  // durable Nova creation retained its original assignment ID. Every hop must
+  // prove the exact same mission, move, agent and persisted executor reference.
+  function novaBindingLineage(id,{token:presented,executorRef}={}) {
+    const current=leaseFor(id,presented);
+    const reserved=move(current.mission_id,current.move_key);
+    if(current.agent!==DURABLE_NOVA_AGENT||!/^nova:mission-[A-Za-z0-9_.:-]+$/.test(String(executorRef||''))||
+       current.handoff?.executor_ref!==executorRef||reserved?.assignment_id!==current.id||reserved?.status!=='RESERVED') return [];
+    const ids=[current.id];let child=current;
+    while(child.resumed_from) {
+      if(ids.length>=32||ids.includes(child.resumed_from)) return [];
+      const prior=assignment(child.resumed_from);
+      if(!prior||prior.agent!==DURABLE_NOVA_AGENT||prior.mission_id!==current.mission_id||prior.move_key!==current.move_key||
+         prior.state!=='TAKEN_OVER'||prior.outcome!=='TAKEN_OVER_BY:'+child.id||prior.handoff?.executor_ref!==executorRef) return [];
+      ids.push(prior.id);child=prior;
+    }
+    return ids;
+  }
+
   function deferNovaAssignment(id,{token:presented,retryAt,code}={}) {
     const retry=Math.ceil(Number(retryAt)/1000);
     const row=tx(()=>{
@@ -452,6 +474,6 @@ export function createScheduledAgentBoard({
     };
   }
 
-  return { createMission, approveMove, cancelMission, retryMove, activate, heartbeat, release, deferNovaAssignment, submit, fail, sweep, view,
+  return { createMission, approveMove, cancelMission, retryMove, activate, heartbeat, release, novaBindingLineage, deferNovaAssignment, submit, fail, sweep, view,
     mission: missionView, assignment: id => publicAssignment(assignment(id)), version, close: () => db.close() };
 }

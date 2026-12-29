@@ -5,7 +5,7 @@ import { buildOperatorConfirmation, assertDecisionReceipt } from '/vendor/operat
 // what she works with: the strategy board, her browser and the tools she calls. A panel lights up blue while she
 // uses it or talks about it, then fades; she looks at it, then back at the operator. Everything shown comes from
 // real runtime receipts (MCP call log, live mission stream, gameboard, browser frames) and the IDE's chat session.
-import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText, DESKTOP_WORKSPACES_KEY, normalizeDesktopWorkspaces, createDesktopWorkspace, saveDesktopWorkspaceLayout, chooseDesktopPlan, DESKTOP_APPS, DESKTOP_CONTROL_INSTRUCTION, desktopAppCatalog, parseDesktopCommand, parseDesktopDirectives, validateDesktopWindow, summarizeTaskProgress, providerDesktopStatus, liveGameboardProjection, linkContactState, dedupeProviders } from '/vendor/workspace-actions.mjs';
+import { GOOGLE_REMOTE_URL, stageIdeIntent, workspaceReplyText, DESKTOP_WORKSPACES_KEY, normalizeDesktopWorkspaces, createDesktopWorkspace, saveDesktopWorkspaceLayout, chooseDesktopPlan, DESKTOP_APPS, focusedWorkspaceUrl, DESKTOP_CONTROL_INSTRUCTION, desktopAppCatalog, parseDesktopCommand, parseDesktopDirectives, validateDesktopWindow, summarizeTaskProgress, providerDesktopStatus, liveGameboardProjection, linkContactState, dedupeProviders } from '/vendor/workspace-actions.mjs';
 import { verifiedPlanProgress } from '/vendor/reverseGoalLayout.mjs';
 import { makeDesktopTaskButton, desktopTaskButtonState } from '/vendor/desktop-taskbar.mjs';
 import '/vendor/aura-button.mjs';
@@ -29,7 +29,7 @@ function gameboardMark(size=26){
   activate();
   return mark;
 }
-for(const id of ['startGameboard','taskBoard']){const b=$(id);if(b)b.prepend(gameboardMark(20));}
+for(const id of ['startGameboard','taskBoard']){const b=$(id);if(b){b.textContent=desktopText('Intelligence Connect','Intelligens Connect');b.prepend(gameboardMark(20));}}
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const viewQuery = new URLSearchParams(location.search);
 const detachedTerminal = viewQuery.get('inspect') === 'terminal' ? (viewQuery.get('name') || '').slice(0, 120) : null;
@@ -249,7 +249,7 @@ function particleOrb() {
 
 // ---------- Holograms beside Aura ----------
 const PANELS = {
-  mission: { title: 'Gameboard', rail: 'railLeft', board: true },
+  mission: { title: desktopText('Intelligence Connect','Intelligens Connect'), rail: 'railLeft', board: true },
   browser: { title: 'Browser', rail: 'railRight', view: true },
   tools: { title: 'Live activity', rail: 'railRight' },
 };
@@ -267,7 +267,7 @@ function setBoardWindow(state) {
   document.body.dataset.boardWindow=state;
   $('taskBoard').hidden=state==='closed';
   $('taskBoard').setAttribute('aria-pressed',String(state==='open'));
-  $('taskBoard').title=state==='minimized'?'Restore Gameboard':'Minimize Gameboard';
+  $('taskBoard').title=state==='minimized'?desktopText('Restore Intelligence Connect','Återställ Intelligens Connect'):desktopText('Minimize Intelligence Connect','Minimera Intelligens Connect');
   if(state!=='open'&&expandedPanel==='mission')expand(null);
   syncWorkBudget();
   saveWorkspaceLayout();
@@ -318,7 +318,7 @@ function applyDesktopWorkspace(){
     setSceneMode(workLayoutPinned?'idle':'talk');
     if(l.split>0)document.documentElement.style.setProperty('--split',Math.min(l.split,innerWidth)+'px');else document.documentElement.style.removeProperty('--split');
     lastPlan=null;missionActions=[];boardKey='';renderBoard(null,[]);
-    renderDesktopWorkspaces();void refreshBoard();
+    renderDesktopWorkspaces();gallery?.refreshSharedWorkspaces?.();void refreshBoard();
   }finally{desktopApplying=false;}
   persistDesktop();
 }
@@ -341,7 +341,7 @@ function initDesktopWorkspaces(){
   $('workspaceName').addEventListener('input',()=> $('workspaceName').setCustomValidity(''));
   $('workspacePlan').addEventListener('change',()=>{
     const w=activeDesktop();desktopState=saveDesktopWorkspaceLayout(desktopState,w.id,{...captureWorkspaceLayout(),planId:$('workspacePlan').value||null});
-    persistDesktop();lastPlan=null;missionActions=[];boardKey='';renderBoard(null,[]);updateWorkspaceChoices();void refreshBoard();
+    persistDesktop();lastPlan=null;missionActions=[];boardKey='';renderBoard(null,[]);updateWorkspaceChoices();gallery?.refreshSharedWorkspaces?.();void refreshBoard();
   });
   $('workspaceTerminal').addEventListener('change',()=>chooseWorkspaceTerminal($('workspaceTerminal').value));
   addEventListener('pagehide',saveWorkspaceLayout);
@@ -389,7 +389,7 @@ function holo(id) {
   grow.title = 'Enlarge'; grow.setAttribute('aria-label', 'Enlarge ' + spec.title); grow.textContent = '⤢';
   el.querySelector('.holo-head').append(grow);
   if (id==='mission') {
-    for(const [action,label,title] of [['minimize','\u2212','Minimize Gameboard'],['close','\u00d7','Close Gameboard']]){
+    for(const [action,label,title] of [['minimize','\u2212',desktopText('Minimize Intelligence Connect','Minimera Intelligens Connect')],['close','\u00d7',desktopText('Close Intelligence Connect','Stäng Intelligens Connect')]]){
       const button=document.createElement('button');button.type='button';button.dataset.a=action;
       button.className='desktop-window-control';button.textContent=label;button.title=title;button.setAttribute('aria-label',title);
       el.querySelector('.holo-head').append(button);
@@ -1562,7 +1562,7 @@ $('ideResize').addEventListener('pointerdown', e => {
 // the window manager never starts/stops missions or creates duplicate chat sessions.
 function createGalleryDesktop(){
   const desktop=$('galleryDesktop'),wins=new Map();let z=1,activeId=null;
-  const specs=DESKTOP_APPS;
+  const specs={...DESKTOP_APPS,mission:{...DESKTOP_APPS.mission,title:label('Intelligence Connect','Intelligens Connect')}};
   function label(en,sv){
     try {return localStorage.getItem('jaco:aura:ui-language:v1')==='sv'?sv:en;} catch {return en;}
   }
@@ -1647,10 +1647,23 @@ function createGalleryDesktop(){
 
     }
     if(id==='mission')boardWindow=state;
+    if(w.sharedFrame&&state!=='open')w.sharedFrame.remove();
     if(state==='open'){w.refreshData?.();if(id==='approvals')renderApprovalQueue(w.body);}
     if(state!=='open'&&activeId===id)nextFocus();else running();
     if(gallery&&(id==='mission'||id==='ide'))saveWorkspaceLayout();
   }
+  // A focused view may change the saved presentation context only. Reject messages
+  // from unrelated windows/origins and keep all runtime authorization unchanged.
+  addEventListener('message',event=>{
+    if(!event.source||event.origin!==location.origin||event.data?.type!=='jaco:workspace-goal')return;
+    const source=['mission','lab'].find(id=>wins.get(id)?.sharedFrame?.contentWindow===event.source&&wins.get(id)?.state==='open');
+    const goalId=event.data.goalId;
+    if(!source||typeof goalId!=='string'||!goalId||goalId.length>180||!desktopReady)return;
+    const w=activeDesktop();if(!w||w.layout.planId===goalId)return;
+    desktopState=saveDesktopWorkspaceLayout(desktopState,w.id,{...w.layout,planId:goalId});
+    persistDesktop();lastPlan=null;missionActions=[];boardKey='';renderBoard(null,[]);updateWorkspaceChoices();void refreshBoard();
+    for(const id of ['mission','lab'])if(id!==source&&wins.get(id)?.state==='open')wins.get(id).refreshData?.();
+  });
   function mount(id,host){
     if(id==='approvals'){renderApprovalQueue(host);return;}
     if(id==='apps'){renderGallery(host);return;}
@@ -1685,6 +1698,21 @@ function createGalleryDesktop(){
       return;
     }
     if(id==='chat'){host.append($('log'),$('composer'),$('voiceNote'),$('stageAlert'));return;}
+    if(id==='mission'||id==='lab'){
+      const w=wins.get(id),frame=document.createElement('iframe');
+      frame.className='shared-workspace-frame';
+      frame.title=specs[id].title;
+      w.sharedFrame=frame;
+      w.refreshData=()=>{
+        // Only a presentation route. The existing runtime API remains authoritative.
+        const selected=activeDesktop()?.layout;
+        const plan=selected?selected.planId:'@active';
+        const src=focusedWorkspaceUrl(id==='mission'?'intelligence-connect':'cognitive-lab',plan);
+        if(frame.getAttribute('src')!==src)frame.setAttribute('src',src);
+        if(!frame.isConnected)host.append(frame);
+      };
+      return;
+    }
     if(id==='ide'){const frame=$('ideFrame');host.append(frame);if(!frame.getAttribute('src'))frame.src='/ide?view=code';return;}
     if(id==='files'){fileView(host);return;}
     if(id==='agents'){dataView(host,'agents');return;}
@@ -2219,7 +2247,7 @@ function createGalleryDesktop(){
   const tick=()=>{$('desktopClock').textContent=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});};
   tick();if(typeof setInterval==='function')setInterval(tick,15000);
   addEventListener('resize',()=>{const b=desktop.getBoundingClientRect();for(const w of wins.values()){if(w.max||w.state!=='open')continue;w.el.style.left=Math.max(0,Math.min(w.el.offsetLeft,b.width-w.el.offsetWidth))+'px';w.el.style.top=Math.max(0,Math.min(w.el.offsetTop,b.height-34))+'px';}});
-  return {open,visibility,isOpen,dispatch,refreshApps:()=>{const w=wins.get('apps');if(w?.state==='open')renderGallery(w.body);}};
+  return {open,visibility,isOpen,dispatch,refreshSharedWorkspaces:()=>{for(const id of ['mission','lab']){const w=wins.get(id);if(w?.state==='open')w.refreshData?.();}},refreshApps:()=>{const w=wins.get('apps');if(w?.state==='open')renderGallery(w.body);}};
 }
 
 if (detached) {

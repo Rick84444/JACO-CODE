@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * node agents/cognitive-lab/tool-loop.mjs run --task csv-parse[,json-patch…] [--all] [--state DIR] [--provider claude-cli|codex-cli|gemini-cli]
- *   [--model NAME] [--max-iterations 5] [--budget-usd 1] [--no-memory] [--tasks-dir DIR] [--hints-file FILE]
+ *   [--model NAME] [--max-iterations 5] [--budget-usd 1] [--no-memory] [--consolidate] [--tasks-dir DIR] [--hints-file FILE]
  * node agents/cognitive-lab/tool-loop.mjs inspect [--state DIR]
  * node agents/cognitive-lab/tool-loop.mjs experiment [--tasks a,b] [--repeats 1] [--state DIR] ...
  *   Paired ablation: every task in the same order, once with lessons from earlier tasks and once without, each arm in
@@ -22,7 +22,7 @@ const log = line => process.stderr.write(`[tool-loop] ${line}\n`);
 const client = () => createModelClient({ provider: opt('provider', 'claude-cli'), model: opt('model') });
 // Optional shared-memory notes (a JSON array of { kind, text }), written by the runtime's tool workshop.
 const hints = () => { const file = opt('hints-file'); if (!file) return []; const v = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')); return Array.isArray(v) ? v : []; };
-const loopOptions = () => ({ lessonPolicy: opt('lesson-policy', 'recent'), maxIterations: Number(opt('max-iterations', 5)), budgetUsd: Number(opt('budget-usd', 1)), hints: hints(), log });
+const loopOptions = () => ({ consolidate: command === 'run' && flag('consolidate'), lessonPolicy: opt('lesson-policy', 'recent'), maxIterations: Number(opt('max-iterations', 5)), budgetUsd: Number(opt('budget-usd', 1)), hints: hints(), log });
 
 async function runTasks(tasks, stateDir, useMemory, model) {
   const reports = [];
@@ -40,6 +40,7 @@ async function runTasks(tasks, stateDir, useMemory, model) {
   return { reports, spentUsd: Number(spent.toFixed(6)), costComplete };
 }
 const summary = r => r.skipped ? { task: r.task, skipped: r.skipped } : { task: r.task, accepted: r.accepted, stopReason: r.stopReason,
+  ...(r.consolidation ? { consolidation: r.consolidation } : {}),
   codeHash: r.verifiedCodeHash, reviewHash: r.verifiedReviewHash, iterations: r.iterationsUsed, firstPass: r.attempts.find(a => a.iteration === 1)?.passed ?? null, total: r.attempts.find(a => a.total)?.total ?? null,
   lessonPolicy: r.lessonPolicy, selection: r.selection, lessonsOffered: r.lessonsOffered, lessonsRecorded: r.lessonsRecorded, lessons: r.lessons ?? [], hintsOffered: r.hintsOffered ?? 0, spentUsd: r.spentUsd, costComplete: r.costComplete === true, durationMs: r.durationMs };
 

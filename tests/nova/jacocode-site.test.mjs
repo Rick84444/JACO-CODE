@@ -233,4 +233,7 @@ test('preview homepage makes the first verified task discoverable and distinguis
   assert.ok(html.includes('releases/tag/extension-0.1.9'));
   assert.ok(html.includes('Direct remote screen images, control and goal submission are not part of the verified public tool set'));
   assert.doesNotMatch(hero, /approve full access once|give a long job to Aura/i);
+assert.ok(hero.includes('Your imagination is the limit.'));
+const visibleCopy = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ');
+assert.doesNotMatch(visibleCopy, /Gameboard|receipt|open repository|public repository/i);
 });

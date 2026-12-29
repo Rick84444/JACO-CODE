@@ -20,6 +20,22 @@ export function assertPlanAuthority({ status, choice, model, background=true }) 
   return model;
 }
 
+/** A refused model gate is answered with a reason and one next step, never a bare error code.
+ * The text only names what the operator can press; it never selects a model or grants consent. */
+const BLOCKER_HELP = {
+  AURA_PLAN_SELECTION_CHANGED: ['The model you chose for Aura no longer matches the one this goal would use (the ChatGPT plan is switched off, or another model is selected).', 'In Aura, open Model and pick the model you want to use, then send the goal again.'],
+  AURA_MODEL_SELECTION_CHANGED: ['Another model than the one you chose is selected for Aura.', 'In Aura, open Model, confirm the model you want, then send the goal again.'],
+  AURA_MODEL_SELECTION_REQUIRED: ['No valid model is chosen for Aura yet.', 'In Aura, open Model and choose one, then send the goal again.'],
+  AURA_PLAN_MODEL_INVALID: ['The saved ChatGPT plan model is not valid.', 'In Aura, open Model and choose the model again.'],
+  SIWC_BACKGROUND_CONSENT_REQUIRED: ['The ChatGPT plan is connected, but background work is not allowed.', 'In Aura, open Model and allow background use for the plan, or keep the window open and send the goal again.'],
+  SIWC_RECONNECT_REQUIRED: ['The ChatGPT plan sign-in has expired.', 'In Aura, open Model and sign in to ChatGPT again.'],
+};
+export function describeModelBlocker(code) {
+  const known = BLOCKER_HELP[String(code || '')];
+  if (!known) return { code: String(code || 'UNKNOWN'), reason: 'The goal is saved, but Aura cannot use a model for it right now.', next: 'In Aura, open Model and check the selection and sign-in, then send the goal again.' };
+  return { code, reason: known[0], next: known[1] };
+}
+
 export function isInternalPlanRequest(req) {
   const h=req?.headers||{};
   return /^(127(?:\.\d+){3}|::1|::ffff:127(?:\.\d+){3})$/.test(String(req?.socket?.remoteAddress||'')) &&

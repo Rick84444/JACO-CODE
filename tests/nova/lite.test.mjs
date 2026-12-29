@@ -153,7 +153,7 @@ test('builder: stages dist without maps, adds launcher and license, scans for se
   fs.writeFileSync(path.join(runtime, 'dist', 'server.cjs'), 'server /api/aura/workbench/live /api/aura/workbench/gameboard');
   fs.writeFileSync(path.join(runtime, 'dist', 'server.cjs.map'), 'map');
   fs.writeFileSync(path.join(runtime, 'dist', 'index.html'), '<div id="root"></div><script src="/assets/a.js"></script>');
-  fs.writeFileSync(path.join(runtime, 'dist', 'assets', 'a.js'), 'data-cognitive-workspace /api/aura/workbench/live /api/aura/workbench/gameboard Spelplan');
+  fs.writeFileSync(path.join(runtime, 'dist', 'assets', 'a.js'), 'data-cognitive-workspace /api/aura/workbench/live /api/aura/workbench/gameboard strategy-board Intelligence Connect Intelligens Connect');
   const deps = Object.fromEntries(LITE_DEPENDENCIES.map(n => [n, '^1.0.0']));
   fs.writeFileSync(path.join(runtime, 'package.json'), JSON.stringify({ version: '9.9.9', dependencies: deps }));
   fs.mkdirSync(path.join(repo, 'lite'));
@@ -206,9 +206,14 @@ test('builder: stages dist without maps, adds launcher and license, scans for se
   assert.equal(fs.existsSync(r.zipPath), false, 'a rejected stale build cannot leave an older downloadable ZIP');
   assert.equal(fs.existsSync(r.platforms.windows.zipPath) || fs.existsSync(r.platforms.android.zipPath) || fs.existsSync(r.latestPath), false, 'nor older platform zips or latest.json');
 
+  // A renamed menu alone is not evidence that the actual shared board was bundled.
+  fs.writeFileSync(path.join(runtime, 'dist', 'assets', 'a.js'), 'data-cognitive-workspace /api/aura/workbench/live /api/aura/workbench/gameboard Intelligence Connect Intelligens Connect');
+  await assert.rejects(buildLite({ repoRoot: repo, runtimeDir: runtime, outDir: out, install, bundleNova, bundleSetup }), /LITE_GAMEBOARD_MISSING/);
+  assert.equal(fs.existsSync(r.zipPath), false, 'a label-only build cannot ship a stale ZIP');
+
   // A secret from the builder's .env inside a staged file stops the build.
   const envFile = path.join(repo, '.env'); fs.writeFileSync(envFile, 'DEEPSEEK_API_KEY=sk-super-secret-value-123\nPORT=3000\n');
-  fs.writeFileSync(path.join(runtime, 'dist', 'assets', 'a.js'), 'data-cognitive-workspace /api/aura/workbench/live /api/aura/workbench/gameboard Spelplan const k="sk-super-secret-value-123"');
+  fs.writeFileSync(path.join(runtime, 'dist', 'assets', 'a.js'), 'data-cognitive-workspace /api/aura/workbench/live /api/aura/workbench/gameboard strategy-board Intelligence Connect Intelligens Connect const k="sk-super-secret-value-123"');
   await assert.rejects(buildLite({ repoRoot: repo, runtimeDir: runtime, outDir: out, install, bundleNova, bundleSetup, envFile }), /LITE_SECRET_FOUND:dist\/assets\/a\.js/);
   assert.deepEqual(secretValues('A_KEY=short\nB_TOKEN=abcdefghijklmnop\nC=plainplainplain\nD_SECRET=true'), ['abcdefghijklmnop']);
   assert.deepEqual(findSecrets(collectFiles(path.join(runtime, 'dist')), ['sk-super-secret-value-123']), ['assets/a.js']);

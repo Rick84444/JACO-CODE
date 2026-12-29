@@ -35,9 +35,20 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   const listed = ask({ command: 'windows' }).data, own = listed.stack.find(w => w.hwnd === hwnd);
   assert.ok(own?.rect.width > 300, JSON.stringify(listed).slice(0, 1500));
   const expected = { title: seen.window.name, processId: seen.window.processId };
+  const w=seen.window;
+  assert.ok(w.processBirth&&w.windowRuntimeId&&w.className&&w.rect,'real native observation has window incarnation');
+  const incarnation={hwnd:w.hwnd,processId:w.processId,process:String(w.processName).toLowerCase().replace(/\.exe$/,''),title:w.name,
+    processBirth:w.processBirth,windowRuntimeId:w.windowRuntimeId,className:w.className,rect:w.rect};
+  await t.test('stale process birth or UIA runtime identity refuses before any button is pressed',()=>{
+    for(const patch of [{processBirth:'2000-01-01T00:00:00.0000000Z'},{windowRuntimeId:'999,999'}]){
+      const answer=ask({command:'invoke',selector:{name:'Open',controlType:'Button'},expected:{...expected,windowIncarnation:{...incarnation,...patch}}});
+      assert.equal(answer.refusal,'DESKTOP_TRACTION_WINDOW_CHANGED',JSON.stringify(answer));assert.deepEqual(pressed(),[]);
+    }
+  });
+
 
   await t.test('control: the named button is pressed', async () => {
-    const answer = ask({ command: 'invoke', selector: { name: 'Open', controlType: 'Button' }, expected });
+    const answer = ask({ command: 'invoke', selector: { name: 'Open', controlType: 'Button' }, expected:{...expected,windowIncarnation:incarnation} });
     assert.equal(answer.ok, true, JSON.stringify(answer)); await wait(300); assert.deepEqual(pressed(), ['Open']);
   });
   await t.test('a button whose name only contains the wanted name is not pressed', async () => {
@@ -47,7 +58,7 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   await t.test('a password box without a telling name is redacted and never typed in', async () => {
     const field = find('Field two'); assert.equal(field.isPassword, true); assert.ok(!JSON.stringify(seen).includes('topsecret'));
     assert.match(String(ask({ command: 'set_value', selector: { name: 'Field two', controlType: 'Edit' }, text: 'x' }).refusal), /password/);
-    assert.equal(state().hidden, 'topsecret');
+    assert.equal((await until(()=>true)).hidden, 'topsecret');
   });
   await t.test('control: the field is typed in when nothing changed', async () => {
     const answer = ask({ command: 'set_value', selector: { name: 'Body', controlType: 'Edit' }, text: 'mine', expected: { ...expected, value: 'old' } });
@@ -56,7 +67,9 @@ test('the bridge on a real window', { skip: process.platform !== 'win32' && 'nee
   await t.test('a field that someone else changed is left alone', async () => {
     await change('Doc A', 'theirs');
     assert.equal(ask({ command: 'set_value', selector: { name: 'Body', controlType: 'Edit' }, text: 'x', expected: { ...expected, value: 'mine' } }).refusal, 'DESKTOP_TRACTION_VALUE_CHANGED');
-    await wait(300); assert.equal(state().body, 'theirs');
+    await wait(300);
+    // The timer rewrites state.json in place. Wait only for a readable snapshot, never for the expected value.
+    assert.equal((await until(()=>true)).body, 'theirs');
   });
   await t.test('another document in the same window stops the press', async () => {
     await change('Doc B', 'theirs');

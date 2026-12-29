@@ -3,12 +3,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import worker, { JacoLinkRoom, JacoLinkPairing } from '../../site/jacocode.com/worker.mjs';
 import { TERMS_VERSION } from '../../site/jacocode.com/terms.mjs';
-import { knownClient } from '../../site/jacocode.com/oauth-issuer.mjs';
-import { TOOLS, VERIFIED_TOOLS, versionAtLeast, createMcpOperationDispatcher } from '../../site/jacocode.com/mcp-gateway.mjs';
+import { knownClient, sha } from '../../site/jacocode.com/oauth-issuer.mjs';
+import { TOOLS, VERIFIED_TOOLS, versionAtLeast, createMcpOperationDispatcher, screenHolderFor } from '../../site/jacocode.com/mcp-gateway.mjs';
 import { createAccountLink, roomOperations } from '../../site/jacocode.com/oauth-link-transport.mjs';
+import { createSharedMemory } from '../../runtime/src/server/connected/sharedMemory.mjs';
 import { createGoalAdmission } from '../../site/jacocode.com/goal-admission.mjs';
 
 const ORIGIN = 'https://jacocode.com', RESOURCE = ORIGIN + '/mcp';
@@ -24,7 +27,7 @@ class Storage {
   async setAlarm() {}
   transaction(fn) { const run = this.queue.then(() => fn(this)); this.queue = run.catch(() => {}); return run; }
 }
-function namespace(Class) {
+function namespace(Class, getEnv=()=>undefined) {
   const objects = new Map();
   return {
     objects, idFromName: name => name,
@@ -46,7 +49,7 @@ function namespace(Class) {
             close: () => { if (sockets.includes(server)) sockets.splice(sockets.indexOf(server), 1); },
           } };
         } };
-        const object = new Class(ctx);
+        const object = new Class(ctx,getEnv());
         objects.set(name, { object, storage, socket });
       }
       const { object } = objects.get(name);
@@ -54,9 +57,9 @@ function namespace(Class) {
     },
   };
 }
-function world(overrides = {}) {
+function world(overrides = {}, {roomEnvironment=false} = {}) {
   const env = { LINK_ENABLED: '1', MCP_ENABLED: '1', SESSION_SECRET: 'fixture-session', LINK_SIGNING_KEY: 'fixture-signing-key-that-is-long-enough', GOOGLE_CLIENT_ID: 'x', GOOGLE_CLIENT_SECRET: 'x',
-    LINK_ROOMS: namespace(JacoLinkRoom), LINK_PAIRINGS: namespace(JacoLinkPairing), ASSETS: { fetch: async () => new Response('asset') }, ...overrides };
+    LINK_ROOMS: namespace(JacoLinkRoom,()=>roomEnvironment?env:undefined), LINK_PAIRINGS: namespace(JacoLinkPairing), ASSETS: { fetch: async () => new Response('asset') }, ...overrides };
   const fixtureGrants = new Map();
   const cookieFor = (sub, email = sub + '@example.invalid') => {
     const body = Buffer.from(JSON.stringify({ sub, email, name: sub, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
@@ -67,14 +70,16 @@ function world(overrides = {}) {
   /** A computer that is online for an account. respond(rpc) returns {status, body}, or null to never answer. */
   async function pc(sub, respond, deviceId = PC) {
     env.LINK_ROOMS.get('account:' + sub);
-    const room = env.LINK_ROOMS.objects.get('account:' + sub), seen = [], probes = [];
+    const room = env.LINK_ROOMS.objects.get('account:' + sub), seen = [], probes = [], screenIntents = [];
     await room.storage.put('device:' + deviceId, { label: 'Windows PC', createdAt: '2026-12-12T00:00:00.000Z' });
     const host = room.socket({ role: 'host', deviceId, sessionId: 'host-' + deviceId, expiresAt: Date.now() + 1e7, pending: [] }, async text => {
-      const rpc = JSON.parse(text); if (!(rpc.method === 'GET' && rpc.path === '/api/runtime/identity' && !rpc.explicit)) seen.push(rpc); else probes.push(rpc);
+      const rpc = JSON.parse(text);
+      if(['owner_screen_intent','owner_screen_intent_revoke','owner_screen_select'].includes(rpc.type)){screenIntents.push(rpc);return;}
+      if (!(rpc.method === 'GET' && rpc.path === '/api/runtime/identity' && !rpc.explicit)) seen.push(rpc); else probes.push(rpc);
       const answer = await respond(rpc);
       if (answer) await room.object.webSocketMessage(host, JSON.stringify({ type: 'rpc_result', id: rpc.id, ...answer }));
     });
-    return { seen, probes, host };
+    return { seen, probes, host, screenIntents };
   }
   const acceptTerms = (sub, email) => fetch('/link/v1/terms', { method: 'POST', headers: { origin: ORIGIN, cookie: cookieFor(sub, email), 'content-type': 'application/json' }, body: JSON.stringify({ version: TERMS_VERSION, read: true, fullAccess: true }) });
   async function consent(sub, { accept = true, client = CHATGPT, redirect = CHATGPT_BACK, scope = 'jaco.read jaco.tools jaco.write jaco.goal jaco.memory', email, query = {} } = {}) {
@@ -707,6 +712,40 @@ test('terms are kept per account with version and time, need the full-access box
   assert.notEqual((await claim('terms-a')).status, 403, 'an accepted account passes the terms gate');
 });
 
+test('a task written on the board reaches the addressed chat with its next answer, and the reply comes back', async () => {
+  const memory = createSharedMemory({ file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-mail-')), 'm.json') });
+  const task = memory.add({ text: 'Check the invoice sample', kind: 'todo', chat: 'Operator', source: 'operator', goalId: 'g1', to: ['ChatGPT'] });
+  const w = world();
+  let failInbox = false;
+  const pc = await w.pc('owner', async rpc => {
+    const body = rpc.body?.inbox ? (failInbox ? {} : { inbox: memory.deliver(rpc.body.inbox) }) : rpc.path.endsWith('/memory/write') ? { entry: memory.add({ ...rpc.body, source: 'assistant' }) } : { plans: [] };
+    const mail = memory.waitingApps();
+    return { status: failInbox && rpc.body?.inbox ? 500 : 200, body: { success: true, ...body }, ...(mail.length ? { mail } : {}) };
+  });
+  const chatgpt = (await w.connect('owner')).tokens.access_token, claude = (await w.connect('owner', { client: 'https://claude.ai/oauth/mcp-oauth-client-metadata', redirect: 'https://claude.ai/api/mcp/auth_callback' })).tokens.access_token;
+  const other = await w.call(claude, 'jaco_plan');
+  assert.equal(other.structuredContent.inbox, undefined, 'another app is not shown the message');
+  assert.equal(pc.seen.length, 1, 'and nothing extra is asked of the computer');
+  failInbox = true;
+  assert.ok((await w.call(chatgpt, 'jaco_plan')).structuredContent.goals, 'a failed hand-over never costs the answer');
+  failInbox = false;
+  const got = await w.call(chatgpt, 'jaco_plan');
+  assert.ok(got.structuredContent.goals, 'the answer itself is unchanged');
+  assert.deepEqual(got.structuredContent.inbox.messages.map(m => [m.id, m.kind, m.fromOwner, m.text]), [[task.id, 'task', true, 'Check the invoice sample']]);
+  assert.match(got.content[1].text, /Check the invoice sample/, 'clients that only read text get it too');
+  assert.match(got.structuredContent.inbox.note, /grants no permission/);
+  assert.match(got.structuredContent.inbox.note, /PICKUP/, 'the note tells the agent to pick up before changing anything');
+  assert.equal((await w.call(chatgpt, 'jaco_plan')).structuredContent.inbox, undefined, 'not repeated on every call');
+  const pickup = await w.call(chatgpt, 'jaco_memory_write', { text: `RE ${task.id} PICKUP: Work chat, checking the sample first`, chat: 'Work chat' });
+  assert.equal(pickup.structuredContent.answered, task.id);
+  assert.equal(memory.conversation().entries[0].mail.chatgpt.state, 'accepted', 'pickup is recorded with the agent identity');
+  const done = await w.call(chatgpt, 'jaco_memory_write', { text: `RE ${task.id} DONE: 7 of 7 passed`, chat: 'Work chat', to: 'Claude' });
+  assert.deepEqual([done.structuredContent.answered, done.structuredContent.handedTo], [task.id, ['claude']]);
+  assert.equal(memory.conversation().entries[0].mail.chatgpt.state, 'done');
+  const seen = await w.call(claude, 'jaco_plan');
+  assert.deepEqual(seen.structuredContent.inbox.messages.map(m => [m.kind, m.from, m.fromOwner]), [['message', 'Work chat', false]]);
+});
+
 test('shared memory and plan comments reach the computer through the memory scope only', async () => {
   const w = world();
   const pc = await w.pc('owner', async rpc => rpc.path.endsWith('/memory/read')
@@ -719,9 +758,14 @@ test('shared memory and plan comments reach the computer through the memory scop
   const wrote = await w.call(token, 'jaco_memory_write', { text: 'Decided: port 8080', kind: 'decision', chat: 'ChatGPT B' });
   assert.deepEqual(wrote.structuredContent, { saved: true, id: 'm-2', at: '2026-12-13T10:01:00.000Z' });
   assert.equal(pc.seen[1].path, '/api/aura/workbench/link/memory/write');
+  assert.equal('chatUrl' in pc.seen[1].body, false, 'without an address the request is the one older runtimes know');
   assert.equal((await w.call(token, 'jaco_memory_write', { text: 'key ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_MEMORY');
+  assert.equal((await w.call(token, 'jaco_memory_write', { text: 'a note', chatUrl: 'https://chatgpt.com/c/ghp_' + 'a1'.repeat(18) })).structuredContent.error, 'SECRET_IN_MEMORY');
   assert.equal((await w.call(token, 'jaco_plan_comment', { goalId: 'graph-1', text: 'Needs the API key first' })).structuredContent.id, 'c-1');
   assert.equal(pc.seen.length, 3, 'the refused entry never reached the computer');
+  const linked = await w.call(token, 'jaco_memory_write', { text: 'a note', chatUrl: 'https://chatgpt.com/c/one' });
+  assert.equal(pc.seen[3].body.chatUrl, 'https://chatgpt.com/c/one');
+  assert.equal(linked.structuredContent.chatLinkSaved, false, 'an older runtime that ignores the address is not reported as linked');
   const noMemory = (await w.connect('owner', { ticked: ['jaco.read'] })).tokens.access_token;
   assert.equal((await w.call(noMemory, 'jaco_memory_write', { text: 'hello there' })).structuredContent.error, 'PERMISSION_MISSING');
 });
@@ -2179,14 +2223,21 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
     {id:'bbbbbbbbbbbbbbbbbbbbbb22222222',connectionRef:'222222222222',label:'ChatGPT',clientName:'ChatGPT',scopes:['jaco.read'],kind:'oauth',createdAt:1700000200,lastUsedAt:1700000300},
   ];
   const hosts=[{deviceId:PC,label:'Online device',online:true},{deviceId:PC2,label:'Offline device',online:false}];
-  async function open({owner=true,networkFailure=false,refreshFailure=false}={}){
+  async function open({owner=true,networkFailure=false,refreshFailure=false,taskPreview=false,delayedTask=false,multipleOnline=false,imageChoice=false}={}){
     const element=tag=>({tag,hidden:false,textContent:'',children:[],handlers:{},setAttribute(){},append(...x){for(const c of x){this.children.push(c);if(typeof c==='object')c.parent=this;}},replaceChildren(...x){this.children=[];this.append(...x);},remove(){this.parent.children=this.parent.children.filter(c=>c!==this);},addEventListener(kind,f){this.handlers[kind]=f;}});
     const ids={},$=id=>ids[id]||=(element(id));$('granted').hidden=true;
-    const posts=[],pending=structuredClone(grants);let failedRefresh=false;
+    const posts=[],pending=structuredClone(grants);if(taskPreview)pending[0].scopes.push('jaco.write');let failedRefresh=false,waitReads=0,listReads=0;
     const fetch=async(route,options={})=>{
       const response=(status,body)=>({ok:status===200,status,json:async()=>body});
-      if(route==='/link/v1/assistants')return failedRefresh?response(500,{}):response(200,{assistants:pending,ownerDiagnosticPreview:owner});
-      if(route==='/link/v1/hosts')return response(200,{hosts});
+      if(route==='/link/v1/assistants'){
+        listReads++;const intent=pending[0].screenViewIntent;
+        if(delayedTask&&intent&&['DELIVERY_ATTEMPTED','SELECTION_ATTEMPTED'].includes(intent.delivery)&&++waitReads===2){
+          if(intent.delivery==='DELIVERY_ATTEMPTED')Object.assign(intent,{delivery:'HOST_RECEIVED_PENDING_UI',candidateExpiresAtMs:Date.now()+50000,candidates:[{token:'a'.repeat(32),label:'Synthetic browser',process:'chrome'}]});
+          else intent.delivery='HOST_SCOPE_SELECTED';
+        }
+        return failedRefresh?response(500,{}):response(200,{assistants:pending,ownerDiagnosticPreview:owner,ownerSelectedTaskPreview:taskPreview});
+      }
+      if(route==='/link/v1/hosts')return response(200,{hosts:multipleOnline?hosts.map(h=>({...h,online:true})):hosts});
       posts.push({route,body:JSON.parse(options.body)});
       if(networkFailure)throw Error('uncertain fixture');
       if(route==='/link/v1/assistants/diagnostics'){
@@ -2196,12 +2247,20 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
         delete pending.find(a=>a.id===posts.at(-1).body.id).diagnosticPreview;
         if(refreshFailure)failedRefresh=true;
       }
+      if(route==='/link/v1/assistants/active-view'){
+        const {id,deviceId,scope,task}=posts.at(-1).body;
+        pending.find(a=>a.id===id).screenViewIntent={state:'PENDING_LOCAL_SELECTION',deviceId,scope,expiresAtMs:Date.now()+900000,
+          ...(task||imageChoice&&scope==='read-image'?{...(task?{task}:{}),...(delayedTask?{delivery:'DELIVERY_ATTEMPTED'}:{delivery:'HOST_RECEIVED_PENDING_UI',candidateExpiresAtMs:Date.now()+50000,candidates:[{token:'a'.repeat(32),label:'Synthetic browser',process:'chrome'}]})}:{})};
+        waitReads=0;
+      }
+      if(route==='/link/v1/assistants/active-view/revoke')delete pending.find(a=>a.id===posts.at(-1).body.id).screenViewIntent;
+      if(route==='/link/v1/assistants/active-view/select'){pending.find(a=>a.id===posts.at(-1).body.id).screenViewIntent.delivery=delayedTask?'SELECTION_ATTEMPTED':'HOST_SCOPE_SELECTED';waitReads=0;}
       return response(200,{});
     };
-    const run=new Function('document','navigator','location','fetch','getSelection','return (async()=>{'+script+'})()');
-    await run({getElementById:$,createElement:element,querySelectorAll:()=>[],documentElement:{}},{language:'en'},{origin:ORIGIN},fetch,()=>({}));
+    const run=new Function('document','navigator','location','fetch','getSelection','setTimeout','return (async()=>{'+script+'})()');
+    await run({getElementById:$,createElement:element,createTextNode:text=>({textContent:text}),querySelectorAll:()=>[],documentElement:{}},{language:'en'},{origin:ORIGIN},fetch,()=>({}),resolve=>queueMicrotask(resolve));
     await new Promise(resolve=>setTimeout(resolve,10));
-    return {$,posts};
+    return {$,posts,get listReads(){return listReads;}};
   }
   const ordinary=await open({owner:false});
   assert.equal(ordinary.$('list').children[0].children.length,2);
@@ -2211,8 +2270,9 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
   assert.match(rows[0].children[0].children[1].textContent,/111111111111/);
   assert.match(rows[1].children[0].children[1].textContent,/222222222222/);
   const controls=rows[1].children[2],select=controls.children[0].children[0],start=controls.children[1];
-  assert.equal(start.disabled,true);
+  assert.equal(start.disabled,false);assert.equal(select.value,PC);assert.equal(x.posts.length,0,'preselection is not a grant');
   assert.deepEqual(select.children.map(o=>o.value),['',PC]);
+  select.value='';select.handlers.change();assert.equal(start.disabled,true);
   await start.handlers.click();assert.equal(x.posts.length,0,'no automatic or empty grant');
   select.value=PC;select.handlers.change();
   await start.handlers.click();
@@ -2233,12 +2293,57 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
   assert.match(y.$('account').textContent,/Outcome could not be confirmed.*Reload/);
    const z=await open();
    const p=z.$('list').children[0].children[2],target=p.children[0].children[0],proof=p.children[4];
-   assert.equal(proof.disabled,true);
-   await proof.handlers.click();assert.equal(z.posts.length,0);
+   assert.equal(proof.disabled,false);assert.equal(target.value,PC);assert.equal(z.posts.length,0);
+   target.value='';target.handlers.change();await proof.handlers.click();assert.equal(z.posts.length,0);
    target.value=PC;target.handlers.change();
    await proof.handlers.click();
    assert.deepEqual(z.posts,[{route:'/link/v1/assistants/diagnostics',body:{id:grants[0].id,deviceId:PC,mode:'screen-proof'}}]);
    assert.match(z.$('list').children[0].children[2].children[3].textContent,/Private screen proof active/);
+   const v=await open();
+   const group=v.$('list').children[0].children[2],pcSelect=group.children[0].children[0],scope=group.children[6].children[0],request=group.children[7];
+   assert.equal(request.disabled,false);assert.equal(pcSelect.value,PC);assert.equal(scope.value,'read');assert.equal(v.posts.length,0);
+   pcSelect.value='';pcSelect.handlers.change();await request.handlers.click();assert.equal(v.posts.length,0);
+   pcSelect.value=PC;pcSelect.handlers.change();scope.value='read-image';await request.handlers.click();
+   assert.deepEqual(v.posts,[{route:'/link/v1/assistants/active-view',body:{id:grants[0].id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'}}]);
+   const pendingView=v.$('list').children[0].children[2];
+   assert.match(pendingView.children[9].textContent,/No screen access is enabled/);
+   assert.equal(pendingView.children[7].disabled,true);assert.equal(pendingView.children[8].hidden,false);
+   await pendingView.children[8].handlers.click();
+   assert.deepEqual(v.posts[1],{route:'/link/v1/assistants/active-view/revoke',body:{id:grants[0].id}});
+   const tv=await open({taskPreview:true,delayedTask:true});const taskGroup=tv.$('list').children[0].children[2],taskPc=taskGroup.children[0].children[0],taskScope=taskGroup.children[6].children[0],taskFields=taskGroup.children[7],taskRequest=taskGroup.children[8];
+   taskPc.value=PC;taskPc.handlers.change();taskScope.value='task-image';taskScope.handlers.change();
+   assert.equal(taskFields.hidden,false);await taskRequest.handlers.click();assert.equal(tv.posts.length,0,'no action rights inferred');
+   taskFields.children[1].children[0].checked=true;taskFields.children[6].children[0].value='2';taskFields.children[7].children[0].checked=true;
+   await taskRequest.handlers.click();assert.deepEqual(tv.posts[0].body,{id:grants[0].id,deviceId:PC,scope:'task-image',confirm:'request-local-task-selection',task:{actions:['type'],actionLimit:2,allowNavigation:true}});
+   const taskPending=tv.$('list').children[0].children[2],chooserLabel=taskPending.children.find(e=>e.tag==='label'&&e.textContent.startsWith('Choose exactly'));
+   const taskApprove=taskPending.children.find(e=>e.tag==='button'&&e.textContent.startsWith('Approve selected window and task'));
+   assert.ok(chooserLabel&&taskApprove);assert.equal(taskApprove.disabled,true);assert.match(taskApprove.textContent,/type.*2.*same-window navigation/);
+   await taskApprove.handlers.click();assert.equal(tv.posts.length,1);
+   const chooser=chooserLabel.children[0];chooser.value='a'.repeat(32);chooser.handlers.change();await taskApprove.handlers.click();
+   assert.equal(tv.posts[1].body.confirm,'approve-selected-task');assert.equal(tv.posts[1].body.token,'a'.repeat(32));
+   assert.equal(tv.posts.length,2,'bounded GET polling never repeats either owner POST');assert.equal(tv.listReads,5,'initial read and two delayed acknowledgements');
+   const selectedTask=tv.$('list').children[0].children[2];
+   assert.ok(selectedTask.children.some(e=>/No new approval.*maximum 2.*expires at/.test(e.textContent)));
+   assert.ok(selectedTask.children.some(e=>e.textContent==='Revoke screen mandate'&&!e.hidden));
+   assert.ok(selectedTask.children.some(e=>e.textContent.startsWith('Request local window selection')&&e.disabled));
+   const image=await open({imageChoice:true,delayedTask:true});
+   const ic=image.$('list').children[0].children[2],imageButton=ic.children.find(e=>e.textContent.startsWith('Request selected-window image'));
+   assert.equal(ic.children[6].children[0].value,'read','least-privilege default unchanged');
+   assert.ok(imageButton&&!imageButton.disabled);assert.equal(image.posts.length,0,'opening page never auto-requested image');
+   await imageButton.handlers.click();assert.deepEqual(image.posts,[{route:'/link/v1/assistants/active-view',body:{id:grants[0].id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'}}]);
+   const ip=image.$('list').children[0].children[2],imageApprove=ip.children.find(e=>e.textContent.startsWith('Approve reading and image')),imageLabel=ip.children.find(e=>e.textContent.startsWith('Choose exactly'));
+   assert.ok(imageApprove&&imageLabel);assert.equal(imageApprove.disabled,true);
+   await imageApprove.handlers.click();assert.equal(image.posts.length,1,'no implicit window selection');
+   const imageChooser=imageLabel.children[0];imageChooser.value='a'.repeat(32);imageChooser.handlers.change();await imageApprove.handlers.click();
+   assert.equal(image.posts[1].body.confirm,'approve-selected-view');assert.equal(image.posts.length,2,'no repeated approval');
+   const approvedImage=image.$('list').children[0].children[2];assert.ok(approvedImage.children.some(e=>/Reuse this read mandate/.test(e.textContent)));
+   assert.ok(approvedImage.children.find(e=>e.textContent.startsWith('Request selected-window image')).disabled);
+   const multi=await open({multipleOnline:true});const mc=multi.$('list').children[0].children[2];
+   assert.equal(mc.children[1].disabled,true);assert.equal(multi.posts.length,0,'multiple devices still require an explicit choice');
+   const uncertain=await open({networkFailure:true});
+   const ug=uncertain.$('list').children[0].children[2],ud=ug.children[0].children[0],ur=ug.children[7];ud.value=PC;ud.handlers.change();
+   await ur.handlers.click();assert.equal(ur.disabled,true);assert.equal(uncertain.posts.length,1);
+   assert.match(uncertain.$('account').textContent,/Outcome could not be confirmed.*Reload/);
 });
 
 
@@ -2286,8 +2391,18 @@ test('owner screen proof requires new runtime and never discloses another window
     assert.equal(rpc.body.proof,true);assert.equal(rpc.body.image,true);assert.equal(rpc.body.window,undefined);
     dispatches++;
     if(mode==='revoke')await post(route+'/revoke',{id});
+    const title=({
+      'swedish-plus':'JACO-HARNESS-SCREEN-TEST.txt - Anteckningar++',
+      'single-plus':'JACO-HARNESS-SCREEN-TEST.txt - Anteckningar+',
+      'triple-plus':'JACO-HARNESS-SCREEN-TEST.txt - Anteckningar+++',
+      'english-plus':'JACO-HARNESS-SCREEN-TEST.txt - Notepad++',
+      'wrong-filename':'OTHER.txt - Anteckningar++',
+      'wrong-extension':'JACO-HARNESS-SCREEN-TEST.txt.bak - Anteckningar++',
+      'wrong-process':'JACO-HARNESS-SCREEN-TEST.txt - Anteckningar++',
+      'wrong-title':'PRIVATE_WRONG_TITLE',
+    })[mode]||'JACO-HARNESS-SCREEN-TEST.txt - Notepad';
     return {status:200,body:{success:true,scope:mode==='wrong'?undefined:'SYNTHETIC_SCREEN_TEST',control:'TEST_READ_ONLY',viewId:'view-0123456789ab',
-      window:{hwnd:7,title:mode==='wrong-title'?'PRIVATE_WRONG_TITLE':'JACO-HARNESS-SCREEN-TEST.txt - Notepad',process:'notepad'},windows:mode==='other'?[{hwnd:9,title:'OTHER_PRIVATE'}]:[{hwnd:7,title:'JACO-HARNESS-SCREEN-TEST.txt - Notepad'}],elements:[],
+      window:{hwnd:7,title,process:mode==='wrong-process'?'notepad++':'notepad'},windows:mode==='other'?[{hwnd:9,title:'OTHER_PRIVATE'}]:[{hwnd:7,title}],elements:[],
       image:{mimeType:'image/png',data:png,width:8,height:8,scale:1,at:new Date().toISOString(),frame:1}}};
   });
   const reader=await w.connect(sub,{ticked:['jaco.read']});
@@ -2316,10 +2431,290 @@ test('owner screen proof requires new runtime and never discloses another window
   const good=await w.call(token,'jaco_see',{computer:PC});
   assert.equal(good.structuredContent.state,'OBSERVED');assert.equal(good.structuredContent.scope,'SYNTHETIC_SCREEN_TEST');
   assert.equal(good.content.find(c=>c.type==='image').data,png);
-  for(const bad of ['wrong','wrong-title','other','revoke']){
+  mode='swedish-plus';
+  const swedish=await w.call(token,'jaco_see',{computer:PC});
+  assert.equal(swedish.structuredContent.state,'OBSERVED');
+  assert.equal(swedish.structuredContent.window.title,'JACO-HARNESS-SCREEN-TEST.txt - Anteckningar++');
+  assert.equal(swedish.content.find(c=>c.type==='image').data,png);
+  for(const bad of ['wrong','wrong-title','single-plus','triple-plus','english-plus','wrong-filename','wrong-extension','wrong-process','other','revoke']){
     mode=bad;
     const r=await w.call(token,'jaco_see',{computer:PC});
     assert.equal(r.structuredContent.error,'TOOL_NOT_VERIFIED');assert.ok(!r.content.some(c=>c.type==='image'));assert.ok(!JSON.stringify(r).includes('OTHER_PRIVATE'));
   }
   assert.ok(!(await catalog(token)).some(t=>t.name==='jaco_see'));
+});
+
+test('runtime identity diagnostic: unreadable probes never poison a reused dispatcher, successful observations retain cache', async () => {
+  const token={grant:'synthetic-fixture-grant',scopes:['jaco.read'],sub:'owner'};
+  let probes=0;
+  const account={
+    hosts:async()=>[{deviceId:PC,label:'Windows PC',online:true,createdAt:'2026-12-12T00:00:00.000Z'}],
+    call:async(method,pathname,opts)=>{
+      assert.equal(method,'GET');assert.equal(pathname,'/api/runtime/identity');assert.equal(opts.timeoutMs,1500);
+      probes++;
+      if(probes===1)throw Error('private error token not for account output');
+      if(probes===2)return {status:503,body:{error:'private body not for account output'}};
+      if(probes===3)return {status:200,body:{version:'private invalid version'}};
+      return {status:200,body:{version:'0.25.28',capabilities:{toolWorkshop:{remoteEnabled:false}}}};
+    }
+  };
+  const dispatcher=createMcpOperationDispatcher({origin:ORIGIN,link:()=>account,runtimeCompat:true});
+  async function read(){const p=dispatcher.prepare({name:'jaco_account',arguments:{}},token);return (await dispatcher.dispatch(p,token,account)).result.structuredContent;}
+  const observations=[];
+  for(let i=0;i<4;i++)observations.push(await read());
+  assert.equal(probes,4,'failed identity must be probed again, not cached');
+  for(const [i,expected] of ['UNAVAILABLE','UNAVAILABLE','UNREADABLE'].entries()){
+    const value=observations[i],device=value.computers[0];
+    assert.equal(device.runtimeIdentityStatus,expected);assert.equal(device.version,undefined);assert.equal(device.routes,undefined);
+    assert.ok(!JSON.stringify(value).includes('private error'));assert.ok(!JSON.stringify(value).includes('private body'));assert.ok(!JSON.stringify(value).includes('private invalid version'));
+    assert.equal(value.toolAccess.catalogTotal,VERIFIED_TOOLS.length);assert.deepEqual(value.toolAccess.previewTools,[]);
+  }
+  const recovered=observations[3].computers[0];
+  assert.equal(recovered.version,'0.25.28');assert.ok(recovered.routes);
+  assert.equal(recovered.unavailableReasons.jaco_develop_test.reason,'WORKSHOP_PREVIEW_DISABLED');
+  const again=(await read()).computers[0];
+  assert.equal(again.version,recovered.version);assert.equal(probes,4,'valid identity is still cached across calls to reused dispatcher');
+});
+
+test('runtime identity diagnostic: actual Worker distinguishes disabled discovery and missing identity without exposing hidden tools', async ()=>{
+  const disabled=world(), td=(await disabled.connect('owner')).tokens.access_token;
+  const off=await disabled.pc('owner',async()=>assert.fail('version discovery disabled'));
+  const notProbed=(await disabled.call(td,'jaco_account')).structuredContent;
+  assert.equal(notProbed.computers[0].runtimeIdentityStatus,'NOT_PROBED');
+  assert.equal(notProbed.computers[0].routes,undefined);assert.equal(off.probes.length,0);
+  const w=world({MCP_RUNTIME_COMPAT_ENABLED:'1'}),token=(await w.connect('owner')).tokens.access_token;
+  let probe=0;
+  const pc=await w.pc('owner',async()=>{
+    probe++;
+    if(probe===1)return {status:503,body:{error:'private upstream payload'}};
+    if(probe===2)return {status:200,body:{version:42}};
+    return {status:200,body:{version:'0.25.28'}};
+  });
+  const a=(await w.call(token,'jaco_account')).structuredContent;
+  assert.equal(a.computers[0].runtimeIdentityStatus,'UNAVAILABLE');assert.equal(a.computers[0].version,undefined);
+  assert.ok(!JSON.stringify(a).includes('private upstream payload'));
+  const b=(await w.call(token,'jaco_account')).structuredContent;
+  assert.equal(b.computers[0].runtimeIdentityStatus,'UNREADABLE');
+  const c=(await w.call(token,'jaco_account')).structuredContent;
+  assert.equal(c.computers[0].version,'0.25.28');assert.ok(c.computers[0].routes);
+  assert.equal(pc.probes.length,3);assert.equal(c.toolAccess.catalogTotal,VERIFIED_TOOLS.length);
+});
+
+test('owner active-view selected scope is exact-grant, device-bound, read-only and gated by live runtime identity',async()=>{
+  const sub='owner-active-view-intent',email=sub+'@example.invalid',w=world({LINK_OWNER_EMAIL:email},{roomEnvironment:true});
+  const conn=await w.connect(sub), other=await w.connect(sub), readOnly=await w.connect(sub,{ticked:['jaco.read']}), outsider=await w.connect('outsider-active-view');
+  const token=conn.tokens.access_token;
+  const {encodePng}=await import('../../runtime/src/server/connected/liveImage.mjs');
+  const png=encodePng({width:8,height:8,data:Buffer.alloc(8*8*3,40)}).toString('base64');
+  let fenced=false,late=false,lateRevoke,taskActive=false,taskFenced=false,taskLate=false;
+  const pc=await w.pc(sub,async rpc=>{
+    if(rpc.type==='owner_screen_task_dispatch'){
+      assert.equal(rpc.holder,await screenHolderFor(sub,id));assert.equal(rpc.deviceId,PC);assert.equal(rpc.action,'type');assert.equal(rpc.text,'sample synthetic input');
+      if(taskLate)lateRevoke=await post(revoke,{id});
+      const window={hwnd:7,title:'Synthetic selected browser',process:'chrome'};
+      return {status:200,body:{success:true,actionId:taskLate?'action-synthetic-two':'action-synthetic-one',status:'DONE',verified:true,screen:{outcome:'CHANGED',view:{scope:'EXPLICIT_ACTIVE_TASK',control:'ACTIVE_VIEW_TASK',remainingActions:1,viewId:'view-abcdefabcdef',window,windows:[window],elements:[{n:1,label:'Synthetic field',can:['type'],value:'sample synthetic input'}]}}}};
+    }
+    if(rpc.type==='owner_screen_read_dispatch'){
+      assert.equal(rpc.holder,await screenHolderFor(sub,id));assert.equal(rpc.deviceId,PC);assert.equal(rpc.image,true);
+      if(late)lateRevoke=await post(revoke,{id});
+      const window={hwnd:7,title:'Synthetic selected browser',process:'chrome'};
+      return {status:200,body:{success:true,scope:taskActive?'EXPLICIT_ACTIVE_TASK':'EXPLICIT_ACTIVE_VIEW',control:taskActive?'ACTIVE_VIEW_TASK':'ACTIVE_VIEW_READ_ONLY',...(taskActive?{remainingActions:2}:{}),viewId:'view-0123456789ab',window,windows:[window],elements:[{n:1,label:'Synthetic field',can:taskActive?['type']:[]}],
+        image:{mimeType:'image/png',data:png,width:8,height:8,scale:1,at:new Date().toISOString(),frame:1}}};
+    }
+    assert.equal(rpc.path,'/api/runtime/identity');const x=identityFixture();x.body.capabilities.screenActiveViewFenced=fenced;x.body.capabilities.screenActiveTaskFenced=taskFenced;return x;
+  });
+  const listOwner=async()=>await (await w.fetch('/link/v1/assistants',{headers:{cookie:conn.cookie}})).json();
+  const assistants=(await listOwner()).assistants;
+  const ref=(await w.call(token,'jaco_account')).structuredContent.currentConnectionRef;
+  const id=assistants.find(a=>a.connectionRef===ref).id;
+  const readRef=(await w.call(readOnly.tokens.access_token,'jaco_account')).structuredContent.currentConnectionRef;
+  const readId=assistants.find(a=>a.connectionRef===readRef).id;
+  const route='/link/v1/assistants/active-view', revoke=route+'/revoke';
+  const screenStep=async(bearer=token)=>(await w.call(bearer,'jaco_account')).structuredContent.toolAccess.screenPreviewDiagnostic?.step??null;
+  assert.equal(await screenStep(),'NO_REQUEST');
+  // New terms close the owner's screen path. That must be said, and nothing may open while it lasts.
+  const room0=w.env.LINK_ROOMS.objects.get('account:'+sub),termsRoom=await room0.storage.get('terms');await room0.storage.put('terms',{...termsRoom,version:'2000-01-01-old'});
+  assert.equal(await screenStep(),'TERMS_REQUIRED');
+  await room0.storage.put('terms',termsRoom);assert.equal(await screenStep(),'NO_REQUEST');
+  // An unreadable terms state is not a refusal: never tell the owner to accept something on a failed read.
+  const roomFetch=room0.object.fetch.bind(room0.object),termsReply=reply=>{room0.object.fetch=async(input,init)=>new URL(input.url||input).pathname==='/terms'?reply():roomFetch(input,init);};
+  for(const reply of [()=>new Response('{}',{status:503}),()=>{throw Error('SIMULATED');},()=>new Response('not json'),()=>Response.json({}),()=>Response.json({accepted:'no'})]){
+    termsReply(reply);assert.equal(await screenStep(),'STATE_UNAVAILABLE');
+    assert.deepEqual((await w.call(token,'jaco_account')).structuredContent.toolAccess.previewTools,[]);
+  }
+  room0.object.fetch=roomFetch;assert.equal(await screenStep(),'NO_REQUEST');
+  const post=async(path,body,cookie=conn.cookie,origin=ORIGIN)=>w.fetch(path,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)});
+  const body={id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'};
+  assert.equal((await post(route,body,'')).status,401);
+  assert.equal((await w.fetch(route,{method:'POST',headers:{authorization:'Bearer '+token,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify(body)})).status,401);
+  assert.equal((await post(route,body,outsider.cookie)).status,403);
+  assert.equal((await post(route,body,conn.cookie,'https://evil.invalid')).status,403);
+  assert.equal((await post(route,{...body,scope:'act'})).status,400);
+  assert.equal((await post(route,{...body,holder:'a'.repeat(32)})).status,400);
+  assert.equal((await post(route,{...body,hwnd:7})).status,400);
+  assert.equal((await post(route,{...body,confirm:true})).status,400);
+  assert.equal((await post(route,{...body,deviceId:PC2})).status,409);
+  assert.equal((await post(route,{...body,id:readId})).status,409);
+  assert.equal((await post(route,{...body,id:'a'.repeat(24)})).status,409);
+  const room=w.env.LINK_ROOMS.objects.get('account:'+sub);
+  await room.storage.delete('terms');assert.equal((await post(route,body)).status,403);
+  await w.fetch('/link/v1/terms',{method:'POST',headers:{cookie:conn.cookie,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify({version:TERMS_VERSION,read:true,fullAccess:true})});
+  const accepted=await post(route,body);assert.equal(accepted.status,200);
+  const intent=(await accepted.json()).intent;
+  assert.deepEqual(Object.keys(intent).sort(),['deviceId','expiresAtMs','scope','state','delivery'].sort());
+  assert.equal(intent.delivery,'DELIVERY_ATTEMPTED');
+  assert.equal(intent.state,'PENDING_LOCAL_SELECTION');assert.equal(intent.scope,'read-image');assert.equal(intent.deviceId,PC);
+  const binding=await sha('owner:'+email);
+  const internal=roomOperations(w.env.LINK_ROOMS,sub,['readScreenViewIntent'],'/oauth/grants');
+  assert.equal(await internal.readScreenViewIntent({id}),null);
+  assert.equal(await internal.readScreenViewIntent({id,ownerBinding:await sha('owner:wrong')}),null);
+  const stored=await internal.readScreenViewIntent({id,ownerBinding:binding});
+  assert.equal(stored.holder,await screenHolderFor(sub,id));assert.equal(stored.expiresAtMs, intent.expiresAtMs);
+  assert.equal(stored.expiresAtMs-stored.issuedAtMs,900000);
+  const ownerList=(await listOwner()).assistants;
+  assert.deepEqual(ownerList.find(a=>a.id===id).screenViewIntent,intent);
+  assert.equal(ownerList.filter(a=>a.screenViewIntent).length,1);
+  assert.ok(!JSON.stringify(ownerList).includes(stored.holder));
+  assert.ok(!JSON.stringify(ownerList).includes(stored.revision));
+  await atLater(60000,async()=>{
+    const same=await post(route,body);assert.equal(same.status,200);
+    assert.deepEqual((await same.json()).intent,intent,'duplicate does not extend scope');
+  });
+  assert.equal((await post(route,{...body,scope:'read'})).status,409,'different scope needs revoke');
+  const otherPc=await w.pc(sub,async rpc=>{assert.equal(rpc.path,'/api/runtime/identity');return identityFixture();},PC2);
+  assert.equal(pc.screenIntents.length,1,'one delivery attempt only');
+  await room.object.webSocketMessage(otherPc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:stored.revision,deviceId:PC,state:'HOST_RECEIVED_PENDING_UI'}));
+  await room.object.webSocketMessage(otherPc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:stored.revision,deviceId:PC2,state:'HOST_RECEIVED_PENDING_UI'}));
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'DELIVERY_ATTEMPTED');
+  const forgedReplies=[],phone=room.socket({role:'phone',expiresAt:Date.now()+10000,pending:[]},text=>forgedReplies.push(JSON.parse(text)));
+  await room.object.webSocketMessage(phone,JSON.stringify(pc.screenIntents[0]));
+  assert.equal(forgedReplies.at(-1).error,'UNKNOWN_MESSAGE_TYPE');
+  await room.object.webSocketMessage(phone,JSON.stringify({type:'rpc',id:'fixture-forged-owner-path',method:'POST',path:'/owner/active-view/deliver',target:PC,body:{id,ownerBinding:binding}}));
+  assert.equal(forgedReplies.at(-1).body.error,'REMOTE_CALL_NOT_PERMITTED');
+  await w.fetch('/owner/active-view/deliver',{method:'POST',headers:{cookie:conn.cookie,origin:ORIGIN,'content-type':'application/json'},body:JSON.stringify({id,ownerBinding:binding})});
+  assert.equal(pc.screenIntents.length,1);phone.close();
+  await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:stored.revision,deviceId:PC,state:'HOST_RECEIVED_PENDING_UI'}));
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'HOST_RECEIVED_PENDING_UI');
+  assert.equal(await screenStep(),'HOST_RECEIVED_PENDING_UI');
+  const selectRoute=route+'/select',tokenChoice='c'.repeat(32),candidateExpiry=Date.now()+50000;
+  const candidateMessage={type:'owner_screen_candidates',revision:stored.revision,deviceId:PC,expiresAtMs:candidateExpiry,candidates:[{token:tokenChoice,label:'Synthetic document',process:'notepad'}]};
+  const selection={id,token:tokenChoice,expiresAtMs:candidateExpiry,confirm:'approve-selected-view'};
+  await room.object.webSocketMessage(otherPc.host,JSON.stringify(candidateMessage));
+  assert.equal((await post(selectRoute,selection)).status,409);
+  await room.object.webSocketMessage(pc.host,JSON.stringify({...candidateMessage,candidates:[{...candidateMessage.candidates[0],hwnd:7}]}));
+  assert.equal((await post(selectRoute,selection)).status,409);
+  await room.object.webSocketMessage(pc.host,JSON.stringify(candidateMessage));
+  const ownerChoices=(await listOwner()).assistants.find(a=>a.id===id).screenViewIntent;
+  assert.deepEqual(ownerChoices.candidates,candidateMessage.candidates);
+  assert.equal(await screenStep(),'WINDOW_CHOICE_WAITING');
+  assert.equal(await screenStep(other.tokens.access_token),'NO_REQUEST','another assistant connection never sees this request');
+  const persisted=await room.storage.list({prefix:'oauth:v2:grant:'});assert.ok(persisted.size>0);assert.ok(JSON.stringify([...persisted.values()]).includes(tokenChoice));assert.ok(!JSON.stringify([...persisted.values()]).includes('Synthetic document'),'window titles are never durable');
+  assert.equal((await post(selectRoute,selection,outsider.cookie)).status,403);
+  assert.equal((await post(selectRoute,selection,conn.cookie,'https://evil.invalid')).status,403);
+  assert.equal((await post(selectRoute,{...selection,confirm:true})).status,400);
+  assert.equal((await post(selectRoute,{...selection,token:'d'.repeat(32)})).status,409);
+  assert.equal((await post(selectRoute,{...selection,expiresAtMs:candidateExpiry-1})).status,409);
+  assert.equal((await post(selectRoute,selection)).status,200);
+  assert.equal((await post(selectRoute,selection)).status,409,'one selection attempt');
+  assert.equal(pc.screenIntents.filter(s=>s.type==='owner_screen_select').length,1);
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'SELECTION_ATTEMPTED');
+  assert.equal((await listOwner()).assistants.find(a=>a.id===id).screenViewIntent.candidates,undefined);
+  await room.object.webSocketMessage(otherPc.host,JSON.stringify({type:'owner_screen_selection_ack',revision:stored.revision,deviceId:PC,state:'HOST_SCOPE_SELECTED'}));
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'SELECTION_ATTEMPTED');
+  await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_selection_ack',revision:stored.revision,deviceId:PC,state:'HOST_SCOPE_SELECTED'}));
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).delivery,'HOST_SCOPE_SELECTED');
+  assert.equal((await post(route,{...body,deviceId:PC2})).status,409,'different device needs revoke');
+  for(const access of [token,other.tokens.access_token,outsider.tokens.access_token]){
+    const names=(await(await w.rpc(access,'tools/list',{})).json()).result.tools.map(t=>t.name);
+    assert.ok(!names.includes('jaco_see')&&!names.includes('jaco_act'));
+  }
+  for(const name of ['jaco_see','jaco_act']){
+    const denied=await w.call(token,name,name==='jaco_act'?{computer:PC,viewId:'view-aaaaaaaaaaaa',element:'1',action:'click',requestId:'fixture-active-view-denied'}:{computer:PC});
+    assert.equal(denied.structuredContent.error,'TOOL_NOT_VERIFIED');assert.ok(!denied.content.some(x=>x.type==='image'));
+  }
+  assert.equal(pc.seen.length,0,'old runtime marker never dispatches');
+  fenced=true;
+  const names=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  assert.ok(names.includes('jaco_see')&&!names.includes('jaco_act'));
+  for(const access of [other.tokens.access_token,outsider.tokens.access_token]){
+    const names=(await(await w.rpc(access,'tools/list',{})).json()).result.tools.map(t=>t.name);assert.ok(!names.includes('jaco_see'));
+  }
+  for(const invalid of [{computer:PC2},{computer:PC,window:'7'},{computer:PC,image:'no'}]){
+    const denied=await w.call(token,'jaco_see',invalid);assert.ok(!denied.content.some(x=>x.type==='image'));
+  }
+  const ordinaryPhone=room.socket({role:'phone',expiresAt:Date.now()+10000,pending:[]},()=>{});
+  await room.object.webSocketMessage(ordinaryPhone,JSON.stringify({type:'owner_screen_read',id:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',deviceId:PC,image:true}));ordinaryPhone.close();
+  assert.equal(pc.seen.length,0);
+  const good=await w.call(token,'jaco_see',{computer:PC});
+  assert.equal(good.structuredContent.scope,'EXPLICIT_ACTIVE_VIEW');assert.equal(good.content.find(x=>x.type==='image')?.data,png);
+  assert.equal(pc.seen.length,1);assert.equal(pc.seen[0].type,'owner_screen_read_dispatch');
+  const reuse=await w.call(token,'jaco_see',{computer:PC});assert.equal(reuse.content.find(x=>x.type==='image')?.data,png);
+  assert.equal(pc.seen.length,2,'same owner selection permits another fresh read without approval');
+  assert.equal((await internal.readScreenViewIntent({id,ownerBinding:binding})).expiresAtMs,stored.expiresAtMs,'read does not renew mandate');
+  assert.equal(pc.screenIntents.length,2,'no new intent or selection message');
+  late=true;
+  const denied=await w.call(token,'jaco_see',{computer:PC});
+  assert.ok(!denied.content.some(x=>x.type==='image'));assert.ok(!JSON.stringify(denied).includes('Synthetic field'));
+  assert.equal(lateRevoke.status,200);assert.equal((await lateRevoke.json()).revoked,true);
+  // Existing diagnostic behavior resumes after the independent active-view scope is withdrawn.
+  assert.equal((await post('/link/v1/assistants/diagnostics',{id,deviceId:PC})).status,200);
+  const diagNames=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  assert.ok(diagNames.includes('jaco_identity')&&!diagNames.includes('jaco_see')&&!diagNames.includes('jaco_act'));
+  assert.equal(pc.screenIntents.length,3);
+  assert.equal(pc.screenIntents[2].type,'owner_screen_intent_revoke');assert.equal(pc.screenIntents[2].revision,stored.revision);
+  assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
+  assert.equal((await listOwner()).assistants.find(a=>a.id===id).screenViewIntent,undefined);
+  const taskRequest={id,deviceId:PC,scope:'task-image',confirm:'request-local-task-selection',task:{actions:['type'],actionLimit:2,allowNavigation:false}};
+  assert.equal((await post(route,taskRequest)).status,403,'task preview disabled by default');
+  w.env.MCP_OWNER_SELECTED_TASKS='1';taskActive=true;late=false;
+  assert.equal((await post(route,{...taskRequest,id:readId})).status,409,'write scope required');
+  assert.equal((await post(route,{...taskRequest,task:{...taskRequest.task,actionLimit:33}})).status,400);
+  assert.equal((await post(route,taskRequest)).status,200);
+  const storedTask=await internal.readScreenViewIntent({id,ownerBinding:binding});
+  await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_intent_ack',revision:storedTask.revision,deviceId:PC,state:'HOST_RECEIVED_PENDING_UI'}));
+  const taskToken='e'.repeat(32),taskExpiry=Date.now()+50000;
+  await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_candidates',revision:storedTask.revision,deviceId:PC,expiresAtMs:taskExpiry,candidates:[{token:taskToken,label:'Synthetic browser',process:'chrome'}]}));
+  const taskChoice={id,token:taskToken,expiresAtMs:taskExpiry,confirm:'approve-selected-task'};
+  assert.equal((await post(selectRoute,{...taskChoice,confirm:'approve-selected-view'})).status,400);
+  assert.equal((await post(selectRoute,taskChoice)).status,200);
+  await room.object.webSocketMessage(pc.host,JSON.stringify({type:'owner_screen_selection_ack',revision:storedTask.revision,deviceId:PC,state:'HOST_SCOPE_SELECTED'}));
+  let taskNames=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  assert.ok(!taskNames.includes('jaco_act')&&!taskNames.includes('jaco_see'),'new task runtime fence required');
+  taskFenced=true;
+  taskNames=(await(await w.rpc(token,'tools/list',{})).json()).result.tools.map(t=>t.name);
+  assert.ok(taskNames.includes('jaco_act')&&taskNames.includes('jaco_see'));
+  assert.ok(!(await(await w.rpc(other.tokens.access_token,'tools/list',{})).json()).result.tools.some(t=>t.name==='jaco_act'));
+  const taskView=await w.call(token,'jaco_see',{computer:PC});assert.equal(taskView.structuredContent.scope,'EXPLICIT_ACTIVE_TASK');assert.equal(taskView.content.find(x=>x.type==='image').data,png);
+  const action={computer:PC,viewId:'view-0123456789ab',element:'1',action:'type',text:'sample synthetic input',requestId:'selected-task-fixture-one'};
+  const beforeActions=pc.seen.filter(x=>x.type==='owner_screen_task_dispatch').length;
+  const badAction=await w.call(token,'jaco_act',{...action,action:'click',text:undefined});assert.equal(badAction.structuredContent.error,'TOOL_NOT_VERIFIED');
+  const done=await w.call(token,'jaco_act',action);assert.equal(done.structuredContent.actionId,'action-synthetic-one');assert.equal(done.structuredContent.verified,true);
+  const replay=await w.call(token,'jaco_act',action);assert.equal(replay.structuredContent.duplicate,true);
+  assert.equal(pc.seen.filter(x=>x.type==='owner_screen_task_dispatch').length,beforeActions+1);
+  taskLate=true;
+  const lateAction=await w.call(token,'jaco_act',{...action,viewId:'view-abcdefabcdef',requestId:'selected-task-fixture-two'});
+  assert.equal(lateAction.structuredContent.actionId,'action-synthetic-two');assert.equal(lateAction.structuredContent.verified,true);
+  assert.ok(!JSON.stringify(lateAction).includes('sample synthetic input')&&!lateAction.content.some(x=>x.type==='image'));
+  taskActive=false;
+  assert.equal((await post(route,{...body,scope:'read'})).status,200);
+  await atLater(16*60000,async()=>{
+    assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
+    assert.equal((await listOwner()).assistants.find(a=>a.id===id).screenViewIntent,undefined);
+  });
+  assert.equal((await post('/link/v1/assistants/revoke',{id})).status,200);
+  assert.equal(await internal.readScreenViewIntent({id,ownerBinding:binding}),null);
+});
+
+test('verified jaco_plan projects only fixed Nova board tick status and timestamp',async()=>{
+ const w=world(),token=(await w.connect('owner')).tokens.access_token;
+ let observation={state:'IDLE',reason:'WAITING_FOR_CAPABLE_EXECUTOR',observedAt:1700000000000,private:'private token'};
+ await w.pc('owner',async rpc=>{assert.equal(rpc.path,'/api/aura/plan');return {status:200,body:{success:true,plans:[],novaBoardTick:observation}};});
+ const result=(await w.call(token,'jaco_plan')).structuredContent;
+ assert.deepEqual(result.novaBoardTick,{state:'IDLE',reason:'WAITING_FOR_CAPABLE_EXECUTOR',observedAt:1700000000000});
+ assert.ok(!JSON.stringify(result).includes('private token'));
+ observation={state:'FAILED',reason:'raw private error',observedAt:1700000000000};
+ const failure=(await w.call(token,'jaco_plan')).structuredContent;
+ assert.deepEqual(failure.novaBoardTick,{state:'FAILED',reason:null,observedAt:1700000000000});
+ observation={state:'unknown private payload',observedAt:1700000000000};
+ assert.equal((await w.call(token,'jaco_plan')).structuredContent.novaBoardTick,undefined);
 });

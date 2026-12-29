@@ -5,8 +5,9 @@ import { sanitizeHealth } from './computer-health.mjs';
 import { verifySiteSession } from './auth.mjs';
 import { linkEnabled, privateOwner, privateLinkReady, desktopLinkPreviewEnabled, isOwnerSession } from './link-mode.mjs';
 import { handleGatewayRoomRequest } from './oauth-worker-adapter.mjs';
+import { createGrantStore } from './oauth-grant-store.mjs';
 import { TERMS_VERSION } from './terms.mjs';
-import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateHostProgress, validateHostWork, validateHostScreen, validateAuraCallRequest, negotiateLinkCapabilities } from './link-protocol.mjs';
+import { LINK_PROTOCOL, MAX_MESSAGE_BYTES, validateRemoteCall, validateHostResponse, validateHostProgress, validateHostWork, validateHostScreen, validateAuraCallRequest, negotiateLinkCapabilities, validateOwnerScreenIntentAck, validateOwnerScreenCandidates, validateOwnerScreenSelection, validateOwnerScreenSelectionAck, validateOwnerScreenReadRequest,validateOwnerScreenActionRequest,ownerTaskScope,ownerImageScope } from './link-protocol.mjs';
 import { MAX_DEVICES, DEVICE_LIMIT_MESSAGE, billingConfigured, verifyStripeSignature, paidPlanFromEvent, createCheckout, planState, extendPaid } from './billing.mjs';
 import { PUSH_KINDS, validateSubscription, sendPush, pushConfigured } from './push.mjs';
 import { WAKE_COOLDOWN_MS, WAKE_VERIFY_WINDOW_MS, validateWakeProfile, validateWakeRequest, validateWakeSent, pickHelpers, wakeAdvice } from './wake.mjs';
@@ -475,10 +476,81 @@ export class JacoLinkRoom {
         paidUntil:Math.max(paidUntil,saved?.paidUntil||0)});
     });
   }
+  async selectedScreenAuthority(grantId){
+    const owner=privateOwner(this.env),binding=owner?await sha('owner:'+owner):null;
+    if(!binding||typeof grantId!=='string'||!/^[A-Za-z0-9_-]{22,43}$/.test(grantId))return null;
+    const terms=await this.ctx.storage.get('terms');
+    if(terms?.version!==TERMS_VERSION||terms.fullAccess!==true)return null;
+    const selected=await createGrantStore(this.ctx.storage).readSelectedScreenView({id:grantId,ownerBinding:binding});
+    if(!selected||(ownerTaskScope(selected.scope)&&this.env?.MCP_OWNER_SELECTED_TASKS!=='1')||!await this.ctx.storage.get('device:'+selected.deviceId)||await this.ctx.storage.get('revoked:'+selected.deviceId))return null;
+    const hosts=this.sockets('host').filter(ws=>{
+      const h=ws.deserializeAttachment();return h.deviceId===selected.deviceId&&h.sessionId===selected.hostSessionId&&h.expiresAt>Date.now();
+    });
+    if(hosts.length!==1)return null;
+    return {selected,host:hosts[0]};
+  }
   async fetch(request) {
     const url=new URL(request.url);
     const gateway=await handleGatewayRoomRequest(this.ctx.storage,request,url,await this.ownerExempt(request));
     if(gateway)return gateway;
+    // Internal Worker owner-session path only. No public Link RPC can address this room path.
+    if(['/owner/active-view/deliver','/owner/active-view/revoke','/owner/active-view/select'].includes(url.pathname)){
+      if(request.method!=='POST')return json({error:'METHOD_NOT_ALLOWED'},405);
+      const body=await request.json().catch(()=>null),owner=privateOwner(this.env),binding=owner?await sha('owner:'+owner):null;
+      const selecting=url.pathname.endsWith('/select');
+      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==(selecting?4:2)||typeof body.id!=='string'||
+        !/^[A-Za-z0-9_-]{22,43}$/.test(body.id)||!binding||body.ownerBinding!==binding)return json({error:'OWNER_REQUIRED'},403);
+      const store=createGrantStore(this.ctx.storage);
+      if(url.pathname.endsWith('/revoke')){
+        const withdrawn=await store.withdrawScreenViewIntent({id:body.id,ownerBinding:binding});
+        if(withdrawn?.hostSessionId&&withdrawn.expiresAtMs>Date.now()){
+          const target=this.sockets('host').find(x=>{
+            const h=x.deserializeAttachment();
+            return h.deviceId===withdrawn.deviceId&&h.sessionId===withdrawn.hostSessionId&&h.expiresAt>Date.now();
+          });
+          if(target)this.send(target,{type:'owner_screen_intent_revoke',revision:withdrawn.revision,deviceId:withdrawn.deviceId,expiresAtMs:withdrawn.expiresAtMs});
+        }
+        return json({revoked:Boolean(withdrawn)});
+      }
+      const terms=await this.ctx.storage.get('terms');
+      if(terms?.version!==TERMS_VERSION||terms.fullAccess!==true)return json({error:'TERMS_REQUIRED'},403);
+      const intent=await store.readScreenViewIntent({id:body.id,ownerBinding:binding});
+      if(!intent)return json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
+      if(ownerTaskScope(intent.scope)&&this.env?.MCP_OWNER_SELECTED_TASKS!=='1')return json({error:'SCREEN_TASK_PREVIEW_DISABLED'},403);
+      if(!await this.ctx.storage.get('device:'+intent.deviceId)||await this.ctx.storage.get('revoked:'+intent.deviceId))
+        return json({error:'COMPUTER_NOT_ONLINE'},409);
+      const hosts=this.sockets('host').filter(x=>{
+        const h=x.deserializeAttachment();return h.deviceId===intent.deviceId&&h.expiresAt>Date.now();
+      });
+      if(hosts.length!==1)return json({error:'COMPUTER_NOT_ONLINE'},409);
+      const target=hosts[0],hostSessionId=target.deserializeAttachment().sessionId;
+      if(selecting){
+        const selection=validateOwnerScreenSelection({type:'owner_screen_select',revision:intent.revision,deviceId:intent.deviceId,token:body.token,expiresAtMs:body.expiresAtMs});
+        if(!selection)return json({error:'SCREEN_VIEW_SELECTION_INVALID'},400);
+        const reserved=await store.reserveScreenViewSelection({id:body.id,ownerBinding:binding,deviceId:intent.deviceId,revision:intent.revision,hostSessionId,token:body.token,expiresAtMs:body.expiresAtMs});
+        if(!reserved)return json({error:'SCREEN_VIEW_SELECTION_UNAVAILABLE'},409);
+        const latest=await store.readScreenViewIntent({id:body.id,ownerBinding:binding}), currentTerms=await this.ctx.storage.get('terms');
+        if(latest?.revision!==intent.revision||latest.delivery!=='SELECTION_ATTEMPTED'||currentTerms?.version!==TERMS_VERSION||currentTerms.fullAccess!==true||
+          !this.sockets('host').includes(target)||target.deserializeAttachment().sessionId!==hostSessionId)return json({error:'SCREEN_VIEW_SELECTION_UNAVAILABLE'},409);
+        this.send(target,reserved.message);
+        return json({intent:reserved.intent});
+      }
+      const reserved=await store.reserveScreenViewIntentDelivery({id:body.id,ownerBinding:binding,deviceId:intent.deviceId,revision:intent.revision,hostSessionId});
+      if(!reserved)return json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
+      if(reserved.message){
+        // Recheck the still-live intent after the durable reservation, before the one socket send.
+        // A concurrent withdrawal sends a tombstone; neither order can mint any scope.
+        const currentTerms=await this.ctx.storage.get('terms'), latest=await store.readScreenViewIntent({id:body.id,ownerBinding:binding});
+        if(currentTerms?.version!==TERMS_VERSION||currentTerms.fullAccess!==true||latest?.revision!==intent.revision||
+          latest.delivery!=='DELIVERY_ATTEMPTED')return json({error:'SCREEN_VIEW_INTENT_NOT_AVAILABLE'},409);
+        if(this.sockets('host').includes(target)&&target.deserializeAttachment().sessionId===hostSessionId)this.send(target,reserved.message);
+        else {
+          await store.disconnectScreenViewIntentDeliveries({deviceId:intent.deviceId,hostSessionId});
+          return json({intent:{...reserved.intent,delivery:'HOST_DISCONNECTED'}});
+        }
+      }
+      return json({intent:reserved.intent});
+    }
     if(['/enrollment/upgrade-reserve','/enrollment/upgrade-source'].includes(url.pathname) && request.method==='POST'){
       const data=await request.json();
       return this.ctx.storage.transaction(async tx=>{
@@ -659,7 +731,16 @@ export class JacoLinkRoom {
       return json({error:'TOO_MANY_PHONES'},429);
     const sessionExpiry=Number(request.headers.get('x-jaco-link-session-exp')||0);
     const ownerExempt=role==='phone'&&await this.ownerExempt(request);
-    const attachment={role,...(assistant?{assistant}:{}),...(ownerExempt?{ownerExempt:true}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
+    const screenGrant=request.headers.get('x-jaco-link-selected-grant'),screenRevision=request.headers.get('x-jaco-link-selected-revision');
+    let screenRead=null;
+    if(screenGrant||screenRevision){
+      if(!assistant||!ownerExempt||request.headers.get('x-jaco-link-owner-exempt')!=='1'||!Number.isSafeInteger(sessionExpiry)||sessionExpiry<=Date.now())
+        return json({error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'},403);
+      const authority=await this.selectedScreenAuthority(screenGrant);
+      if(!authority||authority.selected.revision!==screenRevision)return json({error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'},403);
+      screenRead={grant:screenGrant,revision:screenRevision};
+    }
+    const attachment={role,...(assistant?{assistant}:{}),...(ownerExempt?{ownerExempt:true}:{}),...(screenRead?{screenRead}:{}),deviceId:role==='host'?deviceId:null,sessionId:random(16),
       ...(role==='host'?{netId:(request.headers.get('x-jaco-link-net')||'').slice(0,64)}:{}),
       expiresAt:role==='host'?expiresAt:(sessionExpiry||null),pending:[]};
     // Render injects an HTTPS/WSS adapter; Cloudflare keeps its native upgrade.
@@ -813,6 +894,27 @@ export class JacoLinkRoom {
     const info=ws.deserializeAttachment();
     if(info?.role==='phone'){
       if(info.expiresAt&&info.expiresAt<=Date.now()){ws.close(4003,'Session expired');return;}
+      if(info.screenRead){
+        const acting=value?.type==='owner_screen_task_action',valid=acting?validateOwnerScreenActionRequest(value):validateOwnerScreenReadRequest(value);
+        if(!valid||!info.assistant||!info.ownerExempt||info.pending?.length||info.screenRead.used)
+          return this.send(ws,{type:'rpc_result',id:String(value?.id||''),status:403,body:{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}});
+        // Reserve the one read on this exact internal socket before awaiting any authority lookup.
+        ws.serializeAttachment({...info,screenRead:{...info.screenRead,used:true}});
+        const auth=await this.selectedScreenAuthority(info.screenRead.grant);
+        if(!auth||auth.selected.revision!==info.screenRead.revision||auth.selected.deviceId!==valid.deviceId||
+          valid.image!==ownerImageScope(auth.selected.scope)||acting&&(!ownerTaskScope(auth.selected.scope)||this.env?.MCP_OWNER_SELECTED_TASKS!=='1'||!auth.selected.task?.actions.includes(valid.action))||!this.sockets('phone').includes(ws)||!this.sockets('host').includes(auth.host))
+          return this.send(ws,{type:'rpc_result',id:valid.id,status:403,body:{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}});
+        const phones=this.sockets('phone');
+        if(phones.reduce((n,phone)=>n+(phone.deserializeAttachment()?.pending?.length||0),0)>=40)
+          return this.send(ws,{type:'rpc_result',id:valid.id,status:429,body:{error:'TOO_MANY_PENDING_REQUESTS'}});
+        if(phones.some(phone=>phone.deserializeAttachment()?.pending?.some(p=>p.id===valid.id)))
+          return this.send(ws,{type:'rpc_result',id:valid.id,status:409,body:{error:'DUPLICATE_REQUEST_ID'}});
+        const current=ws.deserializeAttachment();
+        ws.serializeAttachment({...current,pending:[{id:valid.id,hostSessionId:auth.selected.hostSessionId,at:Date.now(),screenRead:true,screenAction:acting}]});
+        this.send(auth.host,{type:acting?'owner_screen_task_dispatch':'owner_screen_read_dispatch',id:valid.id,revision:auth.selected.revision,deviceId:valid.deviceId,holder:auth.selected.holder,image:valid.image,
+          ...(acting?{viewId:valid.viewId,element:valid.element,action:valid.action,done:valid.done,...(valid.action==='type'?{text:valid.text}:{})}:{})});
+        return;
+      }
       if(value?.type==='wake'){
         const count=this.counters.get(ws)||{start:Date.now(),used:0};
         if(Date.now()-count.start>60_000){count.start=Date.now();count.used=0;}
@@ -880,6 +982,27 @@ export class JacoLinkRoom {
     if(info?.role==='host'&&info.expiresAt&&info.expiresAt<=Date.now()){
       ws.close(4003,'Credential expired');this.webSocketClose(ws);return;
     }
+    if(info?.role==='host'&&['owner_screen_candidates','owner_screen_selection_ack'].includes(value?.type)){
+      const message=value.type==='owner_screen_candidates'?validateOwnerScreenCandidates(value):validateOwnerScreenSelectionAck(value);
+      const owner=privateOwner(this.env),binding=owner?await sha('owner:'+owner):null;
+      if(!message||!binding||!this.sockets('host').includes(ws)||message.deviceId!==info.deviceId||!info.expiresAt||info.expiresAt<=Date.now()||
+        !await this.ctx.storage.get('device:'+info.deviceId)||await this.ctx.storage.get('revoked:'+info.deviceId))return;
+      const terms=await this.ctx.storage.get('terms');
+      if(terms?.version!==TERMS_VERSION||terms.fullAccess!==true||!this.sockets('host').includes(ws))return;
+      const store=createGrantStore(this.ctx.storage);
+      if(value.type==='owner_screen_candidates')await store.recordScreenViewCandidates({ownerBinding:binding,deviceId:info.deviceId,hostSessionId:info.sessionId,message:value});
+      else await store.acknowledgeScreenViewSelection({ownerBinding:binding,deviceId:info.deviceId,revision:message.revision,hostSessionId:info.sessionId,state:message.state});
+      return;
+    }
+    if(info?.role==='host'&&value?.type==='owner_screen_intent_ack'){
+      const ack=validateOwnerScreenIntentAck(value),owner=privateOwner(this.env),binding=owner?await sha('owner:'+owner):null;
+      if(!ack||!binding||!this.sockets('host').includes(ws)||ack.deviceId!==info.deviceId||!info.expiresAt||info.expiresAt<=Date.now()||
+        !await this.ctx.storage.get('device:'+info.deviceId)||await this.ctx.storage.get('revoked:'+info.deviceId))return;
+      const terms=await this.ctx.storage.get('terms');
+      if(terms?.version!==TERMS_VERSION||terms.fullAccess!==true||!this.sockets('host').includes(ws))return;
+      await createGrantStore(this.ctx.storage).acknowledgeScreenViewIntent({ownerBinding:binding,deviceId:info.deviceId,revision:ack.revision,hostSessionId:info.sessionId});
+      return;
+    }
     if(info?.role==='host' && value?.type==='host_identity'){await this.saveIdentity(info,value);return;}
     if(info?.role==='host' && value?.type==='host_capabilities'){
       if(this.env?.LINK_CAPABILITIES==='1'&&!info.linkCapabilities)
@@ -939,6 +1062,21 @@ export class JacoLinkRoom {
         const held=(a?.pending||[]).find(p=>p.id===value.id&&p.hostSessionId===info.sessionId);
         if(!held)continue;
         phone.serializeAttachment({...a,pending:a.pending.filter(p=>p!==held)});
+        if(held.screenRead){
+          const auth=a.screenRead&&await this.selectedScreenAuthority(a.screenRead.grant);
+          if(!auth||auth.selected.revision!==a.screenRead.revision||auth.selected.hostSessionId!==info.sessionId||
+            a.expiresAt<=Date.now()||!this.sockets('phone').includes(phone)){
+            if(held.screenAction){
+              // A dispatched action may have happened. Preserve only actual receipt facts, never text/pixels, or report unknown.
+              const body=value.body;
+              if(value.status===200&&body?.success===true&&typeof body.actionId==='string'&&['DONE','UNKNOWN'].includes(body.status)){
+                this.send(phone,{type:'rpc_result',id:value.id,status:200,body:{success:true,actionId:body.actionId,status:body.status,verified:body.verified===true,mandateId:body.mandateId,
+                  screen:{outcome:body.screen?.outcome,view:{unavailable:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}}}});
+              }else this.send(phone,{type:'rpc_result',id:value.id,status:503,body:{error:'OUTCOME_UNKNOWN'}});
+            }else this.send(phone,{type:'rpc_result',id:value.id,status:403,body:{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}});
+            return;
+          }
+        }
         if(this.ctx.recordRpcResponse)await this.ctx.recordRpcResponse(info.deviceId,value.id,value.status).catch(()=>{});
         this.send(phone,value);
         return;
@@ -956,6 +1094,8 @@ export class JacoLinkRoom {
       for(const item of lost)this.send(phone,{type:'rpc_result',id:item.id,status:503,
         body:{error:'PC_DISCONNECTED_OUTCOME_UNKNOWN'}});
     }
+    // Metadata receipt is no longer current once its exact host session has ended.
+    if(info.deviceId&&info.sessionId)return createGrantStore(this.ctx.storage).disconnectScreenViewIntentDeliveries({deviceId:info.deviceId,hostSessionId:info.sessionId}).catch(()=>{});
   }
-  webSocketError(ws){this.webSocketClose(ws);}
+  webSocketError(ws){return this.webSocketClose(ws);}
 }

@@ -9,10 +9,23 @@ permissions:
 jobs:
   scope:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
     steps:
-      - uses: actions/checkout@v4
+      # Bounded checkout with one retry: a stalled git fetch must not
+      # consume the whole job budget (PR #887, run 52173549541).
+      - id: checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Retry checkout after a stalled fetch
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@v4
+        timeout-minutes: 3
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -41,8 +54,20 @@ jobs:
     if: always()
     needs: [scope, contract-gate, verified-lite, check-new-debt, secret-scan]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      # Bounded checkout with one retry: a stalled git fetch must not
+      # consume the whole job budget (PR #887, run 52173549541).
+      - id: checkout-2
+        uses: actions/checkout@v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Retry checkout after a stalled fetch
+        if: steps.checkout-2.outcome == 'failure'
+        uses: actions/checkout@v4
+        timeout-minutes: 3
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
