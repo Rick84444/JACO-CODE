@@ -27,7 +27,7 @@ const BLOCKER_HELP = {
   AURA_MODEL_SELECTION_CHANGED: ['Another model than the one you chose is selected for Aura.', 'In Aura, open Model, confirm the model you want, then send the goal again.'],
   AURA_MODEL_SELECTION_REQUIRED: ['No valid model is chosen for Aura yet.', 'In Aura, open Model and choose one, then send the goal again.'],
   AURA_PLAN_MODEL_INVALID: ['The saved ChatGPT plan model is not valid.', 'In Aura, open Model and choose the model again.'],
-  SIWC_BACKGROUND_CONSENT_REQUIRED: ['The ChatGPT plan is connected, but background work is not allowed.', 'In Aura, open Model and allow background use for the plan, or keep the window open and send the goal again.'],
+  SIWC_BACKGROUND_CONSENT_REQUIRED: ['The ChatGPT plan is connected, but background work is not allowed.', 'In Aura, select the ChatGPT plan for chat and missions, then send the goal again.'],
   SIWC_RECONNECT_REQUIRED: ['The ChatGPT plan sign-in has expired.', 'In Aura, open Model and sign in to ChatGPT again.'],
 };
 export function describeModelBlocker(code) {

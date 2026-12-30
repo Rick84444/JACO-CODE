@@ -18,9 +18,38 @@ export function retryableInference(error) {
     error?.name==='TimeoutError';
 }
 
+// A fixed OpenRouter free variant is a zero-charge request, not permission to move it to a paid default.
+export function exactFreeRoute(providerId, model) {
+  return providerId === "openrouter" && /:free$/i.test(String(model));
+}
+
+export function fixedFreePin(choice) {
+  return choice?.by === "operator" && exactFreeRoute(choice.provider, choice.model) ? {provider: choice.provider, model: choice.model} : null;
+}
+export function assertFixedFreePin(pin, choice, route=null) {
+  if (!pin) return;
+  if (choice?.by !== "operator" || choice.provider !== pin.provider || choice.model !== pin.model || (route && (route.name !== pin.provider || route.model !== pin.model))) throw Error("AURA_MISSION_MODEL_CHANGED");
+}
+export function fixedFreeBlock(reason) {
+  const safe = ["OUTCOME_UNKNOWN","LIMIT_REACHED","UNAVAILABLE"].includes(reason) ? reason : "OUTCOME_UNKNOWN";
+  return Error("AURA_SELECTED_MODEL_UNAVAILABLE:FIXED_FREE_ROUTE_"+safe);
+}
+
+export function assertFixedFreeReply(pin, message) {
+  if (!pin) return;
+  if (!(typeof message?.content === "string" && message.content.trim()) && !(Array.isArray(message?.tool_calls) && message.tool_calls.length)) throw fixedFreeBlock("OUTCOME_UNKNOWN");
+}
+
 const parked=new Map();
 // Retry only inference. Never call the enclosing turn, submit a goal or run tools here.
 export async function inferWithReserves(primary, {catalog,complete,approved=approvedProviders,current,now=Date.now,onSwitch=(_receipt)=>{}}) {
+  if (exactFreeRoute(primary.providerId, primary.model)) {
+    if (!current()) throw Error("AURA_MODEL_SELECTION_CHANGED");
+    const result = await complete(primary);
+    if (!current()) throw Error("AURA_MODEL_SELECTION_CHANGED");
+    if (!result?.text?.trim()) throw Error("AURA_EMPTY_REPLY");
+    return result;
+  }
   const ids=approved();
   if (!ids.includes(primary.providerId)||ids.length<2) return complete(primary);
   const routes=[primary];

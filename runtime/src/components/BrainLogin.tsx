@@ -88,6 +88,7 @@ const ChatGPTPlan: React.FC<{onStatus:(s:PlanStatus)=>void; visible:boolean}> = 
   },[visible,status?.connected,status?.models?.length]);
   const chosen = model || status?.use?.model || status?.models?.[0]?.id || '';
   const inUse = Boolean(status?.use?.enabled);
+  const usesChatAndMissions = inUse && status?.use?.backgroundAllowed === true;
   const btn="rounded bg-[#0e639c] hover:bg-[#1177bb] disabled:opacity-40 px-2.5 py-1 text-[11px]";
   return <section className="rounded border border-[#505153] p-2 space-y-2 text-xs">
     <div className="font-semibold">ChatGPT — {tr('ditt abonnemang','your plan')}</div>
@@ -100,13 +101,13 @@ const ChatGPTPlan: React.FC<{onStatus:(s:PlanStatus)=>void; visible:boolean}> = 
         {url && status.state==='waiting' && <a className="block text-[#3794ff]" href={url} target="_blank" rel="noopener noreferrer">{tr('Öppna OpenAI:s inloggning','Open OpenAI sign-in')}</a>}
         {status.connected && <div className="space-y-2">
           {status.models?.length ? <div className="flex flex-wrap items-center gap-2">
-            <select aria-label={tr('ChatGPT-modell','ChatGPT model')} className="min-w-0 max-w-full bg-[#202124] p-1 rounded" value={chosen} onChange={e=>{setModel(e.target.value);if(inUse)void action('use',{enabled:true,model:e.target.value});}}>{status.models.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select>
-            <button disabled={busy||!chosen} className={btn} onClick={()=>void action('use',{enabled:!inUse,model:chosen})}>{inUse?tr('Sluta använda i chatten','Stop using in chat'):tr('Använd i Auras chatt','Use for Aura chat')}</button>
+            <select aria-label={tr('ChatGPT-modell','ChatGPT model')} className="min-w-0 max-w-full bg-[#202124] p-1 rounded" value={chosen} onChange={e=>{setModel(e.target.value);if(usesChatAndMissions)void action('use',{enabled:true,model:e.target.value,backgroundAllowed:true});}}>{status.models.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select>
+            <button disabled={busy||!chosen} className={btn} onClick={()=>void action('use',{enabled:!usesChatAndMissions,model:chosen,backgroundAllowed:!usesChatAndMissions})}>{usesChatAndMissions?tr('Sluta använda ChatGPT-planen','Stop using ChatGPT plan'):tr('Använd för chatt och uppdrag','Use for chat and missions')}</button>
             <button disabled={busy||!chosen} className={btn} onClick={()=>void action('test',{model:chosen})}>{tr('Testa (använder kvot)','Test (uses plan quota)')}</button>
           </div> : <button disabled={busy} className={btn} onClick={()=>void action('models')}>{tr('Hämta modeller','Discover models')}</button>}
-          {inUse && <div className="text-emerald-300">{tr('Aura-chatten svarar med','Aura chat answers with')} {status.use?.model}</div>}
-          <label className="flex items-start gap-1.5 text-neutral-300"><input type="checkbox" disabled={busy} checked={Boolean(status.use?.backgroundAllowed)} onChange={e=>void action('use',{enabled:inUse,model:chosen,backgroundAllowed:e.target.checked})}/>
-            <span>{tr('Tillåt även anrop som inte kommer direkt från mig (till exempel från en parkopplad enhet).','Also allow requests that do not come directly from me (for example from a paired device).')}</span></label>
+          {inUse && !usesChatAndMissions && <button disabled={busy} className={btn} onClick={()=>void action('use',{enabled:false,model:chosen,backgroundAllowed:false})}>{tr('Sluta använda ChatGPT-planen','Stop using ChatGPT plan')}</button>}
+          {usesChatAndMissions && <div className="text-emerald-300">{tr('Aura använder modellen för chatt och uppdrag','Aura uses this model for chat and missions')} {status.use?.model}</div>}
+          <p className="text-neutral-400">{tr('Modellvalet gäller både chatt och uppdrag, även i bakgrunden och från parkopplade enheter. Anrop räknas mot din plan.','Selecting the model covers chat and missions, including background work and paired devices. Requests count toward your plan.')}</p>
         </div>}
         {status.verifiedAt && <div className="text-emerald-300">{tr('Modellsvar verifierat','Model response verified')}: {status.verifiedAt}</div>}
         {(status.state!=='disconnected') && <button disabled={busy} className={btn} onClick={()=>void action('disconnect')}>{tr('Koppla från','Disconnect')}</button>}
