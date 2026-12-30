@@ -8,6 +8,15 @@
 //   5 activate  the connected tools are started and the agent runtime is ready
 export const STEP_IDS = Object.freeze(['api', 'brain', 'vault', 'provider', 'activate']);
 
+// Only the explicit operator model-choice callback uses this function. Never
+// infer background consent from connected state, mount, refresh or chat use.
+export async function chooseChatGPTPlan(model, planAction) {
+  if(typeof model !== 'string' || !model.trim() || typeof planAction !== 'function')throw Error('MODEL_REQUIRED');
+  const result=await planAction('use',{enabled:true,model,backgroundAllowed:true});
+  if(result?.success!==true || result.use?.enabled!==true || result.use.model!==model || result.use.backgroundAllowed!==true)throw Error('MODEL_NOT_CONFIRMED_FOR_CHAT_AND_MISSIONS');
+  return result.use;
+}
+
 /**
  * @param {{
  *   report?: any, error?: string,

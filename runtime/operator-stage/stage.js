@@ -13,7 +13,7 @@ import { createPerformancePlan, createCueGate } from '/vendor/auraPerformance.mj
 import { analyzeAuraSpeech } from '/vendor/auraSpeechAnalysis.mjs';
 import { pcmSamples, recognitionText, createSpeechTurn, createConversationSpeech } from '/vendor/speech-parts.mjs';
 import { richSegments, readableEvent, colourTokens, repeatLabel } from '/vendor/stageText.mjs';
-import { selectDesktopModel, open as openSetup, init as initSetup } from '/setup.js?v=desktop-access-1';
+import { selectDesktopModel, selectChatGPTPlan, open as openSetup, init as initSetup } from '/setup.js?v=desktop-access-2';
 import { parseAuraMissionCommand } from '/vendor/auraChatCommands.mjs';
 import { DESKTOP_INIT_TIMEOUT_MS, desktopInitView, runDesktopInit } from '/vendor/desktopInit.mjs';
 
@@ -1837,19 +1837,18 @@ function createGalleryDesktop(){
       const model=select.value;
       if(!state?.models.some(m=>m.id===model))throw Error('MODEL_NOT_DISCOVERED');
       if(isPlan){
-        const result=await post(PLAN+'/use',{enabled:true,model});
-        if(!result.use?.enabled||result.use.model!==model)throw Error('MODEL_NOT_CONFIRMED');
+        await selectChatGPTPlan(model);
       }else{
         await selectDesktopModel(provider,model);
       }
-      dispatchEvent(new Event('jaco:model-changed'));return 'Selected for Aura: '+model;
+      dispatchEvent(new Event('jaco:model-changed'));return (isPlan?label('Selected for chat and missions: ','Vald för chatt och uppdrag: '):'Selected for Aura: ')+model;
     }
     function draw(){
       if(!state)return;
       const selected=select.value;
       status.textContent=state.account.replaceAll('_',' ');
       status.dataset.ready=String(['CONNECTED','API_AVAILABLE'].includes(state.account));
-      info.textContent=isPlan?(state.active?'Selected for Aura chat.':'Separate from the ChatGPT plugin.'):
+      info.textContent=isPlan?(planState?.use?.enabled?(planState.use.backgroundAllowed===true?label('Selected for chat and missions.','Vald för chatt och uppdrag.'):label('Chat only. Choose below to use this model for chat and missions.','Endast chatt. Välj nedan för att använda modellen för chatt och uppdrag.')):label('Choose a model for chat and missions. Separate from the ChatGPT plugin.','Välj modell för chatt och uppdrag. Separat från ChatGPT-pluginet.')):
         id==='codex'?'ChatGPT (Codex) CLI on this computer. The Codex CLI holds its own sign-in; JACO never sees the token, and observed sign-in is not a model-access test.':
         'API credentials and account sign-in are distinct. Model discovery is not an inference test.';
       select.replaceChildren(...state.models.map(m=>new Option(m.label,m.id)));
@@ -1860,14 +1859,15 @@ function createGalleryDesktop(){
       actions.replaceChildren();
       if(isPlan){
         if(state.account==='CONNECTED'){
-          actions.append(btn('Use in Aura',()=>void run(useSelected),!state.models.length),
+          actions.append(btn(label('Use for chat and missions','Använd för chatt och uppdrag'),()=>void run(useSelected),!state.models.length),
             btn('Test response',()=>void run(async()=>{const r=await post(PLAN+'/test',{model:select.value});if(!r.verifiedAt)throw Error('NO_RESPONSE_RECEIPT');return 'Model response verified: '+r.model+' at '+new Date(r.verifiedAt).toLocaleTimeString();}),!state.models.length),
             btn('Refresh models',()=>void run(async()=>{await post(PLAN+'/models');return 'Models refreshed.';})));
         }else actions.append(btn('Sign in with ChatGPT',login,state.account==='WAITING'));
         const relay=linkContactState({success:true,state:state.relay},label('en','sv'));
-        extra.replaceChildren(section('JACO Link / ChatGPT plugin',elem('p','gallery-subtitle','Local relay: '+state.relay+'. '+relay.message+' A paired relay does not prove that the ChatGPT plugin can invoke Aura.')),
+        extra.replaceChildren(elem('p','gallery-subtitle',label('Selecting the model covers chat and missions, including background work and paired devices. Requests count toward your plan.','Modellvalet gäller chatt och uppdrag, även i bakgrunden och från parkopplade enheter. Anrop räknas mot din plan.')),section('JACO Link / ChatGPT plugin',elem('p','gallery-subtitle','Local relay: '+state.relay+'. '+relay.message+' A paired relay does not prove that the ChatGPT plugin can invoke Aura.')),
           external('Open ChatGPT ? manage JACO plugin','https://chatgpt.com/'),
           external('Open JACO remote control','https://jacocode.com/link/remote.html'));
+        if(planState?.use?.enabled)actions.append(btn(label('Stop using ChatGPT plan','Sluta använda ChatGPT-planen'),()=>void run(async()=>{const r=await post(PLAN+'/use',{enabled:false,model:planState.use.model,backgroundAllowed:false});if(r.use?.enabled!==false||r.use.backgroundAllowed!==false)throw Error('PLAN_STOP_NOT_CONFIRMED');dispatchEvent(new Event('jaco:model-changed'));return label('ChatGPT plan disabled.','ChatGPT-planen avstängd.');})));
         if(relay.action==='connect')extra.append(btn(label('Connect computer','Koppla datorn'),()=>void run(async()=>{
           await post('/api/aura/workbench/link/start');
           return label('Pairing started. Confirm the code in Integrations.','Parkoppling startad. Godkänn koden under Integrations → Koppla datorn.');
