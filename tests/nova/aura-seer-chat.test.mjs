@@ -591,8 +591,9 @@ test('rejected mission handoff names the observed blocker rather than implying c
   const out=await auraChatViaSeer({message:'Bygg färdigt projektet',chatMode:'action',maxToolRounds:1,toolbox:{tools},complete:async()=>fixtureCompletion('TOOL_CALL {"name":"health","args":{}}')});
   assert.equal(starts,1);
   assert.doesNotMatch(out.reply,/SIWC_BACKGROUND_CONSENT_REQUIRED/,'no raw error code in the chat');
-  assert.match(out.reply,/one-time approval/);
-  assert.match(out.reply,/Also allow requests that do not come directly from me/);
+  assert.match(out.reply,/Select the ChatGPT plan for chat and missions under Providers/);
+  assert.doesNotMatch(out.reply,/one-time approval|Also allow requests that do not come directly from me/i);
+  assert.match(out.reply,/send the order again/);
   assert.match(out.reply,/No new mission was started/);
   assert.equal(out.toolReceipts.at(-1).ok,false);
 });
