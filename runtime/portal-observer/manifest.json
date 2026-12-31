@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "JACO Portal Observer (development)",
+  "version": "0.0.1",
+  "permissions": [
+    "activeTab",
+    "webNavigation",
+    "nativeMessaging"
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  }
+}

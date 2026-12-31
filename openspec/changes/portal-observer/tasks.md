@@ -1,0 +1,2 @@
+- [x] Test observation consistency and reject changed documents
+- [ ] Package authenticated native host, connect to grant reader, verify live Windows behavior
