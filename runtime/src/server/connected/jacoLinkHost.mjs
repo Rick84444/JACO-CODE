@@ -106,6 +106,7 @@ export function createJacoLinkHost({
     return [...ownerScreenInbox.values()].filter(row=>!row.revoked&&row.intent).map(row=>({...row.intent}));
   }
   function cancelCandidateRefresh(row){
+    row?.stopDiscovery?.();
     if(row?.refreshTimer!=null){cancel(row.refreshTimer);row.refreshTimer=null;}
   }
   function revokeOwnerScreenRow(row){
@@ -121,7 +122,21 @@ export function createJacoLinkHost({
     // Only refresh unselected descriptors. Never renew the intent or a grant.
     row.candidates=null;row.verify=null;row.admission=null;
     try{
-      const answer=await ownerScreen.candidates({image:ownerImageScope(row.intent.scope),task:ownerTaskScope(row.intent.scope)});
+      // A hung UI Automation call must not suppress all subsequent refreshes.
+      // Bound the wait, never the owner's authorization lifetime.
+      let timer,answer;
+      const deadline=new Promise(resolve=>{
+        row.stopDiscovery=()=>resolve(null);
+        timer=schedule(row.stopDiscovery,Math.min(15000,Math.max(0,row.expiresAtMs-Date.now())));
+        timer?.unref?.();
+      });
+      try{
+        answer=await Promise.race([ownerScreen.candidates({
+          image:ownerImageScope(row.intent.scope),task:ownerTaskScope(row.intent.scope)
+        }),deadline]);
+      }finally{
+        cancel(timer);row.stopDiscovery=null;
+      }
       if(row.selectionAttempted||!ownerScreenRowCurrent(candidate,row)||typeof answer?.verify!=='function'||typeof answer?.authorize!=='function'||!Array.isArray(answer.candidates)||answer.candidates.length>8)return;
       const map=new Map(),descriptors=[];
       for(const win of answer.candidates){
