@@ -393,11 +393,21 @@ function checkArguments(definition, args) {
 // HTTP route, and accepts only a caller-supplied, already authorized account.
 // The public gateway below is the sole live caller and must admit the tool
 // before invoking dispatch. Keep legacy behavior testable without a catalog bypass.
-export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null, reviewerPreviewActive = null, ownerSelectedView = null, ownerScreenStep = null }) {
+export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null, reviewerPreviewActive = null, ownerSelectedView = null, ownerScreenStep = null, ownerChatConsentActive = null }) {
   const preview = parseReviewerPreview(reviewerPreviewConfig);
   const previewCurrent=async token=>{
     if(!reviewerCandidate(preview,token))return false;
-    try{return (!reviewerPreviewActive || await reviewerPreviewActive(token)===true) && reviewerCandidate(preview,token);}
+    try{
+      // Consent can only narrow an independently verified, current host selection.
+      if(ownerSelectedView?.consentSource !== undefined){
+        if(ownerSelectedView.consentSource!=='chat' || !token.grant ||
+          ownerSelectedView.grant!==token.grant || !ownerSelectedView.revision ||
+          typeof reviewerPreviewActive!=='function' || typeof ownerChatConsentActive!=='function')return false;
+        if(await ownerChatConsentActive({subject:token.sub,grant:token.grant,
+          deviceId:preview.deviceId,revision:ownerSelectedView.revision})!==true)return false;
+      }
+      return (!reviewerPreviewActive || await reviewerPreviewActive(token)===true) && reviewerCandidate(preview,token);
+    }
     catch{return false;}
   };
   const previewAccounts = new WeakSet();
@@ -1154,6 +1164,8 @@ export function createMcpGateway(options) {
       // where the account's own computer decides. A choice whose state cannot be read is refused by the preview gate:
       // a failed read never widens what the owner chose. Once it has ended, the next request carries no preview.
       const isExperimental = Boolean(preview?.tools.includes(definition.name)) && reviewerCandidate(preview, token);
+      if (!isExperimental && SCREEN_TOOLS.has(definition.name) && options.ownerSelectedView?.consentSource!==undefined)
+        return failure(new Refusal('STATE_UNAVAILABLE','Owner chat selection is unavailable. Nothing was sent.'));
       if (!isExperimental && SCREEN_TOOLS.has(definition.name)) {
         const accepted = await Promise.resolve().then(() => options.screenTerms?.(token)).catch(() => null);
         if (accepted !== true) return failure(accepted === false

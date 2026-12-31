@@ -1,0 +1,2 @@
+# Trust boundary
+A trusted owner UI must independently authenticate the owner and sign a short-lived challenge. A host pins its verification key outside the conversation. Recheck the live mandate revision, authenticated identity and observed window at every use. This gate alone never authorizes a tool. Never expose the signer to MCP. No production wiring until trusted UI and window evidence exist.
