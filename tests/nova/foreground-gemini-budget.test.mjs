@@ -51,6 +51,6 @@ test('late verified tool retains receipt and starts no second inference',async()
 test('ordinary technical subgoal does not require separate approval',()=>{
  assert.equal(moveNeedsOperator({risk:.9}),false);
  for(const consequence of ['FINANCIAL','EXTERNAL_COMMITMENT','IRREVERSIBLE'])assert.equal(moveNeedsOperator({consequence}),true);
- assert.match(AURA_IDENTITY_PROMPT,/ordinary technical subgoals without asking/);
- assert.match(AURA_IDENTITY_PROMPT,/actual separate authority boundary/);
+ assert.match(AURA_IDENTITY_PROMPT,/technical subgoals without extra approval/);
+ assert.match(AURA_IDENTITY_PROMPT,/actual runtime authority/);
 });
