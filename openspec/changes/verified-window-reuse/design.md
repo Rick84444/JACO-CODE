@@ -1,0 +1,2 @@
+# Host only
+Use the existing pinned signature verifier. Match account, client, device, session, action and exact target. No screen enumeration, new authority, token export or time extension. The host must provide independently verified window observations, never MCP parameters.
