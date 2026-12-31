@@ -302,10 +302,10 @@ export function createGrantStore(storage, { now = () => Math.floor(Date.now() / 
       });
     },
     /** Return the withdrawn revision only to the internal room for local cancellation. */
-    async withdrawScreenViewIntent({id,ownerBinding}) {
+    async withdrawScreenViewIntent({id,ownerBinding,expectedRevision}) {
       return storage.transaction(async tx=>{
         const g=await read(tx,id),p=g?.screenViewIntent;
-        if(!p||p.ownerBinding!==ownerBinding)return null;
+        if(!p||p.ownerBinding!==ownerBinding||(expectedRevision!==undefined&&p.revision!==expectedRevision))return null;
         const {screenViewIntent,...rest}=g;
         await tx.put(PREFIX+id,rest);
         ownerLabels.delete(p.revision);return {deviceId:p.deviceId,revision:p.revision,expiresAtMs:p.expiresAtMs,hostSessionId:p.delivery?.hostSessionId||null};

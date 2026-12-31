@@ -498,11 +498,12 @@ export class JacoLinkRoom {
       if(request.method!=='POST')return json({error:'METHOD_NOT_ALLOWED'},405);
       const body=await request.json().catch(()=>null),owner=privateOwner(this.env),binding=owner?await sha('owner:'+owner):null;
       const selecting=url.pathname.endsWith('/select');
-      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==(selecting?4:2)||typeof body.id!=='string'||
+      const conditional=url.pathname.endsWith('/revoke')&&typeof body?.expectedRevision==='string'&&/^[a-f0-9-]{36}$/.test(body.expectedRevision);
+      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==(selecting?4:conditional?3:2)||typeof body.id!=='string'||
         !/^[A-Za-z0-9_-]{22,43}$/.test(body.id)||!binding||body.ownerBinding!==binding)return json({error:'OWNER_REQUIRED'},403);
       const store=createGrantStore(this.ctx.storage);
       if(url.pathname.endsWith('/revoke')){
-        const withdrawn=await store.withdrawScreenViewIntent({id:body.id,ownerBinding:binding});
+        const withdrawn=await store.withdrawScreenViewIntent({id:body.id,ownerBinding:binding,expectedRevision:body.expectedRevision});
         if(withdrawn?.hostSessionId&&withdrawn.expiresAtMs>Date.now()){
           const target=this.sockets('host').find(x=>{
             const h=x.deserializeAttachment();

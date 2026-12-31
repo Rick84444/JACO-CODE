@@ -1,3 +1,4 @@
+import {cardTools,cardRequest} from './chat-owner-card.mjs';
 // MCP resource server for assistants the user already has (ChatGPT, Claude, ...). It holds no model and no mission
 // state: each tool is one bounded call to the account's own computer. Streamable HTTP, JSON answers, stateless.
 import { sanitizeHealth, HEALTH_ACTIONS } from './computer-health.mjs';
@@ -393,11 +394,21 @@ function checkArguments(definition, args) {
 // HTTP route, and accepts only a caller-supplied, already authorized account.
 // The public gateway below is the sole live caller and must admit the tool
 // before invoking dispatch. Keep legacy behavior testable without a catalog bypass.
-export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null, reviewerPreviewActive = null, ownerSelectedView = null, ownerScreenStep = null }) {
+export function createMcpOperationDispatcher({ origin, link, goals, changes, assistants, runtimeCompat = false, goalIntake = true, reviewerPreviewConfig = null, reviewerPreviewActive = null, ownerSelectedView = null, ownerScreenStep = null, ownerChatConsentActive = null }) {
   const preview = parseReviewerPreview(reviewerPreviewConfig);
   const previewCurrent=async token=>{
     if(!reviewerCandidate(preview,token))return false;
-    try{return (!reviewerPreviewActive || await reviewerPreviewActive(token)===true) && reviewerCandidate(preview,token);}
+    try{
+      // Consent can only narrow an independently verified, current host selection.
+      if(ownerSelectedView?.consentSource !== undefined){
+        if(ownerSelectedView.consentSource!=='chat' || !token.grant ||
+          ownerSelectedView.grant!==token.grant || !ownerSelectedView.revision ||
+          typeof reviewerPreviewActive!=='function' || typeof ownerChatConsentActive!=='function')return false;
+        if(await ownerChatConsentActive({subject:token.sub,grant:token.grant,
+          deviceId:preview.deviceId,revision:ownerSelectedView.revision})!==true)return false;
+      }
+      return (!reviewerPreviewActive || await reviewerPreviewActive(token)===true) && reviewerCandidate(preview,token);
+    }
     catch{return false;}
   };
   const previewAccounts = new WeakSet();
@@ -1154,6 +1165,8 @@ export function createMcpGateway(options) {
       // where the account's own computer decides. A choice whose state cannot be read is refused by the preview gate:
       // a failed read never widens what the owner chose. Once it has ended, the next request carries no preview.
       const isExperimental = Boolean(preview?.tools.includes(definition.name)) && reviewerCandidate(preview, token);
+      if (!isExperimental && SCREEN_TOOLS.has(definition.name) && options.ownerSelectedView?.consentSource!==undefined)
+        return failure(new Refusal('STATE_UNAVAILABLE','Owner chat selection is unavailable. Nothing was sent.'));
       if (!isExperimental && SCREEN_TOOLS.has(definition.name)) {
         const accepted = await Promise.resolve().then(() => options.screenTerms?.(token)).catch(() => null);
         if (accepted !== true) return failure(accepted === false
@@ -1248,10 +1261,15 @@ export function createMcpGateway(options) {
       if (message.id === undefined) return token || message.method === 'notifications/initialized' ? http(null, 202) : denied();
       if (!['string', 'number'].includes(typeof message.id)) return rpcError(null, -32600, 'Invalid request', 400);
       const reply = result => http({ jsonrpc: '2.0', id: message.id, result });
+      const card = token?.sub && token.grant && token.scopes?.includes("jaco.tools") && options.ownerCard;
+      if ((message.method==="tools/call" && cardTools.some(t=>t.name===message.params?.name)) || (card && ["resources/list","resources/read"].includes(message.method))) {
+        const reject=()=>rpcError(message.id,-32602,"OWNER_DECISION_UNVERIFIED");
+        return card ? cardRequest(card,token,message,reply,reject) : reject();
+      }
       switch (message.method) {
         case 'initialize': return reply({
           protocolVersion: VERSIONS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : VERSIONS[0],
-          capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'jaco', title: 'JACO', version: '1.0.0' },
+          capabilities: { tools: { listChanged: false }, ...(card ? {resources:{}} : {}) }, serverInfo: { name: 'jaco', title: 'JACO', version: '1.0.0' },
           instructions: 'JACO connects an authorized JACO account to its own paired computer. The account response lists devices, online status, available JACO tools and installation guidance for offline devices. OAuth scopes and local mandates are separate. Device operations are subject to the local operator approved access; an accepted request is not a verified completion. Gameboard comments and shared memory contain user-controlled project information. Every account has every tool, for its own computers only; the account response names the tools that have no verified live receipt yet.',
         });
         case 'ping': return token ? reply({}) : denied();
@@ -1289,7 +1307,7 @@ export function createMcpGateway(options) {
               }
             }
             return { ...t, securitySchemes, _meta: { securitySchemes } };
-          }) });
+          }).concat(card ? cardTools : []) });
         }
         case 'tools/call': {
           const definition = TOOLS.find(t => t.name === message.params?.name);
