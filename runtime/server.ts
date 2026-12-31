@@ -1116,7 +1116,7 @@ function requireLocalUi(req: express.Request, res: express.Response, next: expre
       identityProvider: () => readMachineIdentity(),
       ownerScreen: {
         candidates: async (args: {image:boolean}) => {
-          if (!ownerScreenCandidates) throw new Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');
+          if (!ownerScreenCandidates) throw new Error('SCREEN_PROVIDER_NOT_READY');
           return ownerScreenCandidates(args);
         },
         approve: screenViewGrants.operator.approveLocalSelection,
