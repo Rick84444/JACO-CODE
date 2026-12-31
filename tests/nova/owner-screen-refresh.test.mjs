@@ -85,3 +85,20 @@ test('a window list that arrives before the ack is kept, and only from the sessi
   db.set(key,{...db.get(key),screenViewIntent:{...fresh,ownerBinding}});
   assert.equal(await store.recordScreenViewCandidates({...args,hostSessionId,message}),false);
 });
+
+test('stalled discovery retries without accepting stale windows or granting access',async t=>{
+  const {lists,ownerScreen}=fixture(t);
+  await flush();
+  const slow=Promise.withResolvers(),original=ownerScreen.candidates;
+  let calls=0,approvals=0;
+  ownerScreen.approve=()=>{approvals++;};
+  ownerScreen.candidates=()=>++calls===1?slow.promise:original();
+  t.mock.timers.tick(60000);await flush();
+  t.mock.timers.tick(15000);await flush();
+  t.mock.timers.tick(60000);await flush();
+  assert.equal(calls,2);
+  assert.equal(lists.length,2);
+  slow.resolve(await original());await flush();
+  assert.equal(lists.length,2);
+  assert.equal(approvals,0);
+});
