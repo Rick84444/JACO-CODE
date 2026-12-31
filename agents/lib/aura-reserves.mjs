@@ -67,7 +67,7 @@ export async function inferWithReserves(primary, {catalog,complete,approved=appr
     let result;
     try{
       result=await complete(route);
-      if(!result?.text?.trim())throw Error('AURA_EMPTY_REPLY');
+      if(!result?.text?.trim())throw Error(result?.costStatus==='OUTCOME_UNKNOWN' ? 'AURA_PROVIDER_OUTCOME_UNKNOWN' : 'AURA_EMPTY_REPLY');
     }catch(error){
       if(!retryableInference(error))throw error;
       if(parked.size>=128)parked.delete(parked.keys().next().value);

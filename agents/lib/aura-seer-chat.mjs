@@ -330,13 +330,17 @@ export async function continueAsMission(input, tools, receipts) {
     `Continued from the operator's chat after ${receipts.length} tool calls in one answer.`,
     done ? `Already done in the chat (verify the current state, do not repeat a completed action): ${done.slice(0, 3000)}` : ''].filter(Boolean).join('\n\n');
   const at = new Date().toISOString();
+  input.assertActive?.();
+  input.markEffect?.();
   try {
     const result = await tools.start_goal.run({ goal });
     const goalId = typeof result?.goalId === 'string' ? result.goalId : null;
     receipts.push({ name: 'start_goal', args: { goal: goal.slice(0, 200) }, ok: Boolean(goalId), at });
+    input.onToolReceipt?.(receipts.at(-1));
     return goalId;
   } catch (error) {
     receipts.push({ name: 'start_goal', args: { goal: goal.slice(0, 200) }, ok: false, at, error: String(error?.message || error).slice(0, 200) });
+    input.onToolReceipt?.(receipts.at(-1));
     return null;
   }
 }
@@ -412,6 +416,7 @@ async function runToolLoop(input, fetchImpl){
   // A caller may ask for fewer tool rounds (the Operator Stage in conversation), never more.
   const maxRounds = Number.isInteger(input.maxToolRounds) ? Math.max(0, Math.min(MAX_TOOL_ROUNDS, input.maxToolRounds)) : MAX_TOOL_ROUNDS;
   for (let round = 0; round <= maxRounds; round++) {
+    input.assertActive?.();
     const finalRound = round === maxRounds;
     const {system,user}=fitCompactPrompts({ ...input, [CHAT_PREPARED]:preparedContext, observedState, strategicContext, toolCatalog: finalRound ? '' : catalog, toolTranscript: transcript }, tools);
     const completion=await (input.complete || ((args) => seerCompletionResult(args, fetchImpl)))({
@@ -422,6 +427,7 @@ async function runToolLoop(input, fetchImpl){
       memory_chars: auraMemoryChars(),
     }, fetchImpl);
     if (completion.costStatus) modelCosts.push({ status: completion.costStatus, usd: completion.costUsd ?? null });
+    input.assertActive?.();
     const parsed = parseToolCalls(completion.text);
     const protocolError=parsed.invalid || (parsed.inline && parsed.calls.some(call=>!BATCH_READ_TOOLS.has(call.name)));
     if(finalRound && (protocolError || parsed.calls.length)) {
@@ -468,6 +474,8 @@ async function runToolLoop(input, fetchImpl){
       continue;
     }
     for(const call of calls){
+      input.assertActive?.();
+      if (!BATCH_READ_TOOLS.has(call.name)) input.markEffect?.();
       const at=new Date().toISOString();
       let ok=false,result,unknown=false;
       reportStep(input,call.name,'running');
@@ -482,10 +490,15 @@ async function runToolLoop(input, fetchImpl){
       try{text=(typeof result==='string'?result:JSON.stringify(result)??'null').slice(0,6000);}
       catch{text='ERROR: TOOL_RESULT_SERIALIZATION_FAILED';ok=false;unknown=!BATCH_READ_TOOLS.has(call.name);}
       receipts.push({name:call.name,args:call.args,ok,at,...(unknown?{outcomeUnknown:true}:{})});
+      input.onToolReceipt?.(receipts.at(-1));
       reportStep(input,call.name,unknown?'unknown':ok?'ok':'failed');
       transcriptEntries.push({call,at,ok,text});
       if(unknown&&!BATCH_READ_TOOLS.has(call.name)){
         return {completion:{...completion,text:'A tool action has an unknown outcome. It was not retried. Inspect the current state before taking another action.'},receipts,modelCosts};
+      }
+      try { input.assertActive?.(); } catch (error) {
+        if (error?.message !== 'AURA_CHAT_BUDGET_SPENT') throw error;
+        return {completion:{text: input.language==='sv' ? 'Tidsgränsen nåddes efter ett verktygsresultat. Kvittona finns kvar; kontrollera dem innan samma åtgärd görs igen.' : 'The turn deadline was reached after a tool result. Receipts are preserved; inspect them before repeating any action.',provider:'aura',model:'status',local:true,statusOnly:true}, receipts,modelCosts};
       }
       if(!ok)break;
     }
@@ -526,6 +539,7 @@ export async function auraChatViaSeer(input={}, fetchImpl=fetch){
     const preparedContext=prepareChatContext(input);
     preflightMs=performance.now()-preparedAt;
     const {system,user}=buildAuraSeerPrompts({...input,[CHAT_PREPARED]:preparedContext});
+    input.assertActive?.();
     completion=await (input.complete || ((args) => seerCompletionResult(args, fetchImpl)))({
       system,
       user,
@@ -537,6 +551,8 @@ export async function auraChatViaSeer(input={}, fetchImpl=fetch){
   }
 
   // The protocol is never a user-facing answer, even when no toolbox was attached.
+  // A finished tool outcome (especially UNKNOWN) must survive deadline expiry. No further work starts here.
+  if (!toolReceipts.length) input.assertActive?.();
   const protocol=parseToolCalls(completion.text);
   if(protocol.invalid||protocol.calls.length){
     completion={...completion,text:input.language==='sv'?'Jag fick ett ofullständigt verktygssvar. Ingen ny åtgärd verifierades.':'The model returned an incomplete tool response. No new action was verified.'};
@@ -544,6 +560,7 @@ export async function auraChatViaSeer(input={}, fetchImpl=fetch){
   completion = { ...completion, text: markTruncatedReply(completion.text, completion.finishReason, input.language) };
   return {
     success: true,
+    ...(completion.statusOnly ? { degraded:true } : {}),
     reply: completion.text,
     text: completion.text,
     provider: completion.provider,

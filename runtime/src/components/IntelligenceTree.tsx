@@ -178,7 +178,7 @@ function Needs({ goalId, text, needed, focus, reload, onTask }: { onTask: (text:
   </div>;
 }
 
-const ASK = 'Reason backwards from this goal: what must be true to reach it, and what does each of those need first? Propose it as one or more notes on this goal with jaco_memory_write: {"subgoals":[{"id":"short-id","title":"...","under":null,"doneWhen":"how it is checked","state":"open"}]}. "under" is the id of the subgoal it serves, or null when it is directly under the goal. Reuse existing ids to change a subgoal. Do not start work on it.';
+const ASK = 'Reason backwards from this goal: what must be true to reach it, and what does each of those need first? Propose it as one or more notes on this goal with jaco_memory_write: {"subgoals":[{"id":"short-id","title":"...","under":null,"doneWhen":"how it is checked","state":"open"}]}. "under" is the id of the subgoal it serves, or null when it is directly under the goal. Reuse existing ids to change a subgoal. Planning updates within an already authorized goal do not require operator approval. Continue any work already explicitly assigned to you within its existing mandate; this planning-only request does not assign new execution or expand authority.';
 
 function Line({ label, start, onSave }: { label: string; start: string; onSave: (value: string) => void }) {
   const { tr } = useUiLanguage();

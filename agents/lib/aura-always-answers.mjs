@@ -16,6 +16,21 @@ export function auraChatDeadlines(env = process.env) {
     totalMs: ms('JACO_AURA_CHAT_TOTAL_MS', 240_000) };
 }
 
+
+/** Foreground Gemini may take longer, but never owns an unbounded turn. */
+export function foregroundGeminiTurn({ now = Date.now, turnMs = 300_000 } = {}) {
+  const ms = Math.max(120_000, Math.min(320_000, Number(turnMs) || 300_000));
+  const deadlineAt = now() + ms;
+  let effectStarted = false;
+  const receipts = [];
+  const assertActive = () => {
+    if (deadlineAt - now() < 4_000) throw Error('AURA_CHAT_BUDGET_SPENT');
+  };
+  const markEffect = () => { assertActive(); effectStarted = true; };
+  const noteReceipt = r => { receipts.push({ name:String(r.name||'tool').slice(0,80), at:r.at, ok:r.ok===true, outcomeUnknown:r.outcomeUnknown===true }); };
+  return { deadlineAt, ms, assertActive, markEffect, hasEffect: () => effectStarted, noteReceipt, receiptSnapshot: () => receipts.map(r=>({...r})) };
+}
+
 // One budget per chat turn (2026-11-25: chosen 120 s + connected 45 s + SEER 90 s + local 150 s added up to
 // 6.5 minutes and the clients gave up first). Each attempt gets its own limit or what is left, whichever is
 // smaller; once the budget is spent no new attempt starts. within(start, ms) takes a thunk so a skipped
@@ -103,6 +118,7 @@ export function auraStatusHints(failures, { headroomUsd = null, localModels = []
   const L = (swedish, english) => (sv ? swedish : english);
   const all = failures.join(' | ');
   const hints = [];
+  if (/AURA_PRIOR_ACTION_CHECK_REQUIRED|AURA_PROVIDER_OUTCOME_UNKNOWN/.test(all)) return [L('Kontrollera kvitton och aktuellt läge innan du försöker igen. En skickad åtgärd eller modellförfrågan kan fortfarande ha genomförts.', 'Check receipts and current state before retrying. A dispatched action or model request may still have completed.')];
   if (/CLOUD_DISABLED_BY_POLICY/.test(all)) hints.push(L('Molnmodeller är avstängda för chatten. Slå på "Tillåt molnmodeller" under Budget och ekonomi (dollartecknet till vänster), så svarar jag inom din budget.', 'Cloud models are turned off for chat. Turn on "Allow cloud models" under Budget & spending (the dollar icon on the left), and I will answer within your budget.'));
   if (/SIWC_BACKGROUND_CONSENT_REQUIRED/.test(all)) hints.push(L('Välj ChatGPT-planen för chatt och uppdrag under Anslutningar.', 'Select the ChatGPT plan for chat and missions under Providers.'));
   if (/AURA_MODEL_TIMEOUT/.test(all)) hints.push(L('Modellen svarade inte i tid. En lokal modell på en dator med lite ledigt minne kan vara för långsam: välj en molnmodell i chattens inställningar.', 'The model did not answer in time. A local model on a computer with little free memory can be too slow: choose a cloud model in Chat settings.'));
@@ -123,7 +139,9 @@ export function auraStatusHints(failures, { headroomUsd = null, localModels = []
 
 export function auraStatusReply(failures, observed = {}) {
   const sv = observed.language === 'sv';
+  const unknown = /AURA_PRIOR_ACTION_CHECK_REQUIRED|AURA_PROVIDER_OUTCOME_UNKNOWN/.test(failures.join(' | '));
   const reply = [
+    unknown ? (sv ? 'Aura hann inte ge ett färdigt modellsvar. Samtalet är sparat; en tidigare åtgärd kan fortfarande ha genomförts. Skicka inte om den innan utfallet är kontrollerat.' : 'Aura did not finish a model answer. The conversation is saved; a prior action may have completed. Do not retry until its outcome is checked.') :
     sv ? 'Ingen AI-modell kunde svara just nu, så det här är Auras eget statussvar, inte ett modellsvar. Din fråga är sparad i chatten och du kan skicka den igen.'
       : "No AI model could answer right now, so this is Aura's own status answer, not a model answer. Your question is saved in the chat and you can send it again.",
     '',

@@ -109,7 +109,7 @@ import { readGithubActions } from "./src/server/github/githubActions.mjs";
 import { createHuggingFaceAccount } from "./src/server/huggingface/huggingFaceAccount.mjs";
 import { eyesTopic, desktopFacts } from "../agents/lib/aura-immediate-context.mjs";
 import { auraChatViaSeer, AURA_CANONICAL_OBJECTIVE } from "../agents/lib/aura-seer-chat.mjs";
-import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget } from "../agents/lib/aura-always-answers.mjs";
+import { auraAlwaysAnswers, answerInOrder, auraChatDeadlines, auraStatusReply, chatBudget, foregroundGeminiTurn } from "../agents/lib/aura-always-answers.mjs";
 import { inferWithReserves } from '../agents/lib/aura-reserves.mjs';
 import { createLiteGoal, ensureGitProject } from "./src/server/connected/liteGoal.mjs";
 import { createGoalRequestGuard, findAdmission, shareGoalPlanning } from './src/server/connected/goalRecovery.mjs';
@@ -6847,7 +6847,10 @@ const notifyPhone = async (action) => {
       }), planningMode ? '' : userMsg) : allTools;
       const reportTurn = chatProgress.start(req.body?.turnId);
       const onStep = (step: { name: string; state: string }) => { reportTurn?.(step); workWindow.chatStep(step); };
+      const geminiTurn = fromOperatorInterface && chatChoice?.providerId === 'gemini' ? foregroundGeminiTurn() : null;
       const ask = (choice: any) => auraChatViaSeer({
+        ...(geminiTurn ? { assertActive: geminiTurn.assertActive, markEffect: geminiTurn.markEffect,
+          onToolReceipt: (receipt: any) => { geminiTurn.noteReceipt(receipt); try { seerLiveWorkstream.record({actor:'Aura GUI',type:'aura.chat.tool_receipt',message:'Tool result recorded',verified: receipt.ok===true,receipt:{name:receipt.name,at:receipt.at,ok:receipt.ok===true,outcomeUnknown:receipt.outcomeUnknown===true}}); } catch { /* diagnostic only */ } } } : {}),
         message: userMsg,
         onStep,
         activeFilePath,
@@ -6875,10 +6878,11 @@ const notifyPhone = async (action) => {
             return saved?.provider===canonicalPlan?.provider && saved?.model===canonicalPlan?.model && saved?.by===canonicalPlan?.by;
           },
           onSwitch: (receipt:any) => void seerLiveWorkstream.record({actor:'Aura GUI',type:'aura.provider.fallback',message:'Provider switched to '+receipt.to,verified:true,receipt}),
-          complete: (route:any) => manualAuraProviderCompletion({ ...args, ...route }, {
+          complete: (route:any) => { geminiTurn?.assertActive(); return manualAuraProviderCompletion({ ...args, ...route }, {
           providers: connectedRuntime.providers, economic: continuumSurface.runtime.economic,
           plan: chatGPTPlan, background: !fromOperatorInterface,
-          }),
+          foregroundGeminiDeadlineAt: geminiTurn?.deadlineAt ?? null,
+          }); },
         }) } : {}),
       });
       // The chat always ends in an answer (agents/lib/aura-always-answers.mjs): the chosen provider, then
@@ -6903,7 +6907,7 @@ const notifyPhone = async (action) => {
       // connected provider first: the default route can be a local model that needs minutes on a busy computer.
       const deadlines = auraChatDeadlines();
       // Every attempt below shares one budget for the turn, so the chain ends before the GUI gives up.
-      const budget = chatBudget(deadlines.totalMs);
+      const budget = chatBudget(geminiTurn ? geminiTurn.ms : deadlines.totalMs);
       const askOrConnected = async (choice: any) => {
         if (choice) return await budget.within(() => ask(choice), deadlines.chosenMs);
         const connected = chatChoice ? chatFallbackChoice(connectedRuntime.providers, process.env, { exclude: chatChoice.providerId }) : null;
@@ -6930,8 +6934,9 @@ const notifyPhone = async (action) => {
       const pinnedChoice = planOnly || Boolean(chatChoice);
       const planResult: any = pinnedChoice
         ? await auraAlwaysAnswers({
-          choice: chatChoice, ask: choice => budget.within(() => ask(choice), deadlines.chosenMs),
-          status: failures => auraStatusAnswer(userMsg, failures), fallbackAllowed: false,
+          choice: chatChoice, ask: choice => budget.within(() => ask(choice), geminiTurn ? geminiTurn.ms : deadlines.chosenMs),
+          status: async failures => { const status = await auraStatusAnswer(userMsg, geminiTurn?.hasEffect() ? [...failures, 'AURA_PRIOR_ACTION_CHECK_REQUIRED'] : failures); return geminiTurn ? { ...status,toolReceipts:geminiTurn.receiptSnapshot() } : status; }, fallbackAllowed: false,
+          onNoModel: failures => void seerLiveWorkstream.record({actor:'Aura GUI',type:'aura.no_model_answer',message:'Selected model did not answer',verified:false,receipt:{codes: failures.map(f=>String(f).match(/\b(?:AURA_[A-Z_]+|PROVIDER_[A-Z_]+|SIWC_[A-Z_]+|ETIMEDOUT|ECONNRESET|ECONNREFUSED|TimeoutError)\b/)?.[0] || 'UNCLASSIFIED')}}),
         }) : null;
       const liteResult = !pinnedChoice && process.env.JACO_LITE === '1'
         ? await liteChatAnswer({
