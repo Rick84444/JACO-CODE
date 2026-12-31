@@ -50,3 +50,26 @@ test('reject changed targets, disabled controls and sensitive surfaces',t=>{
     authenticated:false,windowVerified:false,sensitive:true,killSwitch:true}))
     assert.equal(gate.covers({...x,[key]:value}),false,key);
 });
+
+import {createMcpOperationDispatcher} from '../../site/jacocode.com/mcp-gateway.mjs';
+test('gateway rechecks owner decision and active selection on every request',t=>{
+  const {x,store,gate,approve}=setup(t);
+  const now=Date.now(),deviceId='d'.repeat(22),token={exempt:true,sub:'owner',grant:'current',expiresAt:now+60000};
+  const config={origin:'https://example.test',reviewerPreviewConfig:JSON.stringify({
+    subject:token.sub,deviceId,issuedAtMs:now-10,expiresAtMs:now+30000,tools:['jaco_see','jaco_act']
+  }),reviewerPreviewActive:async()=>true,ownerSelectedView:{grant:'current',revision:'r1',consentSource:'chat'}};
+  const check=opts=>createMcpOperationDispatcher({...config,...opts}).previewCurrent(token);
+  const active={ownerChatConsentActive:async ctx=>ctx.deviceId===deviceId&&ctx.revision==='r1'&&gate.covers(x)};
+  return (async()=>{
+    assert.equal(await check({}),false);
+    assert.equal(await check(active),false);
+    assert.equal(gate.confirm(x,approve()),true);
+    assert.equal(await check(active),true);
+    assert.equal(await check({...active,reviewerPreviewActive:null}),false);
+    assert.equal(await check({...active,reviewerPreviewActive:async()=>false}),false);
+    assert.equal(await check({...active,ownerSelectedView:{...config.ownerSelectedView,grant:'different'}}),false);
+    assert.equal(await check({ownerChatConsentActive:async()=>{throw Error('offline');}}),false);
+    store.revoke(x.mandateId);
+    assert.equal(await check(active),false);
+  })();
+});
