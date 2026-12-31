@@ -1,0 +1,2 @@
+# Trust boundary
+Authenticated MCP resource and UI-only decision tool. The trusted provider must bind a one-use challenge to OAuth subject, grant, paired host session and exact observed window, check operator signature and persist revocation before acknowledging. UI visibility alone provides no authentication. Disable without provider.

@@ -1,0 +1,3 @@
+- [x] Add gateway and widget tests
+- [x] Serve conditional card and decision route
+- [ ] Connect trusted signing and host observations, verify revocation and new chat before rollout
