@@ -1,8 +1,9 @@
+import {screenViewTargetOf} from '../screen/screenViewGrants.mjs';
 import { randomUUID, verify } from 'node:crypto';
 
 // Host-only additional check. Never expose construction, key selection or
 // observed target fields to an MCP caller. Does not grant OS/tool permissions.
-export function ownerChatConsent({store, pinnedOwnerKey, now = Date.now}) {
+export function ownerChatConsent({store, pinnedOwnerKey, observeWindow, now = Date.now}) {
   if (pinnedOwnerKey?.type !== 'public' || pinnedOwnerKey.asymmetricKeyType !== 'ed25519')
     throw Error('OWNER_KEY_REQUIRED');
   let pending, accepted;
@@ -19,7 +20,18 @@ export function ownerChatConsent({store, pinnedOwnerKey, now = Date.now}) {
     const u = new URL(url);
     if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash ||
         !m.allowedOrigins.includes(u.origin)) return null;
-    return JSON.stringify(['jaco.owner.chat.v1',m.revision,m.signedAt,...fields]);
+    // Only the local trusted host may supply this synchronous observation.
+    // Never use a model-supplied URL, title or a CDP target ID alone.
+    if (typeof observeWindow !== 'function' || u.href!==url) return null;
+    const observed=observeWindow(windowToken);
+    if (!observed?.native || !observed.tab) return null;
+    const w=screenViewTargetOf(observed.native), tab=observed.tab;
+    if (tab.active!==true || tab.sensitive!==false || tab.account!==owner ||
+        tab.url!==url || w.process!==processName || !['chrome','msedge','firefox'].includes(w.process) ||
+        !['hwnd','processId','processBirth','windowRuntimeId'].every(k=>tab[k]===w[k]) ||
+        ![tab.tabId,tab.documentId].every(v=>typeof v==='string' && v.trim() && v.length<=256)) return null;
+    return JSON.stringify(['jaco.owner.chat.v2',m.revision,m.signedAt,...fields,
+      w.hwnd,w.processId,w.processBirth,w.windowRuntimeId,w.className,tab.tabId,tab.documentId]);
   }
   function matches(target, record) {
     try { return !!record && record.scope === binding(target); } catch { return false; }
