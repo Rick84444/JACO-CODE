@@ -59,18 +59,16 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
           git merge-base --is-ancestor "$BASE_SHA" HEAD
-          # Only the site worker and its tests may differ from the verified
-          # deploy. Terms, version files and everything else stay identical,
-          # so nothing unapproved can ride along into production.
-          changed="$(git diff --name-only "$BASE_SHA" HEAD)"
+          # One-time owner-approved web-only deployment. Exact tree and base, not main.
+          test "$DEPLOY_SHA" = "b5aa45c103a8cb335963b86e3b0db0b8029e5e09"
+          test "$BASE_SHA" = "0d869545bd7e1a039780284f7c71b550304ade91"
+          test "$EXPECTED_TERMS_VERSION" = "2026-12-26-proprietary-6"
+          test "$LITE_VERSION" = "0.25.31"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          changed="$(git diff --name-only "$BASE_SHA" HEAD | LC_ALL=C sort)"
+          expected="$(printf '%s\n' 'site/jacocode.com/mcp-gateway.mjs' 'site/jacocode.com/oauth-worker-adapter.mjs' 'site/jacocode.com/public/link/assistants.html' 'site/jacocode.com/public/link/assistants.js' 'site/jacocode.com/public/link/install.html' 'site/jacocode.com/public/link/link.css' 'site/jacocode.com/worker.mjs' 'tests/nova/account-mcp-gateway.test.mjs' 'tests/workers/site-desktop-download-smoke.mjs' 'tests/workers/site-desktop-download-smoke.test.mjs' 'tests/workers/site-setup-alias.test.mjs' | LC_ALL=C sort)"
           echo "Changed against verified base:"; echo "$changed"
-          test -n "$changed"
-          while IFS= read -r file; do
-            case "$file" in
-              site/jacocode.com/worker.mjs|tests/workers/*) ;;
-              *) echo "::error::Deploy tree changes $file, which is outside the site-only allowance."; exit 1 ;;
-            esac
-          done <<< "$changed"
+          test "$changed" = "$expected" || { echo "::error::Unexpected deploy tree paths"; exit 1; }
           terms_version="$(sed -n "s/.*TERMS_VERSION = '\([^']*\)'.*/\1/p" site/jacocode.com/terms.mjs)"
           test "$terms_version" = "$EXPECTED_TERMS_VERSION" || {
             echo "::error::TERMS_VERSION is $terms_version, expected $EXPECTED_TERMS_VERSION."; exit 1; }
@@ -80,8 +78,10 @@ jobs:
             if (product.holdLiteAutoPublish !== true) throw new Error("HOLD_LITE_AUTO_PUBLISH_NOT_SET");
             console.log("version", product.version, "holdLiteAutoPublish", product.holdLiteAutoPublish);'
 
-      - name: Run the installer alias tests, including the negative routes
-        run: node --test tests/workers/site-setup-alias.test.mjs
+      - name: Run exact gateway, activation and Desktop link regressions
+        run: |
+          node --test tests/nova/account-mcp-gateway.test.mjs tests/workers/site-setup-alias.test.mjs tests/workers/site-desktop-download-smoke.test.mjs
+          node tests/workers/site-desktop-download-smoke.mjs --asset-only
 
       # A deploy replaces every asset, so the download manifest, checksums and
       # installers of the already published release are written in first,
@@ -126,10 +126,11 @@ jobs:
           LITE_VERSION: ${{ inputs.lite_version }}
         run: |
           set -euo pipefail
-          for path in /download/jaco-setup.exe /download/JACO-Setup.exe; do
-            result="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "https://jacocode.com$path")"
-            echo "$path -> $result"
-            test "$result" = "302 https://github.com/Rick84444/JACO-CODE/releases/latest/download/JACO-Setup-win-x64.exe"
+          node tests/workers/site-desktop-download-smoke.mjs --live
+          for file in assistants.html assistants.js link.css install.html; do
+            curl -fsSL --max-redirs 5 "https://jacocode.com/link/$file" -o "/tmp/jaco-$file"
+            # Cloudflare adds one known public webmcp bridge script to HTML. Ignore only that exact tag for byte comparison.
+            node -e 'const fs=require("fs"); const [a,b]=process.argv.slice(1); const tag="<script type=\"module\" async fetchpriority=\"low\" src=\"https://jacocode.com/.webmcp/bridge.js\" data-packs=\"c2pa,mcp-server-client\"></script>"; const expected=fs.readFileSync(a,"utf8"), served=fs.readFileSync(b,"utf8"); const normalized=b.endsWith(".html")?served.replace(tag,""):served; if(normalized!==expected)throw new Error("LIVE_ASSET_MISMATCH "+a);' "site/jacocode.com/public/link/$file" "/tmp/jaco-$file"
           done
           version="$(curl -fsS https://jacocode.com/download/latest.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
           echo "live latest.json version: $version"
