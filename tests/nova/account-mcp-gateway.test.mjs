@@ -2401,6 +2401,23 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
    const ug=uncertain.$('list').children[0].children[2],ud=ug.children[0].children[0],ur=ug.children[7];ud.value=PC;ud.handlers.change();
    await ur.handlers.click();assert.equal(ur.disabled,true);assert.equal(uncertain.posts.length,1);
    assert.match(uncertain.$('account').textContent,/Outcome could not be confirmed.*Reload/);
+   // The primary shortcut uses the same server-side mandate, never an implicit grant.
+   const quickButton=ctl=>ctl.children.find(e=>e.className==='eyes-hands-quick')?.children[2];
+   assert.equal(quickButton(ordinary.$('list').children[0].children[2]||{children:[]}),undefined);
+   const fast=await open({taskPreview:true,delayedTask:true});const fc=fast.$('list').children[0].children[2],fb=quickButton(fc);
+   assert.equal(fb.textContent,'Activate Eyes & Hands');assert.equal(fb.disabled,false);assert.equal(fast.posts.length,0);
+   assert.match(fc.children.find(e=>e.className==='eyes-hands-quick').children[1].textContent,/32 actions.*60 min/);
+   await fb.handlers.click();assert.deepEqual(fast.posts,[{route:'/link/v1/assistants/active-view',body:{id:grants[0].id,deviceId:PC,scope:'task-image',confirm:'request-local-session-task',task:{actions:['click','type','toggle','select','scroll_up','scroll_down'],actionLimit:32,allowNavigation:true}}}]);
+   const fp=fast.$('list').children[0].children[2],fcLabel=fp.children.find(e=>e.tag==='label'&&e.textContent.startsWith('Choose exactly')),fa=fp.children.find(e=>e.tag==='button'&&e.textContent.startsWith('Approve selected window and task'));
+   assert.match(fp.children.find(e=>e.className==='eyes-hands-quick').children[1].textContent,/Not enabled yet/);assert.equal(quickButton(fp).disabled,true);
+   assert.equal(fa.disabled,true);await fa.handlers.click();assert.equal(fast.posts.length,1);
+   fcLabel.children[0].value='a'.repeat(32);fcLabel.children[0].handlers.change();await fa.handlers.click();
+   const fastSelected=fast.$('list').children[0].children[2];assert.match(fastSelected.children.find(e=>e.className==='eyes-hands-quick').children[1].textContent,/Mandate active.*need verification/);assert.equal(fast.posts.length,2);
+   await fastSelected.children.find(e=>e.textContent==='Revoke screen mandate').handlers.click();assert.equal(fast.posts.length,3);assert.equal(fast.posts[2].route,'/link/v1/assistants/active-view/revoke');
+   const quickRead=await open();const qr=quickRead.$('list').children[0].children[2],qb=quickButton(qr);assert.match(qb.textContent,/read only/);await qb.handlers.click();assert.deepEqual(quickRead.posts[0].body,{id:grants[0].id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'});
+   const qm=await open({multipleOnline:true,taskPreview:true});const qmc=qm.$('list').children[0].children[2],qmb=quickButton(qmc);assert.equal(qmb.disabled,true);await qmb.handlers.click();assert.equal(qm.posts.length,0);
+   const qn=await open({networkFailure:true,taskPreview:true});const qnb=quickButton(qn.$('list').children[0].children[2]);await qnb.handlers.click();await qnb.handlers.click();assert.equal(qn.posts.length,1);assert.equal(qnb.disabled,true);
+
 });
 
 
@@ -2770,4 +2787,36 @@ test('verified jaco_plan projects only fixed Nova board tick status and timestam
  assert.deepEqual(failure.novaBoardTick,{state:'FAILED',reason:null,observedAt:1700000000000});
  observation={state:'unknown private payload',observedAt:1700000000000};
  assert.equal((await w.call(token,'jaco_plan')).structuredContent.novaBoardTick,undefined);
+});
+
+test('a window choice whose state cannot be read refuses the call and never opens the ordinary path', async () => {
+  const {createMcpGateway}=await import('../../site/jacocode.com/mcp-gateway.mjs');
+  const now=Date.now(), bearer='f'.repeat(60), sent=[];
+  const token={sub:'synthetic-owner',exempt:true,grant:'fixture-grant',expiresAt:now+3600000,scopes:['jaco.read','jaco.tools','jaco.write']};
+  const gateway=active=>createMcpGateway({origin:ORIGIN,verify:async()=>token,screenTerms:async()=>true,
+    reviewerPreviewConfig:JSON.stringify({subject:token.sub,deviceId:PC,issuedAtMs:now-1000,expiresAtMs:now+600000,tools:['jaco_see']}),
+    reviewerPreviewActive:active,ownerSelectedView:{grant:token.grant,revision:'r',image:false},
+    link:()=>({hosts:async()=>[{deviceId:PC,online:true}],call:async(method,path)=>{sent.push(path);return path==='/api/runtime/identity'?identityFixture():{status:200,body:{viewId:'view-0123456789ab',elements:[]}};}})});
+  const see=async(g,args)=>(await(await g.handle(new Request(ORIGIN+'/mcp',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+bearer},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'jaco_see',arguments:args}})}))).json()).result;
+  for(const active of [async()=>{throw Error('SIMULATED');},async()=>false])for(const args of [{computer:PC},{computer:PC,window:'99'}]){
+    const result=await see(gateway(active),args);
+    assert.equal(result.isError,true);assert.equal(result.structuredContent.error,'TOOL_NOT_VERIFIED');
+  }
+  assert.ok(!sent.some(path=>path.includes('screen-see')),'nothing was read from any window');
+});
+
+test('the owner sees no window while the stored choice cannot be read', async () => {
+  const sub='owner-choice-unread', w=world({LINK_OWNER_EMAIL:sub+'@example.invalid'}), token=(await w.connect(sub)).tokens.access_token;
+  const pc=await w.pc(sub,async rpc=>rpc.path==='/api/runtime/identity'?identityFixture():{status:200,body:{success:true,viewId:'view-0123456789ab',elements:[]}});
+  assert.equal((await w.call(token,'jaco_see')).structuredContent.state,'OBSERVED');
+  const room=w.env.LINK_ROOMS.objects.get('account:'+sub), real=room.object.fetch.bind(room.object), before=pc.seen.length;
+  room.object.fetch=async(input,init)=>{
+    const request=input instanceof Request?input:new Request(input,init);
+    if(new URL(request.url).pathname==='/oauth/grants'&&/readSelectedScreenView/.test(await request.clone().text()))throw Error('SIMULATED');
+    return real(request);
+  };
+  assert.equal((await w.call(token,'jaco_see')).structuredContent.error,'STATE_UNAVAILABLE');
+  room.object.fetch=real;
+  assert.equal(pc.seen.length,before);
 });

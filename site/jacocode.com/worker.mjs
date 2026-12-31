@@ -17,9 +17,9 @@ const RELEASE_ZIPS = new Map([
   ['/download/jaco-lite-android.zip', 'jaco-lite-android'],
 ]);
 // The Windows Setup is built by the "JACO Windows installer" workflow and published on a GitHub release. The release
-// also carries a copy under this fixed name, so "latest" always resolves to the newest stable Setup.
+// is pinned to a verified published installer; an empty newer release must not break downloads.
 const SETUP_EXE = '/download/JACO-Setup.exe';
-const SETUP_URL = 'https://github.com/Rick84444/JACO-CODE/releases/latest/download/JACO-Setup-win-x64.exe';
+const SETUP_URL = 'https://github.com/Rick84444/JACO-CODE/releases/download/v0.25.31/JACO-Setup-0.25.31-win-x64.exe';
 const LINK_ENTRY = new Set(['/login', '/login/', '/link', '/link/']);
 const RELEASES = 'https://github.com/Rick84444/JACO-CODE/releases/download';
 

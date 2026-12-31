@@ -1151,13 +1151,14 @@ export function createMcpGateway(options) {
     try {
       // Only this gateway admits a request from an external client. While an owner has chosen one window or a
       // reviewer lease is open, the tools it names stay inside that choice; every other call takes the ordinary path,
-      // where the account's own computer decides.
-      const isExperimental = Boolean(preview?.tools.includes(definition.name)) && await previewCurrent(token);
+      // where the account's own computer decides. A choice whose state cannot be read is refused by the preview gate:
+      // a failed read never widens what the owner chose. Once it has ended, the next request carries no preview.
+      const isExperimental = Boolean(preview?.tools.includes(definition.name)) && reviewerCandidate(preview, token);
       if (!isExperimental && SCREEN_TOOLS.has(definition.name)) {
         const accepted = await Promise.resolve().then(() => options.screenTerms?.(token)).catch(() => null);
         if (accepted !== true) return failure(accepted === false
           ? new Refusal('TERMS_REQUIRED', 'Seeing and acting on the screen needs the current terms. The account owner reads ' + origin + '/link/terms.html and decides. Never accept terms for the owner. Nothing was sent.')
-          : new Refusal('STATE_UNAVAILABLE', 'Whether the terms are accepted could not be read just now. Try again in a minute. Nothing was sent.'));
+          : new Refusal('STATE_UNAVAILABLE', 'The terms or the window choice in JACO Link could not be read just now. Try again in a minute. Nothing was sent.'));
       }
       if (isExperimental && options.reviewerPreviewActive && definition.name==='jaco_see' && (args.window!==undefined||args.image!==undefined))
         return failure(new Refusal('TOOL_NOT_VERIFIED',options.ownerSelectedView?'Owner-selected view cannot accept a window or image override. Nothing was sent.':'Owner screen proof only observes the designated disposable test window. Nothing was sent.'));

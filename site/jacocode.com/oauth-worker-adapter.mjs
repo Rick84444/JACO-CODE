@@ -176,7 +176,7 @@ export async function handleGateway(request, env, url) {
     return json({ revoked: await grants(session.sub).revoke({ id }) });
   }
   const issuer = issuerFor();
-  let verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null, ownerSelectedView=null, ownerScreenStep=null;
+  let verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null, ownerSelectedView=null, ownerScreenStep=null, windowChoiceUnread=false;
   // Resolve only the bearer that this request actually verified. The dynamic
   // lease belongs to one existing assistant grant, not every chat on the account.
   if(url.pathname==='/mcp'&&ownerDiagnostics){
@@ -194,6 +194,8 @@ export async function handleGateway(request, env, url) {
           const selected=()=>grants(token.sub).readSelectedScreenView({id:token.grant,ownerBinding:binding});
           const candidate=token.scopes.includes('jaco.tools')?await selected():null;
           const chosen=ownerTaskScope(candidate?.scope)?(env.MCP_OWNER_SELECTED_TASKS==='1'&&token.scopes.includes('jaco.write')?candidate:null):candidate;
+          // A choice that this connection cannot honour, or that could not be read, never opens other windows.
+          windowChoiceUnread=Boolean(candidate)&&!chosen;
           const read=()=>grants(token.sub).readDiagnosticPreview({id:token.grant,ownerBinding:binding});
           const active=chosen?null:await read();
           // Read only when jaco_account reports that no preview is open.
@@ -219,14 +221,14 @@ export async function handleGateway(request, env, url) {
             };
           }
         }
-      } catch { /* No private preview if the verified grant or room is unavailable. The gateway still handles auth errors. */ }
+      } catch { windowChoiceUnread=true; /* No private preview if the verified grant or room is unavailable. The gateway still handles auth errors. */ }
     }
   }
   const gateway = createMcpGateway({
     origin, verify, reviewerPreviewConfig, reviewerPreviewActive, ownerSelectedView, ownerScreenStep, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt, exempt: token.exempt === true }),
     assistants: token => grants(token.sub).list({}),
-    screenTerms: token => termsState(token.sub),
+    screenTerms: async token => windowChoiceUnread ? null : termsState(token.sub),
     goals: token => admissionOps(env, token, GOAL_INTAKE_OPS, '/goals'),
     changes: token => admissionOps(env, token, GOAL_OPS, '/changes'),
   });

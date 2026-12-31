@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {ASSET, SIZE, SHA256, FILE, VERSION, verifyBinary, verifyRelease} from './site-desktop-download-smoke.mjs';
+const binary=()=>new Response(null,{status:200,headers:{'content-type':'application/octet-stream','content-length':String(SIZE)}});
+const alias='https://jacocode.com/download/JACO-Setup.exe';
+const redirect=()=>new Response(null,{status:302,headers:{location:ASSET}});
+test('302 followed by real binary with exact size succeeds',async()=>{await verifyBinary(alias,async url=>url===alias?redirect():binary(),ASSET)});
+test('correct first 302 followed by 404 fails',async()=>{await assert.rejects(verifyBinary(alias,async url=>url===alias?redirect():new Response(null,{status:404}),ASSET),/FINAL_TARGET_HTTP_404/)});
+test('correct first 302 followed by HTML fails',async()=>{await assert.rejects(verifyBinary(alias,async url=>url===alias?redirect():new Response(null,{status:200,headers:{'content-type':'text/html','content-length':String(SIZE)}}),ASSET),/FINAL_TARGET_NOT_BINARY/)});
+test('correct first 302 followed by wrong length fails',async()=>{await assert.rejects(verifyBinary(alias,async url=>url===alias?redirect():new Response(null,{status:200,headers:{'content-type':'application/octet-stream','content-length':'29'}}),ASSET),/FINAL_TARGET_WRONG_LENGTH/)});
+test('release checksum and receipt must describe same binary',async()=>{const f=async url=>url===ASSET?binary():url.endsWith('.sha256')?new Response(SHA256+'  '+FILE):new Response(JSON.stringify({version:VERSION,file:FILE,sha256:SHA256}));await verifyRelease(f);await assert.rejects(verifyRelease(async url=>url.endsWith('.receipt.json')?new Response(JSON.stringify({version:'0.25.32',file:FILE,sha256:SHA256})):f(url)),/RECEIPT_MISMATCH/)});
