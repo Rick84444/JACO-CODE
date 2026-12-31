@@ -1,3 +1,4 @@
+import {selectedCard} from './chat-owner-card.mjs';
 // Release gate and composition of the account MCP gateway. The Worker sends its routes here; JacoLinkRoom sends its
 // internal state operations to handleGatewayRoomRequest.
 import { linkEnabled, privateOwner, privateLinkReady, isOwnerSession } from './link-mode.mjs';
@@ -176,7 +177,7 @@ export async function handleGateway(request, env, url) {
     return json({ revoked: await grants(session.sub).revoke({ id }) });
   }
   const issuer = issuerFor();
-  let verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null, ownerSelectedView=null, ownerScreenStep=null, windowChoiceUnread=false;
+  let ownerCard=null, verify=issuer.verify, reviewerPreviewConfig=env.MCP_REVIEWER_PREVIEW, reviewerPreviewActive=null, ownerSelectedView=null, ownerScreenStep=null, windowChoiceUnread=false;
   // Resolve only the bearer that this request actually verified. The dynamic
   // lease belongs to one existing assistant grant, not every chat on the account.
   if(url.pathname==='/mcp'&&ownerDiagnostics){
@@ -204,6 +205,9 @@ export async function handleGateway(request, env, url) {
             return !pending?'NO_REQUEST':pending.candidates?.length?'WINDOW_CHOICE_WAITING':pending.delivery||'REQUEST_NOT_DELIVERED';
           };
           if(chosen){
+            ownerCard=selectedCard({subject:token.sub,grant:token.grant,chosen,
+              withdraw:async expectedRevision=>(await ownerScreenRoom(token.sub,'/owner/active-view/revoke',
+                {id:token.grant,ownerBinding:binding,expectedRevision}))?.revoked===true});
             ownerSelectedView={grant:token.grant,revision:chosen.revision,image:ownerImageScope(chosen.scope),...(chosen.task?{task:chosen.task}:{})};
             reviewerPreviewConfig=JSON.stringify({subject:token.sub,deviceId:chosen.deviceId,issuedAtMs:chosen.issuedAtMs,expiresAtMs:chosen.expiresAtMs,tools:chosen.task?['jaco_see','jaco_act']:['jaco_see']});
             reviewerPreviewActive=async current=>{
@@ -225,7 +229,7 @@ export async function handleGateway(request, env, url) {
     }
   }
   const gateway = createMcpGateway({
-    origin, verify, reviewerPreviewConfig, reviewerPreviewActive, ownerSelectedView, ownerScreenStep, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
+    origin, verify, ownerCard:windowChoiceUnread?null:ownerCard, reviewerPreviewConfig, reviewerPreviewActive, ownerSelectedView, ownerScreenStep, runtimeCompat: env.MCP_RUNTIME_COMPAT_ENABLED === '1', goalIntake: env.MCP_GOAL_INTAKE_ENABLED !== '0',
     link: token => createAccountLink({ namespace: env.LINK_ROOMS, sub: token.sub, expiresAt: token.expiresAt, exempt: token.exempt === true }),
     assistants: token => grants(token.sub).list({}),
     screenTerms: async token => windowChoiceUnread ? null : termsState(token.sub),

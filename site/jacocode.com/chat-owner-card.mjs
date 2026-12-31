@@ -63,3 +63,23 @@ export async function cardRequest(provider,token,{method,params},reply,deny){
     return reply({content:[{type:'text',text:'Decision verified.'}],structuredContent:{verified:true}});
   }catch{return deny()}
 }
+
+export function selectedCard({subject,grant,chosen,withdraw}){
+  const matches=b=>b.subject===subject&&b.grant===grant&&Date.now()<chosen.expiresAtMs;
+  async function key(){
+    const scope=JSON.stringify(['withdraw-v1',subject,grant,chosen.deviceId,chosen.revision,chosen.hostSessionId]);
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(scope));
+    return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+  }
+  return {
+    async open(binding){
+      if(!matches(binding))throw Error('STALE_SELECTION');
+      return {active:true,ticket:await key(),summary:'Valt fönster · '+chosen.deviceId+' · '+chosen.scope+
+        '\nGäller till '+new Date(chosen.expiresAtMs).toISOString()+' · Återkalla enbart denna fönsterbehörighet.'};
+    },
+    async decide(binding){
+      if(!matches(binding)||binding.decision!=='revoke'||binding.ticket!==await key())return false;
+      return await withdraw(chosen.revision)===true;
+    }
+  };
+}

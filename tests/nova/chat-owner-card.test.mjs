@@ -33,3 +33,25 @@ test('no scope override, failed proof and replay rejected',async()=>{
   assert.ok((await call(args)).result);
   assert.ok((await call(args)).error);
 });
+
+import {createGrantStore} from '../../site/jacocode.com/oauth-grant-store.mjs';
+import {selectedCard} from '../../site/jacocode.com/chat-owner-card.mjs';
+test('selected card reuses only current selection, never approves and revokes once',async()=>{
+  let row={screenViewIntent:{revision:crypto.randomUUID(),ownerBinding:'owner'}};
+  const store=createGrantStore({transaction:fn=>fn({get:()=>row,put:(_,v)=>{row=v}})});
+  const grant='a'.repeat(32), subject='owner', scope={grant,subject};
+  const chosen={...row.screenViewIntent,deviceId:'demo',scope:'read',expiresAtMs:Date.now()+50000};
+  const provider=selectedCard({...scope,chosen,withdraw:async revision=>!!await store.withdrawScreenViewIntent({id:grant,ownerBinding:subject,expectedRevision:revision})});
+  const data=await provider.open(scope);
+  assert.equal(data.active,true);
+  const request={...scope,ticket:data.ticket,decision:'revoke'};
+  assert.equal(await provider.decide({...request,decision:'approve'}),false);
+  assert.equal(await provider.decide({...request,subject:'foreign'}),false);
+  assert.equal(await provider.decide({...request,grant:'other'}),false);
+  assert.equal(await provider.decide({...request,ticket:'b'.repeat(48)}),false);
+  row.screenViewIntent.revision=crypto.randomUUID();
+  assert.equal(await provider.decide(request),false);
+  row.screenViewIntent.revision=chosen.revision;
+  assert.equal(await provider.decide(request),true);
+  assert.equal(await provider.decide(request),false);
+});
