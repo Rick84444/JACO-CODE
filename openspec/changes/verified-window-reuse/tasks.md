@@ -1,0 +1,2 @@
+- [x] Verify unique matches and revocation with fixtures
+- [ ] Integrate trusted host observations and verify in a live chat before enabling

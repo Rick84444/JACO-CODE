@@ -44,6 +44,24 @@ export function ownerChatConsent({store, pinnedOwnerKey, now = Date.now}) {
       return true;
     },
     covers(target) { return matches(target,accepted); },
+    // Host-only lookup. A match is not a grant. Recheck covers() against
+    // fresh trusted observations before each read/action, including after awaits.
+    resolveWindow(context, observations) {
+      if (!accepted || !context || !Array.isArray(observations) ||
+          observations.length < 1 || observations.length > 8) return null;
+      const seen = new Set();
+      let match = null;
+      for (const w of observations) {
+        if (!w || typeof w.windowToken !== 'string' || !w.windowToken.trim() ||
+            seen.has(w.windowToken)) return null;
+        const {windowToken,url,processName,windowVerified,sensitive} = w;
+        seen.add(windowToken);
+        if (!matches({...context,windowToken,url,processName,windowVerified,sensitive},accepted)) continue;
+        if (match !== null) return null;
+        match = windowToken;
+      }
+      return match;
+    },
     clear() { pending = accepted = undefined; }
   });
 }

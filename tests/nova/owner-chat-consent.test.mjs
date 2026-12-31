@@ -73,3 +73,25 @@ test('gateway rechecks owner decision and active selection on every request',t=>
     assert.equal(await check(active),false);
   })();
 });
+
+test('resolve exactly one previously signed portal from host observations',t=>{
+  const {x,store,gate,approve}=setup(t);
+  const {windowToken,url,processName,windowVerified,sensitive,...binding}=x;
+  const w={windowToken,url,processName,windowVerified,sensitive};
+  const resolve=(windows,ctx=binding)=>gate.resolveWindow(ctx,windows);
+  assert.equal(resolve([w]),null);
+  assert.ok(gate.confirm(x,approve()));
+  assert.equal(resolve([{...w,windowToken:'other'},w]),windowToken);
+  assert.equal(resolve([w,w]),null);
+  assert.equal(resolve([{...w,url:'https://example.test/other'}]),null);
+  assert.equal(resolve([{...w,url:'https://example.test.evil.invalid/demo'}]),null);
+  for(const field of ['owner','client','device','hostSession','action','mandateId'])
+    assert.equal(resolve([{...w,[field]:x[field]}],{...binding,[field]:'other'}),null);
+  assert.equal(resolve([{...w,sensitive:true}]),null);
+  assert.equal(resolve([{...w,windowVerified:false}]),null);
+  assert.equal(resolve([w],{...binding,killSwitch:true}),null);
+  assert.equal(resolve([w],{...binding,authenticated:false}),null);
+  assert.equal(resolve([w,{...w,url:'https://example.test/other'}]),null);
+  store.revoke(x.mandateId);
+  assert.equal(resolve([w]),null);
+});
