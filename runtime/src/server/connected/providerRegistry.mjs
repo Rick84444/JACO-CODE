@@ -17,11 +17,15 @@ const asV1 = value => /\/v1$/i.test(trimSlash(value)) ? trimSlash(value) : `${tr
 
 // A model on this computer needs far longer than a cloud model, most of all on a computer with no graphics
 // card (2026-11-08: Gemma 3 4B needed about 20 s for one word on the operator's processor-only machine).
-function providerCallTimeoutMs(p) {
+export function providerCallTimeoutMs(p, { foregroundGeminiDeadlineAt = null, now = Date.now } = {}) {
   let local = false;
   try { local = /^(localhost|127\.|\[?::1)/.test(new URL(p.baseUrl).hostname); } catch { /* an invalid address is not local */ }
   const ms = Number(process.env.JACO_LOCAL_INFERENCE_TIMEOUT_MS);
-  return local ? (Number.isFinite(ms) && ms >= 5000 ? ms : 150_000) : 60_000;
+  const normal = local ? (Number.isFinite(ms) && ms >= 5000 ? ms : 150_000) : 60_000;
+  if (!Number.isFinite(foregroundGeminiDeadlineAt)) return normal;
+  const left = Math.floor(foregroundGeminiDeadlineAt - now() - 1_000);
+  if (left < 3_000) throw Object.assign(Error('AURA_CHAT_BUDGET_SPENT'), { preDispatch: true });
+  return Math.min(p.id === 'gemini' && !local ? 180_000 : normal, left);
 }
 
 export class ProviderRegistry {
@@ -224,12 +228,13 @@ export class ProviderRegistry {
    *   responseFormat?: any
    * }} [input]
    */
-  async chat({ providerId, model, messages, temperature = 0.2, responseFormat = null, maxTokens = null, reasoningEffort = null } = {}) {
+  async chat({ providerId, model, messages, temperature = 0.2, responseFormat = null, maxTokens = null, reasoningEffort = null, foregroundGeminiDeadlineAt = null } = {}) {
     const p = this.providers.get(String(providerId)); if (!p) throw new Error('PROVIDER_NOT_FOUND');
     const selectedModel = String(model || p.defaultModel || '').trim();
     if (!selectedModel) throw new Error('PROVIDER_MODEL_REQUIRED');
     if (!Array.isArray(messages) || messages.length === 0) throw new Error('MESSAGES_REQUIRED');
     if (p.kind === 'cli-login') {
+      if (Number.isFinite(foregroundGeminiDeadlineAt)) throw Object.assign(Error('AURA_CHAT_DEADLINE_UNSUPPORTED'), { preDispatch: true });
       // The vendor CLI has no JSON mode; ask for it in words and let the caller's own parser decide.
       const asked = responseFormat ? [...messages, { role: 'user', content: 'Reply with a single valid JSON value and nothing else.' }] : messages;
       return cliComplete(p.id, { messages: asked, model: model || '', env: this.env, ...this.cli });
@@ -239,8 +244,9 @@ export class ProviderRegistry {
     // OpenAI-compatible path for every other provider.
     const includeTemperature = p.id !== 'anthropic' && temperature != null;
     const body = { model: selectedModel, messages, ...(includeTemperature ? { temperature } : {}), ...(responseFormat ? { response_format: responseFormat } : {}), ...(maxTokens == null ? {} : { max_tokens: maxTokens }), ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}) };
+    const timeoutMs = providerCallTimeoutMs(p, { foregroundGeminiDeadlineAt });
     const started = Date.now();
-    const res = await withLocalOllamaContext(fetch, this.env)(`${trimSlash(p.baseUrl)}/chat/completions`, { method: 'POST', headers: this.headers(p), body: JSON.stringify(body), signal: AbortSignal.timeout(providerCallTimeoutMs(p)) });
+    const res = await withLocalOllamaContext(fetch, this.env)(`${trimSlash(p.baseUrl)}/chat/completions`, { method: 'POST', headers: this.headers(p), body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
     const text = await res.text();
     if (!res.ok) throw new Error(`PROVIDER_HTTP_${res.status}: ${text.slice(0, 400)}`);
     const parsed = JSON.parse(text);

@@ -44,8 +44,12 @@ export function auraChatProviderCatalog(providers, env = process.env) {
   });
 }
 
-export async function manualAuraProviderCompletion({ providerId, model, system, user, temperature = 0.2 }, { providers, economic, env = process.env, plan = null, background = false }) {
+export async function manualAuraProviderCompletion({ providerId, model, system, user, temperature = 0.2 }, { providers, economic, env = process.env, plan = null, background = false, foregroundGeminiDeadlineAt = null }) {
   if (!validPlannerModelId(model)) throw new Error('AURA_MODEL_INVALID');
+  if (Number.isFinite(foregroundGeminiDeadlineAt)) {
+    if (foregroundGeminiDeadlineAt - Date.now() < 4_000) throw Object.assign(Error('AURA_CHAT_BUDGET_SPENT'), { preDispatch: true });
+    if (providerId === 'chatgpt-plan' || providerId === 'ollama') throw Object.assign(Error('AURA_CHAT_DEADLINE_UNSUPPORTED'), { preDispatch: true });
+  }
   // The operator's own ChatGPT plan (chatgptPlanSession.mjs): included in their subscription, so no API spend is
   // reserved. It is offered only where the caller hands in the signed-in session.
   if (providerId === 'chatgpt-plan' && plan) {
@@ -79,6 +83,7 @@ export async function manualAuraProviderCompletion({ providerId, model, system, 
   }
   try {
     const result = await providers.chat({ providerId, model, maxTokens: MAX_OUTPUT_TOKENS, temperature,
+      ...(Number.isFinite(foregroundGeminiDeadlineAt) ? { foregroundGeminiDeadlineAt } : {}),
       ...(THINKS_BY_DEFAULT.test(model) ? { reasoningEffort: 'low' } : {}),
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }] });
     const finishReason = result.finishReason ?? null;
@@ -94,13 +99,16 @@ export async function manualAuraProviderCompletion({ providerId, model, system, 
       priceSource: settlement.priceSource, providerInvoiceVerified: false };
   } catch (error) {
     if (reservation) {
-      if (NOT_BILLED_FAILURE.test(String(error?.message || ''))) {
+      if (error?.preDispatch === true) economic.releaseReservation(reservation, 'request rejected before dispatch');
+      else if (NOT_BILLED_FAILURE.test(String(error?.message || ''))) {
         // Preserve rate-limit status for Google's durable per-model cooldown.
         const status = /^PROVIDER_HTTP_(\d{3}):/.exec(String(error?.message || ''))?.[1] || 'unknown';
         economic.releaseReservation(reservation, 'provider returned HTTP ' + status + ' without generation');
       }
       else economic.markCloudOutcomeUnknown(reservation, 'provider request failed after dispatch');
     }
+    // Unknown post-dispatch outcome must not start another reserve model. A pre-dispatch failure is separate.
+    if (Number.isFinite(foregroundGeminiDeadlineAt) && error?.preDispatch !== true && !NOT_BILLED_FAILURE.test(String(error?.message || ''))) throw Error('AURA_PROVIDER_OUTCOME_UNKNOWN');
     throw error;
   }
 }
