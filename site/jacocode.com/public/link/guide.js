@@ -9,7 +9,7 @@ if (sv) {
   document.title = 'Kom igång med JACO';
   for (const el of document.querySelectorAll('[data-sv]')) if (!['download-text', 'done-text'].includes(el.id)) el.textContent = el.dataset.sv;
 }
-let current, chats = 0, waiting = 0, installed = false, last = null;
+let current, chats = 0, waiting = 0, installed = false, last = null, generation = 0, applied = 0, epoch = 0, material = null;
 
 function show(state) {
   for (const step of STEPS) {
@@ -31,23 +31,35 @@ function show(state) {
     `Datorn är ${state.done.approve ? 'ansluten' : 'inte ansluten'}. Chatten är ${state.done.chat ? 'ansluten' : 'inte ansluten'}.`,
     `Your computer is ${state.done.approve ? 'connected' : 'not connected'}. Your chat is ${state.done.chat ? 'connected' : 'not connected'}.`));
   $('ready').hidden = state.now !== null;
-  const asleep = !state.online && state.offline > 0;
-  $('notice').hidden = !asleep;
-  if (asleep) $('notice').textContent = t('Din dator är kopplad men inte igång. Starta JACO på den, du behöver inte installera om.', 'Your computer is paired but not running. Start JACO on it, there is no need to reinstall.');
+  const asleep = !state.online && state.offline > 0, unknown = state.now === 'unknown';
+  $('notice').hidden = !asleep && !unknown;
+  if (unknown) {
+    $('notice').textContent = t('Kontots läge kunde inte bekräftas. Sidan försöker igen av sig själv.', 'Your account status could not be verified. This page tries again by itself.');
+    $('link').setAttribute('aria-label', t('Anslutningens läge är okänt.', 'Connection status is unknown.'));
+  } else if (asleep) $('notice').textContent = t('Din dator är kopplad men inte igång. Starta JACO på den, du behöver inte installera om.', 'Your computer is paired but not running. Start JACO on it, there is no need to reinstall.');
 }
 const read = path => fetch(path, { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(8000) }).then(r => r.ok ? r.json() : null).catch(() => null);
 document.addEventListener('jaco:account', async event => {
-  const { signedIn, hosts } = event.detail;
-  if (signedIn && !hosts) {
-    $('notice').hidden = false;
-    $('notice').textContent = t('Kontot kunde inte läsas just nu. Sidan försöker igen av sig själv.', 'Your account could not be read right now. This page tries again by itself.');
+  const eventGeneration = ++generation, { signedIn, hosts } = event.detail;
+  const devices=[];
+  if(Array.isArray(hosts))for(const host of hosts)devices.push(JSON.stringify([host?.deviceId||null,host?.online===true]));
+  const key=JSON.stringify([signedIn,Array.isArray(hosts),devices.sort()]);
+  if(key!==material){material=key;epoch++;}
+  const eventEpoch=epoch;
+  let pending = [], assistants = [];
+  if (signedIn && Array.isArray(hosts)) {
+    if (!hosts.some(h => h?.online === true)) pending = (await read('/link/v1/enrollment/pending'))?.pending;
+    if (eventEpoch !== epoch || eventGeneration < applied) return;
+    if (Array.isArray(pending)) assistants = (await read('/link/v1/assistants'))?.assistants;
+  }
+  if (eventEpoch !== epoch || eventGeneration < applied) return;
+  applied=eventGeneration;
+  if (signedIn && (!Array.isArray(hosts) || !Array.isArray(pending) || !Array.isArray(assistants))) {
+    last = null; chats = waiting = 0;
+    show({...guideState({signedIn, hosts: []}), now: 'unknown'});
     return;
   }
-  const online = (hosts || []).some(h => h?.online === true);
-  if (signedIn && !online) waiting = (await read('/link/v1/enrollment/pending'))?.pending?.length || 0;
-  else waiting = 0;
-  // Read again every time: a chat that lost its access in another tab must not stay marked as connected.
-  chats = signedIn ? (await read('/link/v1/assistants'))?.assistants?.length || 0 : 0;
+  waiting = pending.length; chats = assistants.length;
   last = { signedIn, hosts };
   render();
 });
