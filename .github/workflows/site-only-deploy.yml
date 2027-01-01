@@ -1,0 +1,139 @@
+name: Site-only deploy (pinned tree)
+
+# Deploys jacocode.com from one pinned commit without publishing a Lite
+# release. This exists for the case where main carries changes that must not
+# go live yet (for example a terms change awaiting the owner's legal
+# decision) while a small site fix on top of the last verified deploy tree
+# has to ship. The deploy tree is therefore not main: it is the last
+# verified site deploy plus only the named fix, and the gates below refuse
+# anything else. The published Lite archives are reused as-is; this workflow
+# never creates a release and never overrides holdLiteAutoPublish.
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_sha:
+        description: 'Full commit SHA of the pinned deploy tree'
+        type: string
+        required: true
+      base_sha:
+        description: 'Full commit SHA of the last verified site deploy the tree is built on'
+        type: string
+        required: true
+      expected_terms_version:
+        description: 'TERMS_VERSION the deploy tree must carry'
+        type: string
+        required: true
+      lite_version:
+        description: 'Already published Lite version whose archives the site keeps serving'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-only-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.deploy_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Refuse anything but the pinned tree on the verified base
+        env:
+          DEPLOY_SHA: ${{ inputs.deploy_sha }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          EXPECTED_TERMS_VERSION: ${{ inputs.expected_terms_version }}
+          LITE_VERSION: ${{ inputs.lite_version }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          # Only the site worker and its tests may differ from the verified
+          # deploy. Terms, version files and everything else stay identical,
+          # so nothing unapproved can ride along into production.
+          changed="$(git diff --name-only "$BASE_SHA" HEAD)"
+          echo "Changed against verified base:"; echo "$changed"
+          test -n "$changed"
+          while IFS= read -r file; do
+            case "$file" in
+              site/jacocode.com/worker.mjs|tests/workers/*) ;;
+              *) echo "::error::Deploy tree changes $file, which is outside the site-only allowance."; exit 1 ;;
+            esac
+          done <<< "$changed"
+          terms_version="$(sed -n "s/.*TERMS_VERSION = '\([^']*\)'.*/\1/p" site/jacocode.com/terms.mjs)"
+          test "$terms_version" = "$EXPECTED_TERMS_VERSION" || {
+            echo "::error::TERMS_VERSION is $terms_version, expected $EXPECTED_TERMS_VERSION."; exit 1; }
+          node -e '
+            const product = require("./windows/product/version.json");
+            if (product.version !== process.env.LITE_VERSION) throw new Error("VERSION_MISMATCH " + product.version);
+            if (product.holdLiteAutoPublish !== true) throw new Error("HOLD_LITE_AUTO_PUBLISH_NOT_SET");
+            console.log("version", product.version, "holdLiteAutoPublish", product.holdLiteAutoPublish);'
+
+      - name: Run the installer alias tests, including the negative routes
+        run: node --test tests/workers/site-setup-alias.test.mjs
+
+      # A deploy replaces every asset, so the download manifest, checksums and
+      # installers of the already published release are written in first,
+      # exactly as the Lite publish job does when reusing a release.
+      - name: Prepare website assets from the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LITE_VERSION: ${{ inputs.lite_version }}
+        run: |
+          set -euo pipefail
+          SITE=site/jacocode.com/public
+          test -f "$SITE/index.html"
+          test -f "$SITE/brand/jaco-logo.png" && test -f "$SITE/brand/jaco-icon-192.png"
+          mkdir -p "$SITE/download" published
+          gh release download "lite-v$LITE_VERSION" --pattern latest.json --dir published --clobber
+          cp published/latest.json "$SITE/download/latest.json"
+          node -e '
+            const fs = require("fs");
+            const manifest = JSON.parse(fs.readFileSync("published/latest.json", "utf8"));
+            if (manifest.version !== process.env.LITE_VERSION) throw new Error("PUBLISHED_VERSION_MISMATCH");
+            for (const entry of Object.values(manifest.files)) {
+              if (!/^jaco-lite(-windows|-android)?\.zip$/.test(entry.file) || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
+                throw new Error("PUBLISHED_LATEST_JSON_INVALID: " + entry.file);
+              }
+              fs.writeFileSync("site/jacocode.com/public/download/" + entry.file + ".sha256",
+                entry.sha256 + "  " + entry.file + "\n");
+            }
+            console.log("reusing published", manifest.version, manifest.sourceCommit);'
+          cp lite/install.sh lite/install.ps1 "$SITE/"
+
+      - name: Deploy the pinned tree to jacocode.com
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" || {
+            echo "::error::jacocode.com deployment requires the repository CLOUDFLARE_API_TOKEN secret."; exit 1; }
+          npx --yes wrangler@4 deploy --config site/jacocode.com/wrangler.jsonc
+
+      - name: Verify the live site answers as deployed
+        env:
+          LITE_VERSION: ${{ inputs.lite_version }}
+        run: |
+          set -euo pipefail
+          for path in /download/jaco-setup.exe /download/JACO-Setup.exe; do
+            result="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "https://jacocode.com$path")"
+            echo "$path -> $result"
+            test "$result" = "302 https://github.com/Rick84444/JACO-CODE/releases/latest/download/JACO-Setup-win-x64.exe"
+          done
+          version="$(curl -fsS https://jacocode.com/download/latest.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          echo "live latest.json version: $version"
+          test "$version" = "$LITE_VERSION"
+          curl -fsS https://jacocode.com/ -o /tmp/index.html
+          grep -q 'discussions/845' /tmp/index.html
+          echo "homepage 200 with pilot link"

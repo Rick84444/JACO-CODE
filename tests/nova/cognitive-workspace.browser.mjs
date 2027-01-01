@@ -302,7 +302,6 @@ try {
     assert.equal(await english.evaluate(() => document.documentElement.lang),'en','English must be the default on a fresh browser');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Work',exact:true}).waitFor();
     await english.getByRole('textbox',{name:'Message to JACO'}).fill('Debug the code and run tests');
-    await english.getByTestId('ic-route').getByRole('button').click();
     assert.equal(await english.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'true');
     await english.getByRole('textbox',{name:'Message to JACO'}).fill('Keep the same Aura draft');
     await english.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'Runtime details',exact:true}).click();
@@ -328,7 +327,7 @@ try {
     await composer.fill('Fixa koden och testa ändringen?');
     assert.equal(await english.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'false');
     assert.equal(languageWrites,2);
-    passed('Language retry and opt-in handoff survive reload while questions stay in chat');
+    passed('Language retry survives reload; missions go to the background and questions stay in chat');
     passed('New IDE sessions default to English; Swedish toggle persists across reload');
   } finally { await english.close(); }
   // The host can be paired while the workspace access endpoint is temporarily down.
@@ -531,7 +530,7 @@ try {
   assert.equal(await input().inputValue(),'Behåll mitt utkast');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   passed('Desktop and mobile view changes retain the same draft and conversation session');
-  await canvas('Spelplan').click();
+  await canvas('Intelligens Connect').click();
   await page.getByTestId('strategy-board').waitFor();
   // Operator can open the actual local memory view from the Gameboard on a mobile viewport.
   await page.getByTestId('gameboard-memory-section').locator('summary').click();
@@ -547,7 +546,7 @@ try {
   assert.equal(await input().inputValue(),'Behåll mitt utkast','Gameboard cannot discard the mobile conversation draft');
   passed('Gameboard tab fits mobile viewport and preserves one conversation');
 
-  await canvas('Spelplan').click();
+  await canvas('Intelligens Connect').click();
   await page.getByTestId('strategy-board').waitFor();
   // The operator-facing blueprint is primary; the technical simulator opens on demand.
   await page.getByText(/^(Teknisk vy|Technical view)$/).click();
@@ -589,7 +588,7 @@ try {
   // current UI language and must never be mistaken for verified success.
   await page.locator('[data-event-id="mission:3"][data-outcome="unverified"]').waitFor();
   await page.locator('[data-event-id="mission:3"] .cognitive-proof[data-outcome="unverified"]').waitFor();
-  await canvas('Spelplan').click();
+  await canvas('Intelligens Connect').click();
   await page.getByText(/^(Teknisk vy|Technical view)$/).click();
   await page.getByTestId('gameboard-mission-list').waitFor();
   await page.getByTestId('gameboard-operational-position').getByText('Testuppdrag: verifiera HTTP-klienten').first().waitFor();
@@ -613,7 +612,7 @@ try {
       {key:'foundation',title:'Gateway foundation',objective:'Build',status:'READY',statusText:'Redo',dependencies:[],needs:[],comments:[],evidenceRefs:[]},
     ],
   };
-  await canvas('Spelplan').click();
+  await canvas('Intelligens Connect').click();
   const root=page.getByTestId('intuition-root');
   await root.waitFor();
   assert.match(await root.innerText(),/Create a trustworthy and autonomous coding product/);
@@ -737,7 +736,7 @@ try {
   operatorDecisionsFixture=[{id:'tool:fixture',kind:'TOOL',title:'Review fixture tool',risk:'LOW',reason:'Controlled approval',actions:['approve','deny']}];
   let releasePlanRead=null;
   holdPlanRead=reply=>{releasePlanRead=reply;};
-  await canvas('Spelplan').click();
+  await canvas('Intelligens Connect').click();
   const receipts=page.getByTestId('gameboard-link-receipts');
   const approvalPanel=page.getByTestId('gameboard-approvals');
   const refreshBoard=page.getByTestId('strategy-board').locator('button[aria-label="Uppdatera"]');
@@ -1070,7 +1069,7 @@ try {
   await input().fill('Granska modulen och testa den?');
   assert.equal(await page.getByTestId('ic-route').count(),0);
   await input().fill('Granska modulen och testa den');
-  await page.getByTestId('ic-route').getByRole('button').click();
+  assert.equal(await page.getByTestId('jaco-chat-send').getAttribute('data-handoff'),'true','no switch has to be turned on first');
   await screenshot('intelligence-connected');
   await input().press('Enter');
   const receipt=page.getByTestId('ic-receipt').filter({hasNotText:'blocked-model'}).last();

@@ -2,6 +2,8 @@
 // the operator's intent; it does not grant tool permissions or bypass policy.
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
 import { isVisualProjectGoal } from '../../../../gateway/src/seer-project.mjs';
 
 const preDispatch = code => Object.assign(new Error(code),{preDispatch:true});
@@ -30,10 +32,28 @@ export function resolveAuraMissionWorkspace({projectRoot,workspaceRoot,targetWor
 }
 
 
-export async function admitAuraGoal({goal, projectRoot, workspaceRoot, targetWorkspace=null, approvedRoots=[], lite, createLite, callStrategy, initGit=false, horizon='medium', toolHint=null, observationOnly=false, requestId=null}) {
+export async function admitAuraGoal({goal, projectRoot, workspaceRoot, targetWorkspace=null, approvedRoots=[], automaticProject, projectHome=os.homedir(), lite, createLite, callStrategy, initGit=false, horizon='medium', toolHint=null, observationOnly=false, requestId=null}) {
   const text=typeof goal==='string' ? goal.trim() : '';
   if (!text || text.length>12000) throw Object.assign(new Error('GOAL_REQUIRED_OR_TOO_LONG'),{preDispatch:true});
-  projectRoot=resolveAuraMissionWorkspace({projectRoot,workspaceRoot,targetWorkspace,approvedRoots,goal:text});
+  if (!projectRoot && !targetWorkspace) projectRoot=workspaceRoot;
+  try {
+    projectRoot=resolveAuraMissionWorkspace({projectRoot,workspaceRoot,targetWorkspace,approvedRoots,goal:text});
+  } catch (error) {
+    if (error.message!=='AURA_EXTERNAL_WORKSPACE_REQUIRED'||targetWorkspace!=null||!automaticProject||observationOnly) throw error;
+    const base=path.join(projectHome,'JACO Projects');
+    fs.mkdirSync(base,{recursive:true,mode:0o700});
+    if (fs.lstatSync(base).isSymbolicLink()) throw preDispatch('AURA_WORKSPACE_NOT_APPROVED');
+    const key=createHash('sha256').update(JSON.stringify([requestId||randomUUID(),text])).digest('hex').slice(0,32);
+    projectRoot=path.join(base,'Aura-'+key);
+    try {
+      fs.mkdirSync(projectRoot,{mode:0o700});
+    } catch (e) {
+      if(e.code!=='EEXIST'||fs.lstatSync(projectRoot).isSymbolicLink()||
+          !fs.existsSync(path.join(projectRoot,'.git','HEAD'))) throw preDispatch('AURA_WORKSPACE_NOT_APPROVED');
+    }
+    const initialized=automaticProject(projectRoot);
+    if(!initialized?.ok||!fs.existsSync(path.join(projectRoot,'.git','HEAD'))) throw preDispatch('GIT_INIT_FAILED');
+  }
   if (lite) {
     const created=await createLite({goal:text,projectRoot,initGit,...(requestId?{idempotencyKey:requestId}:{})});
     if (!created?.ok) throw Object.assign(new Error(created?.code || 'LITE_GOAL_REJECTED'),{preDispatch:true,detail:created?.message});

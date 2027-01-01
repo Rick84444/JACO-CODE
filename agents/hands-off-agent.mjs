@@ -52,7 +52,7 @@ import { performLocalWrite } from './lib/local-write.mjs';
 import { buildAgentCard, hubDeviceLinked, joinWorkplace } from './lib/workplace-session.mjs';
 import { createRelayReceiptQueue } from './lib/workplace-relay-receipts.mjs';
 import { createCodingWorkspace, createDirectoryProjectWorkspace, assertDirectoryProject } from './lib/coding-workspace.mjs';
-import { createMissionWorktrees } from './lib/mission-worktree.mjs';
+import { createMissionWorktrees, pruneIdleWorktrees } from './lib/mission-worktree.mjs';
 import { homedir } from 'os';
 import { getVaultSecret, saveVaultSecret, listVaultSecrets } from './lib/vault-tools.mjs';
 import { credential, hydrateEnvFromStore } from './lib/secret-store.mjs';
@@ -71,6 +71,7 @@ import { localContextTokens } from './lib/context-budget.mjs';
 import { hostInputTargetAllowed } from './lib/aura-desktop-virtual-input.mjs';
 import { nonTextModelKind, openAiChatCompletionsUrl, plannerChoiceFile, readPlannerChoice } from './lib/planner-choice.mjs';
 import { auraHarnessPlannerProtocol } from './lib/aura-harness-model-choice.mjs';
+import { approvedProviders } from './lib/aura-reserves.mjs';
 import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan, assertMissionModelPin } from './lib/plan-model-authority.mjs';
 import { assertTaskMandate } from './lib/org-permission.mjs';
 import { standingToolAuthority, operatorTaskEnabled, standingOperatorRules } from './lib/standing-tool-authority.mjs';
@@ -87,6 +88,7 @@ import { readGoalMemory } from './lib/goal-memory-context.mjs';
 import { readCognitiveGraphContext } from './lib/cognitive-graph-context.mjs';
 import { readRoutineContext, routineContextText } from './lib/routine-experience.mjs';
 import { isTransientPreflightBlockers } from './lib/mission-health-policy.mjs';
+import { inspectCodingPreflightEndpoints } from './lib/coding-preflight-endpoints.mjs';
 import { agentHomeDir, loadHome, HOME_LIMITS } from './lib/agent-home.mjs';
 import { loadCognitiveCapsule, assertCognitiveCapsuleTask } from './lib/cognitive-capsule.mjs';
 import { digest } from './lib/claim-check.mjs';
@@ -571,6 +573,20 @@ const codingWorkspace = createCodingWorkspace({ root: process.env.JACO_NOVA_CODI
 // branch are never touched. The result is reviewed and merged by the operator.
 const missionWorktrees = createMissionWorktrees({ stateDir: process.env.JACO_WORKTREE_STATE_DIR || join(homedir(), '.jaco') });
 const projectWorkspaces = new Map();
+const projectLastUsed = new Map();
+// Finished missions leave their worktree behind. Prune the ones that are old, clean and fully pushed (the branch is
+// kept); JACO_WORKTREE_PRUNE_DAYS=0 turns it off. Best effort: a failure here never affects a mission.
+const worktreePruneDays = Number(process.env.JACO_WORKTREE_PRUNE_DAYS ?? 14);
+if (Number.isFinite(worktreePruneDays) && worktreePruneDays > 0) {
+  const pruneWorktrees = () => {
+    try {
+      const result = pruneIdleWorktrees(missionWorktrees, { cache: projectWorkspaces, lastUsed: projectLastUsed, olderThanMs: worktreePruneDays * 86400000 });
+      if (result.removed.length) log("info", "project", `Pruned ${result.removed.length} old mission worktree(s); kept ${result.kept.length}`);
+    } catch (error) { log("warn", "project", `Worktree prune skipped: ${error?.message || error}`); }
+  };
+  setTimeout(pruneWorktrees, 120000).unref?.();
+  setInterval(pruneWorktrees, 86400000).unref?.();
+}
 export function workspaceFor(mission) {
   const projectRoot = mission?.metadata?.projectRoot;
   if (mission?.contract?.workspace_mode === 'directory') {
@@ -582,6 +598,7 @@ export function workspaceFor(mission) {
     return workspace;
   }
   if (!projectRoot) return codingWorkspace;
+  projectLastUsed.set(mission.id, Date.now());
   if (!projectWorkspaces.has(mission.id)) {
     const worktree = missionWorktrees.ensure({ projectRoot, missionId: mission.id });
     projectWorkspaces.set(mission.id, createCodingWorkspace({ root: worktree.path }));
@@ -1481,7 +1498,7 @@ export function orderedBrainProviders(env = process.env) {
   return [...first.map(entry), ...pool.filter(p => !first.includes(p.name))]
     // A speech, embedding or image model configured for a provider (e.g. GEMINI_MODEL) cannot plan.
     .filter(p => !disabled.has(p.name) && !nonTextModelKind(p.model) && !(p.name === 'ollama' && /(?:-cloud|:cloud)$/i.test(p.model))
-      && (!operator || p.name === operator.provider || !isPaidProvider(p)));
+      && (!operator || p.name === operator.provider || !isPaidProvider(p) || approvedProviders(env).includes(p.name)));
 }
 
 // Local models (e.g. gemma3:4b) sometimes prose-wrap the JSON object despite
@@ -1569,6 +1586,7 @@ export function compactMissionForBrain(mission = {}) {
   return {
     id: mission.id, goal: mission.goal, parent: parent ? { graphId: parent.graphId, nodeKey: parent.nodeKey,
       mainGoal: parent.mainGoal, dependencies: parent.dependencies,
+      ...(parent.dependencyResults ? { dependencyResults: parent.dependencyResults } : {}),
       ...(parent.agent ? {agent:parent.agent} : {}) } : null, turn: mission.turn, failures: mission.failures,
     allowedTasks: mission.allowedTasks, contract, contractStatus: mission.contractStatus,
     ...(mission.steering ? { steering: mission.steering } : {}),
@@ -1647,7 +1665,7 @@ const MODEL_FALLBACKS = {
   openrouter: () => process.env.OPENROUTER_FALLBACK_MODEL || "google/gemma-4-31b-it:free",
   deepseek: () => process.env.DEEPSEEK_FALLBACK_MODEL || "deepseek-v4-pro",
 };
-export function brainCandidates(env = process.env) {
+export function brainCandidates(env = process.env, { textTurn = false } = {}) {
   const planModel=selectedPlanModel(env);
   if(planModel) return [{name:CHATGPT_PLAN,model:planModel,chosen:true,plan:true}];
   const ordered = orderedBrainProviders(env);
@@ -1658,7 +1676,14 @@ export function brainCandidates(env = process.env) {
   // available only when no operator choice is pinned.
   if (saved?.by === 'operator') {
     const exact = ordered.find(p => p.name === saved.provider && p.model === saved.model);
-    return exact ? [{ ...exact, chosen: true }] : [];
+    const primary = exact ? [{ ...exact, chosen: true }] : [];
+    const ids = textTurn ? approvedProviders(env) : [];
+    if (!ids.includes(saved.provider)) return primary;
+    // Keep the mission pin. Only the inference engine for this turn can change.
+    const reserves = ids.filter(id => id !== saved.provider)
+      .map(id => ordered.find(p => p.name === id && p.model && !isJacoComputeModel(p.model)))
+      .filter(Boolean).map(p => ({ ...p, reserveFor: saved.provider, ...(p.name === 'openrouter' && !p.model.endsWith(':free') ? {free:false} : {}) }));
+    return [...primary, ...reserves];
   }
   // In the single-Aura profile an unset model is an explicit configuration blocker,
   // not permission to run a random local Ollama/Gemma inference behind the operator's back.
@@ -1961,7 +1986,9 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
     : originalSystem;
   state.plannerInputMetrics.systemChars=system.length;
   if (feedEnabled && planModel) return { blocked: true, reason: 'MODEL_VISION_FEED_UNSUPPORTED_TRANSPORT' };
-  if (planModel || (!feedEnabled && process.env.NOVA_BRAIN_MODE !== 'direct')) {
+  const pinned = readPlannerChoice(plannerChoiceFile());
+  const useDirect = pinned?.by === 'operator' && approvedProviders().includes(pinned.provider);
+  if (planModel || (!useDirect && !feedEnabled && process.env.NOVA_BRAIN_MODE !== 'direct')) {
     let correction = '';
     for (let attempt = 0; attempt < 2; attempt++) {
       // Retry only a rejected proposal, never an execution or an uncertain request.
@@ -1998,7 +2025,7 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
       }
     }
   }
-  const candidates = brainCandidates();
+  const candidates = brainCandidates(process.env,{textTurn:!feedEnabled && !frame});
   // Plans rejected by local validation this tick; later providers see why, so they do not repeat them.
   const rejectedPlans = [];
   const userText = (native = false) => {
@@ -2011,6 +2038,11 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
   const planDeadline = planningDeadline(mission, timing);
   for (let index = 0; index < candidates.length; index++) {
     const provider = candidates[index];
+    if (provider.reserveFor) {
+      const allowed = approvedProviders(process.env);
+      if (!allowed.includes(provider.name) || !allowed.includes(provider.reserveFor)) continue;
+      assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(process.env)));
+    }
     if (provider.envKey && !provider.free && !paidModelsAllowed()) continue;
     // Before paying: if a free provider is only parked for a short per-minute window, wait for it
     // once instead. Seconds of delay are cheaper than a paid call while there is no income.
@@ -2192,19 +2224,14 @@ async function runCodingPreflight(state, { mission, lease }) {
     if (workspace.missing) return { blocked: true, reason: 'CODING_ROOT_MISSING: configured repository must exist before planning' };
     state.repositoryContext = workspace.inspect(context.mission.contract);
     const base=CONFIG.runtimeUrl.replace(/\/$/,''),headers={'x-gateway-token':process.env.GATEWAY_TOKEN||process.env.JACO_GATEWAY_TOKEN||''};
-    const blockers=[];let identity=null,knowledge=null;
-    try {
-      const results=await Promise.all([
-        fetch(base+'/api/runtime/identity',{headers,signal:AbortSignal.timeout(10000)}).then(r=>r.json()),
-        !DEVICE_MODE ? fetch(base+`/api/connected/nova/missions/${encodeURIComponent(context.mission.id)}/preflight-context?revision=${encodeURIComponent(state.repositoryContext.revision||'')}`,{headers,signal:AbortSignal.timeout(10000)}).then(r=>r.json()) : Promise.resolve(null),
-      ]);identity=results[0];knowledge=results[1];
-      if(identity?.success!==true)blockers.push('RUNTIME_IDENTITY_UNVERIFIED');
-      if(!DEVICE_MODE&&knowledge?.success!==true)blockers.push('MISSION_CONTEXT_UNAVAILABLE');
-    } catch { blockers.push('RUNTIME_PREFLIGHT_UNAVAILABLE'); }
+    const {blockers,identity,knowledge,endpointDiagnostics}=await inspectCodingPreflightEndpoints({
+      identityRequest:()=>fetch(base+'/api/runtime/identity',{headers,signal:AbortSignal.timeout(10000)}),
+      contextRequest:!DEVICE_MODE ? ()=>fetch(base+`/api/connected/nova/missions/${encodeURIComponent(context.mission.id)}/preflight-context?revision=${encodeURIComponent(state.repositoryContext.revision||'')}`,{headers,signal:AbortSignal.timeout(10000)}) : null,
+    });
     if(context.mission.contract.verification.required_stages?.includes('browser')) {
       try { const r=await fetch(CONFIG.novaBridgeUrl+'/health',{headers:{authorization:'Bearer '+headers['x-gateway-token']},signal:AbortSignal.timeout(5000)});const health=await r.json().catch(()=>null);if(r.status===401||r.status===403)blockers.push('BROWSER_BRIDGE_AUTH_REQUIRED');else if(!r.ok||health?.ok!==true)blockers.push('BROWSER_BRIDGE_UNAVAILABLE'); } catch { blockers.push('BROWSER_BRIDGE_UNAVAILABLE'); }
     }
-    state.preflight={schema:'jaco.nova-preflight/v1',status:blockers.length?'BLOCKED':'READY',blockers,
+    state.preflight={schema:'jaco.nova-preflight/v1',status:blockers.length?'BLOCKED':'READY',blockers,endpointDiagnostics,
       repository:{revision:state.repositoryContext.revision,entries:state.repositoryContext.entries.length,...(state.repositoryContext.inPlace?{workspaceMode:'directory',inPlace:true,revisionIsMetadataOnly:true}:{})},runtime:identity,
       // Reflect the capability attenuation that the active Aura capsule actually applies.
       // Mission metadata alone is not proof a tool is exposed to this executor.
@@ -2294,11 +2321,16 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
   // deciding whether that exact operator model is available.
   await refreshConnectedProviders(fetchImpl, env);
   const failures = [];
-  const candidates = brainCandidates(env);
+  const candidates = brainCandidates(env,{textTurn:!feedEnabled && !frame});
   if (env.JACO_AURA_UNIFIED_RUNTIME === '1' && candidates.length === 0) {
     throw new Error('AURA_MODEL_SELECTION_REQUIRED');
   }
   for (const provider of candidates) {
+    if (provider.reserveFor) {
+      const allowed = approvedProviders(env);
+      if (!allowed.includes(provider.name) || !allowed.includes(provider.reserveFor)) continue;
+      assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(env)));
+    }
     if (isPaidProvider(provider) && !paidModelsAllowed(env)) { failures.push(`${provider.name}:PAID_DISABLED`); continue; }
     if (!paidCallAllowed(provider)) { failures.push(`${provider.name}:PAID_CAP`); continue; }
     const key = provider.envKey ? credential(provider.envKey) : "ollama";
@@ -2482,7 +2514,7 @@ async function runAgentLoop(state) {
       return choice?.provider === 'llamacpp' ? localContextTokens(process.env.JACO_LLAMACPP_URL || 'http://127.0.0.1:8081/v1') : null;
     },
     system: mission => agentSystemFor(capsuleAllowedTasks(mission), process.platform,
-      mission.source === 'seer-mission-graph' && Boolean(mission.metadata?.parent?.graphId)),
+      ['seer-mission-graph', 'gameboard'].includes(mission.source) && Boolean(mission.metadata?.parent?.graphId)),
     preflight: context => runCodingPreflight(state, context),
     // A failed tool is investigated and, where safe, repaired before the model decides what to do next.
     diagnose: createToolDiagnoser({ runtimeUrl: CONFIG.runtimeUrl, onServerStarted: () => resetMcpCatalog({runtimeUrl:CONFIG.runtimeUrl}) }),
@@ -2496,7 +2528,7 @@ async function runAgentLoop(state) {
       const catalog = mcpCatalogTools({ write, runtimeUrl:CONFIG.runtimeUrl });
       return plannerTools(permitted, process.env.NOVA_CONTEXT_PROFILE === 'standard'
         ? catalog : focusPlannerToolDescriptions(catalog, mission), learnedTaskNotes({runtimeUrl:CONFIG.runtimeUrl}),
-        mission.source === 'seer-mission-graph' && Boolean(mission.metadata?.parent?.graphId));
+        ['seer-mission-graph', 'gameboard'].includes(mission.source) && Boolean(mission.metadata?.parent?.graphId));
     },
     refreshIntro: true,
     intro: async mission => {

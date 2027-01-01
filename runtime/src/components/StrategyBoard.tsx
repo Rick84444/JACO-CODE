@@ -14,6 +14,7 @@ import { GameboardMark } from './GameboardMark';
 import { ToolWorkshopPanel } from './ToolWorkshopPanel';
 import { BoardStartOver, TeamPanel, useTeamFeed } from './TeamPanel';
 import { BoardOverview, type Money } from './BoardOverview';
+import { IntelligenceTree, useConversationFeed } from './IntelligenceTree';
 
 // The Gameboard: one plan at a time, drawn like a family tree read backwards. The goal (what the operator wants) is
 // always first, at the top. Below it hang the subgoals that lead to it, and below each subgoal what it needs first;
@@ -55,7 +56,7 @@ const MISSION_STATE_WORD: Record<MissionControlState['state'], [string, string]>
   working: ['arbetar', 'working'], waiting: ['väntar', 'waiting'], paused: ['pausat', 'paused'], blocked: ['blockerat', 'blocked'],
   verifying: ['väntar på verifiering', 'awaiting verification'], ending: ['avslutas', 'ending'], closed: ['avslutat', 'closed'],
 };
-type Plan = { id: string; pickup?: { cause?: string; next?: string }; strategicGoalId?: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
+type Plan = { id: string; source?: string; pausedAt?: string | null; pickup?: { cause?: string; next?: string }; strategicGoalId?: string; title: string; objective: string; intuition?:string;intuitionId?:string|null; status: string; progress: { done: number; total: number }; needsApproval: Need[]; nodes: Node[]; changes: Array<{ at: string | null; reason: string | null; replaced: string | null }>; comments: Comment[]; abilities?: { missing: string[]; text: string } | null };
 
 // Aura's text never uses emoji: the state of a need is a word and a colour.
 const STATE_WORD: Record<string, [string, string]> = { have: ['påslagen', 'enabled'], missing: ['saknas', 'missing'], approval: ['ditt ja', 'your yes'] };
@@ -347,7 +348,7 @@ function MissionControls({ mission, onDone, compact = false }: { mission: Observ
       <div className="font-semibold text-sky-200">{tr('Strategiskt nästa drag', 'Strategic next move')} · {mission.tacticalStrategy.receiptCount} {tr('kvitton', 'receipts')}</div>
       <p className="text-neutral-400">{tr('Rekommendation från uppdragsloggen, inte ett utfört steg.', 'Recommendation from the mission ledger, not an executed step.')}</p>
       {mission.tacticalStrategy.status === 'HOLD' ? <p className="text-amber-200">{tr('Avvaktar befintlig kontroll', 'Waiting for existing control')} · {mission.tacticalStrategy.reason}</p>
-        : <div className="flex flex-wrap gap-1.5">{mission.tacticalStrategy.moves.map(move => {
+        : <div className="flex flex-wrap gap-1.5">{(Array.isArray(mission.tacticalStrategy.moves) ? mission.tacticalStrategy.moves : []).map(move => {
           const labels: Record<string, [string, string]> = { inspect: ['Undersök orsaken', 'Inspect evidence'], 'change-approach': ['Byt strategi', 'Change approach'], verify: ['Verifiera', 'Verify'], advance: ['Fortsätt mot målet', 'Advance toward goal'] };
           const label = labels[move.id] ? tr(...labels[move.id]) : move.title;
           return <button key={move.id} type="button" disabled={!can.steer || busy !== null} title={move.title}
@@ -395,6 +396,29 @@ function Card({ label, onClose, children }: { label: string; onClose: () => void
       <button type="button" onClick={onClose} aria-label={tr('Stäng', 'Close')} className="absolute right-3 top-3 text-neutral-400 hover:text-white"><X size={18} /></button>
       {children}
     </div>
+  </div>;
+}
+
+// Works for a goal that has not started too: there is no mission to pause yet.
+function GoalPause({ plan, onDone }: { key?: string; plan: Plan; onDone: () => void }) {
+  const { tr } = useUiLanguage();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (plan.source !== 'AGENT_BOARD' || !['ACTIVE', 'NEEDS_REPLAN'].includes(plan.status)) return null;
+  const paused = Boolean(plan.pausedAt);
+  const send = async () => {
+    setBusy(true); setError('');
+    try {
+      const r = await fetch(`/api/aura/gameboard/missions/${encodeURIComponent('goal:' + plan.id)}/${paused ? 'resume' : 'pause'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then(readAuraResponse);
+      if (r.success === false) throw new Error(r.error);
+      onDone();
+    } catch (e: any) { setError(String(e?.message || e)); }
+    finally { setBusy(false); }
+  };
+  return <div data-testid="goal-pause" className="flex flex-wrap items-center gap-2 text-xs">
+    <button type="button" disabled={busy} onClick={() => void send()} className="rounded border border-amber-300/60 px-2.5 py-1 font-medium text-amber-100 disabled:opacity-50">{paused ? tr('Återuppta målet', 'Resume the goal') : tr('Pausa målet', 'Pause the goal')}</button>
+    {paused && <span role="status" className="text-amber-200">{tr('Pausat. Inget nytt startar för målet.', 'Paused. Nothing new starts for this goal.')}</span>}
+    {error && <span role="alert" className="text-rose-300">{error}</span>}
   </div>;
 }
 
@@ -495,13 +519,14 @@ async function readBoardSource(path: string, signal: AbortSignal) {
   return readAuraResponse(response);
 }
 
-export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose, eventRevision = null, liveConnection = 'unavailable' }: { focusPlanId?: string | null; focusNodeKey?: string | null; onClose?: () => void; eventRevision?: string | null; liveConnection?: string }) {
+export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose, onPlanSelectionChange, eventRevision = null, liveConnection = 'unavailable' }: { focusPlanId?: string | null; focusNodeKey?: string | null; onClose?: () => void; onPlanSelectionChange?: (goalId: string) => void; eventRevision?: string | null; liveConnection?: string }) {
   const { tr, language } = useUiLanguage();
   const [planFeed, setPlanFeed] = useState<BoardFeed<Plan[]>>(unreadBoardFeed);
   const [positionFeed, setPositionFeed] = useState<BoardFeed<BoardPosition>>(unreadBoardFeed);
   const [approvalFeed, setApprovalFeed] = useState<BoardFeed<Decision[]>>(unreadBoardFeed);
   const [moneyFeed, setMoneyFeed] = useState<BoardFeed<Money>>(unreadBoardFeed);
   const teamFeed = useTeamFeed();
+  const conversation = useConversationFeed();
   const [chosen, setChosen] = useState<string | null>(focusPlanId);
   const [pinned, setPinned] = useState(Boolean(focusPlanId));
   const [startedAt, setStartedAt] = useState<string | null>(null);
@@ -572,7 +597,8 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
   const approvalsCurrent = approvalFeed.status === 'fresh';
   const positionCurrent = positionFeed.status === 'fresh';
   const planCurrent = planFeed.status === 'fresh';
-  const toolMissions = positionCurrent ? observed?.missions || [] : [];
+  const observedMissions = Array.isArray(observed?.missions) ? observed.missions : [];
+  const toolMissions = positionCurrent ? observedMissions : [];
   // Follow the live working graph as Aura evolves it; only an explicit
   // operator selection pins a historical graph. Never silently replace a
   // manually selected intuition while the person is reading it.
@@ -601,15 +627,15 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
     <header className="space-y-3">
       <div data-testid="gameboard-centered-logo" className="flex w-full items-center justify-center gap-3 text-center">
         <GoalMark size={34} />
-        <h2 className="text-lg tracking-[.08em] font-medium text-sky-50">Intelligence Connected</h2>
+        <h2 className="text-lg tracking-[.08em] font-medium text-sky-50">{tr('Intelligens Connect','Intelligence Connect')}</h2>
         <p className="hidden md:block text-xs uppercase tracking-widest text-sky-200/70">{tr('Aura · levande målmodell','Aura · living goal model')}</p>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {plans && plans.length > 1 && <select aria-label={tr('Välj plan', 'Choose plan')} value={plan?.id || ''} onChange={e => { setChosen(e.target.value); setPinned(true); setOpen(null); }}
+        {plans && plans.length > 1 && <select aria-label={tr('Välj plan', 'Choose plan')} value={plan?.id || ''} onChange={e => { setChosen(e.target.value); setPinned(true); setOpen(null); onPlanSelectionChange?.(e.target.value); }}
           className="max-w-full md:max-w-[22rem] rounded border border-neutral-700 bg-black px-2 py-1 text-xs">
           {plans.map(p => <option key={p.id} value={p.id}>{short(boardPlanChoiceLabel(p, tr('Mål mottaget (beskrivning saknas)', 'Goal received (description unavailable)')))}</option>)}
         </select>}
-        {pinned && <button type="button" onClick={()=>{setPinned(false);setChosen(null);setOpen(null);}} className="rounded border border-sky-900 px-2 py-1 text-xs text-sky-200">{tr('Följ Auras aktuella mål','Follow Aura’s current goal')}</button>}
+        {pinned && <button type="button" onClick={()=>{setPinned(false);setChosen(null);setOpen(null);onPlanSelectionChange?.("@active");}} className="rounded border border-sky-900 px-2 py-1 text-xs text-sky-200">{tr('Följ Auras aktuella mål','Follow Aura’s current goal')}</button>}
         <BoardStartOver startedAt={startedAt} onDone={() => { setPinned(false); setChosen(null); setOpen(null); load(); }} />
         <button type="button" onClick={() => void load()} aria-label={tr('Uppdatera', 'Refresh')}><RefreshCw size={14} /></button>
         {onClose && <button type="button" onClick={onClose} title={tr('Tillbaka till Aura', 'Back to Aura')} aria-label={tr('Tillbaka till Aura', 'Back to Aura')} className="flex items-center gap-2 rounded-full border border-white/30 py-0.5 pl-0.5 pr-3 text-xs text-white/80 hover:border-sky-400">Aura</button>}
@@ -619,8 +645,8 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       team={teamFeed} missions={toolMissions.map(m => ({ goal: m.goal, state: missionControlState(m).state }))} missionsCurrent={positionCurrent}
       decisions={approvalFeed} money={moneyFeed}
       onWaiting={() => { const at = document.querySelector<HTMLElement>('[data-testid=gameboard-approvals]'); at?.focus({ preventScroll: true }); at?.scrollIntoView({ block: 'start' }); }} />
-    <nav aria-label={tr('Gå till','Jump to')} className="sticky top-0 z-10 grid grid-cols-4 gap-1 rounded-xl border border-sky-900/50 bg-[#09131f] p-1 text-sm">
-      {['Mission','Live','Evolution',tr('Bevis','Evidence')].map((label,i)=>
+    <nav aria-label={tr('Gå till','Jump to')} className="sticky top-0 z-10 grid grid-cols-5 gap-1 rounded-xl border border-sky-900/50 bg-[#09131f] p-1 text-xs sm:text-sm">
+      {[tr('Mål','Goals'),'Mission','Live','Evolution',tr('Bevis','Evidence')].map((label,i)=>
         <button type="button" key={label} className="rounded-lg py-2 text-sky-100 hover:bg-sky-900/50 focus:bg-sky-900/60"
           onClick={event=>{
             const section=(event.currentTarget as HTMLElement).closest('section')?.querySelectorAll<HTMLElement>('[data-board-stop]')[i];
@@ -637,6 +663,10 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       {allDecisions.map(d => <React.Fragment key={d.id}>{approvalsCurrent ? <DecisionRow decision={d} onDone={load}/>
         : <p className="text-sm text-neutral-300">{d.title}</p>}</React.Fragment>)}
     </section>}
+    <div tabIndex={-1} data-board-stop="" className="scroll-mt-16">
+      <IntelligenceTree plans={plans || []} selected={plan} openStep={open} feed={conversation.feed} reload={conversation.reload}
+        onPlan={(id, step) => { setChosen(id); setPinned(true); setOpen(step); onPlanSelectionChange?.(id); }} />
+    </div>
     <div tabIndex={-1} data-board-stop="" className="scroll-mt-16 space-y-3">
     {planFeed.error && <p role="status" data-testid="gameboard-plan-error" className="text-sm text-amber-300">{planFeed.status === 'stale'
       ? tr('Senast kända plan visas. En ny läsning misslyckades.', 'Showing the last known plan. A new read failed.')
@@ -647,19 +677,20 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       <button type="button" onClick={()=>setPinned(false)}>{tr('Visa alla mål','Show all goals')}</button>
     </div>}
     {!receiptFocus && !plan && startedAt && planCurrent ? <p data-testid="gameboard-fresh" className="text-sm text-neutral-300">{tr('Tavlan är ny. Nästa mål visas här.', 'The board is new. The next goal shows here.')}</p>
-      : !receiptFocus && !plan && (observed?.operatorGoal || observed?.missions?.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
+      : !receiptFocus && !plan && (observed?.operatorGoal || observedMissions.length ? <article data-testid="strategy-goal-pending" className="space-y-3 rounded-lg border border-sky-800 bg-[#0b182c] p-4 text-center">
       <div className="flex flex-col items-center gap-3"><div>
         <div className="text-xs uppercase tracking-widest text-sky-300">INTUITION · {tr('registrerat mål','recorded goal')}</div>
         <div className="text-sm font-semibold text-white">{observed?.operatorGoal?.statement || observed?.missions?.[0]?.goal}</div>
       </div></div>
       <p className="text-xs text-amber-200">{planCurrent ? tr('Målet finns, men Aura har ännu inte rapporterat en plan med verifierbara delsteg.', 'The goal exists, but Aura has not yet reported a plan with verifiable steps.') : tr('Målet finns, men planen är inte bekräftad för tillfället.', 'The recorded goal is available, but its plan is not currently confirmed.')}</p>
-      {observed?.missions?.filter(m=>!missionControlState(m).live).slice(0,4).map(m=><div key={m.identity} className="rounded border border-neutral-700 p-2 text-xs">
+      {observedMissions.filter(m=>!missionControlState(m).live).slice(0,4).map(m=><div key={m.identity} className="rounded border border-neutral-700 p-2 text-xs">
         <div className="text-neutral-100">{m.goal}</div><div className="text-neutral-400">{m.status} · {m.verifiedActions} {tr('verifierade verktygssteg', 'verified tool actions')}</div>
       </div>)}
       {observed?.next?.text&&<p className="text-xs text-neutral-300">{observed.next.text}</p>}
     </article>:planCurrent && positionCurrent && <p className="text-sm text-neutral-300">{tr('Inget aktivt mål eller plan observerat. Ge Aura ett mål i chatten.', 'No active goal or plan observed. Give Aura a goal in the chat.')}</p>)}
 
     {plan?.pickup?.cause==='WAITING_PLANNING_RECOVERY'&&<p role="status" className="text-xs text-amber-200">{tr('Väntar på planeringsåterhämtning. Andra behöriga agenter kan ta redo steg.','Waiting for planning recovery. Other authorized agents can take ready moves.')}</p>}
+    {plan && <GoalPause key={plan.id} plan={plan} onDone={() => void load()} />}
     {plan && <div data-testid="plan-tree"><ReverseGoalCanvas plan={plan} executionFresh={planCurrent && liveConnection==='live'} waitingOn={waitingOn} onGoal={()=>setOpen('goal')} onSelect={setOpen}/></div>}
     </div>
     <div tabIndex={-1} data-board-stop="" className="scroll-mt-16 space-y-3">
@@ -682,7 +713,7 @@ export function StrategyBoard({ focusPlanId = null, focusNodeKey = null, onClose
       <details data-open-on-jump="" className="rounded border border-neutral-800 p-3">
       <summary className="cursor-pointer text-sm text-neutral-200">{tr('Senaste kvitton från chattar', 'Latest receipts from chats')}{observed?.linkReceipts?.length ? ` · ${Math.min(10, observed.linkReceipts.length)}` : ''}</summary>
       <div className="mt-3 space-y-2">
-      {observed?.linkReceipts?.length ? observed.linkReceipts.slice(0, 10).map(receipt => <article key={receipt.actionId} className="rounded border border-neutral-700 bg-[#0b192b] p-2 text-xs space-y-1">
+      {Array.isArray(observed?.linkReceipts) && observed.linkReceipts.length ? observed.linkReceipts.slice(0, 10).map(receipt => <article key={receipt.actionId} className="rounded border border-neutral-700 bg-[#0b192b] p-2 text-xs space-y-1">
         <div className="flex flex-wrap justify-between gap-2">
           <span className="break-words text-sm text-neutral-100">{receipt.label}</span>
           <span className={receipt.status === 'DONE' && receipt.verified ? 'text-emerald-300' : receipt.status === 'FAILED' || receipt.status === 'REJECTED' ? 'text-rose-300' : 'text-amber-300'}>{receipt.status} · {tr('Verifierad', 'Verified')}: {receipt.verified ? tr('ja', 'yes') : tr('nej', 'no')}</span>

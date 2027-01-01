@@ -1,25 +1,42 @@
 # JACO
 
+**Your ChatGPT — or another compatible AI chat — is in contact with your own
+Windows computer and can work there as if you steered it, except you no longer
+have to. The chat can create itself. Your imagination is the limit.**
+
+What that means in practice, from the chat you already use:
+
+- Read and write the files you approve, on your computer, where they already are.
+- Run commands and code locally and get the actual result back in the chat.
+- Start a job in one chat and pick it up in another: the plan and shared memory
+  live on your computer, not inside a single chat window.
+- See a verified result when the work is done — an attempt is never presented
+  as a finished job.
+
 JACO is a local-first runtime for persistent, policy-bound and verifiable agent execution.
 
-JACO is a proprietary AI coding agent and IDE that runs on your own computer and model. Its agent, Aura, plans, edits code on a separate git branch, drives a browser and speaks, and every action leaves a receipt. Download and docs: [jacocode.com](https://jacocode.com/) · [Hugging Face Space](https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide).
+JACO is a proprietary AI coding agent and IDE that runs on your own computer and model. It supports planning, code changes on a separate Git branch, browser workflows and speech where configured; observed, verified results are kept separate from mere attempts. Download and docs: [jacocode.com](https://jacocode.com/) · [Hugging Face Space](https://huggingface.co/spaces/Rick8444/JACO-Autonomous-IDE) · [VS Code extension](https://marketplace.visualstudio.com/items?itemName=jacocode.jaco-cognitive-ide).
 
-The model is replaceable. JACO owns the execution state around it: goals, tools, policy, durable mission state, verification, receipts and restart continuity.
+The model is replaceable. JACO owns the execution state around it: goals, tools, policy, durable mission state, verification of the actual result and restart continuity.
 
 **Preview testers:** follow the [first-three-minute setup and verified task](docs/PREVIEW-FIRST-THREE-MINUTES.md). Report friction and exact non-sensitive errors; direct screen control is not an assumed preview capability.
 
-## Proof, not promises
+## Your chat, connected to your computer
 
-**Din chatt kan prata. JACO gör färdigt det.** Your chat can talk. JACO finishes it — on your own computer, with a receipt for what actually happened.
+Connect a compatible MCP-enabled chat to your Windows computer. JACO can run approved file operations, open programs and execute code, with results returned to your chat. Screen-based mouse and keyboard control is under verification. Try one small task with disposable sample files. No purchase required.
 
-Recent verified proof, stated at its exact level:
+How the preview flow runs:
 
-- **Live local computation:** a Mandelbrot fractal computed on a real Windows PC through JACO — 302,400 pixels, 9.7 million iterations, 7.72 seconds, with a SHA-256 receipt on the resulting PNG. No download of the result, no stock image: the work ran where the files are.
-- **10 verified tools** in the public catalog (account, computer health, exec, file read/write, plan, plan comment, memory read/write, eyes/hands). Tools that are not verified yet stay hidden instead of failing silently.
-- **Lab tests 153/153 green** (2026-12-26) for the next release candidate. Lab green is not installed proof, and we do not present it as such.
-- **MCP Registry listing active**, so MCP-capable chats can discover JACO.
+1. Connect a compatible MCP-enabled chat using the setup guide. Availability depends on the chat, account, workspace settings and permissions; an existing ChatGPT subscription alone does not guarantee access.
+2. Ask the chat to run a small task on disposable sample files within your approved workspace.
+3. JACO runs the supported local operation on your paired Windows computer.
+4. Review the returned, verified result. A registered or attempted action alone is not proof of completion.
 
-This is an invited preview with edges, not a finished service. We are looking for 5-10 Windows preview testers who will install, connect a chat and complete a first verified local task — and tell us exactly where it breaks: [join the pilot discussion](https://github.com/Rick84444/JACO-CODE/discussions/845). No purchase required.
+Requirements: a Windows computer, JACO and a compatible MCP-enabled chat. Safety: operations remain subject to the configured scope and approval policy; financial commitments require explicit approval.
+
+Seen live: a chat asked for an image and a real Windows computer computed it locally — 302,400 pixels, 9.7 million iterations, 7.72 seconds. No download of the result, no stock image: the work ran where the files are, and you see the verified result when it is done.
+
+Honest status: invited preview with edges, not a finished service yet. We are looking for 5-10 Windows preview testers who will install, connect a chat and complete a first task — and tell us exactly where it breaks: [join the pilot discussion](https://github.com/Rick84444/JACO-CODE/discussions/845). No purchase required. Sign up at [jacocode.com](https://jacocode.com/).
 
 ## Agent service discovery
 

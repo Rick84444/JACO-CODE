@@ -164,11 +164,20 @@ export function goalsToShow(graphs, comments = [], limit = 10, since = 0) {
 
 // Canonical read model for every operator/client surface. The mission board wins
 // over historical SEER graphs for the same goal. Never fabricate a graph from intake.
-export function canonicalPlanRows({ graphs = [], boardMissions = [], intake = [], comments = [], since = 0, skills = [], language = 'en', available = null } = {}) {
+export function canonicalPlanRows({ graphs = [], boardMissions = [], intake = [], comments = [], since = 0, skills = [], language = 'en', available = null, planningState = _id => null } = {}) {
   const boardIds = new Set(boardMissions.map(m => String(m.id).replace(/^goal:/, '')));
   const merged = [...boardMissions, ...graphs.filter(g => !boardIds.has(String(g.id).replace(/^goal:/, '')) && !boardIds.has(g.policy?.strategic_goal_id))];
   const shown = goalsToShow(merged, comments, 10, since);
-  const awaiting = awaitingPlans(shown, intake, comments, { since });
+  // A finished goal outside the shown window is not waiting for a plan (2026-12-29: verified goals read as never picked up).
+  const ended = merged.filter(m => ENDED_GOAL.has(m.status));
+  const awaiting = awaitingPlans([...shown, ...ended], intake, comments, { since }).map(row => {
+    // Why an accepted goal has no plan yet, from the planner's own last answer.
+    const p = row.status === 'REVIEW_ONLY_NOT_DISPATCHED' ? null : planningState(row.id);
+    if (!p?.error) return row;
+    const stopped = p.state === 'STOPPED';
+    return { ...row, pickup: { ...row.pickup, cause: stopped ? 'WAITING_OPERATOR' : 'PLANNER_RETRY',
+      next: (stopped ? 'Aura could not plan the goal and has stopped trying: ' : 'Aura has the goal and tries to plan it again: ') + p.error } };
+  });
   const pending=awaiting.filter(p=>p.status!=='REVIEW_ONLY_NOT_DISPATCHED'),reviews=awaiting.filter(p=>p.status==='REVIEW_ONLY_NOT_DISPATCHED');
   const actual=[...pending.map(p => ({ ...p, source: 'INTAKE' })), ...shown.slice(0, Math.max(0, 10 - pending.length)).map(g => {
     const isBoard = Array.isArray(g.moves);
@@ -312,10 +321,7 @@ const BOARD_STEP = { RESERVED: 'RUNNING', HELD: 'BLOCKED' };
 export function withObservedBoardExecutors(view, getNovaMission, {now=Date.now()}={}) {
   const assignments = new Map((view?.assignments || []).filter(a=>['ACTIVE','INTERRUPTED'].includes(a.state) && a.agent==='computer:nova')
     .map(a=>[JSON.stringify([a.mission_id,a.move_key]),a]));
-  const parked=[...assignments.values()].filter(a=>a.state==='INTERRUPTED'&&a.outcome==='PLANNING_DEFERRED'&&!['OPERATOR_PAUSED','AURA_MISSION_MODEL_CHANGED'].includes(a.handoff?.planning_deferred_code));
-  const saturated=parked.length>=3&&parked.every(a=>Number.isSafeInteger(a.handoff?.planning_retry_at)&&a.handoff.planning_retry_at*1000>now);
   return (view?.missions || []).map(mission=>({ ...mission, moves:(mission.moves || []).map(move=>{
-    if(move.status==='READY'&&saturated)return {...move,queueObservation:{code:'NOVA_PLANNING_RECOVERY_CAPACITY'}};
     if (move.status!=='RESERVED') return move;
     const a=assignments.get(JSON.stringify([mission.id,move.key]));
     if (a?.state==='INTERRUPTED' && a.outcome!=='PLANNING_DEFERRED') return {...move,executorObservation:{kind:'BLOCKED',code:'NOVA_LEASE_RECONCILIATION_REQUIRED'}};
@@ -332,6 +338,7 @@ export function withObservedBoardExecutors(view, getNovaMission, {now=Date.now()
       if(a?.state==='INTERRUPTED') return unobserved();
       if(!execution.executionLeaseActive) return {...move,executorObservation:{kind:'QUEUED',code:'NOVA_EXECUTOR_QUEUED'}};
     }
+    if(a?.state==='INTERRUPTED' && a.handoff?.planning_deferred_code==='WAITING_OPERATOR' && !execution.hasUncertainOutcome) return {...move,executorObservation:{kind:'OPERATOR',code:'NOVA_OPERATOR_DECISION_REQUIRED'}};
     if(execution.status!=='BLOCKED') return move;
     const modelCode=String(execution.planningBlocker?.code || '');
     const executorObservation=execution.hasUncertainOutcome ? {kind:'BLOCKED',code:'NOVA_OUTCOME_UNKNOWN'}
@@ -364,7 +371,6 @@ export function boardMissionPlan(mission, { comments = [], skills = [], language
   const running = nodes.some(n => n.status === 'RUNNING');
   const executorBlock = moves.find(m=>m.status==='RESERVED' && m.executorObservation)?.executorObservation || null;
   const ready = moves.some(m => m.status === 'READY');
-  const waitingCapacity=moves.some(m=>m.status==='READY'&&m.queueObservation?.code==='NOVA_PLANNING_RECOVERY_CAPACITY');
   // Age is time since the oldest observed move in this state, not the age of
   // the current poll or proof that a reserved executor's lease is stale.
   const ageFor = status => {
@@ -373,19 +379,33 @@ export function boardMissionPlan(mission, { comments = [], skills = [], language
     return timestamps.length ? Math.floor((now - Math.min(...timestamps) * 1000) / 1000) : null;
   };
   const ageSeconds = running || executorBlock ? ageFor('RESERVED') : held ? ageFor('HELD') : ready ? ageFor('READY') : null;
-  const pickup = mission.status !== 'ACTIVE' ? null
+  // The planner's part of the goal: a new plan for a failed step, or the check that the finished steps meet the goal.
+  const p = mission.pursuit, live = moves.filter(m => m.status !== 'SUPERSEDED');
+  const failedMove = live.find(m => m.status === 'FAILED');
+  const checking = mission.status === 'ACTIVE' && mission.goal_check === 'PENDING' && live.length > 0 && live.every(m => m.status === 'VERIFIED');
+  const planner = !running && !executorBlock && (mission.status === 'NEEDS_REPLAN' || checking) && !ready
+    ? p?.state === 'STOPPED'
+      ? { state: 'AURA_PICKUP_PENDING', cause: 'WAITING_OPERATOR', ageSeconds: null, stale: null,
+        next: (checking ? 'All steps are verified, but the goal itself is not confirmed: ' : 'A step failed and Aura has no further plan: ') + (p.error || 'unknown') + '. Try the step again, confirm the goal or end it.' }
+      : { state: 'AURA_PICKUP_PENDING', cause: checking ? 'VERIFYING_GOAL' : 'REPLANNING', ageSeconds: failedMove ? ageFor('FAILED') : null, stale: null,
+        next: (checking ? 'All steps are verified. Aura checks them against the goal.' : 'Aura makes a new plan for the failed step.') + (p?.error ? ' Last attempt: ' + p.error : '') }
+    : null;
+  const pickup = mission.paused_at && ['ACTIVE', 'NEEDS_REPLAN'].includes(mission.status)
+    ? { state: 'AURA_PICKUP_PENDING', cause: 'OPERATOR_PAUSED', ageSeconds: null, stale: null, next: 'The operator paused this goal. Nothing new starts until it is resumed.' }
+    : planner ? planner : mission.status !== 'ACTIVE' ? null
     : running ? { state: 'AURA_PICKED_UP', cause: 'MOVE_RESERVED', ageSeconds, stale: null, next: 'Aura has the mission graph and an executor holds a move.' }
     : executorBlock ? { state:'AURA_PICKED_UP', cause:executorBlock.kind==='MODEL' ? 'WAITING_MODEL' : executorBlock.kind==='OPERATOR' ? 'WAITING_EXECUTOR_OPERATOR' : executorBlock.kind==='DEFERRED' ? 'WAITING_PLANNING_RECOVERY' : executorBlock.kind==='QUEUED' ? 'WAITING_EXECUTOR' : 'EXECUTOR_BLOCKED',
       ageSeconds, stale:null, next:(executorBlock.kind==='DEFERRED' ? 'Reserved executor deferred planning: ' : executorBlock.kind==='QUEUED' ? 'Reserved move has no execution observed: ' : 'Reserved executor is blocked: ')+executorBlock.code+'. Preserve the assignment; do not retry an uncertain action.' }
     : held ? { state: 'AURA_PICKUP_PENDING', cause: 'WAITING_OPERATOR_APPROVAL', ageSeconds, stale: null, next: 'Mission graph exists; a move waits for the operator.' }
-    : waitingCapacity ? {state:'AURA_PICKUP_PENDING',cause:'WAITING_PLANNING_RECOVERY',ageSeconds,stale:null,next:'Nova has three parked planning bindings and is waiting for recovery. Other authorized agents may pick a ready move.'}
     : ready ? { state: 'AURA_PICKUP_PENDING', cause: 'QUEUED_FOR_EXECUTOR', ageSeconds, stale: ageSeconds === null ? null : ageSeconds > 600, next: 'Mission graph exists; waiting for an executor to take the next move.' }
     : { state: 'AURA_PICKUP_PENDING', cause: 'NO_READY_MOVE', ageSeconds: null, stale: null, next: 'No ready move observed; inspect blockers and dependencies before retrying.' };
   return { strategicGoalId: id, id, title: productNames(mission.title), objective: productNames(mission.objective),
+    ...(mission.paused_at ? { pausedAt: new Date(mission.paused_at * 1000).toISOString() } : {}),
     intuition: productNames(mission.intuition || mission.objective), intuitionId: null, status: mission.status,
     progress: { done: nodes.filter(n => n.status === 'VERIFIED').length, total: active.length },
     needsApproval: mission.status === 'ACTIVE' && held ? [{ kind: 'operator', label: language === 'sv' ? 'Ditt godkännande' : 'Your approval' }] : [],
-    nodes, changes: [], comments: comments.filter(c => !c.nodeKey),
+    nodes, changes: (mission.replans || []).map(r => ({ at: Number.isFinite(r.created_at) ? new Date(r.created_at * 1000).toISOString() : null, reason: productNames(r.reason || null), replaced: r.failed_key || null, replacement: r.new_keys?.join(', ') || null })),
+    ...(mission.goal_check ? { goalCheck: { state: mission.goal_check, reason: productNames(mission.goal_check_reason || null) } } : {}), comments: comments.filter(c => !c.nodeKey),
     abilities: available ? gapSummary(open, language) : null,
     ...(pickup ? { pickup } : {}) };
 }

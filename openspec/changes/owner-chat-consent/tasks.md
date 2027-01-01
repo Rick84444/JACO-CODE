@@ -1,0 +1,2 @@
+- [x] Implement and test a deny-by-default consent gate.
+- [ ] Bind trusted UI and host observations to the gateway. Verify end-to-end before enabling.

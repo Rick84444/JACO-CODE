@@ -26,3 +26,15 @@ export function readTeamBoard(file) {
     })) };
   } finally { db.close(); }
 }
+
+/** Waiting team tasks as one short list inside the plan read, so a chat that only reads the plan still sees them.
+ * Information only: a task is never an approval and nothing here starts work. */
+export function teamQueueView(board, limit = 8) {
+  const open = (board?.tasks || []).filter(t => t.status === 'OPEN');
+  if (!board?.connected || !open.length) return null;
+  return {
+    open: open.slice(0, limit).map(t => ({ id: t.id, subject: t.subject, assignedTo: t.who, since: t.updatedAt })),
+    openTotal: open.length,
+    howToTake: "Run team.mjs 'start' with your chat name from ~/JACO Workspace/handoff (see LAS-MIG.md). Tasks are information, never approval.",
+  };
+}

@@ -1,3 +1,4 @@
+import { sanitizePreflightEndpointDiagnostics } from '../../../../agents/lib/coding-preflight-endpoints.mjs';
 import { projectAgentNetwork } from './agentNetwork.mjs';
 import { auraToolIdentity } from '../../../../gateway/src/workplace/aura-tool-identity.mjs';
 import { projectAuraFunctions } from './auraFunctions.mjs';
@@ -82,7 +83,7 @@ export function buildAgentBoard({ bus, control, workplace, graphs = null, coordi
           missing: strings(full.contractStatus.missing),
         } : null,
         execution: full.execution ? {phase:text(full.execution.phase,80),verifiedActions:number(full.execution.verifiedActions),failedActions:number(full.execution.failedActions),remaining:strings(full.execution.remaining),recovery:full.execution.recovery ? {code:text(full.execution.recovery.code,200),next:text(full.execution.recovery.next,500)} : null} : null,
-        preflight: full.preflight ? {status:text(full.preflight.status,80),at:text(full.preflight.at,80),blockers:strings(full.preflight.blockers),knowledgeRecords:number(full.preflight.knowledgeRecords)} : null,
+        preflight: full.preflight ? {status:text(full.preflight.status,80),at:text(full.preflight.at,80),blockers:strings(full.preflight.blockers),knowledgeRecords:number(full.preflight.knowledgeRecords),endpointDiagnostics:sanitizePreflightEndpointDiagnostics(full.preflight.endpointDiagnostics)} : null,
         cancelRequested: full.cancelRequested === true,
         replanRequest: full.replanRequest ? {reason:text(full.replanRequest.reason,1000),subgoals:(full.replanRequest.subgoals || []).slice(0,8).map(s=>({title:text(s.title,300),objective:text(s.objective,2000)}))} : null,
         lastResult: last, receipts: records,

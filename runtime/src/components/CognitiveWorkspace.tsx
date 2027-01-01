@@ -31,7 +31,7 @@ interface Props {
   // observed blocker, never a guessed failure. Absent means unobserved, shown as such.
   systemStatus?: { seer: string; nova: string; degraded: boolean };
 }
-const views=[['conversation',MessageSquare,'Samtal'],['agents',Bot,'Driftstatus'],['code',Code2,'Kod'],['connections',PlugZap,'Anslutningar'],['economy',CircleDollarSign,'Ekonomi'],['preview',Eye,'Förhandsvisa'],['evidence',ShieldCheck,'Belägg'],['gameboard',GameboardMark,'Spelplan'],['voice',Smartphone,'WhatsApp']] as const;
+const views=[['conversation',MessageSquare,'Samtal'],['agents',Bot,'Driftstatus'],['code',Code2,'Kod'],['connections',PlugZap,'Anslutningar'],['economy',CircleDollarSign,'Ekonomi'],['preview',Eye,'Förhandsvisa'],['evidence',ShieldCheck,'Belägg'],['gameboard',GameboardMark,'Intelligens Connect'],['voice',Smartphone,'WhatsApp']] as const;
 const tools=[['explorer',Folder,'Projektfiler'],['source-control',GitBranch,'Git & ändringar'],['tools',Wrench,'Verktyg'],['skills',BookOpen,'Färdigheter'],['providers',PlugZap,'Modellanslutningar'],['devices',MonitorSmartphone,'Enheter'],['health',HeartPulse,'Computer Health']] as const;
 
 const EN_LABELS: Record<string, string> = {
@@ -41,7 +41,7 @@ const EN_LABELS: Record<string, string> = {
   "Anslutningar": "Connections",
   "Förhandsvisa": "Preview",
   "Belägg": "Evidence",
-  "Spelplan": "Gameboard",
+  "Intelligens Connect": "Intelligence Connect",
   "Arbetsyta": "Workspace",
   "Projektfiler": "Project files",
   "Git & ändringar": "Git & changes",
@@ -177,7 +177,7 @@ export function CognitiveWorkspace(props:Props) {
         <div className="cognitive-contextbar">
           {props.status.tone !== 'idle' && <div className="cognitive-status" data-tone={props.status.tone} role="status"><span/>{L(props.status.label)}</div>}
           <nav className="cognitive-stage-switcher" aria-label={tr('Arbetsyta','Workspace')}>
-            {([['stage', Eye, 'Arbete'], ['agents', Bot, 'Driftstatus'], ['code', Code2, 'Kod'], ['preview', Eye, 'Förhandsvisa'], ['evidence', ShieldCheck, 'Belägg'], ['connections', PlugZap, 'Anslutningar'], ['economy', CircleDollarSign, 'Ekonomi'], ['gameboard', GameboardMark, 'Spelplan']] as const).map(([view, Icon, label]) =>
+            {([['stage', Eye, 'Arbete'], ['agents', Bot, 'Driftstatus'], ['code', Code2, 'Kod'], ['preview', Eye, 'Förhandsvisa'], ['evidence', ShieldCheck, 'Belägg'], ['connections', PlugZap, 'Anslutningar'], ['economy', CircleDollarSign, 'Ekonomi'], ['gameboard', GameboardMark, 'Intelligens Connect']] as const).map(([view, Icon, label]) =>
               <button key={view} type="button" title={L(label)+(({stage:1,code:2,preview:3,evidence:4} as Record<string,number>)[view] ? ' · Ctrl/Cmd+Shift+'+({stage:1,code:2,preview:3,evidence:4} as Record<string,number>)[view] : '')} aria-pressed={props.canvas===view || (view==='stage' && props.canvas==='conversation')} onClick={()=>props.onCanvas(view)}><Icon size={14}/><span>{L(label)}</span></button>)}
           </nav>
           <button type="button" className="cognitive-mobile-focus" onClick={()=>props.onCanvas(showStage?'conversation':'stage')}>

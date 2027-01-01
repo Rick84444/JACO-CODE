@@ -298,7 +298,7 @@ const server = createServer(async (req, res) => {
         method: req.method,
         headers: { 'content-type': 'application/json', authorization: String(req.headers.authorization || '') },
         ...(post ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(20000), redirect: 'error',
       }).catch(() => null);
       if (!upstream) return writeJson(res, 502, { success: false, error: 'HUB_RUNTIME_UNAVAILABLE' }, requestId);
       return writeJson(res, upstream.status, await upstream.json().catch(() => ({ success: false, error: 'HUB_RUNTIME_BAD_RESPONSE' })), requestId);

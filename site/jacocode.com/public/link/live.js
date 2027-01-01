@@ -188,7 +188,7 @@ async function send(event) {
       aura.push({ id: crypto.randomUUID(), at: new Date().toISOString(), whole: true, from: 'Aura', to: [], text: r.reply || r.text || t('Aura svarade inte.', 'Aura did not answer.') });
       $('sent').textContent = '';
     } else {
-      const r = await call('POST', '/api/aura/workbench/link/memory/write', { text: noteFor(to, words), kind: 'note', chat: 'Rick', goalId: '' });
+      const r = await call('POST', '/api/aura/workbench/link/memory/write', { text: noteFor(to, words), kind: 'note', chat: 'Rick', goalId: '', to: to === 'alla' ? ['Claude', 'ChatGPT', 'Meta Muse'] : [to] });
       if (r.entry) notes = [...notes, r.entry]; $('words').value = '';
       $('sent').textContent = t('Skickat. Agenterna läser det nästa gång de startar.', 'Sent. The agents read it the next time they start.');
     }

@@ -1,0 +1,2 @@
+- [x] Exercise timeout and late response in host tests.
+- [ ] Verify on Windows before release.

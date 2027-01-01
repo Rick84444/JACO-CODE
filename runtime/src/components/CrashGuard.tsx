@@ -38,3 +38,33 @@ export class CrashGuard extends React.Component<{ children: ReactNode }, State> 
     );
   }
 }
+
+// A boundary for one view or widget: if it throws while rendering, only that spot shows a short notice with a
+// retry, and the rest of the app (chat, navigation, other widgets) keeps working.
+type ViewState = { error: Error | null };
+export class ViewGuard extends React.Component<{ children: ReactNode; label: string }, ViewState> {
+  declare props: { children: ReactNode; label: string };
+  declare setState: (patch: Partial<ViewState>) => void;
+  state: ViewState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ViewState {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`JACO view "${this.props.label}" failed`, error, info.componentStack);
+    if (isStaleBuildError(error)) reloadForNewBuild();
+  }
+
+  render() {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return (
+      <div role="alert" data-testid="view-guard" style={{ padding: 16, color: '#eaebed', background: '#1c1d1f', border: '1px solid #374151', borderRadius: 8, margin: 12 }}>
+        <div style={{ fontWeight: 600, marginBottom: 4 }}>{this.props.label} could not be shown</div>
+        <p style={{ color: '#bdbec0', marginBottom: 8 }}>The rest of JACO still works and your missions are safe. {error.name}: {error.message}</p>
+        <button type="button" onClick={() => this.setState({ error: null })} style={{ padding: '6px 12px', borderRadius: 6, background: '#2563eb', color: '#fff', border: 0 }}>Try again</button>
+      </div>
+    );
+  }
+}

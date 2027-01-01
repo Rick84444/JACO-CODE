@@ -60,6 +60,11 @@ export function hintFor(receipt) {
   return null;
 }
 
+// The step number the answer cites as [#n]. The runtime numbers a mission's actions across all its runs and checks each
+// citation by that number, so the model must see the same one: counted per run, [#1] after a restart or a correction
+// pointed at the first run's result, and a correct answer was judged against the wrong evidence (observed 2026-12-29).
+const missionStep = (actionId, fallback) => Number(/:turn:(\d+)$/.exec(String(actionId || ''))?.[1]) || fallback;
+
 export function receiptForModel(n, receipt) {
   const result = receipt?.result && typeof receipt.result === 'object' ? { ...receipt.result } : receipt?.result;
   if (result && typeof result === 'object') { delete result.receipt; delete result.evidenceRefs; }
@@ -74,7 +79,9 @@ export function introMessage(mission, extra = {}) {
     `Mission id: ${mission.id}. Now: ${new Date().toISOString()}.`,
     `Allowed tools: ${(mission.allowedTasks || []).join(', ') || 'see the function list'}.`,
     ...(mission.steering ? [`Latest operator direction (revision ${mission.steering.revision}; within the existing mission contract only): ${clip(mission.steering.instruction, 2000)}`] : []),
-    ...(mission.receipts?.length ? [`Steps already done in earlier runs (newest last): ${clip(mission.receipts.slice(-8).map((r, i) => ({ n: i + 1, type: r.type, input: r.input, ok: r.ok, error: r.error || undefined })), 3000)}`] : []),
+    ...(mission.receipts?.length ? [`Steps already done in earlier runs (newest last; cite one as [#n] with its n): ${clip(redactDeep(mission.receipts.slice(-8).map((r, i, shown) => ({ n: missionStep(r.actionId, mission.receipts.length - shown.length + i + 1), type: r.type, input: r.input, ok: r.ok, error: r.error || undefined, ...(r.ok && r.result?.output ? { output: clip(r.result.output, 500) } : {}) }))), 6000)}`] : []),
+    // Without the rejected claims and why, a correction run repeated the whole task and the same mistake.
+    ...(mission.answerReview ? [`Your last answer was checked and not accepted. Correct these claims; use the results you already have where they are enough: ${clip(mission.answerReview, 3000)}`] : []),
     // The agent's home (notes and memory) is allowed more room than the other extras.
     ...Object.entries(extra).filter(([, v]) => v != null).map(([k, v]) => `${k}: ${clip(v, /^Your home/.test(k) ? 16000 : 4000)}`),
     'Work step by step with the tools. After each result decide the next step. If a step fails or is refused, read why and try a different approach. When the goal is achieved, call complete with the answer for the operator; call blocked when no allowed tool can make progress, when the goal is ambiguous, or when you have tried two different approaches without getting closer. In blocked, write one concrete question the operator can answer.',
@@ -285,7 +292,7 @@ export async function runAgentMission({
   const recoverStalledStrategy = reason => {
     // Graph missions have a bounded, durable SEER repair path, preserving the
     // original contract, approval constraints, receipts and replan budget.
-    if (mission.source === 'seer-mission-graph' && mission.metadata?.parent?.graphId) {
+    if (['seer-mission-graph', 'gameboard'].includes(mission.source) && mission.metadata?.parent?.graphId) {
       return end({ replanRequested: true, recovery: 'REPLAN_GRAPH', reason },
         { replanRequest: { reason, subgoals: [] } });
     }
@@ -588,7 +595,7 @@ export async function runAgentMission({
         const updated = await client.finish(mission.id, { ...lease, actionId: begun.id, receipt });
         receipts.push(receipt);
         await onReceipt(receipt, begun, updated);
-        reply_(receiptForModel(steps, receipt));
+        reply_(receiptForModel(missionStep(begun.id, steps), receipt));
         stuck.record({ name: stuckActionName(begun.type, begun.data), args: begun.data, inputHash: hashTaskInput(begun.data), ok: receipt.ok, result: receipt.result, error: receipt.error });
         if (!nudge) { const verdict = stuck.check(); if (verdict.stuck) nudge = verdict; }
         if (updated) mission = updated;

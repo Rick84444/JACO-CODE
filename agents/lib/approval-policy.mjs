@@ -37,10 +37,10 @@ export const OUTGOING_SPEND = /\b(pay|payment|payout|purchase|buy|subscri(be|pti
 const AMBIGUOUS_SPEND_TERM = /\b(transfer|wallet|withdraw|charge)\b|överför/i;
 const FINANCIAL_CONTEXT = /[$€£]|\bUSD\b|\bSEK\b|\bEUR\b|\bGBP\b|\bmoney\b|\bfunds?\b|\bbank\b|\baccount\b|\bcredit card\b|\bcard number\b|\binvoice\b|\bpengar\b|\bkonto\b|\bkort\b/i;
 const TRANSIENT = /fetch failed|NOVA_LEASE_BUSY|timeout|timed out|ECONNRESET|ECONNREFUSED|UNBALANCED_JSON|EMPTY_CONTENT|all_providers_failed|\b429\b|\b503\b/i;
-const POLICY_BLOCK = /PAYMENT|SECRET_POLICY|ORIGIN_DENIED|Payment Required|SPEND|MANDATE|OPERATOR_APPROVAL_REQUIRED/i;
+export const POLICY_BLOCK = /PAYMENT|SECRET_POLICY|ORIGIN_DENIED|Payment Required|SPEND|MANDATE|OPERATOR_APPROVAL_REQUIRED/i;
 // An exhausted coding budget only re-blocks on the next turn: an automated resume never extends it
 // (novaMissionControl.resolve), so resuming it would only spend a planner call.
-const BUDGET_EXHAUSTED = /CODING_CONTRACT_\w*(BUDGET|DURATION)_EXCEEDED/;
+export const BUDGET_EXHAUSTED = /CODING_CONTRACT_\w*(BUDGET|DURATION)_EXCEEDED/;
 const CAPABILITY_GAP = /PLANNER_BLOCKED|UNKNOWN_TASK_TYPE|WORKER_KEY_MISSING/;
 
 // An unchanged failure cannot be fixed by replaying the same command.
@@ -117,11 +117,26 @@ export function updateApprovalPolicy({ level, extraBlocked, reason, actor }, { e
 const LLM_API = /\b(deepseek|groq|openai|ollama|openrouter|anthropic|claude|gemini|qwen|mistral|hugging ?face|llm|språkmodell|language model|inference|tokens?|api[- ]?(keys?|nycklar|nyckel|kostnad(er)?|costs?|usage|credits?|saldo|balance))\b/i;
 const withoutLlmApi = text => String(text || '').split(/[.!?;,\n]+|\b(?:and|then|och|sedan|därefter)\b/i).filter(clause => clause && !LLM_API.test(clause)).join('. ');
 
+// What the operator asks for, not which words the goal contains: "help us get paying members" or "fix the buy button"
+// orders no payment. A clause that starts with the order itself ("pay the invoice", "please buy", "köp en domän") does.
+// The payment itself is stopped per action by spendGuard.mjs and operator-action-guard.mjs, whatever the goal says.
+const ASKING = /^(?:[\s\-*•\d.)]+|(?:please|kindly|go|vänligen|snälla|aura|jaco|now|nu|also|också)\s+|(?:can|could|would) you\s+|(?:kan|kunde|skulle) du\s+|(?:i|we) (?:want|need|have) (?:you )?to\s+|(?:i|we)(?:'d| would) like (?:you )?to\s+|(?:jag|vi) vill att du\s+|(?:jag|vi) (?:vill|ska|behöver|måste)\s+|(?:du ska|you should|you must|help me(?: to)?|hjälp mig(?: att)?|let's)\s+)+/i;
+const PAY_ORDER = /^(?:pay|purchase|buy|subscribe|top[- ]?up|send (?:money|funds)|refund|betala?|köpa?|inköp|prenumerera?|beställa?|utbetala?|återbetala?)(?![\p{L}\p{N}-])/iu;
+// The same order said with a noun: "make a payment", "renew the subscription", "gör en betalning".
+const NOUN_ORDER = /^(?:(?:make|send|complete|arrange|place|authori[sz]e|gör|skicka|genomför|lägg)\s+(?:\S+\s+){0,3}?(?:payment|purchase|order|payout|refund|betalning|beställning|köp|utbetalning)|(?:renew|upgrade|start|extend|förnya|uppgradera|teckna|förläng)\s+(?:\S+\s+){0,3}?(?:subscription|licen[sc]e|membership|domain|paid plan|prenumeration\p{L}*|abonnemang\p{L}*|licens\p{L}*|domän\p{L}*))(?=\s*$|\s+(?:of|for|to|from|with|on|before|until|now|till|åt|för|på|av|hos|från|innan|nu|\d|[$€£]))/iu;
+const MOVE_ORDER = /^(?:transfer|withdraw|charge|överföra?)(?![\p{L}\p{N}-])/iu;
+const ordersPayment = goal => String(goal || '').split(/[.!?;:,\n]+|\b(?:and|then|och|sedan|därefter)\b/i).some(part => {
+  const clause = part.replace(ASKING, '').trim();
+  return ((PAY_ORDER.test(clause) || NOUN_ORDER.test(clause)) && !LLM_API.test(clause)) || (MOVE_ORDER.test(clause) && FINANCIAL_CONTEXT.test(clause));
+});
+const spendWords = text => OUTGOING_SPEND.test(text) || (AMBIGUOUS_SPEND_TERM.test(text) && FINANCIAL_CONTEXT.test(text));
+const matchesExtra = (text, extraBlocked) => extraBlocked.some(pattern => { try { return new RegExp(pattern, 'i').test(text); } catch { return text.includes(pattern); } });
+
 function spendRelated(mission, extraBlocked = []) {
-  const text = withoutLlmApi([mission.goal, ...(mission.receipts || []).map(r => `${r?.type || ''} ${r?.expectedOutcome || ''}.`)].join(' '));
-  if (OUTGOING_SPEND.test(text)) return true;
-  if (AMBIGUOUS_SPEND_TERM.test(text) && FINANCIAL_CONTEXT.test(text)) return true;
-  return extraBlocked.some(pattern => { try { return new RegExp(pattern, 'i').test(text); } catch { return text.includes(pattern); } });
+  // Reading or editing code about payments moves no money; only steps that act on something outside are looked at.
+  const acts = (mission.receipts || []).filter(r => !READ_ONLY_TASKS.has(r?.type) && !VERIFIED_CODE_TASKS.has(r?.type))
+    .map(r => `${r?.type || ''} ${r?.expectedOutcome || ''}.`).join(' ');
+  return ordersPayment(mission.goal) || spendWords(withoutLlmApi(acts)) || matchesExtra(`${mission.goal || ''} ${acts}`, extraBlocked);
 }
 
 // Returns { decision, note } or null (leave it for the operator).
@@ -130,6 +145,9 @@ function spendRelated(mission, extraBlocked = []) {
 // evidence: Nova gets the review (mission.answerReview) and corrects the answer once; a second failed
 // check goes to the operator.
 export const CLAIM_RESUME_NOTE = 'auto-resumed: answer contradicted by its own evidence';
+// A step of a Gameboard goal is sent back this many times when its answer does not show the result; then the board
+// replans the step (novaBoardAgent.mjs) instead of leaving it for the operator.
+export const BOARD_CORRECTIONS = 2;
 
 // The graph is a strategy projection, not a second approval authority.
 export function graphAllowsAutomaticCompletion(mission, graph) {
@@ -154,6 +172,13 @@ export function autoResolution(mission = {}, { level = 0, autoResumes = 0, lastE
     if (!graphAllowsAutomaticCompletion(mission, graph)) return null;
     if (mission.source === 'seer-mission-graph' && mission.contract?.execution?.autonomous === false) return null;
     const done = receipts.filter(r => r?.ok === true);
+    // A Gameboard step is done when its answer cites verified steps and nothing speaks against the objective.
+    if (mission.source === 'gameboard' && (!done.length || !evidence?.cited?.length || evidence.ok !== true || claimCheck?.ok !== true)) {
+      return claimResumes < BOARD_CORRECTIONS ? { decision: 'resume', note: `${CLAIM_RESUME_NOTE}: the result of the step is not shown yet` } : null;
+    }
+    // Citing a verified receipt does not show that the objective was reached. Only a judge's explicit "met" confirms the
+    // step; a missing, old or partial verdict leaves it to the operator.
+    if (mission.source === 'gameboard' && claimCheck?.objective?.verdict !== 'met') return null;
     if (!done.length || done.some(r => r.verified !== true)) return null;
     // An answer that cites a step that does not exist or is unverified goes to the operator.
     if (evidence?.cited?.length && evidence.ok !== true) return null;
@@ -178,7 +203,7 @@ export function autoResolution(mission = {}, { level = 0, autoResumes = 0, lastE
     // Graph repair owns the next approach after an explicit replan request.
     // The completion resolver must not simultaneously restart the old child.
     if (mission.replanRequest) return null;
-    if (mission.source === 'seer-mission-graph' && Number(mission.failures || 0) >= Number(mission.contract?.budget?.max_failures || 3) && receipts.some(r=>r.ok===false && !r.outcomeUnknown)) return null;
+    if (['seer-mission-graph', 'gameboard'].includes(mission.source) && Number(mission.failures || 0) >= Number(mission.contract?.budget?.max_failures || 3) && receipts.some(r=>r.ok===false && !r.outcomeUnknown)) return null;
     const error = String(lastError || [...receipts].reverse().find(r => r?.error)?.error || '');
     // A missing capability or a planner refusal is not transient. Replaying the unchanged
     // mission cannot grant a tool; level 5 must not turn it into an infinite resume loop.
@@ -208,7 +233,8 @@ export function autoResolution(mission = {}, { level = 0, autoResumes = 0, lastE
 
 // Non-mission gates (typed jobs, staged MCP sources): approved from level 4 / 5, never when spend-related.
 export function autoApproveGate(kind, description = '', { level = 0, extraBlocked = [] } = {}) {
-  if (spendRelated({ goal: description, receipts: [] }, extraBlocked)) return false;
+  // A job or source describes the action itself, so every spend word in it counts.
+  if (spendWords(withoutLlmApi(description)) || matchesExtra(description, extraBlocked)) return false;
   if (kind === 'JOB') return level >= 4;
   if (kind === 'MCP_SOURCE') return level >= 5;
   return false;

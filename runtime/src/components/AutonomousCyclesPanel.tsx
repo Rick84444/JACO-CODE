@@ -52,11 +52,8 @@ export function AutonomousCyclesPanel() {
   const [record,setRecord]=useState<CycleStatus|null>(null);
   const [error,setError]=useState<string|null>(null);
   const [loading,setLoading]=useState(false);
-  const [lease,setLease]=useState<{id:string;expiresAt:string}|null>(null);
   const [live,setLive]=useState<LeasedCycleStatus|null>(null);
-  const [leaseBusy,setLeaseBusy]=useState(false);
   const [leaseError,setLeaseError]=useState<string|null>(null);
-  const [leaseNotice,setLeaseNotice]=useState<string|null>(null);
   const readLease=useCallback(async (signal?:AbortSignal)=>{
     try {
       const response=await fetch('/api/continuum/autonomous-cycles/status',{
@@ -67,31 +64,6 @@ export function AutonomousCyclesPanel() {
       if(!signal?.aborted){setLive(result);setLeaseError(null)}
     } catch(e){if(!signal?.aborted)setLeaseError(e instanceof Error?e.message:'Continuum is unreachable.')}
   },[]);
-  const mutateLease=useCallback(async (operation:'lease'|'run'|'stop')=>{
-    setLeaseBusy(true);setLeaseError(null);setLeaseNotice(null);
-    try {
-      const id=live?.run?.leaseId||lease?.id;
-      const current=record?.summary?.cycles||0;
-      const body=operation==='lease'?{durationMs:5*60_000}:operation==='run'?{
-        leaseId:lease?.id,operationId:`ide-${crypto.randomUUID()}`,until:Math.min(33,current+3),
-      }:{leaseId:id,reason:'operator stopped in IDE'};
-      const response=await fetch(`/api/continuum/autonomous-cycles/${operation}`,{
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
-      });
-      const result=await readAuraResponse(response);
-      if(operation==='lease'){
-        if(!result.lease?.id)throw Error('Lease ID missing.');
-        setLease({id:result.lease.id,expiresAt:result.lease.expiresAt});
-        setLeaseNotice('Execution lease created: one local mission, 0 USD cloud budget.');
-      } else {
-        setLeaseNotice(operation==='run'?'Run started. The journal updates automatically.':'Stop requested; unknown outcome is blocked.');
-      }
-      await readLease();
-    } catch(e){setLeaseError(e instanceof Error?e.message:'Could not change run leash.');}
-    finally {setLeaseBusy(false)}
-  },[lease,live,readLease,record?.summary?.cycles]);
-
-
   const refresh=useCallback(async (signal?:AbortSignal) => {
     setLoading(true);
     try {
@@ -139,28 +111,20 @@ export function AutonomousCyclesPanel() {
     </header>
     <div className="rounded-lg border border-neutral-800/70 bg-[#202123] p-3 space-y-2" data-testid="cognitive-lease-controls">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong className="text-sm">Continuum Execution Leash</strong>
+        <strong className="text-sm">Cognitive Lab</strong>
         <span className="text-xs text-neutral-300">{live?.state||'Not connected'} · Deterministic lab only</span>
       </div>
-      <p className="text-xs text-neutral-300">A run changes only the lab's local .jaco workspace. Requires a real Continuum lease; no automatic GitHub merge or cloud spend.</p>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={leaseBusy||live?.state==='RUNNING'||live?.state==='STOPPING'||live?.state==='RECONCILIATION_REQUIRED'||live?.state==='UNAVAILABLE'} onClick={()=>void mutateLease('lease')} className="px-3 py-2 border border-neutral-700 text-xs rounded disabled:opacity-40">Grant 5 min lease</button>
-        <button type="button" disabled={leaseBusy||!lease||!live||live.state==='RUNNING'||live.state==='STOPPING'||live.state==='RECONCILIATION_REQUIRED'||live.state==='UNAVAILABLE'||record?.state==='COMPLETED'} onClick={()=>void mutateLease('run')} className="px-3 py-2 rounded bg-neutral-800/70 text-xs disabled:opacity-40">Run next 3 cycles</button>
-        <button type="button" disabled={leaseBusy||!live?.run?.leaseId||!['RUNNING','STOPPING'].includes(live?.state||'')} onClick={()=>void mutateLease('stop')} className="px-3 py-2 border border-red-900 text-red-200 text-xs rounded disabled:opacity-40">Stop</button>
-      </div>
-      {lease && <p className="text-xs text-neutral-400 break-all">Lease {lease.id} · Expires {formattedTime(lease.expiresAt)}</p>}
+      <p className="text-xs text-neutral-300">Active automatically when JACO starts. A run changes only the lab's local .jaco workspace; no GitHub merge or cloud spend. Runtime pause or emergency stop halts it.</p>
       {live?.run && <p className="text-xs text-neutral-300 break-words">Operation {live.run.operationId} · Completed cycle {live.run.lastCompletedCycle}/{live.run.targetCycle}{live.run.receiptRef?` · Local receipt ${live.run.receiptRef}`:''}</p>}
       {live?.state==='UNAVAILABLE' && <p role="status" className="text-xs text-amber-200">The development engine is not present in this installation. Continuum and the IDE still work; the full JACO source installation is required to run the lab.</p>}
       {live?.state==='RECONCILIATION_REQUIRED' && <p role="alert" className="text-xs text-amber-200">Unknown outcome after stop/crash. No automatic rerun. Requires manual reconciliation of journal and lease.</p>}
-      {leaseNotice && <p role="status" className="text-xs text-neutral-200">{leaseNotice}</p>}
       {leaseError && <p role="alert" className="text-xs text-amber-300">Continuum: {leaseError}. A connected IDE session or valid gateway authentication may be required.</p>}
     </div>
     {error && <div role="alert" className="rounded border border-amber-800 bg-amber-950/30 p-3 text-xs text-amber-200">Cannot verify the local journal: {error}. Earlier observations are not current status.</div>}
     {!record&&!error && <p role="status" className="text-xs text-neutral-300">Reading local development journal…</p>}
     {record?.state==='NOT_STARTED' && <div className="rounded-lg border border-[#23445a] bg-[#232426] p-4 space-y-2">
       <p className="font-medium text-sm">No local cycle run recorded</p>
-      <p className="text-xs text-neutral-300">This view does not start runs or GitHub merges automatically. The following command creates a local, deterministic run journal in the workspace:</p>
-      <code className="block text-xs text-neutral-200 break-all rounded bg-[#131416] p-3">node agents/cognitive-lab/autonomous-cycles/run.mjs run</code>
+      <p className="text-xs text-neutral-300">The lab starts by itself with JACO. Results appear here after the first completed cycle.</p>
     </div>}
     {summary && <>
       <div className="rounded-lg border border-[#23445a] bg-[#1f2022] p-3 space-y-2">

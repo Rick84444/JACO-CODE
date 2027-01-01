@@ -8,7 +8,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as nodeTest from 'node:test';
-import { createMissionWorktrees } from './mission-worktree.mjs';
+import { createMissionWorktrees, pruneIdleWorktrees } from './mission-worktree.mjs';
 
 const note = message => {
   try { process.stderr.write(`[mission-worktree.test] ${message}\n`); } catch { /* stderr closed */ }
@@ -262,4 +262,67 @@ it('remove only unlinks proved borrowed dependencies and never follows an unrela
   fs.unlinkSync(linked);fs.symlinkSync(dependency,linked,'junction');
   assert.equal(api.remove({projectRoot,missionId:'borrowed'}).removed,true);
   assert.equal(fs.readFileSync(path.join(dependency,'marker.txt'),'utf8'),'keep source');
+});
+
+// prune: a pushed project (bare origin) so "pushed" can be told apart from "only on this computer".
+const pushedFixture = () => {
+  const f = fixture();
+  const origin = makeTempDir('jaco-origin-');
+  git(['init', '--bare'], origin);
+  git(['remote', 'add', 'origin', origin], f.projectRoot);
+  git(['push', 'origin', 'HEAD:refs/heads/main'], f.projectRoot);
+  git(['fetch', 'origin'], f.projectRoot);
+  return f;
+};
+const later = { now: Date.now() + 30 * 24 * 3600 * 1000, olderThanMs: 14 * 24 * 3600 * 1000 };
+
+it('prune removes an old clean pushed worktree, keeps its branch, and keeps young, active, dirty and unpushed ones', () => {
+  const { projectRoot, stateDir, api } = pushedFixture();
+  for (const id of ['old', 'active', 'dirty', 'unpushed']) api.ensure({ projectRoot, missionId: id });
+  fs.writeFileSync(path.join(api.pathFor('dirty'), 'edit.txt'), 'uncommitted\n');
+  fs.writeFileSync(path.join(api.pathFor('unpushed'), 'work.txt'), 'x\n');
+  git(['add', 'work.txt'], api.pathFor('unpushed'));
+  git(['commit', '-m', 'local only'], api.pathFor('unpushed'));
+  const young = api.prune({ isActive: id => id === 'active' });
+  assert.deepEqual(young.removed, []);
+  assert.ok(young.kept.every(item => item.reason === 'RECENT' || item.reason === 'ACTIVE'));
+  const dry = api.prune({ ...later, isActive: id => id === 'active', dryRun: true });
+  assert.deepEqual(dry.removed.map(i => i.missionId), ['old']);
+  assert.ok(fs.existsSync(api.pathFor('old')));
+  const result = api.prune({ ...later, isActive: id => id === 'active' });
+  assert.deepEqual(result.removed.map(i => i.missionId), ['old']);
+  const reasons = Object.fromEntries(result.kept.map(i => [i.missionId, i.reason]));
+  assert.equal(reasons.active, 'ACTIVE');
+  assert.equal(reasons.dirty, 'MISSION_WORKTREE_DIRTY');
+  assert.equal(reasons.unpushed, 'UNPUSHED_COMMITS:1');
+  assert.equal(fs.existsSync(path.join(stateDir, 'worktrees', 'old')), false);
+  assert.ok(fs.existsSync(api.pathFor('dirty')) && fs.existsSync(api.pathFor('unpushed')) && fs.existsSync(api.pathFor('active')));
+  assert.equal(gitRun(['rev-parse', '--verify', 'refs/heads/jaco/old'], projectRoot).status, 0);
+});
+
+it('prune keeps every worktree of a project that has no remote, and ignores folders that are not worktrees', () => {
+  const { projectRoot, stateDir, api } = fixture();
+  api.ensure({ projectRoot, missionId: 'local' });
+  fs.mkdirSync(path.join(stateDir, 'worktrees', 'stray'), { recursive: true });
+  const result = api.prune(later);
+  assert.deepEqual(result.removed, []);
+  assert.ok(fs.existsSync(api.pathFor('local')) && fs.existsSync(path.join(stateDir, 'worktrees', 'stray')));
+  assert.equal(result.kept.length, 2);
+});
+
+it('prune on a state directory without worktrees is a no-op', () => {
+  const stateDir = makeTempDir('jaco-state-');
+  assert.deepEqual(createMissionWorktrees({ stateDir }).prune(later), { removed: [], kept: [], bytesFreed: null });
+});
+
+it('a mission unused for the whole window is pruned and leaves the cache; a recently used one stays', () => {
+  const { projectRoot, api } = pushedFixture();
+  api.ensure({ projectRoot, missionId: 'finished' });
+  api.ensure({ projectRoot, missionId: 'busy' });
+  const cache = new Map([['finished', {}], ['busy', {}]]);
+  const lastUsed = new Map([['finished', Date.now()], ['busy', later.now - 1000]]);
+  const result = pruneIdleWorktrees(api, { cache, lastUsed, ...later });
+  assert.deepEqual(result.removed.map(i => i.missionId), ['finished']);
+  assert.deepEqual([...cache.keys()], ['busy']);
+  assert.equal(api.ensure({ projectRoot, missionId: 'finished' }).created, true);
 });

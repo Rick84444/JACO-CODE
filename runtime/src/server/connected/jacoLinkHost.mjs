@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
-import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement } from '../../../../site/jacocode.com/link-protocol.mjs';
+import { validateRemoteCall, validateAuraCallRequest, MAX_RESPONSE_BYTES, boundPlanResponse, makeLinkCapabilityAdvertisement, validateOwnerScreenIntent, validateOwnerScreenIntentRevoke, validateOwnerScreenCandidates, validateOwnerScreenSelection, validateOwnerScreenReadDispatch,validateOwnerScreenActionDispatch,ownerTaskScope,ownerImageScope } from '../../../../site/jacocode.com/link-protocol.mjs';
 
 const DEFAULT_ORIGIN = 'https://jacocode.com';
 // Cloudflare (jacocode.com) is the only production Link control plane: it owns account rooms,
@@ -74,13 +74,15 @@ const isLocal = input => {
  *   healthEveryMs?: number,
  *   heartbeatMs?: number,
  *   identityProvider?: (()=>Promise<{name:string, machineId:string}>)|null
- *   capabilityVersion?: (()=>string|Promise<string>)|null
+ *   capabilityVersion?: (()=>string|Promise<string>)|null,
+ *   mailProvider?: (()=>string[])|null,
+ *   ownerScreen?: {candidates:(args:any)=>Promise<any>,approve:(args:any)=>string,revoke:(id:string)=>any,read?:(args:any)=>Promise<any>,approveTask?:(args:any)=>string,action?:(args:any)=>Promise<any>}|null
  * }} [options]
  */
 export function createJacoLinkHost({
   file, localBaseUrl='http://127.0.0.1:3000', origin=DEFAULT_ORIGIN,
   fetchImpl=fetch, websocketFactory=(url,options)=>new WebSocket(url,options),
-  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, heartbeatMs=HEARTBEAT_MS, identityProvider=null, capabilityVersion=null,
+  onStatus=()=>{}, schedule=setTimeout, cancel=clearTimeout, wake=null, healthProvider=null, healthEveryMs=300_000, heartbeatMs=HEARTBEAT_MS, identityProvider=null, capabilityVersion=null, mailProvider=null, ownerScreen=null,
 }={}) {
   if(!file || !isLocal(localBaseUrl)) throw Error('LINK_REQUIRES_LOCAL_AURA');
   if(!TRUSTED_ORIGINS.has(origin))
@@ -90,6 +92,184 @@ export function createJacoLinkHost({
   let state='DISCONNECTED', error=null, socket=null, timer=null;
   let stopped=false, pendingCalls=0;
   const pendingAttention = new Map();
+  // Receipt-only, process-local inbox for the future native operator selection affordance.
+  // Never a screen grant; no HTTP route, model access, capture, or actuator call.
+  const ownerScreenInbox=new Map();
+  function pruneOwnerScreenInbox(){
+    const at=Date.now();
+    for(const [revision,row] of ownerScreenInbox)
+      if(row.expiresAtMs<=at||(row.intent&&row.intent.issuedAtMs>at)){revokeOwnerScreenRow(row);ownerScreenInbox.delete(revision);}
+  }
+  function pendingScreenIntents(){
+    if(stopped||socket?.readyState!==1||!saved?.deviceId){clearOwnerScreenInbox();return [];}
+    pruneOwnerScreenInbox();
+    return [...ownerScreenInbox.values()].filter(row=>!row.revoked&&row.intent).map(row=>({...row.intent}));
+  }
+  function cancelCandidateRefresh(row){
+    row?.stopDiscovery?.();
+    if(row?.refreshTimer!=null){cancel(row.refreshTimer);row.refreshTimer=null;}
+  }
+  function revokeOwnerScreenRow(row){
+    cancelCandidateRefresh(row);
+    if(row?.scopeId){try{ownerScreen?.revoke(row.scopeId);}catch{/* closed reader must also check live local scope */}row.scopeId=null;}
+    if(row){row.candidates=null;row.verify=null;row.admission=null;}
+  }
+  function clearOwnerScreenInbox(){for(const row of ownerScreenInbox.values())revokeOwnerScreenRow(row);ownerScreenInbox.clear();}
+  const ownerScreenRowCurrent=(candidate,row)=>socket===candidate&&candidate.readyState===1&&!stopped&&saved?.deviceId===row.intent.deviceId&&
+    ownerScreenInbox.get(row.intent.revision)===row&&!row.revoked&&Date.now()<row.expiresAtMs;
+  async function sendOwnerScreenCandidates(candidate,row){
+    if(row.selectionAttempted||!ownerScreenRowCurrent(candidate,row)||typeof ownerScreen?.candidates!=='function')return;
+    // Only refresh unselected descriptors. Never renew the intent or a grant.
+    row.candidates=null;row.verify=null;row.admission=null;
+    try{
+      // A hung UI Automation call must not suppress all subsequent refreshes.
+      // Bound the wait, never the owner's authorization lifetime.
+      let timer,answer;
+      const deadline=new Promise(resolve=>{
+        row.stopDiscovery=()=>resolve(null);
+        timer=schedule(row.stopDiscovery,Math.min(15000,Math.max(0,row.expiresAtMs-Date.now())));
+        timer?.unref?.();
+      });
+      try{
+        answer=await Promise.race([ownerScreen.candidates({
+          image:ownerImageScope(row.intent.scope),task:ownerTaskScope(row.intent.scope)
+        }),deadline]);
+      }finally{
+        cancel(timer);row.stopDiscovery=null;
+      }
+      if(row.selectionAttempted||!ownerScreenRowCurrent(candidate,row)||typeof answer?.verify!=='function'||typeof answer?.authorize!=='function'||!Array.isArray(answer.candidates)||answer.candidates.length>8)return;
+      const map=new Map(),descriptors=[];
+      for(const win of answer.candidates){
+        if(row.intent.task?.allowNavigation&&!['chrome','msedge','firefox'].includes(win.processName))continue;
+        const token=randomBytes(16).toString('hex');map.set(token,win);
+        descriptors.push({token,label:win.name,process:win.processName});
+      }
+      const expiresAtMs=Math.min(row.expiresAtMs,Date.now()+60000);
+      const message={type:'owner_screen_candidates',revision:row.intent.revision,deviceId:row.intent.deviceId,expiresAtMs,candidates:descriptors};
+      if(!validateOwnerScreenCandidates(message)||!ownerScreenRowCurrent(candidate,row))return;
+      row.candidates=map;row.verify=answer.verify;row.admission=answer.authorize;row.candidateExpiry=expiresAtMs;
+      candidate.send(json(message));
+    }catch{/* no raw observation errors or candidate data in logs */}
+    finally{
+      if(!row.selectionAttempted&&ownerScreenRowCurrent(candidate,row)){
+        const now=Date.now(),next=row.candidates?row.candidateExpiry:now+60000;
+        if(next<row.expiresAtMs){
+          row.refreshTimer=schedule(()=>{
+            row.refreshTimer=null;
+            void sendOwnerScreenCandidates(candidate,row);
+          },Math.max(1,next-now));
+          row.refreshTimer?.unref?.();
+        }
+      }
+    }
+  }
+  async function selectOwnerScreen(candidate,payload){
+    if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
+    pruneOwnerScreenInbox();
+    const selected=validateOwnerScreenSelection(payload),row=selected&&ownerScreenInbox.get(selected.revision);
+    if(!row?.intent||selected.deviceId!==saved.deviceId||!ownerScreenRowCurrent(candidate,row)||row.selectionAttempted||
+      row.candidateExpiry!==selected.expiresAtMs||!row.candidates?.has(selected.token)||typeof row.verify!=='function'||
+      typeof ownerScreen?.approve!=='function'||typeof ownerScreen?.revoke!=='function')return;
+    row.selectionAttempted=true;cancelCandidateRefresh(row);
+    const target=row.candidates.get(selected.token),verify=row.verify,admission=row.admission;
+    row.candidates=null;row.verify=null;row.admission=null;
+    let state='HOST_SELECTION_REFUSED';
+    try{
+      const fresh=await verify(target);
+      if(!ownerScreenRowCurrent(candidate,row)||Date.now()>=selected.expiresAtMs)return;
+      const ttlMs=row.expiresAtMs-Date.now();
+      const params={holder:row.intent.holder,device:row.intent.deviceId,selectedWindow:fresh,image:ownerImageScope(row.intent.scope),ttlMs,admission};
+      const scopeId=ownerTaskScope(row.intent.scope)?ownerScreen.approveTask?.({...params,...row.intent.task}):ownerScreen.approve(params);
+      if(typeof scopeId!=='string')throw Error('SCREEN_ACTIVE_VIEW_NOT_GRANTED');
+      row.scopeId=scopeId;
+      if(!ownerScreenRowCurrent(candidate,row)){revokeOwnerScreenRow(row);return;}
+      state='HOST_SCOPE_SELECTED';
+    }catch{revokeOwnerScreenRow(row);}
+    if(ownerScreenRowCurrent(candidate,row))try{candidate.send(json({type:'owner_screen_selection_ack',revision:row.intent.revision,deviceId:row.intent.deviceId,state}));}catch{revokeOwnerScreenRow(row);}
+  }
+  async function readOwnerScreen(candidate,payload){
+    if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
+    pruneOwnerScreenInbox();
+    const req=validateOwnerScreenReadDispatch(payload);
+    if(!req)return;
+    const respond=(status,body)=>{
+      if(socket!==candidate||candidate.readyState!==1)return;
+      const result=json({type:'rpc_result',id:req.id,status,body});
+      if(result.length<=MAX_RESPONSE_BYTES)candidate.send(result);
+      else candidate.send(json({type:'rpc_result',id:req.id,status:413,body:{error:'SCREEN_RESPONSE_TOO_LARGE'}}));
+    };
+    const row=ownerScreenInbox.get(req.revision);
+    if(!row?.intent||!ownerScreenRowCurrent(candidate,row)||!row.scopeId||row.intent.deviceId!==req.deviceId||
+      row.intent.holder!==req.holder||req.image!==ownerImageScope(row.intent.scope)||typeof ownerScreen?.read!=='function'){
+      respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});return;
+    }
+    if(row.reading){respond(409,{error:'SCREEN_ACTIVE_VIEW_BUSY'});return;}
+    row.reading=true;pendingCalls++;
+    const scopeId=row.scopeId;
+    try{
+      const body=await ownerScreen.read({holder:req.holder,device:req.deviceId,grantId:scopeId,image:req.image});
+      if(!ownerScreenRowCurrent(candidate,row)||row.scopeId!==scopeId||body?.scope!==(ownerTaskScope(row.intent.scope)?'EXPLICIT_ACTIVE_TASK':'EXPLICIT_ACTIVE_VIEW')||body.control!==(ownerTaskScope(row.intent.scope)?'ACTIVE_VIEW_TASK':'ACTIVE_VIEW_READ_ONLY')){
+        respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});return;
+      }
+      respond(200,{success:true,...body});
+    }catch{respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});}
+    finally{row.reading=false;pendingCalls--;}
+  }
+  async function actOwnerScreen(candidate,payload){
+    if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
+    pruneOwnerScreenInbox();const req=validateOwnerScreenActionDispatch(payload);
+    if(!req)return;
+    const respond=(status,body)=>{
+      if(socket!==candidate||candidate.readyState!==1)return;
+      const result=json({type:'rpc_result',id:req.id,status,body});
+      if(result.length<=MAX_RESPONSE_BYTES)candidate.send(result);
+      else candidate.send(json({type:'rpc_result',id:req.id,status:503,body:{error:'OUTCOME_UNKNOWN'}}));
+    };
+    const row=ownerScreenInbox.get(req.revision);
+    if(!row?.intent||!ownerScreenRowCurrent(candidate,row)||!row.scopeId||!ownerTaskScope(row.intent.scope)||
+      row.intent.deviceId!==req.deviceId||row.intent.holder!==req.holder||req.image!==ownerImageScope(row.intent.scope)||
+      !row.intent.task.actions.includes(req.action)||typeof ownerScreen?.action!=='function'){
+      respond(403,{error:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'});return;
+    }
+    if(row.reading){respond(409,{error:'SCREEN_ACTIVE_VIEW_BUSY'});return;}
+    row.reading=true;pendingCalls++;const scopeId=row.scopeId;
+    try{
+      const body=await ownerScreen.action({holder:req.holder,device:req.deviceId,grantId:scopeId,viewId:req.viewId,element:req.element,action:req.action,
+        ...(req.action==='type'?{text:req.text}:{}),image:req.image,done:req.done});
+      if(body?.status==='WAITING_FOR_TURN'){respond(200,{status:'WAITING_FOR_TURN',turn:body.turn});return;}
+      if(!['DONE','UNKNOWN'].includes(body?.status)||typeof body.actionId!=='string'){respond(503,{error:'OUTCOME_UNKNOWN'});return;}
+      const safeReceipt={success:true,actionId:body.actionId,status:body.status,verified:body.verified===true,mandateId:body.mandateId,
+        screen:{outcome:body.screen?.outcome,view:{unavailable:'SCREEN_ACTIVE_VIEW_NOT_GRANTED'}}};
+      if(!ownerScreenRowCurrent(candidate,row)||row.scopeId!==scopeId){respond(200,safeReceipt);return;}
+      respond(200,{...safeReceipt,screen:{...safeReceipt.screen,view:body.screen?.view||safeReceipt.screen.view}});
+    }catch(error){
+      if(['SCREEN_ACTIVE_VIEW_NOT_GRANTED','SCREEN_CHANGED','SCREEN_VIEW_UNKNOWN','SCREEN_VIEW_EXPIRED','SCREEN_ELEMENT_UNKNOWN','SCREEN_ACTION_NOT_AVAILABLE','SCREEN_SECRET_FIELD','PAYMENT_NEEDS_OPERATOR','SCREEN_BUSY','SCREEN_WORKSPACE_ACCESS_CHANGED','SCREEN_TURNED_OFF_BY_OPERATOR'].includes(error?.message))
+        respond(403,{error:error.message});
+      else respond(503,{error:'OUTCOME_UNKNOWN'});
+    }finally{row.reading=false;pendingCalls--;}
+  }
+  function receiveOwnerScreenIntent(candidate,payload){
+    if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
+    pruneOwnerScreenInbox();
+    const intent=validateOwnerScreenIntent(payload);
+    if(!intent||intent.deviceId!==saved.deviceId||ownerScreenInbox.has(intent.revision)||ownerScreenInbox.size>=32)return;
+    const row={intent,expiresAtMs:intent.expiresAtMs,revoked:false};
+    ownerScreenInbox.set(intent.revision,row);
+    // Acknowledge in-memory receipt only. No user approval or selected window exists.
+    try{candidate.send(json({type:'owner_screen_intent_ack',revision:intent.revision,deviceId:intent.deviceId,state:'HOST_RECEIVED_PENDING_UI'}));}catch{/* no replay */}
+    void sendOwnerScreenCandidates(candidate,row);
+  }
+  function withdrawOwnerScreenIntent(candidate,payload){
+    if(socket!==candidate||candidate.readyState!==1||!saved?.deviceId)return;
+    pruneOwnerScreenInbox();
+    const r=validateOwnerScreenIntentRevoke(payload);
+    if(!r||r.deviceId!==saved.deviceId)return;
+    const prior=ownerScreenInbox.get(r.revision);
+    if(prior&&prior.expiresAtMs!==r.expiresAtMs)return;
+    revokeOwnerScreenRow(prior);
+    if(!prior&&ownerScreenInbox.size>=32)return;
+    ownerScreenInbox.set(r.revision,{expiresAtMs:r.expiresAtMs,revoked:true});
+  }
   const persist=data=>{saved={...data,origin};writeState(file,saved);};
   const status=()=>({
     state,error,configured:Boolean(saved?.hostToken),
@@ -140,7 +320,7 @@ export function createJacoLinkHost({
     // Stop the reconnect loop so it cannot overwrite the pairing state.
     if(timer)cancel(timer);timer=null;
     stopWakeReports();stopApprovalWatch();
-    const stale=socket;socket=null;
+    const stale=socket;socket=null;clearOwnerScreenInbox();
     try{stale?.close(1000,'Pairing restarted locally');}catch{}
     report('AWAITING_ACCOUNT_APPROVAL');
     arm(()=>{void poll().catch(e=>{report('PAIRING_ERROR',String(e.message).slice(0,130));arm(()=>void poll().catch(()=>{}),RETRY_MS);});},2500);
@@ -246,7 +426,10 @@ export function createJacoLinkHost({
         if(!body){body={error:'LOCAL_RESPONSE_TOO_LARGE'};status=502;}
       }
       else try{body=JSON.parse(text);}catch{body={error:'LOCAL_RESPONSE_INVALID_JSON'};}
-      socket?.readyState===1 && socket.send(json({type:'rpc_result',id,status,body}));
+      // Which assistant apps have something waiting: names only, never the text. Handing it over is a separate call.
+      let mail=[];
+      try{mail=(mailProvider?.()||[]).filter(app=>typeof app==='string'&&app.length<=40).slice(0,8);}catch{/* the answer itself is what counts */}
+      socket?.readyState===1 && socket.send(json({type:'rpc_result',id,status,body,...(mail.length&&text.length<MAX_RESPONSE_BYTES-1000?{mail}:{})}));
       if(request.path==='/api/aura/work/screen'&&r.ok&&Number.isSafeInteger(body?.cursor))watchScreen(socket,body.cursor);
     }catch(e){
       socket?.readyState===1 && socket.send(json({
@@ -410,6 +593,7 @@ export function createJacoLinkHost({
     if(socket && (socket.readyState===0 || socket.readyState===1)){
       report(socket.readyState===1?'CONNECTED':'CONNECTING');return;
     }
+    clearOwnerScreenInbox();
     report('CONNECTING');
     const url=origin.replace(/^https:/,'wss:')+'/link/ws?role=host';
     const candidate=websocketFactory(url,{headers:{authorization:'Bearer '+saved.hostToken},handshakeTimeout:10000});
@@ -429,6 +613,11 @@ export function createJacoLinkHost({
             ...(payload.duplicate===true?{duplicate:true}:{})});
         return;
       }
+      if(payload?.type==='owner_screen_intent'){receiveOwnerScreenIntent(candidate,payload);return;}
+      if(payload?.type==='owner_screen_task_dispatch'){void actOwnerScreen(candidate,payload);return;}
+      if(payload?.type==='owner_screen_read_dispatch'){void readOwnerScreen(candidate,payload);return;}
+      if(payload?.type==='owner_screen_select'){void selectOwnerScreen(candidate,payload);return;}
+      if(payload?.type==='owner_screen_intent_revoke'){withdrawOwnerScreenIntent(candidate,payload);return;}
       if(payload?.type==='wake_request'){void helpWake(candidate,payload);return;}
       const valid=validateRemoteCall(payload);
       if(!valid.ok){
@@ -469,7 +658,7 @@ export function createJacoLinkHost({
     });
     candidate.on('close',(code)=>{
       if(socket!==candidate)return;
-      stopWakeReports();stopApprovalWatch();stopWork();stopScreen();
+      stopWakeReports();stopApprovalWatch();stopWork();stopScreen();clearOwnerScreenInbox();
       socket=null;
       unknownAttention('LINK_DISCONNECTED_OUTCOME_UNKNOWN');
       if(code===4003){stopped=true;persist({});report('REVOKED','Device revoked');return;}
@@ -513,9 +702,9 @@ export function createJacoLinkHost({
     if(saved?.hostToken){connect();return;}
     report('NOT_PAIRED');
   }
-  function stop(){stopped=true;stopWakeReports();stopApprovalWatch();stopWork();stopScreen();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
+  function stop(){stopped=true;clearOwnerScreenInbox();stopWakeReports();stopApprovalWatch();stopWork();stopScreen();if(healthTimer){clearInterval(healthTimer);healthTimer=null;}if(timer)cancel(timer);timer=null;unknownAttention('LINK_STOPPED_OUTCOME_UNKNOWN');socket?.close(1000,'Stopped locally');socket=null;report('STOPPED');}
   function forgetLocal(){stop();persist({});report('NOT_PAIRED');}
-  const api={startPairing,beginUpgradeFrom,issueUpgradeAttestation,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth};
+  const api={startPairing,beginUpgradeFrom,issueUpgradeAttestation,resume,stop,forgetLocal,status,connect,requestAttention,sendHealth,pendingScreenIntents};
   localUpgradeFiles.set(api,process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file));
   return api;
 }
