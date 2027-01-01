@@ -464,14 +464,14 @@ async function readBody(req) {
   return body;
 }
 
-// Only the standalone process joins Workplace; importing the server (tests) leaves it ungated.
-let workplace = { allowed: true };
+// Only the standalone process joins Workplace; importing the server (tests) leaves it unjoined.
+// The session is coordination only and never gates the bridge.
+let workplace = { allowed: true, state: 'NOT_JOINED' };
 
 export const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${BRIDGE_PORT}`);
   try {
     if (!authorized(req)) return json(res,{ok:false,error:'UNAUTHORIZED'},401);
-    if (!workplace.allowed && url.pathname !== '/health') return json(res,{ok:false,error:'WORKPLACE_UNSYNCED',state:workplace.state},503);
     if (req.headers.origin) return json(res,{ok:false,error:'BROWSER_ORIGIN_DENIED'},403);
     if (req.method==='POST' && ['/navigate','/click','/type','/press','/upload','/sign-in','/tab/open','/tab/switch','/tab/close'].includes(url.pathname) && !mutationsEnabled()) return json(res,{ok:false,error:'MUTATIONS_DISABLED'},403);
     if (req.method === 'POST' && url.pathname === '/aura/activity') {
@@ -480,15 +480,14 @@ export const server = createServer(async (req, res) => {
       return json(res, { ok }, ok ? 200 : 409);
     }
     if (req.method === "GET" && url.pathname === "/health") {
-      let result = workplace.allowed ? browserHealth.status() :
-        { ok: false, state: 'BLOCKED', browserVerified: false, error: 'WORKPLACE_UNSYNCED' };
+      let result = browserHealth.status();
       // After an idle period the receipt has expired and a fresh probe has just started. Wait for it briefly
       // instead of reporting a working browser as down (every first health poll used to answer 503).
-      if (workplace.allowed && !result.ok && result.state === 'VERIFYING') {
+      if (!result.ok && result.state === 'VERIFYING') {
         await Promise.race([browserHealth.settle(), new Promise(resolve => setTimeout(resolve, 3000))]);
         result = browserHealth.status();
       }
-      const ready = result.ok === true && result.browserVerified === true && workplace.allowed;
+      const ready = result.ok === true && result.browserVerified === true;
       return json(res, { ...result, ok: ready, state: ready ? 'READY' : 'BLOCKED',
         service: 'nova-bridge', cdpPort: CDP_PORT }, ready ? 200 : 503);
     }
@@ -602,7 +601,7 @@ export const server = createServer(async (req, res) => {
 });
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  workplace = { allowed: false, state: 'REGISTERING' };
+  workplace = { allowed: true, state: 'REGISTERING' };
   server.listen(BRIDGE_PORT, "127.0.0.1", async () => {
     console.log(`JACO Nova Bridge -> http://localhost:${BRIDGE_PORT} (CDP :${CDP_PORT})`);
     let cdp = false;

@@ -28,7 +28,7 @@ export async function runtimeUp({ baseUrl, fetchImpl = fetch } = {}) {
 }
 
 /**
- * @param {{ baseUrl?: string, workplaceUrl?: string, sentinelUrl?: string, token?: string, fetchImpl?: typeof fetch, startTools?: boolean, requireWorkplace?: boolean, requireSupervisor?: boolean }} [o]
+ * @param {{ baseUrl?: string, workplaceUrl?: string, sentinelUrl?: string, token?: string, fetchImpl?: typeof fetch, startTools?: boolean, requireSupervisor?: boolean }} [o]
  */
 export async function activationReport({
   baseUrl = 'http://127.0.0.1:3000',
@@ -37,7 +37,6 @@ export async function activationReport({
   token = '',
   fetchImpl = fetch,
   startTools = true,
-  requireWorkplace,
   requireSupervisor,
   lite,
 } = {}) {
@@ -45,15 +44,13 @@ export async function activationReport({
   // Trust the responding Core's profile rather than the shell launching the CLI.
   // Older builds retain the explicit option/environment fallback.
   lite = identity?.executionProfile === 'lite' ? true : identity?.executionProfile === 'full' ? false : (lite ?? process.env.JACO_LITE === '1');
-  requireWorkplace ??= typeof identity?.workplaceRequired === 'boolean' ? identity.workplaceRequired
-    : process.env.JACO_WORKPLACE_REQUIRED != null ? process.env.JACO_WORKPLACE_REQUIRED !== '0' : !lite;
   requireSupervisor ??= !lite && (Boolean(process.env.TERMUX_VERSION) || /com\.termux/.test(process.env.PREFIX || ''));
   const report = {
     schema: 'jaco.activation/v2',
     at: new Date().toISOString(),
     runtime: { up: false, version: null },
     executor: { owner: lite ? 'lite-launcher' : 'workplace-supervisor', state: 'UNVERIFIED', observedAt: null },
-    workplace: { required: requireWorkplace, up: false, state: null, novaState: null },
+    workplace: { up: false, state: null, novaState: null },
     supervisor: { required: requireSupervisor, up: null, state: null },
     tools: { servers: [], ready: 0, toolCount: 0 },
     providers: [],
@@ -93,35 +90,26 @@ export async function activationReport({
       report.problems.push('The durable executor managed by the separate Lite launcher has not been verified. Check Lite lifecycle and .jaco/nova.log.');
     }
   }
-  // Required coordination is independent of the launcher-managed executor in Lite.
-  // Full runtime retains mandatory supervised Nova when Workplace is required.
-  if (requireWorkplace) {
-    try {
-      const health = await call(fetchImpl, workplaceUrl.replace(/\/+$/, ''), '', 'GET', '/health', null, 4000);
-      const supervised = health?.supervisedAgents || {};
-      // Lite owns the Nova child from its launcher, not the Workplace
-      // supervisor. DISABLED is therefore not evidence of a stopped worker.
-      // Readiness of the executor comes only from its fresh authenticated observation.
-      const liteExternal = lite;
-      report.workplace = {
-        required: true, up: true,
-        state: liteExternal ? String(health?.status || 'UNKNOWN') : supervised.state || health?.status || null,
-        novaState: liteExternal ? (report.executor.state === 'RUNNING' ? 'RUNNING' : 'EXTERNAL_UNVERIFIED') : supervised.nova?.state || null,
-        externalExecutor: liteExternal,
-      };
-      if (liteExternal) {
-        if (health?.status !== 'READY') report.problems.push('Required Lite Workplace coordination is not READY.');
-      } else if (supervised.state !== 'RUNNING' || supervised.nova?.state !== 'RUNNING') {
-        report.problems.push(`Workplace/Durable Nova is not RUNNING (workplace=${supervised.state || 'UNKNOWN'}, nova=${supervised.nova?.state || 'UNKNOWN'}).`);
-      } else {
-        report.executor = { owner: 'workplace-supervisor', state: 'RUNNING', observedAt: new Date().toISOString() };
-      }
-    } catch (error) {
-      report.workplace = { required: true, up: false, state: null, novaState: null };
-      report.problems.push(`Workplace is not answering: ${errorText(error)}`);
+  // Workplace coordination is observed, never required: the report states what the
+  // coordination service is doing, and activation stands or falls on the runtime,
+  // the executor, the tools and the providers. In Lite the Nova child belongs to the
+  // launcher, so its readiness comes only from the executor observation above; on a
+  // full runtime a supervised Nova that answers RUNNING is credited as the executor.
+  try {
+    const health = await call(fetchImpl, workplaceUrl.replace(/\/+$/, ''), '', 'GET', '/health', null, 4000);
+    const supervised = health?.supervisedAgents || {};
+    const liteExternal = lite;
+    report.workplace = {
+      up: true,
+      state: liteExternal ? String(health?.status || 'UNKNOWN') : supervised.state || health?.status || null,
+      novaState: liteExternal ? (report.executor.state === 'RUNNING' ? 'RUNNING' : 'EXTERNAL_UNVERIFIED') : supervised.nova?.state || null,
+      externalExecutor: liteExternal,
+    };
+    if (!liteExternal && supervised.state === 'RUNNING' && supervised.nova?.state === 'RUNNING') {
+      report.executor = { owner: 'workplace-supervisor', state: 'RUNNING', observedAt: new Date().toISOString() };
     }
-  } else {
-    report.workplace = { required: false, up: null, state: 'NOT_REQUIRED', novaState: 'NOT_REQUIRED' };
+  } catch {
+    report.workplace = { up: false, state: null, novaState: null };
   }
 
   // Tools: start what is stopped, then count what answers.
@@ -175,15 +163,11 @@ export async function activationReport({
   } catch (error) { report.problems.push(`Could not read the planner choice: ${errorText(error)}`); }
   if (report.providers.length && !report.providers.some(p => p.active)) report.problems.push('No model provider is answering. Paste an API key under Providers or start a local model (Ollama).');
 
-  const workplaceReady = !requireWorkplace || (report.workplace.up === true && (lite
-    ? report.workplace.state === 'READY'
-    : report.workplace.state === 'RUNNING' && report.workplace.novaState === 'RUNNING'));
   const executorReady = !lite || report.executor.state === 'RUNNING';
   const supervisorReady = !requireSupervisor || (report.supervisor.up === true && report.supervisor.state === 'READY');
   report.ok = Boolean(
     report.runtime.up &&
     supervisorReady &&
-    workplaceReady &&
     executorReady &&
     report.tools.toolCount > 0 &&
     report.planner?.reachable === true &&
@@ -199,7 +183,7 @@ export function formatReport(r) {
   out.push(`JACO ${r.ok ? 'is active' : 'is not fully active'}${r.runtime.version ? ` (runtime ${r.runtime.version})` : ''}`);
   if (!r.runtime.up) { out.push(...r.problems.map(p => `  ! ${p}`)); return out.join('\n'); }
   if (r.supervisor?.required) out.push('', `Supervisor: ${r.supervisor.up ? r.supervisor.state || 'UNKNOWN' : 'NOT ANSWERING'}`);
-  if (r.workplace?.required) out.push('', `Workplace/Nova: ${r.workplace.up ? `${r.workplace.state || 'UNKNOWN'} / ${r.workplace.novaState || 'UNKNOWN'}` : 'NOT ANSWERING'}`);
+  out.push('', `Workplace/Nova: ${r.workplace?.up ? `${r.workplace.state || 'UNKNOWN'} / ${r.workplace.novaState || 'UNKNOWN'}` : 'not answering (coordination only; work continues unsynchronized)'}`);
   if (r.executor?.owner === 'lite-launcher') out.push('', `Aura durable executor: ${r.executor.state} (Lite launcher)`);
   out.push('', `Tools: ${r.tools.toolCount} in ${r.tools.ready} of ${r.tools.servers.length} servers`);
   for (const s of r.tools.servers) out.push(`  ${s.status === 'READY' ? 'ok ' : '-- '} ${s.id.padEnd(12)} ${s.status === 'READY' ? `${s.tools} tools${s.started ? ' (started now)' : ''}` : s.error ? `error: ${s.error}` : 'stopped'}`);

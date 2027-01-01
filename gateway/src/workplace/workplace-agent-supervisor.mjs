@@ -176,7 +176,6 @@ export function createWorkplaceAgentSupervisor({
       // missions via JACO_HUB_URL while using the local Workplace for tools.
       JACO_WORKPLACE_SCOPE: 'local',
       JACO_WORKPLACE_URL: workplaceUrl,
-      JACO_WORKPLACE_REQUIRED: '1',
       JACO_NOVA_EXECUTOR: supervisedNovaExecutor(env),
       JACO_RUNTIME_URL: runtimeUrl(),
       SEER_URL: seerUrl,

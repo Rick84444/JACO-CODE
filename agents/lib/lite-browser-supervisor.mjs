@@ -34,7 +34,7 @@ export async function prepareLiteBrowser({env,installDir,project,corePort,workpl
   async function start({token,execPath=process.execPath,spawnImpl=spawn,fetchImpl=fetch,report=()=>{}}){
     if(started||stopping)return;
     started=true;
-    const browserEnv={...next,PORT:String(corePort),JACO_RUNTIME_URL:'http://127.0.0.1:'+corePort,JACO_GATEWAY_TOKEN:token,GATEWAY_TOKEN:token,JACO_WORKPLACE_REQUIRED:'1',JACO_WORKSPACE_ROOT:project};
+    const browserEnv={...next,PORT:String(corePort),JACO_RUNTIME_URL:'http://127.0.0.1:'+corePort,JACO_GATEWAY_TOKEN:token,GATEWAY_TOKEN:token,JACO_WORKSPACE_ROOT:project};
     const launch=(id,cmd,args)=>{
       const chromeEnv=Object.fromEntries(Object.entries(browserEnv).filter(([name])=>/^(PATH|HOME|USER|USERPROFILE|APPDATA|LOCALAPPDATA|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_.*|DISPLAY|WAYLAND_DISPLAY|XDG_[A-Z_]+|DBUS_SESSION_BUS_ADDRESS|LD_LIBRARY_PATH)$/i.test(name)));
       const proc=spawnImpl(cmd,args,{cwd:project,env:id==='chrome'?chromeEnv:browserEnv,stdio:'ignore',windowsHide:true,shell:false});
