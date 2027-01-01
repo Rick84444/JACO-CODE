@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "jaco": {
+      "type": "http",
+      "url": "https://jacocode.com/mcp"
+    }
+  }
+}
