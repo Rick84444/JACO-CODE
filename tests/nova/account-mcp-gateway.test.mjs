@@ -2401,6 +2401,23 @@ test('owner diagnostic UI differentiates same-named grants, selects only an onli
    const ug=uncertain.$('list').children[0].children[2],ud=ug.children[0].children[0],ur=ug.children[7];ud.value=PC;ud.handlers.change();
    await ur.handlers.click();assert.equal(ur.disabled,true);assert.equal(uncertain.posts.length,1);
    assert.match(uncertain.$('account').textContent,/Outcome could not be confirmed.*Reload/);
+   // The primary shortcut uses the same server-side mandate, never an implicit grant.
+   const quickButton=ctl=>ctl.children.find(e=>e.className==='eyes-hands-quick')?.children[2];
+   assert.equal(quickButton(ordinary.$('list').children[0].children[2]||{children:[]}),undefined);
+   const fast=await open({taskPreview:true,delayedTask:true});const fc=fast.$('list').children[0].children[2],fb=quickButton(fc);
+   assert.equal(fb.textContent,'Activate Eyes & Hands');assert.equal(fb.disabled,false);assert.equal(fast.posts.length,0);
+   assert.match(fc.children.find(e=>e.className==='eyes-hands-quick').children[1].textContent,/32 actions.*60 min/);
+   await fb.handlers.click();assert.deepEqual(fast.posts,[{route:'/link/v1/assistants/active-view',body:{id:grants[0].id,deviceId:PC,scope:'task-image',confirm:'request-local-session-task',task:{actions:['click','type','toggle','select','scroll_up','scroll_down'],actionLimit:32,allowNavigation:true}}}]);
+   const fp=fast.$('list').children[0].children[2],fcLabel=fp.children.find(e=>e.tag==='label'&&e.textContent.startsWith('Choose exactly')),fa=fp.children.find(e=>e.tag==='button'&&e.textContent.startsWith('Approve selected window and task'));
+   assert.match(fp.children.find(e=>e.className==='eyes-hands-quick').children[1].textContent,/Not enabled yet/);assert.equal(quickButton(fp).disabled,true);
+   assert.equal(fa.disabled,true);await fa.handlers.click();assert.equal(fast.posts.length,1);
+   fcLabel.children[0].value='a'.repeat(32);fcLabel.children[0].handlers.change();await fa.handlers.click();
+   const fastSelected=fast.$('list').children[0].children[2];assert.match(fastSelected.children.find(e=>e.className==='eyes-hands-quick').children[1].textContent,/Mandate active.*need verification/);assert.equal(fast.posts.length,2);
+   await fastSelected.children.find(e=>e.textContent==='Revoke screen mandate').handlers.click();assert.equal(fast.posts.length,3);assert.equal(fast.posts[2].route,'/link/v1/assistants/active-view/revoke');
+   const quickRead=await open();const qr=quickRead.$('list').children[0].children[2],qb=quickButton(qr);assert.match(qb.textContent,/read only/);await qb.handlers.click();assert.deepEqual(quickRead.posts[0].body,{id:grants[0].id,deviceId:PC,scope:'read-image',confirm:'request-local-selection'});
+   const qm=await open({multipleOnline:true,taskPreview:true});const qmc=qm.$('list').children[0].children[2],qmb=quickButton(qmc);assert.equal(qmb.disabled,true);await qmb.handlers.click();assert.equal(qm.posts.length,0);
+   const qn=await open({networkFailure:true,taskPreview:true});const qnb=quickButton(qn.$('list').children[0].children[2]);await qnb.handlers.click();await qnb.handlers.click();assert.equal(qn.posts.length,1);assert.equal(qnb.disabled,true);
+
 });
 
 

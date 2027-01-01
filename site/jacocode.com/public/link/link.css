@@ -115,3 +115,10 @@ body:has(.approval){display:grid;grid-template-rows:auto 1fr}
 .ready{background:var(--rise);border:1px solid var(--focus);margin-top:14px}
 .address code,input:not([type=checkbox]){background:#0a0d11;border:1px solid var(--edge)}
 @media(max-width:700px){.site-bar{position:static}}
+
+/* Primary Eyes & Hands controls appear before advanced diagnostics. */
+.assistants .diagnostic-controls .eyes-hands-device{order:-3;flex:1 1 100%}
+.assistants .diagnostic-controls .eyes-hands-quick{order:-2;flex:1 1 100%;min-width:0;display:grid;gap:8px;padding:12px;border:1px solid var(--teal);border-radius:8px}
+.assistants .eyes-hands-quick button{justify-self:start;max-width:100%}
+.assistants .eyes-hands-quick button:disabled{opacity:.55;cursor:not-allowed}
+.assistants .diagnostic-controls .eyes-hands-followup{order:-1}

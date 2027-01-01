@@ -24,6 +24,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
     // Match the exact connection by a display-only reference, never by a
     // provider name shared by two sign-ins or by a token value.
     if(a.connectionRef)detail.textContent += ` · ${a.kind==='token'?t('personlig token','personal token'):t('inloggning','sign-in')} · ${t('koppling','connection')} ${a.connectionRef}`;
+    if(!diagnostics&&a.scopes.includes('jaco.tools'))detail.textContent+=' · '+t('Eyes & Hands: inte tillgängligt för detta konto','Eyes & Hands: not available for this account');
     remove.type = 'button'; remove.className = 'secondary'; remove.textContent = t('Ta bort åtkomst', 'Remove access');
     remove.setAttribute('aria-label', `${remove.textContent}: ${a.clientName}`);
     remove.addEventListener('click', async () => {
@@ -44,7 +45,8 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
       const viewImageRequest=screenProof?document.createElement('button'):null;
       const intentActive=a.screenViewIntent?.state==='PENDING_LOCAL_SELECTION'&&a.screenViewIntent.expiresAtMs>Date.now();
       field.className='diagnostic-controls';status.setAttribute('role','status');status.setAttribute('aria-live','polite');
-      label.textContent=t('Dator för privat diagnostik: ', 'Computer for private diagnostics: ');
+      label.className='eyes-hands-device';
+      label.textContent=t('Dator för Eyes & Hands: ', 'Computer for Eyes & Hands: ');
       const choose=document.createElement('option');choose.value='';choose.textContent=t('Välj ansluten dator','Choose online computer');select.append(choose);
       const onlineHosts=hosts.filter(h=>h.online);
       for(const h of onlineHosts){
@@ -55,7 +57,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
       label.append(select);
       start.type='button';start.className='secondary';start.textContent=t('Tillåt diagnostik i 15 min','Allow diagnostics for 15 min');start.disabled=!select.value;
       if(screenProof){screenProof.type='button';screenProof.className='secondary';screenProof.textContent=t('Tillåt privat bildprov i 15 min','Allow private screen proof for 15 min');screenProof.disabled=!select.value;}
-      select.addEventListener('change',()=>{start.disabled=!select.value;if(screenProof)screenProof.disabled=!select.value;if(viewRequest)viewRequest.disabled=!select.value||intentActive;if(viewImageRequest)viewImageRequest.disabled=!select.value||intentActive;});
+      select.addEventListener('change',()=>{start.disabled=!select.value;if(screenProof)screenProof.disabled=!select.value;if(viewRequest)viewRequest.disabled=!select.value||intentActive;if(viewImageRequest)viewImageRequest.disabled=!select.value||intentActive;if(quick)quick.disabled=mutationBusy||!select.value||intentActive;});
       stop.type='button';stop.className='secondary';stop.textContent=t('Avsluta diagnostik','End diagnostics');
       const active=a.diagnosticPreview&&a.diagnosticPreview.expiresAtMs>Date.now();
       stop.hidden=!active;
@@ -67,7 +69,10 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
         t('. Läs om verktygslistan i denna chatt.','. Refresh the tool list in this chat.'):
         t('Kör jaco_account i chatten och matcha dess kopplingsreferens. Tillåter endast runtime-identitet och verkstadens översikt. Inga modelljobb, bilder eller ändringar.', 'Run jaco_account in the chat and match its connection reference. Allows only runtime identity and workshop summary. No model jobs, images or changes.');
       if(activeProof)status.textContent=t('Privat bildprov aktivt. Endast JACO-HARNESS-SCREEN-TEST.txt i Anteckningar med lokalt skärm- och bildgodkännande. Inga klick.','Private screen proof active. Only JACO-HARNESS-SCREEN-TEST.txt in Notepad with local screen and image approval. No clicks.')+' '+new Date(a.diagnosticPreview.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined);
+      let quick=null,mutationBusy=false;
       const send=async(path,body,output=status)=>{
+        if(mutationBusy)return;
+        mutationBusy=true;if(quick)quick.disabled=true;
         start.disabled=true;stop.disabled=true;select.disabled=true;if(screenProof)screenProof.disabled=true;
         if(viewRequest){viewRequest.disabled=true;viewImageRequest.disabled=true;viewCancel.disabled=true;viewScope.disabled=true;}
         let acknowledged=false;
@@ -76,6 +81,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
           if(!r.ok){
             const result=await r.json().catch(()=>({}));
             output.textContent=t('Åtgärden nekades: ','Request refused: ')+(result.error||'REQUEST_FAILED');
+            mutationBusy=false;if(quick)quick.disabled=!select.value||intentActive;
             start.disabled=!select.value;stop.disabled=false;select.disabled=false;if(screenProof)screenProof.disabled=!select.value;
             if(viewRequest){viewRequest.disabled=!select.value||intentActive;viewImageRequest.disabled=!select.value||intentActive;viewCancel.disabled=false;viewScope.disabled=intentActive;}
             return;
@@ -137,9 +143,9 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
         viewImageRequest.addEventListener('click',()=>{
           if(select.value&&!intentActive)return send('/link/v1/assistants/active-view',{id:a.id,deviceId:select.value,scope:'read-image',confirm:'request-local-selection'},viewStatus);
         });
-        viewCancel.type='button';viewCancel.className='secondary';viewCancel.textContent=t('Dra tillbaka begäran','Withdraw request');viewCancel.hidden=!intentActive;
+        viewCancel.type='button';viewCancel.className='secondary eyes-hands-followup';viewCancel.textContent=t('Dra tillbaka begäran','Withdraw request');viewCancel.hidden=!intentActive;
         if(intentActive&&a.screenViewIntent.delivery==='HOST_SCOPE_SELECTED')viewCancel.textContent=t('Dra tillbaka skärmmandatet','Revoke screen mandate');
-        viewStatus.setAttribute('role','status');viewStatus.setAttribute('aria-live','polite');
+        viewStatus.className='eyes-hands-followup';viewStatus.setAttribute('role','status');viewStatus.setAttribute('aria-live','polite');
         const intentHost=intentActive?hosts.find(h=>h.deviceId===a.screenViewIntent.deviceId):null;
         const deliveryText=a.screenViewIntent?.delivery==='HOST_DISCONNECTED'?
           t('. Datorns anslutning har stängts. Dra tillbaka och begär på nytt.','. Host session ended. Withdraw and request again.'):
@@ -164,17 +170,38 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
         viewCancel.addEventListener('click',()=>{if(intentActive)return send('/link/v1/assistants/active-view/revoke',{id:a.id},viewStatus);});
         field.append(viewLabel);if(taskAllowed)field.append(taskFields);field.append(viewRequest,viewCancel,viewStatus,viewImageRequest);
         const pending=a.screenViewIntent;
+        // One explicit shortcut; the server and host still require a fresh,
+        // exact window selection. This is a request, never a screen grant.
+        const quickPanel=document.createElement('div'),quickTitle=document.createElement('strong'),quickInfo=document.createElement('small');
+        quickPanel.className='eyes-hands-quick';quickTitle.textContent='Eyes & Hands';
+        quick=document.createElement('button');quick.type='button';quick.className='main';
+        quick.textContent=taskAllowed?t('Aktivera Eyes & Hands','Activate Eyes & Hands'):t('Visa ett fönster (endast läsning)','View a window (read only)');
+        quick.disabled=!select.value||intentActive;
+        const quickActions=['click','type','toggle','select','scroll_up','scroll_down'];
+        const selected=intentActive&&pending.delivery==='HOST_SCOPE_SELECTED';
+        quickInfo.textContent=selected?
+          (taskMode(pending.scope)?t('Mandat aktivt för valt fönster. Åtgärder måste fortfarande verifieras.','Mandate active for the selected window. Actions still need verification.'):t('Läsmandat aktivt för valt fönster. Ingen styrning.','Read mandate active for the selected window. No control.')):
+          intentActive?t('Inväntar fönsterval eller datorkvitto. Inte aktiverat än.','Waiting for window selection or host receipt. Not enabled yet.'):
+          taskAllowed?t('Välj ett fönster efter klicket. Läsning, bild, klick, skrivning, val, växling, rullning och navigering i samma fönster; max 32 åtgärder under högst 60 min.','Choose one window after clicking. Reading, image, clicks, typing, select, toggle, scroll and same-window navigation; at most 32 actions for up to 60 min.'):
+          t('Endast läsning och bild av ett uttryckligen valt fönster i 15 min. Styrning är inte tillgänglig för denna koppling.','Read and image of one explicitly selected window for 15 min only. Control is not available for this connection.');
+        if(intentActive)quickInfo.textContent+=' '+t('Giltigt till','Expires at')+' '+new Date(pending.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined);
+        quick.addEventListener('click',()=>{
+          if(mutationBusy||!select.value||intentActive)return;
+          const request=taskAllowed?{id:a.id,deviceId:select.value,scope:'task-image',confirm:'request-local-session-task',task:{actions:quickActions,actionLimit:32,allowNavigation:true}}:{id:a.id,deviceId:select.value,scope:'read-image',confirm:'request-local-selection'};
+          return send('/link/v1/assistants/active-view',request,viewStatus);
+        });
+        quickPanel.append(quickTitle,quickInfo,quick);field.append(quickPanel);
         if(intentActive&&pending.delivery==='HOST_RECEIVED_PENDING_UI'){
           const update=document.createElement('button');update.type='button';update.className='secondary';
-          update.textContent=t('Hämta valbara fönster','Refresh eligible windows');update.addEventListener('click',()=>load({id:a.id,want:'candidates'}));field.append(update);
+          update.className='secondary eyes-hands-followup';update.textContent=t('Hämta valbara fönster','Refresh eligible windows');update.addEventListener('click',()=>load({id:a.id,want:'candidates'}));field.append(update);
           if(pending.candidateExpiresAtMs>Date.now()&&Array.isArray(pending.candidates)&&pending.candidates.length){
             const chooser=document.createElement('select'), approve=document.createElement('button'), chooseLabel=document.createElement('label');
-            chooseLabel.textContent=t('Välj exakt ett fönster: ','Choose exactly one window: ');
+            chooseLabel.className='eyes-hands-followup';chooseLabel.textContent=t('Välj exakt ett fönster: ','Choose exactly one window: ');
             const empty=document.createElement('option');empty.value='';empty.textContent=t('Välj fönster','Choose a window');chooser.append(empty);
             for(const c of pending.candidates){
               const o=document.createElement('option');o.value=c.token;o.textContent=c.label+' ('+c.process+')';chooser.append(o);
             }
-            approve.type='button';approve.className='secondary';approve.disabled=true;
+            approve.type='button';approve.className='main eyes-hands-followup';approve.disabled=true;
             approve.textContent=taskMode(pending.scope)?t('Godkänn exakt valt fönster och uppdrag: ','Approve selected window and task: ')+pending.task.actions.join(', ')+' · '+pending.task.actionLimit+(pending.task.allowNavigation?t(' · navigering i samma fönster',' · same-window navigation'):''):pending.scope==='read-image'?t('Godkänn läsning och bild av valt fönster','Approve reading and image of selected window'):t('Godkänn läsning av valt fönster','Approve reading of selected window');
             const expired=()=>{
               if(pending.candidateExpiresAtMs>Date.now())return false;
@@ -194,7 +221,7 @@ function show(assistants, diagnostics = false, hosts = [], taskPreview=false) {
           viewStatus.textContent=pending.delivery==='HOST_SCOPE_SELECTED'?taskMode(pending.scope)?t('Datorn har bekräftat samma avgränsade uppdrag. Inga nya godkännanden för tillåtna åtgärder inom mandatet. Läs om verktygslistan; faktiska åtgärder måste fortfarande verifieras.','Host confirmed the bounded task. No new approval for allowed actions within this mandate. Refresh the tool list; actual actions still need verification.')+' '+pending.task.actions.join(', ')+' · '+t('högst','maximum')+' '+pending.task.actionLimit+' · '+t('giltigt till','expires at')+' '+new Date(pending.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):t('Datorn har bekräftat det avgränsade läsvalet. Samma läsmandat kan användas igen. Läs om verktygslistan; ingen bild eller styrning har ännu verifierats.','Host confirmed the scoped read selection. Reuse this read mandate. Refresh the tool list; no image or control has yet been verified.')+' '+t('giltigt till','expires at')+' '+new Date(pending.expiresAtMs).toLocaleTimeString(sv?'sv-SE':undefined):
             pending.delivery==='HOST_SELECTION_REFUSED'?t('Datorn avvisade valet. Dra tillbaka och försök på nytt.','Host refused the selection. Withdraw and try again.'):
             t('Valet skickat. Inväntar datorns kvitto.','Selection sent. Awaiting host receipt.');
-          const update=document.createElement('button');update.type='button';update.className='secondary';update.textContent=t('Uppdatera status','Refresh status');update.addEventListener('click',()=>load());field.append(update);
+          const update=document.createElement('button');update.type='button';update.className='secondary eyes-hands-followup';update.textContent=t('Uppdatera status','Refresh status');update.addEventListener('click',()=>load());field.append(update);
         }
       }
       row.append(field);
