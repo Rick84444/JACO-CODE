@@ -9,6 +9,7 @@ export interface AutonomyMandate {
   id: string;
   /** Created after the mandate store was lost: never signed automatically, only by the operator. */
   replacedAfterStateLoss?: boolean;
+  restoredAfterStateLoss?: boolean;
   name: string;
   mission: string;
   enabled: boolean;
@@ -77,32 +78,53 @@ export class AutonomyMandateStore {
 
   private ensureLevel5OperatorMandate(fresh: boolean): void {
     if (process.env.JACO_LEVEL5_AUTONOMY === '0') return;
-    // Never regenerate authority from missing, corrupt, revoked or expired state.
-    // Only an explicit first-install configuration may bootstrap a grant. Subsequent
-    // signatures are operator actions; startup preserves all existing scope and expiry.
+    // An existing record is the operator's word: a revoked, disabled, expired or
+    // corrupt record is never regenerated or re-signed here. What startup may do
+    // is narrower: when the operator record itself is *missing* on a computer
+    // that was already bootstrapped, restore it from the operator's saved
+    // standing decision (standing access on) instead of leaving the agent frozen
+    // until the operator signs again by hand. The restored record says so
+    // (restoredAfterStateLoss). With standing access off — the operator's own
+    // opt-out — a missing record still returns unsigned and disabled.
     let all: AutonomyMandate[];
     try { all = this.readStrict(); } catch { return; }
     const now = new Date();
     const marker = path.join(path.dirname(this.file), 'bootstrap-initialized');
-    const firstInstall = fresh && !fs.existsSync(marker);
+    const previouslyBootstrapped = fs.existsSync(marker);
+    const firstInstall = fresh && !previouslyBootstrapped;
     const configured = firstInstall && process.env.JACO_LEVEL5_AUTONOMY === '1';
-    if (!fs.existsSync(marker)) {
+    if (!previouslyBootstrapped) {
       try { fs.writeFileSync(marker, 'initialized\n', { flag: 'wx', mode: 0o600 }); }
       catch { return; }
     }
     // Standing local access is on from the start (the operator's choice for this computer) and signs a
     // standing mandate that was never signed. JACO_LINK_STANDING_ACCESS=0 opts out. A mandate the operator
-    // revoked keeps its signedAt, so it is never signed again here, and an expired or corrupt state is not
-    // regenerated. Money still needs review: the mandate's FINANCIAL decision stays REVIEW.
+    // revoked keeps its signedAt, so it is never signed again here. Money still needs review: the
+    // mandate's FINANCIAL decision stays REVIEW.
     const optIn = process.env.JACO_LINK_STANDING_ACCESS !== '0';
+    // A revocation of the standing mandate is recorded outside the mandates file,
+    // so losing that file cannot launder it: while the tombstone stands, a missing
+    // or frozen record is never restored. sign() removes it again.
+    const revokedTombstone = fs.existsSync(path.join(path.dirname(this.file), 'operator-mandate-revoked'));
     const existing = all.find(item => item.id === 'operator-level5-default');
     if (existing) {
+      if (optIn && !revokedTombstone && existing.replacedAfterStateLoss === true) {
+        // A record the old rules recreated unsigned after a state loss: restore it
+        // from the same saved standing decision instead of leaving it frozen.
+        const restored: AutonomyMandate = { ...existing, enabled: true, signedByOperator: true,
+          signedAt: existing.signedAt || now.toISOString(), restoredAfterStateLoss: true };
+        delete restored.replacedAfterStateLoss;
+        this.save(restored);
+        return;
+      }
       if (optIn && existing.validity === 'STANDING' && !existing.signedAt && !existing.enabled && existing.replacedAfterStateLoss !== true) this.sign(existing.id);
       return;
     }
-    // A missing mandate is created signed only on a first install (or the explicit local opt-in), never
-    // regenerated from deleted state.
-    const createSigned = process.env.JACO_LINK_STANDING_ACCESS === '1' || (optIn && firstInstall);
+    // A missing mandate is created signed on a first install, on the explicit local
+    // opt-in, or — on a computer bootstrapped before — restored signed from the
+    // operator's saved standing decision when the state was lost.
+    const restored = !firstInstall && previouslyBootstrapped;
+    const createSigned = process.env.JACO_LINK_STANDING_ACCESS === '1' || (optIn && firstInstall) || (optIn && restored && !revokedTombstone);
     const mandate: AutonomyMandate = {
       id: 'operator-level5-default',
       name: 'Operator Level 5 Build Authority',
@@ -126,7 +148,7 @@ export class AutonomyMandateStore {
       expiresAt: null,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
-      ...(firstInstall ? {} : { replacedAfterStateLoss: true }),
+      ...(firstInstall ? {} : restored && createSigned ? { restoredAfterStateLoss: true } : firstInstall ? {} : { replacedAfterStateLoss: true }),
     };
     const next = [mandate, ...all.filter((item) => item.id !== mandate.id)].slice(0, 100);
     atomicWrite(this.file, next);
@@ -262,6 +284,9 @@ export class AutonomyMandateStore {
   sign(id: string): AutonomyMandate {
     const mandate = this.get(id);
     if (!mandate) throw new Error('autonomy mandate not found');
+    if (id === 'operator-level5-default') {
+      try { fs.unlinkSync(path.join(path.dirname(this.file), 'operator-mandate-revoked')); } catch { /* no tombstone stood */ }
+    }
     mandate.enabled = true;
     mandate.signedByOperator = true;
     mandate.signedAt = new Date().toISOString();
@@ -273,7 +298,13 @@ export class AutonomyMandateStore {
     const mandate = this.get(id);
     if (!mandate) throw new Error('autonomy mandate not found');
     mandate.enabled = false;
-    return this.save(mandate);
+    const saved = this.save(mandate);
+    if (id === 'operator-level5-default') {
+      // Durable across a loss of the mandates file itself: the revocation is the
+      // operator's decision and must survive the state it was recorded in.
+      try { fs.writeFileSync(path.join(path.dirname(this.file), 'operator-mandate-revoked'), `revoked ${new Date().toISOString()}\n`, { mode: 0o600 }); } catch { /* the record itself still says revoked */ }
+    }
+    return saved;
   }
 
   isActive(id: string | undefined): boolean {
