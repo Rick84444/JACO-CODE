@@ -134,10 +134,10 @@ const inside = (base, target) => {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 /**
- * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, screen?:any, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean|(()=>boolean)}} options
+ * @param {{file:string, root:()=>string|null, defaultFolder?:()=>string, protectedRoots?:Array<string|undefined>, queue:(action:any)=>void, find:(id:string)=>any, onMissionAction?:(action:any)=>void, runtimeInfo?:()=>any, eyesHandsStatus?:(()=>Promise<any>)|null, screen?:any, screenMandateAdmission?:{approveTask:(args:any)=>string}|null, runNamed?:((file:string,args:string[],cwd:string)=>Promise<any>)|null, standingAccess?:boolean|(()=>boolean)}} options
  *   root: the project open in JACO, or null. defaultFolder: where tools work when there is neither a project nor a mandate folder.
  */
-export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, screen = null, runNamed = null, runExec = null, standingAccess: standingAccessOption = false, homedir = os.homedir },
+export function createLinkWorkspace({ file, root, defaultFolder = prepareDefaultLinkFolder, protectedRoots = [], queue: queueAction, find, onMissionAction = () => {}, runtimeInfo = () => ({}), eyesHandsStatus = null, screen = null, screenMandateAdmission = null, runNamed = null, runExec = null, standingAccess: standingAccessOption = false, homedir = os.homedir },
   processTools = createProcessTools()) {
   // Standing access is the operator's own local switch; it is read on every call so turning it off takes effect at once.
   const standingNow = typeof standingAccessOption === 'function' ? () => standingAccessOption() === true : () => standingAccessOption === true;
@@ -603,6 +603,21 @@ export function createLinkWorkspace({ file, root, defaultFolder = prepareDefault
         admission();
         return result;
       }};
+    },
+    /** Internal agent-flow seam: a task grant for one runtime-observed window, admitted by the
+     *  operator's signed standing mandate instead of a per-window owner selection. The candidate
+     *  window is re-observed and identity-checked through the same admission-bound verifier the
+     *  owner flow uses before anything is minted; no route exposes this. */
+    async screenMandateTask({ holder, device, selectedWindow, image = false, actions, actionLimit, allowNavigation = false } = {}) {
+      const { authorize } = screenAccess('act');
+      if (!screenMandateAdmission || typeof screenMandateAdmission.approveTask !== 'function' ||
+          !screen || typeof screen.bindActiveViewAdmission !== 'function' || typeof screen.verifyActiveViewCandidate !== 'function')
+        throw refuse('SCREEN_NOT_AVAILABLE', 503);
+      const admission = screen.bindActiveViewAdmission({ authorize, image });
+      const fresh = await screen.verifyActiveViewCandidate({ selectedWindow, authorize: admission, image });
+      admission();
+      const grantId = screenMandateAdmission.approveTask({ holder, device, selectedWindow: fresh, image, actions, actionLimit, allowNavigation });
+      return { grantId };
     },
     /** Internal scoped reader seam; no route exposes it until trusted local issuance is wired. */
     async screenSeeActiveView({ holder, device, grantId, image = false } = {}) {
