@@ -1,5 +1,7 @@
-// Process-local, nonrenewable consent for one user-selected view. No route or model may mint this.
-// Only a future trusted local operator selection/approval adapter may hold the operator facet.
+// Process-local consent for one selected view. No route or model may mint this.
+// Only a trusted local operator selection/approval adapter may hold the operator facet, and only the
+// runtime's own standing-mandate admission service may hold the mandate facet. A mandate task grant
+// carries a technical lifetime that renews while its admission still passes; owner grants never renew.
 // The screen reader receives the read-only facet; neither scope IDs nor grant details leave in a view.
 import { randomUUID } from 'node:crypto';
 
@@ -32,7 +34,9 @@ export function screenViewTargetMatches(target, w, {allowNavigation=false} = {})
 /** Internal authority/reader split. This does not authenticate a user or implement an approval UI. */
 export function createScreenViewGrants({ now = Date.now } = {}) {
   const grants = new Map();
-  const sweep = () => { const at = now(); if (!Number.isSafeInteger(at)) throw denied(); for (const [id,g] of grants) if (g.expiresAt <= at || at < g.issuedAt) grants.delete(id); return at; };
+  // An expired renewable grant survives one extra lifetime in the map so a still-admitted task can
+  // renew it on its next check; past that grace it is swept like any other expired grant.
+  const sweep = () => { const at = now(); if (!Number.isSafeInteger(at)) throw denied(); for (const [id,g] of grants) if (at < g.issuedAt || (g.expiresAt <= at && !(g.renewable && at < g.expiresAt + g.ttlMs))) grants.delete(id); return at; };
   function mint({holder,device,selectedWindow,image=false,ttlMs,admission=null},task=null){
     const at=sweep();
     if(!holderOk(holder)||!deviceOk(device)||typeof image!=='boolean'||!positiveInt(ttlMs)||ttlMs>(task?MAX_TASK_MS:MAX_MS)||grants.size>=MAX_ACTIVE)throw denied();
@@ -41,29 +45,50 @@ export function createScreenViewGrants({ now = Date.now } = {}) {
     const target=screenViewTargetOf(selectedWindow),id=randomUUID();
     if(!Number.isSafeInteger(at)||!Number.isSafeInteger(at+ttlMs))throw denied();
     if(task?.allowNavigation&&!NAVIGATION_PROCESSES.has(target.process))throw denied();
-    grants.set(id,Object.freeze({holder,device,target,image,issuedAt:at,expiresAt:at+ttlMs,admission,
-      actions:Object.freeze(task?.actions||[]),remaining:task?.actionLimit||0,allowNavigation:task?.allowNavigation===true}));
+    grants.set(id,Object.freeze({holder,device,target,image,issuedAt:at,expiresAt:at+ttlMs,ttlMs,admission,
+      actions:Object.freeze(task?.actions||[]),remaining:task?.actionLimit||0,allowNavigation:task?.allowNavigation===true,renewable:task?.renewable===true}));
     return id;
   }
   function checked({id,holder,device,image=false,action}={}){
-    sweep();const grant=grants.get(id);
+    const at=sweep();let grant=grants.get(id);
     if(!grant||!holderOk(holder)||!deviceOk(device)||grant.holder!==holder||grant.device!==device||typeof image!=='boolean'||(image&&!grant.image))throw denied();
     if(grant.admission)try{grant.admission();}catch{grants.delete(id);throw denied();}
+    if(grant.expiresAt<=at){
+      // Renewal is not a new consent: it extends only a mandate-admitted grant whose admission
+      // has just passed again above. Any other expired grant is gone.
+      if(!grant.renewable){grants.delete(id);throw denied();}
+      grant=Object.freeze({...grant,expiresAt:at+grant.ttlMs});
+      grants.set(id,grant);
+    }
     if(action!==undefined&&(!grant.actions.includes(action)||grant.remaining<=0))throw denied();
     return grant;
+  }
+  function taskSpec({actions,actionLimit,allowNavigation=false}={}){
+    if(typeof allowNavigation!=='boolean'||!positiveInt(actionLimit)||actionLimit>MAX_TASK_ACTIONS||
+      !Array.isArray(actions)||!actions.length||actions.length>SELECTED_TASK_ACTIONS.length||new Set(actions).size!==actions.length||
+      actions.some(a=>!SELECTED_TASK_ACTIONS.includes(a)))throw denied();
+    return {actions:[...actions],actionLimit,allowNavigation};
   }
   const publicGrant=grant=>{const {admission,...safe}=grant;return Object.freeze(safe);};
   const operator = Object.freeze({
     // Separate read-only and task scopes. A read-only approval cannot be upgraded by the model.
     approveLocalSelection(args={}){return mint(args);},
     approveLocalTask({actions,actionLimit,allowNavigation=false,...args}={}){
-      if(typeof args.admission!=='function'||typeof allowNavigation!=='boolean'||!positiveInt(actionLimit)||actionLimit>MAX_TASK_ACTIONS||
-        !Array.isArray(actions)||!actions.length||actions.length>SELECTED_TASK_ACTIONS.length||new Set(actions).size!==actions.length||
-        actions.some(a=>!SELECTED_TASK_ACTIONS.includes(a)))throw denied();
-      return mint(args,{actions:[...actions],actionLimit,allowNavigation});
+      if(typeof args.admission!=='function')throw denied();
+      return mint(args,taskSpec({actions,actionLimit,allowNavigation}));
     },
     revoke(id) { return grants.delete(id); },
     revokeAll() { grants.clear(); },
+  });
+  const mandate = Object.freeze({
+    // Standing-mandate admission only; the runtime's admission service is the sole holder.
+    // Admission is required, runs at mint and again at every authorize/reserve, and an expired
+    // grant renews only while admission keeps passing. Same target identity and action budget
+    // as an owner-selected task: the mandate replaces the per-window selection, not the bounds.
+    approveTask({actions,actionLimit,allowNavigation=false,...args}={}){
+      if(typeof args.admission!=='function')throw denied();
+      return mint(args,{...taskSpec({actions,actionLimit,allowNavigation}),renewable:true});
+    },
   });
   const reader = Object.freeze({
     authorize(args={}) {return publicGrant(checked(args));},
@@ -74,5 +99,5 @@ export function createScreenViewGrants({ now = Date.now } = {}) {
       grants.set(args.id,next);return publicGrant(next);
     },
   });
-  return Object.freeze({operator,reader});
+  return Object.freeze({operator,reader,mandate});
 }

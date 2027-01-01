@@ -43,6 +43,7 @@ import { desktopTakeoverState } from './src/server/desktop/desktopTakeover.mjs';
 import { DesktopHandsOffClient, type DesktopAction, BLOCKED_PROCESSES, BLOCKED_TITLE_PATTERN } from './src/server/desktop/desktopHandsOff.js';
 import { createScreenSession } from './src/server/screen/screenSession.mjs';
 import { createScreenViewGrants } from './src/server/screen/screenViewGrants.mjs';
+import { createScreenMandateAdmission } from './src/server/screen/screenMandateAdmission.mjs';
 import { createScreenControl } from './src/server/screen/screenControl.mjs';
 import { createCognitiveStreamHandler, readCognitiveFeed } from './src/server/connected/cognitiveLiveStream.mjs';
 import { projectAuraLiveWorkspace } from './src/lib/liveWorkspaceProjection.mjs';
@@ -3046,8 +3047,13 @@ const notifyPhone = async (action) => {
   // The computer's own tools for assistants. A mandate approved in chat governs scope; inside it
   // reads and writes run directly with a receipt, no workspace lock and no per-action approval.
   const linkStandingAccess = createLinkStandingAccess({ file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-standing-access.json') });
+  // Agent flows acting under the operator's signed standing mandate get screen task grants
+  // from this runtime-held admission instead of a per-window owner selection. The mandate
+  // facet of the grants registry is held only here; no route or model can reach it.
+  const screenMandateAdmission = createScreenMandateAdmission({ mandates: modelRelay.mandates, grants: screenViewGrants });
   const linkWorkspace = createLinkWorkspace({
     standingAccess: () => linkStandingAccess.enabled(),
+    screenMandateAdmission,
     file: path.join(WORKSPACE_ROOT, '.jaco', 'state', 'link-workspace.json'),
     // Only the open project. With none, linkWorkspace uses the mandate folder, else ~/JACO Workspace (prepareDefaultLinkFolder).
     root: () => projectRoot.selected(),
