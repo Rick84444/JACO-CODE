@@ -123,7 +123,7 @@ export function createSharedMemory({ file, now = () => new Date() }) {
       }
       if (from && !refused && Array.isArray(asked?.to)) {
         const before = asked.mail?.[from] || { n: 1, at: entry.at };
-        // Pickup before change: a DONE from an app that never picked the task up is kept as evidence
+        // A DONE from an app the task was never handed to is kept as evidence
         // but flagged, so no board or verification can count it as a clean, owned completion.
         const pickupMissing = answered.state === 'done' && !['accepted', 'blocked', 'done'].includes(before.state);
         if (pickupMissing) entry.pickupMissing = true;
@@ -199,7 +199,16 @@ export function createSharedMemory({ file, now = () => new Date() }) {
       if (!due.length && !notices.length) return [];
       const ids = new Set(due.map(e => e.id));
       for (const e of notices) e.notice = { n: (e.notice?.n || 0) + 1, at: at.toISOString() };
-      for (const e of state.entries) if (ids.has(e.id)) e.mail = { ...e.mail, [key]: { ...e.mail?.[key], n: (e.mail?.[key]?.n || 0) + 1, at: at.toISOString() } };
+      for (const e of state.entries) if (ids.has(e.id)) {
+        const prev = e.mail?.[key] || {};
+        // The handover is the pickup: a task the runtime has handed to its addressed
+        // app is claimed by that app at that moment, recorded by the system. No
+        // reply text is owed before work counts as taken; what the holder then
+        // reports (done, blocked, declined) still arrives as replies.
+        const claim = e.kind === 'todo' && !prev.state
+          ? { state: 'accepted', picked: true, answeredAt: at.toISOString(), ...(name ? { chat: name } : {}) } : {};
+        e.mail = { ...e.mail, [key]: { ...prev, ...claim, n: (prev.n || 0) + 1, at: at.toISOString() } };
+      }
       write(state);
       const sender = e => ({ from: e.source === 'operator' ? 'account owner' : e.chat, fromOwner: e.source === 'operator', ...(e.toChat ? { forChat: e.toChat } : {}) });
       return [...due.map(e => ({ id: e.id, at: e.at, kind: e.kind === 'todo' ? 'task' : 'message', ...sender(e), ...(e.goalId ? { goalId: e.goalId } : {}),

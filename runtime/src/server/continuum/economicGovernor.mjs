@@ -40,6 +40,8 @@ function periodKey(kind,date=new Date()){
 }
 
 export class EconomicGovernor {
+  #policyFileMtimeMs = 0;
+  #geminiFileMtimeMs = 0;
   constructor(root,events,evidence=null){
     this.policyFile=path.join(root,'economic-policy.json');
     this.stateFile=path.join(root,'economic-state.json');
@@ -56,13 +58,41 @@ export class EconomicGovernor {
     }
     this.policy={...DEFAULT_POLICY,...(readJson(this.policyFile,{})||{})};
     if(!fs.existsSync(this.policyFile)&&process.env.JACO_CLOUD_ENABLED==='true')this.policy.cloudEnabled=true;
+    this.#policyFileMtimeMs=this.#mtimeMs(this.policyFile);
+    this.#geminiFileMtimeMs=this.#mtimeMs(this.geminiQuotaFile);
     this.state=readJson(this.stateFile,{day:periodKey('day'),month:periodKey('month'),dailySpentUsd:0,monthlySpentUsd:0,reservedUsd:0,reservations:{},autonomousCloudCalls:[],revenueUsd:0,updatedAt:nowIso()});
     if(!this.state.tally||typeof this.state.tally!=='object')this.state.tally={days:{},buckets:{}};
     this.#rollPeriods();this.#persist();
   }
+  #mtimeMs(file){try{return fs.statSync(file).mtimeMs;}catch{return 0;}}
+  // Policy lives in a file the operator can change from any surface, including a
+  // different process than the one that has been running for days. A governor that
+  // only read it in its constructor kept deciding by the old numbers until a
+  // restart (the raised budget cap that never reached the planner). So every
+  // decision first re-reads the policy and the quota profile when their files
+  // changed on disk. A file that is missing or unreadable mid-write never
+  // replaces the last good policy.
+  #refreshPolicyFiles(){
+    const policyMtime=this.#mtimeMs(this.policyFile);
+    if(policyMtime&&policyMtime!==this.#policyFileMtimeMs){
+      const stored=readJson(this.policyFile,null);
+      this.#policyFileMtimeMs=policyMtime;
+      if(stored&&typeof stored==='object'&&!Array.isArray(stored))this.policy={...DEFAULT_POLICY,...stored};
+    }
+    const geminiMtime=this.#mtimeMs(this.geminiQuotaFile);
+    if(geminiMtime&&geminiMtime!==this.#geminiFileMtimeMs){
+      const stored=readJson(this.geminiQuotaFile,null);
+      this.#geminiFileMtimeMs=geminiMtime;
+      if(stored&&validGeminiQuotaProfile(stored)){
+        const loadedModels=canonicalGeminiQuotaModels(stored.models);
+        this.geminiQuotaProfile=Object.keys(loadedModels).some(id=>!Object.hasOwn(stored.models,id))?{...stored,models:loadedModels}:stored;
+      }
+    }
+  }
   snapshot(){this.#rollPeriods();return {policy:deepClone(this.policy),state:deepClone(this.state),headroom:this.headroom(),geminiQuota:this.geminiQuotaSnapshot()};}
   geminiQuotaSnapshot(){return geminiQuotaSnapshot(this.state,this.geminiQuotaProfile);}
   updateGeminiQuotaProfile(patch,actor='operator'){
+    this.#refreshPolicyFiles();
     if(!patch||typeof patch!=='object'||Array.isArray(patch)||!patch.models||typeof patch.models!=='object'||Array.isArray(patch.models)||
        Object.keys(patch.models).length===0) throw new Error('GEMINI_QUOTA_PROFILE_INVALID');
     const requested=canonicalGeminiQuotaModels(patch.models);
@@ -70,11 +100,12 @@ export class EconomicGovernor {
       projectAssociationVerified:false,
       models:{...this.geminiQuotaProfile.models,...requested}};
     if(!validGeminiQuotaProfile(profile)) throw new Error('GEMINI_QUOTA_PROFILE_INVALID');
-    atomicWriteJson(this.geminiQuotaFile,profile);this.geminiQuotaProfile=profile;
+    atomicWriteJson(this.geminiQuotaFile,profile);this.geminiQuotaProfile=profile;this.#geminiFileMtimeMs=this.#mtimeMs(this.geminiQuotaFile);
     this.events.append({stream:'economic',type:'gemini.quota_profile_updated',actor,data:{observedAt:profile.observedAt,models:Object.keys(patch.models).length,source:profile.source}});
     return this.geminiQuotaSnapshot();
   }
   updatePolicy(patch,actor='operator'){
+    this.#refreshPolicyFiles();
     if(!patch||typeof patch!=='object'||Array.isArray(patch))throw new Error('ECONOMIC_POLICY_INVALID');
     const next={...this.policy};
     for(const key of ['cloudEnabled','manualAuraCloudEnabled','novaOllamaCloudEnabled','requirePositiveExpectedValueForRevenueMissions','financialCommitmentRequiresOperatorApproval','disallowUnboundedRetries','disallowUnboundedAgentSpawn'])if(key in patch){if(typeof patch[key]!=='boolean')throw new Error(`ECONOMIC_POLICY_BOOLEAN_REQUIRED:${key}`);next[key]=patch[key];}
@@ -90,7 +121,7 @@ export class EconomicGovernor {
     // Turning cloud on is the operator's one switch for chat and Nova; a saved legacy channel flag has no control
     // in the GUI and would otherwise keep denying every chat while the switch reads as on.
     if(patch.cloudEnabled===true){if(!('manualAuraCloudEnabled' in patch))next.manualAuraCloudEnabled=true;if(!('novaOllamaCloudEnabled' in patch))next.novaOllamaCloudEnabled=true;}
-    atomicWriteJson(this.policyFile,next);this.policy=next;this.events.append({stream:'economic',type:'economic.policy_updated',actor,data:this.policy});return this.snapshot();
+    atomicWriteJson(this.policyFile,next);this.policy=next;this.#policyFileMtimeMs=this.#mtimeMs(this.policyFile);this.events.append({stream:'economic',type:'economic.policy_updated',actor,data:this.policy});return this.snapshot();
   }
   headroom(){
     this.#rollPeriods();
@@ -201,10 +232,11 @@ export class EconomicGovernor {
     this.state.revenueUsd+=amount;this.#persist();this.events.append({stream:'economic',type:'revenue.verified',entityId:missionId,actor:'economic-governor',data:{amountUsd:amount,source,evidenceRef}});return this.snapshot();
   }
   assertFinancialCommitmentAllowed({operatorApproved=false}={}){
+    this.#refreshPolicyFiles();
     if(this.policy.financialCommitmentRequiresOperatorApproval&&!operatorApproved)throw new Error('OPERATOR_APPROVAL_REQUIRED_FOR_FINANCIAL_COMMITMENT');
     return true;
   }
-  #rollPeriods(){const d=periodKey('day'),m=periodKey('month');if(this.state.month!==m){this.state.month=m;this.state.monthlySpentUsd=0;this.state.dailySpentUsd=0;this.state.day=d;this.state.reservedUsd=0;this.state.reservations={};}else if(this.state.day!==d){this.state.day=d;this.state.dailySpentUsd=0;}this.#expireStale();}
+  #rollPeriods(){this.#refreshPolicyFiles();const d=periodKey('day'),m=periodKey('month');if(this.state.month!==m){this.state.month=m;this.state.monthlySpentUsd=0;this.state.dailySpentUsd=0;this.state.day=d;this.state.reservedUsd=0;this.state.reservations={};}else if(this.state.day!==d){this.state.day=d;this.state.dailySpentUsd=0;}this.#expireStale();}
   // A reservation nobody settled (outcome unknown, or the caller restarted mid-call) is counted as spent
   // at its estimate once it is older than any model call can be: the money may have been charged, so it is
   // not released, but it no longer holds today's headroom forever (2026-10-09: 57 such reservations,

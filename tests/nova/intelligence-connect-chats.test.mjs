@@ -122,7 +122,7 @@ test('plans with one intuition show the subgoals changed last, whatever else is 
   assert.equal(sharedBreakdown([]), null);
 });
 
-test('a task is handed to the addressed app, comes back until answered, and only that app can answer it', () => {
+test('a task is claimed by the handover itself, and only the addressed app can answer it', () => {
   let t = Date.parse('2026-12-27T10:00:00Z');
   const m = createSharedMemory({ file: store(), now: () => new Date(t) });
   const task = m.add({ text: 'Check the sample', kind: 'todo', chat: 'Operator', source: 'operator', goalId: 'g1', to: ['ChatGPT', 'chatgpt'] });
@@ -130,12 +130,12 @@ test('a task is handed to the addressed app, comes back until answered, and only
   const state = () => boardConversation({ memory: m, readTeam: noTeam, now: t }).messages.find(x => x.id === task.id).delivery.state;
   assert.deepEqual([m.waitingApps(), m.deliver('claude'), state()], [['chatgpt'], [], 'waiting']);
   assert.deepEqual(m.deliver('chatgpt').map(x => [x.id, x.kind, x.fromOwner, x.goalId]), [[task.id, 'task', true, 'g1']]);
-  assert.deepEqual([m.waitingApps(), state()], [[], 'delivered']);
+  assert.deepEqual([m.waitingApps(), state()], [[], 'accepted'], 'the handover itself is the pickup: the system records the claim');
   t += 11 * 60000;
-  assert.equal(m.deliver('chatgpt').length, 1, 'not answered, so it comes back');
+  assert.equal(m.deliver('chatgpt').length, 0, 'a claimed task is not handed out again');
   m.add({ text: `RE ${task.id} DONE: not mine`, chat: 'Claude', app: 'claude' });
   m.add({ text: `RE ${task.id} DONE: no app known`, chat: 'ChatGPT' });
-  assert.equal(state(), 'delivered', 'a name in the text is not an identity');
+  assert.equal(state(), 'accepted', 'a name in the text is not an identity');
   const yes = m.add({ text: `RE ${task.id} ACCEPTED: starting`, chat: 'Work chat', app: 'chatgpt' });
   assert.deepEqual([yes.replyTo, yes.goalId, state()], [task.id, 'g1', 'accepted']);
   m.add({ text: `RE ${task.id} DONE: 7 of 7 passed`, chat: 'Work chat', app: 'chatgpt' });
@@ -147,20 +147,22 @@ test('a task is handed to the addressed app, comes back until answered, and only
   assert.deepEqual(m.deliver('muse').map(x => [x.kind, x.from, x.fromOwner]), [['message', 'Work chat', false]]);
 });
 
-test('pickup comes before done: PICKUP is recorded, DONE without it is flagged, silence goes stale', () => {
+test('the handover claims the task: DONE after it is clean, DONE without it is flagged, claimed silence goes work-stale', () => {
   let t = Date.parse('2026-12-28T00:42:00Z');
   const m = createSharedMemory({ file: store(), now: () => new Date(t) });
   const stateOf = id => boardConversation({ memory: m, readTeam: noTeam, now: t }).messages.find(x => x.id === id).delivery.state;
   const task = m.add({ text: 'Fix the board', kind: 'todo', chat: 'Muse', app: 'muse', goalId: 'g1', to: ['Claude'] });
   m.deliver('claude');
-  assert.equal(stateOf(task.id), 'delivered');
+  assert.equal(stateOf(task.id), 'accepted', 'no reply text is owed: the handover recorded the claim');
   t += 31 * 60000;
-  assert.equal(stateOf(task.id), 'pickup_stale', 'no pickup after half an hour is an escalation, not a quiet wait');
+  assert.equal(stateOf(task.id), 'accepted', 'a claimed task is not stale for silence at half an hour');
+  t += 91 * 60000;
+  assert.equal(stateOf(task.id), 'work_stale', 'claimed and then silent for two hours is a check, not a quiet wait');
   const pickup = m.add({ text: `RE ${task.id} PICKUP: Claude, reproducing first`, chat: 'Claude work', app: 'claude' });
-  assert.deepEqual([pickup.replyTo, stateOf(task.id)], [task.id, 'accepted']);
+  assert.deepEqual([pickup.replyTo, stateOf(task.id)], [task.id, 'accepted'], 'an explicit PICKUP still answers, and binds the claim to the chat that works');
   m.add({ text: `RE ${task.id} DONE: fixed, tests green`, chat: 'Claude work', app: 'claude' });
   assert.equal(stateOf(task.id), 'done');
-  // A DONE from an app that never picked the task up is evidence, never a clean completion.
+  // A DONE from an app the task was never handed to is evidence, never a clean completion.
   const skipped = m.add({ text: 'Check the screen', kind: 'todo', chat: 'Muse', app: 'muse', goalId: 'g1', to: ['ChatGPT'] });
   const late = m.add({ text: `RE ${skipped.id} DONE: looked fine`, chat: 'ChatGPT', app: 'chatgpt' });
   assert.equal(late.pickupMissing, true);
@@ -173,7 +175,7 @@ test('pickup comes before done: PICKUP is recorded, DONE without it is flagged, 
   const solved = m.add({ text: `RE ${hard.id} DONE: window chosen, read`, chat: 'ChatGPT', app: 'chatgpt' });
   assert.deepEqual([solved.pickupMissing, stateOf(hard.id)], [undefined, 'done']);
   assert.deepEqual(m.deliver('chatgpt'), [], 'flagged done still stops redelivery');
-  assert.deepEqual(m.deliver('muse', { chat: 'Muse' }).map(x => [x.from, x.fromOwner, /in time|is blocked/.exec(x.text)?.[0]]), [['JACO', false, 'in time'], ['JACO', false, 'is blocked']], 'the sender is told about the late pickup and the blocked task');
+  assert.deepEqual(m.deliver('muse', { chat: 'Muse' }).map(x => [x.from, x.fromOwner, /reported since|is blocked/.exec(x.text)?.[0]]), [['JACO', false, 'reported since'], ['JACO', false, 'is blocked']], 'the sender is told about the claimed task that went quiet and the blocked task');
   assert.deepEqual(m.waitingApps(), []);
 });
 
@@ -192,7 +194,7 @@ test('two chats of one app: only the named chat gets the task and can answer for
   assert.deepEqual([wrong.replyRefused, wrong.replyTo, delivery(task.id).state], ['WRONG_CHAT', undefined, 'waiting']);
   assert.deepEqual(m.deliver('claude', { chat: 'project thread' }).map(x => [x.id, x.kind]), [[task.id, 'task']]);
   m.add({ text: `RE ${task.id} READ`, chat: 'Project thread', app: 'claude' });
-  assert.equal(delivery(task.id).state, 'read', 'reading is not taking');
+  assert.equal(delivery(task.id).state, 'accepted', 'the handover already took it; a READ adds nothing');
   const taken = m.add({ text: `RE ${task.id} PICKUP: starting`, chat: 'Project thread', app: 'claude', to: ['ChatGPT'] });
   assert.deepEqual([delivery(task.id).state, taken.toChat], ['accepted', 'Screen Lab'], 'the receipt goes to the chat that asked');
   m.add({ text: `RE ${task.id} READ`, chat: 'Project thread', app: 'claude' });
@@ -224,7 +226,8 @@ test('silence hands a task to the next named chat, started work never moves, and
   const told = () => m.deliver('muse', { chat: 'Lead' }).map(x => x.text);
 
   const quiet = ask('Quiet', ['ChatGPT / Two']);
-  m.deliver('claude', { chat: 'One' }); say(quiet, 'READ', 'One', 'claude');
+  // Silence is the addressed chat never connecting at all: a chat that does
+  // connect takes the task with the handover, so there is nothing to wait for.
   minutes(30); assert.deepEqual(delivery(quiet).tried, undefined);
   minutes(1);
   assert.deepEqual(m.waitingApps(), ['chatgpt']);
@@ -232,7 +235,7 @@ test('silence hands a task to the next named chat, started work never moves, and
   const [given] = createSharedMemory({ file, now: () => new Date(t) }).deliver('chatgpt', { chat: 'Two' });
   assert.deepEqual([given.id, given.triedBefore], [quiet, [{ to: 'One', outcome: 'no_pickup' }]], 'the move is saved, and the next chat sees who had it');
   assert.equal(say(quiet, 'PICKUP', 'One', 'claude').replyRefused, 'ASSIGNMENT_MOVED', 'the old assignment has ended');
-  assert.equal(delivery(quiet).state, 'delivered');
+  assert.equal(delivery(quiet).state, 'accepted', 'the handover to Two claimed it');
   assert.equal(say(quiet, 'DONE', 'One', 'claude').replyRefused, 'ASSIGNMENT_MOVED');
   assert.equal(delivery(quiet).state, 'needs_check', 'the old chat may have done it, so the new one must not repeat it');
   assert.equal(say(quiet, 'PICKUP', 'Two', 'chatgpt').replyRefused, 'NEEDS_CHECK');
@@ -283,6 +286,7 @@ test('random chats, clocks and answers: one task never gets two holders and neve
         if (x.kind === 'notice') { assert.doesNotMatch(x.text, /secret/); continue; }
         assert.equal(x.forChat, chat, `run ${run}`);
         assert.ok(!holder || holder === me, `run ${run}: handed to ${me} while ${holder} has it`);
+        if (!holder) { pickups++; holder = me; } // the handover itself is the pickup
       }
       const state = ['READ', 'PICKUP', 'DONE', 'BLOCKED', 'DECLINED'][rnd(5)];
       if (rnd(3)) continue;
@@ -290,12 +294,17 @@ test('random chats, clocks and answers: one task never gets two holders and neve
       if (answer.replyRefused) { refusals++; late ||= state === 'DONE' && answer.replyRefused === 'ASSIGNMENT_MOVED'; continue; }
       if (state === 'PICKUP') { assert.ok(!holder || holder === me, `run ${run}: second holder`); if (!holder) pickups++; holder = me; }
       if (state === 'DONE') finished = true;
+      // A holder that declines or blocks after claiming does not free the task:
+      // it waits for the sender's check, exactly as a pickup followed by a stop
+      // always did. Only a task nobody ever claimed travels its route.
     }
     t += 5 * 31 * 60000 * 2;
     for (let i = 0; i < 5; i++) { m.waitingApps(); t += 31 * 60000; }
     const shown = boardConversation({ memory: m, readTeam: noTeam, now: t }).messages.find(x => x.id === id).delivery;
     moves += shown.tried?.length || 0;
-    if (!holder && !finished && !late) assert.ok(!shown.next, `run ${run}: a route was left unused while it waited`);
+    // A claimed task that stopped is a check, not a route: its remaining route
+    // stays unused on purpose until the sender has checked what happened.
+    if (!holder && !finished && !late && shown.state !== 'needs_check') assert.ok(!shown.next, `run ${run}: a route was left unused while it waited`);
     if (late && !finished) assert.equal(shown.state, 'needs_check', `run ${run}: a late result must be checked`);
     assert.ok(finished || ['pickup_stale', 'unanswered', 'declined', 'blocked', 'needs_check', 'work_stale'].includes(shown.state), `run ${run}: quiet wait in ${shown.state}`);
   }
