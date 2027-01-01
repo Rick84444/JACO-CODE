@@ -1,7 +1,8 @@
 // The structured start of JACO: every tick comes from what the runtime reports (operator 2026-11-25).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setupSteps, suggestModel, plausibleKey, vaultRows, STEP_IDS } from '../../runtime/operator-stage/setupSteps.mjs';
+import fs from 'node:fs';
+import { setupSteps, suggestModel, plausibleKey, vaultRows, STEP_IDS, chooseChatGPTPlan } from '../../runtime/operator-stage/setupSteps.mjs';
 
 const ready = { ok: true, runtime: { up: true }, providers: [{ id: 'ollama', active: true }], planner: { provider: 'ollama', model: 'q', reachable: true }, tools: { toolCount: 12 } };
 const ids = r => r.steps.map(s => s.id).join(',');
@@ -88,4 +89,25 @@ test('a ChatGPT plan turned on for chat completes the model steps without a key 
   assert.equal(r.ready, true);
   assert.equal(r.steps.find(s => s.id === 'provider').detail, 'chatgpt-plan/plan-model');
   assert.equal(setupSteps({ report, plan: { connected: true, use: { enabled: false } } }).current, 'brain', 'signing in alone connects nothing');
+});
+
+test('explicit ChatGPT model selection covers chat and missions exactly once', async()=>{
+  const calls=[];const use={enabled:true,model:'fixture-model',backgroundAllowed:true};
+  const result=await chooseChatGPTPlan('fixture-model',async(name,body)=>{calls.push({name,body});return {success:true,use}});
+  assert.deepEqual(calls,[{name:'use',body:use}]);assert.deepEqual(result,use);
+});
+test('explicit plan selection rejects missing, stale and chat-only receipts without retry',async()=>{
+  const rows=[null,{success:false},{success:true,use:{enabled:true,model:'fixture-model'}},{success:true,use:{enabled:true,model:'fixture-model',backgroundAllowed:false}},{success:true,use:{enabled:true,model:'other',backgroundAllowed:true}},{success:true,use:{enabled:false,model:'fixture-model',backgroundAllowed:true}}];
+  for(const result of rows){let calls=0;await assert.rejects(chooseChatGPTPlan('fixture-model',async()=>{calls++;return result}),/MODEL_NOT_CONFIRMED_FOR_CHAT_AND_MISSIONS/);assert.equal(calls,1);}
+  let calls=0;await assert.rejects(chooseChatGPTPlan('',async()=>{calls++}),/MODEL_REQUIRED/);assert.equal(calls,0);
+  await assert.rejects(chooseChatGPTPlan('fixture-model',async()=>{calls++;throw Error('UNKNOWN_OUTCOME')}),/UNKNOWN_OUTCOME/);assert.equal(calls,1);
+});
+test('the actually served Desktop provider card and setup share the explicit plan-choice helper',()=>{
+  const stage=fs.readFileSync(new URL('../../runtime/operator-stage/stage.js',import.meta.url),'utf8');
+  const setup=fs.readFileSync(new URL('../../runtime/operator-stage/setup.js',import.meta.url),'utf8');
+  const index=fs.readFileSync(new URL('../../runtime/operator-stage/index.html',import.meta.url),'utf8');
+  assert.match(stage,/await selectChatGPTPlan\(model\)/);assert.match(stage,/Use for chat and missions/);assert.match(stage,/Chat only\. Choose below/);assert.match(stage,/Stop using ChatGPT plan/);
+  assert.match(stage,/backgroundAllowed:false/);assert.doesNotMatch(stage,/post\(PLAN\+'\/use',\{enabled:true,model\}\)/);
+  assert.match(setup,/chooseChatGPTPlan\(model,planAction\)/);assert.match(setup,/await selectChatGPTPlan\(model.value\)/);assert.match(setup,/Use for chat and missions/);assert.doesNotMatch(setup,/planAction\('use', \{ enabled: true, model: model.value \}\)/);
+  assert.match(stage,/\/setup\.js\?v=desktop-access-2/);assert.match(index,/\/stage\.js\?v=desktop-access-2/);
 });

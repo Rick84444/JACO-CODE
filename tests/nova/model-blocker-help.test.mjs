@@ -7,7 +7,7 @@ import { describeModelBlocker } from '../../agents/lib/plan-model-authority.mjs'
 const cases = {
   AURA_PLAN_SELECTION_CHANGED: /Model/,            // plan off or another model selected
   AURA_MODEL_SELECTION_CHANGED: /Model/,
-  SIWC_BACKGROUND_CONSENT_REQUIRED: /background/i, // background not allowed
+  SIWC_BACKGROUND_CONSENT_REQUIRED: /select the ChatGPT plan for chat and missions/i, // explicit single model choice
   SIWC_RECONNECT_REQUIRED: /sign in/i,             // sign-in expired
   AURA_MODEL_SELECTION_REQUIRED: /choose/i,
 };
@@ -17,6 +17,10 @@ for (const [code, next] of Object.entries(cases)) {
     assert.equal(help.code, code);
     assert.ok(help.reason.length > 20 && !help.reason.includes(code));
     assert.match(help.next, next);
+    if(code==='SIWC_BACKGROUND_CONSENT_REQUIRED'){
+      assert.doesNotMatch(help.next,/one-time approval|Also allow requests that do not come directly from me/i);
+      assert.match(help.next,/send the goal again/i);
+    }
   });
 }
 test('an unknown blocker still gets a next step and never picks a model', () => {

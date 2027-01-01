@@ -1,7 +1,7 @@
 // The structured start of JACO on the Operator Stage: five steps, each ticked from what the runtime reports.
 // 1 start the API, 2 an AI brain (cloud key or local model), 3 fetch from the vault, 4 connect the provider,
 // 5 activate everything. Uses only the endpoints the IDE already uses; no secret value is ever displayed or kept here.
-import { setupSteps, suggestModel, plausibleKey, vaultRows } from '/setup-steps.mjs';
+import { setupSteps, suggestModel, plausibleKey, vaultRows, chooseChatGPTPlan } from '/setup-steps.mjs?v=plan-chat-missions-1';
 
 const sv = remembered('jaco:aura:ui-language:v1') === 'sv';
 const t = (swedish, english) => (sv ? swedish : english);
@@ -80,6 +80,9 @@ const planAction = async (name, body) => {
   if (!r.ok) throw new Error(t('ChatGPT svarade inte som väntat: ', 'ChatGPT did not respond as expected: ') + String(r.data.error || r.status));
   return r.data;
 };
+export async function selectChatGPTPlan(model) {
+  return chooseChatGPTPlan(model,planAction);
+}
 async function readPlan() { const r = await get(PLAN); state.plan = r?.success ? r : null; return state.plan; }
 // While the operator signs in on OpenAI's page, wait for the result and then read the plan's models.
 function watchSignIn() {
@@ -108,7 +111,7 @@ function signIn() {
 function planOption() {
   const plan = state.plan;
   const title = el('strong', {}, t('ChatGPT (ditt abonnemang)', 'ChatGPT (your plan)'));
-  const about = el('p', {}, t('Ingen API-nyckel behövs. Det du skriver går till OpenAI och räknas mot din plan.', 'No API key needed. What you write goes to OpenAI and counts against your plan.'));
+  const about = el('p', {}, t('Modellvalet gäller chatt och uppdrag, även i bakgrunden och från parkopplade enheter. Anrop går till OpenAI och räknas mot din plan.', 'Selecting the model covers chat and missions, including background work and paired devices. Requests go to OpenAI and count toward your plan.'));
   if (!plan) return null;
   if (!plan.connected) return el('div', { class: 'setup-option' }, title, about,
     button(plan.state === 'expired' ? t('Logga in igen', 'Sign in again') : t('Fortsätt med ChatGPT', 'Continue with ChatGPT'), signIn, { primary: true, disabled: Boolean(state.busy) || plan.state === 'waiting' }),
@@ -116,10 +119,10 @@ function planOption() {
     plan.state === 'waiting' ? button(t('Avbryt', 'Cancel'), () => act('chatgpt', async () => { clearTimeout(planTimer); await planAction('disconnect'); })) : null);
   const model = el('select', { 'aria-label': t('ChatGPT-modell', 'ChatGPT model') }, ...(plan.models || []).map(m => el('option', { value: m.id, selected: m.id === plan.use?.model }, m.label)));
   return el('div', { class: 'setup-option' }, title, el('p', { class: 'held-mark' }, `${t('✓ Inloggad', '✓ Signed in')} ${plan.account || ''}`),
-    plan.use?.enabled ? el('p', {}, `${t('Aura-chatten svarar med', 'Aura chat answers with')} ${plan.use.model}`) : about,
+    plan.use?.enabled ? el('p', {}, `${plan.use.backgroundAllowed===true?t('Aura använder modellen för chatt och uppdrag','Aura uses this model for chat and missions'):t('Aura använder modellen endast för chatt. Välj nedan för chatt och uppdrag.','Aura uses this model for chat only. Choose below for chat and missions.')} ${plan.use.model}`) : null, about,
     plan.models?.length ? el('div', { class: 'setup-row' }, model,
-      button(plan.use?.enabled ? t('Byt till vald modell', 'Switch to this model') : t('Använd i chatten', 'Use for chat'), () => act('chatgpt', async () => {
-        await planAction('use', { enabled: true, model: model.value }); state.message = t('Aura svarar nu med din ChatGPT-plan.', 'Aura now answers with your ChatGPT plan.');
+      button(t('Använd för chatt och uppdrag', 'Use for chat and missions'), () => act('chatgpt', async () => {
+        await selectChatGPTPlan(model.value); state.message = t('Modellen är vald för chatt och uppdrag.', 'Model selected for chat and missions.');
       }), { primary: true, disabled: Boolean(state.busy) }))
       : button(t('Hämta modeller', 'Discover models'), () => act('chatgpt', async () => { await planAction('models'); }), { disabled: Boolean(state.busy) }),
     button(t('Koppla från', 'Disconnect'), () => act('chatgpt', async () => { await planAction('disconnect'); }), { disabled: Boolean(state.busy) }));

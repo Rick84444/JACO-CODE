@@ -71,7 +71,7 @@ import { localContextTokens } from './lib/context-budget.mjs';
 import { hostInputTargetAllowed } from './lib/aura-desktop-virtual-input.mjs';
 import { nonTextModelKind, openAiChatCompletionsUrl, plannerChoiceFile, readPlannerChoice } from './lib/planner-choice.mjs';
 import { auraHarnessPlannerProtocol } from './lib/aura-harness-model-choice.mjs';
-import { approvedProviders } from './lib/aura-reserves.mjs';
+import { approvedProviders, exactFreeRoute, fixedFreePin, assertFixedFreePin, fixedFreeBlock, assertFixedFreeReply } from './lib/aura-reserves.mjs';
 import { CHATGPT_PLAN, selectedPlanModel, completeSelectedPlan, assertMissionModelPin } from './lib/plan-model-authority.mjs';
 import { assertTaskMandate } from './lib/org-permission.mjs';
 import { standingToolAuthority, operatorTaskEnabled, standingOperatorRules } from './lib/standing-tool-authority.mjs';
@@ -1378,14 +1378,15 @@ const BRAIN_PROVIDERS = [
     free: true,
   },
 ];
-export const FREE_PROVIDER_NAMES = BRAIN_PROVIDERS.filter(p => p.free || !p.envKey).map(p => p.name);
+// OpenRouter can host both paid and free models on the same key. Classify the exact model, not the provider.
+const isPaidProvider = provider => provider.name === "openrouter" ? !exactFreeRoute(provider.name, provider.model) : Boolean(provider.envKey) && !provider.free;
+export const FREE_PROVIDER_NAMES = BRAIN_PROVIDERS.filter(p => !isPaidProvider(p)).map(p => p.name);
 
 // Nova calls models directly, outside the Continuum economic governor, so paid calls had no cap at
 // all. Until JACO has income: a hard daily ceiling on the number of paid model calls (planning and
 // chat together). Default 300/day ≈ under $1/day at DeepSeek-class prices; this bounds call count,
 // not dollars. Free providers are never counted or blocked.
 const PAID_CALL_FILE = join(STATE_DIR, "paid-model-calls.json");
-const isPaidProvider = provider => Boolean(provider.envKey) && !provider.free;
 export function paidCallLimit(env = process.env) {
   const limit = Number(env.JACO_NOVA_PAID_CALLS_PER_DAY ?? 300);
   return Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 300;
@@ -1490,7 +1491,8 @@ export function orderedBrainProviders(env = process.env) {
   const first = priority.filter((name, index, all) => name && all.indexOf(name) === index && pool.some(p => p.name === name));
   const entry = name => {
     const provider = pool.find(p => p.name === name);
-    return name === operator?.provider ? { ...provider, model: operator.model || provider.model, chosen: true } : provider;
+    const route = name === operator?.provider ? { ...provider, model: operator.model || provider.model, chosen: true } : provider;
+    return route.name === "openrouter" ? { ...route, free: !isPaidProvider(route) } : route;
   };
   // JACO_DISABLED_PROVIDERS (comma list) takes a provider out of the chain without touching its key,
   // e.g. a provider whose key is rejected (qwen: HTTP 401 on 2026-10-01).
@@ -1677,6 +1679,8 @@ export function brainCandidates(env = process.env, { textTurn = false } = {}) {
   if (saved?.by === 'operator') {
     const exact = ordered.find(p => p.name === saved.provider && p.model === saved.model);
     const primary = exact ? [{ ...exact, chosen: true }] : [];
+    // A fixed free model must stay exact; other operator choices preserve their approved reserves.
+    if (exactFreeRoute(saved.provider, saved.model)) return primary;
     const ids = textTurn ? approvedProviders(env) : [];
     if (!ids.includes(saved.provider)) return primary;
     // Keep the mission pin. Only the inference engine for this turn can change.
@@ -1897,7 +1901,9 @@ export async function callBrain(state, input, fetchImpl = fetch) {
 }
 async function callBrainStep(state, { mission, observation, continuity = null, planningCorrection = '' }, rawFetch = fetch) {
   const fetchImpl = withLocalOllamaContext(rawFetch);
-  assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile()));
+  const entryChoice=readPlannerChoice(plannerChoiceFile());
+  assertMissionModelPin(mission,entryChoice);
+  const fixedPin=fixedFreePin(entryChoice);
   const planModel=selectedPlanModel();
   if(!planModel) await refreshConnectedProviders(fetchImpl);
   const strategicContext = await readStrategicContext(mission, {
@@ -1987,7 +1993,9 @@ async function callBrainStep(state, { mission, observation, continuity = null, p
   state.plannerInputMetrics.systemChars=system.length;
   if (feedEnabled && planModel) return { blocked: true, reason: 'MODEL_VISION_FEED_UNSUPPORTED_TRANSPORT' };
   const pinned = readPlannerChoice(plannerChoiceFile());
-  const useDirect = pinned?.by === 'operator' && approvedProviders().includes(pinned.provider);
+  assertFixedFreePin(fixedPin,pinned);
+  assertMissionModelPin(mission,pinned);
+  const useDirect = pinned?.by === 'operator' && (exactFreeRoute(pinned.provider, pinned.model) || approvedProviders().includes(pinned.provider));
   if (planModel || (!useDirect && !feedEnabled && process.env.NOVA_BRAIN_MODE !== 'direct')) {
     let correction = '';
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -2038,12 +2046,13 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
   const planDeadline = planningDeadline(mission, timing);
   for (let index = 0; index < candidates.length; index++) {
     const provider = candidates[index];
+    assertFixedFreePin(fixedPin,readPlannerChoice(plannerChoiceFile()),provider);
     if (provider.reserveFor) {
       const allowed = approvedProviders(process.env);
       if (!allowed.includes(provider.name) || !allowed.includes(provider.reserveFor)) continue;
       assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(process.env)));
     }
-    if (provider.envKey && !provider.free && !paidModelsAllowed()) continue;
+    if (isPaidProvider(provider) && !paidModelsAllowed()) continue;
     // Before paying: if a free provider is only parked for a short per-minute window, wait for it
     // once instead. Seconds of delay are cheaper than a paid call while there is no income.
     // Not when the operator chose this paid model in the GUI: then it is the intended planner.
@@ -2099,6 +2108,7 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
         };
       const requestSignal = AbortSignal.timeout(Math.min(timing.requestMs, Math.max(5000, planDeadline - Date.now())));
       const send=modelVisionTransport(turnFrame,provider,fetchImpl);
+      assertFixedFreePin(fixedPin,readPlannerChoice(plannerChoiceFile()),provider);
       const cloudResult = isPaidProvider(provider)
         ? await budgetedNovaOllamaCall({ provider: { ...provider, key }, requestBody, runtimeUrl: CONFIG.runtimeUrl,
           token: process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '', fetchImpl:send, signal: requestSignal })
@@ -2111,6 +2121,7 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
         signal: requestSignal,
       });
       const rawBody = cloudResult?.rawBody ?? await res.text();
+      assertFixedFreePin(fixedPin,readPlannerChoice(plannerChoiceFile()),provider);
       if (feedEnabled && modelVisionStopped(process.env)) return { blocked: true, reason: 'MODEL_VISION_FEED_STOPPED' };
       let data = cloudResult?.data; if (!cloudResult) { try { data = JSON.parse(rawBody); } catch { data = null; } }
       // A provider or model that rejects the schema constraint is asked again without it.
@@ -2131,6 +2142,7 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
       const text = message?.content;
       const toolPlan = native && res.ok ? planFromToolCalls(message, native.resolve) : null;
       if (!text && !toolPlan) {
+        if (fixedPin) throw fixedFreeBlock(res.status===429?"LIMIT_REACHED":res.ok?"OUTCOME_UNKNOWN":"UNAVAILABLE");
         if (res.status === 429) parkOn429(provider, res, turnFrame?.modelFeed ? '' : rawBody);
         else parkProvider(provider, providerParkMs({ status: res.status }), `HTTP ${res.status}`);
         log("warn", "brain", `${provider.name}/${provider.model} empty content: status=${res.status} ok=${res.ok} finish=${data?.choices?.[0]?.finish_reason || 'n/a'} error=${turnFrame?.modelFeed ? 'image-request' : JSON.stringify(data?.error || null).slice(0,150)} raw=${turnFrame?.modelFeed ? '' : rawBody.slice(0, 300)}`);
@@ -2153,6 +2165,10 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
       assertPlanTaskAllowed(proposal, mission);
       return proposal;
     } catch (e) {
+      if (fixedPin) {
+        if (/^(?:AURA_MISSION_MODEL_CHANGED|AURA_SELECTED_MODEL_UNAVAILABLE:FIXED_FREE_ROUTE_)/.test(String(e?.message||e))) throw e;
+        throw fixedFreeBlock("OUTCOME_UNKNOWN");
+      }
       if (/^MODEL_VISION_FEED_/.test(e.message)) return { blocked: true, reason: e.message };
       if (/^PLAN_/.test(e.message)) rejectedPlans.push(e.message.slice(0, 200));
       parkProvider(provider, providerParkMs({ error: e, url: provider.url }), e.message.slice(0, 80));
@@ -2165,6 +2181,7 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
   // stays ACTIVE and is planned again on the next tick, without spending a step or a failure.
   // Models answered but every plan was invalid: that is a planning failure and counts against the
   // mission (bounded by its failure budget). Deferring it would retry, and pay, without limit.
+  if (fixedPin) throw fixedFreeBlock("UNAVAILABLE");
   if (rejectedPlans.length) throw new Error(`NO_VALID_PLAN:${rejectedPlans.at(-1)}`);
   log("warn", "brain", "All LLMs failed; deferring this mission turn");
   return { deferred: true, reason: "NO_PLANNER_AVAILABLE" };
@@ -2311,7 +2328,9 @@ const TEMPORARY_MODEL_LIMIT = /:(429|COOLDOWN|AUTONOMOUS_CLOUD_BURST_LIMIT)\b/;
 
 // One model turn with native tools: the first available provider in Nova's chain answers.
 export async function agentChat({ messages, tools, mission }, rawFetch = fetch, env = process.env) {
-  assertMissionModelPin(mission,readPlannerChoice(plannerChoiceFile(env)));
+  const entryChoice=readPlannerChoice(plannerChoiceFile(env));
+  assertMissionModelPin(mission,entryChoice);
+  const fixedPin=fixedFreePin(entryChoice);
   const feedEnabled=modelVisionFeedEnabled(env,mission);
   if(selectedPlanModel(env)) throw new Error(feedEnabled ? 'MODEL_VISION_FEED_UNSUPPORTED_TRANSPORT' : 'NO_PLANNER_AVAILABLE:SELECTED_MODEL_NATIVE_TOOLS_UNSUPPORTED');
   const frame=feedEnabled ? null : freshMissionFrame(mission,join(STATE_DIR,'latest-observation.png'));
@@ -2320,12 +2339,14 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
   // turns must refresh the same discovered registry as structured turns before
   // deciding whether that exact operator model is available.
   await refreshConnectedProviders(fetchImpl, env);
+  assertFixedFreePin(fixedPin,readPlannerChoice(plannerChoiceFile(env)));
   const failures = [];
   const candidates = brainCandidates(env,{textTurn:!feedEnabled && !frame});
   if (env.JACO_AURA_UNIFIED_RUNTIME === '1' && candidates.length === 0) {
     throw new Error('AURA_MODEL_SELECTION_REQUIRED');
   }
   for (const provider of candidates) {
+    assertFixedFreePin(fixedPin,readPlannerChoice(plannerChoiceFile(env)),provider);
     if (provider.reserveFor) {
       const allowed = approvedProviders(env);
       if (!allowed.includes(provider.name) || !allowed.includes(provider.reserveFor)) continue;
@@ -2387,28 +2408,36 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
     try {
       const signal = AbortSignal.timeout(novaTiming().requestMs);
       const send=modelVisionTransport(turnFrame,provider,fetchImpl,env);
+      assertFixedFreePin(fixedPin,readPlannerChoice(plannerChoiceFile(env)),provider);
       const cloud = isPaidProvider(provider)
         ? await budgetedNovaOllamaCall({ provider: { ...provider, key }, requestBody, runtimeUrl: CONFIG.runtimeUrl,
           token: env.GATEWAY_TOKEN || env.JACO_GATEWAY_TOKEN || '', fetchImpl:send, signal })
         : null;
       const res = cloud?.response || await send(provider.url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, body: JSON.stringify(requestBody), signal });
       const raw = cloud?.rawBody ?? await res.text();
+      assertFixedFreePin(fixedPin,readPlannerChoice(plannerChoiceFile(env)),provider);
       if (feedEnabled && modelVisionStopped(env)) throw new Error('MODEL_VISION_FEED_STOPPED');
       let data = cloud?.data; if (!cloud) { try { data = JSON.parse(raw); } catch { data = null; } }
       if (res.status === 400 && /tool|function/i.test(raw)) { agentToolsUnsupported.add(id); failures.push(`${provider.name}:NO_TOOLS`); continue; }
-      if (res.status === 429) { parkOn429(provider, res, turnFrame?.modelFeed ? '' : raw); failures.push(`${provider.name}:429`); continue; }
+      if (res.status === 429) { if (fixedPin) throw fixedFreeBlock("LIMIT_REACHED"); parkOn429(provider, res, turnFrame?.modelFeed ? '' : raw); failures.push(`${provider.name}:429`); continue; }
       const message = data?.choices?.[0]?.message;
       if (!res.ok || !message) {
+        if (fixedPin) throw fixedFreeBlock(res.ok?"OUTCOME_UNKNOWN":"UNAVAILABLE");
         parkProvider(provider, providerParkMs({ status: res.status }), `HTTP ${res.status}`);
         // The status alone left 1018 identical gemini:HTTP_400 lines with no cause (2026-10-31).
         log("warn", "brain", `${id} HTTP ${res.status}: ${String(turnFrame?.modelFeed ? 'image-request' : (data?.error?.message || raw || '')).replace(/\s+/g, ' ').slice(0, 300)}`);
         failures.push(`${provider.name}:HTTP_${res.status}`);
         continue;
       }
+      assertFixedFreeReply(fixedPin,message);
       recordModelCall(provider, "plan");
       log("info", "brain", `${id} answered: ${message.tool_calls?.length || 0} tool call(s), prompt ${data?.usage?.prompt_tokens ?? "?"} tokens`);
       return { content: message.content || '', tool_calls: message.tool_calls || [], provider: id };
     } catch (error) {
+      if (fixedPin) {
+        if (/^(?:AURA_MISSION_MODEL_CHANGED|AURA_SELECTED_MODEL_UNAVAILABLE:FIXED_FREE_ROUTE_)/.test(String(error?.message||error))) throw error;
+        throw fixedFreeBlock("OUTCOME_UNKNOWN");
+      }
       if (/^MODEL_VISION_FEED_/.test(String(error?.message || error))) throw error;
       parkProvider(provider, providerParkMs({ error, url: provider.url }), String(error?.message || error).slice(0, 80));
       failures.push(`${provider.name}:${providerFailureLabel(error, provider.url)}`);
@@ -2421,6 +2450,7 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
     if (candidates.some(provider => agentToolsUnsupported.has(`${provider.name}/${provider.model}`))) {
       throw new Error('NO_PLANNER_AVAILABLE:SELECTED_MODEL_NATIVE_TOOLS_UNSUPPORTED');
     }
+    if (fixedPin) throw fixedFreeBlock('UNAVAILABLE');
     // A rate window passes by itself: the mission waits instead of stopping for the operator.
     if (failures.length && failures.every(failure => TEMPORARY_MODEL_LIMIT.test(failure))) {
       throw new Error(`MODEL_TEMPORARILY_LIMITED:${failures.join('|').slice(0, 150)}`);
@@ -2840,7 +2870,9 @@ async function callLLM(system, user) {
   if(planModel) return (await completeSelectedPlan({model:planModel,system,user},{
     runtimeUrl:CONFIG.runtimeUrl,token:process.env.GATEWAY_TOKEN || process.env.JACO_GATEWAY_TOKEN || '',
   })).text;
-  if (process.env.NOVA_BRAIN_MODE !== 'direct') {
+  const pinned=readPlannerChoice(plannerChoiceFile());
+  const fixedFree=pinned?.by==='operator' && exactFreeRoute(pinned.provider,pinned.model);
+  if (!fixedFree && process.env.NOVA_BRAIN_MODE !== 'direct') {
     try { return await seerCompletion({system,user,max_tokens:512}); }
     catch (error) {
       if (/^all_providers_failed\b/.test(String(error?.message || error))) throw error;
@@ -2849,7 +2881,7 @@ async function callLLM(system, user) {
   }
   // The legacy inbox must obey the same exact candidate fence as mission planning.
   for (const provider of brainCandidates()) {
-    if (provider.envKey && !provider.free && !paidModelsAllowed()) continue;
+    if (isPaidProvider(provider) && !paidModelsAllowed()) continue;
     if (!paidCallAllowed(provider)) continue;
     const key = provider.envKey ? credential(provider.envKey) : "ollama";
     if (!key) continue;
