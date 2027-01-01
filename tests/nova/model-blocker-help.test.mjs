@@ -7,7 +7,6 @@ import { describeModelBlocker } from '../../agents/lib/plan-model-authority.mjs'
 const cases = {
   AURA_PLAN_SELECTION_CHANGED: /Model/,            // plan off or another model selected
   AURA_MODEL_SELECTION_CHANGED: /Model/,
-  SIWC_BACKGROUND_CONSENT_REQUIRED: /background/i, // background not allowed
   SIWC_RECONNECT_REQUIRED: /sign in/i,             // sign-in expired
   AURA_MODEL_SELECTION_REQUIRED: /choose/i,
 };

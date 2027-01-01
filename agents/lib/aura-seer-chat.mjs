@@ -303,13 +303,9 @@ function parseToolCalls(text=''){
 // Work that outgrows one chat answer is handed to the durable Mission Bus instead of stopping (operator
 
 // A refused mission handoff is explained in plain words with the one thing to do, never as a bare error code.
-// Consent for background use of the ChatGPT plan is a one-time approval the operator gives; it is not bypassed here.
 export function describeMissionBlocker(code, language = 'en') {
   const sv = language === 'sv';
   const tail = sv ? ' Inget nytt uppdrag startades. Tidigare verktygskvitton intygar inte leverans.' : ' No new mission was started. Earlier tool receipts do not certify delivery.';
-  if (/SIWC_BACKGROUND_CONSENT_REQUIRED/.test(code)) return sv
-    ? 'Uppdraget kunde inte starta än: långa uppdrag i bakgrunden kräver att du godkänner att ditt ChatGPT-abonnemang används utan att du skriver varje gång. Det är ett engångsgodkännande: öppna Anslutningar, ChatGPT-inloggningen, kryssa i "Tillåt även anrop som inte kommer direkt från mig" och skicka beställningen igen.' + tail
-    : 'The mission could not start yet: long background missions need your one-time approval to use your ChatGPT plan without you typing each request. Open Providers, ChatGPT sign-in, tick "Also allow requests that do not come directly from me", and send the order again.' + tail;
   if (/SIWC_(RECONNECT_REQUIRED|SESSION_REQUIRED)/.test(code)) return sv
     ? 'Uppdraget kunde inte starta: ChatGPT-inloggningen gäller inte längre. Logga in igen med "Fortsätt med ChatGPT" under Setup och skicka beställningen igen.' + tail
     : 'The mission could not start: the ChatGPT sign-in is no longer valid. Sign in again with "Continue with ChatGPT" under Setup and send the order again.' + tail;

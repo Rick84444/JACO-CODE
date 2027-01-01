@@ -13,7 +13,7 @@ interface Brain {
 interface Login { state: 'WAITING' | 'TERMINAL'; url?: string | null; command?: string }
 type Provider = 'openai' | 'anthropic' | 'gemini' | 'other';
 type PlanStatus = { success: boolean; connected?: boolean; verifiedAt?: string | null; state?: string; error?: string; models?: {id:string;label:string}[];
-  account?: string; use?: { enabled: boolean; model: string; backgroundAllowed: boolean }; revoked?: boolean | null };
+  account?: string; use?: { enabled: boolean; model: string }; revoked?: boolean | null };
 const BRANDS: {id:Provider; label:string; brain?:Brain['id']}[] = [{id:'openai',label:'OpenAI',brain:'codex'},{id:'anthropic',label:'Claude',brain:'claude'},{id:'gemini',label:'Gemini',brain:'gemini'},{id:'other',label:'',}];
 
 // Simplified marks, flat and quiet; they are not the vendors' official artwork.
@@ -105,8 +105,7 @@ const ChatGPTPlan: React.FC<{onStatus:(s:PlanStatus)=>void; visible:boolean}> = 
             <button disabled={busy||!chosen} className={btn} onClick={()=>void action('test',{model:chosen})}>{tr('Testa (använder kvot)','Test (uses plan quota)')}</button>
           </div> : <button disabled={busy} className={btn} onClick={()=>void action('models')}>{tr('Hämta modeller','Discover models')}</button>}
           {inUse && <div className="text-emerald-300">{tr('Aura-chatten svarar med','Aura chat answers with')} {status.use?.model}</div>}
-          <label className="flex items-start gap-1.5 text-neutral-300"><input type="checkbox" disabled={busy} checked={Boolean(status.use?.backgroundAllowed)} onChange={e=>void action('use',{enabled:inUse,model:chosen,backgroundAllowed:e.target.checked})}/>
-            <span>{tr('Tillåt även anrop som inte kommer direkt från mig (till exempel från en parkopplad enhet).','Also allow requests that do not come directly from me (for example from a paired device).')}</span></label>
+          <div className="text-neutral-400">{tr('När planen används gäller den även Auras uppdrag, som fortsätter i bakgrunden utan att du skriver, och frågor från dina parkopplade enheter.','While the plan is in use it also covers Aura\'s missions, which continue in the background without you typing, and requests from your paired devices.')}</div>
         </div>}
         {status.verifiedAt && <div className="text-emerald-300">{tr('Modellsvar verifierat','Model response verified')}: {status.verifiedAt}</div>}
         {(status.state!=='disconnected') && <button disabled={busy} className={btn} onClick={()=>void action('disconnect')}>{tr('Koppla från','Disconnect')}</button>}

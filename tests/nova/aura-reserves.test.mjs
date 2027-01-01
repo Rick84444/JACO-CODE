@@ -23,7 +23,7 @@ test('resume the pending inference with the same receipt and no repeated action'
   assert.deepEqual(calls,['gemini','deepseek','deepseek']);
 });
 test('policy, budget, cancellation and uncertain outcomes do not trigger failover',async()=>{
-  for(const code of ['AURA_CLOUD_DENIED:DAILY_BUDGET_LIMIT','ABORTED','OUTCOME_UNKNOWN','SIWC_BACKGROUND_CONSENT_REQUIRED']){
+  for(const code of ['AURA_CLOUD_DENIED:DAILY_BUDGET_LIMIT','ABORTED','OUTCOME_UNKNOWN','SIWC_RECONNECT_REQUIRED']){
     let calls=0;
     await assert.rejects(inferWithReserves(primary,{...opts,complete:async()=>{calls++;throw Error(code)}}),new RegExp(code));
     assert.equal(calls,1);

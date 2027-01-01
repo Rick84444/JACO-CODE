@@ -587,12 +587,11 @@ test('direct model response never exposes unexecuted tool protocol',async()=>{
 
 test('rejected mission handoff names the observed blocker rather than implying continuation',async()=>{
   let starts=0;
-  const tools={health:{description:'read',run:async()=>({ok:true})},start_goal:{description:'mission',run:async()=>{starts++;throw Error('SIWC_BACKGROUND_CONSENT_REQUIRED')}}};
+  const tools={health:{description:'read',run:async()=>({ok:true})},start_goal:{description:'mission',run:async()=>{starts++;throw Error('SIWC_RECONNECT_REQUIRED')}}};
   const out=await auraChatViaSeer({message:'Bygg färdigt projektet',chatMode:'action',maxToolRounds:1,toolbox:{tools},complete:async()=>fixtureCompletion('TOOL_CALL {"name":"health","args":{}}')});
   assert.equal(starts,1);
-  assert.doesNotMatch(out.reply,/SIWC_BACKGROUND_CONSENT_REQUIRED/,'no raw error code in the chat');
-  assert.match(out.reply,/one-time approval/);
-  assert.match(out.reply,/Also allow requests that do not come directly from me/);
+  assert.doesNotMatch(out.reply,/SIWC_RECONNECT_REQUIRED/,'no raw error code in the chat');
+  assert.match(out.reply,/sign in again|Sign in again/);
   assert.match(out.reply,/No new mission was started/);
   assert.equal(out.toolReceipts.at(-1).ok,false);
 });
