@@ -414,9 +414,9 @@ try {
   passed('A failed initial history read can reconnect without losing the draft');
   await page.goto(base,{waitUntil:'networkidle'});
   await page.getByRole('heading',{name:'Vad vill du skapa?'}).waitFor();
-  const logo=page.locator('.cognitive-brand img[alt="JACO CODE - Aura"]');
-  assert.equal(await logo.count(),1,'one actual JACO wordmark distinct from the Aura avatar');
-  assert.equal(await logo.evaluate(img=>img.naturalWidth>0),true);
+  const wordmark=page.locator('.cognitive-brand img[alt="JACO CODE - Aura"]');
+  assert.equal(await wordmark.count(),1,'one actual JACO wordmark distinct from the Aura avatar');
+  assert.equal(await wordmark.evaluate(img=>img.naturalWidth>0),true);
   await page.waitForFunction(()=>{
     const root=document.querySelector('.cognitive-brand jaco-aura-button')?.shadowRoot;
     const still=root?.querySelector('img.still');
