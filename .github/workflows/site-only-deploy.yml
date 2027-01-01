@@ -59,14 +59,14 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
           git merge-base --is-ancestor "$BASE_SHA" HEAD
-          # One-time owner-approved web-only deployment. Exact tree and base, not main.
-          test "$DEPLOY_SHA" = "627571d0568f8dfce0c946df9845dbc6212f2499"
-          test "$BASE_SHA" = "b5aa45c103a8cb335963b86e3b0db0b8029e5e09"
+          # One-time OAuth-first gateway deployment. Exact source and verified active base, not main.
+          test "$DEPLOY_SHA" = "6daede0a68195d199265d311d5a1b6a55dac7d68"
+          test "$BASE_SHA" = "627571d0568f8dfce0c946df9845dbc6212f2499"
           test "$EXPECTED_TERMS_VERSION" = "2026-12-26-proprietary-6"
           test "$LITE_VERSION" = "0.25.31"
           test "$(git rev-parse HEAD^)" = "$BASE_SHA"
           changed="$(git diff --name-only "$BASE_SHA" HEAD | LC_ALL=C sort)"
-          expected="$(printf '%s\n' 'site/jacocode.com/chat-owner-card.mjs' 'site/jacocode.com/link.mjs' 'site/jacocode.com/mcp-gateway.mjs' 'site/jacocode.com/oauth-grant-store.mjs' 'site/jacocode.com/oauth-worker-adapter.mjs' 'tests/nova/chat-owner-card.test.mjs' | LC_ALL=C sort)"
+          expected="$(printf '%s\n' 'site/jacocode.com/README.md' 'site/jacocode.com/mcp-gateway.mjs' 'tests/nova/account-mcp-gateway.test.mjs' | LC_ALL=C sort)"
           echo "Changed against verified base:"; echo "$changed"
           test "$changed" = "$expected" || { echo "::error::Unexpected deploy tree paths"; exit 1; }
           terms_version="$(sed -n "s/.*TERMS_VERSION = '\([^']*\)'.*/\1/p" site/jacocode.com/terms.mjs)"
@@ -138,3 +138,8 @@ jobs:
           curl -fsS https://jacocode.com/ -o /tmp/index.html
           grep -q 'discussions/845' /tmp/index.html
           echo "homepage 200 with pilot link"
+          code="$(curl -sS -o /tmp/jaco-auth-body -D /tmp/jaco-auth-headers -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' https://jacocode.com/mcp)"
+          test "$code" = 401
+          grep -qi 'www-authenticate:.*resource_metadata=' /tmp/jaco-auth-headers
+          curl -fsS https://jacocode.com/.well-known/oauth-protected-resource/mcp | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{if(JSON.parse(s).resource!=="https://jacocode.com/mcp")process.exit(1)})'
+          echo "OAuth-required MCP and public metadata verified"
