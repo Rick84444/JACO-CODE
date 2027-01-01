@@ -1163,9 +1163,12 @@ const server = createServer(async (req, res) => {
     }
 
     // Dispatch only proposes synchronized Workplace candidates; it does not execute.
+    // Coordination is never a gate: with no reachable Workplace the answer is an
+    // honest empty candidate list marked unsynchronized, not an error.
     if (POST && path === '/cortex/dispatch') {
       const payload = await body(req);
-      if (!workplaceObserver) return json(res, { error: 'WORKPLACE_UNSYNCED', state: 'UNCONFIGURED' }, 503);
+      const requires = Array.isArray(payload.requires) ? payload.requires.map(String) : [];
+      if (!workplaceObserver) return json(res, { task: payload.task ?? null, requires, agent: null, candidates: [], capabilitiesVerified: false, synchronized: false });
       // A successful authenticated registry read proves Workplace can answer now.
       // No stale READY flag or separate registered SEER session is involved.
       let agents;
@@ -1173,9 +1176,8 @@ const server = createServer(async (req, res) => {
         ({ agents } = await workplaceObserver.agents());
         if (!Array.isArray(agents)) throw new Error('WORKPLACE_AGENTS_INVALID');
       } catch {
-        return json(res, { error: 'WORKPLACE_UNSYNCED', state: 'UNAVAILABLE' }, 503);
+        return json(res, { task: payload.task ?? null, requires, agent: null, candidates: [], capabilitiesVerified: false, synchronized: false });
       }
-      const requires = Array.isArray(payload.requires) ? payload.requires.map(String) : [];
       const candidates = agents
         // Old SEER sessions may remain stored until expiry after an upgrade.
         // They are not executors and must never be advertised for dispatch.
@@ -1189,7 +1191,7 @@ const server = createServer(async (req, res) => {
           role: agent.card?.role?.primary ?? null,
           sessions: agent.working.map(session => ({ sessionId: session.sessionId, status: session.status, lastSeenAt: session.lastSeenAt })),
         }));
-      return json(res, { task: payload.task ?? null, requires, agent: candidates[0] || null, candidates, capabilitiesVerified: false });
+      return json(res, { task: payload.task ?? null, requires, agent: candidates[0] || null, candidates, capabilitiesVerified: false, synchronized: true });
     }
 
     if (POST && path === '/cortex/brain') {

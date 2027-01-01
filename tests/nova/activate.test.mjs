@@ -106,13 +106,27 @@ test('Termux supervisor ownership is part of READY truth when required', async (
   assert.ok(r.problems.some(p => /supervisor.*not READY/i.test(p)));
 });
 
-test('Workplace/Durable Nova are part of READY truth, not just Core/tools/provider', async () => {
+test('Workplace coordination is reported but never gates READY truth', async () => {
   const g = GOOD(); g.workplace = { state: 'RUNNING', novaState: 'STOPPED' };
   const r = await activationReport({ baseUrl: 'http://x', workplaceUrl: 'http://w', token: 't', fetchImpl: fakeRuntime(g) });
   assert.equal(r.workplace.up, true);
-  assert.equal(r.workplace.novaState, 'STOPPED');
-  assert.equal(r.ok, false);
-  assert.ok(r.problems.some(p => /Durable Nova.*not RUNNING|Workplace\/Durable Nova är inte RUNNING/.test(p)));
+  assert.equal(r.workplace.novaState, 'STOPPED', 'the coordination state is still reported honestly');
+  assert.equal('required' in r.workplace, false, 'the requirement concept is gone');
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.ok, true, 'a stopped supervised Nova no longer makes the stack not-ready');
+});
+
+test('a Workplace that does not answer at all still leaves activation to the runtime truth', async () => {
+  const g = GOOD();
+  const inner = fakeRuntime(g);
+  const f = async (url, init) => {
+    if (new URL(url).pathname === '/health') throw new Error('ECONNREFUSED');
+    return inner(url, init);
+  };
+  const r = await activationReport({ baseUrl: 'http://x', workplaceUrl: 'http://w', token: 't', fetchImpl: f });
+  assert.equal(r.workplace.up, false);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.ok, true);
 });
 
 test('Lite disabled Workplace supervisor is not misdiagnosed as a stopped managed Nova', async () => {
@@ -137,8 +151,7 @@ test('Lite observes its own worker even when coordination is optional and caller
   const r = await activationReport({ baseUrl:'http://x', token:'t', fetchImpl:f, lite:false });
   assert.equal(r.ok, true);
   assert.equal(r.executor.state, 'RUNNING');
-  assert.equal(r.workplace.required, false);
-  assert.ok(!f.calls.includes('GET /health'));
+  assert.equal('required' in r.workplace, false);
   assert.ok(f.calls.includes('GET /api/connected/nova/executor-health'));
 });
 

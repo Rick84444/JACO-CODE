@@ -3050,12 +3050,8 @@ export async function main() {
     },
     log: (level, msg) => log(level, "workplace", msg),
   });
-  if (!workplace.allowed) {
-    log("error", "agent", `Not starting: Workplace session is ${workplace.state} (${workplace.error}). Set JACO_WORKPLACE_REQUIRED=0 only if the operator accepts unsynchronized operation.`);
-    githubControlTimer?.stop?.();
-    saveState(state);
-    process.exitCode = 1;
-    return;
+  if (workplace.state !== 'READY') {
+    log("warn", "agent", `Workplace session is ${workplace.state} (${workplace.error}); continuing without synchronized coordination.`);
   }
 
   try { await flushRelayReceipts(workplace.client); }

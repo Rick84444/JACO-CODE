@@ -261,7 +261,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }),
       log: (level, msg) => console.log(`${level.toUpperCase()} [workplace] ${msg}`),
     });
-    if (!workplace.allowed) console.log('ERROR [workplace] Remote Bridge registered but not READY; startup gate will fail closed');
+    if (workplace.state !== 'READY') console.log(`WARN [workplace] Remote Bridge session ${workplace.state}; continuing without synchronized coordination`);
   });
   const stop = async () => { await workplace?.end?.(); process.exit(0); };
   process.once('SIGINT', stop);

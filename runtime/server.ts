@@ -1823,9 +1823,6 @@ const notifyPhone = async (action) => {
       ...(v => ({ version: v, releaseId: 'jaco-code-' + v }))(JSON.parse(fs.readFileSync(path.join(RELEASE_ROOT, 'package.json'), 'utf8')).version),
       canonicalGui: 'JACO Autonomous IDE',
       executionProfile: process.env.JACO_LITE === '1' ? 'lite' : 'full',
-      workplaceRequired: process.env.JACO_LITE === '1'
-        ? Boolean(process.env.JACO_WORKPLACE_REQUIRED && process.env.JACO_WORKPLACE_REQUIRED !== '0')
-        : process.env.JACO_WORKPLACE_REQUIRED !== '0',
       primaryPort: PORT,
       // Only surfaces this runtime can actually drive. The list used to be fixed, so a PC runtime with
       // no paired phone advertised Android and Nova offered Android tools that could only fail.

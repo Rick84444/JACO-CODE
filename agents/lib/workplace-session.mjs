@@ -1,6 +1,7 @@
 // Joins JACO Workplace at process start: register -> sync -> ack -> STATUS READY.
-// Contract: JACO_AGENT_BOOTSTRAP.md. A process that is not READY must not use JACO tools
-// unless the operator explicitly sets JACO_WORKPLACE_REQUIRED=0.
+// Contract: JACO_AGENT_BOOTSTRAP.md. The session is coordination only: its state is
+// always reported honestly, but it never gates tool use. A process whose session is
+// not READY works unsynchronized instead of standing still.
 
 import { bootstrapJacoAgent } from '../../gateway/src/workplace/workplace-client.mjs';
 
@@ -32,9 +33,7 @@ export async function joinWorkplace({
   heartbeatMs = 60_000,
   syncMs = null,
   onEvents = null,
-  disabled = 'JACO tools stay disabled'
 }) {
-  const required = env.JACO_WORKPLACE_REQUIRED !== '0';
   // A locally supervised agent can receive missions from a remote Hub while
   // maintaining a strictly authenticated session with its local Workplace.
   // Only explicit local supervision overrides the standard joined-device route.
@@ -57,7 +56,6 @@ export async function joinWorkplace({
     memory: [],
     recall() { return this.memory.map(record => structuredClone(record)); },
     state: 'DEGRADED_UNSYNCED',
-    required,
     client: null,
     registration: null,
     error: null,
@@ -68,7 +66,7 @@ export async function joinWorkplace({
       this.activity = { status, activeMission };
       if (this.client && this.allowed) await this.client.heartbeat(this.activity);
     },
-    get allowed() { return this.state === 'READY' || !this.required; },
+    get allowed() { return true; },
     async syncNow() {
       if (!this.client?.sessionId || syncing) return null;
       syncing = true;
@@ -119,7 +117,7 @@ export async function joinWorkplace({
 
   if (!baseUrl) {
     session.error = 'WORKPLACE_URL_NOT_CONFIGURED';
-    log(required ? 'error' : 'warn', `DEGRADED_UNSYNCED: JACO_WORKPLACE_URL is not set${required ? `; ${disabled}` : ''}`);
+    log('warn', 'DEGRADED_UNSYNCED: JACO_WORKPLACE_URL is not set; continuing without synchronized coordination');
     return session;
   }
 
@@ -140,7 +138,7 @@ export async function joinWorkplace({
     log('ok', `READY as ${registration.agentId} (${registration.sessionId}), cursor ${client.cursor}, ${sync.events.length} events, ${decisions} decisions`);
   } catch (error) {
     session.error = error.message;
-    log(required ? 'error' : 'warn', `DEGRADED_UNSYNCED: ${error.message}${required ? `; ${disabled}` : ''}`);
+    log('warn', `DEGRADED_UNSYNCED: ${error.message}; continuing without synchronized coordination`);
     return session;
   }
 
