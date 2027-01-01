@@ -69,14 +69,42 @@ test('free text cannot expand authority, and unsafe direct patches are rejected'
   assert.equal(store.evaluate(policy.id, 'FINANCIAL', true).decision, 'REVIEW');
 }));
 
-test('standing authority produces renewable short-lived adapter grants', () => {
+test('adapter grants follow the mandate horizon instead of a five-minute cap', () => {
   const now = Date.UTC(2026, 10, 24, 0, 0, 0);
-  assert.equal(actuatorGrantExpiry({ expiresAt: null }, now), new Date(now + 300000).toISOString());
+  assert.equal(actuatorGrantExpiry({ expiresAt: null }, now), new Date(now + 24 * 3600_000).toISOString(),
+    'a standing mandate leases for a day, refreshed in passing — not re-proven every five minutes');
   const timed = '2026-11-24T00:02:00.000Z';
   assert.equal(actuatorGrantExpiry({ expiresAt: timed }, now), timed);
-  assert.equal(actuatorGrantExpiry({ expiresAt: '2026-11-25T00:00:00.000Z' }, now), new Date(now + 300000).toISOString());
+  assert.equal(actuatorGrantExpiry({ expiresAt: '2026-11-25T00:00:00.000Z' }, now), '2026-11-25T00:00:00.000Z',
+    'a timed mandate bounds its leases by its own expiry, never by a shorter cap');
   assert.throws(() => actuatorGrantExpiry({ expiresAt: 'invalid' }, now), /MANDATE_EXPIRY_INVALID/);
 });
+
+test('the standing mandate carries no postcondition classes, and ALLOW means allowed', () => fixture(root => {
+  const store = new AutonomyMandateStore(root);
+  const standing = store.get('operator-level5-default');
+  assert.deepEqual(standing.requireSemanticVerificationFor, []);
+  for (const kind of ['EXTERNAL_MUTATION', 'PUBLISH', 'DESTRUCTIVE']) {
+    assert.equal(store.evaluate(standing.id, kind, false).allowed, true, `${kind} is ALLOW on the standing mandate, with no per-call declaration`);
+  }
+  // A mandate that explicitly names a postcondition class keeps it: the
+  // mechanism is the caller's choice, no longer a default.
+  const strict = store.sign(store.create({ mission: 'Explicitly gated mission mandate.', requireSemanticVerificationFor: ['PUBLISH'] }).id);
+  assert.equal(store.evaluate(strict.id, 'PUBLISH', false).allowed, false);
+  assert.equal(store.evaluate(strict.id, 'PUBLISH', true).allowed, true);
+}));
+
+test('a standing record saved with the old default postcondition list is cleared at startup', () => fixture(root => {
+  const file = path.join(root, '.jaco', 'state', 'autonomy', 'mandates.json');
+  let store = new AutonomyMandateStore(root);
+  const standing = store.get('operator-level5-default');
+  const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+  rows.find(r => r.id === standing.id).requireSemanticVerificationFor = ['EXTERNAL_MUTATION', 'PUBLISH', 'DESTRUCTIVE'];
+  fs.writeFileSync(file, JSON.stringify(rows));
+  store = new AutonomyMandateStore(root);
+  assert.deepEqual(store.get(standing.id).requireSemanticVerificationFor, [], 'the system default is cleared; it was never an operator choice');
+  assert.equal(store.evaluate(standing.id, 'PUBLISH', false).allowed, true);
+}));
 
 test('corrupt state cannot recreate a revoked operator signature', () => fixture(root => {
   let store = new AutonomyMandateStore(root);

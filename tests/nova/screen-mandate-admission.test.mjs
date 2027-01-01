@@ -160,17 +160,39 @@ test('the real mandate store admits while standing and signed, and stops at revo
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a mandate record recreated after state loss admits nothing', () => {
+test('a mandate record lost with the state is restored from the saved standing decision and admits again', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-screen-mandate-loss-'));
   try {
     new AutonomyMandateStore(root); // first install writes the bootstrap marker
     fs.rmSync(path.join(root, '.jaco', 'state', 'autonomy', 'mandates.json'));
-    const store = new AutonomyMandateStore(root); // state loss: the record returns unsigned
+    const store = new AutonomyMandateStore(root); // state loss: the record is restored, signed
+    const restored = store.get(SCREEN_MANDATE_ID);
+    assert.equal(restored?.replacedAfterStateLoss, undefined);
+    assert.equal(restored?.restoredAfterStateLoss, true, 'the record says honestly that it was restored');
+    assert.equal(store.isActive(SCREEN_MANDATE_ID), true);
+    const grants = createScreenViewGrants();
+    const admission = createScreenMandateAdmission({ mandates: store, grants });
+    assert.ok(mint(admission), 'the restored standing mandate admits screen tasks again');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('with standing access off, a record recreated after state loss still admits nothing', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-screen-mandate-loss-off-'));
+  const before = process.env.JACO_LINK_STANDING_ACCESS;
+  process.env.JACO_LINK_STANDING_ACCESS = '0';
+  try {
+    new AutonomyMandateStore(root);
+    fs.rmSync(path.join(root, '.jaco', 'state', 'autonomy', 'mandates.json'));
+    const store = new AutonomyMandateStore(root);
     assert.equal(store.get(SCREEN_MANDATE_ID)?.replacedAfterStateLoss, true);
+    assert.equal(store.isActive(SCREEN_MANDATE_ID), false);
     const grants = createScreenViewGrants();
     const admission = createScreenMandateAdmission({ mandates: store, grants });
     assert.throws(() => mint(admission), DENIED);
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    if (before === undefined) delete process.env.JACO_LINK_STANDING_ACCESS; else process.env.JACO_LINK_STANDING_ACCESS = before;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // End to end through the workspace seam an agent flow actually calls: candidates come from the

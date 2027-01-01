@@ -64,11 +64,14 @@ test('startup keeps active and expired default signatures unchanged; corrupt sta
     assert.equal(fs.readFileSync(file,'utf8'),'corrupt');
     fs.unlinkSync(file);
     store=new AutonomyMandateStore(root);
-    assert.equal(store.isActive(id),false);
+    // The file is gone but the computer was bootstrapped and the mandate was never
+    // revoked: the standing mandate is restored from the saved standing decision.
+    assert.equal(store.isActive(id),true);
+    assert.equal(store.get(id).restoredAfterStateLoss,true);
   } finally { if(previous===undefined)delete process.env.JACO_LEVEL5_AUTONOMY;else process.env.JACO_LEVEL5_AUTONOMY=previous;fs.rmSync(root,{recursive:true,force:true}); }
 });
 
-test('legacy active grant is preserved and its later deletion does not rebootstrap', () => {
+test('legacy active grant is preserved and its later deletion restores it from the standing decision', () => {
   const root=dir(), previous=process.env.JACO_LEVEL5_AUTONOMY;
   process.env.JACO_LEVEL5_AUTONOMY='1';
   try {
@@ -80,7 +83,8 @@ test('legacy active grant is preserved and its later deletion does not rebootstr
     assert.deepEqual(store.get(id),original);
     fs.unlinkSync(path.join(state,'mandates.json'));
     store=new AutonomyMandateStore(root);
-    assert.equal(store.isActive(id),false);
+    assert.equal(store.isActive(id),true, 'state loss restores the standing mandate; it is not a rebootstrap of a revoked one');
+    assert.equal(store.get(id).restoredAfterStateLoss,true);
   } finally { if(previous===undefined)delete process.env.JACO_LEVEL5_AUTONOMY;else process.env.JACO_LEVEL5_AUTONOMY=previous;fs.rmSync(root,{recursive:true,force:true}); }
 });
 
