@@ -27,6 +27,7 @@ import { discoverSeerLocalProvider, invokeSeerProvider, callSeerGovernorProvider
 import { createA2AColonyRevenueSync } from './a2acolony-revenue-sync.mjs';
 import { normalizeProjectRoot, projectNodeContract, projectGoalGraph } from './seer-project.mjs';
 import { auraArtifactContract } from './aura-artifact-contract.mjs';
+import { anchoredGoalCandidate } from './goal-plan-anchor.mjs';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dir, '..', '..');
@@ -1302,7 +1303,7 @@ async function planGoal(goalId) {
   const goal = strategy.goals.get(goalId);
   if (!goal || goal.status !== 'active') throw new Error('PLAN_GOAL_NOT_ACTIVE');
   const scope = memory.get('seer.operator_goal_context.' + goal.id) || {};
-  const statement = clipGoalStatement(goal.statement, 1500);
+  const statement = String(goal.statement).trim();
   const observationOnly = (goal.invariants || []).includes('observation_only');
   const projectRoot = !observationOnly && scope.project_root ? scope.project_root : null;
   const base = { schema: 'jaco.plan/v1', goal_id: goal.id, intuition: statement, source: 'seer-planner' };
@@ -1312,7 +1313,7 @@ async function planGoal(goalId) {
     const allowedTasks = Array.isArray(graph.policy?.allowedTasks) ? graph.policy.allowedTasks.map(String) : null;
     const moves = graph.nodes.map(node => planMove(node, { goal: goal.statement, projectRoot, observationOnly }))
       .map(move => allowedTasks ? { ...move, contract: { ...move.contract, allowed_tasks: allowedTasks } } : move);
-    return { ...base, title: graph.title, objective: graph.objective, moves, alternatives: [] };
+    return { ...base, title: graph.title, objective: statement, moves, alternatives: [] };
   }
   const capabilityPerformance = strategy.selfModel.summary().slice(0, 10);
   const userPrompt = `Operator goal (the immutable intuition):
@@ -1324,9 +1325,9 @@ Historical capability performance (real recorded outcomes):
 ${capabilityPerformance.length ? capabilityPerformance.map(c => `- ${c.capability}: ${c.attempts} attempts, success_rate=${Number(c.success_rate ?? 0).toFixed(2)}`).join('\n') : 'none recorded yet'}
 
 Reason BACKWARDS from the operator's goal: what must be true for it, recursively, expressed as executable steps with depends_on keys. The final verification step depends on its real prerequisites. No fictitious results. Mark a step that spends money with external_spend > 0, and a step that cannot be undone with "irreversible": true; those wait for the operator. Optional node.strategy metrics (0..1): goalImpact, verificationGain, informationGain, confidence, risk, effort, reversibility.
-You may propose alternatives; the first candidate is the plan to execute. Always propose work for the goal.
+You may propose alternatives; the first valid candidate is the plan to execute. Copy the complete operator goal verbatim into each candidate goal field, including constraints; never translate, summarize, or replace it. The goal field is checked before any steps can run. Steps must be necessary for that exact goal.
 Respond with exactly this JSON shape:
-{ "candidates": [ { "title": "short imperative title", "goal": "one sentence measurable goal", "rationale": "why",
+{ "candidates": [ { "title": "short imperative title", "goal": "verbatim complete operator goal", "rationale": "why",
   "nodes": [ { "key": "step-1", "title": "first concrete step", "description": "what to do" },
              { "key": "step-2", "title": "second step", "description": "what to do", "depends_on": ["step-1"] } ] } ] }`;
   const raw = await callGovernorLLM({ system: PLANNER_SYSTEM, user: userPrompt, max_tokens: 8192, temperature: 0.2 });
@@ -1335,11 +1336,15 @@ Respond with exactly this JSON shape:
   try { plan = extractGovernorJson(raw.text); }
   catch { throw new Error(providerOutputTruncated(raw) ? 'PLANNER_OUTPUT_TRUNCATED' : 'PLANNER_PARSE_ERROR'); }
   const candidates = (Array.isArray(plan?.candidates) ? plan.candidates : [])
-    .filter(c => c?.title && Array.isArray(c.nodes) && c.nodes.length > 0)
-    .map(c => ({ title: String(c.title), objective: String(c.goal || goal.statement), rationale: c.rationale || null,
-      moves: c.nodes.map(node => planMove(node, { goal: goal.statement, projectRoot: null, observationOnly })) }))
+     .filter(c => anchoredGoalCandidate(statement, c) && c?.title && Array.isArray(c.nodes) && c.nodes.length > 0)
+    .map(c => ({ title: String(c.title), objective: statement, rationale: c.rationale || null,
+      moves: c.nodes.map(node => {
+        const move = planMove(node, { goal: statement, projectRoot: null, observationOnly });
+        const allowed = goalTaskScope(goal).allowedTasks;
+        return allowed ? { ...move, contract: { ...move.contract, allowed_tasks: allowed } } : move;
+      }) }))
     .filter(c => { try { return evaluateStrategicCandidate({ nodes: c.moves }).executable; } catch { return false; } });
-  if (!candidates.length) throw new Error('PLANNER_INVALID_PLAN');
+  if (!candidates.length) throw new Error((Array.isArray(plan?.candidates) && plan.candidates.some(c => c?.goal) && !plan.candidates.some(c => anchoredGoalCandidate(statement,c))) ? 'PLANNER_GOAL_MISMATCH' : 'PLANNER_INVALID_PLAN');
   const [chosen, ...alternatives] = candidates;
   emit('planner.plan_created', { goal_id: goal.id, title: chosen.title, moves: chosen.moves.length, alternatives: alternatives.length });
   return { ...base, ...chosen, alternatives: alternatives.map(a => ({ title: a.title, rationale: a.rationale, moves: a.moves.length })) };
@@ -1352,7 +1357,7 @@ async function reviseGoal(input) {
   if (!/^[a-zA-Z0-9_.:-]{1,200}$/.test(goalId)) throw new Error('PLAN_GOAL_ID_REQUIRED');
   const goal = strategy.goals.get(goalId);
   if (goal && goal.status !== 'active') throw new Error('PLAN_GOAL_NOT_ACTIVE');
-  const statement = clipGoalStatement(goal?.statement || input.intuition || input.objective, 1500);
+  const statement = String(goal?.statement || input.intuition || input.objective || '').trim();
   const moves = (Array.isArray(input.moves) ? input.moves : []).slice(-30);
   const failed = input.failed && typeof input.failed === 'object' ? input.failed : null;
   if (!statement || !moves.length) throw new Error('REPLAN_STATE_REQUIRED');

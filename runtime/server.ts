@@ -165,7 +165,7 @@ import { TASK_FIELDS } from "../agents/lib/task-fields.mjs";
 import { learningStore, lessonsFrom, nameProcedure, skillProposal } from "../agents/lib/skill-learning.mjs";
 import { currentRoutineHints, routineCoversNote, routineCoversProcedure } from "../agents/lib/routine-experience.mjs";
 import { metaStore, decisionFindings, metaTrigger, buildReflection, askPremise, reflectionStage } from "../agents/lib/meta-reasoning.mjs";
-import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, validatePlannerChoice, validPlannerModelId, writePlannerChoice, clearPlannerChoice, testPlannerModel } from "../agents/lib/planner-choice.mjs";
+import { agentCanUseKey, registryPlannerEndpoint, plannerChoices, plannerChoiceFile, readPlannerChoice, validatePlannerChoice, validPlannerModelId, writePlannerChoice, clearPlannerChoice, testPlannerModel } from "../agents/lib/planner-choice.mjs";
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
@@ -4577,13 +4577,13 @@ const notifyPhone = async (action) => {
       if (process.env.JACO_LITE === '1') await connections.refresh();
       const NON_CHAT = /embed|rerank|whisper|tts|image|moderation/i;
       const found = await Promise.all(connectedRuntime.providers.list().map(async (p: any) => {
-        const local = /^(localhost|127\.|\[?::1)/.test(new URL(p.baseUrl).hostname);
-        if (p.apiKeyEnv && !p.credentialConfigured && !local) return null;
+        const endpoint = registryPlannerEndpoint(p);
+        if (!endpoint || (endpoint.envKey && !p.credentialConfigured)) return null;
         const listed: any = await connectedRuntime.providers.probe(p.id);
         if (!listed?.ok) return null;
         const models: string[] = (listed.models || []).filter((m: string) => !NON_CHAT.test(m));
         const model = models.includes(p.defaultModel) ? p.defaultModel : models[0];
-        return model ? { name: p.id, url: `${String(p.baseUrl).replace(/\/+$/, '')}/chat/completions`, envKey: p.apiKeyEnv || null, model, local } : null;
+        return model ? { name: p.id, ...endpoint, model } : null;
       }));
       // A small local model is not an equivalent planner (Nova's own chain puts local models last): capable
       // cloud models the operator connected come first, local ones after, each group in registry order.
@@ -4733,11 +4733,13 @@ const notifyPhone = async (action) => {
     if (!force && sig === connectedChoiceCache.sig && Date.now() - connectedChoiceCache.at < 60_000) return connectedChoiceCache.value;
     const NON_CHAT = /embed|rerank|whisper|tts|image|moderation/i;
     const entries = await Promise.all(connectedRuntime.providers.list().map(async (p: any) => {
-      const local = /^(localhost|127\.|\[?::1)/.test(new URL(p.baseUrl).hostname);
-      const listed: any = (p.apiKeyEnv && !p.credentialConfigured && !local) ? null : await connectedRuntime.providers.probe(p.id).catch(() => null);
+      const endpoint = registryPlannerEndpoint(p);
+      if (!endpoint) return null;
+      const { local, envKey, url } = endpoint;
+      const listed: any = (envKey && !p.credentialConfigured) ? null : await connectedRuntime.providers.probe(p.id).catch(() => null);
       const models = [...new Set([p.defaultModel, ...((listed?.ok ? listed.models : []) as string[]).filter(m => !NON_CHAT.test(m))].filter(Boolean))] as string[];
       if (!models.length) return null;
-      return [p.id, { label: `${p.id}${local ? ' (local)' : ''}`, paid: !local && !(p.id === 'openrouter' && models.every((m: string) => /:free$/.test(m))), keyEnv: (local && !p.credentialConfigured) ? null : (p.apiKeyEnv || null), url: `${String(p.baseUrl).replace(/\/+$/, '')}/chat/completions`, models }] as const;
+      return [p.id, { label: `${p.id}${local ? ' (local)' : ''}`, paid: !local && !(p.id === 'openrouter' && models.every((m: string) => /:free$/.test(m))), keyEnv: envKey, url, models }] as const;
     }));
     connectedChoiceCache = { at: Date.now(), sig, value: Object.fromEntries(entries.filter(Boolean) as Array<readonly [string, any]>) };
     return connectedChoiceCache.value;

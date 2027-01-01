@@ -153,11 +153,13 @@ export async function invokeSeerProvider(provider, args, {
   env = process.env, fetchFn = globalThis.fetch, purpose = 'inference', onFailure = () => {}, paidAuthorized = false,
 } = {}) {
   if (!provider) return null;
-  const remote = provider.local === false || Boolean(provider.envKey);
+  const verifiedLocal = provider.local === true && seerModelEndpointAllowed(provider.url, true);
+  const remote = !verifiedLocal && (provider.local === false || Boolean(provider.envKey));
   const fail = (code, status) => {
     onFailure({ provider: provider.name, model: provider.model, code, ...(status ? { status } : {}) });
     return null;
   };
+  if (provider.local === true && !verifiedLocal) return fail('PROVIDER_ENDPOINT_UNTRUSTED');
   // paidAuthorized: the call is already bounded by a Continuum reservation (invokeAuraPlanner).
   const coreManaged = paidAuthorized && env.JACO_AURA_UNIFIED_RUNTIME === '1';
   if (remote && !coreManaged && (env.JACO_ALLOW_PAID_MODELS === '0' || (!paidAuthorized && env.JACO_ALLOW_PAID_MODELS !== '1'))) return fail('PAID_PROVIDER_DISABLED');
@@ -170,7 +172,7 @@ export async function invokeSeerProvider(provider, args, {
     // Only an Ollama provider speaks /api/chat; LiteRT or llama.cpp may share a port with OLLAMA_BASE_URL.
     const send = ['ollama', 'local'].includes(provider.name) ? withLocalOllamaContext(fetchFn, env) : fetchFn;
     const response = await send(provider.url, {
-      method: 'POST', headers,
+      method: 'POST', headers, ...(verifiedLocal ? { redirect: 'error' } : {}),
       body: JSON.stringify({
         model: provider.model,
         messages: [
@@ -271,7 +273,7 @@ export async function resolveAuraPlanner({
   if (!url || !model) return null;
   const local = connected ? Boolean(connected.local) : fixed?.paid === false && !fixed?.keyEnv;
   if (!seerModelEndpointAllowed(url, local)) return null;
-  return { name: saved.provider, url, model, local, envKey: local ? null : (connected?.envKey || fixed?.keyEnv || null), source: 'aura-choice' };
+  return { name: saved.provider, url, model, local, envKey: local ? (connected?.authRequired === true ? connected.envKey : null) : (connected?.envKey || fixed?.keyEnv || null), source: 'aura-choice' };
 }
 
 // A paid Aura choice is reserved in the runtime's Continuum economic governor before the call and settled
@@ -288,7 +290,11 @@ export async function invokeAuraPlanner(provider, args, {
   // (same suffix rule as agents/hands-off-agent.mjs and auraOllamaChat.mjs).
   if (OLLAMA_CLOUD_RELAY.test(String(provider.model || ''))) return fail('OLLAMA_CLOUD_RELAY_NOT_RESERVABLE');
   if (!seerModelEndpointAllowed(provider.url, Boolean(provider.local))) return fail('PROVIDER_ENDPOINT_UNTRUSTED');
-  if (provider.local) return invokeSeerProvider({ ...provider, envKey: null, local: true }, args, { env, fetchFn, purpose, onFailure });
+  if (provider.local) {
+    const key = provider.envKey ? credentialFn(provider.envKey, { env }) : null;
+    if (provider.envKey && !key) return fail('PROVIDER_KEY_MISSING');
+    return invokeSeerProvider(provider, args, { env: key ? { ...env, [provider.envKey]: key } : env, fetchFn, purpose, onFailure });
+  }
   // Core owns paid-inference admission for the unified Aura runtime. A worker's
   // stale startup environment must not veto the operator's current model choice.
   // budgetedCall below still reserves with Core before sending anything upstream;

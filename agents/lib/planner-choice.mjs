@@ -25,6 +25,18 @@ export function plannerChoices(env = process.env, extra = {}) {
   return fixed;
 }
 
+// A configured key is not a requirement for an unauthenticated loopback server.
+// Share this decision between the GUI and worker registry route.
+export function registryPlannerEndpoint(provider) {
+  let parsed;
+  try { parsed = new URL(String(provider.baseUrl)); } catch { return null; }
+  if (parsed.username || parsed.password || parsed.hash) return null;
+  const local = parsed.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(parsed.hostname);
+  if (!local && parsed.protocol !== 'https:') return null;
+  const envKey = local && !provider.credentialConfigured ? null : (provider.apiKeyEnv || null);
+  return { local, envKey, authRequired: Boolean(envKey), url: String(provider.baseUrl).replace(/\/+$/, '') + '/chat/completions' };
+}
+
 const keyOf = (choice, env) => (choice.keyEnv ? credential(choice.keyEnv, { env }) : 'ok');
 
 // Services do not agree on whether OLLAMA_BASE_URL names the bare Ollama host

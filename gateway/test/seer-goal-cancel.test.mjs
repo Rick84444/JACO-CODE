@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { registryPlannerEndpoint } from '../../agents/lib/planner-choice.mjs';
 
 async function until(read, accept, timeout = 10000) {
   const deadline = Date.now() + timeout;
@@ -121,4 +123,26 @@ test('SEER is a planning tool: a goal is planned on request, never started, and 
   assert.equal(refused.status, 400);
   assert.match(refused.data.error, /planner|provider|model/i, 'no model means no plan, never a silent skip');
   assert.equal((await call('/cortex/plan', { goal_id: 'missing-goal' })).data.error, 'PLAN_GOAL_NOT_ACTIVE');
+});
+
+test('real SEER rejects changed owner goal, keeps full admitted goal and observation scope', { timeout: 20000 }, async t => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'JACO-goal-anchor-'));
+  const choice=path.join(dir,'choice.json'); fs.writeFileSync(choice,JSON.stringify({provider:'lmstudio',model:'local-model',by:'operator'}));
+  const goal='RTX – lanseringsprov för JACO Link: kontrollera hur en andra Windows-dator parkopplas utan att DicksDator försvinner. Läs endast lokal produktkod och hälsostatus. Ingen ändring av system, gamla uppdrag, konto, skärmbehörighet, filer eller produktion. 0 kr, ingen molnreserv.';
+  let candidateGoal='Verify DicksDator isolation on target Windows machine'; const requests=[];
+  const server=createServer(async(req,res)=>{
+    const answer=(value,status=200)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value));};
+    if(req.url==='/api/connected/nova/planner-providers')return answer({providers:[{name:'lmstudio',model:'local-model',...registryPlannerEndpoint({baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',apiKeyEnv:'LMSTUDIO_API_KEY',credentialConfigured:false})}]});
+    if(req.url==='/v1/chat/completions'){let data='';for await(const chunk of req)data+=chunk;requests.push({auth:req.headers.authorization,body:JSON.parse(data)});
+      return answer({choices:[{message:{content:JSON.stringify({candidates:[{title:'Kontrollera parkoppling',goal:candidateGoal,nodes:[{key:'read',title:'Läs befintlig status',description:'Kontrollera den befintliga lokala hälsostatusen'}]}]})},finish_reason:'stop'}]});}
+    return answer({},404);
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve)); t.after(()=>{server.closeAllConnections();server.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const call=await startSeer(t,{JACO_RUNTIME_URL:'http://127.0.0.1:'+server.address().port,JACO_PLANNER_CHOICE_FILE:choice,JACO_AURA_UNIFIED_RUNTIME:'1'});
+  const start=await call('/cortex/strategy/start',{goal,invariants:['observation_only'],horizon:'short'});assert.equal(start.status,201);
+  const route='/cortex/plan';const payload={goal_id:start.data.goal.id};
+  const wrong=await call(route,payload);assert.equal(wrong.status,400,JSON.stringify(wrong.data));assert.equal(wrong.data.error,'PLANNER_GOAL_MISMATCH');
+  candidateGoal=goal;const correct=await call(route,payload);assert.equal(correct.status,200,JSON.stringify(correct.data));assert.equal(correct.data.objective,goal);assert.equal(correct.data.intuition,goal);
+  assert.ok(correct.data.moves[0].contract.allowed_tasks.includes('health-check'));assert.ok(!correct.data.moves[0].contract.allowed_tasks.includes('repo-write'));assert.ok(!correct.data.moves[0].contract.allowed_tasks.includes('shell'));
+  assert.ok(requests.length>=2);assert.ok(requests.every(x=>x.auth===undefined&&x.body.model==='local-model'));
 });

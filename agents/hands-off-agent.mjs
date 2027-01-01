@@ -1385,7 +1385,7 @@ export const FREE_PROVIDER_NAMES = BRAIN_PROVIDERS.filter(p => p.free || !p.envK
 // chat together). Default 300/day ≈ under $1/day at DeepSeek-class prices; this bounds call count,
 // not dollars. Free providers are never counted or blocked.
 const PAID_CALL_FILE = join(STATE_DIR, "paid-model-calls.json");
-const isPaidProvider = provider => Boolean(provider.envKey) && !provider.free;
+const isPaidProvider = provider => (provider.local === false || Boolean(provider.envKey)) && !provider.free;
 export function paidCallLimit(env = process.env) {
   const limit = Number(env.JACO_NOVA_PAID_CALLS_PER_DAY ?? 300);
   return Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 300;
@@ -1469,7 +1469,7 @@ export async function refreshConnectedProviders(fetchImpl = fetch, env = process
     const token = env.GATEWAY_TOKEN || env.JACO_GATEWAY_TOKEN || '';
     const res = await fetchImpl(`${String(env.JACO_RUNTIME_URL || CONFIG.runtimeUrl).replace(/\/$/, "")}/api/connected/nova/planner-providers`, { headers: { 'x-gateway-token': token }, signal: AbortSignal.timeout(20_000) });
     const body = await res.json();
-    if (Array.isArray(body?.providers)) connectedProviders = body.providers.map(p => ({ name: p.name, url: p.url, envKey: p.envKey || null, model: p.model, ...(p.local ? { free: true } : {}) }));
+    if (Array.isArray(body?.providers)) connectedProviders = body.providers.map(p => ({ name: p.name, url: p.url, envKey: p.envKey || null, model: p.model, ...(p.local ? { free: true, local: true } : { local: false }) }));
   } catch { connectedAt = now - 50_000; /* try again in ten seconds */ }
   return connectedProviders;
 }
@@ -2062,8 +2062,8 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
     if (!paidCallAllowed(provider)) continue;
     // Reserve time to release or begin under the hub's exclusive planning lease.
     if (planDeadline - Date.now() < 15000) { log("warn", "brain", "planning time used up for this turn"); break; }
-    const key = provider.envKey ? credential(provider.envKey) : "ollama";
-    if (!key) continue;
+    const key = provider.envKey ? credential(provider.envKey) : null;
+    if (provider.envKey && !key) continue;
     if ((providerCooldownUntil.get(`${provider.name}/${provider.model}`) || 0) > Date.now()) {
       console.log(`[DEBUG] Skipping ${provider.name} because cooldown > Date.now()`);
       continue;
@@ -2105,8 +2105,9 @@ Plans already rejected this turn (do not repeat them): ${rejectedPlans.slice(-3)
         : null;
       const res = cloudResult?.response || await send(provider.url, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
         body: JSON.stringify(requestBody),
+        ...(provider.local === true ? {redirect:"error"} : {}),
         // DeepSeek v4 can reason for minutes before a long final answer.
         signal: requestSignal,
       });
@@ -2333,8 +2334,8 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
     }
     if (isPaidProvider(provider) && !paidModelsAllowed(env)) { failures.push(`${provider.name}:PAID_DISABLED`); continue; }
     if (!paidCallAllowed(provider)) { failures.push(`${provider.name}:PAID_CAP`); continue; }
-    const key = provider.envKey ? credential(provider.envKey) : "ollama";
-    if (!key) { failures.push(`${provider.name}:KEY_MISSING:${provider.envKey}`); continue; }
+    const key = provider.envKey ? credential(provider.envKey) : null;
+    if (provider.envKey && !key) { failures.push(`${provider.name}:KEY_MISSING:${provider.envKey}`); continue; }
     const id = `${provider.name}/${provider.model}`;
     if (agentToolsUnsupported.has(id)) continue;
     const cooldownMs = (providerCooldownUntil.get(id) || 0) - Date.now();
@@ -2391,7 +2392,7 @@ export async function agentChat({ messages, tools, mission }, rawFetch = fetch, 
         ? await budgetedNovaOllamaCall({ provider: { ...provider, key }, requestBody, runtimeUrl: CONFIG.runtimeUrl,
           token: env.GATEWAY_TOKEN || env.JACO_GATEWAY_TOKEN || '', fetchImpl:send, signal })
         : null;
-      const res = cloud?.response || await send(provider.url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, body: JSON.stringify(requestBody), signal });
+      const res = cloud?.response || await send(provider.url, { method: "POST", headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(requestBody), signal, ...(provider.local === true ? {redirect:"error"} : {}) });
       const raw = cloud?.rawBody ?? await res.text();
       if (feedEnabled && modelVisionStopped(env)) throw new Error('MODEL_VISION_FEED_STOPPED');
       let data = cloud?.data; if (!cloud) { try { data = JSON.parse(raw); } catch { data = null; } }
@@ -2851,8 +2852,8 @@ async function callLLM(system, user) {
   for (const provider of brainCandidates()) {
     if (provider.envKey && !provider.free && !paidModelsAllowed()) continue;
     if (!paidCallAllowed(provider)) continue;
-    const key = provider.envKey ? credential(provider.envKey) : "ollama";
-    if (!key) continue;
+    const key = provider.envKey ? credential(provider.envKey) : null;
+    if (provider.envKey && !key) continue;
     try {
       const requestBody = {
         model: provider.model,
@@ -2866,8 +2867,9 @@ async function callLLM(system, user) {
         : null;
       const res = cloudResult?.response || await withLocalOllamaContext()(provider.url, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
         body: JSON.stringify(requestBody),
+        ...(provider.local === true ? {redirect:"error"} : {}),
         signal: AbortSignal.timeout(30000),
       });
       const data = cloudResult?.data || await res.json();
