@@ -23,9 +23,9 @@ test('IDE portrait fails closed with visible reason and never loads the rig when
   const portrait = read('runtime/src/components/AuraPortrait.tsx');
   assert.match(portrait, /auraAvatarGate\(\)/);
   assert.match(portrait, /data-avatar="off"/);
-  assert.match(portrait, /Avatar avstängd: rätt Blender-Aura är inte hash-verifierad/);
-  assert.match(portrait, /Samtal och röst fungerar utan porträtt/);
-  // With the avatar off the scene holds the glass Aura button, never the rig or a canvas; call host is not gated.
+  assert.match(portrait, /3D-avatar avstängd: rätt Blender-Aura är inte hash-verifierad/);
+  assert.match(portrait, /Den valda 2D-avatarens bild och filmer påverkas inte/);
+  // With the avatar off the scene holds the selected 2D Aura button, never the rig or a canvas; call host is not gated.
   assert.match(portrait, /<div className="aura-portrait-scene">\s*<AuraButton size="large"/);
   assert.doesNotMatch(portrait, /auraRigLightform|<canvas/);
   assert.match(portrait, /createAuraCallHost/);
@@ -44,5 +44,5 @@ test('browser gate asserts avatar-off, never accepts V40 or a rendered fallback'
   assert.doesNotMatch(gate, /V40/);
   assert.doesNotMatch(gate, /rigged-anatomical|rigged-particle-field|jawPeakMm|blinkPeakMm/);
   assert.match(gate, /data-avatar="off"|data-avatar=.off./);
-  assert.match(gate, /Avatar avstängd/);
+  assert.match(gate, /3D-avatar avstängd/);
 });

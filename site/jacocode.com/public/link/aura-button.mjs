@@ -19,7 +19,14 @@ const LABELS = {
 // registered where customElements exists, so a plain base class is enough there.
 const ElementBase = globalThis.HTMLElement ?? class {};
 
-const mediaUrl = name => { try { return new URL(name, import.meta.url).href; } catch { return name; } };
+// Static URL arguments let the IDE bundler emit each media asset. Unbundled
+// Link and Desktop still resolve the same files beside the shared module.
+const mediaUrls = Object.freeze({
+  'aura-avatar.webp': new URL('./aura-avatar.webp', import.meta.url).href,
+  'aura-idle.webm': new URL('./aura-idle.webm', import.meta.url).href,
+  'aura-working.webm': new URL('./aura-working.webm', import.meta.url).href,
+});
+const mediaUrl = name => mediaUrls[name];
 
 export class JacoAuraButton extends ElementBase {
   static get observedAttributes() { return ['state', 'label', 'size', 'visual']; }

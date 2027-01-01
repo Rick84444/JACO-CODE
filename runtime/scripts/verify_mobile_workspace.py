@@ -21,7 +21,7 @@ with sync_playwright() as p:
         nav = page.get_by_role('navigation', name='Mobilnavigation')
         nav.wait_for()
         page.get_by_label('Öppna projekt:', exact=False).wait_for()
-        logo = page.locator('.cognitive-brand .jaco-wordmark, .cognitive-brand img')
+        logo = page.locator('.cognitive-brand .jaco-wordmark, .cognitive-brand img[alt="JACO CODE - Aura"]')
         page.wait_for_load_state('load')
         assert logo.is_visible()
         assert logo.evaluate("(el)=>el.tagName === 'IMG' ? el.naturalWidth > 0 : el.textContent === 'JACO'")
