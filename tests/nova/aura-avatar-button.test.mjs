@@ -4,11 +4,16 @@ import fs from 'node:fs';
 
 const read = path => fs.readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
 
-test('one shared glass Aura button component, deep living glass, weak white pulse', () => {
+test('one shared Aura button component: her avatar in a circle, films per state, weak white pulse', () => {
   const component = read('site/jacocode.com/public/link/aura-button.mjs');
   assert.match(component, /customElements\.define\('jaco-aura-button'/);
-  assert.match(component, /aura-drift/); // inner light moves in layers
-  assert.match(component, /aura-breathe/); // breathing core
+  // The chosen avatar (operator 2027-01-01) replaces the glass sphere: the still portrait is the
+  // base, the smiling film shows while she is present, the coding film while she works.
+  assert.match(component, /aura-avatar\.webp/);
+  assert.match(component, /aura-idle\.webm/);
+  assert.match(component, /aura-working\.webm/);
+  assert.match(component, /\[state="working"\]\) \.film-working/);
+  assert.match(component, /import\.meta\.url/); // media resolves beside the module on every surface
   assert.match(component, /aura-pulse/); // weak white ring pulse
   assert.match(component, /prefers-reduced-motion/);
   // A press reacts visibly at once, before host work.
@@ -17,7 +22,7 @@ test('one shared glass Aura button component, deep living glass, weak white puls
   for (const state of ['idle', 'connecting', 'listening', 'working', 'error']) assert.match(component, new RegExp(state));
 });
 
-test('Desktop, IDE and Link use the same component; avatar off, no fallback', () => {
+test('Desktop, IDE and Link use the same component and serve the same avatar media', () => {
   const desktop = read('runtime/operator-stage/index.html');
   const stage = read('runtime/operator-stage/stage.js');
   const assets = read('runtime/operator-stage/assets.mjs');
@@ -27,6 +32,9 @@ test('Desktop, IDE and Link use the same component; avatar off, no fallback', ()
   assert.match(stage, /import '\/vendor\/aura-button\.mjs'/);
   assert.doesNotMatch(stage, /aura-rig\.mjs|createAuraRigLightform/);
   assert.match(assets, /'vendor\/aura-button\.mjs':'\.\.\/site\/jacocode\.com\/public\/link\/aura-button\.mjs'/);
+  assert.match(assets, /'vendor\/aura-avatar\.webp':'\.\.\/site\/jacocode\.com\/public\/link\/aura-avatar\.webp'/);
+  assert.match(assets, /'vendor\/aura-idle\.webm':'\.\.\/site\/jacocode\.com\/public\/link\/aura-idle\.webm'/);
+  assert.match(assets, /'\.webm':'video\/webm'/); // the working film serves through the same map once it lands
 
   const ideTrigger = read('runtime/src/components/CognitiveWorkspace.tsx');
   const ideScene = read('runtime/src/components/AuraPortrait.tsx');
@@ -43,6 +51,12 @@ test('Desktop, IDE and Link use the same component; avatar off, no fallback', ()
   assert.doesNotMatch(link, /aura-96d5e9ec|333E2/);
   assert.match(remote, /import '\/link\/aura-button\.mjs'/);
   assert.match(remote, /addEventListener\('aura-press'/);
+});
+
+test('the Desktop stage is chat first: a compact avatar circle, the conversation owns the column', () => {
+  const css = read('runtime/operator-stage/stage.css');
+  assert.match(css, /\.aura jaco-aura-button \{ --aura-size: clamp\(96px, 18vmin, 152px\); \}/);
+  assert.match(css, /\.log \{ flex: 1;/);
 });
 
 test('phone call is audio-only when avatar is off, never declined for portrait', () => {
