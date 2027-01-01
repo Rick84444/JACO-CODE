@@ -48,3 +48,19 @@ test('opening a review never creates a missing worktree and secret redaction pre
  fs.writeFileSync(path.join(work.path,'code.mjs'),`const token = '${secret}';\n`);
  const observed=readMissionReview({mission,projectRoot:project,worktrees,file:'code.mjs'});assert.ok(!observed.patch.content.includes(secret));
 });
+
+test('a project mission without a contract is reviewable, with protected files still hidden', t => {
+  const { project, worktrees, mission } = fixture(t);
+  const work = worktrees.ensure({ projectRoot: project, missionId: mission.id });
+  fs.writeFileSync(path.join(work.path, 'code.mjs'), 'export const value = 3;\n');
+  fs.writeFileSync(path.join(work.path, '.env'), 'PRIVATE=value');
+  const contractless = { ...mission, contract: null, contractStatus: null };
+  const summary = readMissionReview({ mission: contractless, projectRoot: project, worktrees });
+  assert.equal(summary.contractMissing, true);
+  assert.equal(summary.workspace.state, 'READY');
+  assert.deepEqual(summary.workspace.files.map(f => f.path), ['code.mjs'], 'the changed file is visible without a contract');
+  assert.equal(summary.workspace.hiddenFiles, 1, 'the protected file stays hidden: the forbidden-path floor is not the contract gate');
+  assert.throws(() => readMissionReview({ mission: contractless, projectRoot: project, worktrees, file: '.env' }), /FILE_NOT_FOUND/);
+  const withContract = readMissionReview({ mission, projectRoot: project, worktrees });
+  assert.equal(withContract.contractMissing, undefined, 'a contracted mission is unchanged');
+});
