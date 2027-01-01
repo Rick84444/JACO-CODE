@@ -19,6 +19,7 @@ import { runSkillInSandbox, analyseSkillSource } from '../src/server/a2a/skillSa
 import { blockedAddressReason, checkPeerUrl } from '../src/server/a2a/peerGuard.js';
 import { SkillRegistry } from '../src/server/a2a/skillRegistry.js';
 import { A2ATaskStore } from '../src/server/a2a/taskStore.js';
+import { ReplayNonceCache } from '../src/server/a2a/replayNonceCache.js';
 import { createA2ARouter } from '../src/server/a2a/router.js';
 import { rateLimit, resetRateLimitState, securityHeaders } from '../src/server/security/httpHardening.js';
 
@@ -213,6 +214,30 @@ async function main(): Promise<void> {
     rejectedId = true;
   }
   record('tasks.id-validation', 'a traversal-shaped task id is refused', rejectedId, 'validateTaskId threw');
+
+  // ── Replay cache saturation and expiry ─────────────────────────────────────
+  let nonceNow = 10_000;
+  const replayNonces = new ReplayNonceCache(300_000, 2, () => nonceNow);
+  const nonceFirst = replayNonces.remember('nonce-one');
+  const nonceSecond = replayNonces.remember('nonce-two');
+  const nonceDuplicate = replayNonces.remember('nonce-one');
+  const nonceOverflow = replayNonces.remember('nonce-three');
+  record(
+    'http.replay-cache-bounded',
+    'nonce cache rejects new and duplicate requests at capacity without evicting live nonces',
+    nonceFirst && nonceSecond && !nonceDuplicate && !nonceOverflow && replayNonces.size === 2,
+    `first=${nonceFirst} second=${nonceSecond} duplicate=${nonceDuplicate} overflow=${nonceOverflow} size=${replayNonces.size}`,
+  );
+  nonceNow += 299_999;
+  const nonceBeforeExpiry = replayNonces.remember('nonce-three');
+  nonceNow += 1;
+  const nonceAfterExpiry = replayNonces.remember('nonce-three');
+  record(
+    'http.replay-cache-expiry',
+    'new nonce is refused until the replay window expires and then accepted',
+    !nonceBeforeExpiry && nonceAfterExpiry && replayNonces.size === 1,
+    `beforeExpiry=${nonceBeforeExpiry} afterExpiry=${nonceAfterExpiry} size=${replayNonces.size}`,
+  );
 
   // ── HTTP surface ───────────────────────────────────────────────────────────
   const app = express();

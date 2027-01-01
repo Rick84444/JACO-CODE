@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { A2AIdentityStore } from './identity.js';
+import { ReplayNonceCache } from './replayNonceCache.js';
 import { SkillRegistry } from './skillRegistry.js';
 import { A2ATaskStore, type A2ATask } from './taskStore.js';
 import { A2AScraperService } from './scraperService.js';
@@ -35,23 +36,8 @@ export interface A2ARouterDependencies {
   onEvent?: (event: { actor: string; type: string; message: string; verified: boolean }) => void;
 }
 
-interface NonceRecord {
-  seenAt: number;
-}
-
 const NONCE_TTL_MS = 5 * 60_000;
-const MAX_NONCES = 10_000;
-const nonces = new Map<string, NonceRecord>();
-
-function rememberNonce(nonce: string): boolean {
-  const now = Date.now();
-  if (nonces.size > MAX_NONCES) {
-    for (const [key, record] of nonces) if (now - record.seenAt > NONCE_TTL_MS) nonces.delete(key);
-  }
-  if (nonces.has(nonce)) return false;
-  nonces.set(nonce, { seenAt: now });
-  return true;
-}
+const replayNonces = new ReplayNonceCache(NONCE_TTL_MS, 10_000);
 
 function timingSafeEquals(provided: string, expected: string): boolean {
   const left = Buffer.from(provided);
@@ -107,7 +93,7 @@ export function createA2ARouter(deps: A2ARouterDependencies): express.Router {
       if (!Number.isFinite(sent) || Math.abs(Date.now() - sent) > NONCE_TTL_MS) {
         return res.status(401).json({ jsonrpc: '2.0', id: null, error: { code: -32003, message: 'x-a2a-timestamp is missing or outside the 5 minute replay window' } });
       }
-      if (!/^[A-Za-z0-9_-]{8,128}$/.test(nonce) || !rememberNonce(nonce)) {
+      if (!/^[A-Za-z0-9_-]{8,128}$/.test(nonce) || !replayNonces.remember(nonce)) {
         return res.status(409).json({ jsonrpc: '2.0', id: null, error: { code: -32004, message: 'x-a2a-nonce is malformed or has already been used' } });
       }
     }
