@@ -32,6 +32,8 @@ jacocode.com.  It supports:
 
 The deployed worker bundles this module.  The MCP endpoint is `https://jacocode.com/mcp`.
 
+The MCP endpoint requires an authorized bearer for every operation, including discovery of tools and the onboarding tool. OAuth metadata and the ordinary installation page remain public; new users can visit https://jacocode.com/link/install.html before sign-in. A ChatGPT plugin uses its own JACO account OAuth authorization, not a model API key. Computer pairing and local permissions remain separate. Existing owner-issued CLI tokens remain subject to the same account and scope checks.
+
 OAuth metadata: `https://jacocode.com/.well-known/oauth-authorization-server`
 Protected resource: `https://jacocode.com/.well-known/oauth-protected-resource/mcp`
 
