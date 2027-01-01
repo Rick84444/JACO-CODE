@@ -262,16 +262,9 @@ export function liteWorkplaceChildEnv({ childEnv, project, workplacePort }) {
     GH_TOKEN: '', GITHUB_TOKEN: '', JACO_WORKPLACE_TOKEN: '', JACO_WORKPLACE_OPERATOR_TOKEN: '' };
 }
 
-// Only this isolated local launcher may default to unsynchronized operation.
-// Paired Hub/device credentials are never inherited by its local executor.
-export function liteWorkplaceRequired(env = {}) {
-  return env.JACO_WORKPLACE_REQUIRED != null && env.JACO_WORKPLACE_REQUIRED !== '0';
-}
-
 export function liteLocalConnectionEnv({ childEnv, workplacePort, workplaceReady }) {
   return { ...childEnv, JACO_WORKPLACE_PORT: String(workplacePort),
     JACO_WORKPLACE_URL: workplaceReady ? 'http://' + HOST + ':' + workplacePort : '',
-    JACO_WORKPLACE_REQUIRED: liteWorkplaceRequired(childEnv) ? '1' : '0',
     JACO_WORKPLACE_SCOPE: 'local', JACO_WORKPLACE_TOKEN: '', JACO_HUB_URL: '', JACO_DEVICE_KEY: '' };
 }
 
@@ -452,7 +445,6 @@ export function agentEnv({ env, installDir, project, url, token }) {
     JACO_RELEASE_ROOT: installDir,
     NOVA_STATE_DIR: path.join(project, '.jaco', 'nova-state'),
     NOVA_BRAIN_MODE: 'direct',
-    JACO_WORKPLACE_REQUIRED: env.JACO_WORKPLACE_REQUIRED ?? '0',
     JACO_LITE: '1',
     // The agent plans with the models the operator connected in the IDE (any provider, asked from the runtime),
     // including paid ones: they are the operator's own keys, bounded by Nova's daily call ceiling.
@@ -651,17 +643,16 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   workplace.stderr?.on('data', c => workplaceLog?.write(c));
   workplace.once('exit', (code, signal) => { workplaceAlive = false; processStopped('workplace', workplace, code, signal); workplaceLog?.end(); });
   workplace.once('error', e => { workplaceAlive = false; lifecycle({ component:'workplace', event:'SPAWN_ERROR', reason: e.code || 'UNKNOWN' }); err('The connection service could not be started: ' + e.message); });
-  const workplaceRequired = liteWorkplaceRequired(childEnv);
+  // The coordination service is never a startup gate: Lite gives it a short
+  // chance to prove itself, then continues locally either way.
   const workplaceReady = await waitForHealth(workplaceUrl, { alive: () => workplaceAlive,
-    fetchImpl: deps.fetchImpl, timeoutMs: deps.healthTimeoutMs ?? (workplaceRequired ? 90_000 : 10_000),
+    fetchImpl: deps.fetchImpl, timeoutMs: deps.healthTimeoutMs ?? 10_000,
     expectedProduct: 'JACO Workplace' });
-  if (shutdownRequested || (!workplaceReady && workplaceRequired)) {
-    shutdownRequested = true;
+  if (shutdownRequested) {
     try { workplace.kill(); } catch { /* already gone */ }
     if (!deps.noSignals) {
       process.removeListener('SIGINT', stopStartingWorkplace); process.removeListener('SIGTERM', stopStartingWorkplace);
     }
-    if (!workplaceReady) err('JACO Workplace could not be started. See .jaco/workplace.log.');
     return 5;
   }
   if (!workplaceReady) {

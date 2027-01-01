@@ -42,17 +42,14 @@ async function startWorkplace(t) {
 
 const card = name => buildAgentCard({ stableId: name, name, agentType: 'runtime', role: 'test', description: 'test', capabilities: { browser_control: true } });
 
-test('an unconfigured process is DEGRADED_UNSYNCED and not allowed unless the operator opts out', async () => {
+test('an unconfigured process is DEGRADED_UNSYNCED but never gated by its session', async () => {
   const logs = [];
-  const strict = await joinWorkplace({ card: card('a'), env: {}, log: (l, m) => logs.push([l, m]) });
-  assert.equal(strict.state, 'DEGRADED_UNSYNCED');
-  assert.equal(strict.allowed, false);
-  assert.equal(strict.error, 'WORKPLACE_URL_NOT_CONFIGURED');
-  assert.match(logs[0][1], /JACO tools stay disabled/);
-
-  const optedOut = await joinWorkplace({ card: card('a'), env: { JACO_WORKPLACE_REQUIRED: '0' }, log: () => {} });
-  assert.equal(optedOut.state, 'DEGRADED_UNSYNCED');
-  assert.equal(optedOut.allowed, true);
+  const session = await joinWorkplace({ card: card('a'), env: {}, log: (l, m) => logs.push([l, m]) });
+  assert.equal(session.state, 'DEGRADED_UNSYNCED');
+  assert.equal(session.allowed, true, 'coordination state must not gate tool use');
+  assert.equal(session.error, 'WORKPLACE_URL_NOT_CONFIGURED');
+  assert.match(logs[0][1], /continuing without synchronized coordination/);
+  assert.equal('required' in session, false, 'the requirement concept is gone');
 });
 
 test('joinWorkplace reaches READY, heartbeats, degrades when Workplace disappears and ends cleanly', async t => {
@@ -69,7 +66,7 @@ test('joinWorkplace reaches READY, heartbeats, degrades when Workplace disappear
   await wp.stop();
   await new Promise(r => setTimeout(r, 400));
   assert.equal(session.state, 'DEGRADED_UNSYNCED');
-  assert.equal(session.allowed, false);
+  assert.equal(session.allowed, true, 'losing the Workplace degrades coordination, never permission');
   await session.end();
 });
 
@@ -163,7 +160,7 @@ test('Aura strategy discovers READY Workplace agents without ever registering SE
   assert.doesNotMatch(seer.output(), /READY as agent:seer/);
 });
 
-test('SEER without Workplace keeps serving but refuses dispatch', async t => {
+test('SEER without Workplace keeps serving and dispatch answers unsynchronized instead of refusing', async t => {
   const seerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-seer-nowp-'));
   const seer = await startProcess(t, ['--experimental-sqlite', 'gateway/src/seer.mjs'], {
     SEER_PORT: '0', SEER_STATE_DIR: seerDir, JACO_GATEWAY_TOKEN: SEER_TOKEN, JACO_RUNTIME_URL: 'http://127.0.0.1:9'
@@ -173,8 +170,11 @@ test('SEER without Workplace keeps serving but refuses dispatch', async t => {
   const headers = { authorization: `Bearer ${SEER_TOKEN}`, 'content-type': 'application/json' };
   await new Promise(r => setTimeout(r, 200));
   const r = await fetch(`${base}/cortex/dispatch`, { method: 'POST', headers, body: '{}' });
-  assert.equal(r.status, 503);
-  assert.equal((await r.json()).error, 'WORKPLACE_UNSYNCED');
+  assert.equal(r.status, 200);
+  const dispatch = await r.json();
+  assert.deepEqual(dispatch.candidates, []);
+  assert.equal(dispatch.agent, null);
+  assert.equal(dispatch.synchronized, false, 'no Workplace means an honest unsynchronized answer, not an error');
   assert.equal((await fetch(`${base}/cortex/missions`, { headers })).status, 200);
 });
 

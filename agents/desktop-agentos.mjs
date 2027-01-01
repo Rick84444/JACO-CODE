@@ -407,7 +407,7 @@ function recordWorkplaceEvents(events = []) {
 }
 
 async function publishWmiEvidence(receipt, task, mission) {
-  if (!workplace?.allowed || receipt?.result?.schema !== 'jaco.windows-wmi-read/v1') return;
+  if (workplace?.state !== 'READY' || receipt?.result?.schema !== 'jaco.windows-wmi-read/v1') return;
   const evidence = {
     schema: 'jaco.windows-wmi-read/v1',
     query: receipt.result.query,
@@ -528,17 +528,17 @@ export async function main() {
     console.log(`[AGENTOS] [REAL] witness=${watcher ? `continuous interval=${watcher.status().intervalMs}ms` : 'off'}`);
     console.log(`[AGENTOS] [REAL] operatorYield=${startOperatorPresence() ? 'on (touch mouse/keyboard to pause Aura)' : 'off'}`);
 
-    // Same rule as every JACO executor: no READY Workplace session, no tool use.
+    // The Workplace session is coordination only: it never gates tool use. An
+    // unsynchronized executor keeps working and says so in the log.
     workplace = await joinWorkplace({
       card: desktopAgentCard(status),
       onEvents: async events => recordWorkplaceEvents(events),
       log: (level, msg) => console.log(`[AGENTOS] [workplace] ${level.toUpperCase()} ${msg}`),
     });
-    if (!workplace.allowed) throw new Error(`WORKPLACE_NOT_READY:${workplace.error}`);
+    if (workplace.state !== 'READY') console.log(`[AGENTOS] [workplace] session ${workplace.state} (${workplace.error}); continuing without synchronized coordination`);
 
     let wasYielding = false;
     while (!stopping) {
-      if (!workplace.allowed) { console.error(`[AGENTOS] paused: Workplace session ${workplace.state}`); await sleep(POLL_MS); continue; }
       try {
         const result = await runTurn();
         if (result?.executed) console.log(`[AGENTOS] mission=${result.mission?.id || 'unknown'} turn executed`);

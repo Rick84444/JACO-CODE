@@ -176,7 +176,7 @@ test('Workplace starts LiteRT, then SEER, verifies brain inference, then starts 
     assert.equal(child.opts.env.JACO_DEVICE_KEY,'jdev_revoked_or_stale');
     assert.equal(child.opts.env.JACO_NOVA_EXECUTOR,'nova@dickdator');
     assert.equal(child.opts.env.JACO_WORKPLACE_URL,'http://127.0.0.1:2995');
-    assert.equal(child.opts.env.JACO_WORKPLACE_REQUIRED,'1');
+    assert.equal('JACO_WORKPLACE_REQUIRED' in child.opts.env, false, 'children are never told a workplace is required');
   }
 
   const state=supervisor.snapshot();

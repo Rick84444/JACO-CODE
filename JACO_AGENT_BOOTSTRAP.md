@@ -46,7 +46,7 @@ For non-loopback exposure configure `JACO_WORKPLACE_TOKEN` and use an authentica
 
 `JACO_WORKPLACE_TOKEN` only lets a caller reach the API. It does not identify an agent: every session gets its own `sessionToken` at registration. Changing agent permissions needs a separate `JACO_WORKPLACE_OPERATOR_TOKEN` that agents never receive.
 
-JACO processes (`nova-bridge`, `hands-off-agent`, SEER) join automatically when `JACO_WORKPLACE_URL` is set. `agents/start-all.ps1` starts Workplace first and sets it. Nova and the bridge refuse to use JACO tools without a READY session; SEER keeps serving memory and planning but refuses `/cortex/dispatch`. Only the operator may disable this with `JACO_WORKPLACE_REQUIRED=0`.
+JACO processes (`nova-bridge`, `hands-off-agent`, SEER) join automatically when `JACO_WORKPLACE_URL` is set. `agents/start-all.ps1` starts Workplace first and sets it. The session is coordination only: a process whose session is not READY keeps working unsynchronized and reports its session state honestly; SEER dispatch answers with an empty, unsynchronized candidate list when no Workplace is reachable. There is no workplace requirement and no opt-out switch.
 
 Start the service:
 
