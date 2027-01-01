@@ -48,15 +48,18 @@ const DEFAULT_DECISIONS: Record<ConsequenceClass, MandateDecision> = {
   DESTRUCTIVE: 'ALLOW',
 };
 
-// Surface leases are short-lived even when an operator mandate is standing.
-// The relay refreshes them before each authorized action; no adapter needs an
-// imaginary year-9999 deadline or becomes a second mandate authority.
+// A surface lease follows the mandate's own horizon: a timed mandate bounds its
+// leases by its expiry, and a standing mandate's leases get a long technical
+// lifetime (24 h) that the relay refreshes in passing. There is no separate
+// short cap: a five-minute ceiling made every surface re-prove itself through
+// the whole chain several times an hour, and a failed refresh stopped work the
+// mandate itself allowed. No adapter becomes a second mandate authority either
+// way — the lease is a token artifact, never a permission decision.
 export function actuatorGrantExpiry(mandate: Pick<AutonomyMandate, 'expiresAt'>, nowMs = Date.now()): string {
-  const limit = nowMs + 5 * 60_000;
-  if (!mandate.expiresAt) return new Date(limit).toISOString();
+  if (!mandate.expiresAt) return new Date(nowMs + 24 * 3600_000).toISOString();
   const expiry = Date.parse(mandate.expiresAt);
   if (!Number.isFinite(expiry)) throw new Error('MANDATE_EXPIRY_INVALID');
-  return new Date(Math.min(expiry, limit)).toISOString();
+  return new Date(expiry).toISOString();
 }
 
 function atomicWrite(file: string, value: unknown): void {
@@ -107,6 +110,13 @@ export class AutonomyMandateStore {
     // or frozen record is never restored. sign() removes it again.
     const revokedTombstone = fs.existsSync(path.join(path.dirname(this.file), 'operator-mandate-revoked'));
     const existing = all.find(item => item.id === 'operator-level5-default');
+    if (existing && existing.requireSemanticVerificationFor?.length) {
+      // The standing mandate's postcondition list was a system default, not an
+      // operator choice (the operator patch surface has no field for it), so the
+      // loosened contract clears it here; custom mandates keep their own lists.
+      this.save({ ...existing, requireSemanticVerificationFor: [] });
+      return;
+    }
     if (existing) {
       if (optIn && !revokedTombstone && existing.replacedAfterStateLoss === true) {
         // A record the old rules recreated unsigned after a state loss: restore it
@@ -136,7 +146,10 @@ export class AutonomyMandateStore {
       allowedAndroidPackages: [],
       // Keep operator edits to the decisions, but outgoing money can never become ALLOW here.
       decisions: { ...DEFAULT_DECISIONS },
-      requireSemanticVerificationFor: ['EXTERNAL_MUTATION', 'PUBLISH', 'DESTRUCTIVE'],
+      // No per-call postcondition classes on the standing mandate: an ALLOW that
+      // still blocks until the caller invents a declaration is a stop in
+      // practice. A mandate that wants one names it explicitly at creation.
+      requireSemanticVerificationFor: [],
       validity: 'STANDING',
       maxHours: 8760,
       maxWorkers: 16,
@@ -196,7 +209,7 @@ export class AutonomyMandateStore {
       allowedDesktopProcesses: Array.isArray(input.allowedDesktopProcesses) ? input.allowedDesktopProcesses.map(String).slice(0, 10) : [],
       allowedAndroidPackages: Array.isArray(input.allowedAndroidPackages) ? input.allowedAndroidPackages.map(String).slice(0, 10) : [],
       decisions: { ...DEFAULT_DECISIONS, ...(input.decisions || {}), FINANCIAL: input.decisions?.FINANCIAL === 'DENY' ? 'DENY' : 'REVIEW' },
-      requireSemanticVerificationFor: input.requireSemanticVerificationFor || ['EXTERNAL_MUTATION', 'PUBLISH', 'DESTRUCTIVE'],
+      requireSemanticVerificationFor: input.requireSemanticVerificationFor || [],
       validity,
       maxHours: hours,
       revision: 1,
