@@ -1,6 +1,8 @@
 // Readable text for why a model could not become the agent's planner. Returns null for other errors.
 export function plannerErrorText(message: string): string | null {
   const code = String(message || '');
+  if (code === 'LOCAL_ENDPOINT_UNREACHABLE') return 'The local model server is not responding. Start Ollama, LM Studio or your local server, then reopen the model menu.';
+  if (code === 'LOCAL_MODEL_NOT_LISTED') return 'The local server does not list a supported chat model. Load a model and try again.';
   if (!code.startsWith('PLANNER_') && code !== 'PAID_PROVIDER_DISABLED') return null;
   if (code.includes('PAID_PROVIDER_DISABLED')) return 'Paid models are turned off for the agent (JACO_ALLOW_PAID_MODELS=0). Remove that setting from .env and restart, or choose a local model.';
   if (code.includes('PLANNER_ENV_PRIMARY_AUTHORITATIVE')) return "The agent's model is locked by JACO_PRIMARY_PROVIDER in the environment.";

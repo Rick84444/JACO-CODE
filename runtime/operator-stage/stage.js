@@ -1483,7 +1483,7 @@ async function header({ init = false } = {}) {
     // Account connection and model selection are distinct. One canonical choice
     // is displayed here; each answer's receipt shows the model that actually ran.
     currentModel = p?.choice || null;
-    modelChoices = (p?.choices || []).filter(c => Array.isArray(c.models) && c.models.length);
+    modelChoices = (p?.choices || []).filter(c => Array.isArray(c.models) && (c.models.length || c.local === true));
     $('auraModel').textContent = modelLabel(currentModel);
     $('modelBtn').textContent = 'Model: ' + (currentModel ? String(currentModel.model).replace(/^models\//, '').slice(0, 28) : 'none');
   },{language:document.documentElement.lang});
@@ -1496,18 +1496,23 @@ async function header({ init = false } = {}) {
 }
 window.__jacoDesktopRetry = () => { void header({ init: true }); };
 if (!window.__jacoDesktopInitGuard) $('initRetry')?.addEventListener('click', () => window.__jacoDesktopRetry());
+function modelUnavailableLabel(reason) {
+  if (reason === 'LOCAL_ENDPOINT_UNREACHABLE') return desktopText('Local model server not responding. Start it, then reopen the model menu.','Lokal modellserver svarar inte. Starta den och öppna modellmenyn igen.');
+  if (reason === 'LOCAL_MODEL_NOT_LISTED') return desktopText('The local server has no supported chat model. Load a model, then reopen the menu.','Den lokala servern har ingen tillgänglig chattmodell. Ladda en modell och öppna menyn igen.');
+  return reason || desktopText('Unavailable','Otillgänglig');
+}
 function fillModels(provider, model) {
   const sel = $('modelProvider'), names = $('modelName');
   sel.replaceChildren(...modelChoices.map(c => new Option((c.label || c.provider) + (c.usable ? '' : ' (' + (c.unavailableReason || 'Unavailable') + ')'), c.provider, false, c.provider === provider)));
   const chosen = modelChoices.find(c => c.provider === sel.value) || modelChoices[0];
   names.replaceChildren(...(chosen?.models || []).map(m => new Option(String(m).replace(/^models\//, ''), m, false, m === model)));
   $('modelUse').disabled = !chosen?.usable || !names.value;
-  if(chosen && !chosen.usable) $('modelState').textContent = chosen.unavailableReason || 'Unavailable';
+  $('modelState').textContent = chosen && !chosen.usable ? modelUnavailableLabel(chosen.unavailableReason) : modelLabel(currentModel);
 }
 $('modelBtn').addEventListener('click', async () => {
   const pop = $('modelPop'), open = pop.hidden;
   pop.hidden = !open; $('modelBtn').setAttribute('aria-expanded', String(open));
-  if (open) { await header(); fillModels(currentModel?.provider, currentModel?.model); $('modelState').textContent = modelLabel(currentModel); }
+  if (open) { await header(); fillModels(currentModel?.provider, currentModel?.model); }
 });
 $('modelProvider').addEventListener('change', () => fillModels($('modelProvider').value, null));
 $('modelUse').addEventListener('click', async () => {
