@@ -2,10 +2,11 @@
 // for it travels with the answer to its next JACO call and comes back until the chat answers.
 // Specified and checked by the Cognitive Lab task agents/cognitive-lab/tasks/chat-inbox.
 const OVER = new Set(['accepted', 'done', 'done_without_pickup']);
-// A pickup is the addressed agent saying, with its own identity, that it took the task before changing anything.
-// BLOCKED says it got stuck: it is not handed the task again. Another recipient may take it only when nothing was
-// started; after a pickup the outcome is unknown and must be checked before anybody repeats the work.
-// ACCEPTED is the original word for it; PICKUP says the same and is what agents are now told to write.
+// A pickup is the handover itself: when the runtime hands a task to its addressed app, the system records
+// that app as its holder (see sharedMemory.deliver). No reply text is owed before work counts as taken.
+// BLOCKED says the holder got stuck: it is not handed the task again. Another recipient may take it only when
+// nothing was started; after a pickup the outcome is unknown and must be checked before anybody repeats
+// the work. Replies (ACCEPTED/PICKUP, DONE, BLOCKED, DECLINED) remain how a holder reports what happened.
 
 export function chatInbox({ max = 2, againMs = 600000, times = 3, ttlMs = 604800000, staleMs = 1800000, workStaleMs = 7200000 } = {}) {
   const handed = (entry, app) => entry.mail?.[app] || { n: 0 };
@@ -64,7 +65,9 @@ export function chatInbox({ max = 2, againMs = 600000, times = 3, ttlMs = 604800
       }
       if (!isTask(entry)) return null;
       const holder = entry.to.find(a => handed(entry, a).picked || OVER.has(handed(entry, a).state));
-      if (holder && (holder !== app ? state === 'accepted' || state === 'done' : !sameChat(handed(entry, app).chat, chat))) return 'TAKEN_BY_OTHER';
+      // A claim recorded at handover may name no chat (the app connected without one):
+      // the first reply from that app binds it. A claim that names a chat is that chat's alone.
+      if (holder && (holder !== app ? state === 'accepted' || state === 'done' : Boolean(handed(entry, app).chat) && !sameChat(handed(entry, app).chat, chat))) return 'TAKEN_BY_OTHER';
       return entry.route?.check && state === 'accepted' ? 'NEEDS_CHECK' : null;
     },
     route(entry, now) {
