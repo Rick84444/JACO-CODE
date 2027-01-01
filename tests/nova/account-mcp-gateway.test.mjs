@@ -170,32 +170,30 @@ test('discovery is complete: challenge, resource, issuer', async () => {
   assert.deepEqual(issuer.grant_types_supported, ['authorization_code', 'refresh_token']);
 });
 
-test('anonymous discovery and installer do not access accounts or devices', async () => {
+test('OAuth-first MCP: public discovery and website, every tool requires owner sign-in', async () => {
   const w = world(), pc = await w.pc('owner', async () => ({ status: 200, body: {} }));
-  const init = await w.rpc(null, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'review', version: '1' } });
-  assert.equal(init.status, 200);
-  assert.equal((await init.json()).result.protocolVersion, '2025-06-18');
-  assert.equal((await w.fetch('/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })).status, 202);
-  const list = await w.rpc(null, 'tools/list');
-  assert.equal(list.status, 200);
-  const { tools } = (await list.json()).result;
-  assert.deepEqual(tools.map(t => t.name), ['jaco_start'], 'anonymous sees only public onboarding');
-  assert.deepEqual(tools[0].securitySchemes, [{ type: 'noauth' }]);
-  const start = await w.call(null, 'jaco_start');
-  assert.equal(start.structuredContent.installUrl, ORIGIN + '/link/install.html');
-  assert.equal(start.structuredContent.connectUrl, ORIGIN + '/connect');
-  for (const t of TOOLS.filter(t => t.scope !== null)) {
-    const refused = await w.call(null, t.name);
-    assert.equal(refused.isError, true, t.name);
-    assert.equal(refused.structuredContent.error, 'AUTHENTICATION_REQUIRED', t.name);
-    assert.match(refused._meta['mcp/www_authenticate'][0], /resource_metadata=/);
-    assert.ok(refused._meta['mcp/www_authenticate'][0].includes('scope="' + t.scope + '"'));
+  assert.equal((await w.fetch('/.well-known/oauth-protected-resource/mcp')).status, 200);
+  assert.equal((await w.fetch('/.well-known/oauth-authorization-server')).status, 200);
+  for (const [method, params] of [['initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'review', version: '1' } }], ['tools/list', {}], ...TOOLS.map(t => ['tools/call', {name:t.name,arguments:{}}])]) {
+    const refused=await w.rpc(null,method,params);
+    assert.equal(refused.status,401,method+' '+(params.name||''));
+    assert.match(refused.headers.get('www-authenticate'),/Bearer resource_metadata=/);
   }
-  assert.equal(pc.seen.length, 0);
-  assert.equal((await w.rpc('invalid-token', 'tools/list')).status, 401);
-  assert.equal((await w.rpc(null, 'tools/call', { name: 'shell' })).status, 401);
-  const invalid = await w.rpc(null, 'tools/call', { name: 'jaco_start', arguments: { path: '/private' } });
-  assert.equal((await invalid.json()).error.code, -32602);
+  assert.equal((await w.fetch('/mcp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})})).status,401);
+  assert.equal((await w.rpc('invalid-token','tools/list')).status,401);
+  const {tokens}=await w.connect('owner',{ticked:[]});
+  assert.equal(tokens.scope,'jaco.read');
+  const list=await (await w.rpc(tokens.access_token,'tools/list')).json();
+  assert.ok(list.result.tools.every(t=>t.securitySchemes.length===1&&t.securitySchemes[0].type==='oauth2'&&t.securitySchemes[0].scopes.length===1));
+  assert.deepEqual(list.result.tools.find(t=>t.name==='jaco_start').securitySchemes,[{type:'oauth2',scopes:['jaco.read']}]);
+  const start=await w.call(tokens.access_token,'jaco_start');
+  assert.equal(start.structuredContent.installUrl,ORIGIN+'/link/install.html');
+  assert.equal(start.structuredContent.connectUrl,ORIGIN+'/connect');
+  const invalid=await w.rpc(tokens.access_token,'tools/call',{name:'jaco_start',arguments:{path:'/private'}});
+  assert.equal((await invalid.json()).error.code,-32602);
+  assert.equal(pc.seen.length,0); assert.equal(pc.probes.length,0);
+  assert.equal((await w.post('/oauth/revoke',{client_id:CHATGPT,token:tokens.refresh_token})).status,200);
+  assert.equal((await w.rpc(tokens.access_token,'tools/call',{name:'jaco_start',arguments:{}})).status,401);
 });
 
 test('only the pinned clients and their own return addresses are accepted', () => {
@@ -1642,7 +1640,10 @@ test('every tool stays inside its own account: another account cannot reach the 
     ['jaco_develop_submit',{computer:PC,claimId:'clm-11111111-1111-1111-1111-111111111111',chat:'fixture',release:true}],
     ['jaco_submit_goal',{computer:PC,goal:'Synthetic fixture',requestId:'preview-goal001'}],
   ];
-  assert.deepEqual(cases.map(([name])=>name).sort(),TOOLS.filter(t=>t.scope!==null&&!VERIFIED_TOOLS.includes(t.name)).map(t=>t.name).sort(),'every tool without a live receipt is covered');
+  assert.deepEqual(cases.map(([name])=>name).sort(),TOOLS.filter(t=>t.scope!==null&&t.name!=='jaco_start'&&!VERIFIED_TOOLS.includes(t.name)).map(t=>t.name).sort(),'every device tool without a live receipt is covered');
+  const onboarding=await w.call(token,'jaco_start');
+  assert.equal(onboarding.structuredContent.installUrl,ORIGIN+'/link/install.html');
+  assert.equal(pc.seen.length,0); assert.equal(own.seen.length,0);
   for(const [name,args] of cases) {
     const message=await(await w.rpc(token,'tools/call',{name,arguments:args})).json();
     assert.ok(message.result,name+': '+JSON.stringify(message.error));
@@ -2193,7 +2194,7 @@ test('owner diagnostic self-service is exact-grant, paired device, expiring, and
   for(const name of ['jaco_see','jaco_act','jaco_develop_test','jaco_develop_start'])assert.ok(!allowed.includes(name));
   assert.ok(!(await list(other)).includes('jaco_identity'));
   assert.ok(!(await list(outsider.tokens.access_token)).includes('jaco_identity'));
-  assert.ok(!(await list(null)).includes('jaco_identity'));
+  assert.equal((await w.rpc(null,'tools/list',{})).status,401);
   const refused=await w.call(admitted,'jaco_develop_status',{computer:PC,jobId:'job-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'});
   assert.equal(refused.structuredContent.error,'TOOL_NOT_VERIFIED');
   const wrong=await w.call(admitted,'jaco_identity',{computer:PC2});

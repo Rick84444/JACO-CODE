@@ -47,7 +47,7 @@ export const TOOL_MIN_VERSION = Object.freeze({
 export const WORKSHOP_TOOLS = Object.freeze(['jaco_develop_start', 'jaco_develop_test', 'jaco_develop_next', 'jaco_develop_submit']);
 // Operator decision 2026-12-29: every account gets every tool, for its own computers only. The account room keeps
 // accounts apart, and the computer's owner decides there what a chat may do. VERIFIED_TOOLS says which tools have a
-// verified live receipt; it informs the chat and hides nothing. jaco_start stays public-only for onboarding.
+// verified live receipt; it informs the chat and hides nothing. jaco_start is an authenticated static onboarding guide; the public website remains available before sign-in.
 export const VERIFIED_TOOLS = Object.freeze(['jaco_account','jaco_computer_health','jaco_exec','jaco_read_file','jaco_write_file','jaco_plan','jaco_plan_comment','jaco_memory_read','jaco_memory_write','jaco_eyes_hands']);
 const SCREEN_TOOLS = new Set(['jaco_see', 'jaco_act']);
 const parts = v => /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})/.exec(String(v ?? ''))?.slice(1).map(Number) ?? null;
@@ -66,7 +66,7 @@ const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true,
 import {processStopReceiptMatches} from './process-stop-receipt.mjs';
 export {processStopReceiptMatches};
 export const TOOLS = [
-  tool('jaco_start', 'Get started with JACO', null, 'Public onboarding: return the JACO installer and account connection links before signing in. Use when the user is new or asks how to install or connect JACO. Does not access an account, device or private data.', {}, [], READ),
+  tool('jaco_start', 'Get started with JACO', 'jaco.read', 'Authorized onboarding: return the JACO installer and connection links after account sign-in. Use when the user asks how to install or pair JACO. Does not access a computer or private files. Before sign-in, the public installation page is available at https://jacocode.com/link/install.html.', {}, [], READ),
   tool('jaco_account', 'Account and computers', 'jaco.read', 'List computers paired with the authorized JACO account, online status, connected chats and the available JACO tools. The current connection reference matches the display reference in JACO Link (not a credential). An offline account returns JACO Link connection and installation guidance.', {}, [], READ),
   tool('jaco_identity', 'Aura status', 'jaco.read', 'Read what the JACO runtime on the computer reports about itself: version, capabilities and health.', { computer: COMPUTER }, [], READ),
   tool('jaco_computer_health', 'Computer health', 'jaco.read', 'Read the paired computer health: network, memory, disk, processor, installed AI clients and maintenance recommendations. Read-only; this tool does not change the computer.', { computer: COMPUTER }, [], READ),
@@ -762,7 +762,7 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
               const unavailable = [...new Set([...Object.keys(TOOL_MIN_VERSION).filter(n => unsupported(n, versions[i])),
                 ...(workshopOff ? WORKSHOP_TOOLS : [])])];
               return { routes: {
-                  directCandidates: TOOLS.filter(t => t.scope !== null && t.name !== 'jaco_account' &&
+                  directCandidates: TOOLS.filter(t => t.scope !== null && !['jaco_account', 'jaco_start'].includes(t.name) &&
                     token.scopes.includes(t.scope) && !unavailable.includes(t.name)).map(t => t.name),
                   background: null,
                 },
@@ -1136,6 +1136,11 @@ export function createMcpOperationDispatcher({ origin, link, goals, changes, ass
     if (!definition || !TOOLS.includes(definition) || !token.scopes.includes(definition.scope))
       throw new Refusal('PERMISSION_MISSING','An authorized operation context is required.');
     if (checkArguments(definition,args)) throw new Refusal('INVALID_ARGUMENTS','Operation arguments are invalid.');
+    if (definition.name === 'jaco_start') return { result: answer({ installUrl, connectUrl: origin + '/connect', steps: [
+      'Open the public installation page and install JACO if needed.',
+      'Open the downloaded installer yourself and pair your computer using the same account.',
+      'Use jaco_account to check your paired computer. Local permissions remain separate.'
+    ], message: 'No computer or private files have been accessed.' }) };
     if (!previewAccounts.has(account) && runtimeCompat && TOOL_MIN_VERSION[definition.name]) {
       // Known to be too old: say so as a plain answer before anything is sent, so nothing is reserved or run.
       const target = args.computer || await soleComputer(account);
@@ -1160,6 +1165,7 @@ export function createMcpGateway(options) {
     if (prepared.result || prepared.error) return prepared;
     const { definition, args } = prepared;
     try {
+      if (definition.name === 'jaco_start') return await dispatch(prepared, token, null);
       // Only this gateway admits a request from an external client. While an owner has chosen one window or a
       // reviewer lease is open, the tools it names stay inside that choice; every other call takes the ordinary path,
       // where the account's own computer decides. A choice whose state cannot be read is refused by the preview gate:
@@ -1244,9 +1250,8 @@ export function createMcpGateway(options) {
       try { token = bearer ? await verify(bearer) : null; }
       catch (error) { return error.message === 'RATE_LIMITED' ? http({ error: 'RATE_LIMITED' }, 429, { 'retry-after': '60' }) : http({ error: 'JACO_CLOUD_UNAVAILABLE' }, 503); }
       const denied = () => http({ error: authorization ? 'invalid_token' : 'unauthorized' }, 401, { 'www-authenticate': challenge(authorization ? 'invalid_token' : '', Object.keys(SCOPES).join(' ')) });
-      // Reject malformed/revoked supplied credentials even on public requests. With no credentials, only discovery and public onboarding are allowed.
-      if (authorization && !token) return denied();
-      if (!token && request.method !== 'POST') return denied();
+      // The MCP resource is OAuth-protected. Public website and OAuth discovery remain separately accessible.
+      if (!token) return denied();
       if (request.method !== 'POST') return http({ error: 'METHOD_NOT_ALLOWED' }, 405, { allow: 'POST' });
       const version = request.headers.get('mcp-protocol-version');
       if (version && !VERSIONS.includes(version)) return http({ error: 'UNSUPPORTED_PROTOCOL_VERSION' }, 400);
@@ -1275,8 +1280,8 @@ export function createMcpGateway(options) {
         case 'ping': return token ? reply({}) : denied();
         case 'tools/list': {
           const experimental = token ? await previewNames(token) : [];
-          return reply({ tools: TOOLS.filter(t => (t.scope === null) !== Boolean(token)).map(({ scope, ...t }) => {
-            const securitySchemes = scope === null ? [{ type: 'noauth' }] : [{ type: 'oauth2', scopes: [scope] }];
+          return reply({ tools: TOOLS.filter(t => t.scope !== null).map(({ scope, ...t }) => {
+            const securitySchemes = [{ type: 'oauth2', scopes: [scope] }];
             if (experimental.includes(t.name)) {
               t.description = 'Private reviewer preview; not yet live verified. Explicitly select the authorized device. ' + t.description;
               t.inputSchema = { ...t.inputSchema, required: [...new Set([...t.inputSchema.required, 'computer'])] };
@@ -1310,21 +1315,6 @@ export function createMcpGateway(options) {
           }).concat(card ? cardTools : []) });
         }
         case 'tools/call': {
-          const definition = TOOLS.find(t => t.name === message.params?.name);
-          if (definition?.name === 'jaco_start') {
-            const problem = checkArguments(definition, message.params.arguments ?? {});
-            if (problem) return rpcError(message.id, -32602, problem);
-            return reply(answer({ installUrl, connectUrl: origin + '/connect', steps: [
-              'Install the JACO plugin in your assistant and open the JACO Link installer page if JACO is not already installed.',
-              'Open the downloaded installer yourself and follow the setup and pairing instructions.',
-              'Connect your JACO account with OAuth in the assistant. Then check your paired computer with jaco_account.',
-            ], message: 'No account or computer has been accessed. Open the installer link to get started.' }));
-          }
-          if (!token) {
-            if (!definition) return denied();
-            return reply({ ...answer({ error: 'AUTHENTICATION_REQUIRED', message: 'Connect your JACO account to use this tool. If JACO is not installed, open the installer link first.', installUrl }), isError: true,
-              _meta: { 'mcp/www_authenticate': [challenge('', definition.scope)] } });
-          }
           const r = await callTool(message.params, token); return r.error ? rpcError(message.id, r.error.code, r.error.message) : reply(r.result);
         }
         default: return token ? rpcError(message.id, -32601, 'Method not found') : denied();
