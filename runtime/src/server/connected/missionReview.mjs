@@ -19,9 +19,16 @@ export function readMissionReview({ mission, projectRoot, worktrees, file = null
     workspace:{state:'NOT_PROJECT_MISSION',files:[],truncated:false},patch:null };
   if (!mission.metadata?.projectRoot) return result;
   if (real(mission.metadata.projectRoot)!==real(projectRoot)) throw Error('MISSION_PROJECT_MISMATCH');
-  if (!mission.contract) throw Error('MISSION_REVIEW_CONTRACT_REQUIRED');
+  // A contract scopes the file view when the mission carries one. It is not a
+  // form the review itself demands: a project mission without a contract is
+  // still reviewable — its files are shown under the always-on forbidden-path
+  // protections (secrets, .env and the like stay hidden either way), and the
+  // projection says plainly that no contract scoped it.
+  const contractless = !mission.contract;
+  const scope = contractless ? { scope: { allowed: ['**'] } } : mission.contract;
+  if (contractless) result.contractMissing = true;
   const observed = worktrees.inspect({projectRoot:mission.metadata.projectRoot,missionId:mission.id});
-  const files = observed.files.filter(entry=>isPathAllowed(mission.contract,entry.path));
+  const files = observed.files.filter(entry=>isPathAllowed(scope,entry.path));
   result.workspace={...observed,files,hiddenFiles:observed.files.length-files.length};
   if (file != null) {
     if (typeof file!=='string'||file.length>500||!files.some(entry=>entry.path===file)) throw Error('MISSION_REVIEW_FILE_NOT_FOUND');
