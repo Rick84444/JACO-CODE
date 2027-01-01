@@ -1,8 +1,8 @@
 {
   "id": "/link/remote",
-  "name": "JACO Remote — Aura",
-  "short_name": "JACO Remote",
-  "description": "Your own Windows Aura, missions and memory from Android.",
+  "name": "JACO Link — Aura",
+  "short_name": "JACO Link",
+  "description": "Anslut till din Aura på Windows och hantera meddelanden, uppdrag och minne från Android.",
   "start_url": "/link/remote.html",
   "scope": "/link/",
   "display": "standalone",
