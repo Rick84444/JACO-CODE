@@ -4,7 +4,7 @@ The IDE coding runtime treats `jaco.coding-contract/v1` as executable mission au
 
 A coding mission must provide an objective, explicit allowed/forbidden repository scope, acceptance criteria, verification commands, and a bounded execution budget. Nova may use `repo-list`, `repo-read`, `repo-write`, `repo-test`, `git-status`, `git-diff`, and `git-commit` only when the durable mission carries a valid coding contract.
 
-The runtime enforces the contract at the Nova mission boundary. Writes outside scope are rejected. Test commands must exactly match commands named by the contract. A Git commit is rejected until required test/falsifier receipts exist after the latest write. Completion remains an operator-reviewed acceptance decision. If independent verification is required, completion remains blocked until evidence from a distinct verifier is supplied.
+The runtime enforces the contract at the Nova mission boundary. Writes outside scope are rejected. Test commands must exactly match commands named by the contract. A Git commit is rejected until required test/falsifier receipts exist after the latest write. Completion is a machine-verification decision: when the contract's verification passes on recorded receipts, the mission completes — no operator acceptance step follows (contractVerificationStatus reports acceptanceRequiresOperator: false, and nothing in the runtime consumes one). If independent verification is required, completion remains blocked until evidence from a distinct verifier is supplied.
 
 ## Contract example
 
@@ -55,4 +55,4 @@ The v1 gate enforces scope, budget, contracted verification commands, receipt or
 - Nova plans and executes only actions allowed by both `mission.allowedTasks` and the coding contract.
 - The coding workspace can edit, test, inspect Git state, and create scoped local commits.
 - `git push` is intentionally not exposed by the coding task surface.
-- Contract acceptance remains an explicit operator resolution after machine-verification gates pass.
+- Completion follows machine verification alone; the operator reviews results and receipts after the fact and may revoke the mandate at any time, but is not a step in the completion path.
