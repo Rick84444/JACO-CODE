@@ -387,7 +387,14 @@ test('MCP handshake, tool list and protocol errors', async () => {
   for (const t of tools) { assert.equal(t.inputSchema.additionalProperties, false); assert.equal(t.securitySchemes[0].type, 'oauth2'); assert.equal(t.scope, undefined); }
   assert.equal(tools.some(t => t.name === 'jaco_run'), false, 'retired command tool is not advertised');
   assert.deepEqual(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name), TOOLS.filter(t => t.scope !== null && !t.annotations.readOnlyHint).map(t => t.name));
-  for(const t of tools){assert.ok(t.annotations.title);assert.equal(typeof t.annotations.readOnlyHint,'boolean');assert.equal(typeof t.annotations.destructiveHint,'boolean');assert.equal(typeof t.annotations.openWorldHint,'boolean');if(!t.annotations.readOnlyHint&&VERIFIED_TOOLS.includes(t.name))assert.equal(t.annotations.destructiveHint,true,t.name);}
+  for(const t of tools){assert.ok(t.annotations.title);assert.equal(typeof t.annotations.readOnlyHint,'boolean');assert.equal(typeof t.annotations.destructiveHint,'boolean');assert.equal(typeof t.annotations.openWorldHint,'boolean');
+    // The annotation contract the plugin review checks: every tool declares an output schema for its
+    // structuredContent, additive writes are not destructive, effects that can repeat are not idempotent,
+    // and the internal board name never reaches a public title or description.
+    assert.equal(t.outputSchema?.type,'object',t.name);assert.doesNotMatch(t.title + t.description + t.annotations.title,/Gameboard/,t.name);
+    if(['jaco_memory_write','jaco_plan_comment'].includes(t.name))assert.equal(t.annotations.destructiveHint,false,t.name);
+    if(['jaco_act','jaco_change_connection'].includes(t.name))assert.equal(t.annotations.idempotentHint,false,t.name);
+    if(['jaco_exec','jaco_write_file'].includes(t.name))assert.equal(t.annotations.destructiveHint,true,t.name);}
   assert.doesNotMatch(init.result.instructions,/do not use other tools|before any other tool/i);
   assert.doesNotMatch(tools.find(t=>t.name==='jaco_account').description,/ALWAYS call this first|before any other tool/i);
   const raw = (body, headers = {}) => w.fetch('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers }, body });
