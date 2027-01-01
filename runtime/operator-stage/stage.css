@@ -76,9 +76,11 @@ body.split .rail.left { padding-inline: 12px; }
 body.split .rail.right { display: none; }
 body.split.resizing iframe { pointer-events: none; }
 
-/* The middle: Aura and the conversation. */
+/* The middle: Aura and the conversation. Chat first (operator 2027-01-01): her circle is a
+   compact presence at the top; the conversation under it owns the centre column. */
 .center { display: flex; flex-direction: column; min-height: 0; padding-bottom: 16px; position: relative; z-index: 3; }
 .aura { text-align: center; flex: 0 0 auto; }
+.aura jaco-aura-button { --aura-size: clamp(96px, 18vmin, 152px); }
 .aura canvas { width: 300px; height: 300px; display: block; margin: 0 auto;
   /* Masked depth: her own backdrop dissolves into the field of points behind her. */
   -webkit-mask-image: radial-gradient(ellipse 46% 50% at 50% 45%, #000 48%, rgba(0,0,0,.55) 70%, transparent 100%);
