@@ -70,13 +70,14 @@ test('one signed-in account sees N and N-1 side by side without granting any new
     body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),
   }));
   const anonymous=await mcp('tools/call',{name:'jaco_account'},false);
-  assert.equal(anonymous.status,200);
-  assert.equal((await anonymous.json()).result.isError,true);
+  assert.equal(anonymous.status,401);
+  assert.match(anonymous.headers.get('www-authenticate'),/Bearer resource_metadata=/);
+  assert.equal((await anonymous.json()).error,'unauthorized');
   const report=(await(await mcp('tools/call',{name:'jaco_account',arguments:{}})).json()).result.structuredContent;
   assert.deepEqual(report.computers.map(row=>row.linkCapabilities.state),['advertised','legacy']);
   assert.equal((await(await mcp('tools/list',{})).json()).result.tools.some(row=>row.name==='terminal.exec'),false);
   assert.deepEqual((await(await mcp('tools/list',{})).json()).result.tools.map(row=>row.name).sort(),
-    TOOLS_ORDER,'only ten verified tools shown');
+    TOOLS_ORDER,'only the authorized tool catalog is advertised');
   // No RPC contract or authority changes when a client sends capability metadata.
   const phone=new LinkSocket(activeSession('browser','phone'));
   cloud.sockets.push(phone);
