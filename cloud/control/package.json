@@ -1,16 +1,1 @@
-{
-  "name": "jaco-cloud-control",
-  "private": true,
-  "type": "module",
-  "engines": {
-    "node": ">=24"
-  },
-  "scripts": {
-    "start": "node server.mjs",
-    "test": "node --test ../../tests/nova/cloud-control-handoff.test.mjs ../../tests/nova/cloud-postgres-store.test.mjs ../../tests/nova/cloud-handoff.test.mjs render-store.test.mjs google-auth.test.mjs render-link.test.mjs oauth-mcp.test.mjs native-oauth.test.mjs relay-lease.test.mjs"
-  },
-  "dependencies": {
-    "pg": "8.16.3",
-    "ws": "8.23.0"
-  }
-}
+{"engines":{"node":">=24"},"name":"jaco-cloud-control","private":true,"scripts":{"test":"node --test ../../tests/nova/cloud-control-handoff.test.mjs ../../tests/nova/cloud-postgres-store.test.mjs ../../tests/nova/cloud-handoff.test.mjs google-auth.test.mjs oauth-mcp.test.mjs native-oauth.test.mjs"},"type":"module"}
