@@ -111,10 +111,9 @@ try {
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       await page.screenshot({path:'test-results/remote-desktop/decision-'+width+'.png'});
       await page.evaluate(()=>{window.fixtureRequests.length=1});
-      await page.click('.link-advanced > summary');
       await page.click('#refresh-dashboard');
-      await page.getByText('1/2 visible steps verified').waitFor();
-      assert.equal(await page.evaluate(()=>window.fixtureRequests.length),5);
+      await page.locator('#nowSteps li').filter({hasText:'Verified step'}).waitFor();
+      assert.equal(await page.evaluate(()=>window.fixtureRequests.length),4);
       await page.click('[data-view="plan"]');
       await page.getByText(/Latest verification in this snapshot: Verified step/).waitFor();
       await page.fill('#receipt-id','action-1797385334688-df08fcec');
@@ -122,7 +121,6 @@ try {
       await page.getByText(/Mandate: mandate-test/).waitFor();
       assert.match(await page.locator('#receipt-status').textContent(),/SHA-256: a{64}/);
       assert.doesNotMatch(await page.locator('#receipt-status').textContent(),/not for Link/);
-      await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
       await page.click('[data-view="decisions"]');
       const approve=page.locator('#approvals').getByRole('button',{name:'Approve',exact:true});
       await approve.waitFor();
@@ -173,7 +171,6 @@ try {
     await page.fill('#question','');
     assert.ok(await page.locator('#question').evaluate(el=>{const r=el.getBoundingClientRect(),s=document.getElementById('surface').getBoundingClientRect();return r.top>=s.top&&r.bottom<=s.bottom;}));
     await page.screenshot({path:'test-results/remote-desktop/conversation-'+width+'.png'});
-    await page.evaluate(()=>{document.querySelector('.nav-more').open=true});
     await page.click('[data-view="call"]');
     // The call cover is the glass Aura button (#683): defined, drawn and visible, no portrait image.
     assert.ok(await page.locator('#auraCover').evaluate(el=>{

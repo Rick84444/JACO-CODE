@@ -19,7 +19,7 @@
 <div id="pairChats" class="chats-pair" hidden></div>
 <main id="workspace" class="workspace" hidden>
 <nav class="tabs" aria-label="JACO Link navigation">
-<button type="button" data-view="core" aria-current="page">Chat</button><button type="button" data-view="plan">Work</button><button type="button" data-desktop-nav data-view="ide">Desktop</button><details class="nav-more"><summary>More</summary><div><button type="button" data-view="decisions">Approvals</button><button type="button" data-view="call">Call</button><button type="button" data-view="chats">Chats</button><button type="button" data-view="memory">Memory</button><button type="button" data-view="ide">IDE</button><button type="button" data-view="desktop" hidden>Desktop preview</button><button id="revoke" type="button" aria-label="Revoke this computer's access" hidden>Remove computer</button><button id="notify" type="button" hidden>Notify me</button></div></details></nav>
+<button type="button" data-view="core" aria-current="page">Chat</button><button type="button" data-view="plan">Work</button><button type="button" data-view="decisions">Approvals</button><button type="button" data-view="call">Call</button><button type="button" data-view="chats">Chats</button><button type="button" data-view="memory">Memory</button><button type="button" data-view="ide">IDE</button><button type="button" data-desktop-nav data-view="ide">Desktop</button><button type="button" data-view="desktop" hidden>Desktop preview</button><button id="revoke" type="button" class="nav-utility" aria-label="Revoke this computer's access" hidden>Remove computer</button><button id="notify" type="button" class="nav-utility" hidden>Notify me</button></nav>
 <div id="surface"><section id="core" class="view core-view">
 <section class="talk" aria-labelledby="linkCommandTitle">
 <button id="focusChat" class="mobile-chat-focus link-btn" type="button">Full screen chat</button>
@@ -32,25 +32,9 @@
 <div class="composer-actions"><small id="composerHint" class="composer-hint">Send: Aura answers and only reads. Mission: Aura does the job on the computer.</small><button id="start" type="button" class="secondary">Start mission</button><button id="send" type="button" class="send">Send</button></div></div>
 </section>
 <aside class="side" aria-label="Your computer and its work">
-<section class="side-box" aria-labelledby="nowTitle"><div class="side-head"><h2 id="nowTitle">Right now</h2><button id="refresh-dashboard" type="button" class="link-btn">Update</button></div><button id="nowApprovals" type="button" class="now-approvals" data-go="decisions" hidden></button><ol id="nowSteps" class="now-steps"></ol><div id="nowTerminals" class="now-terminals"></div><small id="dashboard-status" role="status">Press Update to read work and approvals from the computer.</small></section>
+<section class="side-box" aria-labelledby="nowTitle"><div class="side-head"><h2 id="nowTitle">Right now</h2><button id="refresh-dashboard" type="button" class="link-btn">Update</button></div><button id="nowApprovals" type="button" class="now-approvals" data-go="decisions" hidden></button><ol id="nowSteps" class="now-steps"></ol><div id="nowTerminals" class="now-terminals"></div><small id="dashboard-status" role="status">Press Update to read work and approvals from the computer.</small><small id="runtimeIdentity" hidden>Runtime not verified yet</small><p id="planNote" class="plan-note"></p></section>
 <section class="side-box see" aria-label="See and steer"><a class="see-row see-computer" href="/link/live.html"><strong>Aura Eyes &amp; Hands</strong><span>Watch the screen while Aura sees, does and checks the work.</span></a><button type="button" class="see-row see-web" data-example="web"><strong>Aura on the web</strong><span>Give a task for the browser. CDP is how JACO controls Chrome.</span></button></section>
-<section id="computerGauges" class="gauges side-box" aria-labelledby="gaugesTitle"><h2 id="gaugesTitle">Your computer</h2><p data-gauges-status>Reading your computer…</p><div class="gauges-grid" data-gauges-grid></div><p id="desktopStartStatus" role="status" aria-live="polite"></p></section><details class="link-advanced side-box"><summary>More details</summary><p id="planNote" class="plan-note"></p><small id="runtimeIdentity" hidden>Runtime not verified yet</small><article class="hud chats-hud" aria-labelledby="chatsTitle"><h3 id="chatsTitle">CONNECTED CHATS <button type="button" class="link-btn" data-go="chats">MANAGE</button></h3><ul id="chatStrip" class="chat-strip"></ul></article>
-
-<div class="kpis">
-<article id="kpiPc" class="kpi"><h3>Computer</h3><b>—</b><em>checking</em></article>
-<article id="kpiMissions" class="kpi"><h3>Active missions</h3><b>—</b><em>waiting for computer</em></article>
-<article id="kpiDecisions" class="kpi"><h3>Decisions</h3><b>—</b><em>waiting for computer</em></article>
-<article id="kpiMemory" class="kpi"><h3>Memory</h3><b>—</b><em>knowledge items</em></article>
-</div>
-<div class="duo">
-<article class="hud gauge"><h3>Link integrity</h3><div id="integrityRing" class="ring"><b id="integrity">—</b></div><small>answered requests, this session</small></article>
-<article class="hud"><h3>Response time</h3><b id="latency" class="metric">—</b><em id="latencyNote" class="metric-note">no round trips yet</em><h3 class="sub">Aura pipeline</h3>
-<ul class="matrix"><li><i class="m1"></i>Analyzing<b id="matrixAnalyze">—</b></li><li><i class="m2"></i>Waiting for you<b id="matrixDecide">—</b></li><li><i class="m3"></i>Executing<b id="matrixExecute">—</b></li></ul></article>
-</div>
-<article class="hud"><h3>Activity <span class="live">Live</span></h3><canvas id="flow" class="flow" aria-label="Round-trip time of each request to your computer"></canvas></article>
-<article class="hud"><h3>Security</h3><ul class="protocols">
-<li>TLS transport<b id="protoTls">—</b></li><li>Operator approvals<b id="protoManual">—</b></li><li>Push alerts<b id="protoPush">—</b></li><li>Runtime identity<b id="protoRuntime">—</b></li></ul></article>
-<article class="hud"><h3>Event log</h3><ul id="events" class="events"></ul></article></details>
+<section id="computerGauges" class="gauges side-box" aria-labelledby="gaugesTitle"><h2 id="gaugesTitle">Your computer</h2><p data-gauges-status>Reading your computer…</p><div class="gauges-grid" data-gauges-grid></div><p id="desktopStartStatus" role="status" aria-live="polite"></p></section>
 </aside>
 </section>
 </div>

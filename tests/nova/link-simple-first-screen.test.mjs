@@ -9,7 +9,7 @@ const html = readFileSync(`${dir}remote.html`, 'utf8');
 const js = readFileSync(`${dir}remote.js`, 'utf8');
 const css = readFileSync(`${dir}link-app.css`, 'utf8');
 const loggedIn = html.slice(html.indexOf('<main id="workspace"'));
-const core = loggedIn.slice(loggedIn.indexOf('<section id="core"'), loggedIn.indexOf('<details class="link-advanced'));
+const core = loggedIn.slice(loggedIn.indexOf('<section id="core"'), loggedIn.indexOf('<div class="taskline"'));
 
 test('the question and its answer share one conversation, and there is one message box', () => {
   assert.ok(core.indexOf('id="messages"') < core.indexOf('id="question"'));
@@ -35,14 +35,19 @@ test('nothing on the page pretends to work', () => {
   assert.match(core, /data-example="web"><strong>Aura on the web/);
 });
 
-test('visible navigation has at most four choices; advanced views remain in More', () => {
+test('every view is directly in the navigation; there is no More menu', () => {
   const nav = loggedIn.slice(loggedIn.indexOf('<nav class="tabs"'), loggedIn.indexOf('</nav>'));
-  const direct = nav.slice(0, nav.indexOf('<details class="nav-more">'));
-  assert.equal((direct.match(/<button /g) || []).length, 3);
-  assert.match(direct, /data-desktop-nav data-view="ide">Desktop/);
-  assert.match(nav, /<summary>More<\/summary>/);
-  for (const view of ['ide', 'call', 'chats', 'memory', 'decisions']) assert.match(nav, new RegExp(`data-view="${view}"`));
+  assert.doesNotMatch(nav, /nav-more|<summary>/);
+  for (const view of ['core', 'plan', 'decisions', 'call', 'chats', 'memory', 'ide']) assert.match(nav, new RegExp(`data-view="${view}"`));
+  assert.match(nav, /data-desktop-nav data-view="ide">Desktop/);
   assert.match(nav, /data-view="desktop" hidden/);
+});
+
+test('the first screen carries no telemetry dashboard', () => {
+  for (const id of ['kpiPc', 'kpiMissions', 'kpiDecisions', 'kpiMemory', 'integrityRing', 'latency', 'flow', 'events', 'chatStrip']) {
+    assert.doesNotMatch(html, new RegExp(`id="${id}"`), id);
+  }
+  assert.doesNotMatch(js, /drawFlow|drawEvents|telemetry\(|logEvent/);
 });
 
 test('one visible connection status, green only after runtime identity reply', () => {
