@@ -123,7 +123,9 @@ try {
   clock = Date.now();
   const [handed] = memory.deliver('chatgpt');
   assert.equal(handed.text, 'Start with the negative quantity.');
-  await stage.getByText('Handed to ChatGPT, no answer yet').waitFor({ timeout: 20_000 });
+  // Handover in #941 is the durable pickup; a text acknowledgement is optional.
+  await stage.getByText('ChatGPT took the task').waitFor({ timeout: 20_000 });
+  assert.equal(memory.deliver('chatgpt').some(x => x.id === handed.id),false,'a picked task is not sent again');
   memory.add({ chat: 'ChatGPT', app: 'chatgpt', kind: 'note', text: `RE ${handed.id} PICKUP: ChatGPT, checking the negative quantity first` });
   await stage.getByText('ChatGPT took the task').waitFor({ timeout: 20_000 });
   memory.add({ chat: 'ChatGPT', app: 'chatgpt', kind: 'result', text: `RE ${handed.id} DONE: the rule stops negative quantities, 9 of 9 checks pass` });

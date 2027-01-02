@@ -14,6 +14,9 @@ test('one shared Aura button component: her avatar in a circle, films per state,
   assert.match(component, /aura-working\.webm/);
   assert.match(component, /\[state="working"\]\) \.film-working/);
   assert.match(component, /import\.meta\.url/); // media resolves beside the module on every surface
+  for(const name of ['aura-avatar.webp','aura-idle.webm','aura-working.webm']) {
+    assert.ok(component.includes("new URL('./"+name+"', import.meta.url)"),'literal URL lets Vite bundle '+name);
+  }
   assert.match(component, /aura-pulse/); // weak white ring pulse
   assert.match(component, /prefers-reduced-motion/);
   // A press reacts visibly at once, before host work.

@@ -166,7 +166,7 @@ import { TASK_FIELDS } from "../agents/lib/task-fields.mjs";
 import { learningStore, lessonsFrom, nameProcedure, skillProposal } from "../agents/lib/skill-learning.mjs";
 import { currentRoutineHints, routineCoversNote, routineCoversProcedure } from "../agents/lib/routine-experience.mjs";
 import { metaStore, decisionFindings, metaTrigger, buildReflection, askPremise, reflectionStage } from "../agents/lib/meta-reasoning.mjs";
-import { agentCanUseKey, plannerChoices, plannerChoiceFile, readPlannerChoice, validatePlannerChoice, validPlannerModelId, writePlannerChoice, clearPlannerChoice, testPlannerModel } from "../agents/lib/planner-choice.mjs";
+import { agentCanUseKey, registryPlannerEndpoint, registryLocalPlannerStatus, plannerChoices, plannerChoiceFile, readPlannerChoice, validatePlannerChoice, validPlannerModelId, writePlannerChoice, clearPlannerChoice, testPlannerModel } from "../agents/lib/planner-choice.mjs";
 import { operatorLanguageFile, readOperatorLanguage, writeOperatorLanguage } from "../agents/lib/operator-language.mjs";
 import { listSiteLogins, saveSiteLogin, removeSiteLogin } from "../agents/lib/site-logins.mjs";
 import { createRoutineStore } from "./src/server/connected/auraRoutines.mjs";
@@ -4580,13 +4580,13 @@ const notifyPhone = async (action) => {
       if (process.env.JACO_LITE === '1') await connections.refresh();
       const NON_CHAT = /embed|rerank|whisper|tts|image|moderation/i;
       const found = await Promise.all(connectedRuntime.providers.list().map(async (p: any) => {
-        const local = /^(localhost|127\.|\[?::1)/.test(new URL(p.baseUrl).hostname);
-        if (p.apiKeyEnv && !p.credentialConfigured && !local) return null;
+        const endpoint = registryPlannerEndpoint(p);
+        if (!endpoint || (endpoint.envKey && !p.credentialConfigured)) return null;
         const listed: any = await connectedRuntime.providers.probe(p.id);
         if (!listed?.ok) return null;
         const models: string[] = (listed.models || []).filter((m: string) => !NON_CHAT.test(m));
         const model = models.includes(p.defaultModel) ? p.defaultModel : models[0];
-        return model ? { name: p.id, url: `${String(p.baseUrl).replace(/\/+$/, '')}/chat/completions`, envKey: p.apiKeyEnv || null, model, local } : null;
+        return model ? { name: p.id, ...endpoint, model } : null;
       }));
       // A small local model is not an equivalent planner (Nova's own chain puts local models last): capable
       // cloud models the operator connected come first, local ones after, each group in registry order.
@@ -4733,14 +4733,17 @@ const notifyPhone = async (action) => {
     connectedRuntime.providers.ensureDefaults();
     // A provider connected, or a key saved, since the last read changes the signature: the list is rebuilt at once.
     const sig = connectedRuntime.providers.list().map((p: any) => `${p.id}|${p.defaultModel}|${p.baseUrl}|${p.credentialConfigured}`).join(';');
-    if (!force && sig === connectedChoiceCache.sig && Date.now() - connectedChoiceCache.at < 60_000) return connectedChoiceCache.value;
+    if (!force && sig === connectedChoiceCache.sig && Date.now() - connectedChoiceCache.at < 5_000) return connectedChoiceCache.value;
     const NON_CHAT = /embed|rerank|whisper|tts|image|moderation/i;
     const entries = await Promise.all(connectedRuntime.providers.list().map(async (p: any) => {
-      const local = /^(localhost|127\.|\[?::1)/.test(new URL(p.baseUrl).hostname);
-      const listed: any = (p.apiKeyEnv && !p.credentialConfigured && !local) ? null : await connectedRuntime.providers.probe(p.id).catch(() => null);
-      const models = [...new Set([p.defaultModel, ...((listed?.ok ? listed.models : []) as string[]).filter(m => !NON_CHAT.test(m))].filter(Boolean))] as string[];
-      if (!models.length) return null;
-      return [p.id, { label: `${p.id}${local ? ' (local)' : ''}`, paid: !local && !(p.id === 'openrouter' && models.every((m: string) => /:free$/.test(m))), keyEnv: (local && !p.credentialConfigured) ? null : (p.apiKeyEnv || null), url: `${String(p.baseUrl).replace(/\/+$/, '')}/chat/completions`, models }] as const;
+      const endpoint = registryPlannerEndpoint(p);
+      if (!endpoint) return null;
+      const { local, envKey, url } = endpoint;
+      const listed: any = (envKey && !p.credentialConfigured) ? null : await connectedRuntime.providers.probe(p.id,{maxAgeMs: local ? 0 : 60_000}).catch(() => null);
+      const localStatus = registryLocalPlannerStatus(p, endpoint, listed);
+      const models = localStatus?.models ?? [...new Set([p.defaultModel, ...((listed?.ok ? listed.models : []) as string[]).filter(m => !NON_CHAT.test(m))].filter(Boolean))] as string[];
+      if (!models.length && !local) return null;
+      return [p.id, { label: `${p.id}${local ? ' (local)' : ''}`, paid: !local && !(p.id === 'openrouter' && models.every((m: string) => /:free$/.test(m))), keyEnv: envKey, url, models, local, localUnavailableReason: localStatus?.unavailableReason ?? null }] as const;
     }));
     connectedChoiceCache = { at: Date.now(), sig, value: Object.fromEntries(entries.filter(Boolean) as Array<readonly [string, any]>) };
     return connectedChoiceCache.value;
@@ -4756,8 +4759,8 @@ const notifyPhone = async (action) => {
       choices: Object.entries(choices).map(([provider, c]: [string, any]) => {
         const keyConfigured = !c.keyEnv || Boolean(credential(c.keyEnv));
         const cloudAllowed = paidModelsAllowed() && continuumSurface.runtime.economic.headroom().cloudEnabled;
-        const unavailableReason = !keyConfigured ? 'KEY_MISSING' : !agentCanUseKey(c.keyEnv) ? 'KEY_NOT_AVAILABLE_TO_AGENT' : c.paid && !cloudAllowed ? 'CLOUD_DISABLED' : null;
-        return { provider, label: c.label, paid: c.paid, models: c.models, keyConfigured, usable: !unavailableReason, unavailableReason };
+        const unavailableReason = !keyConfigured ? 'KEY_MISSING' : !agentCanUseKey(c.keyEnv) ? 'KEY_NOT_AVAILABLE_TO_AGENT' : c.paid && !cloudAllowed ? 'CLOUD_DISABLED' : extra[provider]?.localUnavailableReason ?? null;
+        return { provider, label: c.label, paid: c.paid, models: c.models, keyConfigured, local: extra[provider]?.local === true, usable: !unavailableReason, unavailableReason };
       }),
       paidUsdPerDay: Number(process.env.JACO_NOVA_PAID_USD_PER_DAY ?? 0.5),
     };
@@ -4803,6 +4806,8 @@ const notifyPhone = async (action) => {
     if (process.env.JACO_PRIMARY_PROVIDER && process.env.JACO_AURA_UNIFIED_RUNTIME !== '1') throw new Error('PLANNER_ENV_PRIMARY_AUTHORITATIVE');
     const extra = await connectedPlannerChoices(true);
     const valid = validatePlannerChoice({ provider, model }, process.env, extra);
+    if (extra[provider]?.localUnavailableReason) throw Object.assign(new Error(extra[provider].localUnavailableReason), {status:422});
+    if (extra[provider]?.local === true && !extra[provider].models.includes(valid.model)) throw Object.assign(new Error('LOCAL_MODEL_NOT_LISTED'),{status:422});
     if (!agentCanUseKey(plannerChoices(process.env, extra)[provider]?.keyEnv)) throw Object.assign(new Error('KEY_NOT_AVAILABLE_TO_AGENT'), { status: 422 });
     const probe = await testPlannerModel(valid, { extra, timeoutMs: 30_000 });
     if (!probe.ok) throw Object.assign(new Error(`PLANNER_MODEL_TEXT_PROBE_FAILED:${probe.error || probe.status || 'NO_ANSWER'}`), { probe, status: 422 });
