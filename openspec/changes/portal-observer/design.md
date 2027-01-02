@@ -1,0 +1,2 @@
+# Trust boundary
+Popup in the current window, activeTab and top-level frame only. Correlate with the independently verified native messaging parent HWND. Do not trust argv alone. A trusted installed host must authenticate the extension, browser parent process, paired account and existing grant and independently check sensitivity. No cache. No production enablement before Windows proof.
