@@ -497,7 +497,7 @@ async function decision(a,choice){
   const target=selected, key=JSON.stringify([target,a.id]);
   if(decisionBusy.has(key)){status('Decision already being applied — waiting for the computer receipt.');return;}
   if(!confirm('Decision: '+choice+' · '+(sanitizeApprovalText(a.title)||a.id)+' · Risk: '+(a.risk||'UNKNOWN')+'\n'+
-    sanitizeApprovalText(a.reason).slice(0,700)+'\n\nCarry out this decision on the Windows computer?')){
+    sanitizeApprovalText(a.reason).slice(0,700)+'\n\nCarry out this decision on the Windows computer? Approval is per decision · money never auto.')){
     status('Decision cancelled by you — nothing was sent, nothing was carried out.');
     return;
   }
