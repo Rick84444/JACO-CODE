@@ -1,4 +1,4 @@
-/* Intelligens Connect gauges: anthracite glass, one orange accent (AI Run Computer). */
+/* Intelligens Connect gauges: anthracite glass, one ice-blue accent (AI Run Computer). */
 .gauges{margin-top:14px}
 .gauges h2{font-size:1rem;letter-spacing:.04em}
 .gauges [data-gauges-status]{font-size:.82rem;color:#9aafbd;margin:4px 0 10px}
@@ -8,8 +8,8 @@
 .gauge h3 small{font-weight:400;color:#8aa0af;font-size:.78rem}
 .gauge-dial{--pct:0;width:104px;height:104px;border-radius:50%;display:grid;place-items:center;
   background:radial-gradient(circle at 50% 50%,#0b1118 58%,transparent 59%),
-  conic-gradient(#ff7a1a calc(var(--pct)*1%),#223140 0);
-  box-shadow:0 0 18px #ff7a1a22,inset 0 0 12px #0008}
+  conic-gradient(#62b8f5 calc(var(--pct)*1%),#223140 0);
+  box-shadow:0 0 18px #62b8f522,inset 0 0 12px #0008}
 .gauge-dial b{font-size:1rem;color:#fff;max-width:86px}
 .gauge-unobserved .gauge-dial{background:radial-gradient(circle at 50% 50%,#0b1118 58%,transparent 59%),conic-gradient(#3a4754 0 100%);box-shadow:none}
 .gauge-unobserved .gauge-dial b{color:#9aafbd;font-size:.85rem}

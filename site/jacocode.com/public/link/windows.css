@@ -4,7 +4,7 @@
 #app:has(#workspace:not([hidden])) footer{display:none}
 #workspace .tabs,.taskline,#running,.launch-grid{display:flex;align-items:center;gap:6px}
 #workspace .tabs,.taskline{position:static;justify-content:flex-start;background:#11171e;overflow:auto;flex:none;padding:7px 12px;border:1px solid var(--jd-line)}
-#surface{flex:1;min-height:0;position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 42% 40%,#1d3345,#0b1016 78%)}
+#surface{flex:1;min-height:0;position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 42% 40%,#232a31,#0b0d10 78%)}
 #core{position:absolute;inset:0;overflow:auto;z-index:0}
 #running{overflow-x:auto;min-width:0}
 .taskline{padding-bottom:max(8px,env(safe-area-inset-bottom))}
