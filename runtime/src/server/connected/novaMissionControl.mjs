@@ -13,7 +13,7 @@ import { stripEmoji } from '../../../../agents/lib/writing-policy.mjs';
 import { outgoingSpendCheck } from './spendGuard.mjs';
 import { planMissionTriage, findSimilarMissions } from './missionTriage.mjs';
 import { operatorApprovalCheck, categoryOf } from '../../../../agents/lib/operator-action-guard.mjs';
-import { standingToolAuthority } from '../../../../agents/lib/standing-tool-authority.mjs';
+import { standingToolAuthority, STANDING_MANDATE_ID } from '../../../../agents/lib/standing-tool-authority.mjs';
 import { findDuplicate } from './missionDedupe.mjs';
 import { TASK_FIELDS } from '../../../../agents/lib/task-fields.mjs';
 import { validateGithubRepoTask } from '../../../../agents/lib/github-repo.mjs';
@@ -969,7 +969,22 @@ export class NovaMissionControl {
     const harmful = operatorApprovalCheck(checked, {
       sandbox, preApproved: mission.contract?.preApproved || [], standingApproved
     });
-    if (harmful) {
+    // A plain file write is the one guard category the signed standing mandate
+    // itself decides. The guard flags every local-write for the operator, but
+    // the mandate's LOCAL_MUTATION decision (already read above as `standing`;
+    // a REVIEW or DENY there has already stopped this call) is the operator's
+    // standing answer for writes, and the working contract asks for no
+    // per-action yes inside the mandate. When it allows local mutation, Aura
+    // decides under the mandate: any pending gate for this mission is cleared,
+    // the decision is recorded as a durable event (the receipt for it), and
+    // the write proceeds to its own verified receipt. The write's protected
+    // paths are validated separately and are not opened by this. Without an
+    // allowing mandate the write waits for the operator exactly as before.
+    const mandateDecided = Boolean(harmful) && checked.type === 'local-write' && standing.allowed;
+    if (mandateDecided) {
+      this.db.prepare('DELETE FROM nova_action_gate WHERE mission_id=?').run(id);
+      this.bus.event('NOVA_MANDATE_DECISION', { missionId: id, payload: { decision: 'allow', reason: harmful.reason, task: { type: checked.type, data: compactTaskInput(checked.data) }, taskHash: `${checked.type}:${hashTaskInput(checked.data)}`, mandate: STANDING_MANDATE_ID, revision: standing.revision ?? null } });
+    } else if (harmful) {
       const taskHash = `${checked.type}:${hashTaskInput(checked.data)}`;
       const gate = this.db.prepare('SELECT * FROM nova_action_gate WHERE mission_id=?').get(id);
       if (!gate?.approved_at || gate.task_hash !== taskHash) {

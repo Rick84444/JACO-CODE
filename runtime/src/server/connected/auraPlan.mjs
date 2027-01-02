@@ -315,6 +315,16 @@ export function planView(graph, { comments = [], skills = [], language = 'en', a
 // graphs live in SEER. The plan must read both, or a planned mission shows NO_MISSION_GRAPH_YET
 // forever even though its graph exists and an executor may already hold a move.
 const BOARD_STEP = { RESERVED: 'RUNNING', HELD: 'BLOCKED' };
+// What the operator is actually being asked to decide, in the mission's own recorded
+// words. An operator block without this is a stop nobody can act on: the plan showed
+// WAITING_EXECUTOR_OPERATOR while the approval list stayed empty.
+const operatorDecisionDetail = execution => {
+  const reason = execution?.pendingOperatorAction?.reason;
+  if (typeof reason === 'string' && reason.trim()) return reason.trim().slice(0, 300);
+  if (execution?.spendApprovalPending) return 'an outgoing spend is waiting for approval';
+  if (execution?.paused) return 'the mission is paused by the operator';
+  return null;
+};
 // Join the actual Nova controller's state by the board's exact active assignment
 // and mission-parent identifiers. This is read-only: it does not change a lease,
 // transfer a pin, authorize retry, or infer execution from an agent's handoff.
@@ -338,11 +348,11 @@ export function withObservedBoardExecutors(view, getNovaMission, {now=Date.now()
       if(a?.state==='INTERRUPTED') return unobserved();
       if(!execution.executionLeaseActive) return {...move,executorObservation:{kind:'QUEUED',code:'NOVA_EXECUTOR_QUEUED'}};
     }
-    if(a?.state==='INTERRUPTED' && a.handoff?.planning_deferred_code==='WAITING_OPERATOR' && !execution.hasUncertainOutcome) return {...move,executorObservation:{kind:'OPERATOR',code:'NOVA_OPERATOR_DECISION_REQUIRED'}};
+    if(a?.state==='INTERRUPTED' && a.handoff?.planning_deferred_code==='WAITING_OPERATOR' && !execution.hasUncertainOutcome) return {...move,executorObservation:{kind:'OPERATOR',code:'NOVA_OPERATOR_DECISION_REQUIRED',detail:operatorDecisionDetail(execution)}};
     if(execution.status!=='BLOCKED') return move;
     const modelCode=String(execution.planningBlocker?.code || '');
     const executorObservation=execution.hasUncertainOutcome ? {kind:'BLOCKED',code:'NOVA_OUTCOME_UNKNOWN'}
-      : execution.paused || execution.pendingOperatorAction || execution.spendApprovalPending ? {kind:'OPERATOR',code:'NOVA_OPERATOR_DECISION_REQUIRED'}
+      : execution.paused || execution.pendingOperatorAction || execution.spendApprovalPending ? {kind:'OPERATOR',code:'NOVA_OPERATOR_DECISION_REQUIRED',detail:operatorDecisionDetail(execution)}
       : /^(?:AURA_(?:MISSION_MODEL|MODEL|SELECTED_MODEL)_[A-Z0-9_]+|SIWC_[A-Z0-9_]+|PROVIDER_[A-Z0-9_]+|MODEL_[A-Z0-9_]+)$/.test(modelCode) ? {kind:'MODEL',code:modelCode}
       : {kind:'BLOCKED',code:'NOVA_EXECUTOR_BLOCKED'};
     return {...move,executorObservation};
@@ -370,6 +380,13 @@ export function boardMissionPlan(mission, { comments = [], skills = [], language
   const held = moves.some(m => m.status === 'HELD');
   const running = nodes.some(n => n.status === 'RUNNING');
   const executorBlock = moves.find(m=>m.status==='RESERVED' && m.executorObservation)?.executorObservation || null;
+  // A step blocked on the operator is exactly one visible decision, naming what it
+  // concerns. Before this, an executor-blocked step populated nothing here, so the
+  // harness surface showed an empty waitingForApproval for a stop that required a
+  // decision only the operator can make.
+  const operatorApproval = mission.status === 'ACTIVE' && executorBlock?.kind === 'OPERATOR'
+    ? [{ kind: 'operator', label: (language === 'sv' ? 'Ditt beslut: ' : 'Your decision: ') + (executorBlock.detail || 'an executor step is waiting for the operator') }]
+    : mission.status === 'ACTIVE' && held ? [{ kind: 'operator', label: language === 'sv' ? 'Ditt godkännande' : 'Your approval' }] : [];
   const ready = moves.some(m => m.status === 'READY');
   // Age is time since the oldest observed move in this state, not the age of
   // the current poll or proof that a reserved executor's lease is stale.
@@ -403,7 +420,7 @@ export function boardMissionPlan(mission, { comments = [], skills = [], language
     ...(mission.paused_at ? { pausedAt: new Date(mission.paused_at * 1000).toISOString() } : {}),
     intuition: productNames(mission.intuition || mission.objective), intuitionId: null, status: mission.status,
     progress: { done: nodes.filter(n => n.status === 'VERIFIED').length, total: active.length },
-    needsApproval: mission.status === 'ACTIVE' && held ? [{ kind: 'operator', label: language === 'sv' ? 'Ditt godkännande' : 'Your approval' }] : [],
+    needsApproval: operatorApproval,
     nodes, changes: (mission.replans || []).map(r => ({ at: Number.isFinite(r.created_at) ? new Date(r.created_at * 1000).toISOString() : null, reason: productNames(r.reason || null), replaced: r.failed_key || null, replacement: r.new_keys?.join(', ') || null })),
     ...(mission.goal_check ? { goalCheck: { state: mission.goal_check, reason: productNames(mission.goal_check_reason || null) } } : {}), comments: comments.filter(c => !c.nodeKey),
     abilities: available ? gapSummary(open, language) : null,

@@ -87,6 +87,67 @@ test('a mission blocks on local-write until the operator approves exactly that a
   assert.throws(() => control.begin(m.id, { owner: 'nova-test', token: lease.token, task: other }), /OPERATOR_APPROVAL_REQUIRED/, 'a second write asks again');
 });
 
+const writeMandate = (root, decisions = {}) => {
+  const file = path.join(root, '.jaco', 'state', 'autonomy', 'mandates.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify([{
+    id: 'operator-level5-default', enabled: true, signedByOperator: true, signedAt: '2027-01-01T00:00:00.000Z',
+    validity: 'STANDING', expiresAt: null, revision: 3,
+    decisions: { READ: 'ALLOW', LOCAL_MUTATION: 'ALLOW', EXTERNAL_MUTATION: 'DENY', PUBLISH: 'REVIEW', FINANCIAL: 'REVIEW', ...decisions },
+  }]));
+};
+
+test('a signed standing mandate that allows local mutation decides a mission write, and the decision is on the mission ledger', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-lw-mandate-'));
+  const bus = new DurableMissionBus(dir);
+  t.after(() => { bus.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  writeMandate(dir);
+  const control = new NovaMissionControl(bus, { allowedTasks: ['local-write', 'shell'] });
+  const m = control.create({ goal: 'write a note under the standing mandate', idempotencyKey: 'lwm1', allowedTasks: ['local-write', 'shell'] });
+  const task = { type: 'local-write', data: { path: path.join(dir, 'out', 'a.md'), content: 'hello' }, expectedOutcome: 'file exists' };
+  let lease = control.claim(m.id, 'nova-test');
+  const action = control.begin(m.id, { owner: 'nova-test', token: lease.token, task });
+  assert.equal(action.type, 'local-write', 'the write proceeds without an operator decision');
+  assert.equal(control.get(m.id).status, 'ACTIVE');
+  assert.equal(control.pendingOperatorAction(m.id), null, 'no operator decision is pending');
+  const decided = bus.lastMissionEvent(m.id, 'NOVA_MANDATE_DECISION');
+  assert.ok(decided, 'the mandate decision is recorded on the mission');
+  assert.equal(decided.payload.decision, 'allow');
+  assert.equal(decided.payload.mandate, 'operator-level5-default');
+  assert.equal(decided.payload.revision, 3);
+  control.finish(m.id, { owner: 'nova-test', token: lease.token, actionId: action.id, receipt: { ok: true, verified: true } });
+  // The mandate is standing, not a one-shot yes: a second write is decided the same way.
+  lease = control.claim(m.id, 'nova-test');
+  const second = control.begin(m.id, { owner: 'nova-test', token: lease.token, task: { type: 'local-write', data: { path: path.join(dir, 'out', 'b.md'), content: 'again' } } });
+  assert.equal(second.type, 'local-write');
+  control.finish(m.id, { owner: 'nova-test', token: lease.token, actionId: second.id, receipt: { ok: true, verified: true } });
+});
+
+test('the mandate decides writes only: a hard-limit action still waits for the operator, and the pending decision names it', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-lw-mandate-hard-'));
+  const bus = new DurableMissionBus(dir);
+  t.after(() => { bus.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  writeMandate(dir);
+  const control = new NovaMissionControl(bus, { allowedTasks: ['local-write', 'shell'] });
+  const m = control.create({ goal: 'try a recursive delete under the standing mandate', idempotencyKey: 'lwm2', allowedTasks: ['shell'] });
+  const lease = control.claim(m.id, 'nova-test');
+  assert.throws(() => control.begin(m.id, { owner: 'nova-test', token: lease.token, task: { type: 'shell', data: { command: 'rm -rf /tmp/jaco-outside-any-worktree' } } }), /OPERATOR_APPROVAL_REQUIRED: recursive delete/);
+  assert.equal(control.get(m.id).status, 'BLOCKED');
+  assert.match(control.pendingOperatorAction(m.id).reason, /recursive delete/, 'the pending decision names what it concerns');
+});
+
+test('a mandate that puts local mutation under review stops the write before the guard is reached', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jaco-lw-mandate-review-'));
+  const bus = new DurableMissionBus(dir);
+  t.after(() => { bus.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  writeMandate(dir, { LOCAL_MUTATION: 'REVIEW' });
+  const control = new NovaMissionControl(bus, { allowedTasks: ['local-write'] });
+  const m = control.create({ goal: 'write a note the mandate has under review', idempotencyKey: 'lwm3', allowedTasks: ['local-write'] });
+  const lease = control.claim(m.id, 'nova-test');
+  assert.throws(() => control.begin(m.id, { owner: 'nova-test', token: lease.token, task: { type: 'local-write', data: { path: path.join(dir, 'out', 'a.md'), content: 'hello' } } }), /STANDING_MANDATE_REVIEW:LOCAL_MUTATION/);
+  assert.equal(control.pendingOperatorAction(m.id), null, 'a mandate review is a stop, not an operator decision request');
+});
+
 test('validateTask refuses a protected path before anything is asked of the operator', () => {
   assert.throws(() => validateTask({ type: 'local-write', data: { path: 'C:\\Windows\\a.txt', content: 'x' } }, ['local-write']), /LOCAL_WRITE_PATH_FORBIDDEN/);
   assert.throws(() => validateTask({ type: 'local-write', data: { path: 'C:\\x\\a.txt', content: 'x' } }, ['web-fetch']), /TASK_NOT_ALLOWED/);
