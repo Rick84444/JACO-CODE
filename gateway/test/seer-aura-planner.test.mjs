@@ -255,3 +255,14 @@ test('governor never invokes a legacy primary for explicit Aura choice or unifie
     assert.equal(routed,1);assert.equal(calls.length,0);assert.equal(result.ok,false);
   }
 });
+
+test('registry loopback authentication is exact and cannot classify a lookalike or remote server as free', async()=>{
+  const {registryPlannerEndpoint}=await import('../../agents/lib/planner-choice.mjs');
+  for(const baseUrl of ['http://127.0.0.1:1234/v1','http://localhost:1234/v1','http://[::1]:1234/v1']){const r=registryPlannerEndpoint({baseUrl,apiKeyEnv:'LMSTUDIO_API_KEY',credentialConfigured:false});assert.equal(r.local,true);assert.equal(r.envKey,null);assert.equal(r.authRequired,false);}
+  assert.equal(registryPlannerEndpoint({baseUrl:'http://localhost.evil.test/v1'}),null);assert.equal(registryPlannerEndpoint({baseUrl:'http://127.0.0.1.evil.test/v1'}),null);
+  const remote=registryPlannerEndpoint({baseUrl:'https://localhost.evil.test/v1',apiKeyEnv:'REMOTE_KEY',credentialConfigured:false});assert.equal(remote.local,false);assert.equal(remote.envKey,'REMOTE_KEY');
+  const local=registryPlannerEndpoint({baseUrl:'http://127.0.0.1:1234/v1',apiKeyEnv:'LOCAL_KEY',credentialConfigured:true});assert.equal(local.envKey,'LOCAL_KEY');assert.equal(local.authRequired,true);
+  const calls=[];const provider={name:'lmstudio',model:'local-model',...local};const fetchFn=async(url,init)=>{calls.push({url,headers:init.headers});return json({choices:[{message:{content:'ok'}}]});};
+  const args={system:'s',user:'u'};assert.equal(await invokeAuraPlanner(provider,args,{env:{},fetchFn,credentialFn:()=>null}),null);assert.equal(calls.length,0);
+  assert.equal((await invokeAuraPlanner(provider,args,{env:{JACO_ALLOW_PAID_MODELS:'0'},fetchFn,credentialFn:()=> 'synthetic-key'})).text,'ok');assert.equal(calls[0].headers.Authorization,'Bearer synthetic-key');
+});

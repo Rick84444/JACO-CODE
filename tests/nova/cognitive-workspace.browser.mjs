@@ -414,7 +414,16 @@ try {
   passed('A failed initial history read can reconnect without losing the draft');
   await page.goto(base,{waitUntil:'networkidle'});
   await page.getByRole('heading',{name:'Vad vill du skapa?'}).waitFor();
-  assert.equal(await page.locator('.cognitive-brand img').evaluate(img=>img.naturalWidth>0),true);
+  const wordmark=page.locator('.cognitive-brand img[alt="JACO CODE - Aura"]');
+  assert.equal(await wordmark.count(),1,'one actual JACO wordmark distinct from the Aura avatar');
+  assert.equal(await wordmark.evaluate(img=>img.naturalWidth>0),true);
+  await page.waitForFunction(()=>{
+    const root=document.querySelector('.cognitive-brand jaco-aura-button')?.shadowRoot;
+    const still=root?.querySelector('img.still');
+    const videos=[...(root?.querySelectorAll('video')||[])];
+    return still?.naturalWidth>0 && videos.length===2 && videos.every(v=>v.readyState>=1&&v.videoWidth>0);
+  },undefined,{timeout:15000});
+  passed('Production IDE loads the selected Aura image and both films, not the broken-image fallback');
   assert.equal(await page.locator('.monaco-editor').count(),0,'defer the editor until a file is opened');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   passed('Production client opens with the real JACO brand, one conversation and no overflow');
@@ -482,12 +491,15 @@ try {
     await portrait.waitFor();
     const off=portrait.locator('[data-avatar="off"]');
     await off.waitFor();
-    assert.match(await off.textContent(),/Avatar avstängd: rätt Blender-Aura är inte hash-verifierad/,'visible avatar-off reason at '+width);
+    assert.match(await off.textContent(),/3D-avatar avstängd: rätt Blender-Aura är inte hash-verifierad/,'visible avatar-off reason at '+width);
     assert.equal(await off.getAttribute('data-avatar-reason'),'not-hash-verified');
     assert.equal(await portrait.locator('canvas').count(),0,'no portrait canvas/model while avatar is off');
-    // The scene holds only the glass Aura button (#683), never a canvas, model or photograph.
-    assert.equal(await portrait.locator('.aura-portrait-scene jaco-aura-button').count(),1,'the glass Aura button stands in the scene');
-    assert.equal(await portrait.locator('img').count(),0,'no fallback photograph while avatar is off');
+    // The scene holds only the selected 2D Aura button, never an unverified 3D model or extra photo.
+    const aura=portrait.locator('.aura-portrait-scene jaco-aura-button');
+    assert.equal(await aura.count(),1,'one selected 2D Aura button stands in the scene');
+    assert.equal(await portrait.locator('img').count(),1,'only the selected Aura still, not a fallback photograph');
+    await aura.locator('img.still').evaluate(img=>img.decode());
+    assert.ok(await aura.locator('img.still').evaluate(img=>img.naturalWidth>0&&!img.classList.contains('unavailable')),'selected 2D still must decode');
     const bounds=await portrait.boundingBox();
     assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width,'portrait dialog fits viewport at '+width);
     if(width===1440||width===393)await screenshot('aura-avatar-off-'+width);
@@ -497,7 +509,7 @@ try {
   }
   await page.emulateMedia({reducedMotion:'no-preference'});
   await page.setViewportSize({width:1440,height:960});
-  passed('Avatar is off with visible hash-verification reason on desktop and phones; no fallback model renders and the chat draft is preserved');
+  passed('3D avatar remains off with visible hash-verification reason; selected 2D still loads and chat draft is preserved on desktop and phones');
   await portraitTrigger.click();
   await portrait.locator('[data-avatar="off"]').waitFor();
   assert.equal(await portrait.locator('canvas').count(),0,'reopening never silently loads a fallback avatar');

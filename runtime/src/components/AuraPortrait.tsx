@@ -386,7 +386,7 @@ export default function AuraPortrait({ tone, label, chat, onClose }: {
       <h2 id="aura-portrait-title">Aura</h2>
       <button type="button" onClick={onClose} aria-label={tr('Stäng Aura', 'Close Aura')}><X size={20}/></button>
     </header>
-    {!avatar.enabled && <p role="status" data-avatar="off" data-avatar-reason={avatar.reason}>{tr('Avatar avstängd: rätt Blender-Aura är inte hash-verifierad ännu, så ingen reservavatar visas. Samtal och röst fungerar utan porträtt.', 'Avatar off: the correct Blender Aura is not hash-verified yet, so no fallback avatar is shown. Calls and voice work without the portrait.')}</p>}
+    {!avatar.enabled && <p role="status" data-avatar="off" data-avatar-reason={avatar.reason}>{tr('3D-avatar avstängd: rätt Blender-Aura är inte hash-verifierad ännu, så ingen reservmodell visas. Den valda 2D-avatarens bild och filmer påverkas inte.', '3D avatar off: the correct Blender Aura is not hash-verified yet, so no fallback model is shown. The selected 2D avatar image and films are unaffected.')}</p>}
     <div className="aura-portrait-scene">
       <AuraButton size="large" state={callState==='error'||voiceError?'error':listening?'listening':speaking||active?'working':conversation?'connecting':'idle'}
         label={callState==='error'?callError:undefined}

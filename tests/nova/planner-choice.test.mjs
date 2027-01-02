@@ -386,3 +386,36 @@ test('any custom loopback endpoint can use the explicitly selected structured pl
  assert.equal(r.plannerProtocol,'structured');
  assert.equal(r.verifiedToolCalling,false);
 });
+
+test('actual Nova uses selected keyless local model without auth or fallback',async()=>{
+  const {agentChat}=await import('../../agents/hands-off-agent.mjs');
+  const {registryPlannerEndpoint}=await import('../../agents/lib/planner-choice.mjs');
+  const endpoint=registryPlannerEndpoint({baseUrl:'http://127.0.0.1:1234/v1',apiKeyEnv:'LMSTUDIO_API_KEY',credentialConfigured:false});
+  const chosen={name:'lmstudio',model:'local-model',...endpoint,free:true};
+  const localEnv={JACO_PLANNER_CHOICE_FILE:file,JACO_AURA_UNIFIED_RUNTIME:'1',JACO_ALLOW_PAID_MODELS:'0'};
+  writePlannerChoice(file,{provider:chosen.name,model:chosen.model},'operator');setConnectedProvidersForTest([chosen]);
+  const calls=[];const input={messages:[{role:'user',content:'Read local JACO status only'}],tools:[]};
+  try {const response=await agentChat(input,async(url,init)=>{calls.push(url);assert.equal(url,chosen.url);assert.equal(init.headers.Authorization,undefined);assert.equal(init.redirect,'error');assert.equal(JSON.parse(init.body).model,chosen.model);return Response.json({choices:[{message:{content:'local fixture'}}]});},localEnv);
+    assert.equal(response.provider,'lmstudio/local-model');assert.equal(calls.length,1);
+    await assert.rejects(agentChat(input,async(url)=>{assert.equal(url,chosen.url);throw Error('offline');},localEnv));
+    setConnectedProvidersForTest([{...chosen,model:'other-local',envKey:'JACO_SYNTHETIC_UNSET_LOCAL_KEY'}]);writePlannerChoice(file,{provider:chosen.name,model:'other-local'},'operator');
+    await assert.rejects(agentChat(input,async()=>assert.fail('missing configured key must not dispatch'),localEnv),/KEY_MISSING/);
+  }finally{setConnectedProvidersForTest([]);clearPlannerChoice(file);}
+});
+
+test('registered but offline local provider is not ready; live catalog permits only reported models',async()=>{
+  const {registryPlannerEndpoint,registryLocalPlannerStatus,plannerChoices}=await import('../../agents/lib/planner-choice.mjs');
+  const p={id:'ollama',baseUrl:'http://127.0.0.1:11434/v1',defaultModel:'gemma3:4b',apiKeyEnv:'OPTIONAL_LOCAL_KEY',credentialConfigured:false};
+  const endpoint=registryPlannerEndpoint(p);
+  const offline=registryLocalPlannerStatus(p,endpoint,{ok:false,error:'ECONNREFUSED'});assert.equal(offline.unavailableReason,'LOCAL_ENDPOINT_UNREACHABLE');
+  assert.equal(registryLocalPlannerStatus(p,endpoint,null).unavailableReason,'LOCAL_ENDPOINT_UNREACHABLE');
+  assert.equal(registryLocalPlannerStatus(p,endpoint,{ok:true,models:['whisper-v3','text-embedding-model']}).unavailableReason,'LOCAL_MODEL_NOT_LISTED');
+  const ready=registryLocalPlannerStatus(p,endpoint,{ok:true,models:['qwen3:4b-instruct-2507-q4_K_M','whisper-v3']});
+  assert.equal(ready.unavailableReason,null); assert.deepEqual(ready.models,['qwen3:4b-instruct-2507-q4_K_M']);
+  const choices=plannerChoices({}, {ollama:{...endpoint,paid:false,keyEnv:endpoint.envKey,models:ready.models}});
+  assert.deepEqual(choices.ollama.models,ready.models);assert.equal(choices.ollama.keyEnv,null);assert.equal(choices.ollama.paid,false);
+  const bonsai={id:'lmstudio',baseUrl:'http://127.0.0.1:1234/v1',defaultModel:'local-model',apiKeyEnv:'LMSTUDIO_API_KEY',credentialConfigured:false};
+  const lm=registryPlannerEndpoint(bonsai);assert.equal(registryLocalPlannerStatus(bonsai,lm,{ok:false}).unavailableReason,'LOCAL_ENDPOINT_UNREACHABLE');
+  const alias=registryLocalPlannerStatus(bonsai,lm,{ok:true,models:['C:\\models\\Bonsai.gguf']});assert.deepEqual(alias,{models:['local-model'],unavailableReason:null});
+  assert.equal(registryLocalPlannerStatus({id:'remote'}, {local:false}, {ok:false}),null);
+});

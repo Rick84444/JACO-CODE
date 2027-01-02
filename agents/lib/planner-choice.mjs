@@ -19,10 +19,33 @@ export function plannerChoices(env = process.env, extra = {}) {
   for (const [name, c] of Object.entries(extra || {})) {
     if (!c || !Array.isArray(c.models)) continue;
     const known = fixed[name];
-    if (known) fixed[name] = { ...known, url: c.url || known.url, models: [...new Set([...known.models, ...c.models])], dynamic: true };
+    if (known) fixed[name] = { ...known, url: c.url || known.url, models: c.local === true ? [...new Set(c.models)] : [...new Set([...known.models, ...c.models])], ...(c.local === true ? { keyEnv: c.keyEnv || null, paid: false } : {}), dynamic: true };
     else fixed[name] = { label: c.label || name, paid: Boolean(c.paid), keyEnv: c.keyEnv || null, url: c.url, models: [...new Set(c.models)], dynamic: true };
   }
   return fixed;
+}
+
+// A configured key is not a requirement for an unauthenticated loopback server.
+// Share this decision between the GUI and worker registry route.
+export function registryPlannerEndpoint(provider) {
+  let parsed;
+  try { parsed = new URL(String(provider.baseUrl)); } catch { return null; }
+  if (parsed.username || parsed.password || parsed.hash) return null;
+  const local = parsed.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(parsed.hostname);
+  if (!local && parsed.protocol !== 'https:') return null;
+  const envKey = local && !provider.credentialConfigured ? null : (provider.apiKeyEnv || null);
+  return { local, envKey, authRequired: Boolean(envKey), url: String(provider.baseUrl).replace(/\/+$/, '') + '/chat/completions' };
+}
+
+// Registration and a missing optional API key do not mean a local server is online.
+// The live model list is the evidence; retain the configured alias for reachable LM Studio/llama.cpp.
+export function registryLocalPlannerStatus(provider, endpoint, listed) {
+  if (!endpoint?.local) return null;
+  const ids = (Array.isArray(listed?.models) ? listed.models : []).filter(m => typeof m === 'string' && !nonTextModelKind(m));
+  const models = ids.filter(validPlannerModelId);
+  if (listed?.ok === true && ids.length && ['lmstudio','llamacpp'].includes(provider.id) && validPlannerModelId(provider.defaultModel)) models.push(provider.defaultModel);
+  const reason = listed?.ok !== true ? 'LOCAL_ENDPOINT_UNREACHABLE' : !models.length ? 'LOCAL_MODEL_NOT_LISTED' : null;
+  return { models: [...new Set(models.length ? models : validPlannerModelId(provider.defaultModel) ? [provider.defaultModel] : [])], unavailableReason: reason };
 }
 
 const keyOf = (choice, env) => (choice.keyEnv ? credential(choice.keyEnv, { env }) : 'ok');
