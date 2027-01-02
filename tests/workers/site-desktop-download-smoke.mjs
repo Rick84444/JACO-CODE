@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
-export const VERSION = '0.25.31';
-export const SHA256 = '61936e1f8a5e279449c2915d2e5ee7a4aded0b8b0e40d816c328faecb92d337d';
-export const SIZE = 191756287;
+export const VERSION = '0.25.33';
+export const SHA256 = 'ef1e04fec15a6c4b5a2928338faa22e5b20e1d7c4a559375dd8d867595abfcdc';
+export const SIZE = 192908982;
 export const FILE = `JACO-Setup-${VERSION}-win-x64.exe`;
 export const ASSET = `https://github.com/Rick84444/JACO-CODE/releases/download/v${VERSION}/${FILE}`;
 export const ALIASES = ['/download/jaco-setup.exe','/download/JACO-Setup.exe'];

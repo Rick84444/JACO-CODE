@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../../site/jacocode.com/worker.mjs';
-const target='https://github.com/Rick84444/JACO-CODE/releases/download/v0.25.31/JACO-Setup-0.25.31-win-x64.exe';
+const target='https://github.com/Rick84444/JACO-CODE/releases/download/v0.25.33/JACO-Setup-0.25.33-win-x64.exe';
 test('the exact installer alias resolves for canonical, lowercase and mixed-case GET and HEAD',async()=>{
  for(const method of ['GET','HEAD']) for(const path of ['/download/JACO-Setup.exe','/download/jaco-setup.exe','/DoWnLoAd/JaCo-SeTuP.ExE','/download/jaco-setup.exe?utm_source=fixture']){
   const response=await worker.fetch(new Request('https://jacocode.com'+path,{method}),{ASSETS:{fetch:()=>assert.fail('installer alias must not hit assets')}});
