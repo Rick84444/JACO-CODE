@@ -60,13 +60,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
           git merge-base --is-ancestor "$BASE_SHA" HEAD
           # One-time OAuth-first gateway deployment. Exact source and verified active base, not main.
-          test "$DEPLOY_SHA" = "26a2bda23675f79a16187b407de43e128bbe4cb9"
-          test "$BASE_SHA" = "627571d0568f8dfce0c946df9845dbc6212f2499"
+          test "$DEPLOY_SHA" = "d99e3dfb59c0e0432dcc1a510f9b461246547ff6"
+          test "$BASE_SHA" = "26a2bda23675f79a16187b407de43e128bbe4cb9"
           test "$EXPECTED_TERMS_VERSION" = "2026-12-26-proprietary-6"
           test "$LITE_VERSION" = "0.25.31"
           test "$(git rev-parse HEAD^)" = "$BASE_SHA"
           changed="$(git diff --name-only "$BASE_SHA" HEAD | LC_ALL=C sort)"
-          expected="$(printf '%s\n' 'site/jacocode.com/README.md' 'site/jacocode.com/mcp-gateway.mjs' 'tests/nova/account-mcp-gateway.test.mjs' 'tests/nova/link-capabilities.test.mjs' | LC_ALL=C sort)"
+          expected="$(printf '%s\n' 'site/jacocode.com/public/link/install.html' 'site/jacocode.com/worker.mjs' 'tests/workers/site-desktop-download-smoke.mjs' 'tests/workers/site-setup-alias.test.mjs' | LC_ALL=C sort)"
           echo "Changed against verified base:"; echo "$changed"
           test "$changed" = "$expected" || { echo "::error::Unexpected deploy tree paths"; exit 1; }
           terms_version="$(sed -n "s/.*TERMS_VERSION = '\([^']*\)'.*/\1/p" site/jacocode.com/terms.mjs)"
